@@ -156,7 +156,7 @@ def test_tail_in_the_cores(monkeypatch):
 
     def solve():
         opti = asb.Opti()
-        twist = opti.variable(init_guess=onp.zeros(3), lower_bound=-10, upper_bound=10)
+        twist = opti.variable(init_guess=onp.zeros(3), lower=-10, upper=10)
         airfoil = asb.Airfoil("naca0012")
         wing = asb.Wing(
             symmetric=True,

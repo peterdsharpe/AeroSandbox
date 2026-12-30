@@ -57,21 +57,21 @@ def add_forces(dyn):
 def fastest_climb(N):
     """Solve the climb with N points in time; return time, trajectory and Mach."""
     opti = asb.Opti()
-    time_final = opti.variable(init_guess=600, lower_bound=10, upper_bound=7200)  # s
+    time_final = opti.variable(init_guess=600, lower=10, upper=7200)  # s
     time = np.linspace(0, time_final, N)
 
     dyn = asb.DynamicsPointMass2DSpeedGamma(
         mass_props=asb.MassProperties(mass=mass),
         x_e=opti.variable(init_guess=np.linspace(0, 80e3, N)),  # m, distance flown
         z_e=opti.variable(init_guess=np.linspace(0, -altitude_final, N)),  # m, down
-        speed=opti.variable(init_guess=150, n_vars=N, lower_bound=10, upper_bound=300),
+        speed=opti.variable(init_guess=150, shape=N, lower=10, upper=300),
         # Gamma, the climb angle, is in radians; alpha, the angle of attack, in degrees.
-        gamma=opti.variable(init_guess=0.1, n_vars=N, lower_bound=-1, upper_bound=1),
+        gamma=opti.variable(init_guess=0.1, shape=N, lower=-1, upper=1),
         alpha_deg=opti.variable(
             init_guess=2,
-            n_vars=N,
-            lower_bound=alpha_min,
-            upper_bound=alpha_max,
+            shape=N,
+            lower=alpha_min,
+            upper=alpha_max,
         ),
     )
     add_forces(dyn)

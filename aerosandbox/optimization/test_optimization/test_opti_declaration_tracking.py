@@ -73,7 +73,7 @@ def test_variable_declaration():
 
     def declare(opti):
         lineno = sys._getframe().f_lineno + 1
-        opti.variable(init_guess=0, n_vars=3)
+        opti.variable(init_guess=0, shape=3)
         return lineno
 
     expected_lineno = declare(opti)
@@ -89,7 +89,7 @@ def test_variable_declaration_with_unused_variables():
     """The index is the one in `opti.x`, which has only the variables that the problem uses."""
     opti = asb.Opti()
     unused = opti.variable(init_guess=0)  # noqa: F841
-    used = opti.variable(init_guess=0, n_vars=3)
+    used = opti.variable(init_guess=0, shape=3)
     opti.minimize(np.sum(used**2))
 
     def find(index):
@@ -105,7 +105,7 @@ def test_derivative_of_variable_declaration():
     ### The derivative variable created inside `Opti.derivative_of()` should be attributed to the
     ### user's `derivative_of()` call, not to a line inside aerosandbox/optimization/opti.py.
     opti = asb.Opti()
-    position = opti.variable(init_guess=0, n_vars=10)
+    position = opti.variable(init_guess=0, shape=10)
     time = np.linspace(0, 1, 10)
 
     def declare(opti):
@@ -144,7 +144,7 @@ def test_descriptions_of_declarations():
     by_helper = declare_for_caller(opti, np.sqrt(1))
     total = simple + named + split + in_call["keyword"] + in_list[0]
 
-    x = opti.variable(init_guess=1, lower_bound=0)
+    x = opti.variable(init_guess=1, lower=0)
     y = opti.variable(init_guess=1)
     opti.subject_to(
         [

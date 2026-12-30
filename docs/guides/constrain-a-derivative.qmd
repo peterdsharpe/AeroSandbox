@@ -144,7 +144,7 @@ The constraint on `Cma` is one line. We need no derivatives for sideslip and rot
 
 ```{python}
 opti = asb.Opti()
-tail_position = opti.variable(init_guess=1, lower_bound=0.3)  # m
+tail_position = opti.variable(init_guess=1, lower=0.3)  # m
 
 aero = asb.AeroBuildup(
     make_glider(tail_position), flight, model_size="medium"

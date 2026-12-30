@@ -24,7 +24,7 @@ This page shows the tools for each step, once, on a small glider. The guides lin
 | Does a requirement hold everywhere? | `opti.require()`, `sol.requirements()` | [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) |
 | Which runs did I do, and with what result? | `sol.save()`, `asb.load_records()` | this page |
 | Can a record start a changed problem? | `name=`, `axes=`, `opti.named()`, `set_initial(path)` | [below](#sec-studies-starts) |
-| What if a part is decided? | categories and `variable_categories_to_freeze` | [FAQ](faq.qmd#sec-faq-freeze) |
+| What if a part is decided? | categories and `asb.Opti(freeze=...)` | [FAQ](faq.qmd#sec-faq-freeze) |
 | Why are the solves slow, or why do they fail? | starts, invalid numbers, the barrier | [below](#sec-studies-solver) |
 
 ## The model: one function, two constructions {#sec-studies-model}
@@ -66,7 +66,7 @@ FOAM = BUILT_UP | dict(construction="foam")  # A variant
 def build(config, freeze=()):
     """The problem of the glider, with the categories `freeze` held at their guesses."""
     construction = CONSTRUCTIONS[config["construction"]]
-    opti = asb.Opti(variable_categories_to_freeze=list(freeze))
+    opti = asb.Opti(freeze=list(freeze))
     hours_allowed = opti.parameter(8, name="hours allowed")  # h of building
     payload = opti.parameter(0.6, name="payload")  # kg
     span = opti.variable(init_guess=2, log_transform=True, category="planform")  # m
@@ -358,7 +358,7 @@ print(sol.explain(g["chord"]))
 
 ## Free, then held {#sec-studies-freeze}
 
-Some choices are made once and then fixed: here, the chord, which sets the size of the ribs. Solve with everything free, round what must be rounded, then hold it and solve for the rest. The variables of a category in `variable_categories_to_freeze` are parameters, so their values are set as a parameter's are, with no new build for each value:
+Some choices are made once and then fixed: here, the chord, which sets the size of the ribs. Solve with everything free, round what must be rounded, then hold it and solve for the rest. The variables of a category in `asb.Opti(freeze=...)` are parameters, so their values are set as a parameter's are, with no new build for each value:
 
 ```{python}
 held, h = build(BUILT_UP, freeze=["planform"])
@@ -379,7 +379,7 @@ print(f"Static margin: {'met' if held_margin['met'] else 'MISSED'}, "
 In a large study, most of the time goes into iterations, and a few solves that wander or fail cost more than all the others. What we learned from a larger glider problem, of 306 variables and 672 constraints:
 
 - **Start from a consistent design.** A start whose trims don't hold, because it sets the design but leaves the angles of attack, the elevators, or a motor's speed at their guesses, begins far from feasible, and the solver can spend hundreds of iterations getting back. A record or a solution carries all of them: start from it, with `solve(warm_start=sol)` or `opti.set_initial(path, initialize_duals=True)`, or as `starts=` above. [Long solves](solver-output-and-settings.qmd#sec-solvers-long) shows checkpoints, `return_best`, and polishing.
-- **Keep the iterates out of regions where the model gives `nan`.** A variable whose lower bound is zero, such as a chord, can step past it during the solve, since the bound is a constraint like any other. Give it a floor inside the region where the model works, such as `lower_bound=0.001` for a chord in meters, so that a step a little past it still evaluates, or `log_transform=True`, as the chords above, which keeps it positive whatever the step. [Find invalid numbers](when-a-solve-fails.qmd#sec-faq-nan-forensics) finds such a region, and [Invalid numbers](invalid-numbers.qmd) shows how to keep a model inside its domain.
+- **Keep the iterates out of regions where the model gives `nan`.** A variable whose lower bound is zero, such as a chord, can step past it during the solve, since the bound is a constraint like any other. Give it a floor inside the region where the model works, such as `lower=0.001` for a chord in meters, so that a step a little past it still evaluates, or `log_transform=True`, as the chords above, which keeps it positive whatever the step. [Find invalid numbers](when-a-solve-fails.qmd#sec-faq-nan-forensics) finds such a region, and [Invalid numbers](invalid-numbers.qmd) shows how to keep a model inside its domain.
 - **Look at the barrier.** If a good start drifts away, and the `lg(mu)` column of the log rises within the first few iterations, see [Cap the barrier](when-a-solve-fails.qmd#cap-the-barrier): when it helps, and when it hurts.
 - **Scale the problem.** Variables and constraints of very different sizes slow the solver down: see [Scaling](scaling.qmd), and for more, [Speed up a slow optimization](speed-up-a-solve.qmd).
 

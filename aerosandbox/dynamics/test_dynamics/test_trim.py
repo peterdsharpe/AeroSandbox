@@ -346,8 +346,8 @@ def test_trim_in_an_optimization_problem():
     the drag due to lift equals the drag at zero lift, so CL = sqrt(CD0 / CDi).
     """
     opti = asb.Opti()
-    velocity = opti.variable(init_guess=12, lower_bound=5, upper_bound=30)
-    glide_angle = opti.variable(init_guess=-3, upper_bound=0)
+    velocity = opti.variable(init_guess=12, lower=5, upper=30)
+    glide_angle = opti.variable(init_guess=-3, upper=0)
     kwargs = dict(
         airplane=make_airplane(),
         mass_props=mass_props,

@@ -17,7 +17,7 @@ def cache_filename(tmp_path):
     filename = tmp_path / "cache.json"
     opti = asb.Opti(cache_filename=filename, save_to_cache_on_solve=True)
     span = opti.variable(init_guess=1, category="Wing")
-    chord = opti.variable(init_guess=0, n_vars=3, category="Wing")
+    chord = opti.variable(init_guess=0, shape=3, category="Wing")
     tail = opti.variable(init_guess=1, category="Tail")
     other = opti.variable(init_guess=1)
     opti.minimize(
@@ -71,11 +71,11 @@ def test_frozen_variables_from_cache(cache_filename, categories, frozen):
     """These have their saved values, and the others are free: here, 9 is the best value for all."""
     opti = asb.Opti(
         cache_filename=cache_filename,
-        variable_categories_to_freeze=categories,
+        freeze=categories,
         load_frozen_variables_from_cache=True,
     )
     span = opti.variable(init_guess=7, category="Wing")
-    chord = opti.variable(init_guess=7, n_vars=3, category="Wing")
+    chord = opti.variable(init_guess=7, shape=3, category="Wing")
     tail = opti.variable(init_guess=7, category="Tail")
     other = opti.variable(init_guess=7)
     variables = [span, chord, tail, other]
@@ -92,7 +92,7 @@ def test_frozen_variables_from_cache(cache_filename, categories, frozen):
 def test_manually_frozen_variables_keep_their_value(cache_filename):
     opti = asb.Opti(
         cache_filename=cache_filename,
-        variable_categories_to_freeze=["Tail"],
+        freeze=["Tail"],
         load_frozen_variables_from_cache=True,
     )
     tail = opti.variable(init_guess=3, category="Tail", freeze=True)
@@ -114,11 +114,11 @@ def test_problem_that_does_not_fit_the_cache(
 ):
     opti = asb.Opti(
         cache_filename=cache_filename,
-        variable_categories_to_freeze=[category],
+        freeze=[category],
         load_frozen_variables_from_cache=True,
     )
     for n in lengths:
-        opti.variable(init_guess=1, n_vars=n, category=category)
+        opti.variable(init_guess=1, shape=n, category=category)
     opti.minimize(opti.variable(init_guess=1) ** 2)
     with pytest.raises(RuntimeError, match=message):
         opti.solve(verbose=False)
@@ -128,7 +128,7 @@ def test_freeze_style_float_cannot_load(cache_filename):
     """This used to raise an unclear AttributeError."""
     opti = asb.Opti(
         cache_filename=cache_filename,
-        variable_categories_to_freeze=["Tail"],
+        freeze=["Tail"],
         load_frozen_variables_from_cache=True,
         freeze_style="float",
     )
@@ -141,9 +141,9 @@ def test_freeze_style_float_cannot_load(cache_filename):
 def test_bounds_of_variables_from_cache(tmp_path):
     """Bounds should be checked for the values from the cache, not for the initial guess that these replace."""
 
-    def solve(cache_filename, init_guess, upper_bound=None, **kwargs):
+    def solve(cache_filename, init_guess, upper=None, **kwargs):
         opti = asb.Opti(cache_filename=cache_filename, **kwargs)
-        x = opti.variable(init_guess=init_guess, category="A", upper_bound=upper_bound)
+        x = opti.variable(init_guess=init_guess, category="A", upper=upper)
         y = opti.variable(init_guess=1)
         opti.minimize((x - 2) ** 2 + (y - x) ** 2)
         return opti.solve(verbose=False)(y)
@@ -152,12 +152,12 @@ def test_bounds_of_variables_from_cache(tmp_path):
     solve(cache_filename, init_guess=1, save_to_cache_on_solve=True)
 
     load = {
-        "variable_categories_to_freeze": ["A"],
+        "freeze": ["A"],
         "load_frozen_variables_from_cache": True,
     }
-    assert solve(cache_filename, 9, upper_bound=5, **load) == pytest.approx(2)
+    assert solve(cache_filename, 9, upper=5, **load) == pytest.approx(2)
     with pytest.raises(RuntimeError, match="upper bound"):
-        solve(cache_filename, 1, upper_bound=1.5, **load)
+        solve(cache_filename, 1, upper=1.5, **load)
 
 
 def test_cache_only_has_solutions(tmp_path):
@@ -195,7 +195,7 @@ def test_active_constraints_of_vectors_from_cache(tmp_path, size):
         opti = asb.Opti(cache_filename=tmp_path / "cache.json", **kwargs)
         chord = opti.variable(
             init_guess=size * np.array([3, 2, 1]),
-            lower_bound=0.5 * size,
+            lower=0.5 * size,
             category="wing",
         )
         x = opti.variable(init_guess=1)
@@ -214,7 +214,7 @@ def test_active_constraints_of_vectors_from_cache(tmp_path, size):
     chord, x = solve(save_to_cache_on_solve=True)
     assert chord / size == pytest.approx([2, 2, 0.5], abs=1e-3)
     loaded_chord, loaded_x = solve(
-        variable_categories_to_freeze=["wing"], load_frozen_variables_from_cache=True
+        freeze=["wing"], load_frozen_variables_from_cache=True
     )
     assert np.all(loaded_chord == chord)
     assert loaded_x == pytest.approx(x)
@@ -249,7 +249,7 @@ def test_active_constraints_of_large_numbers_from_cache(tmp_path):
         violations.append(violation)
         x_loaded, _ = solve(
             weight,
-            variable_categories_to_freeze=["wing"],
+            freeze=["wing"],
             load_frozen_variables_from_cache=True,
         )
         assert x_loaded == pytest.approx(x)

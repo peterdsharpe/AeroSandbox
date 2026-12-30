@@ -74,11 +74,11 @@ def test_simulate_optimized_trajectory(dynamics_class):
         dyn = dynamics_class(
             mass_props=mass_props,
             **{
-                k: opti.variable(init_guess=10 if k == forward else 0, n_vars=n_points)
+                k: opti.variable(init_guess=10 if k == forward else 0, shape=n_points)
                 for k in names
             },
         )
-        push = opti.variable(init_guess=0, n_vars=n_points)
+        push = opti.variable(init_guess=0, shape=n_points)
 
         def add_forces(dyn, push):
             dyn.add_gravity_force()
@@ -125,11 +125,11 @@ def test_simulate_interval_errors(method, order):
     def get_errors(n_points):
         time = np.linspace(0, 1, n_points)
         opti = asb.Opti()
-        force = opti.variable(init_guess=0, n_vars=n_points)
+        force = opti.variable(init_guess=0, shape=n_points)
         dyn = asb.DynamicsPointMass1DHorizontal(
             mass_props=asb.MassProperties(mass=1),
             x_e=opti.variable(init_guess=time),
-            u_e=opti.variable(init_guess=1, n_vars=n_points),
+            u_e=opti.variable(init_guess=1, shape=n_points),
         )
         add_forces(dyn, force)
         dyn.constrain_derivatives(opti, time, method=method)

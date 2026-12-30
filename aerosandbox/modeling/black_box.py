@@ -193,7 +193,7 @@ def black_box(
     ...     return d_shape, -0.1 * numpy.sum(d_shape) + 0.02 * (alpha - 3)
     >>> wrapped_drag = asb.black_box(drag, n_in=[5, 1], jacobian=drag_jacobian)
     >>> opti = asb.Opti()
-    >>> shape = opti.variable(init_guess=0, n_vars=5)
+    >>> shape = opti.variable(init_guess=0, shape=5)
     >>> alpha = opti.variable(init_guess=0)
     >>> opti.minimize(wrapped_drag(shape, alpha))
     >>> sol = opti.solve(verbose=False)
@@ -206,7 +206,7 @@ def black_box(
     >>> network = torch.nn.Sequential(torch.nn.Linear(2, 16), torch.nn.Tanh(), torch.nn.Linear(16, 1))
     >>> surrogate = asb.black_box(network, n_in=[2], library="torch")
     >>> opti = asb.Opti()
-    >>> x = opti.variable(init_guess=numpy.zeros((100, 2)), lower_bound=-1, upper_bound=1)
+    >>> x = opti.variable(init_guess=numpy.zeros((100, 2)), lower=-1, upper=1)
     >>> opti.minimize(numpy.sum(surrogate(x)))
 
     A code with 30 outputs, each of which depends on only three of its 30 inputs:
@@ -232,7 +232,7 @@ def black_box(
     ...     return numpy.array([[e * s, e * c], [e * c, -e * s]])
     >>> given = asb.black_box(code, n_in=[2], fd_method="complex", hessian=code_hessian)
     >>> opti = asb.Opti()
-    >>> x = opti.variable(init_guess=[0.5, 1], lower_bound=[0, -2], upper_bound=[1, 2])
+    >>> x = opti.variable(init_guess=[0.5, 1], lower=[0, -2], upper=[1, 2])
     >>> opti.minimize(given(x))
     >>> print(opti.solve(verbose=False)(x).round(4))
     [ 1.     -1.5708]
@@ -1045,8 +1045,8 @@ if __name__ == "__main__":
     my_func_wrapped = black_box(function=my_func, fd_method="central")
 
     # Pick some variables to optimize over
-    m = opti.variable(init_guess=5, lower_bound=3, upper_bound=8)
-    n = opti.variable(init_guess=5, lower_bound=3, upper_bound=8)
+    m = opti.variable(init_guess=5, lower=3, upper=8)
+    n = opti.variable(init_guess=5, lower=3, upper=8)
 
     # Minimize the black-box function
     opti.minimize(my_func_wrapped(m, a2=3, k2=n))

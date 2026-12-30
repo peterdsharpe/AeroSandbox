@@ -1048,7 +1048,7 @@ def test_copies_stay_in_the_same_problem():
     `deepcopy()` is the same as `copy()`, and will go.
     """
     opti = asb.Opti()
-    chord = opti.variable(init_guess=1.0, lower_bound=0.1)
+    chord = opti.variable(init_guess=1.0, lower=0.1)
 
     def make_airplane(chord):
         wing = _make_wing()

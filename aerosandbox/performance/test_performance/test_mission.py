@@ -354,9 +354,9 @@ def test_gradients(kwargs):
 def test_optimization():
     """The wing area, Mach number, and altitude for the least fuel: better than their neighbors, with numbers."""
     opti = asb.Opti()
-    wing_area = opti.variable(init_guess=125, lower_bound=60, upper_bound=250)
-    mach = opti.variable(init_guess=0.7, lower_bound=0.5, upper_bound=0.85)
-    altitude = opti.variable(init_guess=9000, lower_bound=5000, upper_bound=12500)
+    wing_area = opti.variable(init_guess=125, lower=60, upper=250)
+    mach = opti.variable(init_guess=0.7, lower=0.5, upper=0.85)
+    altitude = opti.variable(init_guess=9000, lower=5000, upper=12500)
     fuel = get_fuel_of_design(wing_area, mach, altitude)
     opti.minimize(fuel / 1e4)
     sol = opti.solve(verbose=False)
@@ -424,8 +424,8 @@ def test_drag_from_aerodynamics_analysis():
         return mission.run(mass_initial=400, points_per_segment=3)["energy"]
 
     opti = asb.Opti()
-    chord = opti.variable(init_guess=1, lower_bound=0.7, upper_bound=2)
-    velocity = opti.variable(init_guess=40, lower_bound=25, upper_bound=60)
+    chord = opti.variable(init_guess=1, lower=0.7, upper=2)
+    velocity = opti.variable(init_guess=40, lower=25, upper=60)
     energy = get_energy(chord, velocity, opti=opti)
     opti.minimize(energy / 1e7)
     sol = opti.solve(verbose=False)

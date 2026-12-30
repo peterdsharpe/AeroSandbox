@@ -156,7 +156,7 @@ for sweep in [0, 15, 30]:  # degrees, at the leading edge
     op_point = asb.OperatingPoint(
         atmosphere=air,
         velocity=0.8 * air.speed_of_sound(),
-        alpha_deg=opti.variable(init_guess=0, upper_bound=5),  # degrees
+        alpha_deg=opti.variable(init_guess=0, upper=5),  # degrees
     )
     aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
     opti.subject_to(aero["CL"] == 0.4)
@@ -189,15 +189,15 @@ def best_airfoil(min_thickness):
     shape = asb.KulfanAirfoil(
         name="Optimized",
         lower_weights=opti.variable(
-            start.lower_weights, lower_bound=-0.5, upper_bound=0.25
+            start.lower_weights, lower=-0.5, upper=0.25
         ),
         upper_weights=opti.variable(
-            start.upper_weights, lower_bound=-0.25, upper_bound=0.5
+            start.upper_weights, lower=-0.25, upper=0.5
         ),
-        leading_edge_weight=opti.variable(0, lower_bound=-0.5, upper_bound=0.5),
+        leading_edge_weight=opti.variable(0, lower=-0.5, upper=0.5),
         TE_thickness=0,
     )
-    alpha = opti.variable(init_guess=0, lower_bound=-20, upper_bound=20)
+    alpha = opti.variable(init_guess=0, lower=-20, upper=20)
     result = shape.get_aero_from_neuralfoil(alpha_deg=alpha, Re=500e3, mach=0.8)
 
     def waviness(foil):

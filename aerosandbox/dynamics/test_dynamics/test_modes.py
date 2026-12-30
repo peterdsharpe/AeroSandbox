@@ -607,7 +607,7 @@ def test_modes_in_an_optimization_problem():
     inputs = make_random_airplanes(1, seed=3)
     inputs["aero"]["Cma"] = -0.3
     opti = asb.Opti()
-    Cma = opti.variable(init_guess=-0.5, upper_bound=0)
+    Cma = opti.variable(init_guess=-0.5, upper=0)
     modes = asb.get_modes(**(inputs | dict(aero=inputs["aero"] | dict(Cma=Cma))))
     opti.subject_to(modes["short_period"]["damping_ratio"] == 0.6)
     sol = opti.solve(verbose=False)

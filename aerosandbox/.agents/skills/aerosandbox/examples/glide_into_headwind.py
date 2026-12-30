@@ -80,8 +80,8 @@ weight = mass * g
 ##### Optimize
 opti = asb.Opti()
 wind = opti.parameter()  # m/s, headwind: a fixed number in each solve
-speed = opti.variable(init_guess=35, lower_bound=3, upper_bound=100)  # m/s, airspeed
-alpha = opti.variable(init_guess=0, lower_bound=-6, upper_bound=8)  # deg
+speed = opti.variable(init_guess=35, lower=3, upper=100)  # m/s, airspeed
+alpha = opti.variable(init_guess=0, lower=-6, upper=8)  # deg
 op_point = asb.OperatingPoint(atmosphere=atmo, velocity=speed, alpha_deg=alpha)
 aero = asb.AeroBuildup(airplane, op_point).run()
 

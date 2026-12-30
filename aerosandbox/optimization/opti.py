@@ -182,6 +182,26 @@ def _hold(decide, args, decision, message: str, same) -> None:
         opti._held[(message, _unsolved._key(args))] = [decide, args, decision, same, opti._changes_of_start]
 
 
+def _renamed_argument(owner: str, old: str, old_value: Any, new: str, new_value: Any) -> Any:
+    """
+    Return an argument given by its new name or, with a `DeprecationWarning`, by its old one (not None if given). Giving
+    both is an error.
+    """
+    if old_value is None:
+        return new_value
+    if new_value is not None:
+        raise TypeError(f"{owner}: give `{new}` only; `{old}` is its old name.")
+    import warnings
+    from aerosandbox.common import _user_stacklevel
+
+    warnings.warn(
+        f"{owner}: `{old}` is now `{new}`. The old name still works, but may be removed in a later version.",
+        DeprecationWarning,
+        stacklevel=_user_stacklevel(),
+    )
+    return old_value
+
+
 def _start_values(args) -> list | None:
     """The values of the arrays `args` where the solver of their `Opti` would start now, for `np._dispatch.hold()`."""
     opti = get_opti(args)
@@ -886,23 +906,27 @@ class Opti:
 
     def __init__(
         self,
-        variable_categories_to_freeze: Sequence[str] | str | None = None,
+        freeze: Sequence[str] | str | None = None,
         cache_filename: Path | str | None = None,
         load_frozen_variables_from_cache: bool = False,
         save_to_cache_on_solve: bool = False,
         ignore_violated_parametric_constraints: bool = False,
         freeze_style: Literal["parameter", "float"] = "parameter",
+        *,
+        variable_categories_to_freeze: Sequence[str] | str | None = None,
     ):
         """
         Initialize a new optimization environment.
 
         Parameters
         ----------
-        variable_categories_to_freeze : Sequence[str] | str | None
+        freeze : Sequence[str] | str | None
             A list of variable categories (as named via the `category` argument of
             `Opti.variable()`) that should be "frozen" (i.e., fixed rather than optimized).
             You can also pass a single category as a bare string, or the special string "all"
             to freeze every category.
+
+            >>> opti = asb.Opti(freeze=["Wing"])
 
             Frozen variables take on the value of their `init_guess` - unless
             `load_frozen_variables_from_cache` is True, in which case their values are loaded
@@ -915,7 +939,7 @@ class Opti:
             `Opti.get_solution_dict_from_cache()`.
         load_frozen_variables_from_cache : bool
             If True, then upon calling `Opti.solve()`, the values of all frozen variables (in
-            the categories given by `variable_categories_to_freeze`) will be loaded from the
+            the categories given by `freeze`) will be loaded from the
             cache file at `cache_filename`, rather than using their `init_guess`. (Variables
             manually frozen with `Opti.variable(freeze=True)` keep their `init_guess` value.)
         save_to_cache_on_solve : bool
@@ -940,8 +964,13 @@ class Opti:
             * "float": frozen variables become literal floats (or arrays). This simplifies
               the resulting expression graphs, but their values are baked in permanently at
               declaration - so this is incompatible with `load_frozen_variables_from_cache`.
+        variable_categories_to_freeze : Sequence[str] | str | None
+            The old name of `freeze`, which still works, with a `DeprecationWarning`.
         """
-        self.variable_categories_to_freeze = variable_categories_to_freeze or []
+        freeze = _renamed_argument(
+            "Opti()", "variable_categories_to_freeze", variable_categories_to_freeze, "freeze", freeze
+        )
+        self.variable_categories_to_freeze = freeze or []
         self.cache_filename = cache_filename
         self.load_frozen_variables_from_cache = load_frozen_variables_from_cache
         self.save_to_cache_on_solve = save_to_cache_on_solve
@@ -997,24 +1026,27 @@ class Opti:
     def variable(
         self,
         init_guess: Vectorizable | None = None,
-        n_vars: int | None = None,
+        shape: int | Sequence[int] | None = None,
         scale: Vectorizable | None = None,
         freeze: bool = False,
         log_transform: bool = False,
         category: str = "Uncategorized",
-        lower_bound: Vectorizable | None = None,
-        upper_bound: Vectorizable | None = None,
+        lower: Vectorizable | None = None,
+        upper: Vectorizable | None = None,
         equal_to: Vectorizable | None = None,
         name: str | None = None,
         axes: dict[str, ArrayLike | Sequence[str]] | None = None,
         _stacklevel: int = 1,
+        *,
+        n_vars: int | None = None,
+        lower_bound: Vectorizable | None = None,
+        upper_bound: Vectorizable | None = None,
     ) -> Unsolved:
         """
         Initialize a new decision variable (or vector of decision variables).
 
         You should pass an initial guess (`init_guess`) upon defining a new variable.
-        Dimensionality is inferred from this initial guess, but it can be overridden; see
-        below for syntax.
+        Its shape is that of this initial guess, or `shape`; see below for syntax.
 
         It is highly, highly recommended that you provide a scale (`scale`) for each
         variable, especially for nonconvex problems, although this is not strictly required.
@@ -1023,7 +1055,7 @@ class Opti:
         accessed via normal indexing. Example:
 
         >>> opti = asb.Opti()
-        >>> my_var = opti.variable(n_vars = 5)
+        >>> my_var = opti.variable(shape=5)
         >>> opti.subject_to(my_var[3] >= my_var[2])  # This is a valid way of indexing
         >>> my_sum = np.sum(my_var)  # This will sum up all elements of `my_var`
 
@@ -1036,10 +1068,10 @@ class Opti:
             This can be either a float or a NumPy ndarray; the dimension of the variable
             (i.e., scalar, vector) that is created will be automatically inferred from the
             shape of the initial guess you provide here. (Although it can also be overridden
-            using the `n_vars` parameter; see below.)
+            using the `shape` parameter; see below.)
 
             If not specified, this is 0 (or 1 if `log_transform`), or the closest value within
-            `lower_bound` and `upper_bound`. A guess of your own is almost always better.
+            `lower` and `upper`. A guess of your own is almost always better.
 
             For scalar variables, your initial guess should be a float:
 
@@ -1049,11 +1081,11 @@ class Opti:
 
             For vector variables, your initial guess should be either:
 
-            * a float, in which case you must pass the length of the vector as `n_vars`,
+            * a float, in which case you must pass the shape of the array as `shape`,
               otherwise a scalar variable will be created:
 
               >>> opti = asb.Opti()
-              >>> vector_var = opti.variable(init_guess=5, n_vars=10)
+              >>> vector_var = opti.variable(init_guess=5, shape=10)
               >>> # Initializes a vector variable of length 10, with all 10 elements set to
               >>> # an initial guess of 5.
 
@@ -1069,19 +1101,18 @@ class Opti:
             the initial guess should not be log-transformed as well - just supply the initial
             guess as usual. (Log-transform of the initial guess happens under the hood.) The
             initial guess must, of course, be a positive number in this case.
-        n_vars : int | None
-            [Optional] Used to manually override the dimensionality of the variable to
-            create; if not provided, the dimensionality of the variable is inferred from the
-            initial guess `init_guess`.
-
-            The only real case where you need to use this argument would be if you are
-            initializing a vector variable to a scalar value, but you don't feel like using
-            `init_guess=value * np.ones(n_vars)`. For example:
+        shape : int | Sequence[int] | None
+            [Optional] The shape of the variable, with any number of axes, as in NumPy's
+            `np.full(shape, init_guess)`; if not provided, it is the shape of `init_guess`
+            (or of `equal_to`). The initial guess, `scale`, `lower`, `upper` and `equal_to` are
+            broadcast to it as NumPy would, and a ValueError says if one of them can't be. For example:
 
             >>> opti = asb.Opti()
-            >>> vector_var = opti.variable(init_guess=5, n_vars=10)
+            >>> vector_var = opti.variable(init_guess=5, shape=10)
             >>> # Initializes a vector variable of length 10, with all 10 elements set to an
             >>> # initial guess of 5.
+            >>> position = opti.variable(init_guess=0, shape=(5, 3))
+            >>> # A 5-by-3 array of variables, all starting at 0.
         scale : Vectorizable | None
             [Optional] Approximate scale of the variable.
 
@@ -1116,7 +1147,7 @@ class Opti:
               based on the value in the cache file (and ignore the `init_guess`). Example:
 
               >>> opti = Opti(cache_filename="my_file.json",
-              ...             variable_categories_to_freeze=["Wheel Sizing"])
+              ...             freeze=["Wheel Sizing"])
               >>> # Assume, for example, that `my_file.json` was from a previous run where
               >>> # my_var=10.
               >>> my_var = opti.variable(init_guess=5, category="Wheel Sizing")
@@ -1129,7 +1160,7 @@ class Opti:
               once again be frozen at the value of `init_guess`:
 
               >>> opti = Opti(cache_filename="my_file.json",
-              ...             variable_categories_to_freeze=["Wheel Sizing"])
+              ...             freeze=["Wheel Sizing"])
               >>> # Assume, for example, that `my_file.json` was from a previous run where
               >>> # my_var=10.
               >>> my_var = opti.variable(init_guess=5, category="Wheel Sizing", freeze=True)
@@ -1162,11 +1193,11 @@ class Opti:
             these variables can also help maintain convexity.
         category : str
             [Optional] What category of variables does this belong to? You can freeze all variables
-            of a category; see `variable_categories_to_freeze` in the constructor of `Opti`.
-        lower_bound : Vectorizable | None
+            of a category; see `freeze` in the constructor of `Opti`.
+        lower : Vectorizable | None
             [Optional] If provided, defines a bounds constraint on the new variable that
             keeps the variable above a given value.
-        upper_bound : Vectorizable | None
+        upper : Vectorizable | None
             [Optional] If provided, defines a bounds constraint on the new variable that
             keeps the variable below a given value.
         equal_to : Vectorizable | None
@@ -1178,7 +1209,7 @@ class Opti:
             its category), the expression is held at the variable's value.
 
             >>> opti = asb.Opti()
-            >>> thickness = opti.variable(init_guess=np.ones(100), lower_bound=0.1)
+            >>> thickness = opti.variable(init_guess=np.ones(100), lower=0.1)
             >>> deflection = opti.variable(equal_to=np.mean(1 / thickness**3))
         name : str | None
             [Optional] A name for the variable, such as "twist", which labels it in checkpoints and records (see
@@ -1198,11 +1229,18 @@ class Opti:
             where variables are declared in the event that they are subclassing
             `aerosandbox.Opti`. Modifies the stacklevel of the declaration tracked, which is
             then presented using `aerosandbox.Opti.variable_declaration()`.
+        n_vars : int | None
+            The old name of `shape`, for vectors only, which still works, with a `DeprecationWarning`. It is the
+            length of the variable, unless `init_guess` already has that many elements.
+        lower_bound : Vectorizable | None
+            The old name of `lower`, which still works, with a `DeprecationWarning`.
+        upper_bound : Vectorizable | None
+            The old name of `upper`, which still works, with a `DeprecationWarning`.
 
         Returns
         -------
         Unsolved
-            The variable itself, an array with the shape of `init_guess`. Use it as a NumPy array;
+            The variable itself, an array with the shape of `init_guess`, or `shape`. Use it as a NumPy array;
             its values are known after solving. (A number or a NumPy array if it is frozen with
             `freeze_style="float"`, which works in the same places.)
         """
@@ -1211,6 +1249,12 @@ class Opti:
             raise TypeError(f"The name of a variable is a string, not {type(name).__name__}.")
         if name is not None and parse_label(name)[1]:
             raise ValueError(f"The name {name!r} looks like one in a scope: use `with opti.named(...)` for its coordinates.")
+        if n_vars is not None:  # A shape only for vectors, with its own rule, see below
+            _renamed_argument("Opti.variable()", "n_vars", n_vars, "shape", shape)
+        if shape is not None:
+            shape = _onp.broadcast_shapes(shape)  # As NumPy: a tuple of non-negative integers
+        lower = _renamed_argument("Opti.variable()", "lower_bound", lower_bound, "lower", lower)
+        upper = _renamed_argument("Opti.variable()", "upper_bound", upper_bound, "upper", upper)
         if equal_to is not None:
             value = self.initial()(equal_to)
             # Of the shape of the expression
@@ -1235,33 +1279,44 @@ class Opti:
                 init_guess = self._value_now(as_array(init_guess))
             except RuntimeError:
                 if freeze and self.freeze_style == "float":
-                    return as_array(init_guess)
+                    guess = as_array(init_guess)
+                    return guess if shape is None else _spread(guess, shape)
                 raise TypeError(
                     "The `init_guess` for a new Opti variable must not be a function of an existing Opti variable."
                 ) from None
 
-        shape = np.shape(init_guess) if init_guess is not None else ()
-        if n_vars is not None and (shape == () or n_vars != np.prod(shape)):
-            shape = (n_vars,)
-
-        ### Set defaults
-        if init_guess is not None:
-            if np.size(init_guess) not in (1, n_vars or np.size(init_guess)):
+        if n_vars is not None:  # The rule of the old name
+            shape = np.shape(init_guess) if init_guess is not None else ()
+            if shape == () or n_vars != np.prod(shape):
+                shape = (n_vars,)
+            if init_guess is not None and np.size(init_guess) not in (1, n_vars or np.size(init_guess)):
                 raise ValueError(
                     f"`init_guess` has length {np.size(init_guess)}, but `n_vars` is {n_vars}!"
                 )
+        elif shape is None:
+            shape = np.shape(init_guess) if init_guess is not None else ()
+        arguments = {"equal_to": equal_to, "init_guess": init_guess, "scale": scale, "lower": lower, "upper": upper}
+        for argument, x in arguments.items():  # Each is broadcast to the shape, as NumPy would
+            if x is not None and np.size(x) != 1:
+                try:
+                    _onp.broadcast_to(_onp.empty(np.shape(x), dtype=bool), shape)
+                except ValueError as error:
+                    raise ValueError(f"`{argument}` doesn't fit a variable of the shape {shape}: {error}") from None
+
+        ### Set defaults
+        if init_guess is not None:
             init_guess = _spread(init_guess, shape)
         else:  # Start within the bounds: outside of them, the model may not even be defined.
             import warnings
 
             init_guess = np.full(shape, 1.0 if log_transform else 0.0)
-            if lower_bound is not None:
+            if lower is not None:
                 init_guess = np.fmax(
-                    init_guess, self.initial()(_spread(lower_bound, shape))
+                    init_guess, self.initial()(_spread(lower, shape))
                 )
-            if upper_bound is not None:
+            if upper is not None:
                 init_guess = np.fmin(
-                    init_guess, self.initial()(_spread(upper_bound, shape))
+                    init_guess, self.initial()(_spread(upper, shape))
                 )
             warnings.warn(
                 f"No initial guess set for Opti.variable(). Defaulting to {init_guess}"
@@ -1325,7 +1380,7 @@ class Opti:
         ### Apply the bounds
         if freeze and self.ignore_violated_parametric_constraints:
             return var
-        for bound, role in ((lower_bound, "lower bound"), (upper_bound, "upper bound")):
+        for bound, role in ((lower, "lower bound"), (upper, "upper bound")):
             if bound is None:
                 continue
             bound = _spread(bound, () if np.size(bound) == 1 else shape)
@@ -1333,17 +1388,17 @@ class Opti:
             if log_transform and not freeze:
                 if role == "lower bound" and np.is_number(bound) and np.any(bound < 0):
                     raise ValueError(
-                        "You can't give a negative `lower_bound` to a log-transformed variable, since a "
+                        "You can't give a negative `lower` to a log-transformed variable, since a "
                         "log-transformed variable is always positive. (Taking the log of this bound would "
                         "create an invalid constraint.)\n"
-                        "Either remove the `lower_bound`, or don't log-transform this variable."
+                        "Either remove the `lower`, or don't log-transform this variable."
                     )
                 if role == "upper bound" and np.is_number(bound) and np.any(bound <= 0):
                     raise ValueError(
-                        "You can't give a non-positive `upper_bound` to a log-transformed variable, since a "
+                        "You can't give a non-positive `upper` to a log-transformed variable, since a "
                         "log-transformed variable is always positive. (This constraint could never be "
                         "satisfied.)\n"
-                        "Either change the `upper_bound`, or don't log-transform this variable."
+                        "Either change the `upper`, or don't log-transform this variable."
                     )
                 # A bound of zero is no limit. Its logarithm would have an infinite derivative
                 limit = np.log(np.where(bound > 0, bound, 1))
@@ -1727,7 +1782,7 @@ class Opti:
         Examples
         --------
         >>> opti = asb.Opti()
-        >>> S = opti.variable(init_guess=1, lower_bound=0.01)  # Wing area of a 20 N airplane
+        >>> S = opti.variable(init_guess=1, lower=0.01)  # Wing area of a 20 N airplane
         >>> opti.minimize(S)
         >>> opti.require("lift coefficient", lambda op: 20 / (op.dynamic_pressure() * S), upper=1.2,
         >>>              at=asb.OperatingPoint(velocity=np.array([8, 12])),
@@ -1891,9 +1946,11 @@ class Opti:
     def parameter(
         self,
         value: ArrayLike = 0.0,
-        n_params: int | None = None,
+        shape: int | Sequence[int] | None = None,
         name: str | None = None,
         _stacklevel: int = 1,
+        *,
+        n_params: int | None = None,
     ) -> Unsolved:
         """
         Initialize a new parameter (or vector of parameters).
@@ -1909,7 +1966,7 @@ class Opti:
             This can either be a float or a NumPy ndarray; the dimension of the parameter
             (i.e., scalar, vector) that is created will be automatically inferred from the
             shape of the value you provide here. (Although it can be overridden using the
-            `n_params` parameter; see below.)
+            `shape` parameter; see below.)
 
             For scalar parameters, your value should be a float:
 
@@ -1919,11 +1976,11 @@ class Opti:
 
             For vector parameters, your value should be either:
 
-            * a float, in which case you must pass the length of the vector as `n_params`,
+            * a float, in which case you must pass the shape of the array as `shape`,
               otherwise a scalar parameter will be created:
 
               >>> opti = asb.Opti()
-              >>> vector_param = opti.parameter(value=5, n_params=10)
+              >>> vector_param = opti.parameter(value=5, shape=10)
               >>> # Initializes a vector parameter of length 10, with all 10 elements set to
               >>> # a value of 5.
 
@@ -1934,17 +1991,13 @@ class Opti:
               >>> vector_param = opti.parameter(value=np.linspace(0, 5, 10))
               >>> # Initializes a vector parameter of length 10, with all 10 elements set to
               >>> # a value varying from 0 to 5.
-        n_params : int | None
-            [Optional] Used to manually override the dimensionality of the parameter to
-            create; if not provided, the dimensionality of the parameter is inferred from
-            `value`.
-
-            The only real case where you need to use this argument would be if you are
-            initializing a vector parameter to a scalar value, but you don't feel like using
-            `value=my_value * np.ones(n_vars)`. For example:
+        shape : int | Sequence[int] | None
+            [Optional] The shape of the parameter, with any number of axes, as in NumPy's
+            `np.full(shape, value)`; if not provided, it is the shape of `value`. The value is
+            broadcast to it as NumPy would. For example:
 
             >>> opti = asb.Opti()
-            >>> vector_param = opti.parameter(value=5, n_params=10)
+            >>> vector_param = opti.parameter(value=5, shape=10)
             >>> # Initializes a vector parameter of length 10, with all 10 elements set to a
             >>> # value of 5.
         name : str | None
@@ -1955,14 +2008,17 @@ class Opti:
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where parameters are declared in the event that they are subclassing
             `aerosandbox.Opti`.
+        n_params : int | None
+            The old name of `shape`, for vectors only, which still works, with a `DeprecationWarning`.
 
         Returns
         -------
         Unsolved
-            The parameter itself, an array with the shape of `value`. Use it as a NumPy array.
+            The parameter itself, an array with the shape of `value`, or `shape`. Use it as a NumPy array.
         """
         self._refuse_while_checking()
-        shape = np.shape(value) if n_params is None else (n_params,)
+        shape = _renamed_argument("Opti.parameter()", "n_params", n_params, "shape", shape)
+        shape = np.shape(value) if shape is None else _onp.broadcast_shapes(shape)
         return self._add_parameter(
             _spread(value, shape), self._get_declaration(_stacklevel + 1), name
         )
@@ -2525,7 +2581,7 @@ class Opti:
         detect_simple_bounds : bool
             [Optional] If True, IPOPT gets each element of a constraint that is a positive
             multiple of one element of a variable, with limits that are numbers, such as
-            `x >= 0.1`, `x[2:] <= 10` or a variable's `lower_bound`, as a bound of that
+            `x >= 0.1`, `x[2:] <= 10` or a variable's `lower`, as a bound of that
             variable instead of a constraint, which is faster. IPOPT then moves an initial
             guess on or beyond such a bound slightly inside it. Not equalities, limits that
             depend on parameters, or elements whose bounds meet or cross; and a constraint of
@@ -3226,7 +3282,7 @@ class Opti:
             0.5 makes a guess of 10 vary from 5 to 15. Log-transformed variables are multiplied by
             a factor of up to exp(spread) instead.
         within_bounds : bool
-            If True, each element with a `lower_bound` and an `upper_bound` (as declared in
+            If True, each element with a `lower` and an `upper` (as declared in
             `opti.variable()`) takes its starts from all the way between them instead, uniformly in
             the solver's units (so for a log-transformed variable, in its logarithm), and the other
             elements are kept within a bound that they have. This searches the whole box, so the
@@ -3443,7 +3499,7 @@ class Opti:
 
     def _bounds_of_elements(self) -> tuple[_onp.ndarray, _onp.ndarray]:
         """
-        The lower and upper bound of each element of `opti.x` from the `lower_bound` and `upper_bound` of its variable, as
+        The lower and upper bound of each element of `opti.x` from the `lower` and `upper` of its variable, as
         the solver sees them (infinite where there is none), with the present values of the parameters.
         """
         n = self.nx
@@ -3662,7 +3718,7 @@ class Opti:
             * "changes": A list with one dictionary for each constraint that has to give, with
               the keys "constraint" (its description), "relative" (the change of the limit, as a
               fraction of the limit, or NaN if that is zero), and "absolute" (the change in the
-              units of the constraint or, for a `lower_bound` or `upper_bound`, of the variable).
+              units of the constraint or, for a `lower` or `upper`, of the variable).
               If these differ between the elements of a vector constraint, they are the largest.
 
         Examples
@@ -3862,7 +3918,7 @@ class Opti:
         * Constraints that repeat others, or that others imply: those with the same
           expression, up to a factor and an offset that are numbers, and limits that are
           numbers. Bounds of variables count, too, as in `x >= 0` for a variable with
-          `lower_bound=1`. It removes none of them.
+          `lower=1`. It removes none of them.
 
         * Equality constraints whose derivatives at the initial guess are combinations of
           those of the others, to machine precision. (Elsewhere, they may not be.)
@@ -4961,7 +5017,7 @@ class Opti:
         Examples
         --------
         >>> opti = Opti()
-        >>> position = opti.variable(init_guess=0, n_vars=100)
+        >>> position = opti.variable(init_guess=0, shape=100)
         >>> time = np.linspace(0, 1, 100)
         >>> velocity = opti.derivative_of(
         ...     position, with_respect_to=time, derivative_init_guess=1
@@ -5686,7 +5742,7 @@ class OptiSol:
         >>> import tempfile
         >>> folder = tempfile.mkdtemp()  # Or a folder of your own, such as "runs"
         >>> opti = asb.Opti()
-        >>> span = opti.variable(init_guess=10, lower_bound=1)
+        >>> span = opti.variable(init_guess=10, lower=1)
         >>> drag = span + 400 / span  # Profile drag grows with the span, induced drag shrinks
         >>> opti.minimize(drag)
         >>> sol = opti.solve()
@@ -5961,7 +6017,7 @@ class OptiSol:
 
     def _get_constraints_as_written(self) -> list[np.ndarray]:
         """
-        Return `_get_constraints()` in the units of the constraints as written (for a `lower_bound` or `upper_bound`, of
+        Return `_get_constraints()` in the units of the constraints as written (for a `lower` or `upper`, of
         the variable), without their `scale`.
         """
         constraints = self.problem.constraints
@@ -5986,7 +6042,7 @@ class OptiSol:
         The largest violation of a constraint at this point, and which constraint it is.
 
         A dictionary that prints as one line, with the keys "value" (in the units of the constraint as written: for a
-        `lower_bound` or `upper_bound`, of the variable), "scaled" (in the solver's units, divided by the constraint's
+        `lower` or `upper`, of the variable), "scaled" (in the solver's units, divided by the constraint's
         `scale`), and, as in `sensitivity_report()`, "constraint" (its `name`, or its code) and "location" (where it was
         declared), and "element" (its index in the constraint, if that is an array). "Largest" is in the solver's units,
         those of `solve(feasibility_tolerance=...)`. A NaN of a constraint counts as the largest violation. If all
@@ -6055,7 +6111,7 @@ class OptiSol:
         --------
         >>> from aerosandbox.library.mass_structural import mass_wing_spar
         >>> opti = asb.Opti()
-        >>> span = opti.variable(init_guess=30, lower_bound=1)
+        >>> span = opti.variable(init_guess=30, lower=1)
         >>> mass = mass_wing_spar(span=span, mass_supported=100)
         >>> opti.minimize(mass - 10 * span)  # A longer span is worth more here than the spar's mass
         >>> opti.subject_to(span <= 150)
@@ -7049,8 +7105,8 @@ class OptiSol:
         Returns
         -------
         None
-            Prints to the console, in the units of the constraint as written (for a `lower_bound`
-            or `upper_bound`, of the variable), without its `scale`; "worst" is in the solver's units, with it, as
+            Prints to the console, in the units of the constraint as written (for a `lower`
+            or `upper`, of the variable), without its `scale`; "worst" is in the solver's units, with it, as
             `sol.violation` has it.
         """
         for entry in self._infeasibilities(tol):

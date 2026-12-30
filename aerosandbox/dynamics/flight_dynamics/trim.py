@@ -101,7 +101,7 @@ class Trim(ImplicitAnalysis):
     `mass_props` may contain optimization variables too):
 
     >>> opti = asb.Opti()
-    >>> velocity = opti.variable(init_guess=15, lower_bound=8)
+    >>> velocity = opti.variable(init_guess=15, lower=8)
     >>> trim = asb.Trim(
     >>>     airplane=airplane,
     >>>     op_point=asb.OperatingPoint(velocity=velocity),
@@ -264,8 +264,8 @@ class Trim(ImplicitAnalysis):
                     name: self.opti.variable(
                         init_guess=init_guess,
                         scale=5,
-                        lower_bound=lower_bound[name],
-                        upper_bound=upper_bound[name],
+                        lower=lower_bound[name],
+                        upper=upper_bound[name],
                         name=name,
                     )
                     for name in unknowns

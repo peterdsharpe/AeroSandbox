@@ -20,32 +20,32 @@ def make_brachistochrone(cartesian: bool) -> asb.Opti:
     """
     N = 100
     opti = asb.Opti()
-    time_final = opti.variable(init_guess=5.0, lower_bound=0.01)
+    time_final = opti.variable(init_guess=5.0, lower=0.01)
     time = np.linspace(0, time_final, N)
     shared_kwargs = {
         "mass_props": asb.MassProperties(mass=1.0),
-        "x_e": opti.variable(init_guess=np.linspace(0, 10, N), lower_bound=0.0),
-        "z_e": opti.variable(init_guess=np.linspace(0, 5, N), lower_bound=0.0),
+        "x_e": opti.variable(init_guess=np.linspace(0, 10, N), lower=0.0),
+        "z_e": opti.variable(init_guess=np.linspace(0, 5, N), lower=0.0),
         "alpha_deg": 0.0,
     }
     if cartesian:
         dyn = asb.DynamicsPointMass2DCartesian(
             **shared_kwargs,
-            u_e=opti.variable(init_guess=1, n_vars=N, lower_bound=0.0),
-            w_e=opti.variable(init_guess=1, n_vars=N),
+            u_e=opti.variable(init_guess=1, shape=N, lower=0.0),
+            w_e=opti.variable(init_guess=1, shape=N),
         )
         opti.subject_to([dyn.u_e[0] == 0, dyn.w_e[0] == 0])
     else:
         dyn = asb.DynamicsPointMass2DSpeedGamma(
             **shared_kwargs,
-            speed=opti.variable(init_guess=1, n_vars=N),
-            gamma=opti.variable(init_guess=0, n_vars=N),
+            speed=opti.variable(init_guess=1, shape=N),
+            gamma=opti.variable(init_guess=0, shape=N),
         )
         opti.subject_to(dyn.speed[0] == 0)
     opti.subject_to(
         [dyn.x_e[0] == 0, dyn.x_e[-1] == 10, dyn.z_e[0] == 0, dyn.z_e[-1] == 5]
     )
-    normal_force = opti.variable(init_guess=1, n_vars=N, lower_bound=0.0)
+    normal_force = opti.variable(init_guess=1, shape=N, lower=0.0)
     dyn.add_gravity_force(g=9.81)
     dyn.add_force(Fz=-normal_force, axes="body")
     if cartesian:
@@ -102,7 +102,7 @@ def test_check_too_many_equations_for_some_variables():
     opti = asb.Opti()
     a = opti.variable(init_guess=1)
     b = opti.variable(init_guess=1)
-    c = opti.variable(init_guess=1, n_vars=5)
+    c = opti.variable(init_guess=1, shape=5)
     opti.subject_to([a + b == 3, a - b == 1, a * b == 2, c[0] == a, c[1:] >= b])
     opti.minimize(np.sum(c))
     ((kind, message),) = get_problems(opti)
@@ -139,7 +139,7 @@ def test_check_not_finite(function, init_guess, what):
     for in_objective in (True, False):
         opti = asb.Opti()
         unused = opti.variable(init_guess=1)  # Shifts the indices of the others.  # noqa: F841
-        fine = opti.variable(init_guess=1, n_vars=3)
+        fine = opti.variable(init_guess=1, shape=3)
         culprit = opti.variable(init_guess=np.array([1, init_guess, 1]))
         opti.subject_to(np.sum(fine) >= 1)
         if in_objective:
@@ -167,8 +167,8 @@ def test_check_not_finite(function, init_guess, what):
 
 def test_check_variables_without_effect():
     opti = asb.Opti()
-    x = opti.variable(init_guess=1, n_vars=4)  # Only the last element has no effect.
-    only_bounded = opti.variable(init_guess=1, n_vars=2, lower_bound=0)  # noqa: F841
+    x = opti.variable(init_guess=1, shape=4)  # Only the last element has no effect.
+    only_bounded = opti.variable(init_guess=1, shape=2, lower=0)  # noqa: F841
     set_directly = opti.variable(init_guess=1)
     opti.subject_to(set_directly == 3)
     opti.minimize(np.sum(x[:3] ** 2))
@@ -187,7 +187,7 @@ def test_bound_of_frozen_variable_by_other_variable():
     opti = asb.Opti()
     other = opti.variable(init_guess=5)
     frozen = opti.variable(
-        init_guess=3, log_transform=True, freeze=True, upper_bound=other
+        init_guess=3, log_transform=True, freeze=True, upper=other
     )
     opti.minimize(other**2)
     sol = opti.solve(verbose=False)
@@ -205,7 +205,7 @@ def test_check_ranks_scales():
     opti = asb.Opti()
     x = opti.variable(init_guess=1)
     y = opti.variable(
-        init_guess=0, lower_bound=-1
+        init_guess=0, lower=-1
     )  # Its scale is 1, but it has an effect of 1e-6.
     z = opti.variable(init_guess=1)
     w = opti.variable(init_guess=0)
@@ -257,8 +257,8 @@ def test_check_finds_nothing_in_good_problems():
     ### With all types of constraints, and with parameters
     opti = asb.Opti()
     p = opti.parameter(3)
-    x = opti.variable(init_guess=1, lower_bound=p)
-    y = opti.variable(init_guess=2, log_transform=True, upper_bound=p, n_vars=3)
+    x = opti.variable(init_guess=1, lower=p)
+    y = opti.variable(init_guess=2, log_transform=True, upper=p, shape=3)
     opti.subject_to([x * y[0] >= 1, y[1] == p / 2, asb.Opti.bounded(0, x, 2 * p)])
     opti.minimize(x + np.sum(1 / y))
     report = opti.check()
@@ -278,8 +278,8 @@ def make_with_parameters() -> asb.Opti:
     """With parameters, log-transformed variables, and constraints that an engine puts into another order."""
     opti = asb.Opti()
     p = opti.parameter(3)
-    x = opti.variable(init_guess=1, lower_bound=p)
-    y = opti.variable(init_guess=2, log_transform=True, upper_bound=p, n_vars=3)
+    x = opti.variable(init_guess=1, lower=p)
+    y = opti.variable(init_guess=2, log_transform=True, upper=p, shape=3)
     opti.subject_to([x * y[0] >= 1, y[1] == p / 2, np.stack([x * y, y**2], axis=-1) <= 20])
     opti.minimize(x + np.sum(1 / y))
     return opti
@@ -392,7 +392,7 @@ def test_check_lists_known_kinks_of_the_library_apart():
 def test_check_finds_repeated_and_implied_constraints():
     opti = asb.Opti()
     lift = opti.variable(init_guess=1)
-    weight = opti.variable(init_guess=2, lower_bound=1)
+    weight = opti.variable(init_guess=2, lower=1)
     other = opti.variable(init_guess=2)
     opti.subject_to(
         [
@@ -416,8 +416,8 @@ def test_check_finds_repeated_and_implied_constraints():
 
     ### Offsets outside a factor, and a variable with a scale, whose bound is a product, too
     opti = asb.Opti()
-    x = opti.variable(init_guess=2, lower_bound=1)
-    y = opti.variable(init_guess=5, scale=10, lower_bound=1)
+    x = opti.variable(init_guess=2, lower=1)
+    y = opti.variable(init_guess=5, scale=10, lower=1)
     z = opti.variable(init_guess=1)
     opti.subject_to([2 * x + 1 >= 3.5, y + 1 >= 5, z == 1.5, 2 * z + 3 == 6, 3 * (z + 1) == 7.5, -z + 1 == -0.5])
     opti.minimize(x + y + z**2)

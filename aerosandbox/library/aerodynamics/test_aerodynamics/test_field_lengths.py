@@ -178,7 +178,7 @@ def test_field_length_analysis_torenbeek_in_optimization():
         "n_engines": 2,
     }
     opti = asb.Opti()
-    thrust = opti.variable(init_guess=30000, lower_bound=1000)
+    thrust = opti.variable(init_guess=30000, lower=1000)
     results = field_length_analysis_torenbeek(thrust_at_liftoff=thrust, **kwargs)
     opti.subject_to(results["takeoff_total_distance"] < 1000)
     opti.minimize(thrust)
@@ -267,7 +267,7 @@ def test_balanced_field_length_from_decision_speed():
         "inertia_time": 4.5,
     }
     opti = asb.Opti()
-    V_1 = opti.variable(init_guess=50, lower_bound=0)
+    V_1 = opti.variable(init_guess=50, lower=0)
     results = field_length_analysis(
         V_engine_failure_balanced_field_length=V_1, **kwargs
     )

@@ -427,8 +427,8 @@ Every number in the airplane can be an [optimization variable](optimization-basi
 
 ```{python}
 opti = asb.Opti()
-span = opti.variable(init_guess=10, lower_bound=0)  # m
-root_chord = opti.variable(init_guess=1.5, lower_bound=0.2)  # m
+span = opti.variable(init_guess=10, lower=0)  # m
+root_chord = opti.variable(init_guess=1.5, lower=0.2)  # m
 
 new_wing = asb.Wing(
     symmetric=True,

@@ -39,7 +39,7 @@ table_powers = power_needed(table_airspeeds)  # W
 power_model = asb.InterpolatedModel(table_airspeeds, table_powers)
 
 opti = asb.Opti()
-airspeed = opti.variable(init_guess=15, lower_bound=6, upper_bound=30)
+airspeed = opti.variable(init_guess=15, lower=6, upper=30)
 opti.minimize(power_model(airspeed))
 sol = opti.solve(verbose=False)
 print(f"Airspeed with the least power: {sol(airspeed):.2f} m/s")
@@ -65,7 +65,7 @@ linear_model = asb.InterpolatedModel(
 )
 
 opti = asb.Opti()
-airspeed = opti.variable(init_guess=15, lower_bound=6, upper_bound=30)
+airspeed = opti.variable(init_guess=15, lower=6, upper=30)
 opti.minimize(linear_model(airspeed))
 try:
     sol = opti.solve(verbose=False)
@@ -111,7 +111,7 @@ for number_of_points in [5, 9, 17, 33]:
     model = asb.InterpolatedModel(airspeeds, power_needed(airspeeds))
 
     opti = asb.Opti()
-    airspeed = opti.variable(init_guess=15, lower_bound=6, upper_bound=30)
+    airspeed = opti.variable(init_guess=15, lower=6, upper=30)
     opti.minimize(model(airspeed))
     sol = opti.solve(verbose=False)
     print(f"{number_of_points:2} points: {sol(airspeed):.4f} m/s")
@@ -155,8 +155,8 @@ The calmest altitude is different at each latitude. You don't need a loop to fin
 opti = asb.Opti()
 altitude = opti.variable(
     init_guess=20e3 * np.ones(len(latitudes)),  # m, one for each latitude
-    lower_bound=15e3,  # Above the jet stream
-    upper_bound=45e3,  # Inside the table
+    lower=15e3,  # Above the jet stream
+    upper=45e3,  # Inside the table
 )
 wind = wind_model({"altitude": altitude, "latitude": latitudes})
 opti.minimize(np.sum(wind))

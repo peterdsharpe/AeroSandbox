@@ -234,9 +234,9 @@ microphone = microphones[3:4]
 
 def quietest(pitch_is_free: bool):
     opti = asb.Opti()
-    rpm = opti.variable(init_guess=4800, lower_bound=1000)
+    rpm = opti.variable(init_guess=4800, lower=1000)
     extra_pitch_deg = (
-        opti.variable(init_guess=0, lower_bound=-10, upper_bound=20)
+        opti.variable(init_guess=0, lower=-10, upper=20)
         if pitch_is_free
         else 0.0
     )

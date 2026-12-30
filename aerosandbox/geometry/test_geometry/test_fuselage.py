@@ -281,8 +281,8 @@ def test_frame_with_symbolic_normal():
         )
 
     opti = asb.Opti()
-    tilt = opti.variable(init_guess=30, lower_bound=1, upper_bound=80)
-    radius = opti.variable(init_guess=1, lower_bound=0.1)
+    tilt = opti.variable(init_guess=30, lower=1, upper=80)
+    radius = opti.variable(init_guess=1, lower=0.1)
     fuselage = make_cylinder(tilt, radius)
     opti.subject_to(fuselage.xsecs[1].xyz_c[2] == 1)
     opti.subject_to(fuselage.volume() == 2)

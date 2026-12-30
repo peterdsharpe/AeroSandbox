@@ -134,7 +134,7 @@ def test_optimization():
         return aero["CD"] * op_point.dynamic_pressure()
 
     opti = asb.Opti()
-    density = opti.variable(init_guess=1.0, lower_bound=0.1)
+    density = opti.variable(init_guess=1.0, lower=0.1)
     op_point = get_op_point(density)
     opti.minimize((op_point.total_pressure() - 101500) ** 2 / 1e6)
     sol = opti.solve(verbose=False)

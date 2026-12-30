@@ -33,7 +33,7 @@ def test_rosenbrock_in_a_circle():
 def test_rosenbrock_in_many_dimensions():
     """The minimum is a vector of ones. The limit keeps out a second, local one."""
     opti = asb.Opti()
-    x = opti.variable(init_guess=0.5, n_vars=10, lower_bound=0)
+    x = opti.variable(init_guess=0.5, shape=10, lower=0)
     opti.minimize(np.sum(100 * (x[1:] - x[:-1] ** 2) ** 2 + (1 - x[:-1]) ** 2))
     assert opti.solve(verbose=False)(x) == pytest.approx(1, abs=1e-4)
 
@@ -67,7 +67,7 @@ def test_vector_limited_by_one_number(options):
         return q * CL * area, weight, np.sum(q * area * (0.02 + CL**2 / 20))
 
     opti = asb.Opti()
-    chords = opti.variable(init_guess=np.ones(12), lower_bound=0.2)
+    chords = opti.variable(init_guess=np.ones(12), lower=0.2)
     CL = opti.variable(init_guess=np.full(3, 0.5))
     lift, weight, drag = lift_weight_drag(chords, CL)
     opti.subject_to(lift >= weight)
@@ -159,7 +159,7 @@ def test_hanging_chain():
 
     opti = asb.Opti()
     x = opti.variable(init_guess=np.linspace(-2, 2, N))
-    y = opti.variable(init_guess=1, n_vars=N)
+    y = opti.variable(init_guess=1, shape=N)
     lengths = np.sqrt(np.diff(x) ** 2 + np.diff(y) ** 2)
     energy = 0.5 * D * np.sum((lengths - 1 / N) ** 2) + 9.81 * m * np.sum(y)
     opti.minimize(energy)
@@ -182,8 +182,8 @@ def test_rocket_with_the_least_thrust():
     T = 100
     opti = asb.Opti()
     x = opti.variable(init_guess=np.linspace(0, 50, T))
-    v = opti.variable(init_guess=0.5, n_vars=T)
-    a = opti.variable(init_guess=0, n_vars=T)
+    v = opti.variable(init_guess=0.5, shape=T)
+    a = opti.variable(init_guess=0, shape=T)
     a_max = opti.variable(init_guess=0)
     opti.subject_to(
         [
@@ -212,8 +212,8 @@ def test_rocket_with_many_points():
     t = np.linspace(0, 100, n)
     altitude = opti.variable(init_guess=np.linspace(0, 1e3, n))
     speed = opti.derivative_of(altitude, t, derivative_init_guess=10)
-    mass = opti.variable(init_guess=np.linspace(500, 400, n), lower_bound=1)
-    thrust = opti.variable(init_guess=5e3, n_vars=n, lower_bound=0, scale=1e3)
+    mass = opti.variable(init_guess=np.linspace(500, 400, n), lower=1)
+    thrust = opti.variable(init_guess=5e3, shape=n, lower=0, scale=1e3)
     opti.constrain_derivative(-5e-4 * thrust, mass, t)
     opti.constrain_derivative((thrust - 0.01 * speed**2) / mass - 9.81, speed, t)
     opti.subject_to(
@@ -237,11 +237,11 @@ def test_racecar():
     """
     N = 50
     opti = asb.Opti()
-    t_final = opti.variable(init_guess=1, lower_bound=0)
+    t_final = opti.variable(init_guess=1, lower=0)
     t = np.linspace(0, t_final, N)
     x = opti.variable(init_guess=np.linspace(0, 1, N))
     v = opti.derivative_of(x, t, derivative_init_guess=1, method="cubic")
-    u = opti.variable(init_guess=np.ones(N), lower_bound=0, upper_bound=1)
+    u = opti.variable(init_guess=np.ones(N), lower=0, upper=1)
     opti.constrain_derivative(u - v, variable=v, with_respect_to=t, method="cubic")
     speed_limit = 1 - np.sin(2 * np.pi * x) / 2
     opti.subject_to([v <= speed_limit, x[0] == 0, v[0] == 0, x[-1] == 1])
@@ -265,8 +265,8 @@ def test_racecar_through_an_adaptive_integrator():
     """
     n = 10
     opti = asb.Opti()
-    t_final = opti.variable(init_guess=2, lower_bound=1e-2)
-    coefficients = opti.variable(init_guess=np.ones(n), lower_bound=0, upper_bound=1)
+    t_final = opti.variable(init_guess=2, lower=1e-2)
+    coefficients = opti.variable(init_guess=np.ones(n), lower=0, upper=1)
 
     def derivative(t, state):
         s = t / t_final
@@ -290,7 +290,7 @@ def test_optimal_control_through_an_adaptive_integrator():
     sqrt(6).
     """
     opti = asb.Opti()
-    T = opti.variable(init_guess=1, lower_bound=0.1)
+    T = opti.variable(init_guess=1, lower=0.1)
     ends = opti.variable(init_guess=np.array([1, -2]))
 
     def derivative(t, state):

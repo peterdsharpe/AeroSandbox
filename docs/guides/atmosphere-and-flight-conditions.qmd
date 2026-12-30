@@ -150,7 +150,7 @@ heights = np.linspace(0, 12000, 121)  # m
 layers = asb.Atmosphere(heights)
 
 opti = asb.Opti()  # The true airspeed for 280 knots indicated, at each altitude
-speeds = opti.variable(init_guess=200, n_vars=121)
+speeds = opti.variable(init_guess=200, shape=121)
 points = asb.OperatingPoint(layers, velocity=speeds)
 opti.subject_to(points.indicated_airspeed() == 280 * u.knot)
 speeds = opti.solve(verbose=False)(speeds)

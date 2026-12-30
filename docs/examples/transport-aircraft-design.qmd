@@ -162,9 +162,9 @@ The unknowns that are always positive are log-transformed, so that no formula ev
 ```{python}
 takeoff_mass = opti.variable(init_guess=300e3, log_transform=True)  # kg
 span = opti.variable(init_guess=60, log_transform=True)  # m
-kink_chord = opti.variable(init_guess=9, log_transform=True, upper_bound=20)  # m
+kink_chord = opti.variable(init_guess=9, log_transform=True, upper=20)  # m
 fuel_volume = opti.variable(init_guess=200, log_transform=True)  # m³
-alpha = opti.variable(init_guess=3, lower_bound=-5, upper_bound=10)  # deg
+alpha = opti.variable(init_guess=3, lower=-5, upper=10)  # deg
 lift_to_drag = opti.variable(init_guess=18, log_transform=True)
 ```
 

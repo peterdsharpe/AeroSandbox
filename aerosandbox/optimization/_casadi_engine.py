@@ -1297,7 +1297,7 @@ class _SimpleBounds:
     """
     The elements of `opti.g` that are a positive multiple `a` of one element of the variables, `lower <= a x <= upper` with
     limits that are numbers, and not an equality: IPOPT gets them as `lower / a <= x <= upper / a`, its bounds of `x`. (So they
-    hold within one rounding; with `a = 1`, as for `variable(lower_bound=)`, also of a log-transformed variable, exactly.)
+    hold within one rounding; with `a = 1`, as for `variable(lower=)`, also of a log-transformed variable, exactly.)
     Several bounds of one element give the tightest. If they meet or cross, the element's constraints stay rows of `g`.
     """
 

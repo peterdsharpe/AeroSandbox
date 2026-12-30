@@ -494,7 +494,7 @@ def test_aerodynamic_center_with_symbolic_geometry():
     a numeric branch, which raised 'Can only determine truth value of a numeric
     MX' for symbolic spans)."""
     opti = asb.Opti()
-    half_span = opti.variable(init_guess=3, lower_bound=1)
+    half_span = opti.variable(init_guess=3, lower=1)
     wing = asb.Wing(
         xsecs=[
             asb.WingXSec(
@@ -787,7 +787,7 @@ def test_symbolic_section_that_can_have_a_span_is_not_a_step(analysis, kwargs):
     no span at an initial guess of 4 m, but the solution is at 8 m, and must contain its lift.
     """
     opti = asb.Opti()
-    semispan = opti.variable(init_guess=4, lower_bound=1, upper_bound=12)
+    semispan = opti.variable(init_guess=4, lower=1, upper=12)
     wing = make_simple_wing(
         ([0, 0, 0], 1), ([0, np.minimum(semispan, 5), 0], 1), ([0, semispan, 0], 0.4)
     )
@@ -1082,7 +1082,7 @@ def test_lift_of_a_tapered_wing_with_changing_airfoils():
     opti = asb.Opti()
     root = asb.KulfanAirfoil("naca0012")
     root.upper_weights = opti.variable(
-        root.upper_weights, lower_bound=0, upper_bound=0.3
+        root.upper_weights, lower=0, upper=0.3
     )
     other = Wing(
         symmetric=True,
@@ -1328,8 +1328,8 @@ def test_folds_beside_a_sharp_kink():
     ### Decided at the initial guess of an optimization
     opti = asb.Opti()
     with pytest.raises(ValueError, match="section 1 "):
-        winglet(opti.variable(init_guess=0.02, lower_bound=0.01)).volume()
-    winglet(opti.variable(init_guess=0.2, lower_bound=0.01)).volume()
+        winglet(opti.variable(init_guess=0.02, lower=0.01)).volume()
+    winglet(opti.variable(init_guess=0.2, lower=0.01)).volume()
 
     from pathlib import Path
 
@@ -1520,7 +1520,7 @@ def test_frames_of_numbers_are_those_of_an_opti_at_its_solution():
     """The frames of a wing of numbers (`_frames_of_numbers()`) are those of the same wing of unknowns of an `Opti`, at
     its solution: chords, twists and a dihedral, of a wing whose root is cut."""
     opti = asb.Opti()
-    chords = opti.variable(init_guess=[1, 0.7, 0.4], lower_bound=0.1)
+    chords = opti.variable(init_guess=[1, 0.7, 0.4], lower=0.1)
     twists = opti.variable(init_guess=[2, 0, -2])
     tip = opti.variable(init_guess=0.3)
 

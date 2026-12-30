@@ -276,8 +276,8 @@ def test_turbofan_performance_in_optimization():
         return 2 * engine["fuel_flow"] / op_point.velocity, throttle
 
     opti = asb.Opti()
-    altitude = opti.variable(init_guess=8000, lower_bound=0, upper_bound=14000)
-    mach = opti.variable(init_guess=0.6, lower_bound=0.3, upper_bound=0.9)
+    altitude = opti.variable(init_guess=8000, lower=0, upper=14000)
+    mach = opti.variable(init_guess=0.6, lower=0.3, upper=0.9)
     fuel, throttle = fuel_per_distance(altitude, mach, asb.numpy)
     opti.subject_to(throttle < 0.95)
     opti.minimize(fuel * 1e3)

@@ -160,8 +160,8 @@ from aerosandbox.structures import CantileverBeam
 
 opti = asb.Opti()
 y = np.linspace(0, 5, 30)  # m, from the root to the tip
-cap = opti.variable(init_guess=5e-3 * np.ones(30), lower_bound=0.5e-3, upper_bound=0.04)
-web = opti.variable(init_guess=1e-3 * np.ones(30), lower_bound=0.5e-3)  # m
+cap = opti.variable(init_guess=5e-3 * np.ones(30), lower=0.5e-3, upper=0.04)
+web = opti.variable(init_guess=1e-3 * np.ones(30), lower=0.5e-3)  # m
 section = BoxSection(0.080, 0.110, cap, web, cap_material=caps, web_material=webs)
 
 cases = {}

@@ -70,7 +70,7 @@ By default, the fit makes the sum of the squared errors as small as possible. So
 def best_glide(polar):
     """The best lift-to-drag ratio in the range of the data."""
     opti = asb.Opti()
-    CL = opti.variable(init_guess=0.5, lower_bound=0.15, upper_bound=1.1)
+    CL = opti.variable(init_guess=0.5, lower=0.15, upper=1.1)
     opti.maximize(CL / polar(CL))
     return opti.solve(verbose=False)(CL / polar(CL))
 

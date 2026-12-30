@@ -102,7 +102,7 @@ For example, this finds the best glide of the trimmed airplane. The speed is a v
 
 ```{python}
 opti = asb.Opti()
-speed = opti.variable(init_guess=35, lower_bound=25)  # m/s
+speed = opti.variable(init_guess=35, lower=25)  # m/s
 glide = asb.Trim(
     airplane=airplane,
     op_point=asb.OperatingPoint(velocity=speed),

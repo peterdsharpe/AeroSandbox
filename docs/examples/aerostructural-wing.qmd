@@ -397,7 +397,7 @@ wing = asb.Wing(symmetric=True, xsecs=[
 
 opti = asb.Opti()
 alpha = opti.variable(init_guess=5)  # deg
-wall = opti.variable(init_guess=1e-3 * np.ones(9), lower_bound=0.5e-3)  # m
+wall = opti.variable(init_guess=1e-3 * np.ones(9), lower=0.5e-3)  # m
 spar = TubeSection(
     diameter=0.09 * chord,
     wall_thickness=wall,

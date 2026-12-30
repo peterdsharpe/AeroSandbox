@@ -189,10 +189,10 @@ def test_motor_propeller_battery_in_opti():
 
     opti = asb.Opti()
     diameter = opti.variable(
-        init_guess=10 * u.inch, lower_bound=5 * u.inch, upper_bound=12 * u.inch
+        init_guess=10 * u.inch, lower=5 * u.inch, upper=12 * u.inch
     )
-    pitch = opti.variable(init_guess=6 * u.inch, lower_bound=2 * u.inch)
-    throttle = opti.variable(init_guess=0.5, lower_bound=0, upper_bound=1)
+    pitch = opti.variable(init_guess=6 * u.inch, lower=2 * u.inch)
+    throttle = opti.variable(init_guess=0.5, lower=0, upper=1)
     propeller = asb.Propeller.from_diameter_and_pitch(
         diameter, pitch, airfoil=SimpleAirfoil("naca4412")
     )

@@ -105,8 +105,8 @@ def test_optimization_of_taper_and_angle_of_attack():
     """
     span, area, CD0 = 8, 8, 0.01
     opti = asb.Opti()
-    alpha = opti.variable(init_guess=0, lower_bound=-30, upper_bound=30)
-    taper = opti.variable(init_guess=0.7, lower_bound=0.01, upper_bound=1)
+    alpha = opti.variable(init_guess=0, lower=-30, upper=30)
+    taper = opti.variable(init_guess=0.7, lower=0.01, upper=1)
     root_chord = 2 * area / span / (1 + taper)
     xsecs = [
         asb.WingXSec([-chord / 4, y, 0], chord, airfoil=asb.Airfoil("naca0012"))
@@ -880,7 +880,7 @@ def test_height_above_ground_as_a_variable():
     )
     free = asb.VortexLatticeMethod(**options).run()
     opti = asb.Opti()
-    height = opti.variable(init_guess=1, lower_bound=0.05)
+    height = opti.variable(init_guess=1, lower=0.05)
     aero = asb.VortexLatticeMethod(
         ground_effect=True, ground_effect_height=-height, **options
     ).run()
