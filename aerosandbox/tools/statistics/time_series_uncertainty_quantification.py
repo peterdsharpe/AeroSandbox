@@ -1,5 +1,5 @@
 import warnings
-from typing import Iterable
+from typing import Iterable, overload
 
 from tqdm import tqdm
 
@@ -85,6 +85,46 @@ def estimate_noise_standard_deviation(
     # sample_stdev = signal.convolve(data, coefficients[::-1], 'valid')
     sample_stdev = signal.oaconvolve(data, coefficients[::-1], "valid")
     return np.mean(sample_stdev**2) ** 0.5
+
+
+@overload
+def bootstrap_fits(
+    x: np.ndarray,
+    y: np.ndarray,
+    x_noise_stdev: None | float = ...,
+    y_noise_stdev: None | float = ...,
+    n_bootstraps: int = ...,
+    fit_points: int | Iterable[float] = ...,
+    spline_degree: _SplineDegree = ...,
+    normalize: bool | None = ...,
+) -> tuple[np.ndarray, np.ndarray]: ...
+
+
+@overload
+def bootstrap_fits(
+    x: np.ndarray,
+    y: np.ndarray,
+    x_noise_stdev: None | float,
+    y_noise_stdev: None | float,
+    n_bootstraps: int,
+    fit_points: None,
+    spline_degree: _SplineDegree = ...,
+    normalize: bool | None = ...,
+) -> list[Spline]: ...
+
+
+@overload
+def bootstrap_fits(
+    x: np.ndarray,
+    y: np.ndarray,
+    x_noise_stdev: None | float = ...,
+    y_noise_stdev: None | float = ...,
+    n_bootstraps: int = ...,
+    *,
+    fit_points: None,
+    spline_degree: _SplineDegree = ...,
+    normalize: bool | None = ...,
+) -> list[Spline]: ...
 
 
 def bootstrap_fits(

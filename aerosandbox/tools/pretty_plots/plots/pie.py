@@ -69,26 +69,28 @@ def pie(
     )
 
     if sort_by is None:
-        sort_by = np.arange(n_wedges)
+        sort_key = np.arange(n_wedges)
     elif isinstance(sort_by, str):
         if sort_by == "values":
-            sort_by = values
+            sort_key = values
         elif sort_by == "names":
-            sort_by = names
+            sort_key = names
         elif sort_by == "colors":
-            sort_by = colors  # this might not make sense, depending on
+            sort_key = colors  # this might not make sense, depending on
         else:
             raise sort_by_error
+    else:
+        sort_key = sort_by
 
-    order = np.argsort(sort_by)
-    names = np.array(names)[order]
+    order = np.argsort(sort_key)
+    names = [names[i] for i in order]
     values = np.array(values)[order]
 
     if colors is None:
         # Set default colors
         colors = sns.color_palette("husl", n_colors=n_wedges)
     else:
-        colors = np.array(colors)[order]
+        colors = [colors[i] for i in order]
 
     ### Compute percentages
     values = np.array(values).astype(float)

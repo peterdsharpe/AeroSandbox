@@ -63,7 +63,7 @@ def get_caller_source_location(
         (/path/to/my_file.py, 5, "if_you_can_see_this_it_works = my_func()\n")
     """
     ### Go up `stacklevel` frames from the current one to get to the caller frame.
-    frame = inspect.currentframe()
+    frame = sys._getframe()
     for _ in range(stacklevel):
         if frame.f_back is None:
             if truncate_stacklevel:

@@ -7,7 +7,7 @@ from typing import Literal
 
 
 def qp(
-    *args: tuple[np.ndarray | list],
+    *args: np.ndarray | list,
     backend: Literal["plotly"] = "plotly",
     show=True,
     plotly_renderer: str | None = "browser",
@@ -21,7 +21,7 @@ def qp(
 
     Parameters
     ----------
-    *args : tuple[np.ndarray | list]
+    *args : np.ndarray | list
         The arguments that you want to plot. You can provide 1, 2, or 3 arrays, all of which
         should be 1D and of the same length.
     backend

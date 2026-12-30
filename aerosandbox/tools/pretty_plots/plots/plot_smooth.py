@@ -1,7 +1,7 @@
 import matplotlib.pyplot as plt
 import aerosandbox.numpy as np
 from scipy import interpolate
-from typing import Literal
+from typing import Any, Literal
 
 
 def plot_smooth(
@@ -187,7 +187,7 @@ def plot_smooth(
 
     ### Plot
 
-    scatter_kwargs = {
+    scatter_kwargs: dict[str, Any] = {
         **kwargs,
         "linewidth": 0,
     }
@@ -199,7 +199,7 @@ def plot_smooth(
     if color is None:
         color = line.get_color()
 
-    line_kwargs = {
+    line_kwargs: dict[str, Any] = {
         "color": color,
         "label": label,
         **kwargs,

@@ -293,10 +293,8 @@ def labelLines(
         xvals = [num2date(x).replace(tzinfo=ax.xaxis.get_units()) for x in xvals]
 
     txts = []
-    try:
+    if isinstance(yoffsets, (int, float, np.number)):  # The same for all lines
         yoffsets = [float(yoffsets)] * len(all_lines)
-    except TypeError:
-        pass
     for line, x, yoffset, label in zip(labLines, xvals, yoffsets, labels):
         txts.append(
             labelLine(

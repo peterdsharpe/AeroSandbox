@@ -1,5 +1,8 @@
 import matplotlib.pyplot as plt
 from matplotlib import ticker as mt
+from matplotlib.axis import Axis
+from mpl_toolkits.mplot3d import axis3d
+from typing import Any, cast
 from aerosandbox.tools.pretty_plots.labellines import labelLines
 import aerosandbox.numpy as np
 from aerosandbox.tools.pretty_plots.threedim import ax_is_3d
@@ -163,8 +166,12 @@ def show_plot(
                         ax.grid(True, "major", axis="y", linewidth=1.6)
                         ax.grid(True, "minor", axis="y", linewidth=0.7)
                 else:
-                    for i_ax in [ax.xaxis, ax.yaxis, ax.zaxis]:
-                        i_ax._axinfo["grid"].update(
+                    # Matplotlib's stubs type the x- and y-axes of all Axes as 2D ones
+                    axes_3d = cast(list[axis3d.Axis], [ax.xaxis, ax.yaxis, ax.zaxis])
+                    for i_ax in axes_3d:
+                        # ty infers the values of this untyped dict from its first ones
+                        grid_info = cast(dict[str, Any], i_ax._axinfo["grid"])
+                        grid_info.update(
                             dict(
                                 linewidth=0.7,
                             )
@@ -173,11 +180,11 @@ def show_plot(
 
     if set_ticks:
         for ax in axes:
-            individual_axes_and_limits = {
+            individual_axes_and_limits: dict[Axis, tuple[float, float]] = {
                 ax.xaxis: ax.get_xlim(),
                 ax.yaxis: ax.get_ylim(),
             }
-            if hasattr(ax, "zaxis"):
+            if ax_is_3d(ax):
                 individual_axes_and_limits[ax.zaxis] = ax.get_zlim()
 
             for i_ax, lims in individual_axes_and_limits.items():
@@ -271,7 +278,9 @@ def show_plot(
                             """
 
                             def __call__(self):
-                                majorlocs = self.axis.get_majorticklocs()
+                                # `set_minor_locator()` below sets it on an Axis
+                                axis = cast(Axis, self.axis)
+                                majorlocs = axis.get_majorticklocs()
                                 try:
                                     majorstep = majorlocs[1] - majorlocs[0]
                                 except IndexError:
@@ -297,7 +306,7 @@ def show_plot(
 
                                 minorstep = majorstep / ndivs
 
-                                vmin, vmax = self.axis.get_view_interval()
+                                vmin, vmax = axis.get_view_interval()
                                 if vmin > vmax:
                                     vmin, vmax = vmax, vmin
 
@@ -312,7 +321,7 @@ def show_plot(
                         min_fmt = mt.NullFormatter()
 
                     elif ratio < 10**1.5:
-                        maj_loc = mt.LogLocator(subs=np.arange(1, 10))
+                        maj_loc = mt.LogLocator(subs=range(1, 10))
                         # if i_ax.axis_name == "x":
                         #     default = r"$^{^|}$"
                         # elif i_ax.axis_name == "y":
@@ -322,23 +331,23 @@ def show_plot(
 
                         maj_fmt = mt.FuncFormatter(partial(linlogfmt, ticks=[1, 2, 5]))
                         min_loc = mt.LogLocator(
-                            numticks=999, subs=np.arange(10, 100) / 10
+                            numticks=999, subs=(np.arange(10, 100) / 10).tolist()
                         )
                         min_fmt = mt.NullFormatter()
                     elif ratio < 10**2.5:
                         maj_loc = mt.LogLocator()
                         maj_fmt = mt.FuncFormatter(partial(logfmt, ticks=[1]))
-                        min_loc = mt.LogLocator(numticks=999, subs=np.arange(1, 10))
+                        min_loc = mt.LogLocator(numticks=999, subs=range(1, 10))
                         min_fmt = mt.FuncFormatter(partial(logfmt, ticks=[2, 5]))
                     elif ratio < 10**8:
                         maj_loc = mt.LogLocator()
                         maj_fmt = mt.FuncFormatter(partial(logfmt, ticks=[1]))
-                        min_loc = mt.LogLocator(numticks=999, subs=np.arange(1, 10))
+                        min_loc = mt.LogLocator(numticks=999, subs=range(1, 10))
                         min_fmt = mt.FuncFormatter(partial(logfmt, ticks=[1]))
                     elif ratio < 10**16:
                         maj_loc = mt.LogLocator()
                         maj_fmt = mt.LogFormatterSciNotation()
-                        min_loc = mt.LogLocator(numticks=999, subs=np.arange(1, 10))
+                        min_loc = mt.LogLocator(numticks=999, subs=range(1, 10))
                         min_fmt = mt.NullFormatter()
                     else:
                         pass
@@ -534,9 +543,9 @@ def equal() -> None:
     else:
         ax.set_box_aspect((1, 1, 1))
 
-        xlim = ax.get_xlim3d()
-        ylim = ax.get_ylim3d()
-        zlim = ax.get_zlim3d()
+        xlim = ax.get_xlim()
+        ylim = ax.get_ylim()
+        zlim = ax.get_zlim()
 
         x_range = abs(xlim[1] - xlim[0])
         x_middle = np.mean(xlim)
