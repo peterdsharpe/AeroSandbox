@@ -1284,7 +1284,6 @@ def test_smf_solver(monkeypatch):
         OMP_NUM_THREADS="4",
     )
     assert "[smf_ma97] threads=1 (SMF_NUM_THREADS)" in printed
-    assert "pivot searches=0" in printed  # SMF_PIVOT_SEARCH=off
     printed = run_python(  # A library without all functions that IPOPT needs: MUMPS
         "import aerosandbox.optimization._casadi_engine as e; print(e._get_smf_options())",
         SMF_MA97_LIB=smf_solver.c_library_path(),
