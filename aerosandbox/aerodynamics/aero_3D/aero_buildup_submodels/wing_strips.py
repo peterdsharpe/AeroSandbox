@@ -461,7 +461,29 @@ class WingStrips:
         # From the values, as in every library (a root on the plane whose y is a tensor or a variable is on it, too)
         root_gaps = [_root_gap_weight(p) if w.symmetric else 0.0 for w, p in zip(wings, wing_properties)]
         rooted_off = [w.symmetric and not _is_zero_here(g) for w, g in zip(wings, root_gaps)]
-        chains_possible = any(rooted_off) and sum(1 for w in wings if w.symmetric) >= 2
+        # Symmetric wings whose roots both lie on the plane and whose tips meet (a diamond drawn as two Wings): with their
+        # mirror images, a closed loop, which chains tip to tip from the first (below). Which pairs may meet is decided from
+        # the values, held: where `_touching`'s weight of j's tip on i's tip can be above 0 (within 2% of j's tip chord in
+        # the y-z plane, and 1.1 times the mean of both tip chords along x). Without them, each was a group of its own, and
+        # their coupling's loop gain passed 1 (multi32): a pole, CD 4.2 at a height of 0.28 of the chord.
+        def tips_may_meet(a, b, c_a, c_b):
+            if np.library_of(a) is not None:  # (Without values, `jax.jit()`: no such chain, as before)
+                return False
+            d = onp.asarray(b, dtype=float) - onp.asarray(a, dtype=float)
+            c_a, c_b = float(c_a), float(c_b)
+            return bool(d[1] ** 2 + d[2] ** 2 < 4 * (0.01 * c_b) ** 2 and d[0] ** 2 < 1.21 * (0.5 * (c_a + c_b)) ** 2)
+
+        tips_meet = [
+            (i, j)
+            for i in range(n)
+            for j in range(i + 1, n)
+            if wings[i].symmetric and wings[j].symmetric and not (rooted_off[i] or rooted_off[j]) and hold(
+                tips_may_meet, wing_properties[i]["quarter_chords"][-1], wing_properties[j]["quarter_chords"][-1],
+                wing_properties[i]["chords"][-1], wing_properties[j]["chords"][-1],
+                message="whether the tips of two symmetric wings, both rooted on the plane of symmetry, may meet",
+            )
+        ]
+        chains_possible = (any(rooted_off) or bool(tips_meet)) and sum(1 for w in wings if w.symmetric) >= 2
         if sum(one_sided) < 2 and not chains_possible:
             return None
         # Whether an end of each lies on an end of the other (`trefftz_wake._touching`; the ends of the quarter-chord line
@@ -600,6 +622,17 @@ class WingStrips:
                 end_j = pj["quarter_chords"][-1]
                 found.append((i, j, gap * _touching(pj["quarter_chords"][0], c, panels[i], at_its_ends="tips"), False, folds[0]))
                 found.append((i, j, _touching(end_j, pj["chords"][-1], panels[i], at_its_ends="tips"), True, folds[1]))
+        for i, j in tips_meet:  # j's tip on i's tip, both roots on the plane: the loop closes at both roots
+            from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import _junction_fold
+
+            qc_i, pj = wing_properties[i]["quarter_chords"], wing_properties[j]
+            touch = _touching(pj["quarter_chords"][-1], pj["chords"][-1], panels[i], at_its_ends="tips")
+            # Not where the roots meet too, by the same weight: there both lie on each other along their span (a biplane of
+            # no gap: one plate, by the stacked rule), and the loop, folded back onto itself, has no wing of all (NaN)
+            on_root = _touching(pj["quarter_chords"][0], pj["chords"][0], panels[i], at_its_ends="roots")
+            if not _is_zero_here(on_root):
+                touch = touch * (1 - on_root)
+            found.append((i, j, touch, True, _junction_fold(qc_i[-2], qc_i[-1], pj["quarter_chords"][-2])))
         # A link that is partial here is a state of its own (`pair_states`), at 0 and at 1: with its weight w in the
         # equations, the 3D factor of the chained wing was own + w (of all - own), a blend of a factor, not of results, and
         # a winglet moved off the tip had CD 0.59 times the band's ends beyond them, Cn 0.52 times (offtip30). Without
@@ -648,8 +681,9 @@ class WingStrips:
             chains.append((i, j, w, reverse))
             # The spacing of j's panels is that of a section after a fold (as the split panels of the wing of all have it,
             # whatever the fold), by w. The plain panels of the wing of all, across the junction, are those of
-            # `trefftz_wake._joined_plain`.
-            chained[j] = chained[j] + w
+            # `trefftz_wake._joined_plain`. (Tip to tip, j's root is the end of the wing of all only as far as it has a gap
+            # at the plane: on the plane it is a root, spaced as one, and the loop closes there, `trefftz_wake._Wake`.)
+            chained[j] = chained[j] + (w * (0.0 if _is_zero_here(root_gaps[j]) else root_gaps[j]) if reverse else w)
             links.append((i, j, w, reverse, fold))
         self._add_chains(links, wing_properties, total, count_loss, mixed, entries)
         # The states (`_states`): of each pair, off or each way on; of several pairs, every combination

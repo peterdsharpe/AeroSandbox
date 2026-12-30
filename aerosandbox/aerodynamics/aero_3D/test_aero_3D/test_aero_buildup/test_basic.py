@@ -2289,7 +2289,8 @@ def test_wing_that_folds_back_over_itself_drawn_as_one_wing(points):
     drag of -3e8 at a box height of 0.1017, and NaN in the diamond (stackB28). Each is compared with the same geometry
     drawn as one wing per part, which is within 1.5% of a converged vortex lattice (48 x 16 per section). The one-wing
     drawing is still up to 10% short of both at these heights (stackB28's design.md), a fault of its own: this test is
-    about the poles.
+    about the poles. (The diamond's two parts now chain tip to tip, a closed loop, and equal the one wing:
+    `test_diamond_of_two_wings_is_the_diamond_of_one`.)
     """
     op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
     af = asb.Airfoil("naca0010")
@@ -2302,6 +2303,28 @@ def test_wing_that_folds_back_over_itself_drawn_as_one_wing(points):
     assert all(np.isfinite(one[k]) for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn"))
     assert one["CL"] == pytest.approx(parts["CL"], rel=0.12)
     assert 0.01 < one["CD"] < 0.03
+
+
+@pytest.mark.parametrize("h", [0.26, 0.2813, 0.2814, 0.4, 1.0])
+def test_diamond_of_two_wings_is_the_diamond_of_one(h):
+    """
+    A diamond (chord 1, half span 4, height h) drawn as two symmetric wings, both with their roots on the plane of
+    symmetry and their tips meeting. With their mirror images, they are a closed loop. Each was a group of its own, and
+    their mutual feedback's loop gain passed 1 at h = 0.2814: a pole, with CD 4.2 and Cn flipping sign (multi32). Chained
+    tip to tip, with both roots kept on the plane (no tip at the second's root), they are the diamond drawn as one wing.
+    """
+    op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
+    af = asb.Airfoil("naca0010")
+    points = [[0, 0, 0], [0, 4, h / 2], [0, 0, h]]
+
+    def run(parts):
+        wings = [asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=q, chord=1, airfoil=af) for q in part]) for part in parts]
+        return asb.AeroBuildup(asb.Airplane(wings=wings, xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8), op_point).run()
+
+    one, parts = run([points]), run(list(zip(points[:-1], points[1:])))
+    assert 0.01 < parts["CD"] < 0.03
+    for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert parts[k] == pytest.approx(one[k], rel=1e-9, abs=1e-12)
 
 
 def test_dihedral_in_optimization():

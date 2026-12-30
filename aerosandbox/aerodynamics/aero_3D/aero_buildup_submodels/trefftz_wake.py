@@ -2915,8 +2915,13 @@ class _Wake:
                     tip_b, last_b = (k_b, k_b - 1) if side == 0 else (2 * k_b + 1, 2 * k_b - 1)
                     a.sheet_b = moved(a.sheet_b, tip, w * (b.middles[last_b] - a.vertices[tip]))
                     b.sheet_b = moved(b.sheet_b, tip_b, w * (a.middles[last] - b.vertices[tip_b]))
+                    # (As far as j's root has a gap at the plane (`_has_gap`). On the plane, it goes on into its mirror
+                    # image across its bridge, and the wing of all with its mirror image is a closed loop, as a diamond
+                    # drawn as one Wing, whose last cross-section on the plane has no tip either: `closed` in `_WingPanels`)
                     root = 0 if side == 0 else k_b + 1
-                    b.sheet_b = moved(b.sheet_b, root, w * (b.vertices[root] - b.middles[2 * k_b]))
+                    open_root = _has_gap(b.root_gap, b.root_chord)
+                    if not _is_zero_here(open_root):
+                        b.sheet_b = moved(b.sheet_b, root, w * open_root * (b.vertices[root] - b.middles[2 * k_b]))
         # A root that is an end by the cover of its gap (`_gap_cover`) sheds its vortex there: its sheet runs from the
         # first panel's middle to the root, not on across the gap to the bridge's middle, by the cover (as a chain's
         # root that is a tip, above), where no chain has moved it already
@@ -2971,12 +2976,13 @@ class _Wake:
             if not reverse:
                 # The root of a chain (`WingStrips._pair_halves`) joins the other wing also where both are alone together
                 pn.bridge_share_alone = pn.bridge_share_alone + w * (pn.bridge_share - pn.bridge_share_alone)
-            else:  # Its root is the tip of the wing of both, which has no bridge there
-                pn.bridge_share, pn.bridge_share_alone = pn.bridge_share * (1 - w), pn.bridge_share_alone * (1 - w)
+            else:  # Its root is the tip of the wing of both, which has no bridge there (as far as it has a gap, above)
+                open_root = w * _has_gap(pn.root_gap, pn.root_chord)
+                pn.bridge_share, pn.bridge_share_alone = pn.bridge_share * (1 - open_root), pn.bridge_share_alone * (1 - open_root)
         n_panels = sum(pn.n for pn in panels)
         # (The bridges between halves count by their weights, as a symmetric wing's bridge counts 1.)
         # (So do the bridges at the roots of chains, by 1 - w: the wing of both has one bridge.)
-        dead = [sum(w for _, j, w, _ in chain_list if j == m) for m in range(len(panels))]
+        dead = [sum(w * (_has_gap(panels[j].root_gap, panels[j].root_chord) if r else 1.0) for _, j, w, r in chain_list if j == m) for m in range(len(panels))]
         mean_width = sum(np.sum(pn.width) for pn in panels) / sum(
             pn.n_real + sum(w for w, _ in pn.junction_bridges) - c for pn, c in zip(panels, dead)
         )
@@ -3477,6 +3483,12 @@ class _Wake:
                     mirror_y = np.concatenate([side_of[m] * onp.ones(len(strips_list[m]["side"])) if m in side_of else onp.ones(len(strips_list[m]["side"])) for m in members])
                     flip = onp.concatenate([onp.full(len(strips_list[m]["side"]), -1.0 if m in flipped else 1.0) for m in members])
                     mean_y, mean_z = np.sum(on_right * span * n_y * mirror_y * flip), np.sum(on_right * span * n_z * flip)
+                    if wings[chain[0]].symmetric:
+                        # A chain of symmetric wings: along its first member's root normal, the uniform flow of the wing of
+                        # all (`chain_mode`). The mean normal of a loop that folds back over itself (two Wings tip to tip,
+                        # both rooted on the plane) is 0 where its parts are parallel: a biplane of gap below 2% of the
+                        # chord, whose tips meet, gave 0 / 0
+                        mean_y, mean_z = _root_normal(wings[chain[0]], strips_list[chain[0]])
                     size = (mean_y**2 + mean_z**2 + 1e-30) ** 0.5
                     mean_y, mean_z = mean_y / size, mean_z / size
                     v = c * (n_y * mirrored * mean_y + n_z * mean_z)
