@@ -87,6 +87,7 @@ test = [
     "ezdxf>=1.4.0",
     "pyyaml>=6.0.2",
     "shapely>=2.1.2",
+    "array-api-compat>=1.16.0",
 ]
 
 [project.urls]
@@ -119,6 +120,7 @@ dev = [
     "pytest-xdist[psutil]>=3.8.0",
     "pyvista>=0.46.4",
     "shapely>=2.1.2",
+    "array-api-compat>=1.16.0",
     "sympy>=1.14.0",
     "trimesh>=4.9.0",
 ]
