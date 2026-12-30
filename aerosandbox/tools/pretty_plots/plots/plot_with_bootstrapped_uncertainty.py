@@ -3,6 +3,9 @@ import matplotlib.pyplot as plt
 
 import numpy as np
 from aerosandbox.tools.statistics import time_series_uncertainty_quantification as tsuq
+from aerosandbox.tools.pretty_plots.utilities.natural_univariate_spline import (
+    _SplineDegree,
+)
 
 
 def plot_with_bootstrapped_uncertainty(
@@ -20,7 +23,7 @@ def plot_with_bootstrapped_uncertainty(
     ci_to_alpha_mapping: Callable[[float], float] = lambda ci: 0.8 * (1 - ci) ** 0.4,
     n_bootstraps=2000,
     n_fit_points=500,
-    spline_degree=3,
+    spline_degree: _SplineDegree = 3,
     normalize: bool = True,
     x_log_scale: bool = False,
     y_log_scale: bool = False,
@@ -65,7 +68,7 @@ def plot_with_bootstrapped_uncertainty(
     n_fit_points
         The number of points at which to evaluate the bootstrapped spline fits.
     spline_degree
-        The degree of the splines to fit.
+        The degree of the splines to fit: 1 to 5.
     normalize : bool
         Whether to normalize the data before fitting. See `bootstrap_fits()`.
     x_log_scale : bool

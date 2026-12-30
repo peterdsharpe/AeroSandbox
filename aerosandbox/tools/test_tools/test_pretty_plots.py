@@ -256,7 +256,7 @@ def test_pie(sort_by, order):
 
 def test_pie_errors():
     with pytest.raises(ValueError, match="sort_by"):
-        p.pie(values=[3, 1], names=["a", "b"], sort_by="not_a_valid_option")
+        p.pie(values=[3, 1], names=["a", "b"], sort_by="not_a_valid_option")  # ty: ignore[invalid-argument-type]  # On purpose
     with pytest.raises(ValueError):
         p.pie(values=[3, 1], names=["a", "b", "c"])
 
@@ -379,7 +379,7 @@ def test_spline_deprecated_arguments(argument):
 
     x = np.linspace(0, 1, 10)
     with pytest.warns(DeprecationWarning, match=argument) as record:
-        NaturalUnivariateSpline(x, x**2, **{argument: 0})
+        NaturalUnivariateSpline(x, x**2, **{argument: 0})  # ty: ignore[invalid-argument-type]  # One argument, by name
     assert record[0].filename == __file__  # Python only shows it if it is in user code
 
 

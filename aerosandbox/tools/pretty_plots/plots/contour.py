@@ -1,7 +1,7 @@
 import matplotlib.pyplot as plt
 import matplotlib as mpl
 import numpy as np
-from typing import Callable
+from typing import Callable, Literal
 from aerosandbox.tools.string_formatting import eng_string
 
 
@@ -12,7 +12,7 @@ def contour(
     linelabels: bool = True,
     cmap=None,
     alpha: float = 0.7,
-    extend: str = "neither",
+    extend: Literal["neither", "both", "min", "max"] = "neither",
     linecolor="k",
     linewidths: float = 0.5,
     extendrect: bool = True,
@@ -62,7 +62,7 @@ def contour(
         What colormap should we use?
     alpha : float
         What transparency should all plot elements be?
-    extend : str
+    extend : {"neither", "both", "min", "max"}
         See contour docs.
     linecolor
         What color should the line labels be?

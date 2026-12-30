@@ -1,5 +1,10 @@
+from typing import Literal
+
 import numpy as np
 from scipy import interpolate
+
+# The degrees of spline that `scipy.interpolate.splrep()` fits
+_SplineDegree = Literal[1, 2, 3, 4, 5]
 
 
 class NaturalUnivariateSpline(interpolate.PPoly):
@@ -22,7 +27,7 @@ class NaturalUnivariateSpline(interpolate.PPoly):
         x: np.ndarray,
         y: np.ndarray,
         w: np.ndarray | None = None,
-        k: int = 3,
+        k: _SplineDegree = 3,
         s: float | None = None,
         ext=None,
         bbox=None,

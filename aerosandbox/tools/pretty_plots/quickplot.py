@@ -3,11 +3,12 @@ from aerosandbox.tools import inspect_tools
 import aerosandbox.numpy as np
 import re
 import warnings
+from typing import Literal
 
 
 def qp(
     *args: tuple[np.ndarray | list],
-    backend="plotly",
+    backend: Literal["plotly"] = "plotly",
     show=True,
     plotly_renderer: str | None = "browser",
     orthographic=True,
