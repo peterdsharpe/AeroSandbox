@@ -172,7 +172,17 @@ for smallest_chord in [0, 0.01]:  # m
         print(f"Limit {smallest_chord} m: {status}")
 ```
 
-The status is a different one here, because the numbers go bad only at the end. `opti.check()` finds nothing, since it looks at the initial guess.
+The status is a different one here, because the numbers go bad only at the end. `opti.check()` finds nothing, since it looks at the initial guess. `opti.check(bounds=True)` also moves each element of a variable, alone, just across each of its bounds, by IPOPT's relaxation ($10^{-8}$ in the units of the variable's `scale`, times the bound if that is over 1), and names those where the model is NaN or infinite there, but not just inside:
+
+```{python}
+opti = asb.Opti()
+chord = opti.variable(init_guess=0.3, lower=0)  # m
+opti.minimize(2 * chord**0.8)
+report = opti.check(bounds=True)
+print(report["problems"][0]["message"])
+```
+
+It names the variable and its element, the side, where it starts, and the objective and constraints that fail. A bound here is a `lower` or `upper`, or a constraint on a whole variable that is linear in it, such as `opti.subject_to(chord >= 0)`; not one on an element (`chord[0] >= 0`) or a nonlinear one. Where the model fails just inside the bound too, it says so apart. It moves one element at a time, the others at the initial guess, so it can miss a NaN that needs two elements across their bounds together. It evaluates the model's values once or twice per bound, which takes seconds for a large model, so it does this only when you ask. In a script, `report["bounds"]` lists each element and side that it found.
 
 A chord of zero is not a design. Take the smallest one that you would build: small compared to normal values, but much larger than $10^{-8}$.
 
