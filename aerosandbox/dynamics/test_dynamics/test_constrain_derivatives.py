@@ -3,6 +3,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.numpy.integrate_discrete import IntegrationMethod
 
 
 def test_constrain_derivatives_bad_state_name_raises_valueerror():
@@ -77,7 +78,7 @@ def test_hermite_simpson_is_fourth_order():
     cost_exact = (x_exact(T) * u_exact(T) - x_exact(0) * u_exact(0)) / 2
     assert cost_exact == pytest.approx(1.6731, abs=1e-4)
 
-    def errors(n_points: int, method: str):
+    def errors(n_points: int, method: IntegrationMethod):
         opti = asb.Opti()
         time = np.linspace(0, T, n_points)
         x = opti.variable(init_guess=np.linspace(1.5, 1, n_points))

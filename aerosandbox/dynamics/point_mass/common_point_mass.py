@@ -17,6 +17,7 @@ from aerosandbox.tools.string_formatting import trim_string
 import inspect
 import copy
 from aerosandbox.numpy.typing import Vectorizable, Vector
+from aerosandbox.numpy.integrate_discrete import IntegrationMethod
 
 if TYPE_CHECKING:
     from pyvista import PolyData
@@ -330,7 +331,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         self,
         opti: Opti,
         time: Vector,
-        method: str = "trapezoidal",
+        method: IntegrationMethod = "trapezoidal",
         which: str | Sequence[str] = "all",
         _stacklevel=1,
     ):
@@ -400,7 +401,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         time: Vector,
         add_forces: Callable[..., Any],
         controls: dict[str, Vectorizable] | None = None,
-        method: str = "trapezoidal",
+        method: IntegrationMethod = "trapezoidal",
     ) -> "_DynamicsPointMassBaseClass":
         """
         Fly the controls of this trajectory through an accurate ODE solver, from its initial state.
