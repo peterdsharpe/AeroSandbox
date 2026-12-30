@@ -4,6 +4,7 @@ from aerosandbox.numpy import _unsolved
 from aerosandbox.optimization.opti import get_opti
 from aerosandbox import _renamed
 from aerosandbox.common import AeroSandboxObject
+from aerosandbox.performance.operating_point import _Axes
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox import (
@@ -20,6 +21,9 @@ from aerosandbox.numpy.typing import Vectorizable, Vector
 
 if TYPE_CHECKING:
     from pyvista import PolyData
+
+# The axes of the dynamics: those of `OperatingPoint.convert_axes()`, and the Earth's (NED)
+_DynamicsAxes = _Axes | Literal["earth"]
 
 
 def _one_at_rest(speed_squared: Vectorizable) -> Vectorizable:
@@ -641,8 +645,8 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         x_from: Vectorizable,
         y_from: Vectorizable,
         z_from: Vectorizable,
-        from_axes: str,
-        to_axes: str,
+        from_axes: _DynamicsAxes,
+        to_axes: _DynamicsAxes,
     ) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
         """
         Convert a vector from one axis frame to another.
@@ -687,7 +691,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         Fx: Vectorizable = 0,
         Fy: Vectorizable = 0,
         Fz: Vectorizable = 0,
-        axes: Literal["geometry", "body", "wind", "stability", "earth"] = "wind",
+        axes: _DynamicsAxes = "wind",
     ) -> None:
         """
         Add a force (in whichever axis system you choose) to this Dynamics instance.
@@ -773,7 +777,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         draw_global_grid: bool = True,
         scale_vehicle_model: float | None = None,
         n_vehicles_to_draw: int = 10,
-        cg_axes: Literal["geometry", "body", "wind", "stability"] = "geometry",
+        cg_axes: _Axes = "geometry",
         draw_trajectory_line: bool = True,
         trajectory_line_color=None,
         draw_altitude_drape: bool = True,

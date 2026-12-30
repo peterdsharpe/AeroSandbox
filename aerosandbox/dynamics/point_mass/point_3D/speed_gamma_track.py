@@ -1,11 +1,11 @@
 from aerosandbox.common import _Results
 from aerosandbox.dynamics.point_mass.common_point_mass import (
     _DynamicsPointMassBaseClass,
+    _DynamicsAxes,
 )
 from aerosandbox.weights.mass_properties import MassProperties
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
-from typing import Literal
 
 
 class DynamicsPointMass3DSpeedGammaTrack(_DynamicsPointMassBaseClass):
@@ -159,8 +159,8 @@ class DynamicsPointMass3DSpeedGammaTrack(_DynamicsPointMassBaseClass):
         x_from: Vectorizable,
         y_from: Vectorizable,
         z_from: Vectorizable,
-        from_axes: str,
-        to_axes: str,
+        from_axes: _DynamicsAxes,
+        to_axes: _DynamicsAxes,
     ) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
         if from_axes == to_axes:
             return x_from, y_from, z_from
@@ -224,7 +224,7 @@ class DynamicsPointMass3DSpeedGammaTrack(_DynamicsPointMassBaseClass):
         Fx: Vectorizable = 0,
         Fy: Vectorizable = 0,
         Fz: Vectorizable = 0,
-        axes: Literal["geometry", "body", "wind", "stability", "earth"] = "wind",
+        axes: _DynamicsAxes = "wind",
     ) -> None:
         """
         Add a force (in whichever axis system you choose) to this Dynamics instance.
