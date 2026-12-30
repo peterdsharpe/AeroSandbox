@@ -18,6 +18,7 @@ This page shows the tools for each step, once, on a small glider. The guides lin
 |---|---|---|
 | How does the best design change with an input? | `opti.parameter()`, `opti.solve_sweep()` | [Design sweeps](design-sweeps.qmd) |
 | What does one more hour, or kilogram, cost? | a bound as a parameter, `sol.sensitivity()` | [Sensitivities](sensitivities.qmd) |
+| What holds a design variable where it is? | `sol.explain()` | [below](#sec-studies-sensitivities) |
 | Which configuration is best? | one function that builds each configuration | this page |
 | Is this the best optimum? | `solve_multistart(starts=...)`, `check_neighbors=True` | [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) |
 | Does a requirement hold everywhere? | `opti.require()`, `sol.requirements()` | [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) |
@@ -254,6 +255,12 @@ print(f"Per kilogram of any added mass:  {sink_per_kg:+.3f} m/s of sink")
 ```
 
 These cost one linear solve each, and hold while the same constraints bind. [Sensitivities](sensitivities.qmd) shows them all at once, with `sol.sensitivity_report()`.
+
+`sol.explain(variable)` asks the question the other way round: what holds a design variable where it is? At the optimum, the objective's push on each variable is balanced by those of the constraints and requirements that bind. It lists each push, in m/s of sink per meter of chord here, the largest first, with the line that made it. The unknowns of `asb.Trim` follow their own equations, so these never show as pushes:
+
+```{python}
+print(sol.explain(g["chord"]))
+```
 
 ## Free, then held {#sec-studies-freeze}
 
