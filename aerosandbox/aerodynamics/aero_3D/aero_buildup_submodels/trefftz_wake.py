@@ -34,7 +34,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
 )
 from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Wing
-from aerosandbox.numpy._dispatch import _precision, hold
+from aerosandbox.numpy._dispatch import _precision, hold, is_at_reference
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
 N_PER_SIDE = 8  # Panels per side of a wing (per section, for a wing that folds)
@@ -1296,11 +1296,13 @@ def _far_pairs(points: Array, left: Array, right: Array, chord: Array, rows: onp
     and K the least count whose rule reaches rounding there ((2 K) ln rho >= -ln(eps)); 0, `_plate_wash` alone, where
     that weight is 0 at every point with each singularity at twice its distance; -1 elsewhere, both, by `_far_weight`.
     So a solve may move each pair to half or twice its distance with the same result as the formula (the blend of both
-    forms by `_far_weight`, which every library computes); the `Opti` warns after a solve where a pair lies beyond. Of
-    arrays that no solve moves (numbers, tensors, `np.hold_at()`'s reference), at their own distance. Without values
-    (a bare symbol of CasADi): the formula, -1.
+    forms by `_far_weight`, which every library computes); the `Opti` warns after a solve where a pair lies beyond. So
+    may a call of `jax.jit(np.hold_at(f, *reference))` at another design than its reference, where the structure is held
+    as in an `Opti` at its initial guess. Of arrays that no solve or call moves (numbers, tensors), at their own distance.
+    Without values (a bare symbol of CasADi): the formula, -1.
     """
-    near_scale, far_scale = (2.0, 0.5) if np.library_of((points, left, right, chord)) == "unsolved" else (1.0, 1.0)
+    moves = np.library_of((points, left, right, chord)) == "unsolved" or is_at_reference()
+    near_scale, far_scale = (2.0, 0.5) if moves else (1.0, 1.0)
 
     def at(points, left, right, chord) -> list:
         frames = _plate_frames(left, right, chord)

@@ -494,6 +494,50 @@ def test_jax_jit_without_a_reference_raises_and_with_one_gives_numpys_results(la
         assert onp.asarray(value) == pytest.approx(onp.asarray(results(s), dtype=float), rel=1e-10, abs=1e-12)
 
 
+def test_jax_jit_with_a_reference_holds_the_far_form_as_an_opti_does(request):
+    """
+    The form of the plate field between a strip and a far plate (`trefftz_wake._far_pairs`) is a structure held at the
+    reference, with a margin: exact where the pair moves to half or twice its distance. Under `jax.jit(np.hold_at(f,
+    *reference))` it had no margin (exact only at the reference): a tail with a fin, held at x 1.5 and called at 0.8, was
+    1.2e-11 off NumPy, at 0.65 9.7e-11 (referee36 M1). It takes the margin as the `Opti` built at the same reference does:
+    both give NumPy's results there.
+    """
+    import warnings
+
+    import numpy as onp
+
+    jax = request.getfixturevalue("jax_with_double_precision")
+    af = asb.Airfoil("naca0010")
+    keys = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+    op_point = asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3, p=0.05, q=0.02, r=0.03)
+
+    def make_wing(points, chords, symmetric=True):
+        return asb.Wing(symmetric=symmetric, xsecs=[asb.WingXSec(xyz_le=p, chord=c, airfoil=af) for p, c in zip(points, chords)])
+
+    def results(x):  # A wing, and a tail with a fin on it, the tail's leading edge at x
+        wings = [
+            make_wing([[0, 0, 0], [0.05, 2, 0.05]], [0.5, 0.4]),
+            make_wing([[x, 0, 0.1], [x + 0.05, 0.7, 0.1]], [0.3, 0.25]),
+            make_wing([[x, 0, 0.1], [x + 0.1, 0, 0.5]], [0.3, 0.2], symmetric=False),
+        ]
+        aero = asb.AeroBuildup(asb.Airplane(wings=wings, xyz_ref=[0.2, 0, 0], s_ref=1.8, c_ref=0.45, b_ref=4), op_point).run()
+        return np.stack([np.reshape(aero[key], ()) for key in keys])
+
+    held = jax.jit(np.hold_at(results, 1.5))
+    for x in (0.8, 0.65):
+        opti = asb.Opti()
+        variable = opti.variable(init_guess=1.5)
+        opti.subject_to(variable == x)
+        of_opti = results(variable)
+        with warnings.catch_warnings():  # (The Opti may warn that a held structure differs at the solution: conservative)
+            warnings.simplefilter("ignore")
+            sol = opti.solve(verbose=False)
+        at = float(sol(variable))  # (x to the solver's tolerance)
+        expected = onp.asarray(results(at), dtype=float)
+        assert onp.asarray(sol(of_opti), dtype=float) == pytest.approx(expected, rel=1e-12, abs=1e-14)
+        assert onp.asarray(held(jax.numpy.asarray(at))) == pytest.approx(expected, rel=1e-12, abs=1e-14), x
+
+
 @pytest.mark.parametrize(
     "points, chords",
     [
