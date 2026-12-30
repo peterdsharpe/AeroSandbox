@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from matplotlib.patches import Wedge
+from matplotlib.ticker import MultipleLocator
 from matplotlib.text import Annotation
 
 import aerosandbox.tools.pretty_plots as p
@@ -156,9 +157,10 @@ def test_set_ticks():
         all_ticks = np.sort(np.concatenate([major_ticks, axis.get_minorticklocs()]))
         assert np.diff(all_ticks) == pytest.approx(minor)
 
-    plt.subplots()  # Gave an AttributeError
+    _, ax = plt.subplots()  # Gave an AttributeError
     with pytest.raises(ValueError, match="3D axes"):
-        p.set_ticks(z_major=1)
+        p.set_ticks(x_major=1, z_major=1)
+    assert not isinstance(ax.xaxis.get_major_locator(), MultipleLocator)  # Unchanged
 
 
 def test_equal():

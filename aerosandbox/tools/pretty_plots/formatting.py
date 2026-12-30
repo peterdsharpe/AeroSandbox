@@ -513,6 +513,13 @@ def set_ticks(
         The spacing between minor ticks on the z-axis (for 3D plots).
     """
     ax = plt.gca()
+    if z_major is not None or z_minor is not None:
+        if not ax_is_3d(ax):
+            raise ValueError("`z_major` and `z_minor` need 3D axes.")
+        if z_major is not None:
+            ax.zaxis.set_major_locator(mt.MultipleLocator(base=z_major))
+        if z_minor is not None:
+            ax.zaxis.set_minor_locator(mt.MultipleLocator(base=z_minor))
     if x_major is not None:
         ax.xaxis.set_major_locator(mt.MultipleLocator(base=x_major))
     if x_minor is not None:
@@ -521,13 +528,6 @@ def set_ticks(
         ax.yaxis.set_major_locator(mt.MultipleLocator(base=y_major))
     if y_minor is not None:
         ax.yaxis.set_minor_locator(mt.MultipleLocator(base=y_minor))
-    if z_major is not None or z_minor is not None:
-        if not ax_is_3d(ax):
-            raise ValueError("`z_major` and `z_minor` need 3D axes.")
-        if z_major is not None:
-            ax.zaxis.set_major_locator(mt.MultipleLocator(base=z_major))
-        if z_minor is not None:
-            ax.zaxis.set_minor_locator(mt.MultipleLocator(base=z_minor))
 
 
 def equal() -> None:
