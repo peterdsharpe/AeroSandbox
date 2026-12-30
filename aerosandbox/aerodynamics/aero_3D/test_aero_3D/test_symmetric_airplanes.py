@@ -111,43 +111,37 @@ def make_analysis(Analysis, airplane, states):
 
 def get_coefficients(Analysis, airplane):
     """
-    A function of the states that gives an array of shape (6, 6, n): the coefficients, then their derivatives by alpha,
-    beta, p, q and r, at each state.
+    A function of the states that gives the coefficients at each state, of shape (6, n), and their derivatives by alpha,
+    beta, p, q and r at the first one, (6, 5), raveled into one vector.
     """
 
     def f(states):
-        aero = make_analysis(
-            Analysis, airplane, states
-        ).run_with_stability_derivatives()
         coefficients = LONGITUDINAL + LATERAL
-        return np.stack(
-            [np.stack([aero[k] for k in coefficients])]
-            + [
-                np.stack([aero[k + variable] for k in coefficients])
-                for variable in "abpqr"
-            ]
+        at_first = make_analysis(Analysis, airplane, states[:1])
+        at_first = at_first.run_with_stability_derivatives()
+        aero = make_analysis(Analysis, airplane, states[1:]).run()
+        values = [np.concatenate([at_first[k], aero[k]]) for k in coefficients]
+        derivatives = [
+            at_first[k + variable] for k in coefficients for variable in "abpqr"
+        ]
+        return np.concatenate(
+            [np.ravel(np.stack(values)), np.ravel(np.stack(derivatives))]
         )
 
     return f
 
 
+def split(results) -> tuple[onp.ndarray, onp.ndarray]:
+    """The coefficients at each state, (6, n), and their derivatives at the first one, (6, 5), from `get_coefficients()`."""
+    n = 6 * len(STATES)
+    return results[:n].reshape(6, -1), results[n:].reshape(6, 5)
+
+
 @pytest.mark.parametrize("Analysis", ANALYSES)
-def test_symmetric_airplane(Analysis, in_library, request):
-    if (
-        Analysis is asb.NonlinearLiftingLine
-        and request.node.callspec.params["in_library"] == "Opti"
-    ):
-        request.applymarker(
-            pytest.mark.xfail(
-                raises=AttributeError,
-                strict=True,
-                reason="In an `Opti`, the stability derivatives of a batch need the vortex strengths of the analysis, "
-                "which only the copies for each point have",
-            )
-        )
-    results = in_library(get_coefficients(Analysis, make_airplane()), STATES)
-    coefficients = results[0]  # (6, n)
-    derivatives = onp.moveaxis(results[1:], 0, 1)  # (6, 5, n)
+def test_symmetric_airplane(Analysis, in_library):
+    coefficients, derivatives = split(
+        in_library(get_coefficients(Analysis, make_airplane()), STATES)
+    )
     longitudinal, lateral = coefficients[:3], coefficients[3:]
 
     # In symmetric flight, there are no lateral loads, and no lateral derivatives by alpha and q, or longitudinal
@@ -155,11 +149,9 @@ def test_symmetric_airplane(Analysis, in_library, request):
     scale = onp.max(onp.abs(longitudinal[:, 0]))
     assert lateral[:, 0] == pytest.approx(0, abs=ROUNDING * scale)
     cross = onp.concatenate(
-        [derivatives[3:, [0, 3], 0].ravel(), derivatives[:3, [1, 2, 4], 0].ravel()]
+        [derivatives[3:, [0, 3]].ravel(), derivatives[:3, [1, 2, 4]].ravel()]
     )
-    assert cross == pytest.approx(
-        0, abs=ROUNDING * onp.max(onp.abs(derivatives[:, :, 0]))
-    )
+    assert cross == pytest.approx(0, abs=ROUNDING * onp.max(onp.abs(derivatives)))
 
     # In opposite sideslips, rolls or yaws, the lateral loads are opposite, and the others the same
     for plus, minus in [(1, 2), (3, 4), (5, 6)]:
@@ -190,12 +182,32 @@ def test_symmetric_airplane(Analysis, in_library, request):
 )
 def test_airplane_drawn_as_halves(Analysis):
     """An airplane whose left halves are drawn as wings of their own has the results of the one with `symmetric=True`."""
-    symmetric, as_halves = [
-        get_coefficients(Analysis, make_airplane(as_halves))(STATES)
+    (symmetric, symmetric_derivatives), (as_halves, derivatives) = [
+        split(get_coefficients(Analysis, make_airplane(as_halves))(STATES))
         for as_halves in (False, True)
     ]
-    scale = onp.max(onp.abs(symmetric[0, :3]))
-    assert as_halves[0] == pytest.approx(symmetric[0], rel=0, abs=ROUNDING * scale)
-    assert as_halves[1:] == pytest.approx(
-        symmetric[1:], rel=0, abs=ROUNDING * onp.max(onp.abs(symmetric[1:]))
+    scale = onp.max(onp.abs(symmetric[:3]))
+    assert as_halves == pytest.approx(symmetric, rel=0, abs=ROUNDING * scale)
+    assert derivatives == pytest.approx(
+        symmetric_derivatives,
+        rel=0,
+        abs=ROUNDING * onp.max(onp.abs(symmetric_derivatives)),
     )
+
+
+@pytest.mark.xfail(
+    raises=AttributeError,
+    strict=True,
+    reason="`_get_equations()` needs the vortex strengths of the analysis, which only the copies for each point of the "
+    "batch have",
+)
+def test_stability_derivatives_of_a_batch_in_an_optimization():
+    """`NonlinearLiftingLine` gives the stability derivatives of a batch of operating points also in an `Opti`."""
+    airplane, states = make_airplane(), STATES[1:3]
+    expected = make_analysis(asb.NonlinearLiftingLine, airplane, states)
+    expected = expected.run_with_stability_derivatives()
+    opti = asb.Opti()
+    analysis = make_analysis(asb.NonlinearLiftingLine, airplane, opti.parameter(states))
+    aero = analysis.run_with_stability_derivatives()
+    sol = opti.solve(verbose=False)
+    assert sol(aero["Cnb"]) == pytest.approx(expected["Cnb"], rel=1e-6)
