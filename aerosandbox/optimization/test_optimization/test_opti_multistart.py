@@ -28,7 +28,7 @@ def test_multistart_six_hump_camel():
     )
 
     # The initial guess should not change, and the starts should be reproducible.
-    assert opti.debug.value(opti.x, opti.initial()) == pytest.approx([1, 1])
+    assert opti.value(opti.x, opti.initial()) == pytest.approx([1, 1])
     sols_again = opti.solve_multistart(spread=3, verbose=False)
     assert [sol(x) for sol in sols_again] == [sol(x) for sol in sols]
 
@@ -126,7 +126,7 @@ def test_multistart_raises_if_all_solves_fail():
         opti.solve_multistart(
             n_starts=3, solve_kwargs={"behavior_on_failure": "return_last"}
         )
-    assert opti.debug.value(x, opti.initial()) == 1
+    assert opti.value(x, opti.initial()) == 1
 
 
 def test_multistart_prints_nothing(capfd):
@@ -203,7 +203,7 @@ def test_multistart_starts_within_the_bounds():
             n_starts=64,
             spread=1,
             verbose=False,
-            solve_kwargs={"callback": lambda i: i == 0 and starts.append(opti.debug([x, y, z]))},
+            solve_kwargs={"callback": lambda i: i == 0 and starts.append(opti.value([x, y, z]))},
             **kwargs,
         )
         assert len(starts) == 64

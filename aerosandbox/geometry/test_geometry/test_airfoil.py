@@ -953,7 +953,7 @@ def test_set_TE_thickness_to_a_variable():
     opti = asb.Opti()
     airfoil = asb.Airfoil("naca4412")
     result = airfoil.set_TE_thickness(opti.variable(init_guess=0.01)).coordinates
-    assert opti.debug.value(result, opti.initial()) == pytest.approx(
+    assert opti.value(result, opti.initial()) == pytest.approx(
         airfoil.set_TE_thickness(0.01).coordinates
     )
 

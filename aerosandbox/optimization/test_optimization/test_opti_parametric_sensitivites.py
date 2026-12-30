@@ -697,7 +697,7 @@ def test_explain_away_from_an_optimum():
     opti, depth, share = _beam()
     with pytest.raises(RuntimeError, match="Maximum_Iterations_Exceeded"):
         opti.solve(verbose=False, max_iter=5)
-    report = opti.debug.explain(depth, states=[share])
+    report = opti.explain(depth, states=[share])
     assert report["multipliers"] == "fitted" and report["stationarity"] < 1e-6
     pushes = {t["term"]: t["push"] for t in report["terms"]}
     for name in expected:
@@ -709,7 +709,7 @@ def test_explain_away_from_an_optimum():
     opti, depth, share = _beam()
     with pytest.raises(RuntimeError, match="Maximum_Iterations_Exceeded"):
         opti.solve(verbose=False, max_iter=3)
-    early = opti.debug.explain(depth, states=[share])
+    early = opti.explain(depth, states=[share])
     assert early["stationarity"] > 0.1
     assert abs(early["residual"][0]) > 0.1
 

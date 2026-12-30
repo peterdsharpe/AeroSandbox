@@ -35,7 +35,7 @@ def solve_and_print(opti, *args, **kwargs):
         return solve(opti, *args, **kwargs)
     finally:  # Also if the solver fails
         with contextlib.suppress(Exception):
-            f = opti.debug.stats()["iterations"]["obj"]
+            f = opti.stats()["iterations"]["obj"]
             print(f">>> objective: {f[0]:.6g} at the start, {f[-1]:.6g} at the end")
 
 
@@ -242,7 +242,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `'numpy.float64' object is not callable` | The thickness of an airfoil's trailing edge is a number, and no longer a method. | `airfoil.TE_thickness` |
 | `'tuple' object does not support item assignment`, `The parts of an airplane by kind, such as airplane.wings, are a tuple of read-only copies`, or `it is a read-only copy of a part` | `airplane.wings`, `.fuselages`, and `.propulsors` are copies of the parts, placed in airplane axes (see [Parts and frames](parts-and-frames.qmd)). A change to them would change nothing. | Change the part as given: `airplane.parts[0].xsecs[1].chord = 2` for the first wing, `airplane.parts.append(wing)` to add one |
 | `can't decide ... JAX traces the arrays without values, as in jax.jit()` | `AeroBuildup` decides at the values of the geometry which wings join or pair, and `jax.jit()` traces them without values. | `jax.jit(np.hold_at(f, *reference))`, with `reference` the arguments of `f` for one design |
-| `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `sol.stats()` for `opti.stats()`, and `opti.solve(options=...)` for `opti.solver(...)` |
+| `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `opti.stats()["return_status"]` for `opti.return_status()`, and `opti.solve(options=...)` for `opti.solver(...)` |
 | `OptiSol has no attribute 'value_variables'` | The same, for solutions. | `opti.set_initial_from_sol(sol)` for `opti.set_initial(sol.value_variables())`, and `sol(p)` for the value of a parameter |
 | `'Unsolved' object has no attribute` | Variables have the methods of arrays, not those of CasADi. | `x.size` for `x.numel()` |
 
@@ -315,6 +315,7 @@ Some detours are no longer necessary. They still work, so there is no hurry.
 | `opti=opti` in analyses, such as `asb.Trim` | Nothing, if you pass a variable: they find its problem. |
 | `cas.gradient()` of CasADi, for the slope of a function | [`np.gradient_of()`](constrain-a-derivative.qmd) |
 | A filter of 4.6's warnings, such as `warnings.simplefilter("error", asb.AeroSandboxFutureWarning)` | Nothing: version 5 gives none of them. The class stays, so the line still works. |
+| `opti.debug.value(x)`, `opti.debug.stats()`, and the other methods of `opti.debug`, which now warn | `opti.value(x)`, `opti.stats()`, and so on: the same point, where the solver is (in a callback), stopped, or starts |
 
 : {tbl-colwidths="[50,50]"}
 

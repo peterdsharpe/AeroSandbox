@@ -43,11 +43,9 @@ wing_area = opti.variable(init_guess=12)  # m²
 cruise, climb = cruise_power(wing_area), climb_power(wing_area)
 opti.minimize(np.maximum(cruise, climb))
 
-try:
-    opti.solve(verbose=False)
-except RuntimeError:
-    print(opti.debug.stats()["return_status"])
-    print(f"Last wing area: {opti.debug.value(wing_area):.2f} m²")
+stopped = opti.solve(verbose=False, behavior_on_failure="return_last")  # Where the solver stopped
+print(opti.stats()["return_status"])
+print(f"Last wing area: {opti.value(wing_area):.2f} m²")
 ```
 
 There is only one variable, but the solver gives up after 1,000 iterations. @fig-kink shows why. Left of the best point, the slope is negative. Right of it, the slope is positive. It is zero nowhere.
@@ -95,7 +93,7 @@ A kink that the solver never meets does no harm. One at the optimum usually does
 `opti.check()` lists the steps of your model that can kink or jump where the variables move them, untested, grouped by function and by the constraint (or the objective) that it is in, with that one's line. (Building a problem records no lines of its steps, so that it costs nothing more.) With `kinks=True` and the point where the solver stopped, it also says how far that point is from each switch, the nearest first:
 
 ```{python}
-print(opti.check(at=opti.debug, kinks=True))
+print(opti.check(at=stopped, kinks=True))
 ```
 
 The distance is in the units that the solver sees, those of the variables' `scale`, to first order. A point sits on a switch if it is within the solver's tolerance. Here, the nearest switch to where the solver stopped is the kink of `np.maximum()`, a tiny distance away: that is why the solver could not finish.

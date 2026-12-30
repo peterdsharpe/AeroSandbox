@@ -3889,7 +3889,7 @@ def test_wing_with_variables_on_both_or_one_side(init_guess, get_ends, tolerance
     symbolic = analyze(*get_ends(opti.variable(init_guess=init_guess)))
     numeric = analyze(*get_ends(init_guess))
     for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
-        value = opti.debug.value(symbolic[key], opti.initial())
+        value = opti.value(symbolic[key], opti.initial())
         assert value == pytest.approx(numeric[key], rel=tolerance, abs=tolerance / 100)
 
 
@@ -3963,7 +3963,7 @@ def test_negative_airspeed_or_chord_gives_nan(Analysis):
     ).run()
     opti.minimize(aero["L"])  # Without this, `opti.x` leaves out the variables
     get_lift = cas.Function("get_lift", [opti.x], [aero["L"]])
-    x0 = opti.debug.value(opti.x, opti.initial())
+    x0 = opti.value(opti.x, opti.initial())
 
     def lift(velocity, tip_chord):
         # `NonlinearLiftingLine` also has vortex strengths. Any will do, since nothing is solved.
@@ -4266,7 +4266,7 @@ def test_fin_on_a_tail_with_geometry_as_variables(y_fin):
     opti = asb.Opti()
     aero = asb.AeroBuildup(_tail_and_fin(y_fin, twist_deg=-1.0, taper=0.6, v=lambda x: opti.variable(init_guess=x)), op).run()
     for key in ("CL", "CY", "Cl", "Cm", "Cn"):
-        assert opti.debug.value(aero[key], opti.initial()) == pytest.approx(with_numbers[key], rel=1e-10, abs=1e-12)
+        assert opti.value(aero[key], opti.initial()) == pytest.approx(with_numbers[key], rel=1e-10, abs=1e-12)
 
 
 def test_fin_on_a_tail_whose_span_is_a_parameter_past_the_panel_of_its_build():

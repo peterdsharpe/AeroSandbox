@@ -1074,7 +1074,7 @@ def test_formulas_keep_their_numbers():
     x, a = opti.variable(init_guess=2.0), onp.ones(3)
     y = a * x
     a[0] = 100
-    assert opti.debug.value(y, opti.initial()) == pytest.approx([2, 2, 2])
+    assert opti.value(y, opti.initial()) == pytest.approx([2, 2, 2])
 
 
 def test_repeated_steps_are_recorded_once():

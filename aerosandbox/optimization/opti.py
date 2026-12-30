@@ -2011,16 +2011,64 @@ class Opti:
             },
         )
 
+    # As `OptiSol.__call__()`: an unknown, or a container that may hold some, gives values; anything else, such as an
+    # airplane, a copy of its type
+    @overload
+    def value(
+        self, x: Unsolved | list | tuple | set | frozenset | dict | None, at: "OptiSol | None" = None
+    ) -> Any: ...
+
+    @overload
+    def value(self, x: _T, at: "OptiSol | None" = None) -> _T: ...
+
     def value(self, x: Any, at: "OptiSol | None" = None) -> Any:
         """
-        Return the value of an expression, as `sol(x)` does.
+        Return the value of `x` at the point where the solver is, as `sol(x)` does: also of a list, a dictionary or an
+        object such as an airplane, as a copy with values.
 
-        Before `opti.solve()`, or after a change of the problem, this works only for expressions of parameters.
+        The point is, by one rule, the newest one of the solver:
+
+        * during `opti.solve()`, as in its `callback`: the newest iterate;
+        * after a solve: where it ended, whether it converged or failed;
+        * before any solve: the initial guess, `opti.initial()`.
+
+        Parameters have the values that the solver used for that point: after a solve, those of that solve, also if
+        `opti.set_value()` changed them since (`opti.initial()` has the new ones). The point stays where the solver was
+        when the problem changes after a solve, such as by a new constraint: a variable added since has its initial guess.
+
+        `at` gives the value at another point instead, such as `opti.value(x, at=opti.initial())`.
         """
-        if at is None:
-            solved = self._newest_values if self._is_solved else {}
-            at = OptiSol(self, {**self._get_values(self._parameters), **solved})
-        return at.value(x)
+        return (self._point() if at is None else at).value(x)
+
+    def _point(self) -> "OptiSol":
+        """The point where the solver is or was last, with its statistics, if any: see `value()`."""
+        return OptiSol(self, {**self.initial().values, **self._newest_values}, self._newest_stats)
+
+    def stats(self) -> dict[str, Any]:
+        """`sol.stats()` of the point where the solver is or was last (see `value()`), such as after a failed solve."""
+        return self._point().stats()
+
+    @property
+    def violation(self) -> _Report:
+        """`sol.violation` of the point where the solver is or was last (see `value()`): the largest violation."""
+        return self._point().violation
+
+    def show_infeasibilities(self, tol: float = 1e-3) -> None:
+        """`sol.show_infeasibilities()` of the point where the solver is or was last (see `value()`)."""
+        self._point().show_infeasibilities(tol)
+
+    def validity_report(self) -> _Report:
+        """`sol.validity_report()` of the point where the solver is or was last (see `value()`)."""
+        return self._point().validity_report()
+
+    def explain(
+        self, variable: Vectorizable, states: Sequence[Vectorizable] | None = None
+    ) -> _Explanation:
+        """
+        `sol.explain()` of the point where the solver is or was last (see `value()`): what sets a variable there. Where
+        the solver did not converge, the multipliers are fitted.
+        """
+        return self._point().explain(variable, states)
 
     def _value_now(self, x: Any) -> Any:
         """Return the value of an expression with the present values of the parameters, not those of the last solve."""
@@ -2029,9 +2077,24 @@ class Opti:
 
     @property
     def debug(self) -> "_Debug":
-        """The point where the solver is or was last, also if it failed; before the first solve, the initial guess."""
-        values = {**self.initial().values, **self._newest_values}
-        return _Debug(self, values, self._newest_stats)
+        """
+        The point where the solver is or was last, also if it failed; before the first solve, the initial guess.
+
+        .. deprecated::
+            `opti.value(x)`, `opti.stats()`, `opti.explain()` and the others give the same, at the same point.
+        """
+        import warnings
+
+        from aerosandbox.common import _user_stacklevel
+
+        warnings.warn(
+            "`opti.debug` will go: `opti.value(x)` is `opti.debug.value(x)`, and `opti.stats()`, `opti.explain()`, "
+            "`opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` are those of `opti.debug`.",
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
+        point = self._point()
+        return _Debug(self, point.values, point._stats)
 
     def dual(self, constraint: Unsolved | str) -> Any:
         """
@@ -2158,12 +2221,11 @@ class Opti:
         advice = {
             "solver": "Pass the settings to `opti.solve(tolerance=1e-6)`.",
             "callback": "Pass the function to `opti.solve(callback=...)`.",
-            "stats": "Use `sol.stats()`, or `opti.debug.stats()` after a failed solve.",
             "np": "Use `opti.p.size`.",
             "advanced": "Use `opti.x`, `opti.f`, `opti.g` and `opti.casadi()`.",
             "value_variables": "Use `opti.initial()` for the initial guess, or `sol(x)`.",
             "value_parameters": "Use `opti.value(p)`.",
-            "return_status": "Use `sol.stats()['return_status']`, or `opti.debug.stats()` after a failed solve.",
+            "return_status": "Use `opti.stats()['return_status']`, at the point where the solver ended.",
             "solve_limited": "Use `opti.solve(behavior_on_failure='return_last')`.",
             "to_function": "Write a function that returns `opti.solve({p: value})(x)`.",
             "copy": "Make the problem again, for example in a function that returns it.",
@@ -2337,7 +2399,8 @@ class Opti:
             The callback function `func` should have the syntax `func(iteration_number)`,
             where `iteration_number` is an integer corresponding to the current iteration
             number. In order to access intermediate quantities of optimization variables
-            (e.g., for plotting), use the `Opti.debug.value(x)` syntax for each variable `x`.
+            (e.g., for plotting), use `opti.value(x)`: in a callback, it gives the value of `x`
+            at the newest iterate.
         verbose : bool
             Controls the verbosity of the solver. If True, IPOPT will print its progress to
             the console, and CasADi warns if a value of the model is invalid (NaN or infinite).
@@ -2387,7 +2450,8 @@ class Opti:
               (`exact_hessian=False`) can near an optimum. The solver's own iterates are
               compared, so this evaluates nothing more. If no iterate is feasible, this returns
               the last one. `sol.stats()["best_iteration"]` says which iterate it is, if not the
-              last; `sol.violation` gives its largest violation, and `opti.debug` is this point, too.
+              last; `sol.violation` gives its largest violation, and `opti.value()` is at this
+              point, too.
         feasibility_tolerance : float | None
             [Optional] For "return_best" only (otherwise, giving it is an error): the largest
             violation of a constraint that an iterate may have, in the units of `opti.g`: each
@@ -2665,7 +2729,7 @@ class Opti:
             )
             if behavior_on_failure == "raise":
                 error = _SolveFailed(
-                    f"Solver failed: its return_status is '{stats['return_status']}'. `opti.debug(x)` gives the values "
+                    f"Solver failed: its return_status is '{stats['return_status']}'. `opti.value(x)` gives the values "
                     "where it stopped."
                 )
                 error.add_note(advice)
@@ -2954,7 +3018,7 @@ class Opti:
                 return None
 
             if verbose:
-                stats = self.debug.stats() if sol is None else sol.stats()
+                stats = self.stats() if sol is None else sol.stats()
                 print(
                     f" {'Failed' if sol is None else 'Solved'} in {stats['iter_count']} iterations, "
                     f"{time.time() - start_time:.2f} sec."
@@ -6567,11 +6631,12 @@ class OptiSol:
         variable. A positive one pushes it up, a negative one down, and the variable is where they cancel. It takes no
         solve, and only exact derivatives.
 
-        At a point that is not a converged optimum (a failed solve's, `opti.debug`, `opti.initial()`), the multipliers
-        are fitted to this condition by bounded least squares instead of the solver's: equality constraints free, and
-        inequalities within IPOPT's `acceptable_constr_viol_tol` (that of the solve's options, 1e-2 by default, in units
-        of their `scale`) of a limit with the sign that pushes away from it, the others zero. How well the condition then
-        holds is "stationarity", and the sum of the pushes on each element shows what is left of it there.
+        At a point that is not a converged optimum (a failed solve's, which `opti.explain()` gives, or `opti.initial()`),
+        the multipliers are fitted to this condition by bounded least squares instead of the solver's: equality
+        constraints free, and inequalities within IPOPT's `acceptable_constr_viol_tol` (that of the solve's options, 1e-2
+        by default, in units of their `scale`) of a limit with the sign that pushes away from it, the others zero. How
+        well the condition then holds is "stationarity", and the sum of the pushes on each element shows what is left of
+        it there.
 
         All other variables stay as they are, except the states: variables that equations of the problem determine, such
         as the angles of a `Trim`. These follow along their equations, so each push is a total derivative, as in
@@ -6707,7 +6772,7 @@ class OptiSol:
                 return result - weights.T @ g[E][:, columns].toarray()
             return result - rows[:, S] @ factors.solve(g[E][:, columns].toarray())
 
-        ### The multipliers: the solver's at an optimum. Elsewhere, such as after a failed solve, or at `opti.debug`, they
+        ### The multipliers: the solver's at an optimum. Elsewhere, such as after a failed solve, or at `opti.initial()`, they
         # are fitted to stationarity (with the states following) by least squares: equalities free, and inequalities
         # within the solver's own acceptable violation of a limit (IPOPT's `acceptable_constr_viol_tol`, as the solve
         # had it) of the sign that pushes away from it, the others zero.

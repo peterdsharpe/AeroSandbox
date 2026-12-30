@@ -106,19 +106,19 @@ print(f"Span:      {sol(span):.2f} m")
 
 ## See where the solver stopped {#sec-faq-debug}
 
-After a failed solve, the last point that the solver tried is still there. `opti.debug.value()` evaluates any expression at this point, and `opti.debug.stats()["return_status"]` gives the status. We solve again with the original 25 m/s:
+After a failed solve, the last point that the solver tried is still there. `opti.value()` evaluates any expression at this point, also an airplane or a dictionary, as `sol()` does, and `opti.stats()["return_status"]` gives the status. `opti.violation`, `opti.show_infeasibilities()`, `opti.explain()` and `opti.validity_report()` are those of this point, too. We solve again with the original 25 m/s:
 
 ```{python}
 try:
     opti.solve(verbose=False)
 except RuntimeError:
-    print(f"Status:       {opti.debug.stats()['return_status']}")
-    print(f"Wing area:    {opti.debug.value(wing_area):.2f} m²")
-    print(f"Span:         {opti.debug.value(span):.2f} m")
-    print(f"Aspect ratio: {opti.debug.value(span**2 / wing_area):.2f}")
+    print(f"Status:       {opti.stats()['return_status']}")
+    print(f"Wing area:    {opti.value(wing_area):.2f} m²")
+    print(f"Span:         {opti.value(span):.2f} m")
+    print(f"Aspect ratio: {opti.value(span**2 / wing_area):.2f}")
 ```
 
-The wing has the area that the stall speed needs, and exactly the aspect ratio that we asked for. To have both, its span is `{python} f"{opti.debug.value(span) - 12:.1f}"` m larger than the hangar allows.
+The wing has the area that the stall speed needs, and exactly the aspect ratio that we asked for. To have both, its span is `{python} f"{opti.value(span) - 12:.1f}"` m larger than the hangar allows.
 
 In a script that must go on after a failure, use `opti.solve(behavior_on_failure="return_last")`. It gives a warning instead of an error, and returns the last point as if it were a solution. It is not one, so check `sol.stats()["success"]` before you use it.
 
@@ -148,7 +148,7 @@ The check names the step where the invalid number starts: `np.arcsin`, of a numb
 ```{python}
 steps = {"drag": drag, "sine": sine, "climb_angle": climb_angle}
 for name, step in steps.items():
-    print(f"{name:12}{opti.debug.value(step, opti.initial()):6.2f}")
+    print(f"{name:12}{opti.value(step, opti.initial()):6.2f}")
 ```
 
 The sine is larger than 1, so there is no such angle. The physical reason: at 18 m/s, the airplane has more thrust than it needs to climb straight up. The cure is to write the limit without the arcsine. The sine grows with the angle, so `opti.subject_to(sine <= np.sind(30))` says the same, and works at any airspeed. More cures are in [Invalid numbers](invalid-numbers.qmd).
@@ -211,7 +211,7 @@ for name, build in problems.items():
     try:
         opti.solve(verbose=False, options={"show_eval_warnings": False})
     except RuntimeError:
-        print(f"{name:20}{opti.debug.stats()['return_status']}")
+        print(f"{name:20}{opti.stats()['return_status']}")
 ```
 :::
 

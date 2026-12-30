@@ -257,7 +257,7 @@ def test_solve_ivp_with_a_wing_that_depends_on_the_state():
     y0 = opti.variable(init_guess=[1.0])
     y = np.solve_ivp(get_rate, (0, 1), y0, t_eval=[0, 1]).y
     expected = np.solve_ivp(get_rate, (0, 1), [1.0], t_eval=[0, 1], rtol=1e-8).y
-    assert opti.debug.value(y, opti.initial()) == pytest.approx(expected, rel=1e-4)
+    assert opti.value(y, opti.initial()) == pytest.approx(expected, rel=1e-4)
 
 
 def test_solve_ivp_free_final_time():

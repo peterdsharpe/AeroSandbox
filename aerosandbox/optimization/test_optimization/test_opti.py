@@ -35,7 +35,7 @@ from aerosandbox.optimization._casadi_engine import (
 
 
 def get_initial_guess(opti, x):
-    return opti.debug.value(x, opti.initial())
+    return opti.value(x, opti.initial())
 
 
 def solve_for_distance(target, **kwargs):
@@ -355,7 +355,7 @@ def test_constraints_whose_last_step_moves_their_elements():
     for moved in (False, True):
         opti, p, duals = make(moved)
         calls = []
-        sol = opti.solve(verbose=False, callback=lambda i: calls.append(by_element(opti.debug, duals, moved)))
+        sol = opti.solve(verbose=False, callback=lambda i: calls.append(by_element(opti.value, duals, moved)))
         assert calls[-1] == pytest.approx(by_element(sol, duals, moved), rel=1e-12)
         steps = opti._engine._solver.get_function("nlp_g")
         assert cas.OP_GETNONZEROS not in [steps.instruction_id(k) for k in range(steps.n_instructions())]
@@ -545,7 +545,7 @@ def test_auto_scale_keeps_your_units(settings):
     expected = opti.solve(verbose=False)([*variables, *duals])
     opti, variables, duals, _ = _problem_of_many_sizes()
     seen = []
-    sol = opti.solve(verbose=False, auto_scale=True, callback=lambda i: seen.append(opti.debug(variables[2])), **settings)
+    sol = opti.solve(verbose=False, auto_scale=True, callback=lambda i: seen.append(opti.value(variables[2])), **settings)
     assert sol.stats()["success"]
     for a, b in zip(sol([*variables, *duals]), expected):
         assert a == pytest.approx(b, rel=1e-6)
@@ -698,7 +698,8 @@ def test_parameters():
     # As for any array, this changes only what `vector` stands for from here on
     vector[0] = 3
     opti.set_value(p, 0)
-    assert opti.value(vector) == pytest.approx([3, 1])
+    assert opti.value(vector) == pytest.approx([3, 4])  # With the parameter of the last solve
+    assert opti.initial()(vector) == pytest.approx([3, 1])
     assert opti.solve(verbose=False)(x) == pytest.approx([2, 2])
 
 
@@ -719,7 +720,7 @@ def test_a_value_for_one_solve_holds_only_for_it():
     with pytest.raises(RuntimeError, match="Solver failed") as error:
         opti.solve({p: 12}, verbose=False)
     assert "give it to `opti.check()`" in " ".join(error.value.__notes__)
-    assert opti.debug(p) == 12
+    assert opti.value(p) == 12
     assert not opti.explain_infeasibility({p: 12})["feasible"]
     assert opti.check({p: np.nan})["problems"]
 
@@ -942,7 +943,7 @@ def test_callback(new_solvers):
 
     calls = []
     sol = opti.solve(
-        verbose=False, callback=lambda i: calls.append((i, opti.debug.value(x)))
+        verbose=False, callback=lambda i: calls.append((i, opti.value(x)))
     )
     n = sol.stats()["iter_count"]
     assert [i for i, _ in calls] == list(range(n + 1))
@@ -956,8 +957,7 @@ def test_callback(new_solvers):
     ### An error in it comes out as it is, and stops the solver.
     with pytest.raises(ZeroDivisionError):
         opti.solve(verbose=False, callback=lambda i: 1 / 0)
-    with pytest.raises(RuntimeError):  # The values of the last solution are gone
-        opti.value(x)
+    assert opti.value(x) == 5  # Where it stopped: the start
 
     ### The solver is kept for the next solve, but not the callback: it often refers to the `Opti`.
     def solve_twice():
@@ -965,13 +965,76 @@ def test_callback(new_solvers):
         x = opti.variable(init_guess=5)
         opti.minimize((x - 1) ** 4)
         for _ in range(2):
-            opti.solve(verbose=False, callback=lambda i: opti.debug.value(x))
+            opti.solve(verbose=False, callback=lambda i: opti.value(x))
         return weakref.ref(opti)
 
     n_solvers = len(new_solvers)
     reference = solve_twice()
     assert len(new_solvers) == n_solvers + 1
     assert reference() is None
+
+
+def test_value_is_where_the_solver_is(capsys):
+    """
+    `opti.value()`, and the methods of `sol` that `Opti` has, are at one point: the initial guess before any solve, the
+    newest iterate during one, and where it ended after one, also if it failed or the problem changed since, with the
+    parameters that the solver used. `opti.debug` is the same point, with a warning.
+    """
+    opti = asb.Opti()
+    span = opti.variable(init_guess=4, lower_bound=1)
+    p = opti.parameter(2)
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1) for y in (0, span / 2)])
+    airplane = asb.Airplane(wings=[wing])
+    opti.minimize((span - 3 * p) ** 4)
+
+    # Before a solve: the initial guess, with the parameters as they are
+    assert opti.value(span * p) == opti.initial()(span * p) == 8
+    assert opti.value(airplane).wings[0].span() == pytest.approx(4)
+
+    # In a callback: each iterate, with the parameters that the solver uses
+    seen = []
+
+    def record(iteration):
+        seen.append((opti.value(opti.f), opti.value(p), opti.value(airplane)))
+
+    sol = opti.solve({p: 1}, verbose=False, callback=record)
+    objectives, parameters, airplanes = map(list, zip(*seen))
+    spans = [plane.wings[0].span() for plane in airplanes]
+    assert len(seen) > 3 and set(parameters) == {1}
+    assert objectives == pytest.approx(sol.stats()["iterations"]["obj"], rel=1e-9)  # As the solver reports them
+    assert objectives == pytest.approx([(s - 3) ** 4 for s in spans], rel=1e-9)
+    assert spans[0] == 4 and spans[-1] == pytest.approx(sol(span))
+
+    # After it: where it ended, with the parameters that it used, also after they or the problem changed
+    opti.set_value(p, 3)
+    opti.subject_to(span <= 2)
+    assert opti.value([span, p]) == pytest.approx([sol(span), 1])
+    assert opti.initial()(p) == 3
+    assert opti.violation["value"] == pytest.approx(sol(span) - 2)  # Of the constraint added since
+
+    # After a failed solve: where it stopped
+    opti.subject_to(span >= 2.5)
+    last = []
+    with pytest.raises(RuntimeError, match="Solver failed"):
+        opti.solve(verbose=False, max_iter=5, callback=lambda i: last.append(opti.value(span)))
+    assert opti.value(span) == last[-1] and not opti.stats()["success"]
+    with pytest.warns(UserWarning, match="Optimization failed"):
+        returned = opti.solve(verbose=False, max_iter=5, behavior_on_failure="return_last")
+    assert opti.value(span) == returned(span)
+    assert opti.stats() is returned.stats()
+
+    # `opti.debug` is the same point, with a warning at the user's line
+    with pytest.warns(DeprecationWarning, match=r"`opti\.value\(x\)` is `opti\.debug\.value\(x\)`") as warned:
+        debug = opti.debug
+    assert [w.filename for w in warned if w.category is DeprecationWarning] == [__file__]
+    assert debug(span) == opti.value(span) and debug.stats() is opti.stats()
+    assert str(debug.violation) == str(opti.violation)
+    assert str(debug.validity_report()) == str(opti.validity_report())
+    assert str(debug.explain(span)) == str(opti.explain(span))
+    debug.show_infeasibilities()
+    printed = capsys.readouterr().out
+    opti.show_infeasibilities()
+    assert capsys.readouterr().out == printed != ""
 
 
 def make_trajectory(n=100):
@@ -1222,9 +1285,9 @@ def test_return_best(n, max_iter, tolerance):
     iterates = []
 
     def record(iteration):
-        g, lbg, ubg = (onp.ravel(opti.debug(a)) for a in (opti.g, opti.lbg, opti.ubg))
+        g, lbg, ubg = (onp.ravel(opti.value(a)) for a in (opti.g, opti.lbg, opti.ubg))
         violation = max(0.0, onp.max(onp.fmax(lbg - g, g - ubg)))
-        iterates.append((float(opti.debug(opti.f)), violation, opti.debug(x)))
+        iterates.append((float(opti.value(opti.f)), violation, opti.value(x)))
 
     settings = dict(verbose=False, exact_hessian=False, max_iter=max_iter)
     with pytest.warns(UserWarning, match="Optimization failed. Returning last solution"):
@@ -1239,7 +1302,7 @@ def test_return_best(n, max_iter, tolerance):
     assert sol(x) == pytest.approx(iterates[best][2], rel=1e-12)
     assert sol(opti.f) < last(opti.f) or last.violation["scaled"] > (tolerance or 1e-4)
     assert sol.violation["scaled"] <= (tolerance or 1e-4)
-    assert opti.debug(x) == pytest.approx(sol(x))
+    assert opti.value(x) == pytest.approx(sol(x))
 
     # A solve that succeeds returns its solution, also with "return_best"
     sol = opti.solve(verbose=False, behavior_on_failure="return_best")
@@ -1342,7 +1405,7 @@ def test_checkpoints(tmp_path):
     iterates = {}
 
     def record(i):
-        iterates[i] = opti.debug([opti.x, x, y, opti.lam_g]) + [int(onp.load(path)["iteration"])]
+        iterates[i] = opti.value([opti.x, x, y, opti.lam_g]) + [int(onp.load(path)["iteration"])]
 
     sol = opti.solve(verbose=False, checkpoint=path, checkpoint_every=3, callback=record)
     n = sol.stats()["iter_count"]
@@ -2051,7 +2114,7 @@ def test_simple_bounds_go_to_ipopt():
 def test_simple_bounds_in_a_callback_and_a_warm_start():
     opti, x, y, constraints, duals = make_problem_with_bounds()
     values = []
-    sol = opti.solve(verbose=False, detect_simple_bounds=True, callback=lambda i: values.append(opti.debug(duals[2])))
+    sol = opti.solve(verbose=False, detect_simple_bounds=True, callback=lambda i: values.append(opti.value(duals[2])))
     assert len(values) == sol.stats()["iter_count"] + 1
     assert values[-1] == sol(duals[2]) == pytest.approx(1, abs=1e-7)
     opti.set_initial_from_sol(sol, initialize_duals=True)

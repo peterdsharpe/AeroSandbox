@@ -103,7 +103,7 @@ opti.minimize(rosenbrock(x, y))
 path = []
 sol = opti.solve(
     verbose=False,
-    callback=lambda i: path.append(opti.debug.value(np.array([x, y]))),
+    callback=lambda i: path.append(opti.value(np.array([x, y]))),
 )
 
 print(f"x = {sol(x):.4f}, y = {sol(y):.4f}")
