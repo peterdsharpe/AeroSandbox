@@ -896,6 +896,7 @@ def test_warnings_name_the_users_line_through_a_decorating_context_manager():
     """
     import contextlib
     import inspect
+    import typing
     import warnings
 
     from aerosandbox.common import _user_stacklevel
@@ -904,7 +905,9 @@ def test_warnings_name_the_users_line_through_a_decorating_context_manager():
     def scope():
         yield
 
-    namespace = {"__name__": "aerosandbox.fake_module", "warnings": warnings, "_user_stacklevel": _user_stacklevel}
+    namespace: dict[str, typing.Any] = {
+        "__name__": "aerosandbox.fake_module", "warnings": warnings, "_user_stacklevel": _user_stacklevel
+    }
     exec("def warn():\n    warnings.warn('from AeroSandbox', UserWarning, stacklevel=_user_stacklevel())", namespace)
     warn = scope()(namespace["warn"])  # Called through contextlib's frame
 
