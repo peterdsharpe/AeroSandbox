@@ -2653,23 +2653,22 @@ def test_c_wing_of_three_wings_at_small_heights_is_the_c_wing_of_one(h, fin):
         assert float(parts[k]) == pytest.approx(float(one[k]), rel=1e-9, abs=1e-12), k
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Known fault: a C-wing whose upper part lies 1e-4 to 2e-3 of its chord over its main part has poles in CD at "
-    "several heights (narrow: CD above 1 within about 1e-6 of a chord of each, 7.5e9 at 1.79782974e-3, against 0.012 "
-    "beside them), drawn as one Wing or as three (cwing41, int41: in the band where narrow panels of the split layout "
-    "blend their own equations with their neighbours' interpolation)",
-)
 def test_c_wing_whose_upper_part_lies_very_close_over_its_main_part_has_no_poles():
     """
-    The C-wing of `test_c_wing_of_three_wings_has_no_pole` drawn as one Wing, at heights of its upper part 1.79e-3 to
-    1.81e-3 of the chord: CD within 1% of that at 1.7e-3.
+    The C-wing of `test_c_wing_of_three_wings_has_no_pole` drawn as one Wing and as three, at heights of its upper part
+    where CD had poles (1.8e-4 to 1.8e-3 of the chord; CD 7.5e9 at 1.79782974e-3): CD within 1% of that at 1e-5 and
+    CL within 0.1%. The narrow panels of the split layout, between their own equations and the interpolation from their
+    neighbours, blended both into one row, which passed through a singular system; both rows are now solved together
+    in least squares, every other row exactly (spikes42).
     """
-    CD = lambda h: float(_folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=False)["CD"])
-    reference = CD(1.7e-3)
-    for h in (1.7980e-3, 1.7989e-3, 1.8030e-3):
-        assert CD(h) == pytest.approx(reference, rel=0.01), h
+    CL_CD = lambda h, split: [float(_folded([[0, 0, 0], [0, 4, 0], [0, 4, h], [0, 2, h]], split=split)[k]) for k in ("CL", "CD")]
+    CL, CD = CL_CD(1e-5, False)
+    for h, split in [(h, False) for h in (1.8197e-4, 3.9582e-4, 5.4013e-4, 8.0353e-4, 8.1283e-4, 1.7980e-3, 1.79782974e-3, 1.8030e-3)] + [
+        (1.79782974e-3, True)
+    ]:
+        CL_h, CD_h = CL_CD(h, split)
+        assert CD_h == pytest.approx(CD, rel=0.01), (h, split)
+        assert CL_h == pytest.approx(CL, rel=1e-3), (h, split)
 
 
 _BOX_OF_THREE_WINGS_FAULT = pytest.mark.xfail(

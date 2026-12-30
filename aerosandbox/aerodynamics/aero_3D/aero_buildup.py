@@ -645,9 +645,6 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     - A C-wing whose upper part is low gets too little lift: drawn as one `Wing` or as three, which are analyzed alike,
       below a height of 0.7 of its chord, its CL is 2% to 7% under a vortex lattice's.
-    - A C-wing whose upper part lies very close over its main part has poles in CD at several heights of about 1e-4 to
-      2e-3 of its chord (narrow: CD above 1 within about 1e-6 of a chord of each, against 0.012 beside them), drawn as
-      one `Wing` or as three.
     - A box wing drawn as three `Wing`s differs from one drawn as one `Wing` (its `Cl` -0.0026 against -0.0101). Draw
       it as one `Wing`.
     - A notched V-tail differs by 2.7% in CD, drawn with a cross-section added at the notch or without.
