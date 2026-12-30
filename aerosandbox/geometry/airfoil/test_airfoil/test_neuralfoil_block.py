@@ -265,6 +265,49 @@ def test_jacobian_of_a_slope_makes_no_graph(monkeypatch):
         assert sparsities(contraction) == sparsities(contraction.reference)
 
 
+def angles_of_shape(shape: tuple):
+    """
+    A slope with 11 active inputs, as `slope_along_a_shape()`, and a sensitivity, at angles of attack of this shape:
+    arrays of an optimization, whose shapes are NumPy's, unlike those of CasADi's matrices.
+    """
+
+    def model(opti, x):
+        v = anp.adopt(x)
+        airfoil = asb.KulfanAirfoil(
+            upper_weights=v[:8], lower_weights=naca2412.lower_weights, leading_edge_weight=v[8]
+        )
+        offsets = np.linspace(0.0, 8.0, int(np.prod(shape))).reshape(shape)
+        aero = airfoil.get_aero_from_neuralfoil(alpha_deg=v[9] + offsets, Re=1e6 * v[10], model_size="xsmall")
+        assert aero["CL"].shape == shape
+        CL, CM = (_casadi_engine.to_casadi(aero[key], flat=True) for key in ("CL", "CM"))
+        direction = np.random.default_rng(2).normal(size=11)
+        return {"CL": CL, "slope": cas.jtimes(CL, x, direction), "reverse": cas.gradient(cas.sum1(CM), x)}
+
+    return model
+
+
+# 32 points are as many as the stations of NeuralFoil's boundary layer: the pressures at the crests take a vector of
+# these and a column of the points, which arrays of an optimization refused as a pair of the same length.
+@pytest.mark.parametrize("shape", [(), (32,), (32, 1), (1, 32), (8, 4), (3, 2)], ids=str)
+def test_shapes_of_inputs(monkeypatch, shape):
+    """
+    At each shape of inputs, the block's values, Jacobian and Hessian equal those of NeuralFoil's graph, and the sparsities
+    of the Jacobian and the Hessian, from the block's sparsities forward and in reverse, hold all of their non-zeros.
+    """
+    model, x_value = angles_of_shape(shape), CASES[slope_along_a_shape]
+    _, jacobian, hessian = compare(monkeypatch, model, x_value)
+    for mode in (0, 1):  # Forward, reverse
+        opti = cas.Opti()
+        x = opti.variable(len(x_value))
+        outputs = cas.veccat(*model(opti, x).values())
+        weights = np.random.default_rng(1).normal(size=outputs.numel())
+        for output, expected in ((outputs, jacobian), (cas.gradient(cas.dot(weights, outputs), x), hessian)):
+            f = cas.Function("f", [x], [output], {"ad_weight_sp": mode})
+            pattern = np.array(cas.DM(f.jac_sparsity(0, 0), 1))
+            assert pattern.shape == expected.shape
+            assert np.all(pattern[expected != 0])
+
+
 @pytest.mark.parametrize("in_parts", [False, True])
 def test_jets_equal_tensors(monkeypatch, in_parts):
     """
