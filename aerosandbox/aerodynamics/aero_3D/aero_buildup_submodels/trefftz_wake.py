@@ -23,6 +23,7 @@ operating point costs a few products of small matrices. The lifting-line solve o
 import functools
 import itertools
 import math
+import warnings
 from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 
@@ -228,7 +229,7 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     initial guess as it is when the model is built, and the `Opti` warns before a solve if the initial guess or a
     parameter changed since, so that the choice would differ (build the problem again then), and after a solve if it
     differs at the solution.
-    Without values (`jax.jit()`), only what is known.
+    Without values (`jax.jit()`), only what is known, or what `np.hold_at()` decides at its reference.
     """
     if are_known_to_be_equal(weight, 0.0):
         return True
@@ -237,8 +238,19 @@ def _is_zero_here(weight: ArrayLike) -> bool:
         return bool(onp.all(onp.asarray(weight, dtype=float) == 0.0))
     if library == "unsolved" and not _has_values(weight):
         return False
+
+    def decide(w: ArrayLike) -> bool:
+        if np.library_of(w) == "jax":  # Traced, with no reference
+            warnings.warn(
+                "JAX traces this geometry without values, so AeroBuildup builds every case of its structure (wings that "
+                "join, pairs of halves): exact, but slower to compile and to run. For the structure of one design, as with "
+                "numbers, trace `np.hold_at(f, *reference)` instead of `f`, with arguments `reference` of that design.",
+                stacklevel=2,
+            )
+        return np.library_of(w) is None and bool(onp.all(onp.asarray(w, dtype=float) == 0.0))
+
     return hold(
-        lambda w: np.library_of(w) is None and bool(onp.all(onp.asarray(w, dtype=float) == 0.0)),
+        decide,
         weight,
         message="whether a weight of structure in AeroBuildup's wake (a fold, wings that join) is 0",
     )

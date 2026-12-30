@@ -395,12 +395,14 @@ def test_joined_wing_whose_roots_both_lie_off_the_plane_is_finite_where_its_chai
             assert min(ends) - 0.01 < float(values["Cm"]) < max(ends) + 0.01, y
 
 
-@pytest.mark.parametrize("library", ["Opti", "torch", "jax.jit"])
+@pytest.mark.parametrize("library", ["Opti", "torch", "jax.jit", "jax.jit at a reference"])
 def test_joined_wing_where_its_chain_turns_is_one_result_in_every_library(library, request):
     """
     The joined wing above, in both bands of its chain's orientation: the same values in every library, and exact,
     finite derivatives. The orientation's states are blended also where its weight has no value (`jax.jit`); with the
-    weight in the equations there, `jax.jit` gave NaN at 0.4825 where NumPy gave numbers.
+    weight in the equations there, `jax.jit` gave NaN at 0.4825 where NumPy gave numbers. Under `jax.jit`, values
+    only (each compilation takes long): without a reference, of every state, with a warning that names `np.hold_at()`;
+    with one (`np.hold_at()`), of the reference's states, as NumPy's.
     """
     import numpy as onp
 
@@ -418,10 +420,17 @@ def test_joined_wing_where_its_chain_turns_is_one_result_in_every_library(librar
         ).run()
         return np.stack([np.reshape(aero[key], ()) for key in keys])
 
-    if library == "jax.jit":
+    if library.startswith("jax.jit"):
         jax = request.getfixturevalue("jax_with_double_precision")
-        both = jax.jit(lambda y: jax.jvp(results, (y,), (jax.numpy.ones(()),)))  # One compilation for both points
-        of = lambda y: [onp.asarray(x) for x in both(jax.numpy.asarray(y))]
+        if library == "jax.jit":
+            compiled = jax.jit(results)  # One compilation for both points
+            with pytest.warns(UserWarning, match=r"np\.hold_at\(f, \*reference\)"):
+                values = [compiled(jax.numpy.asarray(y)) for y in (0.4825, 0.5181)]
+        else:  # In the first band, where the reference takes two of the three states
+            values = [jax.jit(np.hold_at(results, 0.4825))(jax.numpy.asarray(0.4825))]
+        for y, value in zip((0.4825, 0.5181), values):
+            assert onp.asarray(value) == pytest.approx(onp.asarray(results(y), dtype=float), rel=1e-10, abs=1e-12), y
+        return
     elif library == "torch":
         torch = pytest.importorskip("torch")
         of = lambda y: [

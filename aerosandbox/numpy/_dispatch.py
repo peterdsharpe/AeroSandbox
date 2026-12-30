@@ -9,8 +9,10 @@ look into lists, so the call passes by there, too.
 So AeroSandbox writes each formula once, with the functions from here, and it does not know which library it works with.
 """
 
+import contextvars
 import functools
 import importlib
+import sys
 import types
 from typing import Any, Callable
 
@@ -283,18 +285,90 @@ def hold(decide, *args, message: str, same=None):
     choice where the solver starts is another one, and after a solve if the choice at the solution is another one. The same
     choice of the same arrays, made again (a model built again), replaces the one before. `message` says what
     is chosen, and `same(held, new, *values)` whether two choices agree (by default, if they are equal). Arrays that JAX
-    traces have no values: `decide()` then gets the arrays, and gives a formula.
+    traces have no values: `decide()` then gets the arrays, and gives a formula, unless `hold_at()` gives a reference.
     """
     is_unsolved = library_of(args) == "unsolved"
     values = _module("unsolved").start_values(args) if is_unsolved else None
     if values is None:
         values = [get_value(x) for x in args]
+    choices = _reference.get()
+    if choices is not None and library_of(args) == "jax":  # (Of numbers, by their values, also where a cache skips them)
+        return choices.make(decide, args, values, message)
     if any(_numpy.any(_numpy.isnan(v)) for v in values):
         return decide(*args)  # Traced by JAX, or a bare symbol of CasADi: the formula
     decision = decide(*values)
     if is_unsolved:
         _module("unsolved").hold(decide, args, decision, message, same)
     return decision
+
+
+_FORMULA = object()  # A choice that `hold()` made without values, as a formula
+
+
+class _Choices:
+    """The choices of `hold()` in a run of `hold_at()`: made at the reference, then the same ones in the trace."""
+
+    def __init__(self) -> None:
+        self.made: list[tuple[str, Any]] = []
+        self.recording = True  # At the reference, where arrays of JAX have values only for `hold()`
+        self.next = 0
+
+    def make(self, decide: Callable, args: tuple, values: list, message: str) -> Any:
+        if self.recording:
+            values = [_module("jax").value(x) if library_of(x) == "jax" else v for x, v in zip(args, values)]
+            has_values = not any(_numpy.any(_numpy.isnan(v)) for v in values)  # Not traced within, as by `scan()`
+            self.made.append((message, decide(*values) if has_values else _FORMULA))
+            return decide(*args) if not has_values else self.made[-1][1]
+        if self.next == len(self.made) or self.made[self.next][0] != message:
+            raise RuntimeError(f"`hold_at()`: the function chose {message!r}, which it did not choose at the reference.")
+        decision = self.made[self.next][1]
+        self.next += 1
+        return decide(*args) if decision is _FORMULA else decision
+
+
+_reference: contextvars.ContextVar[_Choices | None] = contextvars.ContextVar("reference", default=None)
+
+
+def is_at_reference() -> bool:
+    """Whether `hold_at()` runs its function at the reference: arrays of JAX then count as traced, but for `hold()`."""
+    choices = _reference.get()
+    return choices is not None and choices.recording
+
+
+def hold_at(f: Callable, *reference: Any) -> Callable:
+    """
+    Return `f`, whose discrete choices (`hold()`) are made at the arguments `reference` while JAX traces it, as by
+    `jax.jit(hold_at(f, *reference))`, and held, as an `Opti` makes them at its initial guess. Arrays that JAX traces
+    have no values, so without a reference these choices are formulas, or every case of a structure, as of a wing's
+    halves: exact, but slower. Called with values, `f` decides by them, as without `hold_at()`.
+
+    `reference` are arguments like those of the calls (the same trees of arrays, which take their types). `f` runs once
+    at them as JAX traces it, so that the run takes the same path as the trace; so `f` must have no side effects.
+    """
+
+    @functools.wraps(f)
+    def held(*args: Any) -> Any:
+        jax = sys.modules.get("jax")
+        if (
+            jax is None
+            or _reference.get() is not None
+            or not any(library_of(x) == "jax" and _get_cases(x) is None for x in jax.tree_util.tree_leaves(args))
+        ):  # Nothing without values (a `vmap` of numbers has them)
+            return f(*args)
+        choices = _Choices()
+        token = _reference.set(choices)
+        try:
+            with jax.ensure_compile_time_eval():  # At the reference with values, not into the trace
+                f(*jax.tree_util.tree_map(lambda r, x: jax.numpy.asarray(r, dtype=getattr(x, "dtype", None)), reference, args))
+            choices.recording = False
+            result = f(*args)
+        finally:
+            _reference.reset(token)
+        if choices.next != len(choices.made):
+            raise RuntimeError("`hold_at()`: the function made fewer choices than at the reference.")
+        return result
+
+    return held
 
 
 def scan(f: Callable, init: Any, xs: Any = None, length: int | None = None) -> tuple[Any, Any]:
