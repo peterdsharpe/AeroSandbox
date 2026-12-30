@@ -605,20 +605,25 @@ def test_check_tells_a_bound_where_the_model_fails_inside_too():
     assert [p["kind"] for p in report["problems"]] == ["beyond bound", "inside bound"]
     beyond, inside = (" ".join(p["message"].split()) for p in report["problems"])
     assert "just below it: the objective" in beyond and "sqrt" not in beyond
-    assert "at it already: `np.sqrt(x - 4e-08) >= 1`" in inside and "objective" not in inside
+    assert "at 2e-08, just inside it: `np.sqrt(x - 4e-08) >= 1`" in inside and "objective" not in inside
+    assert [e["at"] for e in report["bounds"]] == pytest.approx([2e-8, -2e-8], abs=1e-20)
     assert [(e["inside"], e["outputs"][0][:12]) for e in report["bounds"]] == [
         (True, "`np.sqrt(x -"),
         (False, "the objectiv"),
     ]
 
 
-@pytest.mark.parametrize("raised", ["error", "Ctrl-C"])
+@pytest.mark.parametrize("raised", ["error", "empty", "Ctrl-C"])
 def test_check_reports_an_error_beyond_a_bound_but_not_ctrl_c(raised):
     """A black box that raises an error for a negative input: its own message, colons included; Ctrl-C stops."""
 
     def code(x):
         if x < 0:
-            raise ValueError("outside the domain: x < 0: see 2:3") if raised == "error" else KeyboardInterrupt
+            if raised == "Ctrl-C":
+                raise KeyboardInterrupt
+            if raised == "empty":
+                raise ValueError()
+            raise ValueError("outside the domain: x < 0: see 2:3")
         return x**2
 
     opti = asb.Opti()
@@ -630,5 +635,6 @@ def test_check_reports_an_error_beyond_a_bound_but_not_ctrl_c(raised):
         return
     report = opti.check(bounds=True)
     [entry] = report["bounds"]
-    assert entry["error"] == "outside the domain: x < 0: see 2:3" and not entry["inside"]
-    assert "just below it: outside the domain: x < 0: see 2:3" in " ".join(str(report).split())
+    message = "an error without a message" if raised == "empty" else "outside the domain: x < 0: see 2:3"
+    assert entry["error"] == message and not entry["inside"]
+    assert f"just below it: {message}" in " ".join(str(report).split())

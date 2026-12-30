@@ -94,8 +94,8 @@ These functions need care:
 
 Our model already contains `load_factor >= 1`. That does not help, for two reasons:
 
-- **Constraints hold at the solution, not on the way.** The solver may start outside of the limits, and may leave them between two iterations. It needs a value and a slope there to find its way back.
-- **Limits are relaxed a little.** IPOPT, the solver, moves all of them outward by about $10^{-8}$ (its option `bound_relax_factor`). With `x >= 0`, it may evaluate your model at $x = -10^{-8}$.
+- **Trial steps may violate constraints.** The solver may start outside the limits or leave them between iterations. It needs a value and a slope there to find its way back.
+- **IPOPT relaxes bounds slightly.** Even a lower bound of zero can admit a value of $-10^{-8}$ in the solver's units (IPOPT option `bound_relax_factor`).
 
 So write a model that gives finite numbers around the allowed region, too. Here are four ways, the best one first.
 
@@ -172,7 +172,7 @@ for smallest_chord in [0, 0.01]:  # m
         print(f"Limit {smallest_chord} m: {status}")
 ```
 
-The status is a different one here, because the numbers go bad only at the end. `opti.check()` finds nothing, since it looks at the initial guess. `opti.check(bounds=True)` also moves each element of a variable, alone, just across each of its bounds, by IPOPT's relaxation ($10^{-8}$ in the solver's units: those of the variable's `scale`, or of its logarithm if it is log-transformed; times the bound if that is over 1), and names those where the model is NaN or infinite there, but not just inside:
+The initial chord is positive, so `opti.check()` finds nothing. But IPOPT can try a slightly negative chord during a line search. To check for that before solving, use `bounds=True`:
 
 ```{python}
 opti = asb.Opti()
@@ -182,11 +182,13 @@ report = opti.check(bounds=True)
 print(report["problems"][0]["message"])
 ```
 
-It names the variable and its element, the side, where it starts, and the objective and constraints that fail, or the message of an error that your code (such as a black box) raises there. A bound here is a `lower` or `upper`, or a constraint on a whole variable that is linear in it, such as `opti.subject_to(chord >= 0)`; not one on an element (`chord[0] >= 0`) or a nonlinear one. What fails already just inside the bound, it lists apart, as the kind "inside bound". It moves one element at a time, the others at the initial guess, so it can miss a NaN that needs two elements across their bounds together. It evaluates the whole model's values once per bound of an element, so its cost grows with the number of bounds times that of the model (about 1.3 s for 2000 elements with two bounds each and a small model, 5 s if each fails), and it does this only when you ask. In a script, `report["bounds"]` lists each element, side and kind that it found.
+Here the objective fails just below the lower bound of `chord`. The report lists failures just inside a bound separately. In a script, `report["bounds"]` gives the variable, element, side, starting value, failing value and affected outputs or error message.
 
-A chord of zero is not a design. Take the smallest one that you would build: small compared to normal values, but much larger than $10^{-8}$.
+Use `lower` and `upper` for bounds, especially on log-transformed variables or when `scale` is a parameter. For other variables, the check also recognizes simple linear inequalities on a whole variable, such as `opti.subject_to(chord >= 0)`. It skips constraints on individual elements, nonlinear constraints and limits that depend on other variables.
 
-This works because the limit is on a single variable. If your initial guess obeys such a limit, the solver stays inside it, except for the $10^{-8}$. (It may leave the limit only if it has trouble meeting the constraints.) A limit on a computed quantity, such as `load_factor >= 1`, gives no such protection.
+The check moves one element at a time, keeping the others at the initial guess. Its step is `1e-8 * max(1, abs(bound))` in the solver's units, which are logarithmic for a log-transformed variable. Each bound of each element costs a model evaluation, and each failure another one just inside the bound. On a large model this can take minutes.
+
+Take the smallest chord you would build, here 0.01 m. That leaves much more room than the step we just tested. By default, `Opti` passes limits to IPOPT as constraints, even `lower` and `upper`. Trial steps can go farther outside, and two variables can move together. If the formula still gives NaN there, protect its argument.
 
 ## 3. Protect the argument with `np.softmax()`
 

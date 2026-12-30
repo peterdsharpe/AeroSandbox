@@ -1586,12 +1586,12 @@ def _raise_if_interrupted(error: Exception) -> None:
 
 
 def _error_text(error: Exception) -> str:
-    """The message of an error of the model in one line: for one of code of Python that CasADi called, its own."""
+    """Show a model error on one line, without CasADi's traceback around a Python error."""
     text = str(error).strip()
     if not text.startswith("Error in Function::"):
         return f"{type(error).__name__}: {(text.splitlines() or [''])[0]}"
     # CasADi passes on only the message, after where its wrapper of Python caught it
-    found = re.search(r"\.cxx:\d+: ", text)
+    found = re.search(r"\.cxx:\d+:\s*", text)
     return " ".join((text[found.end() :] if found else text.splitlines()[-1]).split()) or "an error without a message"
 
 
