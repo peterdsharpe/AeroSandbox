@@ -18,6 +18,7 @@ import casadi as cas
 import numpy as np
 
 import aerosandbox.numpy as anp
+from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.numpy._unsolved import Operation
 from aerosandbox.optimization import _block
 
@@ -486,7 +487,7 @@ class _PartedSweep:
     """
 
     def __init__(
-        self, X: bytes, n: int, model_size: str, active: tuple, directions: np.ndarray, size: int, pressures: bool
+        self, X: bytes, n: int, model_size: ModelSize, active: tuple, directions: np.ndarray, size: int, pressures: bool
     ):
         columns = np.frombuffer(X).reshape(N_COLUMNS, n)
         self.parts = [slice(i, min(i + size, n)) for i in range(0, n, size)]
@@ -524,7 +525,7 @@ JETS_BYTES = 2**28
 
 
 @functools.cache
-def _slope_bytes(model_size: str, pressures: bool) -> int:
+def _slope_bytes(model_size: ModelSize, pressures: bool) -> int:
     """The memory of the slopes that a `_Sweep` keeps, for one point and one active input: from a run of one point."""
     X = np.zeros((N_COLUMNS, 1))
     X[16:23, 0] = [0.1, 0.002, 3.0, 1e6, 9.0, 1.0, 1.0]  # (A leading-edge weight, ..., the Reynolds number, ...)
@@ -752,7 +753,7 @@ def _load_matrices() -> SimpleNamespace:
 def _run(
     X: bytes,
     n: int,
-    model_size: str,
+    model_size: ModelSize,
     active: tuple,
     recorder: Callable[..., Any] | None = None,
     pressures: bool = True,
@@ -788,7 +789,7 @@ def _input_slopes(data: bytes, n: int, active: tuple, s) -> np.ndarray:
     return slopes
 
 
-def _record(data: bytes, n: int, model_size: str, active: tuple, s, pressures: bool = True):
+def _record(data: bytes, n: int, model_size: ModelSize, active: tuple, s, pressures: bool = True):
     m = _load_matrices()
     X = np.frombuffer(data).reshape(N_COLUMNS, n).T
     D = X[:, N_INPUTS + 1 :]
@@ -831,7 +832,7 @@ def _record(data: bytes, n: int, model_size: str, active: tuple, s, pressures: b
 class _NeuralFoil(NamedTuple):
     """NeuralFoil of one model size, as a model for `aerosandbox.optimization._block`."""
 
-    model_size: str
+    model_size: ModelSize
     # Whether "Cpmin" and "Cp_crest" are computed (else they are 0): only the transonic model reads them
     pressures: bool = True
     name = "neuralfoil"
@@ -889,7 +890,7 @@ def _blend(columns: list) -> list:
     return [x + fraction * d for x, d in zip(columns[:N_INPUTS], directions)]
 
 
-def _get_formulas(inputs: list, model_size: str, pressures: bool = True) -> cas.MX:
+def _get_formulas(inputs: list, model_size: ModelSize, pressures: bool = True) -> cas.MX:
     """Return the outputs [point, output] as a graph of NeuralFoil's own formulas. Without `pressures`, as `_run()`."""
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
@@ -898,19 +899,19 @@ def _get_formulas(inputs: list, model_size: str, pressures: bool = True) -> cas.
     return cas.horzcat(*[cas.vec(aero[key]) if key in aero else zero for key in OUTPUTS])
 
 
-def _to_graph(inputs: list, model_size: str, pressures: bool = True) -> cas.MX:
+def _to_graph(inputs: list, model_size: ModelSize, pressures: bool = True) -> cas.MX:
     if not is_in_optimization(inputs):
         return _get_formulas(inputs, model_size, pressures)
     return _block.apply(_NeuralFoil(model_size, pressures), inputs)
 
 
-def _to_numbers(inputs: list, model_size: str, pressures: bool = True) -> np.ndarray:
+def _to_numbers(inputs: list, model_size: ModelSize, pressures: bool = True) -> np.ndarray:
     X = np.stack(np.broadcast_arrays(*[np.ravel(x) for x in inputs])).astype(float)
     (Y, *_), _ = _run(X.tobytes(), X.shape[1], model_size, active=(), recorder=_Values, pressures=pressures)
     return Y
 
 
-def _to_formula(inputs: list, model_size: str, pressures: bool = True) -> np.ndarray:
+def _to_formula(inputs: list, model_size: ModelSize, pressures: bool = True) -> np.ndarray:
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
     aero = _evaluate_neuralfoil(_blend(inputs), model_size, pressures)
@@ -918,7 +919,7 @@ def _to_formula(inputs: list, model_size: str, pressures: bool = True) -> np.nda
     return anp.stack([anp.reshape(aero[key], -1) if key in aero else zero for key in OUTPUTS], axis=1)
 
 
-def _forward(inputs: list, model_size: str, pressures: bool = True):
+def _forward(inputs: list, model_size: ModelSize, pressures: bool = True):
     """The outputs for numbers with derivatives (see `aerosandbox.numpy._dual`): the slopes of the block along them."""
     from aerosandbox.numpy._dual import Dual, values
 
@@ -945,7 +946,7 @@ _neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph, _to_formula, _forw
 
 
 def evaluate_neuralfoil_fast(
-    inputs: list, model_size: str, fraction=0.0, directions: list | None = None, pressures: bool = True
+    inputs: list, model_size: ModelSize, fraction=0.0, directions: list | None = None, pressures: bool = True
 ) -> dict:
     """
     See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`.

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-from typing import Any, Callable, ParamSpec, TypeVar
+from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar
 import functools
 import inspect
 import json
@@ -36,6 +36,10 @@ import os
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+
+# As `neuralfoil.ModelSize`, which `import aerosandbox` cannot import: it loads NeuralFoil only when it is used
+ModelSize: TypeAlias = Literal["xsmall", "small", "medium", "large", "xlarge"]
+"""The sizes of NeuralFoil's models, from the fastest to the most accurate."""
 
 
 def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
@@ -855,7 +859,7 @@ class Airfoil(Polygon):
         n_crit: Vectorizable = 9.0,
         xtr_upper: Vectorizable = 1.0,
         xtr_lower: Vectorizable = 1.0,
-        model_size: str = "medium",
+        model_size: ModelSize = "medium",
         control_surfaces: list["ControlSurface"] | None = None,
         include_360_deg_effects: bool = True,
     ) -> dict[str, Vectorizable]:
@@ -1183,7 +1187,7 @@ class Airfoil(Polygon):
         return np.max(self.local_thickness(x_over_c=x_over_c_sample))
 
     def draw(
-        self, draw_mcl=False, draw_markers=True, backend="matplotlib", show=True
+        self, draw_mcl=False, draw_markers=True, backend: Literal["matplotlib", "plotly"] = "matplotlib", show=True
     ) -> "matplotlib.figure.Figure | plotly.graph_objects.Figure | None":
         """
         Draw the airfoil object.
@@ -1205,6 +1209,8 @@ class Airfoil(Polygon):
             With the "plotly" backend and show=False, returns the plotly Figure; otherwise
             returns None.
         """
+        if backend not in ("matplotlib", "plotly"):
+            raise ValueError(f'`backend` must be "matplotlib" or "plotly", not {backend!r}.')
         x = np.reshape(np.array(self.x()), -1)
         y = np.reshape(np.array(self.y()), -1)
         if draw_mcl:
@@ -2421,7 +2427,7 @@ if __name__ == "__main__":
     fig, ax = plt.subplots(4, 2, figsize=(6.4, 6.4), dpi=200)
 
     alpha_deg = np.linspace(-90, 90, 500)
-    sizes = ["xsmall", "small", "medium", "large", "xlarge"]
+    sizes: list[ModelSize] = ["xsmall", "small", "medium", "large", "xlarge"]
     colors = plt.cm.rainbow(np.linspace(0, 1, len(sizes)))[::-1]
 
     for i, ms in enumerate(sizes):

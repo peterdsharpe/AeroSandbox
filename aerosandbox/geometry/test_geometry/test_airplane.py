@@ -555,6 +555,9 @@ def test_mesh_body():
     diagonals = [points[quads[:, i + 2]] - points[quads[:, i]] for i in (0, 1)]
     area = np.sum(np.linalg.norm(np.cross(*diagonals), axis=1)) / 2
     assert area == pytest.approx(4 + 0.5)
+    for part, mesh in ((wings[0], "mesh_body"), (wings[0], "mesh_thin_surface"), (fuselage, "mesh_body")):
+        with pytest.raises(ValueError, match='"quad" or "tri"'):  # It gave a mesh without faces
+            getattr(part, mesh)(method="quads")
 
 
 @pytest.mark.parametrize("backend", ["pyvista", "trimesh"])

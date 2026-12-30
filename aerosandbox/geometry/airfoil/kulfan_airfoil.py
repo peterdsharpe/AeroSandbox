@@ -6,6 +6,7 @@ from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry.airfoil.airfoil import (
     Airfoil,
+    ModelSize,
     _as_vectors,
     _blend_name,
     _takes_batches,
@@ -83,7 +84,7 @@ def _split_stations(profile) -> list[Vectorizable]:
 
 
 def _get_Cp_at_crest(
-    side: str,
+    side: Literal["upper", "lower"],
     kulfan_parameters: dict[str, Vectorizable],
     alpha: Vectorizable,
     Cp: Vectorizable,
@@ -177,7 +178,7 @@ def _warn_of_neuralfoil_without_block() -> None:
 
 def _evaluate_neuralfoil(
     inputs: list[Vectorizable],
-    model_size: str,
+    model_size: ModelSize,
     include_boundary_layer: bool = True,
     include_pressures: bool = True,
 ) -> dict[str, Vectorizable]:
@@ -758,7 +759,7 @@ class KulfanAirfoil(Airfoil):
         alpha_deg: np.ndarray,
         Re: np.ndarray,
         mach: np.ndarray,
-        model_size: str = "medium",
+        model_size: ModelSize = "medium",
         n_crit=9.0,
         xtr_upper=1.0,
         xtr_lower=1.0,
@@ -851,7 +852,7 @@ class KulfanAirfoil(Airfoil):
         n_crit: Vectorizable = 9.0,
         xtr_upper: Vectorizable = 1.0,
         xtr_lower: Vectorizable = 1.0,
-        model_size: str = "medium",
+        model_size: ModelSize = "medium",
         control_surfaces: list["ControlSurface"] | None = None,
         include_360_deg_effects: bool = True,
     ) -> dict[str, Vectorizable]:
@@ -1546,7 +1547,7 @@ class KulfanAirfoil(Airfoil):
         """
         return self._derivatives(x_over_c, side)[1]
 
-    def _derivatives(self, x_over_c: Vectorizable, side: str) -> tuple:
+    def _derivatives(self, x_over_c: Vectorizable, side: Literal["upper", "lower"]) -> tuple:
         """`slope()` and `curvature()` of a side: the derivatives of each term of `_power_terms()`."""
         if side not in ("upper", "lower"):
             raise ValueError(f'`side` must be "upper" or "lower", not {side!r}.')

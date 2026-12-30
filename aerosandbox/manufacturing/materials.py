@@ -7,16 +7,18 @@ cloth and film by brand. Weigh yours, and make a `Stock` of your own numbers.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, get_args
 
 from aerosandbox.common import AeroSandboxObject, _Default
 
 if TYPE_CHECKING:
     from aerosandbox.structures.sections import Material
 
-_FORMS = ("sheet", "strip", "rod", "tube", "block", "cloth", "film", "filament")
+_Form = Literal["sheet", "strip", "rod", "tube", "block", "cloth", "film", "filament"]
+_FORMS = get_args(_Form)
 """The forms of stock."""
-_FAMILIES = ("wood", "composite", "foam", "metal", "plastic", "film")
+_Family = Literal["wood", "composite", "foam", "metal", "plastic", "film"]
+_FAMILIES = get_args(_Family)
 """What stock is made of, for the patterns of drawings (`mfg.DrawingStyle`)."""
 
 
@@ -67,7 +69,7 @@ class Stock(AeroSandboxObject):
     def __init__(
         self,
         name: str,
-        form: str,
+        form: _Form,
         density: float,
         thickness: float | None = None,
         width: float | None = None,
@@ -79,7 +81,7 @@ class Stock(AeroSandboxObject):
         material: "Material | None" = None,
         areal_density: float | None = None,
         source: str = "",
-        family: str | None = None,
+        family: _Family | None = None,
     ):
         if form not in _FORMS:
             raise ValueError(f"`form` must be one of {_FORMS}, not {form!r}.")

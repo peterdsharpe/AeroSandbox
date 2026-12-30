@@ -7,6 +7,7 @@ from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
 import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
+from aerosandbox.geometry.mesh_utilities import _MeshMethod
 from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.wing import Wing
 from aerosandbox.geometry.fuselage import Fuselage
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
     from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
     from cadquery import Workplane
-    from aerosandbox.manufacturing.outputs.drawings import DrawingStyle, Sheet
+    from aerosandbox.manufacturing.outputs.drawings import DrawingStyle, Sheet, _Paper
 
 
 class Airplane(AeroSandboxObject):
@@ -441,7 +442,7 @@ class Airplane(AeroSandboxObject):
 
     def mesh_body(
         self,
-        method="quad",
+        method: _MeshMethod = "quad",
         thin_wings=False,
         stack_meshes=True,
     ):
@@ -1051,7 +1052,7 @@ class Airplane(AeroSandboxObject):
         axs=None,
         style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
-        paper: str = "letter",
+        paper: "_Paper" = "letter",
         drawing_style: "DrawingStyle | None" = None,
     ) -> "Sheet | np.ndarray":
         """

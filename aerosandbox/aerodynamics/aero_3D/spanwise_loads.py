@@ -35,6 +35,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 )
 from aerosandbox.common import _user_stacklevel, get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
+from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.parts import _source
 from aerosandbox.library.aerodynamics.high_lift import (
     _ALPHAS_FOR_CL_MAX,
@@ -363,7 +364,7 @@ class _SpanwiseLoads:
         "_halves",
     )
 
-    model_size = "small"  # Of NeuralFoil
+    model_size: ModelSize = "small"  # Of NeuralFoil
     # The transition of NeuralFoil; also for analyses that were saved before AeroSandbox 5.0, which do not have these
     n_crit = 9.0
     xtr_upper = 1.0

@@ -226,6 +226,12 @@ def test_coordinates_invalid_shape_input():
         Airfoil("bad", coordinates=np.ones((5, 3)))
 
 
+def test_draw_with_an_unknown_backend():
+    """It drew nothing and returned None."""
+    with pytest.raises(ValueError, match="matplotlib"):
+        Airfoil("naca0012").draw(backend="pyvista", show=False)  # ty: ignore[invalid-argument-type]  # On purpose
+
+
 def test_TE_angle():
     """
     Builds a wedge-like "airfoil" whose trailing-edge half-angles are arctan(0.1 / 0.5) each, so the total TE angle
@@ -741,12 +747,23 @@ def test_lift_at_zero_mach_is_that_of_neuralfoil():
     assert aero["CM"] == pytest.approx(raw["CM"].item(), rel=1e-4)
 
 
+def test_model_sizes_are_neuralfoils():
+    """`asb`'s copy of `neuralfoil.ModelSize`, which `import aerosandbox` does not import."""
+    import typing
+
+    import neuralfoil as nf
+
+    from aerosandbox.geometry.airfoil.airfoil import ModelSize
+
+    assert typing.get_args(ModelSize) == typing.get_args(nf.ModelSize)
+
+
 def test_old_names_of_neuralfoil_model_sizes():
     """NeuralFoil 0.3 had eight model sizes, and 0.4 has five."""
     airfoil = asb.Airfoil("naca4412")
     kwargs = {"alpha_deg": 3, "Re": 1e6}
     with pytest.warns(DeprecationWarning, match="xlarge"):
-        old = airfoil.get_aero_from_neuralfoil(**kwargs, model_size="xxxlarge")
+        old = airfoil.get_aero_from_neuralfoil(**kwargs, model_size="xxxlarge")  # ty: ignore[invalid-argument-type]  # On purpose
     new = airfoil.get_aero_from_neuralfoil(**kwargs, model_size="xlarge")
     assert old["CL"] == new["CL"]
 

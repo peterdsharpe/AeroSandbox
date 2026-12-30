@@ -63,6 +63,15 @@ def test_one_to_one_is_exact(tmp_path):
     sheet.close()
 
 
+def test_papers_are_the_paper_sizes():
+    """The type of `paper` lists the keys of `PAPER_SIZES`."""
+    import typing
+
+    from aerosandbox.manufacturing.outputs.drawings import _Paper
+
+    assert typing.get_args(_Paper) == tuple(mfg.PAPER_SIZES)
+
+
 _DIGITS = {"mm": 1, "m": 3}  # Of lengths, as written in each unit
 
 
@@ -899,7 +908,7 @@ def test_a_subclass_s_defaults_and_materials_take_effect():
     assert default.material(steel) == "metal" and default.pattern(steel) not in (default.pattern(balsa), None)
     assert default.material(CARBON) == "composite" and default.material(mfg.Stock("mine", "sheet", 500)) is None
     with pytest.raises(ValueError, match="family"):
-        mfg.Stock("ore", "block", 5000, family="rock")
+        mfg.Stock("ore", "block", 5000, family="rock")  # ty: ignore[invalid-argument-type]  # On purpose
     package = mfg.DrawingPackage(structured_glider(), design_id="", style=mine)
     (plan,) = package.add(mfg.WingPlan("Wing"))
     assert "#010203" in _fills(plan)

@@ -21,7 +21,7 @@ Inputs are in SI units (m); the files are in mm. It takes numbers only: give it 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import numpy as onp
 
@@ -86,7 +86,7 @@ class IncidenceGauge:
     name: str
     span_fraction: float
     """The station (see `Wing.section_at()`)."""
-    reads: str
+    reads: Literal["rib", "surface"]
     """What its top edge is: "rib" (the lower edge of the structure's rib at the station, without its tabs) or
     "surface" (the wing's lower surface, where no rib stands parallel to it)."""
     angle_deg: float

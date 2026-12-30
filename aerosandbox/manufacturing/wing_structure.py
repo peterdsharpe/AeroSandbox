@@ -28,7 +28,7 @@ How the parts fit (in each section's plane, (u, v): u along the chord from the l
 from __future__ import annotations
 
 import weakref
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import numpy as onp
 
@@ -51,6 +51,7 @@ _STEP = 1e-6  # The step [of the span fraction, or m] to the sections beside a r
 _FIT_STEPS = 40  # Bisection steps to fit the leading- and trailing-edge stock inside the covers (to 1e-12 of the chord)
 _SLICE_TOLERANCE = 1e-9  # [m] A piece's centers are fitted to its slanted slices when a refit moves none by more
 _SLICE_ROUNDS = 10  # The most rounds of that fit (each contracts by about size / (length cos^2): 0.03 to 0.05)
+_Sides = Literal["upper", "lower", "both"]  # The sides of the wing that a spar cap or a cover lies on
 _SPAR_TOLERANCE = 2.5e-7  # [m] A spar at a hinge has sections until its straight pieces depart from its faces by no
 # more than this (judged: a quarter of the 0.001 mm by which `mfg.check()` measures its thickness, so that the two faces'
 # departures stay within that)
@@ -153,7 +154,7 @@ class Ribs(AeroSandboxObject):
         self,
         stations,
         stock: "Stock",
-        plane: str | Sequence[float] = "section",
+        plane: Literal["section", "flight"] | Sequence[float] = "section",
         tabs: JigTabs | None = None,
         lightening_holes: Sequence[float] = (),
         lightening_hole_size: float = 0.5,
@@ -187,7 +188,7 @@ class SparCap(AeroSandboxObject):
         The width of a strip [m]. Default: the first layer's stock's `width`.
     """
 
-    def __init__(self, x_over_c: float, layers: Sequence[Layer], side: str = "both", width: float | None = None):
+    def __init__(self, x_over_c: float, layers: Sequence[Layer], side: _Sides = "both", width: float | None = None):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
         ends = [layer.ends_at for layer in layers]
@@ -258,7 +259,7 @@ class ShearWeb(AeroSandboxObject):
     the end plane, which the end rib's outer face lies on).
     """
 
-    def __init__(self, stock: "Stock", between: str = "caps", grain_deg: float = 90.0):
+    def __init__(self, stock: "Stock", between: Literal["caps"] = "caps", grain_deg: float = 90.0):
         if between != "caps":
             raise ValueError('A `ShearWeb` lies between the caps: `between="caps"`.')
         self.stock = stock
@@ -283,7 +284,9 @@ class Skin(AeroSandboxObject):
 
     _group = "skin"
 
-    def __init__(self, stock: "Stock", chord: tuple[float, float] = (0.0, 1.0), side: str = "both", grain_deg: float = 0.0):
+    def __init__(
+        self, stock: "Stock", chord: tuple[float, float] = (0.0, 1.0), side: _Sides = "both", grain_deg: float = 0.0
+    ):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
         self.stock = stock
@@ -357,7 +360,8 @@ class ControlSurfaceSplit(AeroSandboxObject):
     spar = None  # Also for a `ControlSurfaceSplit` saved before it could be given
 
     def __init__(
-        self, name: str, gap: float = 1e-3, bevel_deg: float = 0.0, hinge: str = "lower", spar: "Stock | None" = None
+        self, name: str, gap: float = 1e-3, bevel_deg: float = 0.0, hinge: Literal["upper", "lower"] = "lower",
+        spar: "Stock | None" = None,
     ):
         if hinge not in ("upper", "lower"):
             raise ValueError(f'`hinge` must be "upper" or "lower", not {hinge!r}.')

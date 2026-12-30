@@ -1,4 +1,5 @@
 import warnings
+from typing import Literal
 
 from scipy.spatial.transform import Rotation
 
@@ -10,7 +11,7 @@ from aerosandbox.geometry.openvsp_io.asb_to_openvsp import _utilities
 def generate_fuselage(
     fuselage: Fuselage,
     include_main=True,
-    continuity_type: str = "C0",
+    continuity_type: Literal["C0", "C1", "C2"] = "C0",
 ) -> str:
     """
     Generate a VSPScript file for a Fuselage object.

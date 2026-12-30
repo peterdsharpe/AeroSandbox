@@ -1,4 +1,7 @@
 import aerosandbox.numpy as np
+from typing import Literal
+
+_MeshMethod = Literal["quad", "tri"]  # Quadrilaterals or triangles: the faces of a mesh in (points, faces) format
 
 """
 Documentation of (points, faces) standard format, which is an unstructured mesh format:
