@@ -1311,7 +1311,6 @@ def test_import_does_not_load_slow_packages():
 
 SCIPY_SPECIAL = {
     "erf": lambda special, x: special.erf(x),
-    "erfc": lambda special, x: special.erfc(x),
     "expit": lambda special, x: special.expit(20 * x - 10),
     "log_expit": lambda special, x: special.log_expit(20 * x - 10),
     "logit": lambda special, x: special.logit(x),
@@ -1376,6 +1375,9 @@ def test_errors_name_the_module_of_the_function():
         to_casadi(np.linalg.cond(x))
     with pytest.raises(NotImplementedError, match=r"`scipy\.special\.gammaln\(\)` does not work"):
         to_casadi(special.gammaln(x))
+    # Not as `1 - erf(x)`, which loses its digits past x = 4
+    with pytest.raises(NotImplementedError, match=r"`scipy\.special\.erfc\(\)` does not work"):
+        to_casadi(special.erfc(x))
 
 
 def test_array_api_attributes():

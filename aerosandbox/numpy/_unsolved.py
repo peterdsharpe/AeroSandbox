@@ -560,7 +560,7 @@ def _record_new(fn, args, kwargs):
             fn(*value_of(args), **value_of(kwargs))  # So NumPy checks the arguments
         result = COMPOSITES[fn](*args, **kwargs)
         if fn in SWITCHING_COMPOSITES:
-            mark(result, [args, kwargs], f"np.{fn.__name__}", is_known=fn is np.sort)
+            mark(result, [args, kwargs], path_of(fn), is_known=fn is np.sort)
         if result is not NotImplemented:
             return result
     inputs = []
@@ -1220,9 +1220,9 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
 }  # fmt: skip
 # The ufuncs of `scipy.special` that are written with others, by their names: SciPy is slow to load, so it is not loaded
 # for them. (The engine knows `erf`, a step of CasADi, and `cbrt`, `expm1` and `log1p`, by their names. CasADi's `erfinv`
-# is off by up to 1e-5, so `erfinv` stays out.)
+# is off by up to 1e-5, so `erfinv` stays out, and so does `erfc`: `1 - erf(x)` loses its digits past x = 4, and gives 0 past
+# 6, where `log(erfc(x))` then is infinite.)
 SPECIAL = {
-    "erfc": lambda x: 1 - _special("erf")(x),  # (Only to 1e-16 of 1, not relative to its value, far out)
     "expit": lambda x: np.exp(-np.logaddexp(0, -x)),
     "log_expit": lambda x: -np.logaddexp(0, -x),
     "logit": lambda p: np.log(p) - np.log1p(-p),
