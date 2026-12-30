@@ -659,22 +659,30 @@ class WingStrips:
                 # both wings: the chain starts at the root nearer the plane, as `_root_gap` takes a wing's root, by the
                 # junctions' band (`_root_gap_weight`: 0 up to 1% of i's root chord nearer, 1 from 2% on), and only at
                 # roots on no other wing's tip (a wing joined at both ends, as a box's fin, is in no chain: `_add_chains`).
+                # A chain that reaches i at its root goes on from i's tip into j's, whichever root is nearer the plane: a
+                # C-wing drawn as three Wings (the fin's root on the main wing's tip, the top part's tip on the fin's) is
+                # then one wing of all, as drawn as one Wing. (With i's root taken, the top part was a group of its own,
+                # and the feedback between both groups (`coupling`) had a loop gain up to 1.65 where its tip met the fin's:
+                # a pole, CD 2.2 at a height of 0.46 of the chord, fold38.)
                 # Where that orientation is partial, a state of its own (`pair_states`), in every library: the chain's
                 # wing of all may be degenerate (a joined wing folded back to its root), and its aspect ratios blended with
                 # the wing's own by a partial weight gave a negative 3D factor, a NaN of its power 0.2. Both ways of a pair
                 # are one choice: they are never both above 0 (d above 1% of i's root chord, or below -1% of j's), so
                 # without values (`jax.jit()`, a batch of `vmap`) it has three states, neither way or one, not four.
+                free = 1.0  # i's root on no other wing's tip
+                for w_root in into[i]:
+                    free = free * (1 - w_root)
                 d, c = wing_properties[j]["root_gap"] - wing_properties[i]["root_gap"], wing_properties[i]["chords"][0]
                 orientation = _smooth_step((d * np.abs(d) / (0.01 * c) ** 2 - 1) / 3)
                 way = ("orientation", i, j)
                 if way in force:
                     orientation = force[way]
-                elif not (_is_zero_here(orientation) or _is_zero_here(1 - orientation)):
+                elif not (_is_zero_here(orientation) or _is_zero_here(1 - orientation) or _is_zero_here(free)):
                     orientations.setdefault((min(i, j), max(i, j)), []).append((way, orientation))
-                if _is_zero_here(orientation):  # (Its link is 0, also in a state without values)
+                if _is_zero_here(orientation) and _is_zero_here(1 - free):  # (Its link is 0, also in a state without values)
                     continue
-                w = w * orientation
-                for w_root in into[i] + into[j]:
+                w = w * (1 - (1 - orientation) * free) if into[i] else w * orientation
+                for w_root in into[j]:
                     w = w * (1 - w_root)
                 if _is_zero_here(w):
                     continue

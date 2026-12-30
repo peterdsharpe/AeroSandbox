@@ -295,8 +295,8 @@ Each section takes its lift from its airfoil, corrected by a quick lifting line 
 
 These faults of the model are known. Most of those that a test can state have one that fails until they are fixed; the drawings of the winglet and the V-tail below have none yet. Where another drawing avoids a fault, its line says which.
 
-- **A C-wing drawn as three `Wing`s** has a pole over a range of heights of its upper part: CD reaches about 1e8. Draw it as one `Wing`.
-- **A C-wing or a box wing drawn as three `Wing`s** differs from the same one drawn as one `Wing`: a box's `Cl` in sideslip is -0.0026 against -0.0101. Draw it as one `Wing`.
+- **A C-wing whose upper part is low gets too little lift:** drawn as three `Wing`s, it is analyzed as one `Wing`, and below a height of 0.7 of its chord, its CL is 2% to 7% under a vortex lattice's.
+- **A box wing drawn as three `Wing`s** differs from the same one drawn as one `Wing`: its `Cl` in sideslip is -0.0026 against -0.0101. Draw it as one `Wing`.
 - **Drawings of other parts differ too:** a winglet on a wing that starts on the side of a fuselage, drawn as a part of the wing or as its own `Wing`, by 0.45% in CD, and a V-tail with a notch, drawn with a cross-section added at the notch or without, by 2.7%.
 - **Two exactly vertical fins whose roots are within 0.8% of a chord of each other** have a wrong value at exactly 0° of splay, and only there: CY and `Cl` 7% off, `Cn` of the other sign. Splay them by any angle, such as 0.001°. We accept this exception to the rule that results are smooth.
 - **A biplane at exactly zero gap** has a kink, as flow about thin plates has: CL rises by 0.19% for each 0.1% of a chord of gap, to either side. We accept this exception too.

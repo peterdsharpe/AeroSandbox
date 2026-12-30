@@ -643,10 +643,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     -----
     Known faults (the guide "AeroBuildup", section "Known limitations"):
 
-    - A C-wing drawn as three `Wing`s has a pole over a range of heights of its upper part (CD about 1e8). Draw it as
-      one `Wing`.
-    - A C-wing or a box wing drawn as three `Wing`s differs from one drawn as one `Wing` (a box's `Cl` -0.0026 against
-      -0.0101). Draw it as one `Wing`.
+    - A C-wing whose upper part is low gets too little lift: drawn as three `Wing`s, it is analyzed as one `Wing`, and
+      below a height of 0.7 of its chord, its CL is 2% to 7% under a vortex lattice's.
+    - A box wing drawn as three `Wing`s differs from one drawn as one `Wing` (its `Cl` -0.0026 against -0.0101). Draw
+      it as one `Wing`.
     - A winglet on a wing that starts on a fuselage's side differs by 0.45% in CD drawn as a part of the wing or as its
       own `Wing`; a notched V-tail by 2.7%, drawn with a cross-section added at the notch or without.
     - Two exactly vertical fins whose roots are within 0.8% of a chord of each other have one wrong value at exactly 0

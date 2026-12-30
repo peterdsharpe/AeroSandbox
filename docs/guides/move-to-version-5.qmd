@@ -71,7 +71,7 @@ If your script doesn't optimize anything, only its printed results count. They c
 - **It takes longer:** about 1.4 times as long as version 4.5 for one run of a glider, and 0.8 to 1.5 times as long per iteration of an optimization in our tests; 3 times for a large design with several surfaces near each other.
 - **Under `jax.jit()`,** it raises a `ValueError`, since the traced geometry has no values: it can't tell which wings join. Compile `jax.jit(np.hold_at(f, *reference))`, with `reference` the arguments of `f` for one design. Eager JAX, `jax.grad()` and `jax.vmap()` need nothing.
 
-For C-wings and box wings, draw one `Wing`, not one per part: [the known limitations](aerobuildup.qmd#sec-aerobuildup-limitations) say why.
+For box wings, draw one `Wing`, not one per part: [the known limitations](aerobuildup.qmd#sec-aerobuildup-limitations) say why.
 
 ## Changes without an error {#sec-v5-silent}
 
