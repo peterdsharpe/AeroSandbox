@@ -1,3 +1,4 @@
+import contextlib
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
 from aerosandbox.common import (
@@ -502,7 +503,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         # Set up implicit solve (explicit is not possible for general nonlinear problem)
         vortex_strengths = given_vortex_strengths
         if vortex_strengths is None:
-            with self.opti._adding_states():  # (For `OptiSol.explain()`)
+            # For `OptiSol.explain()`, they are states only with their equations: with `solve=False`, the user's
+            # constraints on the residuals are those, and `states=` names them
+            with self.opti._adding_states() if solve else contextlib.nullcontext():
                 vortex_strengths = self.opti.variable(init_guess=self._get_initial_guess())
         # scale =self.op_point.velocity) )
         self.vortex_strengths = vortex_strengths

@@ -6391,7 +6391,8 @@ class OptiSol:
         as the angles of a `Trim`. These follow along their equations, so each push is a total derivative, as in
         `sensitivity()`, and the equations that determine states push nothing. The split depends on which variables
         follow: it answers "what sets this variable, with the others held". The states are those of AeroSandbox's
-        analyses that solve equations of their own (each `Trim` and `LiftingLine`), which follow these equations, and
+        analyses that solve equations of their own (each `Trim`, and each `NonlinearLiftingLine` that adds its equations:
+        not with `run(solve=False)`), which follow these equations, and
         those that you add (`states`), which follow all other equality constraints that involve them.
 
         Parameters
@@ -6496,7 +6497,6 @@ class OptiSol:
                 "constraints) involve them, so these can't be the equations that they follow. Pass `states` that as "
                 f"many equations determine. Your states: {', '.join(self.opti._describe_variables(own)) or 'none'}."
             )
-        held = _onp.setdiff1d(_onp.arange(int(ends[-1])), S)
         factors = None
         if S.size:
             try:
@@ -6523,7 +6523,14 @@ class OptiSol:
         residual = pushes.sum(axis=0)
         pushes[1 + E] = 0  # (They are, but for the rounding.)
 
-        ### Where the multipliers are not unique: dependent derivatives of the tight constraints, by all held variables
+        ### Where the multipliers are not unique: tight constraints whose derivatives, with the states following, are
+        # linearly dependent. These are dependent exactly where the rows of the state equations and the tight
+        # constraints together are, by all variables (the states' own are independent), so the Gram matrix of these rows,
+        # normalized, is singular there. Its symmetric LU (sparse) has a zero pivot for each dependent row, and the null
+        # vector of that pivot says which rows depend on each other. A pivot is zero if it is within the factorization's
+        # backward error, k eps / (1 - k eps) times the norm of |L| |U| (Higham, Accuracy and Stability of Numerical
+        # Algorithms, Theorem 9.3), of the shift: the Gram matrix is factorized plus its norm times eps times the
+        # identity, so that no pivot is exactly zero.
         g_values, lower, upper = self._get_constraints()
         with _onp.errstate(invalid="ignore"):
             slack = _onp.fmin(g_values - lower, upper - g_values)
@@ -6532,12 +6539,30 @@ class OptiSol:
         tight = _onp.flatnonzero(tight)
         dependent = _onp.zeros(m, dtype=bool)
         if tight.size:
-            derivatives = total(g[tight], held)
-            derivatives /= _onp.fmax(_onp.linalg.norm(derivatives, axis=1, keepdims=True), 1e-300)
-            u, s, _ = _onp.linalg.svd(derivatives, full_matrices=True)
-            s = _onp.concatenate([s, _onp.zeros(tight.size - s.size)])
-            null = u[:, s < 1e-8 * max(1.0, s[0])]
-            dependent[tight] = _onp.linalg.norm(null, axis=1) > 1e-6
+            rows = g[_onp.concatenate([E, tight])]
+            norms = _onp.sqrt(_onp.asarray(rows.multiply(rows).sum(axis=1)).ravel())
+            rows = sparse.diags(1 / _onp.where(norms > 0, norms, 1)) @ rows
+            gram = (rows @ rows.T).tocsc()
+            k = gram.shape[0]
+            eps = _onp.finfo(float).eps
+            shift = float(abs(gram).sum(axis=0).max()) * eps
+            factors_of_gram = linalg.splu(
+                gram + shift * sparse.identity(k, format="csc"),
+                permc_spec="MMD_AT_PLUS_A",
+                diag_pivot_thresh=0,
+                options={"SymmetricMode": True},
+            )
+            pivots = factors_of_gram.U.diagonal()
+            U = factors_of_gram.U.tocsr()
+            error = float(abs(abs(factors_of_gram.L) @ abs(U)).sum(axis=0).max()) * k * eps / (1 - k * eps)
+            for j in _onp.flatnonzero(_onp.abs(pivots - shift) <= error):
+                null = _onp.zeros(k)
+                null[j] = 1
+                if j:
+                    null[:j] = linalg.spsolve_triangular(U[:j, :j], -U[:j, [j]].toarray().ravel(), lower=False)
+                null = null[factors_of_gram.perm_c]  # Gram @ null = 0
+                involved = _onp.abs(null) > k * eps * _onp.abs(null).max()
+                dependent[tight[involved[E.size :]]] = True
 
         ### Merge the constraints of one line of code, as `sensitivity_report()` does
         required = {r.name for r in self._requirements}
