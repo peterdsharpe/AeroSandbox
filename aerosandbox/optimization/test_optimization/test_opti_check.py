@@ -1,3 +1,5 @@
+import re
+
 import numpy as onp
 import pytest
 from scipy.sparse import csc_matrix
@@ -59,6 +61,26 @@ def test_check_zero_speed():
     assert "`dyn.constrain_derivatives(opti, time)` (element 0 of 99, " in message
     assert "`speed` (element 0 of 100, " in message
     assert "time_final" not in message
+
+
+def test_check_names_the_constraints_that_the_start_violates_most():
+    """The five worst, in the solver's units, by name and amount, as `show_infeasibilities()` prints them all."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.zeros(3), scale=1)
+    for i in range(7):
+        with opti.named("envelope", speed_ratio=i):
+            opti.subject_to(x >= i, name="Cm")
+    opti.subject_to(1e3 * x[0] >= 2.5e3, scale=1e3, name="thrust")  # 2.5e3 as written, 2.5 for the solver
+    opti.subject_to(x[1] <= 1)  # Holds
+    report = opti.check()
+    assert [entry["constraint"] for entry in report["violated"]] == [f"envelope[speed_ratio={i}]/Cm" for i in (6, 5, 4, 3)] + ["thrust"]  # fmt: skip
+    assert [entry["violation"] for entry in report["violated"]] == [6, 5, 4, 3, 2.5e3]
+    assert [entry["scaled"] for entry in report["violated"]] == [6, 5, 4, 3, 2.5]
+    text = " ".join(str(report).split())
+    assert "The initial guess violates 7 constraints; the worst, as the solver scales them" in text
+    assert "`envelope[speed_ratio=6]/Cm` (element 0 of 3, test_opti_check.py:" in text
+    assert "`thrust` (test_opti_check.py:" in text and "2500 < 0 (violation: 2500; 2.5 in units of its scale)" in text
+    assert re.search(r"speed_ratio=2\]/Cm` \(element 0 of 3, test_opti_check.py:\d+\): ", text) is None  # Five
 
 
 def test_check_too_many_equations():

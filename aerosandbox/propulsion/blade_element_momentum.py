@@ -466,6 +466,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                     scale=10,
                     lower_bound=0,
                     upper_bound=90,
+                    name="phi_deg",
                 ),
                 (n_stations, n_points),
             )

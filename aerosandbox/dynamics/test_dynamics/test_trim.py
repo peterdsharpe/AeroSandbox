@@ -395,6 +395,48 @@ def test_trim_in_an_optimization_problem():
     assert direct_trim.thrust == pytest.approx(0, abs=1e-5 * weight)
 
 
+def test_trims_in_a_loop_start_from_a_record_of_other_speeds(tmp_path, capsys):
+    """
+    A trim at each speed ratio of an envelope, in a scope: from a record of 3 speeds, a problem of 4 starts with the
+    trims of these, and the new one's interpolated between its neighbours.
+    """
+
+    def make_problem(ratios):
+        opti = asb.Opti()
+        trims = {}
+        for r in ratios:
+            with opti.named("envelope", speed_ratio=r):
+                trims[r] = asb.Trim(
+                    airplane=make_airplane(),
+                    op_point=asb.OperatingPoint(velocity=12 * r),
+                    mass_props=mass_props,
+                    controls=["Elevator"],
+                    analysis=SimpleAero,
+                    opti=opti,
+                )
+        return opti, trims
+
+    opti, trims = make_problem([1.0, 1.4, 2.0])
+    sol = opti.solve(verbose=False)
+    path = tmp_path / "envelope.npz"
+    sol.save(path)
+    assert onp.load(path)["variables"].tolist() == [
+        f"envelope[speed_ratio={r}]/{name}" for r in (1.0, 1.4, 2.0) for name in ("alpha_deg", "Elevator")
+    ]
+
+    new, new_trims = make_problem([1.0, 1.4, 1.7, 2.0])
+    new.set_initial_from_checkpoint(path, initialize_duals=True, verbose=True)
+    start = new.initial()
+    for r in (1.0, 1.4, 2.0):
+        assert start(new_trims[r].op_point.alpha_deg) == sol(trims[r].op_point.alpha_deg)
+    for get in (lambda t: t.op_point.alpha_deg, lambda t: t.deflections_deg["Elevator"]):
+        assert start(get(new_trims[1.7])) == pytest.approx((sol(get(trims[1.4])) + sol(get(trims[2.0]))) / 2, rel=1e-12)
+    text = " ".join(capsys.readouterr().out.split())
+    assert "copied 6; interpolated 2: envelope[speed_ratio=1.7]/alpha_deg along speed_ratio" in text
+    new_sol = new.solve(verbose=False)
+    assert new_sol(new_trims[1.4].op_point.alpha_deg) == pytest.approx(sol(trims[1.4].op_point.alpha_deg), rel=1e-6)
+
+
 class AeroWithStall(asb.AeroBuildup):
     """A fast model of random airplanes, one for each operating point; `selected` chooses them."""
 
