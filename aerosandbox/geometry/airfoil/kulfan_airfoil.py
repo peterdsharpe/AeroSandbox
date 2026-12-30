@@ -11,6 +11,7 @@ from aerosandbox.geometry.airfoil.airfoil import (
     _takes_batches,
 )
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
+from aerosandbox.modeling.validity import _declare_neuralfoil
 from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
@@ -900,6 +901,7 @@ class KulfanAirfoil(Airfoil):
             )
 
         ### Set up inputs
+        given = (alpha_deg, Re, mach)  # As you gave them, for `OptiSol.validity_report()`
         alpha, Re, mach, n_crit, xtr_upper, xtr_lower = (
             _as_vectors(  # `alpha` in degrees
                 alpha_deg, Re, mach, n_crit, xtr_upper, xtr_lower
@@ -958,6 +960,9 @@ class KulfanAirfoil(Airfoil):
                 nf_aero |= evaluate_neuralfoil_fast(
                     [*start, *inputs[18:]], model_size, fraction, change, include_boundary_layer
                 )
+
+        if use_fast and library == "unsolved":  # For `OptiSol.validity_report()`
+            _declare_neuralfoil(nf_aero["CL"], self, *given)
 
         CL = nf_aero["CL"]
         CD = nf_aero["CD"]

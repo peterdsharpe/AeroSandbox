@@ -1,3 +1,4 @@
+import pickle
 import warnings
 
 import numpy as onp
@@ -148,12 +149,19 @@ def test_neuralfoil_confidence():
     expected = airfoil.get_aero_from_neuralfoil(alpha_deg=onp.array([2.0, 25.0]), Re=2e5, mach=0.1)
     i = int(onp.argmin(expected["analysis_confidence"]))
     assert row["confidence"] == pytest.approx(expected["analysis_confidence"][i], rel=1e-6)
-    # NeuralFoil's step holds the Kulfan parameters, the angle and the Reynolds number, but no name
-    assert (row["airfoil"], row["alpha_deg"], row["Re"]) == (None, [2, 25][i], 2e5)
-    assert row["kulfan_16"] == pytest.approx(airfoil.leading_edge_weight)
-    assert (row["via"], row["location"]) == ("the objective", "")  # Found in the graph: named by what it feeds
+    # The airfoil, and the operating point as given, by the reference on NeuralFoil's step, and the line that called it
+    assert (row["airfoil"], row["alpha_deg"], row["Re"], row["mach"]) == ("naca4412", [2, 25][i], 2e5, 0.1)
+    assert row["location"].startswith("test_validity.py:") and row["via"] is None
 
-    # In AeroBuildup
+    # A plain `Airfoil`, by its own name: its normalized form has none
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3.0)
+    aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=alpha, Re=2e5, mach=0.2)
+    opti.minimize(aero["CD"])
+    [row] = opti.initial().validity_report()["neuralfoil"]
+    assert (row["airfoil"], row["alpha_deg"], row["Re"], row["mach"]) == ("naca2412", 3, 2e5, 0.2)
+
+    # In AeroBuildup: the airfoil of the strip, and the user's line
     sd7037 = asb.Airfoil("sd7037")
     wing = asb.Wing(
         symmetric=True,
@@ -168,9 +176,17 @@ def test_neuralfoil_confidence():
     opti.subject_to(aero["L"] >= 50)
     opti.minimize(aero["D"])
     rows = opti.initial().validity_report()["neuralfoil"]
-    assert len(rows) == 1 and rows[0]["via"] == "`aero['L'] >= 50`"  # The first that it feeds
-    assert rows[0]["location"].startswith("test_validity.py:")
+    assert len(rows) == 1 and rows[0]["airfoil"] == "sd7037"
+    assert rows[0]["location"].startswith("test_validity.py:") and rows[0]["via"] is None
     assert 0 < rows[0]["confidence"] < 1
+
+
+def test_declared_arrays_pickle():
+    opti = asb.Opti()
+    span = opti.variable(init_guess=30.0)
+    mass = mass_wing_spar(span=span, mass_supported=100) + mass_wing_spar(span=span + 1, mass_supported=100)
+    for x in (span, span + 1, mass):  # Declared variables, a declared expression, and one made from them
+        assert pickle.loads(pickle.dumps(x)).shape == x.shape
 
 
 def test_chained_build():

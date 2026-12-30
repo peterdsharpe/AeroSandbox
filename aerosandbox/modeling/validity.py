@@ -5,6 +5,7 @@ models that a solution uses outside of theirs.
 This fits nothing and changes no result: the solver sees nothing of it.
 """
 
+import contextvars
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -99,7 +100,7 @@ def declare_domain(
     else:
         return  # Numbers: nothing to do
     caller = sys._getframe(2)  # (This function, the model, its caller)
-    code, line = caller.f_code, caller.f_lineno
+    filename, line = caller.f_code.co_filename, caller.f_lineno  # (Strings and numbers: a node still pickles)
     first = x.node  # The first unknown, which also keeps the numbers
     for name, (x, lower, upper) in inputs.items():  # (One pass: this is all that a declaration costs)
         if not -_INF < lower < upper < _INF:
@@ -108,14 +109,50 @@ def declare_domain(
                 "larger one."
             )
         if type(x) is Unsolved:
-            node, record = x.node, (model, name, None, lower, upper, source, code, line)
+            node, record = x.node, (model, name, None, lower, upper, source, filename, line)
         else:
-            node, record = first, (model, name, x, lower, upper, source, code, line)
+            node, record = first, (model, name, x, lower, upper, source, filename, line)
         records = getattr(node, "_domains", None)  # (Without raising, which takes longer)
         if records is None:
             node._domains = (record,)  # (A tuple of numbers and strings, which the garbage collector leaves alone)
         elif records[-1] != record:  # (The same call again, as of a loop, adds nothing)
             node._domains = (*records, record)
+
+
+# The first entry of the record that NeuralFoil's block step keeps on its node (see `_declare_neuralfoil()`)
+_NEURALFOIL = "NeuralFoil"
+
+# What `Airfoil.get_aero_from_neuralfoil()` was given, for the call of its normalized airfoil: (airfoil, alpha, Re, mach)
+_given: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("_given", default=None)
+
+
+def _declare_neuralfoil(output: Any, airfoil: Any, alpha_deg: Any, Re: Any, mach: Any) -> None:
+    """
+    For `OptiSol.validity_report()`: on the node of NeuralFoil's block step that gave `output` (one of its results), keep
+    the airfoil (or stack of airfoils) and the operating point as you gave them, and your line that called it. This is
+    for steps made in an `Opti`, where a call of NeuralFoil takes hundreds of µs anyway: names are found only in the report.
+    """
+    if type(output) is not Unsolved or not output.node.inputs:
+        return
+    block = output.node.inputs[0]
+    if not _is_neuralfoil(block):
+        return
+    given = _given.get()
+    if given is not None:
+        airfoil, alpha_deg, Re, mach = given
+    frame = sys._getframe(1)
+    while frame.f_back is not None and _is_own_module(frame.f_globals.get("__name__", "")):
+        frame = frame.f_back
+    record = (_NEURALFOIL, airfoil, alpha_deg, Re, mach, frame.f_code.co_filename, frame.f_lineno, None)
+    block._domains = (*getattr(block, "_domains", ()), record)
+
+
+def _names_of(airfoil: Any) -> Any:
+    """The name of an airfoil, or of each airfoil of a stack (`_AirfoilStack`), one for each of its elements."""
+    airfoils, indices = getattr(airfoil, "_airfoils", None), getattr(airfoil, "_indices", None)
+    if airfoils is None or indices is None:
+        return airfoil.name
+    return [airfoils[i].name for i in _onp.ravel(indices)]
 
 
 # What evaluating at a point raises for an array that has no value there, such as of a variable declared after the solve
@@ -177,19 +214,27 @@ def _of_problem(sol: OptiSol) -> list[tuple[Node, "_Domain | _Confidence"]]:
 
     found: list[tuple[Node, _Domain | _Confidence]] = []
     for node in feeds:
-        for model, name, x, lower, upper, source, code, line in getattr(node, "_domains", ()):
-            if _is_own_file(code.co_filename):
+        for model, name, x, lower, upper, source, filename, line in getattr(node, "_domains", ()):
+            if model == _NEURALFOIL:  # (See `_declare_neuralfoil()`)
+                continue
+            if _is_own_file(filename):
                 location, through = via(node)
             else:
-                location, through = (code.co_filename, line), None
+                location, through = (filename, line), None
             found.append((node, _Domain(model, name, x, float(lower), float(upper), source, location, through)))
         if _is_neuralfoil(node):
-            # Its inputs: 8 upper and 8 lower Kulfan weights, the leading-edge weight, the trailing-edge thickness, the
-            # angle of attack and the Reynolds number (of the normalized airfoil), ...; its outputs, the confidence first
-            inputs = [Unsolved(i) if type(i) is Node else i for i in node.args[0]]
-            point = {"alpha_deg": inputs[18], "Re": inputs[19], **{f"kulfan_{i}": inputs[i] for i in range(18)}}
-            location, through = via(node)
-            found.append((node, _Confidence(Unsolved(node)[:, 0], None, point, location, through)))
+            # Its outputs: the confidence first
+            confidence = Unsolved(node)[:, 0]
+            given = [r for r in getattr(node, "_domains", ()) if r[0] == _NEURALFOIL]
+            if given:  # The airfoil, the operating point as given, and the user's line
+                _, airfoil, alpha, Re, mach, filename, line, _ = given[-1]
+                point = {"alpha_deg": alpha, "Re": Re, "mach": mach}
+                found.append((node, _Confidence(confidence, _names_of(airfoil), point, (filename, line))))
+            else:  # Its inputs: 18 Kulfan parameters, then the angle and the Reynolds number of the normalized airfoil
+                inputs = [Unsolved(i) if type(i) is Node else i for i in node.args[0]]
+                location, through = via(node)
+                point = {"alpha_deg": inputs[18], "Re": inputs[19]}
+                found.append((node, _Confidence(confidence, None, point, location, through)))
     return found
 
 
@@ -265,9 +310,10 @@ def validity_report(sol: OptiSol) -> _Report:
         if flat.size == 0:
             continue
         i = int(_onp.nanargmin(flat)) if not _onp.all(_onp.isnan(flat)) else 0
+        names = None if r.airfoils is None else _onp.broadcast_to(_onp.asarray(r.airfoils, dtype=object), shape)
         row = {
             "confidence": float(flat[i]),
-            "airfoil": None,  # NeuralFoil's step holds only the Kulfan parameters of the airfoil, not its name
+            "airfoil": None if names is None else str(_onp.ravel(names)[i]),
             **{
                 name: float(_onp.ravel(_onp.broadcast_to(v, shape))[i])
                 for name, v in zip(r.operating_point, point_values)
@@ -322,17 +368,14 @@ def validity_report(sol: OptiSol) -> _Report:
             table.append(
                 (
                     f"  {row['confidence']:.3f}",
-                    "a NeuralFoil analysis",  # (The graph holds no wing, section or airfoil name for it)
-                    f"alpha {row['alpha_deg']:.3g} deg, Re {row['Re']:.3g}",
+                    row["airfoil"] or "a NeuralFoil analysis",
+                    f"alpha {row['alpha_deg']:.3g} deg, Re {row['Re']:.3g}"
+                    + (f", Mach {row['mach']:.3g}" if "mach" in row else ""),
                     _place(row),
                 )
             )
         lines += [*_format_table(table, "<<<<"), *_more(lowest, max_rows)]
-        lines += [
-            "  (The airfoil of each is in \"kulfan_0\" to \"kulfan_17\" of the data: NeuralFoil's step holds no name. The angle",
-            "  and the Reynolds number are those of the normalized airfoil.)",
-            "",
-        ]
+        lines.append("")
     if ranked:
         sources = {row["model"]: row["source"] for row in [*outside, *inside][: 2 * max_rows]}
         lines += ["Sources of the ranges:", *(f"  {model}: {source}" for model, source in sources.items())]
