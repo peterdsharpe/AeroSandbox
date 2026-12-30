@@ -206,6 +206,30 @@ def test_modes_of_an_array_of_trimmed_speeds():
                 ), (name, key)
 
 
+def test_symmetric_airplane_trims_without_sideslip(in_library):
+    """
+    With three controls, a symmetric airplane in straight flight trims with no sideslip, aileron or rudder, in every
+    library: zero within the tolerance of the solver, 1e-5 degrees (see `Trim`). (Its lateral loads are zero to rounding,
+    see `test_aero_3D/test_symmetric_airplanes.py`, but the weak aileron and rudder of this airplane magnify that, to
+    about 1e-13 degrees.) A mirrored sign gives degrees.
+    """
+
+    def f(velocity):
+        trim = asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=velocity[0]),
+            mass_props=mass_props,
+            controls=["Elevator", "Aileron", "Rudder"],
+        )
+        angles = [trim.op_point.alpha_deg, trim.op_point.beta_deg]
+        angles += [trim.deflections_deg[name] for name in ("Aileron", "Rudder")]
+        return np.stack([np.reshape(angle, ()) for angle in angles])
+
+    alpha, *lateral = in_library(f, onp.array([14.0]))
+    assert abs(alpha) > 0.5
+    assert lateral == pytest.approx([0, 0, 0], abs=1e-5)
+
+
 def test_steady_climbing_turn():
     """
     In a climbing turn that is trimmed with three controls, the closed-form relations hold, and

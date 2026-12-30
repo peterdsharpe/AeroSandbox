@@ -1,6 +1,7 @@
 """Tests of `asb.KulfanAirfoil`, mostly against `asb.Airfoil` with many points on the same shape."""
 
 import warnings
+from typing import Any, Callable, Literal
 
 import pytest
 
@@ -8,6 +9,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 
 x = np.linspace(0.02, 0.98, 25)
+SIDES: tuple[Literal["upper", "lower"], ...] = ("upper", "lower")
 
 
 @pytest.mark.parametrize("name", ["dae11", "rae2822", "naca0012", "s1223"])
@@ -214,6 +216,53 @@ def test_sides_apart_keeps_an_optimizer_from_crossing_them_at_the_edges():
 
     assert least_drag(lambda airfoil: airfoil.sides_apart()) > 0
     assert np.all(asb.KulfanAirfoil("naca0012").sides_apart() > 0)
+
+
+def test_slope_and_curvature_are_the_derivatives_of_the_sides():
+    """Against CasADi's derivatives of the coordinates to rounding, and their finite differences; with every term."""
+    cas = pytest.importorskip("casadi")
+    kulfan = asb.KulfanAirfoil("e387").set_TE_thickness(0.01)
+    assert kulfan.leading_edge_weight != 0
+    t = cas.MX.sym("t")
+    for side in SIDES:
+        coordinates = getattr(kulfan, f"{side}_coordinates")
+        y = coordinates(t)[0, 1]
+        derivatives = cas.Function("derivatives", [t], [cas.jacobian(y, t), cas.hessian(y, t)[0]])
+        exact = np.array([[float(d) for d in derivatives(x_i)] for x_i in x])
+        slope, curvature = kulfan.slope(x, side=side), kulfan.curvature(x, side=side)
+        assert slope == pytest.approx(exact[:, 0], rel=1e-13, abs=1e-13)
+        assert curvature == pytest.approx(exact[:, 1], rel=1e-13, abs=1e-13)
+        h = 1e-5
+        below, at, above = (coordinates(x + k * h)[:, 1] for k in (-1, 0, 1))
+        assert slope == pytest.approx((above - below) / (2 * h), abs=1e-7)
+        assert curvature == pytest.approx((above - 2 * at + below) / h**2, abs=1e-5)
+        assert kulfan.curvature(x[3], side=side) == pytest.approx(curvature[3], rel=1e-14)
+    with pytest.raises(ValueError, match="side"):
+        kulfan.slope(x, side="top")  # ty: ignore[invalid-argument-type]  # On purpose
+
+
+@pytest.mark.parametrize("library", ["casadi", "jax"])
+def test_slope_and_curvature_in_every_library(library, request):
+    """The same values from optimization variables and from JAX arrays. (PyTorch's, with derivatives: `test_pytorch.py`.)"""
+    kulfan = asb.KulfanAirfoil("e387").set_TE_thickness(0.01)
+    if library == "jax":
+        make: Callable[[Any], Any] = request.getfixturevalue("jax_with_double_precision").numpy.asarray
+        value = np.asarray
+    else:
+        opti = asb.Opti()
+        make = lambda v: opti.variable(init_guess=v)  # noqa: E731
+        value = lambda v: np.ravel(opti.debug.value(v))  # noqa: E731
+    p = kulfan.kulfan_parameters
+    other = asb.KulfanAirfoil(
+        lower_weights=make(p["lower_weights"]),
+        upper_weights=make(p["upper_weights"]),
+        leading_edge_weight=make(p["leading_edge_weight"]),
+        TE_thickness=make(p["TE_thickness"]),
+    )
+    for side in SIDES:
+        for name in ("slope", "curvature"):
+            expected = getattr(kulfan, name)(x, side=side)
+            assert value(getattr(other, name)(x, side=side)) == pytest.approx(expected, rel=1e-13, abs=1e-13)
 
 
 @pytest.mark.parametrize(

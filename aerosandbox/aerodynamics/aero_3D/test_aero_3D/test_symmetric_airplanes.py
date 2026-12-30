@@ -1,0 +1,231 @@
+"""
+An airplane that is its own mirror image gives no side force, roll or yaw in symmetric flight, in every analysis and
+library. In sideslip, roll and yaw, these are odd, and lift, drag and pitch even. A mirrored sign anywhere is silent
+otherwise: it gives plausible numbers.
+
+The tolerance is rounding. Each result is a sum over the strips or panels of the airplane, at most 28 with these coarse
+meshes, and the two halves add theirs in other orders. Two such sums differ by at most about n eps times the sum of
+the sizes of the terms (Higham, "Accuracy and Stability of Numerical Algorithms", 2002, section 4.2), and that is of the
+order of the largest coefficient that is not zero. So results that are zero by symmetry must be below 32 eps times it.
+A mirrored sign is of the order of one strip's part of a coefficient, about 1e-2 of it here.
+
+`test_mirrored_airplane()` in `test_vortex_methods.py` and in `test_aero_buildup/test_basic.py` check the same parity, in
+NumPy and to rel=1e-5, on an airplane and its mirror image. These tests add the other libraries, symmetric flight, the
+cross derivatives, the rounding-level tolerance and the airplane drawn as halves.
+"""
+
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+ROUNDING = 32 * onp.finfo(float).eps
+LONGITUDINAL, LATERAL = ["CL", "CD", "Cm"], ["CY", "Cl", "Cn"]
+ANALYSES = [
+    asb.VortexLatticeMethod,
+    asb.LiftingLine,
+    asb.NonlinearLiftingLine,
+    asb.AeroBuildup,
+]
+
+# Leading edge, chord and twist of each cross-section of the right half
+MAIN_WING = [
+    ([0, 0, 0], 1.0, 2.0),
+    ([0.2, 1, 0.08], 0.9, 1.0),
+    ([0.5, 2.5, 0.3], 0.5, -1.0),
+]
+TAILPLANE = [([3, 0, 0.2], 0.5, -2.0), ([3.2, 0.8, 0.2], 0.35, -2.0)]
+FIN = [([3, 0, 0.2], 0.6, 0.0), ([3.3, 0, 1], 0.4, 0.0)]
+
+# alpha [deg], beta [deg], p, q, r [rad/s]: a symmetric state, then each pair of opposite sideslips, rolls and yaws
+STATES = onp.array([[3, 0, 0, 0.1, 0]] + [[3, 0, 0, 0.1, 0] + sign * onp.eye(5)[i] * step for i, step in [(1, 4), (2, 0.3), (4, 0.2)] for sign in (1, -1)])  # fmt: skip
+
+
+def make_wing(rows, airfoil, symmetric=True, side=1, flap=None) -> asb.Wing:
+    """A wing from `rows`, or its mirror image with `side=-1`, with a flap down on its first section."""
+    xsecs = [
+        asb.WingXSec(
+            xyz_le=[x, side * y, z],
+            chord=chord,
+            twist_deg=twist,
+            airfoil=asb.Airfoil(airfoil),
+        )
+        for (x, y, z), chord, twist in rows
+    ]
+    if flap is not None:
+        xsecs[0].control_surfaces = [asb.ControlSurface(deflection_deg=flap)]
+    return asb.Wing(symmetric=symmetric, xsecs=xsecs)
+
+
+def make_airplane(as_halves=False) -> asb.Airplane:
+    """
+    A symmetric airplane with dihedral, twist, camber, a flap, a fin on y = 0 and a fuselage. Its wings are drawn with
+    `symmetric=True`, or `as_halves`: each half as a wing of its own, the left one drawn from its root as well.
+    """
+    wings = []
+    for rows, airfoil, flap in [
+        (MAIN_WING, "naca2412", 5.0),
+        (TAILPLANE, "naca0010", None),
+    ]:
+        if as_halves:
+            wings += [make_wing(rows, airfoil, False, side, flap) for side in (1, -1)]
+        else:
+            wings.append(make_wing(rows, airfoil, flap=flap))
+    wings.append(make_wing(FIN, "naca0010", symmetric=False))
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, z], radius=radius)
+            for x, z, radius in [
+                (-0.8, 0, 0),
+                (0, 0, 0.2),
+                (2, 0, 0.15),
+                (3.4, 0.15, 0.03),
+            ]
+        ]
+    )
+    return asb.Airplane(
+        wings=wings,
+        fuselages=[fuselage],
+        xyz_ref=[0.3, 0, 0],
+        s_ref=4.0,
+        c_ref=0.8,
+        b_ref=5.0,
+    )
+
+
+def make_analysis(Analysis, airplane, states):
+    """An analysis of the airplane at an array of states, the rows of `states`, with a coarse mesh."""
+    op_point = asb.OperatingPoint(
+        velocity=20,
+        **{
+            name: states[:, i]
+            for i, name in enumerate(["alpha_deg", "beta_deg", "p", "q", "r"])
+        },
+    )
+    options = {}
+    if Analysis is not asb.AeroBuildup:
+        options["spanwise_resolution"] = 2
+    if Analysis is asb.VortexLatticeMethod:
+        options["chordwise_resolution"] = 2
+    if Analysis is asb.NonlinearLiftingLine:
+        options["verbose"] = False
+    return Analysis(airplane, op_point, **options)
+
+
+def get_coefficients(Analysis, airplane):
+    """
+    A function of the states that gives the coefficients at each state, of shape (6, n), and their derivatives by alpha,
+    beta, p, q and r at the first one, (6, 5), raveled into one vector.
+    """
+
+    def f(states):
+        coefficients = LONGITUDINAL + LATERAL
+        at_first = make_analysis(Analysis, airplane, states[:1])
+        at_first = at_first.run_with_stability_derivatives()
+        aero = make_analysis(Analysis, airplane, states[1:]).run()
+        values = [np.concatenate([at_first[k], aero[k]]) for k in coefficients]
+        derivatives = [
+            at_first[k + variable] for k in coefficients for variable in "abpqr"
+        ]
+        return np.concatenate(
+            [np.ravel(np.stack(values)), np.ravel(np.stack(derivatives))]
+        )
+
+    return f
+
+
+def split(results) -> tuple[onp.ndarray, onp.ndarray]:
+    """The coefficients at each state, (6, n), and their derivatives at the first one, (6, 5), from `get_coefficients()`."""
+    n = 6 * len(STATES)
+    return results[:n].reshape(6, -1), results[n:].reshape(6, 5)
+
+
+@pytest.mark.parametrize("Analysis", ANALYSES)
+def test_symmetric_airplane(Analysis, in_library):
+    coefficients, derivatives = split(
+        in_library(get_coefficients(Analysis, make_airplane()), STATES)
+    )
+    longitudinal, lateral = coefficients[:3], coefficients[3:]
+
+    # In symmetric flight, there are no lateral loads, and no lateral derivatives by alpha and q, or longitudinal
+    # derivatives by beta, p and r: such as Cla, Cna, CLb or Cmp.
+    scale = onp.max(onp.abs(longitudinal[:, 0]))
+    assert lateral[:, 0] == pytest.approx(0, abs=ROUNDING * scale)
+    cross = onp.concatenate(
+        [derivatives[3:, [0, 3]].ravel(), derivatives[:3, [1, 2, 4]].ravel()]
+    )
+    assert cross == pytest.approx(0, abs=ROUNDING * onp.max(onp.abs(derivatives)))
+
+    # In opposite sideslips, rolls or yaws, the lateral loads are opposite, and the others the same
+    for plus, minus in [(1, 2), (3, 4), (5, 6)]:
+        scale = onp.max(onp.abs(longitudinal[:, plus]))
+        assert onp.all(onp.abs(lateral[:, plus]) > 1e6 * ROUNDING * scale)
+        assert lateral[:, minus] == pytest.approx(
+            -lateral[:, plus], rel=0, abs=ROUNDING * scale
+        )
+        assert longitudinal[:, minus] == pytest.approx(
+            longitudinal[:, plus], rel=0, abs=ROUNDING * scale
+        )
+
+
+@pytest.mark.parametrize(
+    "Analysis",
+    [
+        asb.VortexLatticeMethod,
+        pytest.param(
+            asb.LiftingLine,
+            marks=pytest.mark.xfail(
+                raises=AssertionError,
+                strict=True,
+                reason="The fuselage's loads, from AeroBuildup, differ for the halves in sideslip and rotation: CY by up to "
+                "7.9e-6, Cn 4.5e-6, CD 9.6e-7 (none without the fuselage, and none at beta = p = r = 0)",
+            ),
+        ),
+        asb.NonlinearLiftingLine,
+        pytest.param(
+            asb.AeroBuildup,
+            marks=pytest.mark.xfail(
+                raises=AssertionError,
+                strict=True,
+                reason="The halves are not mirror images to AeroBuildup: at beta = p = r = 0 they give CY = 5.4e-6 and "
+                "Cn = -2.5e-6, and CL, CD and Cm differ by up to 2.1e-5, 1.1e-4 and 1.5e-4 (the same without the fuselage)",
+            ),
+        ),
+    ],
+)
+def test_airplane_drawn_as_halves(Analysis):
+    """
+    An airplane whose left halves are drawn as wings of their own has the results of the one with `symmetric=True`. In
+    NumPy only: the halves differ from a symmetric wing in the geometry that the analyses build, which is the same in
+    every library, and `test_symmetric_airplane()` covers each library's mirrored side.
+    """
+    (symmetric, symmetric_derivatives), (as_halves, derivatives) = [
+        split(get_coefficients(Analysis, make_airplane(as_halves))(STATES))
+        for as_halves in (False, True)
+    ]
+    scale = onp.max(onp.abs(symmetric[:3]))
+    assert as_halves == pytest.approx(symmetric, rel=0, abs=ROUNDING * scale)
+    assert derivatives == pytest.approx(
+        symmetric_derivatives,
+        rel=0,
+        abs=ROUNDING * onp.max(onp.abs(symmetric_derivatives)),
+    )
+
+
+@pytest.mark.xfail(
+    raises=AttributeError,
+    strict=True,
+    reason="`_get_equations()` needs the vortex strengths of the analysis, which only the copies for each point of the "
+    "batch have",
+)
+def test_stability_derivatives_of_a_batch_in_an_optimization():
+    """`NonlinearLiftingLine` gives the stability derivatives of a batch of operating points also in an `Opti`."""
+    airplane, states = make_airplane(), STATES[1:3]
+    expected = make_analysis(asb.NonlinearLiftingLine, airplane, states)
+    expected = expected.run_with_stability_derivatives()
+    opti = asb.Opti()
+    analysis = make_analysis(asb.NonlinearLiftingLine, airplane, opti.parameter(states))
+    aero = analysis.run_with_stability_derivatives()
+    sol = opti.solve(verbose=False)
+    assert sol(aero["Cnb"]) == pytest.approx(expected["Cnb"], rel=1e-6)
