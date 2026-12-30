@@ -28,9 +28,18 @@ def test_multistart_six_hump_camel():
     )
 
     # The initial guess should not change, and the starts should be reproducible.
-    assert opti.debug.value(opti.x, opti.initial()) == pytest.approx([1, 1])
+    assert opti.value(opti.x, opti.initial()) == pytest.approx([1, 1])
     sols_again = opti.solve_multistart(spread=3, verbose=False)
     assert [sol(x) for sol in sols_again] == [sol(x) for sol in sols]
+
+    # The result can be called, as a sweep's, and takes the keywords of `solve()`, also in the old way, with a warning
+    assert onp.array_equal(sols(x), [sol(x) for sol in sols])
+    with pytest.warns(DeprecationWarning, match="solve_kwargs") as caught:
+        old = opti.solve_multistart(spread=3, verbose=False, solve_kwargs={"max_iter": 100})
+    assert caught[0].filename == __file__
+    assert onp.array_equal(old(x), opti.solve_multistart(spread=3, verbose=False, max_iter=100)(x))
+    with pytest.raises(TypeError, match="`max_iter` given both"), pytest.warns(DeprecationWarning):
+        opti.solve_multistart(verbose=False, max_iter=100, solve_kwargs={"max_iter": 100})
 
 
 def test_multistart_hock_schittkowski():
@@ -40,8 +49,8 @@ def test_multistart_hock_schittkowski():
     Source: W. Hock and K. Schittkowski, "Test Examples for Nonlinear Programming Codes", 1981, problems 16 and 33.
     """
     opti = asb.Opti()
-    x1 = opti.variable(init_guess=-2, lower_bound=-0.5, upper_bound=0.5)
-    x2 = opti.variable(init_guess=1, upper_bound=1)
+    x1 = opti.variable(init_guess=-2, lower=-0.5, upper=0.5)
+    x2 = opti.variable(init_guess=1, upper=1)
     opti.subject_to([x1 + x2**2 >= 0, x1**2 + x2 >= 0])
     opti.minimize(100 * (x2 - x1**2) ** 2 + (1 - x1) ** 2)
     assert opti.solve(verbose=False)(opti.f) > 20
@@ -49,7 +58,7 @@ def test_multistart_hock_schittkowski():
     assert best(opti.f) == pytest.approx(0.25, rel=1e-6)
 
     opti = asb.Opti()
-    x1, x2, x3 = (opti.variable(init_guess=v, lower_bound=0) for v in (0, 0, 3))
+    x1, x2, x3 = (opti.variable(init_guess=v, lower=0) for v in (0, 0, 3))
     opti.subject_to([x3**2 >= x2**2 + x1**2, x1**2 + x2**2 + x3**2 >= 4, x3 <= 5])
     opti.minimize((x1 - 1) * (x1 - 2) * (x1 - 3) + x3)
     best = opti.solve_multistart(verbose=False)[0]
@@ -124,9 +133,9 @@ def test_multistart_raises_if_all_solves_fail():
         pytest.raises(RuntimeError, match="failed from each of the 3"),
     ):
         opti.solve_multistart(
-            n_starts=3, solve_kwargs={"behavior_on_failure": "return_last"}
+            n_starts=3, on_failure="last"
         )
-    assert opti.debug.value(x, opti.initial()) == 1
+    assert opti.value(x, opti.initial()) == 1
 
 
 def test_multistart_prints_nothing(capfd):
@@ -192,9 +201,9 @@ def test_multistart_starts_within_the_bounds():
     and keep a variable with one bound within it.
     """
     opti = asb.Opti()
-    x = opti.variable(init_guess=0, lower_bound=-1, upper_bound=3, scale=1)
-    y = opti.variable(init_guess=1, log_transform=True, lower_bound=0.01, upper_bound=100)
-    z = opti.variable(init_guess=np.array([1, 2]), upper_bound=2.5)
+    x = opti.variable(init_guess=0, lower=-1, upper=3, scale=1)
+    y = opti.variable(init_guess=1, log_transform=True, lower=0.01, upper=100)
+    z = opti.variable(init_guess=np.array([1, 2]), upper=2.5)
     opti.minimize(x**2 + np.log(y) ** 2 + np.sum((z - 1) ** 2))
 
     def get_starts(**kwargs):
@@ -203,7 +212,7 @@ def test_multistart_starts_within_the_bounds():
             n_starts=64,
             spread=1,
             verbose=False,
-            solve_kwargs={"callback": lambda i: i == 0 and starts.append(opti.debug([x, y, z]))},
+            callback=lambda i: i == 0 and starts.append(opti.value([x, y, z])),
             **kwargs,
         )
         assert len(starts) == 64
@@ -246,12 +255,14 @@ def test_multistart_in_processes():
     y = opti.variable(init_guess=0.5)
     opti.minimize((4 - 2.1 * x**2 + x**4 / 3) * x**2 + x * y + (-4 + 4 * y**2) * y**2)
     serial = opti.solve_multistart(spread=3, verbose=False)
+    assert opti.value([x, y]) == serial[0]([x, y]) and opti.stats() is serial[0].stats()  # The point is the best
     parallel = opti.solve_multistart(spread=3, verbose=False, processes=3)
+    assert opti.value([x, y]) == parallel[0]([x, y]) and opti.stats() is parallel[0].stats()
     assert len(parallel) == len(serial) == 6
     assert parallel.counts == serial.counts
     for one, other in zip(parallel, serial):
         assert one([x, y]) == pytest.approx(other([x, y]), abs=1e-10)
-        assert one.stats()["iter_count"] == other.stats()["iter_count"]
+        assert one.iterations == other.iterations
         assert one(opti.f) == pytest.approx(other(opti.f), abs=1e-12)
     assert [run["iterations"] for run in parallel.runs] == [run["iterations"] for run in serial.runs]
     assert opti.initial()([x, y]) == [1, 0.5]
@@ -264,7 +275,7 @@ def test_multistart_counts_one_optimum_once_far_from_its_scale():
     stops at 999.75, 2.5e-4 away, with an objective 3e-8 higher, which counts as another.)
     """
     opti = asb.Opti()
-    x = opti.variable(init_guess=1, lower_bound=1e-3)
+    x = opti.variable(init_guess=1, lower=1e-3)
     opti.minimize(x / 1000 + 1000 / x)
     result = opti.solve_multistart(spread=3, verbose=False)
     at_1000 = [k for k, sol in enumerate(result) if sol(x) == pytest.approx(1000, rel=1e-4)]

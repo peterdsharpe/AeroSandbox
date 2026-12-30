@@ -307,11 +307,10 @@ A sensitivity holds only near the solution. For the whole picture, solve the pro
 
 ```{python}
 ranges = np.linspace(3000e3, 250e3, 111)  # m, every 25 km
-opti.set_initial_from_sol(sol)
+opti.set_initial(sol)
 sweep = opti.solve_sweep(
     {mission_range: ranges},
-    update_initial_guesses_between_solves=True,
-    return_callable=True,
+    warm_start=True,
     verbose=False,
 )
 
@@ -368,7 +367,7 @@ plt.show()
 
 ```{python}
 #| include: false
-opti.set_initial_from_sol(sol)
+opti.set_initial(sol)
 stronger = opti.solve(parameter_mapping={load_factor: 5.7}, verbose=False)
 ```
 

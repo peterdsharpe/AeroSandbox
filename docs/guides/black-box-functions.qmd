@@ -54,8 +54,8 @@ A short, thick pod has a high form factor. A long, thin one has much surface for
 wrapped_drag = asb.black_box(pod_drag)
 
 opti = asb.Opti()
-length = opti.variable(init_guess=1, lower_bound=0.3, upper_bound=5)  # m
-diameter = opti.variable(init_guess=0.3, lower_bound=0.05, upper_bound=1)  # m
+length = opti.variable(init_guess=1, lower=0.3, upper=5)  # m
+diameter = opti.variable(init_guess=0.3, lower=0.05, upper=1)  # m
 opti.subject_to(np.pi / 6 * length * diameter**2 == 0.050)  # m³
 opti.minimize(wrapped_drag(length, diameter))
 sol = opti.solve(verbose=False)
@@ -75,9 +75,9 @@ This function is short enough to translate. You don't even need the search: the 
 
 ```{python}
 opti = asb.Opti()
-length = opti.variable(init_guess=1, lower_bound=0.3, upper_bound=5)  # m
-diameter = opti.variable(init_guess=0.3, lower_bound=0.05, upper_bound=1)  # m
-cf = opti.variable(init_guess=0.003, lower_bound=1e-4)
+length = opti.variable(init_guess=1, lower=0.3, upper=5)  # m
+diameter = opti.variable(init_guess=0.3, lower=0.05, upper=1)  # m
+cf = opti.variable(init_guess=0.003, lower=1e-4)
 
 reynolds = 1.225 * 30 * length / 1.81e-5
 ratio = diameter / length
@@ -136,8 +136,8 @@ for name, jacobian in [
     calls = 0
     drag = asb.black_box(count_calls(pod_drag), jacobian=jacobian)
     opti = asb.Opti()
-    length = opti.variable(init_guess=1, lower_bound=0.3, upper_bound=5)
-    diameter = opti.variable(init_guess=0.3, lower_bound=0.05, upper_bound=1)
+    length = opti.variable(init_guess=1, lower=0.3, upper=5)
+    diameter = opti.variable(init_guess=0.3, lower=0.05, upper=1)
     opti.subject_to(np.pi / 6 * length * diameter**2 == 0.050)
     opti.minimize(drag(length, diameter))
     sol = opti.solve(verbose=False)
@@ -151,8 +151,8 @@ for jacobian in [None, count_calls(pod_drag_jacobian)]:
     calls = 0
     drag = asb.black_box(count_calls(pod_drag), jacobian=jacobian)
     opti = asb.Opti()
-    length = opti.variable(init_guess=1, lower_bound=0.3, upper_bound=5)
-    diameter = opti.variable(init_guess=0.3, lower_bound=0.05, upper_bound=1)
+    length = opti.variable(init_guess=1, lower=0.3, upper=5)
+    diameter = opti.variable(init_guess=0.3, lower=0.05, upper=1)
     opti.subject_to(np.pi / 6 * length * diameter**2 == 0.050)
     opti.minimize(drag(length, diameter))
     opti.solve(verbose=False, exact_hessian=False)
@@ -189,7 +189,7 @@ for sparsity in [None, "nan"]:
     calls = 0
     wrapped_code = asb.black_box(code, n_in=[30], n_out=30, sparsity=sparsity)
     opti = asb.Opti()
-    x = opti.variable(init_guess=np.linspace(1, 2, 30), lower_bound=0)
+    x = opti.variable(init_guess=np.linspace(1, 2, 30), lower=0)
     y = wrapped_code(x)
     opti.subject_to(y >= np.linspace(2, 3, 30))
     opti.minimize(np.sum(x))
@@ -288,7 +288,7 @@ for name, function in [
     x = opti.variable(init_guess=np.array([-1.2, 1.0]))
     opti.minimize(function()(x))
     sol = opti.solve(verbose=False)
-    print(f"{name:23}: {sol.stats()['iter_count']} iterations, {calls:3} calls, x = {sol(x).round(8)}")
+    print(f"{name:23}: {sol.iterations} iterations, {calls:3} calls, x = {sol(x).round(8)}")
 ```
 
 With `hessian=`, the solver takes the same steps as with the function written for AeroSandbox. Each Hessian must be symmetric, which the wrapper checks at the first call. To compare yours with finite differences once, use `opti.solve(options={"ipopt.derivative_test": "second-order"})`.
@@ -331,7 +331,7 @@ powers = np.array([run_program(airspeed) for airspeed in airspeeds])  # W
 power_model = asb.InterpolatedModel(airspeeds, powers)
 
 opti = asb.Opti()
-airspeed = opti.variable(init_guess=15, lower_bound=6, upper_bound=30)
+airspeed = opti.variable(init_guess=15, lower=6, upper=30)
 opti.minimize(power_model(airspeed))
 sol = opti.solve(verbose=False)
 

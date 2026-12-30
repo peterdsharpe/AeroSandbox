@@ -173,7 +173,7 @@ The angles, positions, and places of frames may be variables of `asb.Opti`, tens
 
 ```{python}
 opti = asb.Opti()
-tail = opti.variable(init_guess=0, lower_bound=-20, upper_bound=20)
+tail = opti.variable(init_guess=0, lower=-20, upper=20)
 aero = asb.AeroBuildup(
     make_airplane(tail=tail),
     asb.OperatingPoint(velocity=60, alpha_deg=4),

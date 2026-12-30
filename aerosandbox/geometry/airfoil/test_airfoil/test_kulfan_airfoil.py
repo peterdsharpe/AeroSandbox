@@ -200,12 +200,12 @@ def test_sides_apart_keeps_an_optimizer_from_crossing_them_at_the_edges():
         opti = asb.Opti()
         start = asb.KulfanAirfoil("naca0012")
         airfoil = asb.KulfanAirfoil(
-            upper_weights=opti.variable(start.upper_weights, lower_bound=-0.5, upper_bound=0.5),
-            lower_weights=opti.variable(start.lower_weights, lower_bound=-0.5, upper_bound=0.5),
-            leading_edge_weight=opti.variable(0, lower_bound=-1, upper_bound=1),
+            upper_weights=opti.variable(start.upper_weights, lower=-0.5, upper=0.5),
+            lower_weights=opti.variable(start.lower_weights, lower=-0.5, upper=0.5),
+            leading_edge_weight=opti.variable(0, lower=-1, upper=1),
         )
         aero = airfoil.get_aero_from_neuralfoil(
-            alpha_deg=opti.variable(10, lower_bound=-5, upper_bound=18), Re=500e3
+            alpha_deg=opti.variable(10, lower=-5, upper=18), Re=500e3
         )
         opti.subject_to([aero["CL"] == 1.25, airfoil.max_thickness() >= 0.12])
         opti.subject_to(keep_apart(airfoil) > 0)
@@ -251,7 +251,7 @@ def test_slope_and_curvature_in_every_library(library, request):
     else:
         opti = asb.Opti()
         make = lambda v: opti.variable(init_guess=v)  # noqa: E731
-        value = lambda v: np.ravel(opti.debug.value(v))  # noqa: E731
+        value = lambda v: np.ravel(opti.value(v))  # noqa: E731
     p = kulfan.kulfan_parameters
     other = asb.KulfanAirfoil(
         lower_weights=make(p["lower_weights"]),

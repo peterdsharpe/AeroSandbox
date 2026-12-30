@@ -29,7 +29,7 @@ position = opti.variable(init_guess=np.linspace(0, 1, n_points))  # m
 velocity = opti.derivative_of(
     position, with_respect_to=time, derivative_init_guess=1
 )  # m/s
-force = opti.variable(init_guess=0, n_vars=n_points)  # N, the control
+force = opti.variable(init_guess=0, shape=n_points)  # N, the control
 
 opti.constrain_derivative(
     force / mass, variable=velocity, with_respect_to=time
@@ -63,7 +63,7 @@ velocity = opti.derivative_of(
     position, with_respect_to=time, derivative_init_guess=1
 )
 fast_force = opti.variable(
-    init_guess=0, n_vars=n_points, lower_bound=-1, upper_bound=1
+    init_guess=0, shape=n_points, lower=-1, upper=1
 )
 opti.constrain_derivative(
     fast_force / mass, variable=velocity, with_respect_to=time
@@ -116,7 +116,7 @@ The force on this block depends neither on its position nor on its velocity. The
 time = np.linspace(0, 1, n_points)  # s
 
 opti = asb.Opti()
-force = opti.variable(init_guess=0, n_vars=n_points)  # N
+force = opti.variable(init_guess=0, shape=n_points)  # N
 velocity = np.cumulative_trapezoid(force / mass, time, initial=0)  # m/s
 position = np.cumulative_trapezoid(velocity, time, initial=0)  # m
 opti.subject_to([position[-1] == 1, velocity[-1] == 0])
@@ -142,7 +142,7 @@ def least_effort(n_points, method="trapezoidal"):
     velocity = opti.derivative_of(
         position, with_respect_to=time, derivative_init_guess=1, method=method
     )
-    force = opti.variable(init_guess=0, n_vars=n_points)
+    force = opti.variable(init_guess=0, shape=n_points)
     acceleration = (force - 1 * velocity) / mass
     opti.constrain_derivative(
         acceleration, variable=velocity, with_respect_to=time, method=method
@@ -207,11 +207,11 @@ def add_forces(dyn, force):
 
 time = np.linspace(0, 1, 21)  # s
 opti = asb.Opti()
-force = opti.variable(init_guess=0, n_vars=21)
+force = opti.variable(init_guess=0, shape=21)
 dyn = asb.DynamicsPointMass1DHorizontal(
     mass_props=asb.MassProperties(mass=mass),
     x_e=opti.variable(init_guess=np.linspace(0, 1, 21)),  # Position [m]
-    u_e=opti.variable(init_guess=1, n_vars=21),  # Velocity [m/s]
+    u_e=opti.variable(init_guess=1, shape=21),  # Velocity [m/s]
 )
 add_forces(dyn, force)
 dyn.constrain_derivatives(opti, time)  # All equations of motion at once
@@ -233,11 +233,11 @@ print(f"The worst of the {len(time) - 1} intervals misses by {1000 * worst:.2f} 
 ```{python}
 #| include: false
 opti = asb.Opti()
-force = opti.variable(init_guess=0, n_vars=21)
+force = opti.variable(init_guess=0, shape=21)
 dyn = asb.DynamicsPointMass1DHorizontal(
     mass_props=asb.MassProperties(mass=mass),
     x_e=opti.variable(init_guess=np.linspace(0, 1, 21)),
-    u_e=opti.variable(init_guess=1, n_vars=21),
+    u_e=opti.variable(init_guess=1, shape=21),
 )
 add_forces(dyn, force)
 dyn.constrain_derivatives(opti, time, method="hermite_simpson")
@@ -255,7 +255,7 @@ The miss at the end adds up the errors of all intervals. `simulated.interval_err
 
 1. **Time:** `np.linspace(0, final_time, n_points)`. The final time can be a variable.
 2. **States:** one variable with `opti.variable()`, and its derivatives with `opti.derivative_of()`. Give each a rough curve as initial guess.
-3. **Controls:** one value per point, with limits as `lower_bound` and `upper_bound`.
+3. **Controls:** one value per point, with limits as `lower` and `upper`.
 4. **Physics:** `opti.constrain_derivative()` for the last derivative.
 5. **Conditions:** `opti.subject_to()` for the start, the end, and limits on the way.
 6. **Goal:** `opti.minimize()` for a final value or an integral.

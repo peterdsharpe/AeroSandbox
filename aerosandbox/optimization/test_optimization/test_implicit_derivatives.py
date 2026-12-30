@@ -12,6 +12,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
 
 P = [1.3, 2.1, 0.7]
@@ -31,7 +32,7 @@ def solve_equations(p):
 def optimize(p):
     """An optimum where a bound, both sides of a constraint, and an equation are active, and other constraints are not."""
     opti = asb.Opti()
-    x = opti.variable(init_guess=[[1.0, 2.0, 1.0], [1.0, 1.0, 0.1]], upper_bound=p[2])
+    x = opti.variable(init_guess=[[1.0, 2.0, 1.0], [1.0, 1.0, 0.1]], upper=p[2])
     y = opti.variable(init_guess=1)
     q = opti.parameter(0.3)
     product = x @ np.stack([p, 1 / np.array(p)], axis=1)
@@ -124,7 +125,7 @@ def test_long_trajectory():
         time = np.linspace(0, 1, 500)
         x = opti.variable(init_guess=1.1 * time)
         v = opti.derivative_of(x, time, derivative_init_guess=1)
-        force = opti.variable(init_guess=0, n_vars=500, lower_bound=-p[2], upper_bound=p[2])  # fmt: skip
+        force = opti.variable(init_guess=0, shape=500, lower=-p[2], upper=p[2])  # fmt: skip
         opti.constrain_derivative(force - p[0] * v**2, v, time)
         opti.subject_to([x[0] == 0, x[-1] == p[1], v[0] == 0, v[-1] == 0])
         opti.minimize(np.trapezoid(force**2, time))
@@ -161,8 +162,8 @@ def test_limit_in_any_unit(unit):
     torch = pytest.importorskip("torch")
     force = torch.tensor(2.0, dtype=torch.float64, requires_grad=True)
     opti = asb.Opti()
-    diameter = opti.variable(init_guess=2, lower_bound=0.5)
-    slack = opti.variable(init_guess=1, upper_bound=2)
+    diameter = opti.variable(init_guess=2, lower=0.5)
+    slack = opti.variable(init_guess=1, upper=2)
     dual = opti.subject_to(unit * force / diameter**2 <= unit)
     # The same limit twice has the same derivative
     opti.subject_to([unit * force / diameter**2 <= unit, unit * slack <= 3 * unit])
@@ -214,6 +215,43 @@ def test_initial_guess_that_jax_traces():
     assert results == pytest.approx(onp.array([0.987, -1.012]), abs=1e-3)
 
 
+def test_opti_value_where_jax_traces():
+    """Inside `jax.jit()`, the solver has no values yet, so `opti.value()` says to use `sol(x)`; afterwards, it has them."""
+    jax = pytest.importorskip("jax")
+    found = []
+
+    def solve(guess):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=guess)
+        opti.minimize((x**2 - 1) ** 2 + 0.1 * x)
+        found.append((opti, x))
+        with pytest.raises(NoValueYet, match=r"use `sol\(x\)`"):
+            opti.value(x)  # Before the solve
+        sol = opti.solve(verbose=False)
+        with pytest.raises(NoValueYet, match=r"use `sol\(x\)`"):
+            opti.value(x)
+        return sol(x)
+
+    assert jax.jit(solve)(jax.numpy.array(0.8)) == pytest.approx(0.987, abs=1e-3)
+    [(opti, x)] = found
+    assert opti.value(x) == pytest.approx(0.987, abs=1e-3)
+
+    # Also when JAX traces only an array in the formulas, with the initial guess a number
+    def solve_for(target):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=0)
+        opti.minimize((x - target) ** 2)
+        found.append((opti, x))
+        sol = opti.solve(verbose=False)
+        with pytest.raises(NoValueYet, match=r"use `sol\(x\)`"):
+            opti.value(x)
+        return sol(x)
+
+    assert jax.jit(solve_for)(jax.numpy.array(3.0)) == pytest.approx(3)
+    opti, x = found[-1]
+    assert opti.value(x) == pytest.approx(3)
+
+
 def test_integers_and_a_bound_of_zero():
     """An array of integers gives floats. The logarithm of a bound of zero must not make derivatives NaN."""
     jax = pytest.importorskip("jax")
@@ -221,7 +259,7 @@ def test_integers_and_a_bound_of_zero():
     def solve(p):
         opti = asb.Opti()
         bounds = np.stack([0 * p, p])
-        x = opti.variable(init_guess=[1, 5], log_transform=True, lower_bound=bounds)
+        x = opti.variable(init_guess=[1, 5], log_transform=True, lower=bounds)
         opti.minimize(np.sum((x - 0.5) ** 2))
         return np.sum(opti.solve(verbose=False)(x))
 
@@ -250,7 +288,7 @@ def test_solutions_without_derivatives():
         (lambda x: x[0] == p, {}, "no unique derivatives"),
         (
             lambda x: x**2 == p + 3,
-            {"max_iter": 1, "behavior_on_failure": "return_last"},
+            {"max_iter": 1, "on_failure": "last"},
             "the solver failed",
         ),
     ]

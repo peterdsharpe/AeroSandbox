@@ -48,17 +48,17 @@ n = 80
 final_time = opti.variable(init_guess=1, log_transform=True)  # s; log_transform keeps it positive and lets it change by factors
 time = np.linspace(0, final_time, n)
 # Thrust of each rotor [N]
-left = opti.variable(init_guess=0.7, n_vars=n, lower_bound=0, upper_bound=1)
-right = opti.variable(init_guess=0.6, n_vars=n, lower_bound=0, upper_bound=1)
+left = opti.variable(init_guess=0.7, shape=n, lower=0, upper=1)
+right = opti.variable(init_guess=0.6, shape=n, lower=0, upper=1)
 
 dyn = asb.DynamicsRigidBody2DBody(
     mass_props=mass_props,
     x_e=opti.variable(init_guess=np.linspace(0, 1, n)),
-    z_e=opti.variable(init_guess=0, n_vars=n),
-    u_b=opti.variable(init_guess=0, n_vars=n),
-    w_b=opti.variable(init_guess=0, n_vars=n),
+    z_e=opti.variable(init_guess=0, shape=n),
+    u_b=opti.variable(init_guess=0, shape=n),
+    w_b=opti.variable(init_guess=0, shape=n),
     theta=opti.variable(init_guess=np.linspace(0, -2 * np.pi, n)),
-    q=opti.variable(init_guess=0, n_vars=n),
+    q=opti.variable(init_guess=0, shape=n),
 )
 add_forces(dyn, left, right)
 dyn.constrain_derivatives(opti, time)  # The equations of motion

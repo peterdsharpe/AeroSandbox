@@ -235,12 +235,12 @@ opti.subject_to([u[0] == 0, slope[0] == 0, theta[0] == 0])
 sol = opti.solve(verbose=False)
 
 print(f"Unknowns: {opti.nx}, equations: {opti.ng}")
-print(f"Steps of the solver: {sol.stats()['iter_count']}")
+print(f"Steps of the solver: {sol.iterations}")
 print(f"Tip: twist {sol(theta)[-1]:+.2f}°, heave {sol(u)[-1]:.3f} m")
 print(f"Lift: {sol(aero['L']):.0f} N instead of {rigid['L']:.0f} N")
 ```
 
-The solver needs only `{python} f"{sol.stats()['iter_count']}"` steps for the whole coupled problem, because it knows how each equation depends on each variable.
+The solver needs only `{python} f"{sol.iterations}"` steps for the whole coupled problem, because it knows how each equation depends on each variable.
 
 ## What the flexibility does {#sec-aerostructural-wing-results}
 
@@ -397,7 +397,7 @@ wing = asb.Wing(symmetric=True, xsecs=[
 
 opti = asb.Opti()
 alpha = opti.variable(init_guess=5)  # deg
-wall = opti.variable(init_guess=1e-3 * np.ones(9), lower_bound=0.5e-3)  # m
+wall = opti.variable(init_guess=1e-3 * np.ones(9), lower=0.5e-3)  # m
 spar = TubeSection(
     diameter=0.09 * chord,
     wall_thickness=wall,

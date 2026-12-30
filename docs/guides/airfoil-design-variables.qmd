@@ -123,13 +123,13 @@ def make_airfoil(opti):
     return asb.KulfanAirfoil(
         name="Optimized",
         lower_weights=opti.variable(
-            init_guess=start.lower_weights, lower_bound=-0.5, upper_bound=0.25
+            init_guess=start.lower_weights, lower=-0.5, upper=0.25
         ),
         upper_weights=opti.variable(
-            init_guess=start.upper_weights, lower_bound=-0.25, upper_bound=0.5
+            init_guess=start.upper_weights, lower=-0.25, upper=0.5
         ),
         leading_edge_weight=opti.variable(
-            init_guess=0, lower_bound=-1, upper_bound=1
+            init_guess=0, lower=-1, upper=1
         ),
         TE_thickness=0,
     )
@@ -175,8 +175,8 @@ def design_airfoil(CL, importance=1, film=False):
     airfoil = make_airfoil(opti)
     alpha = opti.variable(  # One angle of attack for each point [degrees]
         init_guess=np.degrees(CL / (2 * np.pi)),
-        lower_bound=-5,
-        upper_bound=18,
+        lower=-5,
+        upper=18,
     )
     aero = airfoil.get_aero_from_neuralfoil(
         alpha_deg=alpha, Re=500e3 * (CL / 1.25) ** -0.5, mach=0.03
@@ -315,7 +315,7 @@ The lower side now has no hollow, and the drag is higher: in the model, the holl
 - **Check the winner.** An optimizer tends to find the shapes for which the model gives too little drag. The limit on the confidence helps, but does not exclude it. So run the final shape in another program, such as [XFoil](xfoil-and-mses.qmd#sec-external-xfoil). For the airfoils on this page, XFoil confirms the drag at the design points within 3%, and also the high drag right above the single point.
 - **The confidence does not rule out a stall.** Leave out `np.diff(alpha) > 0`, and the optimizer places the point at 1.5 beyond the stall, at a larger angle than the point at 1.6, while the confidence stays above 0.9.
 - **Use `"medium"`, the default network, for optimization.** It is fast. With the largest networks, optimizers more often find a shape whose drag is wrong. Use `"xlarge"` to check the result.
-- **If the solver finds no solution,** `opti.solve(behavior_on_failure="return_last")` returns its last shape, so that you can look at it. More help is in [When a solve fails](when-a-solve-fails.qmd).
+- **If the solver finds no solution,** `opti.solve(on_failure="last")` returns its last shape, so that you can look at it. More help is in [When a solve fails](when-a-solve-fails.qmd).
 - **To use the shape elsewhere,** save it: `six_points.to_airfoil().write_dat("new.dat")`.
 
 ## Related pages

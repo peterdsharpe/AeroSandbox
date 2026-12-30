@@ -22,15 +22,15 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
 
     * "run": "path" (of the file), "time", "aerosandbox", "aerosandbox_commit", "commit", "uncommitted_changes";
     * "inputs": the `inputs` of `sol.save()`, with those of a dictionary in it named as in `"settings.climb_rate"`;
-    * "stats": "return_status", "success", "iterations", "best_iteration", "wall_time", "cpu_time", "objective",
+    * "stats": "status", "success", "iterations", "best_iteration", "wall_time", "cpu_time", "objective",
       "violation", "violated_constraint";
     * "outputs": the `outputs` of `sol.save()`, by their names;
     * "variables": the variables, by their labels, such as `"span (design.py:12)"`, as in checkpoints.
 
     A value that is an array is one cell; where a record has no value, as of an output that another record has, the
     cell is missing (NaN or None, as pandas has it: `isna()` finds it). A row is a start, by its variables:
-    `opti.set_initial_from_checkpoint(table.loc[i])`, or with the duals too, from its file:
-    `opti.set_initial_from_checkpoint(table.loc[i, ("run", "path")], initialize_duals=True)`.
+    `opti.set_initial(table.loc[i])`, or with the duals too, from its file:
+    `opti.set_initial(table.loc[i, ("run", "path")], initialize_duals=True)`.
 
     Parameters
     ----------
@@ -49,7 +49,7 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     >>> folder = tempfile.mkdtemp()  # Or a folder of your own, such as "runs"
     >>> for weight in [10, 20, 40]:
     ...     opti = asb.Opti()
-    ...     span = opti.variable(init_guess=10, lower_bound=1)
+    ...     span = opti.variable(init_guess=10, lower=1)
     ...     opti.minimize(span + weight**2 / span)
     ...     sol = opti.solve(verbose=False)
     ...     sol.save(f"{folder}/weight_{weight}.npz", inputs={"weight": weight}, outputs={"span": span})

@@ -178,7 +178,7 @@ def test_Cl_max_is_smooth(get_airfoil):
 
     opti = asb.Opti()
     x = opti.variable(init_guess=ln_Re)
-    slope = opti.debug.value(np.gradient_of(get_Cl_max, x))
+    slope = opti.value(np.gradient_of(get_Cl_max, x))
     assert slope == pytest.approx((left + right) / 2, rel=1e-3)
 
 
@@ -693,7 +693,7 @@ def test_winglets_with_optimization_variables():
         """Get the lift, with some inputs as parameters of an optimization problem."""
         parameters = {k: opti.parameter(value=v) for k, v in variables.items()}
         lift = get_lift(**parameters, **kwargs)
-        return opti.debug.value(lift)
+        return opti.value(lift)
 
     # A vertical winglet does not change the lift, at any height
     planform = {"semispan": 5.5, "sweep": 10.0}
@@ -1011,8 +1011,8 @@ def check_gradient(function, values, steps, directions=None):
     opti = asb.Opti()
     parameters = [opti.parameter(value=value) for value in values]
     result = function(*parameters)
-    assert opti.debug.value(result) == pytest.approx(function(*values))
-    gradient = opti.debug.value(
+    assert opti.value(result) == pytest.approx(function(*values))
+    gradient = opti.value(
         cas.densify(cas.jacobian(result, cas.vertcat(*parameters)))
     )
 
@@ -1093,7 +1093,7 @@ def test_gradients_of_a_wing():
 def test_optimize_a_flap():
     """Find the smallest flap deflection that gives a wing the lift it needs."""
     opti = asb.Opti()
-    deflection = opti.variable(init_guess=10, lower_bound=0, upper_bound=60)
+    deflection = opti.variable(init_guess=10, lower=0, upper=60)
     result = high_lift_wing(
         make_wing(deflection),
         asb.OperatingPoint(velocity=40),

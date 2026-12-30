@@ -468,7 +468,7 @@ def test_optimizer_does_not_get_slow_motors_for_free():
     less, so that the battery for one hour and the motor weigh the least.
     """
     opti = asb.Opti()
-    rpm = opti.variable(init_guess=3000, lower_bound=300, upper_bound=5000)
+    rpm = opti.variable(init_guess=3000, lower=300, upper=5000)
     kv = opti.variable(init_guess=300, log_transform=True)
     max_torque = opti.variable(init_guess=0.5, log_transform=True)
 

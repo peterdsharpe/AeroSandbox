@@ -24,16 +24,16 @@ import aerosandbox.numpy as np
 
 opti = asb.Opti()
 time = np.linspace(0, 100, 100)  # s
-mass = opti.variable(init_guess=500e3, n_vars=100, lower_bound=0)  # kg
+mass = opti.variable(init_guess=500e3, shape=100, lower=0)  # kg
 
 dyn = asb.DynamicsPointMass1DVertical(
     mass_props=asb.MassProperties(mass=mass),
     z_e=opti.variable(init_guess=np.linspace(0, -100e3, 100)),  # m, down!
-    w_e=opti.variable(init_guess=-1000, n_vars=100),  # m/s, down!
+    w_e=opti.variable(init_guess=-1000, shape=100),  # m/s, down!
 )
 
 thrust = opti.variable(  # N
-    init_guess=5e6, n_vars=100, lower_bound=0, upper_bound=15e6
+    init_guess=5e6, shape=100, lower=0, upper=15e6
 )
 dyn.add_force(Fz=-thrust, axes="earth")  # Negative: up
 dyn.add_gravity_force()
@@ -272,14 +272,14 @@ opti = asb.Opti()
 dyn = asb.DynamicsRigidBody3DBodyQuaternion(
     mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1),
     q0=opti.variable(init_guess=guess.q0),
-    q1=opti.variable(init_guess=0, n_vars=n),
+    q1=opti.variable(init_guess=0, shape=n),
     q2=opti.variable(init_guess=guess.q2),
-    q3=opti.variable(init_guess=0, n_vars=n),
-    p=opti.variable(init_guess=0, n_vars=n),  # rad/s
-    q=opti.variable(init_guess=np.pi / duration, n_vars=n),
-    r=opti.variable(init_guess=0, n_vars=n),
+    q3=opti.variable(init_guess=0, shape=n),
+    p=opti.variable(init_guess=0, shape=n),  # rad/s
+    q=opti.variable(init_guess=np.pi / duration, shape=n),
+    r=opti.variable(init_guess=0, shape=n),
 )
-moment = opti.variable(init_guess=0, n_vars=n)  # N m
+moment = opti.variable(init_guess=0, shape=n)  # N m
 
 
 def add_forces(dyn, moment):

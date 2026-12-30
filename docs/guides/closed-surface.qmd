@@ -169,7 +169,7 @@ def make_body(radii):
 radii = 2 * stations[1:-1] * (1 - stations[1:-1])  # A spindle, as a first guess [m]
 for _ in range(3):
     opti = asb.Opti()
-    unknowns = opti.variable(init_guess=radii, lower_bound=0)
+    unknowns = opti.variable(init_guess=radii, lower=0)
     body = make_body(unknowns).closed_surface(triangles=3000)
     drag = body.wave_drag_area(1.2, n_roll_angles=1, n_terms=32)  # A body needs one roll angle
     opti.subject_to(body.volume() == volume)

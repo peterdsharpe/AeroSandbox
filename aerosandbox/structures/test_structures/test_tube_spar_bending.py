@@ -90,7 +90,7 @@ def test_load_as_optimization_variable(uniform):
     (Gere & Goodno, "Mechanics of Materials", 9th ed., Table H-1, cases 1 and 8.)
     """
     opti = asb.Opti()
-    q = opti.variable(init_guess=100, lower_bound=0)
+    q = opti.variable(init_guess=100, lower=0)
     beam = make_beam(
         opti,
         bending_distributed_force_function=(
@@ -106,7 +106,7 @@ def test_load_as_optimization_variable(uniform):
 def test_length_as_optimization_variable():
     """The longest spar with 1 m of tip deflection: L = (8 * E * I * u / q)^(1/4)."""
     opti = asb.Opti()
-    length = opti.variable(init_guess=5, lower_bound=1)
+    length = opti.variable(init_guess=5, lower=1)
     beam = make_beam(opti, length=length, bending_distributed_force_function=100)
     opti.subject_to(beam.u[-1] <= 1)
     opti.maximize(length)
@@ -117,7 +117,7 @@ def test_length_as_optimization_variable():
 def test_sizing_with_elliptical_load():
     """As in the sizing of an airplane: the longest spar that carries 1000 N, with elliptical lift."""
     opti = asb.Opti()
-    length = opti.variable(init_guess=5, lower_bound=1)
+    length = opti.variable(init_guess=5, lower=1)
     beam = make_beam(
         opti,
         length=length,
@@ -136,7 +136,7 @@ def test_sizing_with_elliptical_load():
 def test_elastic_modulus_as_optimization_variable():
     """The softest material with 1 m of tip deflection: E = q * L^4 / (8 * I * u)."""
     opti = asb.Opti()
-    E = opti.variable(init_guess=70e9, lower_bound=1e9)
+    E = opti.variable(init_guess=70e9, lower=1e9)
     beam = make_beam(
         opti, elastic_modulus_function=E, bending_distributed_force_function=100
     )
@@ -198,7 +198,7 @@ def test_size_of_diameter_variable(tapered):
     """
     for length, load in [(0.3, 5), (0.8, 2), (30, 300)]:
         opti = asb.Opti()
-        D = opti.variable(init_guess=length / 30, lower_bound=length / 500)
+        D = opti.variable(init_guess=length / 30, lower=length / 500)
 
         def diameter(y, D=D, length=length):
             return D * (1 - 0.3 * y / length)
@@ -287,8 +287,8 @@ def test_point_load_and_its_location_as_optimization_variables():
     that brings the moment down to 400 N*m is 50 N.
     """
     opti = asb.Opti()
-    location = opti.variable(init_guess=2, lower_bound=0, upper_bound=10)
-    weight = opti.variable(init_guess=10, lower_bound=0)
+    location = opti.variable(init_guess=2, lower=0, upper=10)
+    weight = opti.variable(init_guess=10, lower=0)
     beam = make_beam(
         opti,
         bending_distributed_force_function=40,

@@ -303,7 +303,7 @@ def test_airplane_response_to_gust_compiles_one_time_step():
 def test_airplane_response_to_gust_in_optimization():
     """Find the smallest mass at which the airplane is not thrown about too much."""
     opti = asb.Opti()
-    mass = opti.variable(init_guess=600, lower_bound=100)
+    mass = opti.variable(init_guess=600, lower=100)
     response = airplane_response_to_gust(
         **{**gust_test_airplane, "mass": mass}, gust_velocity=15
     )

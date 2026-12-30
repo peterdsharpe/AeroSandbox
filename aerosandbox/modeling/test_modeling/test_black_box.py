@@ -57,7 +57,7 @@ def test_black_box_fd_methods(fd_method):
     wrapped = black_box(lambda x: (x - 2) ** 2, fd_method=fd_method)
 
     opti = asb.Opti()
-    x = opti.variable(init_guess=1, lower_bound=-5, upper_bound=5)
+    x = opti.variable(init_guess=1, lower=-5, upper=5)
     opti.minimize(wrapped(x))
 
     sol = opti.solve(verbose=False, exact_hessian=False)
@@ -118,7 +118,7 @@ def test_black_box_of_a_small_variable(log_transform):
     opti = asb.Opti()
     thickness = opti.variable(
         init_guess=2e-4,
-        lower_bound=None if log_transform else 5e-6,
+        lower=None if log_transform else 5e-6,
         log_transform=log_transform,
     )
     opti.minimize(black_box(function)(thickness))
@@ -131,11 +131,11 @@ def test_black_box_of_a_large_variable():
     derivatives drown in rounding errors, and this takes 34 iterations.
     """
     opti = asb.Opti()
-    pressure = opti.variable(init_guess=3e5, lower_bound=5e3)
+    pressure = opti.variable(init_guess=3e5, lower=5e3)
     opti.minimize(black_box(lambda p: math.log(p / 1e5) ** 2)(pressure))
     sol = opti.solve(verbose=False)
     assert sol(pressure) == pytest.approx(1e5, rel=1e-3)
-    assert sol.stats()["iter_count"] < 15
+    assert sol.iterations < 15
 
 
 def test_black_box_without_reference_to_wrapper():
@@ -261,7 +261,7 @@ def test_black_box_of_scalars_works_elementwise(jacobian):
     np.testing.assert_allclose(wrapped(speeds), 0.02 * speeds**3 + 50 / speeds)
 
     opti = asb.Opti()
-    speeds = opti.variable(init_guess=5, n_vars=4, lower_bound=1, upper_bound=20)
+    speeds = opti.variable(init_guess=5, shape=4, lower=1, upper=20)
     opti.minimize(np.sum(wrapped(speeds)))
     sol = opti.solve(verbose=False)
     np.testing.assert_allclose(sol(speeds), (50 / 0.06) ** 0.25, rtol=1e-5)
@@ -331,7 +331,7 @@ def test_black_box_of_a_pytorch_network():
     opti.minimize(np.sum(error))
     opti.subject_to(x[:, 0] + x[:, 1] == 1)
     sol = opti.solve(verbose=False)
-    assert sol.stats()["iter_count"] <= 2  # Exact second derivatives of a quadratic
+    assert sol.iterations <= 2  # Exact second derivatives of a quadratic
     np.testing.assert_allclose(sol(x[:, 0]), (2 - sol(p)) / 3, atol=1e-6)
     np.testing.assert_allclose(sol(x[:, 1]), (1 + sol(p)) / 3, atol=1e-6)
 
@@ -403,7 +403,7 @@ def test_black_box_of_jax():
     x = opti.variable(init_guess=np.zeros(2))
     opti.minimize(wrapped(x))
     sol = opti.solve(verbose=False)
-    assert sol.stats()["iter_count"] < 20
+    assert sol.iterations < 20
     np.testing.assert_allclose(4 * (sol(x) - 1) ** 3 + sol(x)[::-1], 0, atol=1e-8)
 
 
@@ -710,7 +710,7 @@ def test_black_box_exact_second_derivatives(options):
         opti.minimize(y[0])
         opti.subject_to(y[1] >= -2)
         sol = opti.solve(verbose=False)
-        return sol(x), sol.stats()["iter_count"]
+        return sol(x), sol.iterations
 
     (x_box, iterations_box), (x_exact, iterations_exact) = solve(wrapped), solve(_rosenbrock)
     np.testing.assert_allclose(x_box, x_exact, atol=1e-9)
@@ -778,7 +778,7 @@ def test_black_box_complex_step_where_it_cannot_be_checked():
         results = []
         for function in [h, black_box(h, n_in=[2, 1], n_out=2, fd_method="complex", sparsity="nan")]:
             opti = asb.Opti()
-            x = opti.variable(init_guess=np.array([start, 0.5]), lower_bound=0)
+            x = opti.variable(init_guess=np.array([start, 0.5]), lower=0)
             with warnings.catch_warnings(record=True) as caught:  # The first check is at the trace, in the call
                 warnings.simplefilter("always")
                 y = function(x, 2.0)

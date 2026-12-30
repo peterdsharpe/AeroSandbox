@@ -17,7 +17,7 @@ def cache_filename(tmp_path):
     filename = tmp_path / "cache.json"
     opti = asb.Opti(cache_filename=filename, save_to_cache_on_solve=True)
     span = opti.variable(init_guess=1, category="Wing")
-    chord = opti.variable(init_guess=0, n_vars=3, category="Wing")
+    chord = opti.variable(init_guess=0, shape=3, category="Wing")
     tail = opti.variable(init_guess=1, category="Tail")
     other = opti.variable(init_guess=1)
     opti.minimize(
@@ -71,11 +71,11 @@ def test_frozen_variables_from_cache(cache_filename, categories, frozen):
     """These have their saved values, and the others are free: here, 9 is the best value for all."""
     opti = asb.Opti(
         cache_filename=cache_filename,
-        variable_categories_to_freeze=categories,
+        freeze=categories,
         load_frozen_variables_from_cache=True,
     )
     span = opti.variable(init_guess=7, category="Wing")
-    chord = opti.variable(init_guess=7, n_vars=3, category="Wing")
+    chord = opti.variable(init_guess=7, shape=3, category="Wing")
     tail = opti.variable(init_guess=7, category="Tail")
     other = opti.variable(init_guess=7)
     variables = [span, chord, tail, other]
@@ -92,7 +92,7 @@ def test_frozen_variables_from_cache(cache_filename, categories, frozen):
 def test_manually_frozen_variables_keep_their_value(cache_filename):
     opti = asb.Opti(
         cache_filename=cache_filename,
-        variable_categories_to_freeze=["Tail"],
+        freeze=["Tail"],
         load_frozen_variables_from_cache=True,
     )
     tail = opti.variable(init_guess=3, category="Tail", freeze=True)
@@ -114,11 +114,11 @@ def test_problem_that_does_not_fit_the_cache(
 ):
     opti = asb.Opti(
         cache_filename=cache_filename,
-        variable_categories_to_freeze=[category],
+        freeze=[category],
         load_frozen_variables_from_cache=True,
     )
     for n in lengths:
-        opti.variable(init_guess=1, n_vars=n, category=category)
+        opti.variable(init_guess=1, shape=n, category=category)
     opti.minimize(opti.variable(init_guess=1) ** 2)
     with pytest.raises(RuntimeError, match=message):
         opti.solve(verbose=False)
@@ -128,7 +128,7 @@ def test_freeze_style_float_cannot_load(cache_filename):
     """This used to raise an unclear AttributeError."""
     opti = asb.Opti(
         cache_filename=cache_filename,
-        variable_categories_to_freeze=["Tail"],
+        freeze=["Tail"],
         load_frozen_variables_from_cache=True,
         freeze_style="float",
     )
@@ -141,9 +141,9 @@ def test_freeze_style_float_cannot_load(cache_filename):
 def test_bounds_of_variables_from_cache(tmp_path):
     """Bounds should be checked for the values from the cache, not for the initial guess that these replace."""
 
-    def solve(cache_filename, init_guess, upper_bound=None, **kwargs):
+    def solve(cache_filename, init_guess, upper=None, **kwargs):
         opti = asb.Opti(cache_filename=cache_filename, **kwargs)
-        x = opti.variable(init_guess=init_guess, category="A", upper_bound=upper_bound)
+        x = opti.variable(init_guess=init_guess, category="A", upper=upper)
         y = opti.variable(init_guess=1)
         opti.minimize((x - 2) ** 2 + (y - x) ** 2)
         return opti.solve(verbose=False)(y)
@@ -152,12 +152,12 @@ def test_bounds_of_variables_from_cache(tmp_path):
     solve(cache_filename, init_guess=1, save_to_cache_on_solve=True)
 
     load = {
-        "variable_categories_to_freeze": ["A"],
+        "freeze": ["A"],
         "load_frozen_variables_from_cache": True,
     }
-    assert solve(cache_filename, 9, upper_bound=5, **load) == pytest.approx(2)
+    assert solve(cache_filename, 9, upper=5, **load) == pytest.approx(2)
     with pytest.raises(RuntimeError, match="upper bound"):
-        solve(cache_filename, 1, upper_bound=1.5, **load)
+        solve(cache_filename, 1, upper=1.5, **load)
 
 
 def test_cache_only_has_solutions(tmp_path):
@@ -169,7 +169,7 @@ def test_cache_only_has_solutions(tmp_path):
     opti.minimize(x)
     opti.solve(verbose=False)
     with pytest.warns(UserWarning, match="Optimization failed"):
-        opti.solve({x_min: 4}, verbose=False, behavior_on_failure="return_last")
+        opti.solve({x_min: 4}, verbose=False, on_failure="last")
     ((cached_x,),) = opti.get_solution_dict_from_cache().values()
     assert cached_x == pytest.approx(2)
 
@@ -195,7 +195,7 @@ def test_active_constraints_of_vectors_from_cache(tmp_path, size):
         opti = asb.Opti(cache_filename=tmp_path / "cache.json", **kwargs)
         chord = opti.variable(
             init_guess=size * np.array([3, 2, 1]),
-            lower_bound=0.5 * size,
+            lower=0.5 * size,
             category="wing",
         )
         x = opti.variable(init_guess=1)
@@ -214,7 +214,7 @@ def test_active_constraints_of_vectors_from_cache(tmp_path, size):
     chord, x = solve(save_to_cache_on_solve=True)
     assert chord / size == pytest.approx([2, 2, 0.5], abs=1e-3)
     loaded_chord, loaded_x = solve(
-        variable_categories_to_freeze=["wing"], load_frozen_variables_from_cache=True
+        freeze=["wing"], load_frozen_variables_from_cache=True
     )
     assert np.all(loaded_chord == chord)
     assert loaded_x == pytest.approx(x)
@@ -249,7 +249,7 @@ def test_active_constraints_of_large_numbers_from_cache(tmp_path):
         violations.append(violation)
         x_loaded, _ = solve(
             weight,
-            variable_categories_to_freeze=["wing"],
+            freeze=["wing"],
             load_frozen_variables_from_cache=True,
         )
         assert x_loaded == pytest.approx(x)
@@ -285,7 +285,7 @@ def test_records(tmp_path):
 
     with onp.load(paths[0]) as file:  # A checkpoint, and the record
         assert file["variables"].tolist() == [span_key, chord_key]
-        assert int(file["iteration"]) == sols[0].stats()["iter_count"]
+        assert int(file["iteration"]) == sols[0].iterations
         record = json.loads(str(file["record"]))
     assert record["categories"] == {span_key: "Wing"}
     assert record["outputs"] == ["area", "chord"]
@@ -303,8 +303,8 @@ def test_records(tmp_path):
     assert table.loc[0, ("inputs", "settings.seeds")] == [1, 2]
     stats = table["stats"]
     assert stats["success"].tolist() == [True, True]
-    assert stats["return_status"].tolist() == ["Solve_Succeeded"] * 2
-    assert stats["iterations"].tolist() == [sol.stats()["iter_count"] for sol in sols]
+    assert stats["status"].tolist() == ["Solve_Succeeded"] * 2
+    assert stats["iterations"].tolist() == [sol.iterations for sol in sols]
     assert stats["best_iteration"].isna().all()
     assert (stats["wall_time"] > 0).all() and (stats["cpu_time"] >= 0).all()  # Windows counts it in 15.6 ms steps
     assert stats["wall_time"].tolist() == [sol.stats()["wall_time"] for sol in sols]
@@ -330,19 +330,19 @@ def test_a_record_is_a_start(tmp_path):
     assert table["variables"].isna().values.tolist() == [[False, False, True], [True, True, False]]
     row = table.loc[0, "variables"].dropna().to_dict()
     other, *_ = make_record_problem()
-    other.set_initial_from_checkpoint(table.loc[0])  # The row as it is
+    other.set_initial(table.loc[0])  # The row as it is
     assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
     other, *_ = make_record_problem()
-    other.set_initial_from_checkpoint(path, initialize_duals=True)
+    other.set_initial(path, initialize_duals=True)
     assert onp.array_equal(other.initial()(other.x), sol(opti.x))
     assert onp.array_equal(other.initial()(other.lam_g), sol(opti.lam_g))
     other, *_ = make_record_problem()
-    other.set_initial_from_checkpoint(row)
+    other.set_initial(row)
     assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
     with pytest.raises(ValueError, match="no duals"):
-        other.set_initial_from_checkpoint(row, initialize_duals=True)
+        other.set_initial(row, initialize_duals=True)
     with pytest.raises(ValueError, match="does not fit"):
-        other.set_initial_from_checkpoint({"span (design.py:1)": 1.0})
+        other.set_initial({"span (design.py:1)": 1.0})
 
 
 def test_a_record_that_cannot_replace_its_file(tmp_path, monkeypatch):
@@ -368,15 +368,15 @@ def test_records_of_failures_and_of_other_outputs(tmp_path):
     """A failed run has a record too; a value that a record has not is missing; what is no record is an error"""
     opti, span, chord = make_record_problem()
     with pytest.warns(UserWarning, match="Optimization failed"):
-        failed = opti.solve(verbose=False, max_iter=1, behavior_on_failure="return_last")
+        failed = opti.solve(verbose=False, max_iter=1, on_failure="last")
     failed.save(tmp_path / "a.npz", outputs={"area": span * np.mean(chord)})
     opti.initial().save(tmp_path / "b.npz", outputs={"chord": chord})  # No solve, no solver's stats
     table = asb.load_records([tmp_path / "a.npz", tmp_path / "b.npz"])
     groups = list(table.columns.get_level_values(0))  # Together, also where records have other names
     assert groups == sorted(groups, key=["run", "stats", "outputs", "variables"].index)
-    assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "return_status", "iterations"]].isna().all()
+    assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "status", "iterations"]].isna().all()
     assert table["stats", "iterations"].tolist()[0] == 1
-    assert table["stats", "return_status"][0] == "Maximum_Iterations_Exceeded"
+    assert table["stats", "status"][0] == "Maximum_Iterations_Exceeded"
     assert table["stats", "objective"].tolist() == pytest.approx([failed(opti.f), 1 + 1 + 0 + 4])
     assert table["stats", "violation"][1] == pytest.approx(2)  # span = 1 against 3
     assert table["outputs"].isna().values.tolist() == [[False, True], [True, False]]

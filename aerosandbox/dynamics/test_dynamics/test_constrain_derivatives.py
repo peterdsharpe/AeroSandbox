@@ -35,9 +35,9 @@ def test_hermite_simpson_block_move_is_exact():
     dyn = asb.DynamicsPointMass1DHorizontal(
         mass_props=asb.MassProperties(mass=1),
         x_e=opti.variable(init_guess=time),
-        u_e=opti.variable(init_guess=1, n_vars=5),
+        u_e=opti.variable(init_guess=1, shape=5),
     )
-    force = opti.variable(init_guess=0, n_vars=5)
+    force = opti.variable(init_guess=0, shape=5)
     dyn.add_force(Fx=force)
     dyn.constrain_derivatives(opti, time, method="hermite_simpson")
     opti.subject_to(
@@ -82,7 +82,7 @@ def test_hermite_simpson_is_fourth_order():
         opti = asb.Opti()
         time = np.linspace(0, T, n_points)
         x = opti.variable(init_guess=np.linspace(1.5, 1, n_points))
-        u = opti.variable(init_guess=0, n_vars=n_points)
+        u = opti.variable(init_guess=0, shape=n_points)
         opti.constrain_derivative(-x + u, x, with_respect_to=time, method=method)
         opti.subject_to([x[0] == 1.5, x[-1] == 1])
         opti.minimize(
@@ -131,7 +131,7 @@ def test_trajectory_from_initial_guess_of_zeros(dynamics_class, force):
     dyn = dynamics_class(
         mass_props=mass_props,
         **{
-            name: opti.variable(init_guess=1 if name == "speed" else 0, n_vars=11)
+            name: opti.variable(init_guess=1 if name == "speed" else 0, shape=11)
             for name in state_names
         },
     )
@@ -184,8 +184,8 @@ def test_constant_thrust():
     opti = asb.Opti()
     dyn = asb.DynamicsPointMass1DHorizontal(
         mass_props=asb.MassProperties(mass=1),
-        x_e=opti.variable(init_guess=0, n_vars=11),
-        u_e=opti.variable(init_guess=0, n_vars=11),
+        x_e=opti.variable(init_guess=0, shape=11),
+        u_e=opti.variable(init_guess=0, shape=11),
     )
     thrust = opti.variable(init_guess=1)
     dyn.add_force(Fx=thrust)

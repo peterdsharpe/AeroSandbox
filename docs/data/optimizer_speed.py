@@ -65,7 +65,7 @@ def solve_with_aerosandbox(n, start):
         sol = opti.solve(verbose=False, max_iter=10**9, max_runtime=TIME_LIMIT)
     except RuntimeError:
         raise TimeIsUp from None
-    return sol(x), sol.stats()["iter_count"]
+    return sol(x), sol.iterations
 
 
 def sparse_hessian(x):
@@ -298,7 +298,7 @@ def beam_thickness(n):
     dx, width, volume = 1 / n, 0.1, 0.01
     opti = asb.Opti()
     h = opti.variable(
-        init_guess=np.ones(n), lower_bound=1e-2, upper_bound=10
+        init_guess=np.ones(n), lower=1e-2, upper=10
     )  # OpenMDAO starts at 1, too
     M = opti.variable(init_guess=np.zeros(n + 1))
     th = opti.variable(init_guess=np.zeros(n + 1))
@@ -352,9 +352,9 @@ def wing_with_vortex_lattice(panels):
     opti = asb.Opti()
     y = np.linspace(0, 5, 6)  # [m]
     twist = opti.variable(
-        init_guess=np.zeros(6), lower_bound=-10, upper_bound=10
+        init_guess=np.zeros(6), lower=-10, upper=10
     )  # [deg]
-    alpha = opti.variable(init_guess=5, lower_bound=-5, upper_bound=15)  # [deg]
+    alpha = opti.variable(init_guess=5, lower=-5, upper=15)  # [deg]
     sections = [
         asb.WingXSec(
             xyz_le=[0, y[i], 0],
@@ -413,7 +413,7 @@ class WatchedOpti(asb.Opti):
         sol = super().solve(*args, **kwargs)
         end = time.process_time()
         raise Solved(
-            end - self.start, end - built, self.nx, self.ng, sol.stats()["iter_count"]
+            end - self.start, end - built, self.nx, self.ng, sol.iterations
         )
 
 

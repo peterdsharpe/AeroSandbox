@@ -259,8 +259,8 @@ class FittedModel(SurrogateModel):
             if param_name in parameter_bounds:
                 params[param_name] = opti.variable(
                     init_guess=param_initial_guess,
-                    lower_bound=parameter_bounds[param_name][0],
-                    upper_bound=parameter_bounds[param_name][1],
+                    lower=parameter_bounds[param_name][0],
+                    upper=parameter_bounds[param_name][1],
                 )
             else:
                 params[param_name] = opti.variable(
@@ -326,7 +326,7 @@ class FittedModel(SurrogateModel):
         ### Set up the optimization problem to minimize some norm(error), which looks different depending on the norm used:
         if residual_norm_type.lower() == "l1":  # Minimize the L1 norm
             abs_error = opti.variable(
-                init_guess=0, n_vars=np.length(y_data)
+                init_guess=0, shape=np.length(y_data)
             )  # Make the abs() of each error entry an opt. var.
             opti.subject_to(
                 [

@@ -176,8 +176,8 @@ solar_density = opti.parameter(0.35, name="Solar cell areal density [kg/m²]")
 propulsive_efficiency = opti.parameter(0.75, name="Propulsive efficiency [-]")
 avionics_power = opti.parameter(60, name="Avionics power [W]")
 
-span = opti.variable(init_guess=30, lower_bound=0)  # m
-airspeed = opti.variable(init_guess=10, lower_bound=0)  # m/s
+span = opti.variable(init_guess=30, lower=0)  # m
+airspeed = opti.variable(init_guess=10, lower=0)  # m/s
 CL = opti.variable(init_guess=1)
 
 aspect_ratio = 25

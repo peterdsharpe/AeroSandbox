@@ -202,7 +202,7 @@ def test_derivatives():
     assert derivative == pytest.approx((volumes[0] - volumes[1]) / (2 * h), rel=1e-6)
     assert derivative > 0.01
     opti = asb.Opti()
-    span = opti.variable(init_guess=9.0, lower_bound=8.5, upper_bound=9.5)
+    span = opti.variable(init_guess=9.0, lower=8.5, upper=9.5)
     surface = ClosedSurface(make_airplane(span), size=0.4)
     opti.maximize(surface.volume())
     solution = opti.solve(verbose=False)
@@ -614,7 +614,7 @@ def test_wave_drag_derivatives():
 
     # In an optimization: the drag plus (span - 9)^2 is least where the derivative of the drag is 2 (9 - span)
     opti = asb.Opti()
-    span = opti.variable(init_guess=9.0, lower_bound=8, upper_bound=10)
+    span = opti.variable(init_guess=9.0, lower=8, upper=10)
     surface = ClosedSurface(make_airplane(span), size=0.4)
     opti.minimize(surface.wave_drag_area(1.5, **kwargs) + (span - 9) ** 2)
     best = opti.solve(verbose=False, max_runtime=120)(span)
@@ -643,7 +643,7 @@ def test_wave_drag_minimum_body():
     radii = 0.9 * sears_haack[1:-1]
     for _ in range(2):  # New triangles for the solution, as the guide says
         opti = asb.Opti()
-        unknowns = opti.variable(init_guess=radii, lower_bound=0)
+        unknowns = opti.variable(init_guess=radii, lower=0)
         surface = make_body(unknowns).closed_surface(triangles=2000)
         drag = surface.wave_drag_area(1.2, n_roll_angles=1, n_terms=32)
         opti.subject_to(surface.volume() == volume)

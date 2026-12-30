@@ -43,11 +43,9 @@ wing_area = opti.variable(init_guess=12)  # m²
 cruise, climb = cruise_power(wing_area), climb_power(wing_area)
 opti.minimize(np.maximum(cruise, climb))
 
-try:
-    opti.solve(verbose=False)
-except RuntimeError:
-    print(opti.debug.stats()["return_status"])
-    print(f"Last wing area: {opti.debug.value(wing_area):.2f} m²")
+stopped = opti.solve(verbose=False, on_failure="last")  # Where the solver stopped
+print(opti.status)
+print(f"Last wing area: {opti.value(wing_area):.2f} m²")
 ```
 
 There is only one variable, but the solver gives up after 1,000 iterations. @fig-kink shows why. Left of the best point, the slope is negative. Right of it, the slope is positive. It is zero nowhere.
@@ -95,7 +93,7 @@ A kink that the solver never meets does no harm. One at the optimum usually does
 `opti.check()` lists the steps of your model that can kink or jump where the variables move them, untested, grouped by function and by the constraint (or the objective) that it is in, with that one's line. (Building a problem records no lines of its steps, so that it costs nothing more.) With `kinks=True` and the point where the solver stopped, it also says how far that point is from each switch, the nearest first:
 
 ```{python}
-print(opti.check(at=opti.debug, kinks=True))
+print(opti.check(at=stopped, kinks=True))
 ```
 
 The distance is in the units that the solver sees, those of the variables' `scale`, to first order. A point sits on a switch if it is within the solver's tolerance. Here, the nearest switch to where the solver stopped is the kink of `np.maximum()`, a tiny distance away: that is why the solver could not finish.
@@ -129,7 +127,7 @@ sol = opti.solve(verbose=False)
 
 print(f"Wing area:    {sol(wing_area):.2f} m²")
 print(f"Engine power: {sol(engine_power):.2f} kW")
-print(f"Iterations:   {sol.stats()['iter_count']}")
+print(f"Iterations:   {sol.iterations}")
 ```
 
 This is the same problem without a kink, and the result is exact. The minimization pulls `engine_power` down until it touches the larger of the two. In mathematics, this is called an *epigraph formulation*.
@@ -154,7 +152,7 @@ print(f"Engine power: {sol(engine_power):.2f} kW")
 
 The result is a little too high, never too low: at most by `softness * np.log(n)` for `n` inputs, which is `{python} f"{0.5 * np.log(2):.2f}"` kW here. The error is largest where the inputs are equal, as at our optimum.
 
-With less softness, the error gets smaller, but the corner gets sharper. If you take it too far, the solver can have the old problem again. For a very exact result, reduce it in steps: declare `softness = opti.parameter(0.5)`, solve, call `opti.set_initial_from_sol(sol)`, and solve again with `opti.solve({softness: 0.05})`.
+With less softness, the error gets smaller, but the corner gets sharper. If you take it too far, the solver can have the old problem again. For a very exact result, reduce it in steps: declare `softness = opti.parameter(0.5)`, solve, call `opti.set_initial(sol)`, and solve again with `opti.solve({softness: 0.05})`.
 
 `np.softmin()` does the same for `min()`, and `np.softplus(x, beta=1 / softness)` for `max(x, 0)`. For `abs(x)`, write `np.softmax(x, -x, softness=...)`. If you don't know the size of your inputs, `np.softmax_scalefree()` takes 1% of it as softness.
 
@@ -177,7 +175,7 @@ def friction_drag(chord, smooth):  # N, for a fin of 0.1 m² at 20 m/s
 
 for smooth in [False, True]:
     opti = asb.Opti()
-    chord = opti.variable(init_guess=0.2, lower_bound=0.05, upper_bound=2)
+    chord = opti.variable(init_guess=0.2, lower=0.05, upper=2)
     opti.minimize(friction_drag(chord, smooth))
     sol = opti.solve(verbose=False)
     drag_found = sol(friction_drag(chord, smooth))
@@ -219,7 +217,7 @@ A smooth curve can still have several valleys. From an initial guess of 1 m, the
 
 ```{python}
 opti = asb.Opti()
-chord = opti.variable(init_guess=1, lower_bound=0.05, upper_bound=2)  # m
+chord = opti.variable(init_guess=1, lower=0.05, upper=2)  # m
 opti.minimize(friction_drag(chord, smooth=True))
 solutions = opti.solve_multistart(spread=0.9, verbose=False)  # The best one comes first
 print(f"Best chord: {solutions[0](chord):.2f} m")

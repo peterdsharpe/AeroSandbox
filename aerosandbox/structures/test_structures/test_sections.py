@@ -314,7 +314,7 @@ def test_size_spar_in_optimization():
     for make_section in [make_tube, make_box, make_skin]:
         opti = asb.Opti()
         t = opti.variable(
-            init_guess=1e-3 * np.ones(20), lower_bound=0.3e-3, upper_bound=10e-3
+            init_guess=1e-3 * np.ones(20), lower=0.3e-3, upper=10e-3
         )
         section = make_section(t)
         beam = CantileverBeam(

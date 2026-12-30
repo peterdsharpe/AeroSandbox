@@ -80,7 +80,7 @@ def test_interp_in_optimization():
     import aerosandbox as asb
 
     opti = asb.Opti()
-    x = opti.variable(init_guess=0.5, lower_bound=0, upper_bound=9)
+    x = opti.variable(init_guess=0.5, lower=0, upper=9)
     y = np.interp(x, [0, 1, 2], [0, 1, 1.5])
     opti.minimize((y - 5) ** 2)
     sol = opti.solve(verbose=False)
@@ -105,7 +105,7 @@ def test_interpolate_cubic_in_optimization():
     xp, fp, bc = onp.arange(5.0), onp.sin(onp.arange(5.0))[:, None], ((2, 0.0), (2, 0.0))
     spline = scipy.interpolate.CubicSpline(xp, fp[:, 0], bc_type="natural")
     opti = asb.Opti()
-    x = opti.variable(init_guess=0.5, lower_bound=0, upper_bound=4)
+    x = opti.variable(init_guess=0.5, lower=0, upper=4)
     y = np.interpolate_cubic((1 * x)[None], xp, fp, bc)[0, 0]
     opti.minimize(-y)
     sol = opti.solve(verbose=False)

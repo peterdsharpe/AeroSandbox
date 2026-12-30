@@ -91,7 +91,7 @@ def test_propeller_shaft_power_in_forward_flight():
 def test_propeller_shaft_power_is_differentiable_in_hover():
     opti = asb.Opti()
     thrust = opti.variable(init_guess=50)
-    airspeed = opti.variable(init_guess=5, lower_bound=0)
+    airspeed = opti.variable(init_guess=5, lower=0)
     power = propeller_shaft_power_from_thrust(thrust, 1.0, airspeed, 1.225)
     opti.subject_to(thrust >= 100)
     opti.minimize(power)

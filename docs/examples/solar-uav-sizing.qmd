@@ -158,17 +158,17 @@ latitude = opti.parameter(35)  # deg
 day_of_year = opti.parameter(172)
 cell_energy = opti.parameter(400)  # Wh/kg, of the battery cells alone
 
-span = opti.variable(init_guess=40, lower_bound=1)  # m
+span = opti.variable(init_guess=40, lower=1)  # m
 wing_area = opti.variable(init_guess=80, log_transform=True)  # m²
 airspeed = opti.variable(init_guess=30, log_transform=True)  # m/s
 altitude = opti.variable(  # m, at least 60,000 ft
-    init_guess=20e3, lower_bound=60e3 * u.foot, upper_bound=30e3
+    init_guess=20e3, lower=60e3 * u.foot, upper=30e3
 )
 total_mass = opti.variable(init_guess=300, log_transform=True)  # kg
 battery_capacity = opti.variable(init_guess=250e6, log_transform=True)  # J
-alpha = opti.variable(init_guess=4, lower_bound=-5, upper_bound=12)  # deg
+alpha = opti.variable(init_guess=4, lower=-5, upper=12)  # deg
 boom_length = opti.variable(init_guess=4, log_transform=True)  # m
-n_ribs = opti.variable(init_guess=150, lower_bound=10, log_transform=True)
+n_ribs = opti.variable(init_guess=150, lower=10, log_transform=True)
 ```
 
 ### Lift and drag
@@ -222,7 +222,7 @@ In each time step, the energy in the battery grows by *at most* the power that i
 
 ```{python}
 #| output: false
-energy = opti.variable(init_guess=125e6, n_vars=n_times)  # J, in the battery
+energy = opti.variable(init_guess=125e6, shape=n_times)  # J, in the battery
 surplus = power_in - power_out  # W
 opti.subject_to([
     energy / 1e8 <= battery_capacity / 1e8,
@@ -409,8 +409,8 @@ Two checks:
 Where can such an airplane fly? `solve_sweep()` designs a new one for each latitude, in June and in December:
 
 ```{python}
-opti.set_initial_from_sol(sol)
-settings = dict(return_callable=True, verbose=False)
+opti.set_initial(sol)
+settings = dict(verbose=False)
 north = np.arange(0, 61, 10)  # deg
 june = opti.solve_sweep({latitude: north, day_of_year: 172}, **settings)
 december = opti.solve_sweep(

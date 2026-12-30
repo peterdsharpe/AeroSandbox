@@ -105,8 +105,8 @@ def test_optimization_of_taper_and_angle_of_attack():
     """
     span, area, CD0 = 8, 8, 0.01
     opti = asb.Opti()
-    alpha = opti.variable(init_guess=0, lower_bound=-30, upper_bound=30)
-    taper = opti.variable(init_guess=0.7, lower_bound=0.01, upper_bound=1)
+    alpha = opti.variable(init_guess=0, lower=-30, upper=30)
+    taper = opti.variable(init_guess=0.7, lower=0.01, upper=1)
     root_chord = 2 * area / span / (1 + taper)
     xsecs = [
         asb.WingXSec([-chord / 4, y, 0], chord, airfoil=asb.Airfoil("naca0012"))
@@ -200,7 +200,7 @@ def test_hinge_moves_without_a_kink():
         slopes.append(expected)
         opti = asb.Opti()
         h = opti.variable(init_guess=h0)
-        assert opti.debug.value(np.gradient_of(get_CL, h)) == pytest.approx(expected, rel=1e-5)
+        assert opti.value(np.gradient_of(get_CL, h)) == pytest.approx(expected, rel=1e-5)
         h = torch.tensor(h0, dtype=torch.float64, requires_grad=True)
         (slope,) = torch.autograd.grad(get_CL(h), h)
         assert float(slope) == pytest.approx(expected, rel=1e-5)
@@ -247,7 +247,7 @@ def test_derivative_by_the_hinge_is_finite(airfoil):
     assert np.isfinite(expected) and expected != 0
     opti = asb.Opti()
     h = opti.variable(init_guess=0.75)
-    assert float(opti.debug.value(np.gradient_of(get_Cm, h))) == pytest.approx(expected, rel=1e-9)
+    assert float(opti.value(np.gradient_of(get_Cm, h))) == pytest.approx(expected, rel=1e-9)
     h = torch.tensor(0.75, dtype=torch.float64, requires_grad=True)
     (slope,) = torch.autograd.grad(get_Cm(h), h)
     assert float(slope) == pytest.approx(expected, rel=1e-9)
@@ -648,7 +648,7 @@ def test_gap_between_a_wing_and_its_winglet():
 
     opti = asb.Opti()
     drag = get_drag(gap=opti.parameter(value=0), span=opti.parameter(value=4))
-    assert opti.debug.value(drag) == pytest.approx(touching, rel=1e-6)
+    assert opti.value(drag) == pytest.approx(touching, rel=1e-6)
 
 
 def test_joint_is_smooth():
@@ -670,7 +670,7 @@ def test_joint_is_smooth():
         expected = (get_drag(x0 + step) - get_drag(x0 - step)) / (2 * step)
         opti = asb.Opti()
         x = opti.variable(init_guess=x0)
-        assert opti.debug.value(np.gradient_of(get_drag, x)) == pytest.approx(expected, rel=1e-4)
+        assert opti.value(np.gradient_of(get_drag, x)) == pytest.approx(expected, rel=1e-4)
         x = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
         (slope,) = torch.autograd.grad(get_drag(x), x)
         assert float(slope) == pytest.approx(expected, rel=1e-4)
@@ -718,7 +718,7 @@ def test_joint_is_smooth_where_it_passes_the_end_of_a_section():
         expected = (get_drag(y0 + step) - get_drag(y0 - step)) / (2 * step)
         opti = asb.Opti()
         y = opti.variable(init_guess=y0)
-        assert opti.debug.value(np.gradient_of(get_drag, y)) == pytest.approx(expected, rel=1e-4)
+        assert opti.value(np.gradient_of(get_drag, y)) == pytest.approx(expected, rel=1e-4)
         y = torch.tensor(y0, dtype=torch.float64, requires_grad=True)
         (slope,) = torch.autograd.grad(get_drag(y), y)
         assert float(slope) == pytest.approx(expected, rel=1e-4)
@@ -880,7 +880,7 @@ def test_height_above_ground_as_a_variable():
     )
     free = asb.VortexLatticeMethod(**options).run()
     opti = asb.Opti()
-    height = opti.variable(init_guess=1, lower_bound=0.05)
+    height = opti.variable(init_guess=1, lower=0.05)
     aero = asb.VortexLatticeMethod(
         ground_effect=True, ground_effect_height=-height, **options
     ).run()
@@ -972,7 +972,7 @@ def test_velocity_gradient_with_compressibility():
 
     opti = asb.Opti()
     velocity = opti.parameter(value=200)
-    gradient = opti.debug.value(cas.jacobian(get_lift(velocity), velocity))
+    gradient = opti.value(cas.jacobian(get_lift(velocity), velocity))
     assert gradient == pytest.approx(
         (get_lift(200.01) - get_lift(199.99)) / 0.02, rel=1e-5
     )
@@ -1105,8 +1105,8 @@ def test_profile_drag_gradient_and_derivatives():
     opti = asb.Opti()
     alpha, chord = opti.parameter(value=6), opti.parameter(value=1.0)
     drag = analyze(alpha, chord).run()["D"]
-    by_alpha = opti.debug.value(cas.jacobian(drag, alpha))
-    by_chord = opti.debug.value(cas.jacobian(drag, chord))
+    by_alpha = opti.value(cas.jacobian(drag, alpha))
+    by_chord = opti.value(cas.jacobian(drag, chord))
 
     def difference(f, x, step):
         return (f(x + step) - f(x - step)) / (2 * step)

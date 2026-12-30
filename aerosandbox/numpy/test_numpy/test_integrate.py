@@ -80,7 +80,7 @@ def test_quad_of_unknowns():
     """The integrand and its limits can depend on the unknowns of an optimization."""
     opti = asb.Opti()
     k = opti.variable(init_guess=1)
-    b = opti.variable(init_guess=2, lower_bound=0)
+    b = opti.variable(init_guess=2, lower=0)
     value, error = np.integrate.quad(lambda t: k * t**2, 0, b)
     opti.subject_to([value == 9, k == 1])
     sol = opti.solve(verbose=False)
@@ -257,13 +257,13 @@ def test_solve_ivp_with_a_wing_that_depends_on_the_state():
     y0 = opti.variable(init_guess=[1.0])
     y = np.solve_ivp(get_rate, (0, 1), y0, t_eval=[0, 1]).y
     expected = np.solve_ivp(get_rate, (0, 1), [1.0], t_eval=[0, 1], rtol=1e-8).y
-    assert opti.debug.value(y, opti.initial()) == pytest.approx(expected, rel=1e-4)
+    assert opti.value(y, opti.initial()) == pytest.approx(expected, rel=1e-4)
 
 
 def test_solve_ivp_free_final_time():
     """A symbolic `t_span` with a numeric `y0` used to raise an error."""
     opti = asb.Opti()
-    t_final = opti.variable(init_guess=1, lower_bound=0.1)
+    t_final = opti.variable(init_guess=1, lower=0.1)
     sol = np.integrate.solve_ivp(lambda t, y: -y, t_span=(0, t_final), y0=[1.0])
     opti.subject_to(sol.y[0, -1] == 0.2)
     assert opti.solve(verbose=False)(t_final) == pytest.approx(np.log(5), abs=1e-4)
@@ -289,7 +289,7 @@ def test_optimization_of_an_integral(function):
     sol = opti.solve(verbose=False)
     assert sol([a, b]) == pytest.approx([-1 / 6, 1], abs=1e-4)
     if function == "quad":  # Its derivatives are exact, and the problem is quadratic.
-        assert sol.stats()["iter_count"] == 1
+        assert sol.iterations == 1
 
 
 def test_quad_with_unknown_limits():

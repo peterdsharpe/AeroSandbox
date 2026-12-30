@@ -42,7 +42,7 @@ def altitude(feet):
     return {ahead["cruise_altitude"]: feet * 0.3048}
 
 
-ahead["opti"].set_initial_from_sol(jet)
+ahead["opti"].set_initial(jet)
 lh2 = solve_variant(hydrogen_properties)
 saving_any_span = energy_saving({ahead["span_limit"]: 100})
 saving_low, saving_high = (energy_saving(altitude(feet)) for feet in (31000, 35000))
@@ -162,9 +162,9 @@ The unknowns that are always positive are log-transformed, so that no formula ev
 ```{python}
 takeoff_mass = opti.variable(init_guess=300e3, log_transform=True)  # kg
 span = opti.variable(init_guess=60, log_transform=True)  # m
-kink_chord = opti.variable(init_guess=9, log_transform=True, upper_bound=20)  # m
+kink_chord = opti.variable(init_guess=9, log_transform=True, upper=20)  # m
 fuel_volume = opti.variable(init_guess=200, log_transform=True)  # m³
-alpha = opti.variable(init_guess=3, lower_bound=-5, upper_bound=10)  # deg
+alpha = opti.variable(init_guess=3, lower=-5, upper=10)  # deg
 lift_to_drag = opti.variable(init_guess=18, log_transform=True)
 ```
 
@@ -395,7 +395,7 @@ At this long range, an error of 1% in the empty mass becomes an error of `{pytho
 One kilogram of liquid hydrogen has 2.8 times the energy of a kilogram of jet fuel, but takes up 12 times the space. Its insulated tanks weigh a third of the fuel in them, and it needs heavier pumps and lines. Change the properties of the fuel, and solve again:
 
 ```{python}
-opti.set_initial_from_sol(sol)
+opti.set_initial(sol)
 hydrogen = opti.solve(
     parameter_mapping={fuel[k]: fuels["Liquid hydrogen"][k] for k in fuel},
     verbose=False,
@@ -474,14 +474,13 @@ Published studies disagree, too. For 400 passengers and without a span limit, Lo
 ranges = np.array([3000, 4500, 6000, 7000, 7500, 8000, 8500])  # nmi
 takeoff_masses, energies = {}, {}
 for name, properties in fuels.items():
-    opti.set_initial_from_sol(sol)
+    opti.set_initial(sol)
     sweep = opti.solve_sweep(
         {
             mission_range: ranges * u.naut_mile,
             **{fuel[k]: properties[k] for k in fuel},
         },
-        update_initial_guesses_between_solves=True,
-        return_callable=True,
+        warm_start=True,
         verbose=False,
     )
     takeoff_masses[name] = sweep(takeoff_mass) / 1e3  # t

@@ -630,7 +630,7 @@ def test_geometry_as_optimization_variable(make_airplane, value):
     opti = asb.Opti()
     x = opti.parameter(value=value)
     CL = get_CL(x)
-    CL, gradient = opti.debug.value(cas.vertcat(CL, cas.jacobian(CL, x)))
+    CL, gradient = opti.value(cas.vertcat(CL, cas.jacobian(CL, x)))
     assert CL == pytest.approx(get_CL(value), rel=1e-6)
     h = 1e-3 * value
     difference = (get_CL(value + h) - get_CL(value - h)) / (2 * h)
@@ -1191,7 +1191,7 @@ def test_strut_at_an_angle_between_a_strut_and_a_winglet():
         expected = (get_CL(y0 + step) - get_CL(y0 - step)) / (2 * step)
         opti = asb.Opti()
         y = opti.variable(init_guess=y0)
-        assert opti.debug.value(np.gradient_of(get_CL, y)) == pytest.approx(expected, rel=1e-4)
+        assert opti.value(np.gradient_of(get_CL, y)) == pytest.approx(expected, rel=1e-4)
         y = torch.tensor(y0, dtype=torch.float64, requires_grad=True)
         (slope,) = torch.autograd.grad(get_CL(y), y)
         assert float(slope) == pytest.approx(expected, rel=1e-4)
@@ -1378,7 +1378,7 @@ def test_stability_derivatives_of_nonlinear_lifting_line_with_opti():
     """
     opti = asb.Opti()
     alpha = opti.variable(init_guess=4.0)
-    tail_chord = opti.variable(init_guess=0.25, lower_bound=0.1, upper_bound=0.4)
+    tail_chord = opti.variable(init_guess=0.25, lower=0.1, upper=0.4)
     airplane = make_wing_and_tail_airplane()
     for xsec in airplane.parts[1].xsecs:  # The tail, as given
         xsec.chord = tail_chord
@@ -1433,7 +1433,7 @@ def test_nonlinear_lifting_line_in_opti_starts_from_lifting_line():
         return asb.OperatingPoint(velocity=10, alpha_deg=alpha, beta_deg=-2, p=0.1, q=0.05, r=-0.1)
 
     opti = asb.Opti()
-    alpha = opti.variable(init_guess=4, lower_bound=-5, upper_bound=12)
+    alpha = opti.variable(init_guess=4, lower=-5, upper=12)
     aero = asb.NonlinearLiftingLine(airplane, make_op_point(alpha)).run_with_stability_derivatives()
     opti.subject_to(aero["CL"] == 0.4)
     opti.minimize(aero["CD"] + 0.1 * aero["Cma"] ** 2)
@@ -1481,7 +1481,7 @@ def test_nonlinear_lifting_line_with_opti_on_a_wing_with_a_stabilizer_and_fin(be
 
     op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, beta_deg=beta)
     opti = asb.Opti()
-    chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.4)
+    chord = opti.variable(init_guess=0.2, lower=0.1, upper=0.4)
     opti.subject_to(chord == 0.149)
     aero = asb.NonlinearLiftingLine(airplane=make_airplane(chord), op_point=op_point).run()
     sol = opti.solve(verbose=False)
@@ -1941,7 +1941,7 @@ def test_explain_with_the_residuals_constrained_outside():
     them by default, and lets them follow that constraint if they are among its `states`.
     """
     opti = asb.Opti()
-    alpha = opti.variable(init_guess=5, lower_bound=0, upper_bound=10)
+    alpha = opti.variable(init_guess=5, lower=0, upper=10)
     analysis = asb.NonlinearLiftingLine(
         airplane=make_rectangular_wing_airplane(),
         op_point=asb.OperatingPoint(velocity=10, alpha_deg=alpha),

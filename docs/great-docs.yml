@@ -114,6 +114,7 @@ reference:
         - Opti
         - OptiSol
         - optimization.MultistartResult
+        - optimization.SweepResult
         - load_records
 
     - title: Geometry

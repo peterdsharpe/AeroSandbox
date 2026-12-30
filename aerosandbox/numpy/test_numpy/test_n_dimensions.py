@@ -154,8 +154,8 @@ def test_opti_with_n_dimensions():
     x = opti.variable(
         init_guess=onp.zeros(T),
         scale=onp.arange(1, 25).reshape(T),
-        lower_bound=lower,
-        upper_bound=upper,
+        lower=lower,
+        upper=upper,
     )
     dual = opti.subject_to(x[:, 1] <= 0.3)
     opti.minimize(np.sum((x - p) ** 2))
@@ -234,7 +234,7 @@ def test_known_zeros_over_unknowns():
     assert over_v.tolist() == [0, 0] and onp.isnan(over_zero).all()
 
     opti = asb.Opti()
-    x = opti.variable(init_guess=-1.0, lower_bound=1)
+    x = opti.variable(init_guess=-1.0, lower=1)
     opti.minimize((x - 2) ** 2)
     assert opti.solve(verbose=False)(np.where(x > 0, 0.0, 0.0) / np.sqrt(x)) == 0
 
@@ -319,6 +319,14 @@ def test_errors_say_what_to_write():
         np.concatenate((x[0, 0, 0], x[0, 0]))
     with pytest.raises(TypeError, match=r"x = np.where\(x > 1, 0, x\)"):
         x[x > 0] = 0
+
+    # Python's chained comparison needs `bool(0 <= y)`
+    opti = asb.Opti()
+    y = opti.variable(init_guess=0.5)
+    with pytest.raises(TypeError, match=r"write `opti.bounded\(0, x, 1\)`, or give the variable `lower=` and `upper=`"):
+        opti.subject_to(0 <= y <= 1)
+    with pytest.raises(TypeError, match=r"use `sol\(x\)`\.$"):  # Without that advice, if no comparison
+        bool(y + 1)
 
 
 def test_whole_axes_need_no_lists_of_numbers():

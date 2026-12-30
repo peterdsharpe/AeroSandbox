@@ -346,8 +346,8 @@ def test_trim_in_an_optimization_problem():
     the drag due to lift equals the drag at zero lift, so CL = sqrt(CD0 / CDi).
     """
     opti = asb.Opti()
-    velocity = opti.variable(init_guess=12, lower_bound=5, upper_bound=30)
-    glide_angle = opti.variable(init_guess=-3, upper_bound=0)
+    velocity = opti.variable(init_guess=12, lower=5, upper=30)
+    glide_angle = opti.variable(init_guess=-3, upper=0)
     kwargs = dict(
         airplane=make_airplane(),
         mass_props=mass_props,
@@ -426,7 +426,7 @@ def test_trims_in_a_loop_start_from_a_record_of_other_speeds(tmp_path, capsys):
     ]
 
     new, new_trims = make_problem([1.0, 1.4, 1.7, 2.0])
-    new.set_initial_from_checkpoint(path, initialize_duals=True, verbose=True)
+    new.set_initial(path, initialize_duals=True, verbose=True)
     start = new.initial()
     for r in (1.0, 1.4, 2.0):
         assert start(new_trims[r].op_point.alpha_deg) == sol(trims[r].op_point.alpha_deg)

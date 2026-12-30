@@ -17,7 +17,7 @@ def test_explain_infeasibility_wing():
     S = opti.variable(init_guess=12, scale=10)
     b = opti.variable(init_guess=10, scale=10)
     V_stall = opti.parameter(value=25)
-    not_involved = opti.variable(init_guess=1, lower_bound=0)
+    not_involved = opti.variable(init_guess=1, lower=0)
     opti.subject_to(0.5 * 1.225 * V_stall**2 * S * 1.5 >= 600 * 9.81)
     opti.subject_to([b <= 12, b**2 / S >= 15, not_involved <= S])
     opti.minimize(S)
@@ -58,7 +58,7 @@ def test_explain_infeasibility_block_move():
     opti = asb.Opti()
     x = opti.variable(init_guess=time)
     v = opti.derivative_of(x, time, derivative_init_guess=1)
-    a = opti.variable(init_guess=0, n_vars=N, lower_bound=-3, upper_bound=3)
+    a = opti.variable(init_guess=0, shape=N, lower=-3, upper=3)
     opti.constrain_derivative(a, v, with_respect_to=time)
     opti.subject_to([x[0] == 0, x[-1] == 1, v[0] == 0, v[-1] == 0])
     opti.minimize(np.sum(a**2))
@@ -96,13 +96,13 @@ def test_explain_infeasibility_changes_of_bounds(log_transform, scale):
         (change,) = opti.explain_infeasibility()["changes"]
         return change["relative"], change["absolute"]
 
-    assert get_change(1, lower_bound=10) == pytest.approx((0.9, 9), rel=1e-5)
-    assert get_change(3, upper_bound=1) == pytest.approx((2, 2), rel=1e-5)
+    assert get_change(1, lower=10) == pytest.approx((0.9, 9), rel=1e-5)
+    assert get_change(3, upper=1) == pytest.approx((2, 2), rel=1e-5)
 
     # Relaxing the other constraint is almost as good here if log-transformed, so a tiny change of it can be listed, too.
     opti = asb.Opti()
     x = opti.variable(
-        init_guess=5, scale=scale, log_transform=log_transform, lower_bound=10
+        init_guess=5, scale=scale, log_transform=log_transform, lower=10
     )
     opti.subject_to(x <= 1)
     changes = opti.explain_infeasibility()["changes"]
@@ -116,7 +116,7 @@ def test_explain_infeasibility_changes_of_bounds(log_transform, scale):
         init_guess=np.array([5, 5]),
         scale=scale,
         log_transform=log_transform,
-        upper_bound=np.array([np.inf, 1]),
+        upper=np.array([np.inf, 1]),
     )
     opti.subject_to(x == 3)
     (change,) = opti.explain_infeasibility()["changes"]
@@ -126,8 +126,8 @@ def test_explain_infeasibility_changes_of_bounds(log_transform, scale):
 
 def test_explain_infeasibility_of_bounds_that_are_variables():
     for bound, tip_chord, root_chord in (
-        ("lower_bound", 10, 4),
-        ("upper_bound", 4, 10),
+        ("lower", 10, 4),
+        ("upper", 4, 10),
     ):
         opti = asb.Opti()
         tip = opti.variable(init_guess=5)
@@ -158,7 +158,7 @@ def test_explain_infeasibility_of_two_independent_conflicts():
 
 def test_explain_infeasibility_changes_of_zero_limits():
     opti = asb.Opti()
-    fuel = opti.variable(init_guess=5, scale=100, lower_bound=0)
+    fuel = opti.variable(init_guess=5, scale=100, lower=0)
     opti.subject_to(fuel == -30)
     report = opti.explain_infeasibility()
     (change,) = report["changes"]
@@ -178,7 +178,7 @@ def test_explain_infeasibility_changes_of_zero_limits():
 
 def test_explain_infeasibility_of_equalities():
     opti = asb.Opti()
-    x = opti.variable(init_guess=1, log_transform=True, upper_bound=5)
+    x = opti.variable(init_guess=1, log_transform=True, upper=5)
     opti.subject_to([x == 2, 2 * x == 6])
     report = opti.explain_infeasibility()
 

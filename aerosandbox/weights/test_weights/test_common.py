@@ -428,6 +428,7 @@ _NOT_OBJECTS = {
     "Solid",  # A part's faces in a view, for `Scene`
     "SparSchedule",
     "StockSheet",  # A sheet of `mfg.nest()`, made again from the airplane
+    "SweepResult",  # A result of `Opti.solve_sweep()`, made again by solving
     "Switch",  # A step of a problem that can switch, in the report of `opti.check()` (optimization/_graph_check.py)
     "ThickenedEdge",  # In an OuterSurface
     "ThreeView",
@@ -1047,7 +1048,7 @@ def test_copies_stay_in_the_same_problem():
     `deepcopy()` is the same as `copy()`, and will go.
     """
     opti = asb.Opti()
-    chord = opti.variable(init_guess=1.0, lower_bound=0.1)
+    chord = opti.variable(init_guess=1.0, lower=0.1)
 
     def make_airplane(chord):
         wing = _make_wing()
@@ -1878,7 +1879,7 @@ def test_substitute_solution_deprecation_warning_points_at_caller():
     assert deprecations[0].filename == __file__
 
 
-@pytest.mark.filterwarnings("ignore:This function is deprecated")
+@pytest.mark.filterwarnings(r"ignore:`x.substitute_solution\(sol\)` is deprecated:DeprecationWarning")
 def test_substitute_solution():
     """The older way to write `sol(wing)` changes the object itself, unless `inplace=False`."""
     opti = asb.Opti()

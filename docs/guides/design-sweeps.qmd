@@ -42,12 +42,12 @@ opti.minimize(power)
 
 ## Sweep one input
 
-Pass the values as `{parameter: array}`. With `return_callable=True`, you get back a function that evaluates any expression in all solutions at once:
+Pass the values as `{parameter: array}`. You get back an array of the solutions, which you can call: `value_of(x)` evaluates any expression in all solutions at once:
 
 ```{python}
 weights = np.array([6000, 8000, 10000, 12000, 14000])  # N
 value_of = opti.solve_sweep(
-    {weight: weights}, return_callable=True, verbose=False
+    {weight: weights}, verbose=False
 )
 
 print("Weight [N]:      ", weights)
@@ -70,7 +70,6 @@ CD0s = np.linspace(0.015, 0.045, 31)
 
 value_of = opti.solve_sweep(
     {weight: weights.reshape(-1, 1), CD0: CD0s.reshape(1, -1)},
-    return_callable=True,
     verbose=False,
 )
 least_power = value_of(power)  # W
@@ -115,18 +114,18 @@ Each point of the figure is an optimum of its own, with its own airspeed. For th
 
 ## Warm starts: begin at the last solution
 
-By default, every solve of a sweep starts from your initial guesses. With `update_initial_guesses_between_solves=True`, each one starts from the solution before it, from its variables and its dual variables ([the prices of the constraints](sensitivities.qmd)). If such a solve fails, as it can after a large step, it is solved again from the variables alone. Without `return_callable`, a sweep returns an array of solutions, with `None` where a solve failed. You need these for `stats()`, as here, or for sensitivities:
+By default, every solve of a sweep starts from your initial guesses. With `warm_start=True`, each one starts from the solution before it, from its variables and its dual variables ([the prices of the constraints](sensitivities.qmd)). If such a solve fails, as it can after a large step, it is solved again from the variables alone. Each element of the result is a solution, or `None` where a solve failed. You need these for `sol.iterations`, as here, or for sensitivities:
 
 ```{python}
 def count_iterations(solutions):
-    return sum(sol.stats()["iter_count"] for sol in solutions if sol is not None)
+    return sum(sol.iterations for sol in solutions if sol is not None)
 
 
 weights = np.linspace(5000, 12000, 15)  # N
 cold = opti.solve_sweep({weight: weights, CD0: 0.030}, verbose=False)
 warm = opti.solve_sweep(
     {weight: weights, CD0: 0.030},
-    update_initial_guesses_between_solves=True,
+    warm_start=True,
     verbose=False,
 )
 
@@ -143,7 +142,7 @@ The saving is `{python} f"{saving:.0f}"`% here, in a problem that takes millisec
 
 There is a risk. If the problem has several local optima, a sweep can follow one of them past the point where another becomes better, or a solve from your initial guess can end in a worse one. With `check_neighbors=True`, after the sweep, `solve_sweep()` evaluates the design of each point's neighbors with this point's parameters. If one of them is feasible there and better, this point's solution is surely not the best, and it is solved again from that design. This repeats until no point changes; `sol.stats()["resolved_from"]` says from which neighbor. Each check costs an evaluation of the model, which is why it is off by default; turn it on for a sweep of a requirement or of a weight. It finds no optimum that no point of the sweep reached, so for that, solve a few points again from other guesses, as below.
 
-You can also do this by hand: `opti.set_initial_from_sol(sol)` makes any solution of the same problem the next starting point. With `initialize_duals=True`, it also passes on the dual variables, as `opti.solve(warm_start=sol)` does for one solve. That saves more iterations if the steps are small. If they are large, the solve can fail or end in a worse optimum.
+You can also do this by hand: `opti.set_initial(sol)` makes any solution of the same problem the next starting point. With `initialize_duals=True`, it also passes on the dual variables, as `opti.solve(warm_start=sol)` does for one solve. That saves more iterations if the steps are small. If they are large, the solve can fail or end in a worse optimum.
 
 ## Start from several initial guesses {#sec-solvers-multistart}
 
@@ -162,8 +161,8 @@ def energy_per_km(altitude, airspeed):  # Wh/km
 
 
 opti = asb.Opti()
-altitude = opti.variable(init_guess=1000, lower_bound=0, upper_bound=8000)  # m
-airspeed = opti.variable(init_guess=40, lower_bound=20)  # m/s
+altitude = opti.variable(init_guess=1000, lower=0, upper=8000)  # m
+airspeed = opti.variable(init_guess=40, lower=20)  # m/s
 energy = energy_per_km(altitude, airspeed)
 opti.minimize(energy)
 
@@ -206,19 +205,19 @@ plt.show()
 
 What to know about its settings:
 
-- **`within_bounds=True`** decides where the starts go, as here. A variable with a `lower_bound` and an `upper_bound`, as the altitude, then takes starts all the way between them (Sobol' points, which cover the space more evenly than random ones), and the others stay within their bounds. This searches the whole box, so the solves take more iterations, and starts far from any good design can fail where the bounds are loose.
+- **`within_bounds=True`** decides where the starts go, as here. A variable with a `lower` and an `upper` bound, as the altitude, then takes starts all the way between them (Sobol' points, which cover the space more evenly than random ones), and the others stay within their bounds. This searches the whole box, so the solves take more iterations, and starts far from any good design can fail where the bounds are loose.
 - **`spread`** says how far the starts move otherwise, as a multiple of each variable's `scale`. If you set no scale, that is the size of the initial guess. So the default of 0.5 varies our guess of 1,000 m from 500 to 1,500 m, too little to find the upper layer, and the airspeed of 40 m/s from 20 to 60 m/s. With `log_transform=True`, a variable is multiplied or divided by up to $e^\text{spread}$ instead.
 - **`n_starts`** is the number of generated starts, and so the cost: 20 by default. Those that fail are left out. `print(optima)` shows each start's status, objective, violation and iterations (`optima.runs`), how many starts reached each optimum (`optima.counts`), and the best, median and worst objective.
 - **`starts`** adds starts of your own, such as the optima of earlier studies: solutions, checkpoint files of `solve(checkpoint=...)`, or dictionaries of initial guesses, as in `starts=[{altitude: 5000}]`.
 - **`processes`** solves several starts at once, each in a process of its own: `processes=8` on 8 cores. On Linux, each process starts as a copy of this one. On macOS and Windows, give `build=`, a function of a module that builds the problem and returns its `Opti`.
-- **`solve_kwargs`** go to each solve, as in `solve_kwargs={"max_iter": 1000}`. By default, a solve stops after 200 iterations.
+- **The keywords of `solve()`** go to each solve, as in `max_iter=1000`. By default, a solve stops after 200 iterations.
 
 The elements of a vector variable move together, so the initial guess of a trajectory keeps its shape. If all starts lead to the same optimum, that is a good sign, but not a proof that there is no better one.
 
 ## Good to know
 
-- After a sweep with warm starts, the initial guesses have moved, too. Set them back with `opti.set_initial_from_sol()`, or make the problem in a function and call it again.
-- `nan` or `None` means that the solver failed, and the reason can be the solver. At the edge of a sweep, there is often no solution. A gap in the middle is suspicious: try another initial guess there. `solve_sweep()` also stops each solve after 200 iterations. For a slow problem, pass `solve_kwargs={"max_iter": 1000}`.
+- After a sweep with warm starts, the initial guesses have moved, too. Set them back with `opti.set_initial(sol)`, or make the problem in a function and call it again.
+- `nan` or `None` means that the solver failed, and the reason can be the solver. At the edge of a sweep, there is often no solution. A gap in the middle is suspicious: try another initial guess there. `solve_sweep()` also stops each solve after 200 iterations. For a slow problem, pass `max_iter=1000`.
 - Look at the variables, too. Without `log_transform=True` or a lower bound, some solves of such a sweep can end at a negative airspeed, where the equations also hold.
 - By default, `solve_sweep()` prints a line for each solve, which helps in long sweeps. `verbose=False` turns that off.
 

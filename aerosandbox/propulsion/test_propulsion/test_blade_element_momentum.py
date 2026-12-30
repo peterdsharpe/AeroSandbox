@@ -485,7 +485,7 @@ def test_opti_converges_from_bad_guess(pitch, initial_rpm):
     op_point = asb.OperatingPoint(velocity=10)
 
     opti = asb.Opti()
-    rpm = opti.variable(init_guess=initial_rpm, lower_bound=100)
+    rpm = opti.variable(init_guess=initial_rpm, lower=100)
     aero = asb.BladeElementMomentum(propeller, op_point, rpm, opti=opti).run()
     opti.subject_to(aero["thrust"] == 2)
     sol = opti.solve(verbose=False, max_iter=50)
@@ -504,10 +504,10 @@ def test_design_optimization():
     airfoil = asb.Airfoil("naca4412")
 
     opti = asb.Opti()
-    rpm = opti.variable(init_guess=6000, lower_bound=3000, upper_bound=9000)
-    chords = opti.variable(init_guess=0.02 * np.ones(5), lower_bound=0.005)
+    rpm = opti.variable(init_guess=6000, lower=3000, upper=9000)
+    chords = opti.variable(init_guess=0.02 * np.ones(5), lower=0.005)
     twists = opti.variable(
-        init_guess=np.degrees(np.arctan2(0.035, radii)), lower_bound=0, upper_bound=90
+        init_guess=np.degrees(np.arctan2(0.035, radii)), lower=0, upper=90
     )
     propeller = asb.Propeller(
         xsecs=[

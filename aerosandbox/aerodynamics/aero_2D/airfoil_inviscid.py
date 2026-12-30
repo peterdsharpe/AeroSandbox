@@ -104,7 +104,7 @@ class AirfoilInviscid(ImplicitAnalysis):
     def _setup_unknowns(self):
         for airfoil in self.airfoils:
             airfoil.gamma = self.opti.variable(
-                init_guess=0, scale=self.op_point.velocity, n_vars=airfoil.n_points()
+                init_guess=0, scale=self.op_point.velocity, shape=airfoil.n_points()
             )
             airfoil.sigma = np.zeros(airfoil.n_points())
 

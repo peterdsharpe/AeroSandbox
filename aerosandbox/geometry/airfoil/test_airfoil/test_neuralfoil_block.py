@@ -468,7 +468,7 @@ def derivatives_at_guess(opti: asb.Opti) -> list[np.ndarray]:
     """The gradient and Hessian of the objective at the initial guess, in the variables of the solver (scaled)."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+        opti.solve(verbose=False, max_iter=0, on_failure="last")
     engine = opti._engine
     assert isinstance(engine, _casadi_engine.CasadiEngine)
     f, z, p = (engine._nlp[key] for key in "fxp")
@@ -494,7 +494,7 @@ def test_overflow():
     gradient, hessian = derivatives_at_guess(opti)
     np.testing.assert_array_equal(gradient, 0.0)
     assert np.isfinite(hessian).all()
-    sol = opti.solve(verbose=False, max_iter=0, behavior_on_failure="return_last")
+    sol = opti.solve(verbose=False, max_iter=0, on_failure="last")
     assert np.isfinite([sol(aero[key]) for key in ("CL", "CD", "CM")]).all()
 
     # The block's own outputs are NeuralFoil's
@@ -580,8 +580,8 @@ def test_many_points(monkeypatch):
 
 def make_problem():
     opti = asb.Opti()
-    alpha = opti.variable(init_guess=3, lower_bound=-5, upper_bound=12)
-    chord = opti.variable(init_guess=1, lower_bound=0.1)
+    alpha = opti.variable(init_guess=3, lower=-5, upper=12)
+    chord = opti.variable(init_guess=1, lower=0.1)
     Re = opti.parameter(1e6)
     aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(
         alpha_deg=alpha, Re=Re * chord, model_size="xsmall"
@@ -734,7 +734,7 @@ def test_memory():
 
 def test_a_callback_reuses_its_function_and_the_runs():
     """
-    `opti.debug(...)` in a callback, in each iteration: the function made for the first evaluation serves all others, the
+    `opti.value(...)` in a callback, in each iteration: the function made for the first evaluation serves all others, the
     solver's runs at the iterate stay for it, and its last values are those of `sol(...)`. The solve is the same, and keeps
     no function afterwards. `opti.x` and `opti.g`, changed in place, change only themselves.
     """
@@ -743,12 +743,12 @@ def test_a_callback_reuses_its_function_and_the_runs():
     values, functions, n_runs = [], [], []
 
     def callback(i):
-        values.append(opti.debug([opti.x, opti.g, opti.f, aero["CD"]]))
+        values.append(opti.value([opti.x, opti.g, opti.f, aero["CD"]]))
         functions.append([kept[-1] for kept in _casadi_engine._evaluators.values()])
         n_runs.append(len(_block.newest_runs.inputs))
 
     sol = opti.solve(verbose=False, exact_hessian=False, callback=callback)
-    assert len(values) == sol.stats()["iter_count"] + 1 > 3
+    assert len(values) == sol.iterations + 1 > 3
     assert all(len(made) == 1 and made[0] is functions[0][0] for made in functions)
     assert min(n_runs) > 0
     assert len(_block.newest_runs.inputs) == len(_casadi_engine._evaluators) == 0

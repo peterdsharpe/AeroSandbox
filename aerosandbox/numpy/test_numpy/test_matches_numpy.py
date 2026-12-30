@@ -1104,7 +1104,7 @@ def test_formulas_keep_their_numbers():
     x, a = opti.variable(init_guess=2.0), onp.ones(3)
     y = a * x
     a[0] = 100
-    assert opti.debug.value(y, opti.initial()) == pytest.approx([2, 2, 2])
+    assert opti.value(y, opti.initial()) == pytest.approx([2, 2, 2])
 
 
 def test_repeated_steps_are_recorded_once():
@@ -1189,7 +1189,7 @@ def test_broadcasting_matrices_needs_no_lists_of_elements():
 
 def test_column_and_vector_of_the_same_length_raise():
     opti = asb.Opti()
-    x, y = opti.variable(init_guess=onp.ones((3, 1))), opti.variable(n_vars=3)
+    x, y = opti.variable(init_guess=onp.ones((3, 1))), opti.variable(shape=3)
     for f in (
         lambda: x - y,
         lambda: y >= x,
@@ -1202,7 +1202,7 @@ def test_column_and_vector_of_the_same_length_raise():
             f()
     assert (x[:, 0] - y).shape == (3,)
     assert (y[:, None] - y[None, :]).shape == (3, 3)
-    assert (x - opti.variable(n_vars=2)).shape == (3, 2)
+    assert (x - opti.variable(shape=2)).shape == (3, 2)
     assert (x[:1] - y[:1]).shape == (1, 1)
 
 

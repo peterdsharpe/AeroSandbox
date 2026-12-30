@@ -17,7 +17,7 @@ import _common  # The look of the figures
 
 []{#sec-robust-checklist}
 
-If `opti.solve()` fails, look in the error message for the status, for example `return_status is 'Infeasible_Problem_Detected'`. It comes from IPOPT, the solver that AeroSandbox uses. Find yours in the table. Then let `opti.explain_infeasibility()` or `opti.check()` find the lines of your code that cause it.
+If `opti.solve()` fails, look in the error message for the status, for example `status is 'Infeasible_Problem_Detected'`. It comes from IPOPT, the solver that AeroSandbox uses. Find yours in the table. Then let `opti.explain_infeasibility()` or `opti.check()` find the lines of your code that cause it.
 
 ## What the message means {#sec-faq-return-codes}
 
@@ -51,7 +51,7 @@ After each status, in italics, is the sentence that IPOPT prints at the end of i
 
 : {tbl-colwidths="[36,36,28]"}
 
-These statuses count as success, so you get a solution and no error. You find them in `sol.stats()["return_status"]`:
+These statuses count as success, so you get a solution and no error. You find them in `sol.status`:
 
 | Status | What it means | First step |
 |:-----------|:-----------|:-----------|
@@ -106,21 +106,21 @@ print(f"Span:      {sol(span):.2f} m")
 
 ## See where the solver stopped {#sec-faq-debug}
 
-After a failed solve, the last point that the solver tried is still there. `opti.debug.value()` evaluates any expression at this point, and `opti.debug.stats()["return_status"]` gives the status. We solve again with the original 25 m/s:
+After a failed solve, the last point that the solver tried is still there. `opti.value()` evaluates any expression at this point, also an airplane or a dictionary, as `sol()` does, and `opti.status` gives the status. `opti.violation`, `opti.show_infeasibilities()`, `opti.explain()` and `opti.validity_report()` are those of this point, too. We solve again with the original 25 m/s:
 
 ```{python}
 try:
     opti.solve(verbose=False)
 except RuntimeError:
-    print(f"Status:       {opti.debug.stats()['return_status']}")
-    print(f"Wing area:    {opti.debug.value(wing_area):.2f} m²")
-    print(f"Span:         {opti.debug.value(span):.2f} m")
-    print(f"Aspect ratio: {opti.debug.value(span**2 / wing_area):.2f}")
+    print(f"Status:       {opti.status}")
+    print(f"Wing area:    {opti.value(wing_area):.2f} m²")
+    print(f"Span:         {opti.value(span):.2f} m")
+    print(f"Aspect ratio: {opti.value(span**2 / wing_area):.2f}")
 ```
 
-The wing has the area that the stall speed needs, and exactly the aspect ratio that we asked for. To have both, its span is `{python} f"{opti.debug.value(span) - 12:.1f}"` m larger than the hangar allows.
+The wing has the area that the stall speed needs, and exactly the aspect ratio that we asked for. To have both, its span is `{python} f"{opti.value(span) - 12:.1f}"` m larger than the hangar allows.
 
-In a script that must go on after a failure, use `opti.solve(behavior_on_failure="return_last")`. It gives a warning instead of an error, and returns the last point as if it were a solution. It is not one, so check `sol.stats()["success"]` before you use it.
+In a script that must go on after a failure, use `opti.solve(on_failure="last")`. It gives a warning instead of an error, and returns the last point as if it were a solution. It is not one, so check `sol.success` before you use it.
 
 ## Find invalid numbers {#sec-faq-nan-forensics}
 
@@ -148,7 +148,7 @@ The check names the step where the invalid number starts: `np.arcsin`, of a numb
 ```{python}
 steps = {"drag": drag, "sine": sine, "climb_angle": climb_angle}
 for name, step in steps.items():
-    print(f"{name:12}{opti.debug.value(step, opti.initial()):6.2f}")
+    print(f"{name:12}{opti.value(step, opti.initial()):6.2f}")
 ```
 
 The sine is larger than 1, so there is no such angle. The physical reason: at 18 m/s, the airplane has more thrust than it needs to climb straight up. The cure is to write the limit without the arcsine. The sine grows with the angle, so `opti.subject_to(sine <= np.sind(30))` says the same, and works at any airspeed. More cures are in [Invalid numbers](invalid-numbers.qmd).
@@ -158,7 +158,7 @@ The sine is larger than 1, so there is no such angle. The physical reason: at 18
 - **Invalid numbers on the way.** Suppose that a takeoff run starts with `speed[0] == 0`, and that its duration is `np.sum(length / speed)`, with the length of each segment. The initial guess can be fine, but the constraint forces the solver to divide by zero. Use the average speed of each segment instead: it is not zero, and exact for constant acceleration.
 - **Variables without effect** on the objective or any other variable.
 - **More equations than variables.**
-- **Constraints that repeat others,** such as `lift == weight` written twice, once in each module, and **inequalities that others imply,** such as `x >= 0` for a variable with `lower_bound=1`. A repeated equality leaves the solver's linear systems singular, so the solver may fail, and the duals of both constraints (`opti.dual()`, `sol.sensitivity()`) are no longer unique.
+- **Constraints that repeat others,** such as `lift == weight` written twice, once in each module, and **inequalities that others imply,** such as `x >= 0` for a variable with `lower=1`. A repeated equality leaves the solver's linear systems singular, so the solver may fail, and the duals of both constraints (`opti.dual()`, `sol.sensitivity()`) are no longer unique.
 - **Equality constraints whose derivatives depend on those of others** at the initial guess, to machine precision: the same trouble, but maybe only there.
 - **Steps that kink or jump,** such as `np.maximum()`, by the constraint that each is in: untested, unless you ask with `opti.check(kinks=True)`. See [Kinks](kinks-and-smoothing.qmd#sec-find-kinks).
 
@@ -166,8 +166,8 @@ It removes nothing. Here, the area of a wing is set twice:
 
 ```{python}
 opti = asb.Opti()
-span = opti.variable(init_guess=10, lower_bound=1)  # m
-chord = opti.variable(init_guess=1, lower_bound=0.1)  # m
+span = opti.variable(init_guess=10, lower=1)  # m
+chord = opti.variable(init_guess=1, lower=0.1)  # m
 area = span * chord
 opti.subject_to([
     area == 12,
@@ -211,7 +211,7 @@ for name, build in problems.items():
     try:
         opti.solve(verbose=False, options={"show_eval_warnings": False})
     except RuntimeError:
-        print(f"{name:20}{opti.debug.stats()['return_status']}")
+        print(f"{name:20}{opti.status}")
 ```
 :::
 

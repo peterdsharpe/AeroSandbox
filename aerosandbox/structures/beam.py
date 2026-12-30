@@ -92,7 +92,7 @@ class CantileverBeam(AeroSandboxObject):
     >>> y = np.linspace(0, 5, 30)
     >>> section = TubeSection(
     >>>     diameter=0.08 - 0.01 * y,
-    >>>     wall_thickness=opti.variable(init_guess=1e-3 * np.ones(30), lower_bound=0.5e-3),
+    >>>     wall_thickness=opti.variable(init_guess=1e-3 * np.ones(30), lower=0.5e-3),
     >>>     material=laminate(fraction_0=0.6, fraction_45=0.4, allowable_strain=0.004),
     >>> )
     >>> beam = CantileverBeam(

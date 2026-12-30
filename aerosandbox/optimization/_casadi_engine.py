@@ -1297,7 +1297,7 @@ class _SimpleBounds:
     """
     The elements of `opti.g` that are a positive multiple `a` of one element of the variables, `lower <= a x <= upper` with
     limits that are numbers, and not an equality: IPOPT gets them as `lower / a <= x <= upper / a`, its bounds of `x`. (So they
-    hold within one rounding; with `a = 1`, as for `variable(lower_bound=)`, also of a log-transformed variable, exactly.)
+    hold within one rounding; with `a = 1`, as for `variable(lower=)`, also of a log-transformed variable, exactly.)
     Several bounds of one element give the tightest. If they meet or cross, the element's constraints stay rows of `g`.
     """
 
@@ -1771,11 +1771,12 @@ class CasadiEngine(Engine):
             lower, upper = (_to_numpy(x).ravel()[self._order] for x in (lower, upper))
             lam_g0 = lam_g0[self._order]
         best = None
+        limits = [x if isinstance(x, np.ndarray) else _to_numpy(x).ravel() for x in (lower, upper)]
         if self._keep_best is not None:
-            limits = [x if isinstance(x, np.ndarray) else _to_numpy(x).ravel() for x in (lower, upper)]
             best = _Best(self._keep_best, *limits, self._bounds)
         if self._callback is not None:
             self._callback.iteration, self._callback.error = 0, None
+            limit_check, objectives = _Best(0, *limits, self._bounds), []
 
             def on_iteration(iteration: int, results: dict) -> None:
                 if self._scaling is not None:
@@ -1783,7 +1784,11 @@ class CasadiEngine(Engine):
                 if best is not None:
                     best.see(iteration, results)
                 if callback is not None:
-                    callback(iteration, self._get_values(results["x"], results["lam_g"], results["lam_x"]))
+                    objectives.append(float(results["f"]))
+                    g, x = (_to_numpy(results[k]).ravel() for k in ("g", "x"))
+                    stats: dict[str, Any] = {"success": False, "return_status": "Running", "iter_count": iteration}
+                    stats |= {"iterations": {"obj": list(objectives)}, "violation": limit_check.violation(g, x)}
+                    callback(iteration, self._get_values(results["x"], results["lam_g"], results["lam_x"]), stats)
 
             self._callback.function = on_iteration
         p = self._with_parametric(p, for_solver=True)

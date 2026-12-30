@@ -3,7 +3,7 @@ import aerosandbox.numpy as np
 
 opti = asb.Opti()
 y = np.linspace(0, 1, 16)  # root to tip [m]
-chord = opti.variable(init_guess=0.25 * np.ones(16), lower_bound=0)
+chord = opti.variable(init_guess=0.25 * np.ones(16), lower=0)
 alpha = opti.variable(init_guess=5)  # angle of attack [deg]
 
 wing = asb.Wing(symmetric=True, xsecs=[
