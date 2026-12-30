@@ -134,7 +134,10 @@ class _StabilityDerivatives:
         None  # Where an iterative solver starts. By default, it makes a guess.
     )
 
-    @_runs_on_batches()
+    # One point at a time where `run()` runs so: each point's derivatives then come from its own run, also those by the
+    # unknowns that its equations determine in an optimization (`_get_equations()`), which only that run has. (A `run()`
+    # of a subclass without `_runs_on_batches()` takes the batch as it comes.)
+    @_runs_on_batches(one_at_a_time=lambda self: getattr(type(self).run, "_batch_axes", lambda _: 1)(self) == 0)
     @_prepares_airplane
     def run_with_stability_derivatives(
         self,
