@@ -4226,8 +4226,9 @@ class Opti:
             [Optional] If True, move one element at a time just beyond each bound, with all other
             elements at their initial guesses. If the model raises an error or a finite output
             becomes NaN or infinite, check just inside too. The step in solver coordinates is
-            `1e-8 * max(1, abs(bound))`, using IPOPT's default `bound_relax_factor`. These are
-            scaled coordinates, logarithmic for a log-transformed variable.
+            `1e-8 * max(1, abs(bound))`. This uses IPOPT's default `bound_relax_factor` on the
+            scaled variable, logarithmic for a log-transformed variable. IPOPT can relax an
+            inequality by a different amount: it uses the units of the constraint.
 
             Use `lower` and `upper` to specify bounds. For variables with a numerical scale and no
             log transform, this also recognizes simple linear inequalities on a whole variable,

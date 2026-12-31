@@ -540,7 +540,7 @@ def test_check_finds_nan_just_beyond_a_bound():
 
 
 @pytest.mark.parametrize(
-    "form", ["upper", "reversed", "range", "log", "parameter", "scale", "element", "nonlinear", "frozen"]
+    "form", ["upper", "reversed", "range", "log", "parameter", "scale", "element", "nonlinear", "equality", "frozen"]
 )
 def test_check_finds_the_bounds_of_each_form(form):
     """Bounds as `upper`, as constraints on a whole variable in any order, of the logarithm, and from parameters, exactly."""
@@ -558,11 +558,13 @@ def test_check_finds_the_bounds_of_each_form(form):
         opti.subject_to(x[0] <= 1)  # Not a whole variable: not found
     elif form == "nonlinear":
         opti.subject_to(x**3 <= 1)  # Its tangent is no bound
+    elif form == "equality":
+        opti.subject_to(x == 1)
     y = x if form != "element" else x[0]
     z = opti.variable(init_guess=1.0)
     opti.minimize(np.sqrt((p if form == "parameter" else 1) - y) - y + (z - np.sum(x)) ** 2)
     entries = opti.check(bounds=True)["bounds"]
-    if form in ("element", "nonlinear", "frozen"):
+    if form in ("element", "nonlinear", "equality", "frozen"):
         assert entries == []
     else:
         [entry] = entries

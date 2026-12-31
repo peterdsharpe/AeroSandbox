@@ -188,7 +188,7 @@ Use `lower` and `upper` for bounds, especially on log-transformed variables or w
 
 The check moves one element at a time, keeping the others at the initial guess. Its step is `1e-8 * max(1, abs(bound))` in the solver's units, which are logarithmic for a log-transformed variable. Each bound of each element costs a model evaluation, and each failure another one just inside the bound. The check reuses NeuralFoil results where the inputs haven't changed since the previous evaluation. On a large model this can still take minutes.
 
-Take the smallest chord you would build, here 0.01 m. That leaves much more room than the step we just tested. By default, `Opti` passes limits to IPOPT as constraints, even `lower` and `upper`. Trial steps can go farther outside, and two variables can move together. If the formula still gives NaN there, protect its argument.
+Take the smallest chord you would build, here 0.01 m. That leaves much more room than the step we just tested. By default, `Opti` passes limits to IPOPT as constraints, even `lower` and `upper`. IPOPT relaxes a constraint in its own units, so the distance can differ from the step we tested. Trial steps can go farther outside, and two variables can move together. If the formula still gives NaN there, protect its argument.
 
 ## 3. Protect the argument with `np.softmax()`
 
