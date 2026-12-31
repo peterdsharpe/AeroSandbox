@@ -5,36 +5,18 @@ This log keeps track of any major or breaking changes to AeroSandbox. It is not 
 
 ## Guidance for writing code that doesn't break
 
-Note that AeroSandbox development makes a good effort to adhere to [semantic versioning](https://semver.org/), so significant breaking changes will be accompanied by a major version bump (e.g., 3.x.x -> 4.x.x). If a breaking change is extremely minor, it might only be accompanied by a minor version bump (e.g., 4.0.x -> 4.1.x). Every effort will be made to keep breaking changes out of patch version (e.g., 4.0.0 -> 4.0.1), but this is impossible to guarantee, especially since Python is dynamically typed and lets you do whatever you want with it. So, it's recommended that serious industrial users write a test or two and run them after updating AeroSandbox. (If you find a breaking change, please [open an issue on GitHub](https://github.com/peterdsharpe/AeroSandbox/issues)!)
+Within version 5, an update only adds to the stable parts of AeroSandbox. The page [What can an update change?](https://peterdsharpe.github.io/AeroSandbox/guides/faq.html#sec-api-reference-versioning) has the rules. In short:
 
-Note that AeroSandbox does not consider reordering keyword arguments or adding new ones to be a breaking change - so use keyword arguments whenever possible! (This is a good practice anyway, since it makes your code more readable.) In other words, replace this:
-
-```python
-def my_function(a, b):
-    pass
-
-
-my_function(1, 2)
-```
-
-with this:
-
-```python
-def my_function(a, b):
-    pass
-
-
-my_function(
-    a=1,
-    b=2
-)
-```
-
-Also, for at least one version before a breaking change, AeroSandbox development will make a good effort to provide a deprecation warning for any breaking changes.
+- Public is what the [API reference](https://peterdsharpe.github.io/AeroSandbox/reference/) shows. Its names, arguments, defaults, shapes, and types of results stay until version 6, except for the parts that it marks as experimental, which can change in any 5.x release.
+- A model's numbers can improve in any 5.x release. This changelog says which results move, and by how much.
+- A deprecated name works until version 6, with a `DeprecationWarning` that names what to use instead.
+- Options are given by name only, so their order never matters.
 
 # Unreleased
 
 This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. It renames the angles in degrees, such as `alpha` to `alpha_deg`, and an old name is an error that names the new one. Apart from that, most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
+
+What a 5.x release may change is written down: see [What can an update change?](https://peterdsharpe.github.io/AeroSandbox/guides/faq.html#sec-api-reference-versioning). The API reference shows what is public, and marks the parts that are experimental, such as `aerosandbox.manufacturing`: these may change in any 5.x release, and the others stay until version 6.
 
 It needs NeuralFoil 0.4.9 or newer, since its optimizations run the steps of NeuralFoil's own block, which 0.4.9 runs faster; pip installs 0.4.10 or newer with it, which encodes and decodes the block's inputs and outputs 1.2 times as fast, with the same results. With NeuralFoil 0.5 or newer, whose steps may change, optimizations use NeuralFoil's own functions instead, with a warning: the results are the same, but slower; a newer AeroSandbox runs the steps again. NeuralFoil 0.4.5 joins the clips at the limits of its inputs by blends with continuous slopes, so results change within 0.01 of a limit, as a forced transition near 0 or 1 (by up to 0.0015 of the chord) or a trailing-edge thickness near 0, and an airfoil whose sides cross gets a lower `analysis_confidence`, which falls smoothly as the crossing deepens (in 0.4.7; in 0.4.5 and 0.4.6 it fell so steeply that an optimization could not find its way out). NeuralFoil 0.4.8 also finds sides that cross near the leading edge (from 1/2048 to 1/128 of the chord), where 0.4.7 missed them; the results of airfoils whose sides don't cross are the same. Keep the sides of a `KulfanAirfoil` apart with the new `opti.subject_to(airfoil.sides_apart() > 0)`: `local_thickness() > 0` can't see crossings within 1% of the chord from either edge, and optimizers find them there.
 

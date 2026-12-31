@@ -282,9 +282,7 @@ These are **not** safe with files from people that you do not trust, because the
 
 ### Versioning
 
-AeroSandbox loosely uses [semantic versioning](https://semver.org/), which should give you an idea of whether or not you can probably expect backward-compatibility and/or new features from any given update.
-
-For more details, see the [changelog](./CHANGELOG.md).
+Within version 5, an update only adds to what the [API reference](https://peterdsharpe.github.io/AeroSandbox/reference/) shows, except for the parts that it marks as experimental. A model's results can improve in any release, and the [changelog](./CHANGELOG.md) says which ones move and by how much. [What can an update change?](https://peterdsharpe.github.io/AeroSandbox/guides/faq.html#sec-api-reference-versioning) has the rules.
 
 ### Citation & Commercial Use
 
