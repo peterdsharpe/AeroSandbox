@@ -8,19 +8,15 @@ https://github.com/ankitrohatgi/WebPlotDigitizer
 import numpy as np
 from pathlib import Path
 
+from aerosandbox._hidden import module_getattr
 
-def string_to_float(s: str) -> float:
+
+def _string_to_float(s: str) -> float:
     """Convert a string input to a float. If not possible, returns NaN."""
     try:
         return float(s)
     except ValueError:
         return np.nan
-
-
-def remove_nan_rows(a: np.ndarray) -> np.ndarray:
-    """Remove any rows in a 2D ndarray where any of the entries are NaN."""
-    nan_rows = np.any(np.isnan(a), axis=1)
-    return a[~nan_rows, :]
 
 
 def read_webplotdigitizer_csv(
@@ -51,7 +47,7 @@ def read_webplotdigitizer_csv(
         lines = [line for line in f.read().splitlines() if line.strip()]
 
     has_titles = np.any(
-        [np.isnan(string_to_float(s)) for s in lines[0].split(delimiter)]
+        [np.isnan(_string_to_float(s)) for s in lines[0].split(delimiter)]
     )
 
     if has_titles:
@@ -63,7 +59,7 @@ def read_webplotdigitizer_csv(
 
     all_data = np.array(
         [
-            [string_to_float(item) for item in line.split(delimiter)]
+            [_string_to_float(item) for item in line.split(delimiter)]
             for line in lines[first_data_row:]
         ],
         dtype=float,
@@ -81,3 +77,8 @@ def read_webplotdigitizer_csv(
         output[title] = series[sort_order, :]
 
     return output
+
+
+__getattr__ = module_getattr(
+    __name__, {"string_to_float": f"{__name__}._string_to_float"}
+)

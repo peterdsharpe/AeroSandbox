@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 from matplotlib import MatplotlibDeprecationWarning
 
-from aerosandbox.tools.pretty_plots.labellines import labelLine, labelLines
+from aerosandbox.tools.pretty_plots.labellines import labelLines
+from aerosandbox.tools.pretty_plots.labellines.core import _labelLine
 
 X = np.linspace(0, 1, 101)
 
@@ -17,8 +18,8 @@ def test_star_import():
     """`__all__` used to contain functions, not strings."""
     namespace = {}
     exec("from aerosandbox.tools.pretty_plots.labellines import *", namespace)
-    assert namespace["labelLine"] is labelLine
     assert namespace["labelLines"] is labelLines
+    assert "labelLine" not in namespace  # Not part of the API: `_labelLine`
 
 
 def test_labels_only_given_lines():
@@ -54,7 +55,7 @@ def test_labels_are_on_their_lines():
         (text,) = labelLines(lines=ax.get_lines()[:1], xvals=[3])
     assert text.get_position() == pytest.approx((0.9, 0.9))
     with pytest.raises(Exception, match="outside data range"):
-        labelLine(ax.get_lines()[0], 3)
+        _labelLine(ax.get_lines()[0], 3)
 
 
 class _Offsets:

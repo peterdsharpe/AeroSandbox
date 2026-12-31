@@ -7,7 +7,7 @@ import numpy as np
 from matplotlib.container import ErrorbarContainer
 from matplotlib.dates import DateConverter, num2date
 
-from aerosandbox.tools.pretty_plots.labellines.utils import (
+from aerosandbox.tools.pretty_plots.labellines._utils import (
     ensure_float,
     maximum_bipartite_matching,
     always_iterable,
@@ -15,7 +15,7 @@ from aerosandbox.tools.pretty_plots.labellines.utils import (
 
 
 # Label line with line2D label data
-def labelLine(
+def _labelLine(
     line,
     x,
     label=None,
@@ -303,7 +303,7 @@ def labelLines(
         offsets = yoffsets
     for line, x, yoffset, label in zip(labLines, xvals, offsets, labels):
         txts.append(
-            labelLine(
+            _labelLine(
                 line,
                 x,
                 label=label,
@@ -330,7 +330,7 @@ if __name__ == "__main__":
     # plt.axis("equal")
     # print(ax.get_aspect())
 
-    labelLine(line, x=1)
+    _labelLine(line, x=1)
     plt.show()
 
     x = 1

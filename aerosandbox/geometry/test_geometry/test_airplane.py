@@ -17,7 +17,7 @@ from aerosandbox.geometry import (
     Wing,
     WingXSec,
 )
-from aerosandbox.tools.inspect_tools import codegen
+from aerosandbox.tools._inspect_tools import codegen
 
 
 def make_wing(half_span: float, chord: float, **kwargs) -> Wing:

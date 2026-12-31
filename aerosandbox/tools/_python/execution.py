@@ -2,7 +2,7 @@ from pathlib import Path
 import importlib
 import sys
 import os
-from aerosandbox.tools.python.io import convert_ipynb_to_py
+from aerosandbox.tools._python.io import convert_ipynb_to_py
 
 
 def run_python_file(path: Path) -> None:

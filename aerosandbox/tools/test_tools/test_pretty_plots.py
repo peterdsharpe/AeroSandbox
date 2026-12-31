@@ -403,7 +403,7 @@ def test_plot_with_bootstrapped_uncertainty(log_scale):
 
 @pytest.mark.parametrize("argument", ["ext", "bbox", "check_finite"])
 def test_spline_deprecated_arguments(argument):
-    from aerosandbox.tools.pretty_plots.utilities.natural_univariate_spline import (
+    from aerosandbox.tools.pretty_plots._utilities.natural_univariate_spline import (
         NaturalUnivariateSpline,
     )
 

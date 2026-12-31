@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox._hidden import module_getattr
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.numpy._dispatch import hold, jacobian_of
 from aerosandbox.numpy.typing import Vectorizable
@@ -26,7 +27,7 @@ The comments give the number of each figure. Many of the numbers were read from 
 Digital Datcom (Williams & Vukelich, AFFDL-TR-79-3032, 1979), whose tables are in the public domain.
 """
 
-HighLiftDevice = Literal[
+_HighLiftDevice = Literal[
     "plain",
     "split",
     "slotted",
@@ -687,7 +688,7 @@ def _flatten(wing: "Wing") -> "Wing":
 
 
 def _check_device(device: str) -> None:
-    devices = get_args(HighLiftDevice)
+    devices = get_args(_HighLiftDevice)
     if device not in devices:
         raise ValueError(
             f"Unknown high-lift device {device!r}. Choose one of: {', '.join(map(repr, devices))}."
@@ -1457,7 +1458,7 @@ def Cl_max_airfoil(
 @renamed_arguments
 def high_lift_airfoil(
     airfoil: "Airfoil",
-    device: HighLiftDevice,
+    device: _HighLiftDevice,
     *,
     deflection_deg: Vectorizable,
     chord_fraction: Vectorizable,
@@ -1682,7 +1683,7 @@ def high_lift_airfoil(
 def high_lift_wing(
     wing: "Wing",
     op_point: "OperatingPoint",
-    devices: dict[str, HighLiftDevice] | None = None,
+    devices: dict[str, _HighLiftDevice] | None = None,
     chord_extensions: dict[str, Vectorizable] | None = None,
     Cl_max_method: _ClMaxMethod = "neuralfoil",
 ) -> dict[str, Vectorizable]:
@@ -1944,3 +1945,6 @@ def high_lift_wing(
         "delta_CM": delta_CM,
         "y_stall": np.sum(weights * loads["y"]) / np.sum(weights),
     }
+
+
+__getattr__ = module_getattr(__name__, {"HighLiftDevice": f"{__name__}._HighLiftDevice"})

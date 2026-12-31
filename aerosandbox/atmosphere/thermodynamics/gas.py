@@ -3,7 +3,8 @@ from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools.string_formatting import eng_string
 from typing import Literal
 
-universal_gas_constant = 8.31432  # J/(mol*K); universal gas constant
+from aerosandbox._hidden import module_getattr
+from aerosandbox.atmosphere.atmosphere import gas_constant_universal
 
 
 class PerfectGas(AeroSandboxObject):
@@ -48,8 +49,8 @@ class PerfectGas(AeroSandboxObject):
         effective_collision_diameter : float
             Effective collision diameter of a molecule, in meters.
         """
-        self.pressure = pressure
-        self.temperature = temperature
+        self.pressure: Vectorizable = pressure
+        self.temperature: Vectorizable = temperature
         self.specific_heat_constant_pressure = specific_heat_constant_pressure
         self.specific_heat_constant_volume = specific_heat_constant_volume
         self.molecular_mass = molecular_mass
@@ -89,7 +90,7 @@ class PerfectGas(AeroSandboxObject):
         """
         Return the specific gas constant of the gas, in J/(kg*K).
         """
-        return universal_gas_constant / self.molecular_mass
+        return gas_constant_universal / self.molecular_mass
 
     @property
     def ratio_of_specific_heats(self):
@@ -273,13 +274,13 @@ class PerfectGas(AeroSandboxObject):
                 )
             )
 
-        if enthalpy_at_pressure_specified:
+        if enthalpy_addition_at_constant_pressure is not None:
             new_temperature = (
                 self.temperature
                 + enthalpy_addition_at_constant_pressure
                 / self.specific_heat_constant_pressure
             )
-        elif enthalpy_at_volume_specified:
+        elif enthalpy_addition_at_constant_volume is not None:
             new_temperature = (
                 self.temperature
                 + enthalpy_addition_at_constant_volume
@@ -291,11 +292,11 @@ class PerfectGas(AeroSandboxObject):
             ### specifying the new temperature, so treat it as such from here on.
             temperature_specified = True
 
-        if pressure_specified:
+        if new_pressure is not None:
             P_ratio = new_pressure / self.pressure
-        elif temperature_specified:
+        elif new_temperature is not None:
             T_ratio = new_temperature / self.temperature
-        elif density_specified:
+        elif new_density is not None:
             V_ratio = 1 / (new_density / self.density)
 
         if process == "isobaric":
@@ -391,6 +392,12 @@ class PerfectGas(AeroSandboxObject):
                 molecular_mass=self.molecular_mass,
                 effective_collision_diameter=self.effective_collision_diameter,
             )
+
+
+__getattr__ = module_getattr(
+    __name__,
+    {"universal_gas_constant": "aerosandbox.atmosphere.atmosphere.gas_constant_universal"},
+)
 
 
 if __name__ == "__main__":

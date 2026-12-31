@@ -1,4 +1,4 @@
-from aerosandbox.atmosphere.thermodynamics.gas import universal_gas_constant
+from aerosandbox.atmosphere.atmosphere import gas_constant_universal
 
 
 def mass_flow_rate(
@@ -32,7 +32,7 @@ def mass_flow_rate(
     Vectorizable
         Mass flow rate [kg/s].
     """
-    specific_gas_constant = universal_gas_constant / molecular_mass
+    specific_gas_constant = gas_constant_universal / molecular_mass
     return (
         (area * total_pressure)
         * (gamma / specific_gas_constant / total_temperature) ** 0.5

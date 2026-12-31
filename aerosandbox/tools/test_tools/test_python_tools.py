@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-import aerosandbox.tools.python.importing as importing_module
-from aerosandbox.tools.python.execution import run_all_python_files
+import aerosandbox.tools._python.importing as importing_module
+from aerosandbox.tools._python.execution import run_all_python_files
 
 
 def test_lazy_import():
-    from aerosandbox.tools.python.importing import lazy_import
+    from aerosandbox.tools._python.importing import lazy_import
 
     json_module = lazy_import("json")
     assert json_module.dumps({"a": 1}) == '{"a": 1}'
@@ -72,7 +72,7 @@ def test_convert_ipynb_to_py_non_ascii(tmp_path):
     .ipynb files are UTF-8 by specification; conversion should handle
     non-ASCII content regardless of the platform's default encoding.
     """
-    from aerosandbox.tools.python.io import convert_ipynb_to_py
+    from aerosandbox.tools._python.io import convert_ipynb_to_py
 
     notebook = {
         "cells": [
@@ -120,3 +120,20 @@ def test_run_all_python_files(tmp_path, capsys, monkeypatch):
         for name in names:
             sys.modules.pop(name, None)
     assert "asb_test_script.py" in capsys.readouterr().out
+
+
+def test_old_addresses_of_hidden_names():
+    """Names of 4.6 that 5.0 gives an underscore still work, with a warning that names the new address."""
+    from aerosandbox.tools._python import execution
+    from aerosandbox.tools import string_formatting
+    import aerosandbox.library.power_nuclear_rtg as rtg
+
+    with pytest.warns(DeprecationWarning, match=r"is now `aerosandbox\.tools\._python\.execution\.run_python_file`"):
+        from aerosandbox.tools.python import run_python_file
+    assert run_python_file is execution.run_python_file
+    with pytest.warns(DeprecationWarning, match="_hash_string"):
+        assert string_formatting.hash_string is string_formatting._hash_string
+    with pytest.warns(DeprecationWarning, match="_c`"):
+        assert rtg.c == 299792458
+    with pytest.raises(AttributeError, match="no attribute 'lazy'"):
+        string_formatting.lazy

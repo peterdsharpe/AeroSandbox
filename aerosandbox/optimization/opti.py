@@ -52,7 +52,7 @@ from aerosandbox.optimization._engine import (
 )
 from aerosandbox.optimization._requirements import RequirementsReport, point_at, point_inputs, points_count
 from aerosandbox.optimization._starts import format_scope, has_location, parse_label, remap, unique_names
-from aerosandbox.tools import inspect_tools
+from aerosandbox.tools import _inspect_tools as inspect_tools
 
 if TYPE_CHECKING:
     import pandas as pd

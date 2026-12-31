@@ -32,24 +32,8 @@ NOT_SHOWN = {
     "geometry.mesh_utilities",  # `mesh_body()` and `draw()`
     "geometry.openvsp_io",  # `Airplane.export_OpenVSP_vspscript()`
     "numpy.integrate_discrete",  # `np.integrate_discrete_intervals()`, which is in `aerosandbox.numpy` itself
-    "tools.inspect_tools",  # The names in the messages of `Opti`
-    "tools.pretty_plots.labellines.utils",  # `labelLines()`
-    "tools.pretty_plots.threedim.preset_view_angles",  # `set_preset_3d_view_angle()`, which says what names it has
-    "tools.pretty_plots.utilities",  # `plot_smooth()` and `plot_with_bootstrapped_uncertainty()`
-    "tools.webplotdigitizer_reader.remove_nan_rows",  # `read_webplotdigitizer_csv()`, like the next one
-    "tools.webplotdigitizer_reader.string_to_float",
-    # Constants within the model of a radioisotope generator
-    "library.power_nuclear_rtg.c",
-    "library.power_nuclear_rtg.helium_4_mass_amu",
-    "library.power_nuclear_rtg.pb_206_mass_amu",
-    "library.power_nuclear_rtg.po_210_half_life",
-    "library.power_nuclear_rtg.po_210_mass_amu",
-    # A type hint
-    "library.aerodynamics.high_lift.HighLiftDevice",
     # Copies of names that are in the reference
-    "atmosphere.thermodynamics.gas.universal_gas_constant",  # `gas_constant_universal`
     "numpy.calculus.asarray",  # NumPy's
-    "visualization.plotly_Figure3D.reflect_over_XZ_plane",  # `asb.reflect_over_XZ_plane()`
     # Unfinished, deprecated, or for maintainers
     "common.are_known_to_be_equal",
     "common.check_options",
