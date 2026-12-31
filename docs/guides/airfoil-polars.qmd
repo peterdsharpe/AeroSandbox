@@ -218,7 +218,7 @@ def polar_table(airfoil, *, alpha_deg, Re, mach, **inputs):
 
 This table holds for both airfoils, and at every Reynolds number. To tell them apart, see the trip of one wing below.
 
-**A correction to NeuralFoil.** `airfoil.get_aero_from_neuralfoil(**inputs)` gives NeuralFoil's results for all sections at once. Change what you need:
+**A correction to NeuralFoil.** `airfoil.get_aero_from_neuralfoil(**inputs)` gives NeuralFoil's results for the sections of the call. Change what you need:
 
 ```{python}
 def more_drag(airfoil, **inputs):
@@ -254,12 +254,14 @@ for name, model in [
 
 What the function gets, and what it must return:
 
-- **It gets all sections at once,** of all wings and flight conditions: `airfoil` stands for all of them, and `alpha_deg`, `Re`, and `mach` are arrays with one value for each section. The other inputs come by name in `inputs`: `control_surfaces`, `wing_name`, and the analysis's `model_size`, `n_crit`, `xtr_upper`, and `xtr_lower`. Later versions may add more, so the function must take `**inputs`.
-- **It returns a dictionary** with `"CL"`, `"CD"`, and `"CM"`, the coefficients of each section about the quarter chord of its airfoil. It may also return `"CD_wave"` (else 0) and `"analysis_confidence"` (else 1). Each is a number, or an array with one value for each section. The analysis does not use other keys.
+- **It gets the sections in one or a few calls,** of all wings and flight conditions, with any number of sections in any order: don't rely on either. `alpha_deg`, `Re`, and `mach` are arrays with one value for each section of the call. The other inputs come by name in `inputs`: `control_surfaces`, `wing_name`, `chord` (each section's chord, in meters), and the analysis's `model_size`, `n_crit`, `xtr_upper`, and `xtr_lower`. Later versions may add more, so the function must take `**inputs`.
+- **It returns a dictionary** with `"CL"`, `"CD"`, and `"CM"`, the coefficients of each section about the quarter chord of its airfoil. It may also return `"CD_wave"` (else 0) and `"analysis_confidence"` (else 1). Each is a number, or an array of shape `(N,)` for the N sections of the call, not a column `(N, 1)`. The analysis does not use other keys.
+- **It applies the control surfaces.** `control_surfaces` is a list of `asb.ControlSurface`s, whose `deflection_deg` and `hinge_point` are arrays with one value for each section (a deflection of 0 where a section has none). `airfoil.get_aero_from_neuralfoil(**inputs)` passes them on to NeuralFoil. A function that doesn't call it, such as the polar table above, must apply them itself: otherwise a deflected elevator changes nothing.
+- **`airfoil` only evaluates NeuralFoil.** It stands for the airfoils of all sections of the call, and `airfoil.get_aero_from_neuralfoil()` is the one method of it that works: others, such as `airfoil.max_thickness()`, raise an error. For a property of the airfoils, such as their thickness, choose by `wing_name`, as `np.where(wing_name == "Wing", 0.12, 0.10)`.
 - **Write it with `aerosandbox.numpy`**, as `np.where()` here, not with `if`: then it also works with the variables of an optimization and with PyTorch or JAX, and the derivatives are exact. The function itself can hold variables of an optimization, such as a spar position that the optimizer chooses. In `LiftingLine` and `NonlinearLiftingLine`, which solve with numbers, tensors of PyTorch or JAX must come through the airplane or the flight condition instead.
-- **`airfoil.get_aero_from_neuralfoil()` is one evaluation** for all sections, so a correction costs about as much as NeuralFoil alone. Its `n_crit`, `xtr_upper`, and `xtr_lower` can have one value for each section.
+- **`airfoil.get_aero_from_neuralfoil()` is one evaluation** for all sections of the call, so a correction costs about as much as NeuralFoil alone. Its `n_crit`, `xtr_upper`, and `xtr_lower` can have one value for each section.
 
-For one airfoil, you can also write a subclass of `asb.Airfoil` with its own `get_aero_from_neuralfoil()`, and give it to the sections of that wing. The analyses call it for those sections. It gets the same inputs (except `wing_name`), with `n_crit`, `xtr_upper`, and `xtr_lower` only where they differ from 9, 1, and 1. It must return `"CL"`, `"CD"`, and `"CM"` in the same way, and may return `"CD_wave"` and `"analysis_confidence"`. It is evaluated apart from the other sections, so a `section_model` is faster in large optimizations.
+For one airfoil, you can also write a subclass of `asb.Airfoil` with its own `get_aero_from_neuralfoil()`, and give it to the sections of that wing. The analyses call it for those sections. It gets the same inputs (except `wing_name` and `chord`), with `n_crit`, `xtr_upper`, and `xtr_lower` only where they differ from 9, 1, and 1. It must return `"CL"`, `"CD"`, and `"CM"` in the same way, and may return `"CD_wave"` and `"analysis_confidence"`. It is evaluated apart from the other sections, so a `section_model` is faster in large optimizations.
 
 ## Good to know
 

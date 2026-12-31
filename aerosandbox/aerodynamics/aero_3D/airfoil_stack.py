@@ -5,8 +5,6 @@ from collections.abc import Callable
 from itertools import pairwise
 from typing import Any
 
-import numpy as onp
-
 import aerosandbox.numpy as np
 from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, WingXSec
@@ -43,32 +41,20 @@ def _check_section_model(section_model: Callable | None) -> None:
         )
 
 
-def _probe_section_model(analysis) -> dict | None:
+def _refuse_held_tensors(analysis, aero: dict) -> dict:
     """
-    Return the results of the `section_model` of a lifting-line analysis for one section of each wing, at plain numbers:
-    the arrays that the function holds, such as unknowns of an `Opti`, show in them, as they do nowhere else. None if the
-    analysis has no model. The solvers work with numbers, so tensors of PyTorch or JAX that it holds raise an error.
+    Return `aero`, the results of the `section_model` of a lifting-line analysis for its sections, whose inputs are
+    numbers: the arrays that the function holds, such as unknowns of an `Opti`, show in them, as they do nowhere else.
+    The solvers work with numbers, so tensors of PyTorch or JAX there raise an error.
     """
-    if analysis.section_model is None:
-        return None
-    names = [wing.name for wing in analysis.airplane.wings]
-    n = len(names)
-    stand_in = KulfanAirfoil("Stand-in", lower_weights=-0.1 * onp.ones(8), upper_weights=0.15 * onp.ones(8))
-    results = _AirfoilStack([stand_in] * n, analysis.section_model, names).get_aero_from_neuralfoil(
-        alpha_deg=onp.full(n, 2.0),
-        Re=onp.full(n, 1e6),
-        mach=onp.zeros(n),
-        control_surfaces=[],
-        n_crit=analysis.n_crit,
-        xtr_upper=analysis.xtr_upper,
-        xtr_lower=analysis.xtr_lower,
-    )
-    if np.library_of(results) in ("torch", "jax"):
+    library = np.library_of(aero)
+    if library in ("torch", "jax"):
         raise TypeError(
-            f"The `section_model` of this {type(analysis).__name__} holds tensors of {np.library_of(results)}, but its solver "
-            "works with numbers. Give the tensors in the airplane or the operating point, or use `AeroBuildup`."
+            f"The `section_model` of this {type(analysis).__name__} holds tensors of {library}, such as the weights of a "
+            "network, but its solver works with numbers. Hold NumPy arrays there instead, give the tensors in the "
+            "airplane or the operating point, or use `AeroBuildup`, which takes them."
         )
-    return results
+    return aero
 
 
 _NEURALFOIL_DEFAULTS = {"n_crit": 9, "xtr_upper": 1, "xtr_lower": 1}
@@ -215,14 +201,11 @@ class _AirfoilStack(Airfoil):
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("_indices",)
 
-    _section_model: Callable | None = None
-    _wing_names: onp.ndarray | None = None
-
     def __init__(
         self,
         airfoils: list[Airfoil],
         section_model: Callable | None = None,
-        wing_names: list[str] | None = None,
+        section_inputs: dict[str, Any] | None = None,
     ):
         """
         Stack airfoils.
@@ -233,11 +216,11 @@ class _AirfoilStack(Airfoil):
             The N airfoils.
         section_model : Callable | None
             The `section_model` of the analysis, which then gives the results of `get_aero_from_neuralfoil()`.
-        wing_names : list[str] | None
-            The name of the wing of each airfoil, which the `section_model` gets as `wing_name`.
+        section_inputs : dict[str, Any] | None
+            Inputs of the `section_model` with a value for each airfoil, such as "wing_name" and "chord".
         """
         self._section_model = section_model
-        self._wing_names = None if wing_names is None else onp.asarray(wing_names)
+        self._section_inputs = section_inputs or {}
         self._indices = np.arange(len(airfoils))  # In this list, see `take()`
         self._airfoils = airfoils  # For the names in `OptiSol.validity_report()`
         self._own_aerodynamics = {
@@ -321,7 +304,8 @@ class _AirfoilStack(Airfoil):
         If some airfoils have their own method, this returns only the results that all of them have.
         With a `section_model`, these are its results, with "CD_wave" 0 and "analysis_confidence" 1 if it has none.
         """
-        kwargs.pop("wing_name", None)  # An input of the `section_model`, which it may pass on
+        for key in ("wing_name", "chord"):  # Inputs of the `section_model`, which it may pass on
+            kwargs.pop(key, None)
         if self._section_model is not None:
             plain = copy.copy(self)  # Whose `get_aero_from_neuralfoil()` the model can call
             plain._section_model = None
@@ -332,7 +316,7 @@ class _AirfoilStack(Airfoil):
                 Re=Re,
                 mach=mach,
                 control_surfaces=control_surfaces,
-                wing_name=None if self._wing_names is None else self._wing_names[self._indices],
+                **{key: value[self._indices] for key, value in self._section_inputs.items()},
                 **kwargs,
             )
             for key in ("CL", "CD", "CM"):
@@ -341,14 +325,15 @@ class _AirfoilStack(Airfoil):
             aero = {"CD_wave": 0.0, "analysis_confidence": 1.0, **aero}
             sectional = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
             for key in sectional:
-                if np.length(aero[key]) not in (1, n):
+                if np.shape(aero[key]) not in ((), (1,), (n,)):
                     raise ValueError(
-                        f"The `section_model` returned {np.length(aero[key])} values of {key!r} for {n} sections."
+                        f"The `section_model` returned {key!r} of shape {np.shape(aero[key])} for {n} sections: it "
+                        f"must be a number or an array of shape (1,) or ({n},)."
                     )
             return aero | {  # Other results as they are
                 key: np.multiply(aero[key], np.ones(n))
                 for key in sectional
-                if np.length(aero[key]) == 1
+                if np.shape(aero[key]) != (n,)
             }
 
         aero = super().get_aero_from_neuralfoil(

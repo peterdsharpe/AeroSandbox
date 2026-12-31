@@ -344,7 +344,7 @@ def test_transition_in_analyses(analysis):
 SECTION_MODEL_ANALYSES = [asb.AeroBuildup, asb.LiftingLine, asb.NonlinearLiftingLine]
 
 
-def make_wing_and_tail(wing_name="Wing", tail_name="Tail", wing_airfoil=None, tail_airfoil=None):
+def make_wing_and_tail(wing_name="Wing", tail_name="Tail", wing_airfoil=None, tail_airfoil=None, elevator=None):
     """An airplane with a wing and a tail, of these names; the tail trips itself, with its own method, by default."""
     wing_airfoil = wing_airfoil or asb.Airfoil("naca2412")
     tail_airfoil = tail_airfoil or TrippedAirfoil("naca0010")
@@ -362,7 +362,9 @@ def make_wing_and_tail(wing_name="Wing", tail_name="Tail", wing_airfoil=None, ta
                 name=tail_name,
                 symmetric=True,
                 xsecs=[
-                    asb.WingXSec(xyz_le=[4, y, 0], chord=0.5, airfoil=tail_airfoil)
+                    asb.WingXSec(
+                        xyz_le=[4, y, 0], chord=0.5, airfoil=tail_airfoil, control_surfaces=[] if elevator is None else [elevator]
+                    )
                     for y in (0, 1)
                 ],
             ),
@@ -425,10 +427,13 @@ def test_section_model_in_analyses(analysis):
 
     default, same = run(), run(section_model=neuralfoil)
     inputs = inputs_given[0]
-    assert {"alpha_deg", "Re", "mach", "control_surfaces", "n_crit", "wing_name"} <= inputs.keys()
+    assert {"alpha_deg", "Re", "mach", "control_surfaces", "n_crit", "wing_name", "chord"} <= inputs.keys()
     assert np.length(inputs["alpha_deg"]) > 1  # All sections at once
-    assert np.shape(inputs["wing_name"]) == np.shape(inputs["alpha_deg"])
+    assert np.shape(inputs["wing_name"]) == np.shape(inputs["chord"]) == np.shape(inputs["alpha_deg"])
     assert set(inputs["wing_name"]) == {"Wing", "Tail"}
+    is_tail = inputs["wing_name"] == "Tail"
+    assert inputs["chord"][is_tail] == pytest.approx(0.5)  # The wing's chords go from 1 to 0.6
+    assert np.all((inputs["chord"][~is_tail] > 0.6) & (inputs["chord"][~is_tail] < 1))
     with_trip = run(xtr_upper=0.05, xtr_lower=0.05)
     for key in ("CL", "CD", "Cm"):
         assert same[key] == pytest.approx(default[key], rel=1e-12)
@@ -445,6 +450,13 @@ def test_section_model_in_analyses(analysis):
         run(section_model=lambda airfoil, alpha_deg, Re, mach: {})
     with pytest.raises(ValueError, match="must return 'CM'"):
         run(section_model=lambda airfoil, **inputs: {"CL": 0.0, "CD": 0.01})
+
+    def column(airfoil, **inputs):  # As the output layer of a small network gives
+        aero = airfoil.get_aero_from_neuralfoil(**inputs)
+        return aero | {"CD": np.reshape(aero["CD"], (-1, 1))}
+
+    with pytest.raises(ValueError, match=r"'CD' of shape \(\d+, 1\) for \d+ sections"):
+        run(section_model=column)
 
     ### A trip of one wing only, in the same call, gives what an airfoil's own method there gives
     tripping_wing = run(section_model=tripped_wing(0.3))
@@ -472,6 +484,39 @@ def test_section_model_of_wings_with_one_name_or_none(analysis):
     assert tripped["CD"] == pytest.approx(run_with(analysis, unnamed)["CD"], rel=1e-12)
     run_with(analysis, unnamed, section_model=recording)
     assert set(names) == {"Untitled"}
+
+
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
+def test_section_model_gets_the_real_sections(analysis):
+    """
+    Each call gets the analysis's own sections and inputs, also the one by which the lifting lines find what the model
+    holds: the elevator, and the Reynolds numbers of a small airplane.
+    """
+    airplane = make_wing_and_tail(elevator=asb.ControlSurface(deflection_deg=10, hinge_point=0.7))
+    calls = []
+
+    def model(airfoil, *, Re, control_surfaces, **inputs):
+        calls.append((Re, control_surfaces, inputs))
+        return airfoil.get_aero_from_neuralfoil(Re=Re, control_surfaces=control_surfaces, **inputs)
+
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=3)  # Re below 7e5
+    aero = run_with(analysis, airplane, op_point, section_model=model)
+    assert aero["Cm"] == pytest.approx(run_with(analysis, airplane, op_point)["Cm"], rel=1e-9)
+    assert all(np.max(Re) < 7e5 for Re, _, _ in calls if np.is_number(Re))  # NonlinearLiftingLine's are unknowns, too
+    has_elevator = [len(s) == 1 and np.max(s[0].deflection_deg) > 0 for _, s, _ in calls]
+    assert all(has_elevator) if analysis is not asb.AeroBuildup else any(has_elevator)
+    if analysis is not asb.NonlinearLiftingLine:  # Which passes none
+        assert all("model_size" in inputs for _, _, inputs in calls)
+
+
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
+def test_analysis_saved_before_section_model(analysis):
+    """An analysis saved before `section_model` came runs as before."""
+    options = {} if analysis is asb.AeroBuildup else {"spanwise_resolution": 2}
+    new = analysis(make_wing_and_tail(), asb.OperatingPoint(velocity=50, alpha_deg=3), **options)
+    old = object.__new__(analysis)
+    old.__setstate__({k: v for k, v in vars(new).items() if k != "section_model"})
+    assert old.run()["CL"] == pytest.approx(new.run()["CL"], rel=1e-12)
 
 
 @pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
@@ -531,6 +576,11 @@ def test_section_model_in_each_library(analysis, in_library):
     x0, step = 3.0, 1e-3
     slope = (get_CD(x0 + step) - get_CD(x0 - step)) / (2 * step)
     assert in_library(get_CD, x0) == pytest.approx(get_CD(x0), rel=1e-8)
+
+    def get_CD_of_transition(n_crit):  # An input of the analysis that the model passes on
+        return run_with(analysis, airplane, n_crit=n_crit, section_model=more_drag)["CD"]
+
+    assert in_library(get_CD_of_transition, 7.0) == pytest.approx(get_CD_of_transition(7.0), rel=1e-8)
     if analysis is asb.NonlinearLiftingLine:  # `np.gradient_of()` does not go through its solver, as without a model
         torch = pytest.importorskip("torch")
         alpha = torch.tensor(x0, dtype=torch.float64, requires_grad=True)

@@ -5,6 +5,8 @@ from itertools import accumulate, pairwise
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as onp
+
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
@@ -395,6 +397,7 @@ class _SpanwiseLoads:
     vortex_centers: np.ndarray
     forces_geometry: np.ndarray
     moments_geometry: np.ndarray
+    chords: np.ndarray  # Of the strips, in the lifting lines, which take a `section_model`
 
     # Counts and indices, which fix the layout of the model
     _decides_the_model = (
@@ -422,6 +425,17 @@ class _SpanwiseLoads:
         numbers = get_numbers(self)
         numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
         return numbers
+
+    def _get_section_inputs(self) -> dict[str, Any] | None:
+        """The inputs of the `section_model` with a value for each strip: the name of its wing, and its chord [m]. None
+        without a model."""
+        if self.section_model is None:
+            return None
+        names = [wing.name for wing in self.airplane.wings]
+        return {
+            "wing_name": onp.array([names[i] for (i, _), (start, stop) in self._strips.items() for _ in range(start, stop)]),
+            "chord": self.chords,
+        }
 
     def _start_lattice(self) -> None:
         """
@@ -1227,14 +1241,11 @@ class _SpanwiseLoads:
         cos_sweeps = np.reshape(cos_sweeps[strips.start : strips.stop], (1, -1))
         cos_sweeps = np.reshape(np.ones((n_cases, 1)) @ cos_sweeps, -1)
 
-        wing_names = None  # Of the strips, for a `section_model`
-        if self.section_model is not None:
-            names = [wing.name for wing in self.airplane.wings]
-            wing_names = [names[i] for (i, _), (start, stop) in self._strips.items() for _ in range(stop - start)]
+        inputs = self._get_section_inputs()
         airfoil_stack = _AirfoilStack(
             airfoils[strips.start : strips.stop],
             self.section_model,
-            None if wing_names is None else wing_names[strips.start : strips.stop],
+            inputs and {key: value[strips.start : strips.stop] for key, value in inputs.items()},
         ).take(
             np.tile(np.arange(n), n_cases)
         )

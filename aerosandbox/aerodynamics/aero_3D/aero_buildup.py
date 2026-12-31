@@ -713,6 +713,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     xtr_upper = 1.0
     xtr_lower = 1.0
     added_velocity = None
+    section_model = None
 
     default_analysis_specific_options = {
         Fuselage: dict(
@@ -825,13 +826,16 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             Your own aerodynamics of the wings' sections, in place of NeuralFoil's: a function
             `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)` that returns a dict with "CL", "CD" and "CM", the
             coefficients of each section about the quarter chord of its airfoil [-], and optionally "CD_wave" (else 0) and
-            "analysis_confidence" (else 1): each a number or an array of shape (N,). It gets the N sections of all wings
-            and operating points at once: `airfoil` stands for all of them, the inputs are arrays of shape (N,), and
-            `airfoil.get_aero_from_neuralfoil(**inputs)` evaluates NeuralFoil for all of them in one call, in which an
-            airfoil with its own `get_aero_from_neuralfoil()` still counts. `inputs` holds `control_surfaces`;
-            `wing_name`, an array of the names of the sections' wings, so that `wing_name == "Wing"` is a mask; and
-            `model_size`, `n_crit`, `xtr_upper` and `xtr_lower` as given here, which may also be arrays of shape (N,) when
-            passed on to NeuralFoil. Later versions may give more inputs, so the function must take `**inputs`. Other
+            "analysis_confidence" (else 1): each a number or an array of shape (N,). It gets the sections of all wings and
+            operating points in one or a few calls, with any number N of sections in any order: the inputs are arrays of
+            shape (N,), and `airfoil` stands for the N airfoils, of which only `airfoil.get_aero_from_neuralfoil(**inputs)`
+            works, which evaluates NeuralFoil for all of them in one call, in which an airfoil with its own
+            `get_aero_from_neuralfoil()` still counts. `inputs` holds `control_surfaces`, a list of `ControlSurface`s whose
+            `deflection_deg` and `hinge_point` are arrays of shape (N,), which a function that doesn't pass them on to
+            NeuralFoil must apply itself; `wing_name`, an array of the names of the sections' wings, so that
+            `wing_name == "Wing"` is a mask; `chord`, an array of the sections' chords [m]; and `model_size`, `n_crit`,
+            `xtr_upper` and `xtr_lower` as given here, which may also be arrays of shape (N,) when passed on to
+            NeuralFoil. Later versions may give more inputs, so the function must take `**inputs`. Other
             results are kept, but not used. Write it with the functions of `aerosandbox.numpy`, so that it takes numbers,
             the variables of an `Opti` and tensors. See "Your own airfoil data" in the guide "Airfoil polars". By default,
             the sections' airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
@@ -1494,10 +1498,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             end_plate_factors=[None if fin is None else fin[0] for fin in fins],
             ends_outside=[None if fin is None else fin[2] for fin in fins],
             pair_force=pair_force,
+            section_model=self.section_model,
         )
-        if self.section_model is not None:
-            strips.airfoils._section_model = self.section_model
-            strips.airfoils._wing_names = onp.repeat([wing.name for wing in wings], [s.stop - s.start for s in strips.slices])
         if len(strips.pair_states) > 1:
             # Each state's strips; the analysis keeps the pairs' own weights (for the fuselages, `_wings_on_fuselage`)
             natural = self._halves, self._junctions_of_halves
