@@ -53,21 +53,6 @@ EXPERIMENTAL_SECTION = "Experimental: their names, arguments and results may cha
 EXPERIMENTAL_PARTS = "Experimental, and may change in any 5.x release:"
 EXPERIMENTAL_ARGUMENT = "Experimental: may change in any 5.x release."
 
-# Experimental parts whose docstrings don't have their line yet: other branches add them. Delete each one when its
-# docstring has it (the test says when). This set must be empty, and deleted, before the API of 5.0 is frozen.
-NOT_YET_MARKED = {
-    # geometry/
-    "Extrusion",
-    "Sweep",
-    "BRep",
-    "FormedSheet",
-    "geometry.closed_surface.ClosedSurface",
-    "Airplane.closed_surface",
-    "Airplane.from_OpenVSP",
-    "Airplane.export_OpenVSP",
-    "Airplane.export_OpenVSP_vspscript",
-}  # fmt: skip
-
 
 def get_sections() -> list[dict]:
     """Get the sections of the reference, as in `great-docs.yml`."""
@@ -282,13 +267,8 @@ def says_it_is_experimental(owner: object, attribute: str, argument: str | None)
 def test_experimental_parts_say_so():
     """What the reference marks as experimental has the line `EXPERIMENTAL` in its docstring, and nothing else does."""
     parts = get_experimental_parts()
-    assert NOT_YET_MARKED <= parts.keys(), NOT_YET_MARKED - parts.keys()
     for key, part in parts.items():
-        marked = says_it_is_experimental(*part)
-        if key in NOT_YET_MARKED:
-            assert not marked, f"{key} is marked now: remove it from NOT_YET_MARKED"
-        else:
-            assert marked, f"{key} is experimental: its docstring needs the line {EXPERIMENTAL!r}"
+        assert says_it_is_experimental(*part), f"{key} is experimental: its docstring needs the line {EXPERIMENTAL!r}"
 
     experimental = {id(owner) for owner, attribute, argument in parts.values() if not attribute}
     experimental_members = {(id(owner), attribute) for owner, attribute, argument in parts.values() if not argument}

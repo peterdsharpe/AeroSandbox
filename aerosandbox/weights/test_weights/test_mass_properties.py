@@ -301,8 +301,8 @@ def test_inertia_tensors_of_a_batch_have_the_batch_first():
     assert onp.shape(batch.get_inertia_tensor_about_point(x=onp.zeros((2, 1)))) == (2, 4, 3, 3)
     assert isinstance(batch.xyz_cg, tuple)
     # A batch is physically possible if each of its objects is (was an error)
-    assert batch.is_physically_possible()
-    assert not asb.MassProperties(mass=1.0, Ixx=onp.array([1.0, 12.0]), Iyy=5.0, Izz=6.0).is_physically_possible()
+    assert asb.MassProperties(mass=1.0, Ixx=onp.array([2.0, 3.0]), Iyy=5.0, Izz=6.0).is_physically_possible()
+    assert not asb.MassProperties(mass=1.0, Ixx=onp.array([2.0, 12.0]), Iyy=5.0, Izz=6.0).is_physically_possible()
 
     opti = asb.Opti()
     Iyy = opti.variable(init_guess=[5.0, 6.0])

@@ -2221,6 +2221,8 @@ class Airplane(AeroSandboxObject):
 
         To write a model that OpenVSP opens directly, use `Airplane.export_OpenVSP()`.
 
+        Experimental: its names, arguments and results may change in any 5.x release.
+
         To import the `.vspscript` file into OpenVSP:
 
         Open OpenVSP, then File -> Run Script -> Select the `.vspscript` file.
