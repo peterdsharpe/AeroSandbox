@@ -53,7 +53,9 @@ def test_diamond_airfoil():
     airfoil = diamond_airfoil(t_over_c=0.10, n_points_per_panel=11)
     assert airfoil.max_thickness() == pytest.approx(0.10, rel=0.01)
     assert airfoil.area() == pytest.approx(0.05)
-    assert airfoil.coordinates[[0, 10, 20, 30, 40]] == pytest.approx(
+    coordinates = airfoil.coordinates
+    assert coordinates is not None
+    assert coordinates[[0, 10, 20, 30, 40]] == pytest.approx(
         np.array([[1, 0], [0.5, 0.05], [0, 0], [0.5, -0.05], [1, 0]])
     )
 

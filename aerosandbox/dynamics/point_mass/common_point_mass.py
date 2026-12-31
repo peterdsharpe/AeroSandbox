@@ -1,7 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
-from aerosandbox.optimization.opti import get_opti
+from aerosandbox.optimization.opti import _get_opti
 from aerosandbox import _renamed
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.performance.operating_point import _Axes
@@ -560,7 +560,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             for name, v in angular_momenta.items():
                 setattr(dyn, name, interpolate(v))
             add_forces(dyn, **{name: interpolate(v) for name, v in controls.items()})
-            if get_opti(dyn.control_variables) is not None:
+            if _get_opti(dyn.control_variables) is not None:
                 raise TypeError(
                     "`add_forces` uses an optimization variable that is not one of its arguments. Make it an argument, "
                     "and give its value from `sol()` in `controls`."

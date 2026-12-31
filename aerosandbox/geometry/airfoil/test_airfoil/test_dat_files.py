@@ -34,6 +34,7 @@ def test_dat_file_with_a_title_of_two_numbers(title, lednicer):
         lower = airfoil.lower_coordinates()
         lines = [f"{x} {y}" for x, y in [(len(upper), len(lower)), *upper, *lower]]
 
+    assert airfoil.coordinates is not None
     np.testing.assert_allclose(
         get_coordinates_from_raw_dat([title, *lines]), airfoil.coordinates
     )

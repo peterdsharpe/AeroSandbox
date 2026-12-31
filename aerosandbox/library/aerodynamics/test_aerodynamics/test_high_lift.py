@@ -1,4 +1,5 @@
 import itertools
+from typing import Literal
 
 import casadi as cas
 import numpy as onp
@@ -11,6 +12,11 @@ from aerosandbox.library.aerodynamics import (
     high_lift_airfoil,
     high_lift_wing,
 )
+
+# The devices that `high_lift_airfoil()` knows
+Device = Literal[
+    "plain", "split", "slotted", "double-slotted", "fowler", "leading-edge flap", "slat"
+]
 
 
 def rms(x):
@@ -445,25 +451,26 @@ def test_maximum_lift_of_airfoils_with_leading_edge_devices(get_airfoil):
     Datcom, Table 6.1.1.3-B: measurements of NACA TN 3007, TN 3040 and TN 459. The Datcom says that the
     method is good up to 30 degrees for flaps, and 20 degrees for slats, but lists the others, too.
     """
+    measurements: list[tuple[str, Device, float, float, float]] = [
+        ("naca64a010", "leading-edge flap", 0.15, 15, 0.39),
+        ("naca64a010", "leading-edge flap", 0.15, 30, 0.56),
+        ("naca64a010", "leading-edge flap", 0.15, 45, 0.46),
+        ("naca64a010", "slat", 0.17, 15, 0.66),
+        ("naca64a010", "slat", 0.17, 25.6, 0.90),
+        ("clarky", "slat", 0.13, 11.5, 0.76),
+        ("clarky", "slat", 0.13, 14, 0.79),
+        ("clarky", "slat", 0.13, 16.5, 0.76),
+        ("clarky", "slat", 0.13, 19, 0.77),
+        ("clarky", "slat", 0.13, 21.5, 0.55),
+        ("clarky", "slat", 0.13, 24, 0.722),
+        ("clarky", "slat", 0.13, 26.5, 0.715),
+    ]
     errors = [
         high_lift_airfoil(
             get_airfoil(name), device, deflection_deg=deflection, chord_fraction=chord
         )["delta_Cl_max"]
         - measured
-        for name, device, chord, deflection, measured in [
-            ("naca64a010", "leading-edge flap", 0.15, 15, 0.39),
-            ("naca64a010", "leading-edge flap", 0.15, 30, 0.56),
-            ("naca64a010", "leading-edge flap", 0.15, 45, 0.46),
-            ("naca64a010", "slat", 0.17, 15, 0.66),
-            ("naca64a010", "slat", 0.17, 25.6, 0.90),
-            ("clarky", "slat", 0.13, 11.5, 0.76),
-            ("clarky", "slat", 0.13, 14, 0.79),
-            ("clarky", "slat", 0.13, 16.5, 0.76),
-            ("clarky", "slat", 0.13, 19, 0.77),
-            ("clarky", "slat", 0.13, 21.5, 0.55),
-            ("clarky", "slat", 0.13, 24, 0.722),
-            ("clarky", "slat", 0.13, 26.5, 0.715),
-        ]
+        for name, device, chord, deflection, measured in measurements
     ]
     assert onp.mean(onp.abs(errors)) < 0.15
 
@@ -530,6 +537,10 @@ def test_drag_of_flaps(get_airfoil):
     Compare with another fit to measurements: Young, "The Aerodynamic Characteristics of Flaps", ARC
     R&M 2622, 1947, as given by McCormick, "Aerodynamics, Aeronautics, and Flight Mechanics", 1979.
     """
+    flaps: list[tuple[Device, onp.ndarray, float]] = [
+        ("plain", onp.array([20, 40, 60]), 0.2),
+        ("slotted", onp.array([20, 30, 40]), 0.25),
+    ]
     plain, slotted = (
         high_lift_airfoil(
             get_airfoil("naca23012"),
@@ -537,10 +548,7 @@ def test_drag_of_flaps(get_airfoil):
             deflection_deg=deflections,
             chord_fraction=chord,
         )
-        for device, deflections, chord in [
-            ("plain", onp.array([20, 40, 60]), 0.2),
-            ("slotted", onp.array([20, 30, 40]), 0.25),
-        ]
+        for device, deflections, chord in flaps
     )
     assert plain["delta_Cd"] == pytest.approx(
         1.7 * 0.2**1.38 * np.sind([20, 40, 60]) ** 2, abs=0.006
@@ -634,7 +642,7 @@ def test_dihedral_and_winglets():
     narrow strips beside a bend must not look like a stall.
     """
     op_point = asb.OperatingPoint(velocity=40)
-    devices = {"Flap": "slotted"}
+    devices: dict[str, Device] = {"Flap": "slotted"}
 
     def analyze(wing):
         result = high_lift_wing(wing, op_point, devices)
@@ -893,9 +901,9 @@ def test_airplanes_against_measurements(get_airfoil):
 def test_methods_for_the_maximum_lift_of_a_wing():
     """For a thick NACA airfoil, NeuralFoil gives more lift, and only the clean wing changes."""
     op_point = asb.OperatingPoint(velocity=40)
-    options = {"wing": make_wing(30), "op_point": op_point}
-    neuralfoil = high_lift_wing(**options)
-    datcom = high_lift_wing(**options, Cl_max_method="datcom")
+    wing = make_wing(30)
+    neuralfoil = high_lift_wing(wing, op_point)
+    datcom = high_lift_wing(wing, op_point, Cl_max_method="datcom")
     assert 1.05 < neuralfoil["CL_max_clean"] / datcom["CL_max_clean"] < 1.35
     assert neuralfoil["delta_CL_max"] == pytest.approx(datcom["delta_CL_max"])
     assert neuralfoil["CL_max"] == pytest.approx(
@@ -1111,7 +1119,7 @@ def test_errors(get_airfoil):
     with pytest.raises(ValueError, match="Unknown high-lift device"):
         high_lift_airfoil(
             get_airfoil("naca2412"),
-            "Fowler flap",
+            "Fowler flap",  # ty: ignore[invalid-argument-type]  # Not a device, on purpose
             deflection_deg=30,
             chord_fraction=0.2,
         )
@@ -1151,4 +1159,4 @@ def test_errors(get_airfoil):
     assert high_lift_wing(wing, op_point)["CL_max"] == pytest.approx(expected)
 
     with pytest.raises(ValueError, match="method for the maximum lift"):
-        high_lift_wing(make_wing(), op_point, Cl_max_method="xfoil")
+        high_lift_wing(make_wing(), op_point, Cl_max_method="xfoil")  # ty: ignore[invalid-argument-type]  # Not a method, on purpose
