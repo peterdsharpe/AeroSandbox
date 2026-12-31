@@ -151,6 +151,11 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
                 (wall_thickness / diameter) ^ 2
 
             So, for t/d = 0.1, the relative error is roughly 1%.
+        opti : Opti | None
+            The optimization problem to add the spar's unknowns and equations to, by keyword. Found from
+            the variables in the other arguments, so needed only where they have none, as below. Then this
+            does not solve them: after `sol = opti.solve()`, use `sol(beam)`. Without one, it is solved at
+            once.
 
         Examples
         --------

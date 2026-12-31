@@ -219,7 +219,7 @@ def _stretched(u: onp.ndarray, moves: dict, fixed: list) -> Array:
     return _stack(out + [value(anchors[-1])], like=like)
 
 
-def _is_zero_here(weight: ArrayLike) -> bool:
+def _is_zero_here(weight: ArrayLike, *, layout: bool = False) -> bool:
     """
     Whether a weight of structure (wings that join or fold, a trailing vortex near another wing's or side's panel) is 0
     at the values: known to be 0, or, of an optimization, 0 at the initial guess, as whether there is a T
@@ -228,7 +228,10 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     also where the optimizer then takes the weight above 0 (the model without them, smooth); the same airplane with
     numbers has them. The choice is held (`np._dispatch.hold()`): made at the initial guess as it is when the model is
     built, and the `Opti` warns before a solve if the initial guess or a parameter changed since, so that the choice
-    would differ (build the problem again then), and after a solve if it differs at the solution.
+    would differ (build the problem again then), and after a solve if it differs at the solution: only where the weight
+    was 0 and is not, since terms built and multiplied by a weight that is 0 at the solution are exact there. With
+    `layout`, the choice sets a layout instead (which wings are solved together, a wing's spacing, a state of its own),
+    which differs either way, so that a weight that is 0 only at the solution warns, too.
     Without values, only what is known (a bare symbol of CasADi), or what `np.hold_at()` decides at its reference; under
     `jax.jit()` without one, `hold()` raises an error (`AeroBuildup.run()`'s `np._dispatch.decides_by_values()`).
     """
@@ -246,8 +249,9 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     return hold(
         decide,
         weight,
+        same=None if layout else lambda held, new, w: not held or new,
         message="whether a weight of structure in AeroBuildup's wake (wings that join or fold, a trailing vortex near "
-        "another wing's or side's panel) is 0",
+        "another wing's or side's panel) is 0" + (", for its layout" if layout else ""),
     )
 
 
@@ -442,10 +446,10 @@ class _WingPanels:
                 self.angle_of = _of_unit(lambda p: 2 / onp.pi * np.arcsin(p))
             elif not wing.symmetric and half is None and (two_halves is True or two_halves is False):
                 self.angle_of = _of_unit(lambda p: np.arccos(1 - 2 * p) / onp.pi)
-            elif half is not None and not wing.symmetric and all(_is_zero_here(w) or _is_zero_here(1 - w) for w in half[:2]):
+            elif half is not None and not wing.symmetric and all(_is_zero_here(w, layout=True) or _is_zero_here(1 - w, layout=True) for w in half[:2]):
                 # A half of a wing drawn as two, whose root is its first or its last end (each pair's state, held): the
                 # spacing of a symmetric wing's side from that root, so that a T on it has its vertex as on that side
-                root_first, root_last = (not _is_zero_here(w) for w in half[:2])
+                root_first, root_last = (not _is_zero_here(w, layout=True) for w in half[:2])
                 if root_first != root_last:
                     self.angle_of = _of_unit((lambda p: 2 / onp.pi * np.arcsin(p)) if root_first else (lambda p: 2 / onp.pi * np.arccos(1 - p)))
                 elif not root_first:
@@ -2093,7 +2097,7 @@ def _junctions(
                 values.append(0.0)
                 continue
             on_end = union([_touching(e, c, panels[j], at_its_ends="tips"), gaps[j] * _touching(e, c, panels[j], at_its_ends="roots")])
-            if _is_zero_here(on_end):
+            if _is_zero_here(on_end, layout=True):
                 off_ends.add((i, j, m))
             values.append(touch[i][j][m] * (1 - on_end))
         return values
@@ -2112,7 +2116,7 @@ def _junctions(
     tees_partial = [
         ((i, j, m), v)
         for i in range(n) for j in range(n) for m, v in enumerate(touch[i][j])
-        if (i, j, m) in off_ends and _has_values(v) and not (_is_zero_here(v) or _is_zero_here(1 - v) or _is_zero_here(tee_ends[i][j][m]))
+        if (i, j, m) in off_ends and _has_values(v) and not (_is_zero_here(v, layout=True) or _is_zero_here(1 - v, layout=True) or _is_zero_here(tee_ends[i][j][m], layout=True))
     ]
     # Of each wing, 1 - how far it has an end inside of a fuselage that joins another wing
     outside = []
@@ -2159,7 +2163,7 @@ def _junctions(
 
     for i in range(n):
         for j in range(n):
-            if not _is_zero_here(weights[i][j]):
+            if not _is_zero_here(weights[i][j], layout=True):
                 parent[find(i)] = find(j)
     groups = {}
     for i in range(n):
@@ -2588,9 +2592,9 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
     # symmetric wing's sides do, so that both drawings have the same panels
     partner_of: dict = {}
     for pair, w in plain.half_pairs.items():
-        if not _is_zero_here(1 - w) or any(panels[x].angle_of is None or panels[x].n_splits for x in pair):
+        if not _is_zero_here(1 - w, layout=True) or any(panels[x].angle_of is None or panels[x].n_splits for x in pair):
             continue
-        roots = [tuple(not _is_zero_here(r) for r in panels[x].root_weights) for x in pair]
+        roots = [tuple(not _is_zero_here(r, layout=True) for r in panels[x].root_weights) for x in pair]
         if roots in ([(True, False), (False, True)], [(False, True), (True, False)]) and panels[pair[0]].per_side == panels[pair[1]].per_side:
             first, last = pair if roots[0][0] else pair[::-1]
             partner_of[first], partner_of[last] = last, None
@@ -2637,6 +2641,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                         vertices_t,
                         end,
                         weight,
+                        same=lambda held, new, *_: new is None or held == new,  # (A T built, its weight 0: exact)
                         message="where an end of a wing meets another wing in AeroBuildup's wake (a T)",
                     )
                     if place is None:
@@ -2665,6 +2670,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                 has_weight = hold(
                     lambda w: np.library_of(w) is None and bool(float(w) > 0),
                     weight,
+                    same=lambda held, new, w: held or not new,  # (Built with a weight that is 0 at the solution: exact)
                     message="whether a T in AeroBuildup's wake has weight",
                 )
                 # Of T's together (below): the place by its C-infinity |u| from the root of a symmetric wing (or the middle of

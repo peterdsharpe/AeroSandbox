@@ -915,6 +915,54 @@ def test_held_choices_are_checked_with_one_function_until_the_problem_changes():
     assert len(opti._evaluators) == 1
 
 
+def test_held_choices_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
+    """
+    Each solve of `solve_sweep()` and `solve_multistart()` warned on its own, with advice that sent a user to a worse
+    optimum (build again with the solution as the initial guess of their variables only). Now one warning says which
+    runs, how to check them (with all of the solution, duals too), where to read more, and the choices last.
+    """
+    from aerosandbox.numpy._dispatch import hold
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    p = opti.parameter(1.0)
+    assert hold(lambda y: y > 0, x, message="whether x is positive")
+    opti.minimize((x - p) ** 2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        opti.solve_sweep({p: np.array([1.0, -1.0, 2.0, -2.0])}, verbose=False)
+    [message] = [str(w.message) for w in caught if "initial guess" in str(w.message)]
+    assert "at the solutions of runs 2, 4 of 4 they would be made otherwise" in message
+    assert "`opti.set_initial(sol, initialize_duals=True)`" in message and "#sec-held-choices" in message
+    assert message.endswith("The choices: whether x is positive.")
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    assert hold(lambda y: y > 0, x, message="whether x is positive")
+    opti.minimize((x**2 - 4) ** 2 + x)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        optima = opti.solve_multistart(spread=3, verbose=False)
+    assert optima[0](x) == pytest.approx(-2.03, abs=0.01)
+    [message] = [str(w.message) for w in caught if "initial guess" in str(w.message)]
+    starts = [run["start"] for run in optima.runs if run["optimum"] == 0]
+    assert f"at the solutions from {len(starts)} of the 20 starts ({', '.join(starts)}; optimum 0 of the result)" in message
+
+
+def test_a_failed_solve_raises_a_solve_error():
+    """It printed as `aerosandbox.optimization.opti._SolveFailed`, a private name. It pickles, for other processes."""
+    import pickle
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.subject_to([x >= 2, x <= 1])
+    with pytest.raises(asb.Opti.SolveError, match="Solver failed") as error:
+        opti.solve(verbose=False)
+    assert isinstance(error.value, RuntimeError)
+    assert f"{type(error.value).__module__}.{type(error.value).__qualname__}" == "aerosandbox.optimization.opti.Opti.SolveError"
+    assert type(pickle.loads(pickle.dumps(error.value))) is asb.Opti.SolveError
+
+
 def test_set_value_of_a_variable():
     """It would only change the initial guess."""
     opti = asb.Opti()
