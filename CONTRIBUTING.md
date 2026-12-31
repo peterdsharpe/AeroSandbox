@@ -72,6 +72,24 @@ The code on the pages runs with the latest AeroSandbox from PyPI, since that is 
 
 * Write unit tests for all new functionality using `pytest`. Make sure the tests pass before submitting a pull request.
 
+## On the Public Interface
+
+Within version 5, users rely on [these rules](https://peterdsharpe.github.io/AeroSandbox/guides/faq.html#sec-api-reference-versioning). For the code, they mean:
+
+* **Public is what `docs/great-docs.yml` shows.** Give everything else a leading underscore. `docs/test_reference.py` fails if a public name is missing from the reference, or if the reference shows a name that does not exist.
+
+* **Keep what is stable until version 6:** each public name, argument, position, default, shape of a result, and type of a result. Add instead: a function, a class, a method, a key of results, or an argument with a default.
+
+* **What defines the problem may be given by position, and options only by name.** Put a bare `*` before the options of a new function or class, and add new options after it. Angles in degrees are always given by name, such as `alpha_deg=`.
+
+* **A renamed argument or function** keeps its old name until version 6, with a `DeprecationWarning` that names the new one. Where the old name would now mean something else, it raises an error that names the new one instead, as `aerosandbox/_renamed.py` does for angles in degrees.
+
+* **A model may get more accurate in any 5.x release.** Say in `CHANGELOG.md` which results move, and by how much.
+
+* **A part whose design may still change is experimental.** The last line of the summary of its docstring is `Experimental: its names, arguments and results may change in any 5.x release.`, and the text of its section in `docs/great-docs.yml` marks it (`docs/test_reference.py` says how, and checks both). An experimental argument of a stable function says `Experimental: may change in any 5.x release.` in its entry. A stable part can't become experimental before version 6.
+
+* **What belongs to the solver is outside these rules:** `options=` of `Opti.solve()`, the keys of `stats()` that its docstring does not name, `Opti.casadi()`, and `opti.x`, `opti.g`, and the like. Their docstrings say so. What users need for their work gets an argument or a result of its own.
+
 ## On Code Style for Scientific Computing
 
 This is all pretty standard across all scientific computing in Python:

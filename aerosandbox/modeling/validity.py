@@ -246,7 +246,7 @@ def _of_problem(sol: OptiSol) -> list[tuple[Node, "_Domain | _Confidence"]]:
 def _validity_report(sol: OptiSol) -> _Report:
     """See `OptiSol.validity_report()`."""
     found = _of_problem(sol)
-    point = OptiSol(sol.opti, sol.values)  # Numbers, without derivatives by tensors
+    point = OptiSol(sol.opti, _values=sol._values)  # Numbers, without derivatives by tensors
 
     def values_of(arrays: list) -> list:
         try:

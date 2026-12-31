@@ -34,6 +34,7 @@ import math
 import re
 import threading
 import weakref
+from typing import cast
 
 import casadi as cas
 import numpy as np
@@ -747,7 +748,7 @@ def _against(w: np.ndarray, D: np.ndarray) -> np.ndarray:
 
 def _get_tensor(order: int, n: int, model, active: tuple) -> "_Tensor":
     """Return a `_Tensor`, a new one if necessary. Like the blocks, they stay alive."""
-    return _get_block(f"{model.name}_d{order}", order, -1, n, model, active, kind=_Tensor)
+    return cast("_Tensor", _get_block(f"{model.name}_d{order}", order, -1, n, model, active, kind=_Tensor))
 
 
 FOURTH_DERIVATIVES = (

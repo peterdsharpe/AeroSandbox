@@ -44,7 +44,7 @@ cruise, climb = cruise_power(wing_area), climb_power(wing_area)
 opti.minimize(np.maximum(cruise, climb))
 
 stopped = opti.solve(verbose=False, on_failure="last")  # Where the solver stopped
-print(opti.status)
+print(opti.stats()["return_status"], opti.status)  # IPOPT's word, and AeroSandbox's
 print(f"Last wing area: {opti.value(wing_area):.2f} m²")
 ```
 
