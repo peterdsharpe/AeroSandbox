@@ -12,9 +12,9 @@ from aerosandbox.common import (
     _Results,
     _runs_on_batches,
     _check_options,
-    find_in,
+    _find_in,
     _map_arrays,
-    map_tensors,
+    _map_tensors,
 )
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.numpy.typing import Array
@@ -233,14 +233,14 @@ class _StabilityDerivatives:
             respect to q * c_ref / (2 * velocity).
         """
         is_exact = self._has_exact_derivatives()
-        dtype = None if is_exact else find_in(self, _get_single_precision)
+        dtype = None if is_exact else _find_in(self, _get_single_precision)
         if dtype is not None:  # It has too few digits for the finite differences below
-            analysis = map_tensors(np.change_precision, self)
-            if find_in(analysis, _get_single_precision) is None:
+            analysis = _map_tensors(np.change_precision, self)
+            if _find_in(analysis, _get_single_precision) is None:
                 results = analysis.run_with_stability_derivatives(
                     alpha=alpha, beta=beta, p=p, q=q, r=r
                 )
-                results, attributes = map_tensors(
+                results, attributes = _map_tensors(
                     lambda x: np.change_precision(x, dtype), [results, vars(analysis)]
                 )
                 self.__dict__ = attributes | self.__dict__  # Those that `run()` sets
@@ -311,7 +311,7 @@ class _StabilityDerivatives:
         tuple[dict[str, Any], dict[str, dict[str, Any]]]
             The results of `run()`, and for each attribute, the derivatives of the coefficients by it.
         """
-        tensor = find_in(self, lambda x: x if np.library_of(x) else None)
+        tensor = _find_in(self, lambda x: x if np.library_of(x) else None)
         # With `opti=`, the analysis adds variables of its own to the problem
         if np.library_of(tensor) == "unsolved" or getattr(self, "opti_provided", False):
             return self._run_with_derivatives_in_optimization(coefficients, radians)

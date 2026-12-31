@@ -6,7 +6,7 @@ from itertools import pairwise, product
 import numpy as onp
 
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import _Default, _runs_on_batches, are_known_to_be_equal
+from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
@@ -1499,11 +1499,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         halves, junctions = WingStrips.pair_totals(wings, pair_force) if fuselage_xsecs else ([0.0] * len(wings), [])
         self._junctions_of_halves = [(wings[i], end, w) for i, end, w in junctions]
         fins = [
-            fin if fin is None or are_known_to_be_equal(t, 0.0)
+            fin if fin is None or _are_known_to_be_equal(t, 0.0)
             else (1 + (1 - t) * (fin[0] - 1), [(weight * (1 - t), *rest) for weight, *rest in fin[1]], fin[2])
             for fin, t in zip(fins, halves)
         ]
-        self._halves = {id(wing): t for wing, t in zip(wings, halves) if not are_known_to_be_equal(t, 0.0)}
+        self._halves = {id(wing): t for wing, t in zip(wings, halves) if not _are_known_to_be_equal(t, 0.0)}
         strips = WingStrips(
             wings,
             end_plate_factors=[None if fin is None else fin[0] for fin in fins],

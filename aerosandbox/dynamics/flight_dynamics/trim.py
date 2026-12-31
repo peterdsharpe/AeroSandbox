@@ -6,7 +6,7 @@ import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
-from aerosandbox.common import ImplicitAnalysis, _unflatten, find_in, get_numbers
+from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.geometry import Airplane
@@ -294,8 +294,8 @@ class Trim(ImplicitAnalysis):
             thrust,
             g,
         )
-        library = find_in(inputs, np.library_of)
-        is_traced = library == "jax" and find_in(
+        library = _find_in(inputs, np.library_of)
+        is_traced = library == "jax" and _find_in(
             inputs, lambda x: np.is_symbolic(x) or None
         )
         if (
@@ -347,7 +347,7 @@ class Trim(ImplicitAnalysis):
         if library in ("torch", "jax"):
             # Solve with numbers, and then differentiate the equations
             *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g = (
-                get_numbers(inputs)
+                _get_numbers(inputs)
             )
             trim = Trim(
                 *inputs,

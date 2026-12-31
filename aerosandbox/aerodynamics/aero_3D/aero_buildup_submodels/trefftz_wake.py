@@ -33,7 +33,7 @@ import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     interpolation_matrix,
 )
-from aerosandbox.common import are_known_to_be_equal
+from aerosandbox.common import _are_known_to_be_equal
 from aerosandbox.geometry import Wing
 from aerosandbox.numpy._dispatch import _precision, hold, is_at_reference
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
@@ -235,7 +235,7 @@ def _is_zero_here(weight: ArrayLike, *, layout: bool = False) -> bool:
     Without values, only what is known (a bare symbol of CasADi), or what `np.hold_at()` decides at its reference; under
     `jax.jit()` without one, `hold()` raises an error (`AeroBuildup.run()`'s `np._dispatch.decides_by_values()`).
     """
-    if are_known_to_be_equal(weight, 0.0):
+    if _are_known_to_be_equal(weight, 0.0):
         return True
     library = np.library_of(weight)
     if library is None:  # Numbers: what `hold()` decides from them
@@ -347,7 +347,7 @@ class _WingPanels:
         # the fraction of its length is spacing(u).
         if wing.symmetric:
             spacing = lambda u: np.sin(np.pi / 2 * u)  # Root to tip
-            if not are_known_to_be_equal(chained, 0.0):
+            if not _are_known_to_be_equal(chained, 0.0):
                 # A symmetric wing whose root lies on another's tip (a chain, `WingStrips._pair_halves`): by its weight w,
                 # spaced as a section of the wing of both after a fold, at both of its ends
                 spacing = lambda u: np.sin(np.pi / 2 * u) + chained * ((1 - np.cos(np.pi * u)) / 2 - np.sin(np.pi / 2 * u))
@@ -442,7 +442,7 @@ class _WingPanels:
             # a position (for the spacings of a symmetric wing and of one on one side only)
             self.per_side = n
             self.edge_positions = edge_positions
-            if wing.symmetric and are_known_to_be_equal(chained, 0.0):
+            if wing.symmetric and _are_known_to_be_equal(chained, 0.0):
                 self.angle_of = _of_unit(lambda p: 2 / onp.pi * np.arcsin(p))
             elif not wing.symmetric and half is None and (two_halves is True or two_halves is False):
                 self.angle_of = _of_unit(lambda p: np.arccos(1 - 2 * p) / onp.pi)
@@ -508,11 +508,11 @@ class _WingPanels:
                     t, t_middle = spacing_of(at), spacing_of((at[1:] + at[:-1]) / 2)
                 else:
                     t, t_middle = spacing_of(angles), spacing_of(angles_middle)
-                if wing.symmetric and i == 0 and not are_known_to_be_equal(chained, 0.0):  # A chain's root (above)
+                if wing.symmetric and i == 0 and not _are_known_to_be_equal(chained, 0.0):  # A chain's root (above)
                     plain_spacing = False
                     t = t + chained * (both_ends(angles) - from_start(angles))
                     t_middle = t_middle + chained * (both_ends(angles_middle) - from_start(angles_middle))
-                if wing.symmetric and i == n_xsecs - 2 and i > 0 and not are_known_to_be_equal(closed, 0.0):
+                if wing.symmetric and i == n_xsecs - 2 and i > 0 and not _are_known_to_be_equal(closed, 0.0):
                     # The last section of a symmetric wing whose last cross-section lies on the plane of symmetry too (a
                     # box, a diamond, a ring: the wing closes on its mirror image there, with no tip) is spaced as one
                     # that ends at the root, by the weight of that end being on the plane: so the parts that fold back
@@ -524,7 +524,7 @@ class _WingPanels:
                     # A half of a wing drawn as two (`WingStrips._pair_halves`): its section at the root is spaced as a
                     # symmetric wing's root section, by the weights of its first or last cross-section being the root
                     for weight, at_end, root_spacing in ((half[0], i == 0, from_start), (half[1], i == n_xsecs - 2, from_end)):
-                        if at_end and not are_known_to_be_equal(weight, 0.0):
+                        if at_end and not _are_known_to_be_equal(weight, 0.0):
                             plain_spacing = False
                             t = t + weight * (root_spacing(angles) - both_ends(angles))
                             t_middle = t_middle + weight * (root_spacing(angles_middle) - both_ends(angles_middle))
@@ -1916,7 +1916,7 @@ def _touching(end: Array, chord: Scalar, other: "_WingPanels | SimpleNamespace",
     `is_bridge` and `bridge_row` (`aero_buildup._quarter_chord_line`).
     """
     left, right, other_chord, not_bridge = other.left, other.right, other.chord, 1 - other.is_bridge
-    if at_its_ends == "tips" and other.bridge_row is None and not all(are_known_to_be_equal(w, 0.0) for w in other.root_weights):
+    if at_its_ends == "tips" and other.bridge_row is None and not all(_are_known_to_be_equal(w, 0.0) for w in other.root_weights):
         # The end of a half of a wing drawn as two at its junction is no tip, by w
         not_bridge = _stack([1 - other.root_weights[0], 1 - other.root_weights[1]], like=other.chord[0])
     if at_its_ends:
@@ -2139,7 +2139,7 @@ def _junctions(
         if ends_outside is not None and ends_outside[i] is not None and panels[i].bridge_row is None:
             for m, out in enumerate(ends_outside[i]):
                 joins = union([touch[i][j][m] for j in range(n)])
-                if not (are_known_to_be_equal(out, 1.0) or are_known_to_be_equal(joins, 0.0)):
+                if not (_are_known_to_be_equal(out, 1.0) or _are_known_to_be_equal(joins, 0.0)):
                     value = value * (1 - (1 - out) * joins)
         outside.append(value)
     weights = [[1.0 if i == j else union(touch[i][j] + touch[j][i]) for j in range(n)] for i in range(n)]
@@ -2147,7 +2147,7 @@ def _junctions(
         if reverse:
             weights[i][j] = weights[j][i] = union([weights[i][j], w])
     for (i, j), w in (half_pairs or {}).items():  # The halves of a wing drawn as two are joined where they meet, by w
-        if panels[i].bridge_row is None and panels[j].bridge_row is None and not are_known_to_be_equal(weights[i][j], 1.0):
+        if panels[i].bridge_row is None and panels[j].bridge_row is None and not _are_known_to_be_equal(weights[i][j], 1.0):
             weights[i][j] = weights[j][i] = union([weights[i][j], w])
     edges = weights
     # Over chains of touching wings: after n - 1 rounds, every chain is in
@@ -2252,7 +2252,7 @@ def _yz_normals(s: dict, symmetric: bool, halves: bool | Scalar = 0.0) -> tuple[
     size = (n_y**2 + n_z**2 + 1e-30) ** 0.5
     if symmetric:
         n_y = n_y * s["side"]
-    elif not are_known_to_be_equal(halves, 0.0):
+    elif not _are_known_to_be_equal(halves, 0.0):
         y = s["aerodynamic_center"][:, 1]
         n_y = n_y * (1 + halves * (y / (y**2 + (1e-6 * np.sum(s["span"])) ** 2) ** 0.5 - 1))
     return n_y / size, n_z / size
@@ -2278,7 +2278,7 @@ def _root_normal(wing: Wing, s: dict, halves: bool | Scalar = 0.0) -> tuple[Scal
         return (1 - is_last) * n_y[first] + is_last * n_y[last], (1 - is_last) * n_z[first] + is_last * n_z[last]
     n_y, n_z = _yz_normals(s, False)
     at = int(onp.flatnonzero(xsec == 0)[0])
-    if are_known_to_be_equal(halves, 0.0):
+    if _are_known_to_be_equal(halves, 0.0):
         return n_y[at], n_z[at]
     from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import _tolerance
     from aerosandbox.geometry._common import stack_attribute
@@ -2634,7 +2634,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
             other, mirrored = panels[j], i_t != i
             vertices_t, a_t, d_t, positions_t = lines[i_t]
             for m, weight in enumerate(plain.tee_ends[j][i_t]):
-                if are_known_to_be_equal(weight, 0.0):
+                if _are_known_to_be_equal(weight, 0.0):
                     continue
                 if other.bridge_row is not None:
                     vertex = 0 if m == 0 else (other.n - 1) // 2 + 1
@@ -2880,7 +2880,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                     share = share * (c if is_apart else 1 - c)
                     if not is_apart:
                         joined.append((a, b))
-                if are_known_to_be_equal(share, 0.0):
+                if _are_known_to_be_equal(share, 0.0):
                     continue
                 root = list(range(len(found)))
                 for a, b in joined:
@@ -2996,7 +2996,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                     ({**moves, **{w: moves.get(w, []) + v for w, v in layout[0].items()}}, vortices + layout[1], weight * part)
                     for moves, vortices, weight in combined
                     for layout, part in layouts_at(u_c, weight_c, ts[0].section, own, ends, spread)
-                    if not are_known_to_be_equal(part, 0.0)
+                    if not _are_known_to_be_equal(part, 0.0)
                 ]
             alternatives += combined
         tees.append(alternatives)
@@ -3541,7 +3541,7 @@ class _Wake:
         q2 = half_middle + tall(0.5 * st["span"]) * direction
         # Mean ln distance from the sheets: of the strips' ends (section 3), and of the panels' vertices' own sheets
         # (section 2), only for the pairs of wings that are not known to be joined (whose mask below is not known to be 0)
-        is_one = onp.array([[are_known_to_be_equal(w, 1.0) for w in row] for row in junction])
+        is_one = onp.array([[_are_known_to_be_equal(w, 1.0) for w in row] for row in junction])
         is_zero = onp.array([[_is_zero_here(w) for w in row] for row in junction])
         wing_of_vertex = onp.concatenate([onp.full(pn.D.shape[0], i) for i, pn in enumerate(panels)])
         wing_of_end = onp.concatenate([wing_of_strip, wing_of_strip])
@@ -3654,7 +3654,7 @@ class _Wake:
             else:
                 touching = np.stack([np.stack(row) for row in of_pairs])
             seen = None
-            if not all(are_known_to_be_equal(w, 1.0) for row in of_pairs for w in row):
+            if not all(_are_known_to_be_equal(w, 1.0) for row in of_pairs for w in row):
                 seen = _placement(rows_of, len(members)).T @ touching @ _placement(columns_of, len(members))
             # Sheets that lie on each other (`_stacked`, of each pair of panels on different wings or sides): half of
             # the 2D field of the other's bound vortex moves from the other's load to the panel's own (with the sign of
@@ -3975,7 +3975,7 @@ class _Wake:
                 totals = {m: sum(w for (i, j), w in pairs_here_all if m in (i, j)) for m in members}
                 side_of = {}
                 for m in members:
-                    if are_known_to_be_equal(totals[m], 0.0) or wings[m].symmetric:
+                    if _are_known_to_be_equal(totals[m], 0.0) or wings[m].symmetric:
                         continue
                     y = np.mean(strips_list[m]["aerodynamic_center"][:, 1])
                     scale = 1e-6 * np.sum(strips_list[m]["span"])
@@ -4014,7 +4014,7 @@ class _Wake:
                     if wings[i].symmetric:
                         field = mirrored
                     else:
-                        field = 1.0 if are_known_to_be_equal(totals[i], 0.0) else 1 + totals[i] * (mirrored - 1)
+                        field = 1.0 if _are_known_to_be_equal(totals[i], 0.0) else 1 + totals[i] * (mirrored - 1)
                     v = c * (n_y * field * mean_y + n_z * mean_z)  # Strip-theory loads of that angle
                     P_a = (columns_of == a) * width * (normal[:, 1] * panel_side * mean_y + normal[:, 2] * mean_z)
                     ratio = np.sum(P_a * (G @ v)) / np.sum(P_a * (G_alone @ v))
@@ -4080,11 +4080,11 @@ class _Wake:
                     value = 1.0
                     for b, j in enumerate(members):
                         inside = 1 - outside[i] * outside[j]  # Of the junction, at the end of either
-                        if a != b and not (are_known_to_be_equal(inside, 0.0) or are_known_to_be_equal(junction[i][j], 0.0)):
+                        if a != b and not (_are_known_to_be_equal(inside, 0.0) or _are_known_to_be_equal(junction[i][j], 0.0)):
                             value = value * (1 - inside * shares[a][b] * junction[i][j])
                     kept.append(value)
                 for a, i in enumerate(members):
-                    if not are_known_to_be_equal(kept[a], 1.0):
+                    if not _are_known_to_be_equal(kept[a], 1.0):
                         F_ratios[i] = tuple(1 + kept[a] * (r - 1) for r in F_ratios[i])
                 strip_offsets = onp.cumsum([0] + [len(strips_list[i]["side"]) for i in members])
                 for a, i in enumerate(members):
@@ -4094,8 +4094,8 @@ class _Wake:
                         # half's by its weight there). (The other half took none of it: a fin standing on one half had
                         # 2.4% less CL and 31% less Cm than on the same tail drawn as one symmetric Wing, referee33 M2)
                         on = [(i, None)] + [(q, w) for (x, y), w in half_pairs.items() for q in [y if x == i else x] if i in (x, y) and q in members and panels[x].bridge_row is None and panels[y].bridge_row is None]
-                        on = [(h, tee[j][h] if w is None else w * tee[j][h]) for h, w in on if not are_known_to_be_equal(tee[j][h], 0.0)]
-                        if a == b or are_known_to_be_equal(shares[a][b], 0.0) or not on:
+                        on = [(h, tee[j][h] if w is None else w * tee[j][h]) for h, w in on if not _are_known_to_be_equal(tee[j][h], 0.0)]
+                        if a == b or _are_known_to_be_equal(shares[a][b], 0.0) or not on:
                             continue
                         directions = [_direction_at_ends(panels[h], vertex_directions[h], panels[j], tee_ends[j][h]) for h, _ in on]  # i's, at j's ends
                         (t_y, t_z), tee_ji = directions[0], on[0][1]

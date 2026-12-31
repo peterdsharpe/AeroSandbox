@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _Default, _runs_on_batches, find_in
+from aerosandbox.common import _Default, _runs_on_batches, _find_in
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox.numpy._dispatch import jacobian_of, scan
@@ -805,8 +805,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
         vortex_strengths = self._initial_vortex_strengths
         # The airfoils can contain variables or tensors, too
-        is_symbolic = bool(find_in(self, lambda x: np.is_symbolic(x) or None))
-        has_tensors = not is_symbolic and find_in(self, np.library_of) is not None
+        is_symbolic = bool(_find_in(self, lambda x: np.is_symbolic(x) or None))
+        has_tensors = not is_symbolic and _find_in(self, np.library_of) is not None
         if self.section_model is not None and not (is_symbolic or has_tensors or self._section_model_gives_numbers):
             # The arrays that the model holds, such as unknowns of an `Opti`, show only in its results: here at the
             # sections' angles in the freestream

@@ -37,7 +37,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import _Results, _user_stacklevel, get_numbers
+from aerosandbox.common import _Results, _user_stacklevel, _get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.parts import _source
@@ -359,7 +359,7 @@ def _get_numbers_of_field(
     """Return a velocity field (`added_velocity`) that gives the numbers of the arrays that `field` gives."""
     if field is None:
         return None
-    return lambda points: get_numbers(field(points))
+    return lambda points: _get_numbers(field(points))
 
 
 class _Loads(_Results):
@@ -437,8 +437,8 @@ class _SpanwiseLoads:
     added_velocity: Callable[[np.ndarray], np.ndarray] | None = None
 
     def _get_numbers(self):
-        """`get_numbers()` of the analysis, whose `added_velocity` gives numbers, too: a solver works with these."""
-        numbers = get_numbers(self)
+        """`_get_numbers()` of the analysis, whose `added_velocity` gives numbers, too: a solver works with these."""
+        numbers = _get_numbers(self)
         numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
         return numbers
 
@@ -1515,7 +1515,7 @@ class _SpanwiseLoads:
         )
 
         if not np.is_symbolic([CLs, section_CLs]):
-            CLs_now, section_CLs_now, Re_now = get_numbers((CLs, section_CLs, Re))
+            CLs_now, section_CLs_now, Re_now = _get_numbers((CLs, section_CLs, Re))
             worst = np.argmax(np.abs(CLs_now - section_CLs_now))
             CL, section_CL = CLs_now.flat[worst], section_CLs_now.flat[worst]
             if np.abs(CL - section_CL) > 0.2:

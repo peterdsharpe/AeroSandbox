@@ -1,5 +1,5 @@
 from aerosandbox._renamed import renamed_arguments
-from aerosandbox.common import ExplicitAnalysis, _Results, refuse_derivatives
+from aerosandbox.common import ExplicitAnalysis, _Results, _refuse_derivatives
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteArrayLike, ConcreteArray
 import subprocess
@@ -642,7 +642,7 @@ class XFoil(ExplicitAnalysis):
             The keys are the columns that XFoil reports, with "alpha_deg" for its "alpha". "Chinge" is there unless `hinge_point_x` is
             None; "Xcpmin", "Top_Itr" and "Bot_Itr" depend on the version of XFoil.
         """
-        refuse_derivatives("XFoil", self, alpha_deg)
+        _refuse_derivatives("XFoil", self, alpha_deg)
         alphas = np.reshape(np.array(alpha_deg), -1)
 
         commands = []
@@ -729,7 +729,7 @@ class XFoil(ExplicitAnalysis):
             The keys are the columns that XFoil reports, with "alpha_deg" for its "alpha". "Chinge" is there unless `hinge_point_x` is
             None; "Xcpmin", "Top_Itr" and "Bot_Itr" depend on the version of XFoil.
         """
-        refuse_derivatives("XFoil", self, cl)
+        _refuse_derivatives("XFoil", self, cl)
         cls = np.reshape(np.array(cl), -1)
 
         commands = []

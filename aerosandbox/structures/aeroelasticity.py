@@ -16,8 +16,8 @@ from aerosandbox.common import (
     _Default,
     _runs_on_batches,
     _solve_later,
-    find_in,
-    get_numbers,
+    _find_in,
+    _get_numbers,
     _Results,
 )
 from aerosandbox.geometry import Airplane, Wing
@@ -811,7 +811,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             self.opti.subject_to(
                 (self._compute_rotations(beam, shape, moments) - rotations) * beam.n == 0
             )
-        elif (library := find_in(self, np.library_of)) in ("torch", "jax", "dual"):
+        elif (library := _find_in(self, np.library_of)) in ("torch", "jax", "dual"):
             # Solve with numbers, and then differentiate the equations, with their exact Jacobian
             def solve(numbers):
                 numbers_beam = numbers._make_beam()
@@ -821,12 +821,12 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 )
                 return root, jacobian
 
-            if library == "jax" and find_in(self, lambda x: np.is_symbolic(x) or None):
+            if library == "jax" and _find_in(self, lambda x: np.is_symbolic(x) or None):
                 # In `jax.jit()`: NaN without a solution
                 n = beam.n * len(beam.flexibilities)
                 root, jacobian = _solve_later(self, solve, ((n,), (n, n)))
             else:
-                root, jacobian = solve(get_numbers(self))
+                root, jacobian = solve(_get_numbers(self))
             rotations = np.differentiate_root(
                 lambda r: self._compute_residuals(beam, r), root, jacobian
             )

@@ -4,8 +4,8 @@ from aerosandbox import ImplicitAnalysis, Opti
 from aerosandbox.common import (
     _Default,
     _runs_on_batches,
-    find_in,
-    get_numbers,
+    _find_in,
+    _get_numbers,
     _map_arrays,
 )
 from aerosandbox.optimization.opti import _get_opti
@@ -502,7 +502,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             results = self._run_by_numbers()
             if results is not None:
                 return results
-            opti = find_in(freestream_velocities, _get_opti)
+            opti = _find_in(freestream_velocities, _get_opti)
             if (
                 opti is not None
             ):  # Variables of the user's problem in the field: its equations go there
@@ -543,10 +543,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             )
             return alphas, V_perpendicular, aero
 
-        if by_numbers and self.section_model is not None and find_in(self, np.library_of) is None:
+        if by_numbers and self.section_model is not None and _find_in(self, np.library_of) is None:
             # The arrays that the model holds, such as unknowns of an `Opti`, show only in its results: here at the
             # sections' angles in the freestream. Its equations then go into that problem.
-            opti = find_in(_refuse_held_tensors(self, get_sections(freestream_velocities)[2]), _get_opti)
+            opti = _find_in(_refuse_held_tensors(self, get_sections(freestream_velocities)[2]), _get_opti)
             if opti is not None:
                 self.opti, self.opti_provided, self.solve = opti, True, False
 
@@ -872,7 +872,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         strengths = numbers.vortex_strengths
         m = np.size(strengths)
         k = len(
-            find_in(self, lambda x: x.tangent if np.library_of(x) == "dual" else None)
+            _find_in(self, lambda x: x.tangent if np.library_of(x) == "dual" else None)
         )
 
         def add_directions(
@@ -917,10 +917,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     def _run_by_numbers(self) -> dict[str, Any] | None:
         """`run()` for numbers with derivatives and for tensors whose values are known (not in `jax.jit()`), which solve with
         numbers; None otherwise."""
-        library = find_in(self, np.library_of)
+        library = _find_in(self, np.library_of)
         if library == "dual":
             return self._run_on_numbers_with_derivatives()
-        if library in ("torch", "jax") and not find_in(
+        if library in ("torch", "jax") and not _find_in(
             self, lambda x: np.is_symbolic(x) or None
         ):
             return self._run_on_tensors()
@@ -986,7 +986,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             return self._initial_vortex_strengths
         inputs = (self.airplane, self.op_point, self.n_crit, self.xtr_upper, self.xtr_lower)
         added_velocity = _get_numbers_of_field(self.added_velocity)
-        at_start = get_numbers  # Of what the `section_model` gives
+        at_start = _get_numbers  # Of what the `section_model` gives
         has_numbers = self.solve and not np.is_symbolic([self.areas, self.freestream_velocities])
         if self.opti_provided:  # Where the solver starts
             start = self.opti.initial()
@@ -996,12 +996,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 pass
             if self.added_velocity is not None:
                 field = self.added_velocity
-                added_velocity = lambda points: get_numbers(start(field(points)))  # noqa: E731
-            at_start = lambda aero: get_numbers(start(aero))  # noqa: E731
+                added_velocity = lambda points: _get_numbers(start(field(points)))  # noqa: E731
+            at_start = lambda aero: _get_numbers(start(aero))  # noqa: E731
         model = self.section_model
         section_model = None if model is None else lambda airfoil, **inputs: at_start(model(airfoil, **inputs))
         if has_numbers:
-            airplane, op_point, n_crit, xtr_upper, xtr_lower = get_numbers(inputs)
+            airplane, op_point, n_crit, xtr_upper, xtr_lower = _get_numbers(inputs)
             lifting_line = LiftingLine(
                 airplane=airplane,
                 op_point=op_point,

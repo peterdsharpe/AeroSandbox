@@ -2,9 +2,9 @@ from aerosandbox.common import (
     _Results,
     _solve_later,
     ImplicitAnalysis,
-    are_known_to_be_equal,
-    find_in,
-    get_numbers,
+    _are_known_to_be_equal,
+    _find_in,
+    _get_numbers,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
 from aerosandbox.numpy.typing import Scalar, Vectorizable
@@ -263,7 +263,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             *[value for xsec in xsecs for value in xsec.airfoil.__dict__.values()],
         ]
         is_symbolic = np.is_symbolic(inputs)
-        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `get_numbers()`
+        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `_get_numbers()`
         has_unknowns = np.library_of(inputs) == "unsolved"
         if has_unknowns and not self.opti_provided:
             raise ValueError(
@@ -341,7 +341,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         airfoils = []  # Pairs of an airfoil and its share at each station
         for i, xsec in enumerate(xsecs):
             for j, (airfoil, share) in enumerate(airfoils):
-                if are_known_to_be_equal(xsec.airfoil, airfoil):
+                if _are_known_to_be_equal(xsec.airfoil, airfoil):
                     airfoils[j] = (airfoil, share + interpolate[:, i])
                     break
             else:
@@ -486,7 +486,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             def get_residual(phi):
                 return get_flow(phi)["cross_product"]
 
-            library = find_in(self, np.library_of)
+            library = _find_in(self, np.library_of)
             # Traced by `jax.jit()` or `jax.vmap()`
             is_traced = library == "jax" and is_symbolic
             if library is None:
@@ -499,7 +499,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 if is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
                     (root,) = _solve_later(self, solve, ((n_stations, n_points),))
                 else:
-                    (root,) = solve(get_numbers(self))
+                    (root,) = solve(_get_numbers(self))
                 phi = np.differentiate_root(get_residual, root)
             flow = get_flow(phi)
             if not is_traced and np.any(flow["dot_product"] < 0):

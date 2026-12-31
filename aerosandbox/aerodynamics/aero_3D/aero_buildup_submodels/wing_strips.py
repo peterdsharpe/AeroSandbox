@@ -29,7 +29,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _get_airfoil_between,
     _has_own_aerodynamics,
 )
-from aerosandbox.common import are_known_to_be_equal
+from aerosandbox.common import _are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry._common import nonzero, square_root, stack_attribute
 from aerosandbox.numpy._dispatch import hold
@@ -196,10 +196,10 @@ class WingStrips:
                 others = self.control_surfaces[j]
                 if (
                     wing == wing_of_strip[j]
-                    and are_known_to_be_equal(airfoil, airfoils[j])
+                    and _are_known_to_be_equal(airfoil, airfoils[j])
                     and len(surfaces) == len(others)
                     and all(
-                        are_known_to_be_equal(getattr(a, key), getattr(b, key))
+                        _are_known_to_be_equal(getattr(a, key), getattr(b, key))
                         for a, b in zip(surfaces, others)
                         for key in ("deflection_deg", "hinge_point", "trailing_edge")
                     )
@@ -236,7 +236,7 @@ class WingStrips:
                     (
                         group
                         for group, j in enumerate(slope_representatives)
-                        if wing == wing_of_strip[j] and are_known_to_be_equal(airfoil, airfoils[j])
+                        if wing == wing_of_strip[j] and _are_known_to_be_equal(airfoil, airfoils[j])
                     ),
                     len(slope_representatives),
                 )
@@ -515,7 +515,7 @@ class WingStrips:
                 _touching(*ends_of[i][end_i], panels[j], at_its_ends=which[end_j]),
                 _touching(*ends_of[j][end_j], panels[i], at_its_ends=which[end_i]),
             ]
-            values = [v for v in values if not are_known_to_be_equal(v, 0.0)]
+            values = [v for v in values if not _are_known_to_be_equal(v, 0.0)]
             if not values:
                 return 0.0
             return 1 - (1 - values[0]) * (1 - values[-1]) if len(values) > 1 else values[0]
@@ -750,11 +750,11 @@ class WingStrips:
         self.slope_chord = self.slope_chord + np.concatenate([np.reshape(mixed["MAC"][int(m)] + 0.0 * self.slope_chord[0], (1,)) for m in wing_of_rep])
         self.aerodynamic_center = self.aerodynamic_center + tall(of_strips(mixed["neutral_point_deviation"])) * self.xg
         for i in range(n):  # The wake takes the strips' points from these
-            if not are_known_to_be_equal(total[i], 0.0):
+            if not _are_known_to_be_equal(total[i], 0.0):
                 strips[i]["aerodynamic_center"] = strips[i]["aerodynamic_center"] + mixed["neutral_point_deviation"][i] * strips[i]["xg"]
         self.oswalds_efficiencies = [e + d for e, d in zip(self.oswalds_efficiencies, mixed["oswalds_efficiency"])]
         for i in range(n):  # The wake's 3D factors at Mach 0 (`AirplaneWake`, of wings that fold) take the pair's too
-            if not are_known_to_be_equal(total[i], 0.0):
+            if not _are_known_to_be_equal(total[i], 0.0):
                 wing_properties[i] = {**wing_properties[i], **{key: wing_properties[i][key] + mixed[key][i] for key in ("AR_equal", "AR_opposite", "sweep_deg")}}
         self.spans_effective = [e + d for e, d in zip(self.spans_effective, mixed["span_effective"])]
         # Of each wing: how much it counts as a wing of its own, where the components' spans are compared (the
@@ -762,7 +762,7 @@ class WingStrips:
         self.counts = [1 - t for t in count_loss]
         # The panels of each half are spaced as a symmetric wing's side (dense at the tip only)
         halves = [
-            (ends[i][0], ends[i][1], bridges[i]) if one_sided[i] and not all(are_known_to_be_equal(e, 0.0) for e in ends[i]) else None
+            (ends[i][0], ends[i][1], bridges[i]) if one_sided[i] and not all(_are_known_to_be_equal(e, 0.0) for e in ends[i]) else None
             for i in range(n)
         ]
         return halves, lambda: self._pair_wake(n, sizes), pair_weight, (chains, chained, entries)

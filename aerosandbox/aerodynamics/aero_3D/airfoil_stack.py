@@ -6,7 +6,7 @@ from itertools import pairwise
 from typing import Any
 
 import aerosandbox.numpy as np
-from aerosandbox.common import are_known_to_be_equal
+from aerosandbox.common import _are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, WingXSec
 from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
 
@@ -89,7 +89,7 @@ def _get_airfoil_between(
     parameters, which NeuralFoil takes. So, numbers and optimization variables give the same results.
     """
     a, b = xsec_a.airfoil, xsec_b.airfoil
-    if are_known_to_be_equal(a, b):
+    if _are_known_to_be_equal(a, b):
         return a
     weight_a = (1 - span_fraction) * xsec_a.chord
     weight_b = span_fraction * xsec_b.chord

@@ -90,9 +90,9 @@ def numbers_only(x: Any, what: str, batch_shape: tuple = ()) -> None:
     batch_shape : tuple
         The shape of the batch, () for one airplane.
     """
-    from aerosandbox.common import find_in
+    from aerosandbox.common import _find_in
 
-    library = find_in(x, np.library_of)
+    library = _find_in(x, np.library_of)
     if library is None and not batch_shape:
         return
     found = {

@@ -11,7 +11,7 @@ from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
 )
-from aerosandbox.common import ExplicitAnalysis, _Default, _Results, refuse_derivatives
+from aerosandbox.common import ExplicitAnalysis, _Default, _Results, _refuse_derivatives
 from aerosandbox.geometry import Airplane, ControlSurface, Fuselage, Wing, WingXSec
 from aerosandbox.performance import OperatingPoint
 
@@ -285,7 +285,7 @@ class AVL(ExplicitAnalysis):
             AVL's own results in other axes are "CX", "CY_b" and "CZ" (forces in body axes), and
             "Cl'" and "Cn'" (moments in stability axes).
         """
-        refuse_derivatives("AVL", self)
+        _refuse_derivatives("AVL", self)
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
 

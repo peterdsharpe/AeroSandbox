@@ -35,12 +35,6 @@ NOT_SHOWN = {
     "numpy.integrate_discrete",  # `np.integrate_discrete_intervals()`, which is in `aerosandbox.numpy` itself
     # Copies of names that are in the reference
     "numpy.calculus.asarray",  # NumPy's
-    # Unfinished, deprecated, or for maintainers
-    "common.are_known_to_be_equal",
-    "common.find_in",
-    "common.get_numbers",
-    "common.map_tensors",
-    "common.refuse_derivatives",
     # The page of the module names its units: see `test_units()`
     "tools.units",
 }

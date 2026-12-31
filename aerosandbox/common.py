@@ -84,7 +84,7 @@ class _Results(dict):
         raise KeyError(key)
 
 
-def map_tensors(f: Callable, x):
+def _map_tensors(f: Callable, x):
     """Return a copy of a data structure where `f` was applied to the arrays of PyTorch and JAX."""
     return _map_arrays(f, x, ("torch", "jax"))
 
@@ -103,7 +103,7 @@ def _map_arrays(f: Callable, x, libraries: tuple):
     return f(x) if np.library_of(x) in libraries else x
 
 
-def get_numbers(x):
+def _get_numbers(x):
     """
     Return a copy of a data structure with numbers, in double precision, in place of the arrays of PyTorch and JAX, and of
     numbers with derivatives (see `aerosandbox.numpy._dual`).
@@ -124,7 +124,7 @@ def get_numbers(x):
 
 def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
     """
-    Return `solve(get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
+    Return `solve(_get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
     `jax.vmap()` traces now: JAX calls `solve` with the numbers when the traced function runs. A solve that raises a
     ValueError or a RuntimeError, as for inputs that are not finite, gives NaN, since an error can't be raised there.
     """
@@ -133,7 +133,7 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
 
     def solve_with_numbers(*values):
         values = iter(values)
-        numbers = get_numbers(_map_arrays(lambda _: next(values), x, ("jax",)))
+        numbers = _get_numbers(_map_arrays(lambda _: next(values), x, ("jax",)))
         try:
             return solve(numbers)
         except (ValueError, RuntimeError):
@@ -142,7 +142,7 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
     return call_later(solve_with_numbers, shapes, arrays)
 
 
-def find_in(x, f: Callable):
+def _find_in(x, f: Callable):
     """Return the first result of `f` for something in a data structure that is not None, if any."""
     if isinstance(x, AeroSandboxObject):
         x = x.__dict__
@@ -152,10 +152,10 @@ def find_in(x, f: Callable):
         x = x.values()
     elif not isinstance(x, (list, tuple)):
         return f(x)
-    return next((found for i in x if (found := find_in(i, f)) is not None), None)
+    return next((found for i in x if (found := _find_in(i, f)) is not None), None)
 
 
-def refuse_derivatives(program: str, *inputs) -> None:
+def _refuse_derivatives(program: str, *inputs) -> None:
     """Raise an error if somebody can ask for derivatives by an input of another program, which cannot compute any."""
 
     def get_reason(x):
@@ -165,7 +165,7 @@ def refuse_derivatives(program: str, *inputs) -> None:
                 "as `np.get_value(x)`. (It cannot run in `jax.jit()`.)"
             )
 
-    reason = find_in(inputs, get_reason)
+    reason = _find_in(inputs, get_reason)
     if reason:
         raise NotImplementedError(reason)
 
@@ -173,7 +173,7 @@ def refuse_derivatives(program: str, *inputs) -> None:
 _NUMBERS = (float, int, bool, np.float64)  # Plain numbers: no unknown, no array
 
 
-def are_known_to_be_equal(a, b) -> bool:
+def _are_known_to_be_equal(a, b) -> bool:
     """
     Return whether two objects are the same or have equal values, so that one can stand for both.
 
@@ -201,7 +201,7 @@ def _stack(trees: list):
             k: v
             if np.ndim(v) == 0
             and not isinstance(v, (list, tuple, dict))
-            and all(are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
+            and all(_are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
             else _stack([vars(tree)[k] for tree in trees])
             for k, v in vars(first).items()
         }
@@ -1583,7 +1583,7 @@ class ImplicitAnalysis(AeroSandboxObject):
         @functools.wraps(init_method)
         def init_wrapped(self, *args, opti=None, **kwargs):
             if opti is None:
-                opti = find_in([args, kwargs], _get_opti)
+                opti = _find_in([args, kwargs], _get_opti)
             if opti is None:
                 self.opti = Opti()
                 self.opti_provided = False

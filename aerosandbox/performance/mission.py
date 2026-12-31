@@ -3,7 +3,7 @@ from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere import Atmosphere
-from aerosandbox.common import AeroSandboxObject, map_tensors
+from aerosandbox.common import AeroSandboxObject, _map_tensors
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance.operating_point import OperatingPoint
 
@@ -165,7 +165,7 @@ class Mission(AeroSandboxObject):
             )
 
     def _add_segment(self, segment: dict[str, Any]) -> None:
-        self.segments.append(map_tensors(np.adopt, segment))
+        self.segments.append(_map_tensors(np.adopt, segment))
 
     def climb(
         self,

@@ -22,7 +22,7 @@ from scipy.interpolate import BPoly
 from scipy.spatial.transform import Rotation
 
 import aerosandbox.numpy as np
-from aerosandbox.common import get_numbers, refuse_derivatives
+from aerosandbox.common import _get_numbers, _refuse_derivatives
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.geometry.fuselage import (
@@ -766,8 +766,8 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
     """
     Write an OpenVSP `.vsp3` file. See `asb.Airplane.export_OpenVSP()`.
     """
-    refuse_derivatives("OpenVSP", airplane)
-    airplane = get_numbers(airplane)
+    _refuse_derivatives("OpenVSP", airplane)
+    airplane = _get_numbers(airplane)
     notes, writer = _LostByPart(), _Writer()
     flat_ends = dict(CapUMinOption=1, CapUMaxOption=1)
 

@@ -10,7 +10,7 @@ from typing import Any
 import numpy as onp
 
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
-from aerosandbox.common import ExplicitAnalysis, are_known_to_be_equal
+from aerosandbox.common import ExplicitAnalysis, _are_known_to_be_equal
 from aerosandbox.library.aeroacoustics import (
     _airfoil_self_noise,
     _blended_sin_phi_squared,
@@ -728,7 +728,7 @@ class RotorNoise(ExplicitAnalysis):
         airfoils = []  # Pairs of an airfoil and its share at each station
         for i, xsec in enumerate(propeller.xsecs):
             for j, (airfoil, share) in enumerate(airfoils):
-                if are_known_to_be_equal(xsec.airfoil, airfoil):
+                if _are_known_to_be_equal(xsec.airfoil, airfoil):
                     airfoils[j] = (airfoil, share + interpolate[:, i])
                     break
             else:

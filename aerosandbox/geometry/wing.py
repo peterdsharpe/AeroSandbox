@@ -1,6 +1,6 @@
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
-    are_known_to_be_equal,
+    _are_known_to_be_equal,
     AeroSandboxObject,
     _Default,
     _to_tree,
@@ -1261,7 +1261,7 @@ class Wing(AeroSandboxObject):
                     [xyz_le, chords * cosines, chords * sines, chords, 0 * chords + x_axis, 0 * chords + self._span_sign()],
                     axis=1,
                 ),
-                shared=all(are_known_to_be_equal(airfoils[0], a) for a in airfoils[1:]),
+                shared=all(_are_known_to_be_equal(airfoils[0], a) for a in airfoils[1:]),
             )
             if not curve.shared and not all(isinstance(a, KulfanAirfoil) for a in airfoils):
                 raise NotImplementedError(
@@ -2146,7 +2146,7 @@ class Wing(AeroSandboxObject):
 
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             has_span = self._section_has_span(i)
-            has_one_airfoil = are_known_to_be_equal(xsec_a.airfoil, xsec_b.airfoil)
+            has_one_airfoil = _are_known_to_be_equal(xsec_a.airfoil, xsec_b.airfoil)
 
             for s in span_fractions_along_section:
                 if s == 0:
@@ -3825,7 +3825,7 @@ def _get_airfoil_of_loft(
     so each of the two counts in proportion to its chord.
     """
     airfoil_a, airfoil_b = xsec_a.airfoil, xsec_b.airfoil
-    if are_known_to_be_equal(airfoil_a, airfoil_b):
+    if _are_known_to_be_equal(airfoil_a, airfoil_b):
         return airfoil_a
 
     weight_a = (1 - span_fraction) * xsec_a.chord
@@ -3846,7 +3846,7 @@ def _get_airfoil_of_curve(
     """
     order = [index, index + 1] + [j for j in weights if j not in (index, index + 1)]
     airfoils = [xsecs[j].airfoil for j in order]
-    if all(are_known_to_be_equal(airfoils[0], airfoil) for airfoil in airfoils[1:]):
+    if all(_are_known_to_be_equal(airfoils[0], airfoil) for airfoil in airfoils[1:]):
         return airfoils[0]
     same_points = _have_the_same_points(airfoils)
     blend, total = airfoils[0], weights[index] * xsecs[index].chord
