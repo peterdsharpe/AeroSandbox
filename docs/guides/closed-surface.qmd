@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 A CFD mesher, a 3D printer, and a neural surrogate model all want the same thing: the outside of the airplane as one closed surface of triangles, without the parts of the wings that are inside the fuselage. `Airplane.closed_surface()` makes it. Each point of the surface is a formula of the airplane's dimensions, so if these are PyTorch tensors, JAX arrays, or unknowns of an `asb.Opti`, you also get the derivatives of the points, at the seams between the parts, too.
 
-It needs the package `manifold3d`, which `pip install "aerosandbox[full]"` installs.
+It needs the package `manifold3d`, which `pip install "aerosandbox[full]"` installs. `ClosedSurface` is experimental: its names, arguments and results may change in any 5.x release.
 
 ## The surface
 
