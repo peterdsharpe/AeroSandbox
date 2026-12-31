@@ -430,7 +430,7 @@ if __name__ == "__main__":
         type="one-wire",
     )
     plt.plot(nr, m)
-    plt.ylim([15, 20])
+    plt.ylim((15, 20))
     plt.grid(True)
     plt.xlabel("Number of ribs")
     plt.ylabel("Wing mass [kg]")

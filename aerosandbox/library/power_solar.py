@@ -929,7 +929,7 @@ if __name__ == "__main__":
     # plt.switch_backend('WebAgg')
 
     base_color = p.palettes["categorical"][0]
-    quality_colors = {
+    quality_colors: dict[_AirQuality, tuple[float, float, float]] = {
         "clean": p.adjust_lightness(base_color, amount=1.2),
         "typical": p.adjust_lightness(base_color, amount=0.7),
         "polluted": p.adjust_lightness(base_color, amount=0.2),
@@ -1019,6 +1019,7 @@ z [deg],AM [-],Solar Flux Lower Bound [W/m^2],Solar Flux Upper Bound [W/m^2]
         **base_kwargs,
         panel_tilt_angle_deg=90 - solar_elevation_angle_deg(**base_kwargs),
         panel_azimuth_angle_deg=solar_azimuth_angle_deg(**base_kwargs),
+        air_quality="typical",
     )
     elevations = solar_elevation_angle_deg(**base_kwargs)
 

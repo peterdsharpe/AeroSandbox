@@ -1,8 +1,11 @@
 import aerosandbox.numpy as np
 from aerosandbox.performance import OperatingPoint
+from aerosandbox.numpy.typing import Vectorizable
 
 
-def overall_pressure_ratio_turboshaft_technology_limit(mass_turboshaft: float) -> float:
+def overall_pressure_ratio_turboshaft_technology_limit(
+    mass_turboshaft: Vectorizable,
+) -> Vectorizable:
     """
     Estimate the maximum-practically-achievable overall pressure ratio (OPR) of a turboshaft
     engine, as a function of its mass. A regression to historical data.
@@ -15,12 +18,12 @@ def overall_pressure_ratio_turboshaft_technology_limit(mass_turboshaft: float) -
 
     Parameters
     ----------
-    mass_turboshaft : float
+    mass_turboshaft : Vectorizable
         The mass of the turboshaft engine [kg].
 
     Returns
     -------
-    float
+    Vectorizable
         The maximum-practically-achievable overall pressure ratio (OPR) of the turboshaft
         engine [-].
     """
@@ -37,9 +40,9 @@ def overall_pressure_ratio_turboshaft_technology_limit(mass_turboshaft: float) -
 
 
 def power_turboshaft(
-    mass_turboshaft: float,
-    overall_pressure_ratio: float | None = None,
-) -> float:
+    mass_turboshaft: Vectorizable,
+    overall_pressure_ratio: Vectorizable | None = None,
+) -> Vectorizable:
     """
     Estimate the maximum rated power of a turboshaft engine, given its mass. A regression to
     historical data.
@@ -51,15 +54,15 @@ def power_turboshaft(
 
     Parameters
     ----------
-    mass_turboshaft : float
+    mass_turboshaft : Vectorizable
         The mass of the turboshaft engine [kg].
-    overall_pressure_ratio : float | None
+    overall_pressure_ratio : Vectorizable | None
         The overall pressure ratio of the turboshaft engine [-]. If unspecified, a sensible
         default based on the technology envelope (with a 0.7x knockdown) will be used.
 
     Returns
     -------
-    float
+    Vectorizable
         The maximum (rated takeoff) power of the turboshaft engine [W].
     """
     if overall_pressure_ratio is None:
@@ -80,10 +83,10 @@ def power_turboshaft(
 
 
 def thermal_efficiency_turboshaft(
-    mass_turboshaft: float,
-    overall_pressure_ratio: float | None = None,
-    throttle_setting: float = 1,
-) -> float:
+    mass_turboshaft: Vectorizable,
+    overall_pressure_ratio: Vectorizable | None = None,
+    throttle_setting: Vectorizable = 1,
+) -> Vectorizable:
     """
     Estimate the thermal efficiency of a turboshaft engine. A regression to historical data.
 
@@ -99,17 +102,17 @@ def thermal_efficiency_turboshaft(
 
     Parameters
     ----------
-    mass_turboshaft : float
+    mass_turboshaft : Vectorizable
         The mass of the turboshaft engine [kg].
-    overall_pressure_ratio : float | None
+    overall_pressure_ratio : Vectorizable | None
         The overall pressure ratio of the turboshaft engine [-]. If unspecified, a sensible
         default based on the technology envelope (with a 0.7x knockdown) will be used.
-    throttle_setting : float
+    throttle_setting : Vectorizable
         The throttle setting of the turboshaft engine [-]. 1 is full throttle, 0 is no throttle.
 
     Returns
     -------
-    float
+    Vectorizable
         The thermal efficiency of the turboshaft engine [-].
     """
     if overall_pressure_ratio is None:
@@ -274,6 +277,7 @@ def turboshaft_performance(
 
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import PercentFormatter
     import aerosandbox.tools.pretty_plots as p
 
     fig, ax = plt.subplots()
@@ -283,7 +287,7 @@ if __name__ == "__main__":
         thermal_efficiency_turboshaft(1000, throttle_setting=x)
         / thermal_efficiency_turboshaft(1000),
     )
-    ax.xaxis.set_major_formatter(p.mpl.ticker.PercentFormatter(1))
+    ax.xaxis.set_major_formatter(PercentFormatter(1))
     plt.xlim(0, 1)
     plt.ylim(0, 1)
     p.set_ticks(0.1, 0.05, 0.1, 0.05)
@@ -315,7 +319,7 @@ if __name__ == "__main__":
         cmap="turbo_r",
     )
 
-    cbar.ax.yaxis.set_major_formatter(p.mpl.ticker.PercentFormatter(1, decimals=0))
+    cbar.ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
 
     p.set_ticks(None, None, 5, 1)
 

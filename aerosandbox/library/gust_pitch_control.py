@@ -135,7 +135,7 @@ if __name__ == "__main__":
         ls="--",
     )
 
-    ax2.set_ylim([-40, 40])
+    ax2.set_ylim((-40, 40))
     ax1.legend(loc="lower left")
     ax2.legend(loc="lower right")
     ax1.set_xlabel("Reduced time")

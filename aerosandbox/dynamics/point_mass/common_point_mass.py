@@ -137,7 +137,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         if new_state is None:
             new_state = {}
 
-        if not hasattr(new_state, "keys"):
+        if isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys"):
             # Assume it's an iterable that has been sorted, and pack it into a dict-like.
             new_state = self.pack_state(new_state)
 
@@ -368,7 +368,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             `aerosandbox.Opti.constraint_declaration()`.
         """
         if which == "all":
-            which = self.state.keys()
+            which = list(self.state)
 
         state_derivatives = self.state_derivatives()
 
@@ -553,10 +553,12 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     return np.interp(t, time, value)
                 return np.sum(weights * np.asarray(value)[indices[k]], axis=-1)
 
-            dyn = self.__class__(
+            # The arguments of the constructor of the subclass, which differ by subclass
+            arguments: dict[str, Any] = {
                 **self.pack_state(y),
                 **{name: interpolate(v) for name, v in inputs.items()},
-            )
+            }
+            dyn = self.__class__(**arguments)
             for name, v in angular_momenta.items():
                 setattr(dyn, name, interpolate(v))
             add_forces(dyn, **{name: interpolate(v) for name, v in controls.items()})
@@ -797,33 +799,34 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                 import pyvista as pv
             import aerosandbox.tools.pretty_plots as p
 
+            mesh: pv.DataSet | pv.MultiBlock
             if vehicle_model is None:
                 from aerosandbox import _asb_root
 
                 default_vehicle_stl = (
                     _asb_root / "dynamics/visualization/default_assets/talon.stl"
                 )
-                vehicle_model = pv.read(str(default_vehicle_stl))
+                mesh = pv.read(str(default_vehicle_stl))
             elif isinstance(vehicle_model, pv.PolyData):
-                pass
+                mesh = vehicle_model
             elif isinstance(vehicle_model, Airplane):
-                vehicle_model: pv.PolyData = vehicle_model.draw(
-                    backend="pyvista", show=False
-                )
-                vehicle_model.rotate_y(
+                mesh = vehicle_model.draw(backend="pyvista", show=False)
+                mesh.rotate_y(
                     180, inplace=True
                 )  # Rotate from geometry axes to body axes.
             elif isinstance(
                 vehicle_model, str
             ):  # Interpret the string as a filepath to a .stl or similar
                 try:
-                    vehicle_model = pv.read(filename=vehicle_model)
+                    mesh = pv.read(filename=vehicle_model)
                 except Exception:
                     raise ValueError("Could not parse `vehicle_model`!")
             else:
                 raise TypeError(
                     "`vehicle_model` should be an Airplane or PolyData object, or a str filepath to a mesh file."
                 )
+            if not isinstance(mesh, pv.DataSet):  # Such as a file with several meshes
+                raise ValueError("`vehicle_model` must be a single mesh.")
 
             x_e = np.array(self.x_e)
             y_e = np.array(self.y_e)
@@ -835,7 +838,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             if np.length(z_e) == 1:
                 z_e = z_e * np.ones(len(self))
 
-            vehicle_bounds = np.array(vehicle_model.bounds).reshape((3, 2))
+            vehicle_bounds = np.array(mesh.bounds).reshape((3, 2))
 
             # trajectory_size = np.max(np.diff(trajectory_bounds, axis=1))  # Max dimension
             # vehicle_size = np.max(np.diff(vehicle_bounds, axis=1))  # Max dimension
@@ -927,7 +930,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     to_axes="body",
                 )
 
-                this_vehicle = copy.deepcopy(vehicle_model)
+                this_vehicle = copy.deepcopy(mesh)
                 this_vehicle.translate(
                     [
                         -np.mean(x_cg_b),

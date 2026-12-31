@@ -239,15 +239,16 @@ def calculate_lift_due_to_transverse_gust(
             "Please provide either a Callable or a float for the angle of attack"
         )
 
-    if not callable(angle_of_attack_deg):
+    if isinstance(angle_of_attack_deg, (int, float)) or not callable(angle_of_attack_deg):
 
         def AoA_function(reduced_time):
             return np.deg2rad(angle_of_attack_deg)
 
     else:
+        angle_function_deg: Callable[[float], float] = angle_of_attack_deg
 
         def AoA_function(reduced_time):
-            return np.deg2rad(angle_of_attack_deg(reduced_time))
+            return np.deg2rad(angle_function_deg(reduced_time))
 
     def dK_ds(reduced_time):
         return 0.065 * np.exp(-0.13 * reduced_time) + 0.5 * np.exp(-reduced_time)
@@ -301,15 +302,16 @@ def calculate_lift_due_to_pitching_profile(
     if not (reduced_time >= 0).all():
         raise ValueError("Please use positive time. Negative time not supported")
 
-    if not callable(angle_of_attack_deg):
+    if isinstance(angle_of_attack_deg, (int, float)) or not callable(angle_of_attack_deg):
 
         def AoA_function(reduced_time):
             return np.deg2rad(angle_of_attack_deg)
 
     else:
+        angle_function_deg: Callable[[float], float] = angle_of_attack_deg
 
         def AoA_function(reduced_time):
-            return np.deg2rad(angle_of_attack_deg(reduced_time))
+            return np.deg2rad(angle_function_deg(reduced_time))
 
     def dW_ds(reduced_time):  # The derivative of `wagners_function()`
         return 0.335 * 0.3 * np.exp(-0.3 * reduced_time) + 0.165 * 0.0455 * np.exp(
@@ -714,7 +716,7 @@ if __name__ == "__main__":
     )
     ax2.set_ylabel("Angle of Attack, degrees")
     lns = ln1 + ln2 + ln3
-    labs = [line.get_label() for line in lns]
+    labs = [str(line.get_label()) for line in lns]
     ax2.legend(lns, labs, loc="lower right")
     plt.title("Gust and pitch example profiles")
 
