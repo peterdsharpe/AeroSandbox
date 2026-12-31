@@ -19,6 +19,7 @@ from typing import Any, Literal, NamedTuple, Sequence, TYPE_CHECKING
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Scalar
 from aerosandbox.common import (
     AeroSandboxObject,
     _copy,
@@ -116,25 +117,31 @@ class On(AeroSandboxObject):
     A place on the parent part, to attach a part to (`asb.Frame(on=asb.On(...))`). It is found anew each time the
     airplane is placed, so it follows the parent when that changes.
 
-    On a wing: `span` from its first (0) to its last cross-section (1), by the length of its leading edge across the
-    span; `chord` from the leading (0) to the trailing edge (1); `side`: "chord" (the chord line), "camber" (the mean
-    camber line), "upper" or "lower" (the surfaces). The part's axes there are the wing's: x along the twisted chord, z
-    normal to the wing, y = z × x, along the span.
+    On a wing: `span_fraction` from its first (0) to its last cross-section (1), by the length of its leading edge
+    across the span; `x_over_c` from the leading (0) to the trailing edge (1), as a fraction of the chord; `side`:
+    "chord" (the chord line), "camber" (the mean camber line), "upper" or "lower" (the surfaces). The part's axes there
+    are the wing's: x along the twisted chord, z normal to the wing, y = z × x, along the span.
 
-    `span` and `chord` may be optimization variables or tensors; for a batch, see `Frame`.
+    `span_fraction` and `x_over_c` may be optimization variables or tensors; for a batch, see `Frame`.
     """
 
-    def __init__(self, span: float, chord: float = 0.0, side: Literal["chord", "camber", "upper", "lower"] = "chord"):
+    def __init__(
+        self,
+        span_fraction: Scalar,
+        x_over_c: Scalar = 0.0,
+        *,
+        side: Literal["chord", "camber", "upper", "lower"] = "chord",
+    ):
         if side not in ("chord", "camber", "upper", "lower"):
             raise ValueError(
                 f'`side` must be "chord", "camber", "upper" or "lower", not {side!r}.'
             )
-        self.span = span
-        self.chord = chord
+        self.span_fraction = span_fraction
+        self.x_over_c = x_over_c
         self.side = side
 
     def __repr__(self) -> str:
-        return f"On(span={self.span}, chord={self.chord}, side={self.side!r})"
+        return f"On(span_fraction={self.span_fraction}, x_over_c={self.x_over_c}, side={self.side!r})"
 
 
 class Frame(AeroSandboxObject):
@@ -167,6 +174,7 @@ class Frame(AeroSandboxObject):
     def __init__(
         self,
         xyz=(0.0, 0.0, 0.0),
+        *,
         axis=None,
         angle_deg=0.0,
         about=(0.0, 0.0, 0.0),
@@ -233,6 +241,7 @@ class Group(AeroSandboxObject):
     def __init__(
         self,
         name: str = "Untitled",
+        *,
         frame: Frame | None = None,
         parts: Sequence | None = None,
         symmetric: bool | None = None,
@@ -241,6 +250,8 @@ class Group(AeroSandboxObject):
         self.frame = frame
         self.parts = list(parts or [])
         self.symmetric = symmetric
+
+    symmetric = _Default(lambda self: False, compared_as_given=True)  # Not given (None): as its parent part
 
     def __repr__(self) -> str:
         return f"Group '{self.name}' ({len(self.parts)} parts)"
@@ -350,6 +361,11 @@ def _forget(reference, key) -> None:
         del _sources[key]
 
 
+def _symmetric_as_given(part) -> bool | None:
+    """A part's `symmetric` as given: None (not given) follows its parent, which `wing.symmetric` reads as False."""
+    return vars(part).get("symmetric", getattr(type(part), "symmetric", None))
+
+
 def _place(parts, kind=None, parent=None, pose=None, mirror=False, out=None) -> list:
     """
     Every part of a tree in airplane axes, depth first, each followed by its mirror image if it has one; with `kind`,
@@ -361,7 +377,7 @@ def _place(parts, kind=None, parent=None, pose=None, mirror=False, out=None) -> 
         frame = getattr(part, "frame", None)
         if frame is not None:
             here = _compose(pose, frame._pose(parent))
-        symmetric = getattr(part, "symmetric", None)
+        symmetric = _symmetric_as_given(part)
         mirrored = mirror if symmetric is None else bool(symmetric)
         if kind is None or isinstance(part, kind):
             source = _source(part)
@@ -388,8 +404,8 @@ class _PlacedParts(tuple):
     def _refuse(self, *args, **kwargs):
         raise TypeError(
             "The parts of an airplane by kind, such as `airplane.wings`, are a tuple of read-only copies, placed in "
-            "airplane axes. To add or remove a part, change `airplane.parts` (or a part's `parts`), or set "
-            "`airplane.wings = [...]`."
+            "airplane axes. To add or remove a part, change `airplane.parts` (or a part's `parts`), or on an airplane "
+            "without frames or children, set `airplane.wings = [...]`."
         )
 
     append = extend = insert = pop = remove = clear = __setitem__ = __delitem__ = (
@@ -516,6 +532,7 @@ class Volume(AeroSandboxObject):
         self,
         name: str = "Untitled",
         shape=None,
+        *,
         mass: float | None = None,
         density: float | None = None,
         frame: Frame | None = None,
@@ -548,12 +565,14 @@ class Volume(AeroSandboxObject):
     frame = None
     parts = ()
     # Where its own axes are in airplane axes, once placed; at first, airplane axes
-    _xyz = None
-    _axes = None
+    _xyz: Any = None
+    _axes: Any = None
     stock = None
     group = None
     color = _Default(lambda self: None if self.stock is None else self.stock.color)
+    symmetric = _Default(lambda self: False, compared_as_given=True)  # Not given (None): as its parent part
     _mirrored = False  # Whether its axes are a mirror image, which turns the faces of its mesh inside out
+    _private_data = ("_xyz", "_axes", "_mirrored")  # What files hold of these; see `AeroSandboxObject`
 
     def __repr__(self) -> str:
         return f"Volume '{self.name}' ({type(self.shape).__name__})"
@@ -869,26 +888,33 @@ class Mesh(AeroSandboxObject):
 
 class SparBox(AeroSandboxObject):
     """
-    What fills a wing between two spars, at `front` and `rear` (fractions of the chord), from its cross-section
-    `xsecs[0]` to `xsecs[1]`: a fuel tank, a wing box. A volume with this shape must be a part of the wing, which
-    defines it, so it follows the wing when that changes. Placed in an airplane, it is a `Mesh`.
+    What fills a wing between two spars, at `front_x_over_c` and `rear_x_over_c` (fractions of the chord), from its
+    cross-section `xsec_indices[0]` to `xsec_indices[1]`: a fuel tank, a wing box. A volume with this shape must be a
+    part of the wing, which defines it, so it follows the wing when that changes. Placed in an airplane, it is a `Mesh`.
 
     Parameters
     ----------
-    front, rear : float
+    front_x_over_c, rear_x_over_c : float
         Where the spars are, as fractions of the chord.
-    xsecs : tuple[int, int]
-        The first and the last cross-section of the wing that it spans. Default: all of them, (0, -1).
+    xsec_indices : tuple[int, int]
+        The indices of the first and the last cross-section of the wing that it spans. Default: all of them, (0, -1).
     n : int
         Points along the chord, on each surface.
     """
 
-    _decides_the_model = ("xsecs", "n")
+    _decides_the_model = ("xsec_indices", "n")
 
-    def __init__(self, front: float, rear: float, xsecs: tuple = (0, -1), n: int = 8):
-        self.front = front
-        self.rear = rear
-        self.xsecs = tuple(xsecs)
+    def __init__(
+        self,
+        front_x_over_c: float,
+        rear_x_over_c: float,
+        *,
+        xsec_indices: tuple[int, int] = (0, -1),
+        n: int = 8,
+    ):
+        self.front_x_over_c = front_x_over_c
+        self.rear_x_over_c = rear_x_over_c
+        self.xsec_indices = tuple(xsec_indices)
         self.n = n
 
     def _mesh_in(self, wing, name: str) -> Mesh:
@@ -897,8 +923,8 @@ class SparBox(AeroSandboxObject):
             raise TypeError(
                 f"The volume '{name}' has the shape of a `SparBox`, so it must be a part of a Wing."
             )
-        first, last = (i % len(wing.xsecs) for i in self.xsecs)
-        x = np.linspace(self.front, self.rear, self.n)
+        first, last = (i % len(wing.xsecs) for i in self.xsec_indices)
+        x = np.linspace(self.front_x_over_c, self.rear_x_over_c, self.n)
         rings = []
         for i in range(first, last + 1):
             foil = wing.xsecs[i].airfoil

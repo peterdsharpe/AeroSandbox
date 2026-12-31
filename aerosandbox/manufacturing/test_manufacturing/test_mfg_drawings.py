@@ -512,7 +512,7 @@ def test_draw_three_view_both_styles():
     with pytest.raises(ValueError, match="axs"):
         airplane.draw_three_view(axs=axs, show=False)
     with pytest.raises(ValueError, match="style"):
-        airplane.draw_three_view(style="pencil", show=False)  # ty: ignore[invalid-argument-type]
+        airplane.draw_three_view(style="pencil", show=False)  # ty: ignore[no-matching-overload]
 
 
 def test_package_has_gauges_registration_marks_clear_of_texts_and_every_part_named_or_keyed(drawn):

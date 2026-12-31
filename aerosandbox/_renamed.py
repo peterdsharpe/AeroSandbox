@@ -1,5 +1,5 @@
 """
-The names of angles in degrees before AeroSandbox 5.0, and the errors that name the new ones.
+Old names of AeroSandbox's arguments, attributes and functions, and the errors and warnings that name the new ones.
 
 AeroSandbox 5.0 names each angle in degrees with `_deg`: `alpha_deg`, `twist_deg`, `mean_sweep_angle_deg()`. A name
 without a suffix is SI, so radians for an angle. An argument, attribute, result, method, or function by an old name
@@ -8,16 +8,26 @@ given by name only, never by position, so that each call names the unit, and a l
 radians without changing what an old call means. The exception is a method of an external program named for its one
 angle, such as `XFoil.alpha(5)`: the program defines that angle in degrees, so its unit can't change.
 
-One table, `RENAMED`, holds all old names. An entry applies to a class, function, results, or module only where that has
-the new name, so `alpha` stays valid where it is a transparency, and `deflection` where it is in metres. The hooks that use
-it: `AeroSandboxObject` (arguments, attributes, pickles), `_Results` (keys), `_data_format.loads()` (files of 4.x),
-`renamed_arguments` (functions and methods), and `module_getattr` (functions of a module). An old name of a function of
-a module raises an `ImportError`, not an `AttributeError`, so that `from module import old_name` shows the message.
+One table, `RENAMED`, holds the old names of angles. An entry applies to a class, function, results, or module only
+where that has the new name, so `alpha` stays valid where it is a transparency, and `deflection` where it is in metres.
+Other old names of a class's arguments and attributes are in its own table, `_old_names` (old name -> entry), which its
+bases' tables add to:
+- an entry `"new"` is a name that changed alone: the old one works until version 6, with a `DeprecationWarning`;
+- an entry `("_stored", "what to write")` is a value that changed, too: files and pickles of earlier versions keep it as
+  `_stored`, and an argument or attribute by the old name raises an error that says what to write.
+
+The hooks that use the tables: `AeroSandboxObject` (arguments, attributes, pickles), `_Results` (keys),
+`_data_format.loads()` (files of earlier versions), `renamed_arguments` (functions and methods), and `module_getattr`
+(names of a module, also those that moved or are gone). `by_position_error()` is the error for options given by position.
 """
 
 import functools
+import importlib
 import inspect
-from typing import Callable, Iterable, ParamSpec, TypeVar
+import warnings
+from typing import Any, Callable, Iterable, ParamSpec, Sequence, TypeVar
+
+from aerosandbox._callers import _user_stacklevel
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -57,6 +67,10 @@ RENAMED = {
     "linear_ramp_pitch": "linear_ramp_pitch_deg",
 }
 
+# All old names, those of `RENAMED` and of the classes' tables, which `AeroSandboxObject` looks up when it sets an
+# attribute or does not find one
+OLD_NAMES = set(RENAMED)
+
 
 def renamed_in(names: Iterable[str]) -> dict[str, str]:
     """Return the entries of `RENAMED` whose new name is among `names`, and whose old name is not."""
@@ -74,35 +88,99 @@ def message(owner: str, old: str, new: str, what: str = "argument") -> str:
     )
 
 
+@functools.cache
+def old_names(cls: type) -> dict[str, str | tuple[str, str]]:
+    """Return the table `_old_names` of a class, with those of its bases; see above."""
+    return {
+        k: v for c in reversed(cls.__mro__) for k, v in vars(c).get("_old_names", {}).items()
+    }
+
+
+def new_name(cls: type, old: str, what: str = "attribute") -> str | None:
+    """
+    Return the new name of an old name of an attribute or argument (`what`) in the table of `cls`, with a
+    `DeprecationWarning`, or raise an error that says what to write, for a value that changed; see above. None if it is
+    not in the table.
+    """
+    entry = old_names(cls).get(old)
+    if entry is None:
+        return None
+    owner = f"{cls.__name__}{'()' if what == 'argument' else ''}"
+    if isinstance(entry, tuple):
+        error = TypeError if what == "argument" else AttributeError
+        raise error(f"{owner}: the {what} `{old}` is now {entry[1]}. See the guide 'Move to version 5'.")
+    warnings.warn(
+        f"{owner}: the {what} `{old}` is now `{entry}`. The old name works until version 6.",
+        DeprecationWarning,
+        stacklevel=_user_stacklevel(),
+    )
+    return entry
+
+
+def old_arguments(init: Callable[..., None]) -> Callable[..., None]:
+    """
+    Make an `__init__` take the old names of its arguments in the table of its class; see `new_name()`. They are not in
+    its signature, which stays that of `init`.
+    """
+
+    @functools.wraps(init)
+    def wrapper(self, *args, **kwargs) -> None:
+        cls = type(self)
+        for old in [k for k in kwargs if k in OLD_NAMES]:
+            new = new_name(cls, old, "argument")
+            if new is not None:
+                if new in kwargs:
+                    raise TypeError(f"{cls.__name__}(): give `{new}` alone: `{old}` is its old name.")
+                kwargs[new] = kwargs.pop(old)
+        init(self, *args, **kwargs)
+
+    return wrapper
+
+
+def by_position_error(owner: str, given: Sequence[str], taken: Sequence[str]) -> TypeError:
+    """
+    Return the error for a call that gives arguments by position that `owner` takes by name only: it names them,
+    `given`, where Python's own error only counts them, and those that it takes by position, `taken`.
+    """
+    angles = any(name.endswith("_deg") for name in given)
+    return TypeError(
+        f"{owner}: give {', '.join(f'`{name}`' for name in given)} by name, such as `{given[0]}=...`, not by "
+        f"position. Since AeroSandbox 5.0, it takes {', '.join(f'`{name}`' for name in taken) or 'nothing'} by "
+        f"position, and "
+        + (
+            "angles in degrees and the arguments after them by name only, so that each call names the unit."
+            if angles
+            else "its options by name only."
+        )
+    )
+
+
 def check_arguments(
-    owner: str, rules: tuple[int | None, tuple[str, ...], dict], args: tuple, kwargs
+    owner: str, rules: tuple[tuple[str, ...] | None, tuple[str, ...], dict], args: tuple, kwargs
 ) -> None:
     """Raise a `TypeError` for arguments by an old name, or for arguments given by position that are given by name only."""
-    n_positional, by_name_only, renamed = rules
-    if n_positional is not None and len(args) > n_positional and by_name_only:
-        raise TypeError(
-            f"{owner}: give {', '.join(by_name_only)} by name, such as `{by_name_only[0]}=...`, not by position. "
-            f"In AeroSandbox 5.0, angles in degrees, and the arguments after them, are given by name only."
-        )
+    by_position, by_name_only, renamed = rules
+    if by_position is not None and len(args) > len(by_position) and by_name_only:
+        raise by_position_error(owner, by_name_only, [n for n in by_position if n not in ("self", "cls")])
     old = [k for k in kwargs if k in renamed]
     if old:
         raise TypeError(" ".join(message(owner, k, renamed[k]) for k in old))
 
 
 @functools.cache
-def get_rules(f: Callable) -> tuple[int | None, tuple[str, ...], dict]:
+def get_rules(f: Callable) -> tuple[tuple[str, ...] | None, tuple[str, ...], dict]:
     """
-    Return how many arguments a function takes by position (None for any number), the names of those that it takes by
-    name only, and the old names of its arguments.
+    Return the names of the arguments that a function takes by position (None for any number), the names of those that
+    it takes by name only, and the old names of its arguments.
     """
     parameters = inspect.signature(f).parameters.values()
-    n_positional = sum(
-        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in parameters
+    by_position = tuple(
+        p.name for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
     )
     if any(p.kind == p.VAR_POSITIONAL for p in parameters):
-        n_positional = None
+        by_position = None
     by_name_only = tuple(p.name for p in parameters if p.kind == p.KEYWORD_ONLY)
-    return n_positional, by_name_only, renamed_in(p.name for p in parameters)
+    return by_position, by_name_only, renamed_in(p.name for p in parameters)
 
 
 def check_override(owner: str, method, base) -> None:
@@ -124,25 +202,49 @@ def check_override(owner: str, method, base) -> None:
 def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
     """Make a function or method raise errors that name the new names of its arguments in degrees; see above."""
     rules = get_rules(f)
-    owner = f"{f.__qualname__}()"
+    owner = f"{getattr(f, '__qualname__', f)}()"
 
     @functools.wraps(f)
     def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        if kwargs or (rules[0] is not None and len(args) > rules[0]):
+        if kwargs or (rules[0] is not None and len(args) > len(rules[0])):
             check_arguments(owner, rules, args, kwargs)
         return f(*args, **kwargs)
 
     return wrapper
 
 
-def module_getattr(module_globals: dict) -> Callable:
+def module_getattr(
+    module_globals: dict,
+    hidden: dict[str, str] | None = None,
+    gone: dict[str, str] | None = None,
+    moved_to: str | None = None,
+) -> Callable[[str], Any]:
     """
-    Return a `__getattr__` for a module, which names the new name of a renamed function. It raises an `ImportError`, not an
-    `AttributeError`, since `from module import name` would replace the message of an `AttributeError` with its own.
+    Return a `__getattr__` for a module, for its old names:
+    - a name in `hidden` (old name -> full new name, such as "aerosandbox.tools._inspect_tools.codegen"), or any name of
+      the module `moved_to`, gives the object at its new address, with a `DeprecationWarning`, until version 6;
+    - a name in `gone` (name -> what to write instead), and the old name of a renamed function, raise an `ImportError`.
+      Not an `AttributeError`, since `from module import name` would replace the message of an `AttributeError` with its own.
     """
     module = module_globals["__name__"]
+    hidden, gone = hidden or {}, gone or {}
 
-    def __getattr__(name: str):
+    def __getattr__(name: str) -> Any:
+        if name in gone:
+            raise ImportError(f"`{module}.{name}` is gone. {gone[name]}")
+        new = hidden.get(name)
+        if new is None and moved_to is not None and not name.startswith("__"):
+            if hasattr(importlib.import_module(moved_to), name):
+                new = f"{moved_to}.{name}"
+        if new is not None:
+            warnings.warn(
+                f"`{module}.{name}` is now `{new}`, which is not part of the API of AeroSandbox: it may change or go "
+                f"in any version. The old name works until version 6.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            new_module, new_name = new.rsplit(".", 1)
+            return getattr(importlib.import_module(new_module), new_name)
         new = RENAMED.get(name)
         if new is not None and new in module_globals:
             raise ImportError(message(module, name, new, "function"))

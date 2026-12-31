@@ -941,6 +941,8 @@ def _average(a, axis=None, weights=None, *, keepdims=False):
     if weights is None:
         return _mean(a, axis, keepdims=keepdims)
     if np.shape(weights) != np.shape(a):
+        if axis is None:  # As NumPy
+            raise TypeError("Axis must be specified when shapes of a and weights differ.")
         weights = np.reshape(weights, [-1 if i == axis % np.ndim(a) else 1 for i in range(np.ndim(a))])  # fmt: skip
     total = np.sum(weights * np.ones(np.shape(a)), axis=axis, keepdims=keepdims)
     return np.sum(a * weights, axis=axis, keepdims=keepdims) / total
@@ -1536,6 +1538,14 @@ def _hold_nowhere(decide, args, decision, message: str, same) -> None:
 
 
 hold: Callable[..., None] = _hold_nowhere
+
+
+def _check_nowhere(problem, args) -> None:
+    """Note a check of `_dispatch.check_at_solution()`, to make at each solution of the `Opti` that `args` belong to. The
+    optimization layer puts its own function here, as for `hold`."""
+
+
+check: Callable[..., None] = _check_nowhere
 
 
 def _no_start_values(args) -> list | None:

@@ -23,6 +23,8 @@ How the parts fit (in each section's plane, (u, v): u along the chord from the l
   that opens to the other side; its parts form a `Group` of its name. With a `spar`, a sheet stands on each side of
   the gap, between the covers' insides: the wing's false spar, its aft face at the hinge point, and the surface's
   front spar, its front face on the bevel; the ribs end at their faces.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -32,9 +34,8 @@ from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import numpy as onp
 
-from aerosandbox._optional_packages import optional_package
 from aerosandbox.common import AeroSandboxObject
-from aerosandbox.geometry.common import numbers_only
+from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.wing import Wing
@@ -84,6 +85,8 @@ class Layer(AeroSandboxObject):
     """
     One layer of a spar cap: a strip (stacked on the one before) or a rod (beside it), from the root to `ends_at`.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     stock : Stock
@@ -107,6 +110,8 @@ class JigTabs(AeroSandboxObject):
     into the rib to its mean line, and stays between the rib's ends (at its edge stock, which it would overlap). A
     tab whose center the rib does not reach is left out.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     datum_z : float
@@ -126,6 +131,8 @@ class JigTabs(AeroSandboxObject):
 class Ribs(AeroSandboxObject):
     """
     Ribs at span fractions `stations`, cut from sheet `stock`, each centered on its plane.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------
@@ -154,6 +161,7 @@ class Ribs(AeroSandboxObject):
         self,
         stations,
         stock: "Stock",
+        *,
         plane: Literal["section", "flight"] | Sequence[float] = "section",
         tabs: JigTabs | None = None,
         lightening_holes: Sequence[float] = (),
@@ -176,6 +184,8 @@ class SparCap(AeroSandboxObject):
     cap at a D-box's aft edge) sits on that cover, leaving a gap of its thickness on the other side, where builders
     fit a cap strip or sand.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     x_over_c : float
@@ -188,7 +198,9 @@ class SparCap(AeroSandboxObject):
         The width of a strip [m]. Default: the first layer's stock's `width`.
     """
 
-    def __init__(self, x_over_c: float, layers: Sequence[Layer], side: _Sides = "both", width: float | None = None):
+    def __init__(
+        self, x_over_c: float, layers: Sequence[Layer], *, side: _Sides = "both", width: float | None = None
+    ):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
         ends = [layer.ends_at for layer in layers]
@@ -233,6 +245,8 @@ class Spar(AeroSandboxObject):
     """
     A rod or tube along the wing, centered between the covers' insides, through round holes in the ribs.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     stock : Stock
@@ -257,6 +271,8 @@ class ShearWeb(AeroSandboxObject):
     mid-plane (the plane the rib is cut in, also for ribs at an angle), so that two bays' pieces meet inside the rib's
     slot without a gap; at the wing's ends, and where the stacks change, it ends in the section's plane (at the ends,
     the end plane, which the end rib's outer face lies on).
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, stock: "Stock", between: Literal["caps"] = "caps", grain_deg: float = 90.0):
@@ -280,12 +296,14 @@ class Skin(AeroSandboxObject):
     crossing is not straight, so the inner face departs from the inset of a rib between the stations (by up to 0.043 mm
     under sd7037's nose at a chord of 0.15 m, with 1/32 in balsa): `mfg.check()` measures that departure and allows it
     in the covers' contact with the ribs.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     _group = "skin"
 
     def __init__(
-        self, stock: "Stock", chord: tuple[float, float] = (0.0, 1.0), side: _Sides = "both", grain_deg: float = 0.0
+        self, stock: "Stock", *, chord: tuple[float, float] = (0.0, 1.0), side: _Sides = "both", grain_deg: float = 0.0
     ):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
@@ -296,7 +314,11 @@ class Skin(AeroSandboxObject):
 
 
 class Film(Skin):
-    """A covering film over the stretch `chord` of the outline (all of it by default), outside any skin."""
+    """
+    A covering film over the stretch `chord` of the outline (all of it by default), outside any skin.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
+    """
 
     _group = "film"
 
@@ -305,6 +327,8 @@ class LeadingEdge(AeroSandboxObject):
     """
     Leading-edge stock, as far forward as it fits inside the covers, centered between them; the ribs start at its aft
     face. A `Sweep` in each bay, its ends cut by the bay's end planes.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------
@@ -317,7 +341,11 @@ class LeadingEdge(AeroSandboxObject):
 
 
 class TrailingEdge(LeadingEdge):
-    """Trailing-edge stock, as far aft as it fits inside the covers; the ribs end at its front face. As `LeadingEdge`."""
+    """
+    Trailing-edge stock, as far aft as it fits inside the covers; the ribs end at its front face. As `LeadingEdge`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
+    """
 
 
 class ControlSurfaceSplit(AeroSandboxObject):
@@ -342,6 +370,8 @@ class ControlSurfaceSplit(AeroSandboxObject):
     the spars' ends; move it. A spar longer or wider than its stock's sheets comes in pieces along the span, as a shear web does ("...
     piece 1"). Their kind is "hinge_spar".
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     name : str
@@ -360,7 +390,7 @@ class ControlSurfaceSplit(AeroSandboxObject):
     spar = None  # Also for a `ControlSurfaceSplit` saved before it could be given
 
     def __init__(
-        self, name: str, gap: float = 1e-3, bevel_deg: float = 0.0, hinge: Literal["upper", "lower"] = "lower",
+        self, name: str, *, gap: float = 1e-3, bevel_deg: float = 0.0, hinge: Literal["upper", "lower"] = "lower",
         spar: "Stock | None" = None,
     ):
         if hinge not in ("upper", "lower"):
@@ -1748,6 +1778,8 @@ class WingStructure(AeroSandboxObject):
     nose sharper than their thickness they depart from the insets of the ribs between the stations (see `Skin`), by
     what `mfg.check()` measures and allows in their contact.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     items : list
@@ -1771,6 +1803,7 @@ class WingStructure(AeroSandboxObject):
     _xyz = None
     _axes = None
     _mirror = False
+    _private_data = ("_wing", "_xyz", "_axes", "_mirror")  # What files hold of these; see `AeroSandboxObject`
 
     def __init__(self, items: Sequence, name: str = "structure", symmetric: bool | None = None):
         self.items = list(items)
@@ -1789,7 +1822,7 @@ class WingStructure(AeroSandboxObject):
         from aerosandbox.geometry.parts import _compose, _copy_without_tree, _Pose, _put
 
         new = _copy_without_tree(self)
-        if self._wing is not None:  # Placed already (such as after `airplane.wings = [...]`): as it was placed
+        if self._wing is not None:  # Placed already (such as in a placed airplane): as it was placed
             if pose is not None:
                 here = _compose(pose, _Pose(0.0 * pose.xyz if self._xyz is None else self._xyz, self._axes))
                 _put(new, "_xyz", here.xyz + 0.0)
@@ -1842,8 +1875,6 @@ class WingStructure(AeroSandboxObject):
         cached = _BUILT.get(key)
         if cached is not None and cached[0]() is owner and cached[1] == bare and cached[2] == self.items:
             return cached[3]
-        with optional_package("cad"):
-            import shapely  # noqa: F401
         groups = _Build(self, wing).build()
         reference = weakref.ref(owner, lambda r: _BUILT.pop(key, None) if _BUILT.get(key, (None,))[0] is r else None)
         _BUILT[key] = (reference, bare.copy(), [item.copy() for item in self.items], groups)

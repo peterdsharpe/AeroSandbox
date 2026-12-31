@@ -106,10 +106,15 @@ reference:
   desc: >-
     All public classes and functions of AeroSandbox, by task. Units are SI. Angles are in degrees, except where
     the text says otherwise, such as in the `Dynamics` classes. Names without a dot are in `asb`
-    (`import aerosandbox as asb`). The others are in the module that their page names.
+    (`import aerosandbox as asb`). The others are in the module that their page names. What is here stays as it is
+    until version 6, except for the parts that are marked experimental, and for the support of JAX: see
+    [what an update can change](../guides/faq.html#sec-api-reference-versioning).
   sections:
     - title: Optimization
-      desc: Declare variables, constraints and an objective, solve, and read the solution.
+      desc: >-
+        Declare variables, constraints and an objective, solve, and read the solution. Experimental, and may change in
+        any 5.x release: `Opti.require()`, `Opti.named()`, `Opti.explain()`, `Opti.variable(axes=...)`,
+        `OptiSol.requirements()`, `OptiSol.explain()`, `OptiSol.save()`, and `load_records()`.
       contents:
         - Opti
         - OptiSol
@@ -118,7 +123,9 @@ reference:
         - load_records
 
     - title: Geometry
-      desc: Describe an airplane by its parts, draw it, and measure it.
+      desc: >-
+        Describe an airplane by its parts, draw it, and measure it. Experimental, and may change in any 5.x release:
+        `Extrusion`, `Sweep`, `BRep`, `FormedSheet`, `ClosedSurface`, and `Airplane.closed_surface()`.
       contents:
         - Airplane
         - Wing
@@ -187,7 +194,10 @@ reference:
             - atmosphere.atmosphere.effective_collision_diameter
 
     - title: Aerodynamics of airplanes
-      desc: Forces, moments, stability derivatives and lift distributions. If in doubt, start with `AeroBuildup`.
+      desc: >-
+        Forces, moments, stability derivatives and lift distributions. If in doubt, start with `AeroBuildup`.
+        Experimental, and may change in any 5.x release: `AeroBuildup(section_model=...)`,
+        `LiftingLine(section_model=...)`, and `NonlinearLiftingLine(section_model=...)`.
       contents:
         - {name: AeroBuildup, include_inherited: true}
         - {name: VortexLatticeMethod, include_inherited: true}
@@ -264,8 +274,8 @@ reference:
           summary: {name: aerodynamics.singularities, desc: "Velocities around vortices and sources, to write a potential-flow method of your own."}
           contents:
             - aerodynamics.aero_2D.singularities.calculate_induced_velocity_line_singularities
-            - aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities.calculate_induced_velocity_horseshoe
-            - aerodynamics.aero_3D.singularities.point_source.calculate_induced_velocity_point_source
+            - aerodynamics.aero_3D.singularities.calculate_induced_velocity_horseshoe
+            - aerodynamics.aero_3D.singularities.calculate_induced_velocity_point_source
 
     - title: Airfoils
       desc: Find, shape and analyze airfoils. For most tasks, use `Airfoil.get_aero_from_neuralfoil()`.
@@ -294,7 +304,9 @@ reference:
           contents: [aerodynamics.aero_2D.airfoil_polar_functions.airfoil_coefficients_post_stall]
 
     - title: Propulsion and power
-      desc: Propellers, engines, motors, batteries and solar panels.
+      desc: >-
+        Propellers, engines, motors, batteries and solar panels. Experimental, and may change in any 5.x release:
+        `RotorNoise` and `PropellerSlipstream`.
       contents:
         - {name: Propeller, include_inherited: true}
         - PropellerXSec
@@ -593,12 +605,15 @@ reference:
         Each object has a method `save()`, and `load` reads the file. To exchange airplanes with other programs, use
         the methods of `Airplane`: `from_AVL()`, `from_XFLR5()`, `export_AVL()`, `export_XFLR5_xml()`,
         `export_cadquery_geometry()` (STEP files) and `export_OpenVSP_vspscript()`.
+        Experimental, and may change in any 5.x release: `Airplane.from_OpenVSP()`, `Airplane.export_OpenVSP()`, and
+        `Airplane.export_OpenVSP_vspscript()`.
       contents:
         - load
         - AeroSandboxObject
 
     - title: Manufacturing
       desc: >-
+        Experimental: their names, arguments and results may change in any 5.x release.
         Drawings of an airplane, in mm: sheets with a title block, views at drafting scales, a multi-page PDF, the
         dimensioned three-view in third-angle projection, and the sheets of a structure (wing plan, parts at 1:1,
         sections, spar schedule, bill of materials, masses, notes, building board); hot-wire foam cutting (kerfed templates, a synchronized
@@ -663,9 +678,13 @@ reference:
     - title: aerosandbox.numpy
       desc: >-
         Use `import aerosandbox.numpy as np` instead of `import numpy as np`. You get all of NumPy, and the functions
-        below. All take numbers and arrays, the variables of an optimization, and the arrays of PyTorch and JAX.
+        below. All take numbers and arrays, the variables of an optimization, the tensors of PyTorch, and the arrays of
+        JAX, whose support is experimental.
     - subtitle: What NumPy does not have
-      desc: Functions that you often need for airplanes and optimizations. Some are like those of SciPy.
+      desc: >-
+        Functions that you often need for airplanes and optimizations. Some are like those of SciPy. Experimental, and
+        may change in any 5.x release: `hold_at()`, `adopt()`, `stop_derivatives()`, `needs_derivatives()`, and
+        `change_precision()`.
       package: aerosandbox.numpy
       contents:
         - kind: page
@@ -709,7 +728,6 @@ reference:
           contents:
             - is_number
             - is_symbolic
-            - is_casadi_type
             - library_of
             - get_value
             - known_value
@@ -781,7 +799,6 @@ reference:
             - tools.pretty_plots.qp
             - tools.pretty_plots.hline
             - tools.pretty_plots.vline
-            - tools.pretty_plots.labellines.labelLine
             - tools.pretty_plots.labellines.labelLines
             - tools.pretty_plots.figure3d
             - tools.pretty_plots.ax_is_3d
@@ -798,8 +815,6 @@ reference:
             - tools.string_formatting.eng_string
             - tools.string_formatting.latex_sci_notation_string
             - tools.string_formatting.trim_string
-            - tools.string_formatting.hash_string
-            - tools.string_formatting.has_balanced_parentheses
             - tools.string_formatting.wrap_text_ignoring_mathtext
         - kind: page
           path: tools.code_benchmarking
@@ -818,14 +833,6 @@ reference:
           summary: {name: tools.webplotdigitizer_reader, desc: "Read data that you took from a picture of a plot."}
           contents: [tools.webplotdigitizer_reader.read_webplotdigitizer_csv]
         - kind: page
-          path: tools.python
-          summary: {name: tools.python, desc: "Run scripts, convert notebooks to scripts, and import modules late."}
-          contents:
-            - tools.python.run_python_file
-            - tools.python.run_all_python_files
-            - tools.python.convert_ipynb_to_py
-            - tools.python.lazy_import
-        - kind: page
           path: visualization
           summary: {name: visualization, desc: "3D figures with Plotly."}
           contents:
@@ -836,7 +843,10 @@ reference:
         - run_tests
 
     - title: Write your own analysis
-      desc: The base classes of all analyses. Yours then gets options, saving and use inside an optimization.
+      desc: >-
+        The base classes of all analyses. Yours then gets options, saving and use inside an optimization. The analyses
+        built on them are stable. Subclassing them to write your own is experimental in 5.x: what a subclass can rely
+        on may change.
       contents:
         - ExplicitAnalysis
         - ImplicitAnalysis
@@ -862,3 +872,4 @@ reference:
             - library.aerodynamics.viscous.Cd_wave_rae2822
             - library.power_solar.peak_sun_hours_per_day_on_horizontal
             - numpy.trapz
+            - numpy.is_casadi_type

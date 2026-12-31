@@ -28,7 +28,9 @@ def propeller_shaft_power_from_thrust(
     rho
         Air density [kg/m^3].
     propeller_coefficient_of_performance
-        Propeller coeff. of performance (due to viscous losses) [unitless].
+        Propeller coeff. of performance (due to viscous losses) [unitless]. 0.8 is a guess for a propeller
+        that is well loaded. A small one at a low disk loading, as of a model airplane, loses more:
+        take its power from `asb.BladeElementMomentum` instead.
 
     Returns
     -------

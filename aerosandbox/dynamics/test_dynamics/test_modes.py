@@ -1,3 +1,4 @@
+from itertools import combinations
 from typing import Any
 
 import casadi as cas
@@ -131,7 +132,7 @@ def test_modes_are_the_eigenvalues_of_random_airplanes():
 
     ### A vectorized call gives the same as scalar ones
     i = 7
-    scalar_inputs = dict(
+    scalar_inputs: dict[str, Any] = dict(
         airplane=asb.Airplane(
             **{
                 k: getattr(inputs["airplane"], k)[i]
@@ -761,6 +762,246 @@ def test_modes_are_finite_while_their_pairing_holds():
     assert q1[is_finite] == pytest.approx((a**2 + b**2)[is_finite], rel=1e-7)
     assert p2[is_finite] == pytest.approx(-(roll + spiral), rel=1e-7)
     assert q2[is_finite] == pytest.approx(roll * spiral, rel=1e-7)
+
+
+def product(first, second):
+    """The coefficients (a3, a2, a1, a0) of the product of two factors s^2 + p * s + q, given as (p, q)."""
+    (p1, q1), (p2, q2) = first, second
+    return p1 + p2, q1 + q2 + p1 * p2, p1 * q2 + p2 * q1, q1 * q2
+
+
+def real_pair(x, y):
+    """The factor (p, q) of the real eigenvalues x and y."""
+    return -(x + y), x * y
+
+
+def test_names_are_held_where_the_dutch_roll_moves():
+    """
+    Named at a Dutch roll of -0.193 +- 0.35j between a roll subsidence of -10 and a spiral of -0.05, the factors keep
+    their names while its frequency rises to 5.6 rad/s: they were exchanged at 55 of these 65 points, with no NaN.
+    Named at an oscillating Dutch roll, they keep them on both sides of where its eigenvalues meet and turn real, too.
+    Held for a Dutch roll of -1 +- 3j, they are NaN only where the pairing would jump, b^2 < (a - x) * (a - y) = 4 here.
+    """
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+
+    others = real_pair(-10, -0.05)
+    frequency = onp.linspace(0.35, 5.6, 65)
+    dutch_roll = (0.386 + 0 * frequency, 0.193**2 + frequency**2)
+    held = _decide_factors(product((0.386, 0.193**2 + 0.35**2), others), -10)
+    assert held[2] == -1  # The roll subsidence is the root -p / 2 - sqrt(p^2 / 4 - q) of the other factor
+    factors = _factor_characteristic_polynomial(product(dutch_roll, others), *held[:2])
+    exact = [dutch_roll, onp.broadcast_arrays(*others, frequency)[:2]]
+    onp.testing.assert_allclose(onp.array(factors), onp.array(exact), rtol=1e-9)
+
+    ### Where the Dutch roll turns real: (s + 10)^2 = s^2 + 20 s + 100
+    others = real_pair(-5, -0.01)
+    change = onp.array([-(2.0**-20), -(2.0**-40), 0, 2.0**-40, 2.0**-20])
+    a = product((20, 100 + change), others)
+    for held in (_decide_factors(product((20, 101), others), -5), _decide_factors(a, -5)):
+        assert onp.all(held[2] == -1)
+        (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, *held[:2])
+        exact = onp.broadcast_arrays(20, change, *others)
+        onp.testing.assert_allclose(onp.array([p1, q1 - 100, p2, q2]), onp.array(exact), rtol=1e-9, atol=1e-12)
+
+    ### Where the pairing would jump
+    held = _decide_factors(product((2, 10), real_pair(-0.5, -20)), -20)
+    b = onp.array([2 - 2.0**-16, 2, 2 + 2.0**-16])
+    (p1, q1), (p2, q2) = _factor_characteristic_polynomial(product((0, b**2), real_pair(-1, -4)), *held[:2])
+    assert onp.array_equal(onp.isnan(q1), b < 2)
+    exact = onp.array([[0, 0], b[1:] ** 2, [5, 5], [4, 4]])
+    onp.testing.assert_allclose(onp.array([p1, q1, p2, q2])[:, 1:], exact, rtol=1e-12, atol=1e-12)
+
+
+def test_names_of_real_eigenvalues_and_ties():
+    """
+    The lateral names of all sets of four real eigenvalues from -8 to 8 with one slowest, and each of the other three as
+    the roll subsidence: 1,044 of these 6,384 were paired wrongly, most at a neutral spiral. A Dutch roll whose natural
+    frequency squared is that of the roll subsidence times the spiral was NaN.
+    """
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+
+    dutch_rolls, others, rolls = [], [], []
+    for eigenvalues in combinations(range(-8, 9), 4):
+        spiral, *faster = sorted(eigenvalues, key=abs)
+        if abs(spiral) == abs(faster[0]):
+            continue
+        for roll in faster:
+            dutch_rolls.append(real_pair(*(x for x in faster if x != roll)))
+            others.append(real_pair(roll, spiral))
+            rolls.append(roll)
+    assert len(rolls) == 6384
+    dutch_roll, other, roll = onp.array(dutch_rolls, float).T, onp.array(others, float).T, onp.array(rolls, float)
+    a = product(dutch_roll, other)
+    choice, direction, roll_sign = _decide_factors(a, roll)
+    factors = _factor_characteristic_polynomial(a, choice, direction)
+    onp.testing.assert_allclose(onp.array(factors), onp.array([dutch_roll, other]), rtol=1e-8, atol=1e-9)
+    p, q = other
+    onp.testing.assert_allclose(-p / 2 + roll_sign * onp.sqrt(p**2 / 4 - q), roll, rtol=1e-12)
+
+    ### Equal products: the Dutch roll -1 +- 3j, the roll subsidence -20 and the spiral -0.5
+    a = product((2, 10), real_pair(-20, -0.5))
+    choice, direction, roll_sign = _decide_factors(a, -20)
+    factors = _factor_characteristic_polynomial(a, choice, direction)
+    onp.testing.assert_allclose(onp.array(factors), [[2, 10], [20.5, 10]])
+    assert roll_sign == -1
+
+
+def test_names_are_held_where_the_dutch_roll_passes_the_circle():
+    """
+    A Dutch roll that is damped more, from outside the circle that has the roll subsidence and the spiral as its
+    diameter to inside it: its names hold in the solve, where they were NaN inside (and the solve stopped). Named at a
+    Dutch roll faster than the roll subsidence, the factors keep their names while it moves between the two others
+    (they were exchanged on the way, with no NaN).
+    """
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+
+    def get_modes(Cnr):
+        aero = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cma=-0.683, Cmadot=-4.36, Cmq=-9.96, CYb=-0.514)
+        aero |= dict(Clb=-0.074, Cnb=0.0701, Clp=-0.41, Cnp=-0.0575, CYr=0, Clr=0.107, Cnr=Cnr)
+        return asb.get_modes(
+            airplane=asb.Airplane(s_ref=17.09, c_ref=1.737, b_ref=10.18, wings=[]),
+            op_point=asb.OperatingPoint(velocity=53.6),
+            mass_props=asb.MassProperties(mass=1247, Ixx=1421, Iyy=4067, Izz=4786),
+            aero=aero,
+        )
+
+    def is_inside(modes):
+        roll, spiral = (modes[name]["eigenvalue_real"] for name in ("roll_subsidence", "spiral"))
+        return abs(eigenvalue(modes["dutch_roll"]) - (roll + spiral) / 2) < abs(roll - spiral) / 2
+
+    assert not is_inside(get_modes(-0.125))
+    opti = asb.Opti()
+    Cnr = opti.variable(init_guess=-0.125)
+    modes = get_modes(Cnr)
+    opti.subject_to(modes["dutch_roll"]["damping_ratio"] == 0.5)
+    sol = opti.solve(verbose=False)
+    exact = get_modes(sol(Cnr))
+    assert is_inside(exact)
+    for name in exact:
+        assert sol(modes[name]["eigenvalue_real"]) == pytest.approx(exact[name]["eigenvalue_real"])
+
+    ### Named at a Dutch roll of -15 +- 3j, faster than the roll subsidence (-6), and moved to -1 +- 3j
+    others = real_pair(-6, 0.02)
+    held = _decide_factors(product((30, 234), others), -6)
+    t = onp.linspace(0, 1, 101)
+    dutch_roll = (30 - 28 * t, 234 - 224 * t)
+    factors = onp.array(_factor_characteristic_polynomial(product(dutch_roll, others), *held[:2]))
+    exact = onp.array([dutch_roll, onp.broadcast_arrays(*others, t)[:2]])
+    assert onp.all(onp.isfinite(factors))
+    onp.testing.assert_allclose(factors, exact, rtol=1e-9, atol=1e-12)
+
+
+def test_names_are_not_held_from_where_no_rule_gives_them():
+    """
+    Where four eigenvalues almost coincide at the initial guess, the rules can't pair them. Then the factors held from
+    there are NaN, also where the eigenvalues have moved apart, and not a pairing that no rule chose.
+    """
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+
+    a = tuple(onp.poly([-2 + 1e-9j, -2 - 1e-9j, -2, -2]).real[1:])
+    for roll_damping in (None, -2):
+        held = _decide_factors(a, roll_damping)
+        for b in (a, product((2, 10), real_pair(-0.5, -20))):
+            assert onp.all(onp.isnan(_factor_characteristic_polynomial(b, *held[:2])))
+
+
+@pytest.mark.parametrize(
+    "library, dtype",
+    [("casadi", "float64"), ("torch", "float64"), ("torch", "float32"), ("jax", "float64"), ("jax", "float32")],
+)
+def test_factors_have_exact_derivatives(library, dtype, request):
+    """
+    The first and second derivatives of the factors, named where they are, are those of the inverse of their product, in
+    double and single precision. In single precision, the second derivatives were NaN where the resolvent cubic has one
+    real root (from its formula for three), and right factors were NaN where accuracies of 1e-8 were asked for.
+    """
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+    from aerosandbox.numpy._dispatch import hold
+
+    # The Dutch roll's factor (p1, q1), the other one (p2, q2), and the roll damping
+    p1, q1, p2, q2, roll_damping = onp.array(
+        [
+            (2, 10, 20.5, 10, -20),  # Equal products
+            (0.386, 0.193**2 + 0.35**2, 10.05, 0.5, -10),
+            (5, 4, 8.5, 4, -8),  # Four real eigenvalues, with equal products
+            (7, 12, 1, 0, -1),  # A neutral spiral
+            (8, 17, 8, 12, -6),  # Equal sums
+            (20, 100 - 1e-4, 5.01, 0.05, -5),  # Where the Dutch roll turns real, on either side
+            (20, 100 + 1e-4, 5.01, 0.05, -5),
+        ]
+    ).T
+    zero, one = 0 * p1, 1 + 0 * p1
+    M = [[one, zero, one, zero], [p2, one, p1, one], [q2, p2, q1, p1], [zero, q2, zero, q1]]  # a by (p1, q1, p2, q2)
+    jacobian = onp.moveaxis(onp.linalg.inv(onp.moveaxis(onp.array(M), -1, 0)), 0, -1)
+    second = onp.zeros((4, 4, 4))  # Of a, by (p1, q1, p2, q2) twice
+    for k, i, j in [(1, 0, 2), (2, 0, 3), (2, 1, 2), (3, 1, 3)]:
+        second[k, i, j] = second[k, j, i] = 1
+    exact = [
+        onp.array([p1, q1, p2, q2]),
+        jacobian,
+        -onp.einsum("akn,kij,ibn,jcn->abcn", jacobian, second, jacobian, jacobian),
+    ]
+    a = [onp.asarray(x, dtype=dtype) for x in product((p1, q1), (p2, q2))]
+
+    def factors(a, roll_damping):
+        choice = hold(lambda *v: _decide_factors(v[:4], v[4]), *a, roll_damping, message="the names")
+        return [x for factor in _factor_characteristic_polynomial(a, *choice[:2]) for x in factor]
+
+    # The points are apart: the values [i, n], derivatives [i, j, n] and second derivatives [i, j, k, n] at each point n
+    if library == "casadi":
+        x, r = cas.MX.sym("x", 4), cas.MX.sym("roll_damping")
+        y = cas.vertcat(*factors(cas.vertsplit(x), r))
+        jet = cas.Function("jet", [x, r], [y, cas.jacobian(y, x), *[cas.hessian(y[i], x)[0] for i in range(4)]])
+        rows = [[onp.array(v) for v in jet(x_n, r_n)] for x_n, r_n in zip(onp.array(a).T, roll_damping)]
+        value = onp.array([row[0].ravel() for row in rows]).T
+        jacobian = onp.moveaxis(onp.array([row[1] for row in rows]), 0, -1)
+        hessian = onp.moveaxis(onp.array([row[2:] for row in rows]), 0, -1)
+    elif library == "torch":
+        torch = pytest.importorskip("torch")
+        inputs = [torch.tensor(x_j, requires_grad=True) for x_j in a]
+
+        def grad(y, create_graph=False):
+            g = torch.autograd.grad(y.sum(), inputs, retain_graph=True, create_graph=create_graph, allow_unused=True)
+            return [torch.zeros_like(x_k) if g_k is None else g_k for g_k, x_k in zip(g, inputs)]
+
+        outputs = factors(inputs, roll_damping)
+        J = [grad(y_i, create_graph=True) for y_i in outputs]
+        H = [[grad(J_ij) for J_ij in J_i] for J_i in J]
+        value = torch.stack(outputs).detach().numpy()
+        jacobian = torch.stack([torch.stack(J_i) for J_i in J]).detach().numpy()
+        hessian = torch.stack([torch.stack([torch.stack(H_ij) for H_ij in H_i]) for H_i in H]).detach().numpy()
+    else:
+        jax = request.getfixturevalue("jax_with_double_precision") if dtype == "float64" else pytest.importorskip("jax")
+        x = [jax.numpy.asarray(x_j) for x_j in a]
+
+        def along(f, j):  # The derivative of f along the j-th input, at each point
+            return lambda *x: jax.jvp(f, x, tuple(jax.numpy.ones_like(x_k) * (k == j) for k, x_k in enumerate(x)))[1]
+
+        def f(*x):
+            return factors(x, roll_damping)
+
+        value = onp.array(f(*x))
+        jacobian = onp.moveaxis(onp.array([along(f, j)(*x) for j in range(4)]), 0, 1)
+        hessian = onp.moveaxis(onp.array([[along(along(f, j), k)(*x) for k in range(4)] for j in range(4)]), 2, 0)
+    for result, exact_result in zip((value, jacobian, hessian), exact):
+        assert result.dtype == dtype
+        error = onp.abs(result - exact_result) / (1 + onp.abs(exact_result))
+        assert error.max() <= (1e-10 if dtype == "float64" else 1e-3)
 
 
 def test_modes_are_named_where_the_solver_starts():

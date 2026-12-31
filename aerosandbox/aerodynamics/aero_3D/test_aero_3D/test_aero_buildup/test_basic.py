@@ -65,9 +65,8 @@ def test_totals_and_axes():
     assert 0 < aero["D_wave"] < aero["D_profile"]
     assert aero["D_wave"] == pytest.approx(sum(comp.D_wave for comp in components))
     wing = components[0]
-    for i in range(3):
-        strips = [force[i] for force, _ in wing.sectional_loads]
-        assert sum(strips) == pytest.approx(wing.F_g[i])
+    assert np.shape(wing.strip_F_g) == np.shape(wing.strip_positions) == (len(wing._sectional_loads), 3)
+    assert np.sum(wing.strip_F_g, axis=-2) == pytest.approx(wing.F_g)
 
     ### Body axes point forward, right and down, and geometry axes back, right and up
     for forces, moments in [
@@ -535,6 +534,74 @@ def test_jax_jit_with_a_reference_holds_the_far_form_as_an_opti_does(request):
         assert onp.asarray(held(jax.numpy.asarray(at))) == pytest.approx(expected, rel=1e-12, abs=1e-14), x
 
 
+def make_c_wing_at_a_pole(h):
+    """A C-wing whose upper part, of twice the chord, lies h above its tip: its lifting line has a pole near h = 8e-4."""
+    points = [[0, 0, 0], [0, 3.99, 0.05 * 3.99 / 4], [0, 4, 0.05], [0, 4, 0.05 + h], [0, 2, 0.05 + h]]
+    wing = asb.Wing(
+        name="C-wing", symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=p, chord=c, airfoil=asb.Airfoil("naca0010")) for p, c in zip(points, [1, 1, 1, 2, 2])],
+    )
+    return asb.Airplane(wings=[wing], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8)
+
+
+def test_impossible_wake_warns_with_numbers_and_at_the_solution_of_an_opti():
+    """
+    Where wings fold back close to themselves, AeroBuildup's lifting line has poles: finite, absurd lift and drag. The
+    induced drag of a group of wings from their own wake alone, the energy that it leaves behind, can't be below zero, so
+    `run()` warns where it is, naming the wings (`trefftz_wake._impossible_wakes`); an `Opti` warns after a solve that ends
+    there, and `validity_report()` says so, with nothing added to what the solver computes.
+    """
+    from aerosandbox.aerodynamics.aero_3D import aero_buildup
+
+    op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
+    with pytest.warns(UserWarning, match=r"AeroBuildup's wake is impossible: at the wings C-wing, their induced drag is below zero"):
+        aero = asb.AeroBuildup(make_c_wing_at_a_pole(8e-4), op_point).run()
+    assert aero["D_induced"] < 0
+
+    def build(check=aero_buildup.check_at_solution):
+        opti = asb.Opti()
+        h = opti.variable(init_guess=1e-3)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(aero_buildup, "check_at_solution", check)
+            CL = asb.AeroBuildup(make_c_wing_at_a_pole(h), op_point).run()["CL"]
+        opti.subject_to(h == 8e-4)
+        opti.minimize(CL**2)
+        return opti, CL
+
+    opti, CL = build()
+    sizes = [cas.Function("f", cas.symvar(x), [x]).n_nodes() for x in (opti.casadi(CL), opti.casadi(build(lambda *_: None)[1]))]
+    assert sizes[0] == sizes[1]  # The check adds nothing to the graph
+    with pytest.warns(UserWarning, match=r"At the solution: AeroBuildup's wake is impossible: at the wings C-wing") as record:
+        sol = opti.solve(verbose=False)
+    (message,) = [str(w.message) for w in record if "wake is impossible" in str(w.message)]
+    assert sol.validity_report()["wrong"] == [message.removeprefix("At the solution: ")]
+
+
+def test_ordinary_airplanes_have_possible_wakes():
+    """
+    The check of `test_impossible_wake_warns_with_numbers_and_at_the_solution_of_an_opti` gives no false alarm on
+    ordinary airplanes, in sideslip and rotation, at negative lift, and on two wings in formation, a small one in the
+    upwash of the other: the check is of the drag of each group of wings from their own wake, which can't be negative,
+    not of each wing's drag with the other's wash in it, which can.
+    """
+    import warnings
+
+    airfoil = asb.Airfoil("naca0010")
+    wing = lambda points, chord: asb.Wing(xsecs=[asb.WingXSec(xyz_le=p, chord=chord, airfoil=airfoil) for p in points])
+    formation = asb.Airplane(  # A small wing just outboard of a large one's tip, in its upwash
+        wings=[wing([[0, -4, 0], [0, 4, 0]], 1), wing([[2, 4.1, 0], [2, 5.1, 0]], 0.3)], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8
+    )
+    op_points = [
+        asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=5),
+        asb.OperatingPoint(velocity=30, alpha_deg=-6, beta_deg=-2, p=0.4, q=0.2, r=0.3),
+    ]
+    for airplane in (make_whole_airplane(), make_airplane_with_control_surfaces(aileron=5, elevator=-3), formation):
+        for op_point in op_points:
+            with warnings.catch_warnings():
+                warnings.filterwarnings("error", message="AeroBuildup's wake is impossible")
+                asb.AeroBuildup(airplane, op_point).run()
+
+
 @pytest.mark.parametrize(
     "points, chords",
     [
@@ -927,8 +994,12 @@ def test_wave_drag_and_analysis_confidence():
     assert stalled["analysis_confidence"] < 0.9 < low_speed["analysis_confidence"] <= 1
     # The wing's and the airplane's confidence is a smooth minimum of the strips': never above it, at most 0.01 below
     [wing] = stalled["wing_aero_components"]
-    assert len(wing.sectional_analysis_confidences) == len(wing.sectional_loads)
-    lowest = min(wing.sectional_analysis_confidences)
+    n_strips = len(wing._sectional_loads)
+    assert np.shape(wing.strip_positions) == (n_strips, 3)
+    assert np.shape(wing.strip_analysis_confidences) == (n_strips,)
+    lowest = min(wing.strip_analysis_confidences)
+    with pytest.raises(AttributeError, match="is now `strip_analysis_confidences`"):
+        wing.sectional_analysis_confidences  # A list in version 4
     for value in (wing.analysis_confidence, stalled["analysis_confidence"]):
         assert lowest - 0.01 <= value <= lowest
 
@@ -944,7 +1015,8 @@ def test_wave_drag_and_analysis_confidence():
     values, slopes = [np.array(x).ravel() for x in function(rates[None, :])]
     aero = run_rolling(rates)
     [wing] = aero["wing_aero_components"]
-    lowest = np.min(np.array(wing.sectional_analysis_confidences), axis=0)
+    assert np.shape(wing.strip_analysis_confidences) == (len(rates), n_strips)
+    lowest = np.min(wing.strip_analysis_confidences, axis=-1)
     assert np.all((lowest - 0.01 <= values) & (values <= lowest + 1e-12))
     assert values == pytest.approx(aero["analysis_confidence"], rel=1e-12)
     assert slopes[0] > 0 > slopes[-1]  # The side that is lowest changes
@@ -1033,7 +1105,7 @@ def test_one_nan_does_not_change_the_other_points(AnalysisClass, name):
             )
         ]
     )
-    state = {"velocity": np.array([100.0, 270.0]), "alpha_deg": np.array([2.0, 2.0])}
+    state: dict[str, Any] = {"velocity": np.array([100.0, 270.0]), "alpha_deg": np.array([2.0, 2.0])}
 
     def get_results():
         aero = AnalysisClass(airplane, asb.OperatingPoint(**state)).run()
@@ -1080,7 +1152,7 @@ def test_exact_stability_derivatives(library, request):
     differences of `run()`, within the error of these.
     """
     airplane = make_whole_airplane()
-    state = dict(velocity=20.0, alpha_deg=4.0, beta_deg=3.0, p=0.1, q=0.2, r=-0.1)
+    state: dict[str, Any] = dict(velocity=20.0, alpha_deg=4.0, beta_deg=3.0, p=0.1, q=0.2, r=-0.1)
     radians = dict(alpha_deg=np.degrees(1), beta_deg=np.degrees(1))
     radians |= dict(p=40 / airplane.b_ref, q=40 / airplane.c_ref, r=40 / airplane.b_ref)
 
@@ -3339,7 +3411,8 @@ def test_airfoil_with_its_own_method(monkeypatch):
     original = asb.Airfoil.get_aero_from_neuralfoil
 
     def get_tripped(self, *args, **kwargs):
-        return original(self, *args, **{**kwargs, "xtr_upper": 0.05, "xtr_lower": 0.05})
+        options: dict[str, Any] = {**kwargs, "xtr_upper": 0.05, "xtr_lower": 0.05}
+        return original(self, *args, **options)
 
     def make_airplane(airfoil_class):
         airfoils = [airfoil_class("naca2412"), airfoil_class("naca0010")]
@@ -4313,17 +4386,20 @@ def test_structure_held_from_an_initial_guess_that_changes_warns():
         opti.solve(verbose=False)
 
 
-def test_twist_of_a_v_tail_that_moves_its_roots_across_the_plane_warns_of_a_trailing_vortex():
+@pytest.mark.parametrize("start, end", [(0.0, -2.5), (-2.5, 2.0)])
+def test_twist_of_a_v_tail_that_moves_its_roots_across_the_plane_warns_of_a_trailing_vortex(start, end):
     """
     Feather's V-tail (feather.py), with its twist a variable: a twist turns each root section about its own axis, which
     the dihedral tilts, so the trailing points of the two halves' roots, one point at 0 twist, cross the plane of
     symmetry. Each half's root vortex then lies within the other half's root panel (`_near_trailing`'s weight, 0 at the
     initial guess and above 0 at the solution), and the solve warns. The warning names that weight: before, it named
-    only folds and wings that join, which this airplane has none of.
+    only folds and wings that join, which this airplane has none of. The other way, the weight above 0 at the initial
+    guess and 0 at the solution, the terms built are multiplied by 0 there: exact, and no warning (it warned, and its
+    advice took a newcomer's design to a worse optimum).
     """
     airfoil = asb.Airfoil("naca0008")
     opti = asb.Opti()
-    twist = opti.variable(init_guess=0)
+    twist = opti.variable(init_guess=start)
     dihedral = np.rotation_matrix_3D(angle=np.radians(37), axis="X")
     vtail = asb.Wing(
         symmetric=True,
@@ -4332,10 +4408,41 @@ def test_twist_of_a_v_tail_that_moves_its_roots_across_the_plane_warns_of_a_trai
             for x, y, c in [(0, 0, 0.07), (0.016, 0.1, 0.052), (0.044, 0.152, 0.019)]
         ],
     )
-    asb.AeroBuildup(asb.Airplane(wings=[vtail]), asb.OperatingPoint(velocity=10, alpha_deg=2)).run()
-    opti.minimize((twist + 2.5) ** 2)
-    with pytest.warns(UserWarning, match="a trailing vortex near another wing's or side's panel"):
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=2)
+    aero = asb.AeroBuildup(asb.Airplane(wings=[vtail]), op_point).run()
+    opti.minimize((twist - end) ** 2)
+    if end < 0:
+        with pytest.warns(UserWarning, match="a trailing vortex near another wing's or side's panel"):
+            opti.solve(verbose=False)
+        return
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol = opti.solve(verbose=False)
+    plain = asb.AeroBuildup(asb.Airplane(wings=[sol(vtail)]), op_point).run()
+    for key in ("CL", "CD", "Cm"):
+        assert sol(aero[key]) == pytest.approx(plain[key], rel=1e-12, abs=1e-15)
+
+
+def test_a_fin_lifted_off_its_tail_warns_only_of_weights_that_were_0():
+    """
+    A fin built on its tail (a T) and lifted off it by the solve: the T's terms, built and multiplied by its weight, 0 at
+    the solution, are exact there, so neither the T's place nor its weight warns. The weights that were 0 on the tail,
+    and which wings are solved together, still warn: a winglet lifted 5 mm off a tip (1.7% of its chord) has CL off by 2e-4.
+    """
+    airfoil = asb.Airfoil("naca0010")
+    opti = asb.Opti()
+    z = opti.variable(init_guess=0)
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+    fin = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, 0.3, z], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, 0.3, z + 0.6], chord=0.35, airfoil=airfoil)])
+    airplane = asb.Airplane(wings=[tail, fin], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0)
+    asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=40, beta_deg=5)).run()
+    opti.minimize((z - 0.3) ** 2)
+    with pytest.warns(UserWarning, match="weight of structure in AeroBuildup's wake") as caught:
         opti.solve(verbose=False)
+    messages = " ".join(str(w.message) for w in caught)
+    assert "(a T)" not in messages and "whether a T in AeroBuildup's wake has weight" not in messages
 
 
 @pytest.mark.parametrize("y_fin", [0.0, 0.3])
@@ -4821,7 +4928,7 @@ def test_added_velocity_of_a_rotation():
         aero["wing_aero_components"], expected["wing_aero_components"]
     ):  # Without the induced drag
         moment_drag = []
-        for (force, xyz), (expected_force, _) in zip(wing.sectional_loads, expected_wing.sectional_loads):
+        for (force, xyz), (expected_force, _) in zip(wing._sectional_loads, expected_wing._sectional_loads):
             u = velocity_g + np.cross(xyz, -rotation)
             u = u / np.linalg.norm(u)
             moment_drag.append((np.array(expected_force) - np.array(force)) @ u * u)
@@ -4829,8 +4936,8 @@ def test_added_velocity_of_a_rotation():
         assert np.max(np.abs(moment_drag)) > 1e-6 * np.max(np.abs(expected_wing.F_g))  # Beyond the tolerance below
         for key, tolerance, added in (
             ("F_g", 1e-6, np.sum(moment_drag, axis=0)),
-            ("M_g", 1e-6, np.sum(np.cross([xyz for _, xyz in wing.sectional_loads], moment_drag), axis=0)),
-            ("sectional_circulations", 1e-12, 0),
+            ("M_g", 1e-6, np.sum(np.cross(wing.strip_positions, moment_drag), axis=0)),
+            ("strip_circulations", 1e-12, 0),
         ):
             value, expected_value = (
                 np.array(getattr(wing, key)) + added,
@@ -4932,10 +5039,10 @@ def test_wing_in_a_slipstream():
     ]
     assert aero["CL"] > 1.03 * without["CL"]
     lift, lift_without = [
-        np.array([F[2] for F, _ in a["wing_aero_components"][0].sectional_loads])
+        a["wing_aero_components"][0].strip_F_g[:, 2]
         for a in (aero, without)
     ]
-    y = np.array([xyz[1] for _, xyz in aero["wing_aero_components"][0].sectional_loads])
+    y = aero["wing_aero_components"][0].strip_positions[:, 1]
     in_stream = np.abs(y - 0.4) < 0.15
     assert np.sum(lift[in_stream]) > 1.2 * np.sum(lift_without[in_stream])
     assert np.max(lift[in_stream]) > 5 * np.max(lift_without[in_stream])  # Of the swirl

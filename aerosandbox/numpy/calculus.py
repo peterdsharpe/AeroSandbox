@@ -3,7 +3,7 @@
 This module provides numerical differentiation and integration functions.
 """
 
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 from aerosandbox.numpy._dispatch import (
     gradient_of,
@@ -15,6 +15,8 @@ from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy.array import centered_mod as _centered_mod
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar
 
+__all__ = ["diff", "gradient", "trapz", "differentiate_root"]  # What `aerosandbox.numpy` takes from here
+
 asarray = _onp.asarray
 
 
@@ -22,6 +24,7 @@ def diff(
     a: ArrayLike,
     n: int = 1,
     axis: int = -1,
+    *args,
     period: float | None = None,
     **kwargs,
 ) -> Array:
@@ -37,9 +40,12 @@ def diff(
         The axis along which the difference is taken. Default is -1.
     period : float, optional
         The period of the data. If provided, the difference is taken assuming
-        the data "wraps around" at the period (i.e., modulo the period).
+        the data "wraps around" at the period (i.e., modulo the period). By
+        name only.
     **kwargs
-        Other arguments of `numpy.diff()`.
+        Other arguments of `numpy.diff()`, `prepend` and `append`, by name only:
+        NumPy takes `prepend` as the fourth argument, and AeroSandbox 4 took
+        `period` there, so a fourth argument by position raises a `TypeError`.
 
     Returns
     -------
@@ -55,6 +61,11 @@ def diff(
     >>> diff([345, 355, 5, 15], period=360)
     array([10, 10, 10])
     """
+    if args:
+        raise TypeError(
+            "np.diff(): give `prepend`, `append` and `period` by name, such as `period=360`, not by position. NumPy "
+            "takes `prepend` as the fourth argument, and AeroSandbox 4 took `period` there."
+        )
     result = _onp.diff(asarray(a), n=n, axis=axis, **kwargs)
     return result if period is None else _centered_mod(result, period)
 
@@ -66,7 +77,7 @@ def gradient(
     edge_order: Literal[1, 2] = 1,
     n: Literal[1, 2] = 1,
     period: float | None = None,
-) -> Array | list[Array]:
+) -> Any:  # An array, or a list of them for several axes: as NumPy's own `gradient()`, whose results are indexed as either
     """Return the gradient of an N-dimensional array.
 
     Compute the gradient using second-order accurate central differences in
@@ -189,6 +200,11 @@ def trapz(
         PendingDeprecationWarning,
     )
 
+    if isinstance(x, bool):
+        raise TypeError(
+            "np.trapz(): the second argument is `x`, as in NumPy: give `modify_endpoints` by name. AeroSandbox 4 took "
+            "`modify_endpoints` there."
+        )
     if x is not None or kwargs:
         return _onp.trapezoid(y, x, **kwargs)
 

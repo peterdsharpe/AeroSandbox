@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Vectorizable
 import aerosandbox.tools.units as u
 
 
@@ -17,23 +18,23 @@ def _check_n_engines(n_engines) -> None:
 
 
 def field_length_analysis_torenbeek(
-    design_mass_TOGW: float,
-    thrust_at_liftoff: float,
-    lift_over_drag_climb: float,
-    CL_max: float,
-    s_ref: float,
+    design_mass_TOGW: Vectorizable,
+    thrust_at_liftoff: Vectorizable,
+    lift_over_drag_climb: Vectorizable,
+    CL_max: Vectorizable,
+    s_ref: Vectorizable,
     n_engines: int,
     atmosphere: asb.Atmosphere | None = None,
-    CD_zero_lift: float = 0.03,
-    obstacle_height: float = 35 * u.foot,
-    friction_coefficient: float = 0.02,
-    V_obstacle_over_V_stall: float = 1.3,
-    minimum_V_liftoff_over_V_stall: float = 1.2,
-    V_approach_over_V_stall: float = 1.3,
-    maximum_braking_deceleration_g: float = 0.37,
-    inertia_time: float = 4.5,
-    approach_angle_deg: float = 3,
-) -> dict[str, float | np.ndarray]:
+    CD_zero_lift: Vectorizable = 0.03,
+    obstacle_height: Vectorizable = 35 * u.foot,
+    friction_coefficient: Vectorizable = 0.02,
+    V_obstacle_over_V_stall: Vectorizable = 1.3,
+    minimum_V_liftoff_over_V_stall: Vectorizable = 1.2,
+    V_approach_over_V_stall: Vectorizable = 1.3,
+    maximum_braking_deceleration_g: Vectorizable = 0.37,
+    inertia_time: Vectorizable = 4.5,
+    approach_angle_deg: Vectorizable = 3,
+) -> dict[str, Vectorizable]:
     """
     Perform a field length analysis on an aircraft.
 
@@ -45,26 +46,26 @@ def field_length_analysis_torenbeek(
 
     Parameters
     ----------
-    design_mass_TOGW : float
+    design_mass_TOGW : Vectorizable
         The takeoff gross weight of the entire aircraft [kg].
-    thrust_at_liftoff : float
+    thrust_at_liftoff : Vectorizable
         The thrust of the aircraft at the moment of liftoff [N].
-    lift_over_drag_climb : float
+    lift_over_drag_climb : Vectorizable
         The lift-to-drag ratio of the aircraft during the climb phase of takeoff
         [dimensionless].
-    CL_max : float
+    CL_max : Vectorizable
         The maximum lift coefficient of the aircraft [dimensionless]. Assumes any
         lift-augmentation devices (e.g., slats, flaps) are deployed.
-    s_ref : float
+    s_ref : Vectorizable
         The reference area of the aircraft [m^2].
     n_engines : int
         The number of engines on the aircraft. Used during balanced field length calculation,
         which involves a single-engine-failure assumption.
     atmosphere : asb.Atmosphere | None
         The atmosphere object to use for the analysis. Defaults to sea level.
-    CD_zero_lift : float
+    CD_zero_lift : Vectorizable
         The zero-lift drag coefficient of the aircraft [dimensionless].
-    obstacle_height : float
+    obstacle_height : Vectorizable
         The height of the obstacle clearance [m].
 
         Note:
@@ -72,19 +73,19 @@ def field_length_analysis_torenbeek(
         * FAR 23 requires a 50 foot obstacle clearance height.
 
         * FAR 25 requires a 35 foot obstacle clearance height.
-    friction_coefficient : float
+    friction_coefficient : Vectorizable
         The coefficient of friction between the wheels and the runway.
 
         * 0.02 is a good value for a dry concrete runway.
 
         * 0.045 is a good value for short grass.
-    V_obstacle_over_V_stall : float
+    V_obstacle_over_V_stall : Vectorizable
         The ratio of the airspeed while flying over the obstacle to the stall airspeed.
-    minimum_V_liftoff_over_V_stall : float
+    minimum_V_liftoff_over_V_stall : Vectorizable
         The minimum-allowable ratio of the liftoff airspeed to the stall airspeed.
-    V_approach_over_V_stall : float
+    V_approach_over_V_stall : Vectorizable
         The ratio of the approach airspeed to the stall airspeed.
-    maximum_braking_deceleration_g : float
+    maximum_braking_deceleration_g : Vectorizable
         The maximum deceleration of the aircraft during braking [G].
 
         This is used when calculating the "brake" portion of the "accelerate-brake" balanced
@@ -94,7 +95,7 @@ def field_length_analysis_torenbeek(
 
         * Advanced brakes with optimum brake pressure control, lift dumpers, and nosewheel
           braking can be as high as 0.5 G on dry concrete.
-    inertia_time : float
+    inertia_time : Vectorizable
         The time it takes for the pilot and aircraft to collectively react to an engine
         failure during takeoff [seconds]. This is collectively the sum of:
 
@@ -102,12 +103,12 @@ def field_length_analysis_torenbeek(
 
         * The time it takes the other engines to spool down, in the event of a rejected
           takeoff and deceleration on the ground.
-    approach_angle_deg : float
+    approach_angle_deg : Vectorizable
         The flight path angle during a normal landing approach [degrees].
 
     Returns
     -------
-    dict[str, float | np.ndarray]
+    dict[str, Vectorizable]
         A dictionary of field length parameters, including:
 
         * "takeoff_ground_roll_distance": The distance the aircraft will roll on the ground
@@ -310,22 +311,22 @@ def field_length_analysis_torenbeek(
 
 
 def field_length_analysis(
-    design_mass_TOGW: float,
-    thrust_at_liftoff: float,
-    lift_over_drag_climb: float,
-    CL_max: float,
-    s_ref: float,
+    design_mass_TOGW: Vectorizable,
+    thrust_at_liftoff: Vectorizable,
+    lift_over_drag_climb: Vectorizable,
+    CL_max: Vectorizable,
+    s_ref: Vectorizable,
     n_engines: int,
-    V_engine_failure_balanced_field_length: float,
+    V_engine_failure_balanced_field_length: Vectorizable,
     atmosphere: asb.Atmosphere | None = None,
-    CD_zero_lift: float = 0.03,
-    obstacle_height: float = 35 * u.foot,
-    friction_coefficient: float = 0.02,
-    minimum_V_liftoff_over_V_stall: float = 1.2,
-    maximum_braking_deceleration_g: float = 0.37,
-    inertia_time: float = 2,
-    approach_angle_deg: float = 3,
-) -> dict[str, float | np.ndarray]:
+    CD_zero_lift: Vectorizable = 0.03,
+    obstacle_height: Vectorizable = 35 * u.foot,
+    friction_coefficient: Vectorizable = 0.02,
+    minimum_V_liftoff_over_V_stall: Vectorizable = 1.2,
+    maximum_braking_deceleration_g: Vectorizable = 0.37,
+    inertia_time: Vectorizable = 2,
+    approach_angle_deg: Vectorizable = 3,
+) -> dict[str, Vectorizable]:
     """
     Perform a field length analysis on an aircraft, using simple physics-based kinematics.
 
@@ -342,45 +343,45 @@ def field_length_analysis(
 
     Parameters
     ----------
-    design_mass_TOGW : float
+    design_mass_TOGW : Vectorizable
         The takeoff gross weight of the entire aircraft [kg].
-    thrust_at_liftoff : float
+    thrust_at_liftoff : Vectorizable
         The thrust of the aircraft at the moment of liftoff [N].
-    lift_over_drag_climb : float
+    lift_over_drag_climb : Vectorizable
         The lift-to-drag ratio of the aircraft during the climb phase of takeoff
         [dimensionless].
-    CL_max : float
+    CL_max : Vectorizable
         The maximum lift coefficient of the aircraft [dimensionless], with any
         lift-augmentation devices (e.g., slats, flaps) deployed.
-    s_ref : float
+    s_ref : Vectorizable
         The reference area of the aircraft [m^2].
     n_engines : int
         The number of engines on the aircraft. Used during the engine-failure ("balanced
         field length") calculations, which assume a single engine failure.
-    V_engine_failure_balanced_field_length : float
+    V_engine_failure_balanced_field_length : Vectorizable
         The airspeed [m/s] at which the critical engine is assumed to fail during the takeoff
         ground roll, for the accept/reject ("balanced field length") calculations.
     atmosphere : asb.Atmosphere | None
         The atmosphere object to use for the analysis. Defaults to sea level.
-    CD_zero_lift : float
+    CD_zero_lift : Vectorizable
         The zero-lift drag coefficient of the aircraft [dimensionless].
-    obstacle_height : float
+    obstacle_height : Vectorizable
         The height of the obstacle clearance [m].
-    friction_coefficient : float
+    friction_coefficient : Vectorizable
         The coefficient of rolling friction between the wheels and the runway (brakes off).
-    minimum_V_liftoff_over_V_stall : float
+    minimum_V_liftoff_over_V_stall : Vectorizable
         The ratio of the liftoff airspeed to the stall airspeed.
-    maximum_braking_deceleration_g : float
+    maximum_braking_deceleration_g : Vectorizable
         The maximum deceleration of the aircraft during braking [G].
-    inertia_time : float
+    inertia_time : Vectorizable
         The time it takes for the pilot and aircraft to collectively react to an engine
         failure during takeoff [seconds].
-    approach_angle_deg : float
+    approach_angle_deg : Vectorizable
         The flight path angle during a normal landing approach [degrees].
 
     Returns
     -------
-    dict[str, float | np.ndarray]
+    dict[str, Vectorizable]
         A dictionary of field length parameters, including:
 
         * "takeoff_ground_roll_distance": The distance the aircraft will roll on the ground

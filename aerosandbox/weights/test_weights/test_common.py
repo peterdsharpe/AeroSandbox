@@ -20,6 +20,7 @@ import sys
 import types
 import warnings
 from pathlib import Path
+from typing import Any
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -87,7 +88,20 @@ def test_get_options_combines_defaults_and_those_of_the_object():
     with pytest.raises(TypeError, match="'spacig'.* for Wing: n, spacing"):
         get_options({"spacig": 2})
 
-    options = {asb.AVL: {"spanwise_resolution": 5}, MyAnalysis: {"n": 5}}
+    # A subclass of an analysis gets the options for the analysis, unless the object has its own for the subclass
+    class MySubclass(MyAnalysis):
+        pass
+
+    wing = asb.Wing(analysis_specific_options={MyAnalysis: {"n": 5}})
+    assert MySubclass().get_options(wing) == {"n": 5, "spacing": "cosine"}
+    wing.analysis_specific_options[MySubclass] = {"n": 7}
+    assert MySubclass().get_options(wing) == {"n": 7, "spacing": "cosine"}
+    assert MyAnalysis().get_options(wing) == {"n": 5, "spacing": "cosine"}
+
+    options: dict[type | str, dict[str, Any]] = {
+        asb.AVL: {"spanwise_resolution": 5},
+        MyAnalysis: {"n": 5},
+    }
     wing = asb.Wing(
         analysis_specific_options=options,
         xsecs=[
@@ -344,6 +358,7 @@ def test_save_interpolated_model(tmp_path):
     )
     model.save(tmp_path / "model.asb", verbose=False)
     loaded = asb.load(tmp_path / "model.asb", verbose=False)
+    assert isinstance(loaded, asb.InterpolatedModel)
     x = {"a": 0.4, "b": 0.7}
     assert loaded(x) == model(x)
 
@@ -358,8 +373,8 @@ def test_load_in_new_session(tmp_path):
         length=1,
         diameter_function=0.1,
         wall_thickness_function=0.01,
-        bending_distributed_force_function=1.0,
-        points_per_point_load=5,
+        force_per_length=1.0,
+        n_points=5,
     )
     spar.save(tmp_path / "spar.asb", verbose=False)
     code = (
@@ -406,6 +421,7 @@ _NOT_OBJECTS = {
     "ImplicitAnalysis.ImplicitAnalysisInitError",
     "IncidenceGauge",  # The building jigs of `aerosandbox.manufacturing`, made again from the airplane
     "Jigs",
+    "Known",  # A type in the example `range_and_fuel.py` of the agent skill
     "LogAutoMinorLocator",
     "MassTable",
     "MultistartResult",  # A result of `Opti.solve_multistart()`, made again by solving
@@ -416,6 +432,7 @@ _NOT_OBJECTS = {
     "Notes",
     "Operation",
     "Opti",
+    "Opti.SolveError",
     "OptiSol",
     "OptimizationState",
     "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it
@@ -674,7 +691,7 @@ _EXAMPLES = {
     "RotorNoise": _run_rotor_noise,
     "Propulsor": lambda: asb.Propulsor(radius=2),
     "Frame": lambda: asb.Frame([1, 0, 0], axis="y", angle_deg=5, on=asb.On(1)),
-    "On": lambda: asb.On(0.5, 0.25, "upper"),
+    "On": lambda: asb.On(0.5, 0.25, side="upper"),
     "Group": lambda: asb.Group(
         frame=asb.Frame(axis=[1, 0, 0], angle_deg=30), parts=[asb.Propulsor()]
     ),
@@ -683,7 +700,7 @@ _EXAMPLES = {
     "Cylinder": lambda: asb.Cylinder(radius=0.1, length=1),
     "Ellipsoid": lambda: asb.Ellipsoid([1, 2, 3]),
     "Mesh": lambda: asb.Mesh(np.eye(3), [[0, 1, 2]]),
-    "SparBox": lambda: asb.SparBox(front=0.2, rear=0.6),
+    "SparBox": lambda: asb.SparBox(front_x_over_c=0.2, rear_x_over_c=0.6),
     "Extrusion": lambda: asb.Extrusion([[0, 0], [0.1, 0], [0, 0.05]], thickness=1e-3, marks=[[[0, 0], [0.05, 0]]]),
     "Sweep": lambda: asb.Sweep(section=(3e-3, 0.3e-3), path=[[0, 0, 0], [0, 1, 0]]),
     "BRep": lambda: asb.BRep(pytest.importorskip("cadquery").Solid.makeBox(0.1, 0.2, 0.3)),
@@ -715,9 +732,9 @@ _EXAMPLES = {
         length=1,
         diameter_function=0.1,
         wall_thickness_function=0.01,
-        bending_distributed_force_function=1.0,
-        bending_point_forces={0.5: 1.0},
-        points_per_point_load=5,
+        force_per_length=1.0,
+        point_forces={0.5: 1.0},
+        n_points=5,
     ),
     "UniformFluid": lambda: asb.UniformFluid(
         density=1026, dynamic_viscosity=1.22e-3, speed_of_sound=1507, pressure=111390
@@ -990,7 +1007,7 @@ _NEW_OBJECTS = {
     ),
     "Wing.translate": (_make_wing, lambda x: x.translate([1, 0, 0])),
     "Wing.subdivide_sections": (_make_wing, lambda x: x.subdivide_sections(2)),
-    "Wing.deform": (_make_wing, lambda x: x.deform([0, 0, 0.1])),
+    "Wing.deform": (_make_wing, lambda x: x.deform(xyz_displacements=[0, 0, 0.1])),
     "WingXSec.translate": (
         lambda: _make_wing().xsecs[0],
         lambda x: x.translate([1, 0, 0]),
@@ -1045,7 +1062,7 @@ def test_new_objects_share_nothing_that_can_change(name):
 def test_copies_stay_in_the_same_problem():
     """
     Copies keep the variables of an `Opti`, so a solve goes through them, and tensors of PyTorch, with their gradients.
-    `deepcopy()` is the same as `copy()`, and will go.
+    `deepcopy()` is the same as `copy()`, and goes in AeroSandbox 6.
     """
     opti = asb.Opti()
     chord = opti.variable(init_guess=1.0, lower=0.1)
@@ -1073,6 +1090,7 @@ def test_copies_stay_in_the_same_problem():
     copy = airplane.copy()
     assert copy.wings[0].xsecs[0].chord is airplane.wings[0].xsecs[0].chord
     copy.wings[0].area().backward()
+    assert chord.grad is not None
     assert float(chord.grad) == pytest.approx(6)
 
     with pytest.warns(DeprecationWarning, match="copy"):
@@ -1190,9 +1208,9 @@ def test_copies_of_trees_with_other_values():
         [wing.area(), jax.tree.map(lambda x: 2 * x, wing).area()]
     )
 
-    torch = pytest.importorskip("torch")
-    dims = torch.utils._pytree.tree_map(lambda x: 0, wing)
-    assert {type(x) for x in torch.utils._pytree.tree_leaves(dims)} == {int}
+    pytree = pytest.importorskip("torch.utils._pytree")
+    dims = pytree.tree_map(lambda x: 0, wing)
+    assert {type(x) for x in pytree.tree_leaves(dims)} == {int}
 
 
 @pytest.mark.parametrize(
@@ -1375,7 +1393,7 @@ def observe_loading(file):
             return init(self, *args, **kwargs)
 
         # The arguments that AeroSandbox reads from the signature, and keeps, are still those of the class
-        observed.__signature__ = inspect.signature(init, follow_wrapped=False)
+        setattr(observed, "__signature__", inspect.signature(init, follow_wrapped=False))
         return observed
 
     with pytest.MonkeyPatch.context() as monkeypatch:
@@ -1506,6 +1524,26 @@ def test_load_does_not_run_methods(tmp_path, monkeypatch):
         with pytest.raises(TypeError, match=f"KulfanAirfoil.{name}` is not"):
             airfoil.save(file)
         del airfoil.__dict__[name]
+
+
+def test_files_hold_only_declared_internal_attributes(tmp_path):
+    """
+    A file holds the public attributes of an object, and those with an underscore that its class declares as data
+    (`_private_data`), such as the turned axes of a placed wing. One with another, such as one that a later version
+    renamed, raises an error that names it, rather than load an attribute that nothing reads.
+    """
+    file = tmp_path / "wing.asb"
+    text = '{"format": "AeroSandbox", "format_version": 2, "object": {"$object": "Wing", "_x_axis": [0, 1, 0]}}'
+    file.write_text(text)
+    with pytest.warns(UserWarning, match="AeroSandbox None"):
+        assert asb.load(file, verbose=False)._x_axis == [0, 1, 0]
+    file.write_text(text.replace("_x_axis", "_old_axis"))
+    with pytest.raises(ValueError, match="`Wing` in it has the internal attribute '_old_axis'"):
+        asb.load(file, verbose=False)
+    wing = asb.Wing()
+    wing._mine = 1
+    with pytest.raises(TypeError, match=r"`Wing._mine` has an underscore.*name the attribute without the underscore"):
+        wing.save(file, verbose=False)
 
 
 def _call(name, /, *args, **keywords):
@@ -1782,7 +1820,7 @@ def test_analyses_that_run_programs_are_not_data():
 def test_load_file_from_newer_version(tmp_path):
     file = tmp_path / "new.asb"
     file.write_text(
-        '{"format": "AeroSandbox", "format_version": 2, "asb_version": "9.0.0", "object": {"$new": 1}}'
+        '{"format": "AeroSandbox", "format_version": 3, "asb_version": "9.0.0", "object": {"$new": 1}}'
     )
     with pytest.raises(ValueError, match="AeroSandbox 9.0.0.*Update AeroSandbox"):
         asb.load(file)
@@ -1872,7 +1910,7 @@ def test_substitute_solution_deprecation_warning_points_at_caller():
 
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        mp.substitute_solution(sol=lambda x: x)
+        mp.substitute_solution(sol=lambda x: x)  # ty: ignore[invalid-argument-type]  # A stand-in for a solution
 
     deprecations = [wi for wi in w if issubclass(wi.category, DeprecationWarning)]
     assert len(deprecations) == 1
@@ -1963,19 +2001,19 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
     op_point = asb.OperatingPoint(velocity=10, alpha_deg=5)
     xsec = asb.WingXSec(chord=1, twist_deg=2, airfoil=airfoil)
     for error, old, new, f in [
-        (TypeError, "alpha", "alpha_deg", lambda: asb.OperatingPoint(alpha=5)),
+        (TypeError, "alpha", "alpha_deg", lambda: asb.OperatingPoint(alpha=5)),  # ty: ignore[unknown-argument]  # The 4.6 call, on purpose
         (TypeError, "twist_angle", "twist_deg", lambda: asb.WingXSec(twist_angle=5)),
         (
             TypeError,
             "latitude",
             "latitude_deg",
-            lambda: power_solar.solar_flux(latitude=40, day_of_year=1, time=0),
+            lambda: power_solar.solar_flux(latitude=40, day_of_year=1, time=0),  # ty: ignore[missing-argument]  # The 4.6 call, on purpose
         ),
         (
             TypeError,
             "alpha",
             "alpha_deg",
-            lambda: airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6),
+            lambda: airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6),  # ty: ignore[unknown-argument, missing-argument]  # The 4.6 call, on purpose
         ),
         (AttributeError, "alpha", "alpha_deg", lambda: op_point.alpha),
         (AttributeError, "twist", "twist_deg", lambda: setattr(xsec, "twist", 3)),
@@ -1993,12 +2031,12 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
     assert "twist" not in vars(xsec)
 
     # Angles in degrees, and the arguments after them, are given by name only
-    with pytest.raises(TypeError, match="give alpha_deg, beta_deg, p, q, r by name"):
-        asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5)
-    with pytest.raises(TypeError, match="give alpha_deg, Re, mach"):
-        airfoil.get_aero_from_neuralfoil(5, 1e6)
+    with pytest.raises(TypeError, match="give `alpha_deg`, `beta_deg`, `p`, `q`, `r` by name"):
+        asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5)  # ty: ignore[too-many-positional-arguments]  # The 4.6 call, on purpose
+    with pytest.raises(TypeError, match="give `alpha_deg`, `Re`, `mach`"):
+        airfoil.get_aero_from_neuralfoil(5, 1e6)  # ty: ignore[too-many-positional-arguments, missing-argument]  # The 4.6 call, on purpose
     with pytest.raises(TypeError, match="`alpha` is now `alpha_deg`"):
-        asb.XFoil(airfoil=airfoil, xfoil_command="none").alpha(alpha=5)
+        asb.XFoil(airfoil=airfoil, xfoil_command="none").alpha(alpha=5)  # ty: ignore[unknown-argument, missing-argument]  # The 4.6 call, on purpose
 
     # A method that overrides one of AeroSandbox's by an old name would get the new one in its `**kwargs`
     with pytest.raises(
@@ -2120,3 +2158,159 @@ def test_files_and_pickles_of_version_4_have_the_new_names(tmp_path):
         b"\x88\x8c\x19analysis_specific_options\x94}\x94ub."
     )
     assert surface.deflection_deg == 5 and "deflection" not in vars(surface)
+
+
+def test_files_of_version_4_6_with_attributes_of_other_names(tmp_path):
+    """
+    Files of AeroSandbox 4.6.2 (and of 5.0 before the renames) load with the attributes of each class's table
+    `_old_names`: old names of the same values, and lists that became arrays, which the class keeps privately.
+    """
+    from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
+
+    # `beam.save()` of `sol(TubeSparBendingStructure(opti=opti, length=1.0, diameter_function=0.05,
+    # wall_thickness_function=1e-3, bending_point_forces={0.5: -10.0}, bending_distributed_force_function=5.0,
+    # points_per_point_load=5))`, and of `asb.AeroBuildup(...).run()["wing_aero_components"][0]` of a wing with two
+    # cross-sections, in AeroSandbox 4.6.2; only spaces and line breaks differ
+    files = {
+        "beam": """
+{
+ "format": "AeroSandbox",
+ "format_version": 1,
+ "asb_version": "4.6.2",
+ "python_version": "3.14.10",
+ "object": {
+  "$object": "TubeSparBendingStructure",
+  "_opti": null,
+  "_opti_provided": true,
+  "length": 1.0,
+  "diameter_function": 0.05,
+  "wall_thickness_function": 0.001,
+  "bending_point_forces": {"$dict": [[0.5, -10.0]]},
+  "bending_distributed_force_function": 5.0,
+  "points_per_point_load": 5,
+  "elastic_modulus_function": 175000000000.0,
+  "assume_thin_tube": true,
+  "EI_guess": 18.75,
+  "y": {"$array": [0.0, 0.25, 0.5, 0.75, 1.0], "dtype": "float64", "shape": [5]},
+  "diameter": {"$array": [0.05, 0.05, 0.05, 0.05, 0.05], "dtype": "float64", "shape": [5]},
+  "wall_thickness": {"$array": [0.001, 0.001, 0.001, 0.001, 0.001], "dtype": "float64", "shape": [5]},
+  "distributed_force": {"$array": [5.0, 5.0, 5.0, 5.0, 5.0], "dtype": "float64", "shape": [5]},
+  "elastic_modulus": {"$array": [175000000000.0, 175000000000.0, 175000000000.0, 175000000000.0, 175000000000.0],
+   "dtype": "float64", "shape": [5]
+ },
+  "I": {"$array": [4.908738521234053e-08, 4.908738521234053e-08, 4.908738521234053e-08, 4.908738521234053e-08,
+   4.908738521234053e-08], "dtype": "float64", "shape": [5]
+ },
+  "u": {"$array": [0.0, -6.536720876988554e-06, -2.0462778397529384e-05, -3.3820425407027724e-05,
+   -4.5472840883398625e-05], "dtype": "float64", "shape": [5]
+ },
+  "du": {"$array": [0.0, -5.229376701590844e-05, -5.9114693148418196e-05, -4.774648292756856e-05,
+   -4.5472840883398625e-05], "dtype": "float64", "shape": [5]
+ },
+  "ddu": {"$array": [-0.0002910261816537513, -0.0001273239544735162, 7.275654541343786e-05, 1.8189136353359462e-05,
+   0.0], "dtype": "float64", "shape": [5]
+ },
+  "dEIddu": {"$array": [4.999999999999998, 6.249999999999999, -2.5, -1.25, 0.0], "dtype": "float64", "shape": [5]
+ },
+  "bending_moment": {"$array": [2.4999999999999987, 1.0937499999999993, -0.625, -0.15624999999999997, -0.0],
+   "dtype": "float64", "shape": [5]
+ },
+  "shear_force": {"$array": [-4.999999999999998, -6.249999999999999, 2.5, 1.25, -0.0], "dtype": "float64",
+   "shape": [5]
+ },
+  "stress_axial": {"$array": [-1298704.3356298653, -568183.146838066, 324676.08390746644, 81169.02097686661, 0.0],
+   "dtype": "float64", "shape": [5]
+ }
+}
+}
+""",
+        "wing_results": """
+{
+ "format": "AeroSandbox",
+ "format_version": 1,
+ "asb_version": "4.6.2",
+ "python_version": "3.14.10",
+ "object": {
+  "$object": "AeroBuildup.AeroComponentResults",
+  "s_ref": {"$scalar": 0.2, "dtype": "float64"},
+  "c_ref": {"$scalar": 0.20000000000000004, "dtype": "float64"},
+  "b_ref": {"$scalar": 1.0, "dtype": "float64"},
+  "op_point": {"$object": "OperatingPoint", "atmosphere": {"$object": "Atmosphere", "altitude": 0,
+   "method": "differentiable", "temperature_deviation": 0.0, "_valid_altitude_range": {"$tuple": [-5000, 80000]}},
+   "velocity": 10, "alpha_deg": 3, "beta_deg": 0.0, "p": 0.0, "q": 0.0, "r": 0.0
+ },
+  "F_g": [{"$scalar": -0.05251752780469046, "dtype": "float64"}, {"$scalar": 0.0, "dtype": "float64"},
+   {"$scalar": 4.075946384683871, "dtype": "float64"}
+ ],
+  "M_g": [{"$scalar": 0.0, "dtype": "float64"}, {"$scalar": -0.23313638704919482, "dtype": "float64"},
+   {"$scalar": 0.0, "dtype": "float64"}
+ ],
+  "span_effective": {"$scalar": 0.9999995947159682, "dtype": "float64"},
+  "oswalds_efficiency": {"$scalar": 0.962076647143956, "dtype": "float64"},
+  "sectional_loads": [{"$tuple": [[{"$scalar": -0.013129381951172615, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}, {"$scalar": 1.0189865961709677, "dtype": "float64"}], [{"$scalar": 0.0442778710450128,
+   "dtype": "float64"}, {"$scalar": 0.10566243270259354, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}]]}, {"$tuple": [[{"$scalar": -0.013129381951172615, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}, {"$scalar": 1.0189865961709677, "dtype": "float64"}], [{"$scalar": 0.0442778710450128,
+   "dtype": "float64"}, {"$scalar": -0.10566243270259354, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}]]}, {"$tuple": [[{"$scalar": -0.013129381951172615, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}, {"$scalar": 1.0189865961709677, "dtype": "float64"}], [{"$scalar": 0.0442778710450128,
+   "dtype": "float64"}, {"$scalar": 0.39433756729740643, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}]]}, {"$tuple": [[{"$scalar": -0.013129381951172615, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}, {"$scalar": 1.0189865961709677, "dtype": "float64"}], [{"$scalar": 0.0442778710450128,
+   "dtype": "float64"}, {"$scalar": -0.39433756729740643, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}]]}
+ ],
+  "sectional_circulations": [{"$scalar": 0.33249892273656156, "dtype": "float64"}, {"$scalar": 0.33249892273656156,
+   "dtype": "float64"}, {"$scalar": 0.33249892273656156, "dtype": "float64"}, {"$scalar": 0.33249892273656156,
+   "dtype": "float64"}
+ ],
+  "sectional_alphas_zero_lift_deg": [{"$scalar": -0.0, "dtype": "float64"}, {"$scalar": -0.0, "dtype": "float64"},
+   {"$scalar": -0.0, "dtype": "float64"}, {"$scalar": -0.0, "dtype": "float64"}
+ ],
+  "D_wave": {"$scalar": 1.9860915364155205e-10, "dtype": "float64"},
+  "analysis_confidence": {"$scalar": 0.9544360508329601, "dtype": "float64"},
+  "sectional_analysis_confidences": [{"$scalar": 0.9644360508329601, "dtype": "float64"},
+   {"$scalar": 0.9644360508329601, "dtype": "float64"}, {"$scalar": 0.9644360508329601, "dtype": "float64"},
+   {"$scalar": 0.9644360508329601, "dtype": "float64"}
+ ],
+  "sectional_D_induced": [{"$scalar": 0.022404100882293096, "dtype": "float64"}, {"$scalar": 0.022404100882293096,
+   "dtype": "float64"}, {"$scalar": 0.022404100882293096, "dtype": "float64"}, {"$scalar": 0.022404100882293096,
+   "dtype": "float64"}
+ ]
+}
+}
+""",
+    }
+    loaded = {}
+    for name, text in files.items():
+        (tmp_path / f"{name}.asb").write_text(text)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # The version of AeroSandbox differs
+            loaded[name] = asb.load(tmp_path / f"{name}.asb", verbose=False)
+
+    beam = loaded["beam"]
+    assert isinstance(beam, TubeSparBendingStructure)
+    assert (beam.point_forces, beam.force_per_length, beam.n_points) == ({0.5: -10.0}, 5.0, 5)
+    assert beam.total_force() == pytest.approx(-5.0)
+    assert vars(beam).keys().isdisjoint(TubeSparBendingStructure._old_names)
+    with pytest.warns(DeprecationWarning, match="`points_per_point_load` is now `n_points`"):
+        assert beam.points_per_point_load == 5
+    with pytest.warns(DeprecationWarning, match="`bending_point_forces` is now `point_forces`"):
+        beam.bending_point_forces = {1.0: -1.0}
+    assert beam.point_forces == {1.0: -1.0}
+
+    wing = loaded["wing_results"]
+    assert np.shape(wing.strip_positions) == (4, 3) and np.shape(wing.strip_D_induced) == (4,)
+    assert wing.strip_D_induced == pytest.approx([0.022404100882293096] * 4)
+    with pytest.raises(AttributeError, match="`sectional_D_induced` is now `strip_D_induced`, an array"):
+        wing.sectional_D_induced
+    with pytest.raises(AttributeError, match="`sectional_alphas_zero_lift` is now private"):
+        wing.sectional_alphas_zero_lift  # Its name before 4.6
+    # Files of this version hold the same, and so do pickles of earlier versions
+    wing.save(tmp_path / "again.asb", verbose=False)
+    assert np.all(asb.load(tmp_path / "again.asb", verbose=False).strip_positions == wing.strip_positions)
+    old = type(wing).__new__(type(wing))
+    state = {k: v for k, v in vars(wing).items() if k != "_sectional_D_induced"}
+    old.__setstate__({**state, "sectional_D_induced": [1.0, 2.0]})
+    assert old.strip_D_induced == pytest.approx([1.0, 2.0])

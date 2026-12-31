@@ -6,7 +6,7 @@ from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
 from itertools import pairwise
-from typing import Literal
+from typing import Any, Literal
 
 # The categories of airplanes of FAR Part 23
 _Category = Literal["normal", "utility", "acrobatic", "commuter"]
@@ -366,7 +366,7 @@ def flight_envelope(
     altitude: Vectorizable = 0,
     category: _Category = "normal",
     design_mass_TOGW: Vectorizable | None = None,
-) -> dict[str, Vectorizable | tuple | dict]:
+) -> dict[str, Any]:
     """
     Compute the flight envelope (V-n diagram) of an airplane, and the load factors that size it.
 
@@ -621,7 +621,7 @@ def flight_envelope(
 
 
 def plot_flight_envelope(
-    envelope: dict[str, Vectorizable | tuple | dict],
+    envelope: dict[str, Any],
     show: bool = True,
 ) -> None:
     """
@@ -720,7 +720,7 @@ def plot_flight_envelope(
 
     plt.axhline(0, color="k", linewidth=0.8)
     labels = []  # Pairs of (airspeed, text)
-    for speed in sorted(("V_S", "V_A", "V_B", "V_C", "V_D"), key=envelope.get):
+    for speed in sorted(("V_S", "V_A", "V_B", "V_C", "V_D"), key=lambda speed: envelope[speed]):
         plt.axvline(envelope[speed], color="gray", linewidth=0.8, linestyle="--")
         if labels and envelope[speed] - labels[-1][0] < 0.1 * V_D:
             labels[-1] = (labels[-1][0], labels[-1][1] + f", ${speed}$")

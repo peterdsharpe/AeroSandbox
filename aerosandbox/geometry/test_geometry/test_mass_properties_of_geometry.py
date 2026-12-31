@@ -459,8 +459,8 @@ def test_wings_match_CAD(name):
     """
     pytest.importorskip("cadquery")
     from cadquery import Shape
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
+    from OCP.BRepGProp import BRepGProp  # ty: ignore[missing-module-member]  # OCP's stub lacks it
+    from OCP.GProp import GProp_GProps  # ty: ignore[missing-module-member]  # OCP's stub lacks it
 
     expected = []
     for part in (

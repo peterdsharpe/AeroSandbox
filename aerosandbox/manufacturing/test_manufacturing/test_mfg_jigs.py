@@ -5,11 +5,10 @@ import importlib.util
 
 import numpy as onp
 import pytest
+import shapely
 
 import aerosandbox as asb
 import aerosandbox.manufacturing as mfg
-
-shapely = pytest.importorskip("shapely")
 
 DATUM = -0.04
 PLY = mfg.STOCKS["plywood, poplar, 3 mm"]

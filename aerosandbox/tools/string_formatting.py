@@ -1,5 +1,6 @@
 import hashlib
 import aerosandbox.numpy as np
+from aerosandbox._renamed import module_getattr
 
 
 def eng_string(
@@ -127,7 +128,7 @@ def latex_sci_notation_string(
         return r"{0} \times 10^{{{1}}}".format(base, exponent)
 
 
-def hash_string(string: str) -> int:
+def _hash_string(string: str) -> int:
     """
     Hash a string into a quasi-random 32-bit integer! (Based on an MD5 checksum algorithm.)
 
@@ -175,7 +176,7 @@ def trim_string(string: str, length: int = 80) -> str:
         return string
 
 
-def has_balanced_parentheses(string: str, left="(", right=")") -> bool:
+def _has_balanced_parentheses(string: str, left="(", right=")") -> bool:
     """
     Determine whether a string has matching parentheses or not.
 
@@ -197,10 +198,10 @@ def has_balanced_parentheses(string: str, left="(", right=")") -> bool:
 
     Examples
     --------
-    >>> has_balanced_parentheses("3 * (x + (2 ** 5))")
+    >>> _has_balanced_parentheses("3 * (x + (2 ** 5))")
     True
 
-    >>> has_balanced_parentheses("3 * (x + (2 ** 5)")
+    >>> _has_balanced_parentheses("3 * (x + (2 ** 5)")
     False
     """
     parenthesis_level = 0
@@ -305,6 +306,12 @@ def wrap_text_ignoring_mathtext(
     output = "\n".join([line.strip() for line in output.split("\n")])
 
     return output
+
+
+__getattr__ = module_getattr(
+    globals(),
+    {name: f"{__name__}._{name}" for name in ("hash_string", "has_balanced_parentheses")},
+)
 
 
 if __name__ == "__main__":

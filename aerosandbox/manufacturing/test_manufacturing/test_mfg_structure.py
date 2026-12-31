@@ -4,13 +4,12 @@ import importlib.util
 
 import numpy as onp
 import pytest
+import shapely
 
 import aerosandbox as asb
 import aerosandbox.manufacturing as mfg
 from aerosandbox.manufacturing.checks import _ruled_departure
 from aerosandbox.manufacturing.wing_structure import _INSIDE, _Build, _rotation_frame, _size
-
-shapely = pytest.importorskip("shapely")
 
 BALSA = mfg.STOCKS["balsa sheet 1/16 in, medium"]
 THIN = mfg.STOCKS["balsa sheet 1/32 in, medium"]
@@ -549,23 +548,24 @@ def test_formed_sheet_follows_its_inputs_and_measures_its_twist():
 
 
 def test_structure_stays_as_placed_when_the_wings_are_set(tmp_path):
-    """Setting the wings places every part: a structure stays as it was placed, built for its wing as it was."""
+    """
+    Setting the wings of an airplane with a structure, whose wing holds it, raises. On a placed airplane, as an analysis
+    has it, the structure is a part of its own: it stays as it was placed, built for its wing as it was, also in a file.
+    """
     mass = _sized_airplane(0.2).mass_properties().mass
-    twice = _sized_airplane(0.2)
+    nested = _sized_airplane(0.2)
+    with pytest.raises(TypeError, match=r"airplane.replace\(name, part\)"):
+        nested.wings = nested.wings
+    twice = _sized_airplane(0.2)._placed().copy()
     twice.wings = twice.wings
     twice.wings = twice.wings
     assert twice.mass_properties().mass == mass
-    copied = _sized_airplane(0.2)
-    copied.wings = copied.wings
-    copied = copied.copy()
-    copied.wings = copied.wings
-    assert copied.mass_properties().mass == mass
     path = tmp_path / "airplane.asb"
     _sized_airplane(0.2)._placed().save(path)
     loaded = asb.load(path)
     loaded.wings = loaded.wings
     assert loaded.mass_properties().mass == mass
-    edited = _sized_airplane(0.2)
+    edited = _sized_airplane(0.2)._placed().copy()
     wing = edited.wings[0].copy()
     wing.xsecs[0].chord = 0.3
     edited.wings = [wing]  # The structure stays, built for the wing as it was placed

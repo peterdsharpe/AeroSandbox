@@ -1,5 +1,6 @@
 import itertools
 import warnings
+from typing import TYPE_CHECKING
 
 from aerosandbox.common import ImplicitAnalysis, _user_stacklevel
 from aerosandbox.geometry import Airfoil
@@ -8,6 +9,9 @@ from aerosandbox.aerodynamics.aero_2D.singularities import (
     calculate_induced_velocity_line_singularities,
 )
 import aerosandbox.numpy as np
+
+if TYPE_CHECKING:
+    from aerosandbox.optimization.opti import Opti
 
 
 class AirfoilInviscid(ImplicitAnalysis):
@@ -33,6 +37,8 @@ class AirfoilInviscid(ImplicitAnalysis):
         airfoil: Airfoil | list[Airfoil],
         op_point: OperatingPoint,
         ground_effect: bool = False,
+        *,
+        opti: "Opti | None" = None,
     ):
         """
         Initialize and set up the inviscid airfoil analysis.
@@ -47,6 +53,10 @@ class AirfoilInviscid(ImplicitAnalysis):
             Whether to model ground effect by adding a mirror image of the singularity
             elements, mirrored about the y=0 line. The air must flow along the ground, so use
             `alpha_deg=0`, and turn the airfoils with `Airfoil.rotate()` instead.
+        opti : Opti | None
+            The optimization problem to add the unknowns and the equations to, by keyword. Found from the
+            variables in the other arguments, so needed only where they have none. Then this does not solve
+            them: after `sol = opti.solve()`, use `sol(analysis)`. Without one, it is solved at once.
         """
         if (
             ground_effect
@@ -126,7 +136,7 @@ class AirfoilInviscid(ImplicitAnalysis):
     @staticmethod
     def _get_trailing_edge_bisector(airfoil: Airfoil) -> np.ndarray:
         """The unit vector that points aft from the trailing edge, halfway between the surfaces."""
-        coordinates = airfoil.coordinates
+        coordinates = airfoil._known_coordinates()
         upper = coordinates[0, :] - coordinates[1, :]
         lower = coordinates[-1, :] - coordinates[-2, :]
         bisector = upper / np.linalg.norm(upper) + lower / np.linalg.norm(lower)
@@ -140,7 +150,8 @@ class AirfoilInviscid(ImplicitAnalysis):
         Analysis and Design System for Low Reynolds Number Airfoils", 1989.
         """
         s = self._get_trailing_edge_bisector(airfoil)
-        gap = airfoil.coordinates[0, :] - airfoil.coordinates[-1, :]
+        coordinates = airfoil._known_coordinates()
+        gap = coordinates[0, :] - coordinates[-1, :]
         t = gap / np.linalg.norm(gap)
         gamma_TE = -airfoil.gamma[0] * (s[0] * t[0] + s[1] * t[1])
         sigma_TE = airfoil.gamma[0] * (s[0] * t[1] - s[1] * t[0])
@@ -312,7 +323,7 @@ class AirfoilInviscid(ImplicitAnalysis):
 
         # NaN out any points inside the airfoil
         for airfoil in self.airfoils:
-            contains = airfoil.contains_points(X, Y)
+            contains = np.asarray(airfoil.contains_points(X, Y))  # An array, since X and Y are
             U[contains] = np.nan
             V[contains] = np.nan
 

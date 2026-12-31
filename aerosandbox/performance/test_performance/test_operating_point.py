@@ -1,4 +1,5 @@
 import itertools
+from typing import Literal
 import warnings
 
 import casadi as cas
@@ -95,7 +96,12 @@ def test_convert_axes():
     alphas, betas = np.array([10, -35, 90]), np.array([-20, 5, 0])
     op_points = asb.OperatingPoint(alpha_deg=alphas, beta_deg=betas)
 
-    all_axes = ["geometry", "body", "wind", "stability"]
+    all_axes: list[Literal["geometry", "body", "wind", "stability"]] = [
+        "geometry",
+        "body",
+        "wind",
+        "stability",
+    ]
     vector = np.array([1.0, 2.0, 3.0])
     for i, (alpha, beta) in enumerate(zip(alphas, betas)):
         to_body = dict(
@@ -123,17 +129,21 @@ def test_convert_axes():
             to_body["geometry"].T @ to_body["wind"], abs=1e-12
         )
 
+    # For a batch, a matrix for each point, first
+    matrices = op_points[:2].compute_rotation_matrix_wind_to_geometry()
+    assert matrices.shape == (2, 3, 3)
+    for i in range(2):
+        assert matrices[i] == pytest.approx(op_points[i].compute_rotation_matrix_wind_to_geometry(), abs=1e-12)
+
     # Straight up at an angle of attack of 90 degrees, the airplane falls on its belly, so the air comes from below
     op_point = asb.OperatingPoint(alpha_deg=90, velocity=7)
     assert op_point.compute_freestream_velocity_geometry_axes() == pytest.approx(
         np.array([0, 0, 7]), abs=1e-12
     )
-    for kwargs in [
-        dict(from_axes="earth", to_axes="body"),
-        dict(from_axes="body", to_axes="earth"),
-    ]:
-        with pytest.raises(ValueError, match=r"from_axes|to_axes"):
-            op_point.convert_axes(1, 2, 3, **kwargs)
+    with pytest.raises(ValueError, match=r"from_axes|to_axes"):
+        op_point.convert_axes(1, 2, 3, from_axes="earth", to_axes="body")  # ty: ignore[invalid-argument-type]  # Not axes of AeroSandbox, on purpose
+    with pytest.raises(ValueError, match=r"from_axes|to_axes"):
+        op_point.convert_axes(1, 2, 3, from_axes="body", to_axes="earth")  # ty: ignore[invalid-argument-type]  # Not axes of AeroSandbox, on purpose
 
 
 def test_velocity_due_to_rotation():

@@ -282,8 +282,8 @@ def _exponents(orders: tuple, N1, N2) -> tuple:
 def _powers(x: tuple, orders: tuple, N1: float, N2: float) -> tuple:
     """`_exponents()`, and the matrix of x^a * (1 - x)^b at these x/c."""
     a, b = _exponents(orders, N1, N2)
-    x = np.reshape(np.array(x), (-1, 1))
-    return a, b, x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
+    column = np.reshape(np.array(x), (-1, 1))
+    return a, b, column ** np.reshape(a, (1, -1)) * (1 - column) ** np.reshape(b, (1, -1))
 
 
 def _relative_derivatives(x: Vectorizable, a: Vectorizable, b: Vectorizable) -> tuple:
@@ -573,6 +573,14 @@ class KulfanAirfoil(Airfoil):
                 TE_thickness = parameters["TE_thickness"]
 
         ### Handle the Kulfan parameters
+        for side, weights in (("lower_weights", lower_weights), ("upper_weights", upper_weights)):
+            # A batch, (n, 8), would be read as 8 weights of n airfoils each
+            shape = None if weights is None else np.shape(weights)
+            if shape is None or len(shape) != 1:
+                raise ValueError(
+                    f"`{side}` must be one vector of weights, such as 8 numbers, not of the shape {shape}. "
+                    "For a batch of airfoils, run a function of one airfoil with `torch.vmap()` or `jax.vmap()`."
+                )
         self.lower_weights = lower_weights
         self.upper_weights = upper_weights
         self.leading_edge_weight = leading_edge_weight
@@ -920,6 +928,12 @@ class KulfanAirfoil(Airfoil):
             "mach_crit" is the Mach number where the flow first becomes sonic, and "mach_dd" is the
             one where drag diverges (dCD/dM = 0.1). At lift coefficients above about 0.5, "mach_dd"
             can be too high by almost 0.1 (measured on the SC1095 airfoil).
+            The boundary layer comes as flat keys `f"{side}_bl_{quantity}_{i}"`, for the sides "upper" and "lower",
+            the quantities "theta", "H" and "ue/vinf", and the 32 stations i = 0 to 31 along the chord at
+            `neuralfoil.bl_x_points`, such as "upper_bl_ue/vinf_7". These keys stay in all 5.x releases, and more keys
+            may appear. An override of this method in a subclass, which the 3D analyses call for its sections, must
+            return at least "CL", "CD" and "CM", and may return "CD_wave" (else 0) and "analysis_confidence" (else 1):
+            each a number, or an array with a value for each operating point.
         """
         ### Validate inputs
         if (np.length(self.lower_weights) != 8) or (np.length(self.upper_weights) != 8):
@@ -1934,6 +1948,8 @@ class _VariableBlend(KulfanAirfoil):
     Coordinates can't be variables, so this is a KulfanAirfoil. For analyses, it also keeps what the Kulfan parameters
     of the two airfoils leave out: the exact camber and thickness, and the angle of the chord line.
     """
+
+    _private_data = ("_airfoils", "_blend_fraction", "_blend")
 
     def __init__(self, a: Airfoil, b: Airfoil, blend_fraction: Scalar):
         self._airfoils = (a, b)

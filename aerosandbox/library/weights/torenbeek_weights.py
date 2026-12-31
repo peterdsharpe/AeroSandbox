@@ -2,6 +2,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
 import aerosandbox.tools.units as u
+from typing import Any, Literal, overload
 
 
 # From Torenbeek: "Synthesis of Subsonic Airplane Design", 1976, Delft University Press
@@ -147,6 +148,36 @@ def mass_wing_high_lift_devices(
     return mass_high_lift_devices
 
 
+@overload
+def mass_wing_basic_structure(
+    wing: asb.Wing,
+    design_mass_TOGW: float,
+    ultimate_load_factor: float,
+    suspended_mass: float,
+    never_exceed_airspeed: float,
+    main_gear_mounted_to_wing: bool = True,
+    strut_y_location: float | None = None,
+    k_e: float = 0.95,
+    return_dict: Literal[False] = False,
+) -> float: ...
+
+
+@overload
+def mass_wing_basic_structure(
+    wing: asb.Wing,
+    design_mass_TOGW: float,
+    ultimate_load_factor: float,
+    suspended_mass: float,
+    never_exceed_airspeed: float,
+    main_gear_mounted_to_wing: bool = True,
+    strut_y_location: float | None = None,
+    k_e: float = 0.95,
+    *,
+    return_dict: Literal[True],
+) -> dict[str, Any]: ...
+
+
+@overload
 def mass_wing_basic_structure(
     wing: asb.Wing,
     design_mass_TOGW: float,
@@ -157,7 +188,20 @@ def mass_wing_basic_structure(
     strut_y_location: float | None = None,
     k_e: float = 0.95,
     return_dict: bool = False,
-) -> float | dict[str, float]:
+) -> float | dict[str, Any]: ...
+
+
+def mass_wing_basic_structure(
+    wing: asb.Wing,
+    design_mass_TOGW: float,
+    ultimate_load_factor: float,
+    suspended_mass: float,
+    never_exceed_airspeed: float,
+    main_gear_mounted_to_wing: bool = True,
+    strut_y_location: float | None = None,
+    k_e: float = 0.95,
+    return_dict: bool = False,
+) -> float | dict[str, Any]:
     """
     Compute the mass of the basic structure of the wing of an aircraft, according to
     Torenbeek's "Synthesis of Subsonic Airplane Design", 1976, Appendix C: "Prediction
@@ -302,6 +346,57 @@ def mass_wing_spoilers_and_speedbrakes(wing: asb.Wing, mass_basic_wing: float) -
     return mass_spoilers_and_speedbrakes
 
 
+@overload
+def mass_wing(
+    wing: asb.Wing,
+    design_mass_TOGW: float,
+    ultimate_load_factor: float,
+    suspended_mass: float,
+    never_exceed_airspeed: float,
+    max_airspeed_for_flaps: float,
+    main_gear_mounted_to_wing: bool = True,
+    *,
+    flap_deflection_angle_deg: float = 30,
+    strut_y_location: float | None = None,
+    return_dict: Literal[False] = False,
+    k_e: float = 0.95,
+) -> float: ...
+
+
+@overload
+def mass_wing(
+    wing: asb.Wing,
+    design_mass_TOGW: float,
+    ultimate_load_factor: float,
+    suspended_mass: float,
+    never_exceed_airspeed: float,
+    max_airspeed_for_flaps: float,
+    main_gear_mounted_to_wing: bool = True,
+    *,
+    flap_deflection_angle_deg: float = 30,
+    strut_y_location: float | None = None,
+    return_dict: Literal[True],
+    k_e: float = 0.95,
+) -> dict[str, Any]: ...
+
+
+@overload
+def mass_wing(
+    wing: asb.Wing,
+    design_mass_TOGW: float,
+    ultimate_load_factor: float,
+    suspended_mass: float,
+    never_exceed_airspeed: float,
+    max_airspeed_for_flaps: float,
+    main_gear_mounted_to_wing: bool = True,
+    *,
+    flap_deflection_angle_deg: float = 30,
+    strut_y_location: float | None = None,
+    return_dict: bool = False,
+    k_e: float = 0.95,
+) -> float | dict[str, Any]: ...
+
+
 @renamed_arguments
 def mass_wing(
     wing: asb.Wing,
@@ -316,7 +411,7 @@ def mass_wing(
     strut_y_location: float | None = None,
     return_dict: bool = False,
     k_e: float = 0.95,
-) -> float | dict[str, float]:
+) -> float | dict[str, Any]:
     """
     Compute the mass of a wing of an aircraft, according to Torenbeek's "Synthesis of Subsonic
     Airplane Design", 1976, Appendix C: "Prediction of Wing Structural Weight".
@@ -486,7 +581,7 @@ def mass_fuselage(
     # Torenbeek Eq. D-3
     fuselage.fineness_ratio()
 
-    fuselage.fineness_ratio(assumed_shape="sears_haack")
+    fuselage.fineness_ratio(assumed_shape="sears-haack")
 
     # k_lambda = np.softmin(0.56 * fuselage.fineness_ratio(assumed_shape="sears_haack"))
     # W_sk = 0.05428 * k_lambda * S_g**1.07 * never_exceed_airspeed**0.743

@@ -1,7 +1,8 @@
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Vectorizable
 
 
-def critical_mach(fineness_ratio_nose: float) -> float:
+def critical_mach(fineness_ratio_nose: Vectorizable) -> Vectorizable:
     """
     Return the transonic critical Mach number for a streamlined fuselage.
 
@@ -10,7 +11,7 @@ def critical_mach(fineness_ratio_nose: float) -> float:
 
     Parameters
     ----------
-    fineness_ratio_nose : float
+    fineness_ratio_nose : Vectorizable
         The fineness ratio of the nose section of the fuselage.
 
         Specifically, fineness_ratio_nose = L_n / d, where:
@@ -25,7 +26,7 @@ def critical_mach(fineness_ratio_nose: float) -> float:
 
     Returns
     -------
-    float
+    Vectorizable
         The critical Mach number.
     """
     p = {"a": 11.087202397070559, "b": 13.469755774708842, "c": 4.034476257077558}
@@ -40,7 +41,7 @@ def critical_mach(fineness_ratio_nose: float) -> float:
     return mach_crit
 
 
-def jorgensen_eta(fineness_ratio: float) -> float:
+def jorgensen_eta(fineness_ratio: Vectorizable) -> Vectorizable:
     """
     Estimate the eta parameter (crossflow lift multiplier) of a fuselage.
 
@@ -53,12 +54,12 @@ def jorgensen_eta(fineness_ratio: float) -> float:
 
     Parameters
     ----------
-    fineness_ratio : float
+    fineness_ratio : Vectorizable
         The fineness ratio of the fuselage. (length / diameter)
 
     Returns
     -------
-    float
+    Vectorizable
         An estimate of eta.
     """
     x = fineness_ratio
@@ -71,7 +72,7 @@ def jorgensen_eta(fineness_ratio: float) -> float:
     return 1 - p["1scl"] / (x - p["1cen"]) - (p["2scl"] / (x - p["2cen"])) ** 2
 
 
-def fuselage_base_drag_coefficient(mach: float) -> float:
+def fuselage_base_drag_coefficient(mach: Vectorizable) -> Vectorizable:
     """
     Estimate the base drag coefficient of a cylindrical fuselage.
 
@@ -85,12 +86,12 @@ def fuselage_base_drag_coefficient(mach: float) -> float:
 
     Parameters
     ----------
-    mach : float
+    mach : Vectorizable
         Mach number [-].
 
     Returns
     -------
-    float
+    Vectorizable
         Fuselage base drag coefficient.
     """
 
@@ -113,7 +114,7 @@ def fuselage_base_drag_coefficient(mach: float) -> float:
 
 
 def fuselage_form_factor(
-    fineness_ratio: float, ratio_of_corner_radius_to_body_width: float = 0.5
+    fineness_ratio: Vectorizable, ratio_of_corner_radius_to_body_width: Vectorizable = 0.5
 ):
     """
     Compute the form factor of a fuselage as a function of various geometrical parameters.
@@ -137,9 +138,9 @@ def fuselage_form_factor(
 
     Parameters
     ----------
-    fineness_ratio : float
+    fineness_ratio : Vectorizable
         The fineness ratio of the body (length / diameter).
-    ratio_of_corner_radius_to_body_width : float
+    ratio_of_corner_radius_to_body_width : Vectorizable
         A parameter that describes the cross-sectional shape of the fuselage. Precisely, this is
         the ratio of corner radius to body width.
 
@@ -166,7 +167,7 @@ def fuselage_form_factor(
     return form_factor
 
 
-def munk_apparent_mass_factor(fineness_ratio: float | np.ndarray) -> float | np.ndarray:
+def munk_apparent_mass_factor(fineness_ratio: Vectorizable) -> Vectorizable:
     """
     Compute the factor by which the inviscid loads on a body of finite length are smaller than in slender-body theory.
 
@@ -176,14 +177,14 @@ def munk_apparent_mass_factor(fineness_ratio: float | np.ndarray) -> float | np.
 
     Parameters
     ----------
-    fineness_ratio : float | np.ndarray
+    fineness_ratio : Vectorizable
         The length of the body divided by its maximum diameter [-]. It is clipped to a range of 1.01 to 1000. The kinks
         are at bodies about as thick as long, near a sphere where the formula fails, and 1000 times longer than thick,
         where `1 - e` gets too small for floats: outside of the range of fuselages.
 
     Returns
     -------
-    float | np.ndarray
+    Vectorizable
         The factor [-], from 0 for a sphere to 1 for an infinitely slender body.
     """
     e = (1 - 1 / np.clip(fineness_ratio, 1.01, 1000) ** 2) ** 0.5  # Eccentricity

@@ -1,11 +1,15 @@
+import copy
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from itertools import accumulate, pairwise
 from types import SimpleNamespace
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
+
+import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import hold
+from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _get_airfoils_of_strips,
@@ -33,7 +37,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import _user_stacklevel, get_numbers
+from aerosandbox.common import _Results, _user_stacklevel, _get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.parts import _source
@@ -47,12 +51,31 @@ from aerosandbox.library.aerodynamics.high_lift import (
     _find_maximum_of_lift,
     _reference_Re,
 )
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Array, Vectorizable
+
+if TYPE_CHECKING:
+    from aerosandbox.geometry import Airplane
+    from aerosandbox.performance import OperatingPoint
+
+
+class _VortexCores(TypedDict, total=False):
+    """The vortex cores of `calculate_induced_velocity_horseshoe()`, see `_SpanwiseLoads._get_vortex_cores()`."""
+
+    vortex_core_radius: float
+    trailing_vortex_core_radius: np.ndarray
+    solid_core_radius: tuple[np.ndarray, ...]
+
+
+class _BoundVortexCores(_VortexCores, total=False):
+    """`_VortexCores`, with a solid core of the bound vortices."""
+
+    bound_solid_core_radius: tuple[np.ndarray, ...]
 
 
 def _dot(a: list[np.ndarray], b: list[np.ndarray]) -> np.ndarray:
     """Compute the dot product of two vectors, given as lists of components that broadcast."""
-    return sum(np.multiply(a_i, b_i) for a_i, b_i in zip(a, b))
+    products = [np.multiply(a_i, b_i) for a_i, b_i in zip(a, b)]
+    return sum(products[1:], start=products[0])
 
 
 def _norm(a: list[np.ndarray]) -> np.ndarray:
@@ -229,7 +252,7 @@ def _coincide(a: tuple[Vectorizable, ...], b: tuple[Vectorizable, ...]) -> bool:
     return known is not None and bool(np.sum(known) <= 1e-16)
 
 
-def _find_halves(wings: list[Wing]) -> tuple[int, ...]:
+def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
     """
     Find the wings that are the left half of another wing, as for wings drawn as a right and a left panel.
 
@@ -336,7 +359,26 @@ def _get_numbers_of_field(
     """Return a velocity field (`added_velocity`) that gives the numbers of the arrays that `field` gives."""
     if field is None:
         return None
-    return lambda points: get_numbers(field(points))
+    return lambda points: _get_numbers(field(points))
+
+
+class _Loads(_Results):
+    """
+    The loads along the span. Before version 5, its vectors were lists of their x, y, and z components, by other keys,
+    which raise a `KeyError` that names the new ones: `loads["force_per_span"][2]` is not the third strip's force.
+    """
+
+    _old_keys = {
+        old: f"{new!r}, an array whose last axis is xyz, after the strips' axis"
+        for old, new in [
+            ("force_per_span", "F_g_per_span"),
+            ("internal_force", "internal_F_g"),
+            ("internal_moment", "internal_M_g"),
+        ]
+    } | {
+        old: f"{new!r}, an array whose last axis is xyz"
+        for old, new in [("root_force", "root_F_g"), ("root_moment", "root_M_g")]
+    }
 
 
 class _SpanwiseLoads:
@@ -354,6 +396,25 @@ class _SpanwiseLoads:
     It also has what these analyses share to place their vortices.
     """
 
+    # What the analysis has
+    airplane: "Airplane"
+    op_point: "OperatingPoint"
+    xyz_ref: Array  # The moment reference point, which follows the airplane's if not given
+    spanwise_resolution: int
+    spanwise_spacing_function: Callable[[float, float, int], np.ndarray]
+    vortex_core_radius: float
+    align_trailing_vortices_with_wind: bool
+    run: Callable[..., dict[str, Any]]
+    # What `run()` sets
+    front_left_vertices: np.ndarray
+    back_left_vertices: np.ndarray
+    back_right_vertices: np.ndarray
+    front_right_vertices: np.ndarray
+    vortex_centers: np.ndarray
+    forces_geometry: np.ndarray
+    moments_geometry: np.ndarray
+    chords: np.ndarray  # Of the strips, in the lifting lines, which take a `section_model`
+
     # Counts and indices, which fix the layout of the model
     _decides_the_model = (
         "spanwise_resolution",
@@ -370,15 +431,27 @@ class _SpanwiseLoads:
     n_crit = 9.0
     xtr_upper = 1.0
     xtr_lower = 1.0
+    section_model: Callable[..., dict] | None = None  # Instead of NeuralFoil, as in `AeroBuildup`
     _panels_per_strip = 1
     # The air's velocity in addition to the freestream, a function of points; also for analyses saved before AeroSandbox 5.0
     added_velocity: Callable[[np.ndarray], np.ndarray] | None = None
 
     def _get_numbers(self):
-        """`get_numbers()` of the analysis, whose `added_velocity` gives numbers, too: a solver works with these."""
-        numbers = get_numbers(self)
+        """`_get_numbers()` of the analysis, whose `added_velocity` gives numbers, too: a solver works with these."""
+        numbers = _get_numbers(self)
         numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
         return numbers
+
+    def _get_section_inputs(self) -> dict[str, Any] | None:
+        """The inputs of the `section_model` with a value for each strip: the name of its wing, and its chord [m]. None
+        without a model."""
+        if self.section_model is None:
+            return None
+        names = [wing.name for wing in self.airplane.wings]
+        return {
+            "wing_name": onp.array([names[i] for (i, _), (start, stop) in self._strips.items() for _ in range(start, stop)]),
+            "chord": self.chords,
+        }
 
     def _start_lattice(self) -> None:
         """
@@ -426,7 +499,7 @@ class _SpanwiseLoads:
             )
         self._check_mirror_images(wings)
 
-    def _check_mirror_images(self, wings: list[Wing]) -> None:
+    def _check_mirror_images(self, wings: Sequence[Wing]) -> None:
         """
         Warn where the root of a symmetric wing almost meets its own mirror image, but does not, after `_start_lattice()`.
 
@@ -579,7 +652,7 @@ class _SpanwiseLoads:
 
     def _get_vortex_cores(
         self, wing_indices: np.ndarray, spans: np.ndarray
-    ) -> dict[str, float | np.ndarray | tuple[np.ndarray, ...]]:
+    ) -> _VortexCores:
         """
         Get the vortex cores for the influence of all vortices on all control points, as arguments of
         `calculate_induced_velocity_horseshoe()`.
@@ -597,7 +670,7 @@ class _SpanwiseLoads:
         # neighbors still cancel. But where two wings are joined, their strong vortices only cancel without it.
         joints = self._get_joints()[wing_indices, :][:, wing_indices]
         lengths = np.reshape(np.linalg.norm(spans, axis=1), (-1, 1))
-        return dict(
+        return _VortexCores(
             vortex_core_radius=self.vortex_core_radius,
             trailing_vortex_core_radius=(
                 self.vortex_core_radius + (1 - joints) * (0.01 * lengths)
@@ -721,7 +794,7 @@ class _SpanwiseLoads:
         side: Literal["right", "left"] = "right",
         axis_x_over_c: float = 0.25,
         include_stall_margin: bool = False,
-    ) -> dict[str, Vectorizable | list[Vectorizable]]:
+    ) -> dict[str, Vectorizable]:
         """
         Compute the loads along the span of a wing: local lift coefficients, lift per meter of span,
         shear, bending moment, torque, and more.
@@ -753,12 +826,14 @@ class _SpanwiseLoads:
 
         Returns
         -------
-        dict[str, Vectorizable | list[Vectorizable]]
+        dict[str, Vectorizable]
             A dictionary of arrays with one value for each of the wing's N strips, from the root to the
-            tip. If the operating point is vectorized, with length K, then all quantities that depend on
-            it have the shape (N, K). Only `VortexLatticeMethod` and `LiftingLine` take such a batch. The
-            others take a batch of one, whose axes come last, such as (N, 1). For other batches, get the loads of one
-            operating point at a time.
+            tip, along their last axis, and vectors with one more axis, of length 3, for x, y, and z. For a
+            batch of operating points, all quantities that depend on it have the shape of the batch first:
+            (..., N), and (..., N, 3) for vectors. The positions, widths, and chords along the span are
+            (N,), the same for all points. A batch of more axes than `run()` takes itself runs again here:
+            as one vector in `VortexLatticeMethod` and `LiftingLine`, and once for each point in
+            `NonlinearLiftingLine`.
 
             At the control point of each strip, on the reference axis. (This point is close to the middle
             of the strip. Next to a wing tip, it is closer to the tip.)
@@ -777,20 +852,20 @@ class _SpanwiseLoads:
             - 'lift_per_span', 'drag_per_span' : the same forces per span [N/m]
             - 'torque_per_span' : the pitching moment about the reference axis, per span [Nm/m].
               Positive is nose-up.
-            - 'force_per_span' : the whole force per span, as [x, y, z] components in geometry axes [N/m]
+            - 'F_g_per_span' : the whole force per span, in geometry axes [N/m], (..., N, 3)
             - 'shear' : the internal shear force, normal to the surface [N]. It is positive if the
               loads outboard pull towards the upper side of the airfoil.
             - 'bending_moment' : the internal bending moment, about an axis parallel to the x-axis
               [Nm]. It is positive if it bends the tip towards the upper side of the airfoil.
             - 'torque' : the internal torque [Nm], about a line through this point that runs along the
               span, perpendicular to the x-axis. Positive turns the nose of the outboard part up.
-            - 'internal_force', 'internal_moment' : the whole internal force [N] and moment about this
-              point [Nm], as [x, y, z] components in geometry axes. They are the sum of all loads
+            - 'internal_F_g', 'internal_M_g' : the whole internal force [N] and moment about this
+              point [Nm], in geometry axes, (..., N, 3). They are the sum of all loads
               outboard. For a swept spar, project the moment on the spar's direction to get its torque.
 
-            And at the root, where the reference axis meets the first cross-section, scalars (or arrays
-            of length K): 'root_shear', 'root_bending_moment', 'root_torque', 'root_force', and
-            'root_moment', defined in the same way.
+            And at the root, where the reference axis meets the first cross-section, of the shape of the
+            batch, (...): 'root_shear', 'root_bending_moment', 'root_torque', and the vectors 'root_F_g'
+            and 'root_M_g', (..., 3), defined in the same way.
 
             These are the aerodynamic loads only. Subtract the wing's weight times the load factor to
             get the net loads on the structure.
@@ -805,31 +880,54 @@ class _SpanwiseLoads:
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
         """
-        # A batch that `run()` itself doesn't take: a batch of one ran at its single point
+        # A batch that `run()` itself doesn't take. A batch of one ran at its single point; others run here, on copies:
+        # as one vector, or one point at a time.
         shape = self.op_point._batch_shape()
-        if len(shape) > type(self).run._batch_axes(self):
-            if np.prod(shape) > 1:
-                raise ValueError(
-                    f"{type(self).__name__}.get_spanwise_loads() can't take a batch of operating points of shape "
-                    f"{shape}. Get the loads of one point at a time: set `op_point` to `op_point[i]` (or `op_point[i, j]`) "
-                    "in a loop, and call `get_spanwise_loads()` for each."
-                )
+        batch_axes = getattr(type(self).run, "_batch_axes", lambda _: 1)(self)  # As in `_StabilityDerivatives`
+        if len(shape) > batch_axes:
+            n = int(np.prod(shape))
             batch = self.op_point
-            self.op_point = batch[(0,) * len(shape)]
-            try:
-                loads = self.get_spanwise_loads(
+            points = batch._map_inputs(
+                lambda x: np.reshape(np.broadcast_to(x, shape), n)
+            )
+
+            def get_loads(op_point) -> dict:
+                analysis = copy.copy(self)
+                analysis.op_point = op_point
+                analysis.run()
+                return analysis.get_spanwise_loads(
                     wing, side, axis_x_over_c, include_stall_margin
                 )
-            finally:
-                self.op_point = batch
+
+            if n == 1:
+                self.op_point = points[0]
+                try:
+                    of_points = [
+                        self.get_spanwise_loads(
+                            wing, side, axis_x_over_c, include_stall_margin
+                        )
+                    ]
+                finally:
+                    self.op_point = batch
+            elif batch_axes == 1:
+                of_points = [get_loads(points)]
+            else:
+                of_points = [get_loads(points[i]) for i in range(n)]
             geometry = ("x", "y", "z", "distance_from_root", "width", "chord")
 
-            def add_axes(x):
-                if isinstance(x, list):
-                    return [add_axes(i) for i in x]
-                return np.reshape(x, np.shape(x) + shape)
+            def of_batch(key: str):
+                if len(of_points) == 1 and n > 1:  # Of the vector
+                    value = of_points[0][key]
+                else:
+                    value = np.stack([loads[key] for loads in of_points])
+                return np.reshape(value, shape + np.shape(value)[1:])
 
-            return {k: v if k in geometry else add_axes(v) for k, v in loads.items()}
+            return _Loads(
+                {
+                    key: value if key in geometry else of_batch(key)
+                    for key, value in of_points[0].items()
+                }
+            )
 
         # An analysis that was run and saved before AeroSandbox 4.3.0 has no `_strip_centers`.
         if not (hasattr(self, "forces_geometry") and hasattr(self, "_strip_centers")):
@@ -920,17 +1018,23 @@ class _SpanwiseLoads:
         root_force = [np.sum(f, axis=0) for f in forces]
         root_moment = [np.sum(m, axis=0) for m in moments_about_origin]
 
+        # From the root to the tip: of shape (N,), or (K, N) for a batch of K points. Vectors have one more axis, xyz.
+        rows = np.arange(n)[::-1] if from_last else slice(None)
+
+        def along_span(x):
+            return np.reshape(x, -1)[rows]
+
         if _is_vectorized(self.op_point):
 
             def at_strips(x):
-                return x
+                return np.transpose(x[rows])
 
             def at_root(x):
                 return np.reshape(x, -1)
         else:
 
             def at_strips(x):
-                return np.reshape(x, -1)
+                return along_span(x)
 
             def at_root(x):
                 return np.reshape(x, -1)[0]
@@ -958,12 +1062,12 @@ class _SpanwiseLoads:
         )
 
         loads = {
-            "x": np.reshape(middle[0], -1),
-            "y": np.reshape(middle[1], -1),
-            "z": np.reshape(middle[2], -1),
-            "distance_from_root": np.reshape(np.sum(width) - sum_outboard(width), -1),
-            "width": np.reshape(width, -1),
-            "chord": np.reshape(chord, -1),
+            "x": along_span(middle[0]),
+            "y": along_span(middle[1]),
+            "z": along_span(middle[2]),
+            "distance_from_root": along_span(np.sum(width) - sum_outboard(width)),
+            "width": along_span(width),
+            "chord": along_span(chord),
             "Re": at_strips(strip.Re),
             "CL": at_strips(lift_per_span / force_unit),
             "CD": at_strips(drag_per_span / force_unit),
@@ -971,17 +1075,17 @@ class _SpanwiseLoads:
             "lift_per_span": at_strips(lift_per_span),
             "drag_per_span": at_strips(drag_per_span),
             "torque_per_span": at_strips(torque_per_span),
-            "force_per_span": [at_strips(per_span(f)) for f in forces],
+            "F_g_per_span": as_vectors([at_strips(per_span(f)) for f in forces]),
             "shear": at_strips(shear),
             "bending_moment": at_strips(bending_moment),
             "torque": at_strips(torque),
-            "internal_force": [at_strips(f) for f in internal_force],
-            "internal_moment": [at_strips(m) for m in internal_moment],
+            "internal_F_g": as_vectors([at_strips(f) for f in internal_force]),
+            "internal_M_g": as_vectors([at_strips(m) for m in internal_moment]),
             "root_shear": at_root(root_shear),
             "root_bending_moment": at_root(root_bending_moment),
             "root_torque": at_root(root_torque),
-            "root_force": [at_root(f) for f in root_force],
-            "root_moment": [at_root(m) for m in root_moment],
+            "root_F_g": as_vectors([at_root(f) for f in root_force]),
+            "root_M_g": as_vectors([at_root(m) for m in root_moment]),
         }
 
         if include_stall_margin:
@@ -1012,17 +1116,7 @@ class _SpanwiseLoads:
                 )
             )
 
-        if from_last:  # From the root to the tip
-            rows = np.arange(n)[::-1]
-            loads = {
-                key: value
-                if key.startswith("root_")
-                else [v[rows] for v in value]
-                if isinstance(value, list)
-                else value[rows]
-                for key, value in loads.items()
-            }
-        return loads
+        return _Loads(loads)
 
     def _describe_strips(
         self, strips: range, axis_x_over_c: float = 0.25
@@ -1163,7 +1257,12 @@ class _SpanwiseLoads:
         cos_sweeps = np.reshape(cos_sweeps[strips.start : strips.stop], (1, -1))
         cos_sweeps = np.reshape(np.ones((n_cases, 1)) @ cos_sweeps, -1)
 
-        airfoil_stack = _AirfoilStack(airfoils[strips.start : strips.stop]).take(
+        inputs = self._get_section_inputs()
+        airfoil_stack = _AirfoilStack(
+            airfoils[strips.start : strips.stop],
+            self.section_model,
+            inputs and {key: value[strips.start : strips.stop] for key, value in inputs.items()},
+        ).take(
             np.tile(np.arange(n), n_cases)
         )
         stacked_control_surfaces = _stack_control_surfaces(
@@ -1283,7 +1382,7 @@ class _SpanwiseLoads:
 
         def get_CL_max_from_neuralfoil(Re, mach):
             sections = self._describe_sections()
-            if np.library_of([Re, mach, sections]) is None and not any(
+            if np.library_of([Re, mach, sections]) is None and self.section_model is None and not any(
                 _has_own_aerodynamics(af) for af in sections[0][strips.start : strips.stop]
             ):  # For numbers, from the lift with its derivatives along the angle
                 look_ups = {}
@@ -1416,7 +1515,7 @@ class _SpanwiseLoads:
         )
 
         if not np.is_symbolic([CLs, section_CLs]):
-            CLs_now, section_CLs_now, Re_now = get_numbers((CLs, section_CLs, Re))
+            CLs_now, section_CLs_now, Re_now = _get_numbers((CLs, section_CLs, Re))
             worst = np.argmax(np.abs(CLs_now - section_CLs_now))
             CL, section_CL = CLs_now.flat[worst], section_CLs_now.flat[worst]
             if np.abs(CL - section_CL) > 0.2:

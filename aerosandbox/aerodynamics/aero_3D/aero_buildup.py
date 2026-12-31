@@ -1,14 +1,16 @@
+import contextvars
 import copy
+import functools
 from itertools import pairwise, product
 
 import numpy as onp
 
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import _Default, _runs_on_batches, are_known_to_be_equal
+from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
-from aerosandbox.geometry.common import (
+from aerosandbox.geometry._common import (
     fraction_between,
     nonzero,
     square_root,
@@ -17,7 +19,7 @@ from aerosandbox.geometry.common import (
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import decides_by_values, hold
+from aerosandbox.numpy._dispatch import check_at_solution, decides_by_values, hold
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
@@ -40,6 +42,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import 
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import (
     _hat_weights,
     _hinge,
+    _impossible_wakes,
     _node_widths,
     _soft_abs,
     _states,
@@ -48,6 +51,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import interpolation_matrix
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _check_section_model,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D._results import (
@@ -62,7 +66,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from collections.abc import Callable, Sequence
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 
 def _take_control_surfaces(control_surfaces: list[ControlSurface], indices):
@@ -505,22 +509,27 @@ def _blended_components(states: list[tuple[Scalar, list]]) -> list:
             return np.concatenate(values, axis=0)
         strips: list = []
         for (c, _), of_state in zip(states, values):
-            if key == "sectional_loads":
+            if key == "_sectional_loads":
                 strips += [(c * F, xyz) for F, xyz in of_state]
             else:
-                strips += [c * x for x in of_state] if key in ("sectional_D_induced", "_induced_turns") else list(of_state)
+                strips += [c * x for x in of_state] if key in ("_sectional_D_induced", "_induced_turns") else list(of_state)
         return strips
 
     components = []
     for parts in zip(*(of_state for _, of_state in states)):
         component = copy.copy(parts[0])
-        other_strips = len({len(part.sectional_loads) for part in parts}) > 1
+        other_strips = len({len(part._sectional_loads) for part in parts}) > 1
         for key in vars(component):
             values = [getattr(part, key) for part in parts]
-            sectional = key.startswith("sectional_") or key in ("_added_velocities", "_induced_turns")
+            sectional = key.startswith("_sectional_") or key in ("_added_velocities", "_induced_turns")
             setattr(component, key, of_all_strips(key, values) if other_strips and sectional else blend(values))
         components.append(component)
     return components
+
+
+# Of a run of `AeroBuildup.run()`: of each state of the wings' structure that it analyzes, the names of its wings, the wing
+# of each strip, and the loads and its wake's R, TR and owners, for the check of their energy (`_impossible_wakes`)
+_wakes_of_run: contextvars.ContextVar[list | None] = contextvars.ContextVar("_wakes_of_run", default=None)
 
 
 def _sum_induced_drag(
@@ -665,6 +674,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       10% and beyond, unchecked against a vortex lattice.
     - Low-Reynolds chords: a wing with pinched tips comes out ahead of one with filled tips, where a nonlinear lifting
       line puts it behind.
+    - Where wings fold back close to themselves (a C-wing whose upper part lies within about 2% of a chord of its tip,
+      or a box wing with a small gap), the lifting line has poles: finite, absurd lift and drag. `run()` warns where the
+      induced drag of a group of wings from their own wake is below zero, as an `Opti` does at its solution; in the
+      known scans, that is 75 of 261 bad samples, and those whose lift alone is off, or that are NaN, go without one.
     - Choices held in an optimization are exact within their margins, with a warning after a solve that ends beyond
       them, but can be far off between the initial guess and the solution. Under `jax.jit(np.hold_at(...))`, nothing
       warns beyond them: one case just beyond was 1.8e-8 off, and further beyond, a held choice can be far off.
@@ -700,6 +713,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     xtr_upper = 1.0
     xtr_lower = 1.0
     added_velocity = None
+    section_model = None
 
     default_analysis_specific_options = {
         Fuselage: dict(
@@ -726,13 +740,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: np.ndarray | list[float] | None = None,
+        *,
         model_size: ModelSize = "xsmall",
         include_wave_drag: bool = True,
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
-        *,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
+        section_model: Callable[..., dict] | None = None,
     ):
         """
         Initialize a new AeroBuildup analysis as an object.
@@ -807,6 +822,24 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             variables of an `Opti` and the tensors of PyTorch or JAX that the function contains; write it with the
             functions of `aerosandbox.numpy`, such as `np.add()` and `np.multiply()`, since arrays of NumPy and tensors
             don't mix in `+` and `*`. By default, there is none.
+        section_model : Callable[..., dict] | None
+            Your own aerodynamics of the wings' sections, in place of NeuralFoil's: a function
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)` that returns a dict with "CL", "CD" and "CM", the
+            coefficients of each section about the quarter chord of its airfoil [-], and optionally "CD_wave" (else 0) and
+            "analysis_confidence" (else 1): each a number or an array of shape (N,). It gets the sections of all wings and
+            operating points in one or a few calls, with any number N of sections in any order: the inputs are arrays of
+            shape (N,), and `airfoil` stands for the N airfoils, of which only `airfoil.get_aero_from_neuralfoil(**inputs)`
+            works, which evaluates NeuralFoil for all of them in one call, in which an airfoil with its own
+            `get_aero_from_neuralfoil()` still counts. `inputs` holds `control_surfaces`, a list of `ControlSurface`s whose
+            `deflection_deg` and `hinge_point` are arrays of shape (N,), which a function that doesn't pass them on to
+            NeuralFoil must apply itself; `wing_name`, an array of the names of the sections' wings, so that
+            `wing_name == "Wing"` is a mask; `chord`, an array of the sections' chords [m]; and `model_size`, `n_crit`,
+            `xtr_upper` and `xtr_lower` as given here, which may also be arrays of shape (N,) when passed on to
+            NeuralFoil. Later versions may give more inputs, so the function must take `**inputs`. Other
+            results are kept, but not used. Write it with the functions of `aerosandbox.numpy`, so that it takes numbers,
+            the variables of an `Opti` and tensors. See "Your own airfoil data" in the guide "Airfoil polars". By default,
+            the sections' airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
+            Experimental: may change in any 5.x release.
         """
         super().__init__()
 
@@ -815,6 +848,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.added_velocity = added_velocity
+        _check_section_model(section_model)
+        self.section_model = section_model
         self.model_size = model_size
         self.include_wave_drag = include_wave_drag
         self.n_crit = n_crit
@@ -843,6 +878,22 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
 
+        _private_data = (  # What files hold; see `AeroSandboxObject`
+            "_added_velocities", "_count", "_induced_turns", "_sectional_loads", "_sectional_circulations",
+            "_sectional_alphas_zero_lift_deg", "_sectional_analysis_confidences", "_sectional_D_induced",
+        )  # fmt: skip
+        # The lists of version 4, with an entry for each strip, which files and pickles of earlier versions hold: the
+        # arrays instead, indexed as the lists were, would give a point of a batch. See `aerosandbox._renamed`.
+        _old_names = {
+            "sectional_loads": ("_sectional_loads", "`strip_F_g` and `strip_positions`"),
+            "sectional_alphas_zero_lift": ("_sectional_alphas_zero_lift_deg", "private"),
+            "sectional_alphas_zero_lift_deg": ("_sectional_alphas_zero_lift_deg", "private"),
+            **{
+                f"sectional_{name}": (f"_sectional_{name}", f"`strip_{name}`, an array with the strips last")
+                for name in ("circulations", "analysis_confidences", "D_induced")
+            },
+        }
+
         s_ref: float  # Reference area [m^2]
         c_ref: float  # Reference chord [m]
         b_ref: float  # Reference span [m]
@@ -855,32 +906,99 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # The effective span of the component's Trefftz-plane wake, used for induced drag calculations. For symmetric
         # wings, this is the span of the flat wing with the same induced drag at the same vertical force. [m]
         oswalds_efficiency: float  # The inviscid part of Oswald's efficiency factor [-]
-        sectional_loads: list[tuple[np.ndarray, np.ndarray]]
+        _sectional_loads: list[tuple[np.ndarray, np.ndarray]]
         # The force of each strip [N], and its point of application relative to `xyz_ref` [m], in geometry axes, each of
-        # shape (..., 3). A wing
-        # has two strips per section, inner and outer, each on the right side and then on the left side if it is symmetric.
+        # shape (..., 3). A wing has two strips per section, inner and outer; if it is symmetric, each strip on the right side
+        # comes before its mirror image on the left.
         # If it is given from tip to tip without a cross-section in the middle, its middle section counts as two.
-        sectional_circulations: list = field(default_factory=list)
+        _sectional_circulations: list = field(default_factory=list)
         # For wings, the bound circulation of each strip [m^2/s], in the same order
-        sectional_alphas_zero_lift_deg: list = field(default_factory=list)
+        _sectional_alphas_zero_lift_deg: list = field(default_factory=list)
         # For wings, the zero-lift angle of attack of the airfoil of each strip [deg], in the same order
         D_wave: float | np.ndarray = 0.0  # The wave drag [N], which `D` includes
         analysis_confidence: float | np.ndarray = 1.0
         # For wings, the lowest confidence of NeuralFoil in any of the airfoil analyses [-], as a smooth minimum over the
         # strips: never above the lowest strip's, and at most 0.01 below it. A lower limit on it in an optimization is one
-        # on every strip; constraining `sectional_analysis_confidences` instead is exact.
-        sectional_analysis_confidences: list = field(default_factory=list)
+        # on every strip; constraining `strip_analysis_confidences` instead is exact.
+        _sectional_analysis_confidences: list = field(default_factory=list)
         # For wings, the confidence of NeuralFoil in the analysis of each strip's airfoil [-], in the order of
-        # `sectional_loads`
-        sectional_D_induced: list = field(default_factory=list)
-        # For wings, the induced drag of each strip [N], in the order of `sectional_loads`. This includes the drag due to
+        # `_sectional_loads`
+        _sectional_D_induced: list = field(default_factory=list)
+        # For wings, the induced drag of each strip [N], in the order of `_sectional_loads`. This includes the drag due to
         # the wakes of the other wings of the airplane.
         _added_velocities: np.ndarray | None = None
-        # With `added_velocity`, its value at each strip [m/s], in the order of `sectional_loads`, of shape (n, 3); for a
+        # With `added_velocity`, its value at each strip [m/s], in the order of `_sectional_loads`, of shape (n, 3); for a
         # fuselage, its mean along the axis. The induced drag of each is along the freestream plus this.
         _induced_turns: list | None = None
         # For wings with `added_velocity`, the change of each strip's induced force other than its drag, as its wake leaves
-        # along the freestream plus the field instead of the freestream [N], in the order of `sectional_loads`
+        # along the freestream plus the field instead of the freestream [N], in the order of `_sectional_loads`
+
+        # The results of each strip, as one array each, are experimental: their strips, how many and in which order, may
+        # change in any 5.x release. Strips are those of `strip_positions`, along the last axis (the axis before xyz).
+
+        def _of_strips(self, values: list, name: str) -> Array:
+            if not values:
+                raise AttributeError(f"`{name}` is a result of wings only.")
+            return np.stack(np.broadcast_arrays(*values), axis=-1)
+
+        @property
+        def strip_positions(self) -> Array:
+            """
+            Where the force of each strip acts, relative to `xyz_ref`, in geometry axes [m], of shape (..., n_strips, 3).
+
+            Experimental: its names, arguments and results may change in any 5.x release.
+
+            A wing has two strips per section, inner and outer; if it is symmetric, each strip on the right side comes
+            before its mirror image on the left. A fuselage has one. Each `strip_...` result has the strips in this
+            order, along its last axis (before xyz).
+            """
+            return np.stack(
+                np.broadcast_arrays(*(xyz for _, xyz in self._sectional_loads)), axis=-2
+            )
+
+        @property
+        def strip_F_g(self) -> Array:
+            """
+            The force of each strip in geometry axes [N], of shape (..., n_strips, 3), as in `strip_positions`, without
+            the induced drag (`strip_D_induced`, along the freestream). Their sum is `F_g` of the wing's results.
+
+            Experimental: its names, arguments and results may change in any 5.x release.
+            """
+            return np.stack(
+                np.broadcast_arrays(*(F for F, _ in self._sectional_loads)), axis=-2
+            )
+
+        @property
+        def strip_circulations(self) -> Array:
+            """
+            The bound circulation of each strip of a wing [m^2/s], of shape (..., n_strips), as in `strip_positions`.
+
+            Experimental: its names, arguments and results may change in any 5.x release.
+            """
+            return self._of_strips(self._sectional_circulations, "strip_circulations")
+
+        @property
+        def strip_D_induced(self) -> Array:
+            """
+            The induced drag of each strip of a wing [N], of shape (..., n_strips), as in `strip_positions`, with the
+            drag due to the wakes of the other wings of the airplane.
+
+            Experimental: its names, arguments and results may change in any 5.x release.
+            """
+            return self._of_strips(self._sectional_D_induced, "strip_D_induced")
+
+        @property
+        def strip_analysis_confidences(self) -> Array:
+            """
+            The confidence of NeuralFoil in the analysis of each strip's airfoil [-], from 0 to 1, of shape
+            (..., n_strips), as in `strip_positions`. A lower limit on each, in an optimization, is exact; on
+            `analysis_confidence`, their smooth minimum, it is slightly stricter.
+
+            Experimental: its names, arguments and results may change in any 5.x release.
+            """
+            return self._of_strips(
+                self._sectional_analysis_confidences, "strip_analysis_confidences"
+            )
 
         def __repr__(self):
             F_w = self.F_w
@@ -907,13 +1025,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     @decides_by_values("AeroBuildup")
     def run(
         self,
-    ) -> dict[str, float | np.ndarray | list[float | np.ndarray]]:
+    ) -> dict[str, Any]:
         """
         Compute the aerodynamic forces and moments on the airplane.
 
         Returns
         -------
-        dict[str, float | np.ndarray | list[float | np.ndarray]]
+        dict[str, Any]
             A dictionary with keys:
 
             - 'F_g' : an [x, y, z] list of forces in geometry axes [N]
@@ -943,7 +1061,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
               stalled, or outside of the range that NeuralFoil was trained on. It is a smooth minimum over
               the strips of all wings: never above the lowest strip's confidence, and at most 0.01 below it,
               so a lower limit on it in an optimization is one on every strip. Constraining the confidence of
-              each strip is exact: `wing_aero_components[i].sectional_analysis_confidences`.
+              each strip is exact: `wing_aero_components[i].strip_analysis_confidences`.
             - 'wing_aero_components' and 'fuselage_aero_components', lists with the forces and
               moments on each wing and fuselage
 
@@ -971,9 +1089,19 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         analysis.op_point = copy.copy(self.op_point)
         analysis.op_point.atmosphere = _evaluate_once(self.op_point.atmosphere)
         analysis.airplane = _in_frame_order(self.airplane)
-        wing_aero_components = analysis._wings_aerodynamics(
-            list(analysis.airplane.wings), strips=self._wing_strips
-        )
+        wakes: list = []
+        token = _wakes_of_run.set(wakes)
+        try:
+            wing_aero_components = analysis._wings_aerodynamics(
+                list(analysis.airplane.wings), strips=self._wing_strips
+            )
+        finally:
+            _wakes_of_run.reset(token)
+        if wakes:  # Warns where the wake's energy is below zero: with numbers now, in an `Opti` at its solution
+            check_at_solution(
+                functools.partial(_impossible_wakes, [layout for layout, _ in wakes]),
+                *[x for _, arrays in wakes for x in arrays],
+            )
         fuselage_aero_components = [
             analysis.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
             for fuse in self.airplane.fuselages
@@ -998,7 +1126,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # fuselages take the wings' lift for their induced drag
         for comp in wing_aero_components:
             if comp._induced_turns is not None:
-                F_turns, M_turns = _sum_turns(comp._induced_turns, comp.sectional_loads)
+                F_turns, M_turns = _sum_turns(comp._induced_turns, comp._sectional_loads)
                 F_g_wings = [a + b for a, b in zip(F_g_wings, F_turns)]
                 F_g_total = [a + b for a, b in zip(F_g_total, F_turns)]
                 M_g_total = [a + b for a, b in zip(M_g_total, M_turns)]
@@ -1017,7 +1145,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             return [F_g[i] - drag * direction[i] for i in range(3)]
 
         # Of each section. For the wings, it includes the drag that they cause on each other.
-        sectional_D_induced = [c.sectional_D_induced for c in wing_aero_components]
+        sectional_D_induced = [c._sectional_D_induced for c in wing_aero_components]
         # The fuselages add their lift to the wake with the largest span
         if len(fuselage_aero_components) > 0:
             wake = softmax_scalefree(
@@ -1059,7 +1187,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     [
                         np.dot(np.unstack(F_g, axis=-1), lift, manual=True)
                         * D_per_lift_squared
-                        for F_g, _ in component.sectional_loads
+                        for F_g, _ in component._sectional_loads
                     ]
                 )
 
@@ -1067,7 +1195,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         for component, D in zip(aero_components, sectional_D_induced):
             D, F_g, M_g = _sum_induced_drag(
                 D,
-                component.sectional_loads,
+                component._sectional_loads,
                 drag_direction_g,
                 analysis.op_point.velocity,
                 component._added_velocities,
@@ -1083,7 +1211,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 [
                     c
                     for comp in wing_aero_components
-                    for c in comp.sectional_analysis_confidences
+                    for c in comp._sectional_analysis_confidences
                 ]
             )
 
@@ -1347,8 +1475,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 -1, 0, 0, from_axes="wind", to_axes="geometry"
             )
             _, F_g, M_g = _sum_induced_drag(
-                component.sectional_D_induced,
-                component.sectional_loads,
+                component._sectional_D_induced,
+                component._sectional_loads,
                 drag_direction_g,
                 self.op_point.velocity,
                 component._added_velocities,
@@ -1371,16 +1499,17 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         halves, junctions = WingStrips.pair_totals(wings, pair_force) if fuselage_xsecs else ([0.0] * len(wings), [])
         self._junctions_of_halves = [(wings[i], end, w) for i, end, w in junctions]
         fins = [
-            fin if fin is None or are_known_to_be_equal(t, 0.0)
+            fin if fin is None or _are_known_to_be_equal(t, 0.0)
             else (1 + (1 - t) * (fin[0] - 1), [(weight * (1 - t), *rest) for weight, *rest in fin[1]], fin[2])
             for fin, t in zip(fins, halves)
         ]
-        self._halves = {id(wing): t for wing, t in zip(wings, halves) if not are_known_to_be_equal(t, 0.0)}
+        self._halves = {id(wing): t for wing, t in zip(wings, halves) if not _are_known_to_be_equal(t, 0.0)}
         strips = WingStrips(
             wings,
             end_plate_factors=[None if fin is None else fin[0] for fin in fins],
             ends_outside=[None if fin is None else fin[2] for fin in fins],
             pair_force=pair_force,
+            section_model=self.section_model,
         )
         if len(strips.pair_states) > 1:
             # Each state's strips; the analysis keeps the pairs' own weights (for the fuselages, `_wings_on_fuselage`)
@@ -2221,6 +2350,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             ]
             order = np.concatenate([strips for strips, *_ in wake.of_groups])
             D_strips = np.concatenate(parts, axis=1)[:, np.argsort(order)]
+        if (wakes_of_run := _wakes_of_run.get()) is not None:
+            names = [wing.name or f"wings[{i}]" for i, wing in enumerate(wings)]
+            wing_of = onp.concatenate([onp.full(s.stop - s.start, i) for i, s in enumerate(strips.slices)])
+            wakes_of_run.append(((names, wing_of), (loads, wake.R, wake.TR, wake.owners)))
         D_induced = of_points(density) * np.reshape(D_strips, -1, order="F")
 
         ##### The induced drag is the force that the velocity w induced by the wake makes on the vortices of the strip: on
@@ -2324,18 +2457,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     M_g=finish(np.sum(M_g[:, columns], axis=1)),
                     span_effective=span_effective,
                     oswalds_efficiency=oswalds_efficiency,
-                    sectional_loads=[
+                    _sectional_loads=[
                         (finish(F_g[:, i]), finish(xyz[:, i]))
                         for i in range(columns.start, columns.stop)
                     ],
-                    sectional_D_induced=by_strip(D_induced[:, columns]),
-                    sectional_circulations=by_strip(circulation[:, columns]),
-                    sectional_alphas_zero_lift_deg=by_strip(
+                    _sectional_D_induced=by_strip(D_induced[:, columns]),
+                    _sectional_circulations=by_strip(circulation[:, columns]),
+                    _sectional_alphas_zero_lift_deg=by_strip(
                         alpha_zero_lift[:, columns]
                     ),
                     D_wave=finish(np.sum(D_wave[:, columns], axis=1)),
                     analysis_confidence=_lowest_confidence(confidences),
-                    sectional_analysis_confidences=confidences,
+                    _sectional_analysis_confidences=confidences,
                     _added_velocities=None
                     if added_velocities is None
                     else added_velocities[columns],
@@ -2692,7 +2825,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             M_g=finish(M_g),
             span_effective=span_effective,
             oswalds_efficiency=oswalds_efficiency,
-            sectional_loads=[(F_g, finish(drag_moment_arm))],
+            _sectional_loads=[(F_g, finish(drag_moment_arm))],
             D_wave=finish(drag_wave[:, 0]),
             _added_velocities=added_velocities,
         )

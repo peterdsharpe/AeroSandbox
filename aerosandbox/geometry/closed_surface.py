@@ -8,7 +8,7 @@ from scipy.spatial import KDTree
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.numpy._dispatch import scan
-from aerosandbox.geometry.common import square_root
+from aerosandbox.geometry._common import square_root
 from aerosandbox.numpy.typing import Array, ArrayLike
 
 if TYPE_CHECKING:
@@ -25,6 +25,8 @@ class ClosedSurface:
     unknowns of an `asb.Opti`, so are the points, with derivatives also at the seams.
 
     Make it with `Airplane.closed_surface()`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Attributes
     ----------
@@ -227,7 +229,7 @@ class ClosedSurface:
         others = np.sum(self._weights[:, :, None] * x[self._triangles], axis=1)
         return np.concatenate([x[self._corner_sources], pierced, others])[self._order]
 
-    def area(self) -> np.ndarray:
+    def area(self) -> Array:
         """Return the area of the surface, i.e., the wetted area of the airplane [m^2]. Exact for the triangles."""
         return (
             np.sum(
@@ -236,7 +238,7 @@ class ClosedSurface:
             / 2
         )
 
-    def volume(self) -> np.ndarray:
+    def volume(self) -> Array:
         """Return the volume inside the surface [m^3]. Exact for the triangles."""
         corners = self.points[self.faces[:, 0]]
         return np.sum(corners * _get_normals(self.points, self.faces)) / 6

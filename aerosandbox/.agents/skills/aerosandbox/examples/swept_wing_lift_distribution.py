@@ -73,10 +73,10 @@ alphas = np.linspace(alpha, 45, 12)
 velocities = velocity * np.sqrt(CL / (CL + aero["CLa"] * np.radians(alphas - alpha)))
 sweep = analyze(velocities, alphas).get_spanwise_loads(wing, include_stall_margin=True)
 # The margin is the maximum lift coefficient of the airfoil minus the local one,
-# averaged over about half a chord. It has a row for each strip and a column for each
-# angle.
+# averaged over about half a chord. It has a row for each angle and a column for each
+# strip.
 margins = sweep["stall_margin"]
-alpha_stall = min(np.interp(0, -margin, alphas) for margin in margins)  # First zero
+alpha_stall = min(np.interp(0, -margin, alphas) for margin in margins.T)  # First zero
 if alpha_stall <= alpha:
     raise ValueError("Part of the wing stalls in cruise: lower alpha, and fly faster.")
 if alpha_stall >= alphas[-1]:

@@ -135,7 +135,7 @@ loads = vlm.get_spanwise_loads(
     axis_x_over_c=0.3,  # Spar at 30% of the chord, for the torque
     include_stall_margin=True,
 )
-# For an array of operating points, use np.argmin(..., axis=0)
+# For an array of operating points, use np.argmin(..., axis=-1)
 weakest = np.argmin(loads["stall_margin"])
 
 print(f"Bending moment at the root: {loads['root_bending_moment']:.2f} N*m")
@@ -214,7 +214,7 @@ The derivatives through the function are exact, also by the variables of an `Opt
 
 ### The slipstream of a propeller
 
-`asb.PropellerSlipstream` is such a field, made from the results of [`BladeElementMomentum`](propellers-and-motors.qmd): the faster air behind the disk, its swirl, how it narrows downstream, and how it bends with the freestream at an angle of attack. Here, a 9-inch propeller on the glider's nose:
+`asb.PropellerSlipstream` is such a field, made from the results of [`BladeElementMomentum`](propellers-and-motors.qmd): the faster air behind the disk, its swirl, how it narrows downstream, and how it bends with the freestream at an angle of attack. It is experimental: its names, arguments and results may change in any 5.x release. Here, a 9-inch propeller on the glider's nose:
 
 ```{python}
 propeller = asb.Propeller.from_diameter_and_pitch(

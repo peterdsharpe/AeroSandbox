@@ -2,11 +2,11 @@ import warnings
 
 import aerosandbox.numpy as np
 from typing import Any, Literal
-from aerosandbox.common import find_in, get_numbers
+from aerosandbox.common import _find_in, _get_numbers
 from aerosandbox.modeling.validity import declare_domain
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
-from aerosandbox.optimization.opti import Opti, get_opti
+from aerosandbox.optimization.opti import Opti, _get_opti
 from aerosandbox.performance.operating_point import OperatingPoint
 from aerosandbox.propulsion import BladeElementMomentum, Propeller
 
@@ -16,9 +16,9 @@ def motor_electric_performance(
     current: Vectorizable | None = None,
     rpm: Vectorizable | None = None,
     torque: Vectorizable | None = None,
-    kv: float = 1000.0,  # rpm/volt
-    resistance: float = 0.1,  # ohms
-    no_load_current: float = 0.4,  # amps
+    kv: Vectorizable = 1000.0,  # rpm/volt
+    resistance: Vectorizable = 0.1,  # ohms
+    no_load_current: Vectorizable = 0.4,  # amps
 ) -> dict[str, Vectorizable]:
     """
     Predict the performance of an electric motor.
@@ -43,11 +43,11 @@ def motor_electric_performance(
         Motor rotation speed [rpm].
     torque : Vectorizable | None
         Motor torque [N m].
-    kv : float
+    kv : Vectorizable
         Voltage constant [rpm/volt].
-    resistance : float
+    resistance : Vectorizable
         Resistance [ohms].
-    no_load_current : float
+    no_load_current : Vectorizable
         No-load current [amps].
 
     Returns
@@ -72,15 +72,10 @@ def motor_electric_performance(
         a generator, you can simply calculate it as (electrical power) / (shaft power).
     """
     # Validate inputs
-    voltage_known = voltage is not None
-    current_known = current is not None
-    rpm_known = rpm is not None
-    torque_known = torque is not None
-
-    if not (voltage_known + current_known + rpm_known + torque_known == 2):
+    if sum(x is not None for x in (voltage, current, rpm, torque)) != 2:
         raise ValueError("You must give exactly two input arguments.")
 
-    if current_known and torque_known:
+    if current is not None and torque is not None:
         raise ValueError(
             "You cannot supply the combination of current and torque - this makes for an ill-posed problem."
         )
@@ -88,35 +83,30 @@ def motor_electric_performance(
     kv_rads_per_sec_per_volt = kv * np.pi / 30  # rads/sec/volt
 
     ### Iterate through the motor equations until all quantities are known.
-    while not (voltage_known and current_known and rpm_known and torque_known):
-        if rpm_known:
-            if current_known and not voltage_known:
+    while voltage is None or current is None or rpm is None or torque is None:
+        if rpm is not None:
+            if current is not None and voltage is None:
                 speed = rpm * np.pi / 30  # rad/sec
                 back_EMF_voltage = speed / kv_rads_per_sec_per_volt
                 voltage = back_EMF_voltage + current * resistance
-                voltage_known = True
 
-        if torque_known:
-            if not current_known:
+        if torque is not None:
+            if current is None:
                 current = torque * kv_rads_per_sec_per_volt + no_load_current
-                current_known = True
 
-        if voltage_known:
-            if rpm_known and not current_known:
+        if voltage is not None:
+            if rpm is not None and current is None:
                 speed = rpm * np.pi / 30  # rad/sec
                 back_EMF_voltage = speed / kv_rads_per_sec_per_volt
                 current = (voltage - back_EMF_voltage) / resistance
-                current_known = True
-            if not rpm_known and current_known:
+            if rpm is None and current is not None:
                 back_EMF_voltage = voltage - (current * resistance)
                 speed = back_EMF_voltage * kv_rads_per_sec_per_volt
                 rpm = speed * 30 / np.pi
-                rpm_known = True
 
-        if current_known:
-            if not torque_known:
+        if current is not None:
+            if torque is None:
                 torque = (current - no_load_current) / kv_rads_per_sec_per_volt
-                torque_known = True
 
     shaft_power = (rpm * np.pi / 30) * torque
     electrical_power = voltage * current
@@ -197,7 +187,9 @@ def motor_propeller_battery_performance(
     opti : Opti | None
         An asb.Opti environment. Needed if any of the other inputs is an optimization variable. Then,
         this adds the rpm and the propeller's inflow angles to it as variables, with their governing
-        equations as constraints.
+        equations as constraints. The rpm starts where motor and propeller match at the initial guess, so
+        give initial guesses for which the throttle is below 1 (this warns if not), and constrain
+        `result["throttle"] <= 1`.
 
     Returns
     -------
@@ -261,7 +253,7 @@ def motor_propeller_battery_performance(
         "esc_efficiency": esc_efficiency,
     }
     if opti is None:
-        opti = find_in(inputs, get_opti)
+        opti = _find_in(inputs, _get_opti)
     motor = {"kv": kv, "no_load_current": no_load_current}
 
     def get_imbalance(propeller_performance, rpm):
@@ -270,6 +262,7 @@ def motor_propeller_battery_performance(
         """
         if thrust is not None:
             return thrust - propeller_performance["thrust"]
+        assert throttle is not None  # One of the two is given
         # Seen from the motor, the battery's resistance adds to its own
         motor_torque = motor_electric_performance(
             voltage=throttle * battery_voltage,
@@ -294,8 +287,8 @@ def motor_propeller_battery_performance(
             == 0
         )
 
-    elif find_in(inputs, np.library_of) in ("torch", "jax"):
-        numbers = motor_propeller_battery_performance(**get_numbers(inputs))
+    elif _find_in(inputs, np.library_of) in ("torch", "jax"):
+        numbers = motor_propeller_battery_performance(**_get_numbers(inputs))
         rpm = np.differentiate_root(get_imbalance_at_rpm, numbers["rpm"])
         propeller_performance = BladeElementMomentum(propeller, op_point, rpm).run()
 
@@ -305,11 +298,10 @@ def motor_propeller_battery_performance(
 
         ### Look for the rpm between (almost) standstill and a sonic tip speed
         max_rpm = op_point.atmosphere.speed_of_sound() / propeller.radius * 30 / np.pi
-        max_rpm = max_rpm + 0 * sum(
-            value
-            for key, value in {**inputs, "velocity": op_point.velocity}.items()
-            if key not in ("propeller", "op_point") and value is not None
-        )  # Broadcast to the shape of the inputs
+        given = (battery_voltage, kv, resistance, no_load_current, throttle, thrust)
+        for value in (*given, battery_resistance, esc_efficiency, op_point.velocity):
+            if value is not None:
+                max_rpm = max_rpm + 0 * value  # Broadcast to the shape of the inputs
 
         def get_imbalance_of_subset(rpm_subset, subset):
             # The solver drops elements as they converge, but the analysis needs all of them.
@@ -330,6 +322,7 @@ def motor_propeller_battery_performance(
             key, value = (
                 ("throttle", throttle) if thrust is None else ("thrust", thrust)
             )
+            assert value is not None  # One of the two is given
             value = np.unique(np.broadcast_to(value, np.shape(max_rpm) or (1,))[failed])
             raise ValueError(
                 f"Found no rpm at which the motor and the propeller match, for {key} = "

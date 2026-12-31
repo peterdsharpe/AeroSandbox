@@ -7,8 +7,21 @@ from typing import Literal, overload
 from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Array
 
+# What `aerosandbox.numpy` takes from here
+__all__ = ["rotation_matrix_2D", "rotation_matrix_3D", "rotation_matrix_from_euler_angles", "is_valid_rotation_matrix"]
+
 # A principal axis, for `rotation_matrix_3D()`
 _Axis = Literal["x", "y", "z", "X", "Y", "Z"]
+
+
+def _as_matrix(rot: list[list[Vectorizable]]) -> Array:
+    """The array of the entries of a matrix, with the shape of the batch of their arrays first: (..., n, n)."""
+    entries = [entry for row in rot for entry in row]
+    if all(_onp.ndim(entry) == 0 for entry in entries):
+        return _onp.array(rot)
+    # Gives the constant entries the same shape as the others
+    entries = _onp.broadcast_arrays(*entries)
+    return _onp.reshape(_onp.stack(entries, axis=-1), _onp.shape(entries[0]) + (len(rot), len(rot)))
 
 
 @overload
@@ -41,13 +54,14 @@ def rotation_matrix_2D(
     Returns
     -------
     Array | list[list[Vectorizable]]
-        The 2x2 rotation matrix. Elements are Vectorizable when angle is.
+        The 2x2 rotation matrix: for an array of angles, of the shape `angle.shape + (2, 2)`, so that `R @ v[..., None]`
+        turns a vector for each angle. The entries of the list of lists have the shape of `angle`.
     """
     s = _onp.sin(angle)
     c = _onp.cos(angle)
     rot: list[list[Vectorizable]] = [[c, -s], [s, c]]
     if as_array:
-        return _onp.array(rot)
+        return _as_matrix(rot)
     else:
         return rot
 
@@ -89,19 +103,21 @@ def rotation_matrix_3D(
         The axis to rotate about. Can be:
 
         - A string: 'x', 'y', or 'z' for principal axes
-        - An array-like of shape (3,) or (3, N) for arbitrary axes
+        - An array-like of shape (3,), or (..., 3) for an axis of each case of
+          a batch, with the components along the last axis
 
-        Can be vectorized; if so, axis[0] yields all the x-components, etc.
+        Before AeroSandbox 5.0, a batch of axes had the shape (3, N); for
+        N other than 3, that raises a `ValueError` now.
     as_array : bool, optional
         If True (default), return an array. If False, return a list of lists.
-        If vectorizing, it is recommended to set this to False.
     axis_already_normalized : bool, optional
         If True, skip axis normalization for speed. Default is False.
 
     Returns
     -------
     Array | list[list[Vectorizable]]
-        The 3x3 rotation matrix. Elements are Vectorizable when angle is.
+        The 3x3 rotation matrix: for a batch of angles or axes, of the shape of the batch and then (3, 3), so that
+        `R @ v[..., None]` turns a vector for each case. The entries of the list of lists have the shape of the batch.
 
     References
     ----------
@@ -120,9 +136,21 @@ def rotation_matrix_3D(
         else:
             raise ValueError("If `axis` is a string, it must be `x`, `y`, or `z`.")
     else:
-        ux = axis[0]
-        uy = axis[1]
-        uz = axis[2]
+        shape = _onp.shape(axis)
+        if len(shape) == 0 or shape[-1] != 3:
+            raise ValueError(
+                f"`axis` must be `x`, `y`, `z`, or an array of the shape (3,) or (..., 3), not {shape}."
+                + (
+                    " Before AeroSandbox 5.0, a batch of axes had the shape (3, N): pass `np.moveaxis(axis, 0, -1)`."
+                    if shape[:1] == (3,)
+                    else ""
+                )
+            )
+        if len(shape) > 1:
+            axis = _onp.asarray(axis)
+        ux = axis[..., 0] if len(shape) > 1 else axis[0]
+        uy = axis[..., 1] if len(shape) > 1 else axis[1]
+        uz = axis[..., 2] if len(shape) > 1 else axis[2]
 
         if not axis_already_normalized:
             norm = (ux**2 + uy**2 + uz**2) ** 0.5
@@ -149,9 +177,7 @@ def rotation_matrix_3D(
         ]
 
     if as_array:
-        # Gives the constant entries the same shape as the others, if vectorized.
-        rot = _onp.broadcast_arrays(*rot[0], *rot[1], *rot[2])
-        return _onp.reshape(rot, (3, 3) + rot[0].shape)
+        return _as_matrix(rot)
     else:
         return rot
 
@@ -208,7 +234,8 @@ def rotation_matrix_from_euler_angles(
     Returns
     -------
     Array | list[list[Vectorizable]]
-        The 3x3 rotation matrix. Elements are Vectorizable when angles are.
+        The 3x3 rotation matrix: for arrays of angles, of their broadcast shape and then (3, 3), so that
+        `R @ v[..., None]` turns a vector for each case. The entries of the list of lists have the shape of the angles.
 
     References
     ----------
@@ -228,7 +255,7 @@ def rotation_matrix_from_euler_angles(
     ]
 
     if as_array:
-        return _onp.array(rot)
+        return _as_matrix(rot)
     else:
         return rot
 

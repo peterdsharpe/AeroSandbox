@@ -309,7 +309,7 @@ for name, (x, z) in positions.items():
     parts[name] = asb.MassProperties(mass=masses[name], x_cg=x, z_cg=z)
 
 calibration = 490 / empty_mass  # The real mass over the estimated one
-empty = sum(parts.values()) * calibration
+empty = sum(parts.values(), start=asb.MassProperties()) * calibration
 ```
 
 The last lines scale all masses to the 490 kg of the real airplane. Now add people and fuel, and see how far the CG moves. Handbooks often give it in percent of the mean aerodynamic chord (MAC) of the wing, from the leading edge of that chord:

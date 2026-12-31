@@ -1,5 +1,6 @@
 import shutil
 import sys
+from typing import Any
 from pathlib import Path, PureWindowsPath
 
 import aerosandbox as asb
@@ -567,7 +568,7 @@ def test_missing_airfoil_file_raises(tmp_path):
 
 def test_options_in_avl_file():
     """The keywords and the order of the numbers are those of AVL's documentation, `avl_doc.txt`."""
-    options = {
+    options: dict[type | str, dict[str, Any]] = {
         asb.AVL: dict(
             wing_level_spanwise_spacing=False,
             component=4,
@@ -577,7 +578,7 @@ def test_options_in_avl_file():
             drag_polar=dict(CL1=-0.5, CD1=0.02, CL2=0.1, CD2=0.01, CL3=1.2, CD3=0.03),
         )
     }
-    xsec_options = {
+    xsec_options: dict[type | str, dict[str, Any]] = {
         asb.AVL: dict(
             cl_alpha_factor=1.1, spanwise_resolution=7, spanwise_spacing="-sine"
         )
@@ -636,6 +637,14 @@ def test_options_in_avl_file():
     # A hinge of a leading-edge device has a negative position
     assert first_wing[first_wing.index(["CONTROL"]) + 1][1:3] == ["2", "-0.15"]
     assert lines.index(["YDUPLICATE"]) > lines.index(["SURFACE"], 7)  # Only the second
+
+    # The height of the ground goes with `ground_effect=True`, as in `VortexLatticeMethod`, and only with it
+    with pytest.raises(ValueError, match="give the z-location of the ground"):
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect=True)
+    with pytest.raises(ValueError, match="needs `ground_effect=True`"):
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect_height=-1.5)
+    with pytest.raises(ValueError, match="on or below the ground, which is at z = 0.3"):
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect=True, ground_effect_height=0.3).write_avl()
 
 
 def test_fuselage_file():

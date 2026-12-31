@@ -5,12 +5,12 @@ import xml.etree.ElementTree as ElementTree
 
 import numpy as onp
 import pytest
+import shapely
 
 import aerosandbox as asb
 import aerosandbox.manufacturing as mfg
 from aerosandbox.manufacturing.outputs.cad import _names
 
-shapely = pytest.importorskip("shapely")
 ezdxf = pytest.importorskip("ezdxf")
 
 BALSA = mfg.STOCKS["balsa sheet 1/16 in, medium"]

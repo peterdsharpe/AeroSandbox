@@ -51,12 +51,12 @@ After each status, in italics, is the sentence that IPOPT prints at the end of i
 
 : {tbl-colwidths="[36,36,28]"}
 
-These statuses count as success, so you get a solution and no error. You find them in `sol.status`:
+These statuses count as success, so you get a solution and no error. `sol.status` says which, in words of its own, and `sol.stats()["return_status"]` in IPOPT's:
 
 | Status | What it means | First step |
 |:-----------|:-----------|:-----------|
-| `Solved_To_Acceptable_Level` | The solver stalled, but met looser tolerances. The answer can be far from the optimum. | [Fix the scaling](scaling.qmd), or a kink, and solve again before you use the numbers. |
-| `Solve_Succeeded` | This is a local optimum of the model that you wrote. | [Check that you can trust it](before-you-trust-an-optimum.qmd). If it looks wrong, try [other initial guesses](design-sweeps.qmd#sec-solvers-multistart). |
+| `"acceptable"`: `Solved_To_Acceptable_Level` | The solver stalled, but met looser tolerances. The answer can be far from the optimum. | [Fix the scaling](scaling.qmd), or a kink, and solve again before you use the numbers. |
+| `"converged"`: `Solve_Succeeded` | This is a local optimum of the model that you wrote. | [Check that you can trust it](before-you-trust-an-optimum.qmd). If it looks wrong, try [other initial guesses](design-sweeps.qmd#sec-solvers-multistart). |
 
 ## Find constraints that conflict {#find-conflicts}
 
@@ -119,6 +119,8 @@ except RuntimeError:
 ```
 
 The wing has the area that the stall speed needs, and exactly the aspect ratio that we asked for. To have both, its span is `{python} f"{opti.value(span) - 12:.1f}"` m larger than the hangar allows.
+
+The error is an `asb.Opti.SolveError`, a `RuntimeError`, so `except RuntimeError` catches it. Write `except asb.Opti.SolveError` where an error in the model, such as a `ValueError` or a `Trim.TrimError`, should still stop the script, and only a failed solve should not.
 
 In a script that must go on after a failure, use `opti.solve(on_failure="last")`. It gives a warning instead of an error, and returns the last point as if it were a solution. It is not one, so check `sol.success` before you use it.
 
@@ -211,7 +213,7 @@ for name, build in problems.items():
     try:
         opti.solve(verbose=False, options={"show_eval_warnings": False})
     except RuntimeError:
-        print(f"{name:20}{opti.status}")
+        print(f"{name:20}{opti.stats()['return_status']:38}{opti.status}")
 ```
 :::
 

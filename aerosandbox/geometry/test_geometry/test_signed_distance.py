@@ -745,6 +745,7 @@ def test_derivatives_torch():
     p = torch.tensor(POINTS, requires_grad=True)
     torch.as_tensor(_total(np.adopt(q), np.adopt(p))).backward()
     by_q, by_points = _finite_differences()
+    assert q.grad is not None and p.grad is not None
     assert q.grad.numpy() == pytest.approx(by_q, abs=1e-5)
     assert p.grad.numpy() == pytest.approx(by_points, abs=1e-5)
 

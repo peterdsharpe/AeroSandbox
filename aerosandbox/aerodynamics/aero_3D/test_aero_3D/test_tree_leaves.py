@@ -144,7 +144,7 @@ def make_placed_airplane() -> asb.Airplane:
         frame=asb.Frame(axis=[0, 0, 1], angle_deg=15.0),
     )
     fin = wing("Fin", [([3, 0, 0], 0.6, 2.0), ([3.3, 0, 1.0], 0.3, 0.0)])
-    fin = fin.deform(displacements=[[0, 0], [0.3, 0], [0, 0]], twist_deg=[0, 3])
+    fin = fin.deform(xyz_displacements=[[0, 0.3, 0], [0, 0, 0]], twist_deg=[0, 3])
     return asb.Airplane(wings=[main, tail, fin])
 
 

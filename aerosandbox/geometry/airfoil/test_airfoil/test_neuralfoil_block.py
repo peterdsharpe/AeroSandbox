@@ -473,7 +473,7 @@ def derivatives_at_guess(opti: asb.Opti) -> list[np.ndarray]:
     assert isinstance(engine, _casadi_engine.CasadiEngine)
     f, z, p = (engine._nlp[key] for key in "fxp")
     function = cas.Function("d", [z, p], [cas.gradient(f, z), cas.hessian(f, z)[0]])
-    z_value = _casadi_engine._to_vector(opti._problem.variables, opti.initial().values)
+    z_value = _casadi_engine._to_vector(opti._problem.variables, opti.initial()._values)
     return [np.array(d) for d in function(z_value, [])]
 
 

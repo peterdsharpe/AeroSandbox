@@ -21,7 +21,7 @@ import _common  # The look of the figures
 3. **Is the result better than the best in the world?** Then suspect the model first.
 4. **Are very different designs equally good?** Then the model leaves out something that matters in reality. `opti.solve_multistart()` finds this out.
 5. **Why wouldn't this work in real life?** Your answer ("it would snap", "it can't take off") names the missing constraint or effect.
-6. **Does a requirement hold between the points where you hold it?** The optimizer meets it exactly there, and may miss it in between. `opti.require(..., check_over=...)` checks it, see [below](#sec-requirements).
+. **Did the solve warn of choices made at the initial guess?** Build the problem again at the solution and solve it, see [below](#sec-held-choices).
 
 The tutorial [The wing that was too good to be true](../tutorials/wing-optimization.html) repairs an absurd wing in this way, step by step. Here, we compare two models like its first and its last.
 
@@ -260,7 +260,46 @@ _binding = int(np.argmax(_row["multiplier"]))
 
 The solve holds the margin at the three speeds `at`, as constraints. After it, `sol.requirements()` runs `static_margin()` again at the 50 speeds of `check_over`, with the solution's numbers: there, each `Trim` trims the solved glider, and nothing of it joins the problem. Between the speeds held, at `{python} f"{_row['worst_point']['velocity']:.1f}"` m/s, the margin is `{python} f"{-_row['margin']:.4f}"` short of 0.05. The multiplier says what the requirement costs: at `{python} f"{_held[_binding]:.1f}"` m/s, where it binds, each unit of static margin keeps the center of gravity `{python} f"{_row['multiplier'][_binding]:.3f}"` m further forward. A speed without a trim would be missed too, with the `TrimError` as its reason, and the solve would be the same. Hold the requirement at the speeds where it is missed, or at all 50, and solve again.
 
+The function gets the numbers through what it refers to: its closure, defaults and globals, and the objects and `functools.partial` arguments in these, such as `analysis=functools.partial(asb.AeroBuildup, xtr_lower=spar)`. Give its `Trim` no `opti=`: it takes the problem from the variables of its inputs at `at`, and with numbers trims itself. Unknowns that your model makes for each point, such as a wing's flexed shape at each speed, can't be made there; hold such a quantity at its points in `at` instead.
+
 The report also lists the constraints that bind and the bounds that are hit, each with its multiplier in its own units. `report.to_pandas()` gives the table as a DataFrame.
+
+## Choices made at the initial guess {#sec-held-choices}
+
+Some models make a choice from the numbers where the solver starts, and hold it while the optimizer moves the design, so that nothing jumps under the solver: which end of a fin is its root, whether two surfaces in `AeroBuildup`'s wake touch, which of two load factors of FAR Part 23 is the lower one. If at the solution the model would choose otherwise, the solve warns. The design may still be right, or it may be off where the choice matters.
+
+Here, the structure of an airplane is sized by its limit load factor, which FAR Part 23 gives as the lower of 3.8 and a formula that falls with the weight. Its gross weight is 4000 lb plus the structure, 5% of the gross weight for each g. We guess a light airplane, where 3.8 is the lower one:
+
+```{python}
+#| warning: true
+from aerosandbox.library.regulations.far_part_23 import limit_load_factors
+import aerosandbox.tools.units as u
+
+
+def build(weight_guess=2000):  # lb
+    opti = asb.Opti()
+    weight = opti.variable(init_guess=weight_guess, lower=1000)  # lb, gross weight
+    load_factor, _ = limit_load_factors(weight * u.lbm)  # The positive limit
+    opti.subject_to(weight >= 4000 + 0.05 * load_factor * weight)
+    opti.minimize(weight)
+    return opti, weight, load_factor
+
+
+opti, weight, load_factor = build()
+sol = opti.solve(verbose=False)
+print(f"{sol(weight):.0f} lb, for {sol(load_factor):.2f} g")
+```
+
+To check the design, build the problem again with the initial guesses of your variables taken from the solution, since the model makes its choices as it is built. Then give the new `Opti` the whole solution, with `set_initial(sol, initialize_duals=True)`, and solve it. The whole solution matters where analyses add unknowns of their own, such as the states of `Trim`, a spar or a motor's match: from their defaults, a solve can end at another local optimum. (`opti.set_initial(sol)` on the first `Opti` makes no choice again: its model is built.)
+
+```{python}
+again, weight_again, load_factor_again = build(weight_guess=sol(weight))
+again.set_initial(sol, initialize_duals=True)
+sol_again = again.solve(verbose=False)
+print(f"{sol_again(weight_again):.0f} lb, for {sol_again(load_factor_again):.2f} g")
+```
+
+If the second solve ends at the same optimum, the first one was right. This one doesn't: at `{python} f"{sol(weight):.0f}"` lb, the formula is lower than 3.8, so the first design carried `{python} f"{sol(weight) - sol_again(weight_again):.0f}"` lb of structure that it does not need. The second solve does not warn, so its design stands. After `solve_sweep()` or `solve_multistart()`, one warning names the runs whose solutions to check in this way.
 
 ## Good to know
 

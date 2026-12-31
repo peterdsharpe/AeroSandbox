@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import aerosandbox as asb
-from aerosandbox.tools.inspect_tools import (
+from aerosandbox.tools._inspect_tools import (
     codegen,
     get_caller_source_code,
     get_caller_source_location,

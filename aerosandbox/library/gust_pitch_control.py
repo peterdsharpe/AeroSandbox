@@ -1,6 +1,7 @@
 import matplotlib.pyplot as plt
 import aerosandbox.numpy as np
 from aerosandbox.common import ImplicitAnalysis
+from aerosandbox.optimization.opti import Opti
 from aerosandbox.library.aerodynamics.unsteady import (
     wagners_function,
     kussners_function,
@@ -36,10 +37,11 @@ class TransverseGustPitchControl(ImplicitAnalysis):
         "added_mass_lift", "gust_lift", "optimal_lift_history", "optimal_pitching_profile_deg",
         "optimal_pitching_profile_rad", "pitching_lift",
     )  # fmt: skip
+    _private_data = ("_added_mass_lift", "_gust_lift", "_pitching_lift")  # What files hold; see `AeroSandboxObject`
 
     @ImplicitAnalysis.initialize
     def __init__(
-        self, reduced_time: np.ndarray, gust_profile: np.ndarray, velocity: float
+        self, reduced_time: np.ndarray, gust_profile: np.ndarray, velocity: float, *, opti: Opti | None = None
     ):
         self.reduced_time = reduced_time
         self.gust_profile = gust_profile
@@ -135,7 +137,7 @@ if __name__ == "__main__":
         ls="--",
     )
 
-    ax2.set_ylim([-40, 40])
+    ax2.set_ylim((-40, 40))
     ax1.legend(loc="lower left")
     ax2.legend(loc="lower right")
     ax1.set_xlabel("Reduced time")

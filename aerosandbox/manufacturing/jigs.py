@@ -16,6 +16,8 @@ other half (its mirror image): they are placed by the half given, once, and coun
 set for each half. The rests and tip stands, under both halves as they are joined, have mirror images.
 
 Inputs are in SI units (m); the files are in mm. It takes numbers only: give it `sol(airplane)` after a solve.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import numpy as onp
 
-from aerosandbox.geometry.common import numbers_only
+from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
@@ -72,7 +74,7 @@ loft's bilinear patches sag (0.0192 mm at the test wing's dihedral break with th
 _BIG = 1e3  # [m], larger than any wing, for half-planes
 
 
-@dataclass
+@dataclass(kw_only=True)
 class IncidenceGauge:
     """
     An incidence gauge: a plate that stands on the board beside a station, parallel to its section, whose top edge is
@@ -81,6 +83,8 @@ class IncidenceGauge:
     any error in its angle opens a wedge of light between them: `edge_tolerance` at the gauge's end is
     `tolerance_deg`. It is used while the ribs stand on their tabs, before the lower covers go on (which hide the
     rib's edge), as the tabs: so `mfg.check()` does not measure it against covers (skins, films).
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     name: str
@@ -117,7 +121,11 @@ class IncidenceGauge:
 
 @dataclass
 class Jigs:
-    """The jigs of a wing (see `for_structure()`)."""
+    """
+    The jigs of a wing (see `for_structure()`).
+
+    Experimental: its names, arguments and results may change in any 5.x release.
+    """
 
     airplane: "Airplane"
     """An airplane of the jigs only, placed where the wing is: its `volumes` are the jigs in airplane axes (the fit
@@ -143,15 +151,16 @@ class Jigs:
 def for_structure(
     airplane: "Airplane",
     wing: str,
+    *,
     datum_z: float | None = None,
-    cradles_at: Sequence[float] = (),
-    gauges_at: Sequence[float] = (),
+    cradles_at: Sequence[float] | onp.ndarray = (),
+    gauges_at: Sequence[float] | onp.ndarray = (),
     stock: "Stock | None" = None,
     tolerance_deg: float = _TOLERANCE_DEG,
     clearance: float = 0.0,
     fit: float = _FIT,
-    rests_at: Sequence[float] = (),
-    web_squares_at: Sequence[float] = (),
+    rests_at: Sequence[float] | onp.ndarray = (),
+    web_squares_at: Sequence[float] | onp.ndarray = (),
     joining: bool = False,
     both_halves: bool = False,
 ) -> Jigs:
@@ -218,6 +227,8 @@ def for_structure(
     each flipped over for the other half: they are placed once, by the half given, and `mfg.bill_of_materials()`
     counts them once. For a set for each half, to build both at once on one board, give `both_halves=True`: they have
     mirror images, and are counted twice.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------
@@ -589,7 +600,7 @@ def _too_high(name: str, span_fraction: float) -> str:
 def _find(parts, name: str) -> tuple:
     """The wing of this name in a tree as given, where it sits in airplane axes (a pose, or None), and whether it has a
     mirror image: as `aerosandbox.geometry.parts._place()` places it."""
-    from aerosandbox.geometry.parts import _compose
+    from aerosandbox.geometry.parts import _compose, _symmetric_as_given
     from aerosandbox.geometry.wing import Wing
 
     found = []
@@ -597,7 +608,7 @@ def _find(parts, name: str) -> tuple:
     def visit(parts, parent, pose, mirror):
         for part in parts:
             here = pose if getattr(part, "frame", None) is None else _compose(pose, part.frame._pose(parent))
-            symmetric = getattr(part, "symmetric", None)
+            symmetric = _symmetric_as_given(part)
             mirrored = mirror if symmetric is None else bool(symmetric)
             if isinstance(part, Wing) and part.name == name:
                 found.append((part, here, mirrored))
@@ -708,7 +719,10 @@ class _Ribs:
             if not isinstance(part, WingStructure):
                 continue
             bare = [
-                Ribs(i.stations, i.stock, i.plane, None, i.lightening_holes, i.lightening_hole_size)
+                Ribs(
+                    i.stations, i.stock, plane=i.plane, lightening_holes=i.lightening_holes,
+                    lightening_hole_size=i.lightening_hole_size,
+                )
                 if isinstance(i, Ribs)
                 else i
                 for i in part.items

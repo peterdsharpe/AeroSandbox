@@ -70,8 +70,8 @@ class Propeller(Propulsor):
         xyz_normal: np.ndarray | Sequence[float] | None = None,
         xsecs: list["PropellerXSec"] | None = None,
         n_blades: int = 2,
-        color: (str | tuple[float]) | None = None,
-        analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        color: str | tuple[float, float, float] | tuple[float, float, float, float] | None = None,
+        analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
         *,
         rotation: Literal["right", "left"] = "right",
     ):
@@ -92,9 +92,9 @@ class Propeller(Propulsor):
             at the edge of the hub, and the last one is at the tip.
         n_blades : int
             Number of blades.
-        color : (str | tuple[float]) | None
+        color : str | tuple[float, float, float] | tuple[float, float, float, float] | None
             Color to use when drawing the airplane. See `asb.Propulsor`.
-        analysis_specific_options : dict[type, dict[str, Any]] | None
+        analysis_specific_options : dict[type | str, dict[str, Any]] | None
             See `asb.Propulsor`.
         rotation : Literal["right", "left"]
             The sense of rotation, by the right-hand rule about `xyz_normal` (the thrust): "right" turns clockwise, as

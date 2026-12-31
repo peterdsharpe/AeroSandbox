@@ -182,7 +182,7 @@ def test_csv_and_gcode_read_back_with_the_feed_limit(tmp_path):
 def test_block_of_a_swept_tapered_twisted_panel():
     """A panel without dihedral, twisted +3° to -3° (so the block is square to the geometry axes): the block holds both
     kerfed sections (shapely's mitered buffer, built from the airfoil by hand), plus the margins on each side."""
-    shapely = pytest.importorskip("shapely")
+    import shapely
     foil = asb.Airfoil("naca2412")
     ends = [([0, 0, 0], 0.25, 3), ([0.08, 0.7, 0], 0.12, -3)]
     wing = asb.Wing(name="Wing", xsecs=[asb.WingXSec(xyz, chord=c, twist_deg=t, airfoil=foil) for xyz, c, t in ends])

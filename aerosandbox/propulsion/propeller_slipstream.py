@@ -1,10 +1,16 @@
+"""
+The velocity that a propeller adds to the air around it, for the lifting lines and the vortex lattice method.
+
+Experimental: its names, arguments and results may change in any 5.x release.
+"""
+
 import functools
 import threading
 
 import numpy as onp
 
 from aerosandbox.common import AeroSandboxObject
-from aerosandbox.geometry.common import _as_points
+from aerosandbox.geometry._common import _as_points
 from aerosandbox.numpy._dispatch import scan
 from aerosandbox.numpy.typing import Array, ArrayLike, Vectorizable
 from aerosandbox.performance import OperatingPoint
@@ -82,6 +88,8 @@ class PropellerSlipstream(AeroSandboxObject):
 
     * As in `BladeElementMomentum`, only the freestream along the axis counts for the propeller's load: its normal force
       and 1P loads at an angle of attack are neglected.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Examples
     --------

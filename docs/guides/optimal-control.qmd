@@ -185,7 +185,7 @@ ax.set_title("Twice the points: a quarter of the error, or a sixteenth")
 plt.show()
 ```
 
-With the default, twice as many points give a quarter of the error (@fig-convergence). This also holds for the least time above, although its force jumps. For a real problem you have no exact solution, so compare each result with the one before. Work with 30 to 50 points per phase of the motion, and check with more at the end. The time per iteration grows only in proportion to the number of points.
+With the default, twice as many points give a quarter of the error (@fig-convergence). This also holds for the least time above, although its force jumps. For a real problem you have no exact solution, so compare each result with the one before. Choose the step from the motion, not a count of points: well below the shortest period that the motion can have, say a fifth of it. For an airplane on a trajectory, that is often the phugoid, whose period is about 4.4 V/g (5 s at 11 m/s). With steps near it, the optimizer can gain energy from the error of the integration: a model glider then glided 744 s instead of 598 s, in a phugoid that the real equations of motion don't have. Check with more points at the end, and with `simulate()` and its `interval_errors` (-optimal-control-simulate). The time per iteration grows only in proportion to the number of points.
 
 ### Fewer points for smooth curves {#sec-optimal-control-hermite-simpson}
 

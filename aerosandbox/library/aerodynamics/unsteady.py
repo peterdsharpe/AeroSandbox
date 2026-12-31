@@ -1,7 +1,7 @@
 import aerosandbox.numpy as np
 from aerosandbox._renamed import module_getattr, renamed_arguments
 from aerosandbox.numpy._dispatch import scan
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Scalar, Vectorizable
 from typing import Callable
 
 
@@ -239,15 +239,16 @@ def calculate_lift_due_to_transverse_gust(
             "Please provide either a Callable or a float for the angle of attack"
         )
 
-    if not callable(angle_of_attack_deg):
+    if isinstance(angle_of_attack_deg, (int, float)) or not callable(angle_of_attack_deg):
 
         def AoA_function(reduced_time):
             return np.deg2rad(angle_of_attack_deg)
 
     else:
+        angle_function_deg: Callable[[float], float] = angle_of_attack_deg
 
         def AoA_function(reduced_time):
-            return np.deg2rad(angle_of_attack_deg(reduced_time))
+            return np.deg2rad(angle_function_deg(reduced_time))
 
     def dK_ds(reduced_time):
         return 0.065 * np.exp(-0.13 * reduced_time) + 0.5 * np.exp(-reduced_time)
@@ -301,15 +302,16 @@ def calculate_lift_due_to_pitching_profile(
     if not (reduced_time >= 0).all():
         raise ValueError("Please use positive time. Negative time not supported")
 
-    if not callable(angle_of_attack_deg):
+    if isinstance(angle_of_attack_deg, (int, float)) or not callable(angle_of_attack_deg):
 
         def AoA_function(reduced_time):
             return np.deg2rad(angle_of_attack_deg)
 
     else:
+        angle_function_deg: Callable[[float], float] = angle_of_attack_deg
 
         def AoA_function(reduced_time):
-            return np.deg2rad(angle_of_attack_deg(reduced_time))
+            return np.deg2rad(angle_function_deg(reduced_time))
 
     def dW_ds(reduced_time):  # The derivative of `wagners_function()`
         return 0.335 * 0.3 * np.exp(-0.3 * reduced_time) + 0.165 * 0.0455 * np.exp(
@@ -440,14 +442,14 @@ def pitching_through_transverse_gust(
 
 
 def airplane_response_to_gust(
-    mass: float,
-    wing_area: float,
-    mean_geometric_chord: float,
-    CLa: float,
-    velocity: float,
-    gust_velocity: float,
-    gust_gradient_distance: float | None = None,
-    density: float = 1.225,
+    mass: Scalar,
+    wing_area: Scalar,
+    mean_geometric_chord: Scalar,
+    CLa: Scalar,
+    velocity: Scalar,
+    gust_velocity: Scalar,
+    gust_gradient_distance: Scalar | None = None,
+    density: Scalar = 1.225,
 ) -> dict[str, np.ndarray]:
     """
     Compute the load factor of an airplane over time, as it flies through a vertical gust.
@@ -471,22 +473,22 @@ def airplane_response_to_gust(
 
     Parameters
     ----------
-    mass : float
+    mass : Scalar
         Mass of the airplane [kg].
-    wing_area : float
+    wing_area : Scalar
         Wing reference area [m^2].
-    mean_geometric_chord : float
+    mean_geometric_chord : Scalar
         Mean geometric chord of the wing (area over span) [m].
-    CLa : float
+    CLa : Scalar
         Slope of the airplane's lift curve in steady flow [1/rad].
-    velocity : float
+    velocity : Scalar
         True airspeed of the airplane [m/s].
-    gust_velocity : float
+    gust_velocity : Scalar
         Peak velocity of the gust [m/s], as a true airspeed. Positive upwards.
-    gust_gradient_distance : float | None
+    gust_gradient_distance : Scalar | None
         The distance H over which the gust rises to its peak [m]. Defaults to 12.5 chords. For
         transports, 14 CFR 25.341(a)(3) asks for the worst H between 9 and 107 meters.
-    density : float
+    density : Scalar
         Air density [kg/m^3].
 
     Returns
@@ -714,7 +716,7 @@ if __name__ == "__main__":
     )
     ax2.set_ylabel("Angle of Attack, degrees")
     lns = ln1 + ln2 + ln3
-    labs = [line.get_label() for line in lns]
+    labs = [str(line.get_label()) for line in lns]
     ax2.legend(lns, labs, loc="lower right")
     plt.title("Gust and pitch example profiles")
 

@@ -1,6 +1,8 @@
 """What `OptiSol` promises: values of anything that contains variables, and reports of violated constraints."""
 
 import copy
+import functools
+import re
 import subprocess
 import sys
 import types
@@ -43,13 +45,17 @@ def test_outcome_of_a_solve_as_attributes():
     opti.maximize(3 - (x - 2) ** 4)
     sol = opti.solve(verbose=False)
     stats = sol.stats()  # Still with all keys
-    assert (sol.success, sol.status, sol.iterations) == (stats["success"], stats["return_status"], stats["iter_count"])
-    assert sol.success is True and sol.status == "Solve_Succeeded" and type(sol.iterations) is int
+    assert (sol.success, sol.iterations) == (stats["success"], stats["iter_count"])
+    assert sol.success is True and type(sol.iterations) is int
+    assert (sol.status, stats["return_status"]) == ("converged", "Solve_Succeeded")  # In words of its own, and IPOPT's
     assert sol.objective == pytest.approx(3) and sol.objective == sol(3 - (x - 2) ** 4)  # As given to maximize()
     opti.set_initial(x, 1)
-    with pytest.warns(UserWarning, match="Optimization failed"):
+    with pytest.warns(UserWarning, match='Optimization failed.*Maximum_Iterations_Exceeded; `opti.status`: "iteration_limit"') as record:
         failed = opti.solve(max_iter=1, on_failure="last", verbose=False)
-    assert (failed.success, failed.status, failed.iterations) == (False, "Maximum_Iterations_Exceeded", 1)
+    assert record[0].filename == __file__  # At the user's line
+    assert (failed.success, failed.status, failed.iterations) == (False, "iteration_limit", 1)
+    with pytest.raises(TypeError, match=re.escape("Opti.show_infeasibilities(): give `tol` by name")):
+        opti.show_infeasibilities(1e-3)  # ty: ignore[too-many-positional-arguments]
     assert failed.objective == pytest.approx(failed(3 - (x - 2) ** 4))  # Also where the solve stopped
     with pytest.raises(RuntimeError, match="did not run yet"):
         opti.initial().success
@@ -135,7 +141,7 @@ def test_a_subclass_can_intercept_each_expression(solved):
         def _value_scalar(self, x):
             return np.round(super()._value_scalar(x))
 
-    rounded = Rounded(sol.opti, sol.values)
+    rounded = Rounded(sol.opti, _values=sol._values)
     assert rounded([1.2 * y, 1.3 * y]) == [
         np.round(1.2 * sol(y)),
         np.round(1.3 * sol(y)),
@@ -189,6 +195,15 @@ def test_values_of_containers(solved):
     assert sol(Frozen(y)).value == pytest.approx(3)
     assert sol(np.array([y, None], dtype=object))[0] == pytest.approx(3)
     assert sol(Pair(a=y, b=1)).a == pytest.approx(3)
+
+    # The arguments of a `functools.partial`, as of `analysis=functools.partial(asb.AeroBuildup, xtr_lower=x)`, also
+    # nested; the partial itself stays as it is
+    analysis = functools.partial(dict, y, scale=y, steps=[functools.partial(max, 2 * y)])
+    solved = sol(types.SimpleNamespace(analysis=analysis)).analysis
+    assert type(solved) is functools.partial and solved.func is dict
+    assert solved.args == pytest.approx((3,)) and solved.keywords["scale"] == pytest.approx(3)
+    assert solved.keywords["steps"][0].args == pytest.approx((6,))
+    assert analysis.keywords["scale"] is y
 
 
 def test_values_of_objects_that_cannot_be_converted(solved):
@@ -497,8 +512,13 @@ def test_requirements_with_any_bounds_and_points():
     assert loose.requirements().tolerance == 1e-2
 
 
-def make_trimmed_glider(check_over: onp.ndarray | None) -> tuple[asb.Opti, Any, Any, Any]:
-    """An airplane whose center of gravity goes as far aft as a static margin of 0.05, per trim, allows."""
+def make_trimmed_glider(
+    check_over: onp.ndarray | None, xtr_lower: float | None = None
+) -> tuple[asb.Opti, Any, Any, Any]:
+    """
+    An airplane whose center of gravity goes as far aft as a static margin of 0.05, per trim, allows. With `xtr_lower`,
+    its analysis trips the lower sides there, by a variable in a `functools.partial` that an object holds, as Feather's.
+    """
     def xsec(xyz_le, chord, airfoil, **control_surface):
         surfaces = [asb.ControlSurface(**control_surface)] if control_surface else []
         return asb.WingXSec(xyz_le, chord, airfoil=asb.Airfoil(airfoil), control_surfaces=surfaces)
@@ -516,9 +536,14 @@ def make_trimmed_glider(check_over: onp.ndarray | None) -> tuple[asb.Opti, Any, 
     x_cg = opti.variable(init_guess=0.05, lower=-0.2, upper=0.4)
     mass_props = asb.MassProperties(mass=1.5, x_cg=x_cg, Iyy=0.12)
     opti.maximize(x_cg)
+    design = types.SimpleNamespace(analysis=asb.AeroBuildup)
+    if xtr_lower is not None:
+        xtr = opti.variable(init_guess=xtr_lower)
+        opti.subject_to(xtr == xtr_lower)
+        design.analysis = functools.partial(asb.AeroBuildup, xtr_lower=xtr)
     opti.require(
         "static margin",
-        lambda op: asb.Trim(airplane, op, mass_props, controls=["Elevator"]).static_margin,
+        lambda op: asb.Trim(airplane, op, mass_props, controls=["Elevator"], analysis=design.analysis).static_margin,
         lower=0.05,
         at=asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])),
         check_over=None if check_over is None else asb.OperatingPoint(velocity=check_over),
@@ -560,6 +585,37 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
         assert "not cross-checked" in row["reason"]
 
 
+def test_requirements_trim_with_an_analysis_that_is_a_partial_over_a_variable():
+    """
+    Feather's analysis, `functools.partial(asb.AeroBuildup, xtr_lower=spar)` in an object: the check trims with its
+    number, and a `Trim` whose only variable is there takes that problem. Both failed: `sol()` left the variable in.
+    """
+    speeds = onp.linspace(8, 25, 6)
+    opti, x_cg, airplane, mass_props = make_trimmed_glider(speeds, xtr_lower=0.3)
+    sol = opti.solve(verbose=False)
+    row = sol.requirements().rows[0]
+    trims = asb.Trim(
+        sol(airplane),
+        asb.OperatingPoint(velocity=speeds),
+        sol(mass_props),
+        controls=["Elevator"],
+        analysis=functools.partial(asb.AeroBuildup, xtr_lower=0.3),
+    )
+    margins = onp.asarray(trims.static_margin) - 0.05
+    assert row["met"] and row["reason"] is None
+    assert row["margin"] == pytest.approx(margins.min(), abs=1e-6)
+
+    xtr = opti.variable(init_guess=0.3)
+    trim = asb.Trim(
+        airplane,
+        asb.OperatingPoint(velocity=10.0),
+        asb.MassProperties(mass=1.5, x_cg=0.05, Iyy=0.12),
+        controls=["Elevator"],
+        analysis=functools.partial(asb.AeroBuildup, xtr_lower=xtr),
+    )
+    assert trim.opti is opti and trim.opti_provided
+
+
 def test_requirements_add_nothing_to_the_problem_at_the_points_checked():
     """If the function, run with numbers, still reaches the problem's unknowns and would add to it, that's an error."""
     opti = asb.Opti()
@@ -576,7 +632,8 @@ def test_requirements_add_nothing_to_the_problem_at_the_points_checked():
     n = (opti.nx, opti.ng)
     sol = opti.solve(verbose=False)
     assert sol(x) == pytest.approx(1)
-    with pytest.raises(RuntimeError, match="still adds variables or constraints"):
+    # The message names the likely causes: an `opti=` given to an analysis, and a lambda stored in an object
+    with pytest.raises(RuntimeError, match=r"still adds variables or constraints(?s:.*)leave `opti=` out(?s:.*)functools\.partial"):
         sol.requirements()
     assert (opti.nx, opti.ng) == n
 

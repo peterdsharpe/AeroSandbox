@@ -6,8 +6,9 @@ import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
-from aerosandbox.common import ImplicitAnalysis, _unflatten, find_in, get_numbers
+from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers
 from aerosandbox.numpy._unsolved import NoValueYet
+from aerosandbox.optimization.opti import Opti
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
@@ -107,13 +108,14 @@ class Trim(ImplicitAnalysis):
     >>>     op_point=asb.OperatingPoint(velocity=velocity),
     >>>     mass_props=mass_props,
     >>>     controls=["Elevator"],
-    >>>     thrust=0,
-    >>>     opti=opti,
+    >>>     thrust=0,  # (Its `Opti` is found from `velocity`)
     >>> )
     >>> opti.maximize(trim.flight_path_angle_deg)
     >>> sol = opti.solve()
     >>> trim = sol(trim)
     """
+
+    _private_data = ("_required_thrust", "_unknowns")  # What files hold of these; see `AeroSandboxObject`
 
     @ImplicitAnalysis.initialize
     def __init__(
@@ -128,6 +130,7 @@ class Trim(ImplicitAnalysis):
         thrust: Vectorizable | None = None,
         analysis: Callable[..., Any] = AeroBuildup,
         g: float = 9.81,
+        opti: Opti | None = None,
     ):
         """
         Trim an airplane.
@@ -137,7 +140,8 @@ class Trim(ImplicitAnalysis):
         Its `trim` holds the trims of the other operating points, with NaN for those without one.
         (The points of a batch are trimmed together: their trims agree with those of single points
         within the tolerance of the solver, about 1e-5 degrees.)
-        A trim that only exists beyond stall may not be found.
+        A trim that only exists beyond stall may not be found. In an optimization, a trim can end beyond stall, where a
+        second angle of attack gives the same lift: limit `trim.op_point.alpha_deg` at the slowest speed.
 
         Parameters
         ----------
@@ -173,17 +177,25 @@ class Trim(ImplicitAnalysis):
         analysis : Callable[..., Any]
             The aerodynamics analysis, e.g., `asb.AeroBuildup`, `asb.VortexLatticeMethod`, or
             `asb.AVL`. To set its options, use, e.g.,
-            `functools.partial(asb.VortexLatticeMethod, spanwise_resolution=5)`. Analyses
-            other than `asb.AeroBuildup` run once for each operating point. `asb.AVL` and
-            `asb.NonlinearLiftingLine` do not work with `opti`, and are slow here: a trim can take
-            minutes.
+            `functools.partial(asb.VortexLatticeMethod, spanwise_resolution=5)`, or for a
+            finer model of a small airplane, `functools.partial(asb.AeroBuildup, model_size="medium")`. `Trim` calls it as
+            `analysis(airplane=..., op_point=...)`, and reads from the dict that its `run()` returns
+            "L", "D" and "Y" (the forces along the wind axes) [N], and "l_b", "m_b" and "n_b" (the
+            moments about the body axes, at the analysis's `xyz_ref`) [N m]. `get_static_margin()`
+            also reads "CL" and "Cm" with `alpha_step_deg`, and else calls
+            `run_with_stability_derivatives(alpha=True, beta=False, p=False, q=False, r=False)` and
+            reads "CLa" and "Cma". Its derivatives are taken through the analysis, so one of yours
+            should use `aerosandbox.numpy`; one that needs numbers gets differences, with a
+            warning. Analyses other than `asb.AeroBuildup` and its subclasses run once for each
+            operating point. `asb.AVL` and `asb.NonlinearLiftingLine` do not work with `opti`, and
+            are slow here: a trim can take minutes.
         g : float
             Gravitational acceleration. [m/s^2]
-        opti
-            An asb.Opti environment.
-
-            If provided, adds the unknowns and the equations to that instance, and does not solve
-            them. After `sol = opti.solve()`, use `sol(trim)` to get the trimmed state.
+        opti : Opti | None
+            The optimization problem to add the unknowns and the equations to, by keyword. Found from
+            the variables in the other arguments, so needed only where they have none. Then this does
+            not solve them: after `sol = opti.solve()`, use `sol(trim)` to get the trimmed state.
+            Without one, the trim is solved at once.
 
             If not provided, solves the equations right away.
 
@@ -282,8 +294,8 @@ class Trim(ImplicitAnalysis):
             thrust,
             g,
         )
-        library = find_in(inputs, np.library_of)
-        is_traced = library == "jax" and find_in(
+        library = _find_in(inputs, np.library_of)
+        is_traced = library == "jax" and _find_in(
             inputs, lambda x: np.is_symbolic(x) or None
         )
         if (
@@ -335,7 +347,7 @@ class Trim(ImplicitAnalysis):
         if library in ("torch", "jax"):
             # Solve with numbers, and then differentiate the equations
             *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g = (
-                get_numbers(inputs)
+                _get_numbers(inputs)
             )
             trim = Trim(
                 *inputs,
@@ -746,7 +758,7 @@ class Trim(ImplicitAnalysis):
         return self.get_static_margin()
 
     def get_static_margin(
-        self, alpha_step_deg: Vectorizable | None = None
+        self, *, alpha_step_deg: Vectorizable | None = None
     ) -> float | np.ndarray:
         """
         Return the static margin in trim, as a fraction of `airplane.c_ref`. Positive is stable.

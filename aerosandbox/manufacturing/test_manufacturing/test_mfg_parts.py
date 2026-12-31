@@ -6,8 +6,6 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.manufacturing as mfg
 
-pytest.importorskip("shapely")
-
 
 def _airplane() -> asb.Airplane:
     """A symmetric wing with two ribs and a spar cap of each side, a servo bought by mass, and a printed mount."""

@@ -53,9 +53,27 @@ def test_diamond_airfoil():
     airfoil = diamond_airfoil(t_over_c=0.10, n_points_per_panel=11)
     assert airfoil.max_thickness() == pytest.approx(0.10, rel=0.01)
     assert airfoil.area() == pytest.approx(0.05)
-    assert airfoil.coordinates[[0, 10, 20, 30, 40]] == pytest.approx(
+    coordinates = airfoil.coordinates
+    assert coordinates is not None
+    assert coordinates[[0, 10, 20, 30, 40]] == pytest.approx(
         np.array([[1, 0], [0.5, 0.05], [0, 0], [0.5, -0.05], [1, 0]])
     )
+
+
+def test_names_that_are_gone_say_what_to_write():
+    """Names of AeroSandbox 3 that are gone raise an error that names the replacement."""
+    with pytest.raises(ImportError, match=r'asb\.Airfoil\("naca0008"\)'):
+        from aerosandbox.library.airfoils import naca0008  # noqa: F401
+    with pytest.raises(ImportError, match="Cl_flat_plate"):
+        from aerosandbox.library.airfoils import flat_plate  # noqa: F401
+    with pytest.raises(ImportError, match="altitude.*sea level"):
+        from aerosandbox.library.power_solar import solar_flux_on_horizontal  # noqa: F401
+    with pytest.raises(ImportError, match="solar_elevation_angle_deg"):  # An angle in degrees, renamed in 5.0
+        from aerosandbox.library.power_solar import solar_elevation_angle  # noqa: F401
+    import aerosandbox.library.power_solar as power_solar
+
+    with pytest.raises(AttributeError):
+        power_solar.no_such_function
 
 
 if __name__ == "__main__":

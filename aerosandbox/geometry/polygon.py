@@ -1,4 +1,3 @@
-from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable
 from aerosandbox.common import AeroSandboxObject
@@ -405,8 +404,7 @@ class Polygon(AeroSandboxObject):
         shapely.Polygon
             A shapely.Polygon object representing this polygon.
         """
-        with optional_package():
-            import shapely
+        import shapely
 
         return shapely.Polygon(self.coordinates)
 
@@ -460,7 +458,7 @@ class Polygon(AeroSandboxObject):
         import matplotlib.pyplot as plt
 
         if color is None:
-            color = plt.gca()._get_lines.get_next_color()
+            color = plt.gca()._get_lines.get_next_color()  # ty: ignore[missing-attribute]  # The next color of lines, as 4.x: Matplotlib has no public way, and `fill()` takes that of patches
 
         plt.fill(self.x(), self.y(), color=color, alpha=0.5, **kwargs)
 

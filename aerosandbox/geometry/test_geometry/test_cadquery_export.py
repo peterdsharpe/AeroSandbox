@@ -49,7 +49,7 @@ def count_open_edges(solid, folder) -> int:
     trimesh = pytest.importorskip("trimesh")
     path = str(folder / "solid.stl")
     solid.exportStl(path, tolerance=1, angularTolerance=0.5, parallel=False)
-    mesh = trimesh.load(path)
+    mesh = trimesh.load_mesh(path)
     _, counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
     return int(np.sum(counts != 2))
 
@@ -225,14 +225,14 @@ def test_cadquery_tilted_cylinders(normal: list[float]) -> None:
     """
     pytest.importorskip("cadquery")
     radius, length = 0.5, 3
-    normal = np.array(normal)
+    direction = np.array(normal)
     fuselage = asb.Fuselage(
         xsecs=[
-            asb.FuselageXSec(xyz_c=x * normal, xyz_normal=normal, radius=radius)
+            asb.FuselageXSec(xyz_c=x * direction, xyz_normal=direction, radius=radius)
             for x in (0, length)
         ]
     )
-    propulsor = asb.Propulsor(xyz_normal=normal, radius=radius, length=length)
+    propulsor = asb.Propulsor(xyz_normal=direction, radius=radius, length=length)
     airplane = asb.Airplane(
         fuselages=[fuselage], propulsors=[propulsor], s_ref=1, c_ref=1, b_ref=1
     )
@@ -246,7 +246,7 @@ def test_cadquery_tilted_cylinders(normal: list[float]) -> None:
         assert shape_of(part).isValid()
         assert shape_of(part).Volume() / 1e9 == pytest.approx(volume, rel=0.001)
         assert np.array(shape_of(part).Center().toTuple()) / 1e3 == pytest.approx(
-            length / 2 * normal, abs=1e-3
+            length / 2 * direction, abs=1e-3
         )
 
 
@@ -295,18 +295,18 @@ def test_cadquery_step_file(tmp_path, split_leading_edge) -> None:
     for name in ("Front wing", "Front wing_1", "Pod"):
         assert f"'{name}'" in path.read_text()
     solids = cq.importers.importStep(str(path)).solids().vals()
-    assert all(solid.isValid() for solid in solids)
+    assert all(solid.isValid() for solid in solids)  # ty: ignore[missing-union-attribute]  # cadquery types `vals()` as any of its kinds of objects
 
     ### From mm to m. The volumes are not checked for single splines: there, OpenCASCADE's own integration, with few
     ### points, gives 25% less (and the right value with more points).
     tips = sum(xsec.xsec_area() for xsec in wing.xsecs)
     half = wing.area("wetted") / 2 + tips
-    areas = sorted(solid.Area() / 1e6 for solid in solids)
+    areas = sorted(solid.Area() / 1e6 for solid in solids)  # ty: ignore[missing-union-attribute]  # As above
     assert areas == pytest.approx(
         [half, half, fuselage.area_wetted() + fuselage.area_base()], rel=5e-3
     )
     if split_leading_edge:
-        volumes = sorted(solid.Volume() / 1e9 for solid in solids)
+        volumes = sorted(solid.Volume() / 1e9 for solid in solids)  # ty: ignore[missing-union-attribute]  # As above
         half = wing.volume() / 2
         assert volumes == pytest.approx([half, half, fuselage.volume()], rel=5e-3)
 

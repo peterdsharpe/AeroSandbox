@@ -1,3 +1,4 @@
+import functools
 import itertools
 import warnings
 
@@ -150,9 +151,12 @@ def random_point_masses(rng, kind: str) -> asb.MassProperties:
     points = rng.normal(size=3) * 5 + rng.normal(size=(6, dimensions)) @ rng.normal(
         size=(dimensions, 3)
     )
-    return sum(
-        asb.MassProperties(mass=mass, x_cg=x, y_cg=y, z_cg=z)
-        for mass, (x, y, z) in zip(rng.uniform(0.1, 2, size=6), points)
+    return functools.reduce(
+        lambda a, b: a + b,
+        (
+            asb.MassProperties(mass=mass, x_cg=x, y_cg=y, z_cg=z)
+            for mass, (x, y, z) in zip(rng.uniform(0.1, 2, size=6), points)
+        ),
     )
 
 
@@ -170,7 +174,7 @@ def test_real_bodies_are_physically_possible(kind):
 
         point_masses = mp.generate_possible_set_of_point_masses()
         assert all(pm.is_point_mass() for pm in point_masses)
-        assert mp.allclose(sum(point_masses), rtol=1e-6, atol=1e-6)
+        assert mp.allclose(functools.reduce(lambda a, b: a + b, point_masses), rtol=1e-6, atol=1e-6)
 
 
 def test_rods_along_the_axes_are_physically_possible():
@@ -280,3 +284,32 @@ def test_shapes():
     points = sum(points[1:], points[0])
     assert rod.allclose(points, rtol=1e-5)
     assert body.inertia_tensor == pytest.approx(onp.diag([32, 50, 72]))
+
+
+def test_inertia_tensors_of_a_batch_have_the_batch_first():
+    """A batch, with some inertias numbers and others arrays (a ValueError in 4.6), gives (..., 3, 3), each its own."""
+    Ixx = onp.array([1.0, 2.0, 3.0, 4.0])
+    batch = asb.MassProperties(mass=Ixx.copy(), x_cg=0.5, Ixx=Ixx, Iyy=5.0, Izz=6.0, Ixz=0.1 * Ixx)
+    singles = [
+        asb.MassProperties(mass=i + 1.0, x_cg=0.5, Ixx=I, Iyy=5.0, Izz=6.0, Ixz=0.1 * I)
+        for i, I in enumerate(Ixx)
+    ]
+    for get in (
+        lambda m: m.inertia_tensor,
+        lambda m: m.inv_inertia_tensor(),
+        lambda m: m.get_inertia_tensor_about_point(1.0, 2.0, -3.0),
+    ):
+        assert onp.shape(get(batch)) == (4, 3, 3)
+        assert get(batch) == pytest.approx(onp.array([get(m) for m in singles]))
+        assert onp.shape(get(singles[0])) == (3, 3)
+    assert onp.shape(batch.get_inertia_tensor_about_point(x=onp.zeros((2, 1)))) == (2, 4, 3, 3)
+    assert isinstance(batch.xyz_cg, tuple)
+    # A batch is physically possible if each of its objects is (was an error)
+    assert asb.MassProperties(mass=1.0, Ixx=onp.array([2.0, 3.0]), Iyy=5.0, Izz=6.0).is_physically_possible()
+    assert not asb.MassProperties(mass=1.0, Ixx=onp.array([2.0, 12.0]), Iyy=5.0, Izz=6.0).is_physically_possible()
+
+    opti = asb.Opti()
+    Iyy = opti.variable(init_guess=[5.0, 6.0])
+    tensor = asb.MassProperties(mass=1.0, Ixx=1.0, Iyy=Iyy, Izz=6.0).inertia_tensor
+    assert tensor.shape == (2, 3, 3)
+    assert opti.initial()(tensor)[1, 1, 1] == pytest.approx(6.0)

@@ -63,7 +63,7 @@ def test_camber_factor():
     assert hl._smooth_step(t) == pytest.approx([0, 0, 0.15625, 0.5, 1, 1], abs=1e-15)
 
 
-def increments(device: hl.HighLiftDevice, deflection_deg, chord_fraction, Re=6e6):
+def increments(device: hl._HighLiftDevice, deflection_deg, chord_fraction, Re=6e6):
     """The increments of `high_lift_airfoil()` stacked: maximum lift, lift, drag (NaN for slats: 0), moment."""
     result = hl.high_lift_airfoil(
         AIRFOIL, device, deflection_deg=deflection_deg, chord_fraction=chord_fraction, Re=Re

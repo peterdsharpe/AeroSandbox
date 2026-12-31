@@ -9,6 +9,10 @@ import aerosandbox.numpy as np
 from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 from aerosandbox import Airfoil, ControlSurface, Wing, WingXSec
 
+# The ways to measure a span or an area of `Wing`
+SpanType = Literal["xyz", "xy", "top", "yz", "front", "xz", "side", "x", "y", "z"]
+AreaType = Literal["planform", "wetted", "xy", "projected", "top", "xz", "side", "yz"]
+
 
 def make_simple_wing(*xsecs, **kwargs) -> Wing:
     """Creates a NACA 0012 wing from (xyz_le, chord) tuples."""
@@ -29,30 +33,32 @@ def test_tapered_swept_wing_with_dihedral():
     wing = make_simple_wing(
         ([3, 0, 0], 2), ([4, 6, 2.5], 1), symmetric=True, name="Wing"
     )
-    for type, span in {
+    spans: dict[SpanType, float] = {
         **dict.fromkeys(("yz", "front"), 13),
         **dict.fromkeys(("xy", "top"), 2 * np.hypot(0.75, 6)),
         **dict.fromkeys(("xz", "side"), 2 * np.hypot(0.75, 2.5)),
         "xyz": 2 * np.hypot(0.75, 6.5),
         **{"x": 1.5, "y": 12, "z": 5},
-    }.items():
+    }
+    for type, span in spans.items():
         assert wing.span(type) == pytest.approx(span), type
         assert wing.span(type, _sectional=True) == pytest.approx([span / 2]), type
     assert wing.span() == pytest.approx(13)
 
     perimeter = Airfoil("naca0012").perimeter()
-    for type, area in {
+    areas: dict[AreaType, float] = {
         "planform": 1.5 * 13,
         "wetted": 1.5 * 13 * perimeter,
         **dict.fromkeys(("xy", "top", "projected"), 1.5 * 12),
         **dict.fromkeys(("xz", "side"), 1.5 * 5),
-    }.items():
+    }
+    for type, area in areas.items():
         assert wing.area(type) == pytest.approx(area), type
         assert wing.area(type, _sectional=True) == pytest.approx([area / 2]), type
     assert wing.area() == pytest.approx(19.5)
     for method in (wing.span, wing.area):
         with pytest.raises(ValueError, match="type"):
-            method("other")
+            method("other")  # ty: ignore[invalid-argument-type]  # Not a type, on purpose
 
     assert wing.aspect_ratio() == pytest.approx(13**2 / 19.5)
     assert wing.taper_ratio() == 0.5
@@ -129,7 +135,7 @@ def test_twist_turns_about_the_leading_edge():
     )
     # A NumPy array of cross-sections, as from `np.array(wing.xsecs)[mask]`, worked in 4.4
     expected = Wing(symmetric=True, xsecs=wing.xsecs[::2]).area()
-    wing.xsecs = np.array(wing.xsecs)[[True, False, True]]
+    wing.xsecs = np.array(wing.xsecs)[[True, False, True]]  # ty: ignore[invalid-assignment]  # On purpose
     assert wing.area() == pytest.approx(expected)
 
 
@@ -428,8 +434,7 @@ def test_mesh_body_faces_point_outward(symmetric):
 def test_mesh_thin_surface():
     """The mean camber surface: its area, its order of points and faces, and its normal vectors, which point up."""
     wing = make_simple_wing(([0, 0.5, 0], 2), ([1, 3, 1], 1), symmetric=True)
-    kwargs = dict(chordwise_resolution=4)
-    points, quads = wing.mesh_thin_surface(method="quad", **kwargs)
+    points, quads = wing.mesh_thin_surface(method="quad", chordwise_resolution=4)
     assert points.shape == (20, 3)
     assert quads.shape == (8, 4)
     # Panels are cosine-spaced from the leading edge. In each, from left to right: front, back, back, front
@@ -440,7 +445,7 @@ def test_mesh_thin_surface():
     assert points[quads[4]] == pytest.approx(np.array(tip[::-1] + root[::-1]) * mirror)
     assert points[quads[3, 1:3], 0] == pytest.approx(2)
 
-    points, triangles = wing.mesh_thin_surface(method="tri", **kwargs)
+    points, triangles = wing.mesh_thin_surface(method="tri", chordwise_resolution=4)
     a, b, c = (points[triangles[:, i]] for i in range(3))
     normals = np.cross(b - a, c - a)
     assert np.all(normals[:, 2] > 0)
@@ -902,7 +907,8 @@ def test_deform():
     axis = 0.35
     y = np.linspace(0, 5, 6)
     heave, twist = 0.1 * y**2, -y
-    deformed = wing.deform([0.01 * y, 0, heave], twist_deg=twist, axis_x_over_c=axis)
+    displacements = np.stack([0.01 * y, 0 * y, heave], axis=-1)  # (n_xsecs, 3)
+    deformed = wing.deform(xyz_displacements=displacements, twist_deg=twist, axis_x_over_c=axis)
 
     for i in range(6):
         before = wing._compute_xyz_of_WingXSec(i, axis, 0)
@@ -922,11 +928,47 @@ def test_deform():
         assert a.xyz_le == pytest.approx(b.xyz_le)
 
     # Heave alone, the same everywhere, is a translation
-    for a, b in zip(wing.deform([0, 0, 1]).xsecs, wing.translate([0, 0, 1]).xsecs):
+    for a, b in zip(wing.deform(xyz_displacements=[0, 0, 1]).xsecs, wing.translate([0, 0, 1]).xsecs):
         assert a.xyz_le == pytest.approx(b.xyz_le)
 
     with pytest.raises(ValueError, match="6 cross-sections"):
         wing.deform(twist_deg=[1, 2])
+    with pytest.raises(ValueError, match=r"the shape \(6, 3\).*vmap"):
+        wing.deform(xyz_displacements=np.stack([displacements, displacements]))  # A batch: one wing at a time
+    with pytest.raises(ValueError, match=r"the shape \(6, 3\)"):
+        wing.deform(xyz_displacements=displacements.T)  # The components first, as in AeroSandbox 4
+    with pytest.raises(ValueError, match=r"rows of different lengths.*np.stack"):
+        wing.deform(xyz_displacements=[0, 0, heave])  # AeroSandbox 4's layout under the new name
+    # The calls of AeroSandbox 4 raise errors that name the argument, also with 3 cross-sections, where the shapes agree
+    three = wing.copy()
+    three.xsecs = three.xsecs[:3]
+    with pytest.raises(TypeError, match="give `xyz_displacements`"):
+        three.deform([[0, 0, 0], [0, 0, 0], [0, 0.1, 0.2]])  # ty: ignore[too-many-positional-arguments]  # On purpose
+    with pytest.raises(TypeError, match="displacements"):
+        three.deform(displacements=[0, 0, 1])  # ty: ignore[unknown-argument]  # On purpose
+
+
+def test_deform_by_tensors():
+    """Tensors of PyTorch, in single precision and with derivatives, deform a wing as NumPy's arrays do."""
+    torch = pytest.importorskip("torch")
+    wing = Wing(
+        symmetric=True,
+        xsecs=[WingXSec(xyz_le=[0.1 * y, y, 0], chord=1, airfoil=Airfoil("naca0012")) for y in range(4)],
+    )
+    y = np.linspace(0, 1, 4)
+    numbers = np.stack([0 * y, 0 * y, 0.1 * y**2], axis=-1)
+    expected = wing.deform(xyz_displacements=numbers, twist_deg=-y)
+    displacements = torch.tensor(numbers, dtype=torch.float32, requires_grad=True)
+    twist = torch.tensor(-y, dtype=torch.float32, requires_grad=True)
+    deformed = wing.deform(xyz_displacements=displacements, twist_deg=twist)
+    for a, b in zip(deformed.xsecs, expected.xsecs):
+        assert a.xyz_le.dtype == torch.float32
+        assert np.get_value(a.xyz_le) == pytest.approx(b.xyz_le, abs=1e-6)
+        assert np.get_value(a.twist_deg) == pytest.approx(b.twist_deg, abs=1e-6)
+    # The derivatives reach the tip: its leading edge rises with the heave there, and with the twist (nose up)
+    tip = torch.as_tensor(deformed.xsecs[-1].xyz_le)
+    tip_z, twist_z = torch.autograd.grad(tip[2], (displacements, twist))
+    assert tip_z[-1, 2] == pytest.approx(1, abs=0.05) and twist_z[-1] > 0
 
 
 def test_deflected_shape():
@@ -1136,7 +1178,7 @@ def test_wing_without_span():
 
 
 def test_deprecated_xyz_le_of_wings():
-    with pytest.warns(UserWarning, match="translate") as record:
+    with pytest.warns(DeprecationWarning, match="AeroSandbox 6.*translate") as record:
         wing = make_simple_wing(([1, 0, 0], 1), ([1, 1, 0], 1), xyz_le=[1, 2, 3])
     assert record[0].filename == __file__  # `make_simple_wing()` in this file
     assert wing.xsecs[1].xyz_le == pytest.approx([2, 3, 3])
@@ -1302,7 +1344,7 @@ def test_folds_beside_a_sharp_kink():
         folded.signed_distance([[0.5, 1, 0]])
 
     ### A section to a pointed tip is checked, too, though its plane there has no normal (and a cone does not fold)
-    from aerosandbox.geometry.common import stack_attribute
+    from aerosandbox.geometry._common import stack_attribute
     from aerosandbox.geometry.wing import _fold_margins
 
     pointed = winglet(0.1)
@@ -1759,7 +1801,7 @@ def test_stack_attribute_joins_in_one_call_with_the_same_result(request):
 
     import numpy as onp
 
-    from aerosandbox.geometry.common import (
+    from aerosandbox.geometry._common import (
         _stack_attribute_one_by_one,
         stack_attribute,
     )
