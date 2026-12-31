@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Mapping, Protocol, Seq
 
 import numpy as onp
 
-from aerosandbox.geometry.common import numbers_only
+from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
     from collections.abc import Callable

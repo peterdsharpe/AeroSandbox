@@ -44,7 +44,7 @@ def make_airplane(tilt=0.0, fold=0.0, delta=0.0, half_span=5.0, cases="123456"):
     ):  # Tilted about the wing's own span axis at the tip; the rotor follows the nacelle
         main_parts.append(
             nacelle(
-                frame=Frame(on=On(span=1.0, chord=0.25), axis="y", angle_deg=tilt),
+                frame=Frame(on=On(span_fraction=1.0, x_over_c=0.25), axis="y", angle_deg=tilt),
                 parts=[rotor(frame=Frame([-0.95, 0, 0]))],
             )
         )
@@ -58,7 +58,7 @@ def make_airplane(tilt=0.0, fold=0.0, delta=0.0, half_span=5.0, cases="123456"):
                     X([0, 0, 0], 0.7, airfoil=N12),
                     X([-0.2, 0, -0.45], 0.7, airfoil=N12),
                 ],
-                frame=Frame(on=On(span=0.3, chord=0.2, side="lower")),
+                frame=Frame(on=On(span_fraction=0.3, x_over_c=0.2, side="lower")),
                 parts=[
                     nacelle(
                         frame=Frame([-0.5, 0, -0.6]),
@@ -74,11 +74,11 @@ def make_airplane(tilt=0.0, fold=0.0, delta=0.0, half_span=5.0, cases="123456"):
                 shape=asb.Cylinder(radius=0.035, length=1.2),
                 mass=12.0,
                 frame=Frame(
-                    on=On(span=0.3, chord=0.7, side="camber"), axis="z", angle_deg=90
+                    on=On(span_fraction=0.3, x_over_c=0.7, side="camber"), axis="z", angle_deg=90
                 ),
             ),
             asb.Volume(
-                name="fuel", shape=asb.SparBox(front=0.15, rear=0.6), density=800.0
+                name="fuel", shape=asb.SparBox(front_x_over_c=0.15, rear_x_over_c=0.6), density=800.0
             ),
         ]
     if (
@@ -91,7 +91,7 @@ def make_airplane(tilt=0.0, fold=0.0, delta=0.0, half_span=5.0, cases="123456"):
                     X([0, 0, 0], 1.0, airfoil=N12),
                     X([0.5, 0.1, 0.6], 0.4, airfoil=N12),
                 ],
-                frame=Frame(on=On(span=1.0)),
+                frame=Frame(on=On(span_fraction=1.0)),
             )
         )
     main = W(
@@ -382,7 +382,7 @@ def test_cases_1_and_6_by_hand():
                 assert a[key] == pytest.approx(b[key], rel=1e-10, abs=1e-12)
 
     # A pod between the cross-sections: the chord there runs straight between those of the cross-sections
-    pod = nacelle(frame=Frame(on=On(span=0.6, chord=0.3)))
+    pod = nacelle(frame=Frame(on=On(span_fraction=0.6, x_over_c=0.3)))
     main = make_airplane(cases="").parts[0]
     main.parts = [pod]
     placed = by_name(asb.Airplane(wings=[main]).fuselages, "nacelle")[0]
@@ -429,12 +429,15 @@ def test_parts_by_kind_are_read_only_copies():
     airplane.parts[0].parts[0].xsecs[1].chord = 0.3  # The winglet
     assert by_name(airplane.wings, "winglet")[0].xsecs[1].chord == 0.3
 
-    # Setting a kind replaces its parts; an airplane with a tree is then flat, in airplane axes
-    before = airplane.fuselages
-    airplane.wings = airplane.wings[:1]
-    assert [w.name for w in airplane.wings] == ["main"] and airplane.fuselages == before
-    assert all(part.frame is None and not part.parts for part in airplane.parts)
-    airplane.parts[0].name = "editable"
+    # Setting a kind replaces its parts of an airplane without frames or children, as in AeroSandbox 4. On one with them
+    # it raises, since it would drop the frames, so that the children no longer follow their parents.
+    with pytest.raises(TypeError, match=r"`airplane.wings = \[...\]`.*airplane.replace\(name, part\)"):
+        airplane.wings = airplane.wings[:1]
+    flat = asb.Airplane(parts=[part.copy() for part in (*airplane.wings, *airplane.fuselages)])
+    before = flat.fuselages
+    flat.wings = flat.wings[:1]
+    assert [w.name for w in flat.wings] == ["main"] and flat.fuselages == before
+    flat.parts[0].name = "editable"
 
 
 def test_batch_axes_lead():
@@ -463,7 +466,7 @@ def test_batch_of_spans_as_long_as_the_sections_in_opti():
     spans = onp.array([0.2, 0.5, 0.9])
 
     def pod_on(span):
-        pod = nacelle(frame=Frame(on=On(span=span, chord=0.25)))
+        pod = nacelle(frame=Frame(on=On(span_fraction=span, x_over_c=0.25)))
         main = W(
             name="main",
             xsecs=[X([0.1 * i, 1.0 * i, 0.05 * i], 1 - 0.1 * i, airfoil=N12) for i in range(4)],
@@ -541,6 +544,43 @@ def test_mirrored_volumes():
     )
 
 
+def test_options_by_name():
+    """What defines a part is given by position, its options by name, and an angle in degrees always by name."""
+    box = asb.Box([1, 0.5, 0.5])
+    assert asb.Volume("Tank", box, mass=12).mass == 12
+    assert asb.On(0.5, 0.25, side="upper").x_over_c == 0.25
+    # Options by position, on purpose
+    for make, names in [
+        (lambda: Frame([0, 0, 1], "y", 30), "axis, angle_deg"),  # ty: ignore[too-many-positional-arguments]
+        (lambda: asb.Volume("Tank", box, 12), "mass"),  # ty: ignore[too-many-positional-arguments]
+        (lambda: asb.Group("Leg", Frame()), "frame"),  # ty: ignore[too-many-positional-arguments]
+        (lambda: asb.On(0.5, 0.25, "upper"), "side"),  # ty: ignore[too-many-positional-arguments]
+        (lambda: asb.SparBox(0.2, 0.6, (0, 1)), "xsec_indices"),  # ty: ignore[too-many-positional-arguments]
+        (lambda: W("Wing", [], None, None, None, Frame()), "frame"),  # ty: ignore[too-many-positional-arguments]
+        (lambda: F("Body", [], None, None, Frame()), "frame"),  # ty: ignore[too-many-positional-arguments]
+        (
+            lambda: P("Rotor", None, None, 1, 0, None, None, Frame()),  # ty: ignore[too-many-positional-arguments]
+            "frame",
+        ),
+        (
+            lambda: asb.Airplane("P", None, [], [], [], 1, 1, 1, {}, "W"),  # ty: ignore[too-many-positional-arguments]
+            "main_wing",
+        ),
+        (lambda: asb.Sweep(0.01, [[0, 0, 0], [1, 0, 0]], "z"), "up"),  # ty: ignore[too-many-positional-arguments]
+    ]:
+        with pytest.raises(TypeError, match=f"give {names}"):
+            make()
+
+
+def test_symmetric_reads_as_a_bool():
+    """Not given, `symmetric` follows the parent part, but reads False, as in AeroSandbox 4, where 4.x code tests it."""
+    assert W().symmetric is False and nacelle().symmetric is False and rotor().symmetric is False
+    xsecs = [X([0, y, 0], chord=1, airfoil=N12) for y in (0, 1)]
+    for pod, n_placed in ((nacelle(), 2), (nacelle(symmetric=False), 1)):
+        airplane = asb.Airplane(parts=[W(xsecs=xsecs, symmetric=True, parts=[pod])])
+        assert len(airplane.fuselages) == n_placed
+
+
 def test_save_and_load_a_tree(tmp_path):
     airplane = make_airplane(tilt=30, fold=40, delta=-5)
     airplane.save(tmp_path / "tree.asb", verbose=False)
@@ -550,13 +590,19 @@ def test_save_and_load_a_tree(tmp_path):
         loaded.mass_properties(density=1).x_cg
         == airplane.mass_properties(density=1).x_cg
     )
-    # An analysis saves the placed airplane, and loads it
+    # An analysis saves the placed airplane, with what its class declares of a turned wing and a placed volume, and
+    # loads it as it was
     analysis = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=30))
     analysis.save(tmp_path / "analysis.asb", verbose=False)
-    assert (
-        asb.load(tmp_path / "analysis.asb", verbose=False).run()["CL"]
-        == analysis.run()["CL"]
-    )
+    loaded = asb.load(tmp_path / "analysis.asb", verbose=False)
+    assert loaded.airplane == analysis.airplane
+    assert loaded.run()["CL"] == analysis.run()["CL"]
+    text = (tmp_path / "analysis.asb").read_text()
+    assert all(f'"{name}"' in text for name in ("_x_axis", "_span_sign_given", "_xyz", "_axes"))
+    # A file whose internal attributes are another version's raises an error, not loads another airplane
+    (tmp_path / "other.asb").write_text(text.replace('"_x_axis"', '"_chord_direction"'))
+    with pytest.raises(ValueError, match="internal attribute '_chord_direction'"):
+        asb.load(tmp_path / "other.asb", verbose=False)
 
 
 def test_analyses_place_the_airplane_once():
@@ -646,7 +692,7 @@ def test_replace_swaps_a_subtree_in_a_copy():
     winglet = W(
         name="mid",
         xsecs=[X([0, 0, 0], 0.5, airfoil=N12), X([0, 0, 0.5], 0.3, airfoil=N12)],
-        frame=Frame(on=On(span=0.5)),
+        frame=Frame(on=On(span_fraction=0.5)),
     )
     assert root(airplane.replace("winglet", winglet), "mid") == pytest.approx(
         frame_by_hand(0.5, 0.0)[0], abs=1e-12

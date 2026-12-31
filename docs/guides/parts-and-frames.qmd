@@ -14,12 +14,12 @@ An airplane is a tree of parts. Each part has a `frame`, where it sits in its pa
 
 | Class | What it is |
 |-----|-------|
-| `asb.Frame(xyz, axis, angle_deg, about, on)` | Where a part sits in its parent: turned by `angle_deg` about `axis` through the point `about`, then moved by `xyz`. One turn per frame. |
-| `asb.On(span, chord, side)` | A place on a parent wing: a fraction of its span, a fraction of the chord there, and the chord line, the mean camber line, or a surface. The part gets the wing's own axes there. |
-| `asb.Group(frame, parts)` | A frame without a shape: a hinge, or a mount that turns several parts. |
-| `asb.Volume(shape, mass or density)` | A space that the air never sees: a payload bay, a battery, a tank. Its shape is an `asb.Box`, `asb.Cylinder`, `asb.Ellipsoid`, `asb.Mesh`, or `asb.SparBox`. |
+| `asb.Frame(xyz, *, axis, angle_deg, about, on)` | Where a part sits in its parent: turned by `angle_deg` about `axis` through the point `about`, then moved by `xyz`. One turn per frame. |
+| `asb.On(span_fraction, x_over_c, *, side)` | A place on a parent wing: a fraction of its span, a fraction of the chord there, and the chord line, the mean camber line, or a surface. The part gets the wing's own axes there. |
+| `asb.Group(name, *, frame, parts)` | A frame without a shape: a hinge, or a mount that turns several parts. |
+| `asb.Volume(name, shape, *, mass or density)` | A space that the air never sees: a payload bay, a battery, a tank. Its shape is an `asb.Box`, `asb.Cylinder`, `asb.Ellipsoid`, `asb.Mesh`, or `asb.SparBox`. |
 
-Wings, fuselages, propulsors, and volumes all take `frame=` and `parts=`. Their own numbers (cross-sections, centers) are in the axes of their frame. Without a frame, a part sits at its parent's origin, not turned, as all parts did before.
+Wings, fuselages, propulsors, and volumes all take `frame=` and `parts=`, by name. Their own numbers (cross-sections, centers) are in the axes of their frame. Without a frame, a part sits at its parent's origin, not turned, as all parts did before.
 
 ## Six things a tree does
 
@@ -49,24 +49,24 @@ def make_airplane(tilt=30, fold=40, tail=-5, half_span=5):
         asb.WingXSec([3.4, half_span, 0.8], chord=1.0, airfoil=thick),
     ], parts=[
         # 1: at the tip, a quarter chord back, tilted about the wing's own span axis there
-        nacelle(frame=asb.Frame(on=asb.On(span=1, chord=0.25), axis="y", angle_deg=tilt),
+        nacelle(frame=asb.Frame(on=asb.On(span_fraction=1, x_over_c=0.25), axis="y", angle_deg=tilt),
                 parts=[rotor()]),
         # 2: a pylon (a wing whose span points down) under the wing, at 30% of its span
         asb.Wing(name="Pylon", xsecs=[
             asb.WingXSec([0, 0, 0], chord=0.7, airfoil=thin),
             asb.WingXSec([-0.2, 0, -0.45], chord=0.7, airfoil=thin),
-        ], frame=asb.Frame(on=asb.On(span=0.3, chord=0.2, side="lower")),
+        ], frame=asb.Frame(on=asb.On(span_fraction=0.3, x_over_c=0.2, side="lower")),
            parts=[nacelle(frame=asb.Frame([-0.5, 0, -0.6]), parts=[rotor()])]),
         # 5: a battery along the span, on the camber line, and a tank between the spars
         asb.Volume(name="Battery", shape=asb.Cylinder(radius=0.035, length=1.2), mass=12,
-                   frame=asb.Frame(on=asb.On(span=0.3, chord=0.7, side="camber"),
+                   frame=asb.Frame(on=asb.On(span_fraction=0.3, x_over_c=0.7, side="camber"),
                                    axis="z", angle_deg=90)),
-        asb.Volume(name="Fuel", shape=asb.SparBox(front=0.15, rear=0.6), density=800),
+        asb.Volume(name="Fuel", shape=asb.SparBox(front_x_over_c=0.15, rear_x_over_c=0.6), density=800),
         # 6: a winglet at the tip, which follows its place, dihedral, and twist
         asb.Wing(name="Winglet", xsecs=[
             asb.WingXSec([0, 0, 0], chord=1.0, airfoil=thin),
             asb.WingXSec([0.5, 0.1, 0.6], chord=0.4, airfoil=thin),
-        ], frame=asb.Frame(on=asb.On(span=1))),
+        ], frame=asb.Frame(on=asb.On(span_fraction=1))),
     ])
     # 6: the tail, in its own axes, with its hinge line along y; the frame turns it about the hinge
     horizontal_tail = asb.Wing(name="Tail", symmetric=True, xsecs=[
@@ -141,7 +141,7 @@ except AttributeError as error:
     print(error)
 ```
 
-Change the part as given instead: the one you keep a name for, or the one in `airplane.parts`. The next analysis sees the change, and so do the parts that are attached to it. To add a part, append it to `airplane.parts`, or to the `parts` of its parent. Setting `airplane.wings = [...]` replaces all wings by parts in airplane axes, and makes the airplane flat.
+Change the part as given instead: the one you keep a name for, or the one in `airplane.parts`. The next analysis sees the change, and so do the parts that are attached to it. To add a part, append it to `airplane.parts`, or to the `parts` of its parent. Setting `airplane.wings = [...]` replaces all wings of an airplane without frames or children, as in AeroSandbox 4; on one with them, it raises an error, since the parts attached to a wing would no longer follow it. To swap a part together with its children, use `airplane.replace(name, part)`.
 
 ```{python}
 wing = airplane.parts[0]  # As given, with its parts

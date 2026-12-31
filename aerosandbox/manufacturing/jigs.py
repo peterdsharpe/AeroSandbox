@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import numpy as onp
 
-from aerosandbox.geometry.common import numbers_only
+from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
@@ -589,7 +589,7 @@ def _too_high(name: str, span_fraction: float) -> str:
 def _find(parts, name: str) -> tuple:
     """The wing of this name in a tree as given, where it sits in airplane axes (a pose, or None), and whether it has a
     mirror image: as `aerosandbox.geometry.parts._place()` places it."""
-    from aerosandbox.geometry.parts import _compose
+    from aerosandbox.geometry.parts import _compose, _symmetric_as_given
     from aerosandbox.geometry.wing import Wing
 
     found = []
@@ -597,7 +597,7 @@ def _find(parts, name: str) -> tuple:
     def visit(parts, parent, pose, mirror):
         for part in parts:
             here = pose if getattr(part, "frame", None) is None else _compose(pose, part.frame._pose(parent))
-            symmetric = getattr(part, "symmetric", None)
+            symmetric = _symmetric_as_given(part)
             mirrored = mirror if symmetric is None else bool(symmetric)
             if isinstance(part, Wing) and part.name == name:
                 found.append((part, here, mirrored))

@@ -64,7 +64,7 @@ class _FloatResult(np.float64):
     def __getitem__(self, index):
         warnings.warn(
             "This result is now a float, not an array of length 1, so it needs no index. "
-            "In a future version of AeroSandbox, indexing it will be an error.",
+            "In AeroSandbox 6, indexing it will be an error.",
             DeprecationWarning,
             stacklevel=2,
         )
@@ -457,6 +457,20 @@ def _get_derived_attributes(cls: type) -> frozenset[str]:
         name
         for c in cls.__mro__
         for name in vars(c).get("_derived_in_old_versions", ())
+    )
+
+
+@functools.cache
+def _get_private_data(cls: type) -> frozenset[str]:
+    """
+    Return the names of the attributes with an underscore that files hold: those of `_private_data`,
+    `_decides_the_model` and `_results` of each base.
+    """
+    return frozenset(
+        name
+        for c in cls.__mro__
+        for kind in ("_private_data", "_decides_the_model", "_results")
+        for name in vars(c).get(kind, ())
     )
 
 
@@ -904,6 +918,10 @@ class AeroSandboxObject(ABC):
     # What methods keep on an object for later queries, which is not in its tree; see above. Those of the bases count, too.
     # `_asb_metadata` is what `save()` and `load()` keep, so that a loaded object has the tree of a fresh one.
     _results: tuple[str, ...] = ("_asb_metadata",)
+    # The attributes with an underscore that are data, as a placed wing's turned axes: what `save()` writes besides the
+    # public attributes and `_results`, and what `aerosandbox.load()` accepts. Those of the bases count, too. So a file
+    # with another one, such as one that a later version renamed, raises an error, not loads what nothing reads.
+    _private_data: tuple[str, ...] = ()
 
     def __init_subclass__(cls, **kwargs):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
@@ -922,7 +940,7 @@ class AeroSandboxObject(ABC):
     def __new__(cls, *args, **kwargs):
         """Create an object, but first check the names of the keyword arguments, and those given by name only."""
         if args:
-            # Angles in degrees are given by name only; this error names them, which Python's does not
+            # Angles in degrees and options are given by name only; this error names them, which Python's does not
             n_positional, by_name_only, _ = _renamed.get_rules(cls.__init__)
             n_positional = None if n_positional is None else n_positional - 1  # `self`
             _renamed.check_arguments(
@@ -1188,7 +1206,7 @@ class AeroSandboxObject(ABC):
             Use ``copy()``.
         """
         warnings.warn(
-            "`x.deepcopy()` is now the same as `x.copy()`, and will go. Use `x.copy()`.",
+            "`x.deepcopy()` is now the same as `x.copy()`, and goes in AeroSandbox 6. Use `x.copy()`.",
             DeprecationWarning,
             stacklevel=2,
         )
@@ -1214,7 +1232,7 @@ class AeroSandboxObject(ABC):
         import warnings
 
         warnings.warn(
-            "`x.substitute_solution(sol)` is deprecated and will go. Use `x = sol(x)`.",
+            "`x.substitute_solution(sol)` is deprecated, and goes in AeroSandbox 6. Use `x = sol(x)`.",
             DeprecationWarning,
             stacklevel=2,
         )
@@ -1379,12 +1397,15 @@ def load(
 def _get_defaults_and_own_options(
     analysis: AeroSandboxObject, geometry_object: AeroSandboxObject
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return the options that an analysis knows for an object, and those that the object has for the analysis."""
+    """
+    Return the options that an analysis knows for an object, and those that the object has for the analysis: for its
+    class, or else for the nearest of its bases, so that a subclass of `AeroBuildup` gets the options for `AeroBuildup`.
+    """
     table = getattr(analysis, "default_analysis_specific_options", {})
     classes = type(geometry_object).__mro__
     defaults = next((table[cls] for cls in classes if cls in table), {})
     own = getattr(geometry_object, "analysis_specific_options", None) or {}
-    return defaults, own.get(type(analysis), {})
+    return defaults, next((own[cls] for cls in type(analysis).__mro__ if cls in own), {})
 
 
 def check_options(
@@ -1496,6 +1517,8 @@ class ImplicitAnalysis(AeroSandboxObject):
     automatically. If the user provides an existing ``Opti`` environment, the
     analysis is added to it but not solved (allowing multi-disciplinary coupling).
     """
+
+    _private_data = ("_opti", "_opti_provided")  # `save()` writes no `Opti`, but None
 
     @staticmethod
     def initialize(init_method):

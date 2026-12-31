@@ -87,6 +87,16 @@ def test_get_options_combines_defaults_and_those_of_the_object():
     with pytest.raises(TypeError, match="'spacig'.* for Wing: n, spacing"):
         get_options({"spacig": 2})
 
+    # A subclass of an analysis gets the options for the analysis, unless the object has its own for the subclass
+    class MySubclass(MyAnalysis):
+        pass
+
+    wing = asb.Wing(analysis_specific_options={MyAnalysis: {"n": 5}})
+    assert MySubclass().get_options(wing) == {"n": 5, "spacing": "cosine"}
+    wing.analysis_specific_options[MySubclass] = {"n": 7}
+    assert MySubclass().get_options(wing) == {"n": 7, "spacing": "cosine"}
+    assert MyAnalysis().get_options(wing) == {"n": 5, "spacing": "cosine"}
+
     options = {asb.AVL: {"spanwise_resolution": 5}, MyAnalysis: {"n": 5}}
     wing = asb.Wing(
         analysis_specific_options=options,
@@ -674,7 +684,7 @@ _EXAMPLES = {
     "RotorNoise": _run_rotor_noise,
     "Propulsor": lambda: asb.Propulsor(radius=2),
     "Frame": lambda: asb.Frame([1, 0, 0], axis="y", angle_deg=5, on=asb.On(1)),
-    "On": lambda: asb.On(0.5, 0.25, "upper"),
+    "On": lambda: asb.On(0.5, 0.25, side="upper"),
     "Group": lambda: asb.Group(
         frame=asb.Frame(axis=[1, 0, 0], angle_deg=30), parts=[asb.Propulsor()]
     ),
@@ -683,7 +693,7 @@ _EXAMPLES = {
     "Cylinder": lambda: asb.Cylinder(radius=0.1, length=1),
     "Ellipsoid": lambda: asb.Ellipsoid([1, 2, 3]),
     "Mesh": lambda: asb.Mesh(np.eye(3), [[0, 1, 2]]),
-    "SparBox": lambda: asb.SparBox(front=0.2, rear=0.6),
+    "SparBox": lambda: asb.SparBox(front_x_over_c=0.2, rear_x_over_c=0.6),
     "Extrusion": lambda: asb.Extrusion([[0, 0], [0.1, 0], [0, 0.05]], thickness=1e-3, marks=[[[0, 0], [0.05, 0]]]),
     "Sweep": lambda: asb.Sweep(section=(3e-3, 0.3e-3), path=[[0, 0, 0], [0, 1, 0]]),
     "BRep": lambda: asb.BRep(pytest.importorskip("cadquery").Solid.makeBox(0.1, 0.2, 0.3)),
@@ -990,7 +1000,7 @@ _NEW_OBJECTS = {
     ),
     "Wing.translate": (_make_wing, lambda x: x.translate([1, 0, 0])),
     "Wing.subdivide_sections": (_make_wing, lambda x: x.subdivide_sections(2)),
-    "Wing.deform": (_make_wing, lambda x: x.deform([0, 0, 0.1])),
+    "Wing.deform": (_make_wing, lambda x: x.deform(xyz_displacements=[0, 0, 0.1])),
     "WingXSec.translate": (
         lambda: _make_wing().xsecs[0],
         lambda x: x.translate([1, 0, 0]),
@@ -1045,7 +1055,7 @@ def test_new_objects_share_nothing_that_can_change(name):
 def test_copies_stay_in_the_same_problem():
     """
     Copies keep the variables of an `Opti`, so a solve goes through them, and tensors of PyTorch, with their gradients.
-    `deepcopy()` is the same as `copy()`, and will go.
+    `deepcopy()` is the same as `copy()`, and goes in AeroSandbox 6.
     """
     opti = asb.Opti()
     chord = opti.variable(init_guess=1.0, lower=0.1)
@@ -1508,6 +1518,26 @@ def test_load_does_not_run_methods(tmp_path, monkeypatch):
         del airfoil.__dict__[name]
 
 
+def test_files_hold_only_declared_internal_attributes(tmp_path):
+    """
+    A file holds the public attributes of an object, and those with an underscore that its class declares as data
+    (`_private_data`), such as the turned axes of a placed wing. One with another, such as one that a later version
+    renamed, raises an error that names it, rather than load an attribute that nothing reads.
+    """
+    file = tmp_path / "wing.asb"
+    text = '{"format": "AeroSandbox", "format_version": 2, "object": {"$object": "Wing", "_x_axis": [0, 1, 0]}}'
+    file.write_text(text)
+    with pytest.warns(UserWarning, match="AeroSandbox None"):
+        assert asb.load(file, verbose=False)._x_axis == [0, 1, 0]
+    file.write_text(text.replace("_x_axis", "_old_axis"))
+    with pytest.raises(ValueError, match="`Wing` in it has the internal attribute '_old_axis'"):
+        asb.load(file, verbose=False)
+    wing = asb.Wing()
+    wing._mine = 1
+    with pytest.raises(TypeError, match="`Wing._mine` is an attribute with an underscore that `Wing` does not declare"):
+        wing.save(file, verbose=False)
+
+
 def _call(name, /, *args, **keywords):
     """
     Return the entry for a class with options in a file.
@@ -1782,7 +1812,7 @@ def test_analyses_that_run_programs_are_not_data():
 def test_load_file_from_newer_version(tmp_path):
     file = tmp_path / "new.asb"
     file.write_text(
-        '{"format": "AeroSandbox", "format_version": 2, "asb_version": "9.0.0", "object": {"$new": 1}}'
+        '{"format": "AeroSandbox", "format_version": 3, "asb_version": "9.0.0", "object": {"$new": 1}}'
     )
     with pytest.raises(ValueError, match="AeroSandbox 9.0.0.*Update AeroSandbox"):
         asb.load(file)

@@ -30,7 +30,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 )
 from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
-from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
+from aerosandbox.geometry._common import nonzero, square_root, stack_attribute
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Array, Scalar
 from aerosandbox.library.aerodynamics.inviscid import (

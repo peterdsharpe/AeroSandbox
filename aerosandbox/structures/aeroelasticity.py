@@ -21,7 +21,7 @@ from aerosandbox.common import (
     _Results,
 )
 from aerosandbox.geometry import Airplane, Wing
-from aerosandbox.geometry.common import stack_attribute
+from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
@@ -525,7 +525,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         if shape is not None:
             displacements = [b - a for a, b in zip(beam.points, shape.points)]
             wings[self.wing] = wings[self.wing].deform(
-                [np.array([d[i] for d in displacements]) for i in range(3)],
+                xyz_displacements=np.stack([np.array([d[i] for d in displacements]) for i in range(3)], axis=-1),
                 twist_deg=shape.twist_deg,
                 axis_x_over_c=self.axis_x_over_c,
             )

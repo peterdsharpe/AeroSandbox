@@ -34,7 +34,7 @@ import numpy as onp
 
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.common import AeroSandboxObject
-from aerosandbox.geometry.common import numbers_only
+from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.wing import Wing
@@ -1771,6 +1771,7 @@ class WingStructure(AeroSandboxObject):
     _xyz = None
     _axes = None
     _mirror = False
+    _private_data = ("_wing", "_xyz", "_axes", "_mirror")  # What files hold of these; see `AeroSandboxObject`
 
     def __init__(self, items: Sequence, name: str = "structure", symmetric: bool | None = None):
         self.items = list(items)
@@ -1789,7 +1790,7 @@ class WingStructure(AeroSandboxObject):
         from aerosandbox.geometry.parts import _compose, _copy_without_tree, _Pose, _put
 
         new = _copy_without_tree(self)
-        if self._wing is not None:  # Placed already (such as after `airplane.wings = [...]`): as it was placed
+        if self._wing is not None:  # Placed already (such as in a placed airplane): as it was placed
             if pose is not None:
                 here = _compose(pose, _Pose(0.0 * pose.xyz if self._xyz is None else self._xyz, self._axes))
                 _put(new, "_xyz", here.xyz + 0.0)

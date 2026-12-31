@@ -3641,7 +3641,7 @@
         "lineCount": 1
       }
     ],
-    "aerosandbox/geometry/openvsp_io/vsp3.py": [
+    "aerosandbox/geometry/openvsp_io/_vsp3.py": [
       {
         "rule": "missing-union-attribute",
         "startColumn": 20,

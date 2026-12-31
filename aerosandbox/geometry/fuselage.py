@@ -1,4 +1,4 @@
-from aerosandbox.common import _unexpected_arguments_error, _user_stacklevel
+from aerosandbox.common import _Default, _unexpected_arguments_error, _user_stacklevel
 from aerosandbox import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 import numpy as onp
@@ -6,7 +6,7 @@ import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.mesh_utilities import _MeshMethod
 import copy
-from aerosandbox.geometry.common import (
+from aerosandbox.geometry._common import (
     _as_points,
     nonzero,
     square_root,
@@ -51,8 +51,9 @@ class Fuselage(AeroSandboxObject):
         self,
         name: str | None = "Untitled",
         xsecs: Sequence["FuselageXSec"] | None = None,
-        color: (str | tuple[float]) | None = None,
-        analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        color: str | tuple[float, float, float] | tuple[float, float, float, float] | None = None,
+        analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
+        *,
         frame: "Frame | None" = None,
         parts: Sequence | None = None,
         symmetric: bool | None = None,
@@ -69,7 +70,7 @@ class Fuselage(AeroSandboxObject):
             sensible name.
         xsecs : Sequence["FuselageXSec"] | None
             A list of fuselage cross-sections ("xsecs") in the form of FuselageXSec objects.
-        color : (str | tuple[float]) | None
+        color : str | tuple[float, float, float] | tuple[float, float, float, float] | None
             Determines what color to use for this component when drawing the airplane.
             Optional, and for visualization purposes only. If left as None, a default color
             will be chosen at the time of drawing (usually, black). Can be any color format
@@ -86,7 +87,7 @@ class Fuselage(AeroSandboxObject):
               'r' -> red
 
             See also: https://matplotlib.org/stable/tutorials/colors/colors.html
-        analysis_specific_options : dict[type, dict[str, Any]] | None
+        analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
             geometry object.
@@ -174,7 +175,9 @@ class Fuselage(AeroSandboxObject):
             import warnings
 
             warnings.warn(
-                "The `xyz_le` input for Fuselage is pending deprecation and will be removed in a future version. Use Fuselage().translate(xyz) instead.",
+                "The `xyz_le` argument of `Fuselage` is deprecated, and goes in AeroSandbox 6. Use "
+                "`Fuselage(...).translate(xyz)` instead.",
+                DeprecationWarning,
                 stacklevel=_user_stacklevel(),
             )
             xyz_le = kwargs.pop("xyz_le")
@@ -186,11 +189,12 @@ class Fuselage(AeroSandboxObject):
     # Objects from old files don't have these
     frame = None
     parts = ()
-    symmetric = None
+    symmetric = _Default(lambda self: False)  # Not given (None): as its parent part; see `Wing.symmetric`
     loft = "straight"
     # A placed smooth fuselage is its straight pieces (see `subdivide_sections()`); this is the smooth fuselage as
     # placed, for what uses the curve itself, such as `volume()`. None for any other fuselage.
     _curve: "Fuselage | None" = None
+    _private_data = ("_curve",)  # What files hold of these; see `AeroSandboxObject`
 
     def _placed(self, pose, mirror: bool, parent) -> list["Fuselage"]:
         """
@@ -481,7 +485,7 @@ class Fuselage(AeroSandboxObject):
 
     def fineness_ratio(
         self,
-        assumed_shape: Literal["cylinder", "sears-haack"] = "cylinder",
+        assumed_shape: Literal["cylinder", "sears-haack", "sears_haack"] = "cylinder",
     ) -> float:
         """
         Approximate the fineness ratio using the volume and length.
@@ -492,13 +496,13 @@ class Fuselage(AeroSandboxObject):
 
         Parameters
         ----------
-        assumed_shape : Literal["cylinder", "sears-haack"]
+        assumed_shape : Literal["cylinder", "sears-haack", "sears_haack"]
             A string, which determines the assumed shape of the fuselage for the
             approximation. One of:
 
             * "cylinder", in which case the fuselage is assumed to have a cylindrical shape.
 
-            * "sears-haack", in which case the fuselage is assumed to have Sears-Haack
+            * "sears-haack" (or "sears_haack"), in which case the fuselage is assumed to have Sears-Haack
               fuselage shape.
 
         Returns
@@ -926,7 +930,7 @@ class Fuselage(AeroSandboxObject):
         ### Rings of points. The larger they are, the more points they have.
         lengths = np.linalg.norm(np.diff(centers, axis=0), axis=1)
         lengths += np.max(np.abs(np.diff(dimensions[:2], axis=1)), axis=0) / 2
-        n = np.maximum(np.ceil(lengths / (mesh_utils.STRETCH * size)), 1).astype(int)
+        n = np.maximum(np.ceil(lengths / (mesh_utils._STRETCH * size)), 1).astype(int)
         stations = np.concatenate([i + np.arange(m) / m for i, m in enumerate(n)])
         rings, positions, cosines, sines, total = [], [], [], [], 0
         angles = np.linspace(0, np.pi / 2, 200)
@@ -956,7 +960,7 @@ class Fuselage(AeroSandboxObject):
             positions.append(np.linspace(0, 1, len(a)))
             total += len(a)
         faces = [
-            mesh_utils.zip_rows(rings[i], rings[i + 1], positions[i], positions[i + 1])
+            mesh_utils._zip_rows(rings[i], rings[i + 1], positions[i], positions[i + 1])
             for i in range(len(rings) - 1)
         ]
         cosines, sines = np.concatenate(cosines), np.concatenate(sines)
@@ -1349,7 +1353,7 @@ class Fuselage(AeroSandboxObject):
         import warnings
 
         warnings.warn(
-            "Fuselage._compute_frame_of_FuselageXSec() is deprecated. "
+            "Fuselage._compute_frame_of_FuselageXSec() is deprecated, and goes in AeroSandbox 6. "
             "Use FuselageXSec.compute_frame() instead.",
             DeprecationWarning,
             stacklevel=2,
@@ -1432,7 +1436,7 @@ class FuselageXSec(AeroSandboxObject):
         width: Scalar | None = None,
         height: Scalar | None = None,
         shape: Scalar = 2.0,
-        analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
         xyz_up: np.ndarray | Sequence[float] | None = None,
         crease: bool = False,
     ):
@@ -1503,7 +1507,7 @@ class FuselageXSec(AeroSandboxObject):
 
                 * x^s + y^s = 1 in the first quadrant (x>0, y>0); then mirrored for all four
                   quadrants.
-        analysis_specific_options : dict[type, dict[str, Any]] | None
+        analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
             geometry object.

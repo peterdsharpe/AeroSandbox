@@ -205,7 +205,7 @@ def nest(
     list[StockSheet]
         The sheets, each with its parts.
     """
-    from aerosandbox.geometry.common import numbers_only
+    from aerosandbox.geometry._common import numbers_only
 
     what = "`mfg.nest()`"
     volumes = list(volumes)

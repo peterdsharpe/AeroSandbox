@@ -94,10 +94,10 @@ def convert_mesh_to_polydata_format(
     return points, faces
 
 
-STRETCH = 2  # The length of the triangles of a closed skin along the part, relative to their width
+_STRETCH = 2  # The length of the triangles of a closed skin along the part, relative to their width
 
 
-def zip_rows(
+def _zip_rows(
     a: np.ndarray, b: np.ndarray, position_a: np.ndarray, position_b: np.ndarray
 ) -> np.ndarray:
     """

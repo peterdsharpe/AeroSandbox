@@ -28,7 +28,7 @@ import threading
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.geometry.common import nonzero, square_root
+from aerosandbox.geometry._common import nonzero, square_root
 from aerosandbox.numpy._dispatch import _precision, convert_like
 
 # Samples of each patch for the first guess: so many that each piece has one closest point between two samples

@@ -4,7 +4,7 @@ import threading
 import numpy as onp
 
 from aerosandbox.common import AeroSandboxObject
-from aerosandbox.geometry.common import _as_points
+from aerosandbox.geometry._common import _as_points
 from aerosandbox.numpy._dispatch import scan
 from aerosandbox.numpy.typing import Array, ArrayLike, Vectorizable
 from aerosandbox.performance import OperatingPoint
