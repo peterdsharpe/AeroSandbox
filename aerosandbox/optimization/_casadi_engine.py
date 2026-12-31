@@ -30,6 +30,8 @@ import itertools
 import math
 import operator
 import os
+from pathlib import Path
+import sys
 import threading
 import time
 import traceback
@@ -40,6 +42,7 @@ from typing import Any, Callable, Sequence
 import casadi as cas
 import numpy as np
 
+from aerosandbox.common import _user_stacklevel
 from aerosandbox.numpy import _unsolved as u
 from aerosandbox.optimization import _block
 from aerosandbox.optimization._engine import Engine, Problem, Values, plan_scaling
@@ -1522,10 +1525,49 @@ class _AutoScale:
         }
 
 
-def _load_smf() -> dict:
-    """IPOPT's options for the linear solver of smf-solver, or none if it isn't installed (as where it has no wheel) or doesn't work."""
+_CPUINFO = Path("/proc/cpuinfo")
+
+
+def _can_load_smf(library: str) -> bool:
+    """The manylinux2014 x86-64 wheel of smf-solver 0.3.7 can raise SIGILL on loading or on first use.
+    This kills Python, so the trial solve below can't check this. The newer wheel dispatches at run time.
+    """
+    if sys.platform != "linux" or os.uname().machine != "x86_64":
+        return True
+
+    from importlib.metadata import distribution
+
+    # Check the library IPOPT will open, since SMF_MA97_LIB and SMF_LIB_DIR can point outside the wheel.
+    path = Path(library)
     try:
-        smf_solver = importlib.import_module("smf_solver")  # A dependency where it has wheels
+        dist = distribution("smf-solver")
+        plugin = dist.locate_file("smf_solver/_libs/libsmf_ma97.so.1")
+        if (
+            path.is_absolute()
+            and path.samefile(str(plugin))  # uv can symlink installed files to its cache.
+            and "Tag: py3-none-manylinux_2_28_x86_64" in (dist.read_text("WHEEL") or "").splitlines()
+        ):
+            return True
+    except (ImportError, OSError, RuntimeError, ValueError):
+        pass  # Unknown build: require the instructions too.
+
+    # Linux calls LZCNT "abm". Check every processor: a thread can move between them.
+    required = {"avx", "avx2", "bmi1", "bmi2", "fma", "f16c", "movbe", "abm"}
+    try:
+        processors = _CPUINFO.read_text(encoding="ascii", errors="replace").strip().split("\n\n")
+    except OSError:
+        return False
+    for processor in processors:
+        flags = next((line.partition(":")[2] for line in processor.splitlines() if line.startswith("flags")), "")
+        if not required.issubset(flags.split()):
+            return False
+    return True
+
+
+def _load_smf() -> dict:
+    """IPOPT's options for smf-solver, or none if it isn't installed or can't be used."""
+    try:
+        smf_solver = importlib.import_module("smf_solver")
     except ImportError:
         return {}
     # smf reads these once, when it first factors a matrix. With more threads, the number of iterations changes from run to run.
@@ -1539,16 +1581,24 @@ def _load_smf() -> dict:
     quiet = {"ipopt.print_level": 0, "ipopt.sb": "yes", "ipopt.option_file_name": "", "print_time": False}
     try:
         options = {f"ipopt.{k}": v for k, v in smf_solver.ipopt_options(native=False).items()}  # (On Windows, it loads DLLs.)
+        if not _can_load_smf(options.get("ipopt.hsllib", "")):
+            warnings.warn(
+                "Can't confirm that this Linux processor supports the instructions of this smf-solver library "
+                "(including AVX2). IPOPT uses MUMPS instead.",
+                stacklevel=_user_stacklevel(),
+            )
+            return {}
         trial = cas.nlpsol("smf_trial", "ipopt", {"x": x, "f": (x - 1) ** 2}, {**options, **quiet})
     except (OSError, RuntimeError) as error:
-        warnings.warn(f"IPOPT can't use smf-solver, so it uses MUMPS: {str(error).splitlines()[-1]}", stacklevel=5)
+        reason = str(error).strip().rpartition("\n")[2] or type(error).__name__
+        warnings.warn(f"IPOPT can't use smf-solver, so it uses MUMPS: {reason}", stacklevel=_user_stacklevel())
         return {}
     trial(x0=0)
     status = trial.stats()["return_status"]
     if status != "Solve_Succeeded":
         # If the library didn't load ("Invalid_Option"), Python crashes when this solver is deleted, even at its exit: it stays.
         ctypes.pythonapi.Py_IncRef(ctypes.py_object(trial))
-        warnings.warn(f"smf-solver is installed, but IPOPT can't use it ({status}), so it uses MUMPS.", stacklevel=5)
+        warnings.warn(f"smf-solver is installed, but IPOPT can't use it ({status}), so it uses MUMPS.", stacklevel=_user_stacklevel())
         return {}
     return options
 
@@ -1694,8 +1744,7 @@ class CasadiEngine(Engine):
             self._callback = _Callback(x.numel(), g.numel(), p.numel())
             all_options["iteration_callback"] = self._callback
 
-        # smf-solver, if it is installed and the user chose no linear solver (nor a library for one). MUMPS solves again where
-        # smf fails.
+        # Try smf-solver unless the user chose a linear solver or a library for one. See _FOR_MUMPS for retries.
         ipopt = {**{k[6:]: v for k, v in options.items() if k.startswith("ipopt.")}, **options.get("ipopt", {})}
         chosen = ipopt.get("linear_solver")
         smf = {} if chosen or "hsllib" in ipopt else _get_smf_options()

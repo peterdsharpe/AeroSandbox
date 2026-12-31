@@ -52,8 +52,8 @@ dependencies = [
     "pandas>=2.2.2",
     "scipy>=1.15.0",
     "seaborn>=0.12.2",
-    # IPOPT's linear solver in `Opti`, which uses MUMPS without it. Only where it has wheels (on Linux with glibc 2.17 and
-    # macOS 11 or newer, as CasADi's). One exact version, since another can change IPOPT's path and so the results.
+    # IPOPT's linear solver in Opti. These markers select systems and processors, not libc or OS versions.
+    # Pin the version: another can change IPOPT's path and the result. See _can_load_smf before updating.
     "smf-solver==0.3.7; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
     "tqdm>=4.60.0",
 ]

@@ -36,7 +36,7 @@ jobs:
             programs: true
             smf: true
             torch_and_jax: true
-          # Without smf-solver, so with MUMPS, as on computers for which smf-solver has no wheel. All other jobs use smf-solver
+          # Without smf-solver, so with MUMPS, as on processors excluded by the dependency marker. All other jobs use smf-solver
           - { python-version: '3.14', os: windows-latest, without_smf: true, tests: { name: package, options: --no-dev --no-sync, arguments: aerosandbox } }
           # CadQuery's tests (`importorskip("cadquery")`) run on Linux in "package with all extras", here on Windows
           - { python-version: '3.14', os: windows-latest, tests: { name: CAD, options: --no-dev --extra cad, arguments: aerosandbox/geometry } }

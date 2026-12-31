@@ -1225,8 +1225,12 @@ def run_python(code: str, **environment: str) -> str:
 
 
 def test_linear_solver(monkeypatch):
-    """smf-solver if it is installed, else MUMPS; the user's choice wins."""
-    default = "smf" if importlib.util.find_spec("smf_solver") else "mumps"
+    """smf-solver if installed and supported, else MUMPS; the user's choice wins."""
+    default = "mumps"
+    if importlib.util.find_spec("smf_solver"):
+        smf = importlib.import_module("smf_solver")
+        if _casadi_engine._can_load_smf(smf.ma97_plugin_path()):
+            default = "smf"
     opti, _ = make_trajectory()
     assert opti.solve(verbose=False).stats()["linear_solver"] == default
     sol = opti.solve(verbose=False, options={"ipopt.linear_solver": "mumps"})
@@ -1235,6 +1239,66 @@ def test_linear_solver(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "smf_solver", None)  # As if it were not installed
     assert _load_smf() == {}
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.uname().machine != "x86_64", reason="Linux x86-64 wheels")
+def test_smf_on_an_older_processor(monkeypatch, tmp_path):
+    """Only the newer Linux build can run on a processor without AVX2. Don't even try loading the other one."""
+    import importlib.metadata
+    from types import SimpleNamespace
+
+    cpuinfo = tmp_path / "cpuinfo"
+    monkeypatch.setattr(_casadi_engine, "_CPUINFO", cpuinfo)
+    wheel = tmp_path / "smf_solver-0.3.7.dist-info" / "WHEEL"
+    wheel.parent.mkdir()
+    dist = importlib.metadata.Distribution.at(wheel.parent)
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: dist)
+    installed = tmp_path / "smf_solver/_libs/libsmf_ma97.so.1"
+    installed.parent.mkdir(parents=True)
+    cached = tmp_path / "cached.so"
+    cached.touch()
+    installed.symlink_to(cached)
+    library = str(installed)
+    supported = _casadi_engine._can_load_smf
+    assert not supported(library)  # Neither build nor CPU known
+    wheel.write_text("Tag: py3-none-manylinux_2_27_x86_64\nTag: py3-none-manylinux_2_28_x86_64\n")
+    assert supported(library) and supported(str(cached))
+    other = tmp_path / "libsmf_ma97.so.1"
+    other.touch()
+    assert not supported(str(other))  # SMF_MA97_LIB
+    assert not supported(installed.name)  # A bare linker name could select another file.
+    wheel.write_text("Tag: py3-none-manylinux2014_x86_64\n")
+    flags = "flags\t: avx avx2 fma bmi1 bmi2 abm movbe f16c"
+    cpuinfo.write_text(flags)
+    assert supported(library)
+    cpuinfo.write_text(flags.replace(" bmi2", ""))
+    assert not supported(library)
+    cpuinfo.write_text(flags + "\n\nprocessor : 1")
+    assert not supported(library)
+    cpuinfo.write_text(flags + "\n\nflags\t: avx")
+    assert not supported(library)
+
+    def options(native):
+        assert not native
+        return {"linear_solver": "ma97", "hsllib": library}
+
+    monkeypatch.setitem(sys.modules, "smf_solver", SimpleNamespace(ipopt_options=options))
+    monkeypatch.setattr(_casadi_engine, "_smf_options", None)
+    nlpsol = cas.nlpsol
+
+    def no_trial(name, *args):
+        assert name != "smf_trial"
+        return nlpsol(name, *args)
+
+    monkeypatch.setattr(cas, "nlpsol", no_trial)
+    opti, _ = make_trajectory()
+    assert opti.solve(verbose=False, options={"ipopt.linear_solver": "mumps"}).success
+    assert _casadi_engine._smf_options is None
+    with pytest.warns(UserWarning, match="AVX2.*MUMPS") as caught:
+        sol = opti.solve(verbose=False)
+    assert caught[0].filename == __file__
+    assert sol.success and sol.stats()["linear_solver"] == "mumps"
+    assert _casadi_engine._smf_options == {}
 
 
 def test_smf_that_ipopt_cannot_use():
@@ -1255,6 +1319,7 @@ def test_smf_that_ipopt_cannot_use():
         def no_dll(native):
             raise OSError("no such DLL")
 
+        _casadi_engine._can_load_smf = lambda library: True  # Test the load error on all processors; no real library here.
         for options in [{"hsllib": "/no/such/library"}, {"hsllib_of_another_ipopt": "x"}, None]:  # As if IPOPT couldn't use smf
             get = no_dll if options is None else lambda native, o=options: {"linear_solver": "ma97", **o}
             sys.modules["smf_solver"] = types.SimpleNamespace(ipopt_options=get)
@@ -1272,6 +1337,8 @@ def test_smf_that_ipopt_cannot_use():
 def test_smf_solver(monkeypatch):
     """One thread; MUMPS's optimum; the same result each time; MUMPS solves again where smf fails at a step."""
     smf_solver = pytest.importorskip("smf_solver")
+    if not _casadi_engine._can_load_smf(smf_solver.ma97_plugin_path()):
+        pytest.skip("This smf-solver build needs a newer processor.")
     printed = run_python(
         """
         import aerosandbox as asb, aerosandbox.numpy as np
@@ -1288,7 +1355,8 @@ def test_smf_solver(monkeypatch):
         "import aerosandbox.optimization._casadi_engine as e; print(e._get_smf_options())",
         SMF_MA97_LIB=smf_solver.c_library_path(),
     )
-    assert printed.startswith("{}") and "but IPOPT can't use it (Invalid_Option)" in printed
+    assert printed.startswith("{}")
+    assert "but IPOPT can't use it (Invalid_Option)" in printed or "AVX2" in printed
 
     for n in (300, 30, 100):
         (opti, x), (other, y) = make_trajectory(n), make_trajectory(n)

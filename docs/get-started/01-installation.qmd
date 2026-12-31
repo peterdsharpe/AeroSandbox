@@ -66,9 +66,9 @@ In each new terminal, activate the environment again.
 
 **"no matches found: aerosandbox[full]".** Your shell needs the quotes around the name.
 
-**"No matching distribution found".** Often, your Python is older than 3.11. `python --version` shows it.
+[]{#no-matching-distribution}**"No matching distribution found".** Check `python --version` first. AeroSandbox needs Python 3.11 or newer. If pip names `smf-solver`, check the system too. Its Linux wheels need glibc 2.17 or newer (`ldd --version`), and its Mac wheels need macOS 11 or newer. On Linux with musl, such as Alpine, pip cannot install it. Use a distribution with glibc.
 
-[]{#illegal-instruction}**"Illegal instruction" at `opti.solve()`, on Linux.** On an x86-64 processor without AVX2, with a glibc older than 2.27 (`ldd --version` shows it), the package smf-solver doesn't work. `opti.solve(options={"ipopt.linear_solver": "mumps"})` avoids it, but does not reach the solves inside AeroSandbox, such as that of `FittedModel`.
+[]{#illegal-instruction}**A warning about AVX2 on Linux.** You can keep solving. The older Linux x86-64 wheel of smf-solver needs instructions that include AVX2. When `Opti` cannot confirm that every processor supports them, it uses MUMPS instead, even for solves inside `FittedModel`. The newer wheel, available with glibc 2.27 or newer, chooses instructions at run time. If you emulate an older processor and `/proc/cpuinfo` describes the host, the check can miss the difference and Python can stop with "Illegal instruction". Use the newer wheel in the guest, or a virtual machine that reports the guest processor.
 
 **A certificate error in the network of a company.** Ask your IT department for the certificate, or, if you trust the network, add `--trusted-host pypi.org --trusted-host files.pythonhosted.org` to the command.
 

@@ -261,9 +261,11 @@ Save this as a file and run it with `python many_designs.py`. In a notebook, the
 
 ## A faster linear solver for large problems {#smf-solver}
 
-In each iteration, IPOPT solves a large system of linear equations. AeroSandbox installs the package [smf-solver](https://github.com/danlil240/smf-solver) for this, on Linux with glibc 2.17 or newer (x86-64 and ARM), on Windows (x86-64), and on Macs with macOS 11 or newer (Apple and Intel processors). There, `Opti` uses it for every problem. On other computers, pip leaves it out, and `Opti` uses MUMPS, which comes with CasADi. Before version 5, AeroSandbox always used MUMPS. On x86-64 Linux with a glibc older than 2.27, smf-solver needs a processor with AVX2: see [what to do without it](../get-started/01-installation.qmd#illegal-instruction).
+In each iteration, IPOPT solves a large system of linear equations. By default `Opti` uses [smf-solver](https://github.com/danlil240/smf-solver) for this, even for small problems. AeroSandbox requires the package on Linux (x86-64 and ARM64), Windows (x86-64) and Macs (Intel and Apple silicon). There, if no wheel fits your [version of glibc or macOS](../get-started/01-installation.qmd#no-matching-distribution), pip stops at installation. On other systems and processors, pip leaves it out.
 
-It helps with large problems, such as trajectories with thousands of points. In our tests, IPOPT itself used 3.7 to 6 times as much processor time with MUMPS as with smf-solver:
+`Opti` uses MUMPS, which comes with CasADi, if smf-solver is absent, fails its trial solve or needs [instructions the processor may lack](../get-started/01-installation.qmd#illegal-instruction). Before version 5, AeroSandbox always used MUMPS.
+
+smf-solver helps with large problems, such as trajectories with thousands of points. In our tests, IPOPT itself used 3.7 to 6 times as much processor time with MUMPS as with smf-solver:
 
 | Problem | Variables | MUMPS | smf-solver |
 |---|---|---|---|
@@ -277,7 +279,7 @@ Each number is the median of 8 starts: the problem's own initial guess, and 7 co
 
 Both are about equally reliable. We solved 1,149 problems from the tests and pages of AeroSandbox, each from its own initial guess and nearly all from 16 others. Of these 19,261 solves, MUMPS solved 17,777 and smf-solver 17,790, with the same optima in all but five. The path can differ, as for the flip above, and where a problem has several optima, such as the shape of an airfoil, the solver may end at another one. smf-solver isn't faster on every start, either. In a separate run of 144 starts of the solar airplane, each solver succeeded on 141. With smf-solver, IPOPT took 19 s on one start, against a median of 1.2 s in that run, and stopped at 1,000 iterations. With MUMPS, IPOPT took up to 343 s on three other starts, against a median of 4.5 s. Two reached our limit of 300 s of processor time (IPOPT checks it between iterations), and one reached 1,000 iterations.
 
-`sol.stats()["linear_solver"]` says which solver gave a result. Where IPOPT's steps fail with smf-solver, `Opti` solves again with MUMPS, from the same start, within what is left of `max_iter` and `max_runtime`. Then `sol.stats()` describes only the run of MUMPS, while a `callback` counts the iterations of both. If a solve takes much longer than you expect, or if your problem is small and NeuralFoil takes most of its time, try MUMPS:
+`sol.stats()["linear_solver"]` says which solver gave a result. If IPOPT reports `Restoration_Failed`, `Error_In_Step_Computation` or `Invalid_Number_Detected` with the default smf-solver, `Opti` tries again with MUMPS from the same start, provided both `max_iter` and `max_runtime` leave room. Then `sol.stats()` describes only the run of MUMPS, while a `callback` counts the iterations of both. If a solve takes much longer than you expect, or if your problem is small and NeuralFoil takes most of its time, try MUMPS:
 
 ```python
 sol = opti.solve(options={"ipopt.linear_solver": "mumps"})
