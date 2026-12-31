@@ -894,7 +894,8 @@ def _get_symbols(arrays: list[u.Unsolved]) -> cas.MX:
 def export(x):
     """Return an array as a matrix of CasADi for the user, with its blocks kept for good: CasADi takes no reference to them."""
     matrix = to_casadi(x)
-    _block.keep_blocks(matrix)
+    if isinstance(matrix, cas.MX):  # (Numbers stay as they are)
+        _block.keep_blocks(matrix)
     return matrix
 
 
