@@ -4271,7 +4271,9 @@ class ControlSurface(AeroSandboxObject):
             (e.g., True for flaps, False for ailerons.)
         deflection_deg : Scalar
             Control deflection, in degrees. Positive moves the trailing edge down, on the upper side of the airfoil
-            (see `Wing`), whatever the order of the cross-sections.
+            (see `Wing`), whatever the order of the cross-sections. On a fin, drawn upward or downward, positive moves
+            the trailing edge to the right (+y), so a rudder turns the nose right (positive `Cn`): the opposite of the
+            usual convention for rudders.
         hinge_point : Scalar
             The location of the control surface hinge, as a fraction of chord. A float in the
             range of 0 to 1.
