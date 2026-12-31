@@ -33,10 +33,12 @@ step: a chord of 100 m from one of 1 m and 0.6 m, 1 mm apart.)
 """
 
 import functools
-from typing import Any, Callable, ParamSpec, Sequence, TypeVar
+import warnings
+from typing import Any, Callable, ParamSpec, Sequence, TypeVar, cast
 
 import numpy as onp
 
+from aerosandbox import _renamed
 import aerosandbox.numpy as np
 from aerosandbox.geometry._common import nonzero, square_root
 from aerosandbox.numpy.typing import Scalar
@@ -188,15 +190,27 @@ def on_pieces(method: Callable[P, R]) -> Callable[P, R]:
 def on_curve(method: Callable[P, R]) -> Callable[P, R]:
     """
     For the straight pieces of a placed smooth loft, the method of the smooth loft itself, which uses its curve; but
-    the values by section (`_sectional=True`) are those of the pieces.
+    the values by section (`per_section=True`) are those of the pieces. It takes `per_section`'s name of before 5.0,
+    `_sectional`, with a `DeprecationWarning`, and names the options given by position.
     """
 
     name = getattr(method, "__name__")
+    owner, rules = f"{getattr(method, '__qualname__')}()", _renamed.get_rules(method)
 
     @functools.wraps(method)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        # Else, 4.6's `wing.volume(True)`, for `_sectional`, would get Python's error, which doesn't name `per_section`
+        _renamed.check_arguments(owner, rules, args, {})
+        if "_sectional" in kwargs:
+            warnings.warn(
+                f"{name}(): `_sectional` is now `per_section`. The old name works until version 6.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            named = cast(dict[str, Any], kwargs)
+            named["per_section"] = named.pop("_sectional")
         curve = getattr(args[0], "_curve", None)
-        if curve is not None and not kwargs.get("_sectional", False):
+        if curve is not None and not kwargs.get("per_section", False):
             return getattr(curve, name)(*args[1:], **kwargs)
         return method(*args, **kwargs)
 

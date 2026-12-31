@@ -820,7 +820,7 @@ class _Build:
         self.splits = [i for i in items if isinstance(i, ControlSurfaceSplit)]
         if self.webs and not (self.caps and self.caps[0].side == "both"):
             raise ValueError("A `ShearWeb` needs a `SparCap` with `side=\"both\"` before it, to lie between.")
-        spans = onp.asarray(wing.span(_sectional=True), dtype=float).ravel()
+        spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
         self.span_length = float(onp.sum(spans))
         self.xsec_fractions = onp.concatenate([[0.0], onp.cumsum(spans) / self.span_length])
         self.xc = onp.asarray(wing._outline_coordinates()[0], dtype=float)[:, 0]

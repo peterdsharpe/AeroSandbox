@@ -199,6 +199,22 @@ def test_save_and_load(tmp_path):
     old.save(tmp_path / "old.asb", verbose=False)
     assert asb.load(tmp_path / "old.asb", verbose=False) == wing
 
+    # What allows code to run is named in each call: the 4.6 calls by position raise an error that names it
+    with pytest.raises(TypeError, match="give `allow_pickle` by name"):
+        asb.load(tmp_path / "old.asb", False, True)  # ty: ignore[too-many-positional-arguments]  # On purpose
+    with pytest.raises(TypeError, match="give `allow_pickle` by name"):
+        wing.save(tmp_path / "wing.asb", False, True, True)  # ty: ignore[too-many-positional-arguments]  # On purpose
+
+    # A list where the name belongs, as in `asb.Wing([xsec])`, gave a wing without cross-sections
+    with pytest.raises(TypeError, match="the first argument is `name`, a `str`, not of type `list`.*`xsecs=...`"):
+        asb.Wing([asb.WingXSec()])  # ty: ignore[invalid-argument-type]  # On purpose
+    for not_a_name in (asb.WingXSec(), np.array(["a", "b"])):
+        with pytest.raises(TypeError, match="the first argument is `name`"):
+            asb.Wing(not_a_name)  # ty: ignore[invalid-argument-type]  # On purpose
+    # What can be a name stays one, as in 4.6
+    for name in (1, ("a", "b"), np.array("wing")):
+        asb.Wing(name)  # ty: ignore[invalid-argument-type]  # On purpose
+
 
 def test_default_file_names(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
@@ -430,6 +446,7 @@ _NOT_OBJECTS = {
     "NoValueYet",
     "Node",
     "Notes",
+    "OldMember",  # The old name of a private member, in its class
     "Operation",
     "Opti",
     "Opti.SolveError",
@@ -674,7 +691,7 @@ _EXAMPLES = {
     "LiftingLine": lambda: _run(asb.LiftingLine),
     "LiftingLine.AeroComponentResults": lambda: asb.LiftingLine(
         _make_airplane(), asb.OperatingPoint(velocity=12, alpha_deg=4)
-    ).wing_aerodynamics(),
+    )._wing_aerodynamics(),
     "MassProperties": lambda: asb.mass_properties_of_sphere(mass=3, radius=1),
     "Material": _material,
     "NonlinearLiftingLine": lambda: _run(

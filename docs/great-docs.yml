@@ -125,7 +125,8 @@ reference:
     - title: Geometry
       desc: >-
         Describe an airplane by its parts, draw it, and measure it. Experimental, and may change in any 5.x release:
-        `Extrusion`, `Sweep`, `BRep`, `FormedSheet`, `ClosedSurface`, and `Airplane.closed_surface()`.
+        `Extrusion`, `Sweep`, `BRep`, `FormedSheet`, `ClosedSurface`, `Airplane.closed_surface()`,
+        `Airplane.draw_three_view(paper=...)`, `Airplane.draw_three_view(drawing_style=...)`, and `Volume(stock=...)`.
       contents:
         - Airplane
         - Wing
@@ -205,7 +206,12 @@ reference:
         - {name: NonlinearLiftingLine, include_inherited: true}
         - AVL
     - subtitle: Formulas for one effect
-      desc: Fast estimates for early design. All but the unsteady ones are also in `aerosandbox.library.aerodynamics` itself.
+      desc: >-
+        Fast estimates for early design. All but the unsteady ones are also in `aerosandbox.library.aerodynamics` itself.
+        Experimental, and may change in any 5.x release: the cores of
+        `calculate_induced_velocity_horseshoe(trailing_vortex_core_radius=...)`,
+        `calculate_induced_velocity_horseshoe(solid_core_radius=...)`, and
+        `calculate_induced_velocity_horseshoe(bound_solid_core_radius=...)`.
       contents:
         - kind: page
           path: library.aerodynamics.high_lift
@@ -377,7 +383,6 @@ reference:
           contents:
             - library.propulsion_small_solid_rocket.burn_rate_coefficient
             - library.propulsion_small_solid_rocket.c_star
-            - library.propulsion_small_solid_rocket.dubious_min_combustion_pressure
             - library.propulsion_small_solid_rocket.gamma
             - library.propulsion_small_solid_rocket.expansion_ratio_from_pressure
             - library.propulsion_small_solid_rocket.thrust_coefficient
@@ -397,7 +402,6 @@ reference:
             - library.power_battery.BatteryCell
             - library.power_battery.LG_M50
             - library.power_battery.open_circuit_voltage_LG_M50
-            - library.power_battery.GAS_CONSTANT
 
     - title: Structures
       desc: Stresses, deflections and buckling of spars and skins, and wings that bend in flight.
@@ -604,7 +608,7 @@ reference:
       desc: >-
         Each object has a method `save()`, and `load` reads the file. To exchange airplanes with other programs, use
         the methods of `Airplane`: `from_AVL()`, `from_XFLR5()`, `export_AVL()`, `export_XFLR5_xml()`,
-        `export_cadquery_geometry()` (STEP files) and `export_OpenVSP_vspscript()`.
+        and `export_cadquery_geometry()` (STEP files).
         Experimental, and may change in any 5.x release: `Airplane.from_OpenVSP()`, `Airplane.export_OpenVSP()`, and
         `Airplane.export_OpenVSP_vspscript()`.
       contents:
@@ -846,7 +850,8 @@ reference:
       desc: >-
         The base classes of all analyses. Yours then gets options, saving and use inside an optimization. The analyses
         built on them are stable. Subclassing them to write your own is experimental in 5.x: what a subclass can rely
-        on may change.
+        on may change. Experimental, and may change in any 5.x release: `ImplicitAnalysis.initialize()`,
+        `ImplicitAnalysis.opti_provided`, and `ImplicitAnalysis.ImplicitAnalysisInitError`.
       contents:
         - ExplicitAnalysis
         - ImplicitAnalysis

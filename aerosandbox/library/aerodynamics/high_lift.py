@@ -1839,8 +1839,8 @@ def high_lift_wing(
         return dy / np.sqrt(dy**2 + dx**2)
 
     delta_CL_max = delta_CL_0 = delta_CD = delta_CM = 0
-    areas = flat_wing.area(_sectional=True)
-    aerodynamic_centers = flat_wing.aerodynamic_center(_sectional=True)
+    areas = flat_wing.area(per_section=True)
+    aerodynamic_centers = flat_wing.aerodynamic_center(per_section=True)
     x_aerodynamic_center = flat_wing.aerodynamic_center()[0]
     taper_ratio = flat_wing.taper_ratio()
     semispan = flat_wing.xsecs[-1].xyz_le[1]

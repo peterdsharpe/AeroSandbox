@@ -76,7 +76,7 @@ def test_symmetric_airfoil(capfd):
     """There is no lift, no output from the solver, and no warning, as from the `trapz()` that this used before."""
     with warnings.catch_warnings():
         warnings.filterwarnings(
-            "error", message=".*trapz.*", category=PendingDeprecationWarning
+            "error", message=".*trapz.*", category=DeprecationWarning
         )
         a = asb.AirfoilInviscid(
             airfoil=[asb.Airfoil("naca0012").repanel(20)],

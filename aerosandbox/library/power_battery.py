@@ -15,7 +15,7 @@ import aerosandbox.numpy as np
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.numpy.typing import Vectorizable
 
-GAS_CONSTANT = 8.31446261815324  # [J/(mol K)], exact since the SI redefinition of 2019
+_GAS_CONSTANT = 8.31446261815324  # [J/(mol K)], exact since 2019. The public one is the atmosphere's, `gas_constant_universal`
 
 
 # (Without `eq=False`, `==` would fail for arrays.)
@@ -188,7 +188,7 @@ class BatteryCell(AeroSandboxObject):
             )
         arrhenius = np.exp(
             self.activation_energy
-            / GAS_CONSTANT
+            / _GAS_CONSTANT
             * (1 / temperature - 1 / self.reference_temperature)
         )
         series_resistance = self.series_resistance * arrhenius

@@ -1,6 +1,7 @@
 import contextlib
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
+from aerosandbox._renamed import OldMember
 from aerosandbox.common import (
     _Default,
     _runs_on_batches,
@@ -110,6 +111,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     >>> )
     >>> outputs = analysis.run()
     """
+
+    # A member of version 4 that is private since 5.0: the old name works until version 6, with a `DeprecationWarning`
+    calculate_fuselage_influences = OldMember("_calculate_fuselage_influences")
 
     # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
     _results = (
@@ -959,7 +963,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         strengths = numbers.vortex_strengths
         jacobian = jacobian_of(lambda s: get_residuals(numbers, s), strengths)
         self._given_vortex_strengths = np.differentiate_root(
-            lambda s: get_residuals(self, s), strengths, jacobian
+            lambda s: get_residuals(self, s), strengths, jacobian=jacobian
         )
         try:
             results = self.run()
@@ -1030,7 +1034,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             lifting_line._section_model_gives_numbers = True
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")
-                lifting_line.wing_aerodynamics()
+                lifting_line._wing_aerodynamics()
             strengths = lifting_line.vortex_strengths
             # Not if an airfoil depends on unknowns, or on arrays that JAX traces, whose values are NaN
             if np.is_number(strengths) and np.all(np.isfinite(strengths)):
@@ -1132,14 +1136,14 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         V = V_induced + freestream_velocities
 
         # if self.airplane.fuselages:
-        #     V_induced_fuselage = self.calculate_fuselage_influences(
+        #     V_induced_fuselage = self._calculate_fuselage_influences(
         #         points=points
         #     )
         #     V = V + V_induced_fuselage
 
         return V
 
-    calculate_fuselage_influences = LiftingLine.calculate_fuselage_influences
+    _calculate_fuselage_influences = LiftingLine._calculate_fuselage_influences
 
     def calculate_streamlines(
         self,

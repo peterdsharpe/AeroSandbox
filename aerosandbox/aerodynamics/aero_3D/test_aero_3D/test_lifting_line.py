@@ -270,6 +270,20 @@ class LiftingLineWithoutWakeCore(asb.LiftingLine):
         return dict(vortex_core_radius=self.vortex_core_radius)
 
 
+def test_old_names_of_private_methods():
+    """
+    The methods of version 4 that are private since 5.0 work by their old names, from the class too, with a warning. A
+    subclass that defines one raises an error, since `run()` calls the new name.
+    """
+    with pytest.warns(DeprecationWarning, match="`LiftingLine.wing_aerodynamics` is now `LiftingLine._wing_aerodynamics`"):
+        assert asb.LiftingLine.wing_aerodynamics is asb.LiftingLine._wing_aerodynamics
+    with pytest.raises(TypeError, match="Define `_wing_aerodynamics` instead"):
+
+        class MyLiftingLine(asb.LiftingLine):
+            def wing_aerodynamics(self):
+                pass
+
+
 def test_forces_of_wings_and_fuselage_add_up():
     """
     The wings do not feel the fuselage, which has about the loads that it has alone in `AeroBuildup`. The results of the
@@ -685,7 +699,7 @@ def test_sweep_that_the_strips_feel():
     analysis = asb.LiftingLine(
         airplane=airplane, op_point=make_op_point(), spanwise_resolution=20
     )
-    analysis.wing_aerodynamics()
+    analysis._wing_aerodynamics()
 
     x, y, _ = analysis.local_forward_direction.T
     tan_sweeps = y / -x
@@ -777,7 +791,7 @@ def test_lifting_line_without_airspeed():
     wing_aero = asb.LiftingLine(
         airplane=make_wing_and_tail_airplane(),
         op_point=asb.OperatingPoint(velocity=0, alpha_deg=3),
-    ).wing_aerodynamics()
+    )._wing_aerodynamics()
     assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
 
 

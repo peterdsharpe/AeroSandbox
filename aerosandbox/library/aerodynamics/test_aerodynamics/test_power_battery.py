@@ -4,7 +4,7 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.library.power_battery import (
-    GAS_CONSTANT,
+    _GAS_CONSTANT,
     LG_M50,
     BatteryCell,
     open_circuit_voltage_LG_M50,
@@ -47,7 +47,7 @@ def test_identities():
     )
     colder = cell.performance(5, 0.5, 273.15, [0, 0], **environment)
     assert colder["series_resistance"] == pytest.approx(
-        0.02 * onp.exp(3e4 / GAS_CONSTANT * (1 / 273.15 - 1 / 298.15)), rel=1e-14
+        0.02 * onp.exp(3e4 / _GAS_CONSTANT * (1 / 273.15 - 1 / 298.15)), rel=1e-14
     )
 
     relaxing = cell.performance(0, 0.5, 310.0, [0.03, -0.01], **environment)
@@ -128,7 +128,7 @@ def test_exact_derivatives(library, request):
             assert gradient[0] == pytest.approx(-p["series_resistance"], rel=1e-14)
             assert gradient[3:] == pytest.approx([-1, -1], rel=1e-14)
             assert gradient[2] == pytest.approx(
-                12 * p["series_resistance"] * 3e4 / GAS_CONSTANT / 285**2 - 1e-4 * 0.6,
+                12 * p["series_resistance"] * 3e4 / _GAS_CONSTANT / 285**2 - 1e-4 * 0.6,
                 rel=1e-13,
             )
     assert np.get_value(get("voltage")(x)) == pytest.approx(p["voltage"], rel=1e-15)

@@ -1,6 +1,6 @@
 """
 Tests that Opti correctly tracks the source location (file + line number) where variables and
-constraints are declared. This powers debugging utilities like `Opti.find_constraint_declaration()`
+constraints are declared. This powers debugging utilities like `Opti._find_constraint_declaration()`
 and `OptiSol.show_infeasibilities()`.
 
 These tests deliberately declare things inside helper functions: if the stack-frame arithmetic is
@@ -40,7 +40,7 @@ def test_constraint_declaration_single():
     expected_lineno = declare(opti, x)
 
     filename, lineno = get_reported_location(
-        opti.find_constraint_declaration(index=0, return_string=True)
+        opti._find_constraint_declaration(index=0, return_string=True)
     )
     assert filename == THIS_FILE
     assert lineno == expected_lineno
@@ -62,7 +62,7 @@ def test_constraint_declaration_list():
 
     for index in [0, 1]:
         filename, lineno = get_reported_location(
-            opti.find_constraint_declaration(index=index, return_string=True)
+            opti._find_constraint_declaration(index=index, return_string=True)
         )
         assert filename == THIS_FILE
         assert lineno == expected_lineno
@@ -79,7 +79,7 @@ def test_variable_declaration():
     expected_lineno = declare(opti)
 
     filename, lineno = get_reported_location(
-        opti.find_variable_declaration(index=0, return_string=True)
+        opti._find_variable_declaration(index=0, return_string=True)
     )
     assert filename == THIS_FILE
     assert lineno == expected_lineno
@@ -93,7 +93,7 @@ def test_variable_declaration_with_unused_variables():
     opti.minimize(np.sum(used**2))
 
     def find(index):
-        return opti.find_variable_declaration(index=index, return_string=True)
+        return opti._find_variable_declaration(index=index, return_string=True)
 
     assert opti.x.shape == (3,)
     assert "    used = opti.variable(" in find(0)
@@ -117,7 +117,7 @@ def test_derivative_of_variable_declaration():
 
     # The derivative variable's indices start right after `position`'s 10 entries.
     filename, lineno = get_reported_location(
-        opti.find_variable_declaration(index=10, return_string=True)
+        opti._find_variable_declaration(index=10, return_string=True)
     )
     assert filename == THIS_FILE
     assert lineno == expected_lineno
@@ -197,7 +197,7 @@ def test_constraints_by_name():
     assert names == {"product", "sum[0]", "sum[1]", "cap"}
     assert "sum[0]" in str(report)  # The tight one
     assert all(entry["location"].startswith(THIS_FILE + ":") for entry in report["constraints"])
-    location = opti.find_constraint_declaration(index=0, return_string=True)
+    location = opti._find_constraint_declaration(index=0, return_string=True)
     assert "`product`" in location and get_reported_location(location)[0] == THIS_FILE
 
     # Where the problem conflicts, and where it is violated

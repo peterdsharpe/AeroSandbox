@@ -31,7 +31,7 @@ import types
 import weakref
 import numpy as _onp
 import aerosandbox.numpy as np
-from aerosandbox._renamed import by_position_error, guide_once, with_guide
+from aerosandbox._renamed import OldMember, by_position_error, check_old_members, guide_once, with_guide
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     call_later,
@@ -972,6 +972,17 @@ class Opti:
         RuntimeError` catches it too; `except asb.Opti.SolveError` tells it from an error of the model.
         """
 
+    # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
+    save_solution = OldMember("_save_solution")
+    get_solution_dict_from_cache = OldMember("_get_solution_dict_from_cache")
+    find_variable_declaration = OldMember("_find_variable_declaration")
+    find_constraint_declaration = OldMember("_find_constraint_declaration")
+
+    def __init_subclass__(cls, **kwargs):
+        """Raise an error for a subclass that defines a member by an old name, which `Opti` would never call."""
+        super().__init_subclass__(**kwargs)
+        check_old_members(cls)
+
     @_options_by_name()
     def __init__(
         self,
@@ -1004,8 +1015,7 @@ class Opti:
         cache_filename : Path | str | None
             A path to a JSON file used to save and load solved values of variables (by
             category). Required if you use `load_frozen_variables_from_cache` or
-            `save_to_cache_on_solve`; also used by `Opti.save_solution()` and
-            `Opti.get_solution_dict_from_cache()`.
+            `save_to_cache_on_solve`.
         load_frozen_variables_from_cache : bool
             If True, then upon calling `Opti.solve()`, the values of all frozen variables (in
             the categories given by `freeze`) will be loaded from the
@@ -1013,8 +1023,7 @@ class Opti:
             manually frozen with `Opti.variable(freeze=True)` keep their `init_guess` value.)
         save_to_cache_on_solve : bool
             If True, then upon a successful `Opti.solve()`, the solved values of all
-            variables will be saved to the cache file at `cache_filename` (equivalent to
-            calling `Opti.save_solution()` after solving).
+            variables will be saved to the cache file at `cache_filename`.
         ignore_violated_parametric_constraints : bool
             Determines what happens when a constraint that contains no decision variables
             (e.g., one between frozen variables only) evaluates False. If False (default), a
@@ -2605,7 +2614,9 @@ class Opti:
     )
 
     def __getattr__(self, name: str):
-        """Say what to use instead of the methods of `casadi.Opti`, which `Opti` inherited before version 5."""
+        """
+        Say what to use instead of the methods of `casadi.Opti`, which `Opti` inherited before version 5.
+        """
         advice = {
             "solver": "Pass the settings to `opti.solve(tolerance=1e-6)`.",
             "callback": "Pass the function to `opti.solve(callback=...)`.",
@@ -2649,7 +2660,7 @@ class Opti:
 
         ### If you're loading frozen variables from cache, do it here:
         if self.load_frozen_variables_from_cache:
-            solution_dict = self.get_solution_dict_from_cache()
+            solution_dict = self._get_solution_dict_from_cache()
 
             # Normalize `variable_categories_to_freeze` to a list of category names. (A bare string is
             # allowed - `Opti.variable()` handles that case too - and "all" means every category.)
@@ -3192,7 +3203,7 @@ class Opti:
         else:
             self._check_held(sol)
             if self.save_to_cache_on_solve:
-                self.save_solution()
+                self._save_solution()
 
         return sol
 
@@ -5005,24 +5016,24 @@ class Opti:
         return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale, **results)
 
     @overload
-    def find_variable_declaration(
+    def _find_variable_declaration(
         self, index: int, use_full_filename: bool = ..., *, return_string: Literal[True]
     ) -> str: ...
 
     @overload
-    def find_variable_declaration(
+    def _find_variable_declaration(
         self, index: int, use_full_filename: bool, return_string: Literal[True]
     ) -> str: ...
 
     @overload
-    def find_variable_declaration(
+    def _find_variable_declaration(
         self,
         index: int,
         use_full_filename: bool = ...,
         return_string: Literal[False] = ...,
     ) -> None: ...
 
-    def find_variable_declaration(
+    def _find_variable_declaration(
         self,
         index: int,
         use_full_filename: bool = False,
@@ -5060,24 +5071,24 @@ class Opti:
         )
 
     @overload
-    def find_constraint_declaration(
+    def _find_constraint_declaration(
         self, index: int, use_full_filename: bool = ..., *, return_string: Literal[True]
     ) -> str: ...
 
     @overload
-    def find_constraint_declaration(
+    def _find_constraint_declaration(
         self, index: int, use_full_filename: bool, return_string: Literal[True]
     ) -> str: ...
 
     @overload
-    def find_constraint_declaration(
+    def _find_constraint_declaration(
         self,
         index: int,
         use_full_filename: bool = ...,
         return_string: Literal[False] = ...,
     ) -> None: ...
 
-    def find_constraint_declaration(
+    def _find_constraint_declaration(
         self, index: int, use_full_filename: bool = False, return_string: bool = False
     ) -> str | None:
         """
@@ -5243,6 +5254,7 @@ class Opti:
     def set_initial_from_checkpoint(
         self,
         path: "str | Path | dict[str, Any] | pd.Series",
+        *,
         initialize_primals: bool = True,
         initialize_duals: bool = False,
         verbose: bool = False,
@@ -5449,7 +5461,7 @@ class Opti:
         numbers[rows, columns] = _onp.arange(len(rows))
         return np.reshape(np.append(entries, 0)[numbers] / slope, shape)
 
-    def save_solution(self):
+    def _save_solution(self):
         """
         Save the solved values of all variables (grouped by category) to the cache file.
 
@@ -5478,7 +5490,7 @@ class Opti:
 
         return solution_dict
 
-    def get_solution_dict_from_cache(self):
+    def _get_solution_dict_from_cache(self):
         """
         Load a dictionary of solved variable values (grouped by category) from the cache file.
 
@@ -6290,22 +6302,16 @@ class OptiSol:
 
     def stats(self) -> dict[str, Any]:
         """
-        Return statistics from the solver run that produced this solution.
+        Return the statistics of the solver run that produced this solution, in the solver's own terms.
 
         Returns
         -------
         dict[str, Any]
-            A dictionary of solver statistics (e.g., iteration count), as given by the
-            engine. AeroSandbox promises these keys: "success", "return_status" (how the solve
-            ended, in the solver's own words, such as IPOPT's "Solve_Succeeded"), "iter_count",
-            and the time that the solve took, "wall_time" and "cpu_time" (of this process), in
-            seconds; "violation", the largest violation of a constraint divided by its `scale`, after a
-            success and in a callback; in a callback, also the objective of each iteration so far,
-            `["iterations"]["obj"]`; and with the options that make them, "best_iteration" and
-            "resolved_from".
-            `sol.success`, `sol.status` (in AeroSandbox's own words) and `sol.iterations` give
-            the first three. The other keys, and the words of "return_status", show the solver's
-            side, and may change with the solver in any 5.x release.
+            The solver's statistics, such as IPOPT's "return_status" (in its own words, such as "Solve_Succeeded") and
+            "iter_count", and the time that the solve took, "wall_time" and "cpu_time" (of this process) [s]. Its keys
+            and their meanings are the solver's, and can change with the solver in any 5.x release. What stays are
+            the attributes of the solution: `sol.success`, `sol.status`, `sol.iterations`, `sol.objective` and
+            `sol.violation`.
         """
         if self._stats is None:
             raise RuntimeError(
@@ -6335,7 +6341,8 @@ class OptiSol:
         * "running": the solve goes on: this is an iterate, as in a callback.
         * "interrupted": a callback's error, an error of the model, or Ctrl-C stopped it ("User_Requested_Stop").
 
-        These words are all, also in later 5.x releases: the statuses of a later solver map onto them.
+        A later 5.x release can add a word, for an outcome that none of these describes, such as of another solver. To
+        handle a word that your code does not know, use `success`: it says whether the result is an optimum.
         """
         stats = self.stats()
         return _STATUS.get(stats["return_status"], "converged" if stats["success"] else "failed")

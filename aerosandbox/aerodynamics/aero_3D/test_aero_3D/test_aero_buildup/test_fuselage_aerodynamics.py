@@ -329,7 +329,7 @@ def test_induced_drag():
     """It is that of a wing with an elliptic lift distribution, whose span is the diameter."""
     airplane, analysis = make_fuselage_away_from_the_reference_point()
     with_it, without = [
-        analysis.fuselage_aerodynamics(airplane.fuselages[0], include_induced_drag=x)
+        analysis._fuselage_aerodynamics(airplane.fuselages[0], include_induced_drag=x)
         for x in (True, False)
     ]
     D_induced = (without.L**2 + without.Y**2) / (
@@ -346,7 +346,7 @@ def test_fuselage_alone_has_the_loads_of_the_airplane():
     """The two ways to include the induced drag of a fuselage must agree, as they do for a wing."""
     airplane, analysis = make_fuselage_away_from_the_reference_point()
     aero = analysis.run()
-    fuselage_aero = analysis.fuselage_aerodynamics(airplane.fuselages[0])
+    fuselage_aero = analysis._fuselage_aerodynamics(airplane.fuselages[0])
     assert np.array(fuselage_aero.F_g) == pytest.approx(np.array(aero["F_g"]))
     assert np.array(fuselage_aero.M_g) == pytest.approx(np.array(aero["M_g"]))
 

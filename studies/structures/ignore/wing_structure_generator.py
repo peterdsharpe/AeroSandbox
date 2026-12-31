@@ -18,7 +18,7 @@ class WingStructureGenerator:
         self.minimum_airfoil_TE_thickness_rel = minimum_airfoil_TE_thickness_rel
 
         ### Compute some span properties which are used for locating ribs
-        self._sectional_spans: list[float] = wing.span(_sectional=True)
+        self._sectional_spans: list[float] = wing.span(per_section=True)
         self._cumulative_spans_up_to_section = np.concatenate(
             ([0], np.cumsum(self._sectional_spans))
         )

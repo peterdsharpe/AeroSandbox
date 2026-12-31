@@ -358,7 +358,7 @@ def _solve_ivp_with_derivatives(
                 gradient_of(
                     lambda y: _onp.sum(get_rates_at_points(get_value(t), y)[..., i]),
                     states,
-                    like,
+                    like=like,
                 )
             )
             for i in range(n)

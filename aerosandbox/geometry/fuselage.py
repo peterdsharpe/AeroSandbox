@@ -244,7 +244,7 @@ class Fuselage(AeroSandboxObject):
         n_xsecs = len(self.xsecs)
         return f"Fuselage '{self.name}' ({len(self.xsecs)} {'xsec' if n_xsecs == 1 else 'xsecs'})"
 
-    def add_loft(
+    def _add_loft(
         self,
         kind: Literal["linear", "ellipsoid-nose"],
         to_xsec: "FuselageXSec",
@@ -252,7 +252,7 @@ class Fuselage(AeroSandboxObject):
         n_points: int = 5,
         spacing: Callable[[float, float, int], np.ndarray] = np.cosspace,
     ) -> "Fuselage":
-        raise NotImplementedError  # Function under construction!
+        raise NotImplementedError  # Function under construction! Private, until it works
         ### Set defaults
         if from_xsec is None:
             if len(self.xsecs) == 0:
@@ -535,13 +535,13 @@ class Fuselage(AeroSandboxObject):
         return np.linalg.norm(self.xsecs[-1].xyz_c - self.xsecs[0].xyz_c)
 
     @on_curve
-    def volume(self, _sectional: bool = False) -> Vectorizable:
+    def volume(self, *, per_section: bool = False) -> Vectorizable:
         """
         Compute the volume of the Fuselage.
 
         Parameters
         ----------
-        _sectional : bool
+        per_section : bool
             A boolean. If False, returns the total volume. If True, returns an array of volumes
             for each of the `n-1` lofted sections (between the `n` fuselage cross-sections in
             fuselage.xsec).
@@ -585,7 +585,7 @@ class Fuselage(AeroSandboxObject):
         # The volume is positive in total, no matter whether the xsecs are given from nose to tail
         # or from tail to nose, and whether their normal vectors point forward or backward.
         sign = np.where(volume < 0, -1, 1)
-        return sign * (sectional_volumes if _sectional else volume)
+        return sign * (sectional_volumes if per_section else volume)
 
     @on_curve
     def mass_properties(
@@ -707,7 +707,7 @@ class Fuselage(AeroSandboxObject):
         return straight_loft_moments(*self._loft_axes(), include)
 
     def signed_distance(
-        self, points: ArrayLike, split_ends: bool = False
+        self, points: ArrayLike, *, split_ends: bool = False
     ) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the fuselage, and negative inside.
@@ -741,7 +741,7 @@ class Fuselage(AeroSandboxObject):
         """
 
         if self._curve is not None:  # The pieces of a placed smooth fuselage: the distance to its curve
-            return self._curve.signed_distance(points, split_ends)
+            return self._curve.signed_distance(points, split_ends=split_ends)
 
         def dot(a, b):
             return np.sum(a * b, axis=-1)
@@ -1435,6 +1435,7 @@ class FuselageXSec(AeroSandboxObject):
         height: Scalar | None = None,
         shape: Scalar = 2.0,
         analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
+        *,
         xyz_up: np.ndarray | Sequence[float] | None = None,
         crease: bool = False,
     ):

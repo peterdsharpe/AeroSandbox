@@ -43,7 +43,7 @@ def test_at_cross_sections_are_the_points_of_mesh_body(monkeypatch):
     for (polygon, frame), j in zip(polygons, (0, 2)):
         assert in_space(polygon, frame) == pytest.approx(mesh_points[:, j], abs=1e-12)
         assert polygon.coordinates[onp.argmin(wing._outline_coordinates()[j][:, 0])] == pytest.approx([0, 0], abs=1e-15)
-    spans = onp.asarray(wing.span(_sectional=True))
+    spans = onp.asarray(wing.span(per_section=True))
     polygon, frame = wing.section_at(spans[0] / onp.sum(spans))
     assert in_space(polygon, frame) == pytest.approx(mesh_points[:, 1], abs=1e-12)
 

@@ -421,7 +421,7 @@ def test_flow_around_a_fuselage(AnalysisClass):
                 wings=make_single_wing().wings,
                 fuselages=[make_fuselage([0, 1, 2, 3], 0, radii)],
             ),
-        ).calculate_fuselage_influences(points)
+        )._calculate_fuselage_influences(points)
 
     flux = 20 * np.pi * 0.5**2
     assert get_velocities([0, 0.4, 0.5, 0.5]) == pytest.approx(
@@ -439,13 +439,13 @@ def test_flow_around_a_fuselage_for_a_batch(speeds):
     """
     points = np.array([[-80, 0, 0], [0, 60, 80]])
     airplane = asb.Airplane(wings=make_single_wing().wings, fuselages=[make_fuselage([0, 1, 2, 3], 0, [0, 0.4, 0.5, 0.5])])
-    batch = analyze(asb.LiftingLine, airplane, velocity=np.array(speeds, dtype=float)).calculate_fuselage_influences(points)
-    one_at_a_time = [analyze(asb.LiftingLine, airplane, velocity=v).calculate_fuselage_influences(points) for v in speeds]
+    batch = analyze(asb.LiftingLine, airplane, velocity=np.array(speeds, dtype=float))._calculate_fuselage_influences(points)
+    one_at_a_time = [analyze(asb.LiftingLine, airplane, velocity=v)._calculate_fuselage_influences(points) for v in speeds]
     assert np.shape(batch) == (len(speeds), 2, 3)
     assert batch == pytest.approx(np.stack(one_at_a_time), rel=1e-12, abs=1e-15)
     opti = asb.Opti()  # Where a column of the speeds and a vector of as many sources would be an ambiguous pair
     in_opti = analyze(asb.LiftingLine, airplane, velocity=opti.parameter(np.array(speeds, dtype=float)))
-    assert opti.value(in_opti.calculate_fuselage_influences(points)) == pytest.approx(batch, rel=1e-12, abs=1e-15)
+    assert opti.value(in_opti._calculate_fuselage_influences(points)) == pytest.approx(batch, rel=1e-12, abs=1e-15)
 
 
 def test_flow_around_two_fuselages():
@@ -456,7 +456,7 @@ def test_flow_around_two_fuselages():
         analyze(
             asb.LiftingLine,
             asb.Airplane(wings=make_single_wing().wings, fuselages=group),
-        ).calculate_fuselage_influences(points)
+        )._calculate_fuselage_influences(points)
         for group in (fuselages[:1], fuselages[1:], fuselages)
     ]
     assert both == pytest.approx(alone + other)

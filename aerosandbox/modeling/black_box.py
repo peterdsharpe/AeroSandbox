@@ -34,6 +34,7 @@ def black_box(
     fd_step: float | None = None,
     fd_step_iter: bool | None = None,
     jacobian: Callable | None = None,
+    *,
     library: Literal["torch", "jax"] | None = None,
     sparsity: ArrayLike | Literal["nan"] | None = None,
     hessian: Callable | None = None,

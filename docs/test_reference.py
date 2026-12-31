@@ -260,7 +260,8 @@ def says_it_is_experimental(owner: object, attribute: str, argument: str | None)
     """Whether an experimental part, from `get_experimental_parts()`, says so (data, which have no docstring, do)."""
     obj = getattr(owner, attribute) if attribute else owner
     if argument:  # Of a class: of its `__init__()`
-        return EXPERIMENTAL_ARGUMENT in get_argument_entry(obj.__init__ if isinstance(obj, type) else obj, argument)
+        function = obj.__init__ if isinstance(obj, type) and obj.__init__.__doc__ else obj  # Else, in the class's docstring
+        return EXPERIMENTAL_ARGUMENT in get_argument_entry(function, argument)
     return obj.__doc__ == type(obj).__doc__ and not isinstance(obj, type) or is_marked(obj)
 
 

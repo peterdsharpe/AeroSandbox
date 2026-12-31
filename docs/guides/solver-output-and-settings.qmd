@@ -75,7 +75,7 @@ These are signs of trouble:
 
 ### The same information in Python
 
-`sol.success`, `sol.status` and `sol.iterations` say how the solve ended. `sol.status` is one of a few words that don't depend on the solver: "converged", "acceptable", "iteration_limit", "time_limit", "infeasible", "failed", "running" (in a callback) and "interrupted". `sol.stats()` returns a dictionary with these and more: IPOPT's own word for the status, `sol.stats()["return_status"]`, such as `Solve_Succeeded`, and the history of the iterations. AeroSandbox promises "success", "return_status", "iter_count", "wall_time", "cpu_time" and "violation", and in a callback `["iterations"]["obj"]`; the other keys are IPOPT's and CasADi's, and may change with the solver in any 5.x release:
+`sol.success`, `sol.status` and `sol.iterations` say how the solve ended. `sol.status` is one of a few words that don't depend on the solver: "converged", "acceptable", "iteration_limit", "time_limit", "infeasible", "failed", "running" (in a callback) and "interrupted". `sol.stats()` returns a dictionary with these and more: IPOPT's own word for the status, `sol.stats()["return_status"]`, such as `Solve_Succeeded`, the times, and the history of the iterations. Its keys are the solver's own, and can change with the solver in any 5.x release; what stays are `sol.success`, `sol.status`, `sol.iterations`, `sol.objective` and `sol.violation`. A later release can add a word to `sol.status`, for an outcome that none of these describes: for a word that your code does not know, use `sol.success`.
 
 ```{python}
 stats = sol.stats()
