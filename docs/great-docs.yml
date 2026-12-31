@@ -206,7 +206,12 @@ reference:
         - {name: NonlinearLiftingLine, include_inherited: true}
         - AVL
     - subtitle: Formulas for one effect
-      desc: Fast estimates for early design. All but the unsteady ones are also in `aerosandbox.library.aerodynamics` itself.
+      desc: >-
+        Fast estimates for early design. All but the unsteady ones are also in `aerosandbox.library.aerodynamics` itself.
+        Experimental, and may change in any 5.x release: the cores of
+        `calculate_induced_velocity_horseshoe(trailing_vortex_core_radius=...)`,
+        `calculate_induced_velocity_horseshoe(solid_core_radius=...)`, and
+        `calculate_induced_velocity_horseshoe(bound_solid_core_radius=...)`.
       contents:
         - kind: page
           path: library.aerodynamics.high_lift
@@ -603,7 +608,7 @@ reference:
       desc: >-
         Each object has a method `save()`, and `load` reads the file. To exchange airplanes with other programs, use
         the methods of `Airplane`: `from_AVL()`, `from_XFLR5()`, `export_AVL()`, `export_XFLR5_xml()`,
-        `export_cadquery_geometry()` (STEP files) and `export_OpenVSP_vspscript()`.
+        and `export_cadquery_geometry()` (STEP files).
         Experimental, and may change in any 5.x release: `Airplane.from_OpenVSP()`, `Airplane.export_OpenVSP()`, and
         `Airplane.export_OpenVSP_vspscript()`.
       contents:

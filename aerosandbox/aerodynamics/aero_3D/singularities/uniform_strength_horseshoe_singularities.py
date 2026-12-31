@@ -392,6 +392,7 @@ def calculate_induced_velocity_horseshoe(
         separately for each field point and vortex, pass an array with the shape of the outputs.
         The core of a trailing leg widens downstream: at a distance x from the vertex, its
         effective radius is about sqrt(2 * x * trailing_vortex_core_radius).
+        Experimental: may change in any 5.x release.
     solid_core_radius : Vectorizable | tuple[Vectorizable, ...] | None
         The radius of a second core of the trailing legs, which takes the place of one that rotates like a
         solid body (a Rankine vortex). Within this distance from the line that a leg lies on, the velocity
@@ -399,8 +400,10 @@ def calculate_induced_velocity_horseshoe(
         core can be wide, because it changes nothing outside of it. To set it separately for each field
         point, pass an array that broadcasts to the shape of the outputs. A tuple of radii gives a core
         whose edge is at the least of them, smoothly. By default, there is no such core.
+        Experimental: may change in any 5.x release.
     bound_solid_core_radius : Vectorizable | tuple[Vectorizable, ...] | None
         The same, for the bound leg: within this distance from the leg.
+        Experimental: may change in any 5.x release.
 
     Returns
     -------

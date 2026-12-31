@@ -80,7 +80,9 @@ Within version 5, users rely on [these rules](https://peterdsharpe.github.io/Aer
 
 * **Keep what is stable until version 6:** each public name, argument, position, default, shape of a result, and type of a result. Add instead: a function, a class, a method, a key of results, or an argument with a default.
 
-* **What defines the problem may be given by position, and options only by name.** Put a bare `*` before the options of a new function or class, and add new options after it. Angles in degrees are always given by name, such as `alpha_deg=`.
+* **What defines the problem may be given by position, and options only by name.** Put a bare `*` before the options of a new function or class, and add new options after it. An argument that 4.6 took by position keeps its position until version 6. Angles in degrees are given by name, such as `alpha_deg=`; the exceptions are those that 4.6 took by position (`XFoil.alpha()`, `field_length_analysis(approach_angle_deg=...)`). The functions of `aerosandbox.numpy` that NumPy has take their arguments as NumPy does.
+
+* **A default that only sets how accurately a number is computed belongs to the model,** such as `model_size`, `n_crit`, a resolution or a core radius: it may change in a 5.x release, with a line in `CHANGELOG.md` that says by how much results move. Keep every other default.
 
 * **A renamed argument or function** keeps its old name until version 6, with a `DeprecationWarning` that names the new one. Where the old name would now mean something else, it raises an error that names the new one instead, as `aerosandbox/_renamed.py` does for angles in degrees.
 

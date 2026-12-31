@@ -6257,22 +6257,16 @@ class OptiSol:
 
     def stats(self) -> dict[str, Any]:
         """
-        Return statistics from the solver run that produced this solution.
+        Return the statistics of the solver run that produced this solution, in the solver's own terms.
 
         Returns
         -------
         dict[str, Any]
-            A dictionary of solver statistics (e.g., iteration count), as given by the
-            engine. AeroSandbox promises these keys: "success", "return_status" (how the solve
-            ended, in the solver's own words, such as IPOPT's "Solve_Succeeded"), "iter_count",
-            and the time that the solve took, "wall_time" and "cpu_time" (of this process), in
-            seconds; "violation", the largest violation of a constraint divided by its `scale`, after a
-            success and in a callback; in a callback, also the objective of each iteration so far,
-            `["iterations"]["obj"]`; and with the options that make them, "best_iteration" and
-            "resolved_from".
-            `sol.success`, `sol.status` (in AeroSandbox's own words) and `sol.iterations` give
-            the first three. The other keys, and the words of "return_status", show the solver's
-            side, and may change with the solver in any 5.x release.
+            The solver's statistics, such as IPOPT's "return_status" (in its own words, such as "Solve_Succeeded") and
+            "iter_count", and the time that the solve took, "wall_time" and "cpu_time" (of this process) [s]. Its keys
+            and their meanings are the solver's, and can change with the solver in any 5.x release. What stays are
+            the attributes of the solution: `sol.success`, `sol.status`, `sol.iterations`, `sol.objective` and
+            `sol.violation`.
         """
         if self._stats is None:
             raise RuntimeError(
@@ -6302,7 +6296,8 @@ class OptiSol:
         * "running": the solve goes on: this is an iterate, as in a callback.
         * "interrupted": a callback's error, an error of the model, or Ctrl-C stopped it ("User_Requested_Stop").
 
-        These words are all, also in later 5.x releases: the statuses of a later solver map onto them.
+        A later 5.x release can add a word, for an outcome that none of these describes, such as of another solver. To
+        handle a word that your code does not know, use `success`: it says whether the result is an optimum.
         """
         stats = self.stats()
         return _STATUS.get(stats["return_status"], "converged" if stats["success"] else "failed")
