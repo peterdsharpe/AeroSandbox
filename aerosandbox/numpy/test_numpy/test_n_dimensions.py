@@ -219,7 +219,7 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     fuselage = asb.Fuselage(xsecs=xsecs)
     aero = asb.AeroBuildup(
         asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
-    ).fuselage_aerodynamics(fuselage)
+    )._fuselage_aerodynamics(fuselage)
     assert to_casadi(aero.F_g[1]).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
 
 
@@ -300,10 +300,10 @@ def test_messages_name_elements_by_their_index():
     opti.subject_to(x[1] >= -5)
     opti.minimize(np.sum(np.log(x)))
     assert opti.x.shape == (24,)
-    assert "(index [1, 1, 2] of 24)" in opti.find_variable_declaration(
+    assert "(index [1, 1, 2] of 24)" in opti._find_variable_declaration(
         18, return_string=True
     )
-    assert "(index [1, 2] of 12)" in opti.find_constraint_declaration(
+    assert "(index [1, 2] of 12)" in opti._find_constraint_declaration(
         6, return_string=True
     )
     [message] = [p["message"] for p in opti.check()["problems"]]

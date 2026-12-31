@@ -110,6 +110,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     >>> outputs = analysis.run()
     """
 
+    # A member of version 4 that is private since 5.0: the old name works until version 6, with a `DeprecationWarning`
+    _old_names = {"calculate_fuselage_influences": "_calculate_fuselage_influences"}
+
     # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
     _results = (
         "CD", "CDs", "CL", "CL_over_CD", "CLs", "CMs", "CY", "Cl", "Cm", "Cn", "_halves", "_joints", "_strip_centers",
@@ -1019,7 +1022,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             lifting_line._section_model_gives_numbers = True
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")
-                lifting_line.wing_aerodynamics()
+                lifting_line._wing_aerodynamics()
             strengths = lifting_line.vortex_strengths
             # Not if an airfoil depends on unknowns, or on arrays that JAX traces, whose values are NaN
             if np.is_number(strengths) and np.all(np.isfinite(strengths)):
@@ -1121,14 +1124,14 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         V = V_induced + freestream_velocities
 
         # if self.airplane.fuselages:
-        #     V_induced_fuselage = self.calculate_fuselage_influences(
+        #     V_induced_fuselage = self._calculate_fuselage_influences(
         #         points=points
         #     )
         #     V = V + V_induced_fuselage
 
         return V
 
-    calculate_fuselage_influences = LiftingLine.calculate_fuselage_influences
+    _calculate_fuselage_influences = LiftingLine._calculate_fuselage_influences
 
     def calculate_streamlines(
         self,

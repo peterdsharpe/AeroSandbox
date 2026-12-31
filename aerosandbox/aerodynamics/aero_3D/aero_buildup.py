@@ -709,6 +709,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     >>> neutral_point = aero["x_np"]  # [m]
     """
 
+    # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
+    _old_names = {name: f"_{name}" for name in ("wing_aerodynamics", "fuselage_aerodynamics")}
     _takes_batches_of_geometry = True
 
     # The geometry of the wings, if it is already known. Only set for the copies that compute the stability derivatives.
@@ -1109,7 +1111,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 *[x for _, arrays in wakes for x in arrays],
             )
         fuselage_aero_components = [
-            analysis.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
+            analysis._fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
             for fuse in self.airplane.fuselages
         ]
 
@@ -1452,7 +1454,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         return end_plate_factor, carried_over, ends_outside
 
-    def wing_aerodynamics(
+    def _wing_aerodynamics(
         self,
         wing: Wing,
         include_induced_drag: bool = True,
@@ -2487,7 +2489,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             component._count = count  # Where the components' spans are compared (`run`)
         return components
 
-    def fuselage_aerodynamics(
+    def _fuselage_aerodynamics(
         self, fuselage: Fuselage, include_induced_drag: bool = True
     ) -> AeroComponentResults:
         """

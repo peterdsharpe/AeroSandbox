@@ -35,7 +35,7 @@ def test_saved_file(cache_filename):
     expected = {"Wing": [1, [1, 2, 3]], "Tail": [4], "Uncategorized": [5]}
     saved = json.loads(cache_filename.read_text())
     assert list(saved) == list(expected)
-    solution = asb.Opti(cache_filename=cache_filename).get_solution_dict_from_cache()
+    solution = asb.Opti(cache_filename=cache_filename)._get_solution_dict_from_cache()
     for category, values in expected.items():
         for value, saved_value, loaded_value in zip(
             values, saved[category], solution[category], strict=True
@@ -49,12 +49,14 @@ def test_save_solution(tmp_path):
     x = opti.variable(init_guess=0)
     opti.minimize((x - 1) ** 2)
     opti.solve(verbose=False)
-    for method in (opti.save_solution, opti.get_solution_dict_from_cache):
+    for method in (opti._save_solution, opti._get_solution_dict_from_cache):
         with pytest.raises(ValueError, match="cache_filename"):
             method()
     opti.cache_filename = tmp_path / "cache.json"
-    assert opti.save_solution() == {"Uncategorized": [pytest.approx(1)]}
+    assert opti._save_solution() == {"Uncategorized": [pytest.approx(1)]}
     assert opti.cache_filename.exists()
+    with pytest.warns(DeprecationWarning, match="`opti._get_solution_dict_from_cache\(\)`, which is not part of the API"):
+        assert opti.get_solution_dict_from_cache() == {"Uncategorized": [pytest.approx(1)]}  # Its name in 4.6
 
 
 @pytest.mark.parametrize(
@@ -170,7 +172,7 @@ def test_cache_only_has_solutions(tmp_path):
     opti.solve(verbose=False)
     with pytest.warns(UserWarning, match="Optimization failed"):
         opti.solve({x_min: 4}, verbose=False, on_failure="last")
-    ((cached_x,),) = opti.get_solution_dict_from_cache().values()
+    ((cached_x,),) = opti._get_solution_dict_from_cache().values()
     assert cached_x == pytest.approx(2)
 
 
@@ -181,7 +183,7 @@ def test_cache_with_unused_variable(tmp_path):
     opti.variable(init_guess=7)
     opti.minimize((x - 3) ** 2)
     assert opti.solve(verbose=False)(x) == pytest.approx(3)
-    assert opti.get_solution_dict_from_cache()["Uncategorized"] == pytest.approx([3, 7])
+    assert opti._get_solution_dict_from_cache()["Uncategorized"] == pytest.approx([3, 7])
 
 
 @pytest.mark.parametrize("size", [1e-3, 1, 1e4])

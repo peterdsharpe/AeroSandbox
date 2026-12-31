@@ -244,7 +244,7 @@ class Fuselage(AeroSandboxObject):
         n_xsecs = len(self.xsecs)
         return f"Fuselage '{self.name}' ({len(self.xsecs)} {'xsec' if n_xsecs == 1 else 'xsecs'})"
 
-    def add_loft(
+    def _add_loft(
         self,
         kind: Literal["linear", "ellipsoid-nose"],
         to_xsec: "FuselageXSec",
@@ -252,7 +252,7 @@ class Fuselage(AeroSandboxObject):
         n_points: int = 5,
         spacing: Callable[[float, float, int], np.ndarray] = np.cosspace,
     ) -> "Fuselage":
-        raise NotImplementedError  # Function under construction!
+        raise NotImplementedError  # Function under construction! Private, until it works
         ### Set defaults
         if from_xsec is None:
             if len(self.xsecs) == 0:

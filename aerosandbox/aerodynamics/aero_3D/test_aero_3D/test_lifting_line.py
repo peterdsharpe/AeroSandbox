@@ -685,7 +685,7 @@ def test_sweep_that_the_strips_feel():
     analysis = asb.LiftingLine(
         airplane=airplane, op_point=make_op_point(), spanwise_resolution=20
     )
-    analysis.wing_aerodynamics()
+    analysis._wing_aerodynamics()
 
     x, y, _ = analysis.local_forward_direction.T
     tan_sweeps = y / -x
@@ -777,7 +777,7 @@ def test_lifting_line_without_airspeed():
     wing_aero = asb.LiftingLine(
         airplane=make_wing_and_tail_airplane(),
         op_point=asb.OperatingPoint(velocity=0, alpha_deg=3),
-    ).wing_aerodynamics()
+    )._wing_aerodynamics()
     assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
 
 

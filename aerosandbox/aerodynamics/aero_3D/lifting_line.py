@@ -138,6 +138,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     >>> outputs = analysis.run()
     """
 
+    # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
+    _old_names = {name: f"_{name}" for name in ("wing_aerodynamics", "calculate_fuselage_influences")}
+
     # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
     _results = (
         "_halves", "_joints", "_section_CL_slopes", "_strip_centers", "_strips", "_turned_over", "_wing_indices",
@@ -378,7 +381,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             added_velocity=self.added_velocity,
         )
 
-        wing_aero = self.wing_aerodynamics()
+        wing_aero = self._wing_aerodynamics()
         wing_aero_components = [
             self.AeroComponentResults(
                 s_ref=self.airplane.s_ref,
@@ -396,7 +399,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         ]
 
         fuselage_aero_components = [
-            aerobuildup.fuselage_aerodynamics(
+            aerobuildup._fuselage_aerodynamics(
                 fuselage=fuse,
                 include_induced_drag=True,
             )
@@ -422,7 +425,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             fuselage_aero_components=fuselage_aero_components,
         )
 
-    def wing_aerodynamics(self) -> AeroComponentResults:
+    def _wing_aerodynamics(self) -> AeroComponentResults:
         """
         Compute the aerodynamic forces and moments on the wings, using the lifting-line model.
 
@@ -1156,14 +1159,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         V = V_induced + freestream_velocities
 
         # if self.airplane.fuselages:
-        #     V_induced_fuselage = self.calculate_fuselage_influences(
+        #     V_induced_fuselage = self._calculate_fuselage_influences(
         #         points=points
         #     )
         #     V = V + V_induced_fuselage
 
         return V
 
-    def calculate_fuselage_influences(self, points: np.ndarray) -> np.ndarray:
+    def _calculate_fuselage_influences(self, points: np.ndarray) -> np.ndarray:
         """
         Compute the velocity influence of the fuselages at a set of points in the flowfield.
 

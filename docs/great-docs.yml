@@ -845,7 +845,8 @@ reference:
       desc: >-
         The base classes of all analyses. Yours then gets options, saving and use inside an optimization. The analyses
         built on them are stable. Subclassing them to write your own is experimental in 5.x: what a subclass can rely
-        on may change.
+        on may change. Experimental, and may change in any 5.x release: `ImplicitAnalysis.initialize()`,
+        `ImplicitAnalysis.opti_provided`, and `ImplicitAnalysis.ImplicitAnalysisInitError`.
       contents:
         - ExplicitAnalysis
         - ImplicitAnalysis

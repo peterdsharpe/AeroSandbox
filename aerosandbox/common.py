@@ -1559,6 +1559,8 @@ class ImplicitAnalysis(AeroSandboxObject):
         This decorator ensures that every ImplicitAnalysis has an ``opti``
         property pointing to an optimization environment (``asb.Opti``).
 
+        Experimental: its names, arguments and results may change in any 5.x release.
+
         Parameters
         ----------
         init_method : callable
@@ -1629,6 +1631,8 @@ class ImplicitAnalysis(AeroSandboxObject):
 
         This error occurs when an ImplicitAnalysis subclass's ``__init__`` method
         was not decorated with ``@ImplicitAnalysis.initialize``.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
         """
 
         def __init__(
@@ -1673,6 +1677,8 @@ class ImplicitAnalysis(AeroSandboxObject):
     @property
     def opti_provided(self):
         """Return whether an ``Opti`` environment was provided by the user.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
 
         Returns
         -------

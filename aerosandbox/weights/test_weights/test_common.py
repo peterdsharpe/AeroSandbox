@@ -684,7 +684,7 @@ _EXAMPLES = {
     "LiftingLine": lambda: _run(asb.LiftingLine),
     "LiftingLine.AeroComponentResults": lambda: asb.LiftingLine(
         _make_airplane(), asb.OperatingPoint(velocity=12, alpha_deg=4)
-    ).wing_aerodynamics(),
+    )._wing_aerodynamics(),
     "MassProperties": lambda: asb.mass_properties_of_sphere(mass=3, radius=1),
     "Material": _material,
     "NonlinearLiftingLine": lambda: _run(

@@ -1004,8 +1004,7 @@ class Opti:
         cache_filename : Path | str | None
             A path to a JSON file used to save and load solved values of variables (by
             category). Required if you use `load_frozen_variables_from_cache` or
-            `save_to_cache_on_solve`; also used by `Opti.save_solution()` and
-            `Opti.get_solution_dict_from_cache()`.
+            `save_to_cache_on_solve`.
         load_frozen_variables_from_cache : bool
             If True, then upon calling `Opti.solve()`, the values of all frozen variables (in
             the categories given by `freeze`) will be loaded from the
@@ -1013,8 +1012,7 @@ class Opti:
             manually frozen with `Opti.variable(freeze=True)` keep their `init_guess` value.)
         save_to_cache_on_solve : bool
             If True, then upon a successful `Opti.solve()`, the solved values of all
-            variables will be saved to the cache file at `cache_filename` (equivalent to
-            calling `Opti.save_solution()` after solving).
+            variables will be saved to the cache file at `cache_filename`.
         ignore_violated_parametric_constraints : bool
             Determines what happens when a constraint that contains no decision variables
             (e.g., one between frozen variables only) evaluates False. If False (default), a
@@ -2605,7 +2603,13 @@ class Opti:
     )
 
     def __getattr__(self, name: str):
-        """Say what to use instead of the methods of `casadi.Opti`, which `Opti` inherited before version 5."""
+        """
+        Say what to use instead of the methods of `casadi.Opti`, which `Opti` inherited before version 5; and give the
+        methods of version 4 that are private since 5.0 by their old names, with a `DeprecationWarning`, until version 6.
+        """
+        if name in ("save_solution", "get_solution_dict_from_cache", "find_variable_declaration", "find_constraint_declaration"):
+            _renamed(f"`opti.{name}()`", f"`opti._{name}()`, which is not part of the API of AeroSandbox")
+            return getattr(self, f"_{name}")
         advice = {
             "solver": "Pass the settings to `opti.solve(tolerance=1e-6)`.",
             "callback": "Pass the function to `opti.solve(callback=...)`.",
@@ -2649,7 +2653,7 @@ class Opti:
 
         ### If you're loading frozen variables from cache, do it here:
         if self.load_frozen_variables_from_cache:
-            solution_dict = self.get_solution_dict_from_cache()
+            solution_dict = self._get_solution_dict_from_cache()
 
             # Normalize `variable_categories_to_freeze` to a list of category names. (A bare string is
             # allowed - `Opti.variable()` handles that case too - and "all" means every category.)
@@ -3187,7 +3191,7 @@ class Opti:
         else:
             self._check_held(sol)
             if self.save_to_cache_on_solve:
-                self.save_solution()
+                self._save_solution()
 
         return sol
 
@@ -4977,24 +4981,24 @@ class Opti:
         return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale, **results)
 
     @overload
-    def find_variable_declaration(
+    def _find_variable_declaration(
         self, index: int, use_full_filename: bool = ..., *, return_string: Literal[True]
     ) -> str: ...
 
     @overload
-    def find_variable_declaration(
+    def _find_variable_declaration(
         self, index: int, use_full_filename: bool, return_string: Literal[True]
     ) -> str: ...
 
     @overload
-    def find_variable_declaration(
+    def _find_variable_declaration(
         self,
         index: int,
         use_full_filename: bool = ...,
         return_string: Literal[False] = ...,
     ) -> None: ...
 
-    def find_variable_declaration(
+    def _find_variable_declaration(
         self,
         index: int,
         use_full_filename: bool = False,
@@ -5032,24 +5036,24 @@ class Opti:
         )
 
     @overload
-    def find_constraint_declaration(
+    def _find_constraint_declaration(
         self, index: int, use_full_filename: bool = ..., *, return_string: Literal[True]
     ) -> str: ...
 
     @overload
-    def find_constraint_declaration(
+    def _find_constraint_declaration(
         self, index: int, use_full_filename: bool, return_string: Literal[True]
     ) -> str: ...
 
     @overload
-    def find_constraint_declaration(
+    def _find_constraint_declaration(
         self,
         index: int,
         use_full_filename: bool = ...,
         return_string: Literal[False] = ...,
     ) -> None: ...
 
-    def find_constraint_declaration(
+    def _find_constraint_declaration(
         self, index: int, use_full_filename: bool = False, return_string: bool = False
     ) -> str | None:
         """
@@ -5422,7 +5426,7 @@ class Opti:
         numbers[rows, columns] = _onp.arange(len(rows))
         return np.reshape(np.append(entries, 0)[numbers] / slope, shape)
 
-    def save_solution(self):
+    def _save_solution(self):
         """
         Save the solved values of all variables (grouped by category) to the cache file.
 
@@ -5451,7 +5455,7 @@ class Opti:
 
         return solution_dict
 
-    def get_solution_dict_from_cache(self):
+    def _get_solution_dict_from_cache(self):
         """
         Load a dictionary of solved variable values (grouped by category) from the cache file.
 
