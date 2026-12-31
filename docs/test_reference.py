@@ -259,8 +259,8 @@ def get_members(cls: type) -> list[tuple[type, str]]:
 def says_it_is_experimental(owner: object, attribute: str, argument: str | None) -> bool:
     """Whether an experimental part, from `get_experimental_parts()`, says so (data, which have no docstring, do)."""
     obj = getattr(owner, attribute) if attribute else owner
-    if argument:
-        return EXPERIMENTAL_ARGUMENT in get_argument_entry(obj, argument)
+    if argument:  # Of a class: of its `__init__()`
+        return EXPERIMENTAL_ARGUMENT in get_argument_entry(obj.__init__ if isinstance(obj, type) else obj, argument)
     return obj.__doc__ == type(obj).__doc__ and not isinstance(obj, type) or is_marked(obj)
 
 
@@ -270,7 +270,7 @@ def test_experimental_parts_say_so():
     for key, part in parts.items():
         assert says_it_is_experimental(*part), f"{key} is experimental: its docstring needs the line {EXPERIMENTAL!r}"
 
-    experimental = {id(owner) for owner, attribute, argument in parts.values() if not attribute}
+    experimental = {id(owner) for owner, attribute, argument in parts.values() if not attribute and not argument}
     experimental_members = {(id(owner), attribute) for owner, attribute, argument in parts.values() if not argument}
     for name in get_shown_names():
         obj = get_shown_object(name)

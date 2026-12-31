@@ -289,4 +289,5 @@ The default grid has only 10 points in each direction, which is coarse. Raise `x
 
 - [Fit a model to data](fit-models-to-data.qmd): for noisy data, or if you know the formula.
 - [Use your own code or program](black-box-functions.qmd): make a table from a program that is too slow for the optimizer.
+- [Your own airfoil data](airfoil-polars.qmd#sec-airfoil-own-data): a polar table for the wing sections in `AeroBuildup` and the lifting-line methods.
 - [Design sweeps](design-sweeps.qmd): more ways to answer many questions at once.

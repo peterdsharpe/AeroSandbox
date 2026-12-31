@@ -1,6 +1,9 @@
 import copy
+import inspect
 import warnings
+from collections.abc import Callable
 from itertools import pairwise
+from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.common import are_known_to_be_equal
@@ -22,6 +25,36 @@ def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
         Airfoil.get_aero_from_neuralfoil,
         KulfanAirfoil.get_aero_from_neuralfoil,
     )
+
+
+def _check_section_model(section_model: Callable | None) -> None:
+    """Raise an error if `section_model`, the argument of the analyses, can't take the inputs of later versions."""
+    if section_model is None:
+        return
+    if not callable(section_model) or not any(
+        p.kind is inspect.Parameter.VAR_KEYWORD
+        for p in inspect.signature(section_model).parameters.values()
+    ):
+        raise TypeError(
+            "`section_model` must be a function `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)` that takes "
+            "`**inputs`, since later versions of AeroSandbox can give it more inputs."
+        )
+
+
+def _refuse_held_tensors(analysis, aero: dict) -> dict:
+    """
+    Return `aero`, the results of the `section_model` of a lifting-line analysis for its sections, whose inputs are
+    numbers: the arrays that the function holds, such as unknowns of an `Opti`, show in them, as they do nowhere else.
+    The solvers work with numbers, so tensors of PyTorch or JAX there raise an error.
+    """
+    library = np.library_of(aero)
+    if library in ("torch", "jax"):
+        raise TypeError(
+            f"The `section_model` of this {type(analysis).__name__} holds tensors of {library}, such as the weights of a "
+            "network, but its solver works with numbers. Hold NumPy arrays there instead, give the tensors in the "
+            "airplane or the operating point, or use `AeroBuildup`, which takes them."
+        )
+    return aero
 
 
 _NEURALFOIL_DEFAULTS = {"n_crit": 9, "xtr_upper": 1, "xtr_lower": 1}
@@ -164,7 +197,12 @@ class _AirfoilStack(Airfoil):
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("_indices",)
 
-    def __init__(self, airfoils: list[Airfoil]):
+    def __init__(
+        self,
+        airfoils: list[Airfoil],
+        section_model: Callable | None = None,
+        section_inputs: dict[str, Any] | None = None,
+    ):
         """
         Stack airfoils.
 
@@ -172,7 +210,13 @@ class _AirfoilStack(Airfoil):
         ----------
         airfoils : list[Airfoil]
             The N airfoils.
+        section_model : Callable | None
+            The `section_model` of the analysis, which then gives the results of `get_aero_from_neuralfoil()`.
+        section_inputs : dict[str, Any] | None
+            Inputs of the `section_model` with a value for each airfoil, such as "wing_name" and "chord".
         """
+        self._section_model = section_model
+        self._section_inputs = section_inputs or {}
         self._indices = np.arange(len(airfoils))  # In this list, see `take()`
         self._airfoils = airfoils  # For the names in `OptiSol.validity_report()`
         self._own_aerodynamics = {
@@ -239,7 +283,7 @@ class _AirfoilStack(Airfoil):
         `order` (1 to 3, in `kwargs`; 2 by default), from one run (see `KulfanAirfoil._get_lift_with_derivatives()`). None if some airfoils have their own
         method.
         """
-        if self._own_aerodynamics:
+        if self._own_aerodynamics or self._section_model is not None:
             return None
         n = self._normalization
         return n["airfoil"]._get_lift_with_derivatives(
@@ -254,7 +298,40 @@ class _AirfoilStack(Airfoil):
 
         An array has a value for each airfoil. The arguments in `kwargs` are the same for all of them.
         If some airfoils have their own method, this returns only the results that all of them have.
+        With a `section_model`, these are its results, with "CD_wave" 0 and "analysis_confidence" 1 if it has none.
         """
+        for key in ("wing_name", "chord"):  # Inputs of the `section_model`, which it may pass on
+            kwargs.pop(key, None)
+        if self._section_model is not None:
+            plain = copy.copy(self)  # Whose `get_aero_from_neuralfoil()` the model can call
+            plain._section_model = None
+            n = len(self._indices)
+            aero: dict[str, Any] = self._section_model(
+                plain,
+                alpha_deg=alpha_deg,
+                Re=Re,
+                mach=mach,
+                control_surfaces=control_surfaces,
+                **{key: value[self._indices] for key, value in self._section_inputs.items()},
+                **kwargs,
+            )
+            for key in ("CL", "CD", "CM"):
+                if key not in aero:
+                    raise ValueError(f"The `section_model` must return {key!r}.")
+            aero = {"CD_wave": 0.0, "analysis_confidence": 1.0, **aero}
+            sectional = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
+            for key in sectional:
+                if np.shape(aero[key]) not in ((), (1,), (n,)):
+                    raise ValueError(
+                        f"The `section_model` returned {key!r} of shape {np.shape(aero[key])} for {n} sections: it "
+                        f"must be a number or an array of shape (1,) or ({n},)."
+                    )
+            return aero | {  # Other results as they are
+                key: np.multiply(aero[key], np.ones(n))
+                for key in sectional
+                if np.shape(aero[key]) != (n,)
+            }
+
         aero = super().get_aero_from_neuralfoil(
             alpha_deg=alpha_deg,
             Re=Re,
@@ -295,7 +372,9 @@ class _AirfoilStack(Airfoil):
                     if not np.is_number(surf.deflection_deg)
                     or np.any(surf.deflection_deg != 0)
                 ],
-                **_without_default_transition(kwargs),
+                **_without_default_transition(
+                    {k: take(v) if k in _NEURALFOIL_DEFAULTS else v for k, v in kwargs.items()}
+                ),
             )
 
         n = len(self._indices)

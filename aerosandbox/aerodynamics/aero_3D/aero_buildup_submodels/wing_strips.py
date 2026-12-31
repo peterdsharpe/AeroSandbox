@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from itertools import pairwise
 from types import SimpleNamespace
 
@@ -67,7 +68,14 @@ class WingStrips:
     # Of a pair partly the halves of one wing (`_pair_halves`): each state's weight and the strips in it
     states: list[tuple[Scalar, "WingStrips | None"]]
 
-    def __init__(self, wings: list[Wing], end_plate_factors: list, ends_outside: list | None = None, pair_force: dict | None = None):
+    def __init__(
+        self,
+        wings: list[Wing],
+        end_plate_factors: list,
+        ends_outside: list | None = None,
+        pair_force: dict | None = None,
+        section_model: Callable | None = None,
+    ):
         """
         Compute the geometry of the strips.
 
@@ -82,6 +90,8 @@ class WingStrips:
             For each wing, how far its first and last cross-sections lie outside of the fuselages (`AirplaneWake`), or None.
         pair_force : dict, optional
             The weights of the ways that pairs of halves meet, in place of their own: one state of `pair_states`.
+        section_model : Callable, optional
+            The `section_model` of `AeroBuildup`, which gives the aerodynamics of the strips' airfoils.
         """
         wings = [_split_middle_section(wing) for wing in wings]
         wing_properties = [
@@ -155,7 +165,9 @@ class WingStrips:
         ) / self.cos_sweep[:, None]
         self.tan_sweep = join("tan_sweep")
         airfoils = [airfoil for s in strips for airfoil in s["airfoils"]]
-        self.airfoils = _AirfoilStack(airfoils)
+        # The inputs of a `section_model` for each strip: the name of its wing and its chord
+        inputs = {"wing_name": onp.repeat([wing.name for wing in wings], n_strips), "chord": self.chord}
+        self.airfoils = _AirfoilStack(airfoils, section_model, inputs)
         self.control_surfaces = [surfs for s in strips for surfs in s["surfaces"]]
 
         ### Properties of each wing. Those that are arrays are repeated for each of its strips.

@@ -917,6 +917,12 @@ class Airfoil(Polygon):
         dict[str, Vectorizable]
             A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...): floats if
             all inputs are scalars, and arrays otherwise.
+            The boundary layer comes as flat keys `f"{side}_bl_{quantity}_{i}"`, for the sides "upper" and "lower",
+            the quantities "theta", "H" and "ue/vinf", and the 32 stations i = 0 to 31 along the chord at
+            `neuralfoil.bl_x_points`, such as "upper_bl_ue/vinf_7". These keys stay in all 5.x releases, and more keys
+            may appear. An override of this method in a subclass, which the 3D analyses call for its sections, must
+            return at least "CL", "CD" and "CM", and may return "CD_wave" (else 0) and "analysis_confidence" (else 1):
+            each a number, or an array with a value for each operating point.
         """
         alpha_deg, Re, mach, n_crit, xtr_upper, xtr_lower = _as_vectors(
             alpha_deg, Re, mach, n_crit, xtr_upper, xtr_lower

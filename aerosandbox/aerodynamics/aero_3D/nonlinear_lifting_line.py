@@ -16,6 +16,8 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _check_section_model,
+    _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
@@ -141,6 +143,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
+        section_model: Callable[..., dict] | None = None,
     ):
         """
         Initialize and conduct a NonlinearLiftingLine analysis.
@@ -194,6 +197,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             The velocity of the air relative to the airplane in addition to the freestream and the rotation, such as
             in the slipstream of a propeller, in a gust, or in the wake of another airplane: a function of points, as
             in `LiftingLine`. If it contains variables of an `Opti`, the equations go into that problem, as with `opti`.
+        section_model : Callable[..., dict] | None
+            Your own aerodynamics of the sections, in place of NeuralFoil's: a function
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`, whose inputs have no
+            `model_size` here. It can hold variables of an `Opti`, but no tensors of PyTorch or JAX:
+            hold NumPy arrays instead, or give the tensors in the airplane or the operating point. By default, the
+            sections' airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
+            Experimental: may change in any 5.x release.
         opti
             An asb.Opti environment.
 
@@ -213,6 +223,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.spanwise_resolution = spanwise_resolution
         self.spanwise_spacing_function = spanwise_spacing_function
         self.added_velocity = added_velocity
+        _check_section_model(section_model)
+        self.section_model = section_model
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
         self.n_crit = n_crit
@@ -494,6 +506,48 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 opti is not None
             ):  # Variables of the user's problem in the field: its equations go there
                 self.opti, self.opti_provided, self.solve = opti, True, False
+        # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
+        # the angle of attack at 3/4 of the chord. The same holds for `added_velocity`.
+        velocity_changes_along_half_chord = (
+            self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
+        )
+        if added_changes_along_half_chord is not None:
+            velocity_changes_along_half_chord = (
+                velocity_changes_along_half_chord + added_changes_along_half_chord
+            )
+        airfoil_stack = _AirfoilStack(airfoils, self.section_model, self._get_section_inputs())
+
+        def get_sections(velocities):
+            """Of the velocities at the control points: the angles of attack along the chord [degrees], the speeds in the
+            plane perpendicular to the lifting line [m/s], and the aerodynamics of the sections."""
+            V_normal = np.sum(
+                (velocities + velocity_changes_along_half_chord) * normal_directions, axis=1
+            )
+            V_aft = np.sum(velocities * -local_forward_direction, axis=1)
+            V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
+
+            alphas = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
+            machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
+            Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
+            aero = _get_swept_section_aerodynamics(
+                airfoil_stack,
+                alphas=alphas,
+                cos_sweeps=cos_sweeps,
+                Re=Res,
+                mach=machs,
+                control_surfaces=_stack_control_surfaces(control_surfaces),
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
+            )
+            return alphas, V_perpendicular, aero
+
+        if by_numbers and self.section_model is not None and find_in(self, np.library_of) is None:
+            # The arrays that the model holds, such as unknowns of an `Opti`, show only in its results: here at the
+            # sections' angles in the freestream. Its equations then go into that problem.
+            opti = find_in(_refuse_held_tensors(self, get_sections(freestream_velocities)[2]), _get_opti)
+            if opti is not None:
+                self.opti, self.opti_provided, self.solve = opti, True, False
 
         ##### Calculate Vortex Strengths
         if self.verbose:
@@ -531,37 +585,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         velocities = get_control_point_velocities(vortex_strengths)
 
         ### Find the flow at each section, in the plane perpendicular to the lifting line
-        # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
-        # the angle of attack at 3/4 of the chord. The same holds for `added_velocity`.
-        velocity_changes_along_half_chord = (
-            self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
-        )
-        if added_changes_along_half_chord is not None:
-            velocity_changes_along_half_chord = (
-                velocity_changes_along_half_chord + added_changes_along_half_chord
-            )
-        V_normal = np.sum(
-            (velocities + velocity_changes_along_half_chord) * normal_directions, axis=1
-        )
-        V_aft = np.sum(velocities * -local_forward_direction, axis=1)
-        V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
-
-        alphas = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
-        machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
-        Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
-
         try:
-            aero = _get_swept_section_aerodynamics(
-                _AirfoilStack(airfoils),
-                alphas=alphas,
-                cos_sweeps=cos_sweeps,
-                Re=Res,
-                mach=machs,
-                control_surfaces=_stack_control_surfaces(control_surfaces),
-                n_crit=self.n_crit,
-                xtr_upper=self.xtr_upper,
-                xtr_lower=self.xtr_lower,
-            )
+            alphas, V_perpendicular, aero = get_sections(velocities)
         except NoValueYet as error:
             method = _get_own_airfoil_method(error)
             if method is None:
@@ -951,14 +976,16 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         Get an initial guess for the vortex strengths.
 
         This is the solution of `LiftingLine`, with numbers: in an optimization problem, at its initial guess (so it
-        follows the guesses of the user's variables, and `opti.set_initial()` of the vortex strengths overrides it).
-        From there, the solver needs few steps, and also finds solutions near stall and on the steep parts of
-        NeuralFoil's lift curves at low Reynolds numbers. Otherwise, as while JAX traces the inputs, it is zero.
+        follows the guesses of the user's variables, also those in `section_model`, and `opti.set_initial()` of the
+        vortex strengths overrides it). From there, the solver needs few steps, and also finds solutions near stall and
+        on the steep parts of NeuralFoil's lift curves at low Reynolds numbers. Otherwise, as while JAX traces the
+        inputs, it is zero.
         """
         if self._initial_vortex_strengths is not None:
             return self._initial_vortex_strengths
         inputs = (self.airplane, self.op_point, self.n_crit, self.xtr_upper, self.xtr_lower)
         added_velocity = _get_numbers_of_field(self.added_velocity)
+        at_start = get_numbers  # Of what the `section_model` gives
         has_numbers = self.solve and not np.is_symbolic([self.areas, self.freestream_velocities])
         if self.opti_provided:  # Where the solver starts
             start = self.opti.initial()
@@ -969,6 +996,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             if self.added_velocity is not None:
                 field = self.added_velocity
                 added_velocity = lambda points: get_numbers(start(field(points)))  # noqa: E731
+            at_start = lambda aero: get_numbers(start(aero))  # noqa: E731
+        model = self.section_model
+        section_model = None if model is None else lambda airfoil, **inputs: at_start(model(airfoil, **inputs))
         if has_numbers:
             airplane, op_point, n_crit, xtr_upper, xtr_lower = get_numbers(inputs)
             lifting_line = LiftingLine(
@@ -983,7 +1013,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 vortex_core_radius=self.vortex_core_radius,
                 align_trailing_vortices_with_wind=self.align_trailing_vortices_with_wind,
                 added_velocity=added_velocity,
+                section_model=section_model,
             )
+            lifting_line._section_model_gives_numbers = True
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")
                 lifting_line.wing_aerodynamics()

@@ -5,6 +5,8 @@ from itertools import accumulate, pairwise
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as onp
+
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
@@ -395,6 +397,7 @@ class _SpanwiseLoads:
     vortex_centers: np.ndarray
     forces_geometry: np.ndarray
     moments_geometry: np.ndarray
+    chords: np.ndarray  # Of the strips, in the lifting lines, which take a `section_model`
 
     # Counts and indices, which fix the layout of the model
     _decides_the_model = (
@@ -412,6 +415,7 @@ class _SpanwiseLoads:
     n_crit = 9.0
     xtr_upper = 1.0
     xtr_lower = 1.0
+    section_model: Callable[..., dict] | None = None  # Instead of NeuralFoil, as in `AeroBuildup`
     _panels_per_strip = 1
     # The air's velocity in addition to the freestream, a function of points; also for analyses saved before AeroSandbox 5.0
     added_velocity: Callable[[np.ndarray], np.ndarray] | None = None
@@ -421,6 +425,17 @@ class _SpanwiseLoads:
         numbers = get_numbers(self)
         numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
         return numbers
+
+    def _get_section_inputs(self) -> dict[str, Any] | None:
+        """The inputs of the `section_model` with a value for each strip: the name of its wing, and its chord [m]. None
+        without a model."""
+        if self.section_model is None:
+            return None
+        names = [wing.name for wing in self.airplane.wings]
+        return {
+            "wing_name": onp.array([names[i] for (i, _), (start, stop) in self._strips.items() for _ in range(start, stop)]),
+            "chord": self.chords,
+        }
 
     def _start_lattice(self) -> None:
         """
@@ -1226,7 +1241,12 @@ class _SpanwiseLoads:
         cos_sweeps = np.reshape(cos_sweeps[strips.start : strips.stop], (1, -1))
         cos_sweeps = np.reshape(np.ones((n_cases, 1)) @ cos_sweeps, -1)
 
-        airfoil_stack = _AirfoilStack(airfoils[strips.start : strips.stop]).take(
+        inputs = self._get_section_inputs()
+        airfoil_stack = _AirfoilStack(
+            airfoils[strips.start : strips.stop],
+            self.section_model,
+            inputs and {key: value[strips.start : strips.stop] for key, value in inputs.items()},
+        ).take(
             np.tile(np.arange(n), n_cases)
         )
         stacked_control_surfaces = _stack_control_surfaces(
@@ -1346,7 +1366,7 @@ class _SpanwiseLoads:
 
         def get_CL_max_from_neuralfoil(Re, mach):
             sections = self._describe_sections()
-            if np.library_of([Re, mach, sections]) is None and not any(
+            if np.library_of([Re, mach, sections]) is None and self.section_model is None and not any(
                 _has_own_aerodynamics(af) for af in sections[0][strips.start : strips.stop]
             ):  # For numbers, from the lift with its derivatives along the angle
                 look_ups = {}

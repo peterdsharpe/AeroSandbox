@@ -51,6 +51,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import interpolation_matrix
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _check_section_model,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D._results import (
@@ -712,6 +713,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     xtr_upper = 1.0
     xtr_lower = 1.0
     added_velocity = None
+    section_model = None
 
     default_analysis_specific_options = {
         Fuselage: dict(
@@ -745,6 +747,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
+        section_model: Callable[..., dict] | None = None,
     ):
         """
         Initialize a new AeroBuildup analysis as an object.
@@ -819,6 +822,24 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             variables of an `Opti` and the tensors of PyTorch or JAX that the function contains; write it with the
             functions of `aerosandbox.numpy`, such as `np.add()` and `np.multiply()`, since arrays of NumPy and tensors
             don't mix in `+` and `*`. By default, there is none.
+        section_model : Callable[..., dict] | None
+            Your own aerodynamics of the wings' sections, in place of NeuralFoil's: a function
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)` that returns a dict with "CL", "CD" and "CM", the
+            coefficients of each section about the quarter chord of its airfoil [-], and optionally "CD_wave" (else 0) and
+            "analysis_confidence" (else 1): each a number or an array of shape (N,). It gets the sections of all wings and
+            operating points in one or a few calls, with any number N of sections in any order: the inputs are arrays of
+            shape (N,), and `airfoil` stands for the N airfoils, of which only `airfoil.get_aero_from_neuralfoil(**inputs)`
+            works, which evaluates NeuralFoil for all of them in one call, in which an airfoil with its own
+            `get_aero_from_neuralfoil()` still counts. `inputs` holds `control_surfaces`, a list of `ControlSurface`s whose
+            `deflection_deg` and `hinge_point` are arrays of shape (N,), which a function that doesn't pass them on to
+            NeuralFoil must apply itself; `wing_name`, an array of the names of the sections' wings, so that
+            `wing_name == "Wing"` is a mask; `chord`, an array of the sections' chords [m]; and `model_size`, `n_crit`,
+            `xtr_upper` and `xtr_lower` as given here, which may also be arrays of shape (N,) when passed on to
+            NeuralFoil. Later versions may give more inputs, so the function must take `**inputs`. Other
+            results are kept, but not used. Write it with the functions of `aerosandbox.numpy`, so that it takes numbers,
+            the variables of an `Opti` and tensors. See "Your own airfoil data" in the guide "Airfoil polars". By default,
+            the sections' airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
+            Experimental: may change in any 5.x release.
         """
         super().__init__()
 
@@ -827,6 +848,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.added_velocity = added_velocity
+        _check_section_model(section_model)
+        self.section_model = section_model
         self.model_size = model_size
         self.include_wave_drag = include_wave_drag
         self.n_crit = n_crit
@@ -1486,6 +1509,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             end_plate_factors=[None if fin is None else fin[0] for fin in fins],
             ends_outside=[None if fin is None else fin[2] for fin in fins],
             pair_force=pair_force,
+            section_model=self.section_model,
         )
         if len(strips.pair_states) > 1:
             # Each state's strips; the analysis keeps the pairs' own weights (for the fuselages, `_wings_on_fuselage`)

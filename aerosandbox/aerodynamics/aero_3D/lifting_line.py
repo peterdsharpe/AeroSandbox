@@ -13,6 +13,8 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _check_section_model,
+    _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
@@ -149,6 +151,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     # The moment reference point, if given; see `__init__()`
     xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
 
+    # Whether the `section_model` is known to hold no arrays, as in the guess of `NonlinearLiftingLine`
+    _section_model_gives_numbers = False
+
     def __init__(
         self,
         airplane: Airplane,
@@ -168,6 +173,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
+        section_model: Callable[..., dict] | None = None,
     ):
         """
         Initialize and conduct a LiftingLine analysis.
@@ -236,6 +242,13 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             or JAX that the function contains; write it with the functions of `aerosandbox.numpy`, such as
             `np.add()` and `np.multiply()`, since arrays of NumPy and tensors don't mix in `+` and `*`. By default,
             there is none.
+        section_model : Callable[..., dict] | None
+            Your own aerodynamics of the sections, in place of NeuralFoil's: a function
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`. It can hold variables of an
+            `Opti`, but no tensors of PyTorch or JAX: hold NumPy arrays instead, or give the tensors in the airplane or
+            the operating point. By default, the sections' airfoils give their aerodynamics by
+            `get_aero_from_neuralfoil()`.
+            Experimental: may change in any 5.x release.
         """
         super().__init__()
 
@@ -248,6 +261,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.spanwise_resolution = spanwise_resolution
         self.spanwise_spacing_function = spanwise_spacing_function
         self.added_velocity = added_velocity
+        _check_section_model(section_model)
+        self.section_model = section_model
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
         self.n_crit = n_crit
@@ -634,7 +649,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             1,
         )
 
-        airfoil_stack = _AirfoilStack(airfoils)
+        airfoil_stack = _AirfoilStack(airfoils, self.section_model, self._get_section_inputs())
         stacked_control_surfaces = _stack_control_surfaces(control_surfaces)
         section_cos_sweeps = cos_sweeps
         n_points = len(op_point)
@@ -792,6 +807,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         # The airfoils can contain variables or tensors, too
         is_symbolic = bool(find_in(self, lambda x: np.is_symbolic(x) or None))
         has_tensors = not is_symbolic and find_in(self, np.library_of) is not None
+        if self.section_model is not None and not (is_symbolic or has_tensors or self._section_model_gives_numbers):
+            # The arrays that the model holds, such as unknowns of an `Opti`, show only in its results: here at the
+            # sections' angles in the freestream
+            held = _refuse_held_tensors(self, get_section_aerodynamics(get_alphas(0 * V_normal)[0]))
+            is_symbolic = np.is_symbolic(held)
+            has_tensors = not is_symbolic and np.library_of(held) is not None
         if has_tensors:  # Take the steps with numbers
             numbers = self._get_numbers()
             numbers.verbose = False
