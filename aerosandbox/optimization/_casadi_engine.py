@@ -1533,7 +1533,7 @@ _CPUINFO = Path("/proc/cpuinfo")
 
 
 def _can_load_smf(library: str) -> bool:
-    """The manylinux2014 x86-64 wheel of smf-solver 0.3.7 can raise SIGILL on loading or on first use.
+    """The manylinux2014 x86-64 wheel of smf-solver 0.3.8 can raise SIGILL on loading or on first use.
     This kills Python, so the trial solve below can't check this. The newer wheel dispatches at run time.
     """
     if sys.platform != "linux" or os.uname().machine != "x86_64":

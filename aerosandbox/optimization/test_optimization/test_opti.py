@@ -1333,7 +1333,7 @@ def test_smf_on_an_older_processor(monkeypatch, tmp_path):
 
     cpuinfo = tmp_path / "cpuinfo"
     monkeypatch.setattr(_casadi_engine, "_CPUINFO", cpuinfo)
-    wheel = tmp_path / "smf_solver-0.3.7.dist-info" / "WHEEL"
+    wheel = tmp_path / "smf_solver-0.3.8.dist-info" / "WHEEL"
     wheel.parent.mkdir()
     dist = importlib.metadata.Distribution.at(wheel.parent)
     monkeypatch.setattr(importlib.metadata, "distribution", lambda name: dist)
