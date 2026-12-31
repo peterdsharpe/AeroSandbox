@@ -78,7 +78,7 @@ class Material(AeroSandboxObject):
     density: float
     axial_strength: float
     shear_strength: float
-    transverse_modulus: float | None = _Default(lambda self: self.elastic_modulus)  # ty: ignore[invalid-assignment]
+    transverse_modulus: _Default[float] = _Default(lambda self: self.elastic_modulus)  # Given, or None: the elastic modulus
     poissons_ratio: float = 0.3
 
     @property

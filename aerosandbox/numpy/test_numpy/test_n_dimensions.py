@@ -1,5 +1,7 @@
 """Unknowns with any number of dimensions behave as NumPy's arrays: values, shapes, and first derivatives."""
 
+from typing import Any, Sequence
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -252,6 +254,7 @@ def test_zeros_among_unknowns_give_the_numbers_of_numpy(name):
     a, b = from_casadi(x, onp.array([2.0, -3.0]))
     arrays = [np.array([a, 0, b, 0, 0, 1, 0]), np.array([b, 0, 0, a, 0, 0, 1])]
     zeros, special = arrays[0][[1, 3, 4]], SPECIAL[[0, 4, 6]]  # Known to be zero; 0, inf, NaN
+    cases: list[Sequence[Any]]
     if name == "where":
         cases = [(SPECIAL > 0, arrays[0], SPECIAL), (arrays[1] > 0, arrays[0], b), (special > 0, zeros, special),
                  (arrays[1] > 0, arrays[0], 0.0), (arrays[1] > 0, 0.0, arrays[0])]  # fmt: skip

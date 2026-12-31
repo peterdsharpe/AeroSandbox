@@ -1,3 +1,4 @@
+import functools
 import itertools
 import warnings
 
@@ -150,9 +151,12 @@ def random_point_masses(rng, kind: str) -> asb.MassProperties:
     points = rng.normal(size=3) * 5 + rng.normal(size=(6, dimensions)) @ rng.normal(
         size=(dimensions, 3)
     )
-    return sum(
-        asb.MassProperties(mass=mass, x_cg=x, y_cg=y, z_cg=z)
-        for mass, (x, y, z) in zip(rng.uniform(0.1, 2, size=6), points)
+    return functools.reduce(
+        lambda a, b: a + b,
+        (
+            asb.MassProperties(mass=mass, x_cg=x, y_cg=y, z_cg=z)
+            for mass, (x, y, z) in zip(rng.uniform(0.1, 2, size=6), points)
+        ),
     )
 
 
@@ -170,7 +174,7 @@ def test_real_bodies_are_physically_possible(kind):
 
         point_masses = mp.generate_possible_set_of_point_masses()
         assert all(pm.is_point_mass() for pm in point_masses)
-        assert mp.allclose(sum(point_masses), rtol=1e-6, atol=1e-6)
+        assert mp.allclose(functools.reduce(lambda a, b: a + b, point_masses), rtol=1e-6, atol=1e-6)
 
 
 def test_rods_along_the_axes_are_physically_possible():

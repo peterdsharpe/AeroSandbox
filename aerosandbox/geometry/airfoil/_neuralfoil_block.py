@@ -234,19 +234,19 @@ class _Sweep:
         return H
 
     def _hessian(self, g: np.ndarray) -> np.ndarray:
-        sensitivities = [0.0] * (len(self.steps) - 1) + [g]
-        H = 0.0
+        sensitivities: list[np.ndarray | float] = [0.0] * (len(self.steps) - 1) + [g]
+        H: np.ndarray | float = 0.0
         for pull_back, curvatures in reversed(self.steps):
-            g = sensitivities.pop()
-            for i, g_i in pull_back(self, g):
+            g_step = sensitivities.pop()
+            for i, g_i in pull_back(self, g_step):
                 sensitivities[i] = sensitivities[i] + g_i
             for c, dx, dy in curvatures:
-                w = self._times(g, c)
+                w = self._times(g_step, c)
                 if self.zero_rule:
                     is_used = (w != 0)[:, None]  # A zero times anything is 0
                     dx, dy = np.where(is_used, dx, 0.0), np.where(is_used, dy, 0.0)
                 H = H + _outer_products(w[:, None] * dx, dy)
-        return H
+        return np.asarray(H)  # An array, since NeuralFoil has curvatures
 
 
 class _Value(NamedTuple):
@@ -576,13 +576,26 @@ def _combinations(a: int) -> SimpleNamespace:
     return c
 
 
-class _Jet(_Sweep):
+class _Jet:
     """
     The computation of `_Sweep`, but with all derivatives up to the third order along the active inputs, which CasADi needs
     for problems that constrain a derivative, such as a stability derivative. Each variable carries them, see `_JetVariable`.
     """
 
     has_third_derivatives = True
+    # The steps that `_Sweep` makes of the others
+    exp, square, squareplus, log_sum_exp = _Sweep.exp, _Sweep.square, _Sweep.squareplus, _Sweep.log_sum_exp
+
+    def __init__(self, zero_rule=False):
+        self.zero_rule = zero_rule  # As in `_Sweep`
+
+    def _times(self, a, b):
+        return _times(a, b) if self.zero_rule else a * b
+
+    def _multiply(self, x: np.ndarray, W: np.ndarray) -> np.ndarray:
+        if self.zero_rule and not np.isfinite(x).all():
+            return _multiply_nonfinite(x, W)
+        return _multiply(x, W)
 
     def _left_multiply(self, M: np.ndarray, x: np.ndarray) -> np.ndarray:
         """M @ x, see `_Sweep._multiply()`."""

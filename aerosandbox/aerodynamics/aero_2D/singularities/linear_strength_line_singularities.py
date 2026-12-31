@@ -1,15 +1,15 @@
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import ArrayLike, Vectorizable
 
 
 def _calculate_induced_velocity_line_singularity_panel_coordinates(
     xp_field: Vectorizable,
     yp_field: Vectorizable,
-    gamma_start: float = 0.0,
-    gamma_end: float = 0.0,
-    sigma_start: float = 0.0,
-    sigma_end: float = 0.0,
-    xp_panel_end: float = 1.0,
+    gamma_start: Vectorizable = 0.0,
+    gamma_end: Vectorizable = 0.0,
+    sigma_start: Vectorizable = 0.0,
+    sigma_end: Vectorizable = 0.0,
+    xp_panel_end: Vectorizable = 1.0,
 ) -> tuple[Vectorizable, Vectorizable]:
     """
     Calculate the induced velocity at a point (xp_field, yp_field) in a 2D potential flowfield.
@@ -39,15 +39,15 @@ def _calculate_induced_velocity_line_singularity_panel_coordinates(
         x-coordinate(s) of the field point(s), in panel coordinates.
     yp_field : Vectorizable
         y-coordinate(s) of the field point(s), in panel coordinates.
-    gamma_start : float
+    gamma_start : Vectorizable
         Vortex strength per unit length at the panel start point (0, 0).
-    gamma_end : float
+    gamma_end : Vectorizable
         Vortex strength per unit length at the panel end point (xp_panel_end, 0).
-    sigma_start : float
+    sigma_start : Vectorizable
         Source strength per unit length at the panel start point (0, 0).
-    sigma_end : float
+    sigma_end : Vectorizable
         Source strength per unit length at the panel end point (xp_panel_end, 0).
-    xp_panel_end : float
+    xp_panel_end : Vectorizable
         x-coordinate of the panel end point, in panel coordinates.
 
     Returns
@@ -190,14 +190,14 @@ def _calculate_induced_velocity_line_singularity_panel_coordinates(
 def _calculate_induced_velocity_line_singularity(
     x_field: Vectorizable,
     y_field: Vectorizable,
-    x_panel_start: float,
-    y_panel_start: float,
-    x_panel_end: float,
-    y_panel_end: float,
-    gamma_start: float = 0.0,
-    gamma_end: float = 0.0,
-    sigma_start: float = 0.0,
-    sigma_end: float = 0.0,
+    x_panel_start: Vectorizable,
+    y_panel_start: Vectorizable,
+    x_panel_end: Vectorizable,
+    y_panel_end: Vectorizable,
+    gamma_start: Vectorizable = 0.0,
+    gamma_end: Vectorizable = 0.0,
+    sigma_start: Vectorizable = 0.0,
+    sigma_end: Vectorizable = 0.0,
 ) -> tuple[Vectorizable, Vectorizable]:
     """
     Calculate the induced velocity at a point (x_field, y_field) in a 2D potential flowfield.
@@ -221,21 +221,21 @@ def _calculate_induced_velocity_line_singularity(
         x-coordinate(s) of the field point(s).
     y_field : Vectorizable
         y-coordinate(s) of the field point(s).
-    x_panel_start : float
+    x_panel_start : Vectorizable
         x-coordinate of the panel start point.
-    y_panel_start : float
+    y_panel_start : Vectorizable
         y-coordinate of the panel start point.
-    x_panel_end : float
+    x_panel_end : Vectorizable
         x-coordinate of the panel end point.
-    y_panel_end : float
+    y_panel_end : Vectorizable
         y-coordinate of the panel end point.
-    gamma_start : float
+    gamma_start : Vectorizable
         Vortex strength per unit length at the panel start point.
-    gamma_end : float
+    gamma_end : Vectorizable
         Vortex strength per unit length at the panel end point.
-    sigma_start : float
+    sigma_start : Vectorizable
         Source strength per unit length at the panel start point.
-    sigma_end : float
+    sigma_end : Vectorizable
         Source strength per unit length at the panel end point.
 
     Returns
@@ -289,10 +289,10 @@ def _calculate_induced_velocity_line_singularity(
 def calculate_induced_velocity_line_singularities(
     x_field: Vectorizable,
     y_field: Vectorizable,
-    x_panels: np.ndarray,
-    y_panels: np.ndarray,
-    gamma: np.ndarray,
-    sigma: np.ndarray,
+    x_panels: ArrayLike,
+    y_panels: ArrayLike,
+    gamma: ArrayLike,
+    sigma: ArrayLike,
 ) -> tuple[Vectorizable, Vectorizable]:
     """
     Calculate the induced velocity at a point (x_field, y_field) in a 2D potential flowfield.
@@ -318,13 +318,13 @@ def calculate_induced_velocity_line_singularities(
         x-coordinate(s) of the field point(s).
     y_field : Vectorizable
         y-coordinate(s) of the field point(s).
-    x_panels : np.ndarray
+    x_panels : ArrayLike
         x-coordinates of the nodes that the line singularity passes through.
-    y_panels : np.ndarray
+    y_panels : ArrayLike
         y-coordinates of the nodes that the line singularity passes through.
-    gamma : np.ndarray
+    gamma : ArrayLike
         Vortex strength per unit length at each node.
-    sigma : np.ndarray
+    sigma : ArrayLike
         Source strength per unit length at each node.
 
     Returns

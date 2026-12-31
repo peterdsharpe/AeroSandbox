@@ -403,7 +403,7 @@ def test_parts_by_kind_are_read_only_copies():
         wings = airplane.wings
         assert type(wings) is not list and isinstance(wings, tuple)
         with pytest.raises(TypeError, match="airplane.parts"):
-            wings.append(wings[0])
+            wings.append(wings[0])  # ty: ignore[missing-union-attribute]  # On purpose
         with pytest.raises(TypeError, match="airplane.parts"):
             wings[0].xsecs.append(wings[0].xsecs[0])
         with pytest.raises(TypeError, match="airplane.parts"):
@@ -919,7 +919,9 @@ def test_rolled_bodies_in_openvsp_files_and_wireframes(tmp_path):
     tree = ET.parse(tmp_path / "rolled.vsp3")
     for xform in tree.getroot().iter("XForm"):
         for tag in ("X_Rotation", "X_Rel_Rotation"):
-            xform.find(tag).set("Value", "90.0")
+            element = xform.find(tag)
+            assert element is not None
+            element.set("Value", "90.0")
     tree.write(tmp_path / "rolled_in_file.vsp3")
     back = asb.Airplane.from_OpenVSP(tmp_path / "rolled_in_file.vsp3").fuselages[0]
     points, _ = back.mesh_body()

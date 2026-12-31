@@ -90,7 +90,7 @@ jobs:
           uv run --python ${{ matrix.python-version }} $LOWEST --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}
 
   types:
-    # Fails on any diagnostic of ty that is not in ty-baseline.json, so that changes only remove them. See CONTRIBUTING.md
+    # Fails on any diagnostic of ty. See CONTRIBUTING.md
     name: Types (ty)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -100,7 +100,7 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - name: Install the locked dependencies, all extras, and PyTorch and JAX, as ty-baseline.json was made with them
+      - name: Install the locked dependencies, all extras, and PyTorch and JAX, which some types depend on
         env:
           UV_TORCH_BACKEND: cpu
         run: |

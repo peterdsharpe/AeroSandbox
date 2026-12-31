@@ -8,6 +8,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Scalar
 from aerosandbox.geometry import (
     Airfoil,
     Airplane,
@@ -20,7 +21,7 @@ from aerosandbox.geometry import (
 from aerosandbox.tools._inspect_tools import codegen
 
 
-def make_wing(half_span: float, chord: float, **kwargs) -> Wing:
+def make_wing(half_span: float, chord: Scalar, **kwargs) -> Wing:
     """Creates a rectangular wing."""
     return Wing(
         xsecs=[
@@ -97,7 +98,8 @@ def test_reference_values_follow_the_main_wing(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         airplane = Airplane(wings=[tail, wing], main_wing="Wing", c_ref=3)
-        assert Airplane(wings=np.array([wing, tail])).s_ref == pytest.approx(10)
+        # A NumPy array of wings, which 4.x took
+        assert Airplane(wings=np.array([wing, tail])).s_ref == pytest.approx(10)  # ty: ignore[invalid-argument-type]  # On purpose
         assert {"s_ref", "c_ref", "b_ref"} < set(dir(Airplane(wings=[wing])))
         Airplane(wings=[tail, wing], s_ref=1, c_ref=1, b_ref=1)
         Airplane(wings=[wing, wing.translate([1, 0, 0])])
@@ -109,11 +111,9 @@ def test_reference_values_follow_the_main_wing(tmp_path):
     airplane.save(tmp_path / "airplane.asb", verbose=False)
     code, _ = codegen(airplane)
     assert "c_ref=3" in code and "s_ref" not in code
-    for copy in (
-        airplane,
-        airplane.copy(),
-        asb.load(tmp_path / "airplane.asb", verbose=False),
-    ):
+    loaded = asb.load(tmp_path / "airplane.asb", verbose=False)
+    assert isinstance(loaded, Airplane)
+    for copy in (airplane, airplane.copy(), loaded):
         for xsec in copy.parts[1].xsecs:  # The second wing
             xsec.chord = 2
         assert [copy.s_ref, copy.c_ref, copy.b_ref] == pytest.approx([20, 3, 10])
@@ -605,12 +605,9 @@ def test_draw_shows_control_surface_deflections():
 
     def get_lowest_points(airplane: Airplane) -> list[float]:
         return [
-            draw(show=False, set_equal=False, **kwargs).get_zlim()[0]
-            for draw, kwargs in [
-                (airplane.draw, dict(backend="matplotlib")),
-                (airplane.draw, dict(backend="matplotlib", thin_wings=True)),
-                (airplane.draw_wireframe, dict()),
-            ]
+            airplane.draw(backend="matplotlib", show=False, set_equal=False).get_zlim()[0],
+            airplane.draw(backend="matplotlib", thin_wings=True, show=False, set_equal=False).get_zlim()[0],
+            airplane.draw_wireframe(show=False, set_equal=False).get_zlim()[0],
         ]
 
     assert min(get_lowest_points(airplane)) > -0.065  # Half the airfoil thickness

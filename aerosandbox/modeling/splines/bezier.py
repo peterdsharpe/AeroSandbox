@@ -4,12 +4,12 @@ from aerosandbox.numpy.typing import Vectorizable
 
 def quadratic_bezier_patch_from_tangents(
     t: Vectorizable,
-    x_a: float,
-    x_b: float,
-    y_a: float,
-    y_b: float,
-    dydx_a: float,
-    dydx_b: float,
+    x_a: Vectorizable,
+    x_b: Vectorizable,
+    y_a: Vectorizable,
+    y_b: Vectorizable,
+    dydx_a: Vectorizable,
+    dydx_b: Vectorizable,
 ) -> tuple[Vectorizable, Vectorizable]:
     """
     Compute sampled points in 2D space from a quadratic Bezier spline defined by endpoints and
@@ -32,17 +32,17 @@ def quadratic_bezier_patch_from_tangents(
     t : Vectorizable
         The nondimensional parameter values at which to sample the curve, typically in the
         range [0, 1]. (t=0 gives the first endpoint; t=1 gives the second endpoint.)
-    x_a : float
+    x_a : Vectorizable
         The x-coordinate of the first endpoint.
-    x_b : float
+    x_b : Vectorizable
         The x-coordinate of the second endpoint.
-    y_a : float
+    y_a : Vectorizable
         The y-coordinate of the first endpoint.
-    y_b : float
+    y_b : Vectorizable
         The y-coordinate of the second endpoint.
-    dydx_a : float
+    dydx_a : Vectorizable
         The derivative of y with respect to x at the first endpoint.
-    dydx_b : float
+    dydx_b : Vectorizable
         The derivative of y with respect to x at the second endpoint.
 
     Returns

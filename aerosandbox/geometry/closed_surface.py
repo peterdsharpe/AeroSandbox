@@ -229,7 +229,7 @@ class ClosedSurface:
         others = np.sum(self._weights[:, :, None] * x[self._triangles], axis=1)
         return np.concatenate([x[self._corner_sources], pierced, others])[self._order]
 
-    def area(self) -> np.ndarray:
+    def area(self) -> Array:
         """Return the area of the surface, i.e., the wetted area of the airplane [m^2]. Exact for the triangles."""
         return (
             np.sum(
@@ -238,7 +238,7 @@ class ClosedSurface:
             / 2
         )
 
-    def volume(self) -> np.ndarray:
+    def volume(self) -> Array:
         """Return the volume inside the surface [m^3]. Exact for the triangles."""
         corners = self.points[self.faces[:, 0]]
         return np.sum(corners * _get_normals(self.points, self.faces)) / 6

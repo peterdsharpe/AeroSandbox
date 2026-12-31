@@ -32,6 +32,7 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Physics",
     "Programming Language :: Python :: 3",
+    "Typing :: Typed",
 ]
 
 # The oldest versions that pass the tests; `test-newest-dependencies.yml` runs them with these, too
@@ -142,10 +143,6 @@ addopts = "-n auto --dist worksteal"  # In parallel, on all cores. See `aerosand
 "**/__init__.py" = ["F401"]
 # Allow imports not at top in studies (may need setup before imports)
 "studies/**/*.py" = ["E402"]
-
-[tool.ty]
-# The diagnostics that are left, which no change may add to. See CONTRIBUTING.md
-baseline = "ty-baseline.json"
 
 [tool.ty.src]
 include = ["aerosandbox"]  # With its tests, and the examples of its skill in .agents/

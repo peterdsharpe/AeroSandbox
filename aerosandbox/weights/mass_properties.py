@@ -1,7 +1,7 @@
 import aerosandbox.numpy as np
 from aerosandbox.common import AeroSandboxObject, _user_stacklevel
 from pathlib import Path
-from typing import Any, Mapping, TYPE_CHECKING
+from typing import Any, Iterator, Mapping, TYPE_CHECKING
 from aerosandbox.tools.string_formatting import trim_string
 from aerosandbox.numpy.typing import Array, Vectorizable
 
@@ -41,6 +41,17 @@ class MassProperties(AeroSandboxObject):
 
     See also: https://en.wikipedia.org/wiki/Moment_of_inertia#Inertia_tensor
     """
+
+    mass: Vectorizable
+    x_cg: Vectorizable
+    y_cg: Vectorizable
+    z_cg: Vectorizable
+    Ixx: Vectorizable
+    Iyy: Vectorizable
+    Izz: Vectorizable
+    Ixy: Vectorizable
+    Iyz: Vectorizable
+    Ixz: Vectorizable
 
     def __init__(
         self,
@@ -196,7 +207,11 @@ class MassProperties(AeroSandboxObject):
             **{k: get_item_of_attribute(v) for k, v in inputs.items()}
         )
 
-    def __len__(self):
+    def __iter__(self) -> Iterator["MassProperties"]:
+        """Each of the items, as `self[i]` gives them."""
+        return (self[i] for i in range(len(self)))
+
+    def __len__(self) -> int:
         length = 1
         for v in [
             self.mass,
@@ -279,16 +294,19 @@ class MassProperties(AeroSandboxObject):
             Ixz=total_inertia_tensor_elements[5],
         )
 
-    def __radd__(self, other: "MassProperties") -> "MassProperties":
+    def __radd__(self, other: "MassProperties | int") -> "MassProperties":
         """
-        Allow sum() to work with MassProperties objects.
+        Allow sum() to work with MassProperties objects, which starts from 0.
 
         Basically, makes addition commutative.
         """
+        if isinstance(other, MassProperties):
+            return self.__add__(other)
         if other == 0:
             return self
-        else:
-            return self.__add__(other)
+        raise TypeError(
+            "MassProperties objects can only be added to other MassProperties objects."
+        )
 
     def __sub__(self, other: "MassProperties") -> "MassProperties":
         """

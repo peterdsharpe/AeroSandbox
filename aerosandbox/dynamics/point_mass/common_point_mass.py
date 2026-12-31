@@ -75,7 +75,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
     def get_new_instance_with_state(
         self,
-        new_state: dict[str, float | np.ndarray] | Sequence | np.ndarray | None = None,
+        new_state: dict[str, Vectorizable] | Sequence | np.ndarray | None = None,
     ):
         """
         Create a new instance of this same Dynamics class from the given state.
@@ -85,7 +85,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Parameters
         ----------
-        new_state : dict[str, float | np.ndarray] | Sequence | np.ndarray | None
+        new_state : dict[str, Vectorizable] | Sequence | np.ndarray | None
             The new state to be used for the new instance. Ideally, this is represented as a Dict
             in identical format to the `state` of a Dynamics instance.
 
@@ -112,7 +112,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
     def _set_state(
         self,
-        new_state: dict[str, float | np.ndarray] | Sequence | np.ndarray | None = None,
+        new_state: dict[str, Vectorizable] | Sequence | np.ndarray | None = None,
     ):
         """
         Force-overwrite all state variables with a new set (either partial or complete) of them.
@@ -128,7 +128,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Parameters
         ----------
-        new_state : dict[str, float | np.ndarray] | Sequence | np.ndarray | None
+        new_state : dict[str, Vectorizable] | Sequence | np.ndarray | None
             The new state variables: either a dict-like mapping state variable names to values
             (partial or complete), or an iterable with the same number of entries as the state
             vector of the system.

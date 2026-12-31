@@ -251,4 +251,5 @@ def test_draw_streamlines():
     a.draw_streamlines(res=15, show=False)
     ax = plt.gcf().axes[0]
     relative_speeds = ax.collections[0].get_array()
+    assert relative_speeds is not None
     assert 0.2 < np.min(relative_speeds) < 1 < np.max(relative_speeds) < 2

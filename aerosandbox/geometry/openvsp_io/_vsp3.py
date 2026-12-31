@@ -352,7 +352,7 @@ def _read_wing(geom: dict, sections: list, note: Callable) -> tuple[np.ndarray, 
         x_twist = np.array([section["Twist_Location"], 0, 0])
         shift = np.array([curve.get("DeltaX", 0), 0, curve.get("DeltaY", 0)]) - x_twist
         corners = np.array([[0, 0, 0], [1, 0, 0], [0, 0, 0.1]]) * curve.get("Scale", 1)
-        points.append(xyz_le + chord * (x_twist + rotation.apply(corners + shift)))
+        points.append(xyz_le + chord * (x_twist + rotation.apply(corners + shift)))  # ty: ignore[missing-union-attribute]  # SciPy's stub gives `Rotation * Rotation` the NotImplemented of other types
         airfoils.append(_read_airfoil(xml, curve, kind, note))
     return np.array(points), airfoils
 

@@ -808,7 +808,7 @@ class Wing(AeroSandboxObject):
         return self.area() / self.span()
 
     @on_curve
-    def mean_aerodynamic_chord(self) -> float:
+    def mean_aerodynamic_chord(self) -> Scalar:
         """
         Compute the length of the mean aerodynamic chord of the wing.
 
@@ -1014,7 +1014,7 @@ class Wing(AeroSandboxObject):
         return sum(tip / root for root, tip in halves) / len(halves)
 
     @on_curve
-    def volume(self, _sectional: bool = False) -> float | np.ndarray:
+    def volume(self, _sectional: bool = False) -> Vectorizable:
         """
         Compute the volume of the Wing.
 
@@ -1967,15 +1967,13 @@ class Wing(AeroSandboxObject):
                         index_of(i, j),  # Front-right
                     )
 
-        faces = np.array(faces)
-
-        return points, faces
+        return points, np.array(faces)
 
     @on_pieces
     def mesh_line(
         self,
-        x_nondim: float | Sequence[float] = 0.25,
-        z_nondim: float | Sequence[float] = 0,
+        x_nondim: ArrayLike = 0.25,
+        z_nondim: ArrayLike = 0,
         add_camber: bool = True,
     ) -> list[np.ndarray]:
         """
@@ -1983,11 +1981,11 @@ class Wing(AeroSandboxObject):
 
         Parameters
         ----------
-        x_nondim : float | Sequence[float]
+        x_nondim : ArrayLike
             The nondimensional (chord-normalized) x-coordinate that the line should go through.
             Can either be a single value used at all cross-sections, or can be an iterable of
             values to be used at the respective cross-sections.
-        z_nondim : float | Sequence[float]
+        z_nondim : ArrayLike
             The nondimensional (chord-normalized) y-coordinate that the line should go through.
             Here, y-coordinate means the "vertical" component (think standard 2D airfoil axes).
             Can either be a single value used at all cross-sections, or can be an iterable of

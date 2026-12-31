@@ -100,14 +100,14 @@ class OperatingPoint(AeroSandboxObject):
 
     def get_new_instance_with_state(
         self,
-        new_state: dict[str, float | np.ndarray] | Sequence | np.ndarray | None = None,
+        new_state: dict[str, Vectorizable] | Sequence | np.ndarray | None = None,
     ):
         """
         Create a new instance of the OperatingPoint class from the given state.
 
         Parameters
         ----------
-        new_state : dict[str, float | np.ndarray] | Sequence | np.ndarray | None
+        new_state : dict[str, Vectorizable] | Sequence | np.ndarray | None
             The new state to be used for the new instance. Ideally, this is represented as a
             Dict in identical format to the `state` of a OperatingPoint instance.
 
@@ -134,7 +134,7 @@ class OperatingPoint(AeroSandboxObject):
 
     def _set_state(
         self,
-        new_state: dict[str, float | np.ndarray] | Sequence | np.ndarray | None = None,
+        new_state: dict[str, Vectorizable] | Sequence | np.ndarray | None = None,
     ):
         """
         Force-overwrite all state variables with a new set (partial or complete) of state variables.

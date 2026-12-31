@@ -1,5 +1,5 @@
-from aerosandbox.aerodynamics.aero_3D.vortex_lattice_method import VortexLatticeMethod
-from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
-from aerosandbox.aerodynamics.aero_3D.nonlinear_lifting_line import NonlinearLiftingLine
-from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
-from aerosandbox.aerodynamics.aero_3D.avl import AVL
+from aerosandbox.aerodynamics.aero_3D.vortex_lattice_method import VortexLatticeMethod as VortexLatticeMethod
+from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine as LiftingLine
+from aerosandbox.aerodynamics.aero_3D.nonlinear_lifting_line import NonlinearLiftingLine as NonlinearLiftingLine
+from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup as AeroBuildup
+from aerosandbox.aerodynamics.aero_3D.avl import AVL as AVL

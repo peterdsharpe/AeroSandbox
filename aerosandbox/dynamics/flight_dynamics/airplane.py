@@ -16,7 +16,7 @@ def _linearized_dynamics(
     airplane: Airplane,
     op_point: OperatingPoint,
     mass_props: MassProperties,
-    aero: dict[str, float],
+    aero: dict[str, Vectorizable],
     g: float,
 ) -> tuple[list[list[Vectorizable]], list[list[Vectorizable]]]:
     """
@@ -121,7 +121,7 @@ def get_linearized_dynamics(
     airplane: Airplane,
     op_point: OperatingPoint,
     mass_props: MassProperties,
-    aero: dict[str, float],
+    aero: dict[str, Vectorizable],
     g: float = 9.81,
 ) -> dict[str, np.ndarray]:
     """
@@ -149,7 +149,7 @@ def get_linearized_dynamics(
     mass_props : MassProperties
         The aircraft's mass properties, in geometry axes. Its `mass`, `Ixx`, `Iyy`, `Izz`, and
         `Ixz` are used. (Note the sign convention for `Ixz` in the `MassProperties` docstring.)
-    aero : dict[str, float]
+    aero : dict[str, Vectorizable]
         A dictionary of the aircraft's nondimensional aerodynamic coefficients and stability
         derivatives at trim, about the center of gravity.
 
@@ -237,7 +237,7 @@ def get_characteristic_polynomials(
     airplane: Airplane,
     op_point: OperatingPoint,
     mass_props: MassProperties,
-    aero: dict[str, float],
+    aero: dict[str, Vectorizable],
     g: float = 9.81,
 ) -> dict[str, np.ndarray]:
     """
@@ -634,9 +634,9 @@ def get_modes(
     airplane: Airplane,
     op_point: OperatingPoint,
     mass_props: MassProperties,
-    aero: dict[str, float],
+    aero: dict[str, Vectorizable],
     g: float = 9.81,
-) -> dict[str, dict[str, float | np.ndarray]]:
+) -> dict[str, dict[str, Vectorizable]]:
     """
     Compute the standard rigid-body dynamic modes of an aircraft in steady, level flight.
 
@@ -654,7 +654,7 @@ def get_modes(
     mass_props : MassProperties
         The aircraft's mass properties, in geometry axes. Its `mass`, `Ixx`, `Iyy`, `Izz`, and
         `Ixz` are used.
-    aero : dict[str, float]
+    aero : dict[str, Vectorizable]
         A dictionary of the aircraft's nondimensional aerodynamic coefficients and stability
         derivatives at trim, about the center of gravity. A dictionary in this format is
         returned by, e.g., `asb.AeroBuildup(...).run_with_stability_derivatives()`.
@@ -668,7 +668,7 @@ def get_modes(
 
     Returns
     -------
-    dict[str, dict[str, float | np.ndarray]]
+    dict[str, dict[str, Vectorizable]]
         A nested dictionary. The top-level keys are the mode names:
         "phugoid", "short_period", "roll_subsidence", "dutch_roll", and "spiral".
 
