@@ -141,7 +141,7 @@ airplane.parts[0].xsecs[1].chord = 2  # The first wing
 vlm.run()  # Version 4: with the new chord. Version 5: with the old one
 ```
 
-For the same reason, `airplane.wings`, `.fuselages`, and `.propulsors` are now the parts placed in airplane axes: a tuple of read-only copies, also for an airplane without frames ([Parts and frames](parts-and-frames.qmd)). A change to one raises an error ([the list](#sec-v5-errors)). Change the part as given instead, in `airplane.parts` (wings first, then fuselages, then propulsors) or by your own name for it.
+For the same reason, `airplane.wings`, `.fuselages`, and `.propulsors` are now the parts placed in airplane axes: a tuple of read-only copies, also for an airplane without frames ([Parts and frames](parts-and-frames.qmd)). A change to one raises an error ([the list](#sec-v5-errors)). Change the part as given instead, in `airplane.parts` (wings first, then fuselages, then propulsors) or by your own name for it. A copy is not the part that you gave, so `wing in airplane.wings`, `airplane.wings[0] is wing`, and `airplane.wings == [wing, tail]` are now `False`, without an error; `wing in airplane.parts` is `True`.
 
 **The reference area, chord, and span follow the wing.** They turn forces into coefficients, such as `CL`. In version 4, `asb.Airplane` computed them once, so they did not change if you changed the wing later. The forces stay the same. If you give `s_ref`, `c_ref`, and `b_ref` yourself, nothing changes.
 
@@ -178,12 +178,18 @@ CL = aero["CL"][:, i]  # Version 4: the stations of operating point i. Version 5
 CL = aero["CL"][i]  # The stations of operating point i in version 5
 ```
 
-Four changes are less common:
+Ten changes are less common:
 
 - **`isinstance(x, casadi.MX)` is false for variables.** They were matrices of CasADi. Code that picks out what has a variable in it this way, as in `[r == 0 for r in residuals if isinstance(r, cas.MX)]`, now finds nothing. Write `np.is_symbolic(r)` (in version 4, `np.is_casadi_type(r)`). CasADi's own functions, such as `casadi.vertcat(x, y)`, still take variables.
 - **The order of `opti.x` and `opti.g`,** the lists of all variables and constraints. For a matrix, they now go row by row, and not column by column. Use `sol(A)` instead of positions in `opti.x`.
 - **The dual variable of `opti.bounded(low, x, high)`** is one number for each element of `x`, positive at the upper limit and negative at the lower one. It was two numbers.
 - **`asb.NonlinearLiftingLine(..., opti=opti).run()`** adds its equations to your problem. In version 4, it solved the problem.
+- **Shapes are those of NumPy.** A vector of variables has the shape `(3,)`, and a single variable `()`; they were `(3, 1)` and `(1, 1)`, as CasADi's. So `x.shape == (3, 1)` is now `False`. `sol(x)` of a variable or array with one element, such as `opti.variable(init_guess=[3.0])` or `n_vars=1`, gives an array of shape `(1,)`, not a float: leave out `n_vars=1` (or write `init_guess=3.0`) for a number.
+- **Two lists of indices pick elements,** as in NumPy: for a matrix with variables, `A[[0, 2], [1, 2]]` gives `A[0, 1]` and `A[2, 2]`. It was the 2x2 block of rows 0 and 2 and columns 1 and 2, which is now `A[np.ix_([0, 2], [1, 2])]`.
+- **AeroSandbox no longer changes CasADi's own types.** Since 4.4.1, importing it made a boolean mask of a `casadi.MX`, as in `x[[True, False, True]]`, select elements, for all CasADi code in the program. Variables are no longer CasADi's, so version 5 leaves CasADi as it is: in your own CasADi code, such a mask again indexes by 1 and 0, so that this `x[[True, False, True]]` is `[x[1], x[0], x[1]]`. Write the indices, `x[[0, 2]]`, or `x[np.flatnonzero(mask).tolist()]`.
+- **`a += x` makes a new array** if `a` is an array of numbers and `x` contains a variable. Other names of the old array, as `b` after `b = a`, then contain NaN (or, for integers, the old values). Write `a = a + x`, and use `a` afterwards.
+- **`get_failure_indices()` of a section has a last axis more,** one entry for each case of stress. `np.sum(index)` and `np.mean(index)` then include all cases. For the old index, write `np.max(index, axis=-1)`.
+- **`wing.symmetric` is `None` if you don't give it:** the wing is then symmetric if its parent part is, and not at the root of an airplane, as before. `if wing.symmetric:` works as before, but `wing.symmetric == False` is now `False`.
 
 ## Errors, and what to write {#sec-v5-errors}
 
