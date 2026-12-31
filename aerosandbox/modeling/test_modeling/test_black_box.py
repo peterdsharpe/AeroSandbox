@@ -384,6 +384,7 @@ def test_black_box_of_pytorch_errors_and_memory():
     x = opti.variable(init_guess=np.ones((3, 2)))
     y = np.sum(black_box(network, n_in=[2], library="torch")(x) ** 2)
     y = opti.casadi(y)
+    assert opti.casadi(np.ones(3)).shape == (3, 1)  # Numbers, too: this raised where there are blocks
     [symbol] = cas.symvar(y)
     function = cas.Function("f", [symbol], [y, cas.gradient(y, symbol)])
     expected = [r.full() for r in function(np.ones(6))]
