@@ -16,7 +16,7 @@ Most analyses of AeroSandbox take these arrays in place of numbers: in the geome
 
 To find the best design, you don't need any of this: [`asb.Opti`](optimization-basics.qmd) has its own gradients, handles constraints, and [is faster](#sec-gradients-when).
 
-PyTorch and JAX do not come with AeroSandbox. For this page, `pip install torch` is enough, and you need no graphics card. For [the part on JAX](#sec-gradients-jax), which AeroSandbox supports only as an experiment, `pip install jax`.
+PyTorch and JAX do not come with AeroSandbox. For this page, `pip install torch` is enough (2.15 or newer), and you need no graphics card. For [the part on JAX](#sec-gradients-jax), which AeroSandbox supports only as an experiment, `pip install jax`.
 
 ## Which dimension of an airplane matters most? {#sec-gradients-drag}
 
@@ -258,6 +258,46 @@ print(jax.grad(get_drag)(jax.numpy.array([3.0, 0.2, 1.0])))
 Set the double precision like this, for the whole script: `with jax.enable_x64(True):` does not work together with `jax.jit()`.
 
 The first call takes up to a minute, because JAX compiles each step of the analysis. Later ones take some seconds. For many calls, compile the whole function: `jax.jit(np.hold_at(jax.grad(get_drag), x0))`, with `x0 = jax.numpy.array([3.0, 0.2, 1.0])`, again takes about a minute the first time, and then some milliseconds. With analyses that solve equations, such as `asb.Trim`, compiling can take ten minutes. (This cell does not run when we build this page. We measured these times with JAX 0.12 on the processor of a laptop.)
+
+## Many calls on a graphics card: CUDA graphs {#sec-gradients-cuda}
+
+With `device="cuda"`, the analyses run on a graphics card of NVIDIA. There, a single airplane takes longer than on a processor, since Python starts thousands of small operations one after the other. A *CUDA graph* records these operations once, and then repeats all of them with one call, without Python. `torch.cuda.make_graphed_callables()` makes one of a function, together with its gradient:
+
+```python
+def get_drag(x):
+    airplane = make_airplane(span=x[0], chord=x[1], tail_length=x[2])
+    return asb.AeroBuildup(airplane, flight).run()["D"]
+
+
+x0 = torch.tensor([3.0, 0.2, 1.0], device="cuda", requires_grad=True)
+get_drag_fast = torch.cuda.make_graphed_callables(np.hold_at(get_drag, x0), (x0,))
+
+x = torch.tensor([3.3, 0.21, 1.1], device="cuda", requires_grad=True)
+get_drag_fast(x).backward()
+print(x.grad)
+```
+
+```{.text}
+tensor([0.2254, 3.7009, 0.0043], device='cuda:0')
+```
+
+| One airplane, with its gradient | Processor (one core) | Graphics card | With a CUDA graph |
+|---|---:|---:|---:|
+| `AeroBuildup` | 0.11 s | 0.32 s | 0.025 s |
+| `VortexLatticeMethod` | 0.29 s | 0.51 s | 0.022 s |
+| `Trim`, with `AeroBuildup` | 0.58 s | 1.5 s | 0.24 s |
+
+(This cell does not run when we build this page. We measured these times in single precision with PyTorch 2.16 on an NVIDIA GB300, and on the processor of the same computer. To record a graph took 5 to 50 seconds. Analyses with NeuralFoil, such as `AeroBuildup`, need NeuralFoil 0.4.11 or newer for this.)
+
+The recorded operations are the same for all inputs, which has consequences:
+
+- **The choices are those of `x0`,** the inputs of one design, for which `np.hold_at()` makes them, as [under `jax.jit()`](#sec-gradients-limits).
+- **Solvers take a fixed number of steps,** from the solution at `x0`. This is enough for a range of designs around it: above, `asb.Trim` still converges with a 50% larger airplane. Where it is not enough, the result is `nan`. Then record a new graph, with an `x0` nearby.
+- **Nothing can read a value** while PyTorch records: not a Python `if` on a tensor in your own functions, nor `print()` or `.item()`. AeroSandbox raises an error that says so.
+- **Each call writes its results to the same memory.** To keep a result, use `.clone()`.
+- **The inputs keep their shape and their precision.**
+
+No graph can record a function that solves an `Opti` problem, `np.solve_ivp()` and the `simulate()` of the dynamics, `Airfoil.to_kulfan_airfoil()`, or `signed_distance()`: what they do next depends on values.
 
 ## Your own network inside an optimization {#sec-gradients-network}
 

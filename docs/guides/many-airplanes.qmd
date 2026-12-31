@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 A neural network that predicts the lift of an airplane from its shape needs thousands of examples. So does a sweep over many designs, or a set of first guesses for an optimization. A loop over the airplanes works, but most of its time goes to Python, once for each airplane.
 
-With PyTorch, `torch.vmap(f)` turns a function `f` of one airplane into one of many: it runs each step of `f` once, for all of them together, as arrays with one more axis. This works through the geometry of AeroSandbox and through most analyses, on a processor or on a graphics card. Each result is equal to that of a loop, to the last few digits. You need `pip install torch`, and no graphics card.
+With PyTorch, `torch.vmap(f)` turns a function `f` of one airplane into one of many: it runs each step of `f` once, for all of them together, as arrays with one more axis. This works through the geometry of AeroSandbox and through most analyses, on a processor or on a graphics card. Each result is equal to that of a loop, to the last few digits. You need `pip install torch` (2.15 or newer), and no graphics card.
 
 ## A data set of 1,000 airplanes {#sec-many-data}
 
@@ -205,6 +205,15 @@ Make the inputs on the card, with `device="cuda"`, and everything runs there. A 
 Measure the memory of a small batch, with `torch.cuda.max_memory_allocated()`, and divide. Or let PyTorch split a large batch: `torch.vmap(f, chunk_size=500)` runs 500 airplanes at a time, and returns all results together.
 
 Use single precision on a graphics card. Many cards compute much slower in double precision.
+
+For many batches of the same size, such as in the training of a network, record the work once in a [CUDA graph](gradients-pytorch-jax.qmd#sec-gradients-cuda), which then runs without Python:
+
+```python
+p = p.to("cuda")
+analyze_fast = torch.cuda.make_graphed_callables(np.hold_at(torch.vmap(analyze), p), (p,))
+```
+
+On an NVIDIA GB300, the drag of 1,000 airplanes like that of the other guide, with its gradients, then takes 0.04 seconds with `AeroBuildup`, instead of 0.4 without the graph. One such airplane takes 0.1 seconds on one core of the processor.
 
 ## What does not run in a batch {#sec-many-processes}
 
