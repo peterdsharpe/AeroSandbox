@@ -87,7 +87,10 @@ def test_get_options_combines_defaults_and_those_of_the_object():
     with pytest.raises(TypeError, match="'spacig'.* for Wing: n, spacing"):
         get_options({"spacig": 2})
 
-    options = {asb.AVL: {"spanwise_resolution": 5}, MyAnalysis: {"n": 5}}
+    options: dict[type, dict[str, int]] = {
+        asb.AVL: {"spanwise_resolution": 5},
+        MyAnalysis: {"n": 5},
+    }
     wing = asb.Wing(
         analysis_specific_options=options,
         xsecs=[
@@ -150,7 +153,7 @@ def test_equality_with_arrays_in_containers():
 
     def make_wing(*values):
         return asb.Wing(
-            analysis_specific_options={"a": {"b": [np.array(values), 1], "c": 2}}
+            analysis_specific_options={"a": {"b": [np.array(values), 1], "c": 2}}  # ty: ignore[invalid-argument-type]  # Any data, under a string key
         )
 
     assert make_wing(1, 2) == make_wing(1, 2)
@@ -236,7 +239,7 @@ def _save_and_load(x, tmp_path):
     floats.)
     """
     wing = asb.Wing()
-    wing.analysis_specific_options = {"x": x}
+    wing.analysis_specific_options = {"x": x}  # ty: ignore[invalid-assignment]  # Any data, under a string key
     wing.save(tmp_path / "x.asb", verbose=False)
     return asb.load(tmp_path / "x.asb", verbose=False).analysis_specific_options["x"]
 
@@ -344,6 +347,7 @@ def test_save_interpolated_model(tmp_path):
     )
     model.save(tmp_path / "model.asb", verbose=False)
     loaded = asb.load(tmp_path / "model.asb", verbose=False)
+    assert isinstance(loaded, asb.InterpolatedModel)
     x = {"a": 0.4, "b": 0.7}
     assert loaded(x) == model(x)
 
@@ -1073,6 +1077,7 @@ def test_copies_stay_in_the_same_problem():
     copy = airplane.copy()
     assert copy.wings[0].xsecs[0].chord is airplane.wings[0].xsecs[0].chord
     copy.wings[0].area().backward()
+    assert chord.grad is not None
     assert float(chord.grad) == pytest.approx(6)
 
     with pytest.warns(DeprecationWarning, match="copy"):
@@ -1190,9 +1195,9 @@ def test_copies_of_trees_with_other_values():
         [wing.area(), jax.tree.map(lambda x: 2 * x, wing).area()]
     )
 
-    torch = pytest.importorskip("torch")
-    dims = torch.utils._pytree.tree_map(lambda x: 0, wing)
-    assert {type(x) for x in torch.utils._pytree.tree_leaves(dims)} == {int}
+    pytree = pytest.importorskip("torch.utils._pytree")
+    dims = pytree.tree_map(lambda x: 0, wing)
+    assert {type(x) for x in pytree.tree_leaves(dims)} == {int}
 
 
 @pytest.mark.parametrize(
@@ -1375,7 +1380,7 @@ def observe_loading(file):
             return init(self, *args, **kwargs)
 
         # The arguments that AeroSandbox reads from the signature, and keeps, are still those of the class
-        observed.__signature__ = inspect.signature(init, follow_wrapped=False)
+        setattr(observed, "__signature__", inspect.signature(init, follow_wrapped=False))
         return observed
 
     with pytest.MonkeyPatch.context() as monkeypatch:
@@ -1872,7 +1877,7 @@ def test_substitute_solution_deprecation_warning_points_at_caller():
 
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        mp.substitute_solution(sol=lambda x: x)
+        mp.substitute_solution(sol=lambda x: x)  # ty: ignore[invalid-argument-type]  # A stand-in for a solution
 
     deprecations = [wi for wi in w if issubclass(wi.category, DeprecationWarning)]
     assert len(deprecations) == 1
@@ -1889,7 +1894,7 @@ def test_substitute_solution():
     wing = asb.Wing(
         name="Wing",
         xsecs=[asb.WingXSec(chord=chord, airfoil=asb.Airfoil("naca0012"))],
-        analysis_specific_options={"a": {"b": (chord, None)}},
+        analysis_specific_options={"a": {"b": (chord, None)}},  # ty: ignore[invalid-argument-type]  # Any data, under a string key
     )
     solved = wing.copy().substitute_solution(sol, inplace=False)
     assert np.is_symbolic(wing.xsecs[0].chord)
@@ -1897,7 +1902,7 @@ def test_substitute_solution():
     for result in (solved, wing):
         assert result.name == "Wing"
         assert result.xsecs[0].chord == pytest.approx(2)
-        assert result.analysis_specific_options["a"]["b"] == (pytest.approx(2), None)
+        assert result.analysis_specific_options["a"]["b"] == (pytest.approx(2), None)  # ty: ignore[invalid-argument-type]  # A string key, as above
 
 
 def test_docs_opens_hosted_documentation(monkeypatch):
@@ -1963,19 +1968,19 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
     op_point = asb.OperatingPoint(velocity=10, alpha_deg=5)
     xsec = asb.WingXSec(chord=1, twist_deg=2, airfoil=airfoil)
     for error, old, new, f in [
-        (TypeError, "alpha", "alpha_deg", lambda: asb.OperatingPoint(alpha=5)),
+        (TypeError, "alpha", "alpha_deg", lambda: asb.OperatingPoint(alpha=5)),  # ty: ignore[unknown-argument]  # The 4.6 call, on purpose
         (TypeError, "twist_angle", "twist_deg", lambda: asb.WingXSec(twist_angle=5)),
         (
             TypeError,
             "latitude",
             "latitude_deg",
-            lambda: power_solar.solar_flux(latitude=40, day_of_year=1, time=0),
+            lambda: power_solar.solar_flux(latitude=40, day_of_year=1, time=0),  # ty: ignore[missing-argument]  # The 4.6 call, on purpose
         ),
         (
             TypeError,
             "alpha",
             "alpha_deg",
-            lambda: airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6),
+            lambda: airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6),  # ty: ignore[unknown-argument, missing-argument]  # The 4.6 call, on purpose
         ),
         (AttributeError, "alpha", "alpha_deg", lambda: op_point.alpha),
         (AttributeError, "twist", "twist_deg", lambda: setattr(xsec, "twist", 3)),
@@ -1994,11 +1999,11 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
 
     # Angles in degrees, and the arguments after them, are given by name only
     with pytest.raises(TypeError, match="give alpha_deg, beta_deg, p, q, r by name"):
-        asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5)
+        asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5)  # ty: ignore[too-many-positional-arguments]  # The 4.6 call, on purpose
     with pytest.raises(TypeError, match="give alpha_deg, Re, mach"):
-        airfoil.get_aero_from_neuralfoil(5, 1e6)
+        airfoil.get_aero_from_neuralfoil(5, 1e6)  # ty: ignore[too-many-positional-arguments, missing-argument]  # The 4.6 call, on purpose
     with pytest.raises(TypeError, match="`alpha` is now `alpha_deg`"):
-        asb.XFoil(airfoil=airfoil, xfoil_command="none").alpha(alpha=5)
+        asb.XFoil(airfoil=airfoil, xfoil_command="none").alpha(alpha=5)  # ty: ignore[unknown-argument, missing-argument]  # The 4.6 call, on purpose
 
     # A method that overrides one of AeroSandbox's by an old name would get the new one in its `**kwargs`
     with pytest.raises(

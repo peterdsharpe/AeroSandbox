@@ -154,7 +154,7 @@ def test_plot_polars(fake_xfoil):
     ):
         for line, Re in zip(ax.lines, Res, strict=True):
             assert line.get_ydata() == pytest.approx(function(alphas, Re))
-    CL, CD, _, lift_to_drag = [ax.lines[0].get_ydata() for ax in axes]
+    CL, CD, _, lift_to_drag = [onp.asarray(ax.lines[0].get_ydata()) for ax in axes]
     assert lift_to_drag == pytest.approx(CL / CD)
 
 

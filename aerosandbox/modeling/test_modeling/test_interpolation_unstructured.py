@@ -69,7 +69,7 @@ def test_x_data_resample_dict_not_mutated():
     Y = np.random.rand(50) * 10
     F = X + Y
 
-    x_data_resample = {"x": 5, "y": 7}
+    x_data_resample: dict[str, int | np.ndarray] = {"x": 5, "y": 7}
     UnstructuredInterpolatedModel(
         x_data={"x": X, "y": Y},
         y_data=F,
@@ -207,5 +207,5 @@ def test_inputs_that_are_not_dicts():
         UnstructuredInterpolatedModel(x_data=x, y_data=x[:, 0])
     with pytest.raises(TypeError, match="`x_data_resample` must be a dict"):
         UnstructuredInterpolatedModel(
-            x_data={"x": x[:, 0], "y": x[:, 1]}, y_data=x[:, 0], x_data_resample=[5, 5]
+            x_data={"x": x[:, 0], "y": x[:, 1]}, y_data=x[:, 0], x_data_resample=[5, 5]  # ty: ignore[invalid-argument-type]  # A list, on purpose
         )

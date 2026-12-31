@@ -1,3 +1,5 @@
+from typing import TypedDict
+
 import pytest
 
 import aerosandbox as asb
@@ -31,13 +33,25 @@ def make_flight(n_points):
     )
 
 
-nothing_else = {
-    f"draw_{name}": False
-    for name in [
-        "axes", "global_axes", "global_grid", "trajectory_line", "altitude_drape",
-        "ground_plane", "wingtip_ribbon",
-    ]
-}  # fmt: skip
+class DrawOptions(TypedDict):
+    draw_axes: bool
+    draw_global_axes: bool
+    draw_global_grid: bool
+    draw_trajectory_line: bool
+    draw_altitude_drape: bool
+    draw_ground_plane: bool
+    draw_wingtip_ribbon: bool
+
+
+nothing_else = DrawOptions(
+    draw_axes=False,
+    draw_global_axes=False,
+    draw_global_grid=False,
+    draw_trajectory_line=False,
+    draw_altitude_drape=False,
+    draw_ground_plane=False,
+    draw_wingtip_ribbon=False,
+)
 
 
 def test_vehicles():

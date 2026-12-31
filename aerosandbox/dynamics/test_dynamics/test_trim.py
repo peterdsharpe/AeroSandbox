@@ -326,7 +326,7 @@ def test_analysis_that_does_not_take_arrays():
         mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
         **kwargs,
     )
-    assert trim.static_margin.shape == (2,)
+    assert np.shape(trim.static_margin) == (2,)
     assert np.shape(trim.aero["F_g"]) == (2, 3)
     for i in range(2):
         scalar_trim = asb.Trim(

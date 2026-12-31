@@ -536,9 +536,10 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
     """
     airplane = _airplane_above_ground()
     height = -1.0
+    coordinates = asb.Airfoil("naca2412").coordinates
+    assert coordinates is not None
     mirrored_airfoil = asb.Airfoil(
-        name="Mirrored airfoil",
-        coordinates=asb.Airfoil("naca2412").coordinates[::-1] * [1, -1],
+        name="Mirrored airfoil", coordinates=coordinates[::-1] * [1, -1]
     )
     mirrored_wings = [
         asb.Wing(

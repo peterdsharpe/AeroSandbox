@@ -120,6 +120,7 @@ def test_ground_effect():
     airfoil = (
         asb.Airfoil("naca4408").repanel(15).rotate(np.radians(-5)).translate(0, 0.2)
     )
+    assert airfoil.coordinates is not None
     mirror_image = asb.Airfoil("Mirror", airfoil.coordinates[::-1, :] * [1, -1])
 
     a = asb.AirfoilInviscid(airfoil, op_point, ground_effect=True)

@@ -1,7 +1,22 @@
+from typing import Literal
+
 import aerosandbox.numpy as np
 import pytest
 
 from aerosandbox.modeling.fitting import FittedModel
+
+# The measures of `FittedModel.goodness_of_fit()`
+Measure = Literal[
+    "R^2",
+    "mean_absolute_error",
+    "mae",
+    "L1",
+    "root_mean_squared_error",
+    "rms",
+    "L2",
+    "max_absolute_error",
+    "Linf",
+]
 
 
 def constant(x, p):
@@ -76,16 +91,17 @@ def test_polynomial():
         fit(3.0)
 
     errors = y - np.polyval(expected, x)
-    for names, value in [
+    measures: list[tuple[list[Measure], float]] = [
         (["R^2"], 1 - np.sum(errors**2) / np.sum((y - np.mean(y)) ** 2)),
         (["L1", "mae", "mean_absolute_error"], np.mean(np.abs(errors))),
         (["L2", "rms", "root_mean_squared_error"], np.mean(errors**2) ** 0.5),
         (["Linf", "max_absolute_error"], np.max(np.abs(errors))),
-    ]:
+    ]
+    for names, value in measures:
         for name in names:
             assert fit.goodness_of_fit(name) == pytest.approx(value, rel=1e-4)
     with pytest.raises(ValueError, match="Linf"):
-        fit.goodness_of_fit("nope")
+        fit.goodness_of_fit("nope")  # ty: ignore[invalid-argument-type]  # Not a measure, on purpose
 
 
 def test_multidimensional_power_law():
@@ -128,18 +144,20 @@ def test_logspace_fit_with_nonpositive_model_raises():
     This used to return the parameter guesses, as if the fit had converged.
     """
     x = np.linspace(0, 1, 20)
-    kwargs = {
-        "model": line,
-        "x_data": x,
-        "y_data": 1 + 2 * x,
-        "put_residuals_in_logspace": True,
-        "verbose": False,
-    }
+    def fit_from(parameter_guesses):
+        return FittedModel(
+            model=line,
+            x_data=x,
+            y_data=1 + 2 * x,
+            parameter_guesses=parameter_guesses,
+            put_residuals_in_logspace=True,
+            verbose=False,
+        )
 
     with pytest.raises(ValueError, match="positive"):
-        FittedModel(parameter_guesses={"a": 0, "b": 0}, **kwargs)
+        fit_from({"a": 0, "b": 0})
 
-    fit = FittedModel(parameter_guesses={"a": 1, "b": 0}, **kwargs)
+    fit = fit_from({"a": 1, "b": 0})
     assert fit.parameters == pytest.approx({"a": 1, "b": 2}, abs=1e-5)
 
 
