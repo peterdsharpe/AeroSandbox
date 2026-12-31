@@ -98,7 +98,7 @@ def bpm_case(f, chord, velocity, alpha, span, tripped, **kwargs):
         velocity * chord / NU, alpha, chord=chord, tripped=tripped
     )
     return aa.airfoil_self_noise(
-        f, velocity, chord, span, alpha, **bl, distance=1.22, tripped=tripped, **kwargs
+        f, velocity, chord, span, alpha_deg=alpha, **bl, distance=1.22, tripped=tripped, **kwargs
     )
 
 
@@ -158,7 +158,7 @@ def test_uci_data():
         warnings.simplefilter("ignore")  # Some are stalled
         error = (
             aa.airfoil_self_noise(
-                f, velocity, chord, 0.4572, alpha, **bl, distance=1.22
+                f, velocity, chord, 0.4572, alpha_deg=alpha, **bl, distance=1.22
             )["total"]
             - measured
         )
@@ -181,7 +181,7 @@ def test_scaling():
             velocity,
             1.0,
             span,
-            0.0,
+            alpha_deg=0.0,
             **thicknesses(2e-3, 2e-3, 1e-2, 1e-2),
             distance=distance,
         )
@@ -222,7 +222,7 @@ def test_exact_derivatives(library, angle, request):
             x[0],
             x[1],
             0.3,
-            x[2],
+            alpha_deg=x[2],
             **thicknesses(x[3], x[4], x[5], x[6]),
             distance=1.5,
             theta_deg=x[7],
@@ -357,7 +357,7 @@ def total_level_of_alpha(alpha, mach=0.2):
             mach * 340.46,
             0.2,
             0.5,
-            alpha,
+            alpha_deg=alpha,
             **thicknesses(1e-3, 3e-3, 5e-3, 8e-3),
             distance=2.0,
             tip_alpha_deg=alpha,
@@ -420,7 +420,7 @@ def test_negative_angles():
                 50.0,
                 0.12,
                 0.3,
-                alpha,
+                alpha_deg=alpha,
                 **thicknesses(*sides),
                 tip_alpha_deg=alpha,
                 distance=1.22,
@@ -431,7 +431,7 @@ def test_negative_angles():
                 50.0,
                 0.12,
                 0.3,
-                -alpha,
+                alpha_deg=-alpha,
                 **thicknesses(*[sides[i] for i in (1, 0, 3, 2)]),
                 tip_alpha_deg=-alpha,
                 distance=1.22,
@@ -460,7 +460,7 @@ def test_across_zero_angle():
         50.0,
         0.12,
         0.3,
-        onp.linspace(-0.5, 0.5, 41),
+        alpha_deg=onp.linspace(-0.5, 0.5, 41),
         **thicknesses(1e-3, 3e-3, 5e-3, 8e-3),
         distance=1.22,
     )["total"]

@@ -1,5 +1,7 @@
 """
 The bill of materials of an airplane's tree of parts, and the check of its masses against a sizing model's.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ class BillOfMaterials:
 
     It counts parts, not stock: the sheets and lengths to buy come from `mfg.nest()`, for every stock (`len()` of its
     result), which places the parts on them.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, rows: list[dict[str, Any]]):

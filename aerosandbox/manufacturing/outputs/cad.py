@@ -4,6 +4,8 @@ The CAD of an airplane's tree of parts: one STEP assembly of everything, and an 
 The wings' and fuselages' outer surfaces are those of the shared loft (`aerosandbox.geometry._cad`), at zero deflection:
 faceted by default, which is AeroSandbox's own straight loft exactly. Every `Volume` is the B-rep of its shape. Mirror
 twins are mirrored geometry, never a mirrored `Location`, which would make an inside-out solid.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations

@@ -1,4 +1,8 @@
-"""Noise of propellers and rotors, tonal and broadband, from a blade element momentum analysis."""
+"""
+Noise of propellers and rotors, tonal and broadband, from a blade element momentum analysis.
+
+Experimental: its names, arguments and results may change in any 5.x release.
+"""
 
 import math
 from typing import Any
@@ -110,6 +114,8 @@ class RotorNoise(ExplicitAnalysis):
     The noise of a propeller or a rotor at observers in the far field: the tones at the blade passing frequency and its
     harmonics, from the steady loads and the thickness of its blades, and the broadband noise of their boundary layers
     and tips, in 1/3-octave bands, with overall and A-weighted levels.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Tones
     -----

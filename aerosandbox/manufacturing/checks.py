@@ -37,6 +37,8 @@ The checks, each a `Finding.check`:
 
 Sizes in the messages and in `Finding.amount` are in mm (areas in mm^2, volumes in mm^3); the design is in m. A check
 never changes the design.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -80,6 +82,8 @@ class Finding:
     """
     Where a part does not fit the design's own model, and by how much.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Attributes
     ----------
     part : str
@@ -107,6 +111,8 @@ class Finding:
 class Findings(list[Finding]):
     """
     The findings of `mfg.check()`, a list of `Finding`s.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Attributes
     ----------

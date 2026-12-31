@@ -16,6 +16,8 @@ other half (its mirror image): they are placed by the half given, once, and coun
 set for each half. The rests and tip stands, under both halves as they are joined, have mirror images.
 
 Inputs are in SI units (m); the files are in mm. It takes numbers only: give it `sol(airplane)` after a solve.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ loft's bilinear patches sag (0.0192 mm at the test wing's dihedral break with th
 _BIG = 1e3  # [m], larger than any wing, for half-planes
 
 
-@dataclass
+@dataclass(kw_only=True)
 class IncidenceGauge:
     """
     An incidence gauge: a plate that stands on the board beside a station, parallel to its section, whose top edge is
@@ -81,6 +83,8 @@ class IncidenceGauge:
     any error in its angle opens a wedge of light between them: `edge_tolerance` at the gauge's end is
     `tolerance_deg`. It is used while the ribs stand on their tabs, before the lower covers go on (which hide the
     rib's edge), as the tabs: so `mfg.check()` does not measure it against covers (skins, films).
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     name: str
@@ -117,7 +121,11 @@ class IncidenceGauge:
 
 @dataclass
 class Jigs:
-    """The jigs of a wing (see `for_structure()`)."""
+    """
+    The jigs of a wing (see `for_structure()`).
+
+    Experimental: its names, arguments and results may change in any 5.x release.
+    """
 
     airplane: "Airplane"
     """An airplane of the jigs only, placed where the wing is: its `volumes` are the jigs in airplane axes (the fit
@@ -143,6 +151,7 @@ class Jigs:
 def for_structure(
     airplane: "Airplane",
     wing: str,
+    *,
     datum_z: float | None = None,
     cradles_at: Sequence[float] = (),
     gauges_at: Sequence[float] = (),
@@ -708,7 +717,10 @@ class _Ribs:
             if not isinstance(part, WingStructure):
                 continue
             bare = [
-                Ribs(i.stations, i.stock, i.plane, None, i.lightening_holes, i.lightening_hole_size)
+                Ribs(
+                    i.stations, i.stock, plane=i.plane, lightening_holes=i.lightening_holes,
+                    lightening_hole_size=i.lightening_hole_size,
+                )
                 if isinstance(i, Ribs)
                 else i
                 for i in part.items

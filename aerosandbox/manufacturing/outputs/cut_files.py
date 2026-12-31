@@ -3,6 +3,8 @@ Cut files of an airplane's flat parts: the parts of one stock nested on sheets o
 the sheet's, and written as SVG or DXF in mm, cut and score lines and text apart, with a 50 mm calibration square beside
 each sheet, since programs that import them differ in their DPI. They are machine files: in mm whatever the units of
 the drawings (`mfg.DrawingStyle`), as cutters and their software take them, and with no fills or patterns.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -50,6 +52,8 @@ class NestedPart:
     `FormedSheet`'s flat pattern), and its transform, the 3 x 3 matrix that takes the part's own (u, v) [m] to the
     sheet's (x, y) [m], x along the sheet's length from its corner. A mirror twin's transform mirrors (its determinant
     is -1), so that its marks and label come out on its top face as on the other half's part.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, name: str, shape: "Extrusion", transform: "onp.ndarray | Sequence"):
@@ -96,6 +100,8 @@ class StockSheet:
     """
     One sheet of a stock as sold (`stock.sold_as`: its length, along x, and its width), with the parts nested on it; or
     one length of a stock sold in lengths (a strip, rod or tube: `sold_as` its length, and its width or diameter).
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, stock: "Stock", parts: list[NestedPart]):
