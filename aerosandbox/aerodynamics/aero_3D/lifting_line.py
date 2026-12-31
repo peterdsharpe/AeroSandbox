@@ -14,6 +14,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _probe_section_model,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
@@ -240,7 +241,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             there is none.
         section_model : Callable[..., dict] | None
             Your own aerodynamics of the sections, in place of NeuralFoil's: a function
-            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`. By default, the sections'
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`. It can hold variables of an
+            `Opti`, but no tensors: give those in the airplane or the operating point. By default, the sections'
             airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
             Experimental: may change in any 5.x release.
         """
@@ -805,6 +807,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         # The airfoils can contain variables or tensors, too
         is_symbolic = bool(find_in(self, lambda x: np.is_symbolic(x) or None))
         has_tensors = not is_symbolic and find_in(self, np.library_of) is not None
+        if self.section_model is not None and not (is_symbolic or has_tensors):
+            # The arrays that the model holds show only in its results
+            probe = _probe_section_model(self)
+            is_symbolic = np.is_symbolic(probe)
+            has_tensors = not is_symbolic and np.library_of(probe) is not None
         if has_tensors:  # Take the steps with numbers
             numbers = self._get_numbers()
             numbers.verbose = False

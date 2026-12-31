@@ -43,6 +43,34 @@ def _check_section_model(section_model: Callable | None) -> None:
         )
 
 
+def _probe_section_model(analysis) -> dict | None:
+    """
+    Return the results of the `section_model` of a lifting-line analysis for one section of each wing, at plain numbers:
+    the arrays that the function holds, such as unknowns of an `Opti`, show in them, as they do nowhere else. None if the
+    analysis has no model. The solvers work with numbers, so tensors of PyTorch or JAX that it holds raise an error.
+    """
+    if analysis.section_model is None:
+        return None
+    names = [wing.name for wing in analysis.airplane.wings]
+    n = len(names)
+    stand_in = KulfanAirfoil("Stand-in", lower_weights=-0.1 * onp.ones(8), upper_weights=0.15 * onp.ones(8))
+    results = _AirfoilStack([stand_in] * n, analysis.section_model, names).get_aero_from_neuralfoil(
+        alpha_deg=onp.full(n, 2.0),
+        Re=onp.full(n, 1e6),
+        mach=onp.zeros(n),
+        control_surfaces=[],
+        n_crit=analysis.n_crit,
+        xtr_upper=analysis.xtr_upper,
+        xtr_lower=analysis.xtr_lower,
+    )
+    if np.library_of(results) in ("torch", "jax"):
+        raise TypeError(
+            f"The `section_model` of this {type(analysis).__name__} holds tensors of {np.library_of(results)}, but its solver "
+            "works with numbers. Give the tensors in the airplane or the operating point, or use `AeroBuildup`."
+        )
+    return results
+
+
 _NEURALFOIL_DEFAULTS = {"n_crit": 9, "xtr_upper": 1, "xtr_lower": 1}
 
 

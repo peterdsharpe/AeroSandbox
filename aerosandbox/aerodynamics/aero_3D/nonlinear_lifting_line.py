@@ -17,6 +17,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _probe_section_model,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
@@ -199,7 +200,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         section_model : Callable[..., dict] | None
             Your own aerodynamics of the sections, in place of NeuralFoil's: a function
             `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`, whose inputs have no
-            `model_size` here. By default, the sections' airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
+            `model_size` here. It can hold variables of an `Opti`, but no tensors: give those in the airplane or
+            the operating point. By default, the sections' airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
             Experimental: may change in any 5.x release.
         opti
             An asb.Opti environment.
@@ -502,6 +504,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             if (
                 opti is not None
             ):  # Variables of the user's problem in the field: its equations go there
+                self.opti, self.opti_provided, self.solve = opti, True, False
+        if by_numbers and self.section_model is not None:
+            opti = find_in(_probe_section_model(self), _get_opti)
+            if opti is not None:  # Variables of the user's problem in the section model: its equations go there
                 self.opti, self.opti_provided, self.solve = opti, True, False
 
         ##### Calculate Vortex Strengths
@@ -972,6 +978,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             return self._initial_vortex_strengths
         inputs = (self.airplane, self.op_point, self.n_crit, self.xtr_upper, self.xtr_lower)
         added_velocity = _get_numbers_of_field(self.added_velocity)
+        section_model = self.section_model
+        if np.library_of(_probe_section_model(self)) is not None:  # It holds unknowns: then NeuralFoil's guess
+            section_model = None
         has_numbers = self.solve and not np.is_symbolic([self.areas, self.freestream_velocities])
         if self.opti_provided:  # Where the solver starts
             start = self.opti.initial()
@@ -996,7 +1005,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 vortex_core_radius=self.vortex_core_radius,
                 align_trailing_vortices_with_wind=self.align_trailing_vortices_with_wind,
                 added_velocity=added_velocity,
-                section_model=self.section_model,
+                section_model=section_model,
             )
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")

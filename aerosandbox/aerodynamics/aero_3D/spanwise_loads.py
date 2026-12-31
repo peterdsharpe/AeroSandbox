@@ -1229,7 +1229,7 @@ class _SpanwiseLoads:
 
         wing_names = None  # Of the strips, for a `section_model`
         if self.section_model is not None:
-            names = [wing.name for wing in self.airplane.wings]  # ty: ignore[missing-attribute] (of the analysis)
+            names = [wing.name for wing in self.airplane.wings]
             wing_names = [names[i] for (i, _), (start, stop) in self._strips.items() for _ in range(stop - start)]
         airfoil_stack = _AirfoilStack(
             airfoils[strips.start : strips.stop],
@@ -1355,7 +1355,7 @@ class _SpanwiseLoads:
 
         def get_CL_max_from_neuralfoil(Re, mach):
             sections = self._describe_sections()
-            if np.library_of([Re, mach, sections]) is None and not any(
+            if np.library_of([Re, mach, sections]) is None and self.section_model is None and not any(
                 _has_own_aerodynamics(af) for af in sections[0][strips.start : strips.stop]
             ):  # For numbers, from the lift with its derivatives along the angle
                 look_ups = {}

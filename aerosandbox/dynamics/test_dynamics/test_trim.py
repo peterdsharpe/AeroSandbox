@@ -133,6 +133,20 @@ def test_level_flight_at_many_speeds():
     # small deflections hardly change the lift.)
     assert np.all(np.diff(trim.op_point.alpha_deg) < 0)
 
+    ### A scalar gives the same as an array
+    scalar_trim = asb.Trim(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=14.0),
+        mass_props=mass_props,
+        controls=["Elevator"],
+    )
+    assert scalar_trim.op_point.alpha_deg == pytest.approx(
+        trim.op_point.alpha_deg[0], abs=1e-3
+    )
+    assert float(np.reshape(scalar_trim.thrust, -1)[0]) == pytest.approx(
+        trim.thrust[0], rel=1e-4
+    )
+
 
 def test_trim_with_a_section_model():
     """`Trim` takes an analysis with a `section_model`: the trim is that of its drag and moments."""
@@ -160,20 +174,6 @@ def test_trim_with_a_section_model():
     assert aero["Cm"] == pytest.approx(0, abs=1e-5)
     assert trim.thrust == pytest.approx(aero["D"])
     assert np.all(trim.thrust > 1.03 * trims[None].thrust)
-
-    ### A scalar gives the same as an array
-    scalar_trim = asb.Trim(
-        airplane=make_airplane(),
-        op_point=asb.OperatingPoint(velocity=14.0),
-        mass_props=mass_props,
-        controls=["Elevator"],
-    )
-    assert scalar_trim.op_point.alpha_deg == pytest.approx(
-        trim.op_point.alpha_deg[0], abs=1e-3
-    )
-    assert float(np.reshape(scalar_trim.thrust, -1)[0]) == pytest.approx(
-        trim.thrust[0], rel=1e-4
-    )
 
 
 def test_trim_is_at_the_root_of_its_equations():

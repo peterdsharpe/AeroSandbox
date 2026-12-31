@@ -519,19 +519,56 @@ def test_section_model_in_stability_derivatives(analysis):
 @pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
 def test_section_model_in_each_library(analysis, in_library):
     """
-    The same drag, with the spar of `tripped_wing()` as a number, a variable of an `Opti`, or a tensor of PyTorch or
-    JAX, and in each the derivative of central differences.
+    With a `section_model`, the same drag and the derivative of central differences, with the angle of attack a number, a
+    variable of an `Opti`, or a tensor of PyTorch or JAX.
     """
+    airplane = make_wing_and_tail()
+
+    def get_CD(alpha):
+        op_point = asb.OperatingPoint(velocity=50, alpha_deg=alpha)
+        return run_with(analysis, airplane, op_point, section_model=tripped_wing(0.3))["CD"]
+
+    x0, step = 3.0, 1e-3
+    slope = (get_CD(x0 + step) - get_CD(x0 - step)) / (2 * step)
+    assert in_library(get_CD, x0) == pytest.approx(get_CD(x0), rel=1e-8)
+    if analysis is asb.NonlinearLiftingLine:  # `np.gradient_of()` does not go through its solver, as without a model
+        torch = pytest.importorskip("torch")
+        alpha = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
+        (derivative,) = torch.autograd.grad(get_CD(alpha), alpha)
+        assert float(derivative) == pytest.approx(slope, rel=1e-4)
+        return
+    assert in_library(lambda x: np.gradient_of(get_CD, x), x0) == pytest.approx(slope, rel=1e-4)
+
+
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
+def test_section_model_that_holds_arrays(analysis):
+    """
+    A `section_model` can hold the variables of an `Opti`, such as the spar of `tripped_wing()`, and in `AeroBuildup` also
+    tensors. The solvers of the lifting lines work with numbers, so these say so for tensors.
+    """
+    torch = pytest.importorskip("torch")
     airplane = make_wing_and_tail()
 
     def get_CD(spar):
         return run_with(analysis, airplane, section_model=tripped_wing(spar))["CD"]
 
     x0, step = 0.3, 1e-4
-    expected = get_CD(x0)
     slope = (get_CD(x0 + step) - get_CD(x0 - step)) / (2 * step)
-    assert in_library(get_CD, x0) == pytest.approx(expected, rel=1e-9)
-    assert in_library(lambda x: np.gradient_of(get_CD, x), x0) == pytest.approx(slope, rel=1e-4)
+    if analysis is not asb.NonlinearLiftingLine:  # Its derivatives: `test_section_model_in_an_optimization()`
+        assert np.gradient_of(get_CD, x0) == pytest.approx(slope, rel=1e-4)
+    opti = asb.Opti()
+    spar = opti.parameter(x0)
+    CD = get_CD(spar)
+    value = opti.solve(verbose=False)(CD) if opti.nx > 0 else opti.value(CD)  # The lifting lines add unknowns
+    assert value == pytest.approx(get_CD(x0), rel=1e-8)
+
+    spar = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
+    if analysis is not asb.AeroBuildup:
+        with pytest.raises(TypeError, match="holds tensors of torch"):
+            get_CD(spar)
+        return
+    (derivative,) = torch.autograd.grad(get_CD(spar), spar)
+    assert float(derivative) == pytest.approx(slope, rel=1e-4)
 
 
 @pytest.mark.parametrize("exact_hessian", [True, False])
@@ -572,11 +609,11 @@ def test_section_model_of_each_strip(analysis):
 
     def unsure_tail(airfoil, *, wing_name, **inputs):
         aero = airfoil.get_aero_from_neuralfoil(**inputs)
-        on_tail = wing_name == "Tail"
-        return aero | {
-            "CL": np.where(on_tail, 0.0, aero["CL"]),
-            "analysis_confidence": np.where(on_tail, 0.25, aero["analysis_confidence"]),
-        }
+        return aero | {"analysis_confidence": np.where(wing_name == "Tail", 0.25, aero["analysis_confidence"])}
+
+    def tail_without_lift(airfoil, *, wing_name, **inputs):
+        aero = airfoil.get_aero_from_neuralfoil(**inputs)
+        return aero | {"CL": np.where(wing_name == "Tail", 0.0, aero["CL"])}
 
     if analysis is asb.AeroBuildup:
         default, aero = (
@@ -588,8 +625,8 @@ def test_section_model_of_each_strip(analysis):
         return
     op_point = asb.OperatingPoint(velocity=50, alpha_deg=3)
     options = {"spanwise_resolution": 2}
-    model = analysis(airplane, op_point, **options, section_model=unsure_tail)
-    assert model.get_spanwise_loads(wing=1)["CL"] == pytest.approx(0, abs=1e-6)
+    model = analysis(airplane, op_point, **options, section_model=tail_without_lift)
+    assert model.get_spanwise_loads(wing=1)["CL"] == pytest.approx(0, abs=1e-3)  # The drag tilts with the downwash
     assert np.all(model.get_spanwise_loads(wing=0)["CL"] > 0.1)
     # The stall margin looks up the sections, too: with more drag, the maximum lift stays the same
     loads, default = (
@@ -597,6 +634,8 @@ def test_section_model_of_each_strip(analysis):
         for m in (more_drag, None)
     )
     assert loads["CL_max"] == pytest.approx(default["CL_max"], rel=1e-9)
+
+
 @pytest.mark.parametrize("transition", ["n_crit", "xtr_upper"])
 @pytest.mark.parametrize(
     "analysis", [asb.AeroBuildup, asb.LiftingLine, asb.NonlinearLiftingLine]
