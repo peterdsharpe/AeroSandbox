@@ -1,3 +1,5 @@
+from typing import Literal
+
 import pytest
 
 import aerosandbox.numpy as np
@@ -168,7 +170,11 @@ def test_both_fitting_methods_find_the_same_parameters(use_leading_edge_modifica
         TE_thickness=0.01,
     )
     coordinates = get_kulfan_coordinates(**parameters, n_points_per_side=200)
-    for method, tolerance in [("least_squares", 1e-3), ("opti", 5e-3)]:
+    methods: list[tuple[Literal["least_squares", "opti"], float]] = [
+        ("least_squares", 1e-3),
+        ("opti", 5e-3),
+    ]
+    for method, tolerance in methods:
         fit = get_kulfan_parameters(
             coordinates,
             n_weights_per_side=4,
