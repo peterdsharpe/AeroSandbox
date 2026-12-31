@@ -75,7 +75,7 @@ These are signs of trouble:
 
 ### The same information in Python
 
-`sol.success`, `sol.status` and `sol.iterations` say how the solve ended, and `sol.stats()` returns a dictionary with these and more, such as the history of the iterations:
+`sol.success`, `sol.status` and `sol.iterations` say how the solve ended. `sol.status` is one of a few words that don't depend on the solver: "converged", "acceptable", "iteration_limit", "time_limit", "infeasible", "failed", "running" (in a callback) and "interrupted". `sol.stats()` returns a dictionary with these and more: IPOPT's own word for the status, `sol.stats()["return_status"]`, such as `Solve_Succeeded`, and the history of the iterations. Its keys other than "success", "return_status", "iter_count", "wall_time" and "cpu_time" are IPOPT's and CasADi's, and may change with the solver in any 5.x release:
 
 ```{python}
 stats = sol.stats()
@@ -84,7 +84,7 @@ print(sol.success, sol.status, sol.iterations, sep=", ")
 print("Power [kW]:", np.round(np.array(stats["iterations"]["obj"]) / 1000, 1))
 ```
 
-The history also has the other columns, such as `inf_pr` and `inf_du`. There, `inf_pr` is scaled by IPOPT, so its numbers differ from the log. If a solve raises an error, there is no `sol`, but `opti.stats()` returns the same dictionary. In a `callback` of `opti.solve()`, the statistics are those of the solve so far: `opti.iterations`, the history of the objective `opti.stats()["iterations"]["obj"]`, the largest violation `opti.stats()["violation"]`, and `opti.status`, `"Running"`, or `"Interrupted"` after an error of the callback or Ctrl-C stopped the solve.
+The history also has the other columns, such as `inf_pr` and `inf_du`. There, `inf_pr` is scaled by IPOPT, so its numbers differ from the log. If a solve raises an error, there is no `sol`, but `opti.stats()` returns the same dictionary. In a `callback` of `opti.solve()`, the statistics are those of the solve so far: `opti.iterations`, the history of the objective `opti.stats()["iterations"]["obj"]`, the largest violation `opti.stats()["violation"]`, and `opti.status`, `"running"`, or `"interrupted"` after an error of the callback or Ctrl-C stopped the solve.
 
 ## Change the settings {#sec-solvers-options}
 
@@ -193,7 +193,7 @@ With approximated second derivatives (`exact_hessian=False`), a large model ofte
 
 | Argument | What it does |
 |---|--------|
-| `acceptable` | Stop at an "acceptable" point: once a number of `iterations` in a row met looser tolerances. Its keys are `tolerance`, `iterations`, `objective_change` and `violation`. The status is then `Solved_To_Acceptable_Level`, which counts as a success. |
+| `acceptable` | Stop at an "acceptable" point: once a number of `iterations` in a row met looser tolerances. Its keys are `tolerance`, `iterations`, `objective_change` and `violation`. `sol.status` is then `"acceptable"` (IPOPT's `Solved_To_Acceptable_Level`), which counts as a success. |
 | `on_failure="best"` | If the solve fails, return the iterate with the least objective among those whose largest violation is at most `feasibility_tolerance` (by default IPOPT's own, 10⁻⁴), unless the last one is as good. `sol.stats()["best_iteration"]` says which iterate it is. |
 | `checkpoint`, `checkpoint_every` | Save every 25th iterate (or every `checkpoint_every`-th) and the last one, by variable and with the dual variables, to a file that `numpy.load()` reads. `opti.set_initial(path)` starts a later solve from it, for example after the computer ran out of memory. |
 | `warm_start` | Start from a solution, with its dual variables, and move the start off the limits by only 10⁻⁹, so that the solver stays near it instead of first moving away from them. |

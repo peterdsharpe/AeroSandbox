@@ -51,12 +51,12 @@ After each status, in italics, is the sentence that IPOPT prints at the end of i
 
 : {tbl-colwidths="[36,36,28]"}
 
-These statuses count as success, so you get a solution and no error. You find them in `sol.status`:
+These statuses count as success, so you get a solution and no error. `sol.status` says which, in words of its own, and `sol.stats()["return_status"]` in IPOPT's:
 
 | Status | What it means | First step |
 |:-----------|:-----------|:-----------|
-| `Solved_To_Acceptable_Level` | The solver stalled, but met looser tolerances. The answer can be far from the optimum. | [Fix the scaling](scaling.qmd), or a kink, and solve again before you use the numbers. |
-| `Solve_Succeeded` | This is a local optimum of the model that you wrote. | [Check that you can trust it](before-you-trust-an-optimum.qmd). If it looks wrong, try [other initial guesses](design-sweeps.qmd#sec-solvers-multistart). |
+| `"acceptable"`: `Solved_To_Acceptable_Level` | The solver stalled, but met looser tolerances. The answer can be far from the optimum. | [Fix the scaling](scaling.qmd), or a kink, and solve again before you use the numbers. |
+| `"converged"`: `Solve_Succeeded` | This is a local optimum of the model that you wrote. | [Check that you can trust it](before-you-trust-an-optimum.qmd). If it looks wrong, try [other initial guesses](design-sweeps.qmd#sec-solvers-multistart). |
 
 ## Find constraints that conflict {#find-conflicts}
 

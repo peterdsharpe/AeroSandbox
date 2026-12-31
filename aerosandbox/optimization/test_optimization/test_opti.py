@@ -10,6 +10,7 @@ import importlib.util
 import inspect
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -130,6 +131,37 @@ def test_old_names_of_arguments_of_variable(old, new):
     assert result == pytest.approx(solve_for_distance(1, init_guess=1.5, **new))
     with pytest.raises(TypeError, match=f"Give `{new_name}` alone"):
         asb.Opti().variable(1.5, **old, **new)
+
+
+def test_options_are_given_by_name():
+    """
+    A call of version 4 that gives options by position is an error that names them, by version 4's order, and never
+    binds them to others, as `callback` to the newer `tolerance`. What defines the problem still goes by position.
+    """
+    opti = asb.Opti(["wing"])
+    x, p = opti.variable(1.5, 1), opti.parameter(2.0, None)
+    opti.minimize(np.sum((x - p) ** 2) + p)  # Its optimum is p, so its sensitivity is 1, also normalized
+    by_position = {
+        "Opti.solve(): give `max_iter`, `max_runtime`, `callback` by name, such as `max_iter=...`": lambda: opti.solve(
+            None, 1000, 60, print  # ty: ignore[too-many-positional-arguments]
+        ),
+        "Opti.variable(): give `scale`, `freeze` by name": lambda: opti.variable(1, None, 2, True),  # ty: ignore[too-many-positional-arguments]
+        "Opti(): give `cache_filename` by name": lambda: asb.Opti(None, "cache.json"),  # ty: ignore[too-many-positional-arguments]
+        "Opti.solve_sweep(): give `update_initial_guesses_between_solves` by name": lambda: opti.solve_sweep(
+            {p: [1, 2]}, True  # ty: ignore[too-many-positional-arguments]
+        ),
+    }
+    for message, call in by_position.items():
+        with pytest.raises(TypeError, match="^" + re.escape(message)):
+            call()
+    sol = opti.solve(verbose=False)
+    with pytest.raises(TypeError, match=re.escape("OptiSol.sensitivity(): give `normalized` by name")):
+        sol.sensitivity(p, True)  # ty: ignore[too-many-positional-arguments]
+    assert sol.sensitivity(p, normalized=True) == pytest.approx(1, rel=1e-6)
+    with pytest.raises(TypeError, match=re.escape("OptiSol.value(): give `recursive` by name")):
+        sol.value(x, False)  # ty: ignore[too-many-positional-arguments]
+    with pytest.raises(TypeError):  # The arguments after `opti` are AeroSandbox's own.
+        asb.OptiSol(opti, {})  # ty: ignore[too-many-positional-arguments, missing-argument]
 
 
 @pytest.mark.filterwarnings("ignore:.*is now:DeprecationWarning")
@@ -253,8 +285,9 @@ def test_default_initial_guess_is_within_bounds():
 
     def get_default(**kwargs):
         opti = asb.Opti()
-        with pytest.warns(UserWarning, match="No initial guess"):
+        with pytest.warns(UserWarning, match="No initial guess") as record:
             x = opti.variable(**kwargs)
+        assert record[0].filename == __file__  # At the user's line
         return get_initial_guess(opti, x)
 
     assert get_default() == 0
@@ -548,7 +581,7 @@ def test_auto_scale_rocket_from_zero():
     ])  # fmt: skip
     opti.minimize(-mass[-1])
     sol = opti.solve(verbose=False, auto_scale=True, options={"ipopt.linear_solver": "mumps"})
-    assert sol.status == "Solve_Succeeded"
+    assert sol.status == "converged"
     assert sol(mass[-1]) == pytest.approx(290_050, rel=1e-4)
 
 
@@ -580,7 +613,7 @@ def test_auto_scale_wing_starts(seed, with_runway, drag):
         opti.subject_to((2 * weight / (density * area * 1.5)) ** 0.5 <= 22)
     opti.minimize(drag_now)
     sol = opti.solve(verbose=False, auto_scale=True)
-    assert sol.status == "Solve_Succeeded"
+    assert sol.status == "converged"
     assert sol(drag_now) == pytest.approx(drag, rel=1e-6)
 
 
@@ -960,8 +993,8 @@ def test_solver_limits_and_options():
             return opti.solve(verbose=False, on_failure="last", **kwargs)
 
     sol = solve_failing(max_iter=3)
-    assert (sol.iterations, sol.status) == (3, "Maximum_Iterations_Exceeded")
-    assert solve_failing(max_runtime=1e-9).status == "Maximum_WallTime_Exceeded"
+    assert (sol.iterations, sol.status) == (3, "iteration_limit")
+    assert solve_failing(max_runtime=1e-9).status == "time_limit"
     assert solve_failing(options={"ipopt.max_iter": 2}).iterations == 2
 
     loose = opti.solve(verbose=False, tolerance=1e-2)
@@ -1133,14 +1166,14 @@ def test_value_is_where_the_solver_is(capsys):
 
     again = opti.solve(verbose=False, callback=look)
     objectives = again.stats()["iterations"]["obj"]
-    assert now == [(False, "Running", i, pytest.approx(f, rel=1e-9)) for i, f in enumerate(objectives)]
+    assert now == [(False, "running", i, pytest.approx(f, rel=1e-9)) for i, f in enumerate(objectives)]
     assert running[-1]["iterations"]["obj"] == pytest.approx(again.stats()["iterations"]["obj"], rel=1e-9)
     assert running[-1]["violation"] == pytest.approx(again.stats()["violation"], abs=1e-12)
 
     # Stopped by an error of the callback: the newest iterate, with the statistics up to it
     with pytest.raises(ZeroDivisionError):
         opti.solve(verbose=False, callback=lambda i: 1 / 0 if i == 2 else None)
-    assert (opti.status, opti.iterations, opti.success) == ("Interrupted", 2, False)
+    assert (opti.status, opti.iterations, opti.success) == ("interrupted", 2, False)
     assert opti.objective == opti.value(opti.f) == pytest.approx(opti.stats()["iterations"]["obj"][-1], rel=1e-9)
     assert opti.explain(span)["multipliers"] == "fitted"
 
@@ -1149,7 +1182,7 @@ def test_value_is_where_the_solver_is(capsys):
     last = []
     with pytest.raises(RuntimeError, match="Solver failed"):
         opti.solve(verbose=False, max_iter=5, callback=lambda i: last.append(opti.value(span)))
-    assert opti.value(span) == last[-1] and not opti.success and opti.status == "Maximum_Iterations_Exceeded"
+    assert opti.value(span) == last[-1] and not opti.success and opti.status == "iteration_limit"
     with pytest.warns(UserWarning, match="Optimization failed"):
         returned = opti.solve(verbose=False, max_iter=5, on_failure="last")
     assert opti.value(span) == returned(span) and opti.objective == returned.objective
@@ -1193,7 +1226,7 @@ def test_a_solve_interrupted_without_a_callback_is_at_its_start(solves_before, e
     is_solving.append(True)
     with pytest.raises(raised):
         opti.solve({p: 3}, verbose=False)
-    assert (opti.success, opti.status, opti.iterations) == (False, "Interrupted", 0)
+    assert (opti.success, opti.status, opti.iterations) == (False, "interrupted", 0)
     assert opti.stats()["wall_time"] >= 0 and opti.stats()["cpu_time"] >= 0  # As `stats()` promises
     assert opti.value([x, p]) == [0.5, 3]  # The start, with the parameter as mapped
     assert opti.initial()(p) == 1
@@ -1328,7 +1361,7 @@ def test_smf_that_ipopt_cannot_use():
             solve()
         gc.collect()
     """)
-    assert printed.count("Solve_Succeeded mumps") == 7
+    assert printed.count("converged mumps") == 7
     assert "IPOPT can't use smf-solver, so it uses MUMPS: no such DLL" in printed
     assert "but IPOPT can't use it (Invalid_Option), so it uses MUMPS" in printed
     assert "IPOPT can't use smf-solver, so it uses MUMPS: " in printed and "No such IPOPT option" in printed
@@ -1373,7 +1406,7 @@ def test_smf_solver(monkeypatch):
     opti.subject_to(x[50] >= 2)  # Infeasible: MUMPS doesn't try again.
     with pytest.warns(UserWarning, match="Optimization failed"):
         sol = opti.solve(verbose=False, on_failure="last")
-    assert sol.status == "Infeasible_Problem_Detected"
+    assert sol.status == "infeasible"
     assert sol.stats()["linear_solver"] == "smf"
 
     monkeypatch.setattr(_casadi_engine, "_FOR_MUMPS", {"Solve_Succeeded"})  # As if smf failed
@@ -1561,10 +1594,10 @@ def test_acceptable():
     opti, x = make_rosenbrock(2)
     n = opti.solve(verbose=False).iterations
     sol = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1, violation=1e-1))
-    assert sol.status == "Solved_To_Acceptable_Level" and sol.success
+    assert (sol.status, sol.stats()["return_status"]) == ("acceptable", "Solved_To_Acceptable_Level") and sol.success
     assert sol.iterations < n
     sol = opti.solve(verbose=False, acceptable=dict(tolerance=1e-1, iterations=1), options={"ipopt.acceptable_iter": 0})
-    assert sol.status == "Solve_Succeeded"
+    assert sol.status == "converged"
     with pytest.raises(ValueError, match="iterations"):
         opti.solve(verbose=False, acceptable=dict(iteration=1))
 

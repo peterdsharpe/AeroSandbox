@@ -43,13 +43,14 @@ def test_outcome_of_a_solve_as_attributes():
     opti.maximize(3 - (x - 2) ** 4)
     sol = opti.solve(verbose=False)
     stats = sol.stats()  # Still with all keys
-    assert (sol.success, sol.status, sol.iterations) == (stats["success"], stats["return_status"], stats["iter_count"])
-    assert sol.success is True and sol.status == "Solve_Succeeded" and type(sol.iterations) is int
+    assert (sol.success, sol.iterations) == (stats["success"], stats["iter_count"])
+    assert sol.success is True and type(sol.iterations) is int
+    assert (sol.status, stats["return_status"]) == ("converged", "Solve_Succeeded")  # In words of its own, and IPOPT's
     assert sol.objective == pytest.approx(3) and sol.objective == sol(3 - (x - 2) ** 4)  # As given to maximize()
     opti.set_initial(x, 1)
     with pytest.warns(UserWarning, match="Optimization failed"):
         failed = opti.solve(max_iter=1, on_failure="last", verbose=False)
-    assert (failed.success, failed.status, failed.iterations) == (False, "Maximum_Iterations_Exceeded", 1)
+    assert (failed.success, failed.status, failed.iterations) == (False, "iteration_limit", 1)
     assert failed.objective == pytest.approx(failed(3 - (x - 2) ** 4))  # Also where the solve stopped
     with pytest.raises(RuntimeError, match="did not run yet"):
         opti.initial().success
@@ -135,7 +136,7 @@ def test_a_subclass_can_intercept_each_expression(solved):
         def _value_scalar(self, x):
             return np.round(super()._value_scalar(x))
 
-    rounded = Rounded(sol.opti, sol.values)
+    rounded = Rounded(sol.opti, _values=sol._values)
     assert rounded([1.2 * y, 1.3 * y]) == [
         np.round(1.2 * sol(y)),
         np.round(1.3 * sol(y)),

@@ -243,6 +243,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `'tuple' object does not support item assignment`, `The parts of an airplane by kind, such as airplane.wings, are a tuple of read-only copies`, or `it is a read-only copy of a part` | `airplane.wings`, `.fuselages`, and `.propulsors` are copies of the parts, placed in airplane axes (see [Parts and frames](parts-and-frames.qmd)). A change to them would change nothing. | Change the part as given: `airplane.parts[0].xsecs[1].chord = 2` for the first wing, `airplane.parts.append(wing)` to add one |
 | `can't decide ... JAX traces the arrays without values, as in jax.jit()` | `AeroBuildup` decides at the values of the geometry which wings join or pair, and `jax.jit()` traces them without values. | `jax.jit(np.hold_at(f, *reference))`, with `reference` the arguments of `f` for one design |
 | `` `init_guess` doesn't fit a variable of the shape (5,) ``, from `opti.variable(guess, 5)` | The second argument is the shape now, as `shape=5`, and the guess must broadcast to it. Version 4 took it as the number of elements, so a guess of five in another shape, such as `(5, 1)`, kept its shape. | `opti.variable(guess)`, or `opti.variable(guess, shape=(5, 1))` |
+| ``give `max_iter`, `max_runtime`, `callback` by name``, and the same for other methods of `Opti` and `OptiSol` | The options of `Opti()`, `opti.variable()`, `opti.parameter()`, `opti.solve()`, `opti.solve_sweep()`, `opti.solve_multistart()`, `opti.derivative_of()`, `opti.constrain_derivative()`, `sol.value()`, `sol.sensitivity()` and `sol.show_infeasibilities()` are given by name only: only what defines the problem, such as `init_guess` and `shape`, goes by position. In version 4, `opti.solve(None, 1000, 60, callback)` was possible. | `opti.solve(max_iter=1000, max_runtime=60, callback=callback)` |
 | `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `opti.status` for `opti.return_status()`, and `opti.solve(options=...)` for `opti.solver(...)` |
 | `OptiSol has no attribute 'value_variables'` | The same, for solutions. | `opti.set_initial(sol)` for `opti.set_initial(sol.value_variables())`, and `sol(p)` for the value of a parameter |
 | `'Unsolved' object has no attribute` | Variables have the methods of arrays, not those of CasADi. | `x.size` for `x.numel()` |
@@ -266,11 +267,11 @@ These arguments, methods and keys have other names:
 | `asb.Opti(variable_categories_to_freeze=["wing"])` | `asb.Opti(freeze=["wing"])` |
 | `opti.solve(behavior_on_failure="return_last")`, `"return_best"` | `opti.solve(on_failure="last")`, `"best"` |
 | `opti.set_initial_from_sol(sol)`, `opti.set_initial_from_checkpoint(path)` | `opti.set_initial(sol)`, `opti.set_initial(path)` |
-| `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)` |
+| `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)`, which starts each run from the variables and also the dual variables of the run before (version 4: from its variables alone), so it often takes fewer iterations. If such a run fails, it is solved again from the variables alone. |
 | `solve_sweep(..., solve_kwargs={"max_iter": 500})`, and the same for `solve_multistart()` | `solve_sweep(..., max_iter=500)` |
 | `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called |
 | `opti.debug.value(x)`, `opti.debug.stats()`, and the other methods of `opti.debug` | `opti.value(x)`, `opti.stats()`, and so on: the same point, where the solver is (in a callback), stopped, or starts |
-| `sol.stats()["success"]`, `["return_status"]`, `["iter_count"]` | `sol.success`, `sol.status`, `sol.iterations` |
+| `sol.stats()["success"]`, `["iter_count"]` | `sol.success`, `sol.iterations`; and `sol.status`, which says how the solve ended in words that don't depend on the solver, such as `"converged"` for IPOPT's `"Solve_Succeeded"` in `sol.stats()["return_status"]` |
 
 On the right is what works in both versions, except for `Opti`: its old names still work in version 5, with a `DeprecationWarning` (the keys of `sol.stats()` without one). The [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) has the complete list, also for code that uses CasADi directly.
 

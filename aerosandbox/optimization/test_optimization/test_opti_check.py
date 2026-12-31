@@ -308,7 +308,7 @@ def test_check_builds_nothing_again(monkeypatch, make, settings):
     if own is not None:
         for a, b in zip(kept[:2], own[:2]):
             onp.testing.assert_array_equal(a, b)
-        for a, b in zip(kept[2](opti.initial().values), own[2](opti.initial().values)):
+        for a, b in zip(kept[2](opti.initial()._values), own[2](opti.initial()._values)):
             onp.testing.assert_array_equal(a, b)
     assert opti.check() == first and str(opti.check()) == str(first) and len(built) == 1
 
