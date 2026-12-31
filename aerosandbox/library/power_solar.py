@@ -4,6 +4,7 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
+from aerosandbox import _hidden
 from aerosandbox._renamed import module_getattr, renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Callable, Literal
@@ -572,7 +573,7 @@ def solar_flux(
             )
         warnings.warn(
             f"solar_flux() received deprecated keyword argument(s) "
-            f"{', '.join(repr(key) for key in deprecated_kwargs)}, which are ignored.",
+            f"{', '.join(repr(key) for key in deprecated_kwargs)}, which are ignored, and work until version 6: leave them out.",
             DeprecationWarning,
             stacklevel=3,  # Past `renamed_arguments`
         )
@@ -851,7 +852,8 @@ def peak_sun_hours_per_day_on_horizontal(
     import warnings
 
     warnings.warn(
-        "Use `solar_flux()` function from this module instead and integrate, which allows far greater granularity.",
+        "`peak_sun_hours_per_day_on_horizontal()` is deprecated and works until version 6. Integrate `solar_flux()` "
+        "over the day instead, which allows far greater granularity.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )
@@ -920,7 +922,15 @@ def mass_MPPT(power: Vectorizable) -> Vectorizable:
     return constant * power**exponent
 
 
-__getattr__ = module_getattr(globals())  # Names the new names of renamed functions
+__getattr__ = _hidden.module_getattr(
+    __name__,
+    {},
+    gone={
+        "solar_flux_on_horizontal": "Use `solar_flux(latitude_deg=..., day_of_year=..., time=..., altitude=...)`, whose "
+        "panel is horizontal by default. Give the `altitude`: it defaults to 0, sea level, where less sunlight arrives.",
+    },
+    fallback=module_getattr(globals()),  # Names the new names of renamed functions
+)
 
 if __name__ == "__main__":
     import matplotlib.pyplot as plt

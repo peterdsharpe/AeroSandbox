@@ -206,7 +206,7 @@ def Cl_flat_plate(*, alpha_deg, Re_c=None):
     """
     if Re_c is not None:
         warnings.warn(
-            "`Re_c` input will be deprecated in a future version.",
+            "`Re_c` of `Cl_flat_plate()` has no effect, and works until version 6: leave it out.",
             DeprecationWarning,
             stacklevel=3,  # Past `renamed_arguments`
         )
@@ -254,7 +254,8 @@ def Cl_2412(*, alpha_deg, Re_c):
     # Within -2 < alpha_deg < 12 and 10^5 < Re_c < 10^7, has R^2 = 0.9892
 
     warnings.warn(
-        "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
+        "`Cl_2412()` is deprecated and works until version 6. Use "
+        "`asb.Airfoil(\"naca2412\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )
@@ -279,7 +280,8 @@ def Cd_profile_2412(*, alpha_deg, Re_c):
     # Within -2 < alpha_deg < 12 and 10^5 < Re_c < 10^7, has R^2 = 0.9713
 
     warnings.warn(
-        "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
+        "`Cd_profile_2412()` is deprecated and works until version 6. Use "
+        "`asb.Airfoil(\"naca2412\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )
@@ -326,7 +328,8 @@ def Cl_e216(*, alpha_deg, Re_c):
     # See: C:\Projects\GitHub\firefly_aerodynamics\Gists and Ideas\XFoil Drag Fitting\e216
 
     warnings.warn(
-        "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
+        "`Cl_e216()` is deprecated and works until version 6. Use "
+        "`asb.Airfoil(\"e216\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )
@@ -379,7 +382,8 @@ def Cd_profile_e216(*, alpha_deg, Re_c):
     # see: C:\Projects\GitHub\firefly_aerodynamics\Gists and Ideas\XFoil Drag Fitting\e216
 
     warnings.warn(
-        "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
+        "`Cd_profile_e216()` is deprecated and works until version 6. Use "
+        "`asb.Airfoil(\"e216\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )
@@ -436,7 +440,8 @@ def Cd_wave_e216(Cl, mach, *, sweep_deg=0.0):
     """
 
     warnings.warn(
-        "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
+        "`Cd_wave_e216()` is deprecated and works until version 6. Use "
+        "`asb.Airfoil(\"e216\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )
@@ -481,7 +486,8 @@ def Cl_rae2822(*, alpha_deg, Re_c):
     # See: C:\Projects\GitHub\firefly_aerodynamics\Gists and Ideas\XFoil Drag Fitting\rae2822
 
     warnings.warn(
-        "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
+        "`Cl_rae2822()` is deprecated and works until version 6. Use "
+        "`asb.Airfoil(\"rae2822\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )
@@ -532,7 +538,8 @@ def Cd_profile_rae2822(*, alpha_deg, Re_c):
     # see: C:\Projects\GitHub\firefly_aerodynamics\Gists and Ideas\XFoil Drag Fitting\e216
 
     warnings.warn(
-        "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
+        "`Cd_profile_rae2822()` is deprecated and works until version 6. Use "
+        "`asb.Airfoil(\"rae2822\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )
@@ -589,7 +596,8 @@ def Cd_wave_rae2822(Cl, mach, *, sweep_deg=0.0):
     """
 
     warnings.warn(
-        "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
+        "`Cd_wave_rae2822()` is deprecated and works until version 6. Use "
+        "`asb.Airfoil(\"rae2822\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )

@@ -1,4 +1,5 @@
 ### This file contains an assortment of random airfoils to use
+from aerosandbox import _hidden
 from aerosandbox.geometry.airfoil import Airfoil
 import aerosandbox.numpy as np
 
@@ -47,3 +48,23 @@ def diamond_airfoil(
         name="Diamond",
         coordinates=coordinates,
     )
+
+
+__getattr__ = _hidden.module_getattr(
+    __name__,
+    {},
+    gone={
+        **{
+            name: f'Use `asb.Airfoil("{airfoil}")`.'
+            for name, airfoil in {
+                "naca0008": "naca0008",
+                "e216": "e216",
+                "rae2822": "rae2822",
+                "generic_airfoil": "naca0012",
+                "generic_cambered_airfoil": "clarky",
+            }.items()
+        },
+        "flat_plate": 'For its shape, use a thin airfoil, such as `asb.Airfoil("naca0001")`; for its lift and drag, '
+        "`Cl_flat_plate()` and `Cf_flat_plate()` of `aerosandbox.library.aerodynamics`.",
+    },
+)
