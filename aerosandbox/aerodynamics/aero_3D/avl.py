@@ -1,4 +1,5 @@
 import itertools
+from aerosandbox._callers import _user_stacklevel
 import re
 import subprocess
 import tempfile
@@ -357,7 +358,7 @@ class AVL(ExplicitAnalysis):
                     "AVL run timed out!\n"
                     "If this was not expected, try increasing the `timeout` parameter\n"
                     "when you create this AeroSandbox AVL instance.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
             if self.verbose:
@@ -1211,7 +1212,7 @@ if __name__ == "__main__":
     )
 
     vanilla.analysis_specific_options[AVL] = dict(profile_drag_coefficient=0.1)
-    vanilla.wings[0].xsecs[0].control_surfaces.append(
+    vanilla.parts[0].xsecs[0].control_surfaces.append(
         ControlSurface(
             name="Flap",
             trailing_edge=True,

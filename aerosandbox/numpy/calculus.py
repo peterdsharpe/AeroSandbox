@@ -4,6 +4,7 @@ This module provides numerical differentiation and integration functions.
 """
 
 from typing import Any, Callable, Literal
+from aerosandbox._callers import _user_stacklevel
 
 from aerosandbox.numpy._dispatch import (
     gradient_of,
@@ -200,7 +201,7 @@ def trapz(
         "`np.trapz()` is deprecated, as in NumPy 2, and works until AeroSandbox 6. For the integral of each interval, "
         'write `np.integrate_discrete_intervals(y, method="trapezoidal")`; for the total, `np.trapezoid(y, x)`.',
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=_user_stacklevel(),
     )
 
     if isinstance(x, bool):

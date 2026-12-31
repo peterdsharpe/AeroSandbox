@@ -1354,7 +1354,7 @@ class Fuselage(AeroSandboxObject):
             "Fuselage._compute_frame_of_FuselageXSec() is deprecated, and goes in AeroSandbox 6. "
             "Use FuselageXSec.compute_frame() instead.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
 
         return self.xsecs[index].compute_frame()

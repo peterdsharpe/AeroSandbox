@@ -1,4 +1,5 @@
 import copy
+from aerosandbox._callers import _user_stacklevel
 import inspect
 import warnings
 from collections.abc import Callable
@@ -101,7 +102,7 @@ def _get_airfoil_between(
             "The `get_aero_from_neuralfoil()` that you wrote for an airfoil is ignored between two "
             "cross-sections with different airfoils, since the blend of the two does not have it. Use "
             "the same airfoil object, or a subclass of `Airfoil`, for both.",
-            stacklevel=3,
+            stacklevel=_user_stacklevel(),
         )
     return airfoil
 

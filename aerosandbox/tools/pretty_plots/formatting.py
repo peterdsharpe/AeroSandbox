@@ -1,4 +1,5 @@
 import matplotlib.pyplot as plt
+from aerosandbox._callers import _user_stacklevel
 from matplotlib import ticker as mt
 from matplotlib.axis import Axis
 from mpl_toolkits.mplot3d import axis3d
@@ -419,7 +420,7 @@ def show_plot(
 
             warnings.warn(
                 "You specified a `zlabel`, but there are no 3D axes in this figure. Ignoring `zlabel`.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
 
         for ax in target_axes_3D:

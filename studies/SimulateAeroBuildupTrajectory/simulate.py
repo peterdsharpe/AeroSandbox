@@ -6,7 +6,7 @@ from lh2_airplane import airplane, mass_props_TOGW
 from scipy import integrate
 
 airplane = airplane.with_control_deflections(
-    control_surface_deflection_mappings={
+    deflections_deg={
         "Elevator": -10,
     }
 )
@@ -152,8 +152,8 @@ import aerosandbox.tools.pretty_plots as p
 
 vars_to_plot = {
     **dyn.state,
-    "alpha": dyn.alpha,
-    "beta": dyn.beta,
+    "alpha_deg": dyn.alpha_deg,
+    "beta_deg": dyn.beta_deg,
     "speed": dyn.speed,
     "altitude": dyn.altitude,
     "CL": aero["CL"],

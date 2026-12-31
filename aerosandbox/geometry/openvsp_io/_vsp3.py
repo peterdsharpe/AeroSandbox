@@ -14,6 +14,7 @@ from the shapes that OpenVSP makes of them. A model is an XML file with a list o
 
 import itertools
 import warnings
+from aerosandbox._callers import _user_stacklevel
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
@@ -70,7 +71,7 @@ class _LostByPart(dict):
                     f"  - {', '.join(names)}: {message}."
                     for message, names in self.items()
                 ),
-                stacklevel=4,  # Point to the user's call of the method of Airplane
+                stacklevel=_user_stacklevel(),
             )
 
 

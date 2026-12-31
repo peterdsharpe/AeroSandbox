@@ -5,10 +5,10 @@ af = asb.Airfoil("naca0012")
 Re = 1e6
 mach = 0.1
 
-control_surface = asb.ControlSurface(deflection=1, hinge_point=0.75)
+control_surface = asb.ControlSurface(deflection_deg=1, hinge_point=0.75)
 
 af_deflected = af.add_control_surface(
-    deflection=1,
+    deflection_deg=1,
     hinge_point_x=0.75,
 )
 alpharange = np.linspace(-5, 5, 31)
@@ -22,19 +22,19 @@ aeros["XFoil Deflected"] = asb.XFoil(
     airfoil=af_deflected, Re=Re, mach=mach, max_iter=100, verbose=True
 ).alpha(alpharange)
 aeros["NeuralFoil Undeflected"] = af.get_aero_from_neuralfoil(
-    alpha=alpharange,
+    alpha_deg=alpharange,
     Re=Re,
     mach=mach,
     model_size="xlarge",
 )
-aeros["NeuralFoil Undeflected"]["alpha"] = alpharange
+aeros["NeuralFoil Undeflected"]["alpha_deg"] = alpharange
 aeros["NeuralFoil Deflected"] = af_deflected.get_aero_from_neuralfoil(
-    alpha=alpharange,
+    alpha_deg=alpharange,
     Re=Re,
     mach=mach,
     model_size="xlarge",
 )
-aeros["NeuralFoil Deflected"]["alpha"] = alpharange
+aeros["NeuralFoil Deflected"]["alpha_deg"] = alpharange
 
 import matplotlib.pyplot as plt
 import aerosandbox.tools.pretty_plots as p
@@ -44,7 +44,7 @@ fig, ax = plt.subplots(1, 3, sharex=True)
 for i, var in enumerate(["CL", "CD", "CM"]):
     for label, aero in aeros.items():
         ax[i].plot(
-            aero["alpha"],
+            aero["alpha_deg"],
             aero[var],
             label=label + " " + var,
             color="C0" if "XFoil" in label else "C1",

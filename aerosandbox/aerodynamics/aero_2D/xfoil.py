@@ -1,4 +1,5 @@
 from aerosandbox._renamed import renamed_arguments
+from aerosandbox._callers import _user_stacklevel
 from aerosandbox.common import ExplicitAnalysis, _Results, _refuse_derivatives
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteArrayLike, ConcreteArray
@@ -387,7 +388,7 @@ class XFoil(ExplicitAnalysis):
                     "XFoil run timed out!\n"
                     "If this was not expected, try increasing the `timeout` parameter\n"
                     "when you create this AeroSandbox XFoil instance.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
             return_code = proc.returncode

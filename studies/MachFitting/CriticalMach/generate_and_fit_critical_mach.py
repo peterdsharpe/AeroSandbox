@@ -38,7 +38,7 @@ M = np.linspace(0.001, 0.999, 500)
 
 ### First, solve with PG
 opti = asb.Opti()
-Cp0 = opti.variable(init_guess=-1.5, n_vars=len(M), upper_bound=0)
+Cp0 = opti.variable(init_guess=-1.5, shape=len(M), upper=0)
 
 opti.subject_to(
     [
@@ -50,7 +50,7 @@ Cp0_PG = sol(Cp0)
 
 ### Then, use the PG solution as an initial guess to solve with KT
 opti = asb.Opti()
-Cp0 = opti.variable(init_guess=Cp0_PG, upper_bound=0)
+Cp0 = opti.variable(init_guess=Cp0_PG, upper=0)
 
 opti.subject_to(
     [
@@ -62,7 +62,7 @@ Cp0_KT = sol(Cp0)
 
 ### Then, use the PG solution as an initial guess to solve with Laitone's rule
 opti = asb.Opti()
-Cp0 = opti.variable(init_guess=Cp0_KT, upper_bound=0)
+Cp0 = opti.variable(init_guess=Cp0_KT, upper=0)
 
 opti.subject_to(
     [

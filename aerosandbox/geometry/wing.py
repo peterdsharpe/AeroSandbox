@@ -371,7 +371,7 @@ class Wing(AeroSandboxObject):
                 f"{program} describes the chords of a wing by twists about its span, but a frame turned those of the wing "
                 f"'{self.name}' out of the planes across its span, by up to {off:.3g} degrees. It writes them turned "
                 "back into these planes.",
-                stacklevel=3,
+                stacklevel=_user_stacklevel(),
             )
         return new
 
@@ -2866,7 +2866,7 @@ class Wing(AeroSandboxObject):
             raise ValueError(message)
         import warnings
 
-        warnings.warn(message, stacklevel=3)
+        warnings.warn(message, stacklevel=_user_stacklevel())
 
     def _outline_coordinates(self) -> list:
         """

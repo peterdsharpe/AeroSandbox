@@ -13,11 +13,11 @@ opti = asb.Opti()
 
 theta = opti.variable(
     init_guess=theta_0,
-    n_vars=N,
+    shape=N,
 )
 H = opti.variable(
     H_0,
-    n_vars=N,
+    shape=N,
 )
 
 Re_theta = ue * theta / nu

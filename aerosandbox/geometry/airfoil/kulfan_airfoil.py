@@ -1,4 +1,5 @@
 import functools
+from aerosandbox._callers import _user_stacklevel
 
 import numpy as onp
 import aerosandbox.numpy as np
@@ -172,7 +173,7 @@ def _warn_of_neuralfoil_without_block() -> None:
     warnings.warn(
         f"NeuralFoil {neuralfoil.__version__} is newer than this AeroSandbox, which runs NeuralFoil's block steps of 0.4.x "
         "only. So optimizations use NeuralFoil's own formulas: exact, but slower. A newer AeroSandbox runs them again.",
-        stacklevel=4,
+        stacklevel=_user_stacklevel(),
     )
 
 

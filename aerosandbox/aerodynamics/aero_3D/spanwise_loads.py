@@ -1526,7 +1526,7 @@ class _SpanwiseLoads:
                     "analysis can't model that, so the lift is off, and the profile drag is an estimate. Use "
                     "`asb.LiftingLine` instead.\nTo see where the wing stalls, use `get_spanwise_loads(wing, "
                     "include_stall_margin=True)`.",
-                    stacklevel=4,
+                    stacklevel=_user_stacklevel(),
                 )
 
         drag = np.multiply(CDs.T, force_unit) / self._panels_per_strip
