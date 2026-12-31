@@ -555,7 +555,8 @@ def test_material_densities():
     """
     from aerosandbox.library import mass_structural as ms
 
-    assert all(10 < density < 2000 for density in ms.material_densities.values())
+    assert all(10 < density < 8000 for density in ms.material_densities.values())
+    assert ms.material_densities["aluminum 6061"] == pytest.approx(2700, rel=0.01)  # Of the commonest metals, too
     assert all(0.01 < density < 0.1 for density in ms.material_areal_densities.values())
     wing = wings["glider"]
     mass_props = wing.mass_properties(
