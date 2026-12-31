@@ -771,7 +771,8 @@ class Trim(ImplicitAnalysis):
         on a glider at a Reynolds number of 51,000, the lift slope of the wing doubles between 2.25 and 3.5 degrees
         (XFoil, too, gives a jump for its AG13 airfoil, from CL = 0.35 to 0.59 between 2 and 3 degrees). In trim at 4,
         4.5, 5, 5.5 and 6 m/s, its local margin is 0.090, -0.013, -0.108, 0.084 and 0.135, but over +-2 degrees
-        (`alpha_step_deg=2`), 0.023 to 0.050.
+        (`alpha_step_deg=2`), 0.023 to 0.050. There, `AeroBuildup`'s margins can also be off by several percent of the
+        chord (its known faults): check them with `analysis=asb.NonlinearLiftingLine`.
 
         This runs the aerodynamics analysis again. The local margin does not work with `asb.AeroelasticAnalysis`, which
         has no derivatives; the secant does.

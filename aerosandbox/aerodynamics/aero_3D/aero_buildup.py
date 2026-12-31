@@ -674,6 +674,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       10% and beyond, unchecked against a vortex lattice.
     - Low-Reynolds chords: a wing with pinched tips comes out ahead of one with filled tips, where a nonlinear lifting
       line puts it behind.
+    - Static margins below a Reynolds number of about 5e5: each strip's angle of attack comes from a linear lifting
+      line, and lies up to 0.6 degrees from a nonlinear lifting line's. Where the section moment bends across a laminar
+      separation bubble, that moves a wing's Cm slope by about 0.5 per radian per degree. On six small airplanes at Re 2e4
+      to 5e5, the margin over +-1 degree is 0.029 of the chord from `NonlinearLiftingLine`'s (median; up to 0.13, either
+      way), and on a glider at Re 2e4 to 3e4 it is 0.088 against 0.049; 4.6 was as far off. Check margins there with
+      `NonlinearLiftingLine` as the `analysis` of `Trim`.
     - Where wings fold back close to themselves (a C-wing whose upper part lies within about 2% of a chord of its tip,
       or a box wing with a small gap), the lifting line has poles: finite, absurd lift and drag. `run()` warns where the
       induced drag of a group of wings from their own wake is below zero, as an `Opti` does at its solution; in the
