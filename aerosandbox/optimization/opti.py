@@ -232,8 +232,22 @@ def _start_values(args) -> list | None:
         return None  # Such as of bare symbols of CasADi: those of `get_value()`
 
 
+_CHECK = object()  # In the place of the choice of an entry of `Opti._held`: a check (`_check()`), not a choice
+
+
+def _check(problem, args) -> None:
+    """
+    Note a check of `np._dispatch.check_at_solution()` with the `Opti` that it depends on, kept with its held choices, which
+    makes it at each solution that converged. The same check of the same arrays, made again, replaces the one before.
+    """
+    opti = _get_opti(args)
+    if opti is not None:
+        opti._held[(_CHECK, _unsolved._key(args))] = [problem, args, _CHECK, None, opti._changes_of_start]
+
+
 _unsolved.hold = _hold
 _unsolved.start_values = _start_values
+_unsolved.check = _check
 
 
 def _are_equal(held, new, *values) -> bool:
@@ -3134,20 +3148,31 @@ class Opti:
 
         return sol
 
-    def _changed_held(self, held: list, sol: "OptiSol") -> list[str]:
-        """Say which of these choices that the model holds are other ones at this point."""
+    def _changed_held(self, held: list, sol: "OptiSol") -> tuple[list[str], list[str]]:
+        """
+        Say which of these choices that the model holds are other ones at this point, and what its checks
+        (`np._dispatch.check_at_solution()`) find wrong here.
+        """
         point = OptiSol(self, _values=sol._values)
         point._evaluators = self._evaluators  # A function for them, which each solve needs again, until the problem changes
-        try:
-            values = point([args for _, (_, args, *_) in held])
-        except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
-            return []  # Some are of an analysis that the problem does not contain
-        return [
-            message
-            for ((message, _), (decide, _, choice, same, _)), v in zip(held, values)
-            if not any(_onp.any(_onp.isnan(x)) for x in v)  # Traced by JAX: no values, as in `hold()`
-            and not (same or _are_equal)(choice, decide(*v), *v)
-        ]
+        changed: list[str] = []
+        wrong: list[str] = []
+        for is_check in (False, True):
+            of_kind = [item for item in held if (item[1][2] is _CHECK) is is_check]
+            if not of_kind:
+                continue
+            try:
+                values = point([args for _, (_, args, *_) in of_kind])
+            except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
+                continue  # Some are of an analysis that the problem does not contain
+            for ((message, _), (decide, _, choice, same, _)), v in zip(of_kind, values):
+                if is_check:  # (Which says what NaN means)
+                    wrong += [found] if (found := decide(*v)) else []
+                elif any(_onp.any(_onp.isnan(x)) for x in v):  # Traced by JAX: no values, as in `hold()`
+                    continue
+                elif not (same or _are_equal)(choice, decide(*v), *v):
+                    changed.append(message)
+        return changed, list(dict.fromkeys(wrong))
 
     def _check_held_at_start(self, start: Values, why: Literal["guess", "parameters"]) -> None:
         """
@@ -3157,13 +3182,13 @@ class Opti:
         held = [
             item
             for item in self._held.items()
-            if item[1][4] != self._changes_of_start
+            if item[1][4] != self._changes_of_start and item[1][2] is not _CHECK  # (Checks are of solutions)
         ]
         if not held or self._held_quiet:
             return
         for _, entry in held:
             entry[4] = self._changes_of_start
-        changed = self._changed_held(held, OptiSol(self, _values=start))
+        changed, _ = self._changed_held(held, OptiSol(self, _values=start))
         if changed:
             import warnings
 
@@ -3183,25 +3208,41 @@ class Opti:
             )
 
     def _check_held(self, sol: "OptiSol") -> None:
-        """Warn once if choices that the model holds from the initial guess are other ones at the solution."""
+        """
+        Warn once if choices that the model holds from the initial guess are other ones at the solution, and of what its
+        checks find wrong there.
+        """
         if not self._held or self._held_quiet:
             return
-        changed = self._changed_held(list(self._held.items()), sol)
+        changed, wrong = self._changed_held(list(self._held.items()), sol)
         if changed:
             self._warn_held(changed, "the solution")
+        self._warn_wrong({message: [] for message in wrong}, lambda labels: "the solution")
 
-    def _check_held_of_runs(self, sols: dict[str, "OptiSol | None"]) -> tuple[list[str], list[str]]:
+    def _check_held_of_runs(self, sols: dict[str, "OptiSol | None"]) -> tuple[list[str], list[str], dict[str, list[str]]]:
         """
         For `solve_sweep()` and `solve_multistart()`: of these solutions by label, those that converged and where choices
-        that the model holds are other ones, and those choices.
+        that the model holds are other ones, and those choices; and what its checks find wrong, with the labels of each.
         """
-        flagged, changed = [], {}
+        flagged, changed, wrong = [], {}, {}
         for label, sol in sols.items():
-            found = self._changed_held(list(self._held.items()), sol) if self._held and sol is not None and sol.success else []
+            found, failed = self._changed_held(list(self._held.items()), sol) if self._held and sol is not None and sol.success else ([], [])
             if found:
                 flagged.append(label)
                 changed.update(dict.fromkeys(found))
-        return flagged, list(changed)
+            for message in failed:
+                wrong.setdefault(message, []).append(label)
+        return flagged, list(changed), wrong
+
+    @staticmethod
+    def _warn_wrong(wrong: dict[str, list[str]], where: Callable[[list[str]], str]) -> None:
+        """Warn of each thing that checks of the model (`np._dispatch.check_at_solution()`) found wrong, at `where(labels)`."""
+        import warnings
+
+        from aerosandbox.common import _user_stacklevel
+
+        for message, labels in wrong.items():
+            warnings.warn(f"At {where(labels)}: {message}", stacklevel=_user_stacklevel())
 
     @staticmethod
     def _warn_held(changed: list[str], where: str) -> None:
@@ -3473,9 +3514,11 @@ class Opti:
                 "better: " + ", ".join(f"run {numbers[i]} from run {numbers[j]}" for i, j in resolved.items()) + "."
             )
 
-        flagged, changed = self._check_held_of_runs({str(numbers[i]): sols[i] for i in indices})
+        flagged, changed, wrong = self._check_held_of_runs({str(numbers[i]): sols[i] for i in indices})
+        of_runs = lambda labels: f"the solution{'s of runs' if len(labels) > 1 else ' of run'} {', '.join(labels)} of {n_runs}"
         if flagged:
-            self._warn_held(changed, f"the solution{'s of runs' if len(flagged) > 1 else ' of run'} {', '.join(flagged)} of {n_runs}")
+            self._warn_held(changed, of_runs(flagged))
+        self._warn_wrong(wrong, of_runs)
 
         result = sols.view(SweepResult)
         result.opti = self
@@ -3736,7 +3779,8 @@ class Opti:
         result = MultistartResult([solved[i][0] for i, *_ in optima], runs, counts)
         if verbose:
             print(result)
-        flagged, changed = self._check_held_of_runs({str(i): sol for i, (sol, _) in enumerate(solved)})
+        flagged, changed, wrong = self._check_held_of_runs({str(i): sol for i, (sol, _) in enumerate(solved)})
+        self._warn_wrong(wrong, lambda labels: f"the solutions from {len(labels)} of the {len(points)} starts (" + ", ".join(runs[int(i)]["start"] for i in labels) + ")")
         if flagged:
             reached = sorted({runs[int(i)]["optimum"] for i in flagged})
             self._warn_held(
@@ -6582,6 +6626,10 @@ class OptiSol:
         dict
             A dictionary that prints as a readable table, i.e., `print(sol.validity_report())`. For use in scripts, it
             contains:
+
+            * "wrong": A list of what models know to be wrong with their results here, one sentence each, first in the
+              text: such as `AeroBuildup`'s wake, where its induced drag is below zero. After a solve that converged, the
+              `Opti` warns of these too.
 
             * "domains": A list with one dictionary for each input of a model and line of code, the worst first, with
               the keys "model", "input", "value" (that of its worst element), "element" (its index, if the input is

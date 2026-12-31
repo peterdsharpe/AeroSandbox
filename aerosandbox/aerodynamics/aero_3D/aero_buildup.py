@@ -1,4 +1,6 @@
+import contextvars
 import copy
+import functools
 from itertools import pairwise, product
 
 import numpy as onp
@@ -17,7 +19,7 @@ from aerosandbox.geometry.common import (
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import decides_by_values, hold
+from aerosandbox.numpy._dispatch import check_at_solution, decides_by_values, hold
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
@@ -40,6 +42,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import 
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import (
     _hat_weights,
     _hinge,
+    _impossible_wakes,
     _node_widths,
     _soft_abs,
     _states,
@@ -535,6 +538,11 @@ def _blended_components(states: list[tuple[Scalar, list]]) -> list:
     return components
 
 
+# Of a run of `AeroBuildup.run()`: of each state of the wings' structure that it analyzes, the names of its wings, the wing
+# of each strip, and the loads and its wake's R, TR and owners, for the check of their energy (`_impossible_wakes`)
+_wakes_of_run: contextvars.ContextVar[list | None] = contextvars.ContextVar("_wakes_of_run", default=None)
+
+
 def _sum_induced_drag(
     D: list,
     sectional_loads: list,
@@ -677,6 +685,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       10% and beyond, unchecked against a vortex lattice.
     - Low-Reynolds chords: a wing with pinched tips comes out ahead of one with filled tips, where a nonlinear lifting
       line puts it behind.
+    - Where wings fold back close to themselves (a C-wing whose upper part lies within about 2% of a chord of its tip,
+      or a box wing with a small gap), the lifting line has poles: finite, absurd lift and drag. `run()` warns where the
+      induced drag of a group of wings from their own wake is below zero, as an `Opti` does at its solution; in the
+      known scans, that is 75 of 261 bad samples, and those whose lift alone is off, or that are NaN, go without one.
     - Choices held in an optimization are exact within their margins, with a warning after a solve that ends beyond
       them, but can be far off between the initial guess and the solution. Under `jax.jit(np.hold_at(...))`, nothing
       warns beyond them: one case just beyond was 1.8e-8 off, and further beyond, a held choice can be far off.
@@ -1065,9 +1077,19 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         analysis.op_point = copy.copy(self.op_point)
         analysis.op_point.atmosphere = _evaluate_once(self.op_point.atmosphere)
         analysis.airplane = _in_frame_order(self.airplane)
-        wing_aero_components = analysis._wings_aerodynamics(
-            list(analysis.airplane.wings), strips=self._wing_strips
-        )
+        wakes: list = []
+        token = _wakes_of_run.set(wakes)
+        try:
+            wing_aero_components = analysis._wings_aerodynamics(
+                list(analysis.airplane.wings), strips=self._wing_strips
+            )
+        finally:
+            _wakes_of_run.reset(token)
+        if wakes:  # Warns where the wake's energy is below zero: with numbers now, in an `Opti` at its solution
+            check_at_solution(
+                functools.partial(_impossible_wakes, [layout for layout, _ in wakes]),
+                *[x for _, arrays in wakes for x in arrays],
+            )
         fuselage_aero_components = [
             analysis.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
             for fuse in self.airplane.fuselages
@@ -2315,6 +2337,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             ]
             order = np.concatenate([strips for strips, *_ in wake.of_groups])
             D_strips = np.concatenate(parts, axis=1)[:, np.argsort(order)]
+        if (wakes_of_run := _wakes_of_run.get()) is not None:
+            names = [wing.name or f"wings[{i}]" for i, wing in enumerate(wings)]
+            wing_of = onp.concatenate([onp.full(s.stop - s.start, i) for i, s in enumerate(strips.slices)])
+            wakes_of_run.append(((names, wing_of), (loads, wake.R, wake.TR, wake.owners)))
         D_induced = of_points(density) * np.reshape(D_strips, -1, order="F")
 
         ##### The induced drag is the force that the velocity w induced by the wake makes on the vortices of the strip: on

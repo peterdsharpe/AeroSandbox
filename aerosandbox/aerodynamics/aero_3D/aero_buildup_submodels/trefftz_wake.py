@@ -919,8 +919,10 @@ def _far_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: 
     """
     Of the pairs of sheets of `_mean_ln_between_sheets`, those that take its series alone: a structure, held
     (`np._dispatch.hold()`), where the blend is all series, rho = (L1 + L2) / (2 |Z|) <= `_FAR`[0]. Its terms reach
-    rounding up to `_FAR`[1], twice that, so a solve may bring such a pair twice as close; the `Opti` warns after a solve
-    where one lies beyond it. Without values (a bare symbol of CasADi): none.
+    rounding up to `_FAR`[1], twice that, so a solve may bring such a pair twice as close. The `Opti` warns after a solve
+    where the series of a pair would miss its value by more than the solver's tolerance (`_TOLERANCE` of `Opti.solve()`):
+    its terms after the last, m >= 8, are each at most rho^2m / 2m, so they add up to at most rho^16 / (16 (1 - rho^2)).
+    Below that, no result can show it. Without values (a bare symbol of CasADi): none.
     """
 
     def rho(a, b, floor2) -> onp.ndarray:
@@ -936,7 +938,12 @@ def _far_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: 
         return rho(a, b, floor2) <= _FAR[0]
 
     def same(held: onp.ndarray, new: onp.ndarray, a, b, floor2) -> bool:
-        return bool(onp.all(~held | (rho(a, b, floor2) <= _FAR[1])))
+        from aerosandbox.optimization.opti import _TOLERANCE
+
+        r2, m = onp.minimum(rho(a, b, floor2) ** 2, 1.0), int(onp.max(_SERIES_J + _SERIES_K)) + 1
+        with onp.errstate(divide="ignore"):
+            error = r2**m / (2 * m * (1 - r2))  # (Infinite where the series no longer converges)
+        return bool(onp.all(~held | (error <= _TOLERANCE)))
 
     return hold(decide, a, b, floor2, same=same, message="which pairs of sheets in AeroBuildup's wake are far apart, for their series alone")
 
@@ -1327,9 +1334,12 @@ def _far_pairs(points: Array, left: Array, right: Array, chord: Array, rows: onp
     and K the least count whose rule reaches rounding there ((2 K) ln rho >= -ln(eps)); 0, `_plate_wash` alone, where
     that weight is 0 at every point with each singularity at twice its distance; -1 elsewhere, both, by `_far_weight`.
     So a solve may move each pair to half or twice its distance with the same result as the formula (the blend of both
-    forms by `_far_weight`, which every library computes); the `Opti` warns after a solve where a pair lies beyond. So
-    may a call of `jax.jit(np.hold_at(f, *reference))` at another design than its reference, where the structure is held
-    as in an `Opti` at its initial guess. Of arrays that no solve or call moves (numbers, tensors), at their own distance.
+    forms by `_far_weight`, which every library computes). So may a call of `jax.jit(np.hold_at(f, *reference))` at another
+    design than its reference, where the structure is held as in an `Opti` at its initial guess. The `Opti` warns after a
+    solve where the held form would miss the formula by more than the solver's tolerance (`_TOLERANCE` of
+    `Opti.solve()`), with the rule's error taken as rho^(-2 K), as above: of a pair held far, by its own K; of one held
+    near, the part `_far_weight` x rho^(-2 `_FAR_NODES`) that the formula has of the far form. Below that, no result can
+    show it. Of arrays that no solve or call moves (numbers, tensors), at their own distance.
     Without values (a bare symbol of CasADi): the formula, -1.
     """
     moves = np.library_of((points, left, right, chord)) == "unsolved" or is_at_reference()
@@ -1364,9 +1374,13 @@ def _far_pairs(points: Array, left: Array, right: Array, chord: Array, rows: onp
         return onp.where(is_far, K, onp.where(near(rho if near_scale == far_scale else ellipse(s, near_scale)), 0, -1))
 
     def same(held: onp.ndarray, new: onp.ndarray, *values) -> bool:
-        rho = ellipse(at(*values), 1.0)
-        is_far, K = far(rho)
-        return bool(onp.all(onp.where(held > 0, is_far & (K <= held), onp.where(held == 0, near(rho), True))))
+        from aerosandbox.optimization.opti import _TOLERANCE
+
+        s = at(*values)
+        rho, K = ellipse(s, 1.0), onp.repeat(held, n_c)  # Per point
+        near_error = onp.asarray(_far_weight(s), dtype=float) * rho ** (-2.0 * _FAR_NODES)
+        error = onp.where(K > 0, rho ** (-2.0 * onp.maximum(K, 1)), onp.where(K == 0, near_error, 0.0))
+        return bool(onp.all(error <= _TOLERANCE))
 
     return hold(
         decide, points, left, right, chord, same=same,
@@ -3080,6 +3094,52 @@ def _tee_blend(
         pair_response=[
             (of_all[0][0], of_all[0][1], mix([entry[2] for entry in of_all])) for of_all in zip(*[x.pair_response for x in wakes])
         ],
+    )
+
+
+def _impossible_wakes(layouts: list[tuple[list[str], onp.ndarray]], *values: onp.ndarray) -> str | None:
+    """
+    Of the wakes of a run of `AeroBuildup`, what is impossible, or None. Of each state of the wings' structure, `layouts`
+    has the names of its wings and the wing of each strip, and `values` the loads and its wake's R, TR and owners (see
+    `_Wake`). Impossible is the induced drag of a group of wings from their own wake alone below zero, by more than the
+    rounding of its terms, at some operating point: it is the kinetic energy that their wake leaves behind per unit of
+    length, which no loads can make negative (that of one wing in another's wake, as in formation, can be). The groups
+    are the wings whose strips share the load of a panel (a row of R) in any layout, each a closed system of vortices.
+    Where wings fold back close to themselves, as a C-wing or a box wing with a small gap, the lifting line has poles,
+    finite and absurd: at some of them, it says so.
+    """
+    found: list[tuple] = []  # The names of the wings of each group whose wake is impossible
+    for k, (names, wing_of) in enumerate(layouts):
+        loads, R, TR, owners = values[4 * k : 4 * k + 4]
+        eps = _precision(loads, R, TR)
+        loads, R, TR, owners = (onp.atleast_2d(onp.asarray(x, dtype=float)) for x in (loads, R, TR, owners))
+        n_r = owners.shape[1]
+        linked = (R[:, :n_r] != 0) | (R[:, n_r:] != 0)
+        group = onp.arange(n_r)  # The least strip of each strip's group, by passes over the rows
+        while True:
+            of_rows = onp.where(linked, group, n_r).min(axis=1, initial=n_r)
+            new = onp.minimum(group, onp.where(linked, tall(of_rows), n_r).min(axis=0, initial=n_r))
+            if onp.array_equal(new, group):
+                break
+            group = new
+        weight = owners.sum(axis=1)
+        for g in onp.unique(group):
+            own = onp.where(onp.tile(group == g, 2), loads, 0.0)
+            with onp.errstate(invalid="ignore", over="ignore"):
+                gamma, wash = own @ R.T, own @ TR.T
+                drag = (gamma * wash) @ weight
+                rounding = (R.shape[0] + 2 * n_r) * eps * ((onp.abs(gamma) * (onp.abs(own) @ onp.abs(TR).T)) @ onp.abs(weight))
+            wings = tuple(sorted({names[i] for i in wing_of[onp.flatnonzero(group == g)]}, key=names.index))
+            if onp.any(drag < -rounding):
+                found.append(wings)
+    if not found:
+        return None
+    wings = "; ".join(", ".join(names) for names in dict.fromkeys(found))
+    return (
+        f"AeroBuildup's wake is impossible: at the wings {wings}, their induced drag is below zero, which no flow can "
+        "give. Its lifting line has a pole there, as where wings fold back close to themselves (a C-wing, or a box wing "
+        "with a small gap), so all of their forces may be far off. Move these parts of the wings farther apart, or analyze "
+        "this airplane with `asb.VortexLatticeMethod`."
     )
 
 
