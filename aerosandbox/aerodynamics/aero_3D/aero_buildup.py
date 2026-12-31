@@ -37,6 +37,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree i
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import (
     WingStrips,
     _chord_axis,
+    _is_zero,
     _two_halves,
 )
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import (
@@ -620,7 +621,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - An accurate `Cnb` for airplanes with a fuselage: for the four airplanes that we compared with measurements, it was
       53% too low to 28% too high.
     - Control surfaces at Reynolds numbers of about 1e5 can be far off, since the lift curve of a deflected airfoil is
-      far from straight near zero lift there. A rudder on a fin alone with a NACA 0012 airfoil even acts the wrong way.
+      far from straight near zero lift there. A rudder on a fin alone with a NACA 0012 airfoil even acts the wrong way,
+      and so does the elevator of a NACA 0012 tail at Re 1.2e5.
       Check them with `LiftingLine`.
     - A symmetric `Wing` whose root leaves a gap is analyzed as if a fuselage carried lift across the gap. With that
       fuselage, its neutral point is about 2% of the chord from that of the same wing drawn through. With nothing in a
@@ -1871,6 +1873,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # at low Reynolds numbers, laminar separation bends the lift curve within a degree or two of zero lift, where the
         # tangent can be 2 to 3 times the secant, or negative (S1223 at Re 2e4). +-5 degrees spans these features while
         # staying in attached flow, the range that the linear lifting line describes.
+        # By the same rule, the lift of a group's deflected control surfaces is the mean of their increments at the
+        # secant's two ends, -5 and +5 degrees, added to the clean airfoil's Cl(0), and not their increment at alpha = 0
+        # alone: there, laminar separation can bend the deflected airfoil's lift curve as well, so the increment at 0 was
+        # up to 1.6 times that across the linear range (MH60 at Re 2.5e5), and the lifting line took too much downwash
+        # from it. Where a polar is linear, both are the same.
         Re = Re_per_length
         # One point is enough if the Reynolds number and the deflections are the same at all points.
         n_zero_lift = (
@@ -1902,34 +1909,63 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         n_groups, n_slopes = len(strips.zero_lift_strips), len(strips.slope_strips)
         n_at_zero = n_groups * n_zero_lift
         Re_of_slopes = Re_of_groups(strips.slope_group, strips.slope_chord)
+        Re_of_zero_lift = [Re_of_groups(strips.zero_lift_group, strips.zero_lift_chord)] if n_groups > 0 else []
+        surfaces_of_groups = [strips.control_surfaces[i] for i in strips.zero_lift_strips]
+        # The groups with deflected control surfaces: these are analyzed at alpha = 0 without them, and at the secant's
+        # ends with and without them
+        deflected = [
+            g for g, surfaces in enumerate(surfaces_of_groups) if not all(_is_zero(s.deflection_deg) for s in surfaces)
+        ]
+        n_deflected = len(deflected) * n_zero_lift
         airfoil_aero = _analyze_airfoils(
             strips.airfoils,
             indices=np.concatenate(
-                [np.repeat(strips.zero_lift_strips, n_zero_lift), np.tile(np.repeat(strips.slope_strips, n_zero_lift), 2)]
+                [
+                    np.repeat(strips.zero_lift_strips, n_zero_lift),
+                    np.tile(np.repeat(strips.slope_strips, n_zero_lift), 2),
+                    np.tile(np.repeat(strips.zero_lift_strips[deflected], n_zero_lift), 4),
+                ]
             ).astype(int),
             alpha_deg=np.concatenate(
-                [np.zeros(n_at_zero), np.repeat(np.array([-secant_deg, secant_deg]), n_slopes * n_zero_lift)]
+                [
+                    np.zeros(n_at_zero),
+                    np.repeat(np.array([-secant_deg, secant_deg]), n_slopes * n_zero_lift),
+                    np.repeat(np.array([-1.0, 1, -1, 1]) * secant_deg, n_deflected),
+                ]
             ),
             Re=np.concatenate(
-                [Re_of_groups(strips.zero_lift_group, strips.zero_lift_chord), Re_of_slopes, Re_of_slopes]
-                if n_groups > 0
-                else [Re_of_slopes, Re_of_slopes]
+                Re_of_zero_lift + [Re_of_slopes, Re_of_slopes]
+                + [Re_of_zero_lift[0][g * n_zero_lift : (g + 1) * n_zero_lift] for g in deflected] * 4
             ),
-            mach=np.zeros(n_at_zero + 2 * n_slopes * n_zero_lift),
+            mach=np.zeros(n_at_zero + 2 * n_slopes * n_zero_lift + 4 * n_deflected),
             control_surfaces=_stack_control_surfaces(
-                [strips.control_surfaces[i] for i in strips.zero_lift_strips] + [[]] * (2 * n_slopes),
+                [[] if g in deflected else surfaces for g, surfaces in enumerate(surfaces_of_groups)]
+                + [[]] * (2 * n_slopes)
+                + [surfaces_of_groups[g] for g in deflected] * 2
+                + [[]] * (2 * len(deflected)),
                 n_zero_lift,
             ),
             model_size=self.model_size,
-            set_sizes=(n_at_zero, n_slopes * n_zero_lift, n_slopes * n_zero_lift),
+            set_sizes=(n_at_zero, n_slopes * n_zero_lift, n_slopes * n_zero_lift) + ((n_deflected,) * 4 if n_deflected else ()),
             n_crit=self.n_crit,
             xtr_upper=self.xtr_upper,
             xtr_lower=self.xtr_lower,
         )
         CL_at_zero = np.zeros(n_zero_lift)  # For strips without camber
-        if n_groups > 0:
-            CL_at_zero = np.concatenate([airfoil_aero["CL"][:n_at_zero], CL_at_zero])
         n_at_secant = n_slopes * n_zero_lift
+        if n_groups > 0:
+            CL_of_groups = airfoil_aero["CL"][:n_at_zero]
+            if n_deflected > 0:
+                start = n_at_zero + 2 * n_at_secant
+                below, above, clean_below, clean_above = (
+                    airfoil_aero["CL"][start + k * n_deflected : start + (k + 1) * n_deflected] for k in range(4)
+                )
+                increment = (below + above - clean_below - clean_above) / 2
+                parts = [CL_of_groups[g * n_zero_lift : (g + 1) * n_zero_lift] for g in range(n_groups)]
+                for k, g in enumerate(deflected):
+                    parts[g] = parts[g] + increment[k * n_zero_lift : (k + 1) * n_zero_lift]
+                CL_of_groups = np.concatenate(parts)
+            CL_at_zero = np.concatenate([CL_of_groups, CL_at_zero])
         CL_below, CL_above = (airfoil_aero["CL"][n_at_zero + k * n_at_secant : n_at_zero + (k + 1) * n_at_secant] for k in (0, 1))
         kappa = ((CL_above - CL_below) / (2 * np.pi * np.radians(2 * secant_deg)))[
             strips.slope_group[strip_of_case] * n_zero_lift + point_of_case % n_zero_lift
