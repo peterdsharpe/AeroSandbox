@@ -596,9 +596,10 @@ def _move(fn, args, kwargs, sparse=False):
     return [read(i) for i in index] if isinstance(index, (list, tuple)) else read(index)
 
 
-# A call of a function of Python, as a `_Product`, takes about as long as CasADi's own loops take for this many multiplications
-# (some 10 microseconds, 2026)
-PYTHON_CALL = 10_000
+# A call of a function of Python, as a `_Product`, takes about as long as CasADi's own loops take for a product of a vector
+# with a matrix of this many numbers (some 3 microseconds, 2026). By the matrix alone, so that whether a product is a
+# `_Product` does not depend on the number of points in an array, nor does the size of the graph.
+PYTHON_CALL = 3_000
 
 
 class _Product(cas.Callback):
@@ -613,6 +614,7 @@ class _Product(cas.Callback):
         self.KT, self.p = KT, p  # (CasADi stores a matrix column by column, so the memory of M holds M.T: K @ M is M.T @ K.T)
         n, r = KT.shape
         self._in, self._out = cas.Sparsity.dense(n, p), cas.Sparsity.dense(r, p)
+        self.kept: list[_Product] = []  # Its derivatives, which live as long as it does
         self.construct(f"product_{r}x{n}x{p}", {"enable_fd": False})
 
     has_eval_buffer = has_jac_sparsity = has_forward = has_reverse = lambda self, *_: True
@@ -631,39 +633,38 @@ class _Product(cas.Callback):
     def _derivative(self, KT: np.ndarray, n_directions: int, name, inames, onames) -> cas.Function:
         M, seeds = cas.MX.sym("M", self._in), cas.MX.sym("seeds", KT.shape[0], self.p * n_directions)
         result = cas.MX.sym("result", cas.Sparsity(*self._out.shape))  # CasADi passes it, but it is not needed
-        return cas.Function(name, [M, result, seeds], [_get_product(KT, self.p * n_directions)(seeds)], inames, onames)
+        self.kept.append(_get_product(KT, self.p * n_directions))
+        return cas.Function(name, [M, result, seeds], [self.kept[-1](seeds)], inames, onames)
 
     def get_forward(self, nfwd, name, inames, onames, opts):
         return self._derivative(self.KT, nfwd, name, inames, onames)
 
     def get_reverse(self, nadj, name, inames, onames, opts):
-        if id(self.KT) not in _transposes:
-            KT = np.ascontiguousarray(self.KT.T)
-            _transposes[id(self.KT)], _transposes[id(KT)] = KT, self.KT
-        return self._derivative(_transposes[id(self.KT)], nadj, name, inames, onames)
+        if not hasattr(self, "KT_T"):
+            self.KT_T = np.ascontiguousarray(self.KT.T)
+        return self._derivative(self.KT_T, nadj, name, inames, onames)
 
 
-# The matrices K.T of `_Product`s by their numbers, their transposes, and the products, kept for good: CasADi needs these to
-# stay alive, and all problems share them
-_matrices: dict[tuple, np.ndarray] = {}
-_transposes: dict[int, np.ndarray] = {}
-_products: dict[tuple[int, int], _Product] = {}
+# The matrices K.T of `_Product`s by their numbers, and the products by their matrix and columns, while they live. CasADi
+# needs a product to stay alive while a graph calls it: each unknown factor keeps its products (`_users`), so they live as
+# long as what depends on it, such as its `Opti`, a solver or a solution. (A product's matrix stays as long as it does, so
+# that the id of the matrix in the key is not taken by another one.)
+_matrices: "weakref.WeakValueDictionary[tuple, np.ndarray]" = weakref.WeakValueDictionary()
+_products: "weakref.WeakValueDictionary[tuple[int, int], _Product]" = weakref.WeakValueDictionary()
+_users: "weakref.WeakKeyDictionary[u.Node, list[_Product]]" = weakref.WeakKeyDictionary()
 
 
 def _get_product(KT: np.ndarray, p: int) -> _Product:
-    key = id(KT), p
-    if key not in _products:
-        _products.setdefault(key, _Product(KT, p))
-    return _products[key]
+    product = _products.get((id(KT), p))  # (A reference, before the table may lose it)
+    return _products.setdefault((id(KT), p), _Product(KT, p)) if product is None else product
 
 
 def _by_blas(a, b):
     """
-    Return a @ b as a `_Product` if one factor is a matrix of numbers that takes as many multiplications as a call of Python
-    costs, and none of its numbers is 0 (which would be zeros of CasADi's structure, see `_product()`), or infinite or NaN,
-    so that the result is the same, and the other one depends on variables of an `Opti`. Else None: other graphs of CasADi
-    keep its own products, so that users can still save them and expand them to SX, which CasADi cannot do with a
-    `casadi.Callback` (as `_block.is_in_optimization()`).
+    Return a @ b as a `_Product` if one factor is a matrix of at least `PYTHON_CALL` numbers, none of which is 0 (which would
+    be zeros of CasADi's structure, see `_product()`), or infinite or NaN, so that the result is the same, and the other one
+    depends on variables of an `Opti`. Else None: other graphs of CasADi keep its own products, so that users can still save
+    them and expand them to SX, which CasADi cannot do with a `casadi.Callback` (as `_block.is_in_optimization()`).
     """
     if (type(a) is u.Node) is (type(b) is u.Node):
         return None
@@ -673,17 +674,19 @@ def _by_blas(a, b):
         return None
     n = _shape(x)[-1] if x is a else _shape(x)[0]
     p = math.prod(_shape(x)) // n  # The columns of M
-    if K.size * p < PYTHON_CALL or not (np.isfinite(K).all() and K.all()):
+    if K.size < PYTHON_CALL or not (np.isfinite(K).all() and K.all()):
         return None
     # K @ M for a constant b: (a @ b).T = b.T @ a.T, so K is b.T, of which NumPy's copy is b, and M is a.T. For a constant
     # a: K is a, and M is b, whose rows CasADi stores one after the other, so that it is transposed, before and after.
     K = np.reshape(K, (n, -1)) if x is a else np.reshape(K, (-1, n)).T
     key = K.shape, hashlib.blake2b(np.ascontiguousarray(K, dtype=float).tobytes()).digest()
-    if key not in _matrices:
-        _matrices.setdefault(key, np.ascontiguousarray(K, dtype=float))
+    KT = _matrices.get(key)
+    KT = _matrices.setdefault(key, np.ascontiguousarray(K, dtype=float)) if KT is None else KT
+    product = _get_product(KT, p)
+    _users.setdefault(x, []).append(product)
     column = _column(x)
     M = cas.reshape(column, n, -1) if x is a or len(_shape(b)) == 1 else cas.reshape(column, -1, n).T
-    result = _get_product(_matrices[key], p)(M)
+    result = product(M)
     return _vec(result if x is a or len(_shape(b)) == 1 else result.T)
 
 
@@ -1002,6 +1005,8 @@ def _get_symbols(arrays: list[u.Unsolved]) -> cas.MX:
 def export(x):
     """Return an array as a matrix of CasADi for the user, with its blocks kept for good: CasADi takes no reference to them."""
     matrix = to_casadi(x)
+    if isinstance(matrix, cas.MX) and len(_products):  # So that users can generate code from it
+        [matrix] = _without_products([matrix])
     if isinstance(matrix, cas.MX):  # (Numbers stay as they are)
         _block.keep_blocks(matrix)
     return matrix

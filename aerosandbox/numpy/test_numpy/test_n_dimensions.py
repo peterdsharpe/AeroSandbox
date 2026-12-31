@@ -2,6 +2,8 @@
 
 from typing import Any, Sequence
 
+import gc
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -187,6 +189,7 @@ def test_derivative_of_a_norm_of_zero(ord):
 
 
 LARGE = onp.random.default_rng(0).normal(size=(40, 300))
+VECTOR = onp.random.default_rng(1).normal(size=3000)
 
 
 @pytest.mark.parametrize(
@@ -195,10 +198,10 @@ LARGE = onp.random.default_rng(0).normal(size=(40, 300))
         ((3, 40), lambda x: x @ LARGE),
         ((40,), lambda x: x @ LARGE),
         ((2, 3, 40), lambda x: x @ LARGE),
-        ((300, 40), lambda x: x @ LARGE[:, 0]),
+        ((3000,), lambda x: x @ VECTOR),
         ((300,), lambda x: LARGE @ x),
         ((300, 3), lambda x: LARGE @ x),
-        ((40, 300), lambda x: LARGE[:, 0] @ x),
+        ((3000,), lambda x: VECTOR @ x),
         ((3, 40), lambda x: np.sin(x @ LARGE) @ LARGE.T),
     ],
 )
@@ -211,7 +214,8 @@ def test_products_with_large_matrices_of_numbers(monkeypatch, shape, product):
 
     def steps(plain=False):
         """The product, its Jacobian and a Hessian at the value, and whether NumPy computes the product."""
-        y = to_casadi(product(np.sin(asb.Opti().variable(init_guess=value, scale=1))), flat=True)
+        result = product(np.sin(asb.Opti().variable(init_guess=value, scale=1)))  # Keeps its products alive
+        y = to_casadi(result, flat=True)
         if plain:  # As for `jit=True`
             [y] = _casadi_engine._without_products([y])
         [x] = cas.symvar(y)
@@ -233,6 +237,31 @@ def test_products_with_large_matrices_of_numbers(monkeypatch, shape, product):
 
 def _uses_numpy(f: cas.Function) -> bool:
     return any(g.name().startswith("product") for g in f.find_functions())
+
+
+def test_products_live_as_long_as_their_problem():
+    """Rebuilt problems leave no products behind. A solution outlives its `Opti`, and `opti.casadi()` gives CasADi's own."""
+    from aerosandbox.optimization import _casadi_engine
+
+    def solve(i):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=onp.zeros(40), scale=1)
+        y = np.sum(np.tanh(x @ (LARGE * (1 + i / 10)) - 1) ** 2)
+        opti.minimize(y + np.sum(x**2))
+        exported = opti.casadi(y)
+        return opti.solve(verbose=False), x, y, cas.Function("y", cas.symvar(exported), [exported])
+
+    live = []
+    for i in range(4):
+        solve(i)
+        gc.collect()
+        live.append(len(_casadi_engine._products))
+    assert live[1:] == live[:1] * 3
+    sol, x, y, function = solve(4)
+    gc.collect()
+    assert len(_casadi_engine._products) > live[0]
+    assert sol(y) == pytest.approx(float(function(sol(x))), rel=1e-12)
+    assert not _uses_numpy(function)
 
 
 def test_casadi_keeps_its_own_products_of_matrices_with_zeros_and_outside_of_an_opti():
