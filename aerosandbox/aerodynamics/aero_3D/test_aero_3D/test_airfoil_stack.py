@@ -198,8 +198,36 @@ def test_wrong_results_of_an_airfoils_own_method():
         analyze(airfoil)
 
 
+def test_sections_of_an_airfoil_with_its_own_method_together():
+    """
+    An airfoil object with its own method gets all its sections in one call, with arrays. If it can't take them, as with
+    `if alpha_deg > 20`, it gets one call for each section.
+    """
+    calls = []
+
+    class Recording(asb.Airfoil):
+        def get_aero_from_neuralfoil(self, **kwargs):
+            calls.append(kwargs)
+            return super().get_aero_from_neuralfoil(**kwargs)
+
+    recording = Recording("naca2412")
+    alphas = np.array([1.0, 2.0, 3.0, 4.0])
+    aero = _AirfoilStack([recording, asb.Airfoil("naca0012"), recording, recording]).get_aero_from_neuralfoil(
+        alpha_deg=alphas, Re=1e6
+    )
+    (call,) = calls
+    assert call["alpha_deg"].tolist() == [1, 3, 4]
+    expected = asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=alphas, Re=1e6)
+    assert aero["CL"][[0, 2, 3]] == pytest.approx(expected["CL"][[0, 2, 3]], rel=1e-12)
+
+    table = AirfoilWithTable()
+    aero = _AirfoilStack([table, table]).get_aero_from_neuralfoil(alpha_deg=np.array([1.0, 2.0]), Re=1e6)
+    assert aero["CL"] == pytest.approx([0.1, 0.2])
+
+
 def test_what_the_method_of_an_airfoil_gets():
-    """As before AeroSandbox 4.3: one call for each section, and only its own control surfaces, as numbers."""
+    """As before AeroSandbox 4.3: one call for each airfoil (here each with one section), and only its own control surfaces,
+    as numbers."""
     calls = []
 
     class Recording(asb.Airfoil):
@@ -505,8 +533,73 @@ def test_section_model_gets_the_real_sections(analysis):
     assert all(np.max(Re) < 7e5 for Re, _, _ in calls if np.is_number(Re))  # NonlinearLiftingLine's are unknowns, too
     has_elevator = [len(s) == 1 and np.max(s[0].deflection_deg) > 0 for _, s, _ in calls]
     assert all(has_elevator) if analysis is not asb.AeroBuildup else any(has_elevator)
-    if analysis is not asb.NonlinearLiftingLine:  # Which passes none
-        assert all("model_size" in inputs for _, _, inputs in calls)
+    assert all("model_size" in inputs for _, _, inputs in calls)
+
+
+def test_section_model_in_nonlinear_lifting_line_at_a_low_reynolds_number():
+    """
+    NonlinearLiftingLine starts from LiftingLine, whose steps take the model's exact lift slopes, so it finds the solution
+    of NeuralFoil's steep lift curves at a Reynolds number of 5e4 with 8 strips. With slopes of zero there, the start was
+    so poor that it found no solution. Its `model_size` is NeuralFoil's, "medium" by default.
+    """
+    airfoil = asb.Airfoil("s1223")
+    wing = asb.Wing(
+        name="Wing",
+        symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=[0.025 * y, y, 0.025 * y], chord=1 - 0.1 * y, airfoil=airfoil) for y in (0, 4)],
+    )
+
+    def run(**kwargs):
+        op_point = asb.OperatingPoint(velocity=0.75, alpha_deg=4)
+        return asb.NonlinearLiftingLine(asb.Airplane(wings=[wing]), op_point, spanwise_resolution=8, **kwargs).run()
+
+    default = run()
+    same = run(section_model=lambda airfoil, **inputs: airfoil.get_aero_from_neuralfoil(**inputs))
+    for key in ("CL", "CD", "Cm"):
+        assert same[key] == pytest.approx(default[key], rel=1e-9), key
+    assert run(model_size="medium")["CL"] == default["CL"]
+    assert run(model_size="xsmall")["CL"] != pytest.approx(default["CL"], rel=1e-3)
+
+
+def test_section_model_trips_a_small_airplane():
+    """
+    From a survey of small airplanes, at a Reynolds number of 5e4 with 8 strips: over the angles of attack, the trip of
+    the wing by `tripped_wing()` gives what an airfoil's own method gives, where NonlinearLiftingLine found no solution.
+    """
+    dihedral = np.tand(3)
+    tail = asb.Airfoil("naca0008")
+
+    def airplane(wing_airfoil):
+        wing = asb.Wing(
+            name="Wing",
+            symmetric=True,
+            xsecs=[asb.WingXSec(xyz_le=[0, y, y * dihedral], chord=0.2, airfoil=wing_airfoil) for y in (0, 0.3, 0.6)],
+        )
+        tail_xsecs = [([0.69, 0, 0.01], 0.098), ([0.70, 0.22, 0.01], 0.069)]
+        return asb.Airplane(
+            wings=[
+                wing,
+                asb.Wing(
+                    name="Tail",
+                    symmetric=True,
+                    xsecs=[asb.WingXSec(xyz_le=xyz, chord=c, twist_deg=-2, airfoil=tail) for xyz, c in tail_xsecs],
+                ),
+            ],
+            xyz_ref=[0.06, 0, 0],
+        )
+
+    for alpha in (-2, 2, 6, 10):
+        aero = [
+            asb.NonlinearLiftingLine(
+                plane, asb.OperatingPoint(velocity=3.5, alpha_deg=alpha), spanwise_resolution=8, **kwargs
+            ).run()
+            for plane, kwargs in [
+                (airplane(asb.Airfoil("s1223")), {"section_model": tripped_wing(0.3)}),
+                (airplane(TrippedLowerSide("s1223")), {}),
+            ]
+        ]
+        for key in ("CL", "CD", "Cm"):
+            assert aero[0][key] == pytest.approx(aero[1][key], rel=1e-7, abs=1e-9), (alpha, key)
 
 
 @pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)

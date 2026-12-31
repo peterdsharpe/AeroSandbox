@@ -294,6 +294,12 @@ def test_unknowns_are_not_matrices_of_casadi():
 
     assert not isinstance(x, (cas.MX, onp.ndarray, cas.DM, cas.SX, float))
     assert cas.vertcat(x, x[0]).shape == (3, 1)
+    s = cas.MX.sym("s")  # A slope by CasADi, as scripts from before version 5 write it, in a constraint and with constants
+    slope = cas.Function("slope", [s], [cas.gradient(s**2, s)])
+    opti = asb.Opti()
+    y = opti.variable(init_guess=5)
+    opti.subject_to([slope(y) == 3, cas.vertcat(y, 2 * y) <= cas.MX([10, 20])])
+    assert opti.solve(verbose=False)(y) == pytest.approx(1.5)
     for y in (copy.copy(x), copy.deepcopy([x])[0], 2 * x):
         assert type(y) is type(x)
     with cas.global_pickle_context():

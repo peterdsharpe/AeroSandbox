@@ -4873,7 +4873,7 @@ class Opti:
             )
 
         ### Look for steps that kink or jump: the user's, and the library's known ones apart
-        tolerance = cast(float, (self._engine_settings or {}).get("tolerance", inspect.signature(Opti.solve).parameters["tolerance"].default))
+        tolerance = cast(float, (self._engine_settings or {}).get("tolerance", _TOLERANCE))
         def describe_output(k: int) -> str:
             if k == 0:
                 return "the objective"
