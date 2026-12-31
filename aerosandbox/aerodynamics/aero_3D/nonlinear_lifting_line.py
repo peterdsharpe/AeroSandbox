@@ -197,8 +197,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             in the slipstream of a propeller, in a gust, or in the wake of another airplane: a function of points, as
             in `LiftingLine`. If it contains variables of an `Opti`, the equations go into that problem, as with `opti`.
         section_model : Callable[..., dict] | None
-            What gives the 2D aerodynamics of the sections instead of NeuralFoil, as in `AeroBuildup`. By default, each
-            airfoil gives its own, from `get_aero_from_neuralfoil()`.
+            Your own aerodynamics of the sections, in place of NeuralFoil's: a function
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`, whose inputs have no
+            `model_size` here. By default, the sections' airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
+            Experimental: may change in any 5.x release.
         opti
             An asb.Opti environment.
 
@@ -557,13 +559,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
         Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
 
-        wings = None  # Of the sections, for a `section_model`
+        wing_names = None  # Of the sections, for a `section_model`
         if self.section_model is not None:
-            all_wings = self.airplane.wings  # A copy at each access
-            wings = [all_wings[i] for i in wing_indices]
+            names = [wing.name for wing in self.airplane.wings]
+            wing_names = [names[i] for i in wing_indices]
         try:
             aero = _get_swept_section_aerodynamics(
-                _AirfoilStack(airfoils, self.section_model, wings),
+                _AirfoilStack(airfoils, self.section_model, wing_names),
                 alphas=alphas,
                 cos_sweeps=cos_sweeps,
                 Re=Res,

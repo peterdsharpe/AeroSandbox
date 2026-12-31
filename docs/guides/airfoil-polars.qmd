@@ -174,6 +174,93 @@ print(airfoils[["name", "my_drag"]].head(3))
 
 Treat the first few airfoils as equals, because their drags differ by about as much as NeuralFoil's error. Look at their polars beyond your operating points, above all near the stall, and [check your choice with XFoil](xfoil-and-mses.qmd#sec-external-xfoil). To be sure of a margin to the stall, add an operating point with a high lift coefficient.
 
+## Your own airfoil data {#sec-airfoil-own-data}
+
+`AeroBuildup`, `LiftingLine`, and `NonlinearLiftingLine` take the lift, drag, and moment of each section of a wing from NeuralFoil. To use your own data instead, such as a polar from a wind tunnel, or NeuralFoil with a correction, give the analysis a function as `section_model=`. This argument is experimental: it may change in any 5.x release.
+
+The airplane here has a wing and a tail, each with a name:
+
+```{python}
+wing = asb.Wing(
+    name="Wing",
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.25, airfoil=asb.Airfoil("naca4412")),
+        asb.WingXSec(xyz_le=[0.05, 1, 0.05], chord=0.15, airfoil=asb.Airfoil("naca4412")),
+    ],
+)
+tail = asb.Wing(
+    name="Tail",
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(xyz_le=[1, 0, 0], chord=0.12, airfoil=asb.Airfoil("naca0010")),
+        asb.WingXSec(xyz_le=[1.03, 0.3, 0], chord=0.08, airfoil=asb.Airfoil("naca0010")),
+    ],
+)
+airplane = asb.Airplane(wings=[wing, tail])
+op_point = asb.OperatingPoint(velocity=15, alpha_deg=4)
+```
+
+**A polar table.** Here, a polar of NeuralFoil at one Reynolds number stands in for your measurements. `asb.InterpolatedModel` makes smooth curves through it ([Lookup tables](lookup-tables.qmd)), and the function looks up each section's angle of attack:
+
+```{python}
+alphas = np.linspace(-10, 15, 26)  # Your table [degrees]
+polar = asb.Airfoil("naca4412").get_aero_from_neuralfoil(alpha_deg=alphas, Re=200e3)
+tables = {
+    key: asb.InterpolatedModel(alphas, polar[key], fill_value=None)
+    for key in ("CL", "CD", "CM")
+}
+
+
+def polar_table(airfoil, *, alpha_deg, Re, mach, **inputs):
+    return {key: table(alpha_deg) for key, table in tables.items()}
+```
+
+This table holds for both airfoils, and at every Reynolds number. To tell them apart, see the trip of one wing below.
+
+**A correction to NeuralFoil.** `airfoil.get_aero_from_neuralfoil(**inputs)` gives NeuralFoil's results for all sections at once. Change what you need:
+
+```{python}
+def more_drag(airfoil, **inputs):
+    aero = airfoil.get_aero_from_neuralfoil(**inputs)
+    return aero | {"CD": 1.1 * aero["CD"]}
+```
+
+**A trip on one wing.** `wing_name` holds the name of each section's wing, so `wing_name == "Wing"` picks the sections of the wing. Here, the lower side of the wing becomes turbulent at 30% of its chord, and the tail keeps the analysis's `xtr_lower`:
+
+```{python}
+spar = 0.3  # [chords]
+
+
+def tripped_wing(airfoil, *, wing_name, xtr_lower, **inputs):
+    return airfoil.get_aero_from_neuralfoil(
+        xtr_lower=np.where(wing_name == "Wing", spar, xtr_lower), **inputs
+    )
+```
+
+Each of these goes into the analysis in the same way:
+
+```{python}
+print("                  CL      CD")
+for name, model in [
+    ("NeuralFoil", None),
+    ("polar table", polar_table),
+    ("more drag", more_drag),
+    ("tripped wing", tripped_wing),
+]:
+    aero = asb.AeroBuildup(airplane, op_point, section_model=model).run()
+    print(f"{name:14}{aero['CL']:7.3f}{aero['CD']:9.5f}")
+```
+
+What the function gets, and what it must return:
+
+- **It gets all sections at once,** of all wings and flight conditions: `airfoil` stands for all of them, and `alpha_deg`, `Re`, and `mach` are arrays with one value for each section. The other inputs come by name in `inputs`: `control_surfaces`, `wing_name`, and the analysis's `model_size`, `n_crit`, `xtr_upper`, and `xtr_lower`. Later versions may add more, so the function must take `**inputs`.
+- **It returns a dictionary** with `"CL"`, `"CD"`, and `"CM"`, the coefficients of each section about the quarter chord of its airfoil. It may also return `"CD_wave"` (else 0) and `"analysis_confidence"` (else 1). Each is a number, or an array with one value for each section. The analysis does not use other keys.
+- **Write it with `aerosandbox.numpy`**, as `np.where()` here, not with `if`: then it also works with the variables of an optimization and with PyTorch or JAX, and the derivatives are exact.
+- **`airfoil.get_aero_from_neuralfoil()` is one evaluation** for all sections, so a correction costs about as much as NeuralFoil alone. Its `n_crit`, `xtr_upper`, and `xtr_lower` can have one value for each section.
+
+For one airfoil, you can also write a subclass of `asb.Airfoil` with its own `get_aero_from_neuralfoil()`, and give it to the sections of that wing. The analyses call it for those sections. It gets the same inputs (except `wing_name`), with `n_crit`, `xtr_upper`, and `xtr_lower` only where they differ from 9, 1, and 1. It must return `"CL"`, `"CD"`, and `"CM"` in the same way, and may return `"CD_wave"` and `"analysis_confidence"`. It is evaluated apart from the other sections, so a `section_model` is faster in large optimizations.
+
 ## Good to know
 
 - `model_size` sets the size of the network, from `"xsmall"` to `"xlarge"`. The default, `"medium"`, is a good balance. [How accurate each size is](../accuracy/neuralfoil.qmd#sec-airfoil-trust) depends on the Reynolds number, too.
@@ -187,4 +274,4 @@ Treat the first few airfoils as equals, because their drags differ by about as m
 - [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd): how far you can trust these numbers.
 - [Choose an airfoil](../examples/airfoil-choice.qmd): a complete script, from the weight of the airplane to the finished choice.
 - [Airfoil shape optimization](airfoil-design-variables.qmd): let an optimizer draw a new airfoil.
-- [AeroBuildup](aerobuildup.qmd): use NeuralFoil for a whole airplane.
+- [AeroBuildup](aerobuildup.qmd): use NeuralFoil for a whole airplane. Its sections can use your own data instead: see [above](#sec-airfoil-own-data).

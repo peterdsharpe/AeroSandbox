@@ -5,6 +5,8 @@ from collections.abc import Callable
 from itertools import pairwise
 from typing import Any
 
+import numpy as onp
+
 import aerosandbox.numpy as np
 from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, WingXSec
@@ -186,13 +188,13 @@ class _AirfoilStack(Airfoil):
     _decides_the_model = ("_indices",)
 
     _section_model: Callable | None = None
-    _wings: list | None = None
+    _wing_names: onp.ndarray | None = None
 
     def __init__(
         self,
         airfoils: list[Airfoil],
         section_model: Callable | None = None,
-        wings: list | None = None,
+        wing_names: list[str] | None = None,
     ):
         """
         Stack airfoils.
@@ -203,11 +205,11 @@ class _AirfoilStack(Airfoil):
             The N airfoils.
         section_model : Callable | None
             The `section_model` of the analysis, which then gives the results of `get_aero_from_neuralfoil()`.
-        wings : list | None
-            The wing of each airfoil, which the `section_model` gets as `wing`.
+        wing_names : list[str] | None
+            The name of the wing of each airfoil, which the `section_model` gets as `wing_name`.
         """
         self._section_model = section_model
-        self._wings = wings
+        self._wing_names = None if wing_names is None else onp.asarray(wing_names)
         self._indices = np.arange(len(airfoils))  # In this list, see `take()`
         self._airfoils = airfoils  # For the names in `OptiSol.validity_report()`
         self._own_aerodynamics = {
@@ -291,7 +293,7 @@ class _AirfoilStack(Airfoil):
         If some airfoils have their own method, this returns only the results that all of them have.
         With a `section_model`, these are its results, with "CD_wave" 0 and "analysis_confidence" 1 if it has none.
         """
-        kwargs.pop("wing", None)  # An input of the `section_model`, which it may pass on
+        kwargs.pop("wing_name", None)  # An input of the `section_model`, which it may pass on
         if self._section_model is not None:
             plain = copy.copy(self)  # Whose `get_aero_from_neuralfoil()` the model can call
             plain._section_model = None
@@ -302,7 +304,7 @@ class _AirfoilStack(Airfoil):
                 Re=Re,
                 mach=mach,
                 control_surfaces=control_surfaces,
-                wing=None if self._wings is None else [self._wings[i] for i in self._indices],
+                wing_name=None if self._wing_names is None else self._wing_names[self._indices],
                 **kwargs,
             )
             for key in ("CL", "CD", "CM"):

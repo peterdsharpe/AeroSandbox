@@ -194,7 +194,10 @@ reference:
             - atmosphere.atmosphere.effective_collision_diameter
 
     - title: Aerodynamics of airplanes
-      desc: Forces, moments, stability derivatives and lift distributions. If in doubt, start with `AeroBuildup`.
+      desc: >-
+        Forces, moments, stability derivatives and lift distributions. If in doubt, start with `AeroBuildup`.
+        Experimental, and may change in any 5.x release: `AeroBuildup(section_model=...)`,
+        `LiftingLine(section_model=...)`, and `NonlinearLiftingLine(section_model=...)`.
       contents:
         - {name: AeroBuildup, include_inherited: true}
         - {name: VortexLatticeMethod, include_inherited: true}

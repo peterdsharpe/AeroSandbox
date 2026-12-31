@@ -920,6 +920,12 @@ class KulfanAirfoil(Airfoil):
             "mach_crit" is the Mach number where the flow first becomes sonic, and "mach_dd" is the
             one where drag diverges (dCD/dM = 0.1). At lift coefficients above about 0.5, "mach_dd"
             can be too high by almost 0.1 (measured on the SC1095 airfoil).
+            The boundary layer comes as flat keys `f"{side}_bl_{quantity}_{i}"`, for the sides "upper" and "lower",
+            the quantities "theta", "H" and "ue/vinf", and the 32 stations i = 0 to 31 along the chord at
+            `neuralfoil.bl_x_points`, such as "upper_bl_ue/vinf_7". These keys stay in all 5.x releases, and more keys
+            may appear. An override of this method in a subclass, which the 3D analyses call for its sections, must
+            return at least "CL", "CD" and "CM", and may return "CD_wave" (else 0) and "analysis_confidence" (else 1):
+            each a number, or an array with a value for each operating point.
         """
         ### Validate inputs
         if (np.length(self.lower_weights) != 8) or (np.length(self.upper_weights) != 8):

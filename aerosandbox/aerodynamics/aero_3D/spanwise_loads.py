@@ -1227,14 +1227,14 @@ class _SpanwiseLoads:
         cos_sweeps = np.reshape(cos_sweeps[strips.start : strips.stop], (1, -1))
         cos_sweeps = np.reshape(np.ones((n_cases, 1)) @ cos_sweeps, -1)
 
-        wings = None  # Of the strips, for a `section_model`
+        wing_names = None  # Of the strips, for a `section_model`
         if self.section_model is not None:
-            all_wings = self.airplane.wings  # ty: ignore[missing-attribute] (of the analysis)
-            wings = [all_wings[i] for (i, _), (start, stop) in self._strips.items() for _ in range(stop - start)]
+            names = [wing.name for wing in self.airplane.wings]  # ty: ignore[missing-attribute] (of the analysis)
+            wing_names = [names[i] for (i, _), (start, stop) in self._strips.items() for _ in range(stop - start)]
         airfoil_stack = _AirfoilStack(
             airfoils[strips.start : strips.stop],
             self.section_model,
-            None if wings is None else wings[strips.start : strips.stop],
+            None if wing_names is None else wing_names[strips.start : strips.stop],
         ).take(
             np.tile(np.arange(n), n_cases)
         )

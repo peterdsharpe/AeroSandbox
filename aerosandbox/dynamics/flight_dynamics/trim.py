@@ -173,10 +173,17 @@ class Trim(ImplicitAnalysis):
         analysis : Callable[..., Any]
             The aerodynamics analysis, e.g., `asb.AeroBuildup`, `asb.VortexLatticeMethod`, or
             `asb.AVL`. To set its options, use, e.g.,
-            `functools.partial(asb.VortexLatticeMethod, spanwise_resolution=5)`. Analyses
-            other than `asb.AeroBuildup` run once for each operating point. `asb.AVL` and
-            `asb.NonlinearLiftingLine` do not work with `opti`, and are slow here: a trim can take
-            minutes.
+            `functools.partial(asb.VortexLatticeMethod, spanwise_resolution=5)`. `Trim` calls it as
+            `analysis(airplane=..., op_point=...)`, and reads from the dict that its `run()` returns
+            "L", "D" and "Y" (the forces along the wind axes) [N], and "l_b", "m_b" and "n_b" (the
+            moments about the body axes, at the analysis's `xyz_ref`) [N m]. `get_static_margin()`
+            also reads "CL" and "Cm" with `alpha_step_deg`, and else calls
+            `run_with_stability_derivatives(alpha=True, beta=False, p=False, q=False, r=False)` and
+            reads "CLa" and "Cma". Its derivatives are taken through the analysis, so one of yours
+            should use `aerosandbox.numpy`; one that needs numbers gets differences, with a
+            warning. Analyses other than `asb.AeroBuildup` and its subclasses run once for each
+            operating point. `asb.AVL` and `asb.NonlinearLiftingLine` do not work with `opti`, and
+            are slow here: a trim can take minutes.
         g : float
             Gravitational acceleration. [m/s^2]
         opti

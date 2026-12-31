@@ -336,34 +336,77 @@ def test_transition_in_analyses(analysis):
     assert sol.sensitivity(n_crit) == pytest.approx(slope, rel=1e-5)
 
 
-@pytest.mark.parametrize(
-    "analysis", [asb.AeroBuildup, asb.LiftingLine, asb.NonlinearLiftingLine]
-)
+SECTION_MODEL_ANALYSES = [asb.AeroBuildup, asb.LiftingLine, asb.NonlinearLiftingLine]
+
+
+def make_wing_and_tail(wing_name="Wing", tail_name="Tail", wing_airfoil=None, tail_airfoil=None):
+    """An airplane with a wing and a tail, of these names; the tail trips itself, with its own method, by default."""
+    wing_airfoil = wing_airfoil or asb.Airfoil("naca2412")
+    tail_airfoil = tail_airfoil or TrippedAirfoil("naca0010")
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                name=wing_name,
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=wing_airfoil),
+                    asb.WingXSec(xyz_le=[0.1, 4, 0.1], chord=0.6, airfoil=wing_airfoil),
+                ],
+            ),
+            asb.Wing(
+                name=tail_name,
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[4, y, 0], chord=0.5, airfoil=tail_airfoil)
+                    for y in (0, 1)
+                ],
+            ),
+        ],
+        xyz_ref=[0.3, 0, 0],
+    )
+
+
+def run_with(analysis, airplane, op_point=None, method="run", **kwargs):
+    options = {} if analysis is asb.AeroBuildup else {"spanwise_resolution": 2}
+    op_point = op_point or asb.OperatingPoint(velocity=50, alpha_deg=3)
+    return getattr(analysis(airplane, op_point, **options, **kwargs), method)()
+
+
+def more_drag(airfoil, **inputs):
+    aero = airfoil.get_aero_from_neuralfoil(**inputs)
+    return aero | {"CD": 1.1 * aero["CD"]}
+
+
+def tripped_wing(spar):
+    """The model of the guide: the lower side of the sections of "Wing" turbulent from `spar` on."""
+
+    def model(airfoil, *, wing_name, xtr_lower, **inputs):
+        return airfoil.get_aero_from_neuralfoil(
+            xtr_lower=np.where(wing_name == "Wing", spar, xtr_lower), **inputs
+        )
+
+    return model
+
+
+class TrippedLowerSide(asb.Airfoil):
+    """What `tripped_wing(0.3)` does, by an airfoil's own method."""
+
+    def get_aero_from_neuralfoil(self, **kwargs):
+        kwargs.update(xtr_lower=0.3)
+        return super().get_aero_from_neuralfoil(**kwargs)
+
+
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
 def test_section_model_in_analyses(analysis):
     """
     A `section_model` gets all sections at once, with the analysis's inputs, and its results replace NeuralFoil's. One that
     calls NeuralFoil gives the results without it, also with an airfoil's own method, and one that trips it those of
     `xtr_upper` and `xtr_lower`.
     """
-    xsecs = [
-        asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=asb.Airfoil("naca2412")),
-        asb.WingXSec(xyz_le=[0.1, 4, 0.1], chord=0.6, airfoil=asb.Airfoil("naca2412")),
-    ]
-    tail = asb.Wing(
-        name="Tail",
-        symmetric=True,
-        xsecs=[
-            asb.WingXSec(xyz_le=[4, y, 0], chord=0.5, airfoil=TrippedAirfoil("naca0010"))
-            for y in (0, 1)
-        ],
-    )
-    airplane = asb.Airplane(wings=[asb.Wing(name="Wing", symmetric=True, xsecs=xsecs), tail])
+    airplane = make_wing_and_tail()
 
     def run(plane=airplane, **kwargs):
-        options = {} if analysis is asb.AeroBuildup else {"spanwise_resolution": 2}
-        return analysis(
-            plane, asb.OperatingPoint(velocity=50, alpha_deg=3), **options, **kwargs
-        ).run()
+        return run_with(analysis, plane, **kwargs)
 
     inputs_given = []
 
@@ -376,19 +419,20 @@ def test_section_model_in_analyses(analysis):
         return airfoil.get_aero_from_neuralfoil(**inputs)
 
     default, same = run(), run(section_model=neuralfoil)
-    assert {"alpha_deg", "Re", "mach", "control_surfaces", "n_crit"} <= inputs_given[0].keys()
-    assert np.length(inputs_given[0]["alpha_deg"]) > 1  # All sections at once
-    wings = inputs_given[0]["wing"]  # The wing of each section
-    assert len(wings) == np.length(inputs_given[0]["alpha_deg"])
-    assert {wing.name for wing in wings} == {"Wing", "Tail"}
+    inputs = inputs_given[0]
+    assert {"alpha_deg", "Re", "mach", "control_surfaces", "n_crit", "wing_name"} <= inputs.keys()
+    assert np.length(inputs["alpha_deg"]) > 1  # All sections at once
+    assert np.shape(inputs["wing_name"]) == np.shape(inputs["alpha_deg"])
+    assert set(inputs["wing_name"]) == {"Wing", "Tail"}
     with_trip = run(xtr_upper=0.05, xtr_lower=0.05)
     for key in ("CL", "CD", "Cm"):
         assert same[key] == pytest.approx(default[key], rel=1e-12)
         assert run(section_model=tripped)[key] == pytest.approx(with_trip[key], rel=1e-12)
     assert with_trip["CD"] > 1.2 * default["CD"]
+    assert run(section_model=more_drag)["CD"] > default["CD"]
 
     ### Numbers are taken for all sections, and "CD_wave" and "analysis_confidence" may be left out
-    flat = run(section_model=lambda airfoil, **inputs: {"CL": 0.0, "CD": 0.01, "CM": 0.0})
+    flat = run(section_model=lambda airfoil, *, alpha_deg, Re, mach, **inputs: {"CL": 0.0, "CD": 0.01, "CM": 0.0})
     assert flat["CL"] == pytest.approx(0, abs=1e-6)
     assert flat["CD"] > 0
 
@@ -398,35 +442,156 @@ def test_section_model_in_analyses(analysis):
         run(section_model=lambda airfoil, **inputs: {"CL": 0.0, "CD": 0.01})
 
     ### A trip of one wing only, in the same call, gives what an airfoil's own method there gives
-    def wing_tripped(airfoil, *, wing, **inputs):
-        on_wing = np.array([w.name == "Wing" for w in wing])
-        for key in ("xtr_upper", "xtr_lower"):
-            inputs[key] = np.where(on_wing, 0.3, inputs[key])
-        return airfoil.get_aero_from_neuralfoil(**inputs)
-
-    class TrippedAt30Percent(asb.Airfoil):
-        def get_aero_from_neuralfoil(self, **kwargs):
-            kwargs.update(xtr_upper=0.3, xtr_lower=0.3)
-            return super().get_aero_from_neuralfoil(**kwargs)
-
-    own_method = asb.Airplane(
-        wings=[
-            asb.Wing(
-                name="Wing",
-                symmetric=True,
-                xsecs=[
-                    asb.WingXSec(xyz_le=x.xyz_le, chord=x.chord, airfoil=TrippedAt30Percent("naca2412"))
-                    for x in xsecs
-                ],
-            ),
-            tail,
-        ]
-    )
-    tripping_wing = run(section_model=wing_tripped)
+    tripping_wing = run(section_model=tripped_wing(0.3))
     assert default["CD"] < tripping_wing["CD"] < with_trip["CD"]
+    own_method = make_wing_and_tail(wing_airfoil=TrippedLowerSide("naca2412"))
     assert tripping_wing["CD"] == pytest.approx(run(own_method)["CD"], rel=1e-9)
 
 
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
+def test_section_model_of_wings_with_one_name_or_none(analysis):
+    """Wings of the same name are all chosen by it, and wings without a name are "Untitled", as `Wing` names them."""
+    plain = asb.Airfoil("naca0010")
+    both = make_wing_and_tail(tail_name="Wing", tail_airfoil=plain)
+    assert run_with(analysis, both, section_model=tripped_wing(0.3))["CD"] == pytest.approx(
+        run_with(analysis, both, xtr_lower=0.3)["CD"], rel=1e-12
+    )
+    names = []
+
+    def recording(airfoil, *, wing_name, **inputs):
+        names.extend(wing_name)
+        return airfoil.get_aero_from_neuralfoil(**inputs)
+
+    unnamed = make_wing_and_tail(wing_name=None, tail_name=None, tail_airfoil=plain)
+    tripped = run_with(analysis, unnamed, section_model=tripped_wing(0.3))
+    assert tripped["CD"] == pytest.approx(run_with(analysis, unnamed)["CD"], rel=1e-12)
+    run_with(analysis, unnamed, section_model=recording)
+    assert set(names) == {"Untitled"}
+
+
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
+def test_section_model_in_a_batch(analysis):
+    """A batch of operating points of any shape gives what each point gives alone."""
+    airplane = make_wing_and_tail()
+    alphas = np.array([[0.0, 3.0, 6.0], [1.0, 4.0, 8.0]])
+    velocities = np.array([[40.0], [60.0]])
+    batch = run_with(
+        analysis,
+        airplane,
+        asb.OperatingPoint(velocity=velocities, alpha_deg=alphas),
+        section_model=more_drag,
+    )
+    assert np.shape(batch["CL"]) == alphas.shape
+    for i, j in np.ndindex(*alphas.shape):
+        alone = run_with(
+            analysis,
+            airplane,
+            asb.OperatingPoint(velocity=velocities[i, 0], alpha_deg=alphas[i, j]),
+            section_model=more_drag,
+        )
+        for key in ("CL", "CD", "Cm"):
+            assert batch[key][i, j] == pytest.approx(alone[key], rel=1e-6, abs=1e-9), key
+
+
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
+def test_section_model_in_stability_derivatives(analysis):
+    airplane = make_wing_and_tail()
+    op_point = asb.OperatingPoint(velocity=50, alpha_deg=3, beta_deg=2)
+    keys = ["CLa", "Cma", "CYb", "Cnb", "Clp", "Cmq"]
+
+    def derivatives(plane=airplane, **kwargs):
+        return run_with(analysis, plane, op_point, method="run_with_stability_derivatives", **kwargs)
+
+    default = derivatives()
+    same = derivatives(section_model=lambda airfoil, **inputs: airfoil.get_aero_from_neuralfoil(**inputs))
+    tripped = derivatives(section_model=tripped_wing(0.3))
+    own_method = derivatives(make_wing_and_tail(wing_airfoil=TrippedLowerSide("naca2412")))
+    for key in keys:
+        assert same[key] == pytest.approx(default[key], rel=1e-9), key
+        assert tripped[key] == pytest.approx(own_method[key], rel=1e-7, abs=1e-10), key
+
+
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
+def test_section_model_in_each_library(analysis, in_library):
+    """
+    The same drag, with the spar of `tripped_wing()` as a number, a variable of an `Opti`, or a tensor of PyTorch or
+    JAX, and in each the derivative of central differences.
+    """
+    airplane = make_wing_and_tail()
+
+    def get_CD(spar):
+        return run_with(analysis, airplane, section_model=tripped_wing(spar))["CD"]
+
+    x0, step = 0.3, 1e-4
+    expected = get_CD(x0)
+    slope = (get_CD(x0 + step) - get_CD(x0 - step)) / (2 * step)
+    assert in_library(get_CD, x0) == pytest.approx(expected, rel=1e-9)
+    assert in_library(lambda x: np.gradient_of(get_CD, x), x0) == pytest.approx(slope, rel=1e-4)
+
+
+@pytest.mark.parametrize("exact_hessian", [True, False])
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
+def test_section_model_in_an_optimization(analysis, exact_hessian):
+    """The optimum and the sensitivity of the drag to the spar of `tripped_wing()`, with both Hessians of IPOPT."""
+    airplane = make_wing_and_tail()
+
+    def get_drag(spar, alpha):
+        return run_with(
+            analysis, airplane, asb.OperatingPoint(velocity=50, alpha_deg=alpha), section_model=tripped_wing(spar)
+        )
+
+    opti = asb.Opti()
+    spar = opti.variable(init_guess=0.3, freeze=True)
+    alpha = opti.variable(init_guess=3.0)
+    aero = get_drag(spar, alpha)
+    opti.subject_to(aero["CL"] == 0.5)
+    opti.minimize(aero["CD"])
+    sol = opti.solve(verbose=False, exact_hessian=exact_hessian)
+    check = get_drag(0.3, sol(alpha))
+    assert check["CL"] == pytest.approx(0.5, rel=1e-6)
+    assert sol(aero["CD"]) == pytest.approx(check["CD"], rel=1e-6)
+
+    def get_CD_at_CL(x, step=0.01):  # The drag at CL = 0.5, by the secant of CL between two angles
+        low, high = get_drag(x, sol(alpha) - step), get_drag(x, sol(alpha) + step)
+        weight = (0.5 - low["CL"]) / (high["CL"] - low["CL"])
+        return low["CD"] + weight * (high["CD"] - low["CD"])
+
+    slope = (get_CD_at_CL(0.3 + 1e-4) - get_CD_at_CL(0.3 - 1e-4)) / 2e-4
+    assert sol.sensitivity(spar) == pytest.approx(slope, rel=1e-3)
+
+
+@pytest.mark.parametrize("analysis", SECTION_MODEL_ANALYSES)
+def test_section_model_of_each_strip(analysis):
+    """The results of each strip follow the model: those of `AeroBuildup`, and the spanwise loads of the others."""
+    airplane = make_wing_and_tail()
+
+    def unsure_tail(airfoil, *, wing_name, **inputs):
+        aero = airfoil.get_aero_from_neuralfoil(**inputs)
+        on_tail = wing_name == "Tail"
+        return aero | {
+            "CL": np.where(on_tail, 0.0, aero["CL"]),
+            "analysis_confidence": np.where(on_tail, 0.25, aero["analysis_confidence"]),
+        }
+
+    if analysis is asb.AeroBuildup:
+        default, aero = (
+            run_with(analysis, airplane, section_model=model)["wing_aero_components"]
+            for model in (None, unsure_tail)
+        )
+        assert aero[1].strip_analysis_confidences == pytest.approx(0.25)
+        assert aero[0].strip_analysis_confidences == pytest.approx(default[0].strip_analysis_confidences, rel=1e-12)
+        return
+    op_point = asb.OperatingPoint(velocity=50, alpha_deg=3)
+    options = {"spanwise_resolution": 2}
+    model = analysis(airplane, op_point, **options, section_model=unsure_tail)
+    assert model.get_spanwise_loads(wing=1)["CL"] == pytest.approx(0, abs=1e-6)
+    assert np.all(model.get_spanwise_loads(wing=0)["CL"] > 0.1)
+    # The stall margin looks up the sections, too: with more drag, the maximum lift stays the same
+    loads, default = (
+        analysis(airplane, op_point, **options, section_model=m).get_spanwise_loads(include_stall_margin=True)
+        for m in (more_drag, None)
+    )
+    assert loads["CL_max"] == pytest.approx(default["CL_max"], rel=1e-9)
 @pytest.mark.parametrize("transition", ["n_crit", "xtr_upper"])
 @pytest.mark.parametrize(
     "analysis", [asb.AeroBuildup, asb.LiftingLine, asb.NonlinearLiftingLine]

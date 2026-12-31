@@ -239,8 +239,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             `np.add()` and `np.multiply()`, since arrays of NumPy and tensors don't mix in `+` and `*`. By default,
             there is none.
         section_model : Callable[..., dict] | None
-            What gives the 2D aerodynamics of the sections instead of NeuralFoil, as in `AeroBuildup`. By default, each
-            airfoil gives its own, from `get_aero_from_neuralfoil()`.
+            Your own aerodynamics of the sections, in place of NeuralFoil's: a function
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`. By default, the sections'
+            airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
+            Experimental: may change in any 5.x release.
         """
         super().__init__()
 
@@ -641,11 +643,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             1,
         )
 
-        wings = None  # Of the sections, for a `section_model`
+        wing_names = None  # Of the sections, for a `section_model`
         if self.section_model is not None:
-            all_wings = self.airplane.wings  # A copy at each access
-            wings = [all_wings[i] for i in wing_indices]
-        airfoil_stack = _AirfoilStack(airfoils, self.section_model, wings)
+            names = [wing.name for wing in self.airplane.wings]
+            wing_names = [names[i] for i in wing_indices]
+        airfoil_stack = _AirfoilStack(airfoils, self.section_model, wing_names)
         stacked_control_surfaces = _stack_control_surfaces(control_surfaces)
         section_cos_sweeps = cos_sweeps
         n_points = len(op_point)

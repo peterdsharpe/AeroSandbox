@@ -822,19 +822,20 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             functions of `aerosandbox.numpy`, such as `np.add()` and `np.multiply()`, since arrays of NumPy and tensors
             don't mix in `+` and `*`. By default, there is none.
         section_model : Callable[..., dict] | None
-            What gives the 2D aerodynamics of the wings' sections instead of NeuralFoil: a function
-            `section_model(airfoil, *, alpha_deg, Re, mach, control_surfaces, **inputs)` that returns a dict with "CL",
-            "CD" and "CM", as `Airfoil.get_aero_from_neuralfoil()` does, and optionally "CD_wave" (else 0) and
-            "analysis_confidence" (else 1). It gets many sections at once: `airfoil` stands for all of them, each input
-            has a value for each, and `airfoil.get_aero_from_neuralfoil(**inputs)` gives NeuralFoil's results for all of
-            them in one evaluation, also for airfoils with their own method; its `n_crit`, `xtr_upper` and `xtr_lower` can
-            have a value for each section, too. `inputs` holds `wing`, a list of the `Wing` of each section (copies, as
-            `airplane.wings` gives them: tell them apart by `name`), and `model_size`, `n_crit`, `xtr_upper` and
-            `xtr_lower` as given here, and may hold more in later versions, so the function must take `**inputs`. Other
-            results than these five are not used, but kept. Write it with the functions of `aerosandbox.numpy`, so that it
-            takes numbers, the variables of an `Opti` and tensors alike. For example, a correction of the drag:
-            `lambda airfoil, **inputs: (aero := airfoil.get_aero_from_neuralfoil(**inputs)) | {"CD": 1.1 * aero["CD"]}`.
-            By default, each airfoil gives its own, from `get_aero_from_neuralfoil()`.
+            Your own aerodynamics of the wings' sections, in place of NeuralFoil's: a function
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)` that returns a dict with "CL", "CD" and "CM", the
+            coefficients of each section about the quarter chord of its airfoil [-], and optionally "CD_wave" (else 0) and
+            "analysis_confidence" (else 1): each a number or an array of shape (N,). It gets the N sections of all wings
+            and operating points at once: `airfoil` stands for all of them, the inputs are arrays of shape (N,), and
+            `airfoil.get_aero_from_neuralfoil(**inputs)` evaluates NeuralFoil for all of them in one call, in which an
+            airfoil with its own `get_aero_from_neuralfoil()` still counts. `inputs` holds `control_surfaces`;
+            `wing_name`, an array of the names of the sections' wings, so that `wing_name == "Wing"` is a mask; and
+            `model_size`, `n_crit`, `xtr_upper` and `xtr_lower` as given here, which may also be arrays of shape (N,) when
+            passed on to NeuralFoil. Later versions may give more inputs, so the function must take `**inputs`. Other
+            results are kept, but not used. Write it with the functions of `aerosandbox.numpy`, so that it takes numbers,
+            the variables of an `Opti` and tensors. See "Your own airfoil data" in the guide "Airfoil polars". By default,
+            the sections' airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
+            Experimental: may change in any 5.x release.
         """
         super().__init__()
 
@@ -1483,7 +1484,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         )
         if self.section_model is not None:
             strips.airfoils._section_model = self.section_model
-            strips.airfoils._wings = [wing for wing, s in zip(wings, strips.slices) for _ in range(s.stop - s.start)]
+            strips.airfoils._wing_names = onp.repeat([wing.name for wing in wings], [s.stop - s.start for s in strips.slices])
         if len(strips.pair_states) > 1:
             # Each state's strips; the analysis keeps the pairs' own weights (for the fuselages, `_wings_on_fuselage`)
             natural = self._halves, self._junctions_of_halves
