@@ -171,6 +171,8 @@ def test_solve_ivp_errors():
             np.solve_ivp(lambda t, y: rate * y, (0, 1), [1.0], **option)
     with pytest.raises(TypeError, match="t_variable"):  # The expressions of CasADi of AeroSandbox 4
         np.solve_ivp(lambda t, y: -y, (0, 1), [1.0], t_variable=None)
+    with pytest.raises(TypeError, match="takes a function"):  # An expression in place of a function
+        np.solve_ivp(-rate, (0, 1), [1.0])  # ty: ignore[invalid-argument-type]
 
 
 def test_traced_and_weighted_integrals_raise():

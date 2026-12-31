@@ -204,10 +204,11 @@ def solve_ivp(
     """
     import scipy as _scipy  # Slow to load, so only when used
     old = [name for name in ("t_variable", "y_variables") if name in options]
-    if old:
+    if old or not callable(fun):
         raise TypeError(
-            f"np.solve_ivp(): {', '.join(old)} of AeroSandbox 4, with expressions of CasADi, are gone. Pass a function "
-            "`fun(t, y)` of the time and the states, which may contain the variables of an `Opti`."
+            "np.solve_ivp() takes a function `fun(t, y)` of the time and the states, which may contain the variables of "
+            "an `Opti`. An expression, with `t_variable` and `y_variables` as in AeroSandbox 4, no longer works"
+            + (f" (given: {', '.join(old)})." if old else ".")
         )
     args = args or ()
     y0 = _onp.asarray(y0)
