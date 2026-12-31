@@ -143,6 +143,8 @@ def find_in(x, f: Callable):
     """Return the first result of `f` for something in a data structure that is not None, if any."""
     if isinstance(x, AeroSandboxObject):
         x = x.__dict__
+    elif type(x) is functools.partial:  # Such as `analysis=functools.partial(asb.AeroBuildup, xtr_lower=x)`, as `sol()`
+        x = [*x.args, *x.keywords.values()]
     if isinstance(x, dict):
         x = x.values()
     elif not isinstance(x, (list, tuple)):

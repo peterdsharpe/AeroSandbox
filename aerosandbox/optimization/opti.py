@@ -736,9 +736,13 @@ def _in_order(opti: "Opti", values: Values) -> list:
 
 def _solve_from(opti: "Opti", point: _onp.ndarray, solve_kwargs: dict) -> tuple["OptiSol | None", BaseException | None]:
     """Solve from this value of `opti.x`: the solution, also of a failed solve, and the error, if any."""
+    import warnings
+
     opti.set_initial(cast(Unsolved, opti.x), point)
     try:
-        return opti.solve(**solve_kwargs), None
+        with warnings.catch_warnings():  # Of `on_failure="best"` or "last": its result says how each solve ended
+            warnings.filterwarnings("ignore", "Optimization failed", UserWarning)
+            return opti.solve(**solve_kwargs), None
     except _ViolatedParametricConstraint:
         raise  # This does not depend on the initial guess.
     except Opti.SolveError as error:
@@ -1778,9 +1782,13 @@ class Opti:
             raise _AddsToProblem(
                 f"Requirement {self._adding_refused_by!r}: its function, run with the solution's numbers at the points "
                 "checked, still adds variables or constraints to this problem, as an analysis of the design's variables "
-                "does (`Trim`). It reaches them through something that `sol()` can't replace: an attribute of a "
-                "module, or a global read by a method of another object or by a function stored in an object. Pass "
-                "them to it through its closure, its defaults or the globals of its own module."
+                "does (`Trim`). Either it gives an analysis this problem, as `asb.Trim(..., opti=opti)` does: leave "
+                "`opti=` out, since an analysis takes the problem of the variables in its inputs, and with numbers "
+                "solves itself. Or it reaches the variables through something that `sol()` can't replace: a lambda or "
+                "a function defined in a function, stored in an object (such as `analysis=lambda **kw: "
+                "asb.AeroBuildup(xtr_lower=x, **kw)`: write `functools.partial(asb.AeroBuildup, xtr_lower=x)`, whose "
+                "arguments `sol()` replaces), an attribute of a module, or a global read by a method of another "
+                "object. Pass them to it through its closure, its defaults or the globals of its own module."
             )
 
     def require(
@@ -1829,6 +1837,18 @@ class Opti:
             loop may change its variables afterwards; `f` runs on copies, so what it changes there stays unchanged.
             The report checks that `f`, run with numbers at `at`, gives the solve's values there, and raises an
             error if not.
+
+            `f` gets the numbers through its closure, its defaults, its globals, and the objects, lists,
+            dictionaries and `functools.partial` arguments in these, such as an airplane or
+            `analysis=functools.partial(asb.AeroBuildup, xtr_lower=x)`; not through a lambda or a function
+            defined in a function that an object stores. An analysis in it that solves for unknowns of its own,
+            such as `asb.Trim`, solves itself there with the numbers: give it no `opti=`, as it takes the problem
+            from the variables in its inputs at `at`. But unknowns that your own model adds for each point, such
+            as the flexed shape of a wing at each speed, can't follow: `f` runs with numbers and must add
+            nothing to the problem, so making them there raises an error. `f` may use a shape solved at one
+            point, such as the design point's, which then stays the same over `check_over`. To check such a
+            quantity with its own shape at more points, put them in `at`, or build the problem again with the
+            solved design fixed (`sol(...)`) and the points checked, and solve that.
         scale : Vectorizable | None
             [Optional] As for `subject_to()`: the size of a change of the quantity that matters. The report counts a
             point as met if its margin, divided by this, is within the solver's feasibility tolerance.
@@ -3562,7 +3582,12 @@ class Opti:
         -------
         MultistartResult
             The distinct local optima, as a list of their solutions, with the best one first.
-            Solves that fail are left out; if all of them fail, this raises a RuntimeError.
+            Solves that fail are left out. If all of them fail, this raises a RuntimeError; but with
+            `on_failure="best"` or "last", it returns the feasible points where they ended, as
+            `solve()` gives them (within `feasibility_tolerance`, or IPOPT's `constr_viol_tol`), with
+            one warning: none is an optimum (`sol.success` is False), and the best one is first. Then
+            it raises only if none of them is feasible. A failed start warns of nothing on its own:
+            the result says how each ended.
             Called with an expression `x`, as in `optima(x)`, it gives the value of `x` at each
             optimum, along the first axis.
             Its attribute `runs` has, for each start in order, a dictionary of its "start" ("initial
@@ -3702,20 +3727,37 @@ class Opti:
                 run["iterations"] = sol.iterations
             runs.append(run)
             scores.append(f)
-        converged = sorted((i for i, run in enumerate(runs) if run["success"]), key=lambda i: scores[i])
-        if not converged:
+        kept = sorted((i for i, run in enumerate(runs) if run["success"]), key=lambda i: scores[i])
+        on_failure = solve_kwargs.get("on_failure", _OLD_ON_FAILURE.get(solve_kwargs.get("behavior_on_failure"), "raise"))
+        if not kept and on_failure != "raise":
+            # None converged: the feasible points where the solves ended, as `solve()` gives them, the best one first
+            feasible = solve_kwargs.get("feasibility_tolerance") or self._tolerances(solve_kwargs)[2]
+            ended = [i for i, (sol, error) in enumerate(solved) if sol is not None and error is None]
+            kept = sorted((i for i in ended if runs[i]["violation"] <= feasible), key=lambda i: scores[i])  # (Not NaN)
+            if kept:
+                import warnings
+
+                from aerosandbox.common import _user_stacklevel
+
+                warnings.warn(
+                    f"The solve failed from each of the {len(points)} initial guesses. Returning the feasible points "
+                    f'where {_count(len(kept), "solve")} ended, as `on_failure="{on_failure}"` gives them: none is an '
+                    "optimum (`sol.success` is False); the best one is first. `print(result)` shows how each ended.",
+                    stacklevel=_user_stacklevel(),
+                )
+        if not kept:
             errors = [error for _, error in solved if error is not None]
             raise RuntimeError(
                 f"The solve failed from each of the {len(points)} initial guesses."
             ) from (errors[-1] if errors else None)
-        best = cast(OptiSol, solved[converged[0]][0])
+        best = cast(OptiSol, solved[kept[0]][0])
         self._newest_values, self._newest_stats = best._values, best._stats  # The point of `opti.value()`
 
         ### Merge the solutions that agree, starting with the best one
         optima: list[tuple] = []  # (run, values of the variables, radius)
         counts: list[int] = []
         own_sizes = _onp.abs(_flatten([_spread(self._value_now(v.size), v.value.shape) for v in inputs]))
-        for i in converged:
+        for i in kept:
             sol = cast(OptiSol, solved[i][0])
             x_value = _onp.asarray(_flatten(sol._get_numbers([v.array for v in inputs])), dtype=float)
             radius = _onp.sqrt(acceptable if runs[i]["status"] == "acceptable" else tolerance)
@@ -5790,7 +5832,8 @@ class SweepResult(_onp.ndarray):
 
 class MultistartResult(list):
     """
-    What `Opti.solve_multistart()` found: the distinct local optima, as a list of their solutions, the best one first; and
+    What `Opti.solve_multistart()` found: the distinct local optima, as a list of their solutions, the best one first (if
+    none converged, with `on_failure="best"` or "last", the feasible points where the solves ended, the best one first); and
     how it got there, in `runs` (one dictionary for each start) and `counts` (how many starts reached each optimum).
     Printed, it shows them, and the scatter of the objectives.
     """
@@ -5812,18 +5855,21 @@ class MultistartResult(list):
         lines = [
             f"{len(converged)} of {len(self.runs)} solves converged, to "
             f"{_count(len(self), 'local optimum', 'local optima')}:"
+            if converged
+            else f"None of {len(self.runs)} solves converged. Where {_count(len(self), 'point')} of them ended:"
         ]
         for i, n in enumerate(self.counts):
-            objective = next(run["objective"] for run in converged if run["optimum"] == i)
+            objective = next(run["objective"] for run in self.runs if run["optimum"] == i)
             lines.append(f"  Objective: {objective:.6g} ({_count(n, 'start')})")
         objectives = [run["objective"] for run in converged]
-        # As given: the best is the largest if it is maximized
-        best, worst = (max, min) if self[0]._maximize else (min, max)
-        best, worst = best(objectives), worst(objectives)
-        lines.append(
-            f"Objectives of the converged solves: best {best:.6g}, median {float(_onp.median(objectives)):.6g}, "
-            f"worst {worst:.6g}."
-        )
+        if objectives:
+            # As given: the best is the largest if it is maximized
+            best, worst = (max, min) if self[0]._maximize else (min, max)
+            best, worst = best(objectives), worst(objectives)
+            lines.append(
+                f"Objectives of the converged solves: best {best:.6g}, median {float(_onp.median(objectives)):.6g}, "
+                f"worst {worst:.6g}."
+            )
         rows = [["Start", "Status", "Objective", "Violation", "Iterations", "Optimum"]]
         for run in self.runs:
             rows.append(
@@ -5988,6 +6034,8 @@ class OptiSol:
             elif isinstance(i, np.ndarray):
                 if i.dtype == object:
                     stack.extend(i.flat)
+            elif type(i) is functools.partial:
+                stack.extend([*i.args, *i.keywords.values()])
             else:
                 stack.extend(getattr(i, "__dict__", {}).values())
 
@@ -6065,6 +6113,9 @@ class OptiSol:
                 return {convert(i) for i in x}
             if issubclass(t, dict):
                 return {convert(k): convert(v) for k, v in x.items()}
+            # Such as `analysis=functools.partial(asb.AeroBuildup, xtr_lower=x)`. (Its function is never a partial.)
+            if t is functools.partial:
+                return functools.partial(x.func, *convert(x.args), **convert(x.keywords))
 
             # Only NumPy arrays of objects can contain optimization variables.
             if issubclass(t, np.ndarray):

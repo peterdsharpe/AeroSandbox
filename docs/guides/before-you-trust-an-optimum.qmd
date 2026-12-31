@@ -260,6 +260,8 @@ _binding = int(np.argmax(_row["multiplier"]))
 
 The solve holds the margin at the three speeds `at`, as constraints. After it, `sol.requirements()` runs `static_margin()` again at the 50 speeds of `check_over`, with the solution's numbers: there, each `Trim` trims the solved glider, and nothing of it joins the problem. Between the speeds held, at `{python} f"{_row['worst_point']['velocity']:.1f}"` m/s, the margin is `{python} f"{-_row['margin']:.4f}"` short of 0.05. The multiplier says what the requirement costs: at `{python} f"{_held[_binding]:.1f}"` m/s, where it binds, each unit of static margin keeps the center of gravity `{python} f"{_row['multiplier'][_binding]:.3f}"` m further forward. A speed without a trim would be missed too, with the `TrimError` as its reason, and the solve would be the same. Hold the requirement at the speeds where it is missed, or at all 50, and solve again.
 
+The function gets the numbers through what it refers to: its closure, defaults and globals, and the objects and `functools.partial` arguments in these, such as `analysis=functools.partial(asb.AeroBuildup, xtr_lower=spar)`. Give its `Trim` no `opti=`: it takes the problem from the variables of its inputs at `at`, and with numbers trims itself. Unknowns that your model makes for each point, such as a wing's flexed shape at each speed, can't be made there; hold such a quantity at its points in `at` instead.
+
 The report also lists the constraints that bind and the bounds that are hit, each with its multiplier in its own units. `report.to_pandas()` gives the table as a DataFrame.
 
 ## Choices made at the initial guess {#sec-held-choices}
