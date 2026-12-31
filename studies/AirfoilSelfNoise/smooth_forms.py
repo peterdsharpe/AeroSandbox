@@ -91,7 +91,7 @@ cases = {
     "delta_star_0": (
         0.001,
         lambda: log10(
-            aa.naca0012_boundary_layer_thicknesses(Rc, 0.0, chord=1.0, tripped=True)[
+            aa.naca0012_boundary_layer_thicknesses(Rc, alpha_deg=0.0, chord=1.0, tripped=True)[
                 "displacement_thickness_pressure"
             ]
             / bpm.boundary_layer_thicknesses(Rc, 0.0, 1.0, True)[0]
@@ -102,7 +102,7 @@ cases = {
             0.001,
             lambda tripped=tripped, key=key, index=index: log10(
                 aa.naca0012_boundary_layer_thicknesses(
-                    1e6, alpha_positive, chord=1.0, tripped=tripped
+                    1e6, alpha_deg=alpha_positive, chord=1.0, tripped=tripped
                 )[key]
                 / bpm.boundary_layer_thicknesses(1e6, alpha_positive, 1.0, tripped)[
                     index

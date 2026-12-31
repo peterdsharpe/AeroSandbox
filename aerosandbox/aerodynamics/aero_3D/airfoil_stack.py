@@ -378,17 +378,12 @@ class _AirfoilStack(Airfoil):
                 ),
             )
 
-        n = len(self._indices)
-        own_results = []
-        for i, airfoil in self._own_aerodynamics.items():
-            cases = np.flatnonzero(self._indices == i)
-            if len(cases) == 0:
-                continue
-
+        def evaluate_checked(airfoil, cases, one_at_a_time=True):
+            """`evaluate()`, whose results are checked."""
             try:
                 own_aero = evaluate(airfoil, cases)
             except (TypeError, ValueError):
-                if len(cases) == 1 or np.is_symbolic([alpha_deg, Re, mach]):
+                if len(cases) == 1 or not one_at_a_time or np.is_symbolic([alpha_deg, Re, mach]):
                     raise
                 # The method may take only numbers, as in `if alpha_deg > 10`. Then call it for one case at a time.
                 results = [evaluate(airfoil, cases[[k]]) for k in range(len(cases))]
@@ -409,9 +404,25 @@ class _AirfoilStack(Airfoil):
                         f"{np.length(value)} values of {key!r} for {len(cases)} operating point(s). For several "
                         f"values, give as many operating points, such as `alpha_deg=np.full({np.length(value)}, 3.0)`."
                     )
-            own_results.append(
-                (cases, {"CD_wave": 0.0, "analysis_confidence": 1.0, **own_aero})
-            )
+            return {"CD_wave": 0.0, "analysis_confidence": 1.0, **own_aero}
+
+        n = len(self._indices)
+        own_results = []
+        sections_of = {}  # Of each airfoil object with its own method: first one call for all of them, with arrays
+        for i, airfoil in self._own_aerodynamics.items():
+            sections_of.setdefault(id(airfoil), (airfoil, []))[1].append(i)
+        for airfoil, sections in sections_of.values():
+            cases = np.flatnonzero(np.isin(self._indices, sections))
+            if len(sections) > 1 and len(cases) > 0:
+                try:
+                    own_results.append((cases, evaluate_checked(airfoil, cases, one_at_a_time=False)))
+                    continue
+                except (TypeError, ValueError):  # Such as with a value of its own for each operating point
+                    pass
+            for i in sections:  # Else one call for each section, as before AeroSandbox 5.0
+                cases = np.flatnonzero(self._indices == i)
+                if len(cases) > 0:
+                    own_results.append((cases, evaluate_checked(airfoil, cases)))
 
         ### Put these in the place of the others
         index = np.arange(n)

@@ -197,9 +197,10 @@ def trapz(
     import warnings
 
     warnings.warn(
-        "trapz() will eventually be deprecated, since NumPy plans to remove it in the upcoming NumPy 2.0 release (2024). \n"
-        'For discrete intervals, use asb.numpy.integrate_discrete_intervals(f, method="trapz") instead.',
-        PendingDeprecationWarning,
+        "`np.trapz()` is deprecated, as in NumPy 2, and works until AeroSandbox 6. For the integral of each interval, "
+        'write `np.integrate_discrete_intervals(y, method="trapezoidal")`; for the total, `np.trapezoid(y, x)`.',
+        DeprecationWarning,
+        stacklevel=2,
     )
 
     if isinstance(x, bool):
@@ -221,7 +222,7 @@ def trapz(
 
 
 def differentiate_root(
-    get_residual: Callable, root: _onp.ndarray, jacobian: _onp.ndarray | None = None
+    get_residual: Callable, root: _onp.ndarray, *, jacobian: _onp.ndarray | None = None
 ) -> Array:
     """
     Give derivatives to a root that a solver found with plain numbers, by the implicit function theorem.

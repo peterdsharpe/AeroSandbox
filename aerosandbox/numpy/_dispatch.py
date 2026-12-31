@@ -240,7 +240,7 @@ def is_casadi_type(x, recursive: bool = True) -> bool:
     from aerosandbox._renamed import guide_once
 
     warnings.warn(
-        "`np.is_casadi_type()` is now `np.is_symbolic()`, and this name will go." + guide_once(),
+        "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide_once(),
         DeprecationWarning,
         stacklevel=2,
     )
@@ -501,7 +501,7 @@ def needs_derivatives(x) -> bool:
     return _module(library_of(x)).needs_derivatives(x)
 
 
-def gradient_of(f, x, like=None):
+def gradient_of(f, x, *, like=None):
     """
     Return the derivatives of the number `f(x)` by `x`, in the shape of `x`. They have derivatives, too.
 

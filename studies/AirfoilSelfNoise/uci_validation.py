@@ -41,7 +41,7 @@ def summary(name, error):
 
 
 if __name__ == "__main__":
-    bl = aa.naca0012_boundary_layer_thicknesses(Re, alpha, chord=chord, tripped=True)
+    bl = aa.naca0012_boundary_layer_thicknesses(Re, alpha_deg=alpha, chord=chord, tripped=True)
     delta_star_bpm = bpm.boundary_layer_thicknesses(Re, alpha, chord, True)[:3]
     print(
         "BPM's tripped delta*_s against the data's: largest ratio - 1:",

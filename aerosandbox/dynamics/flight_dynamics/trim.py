@@ -381,7 +381,7 @@ class Trim(ImplicitAnalysis):
                     for direction in _onp.eye(len(unknowns))
                 ]
                 jacobian = _onp.stack(differences, axis=2) / (2 * step)
-            get_errors(np.differentiate_root(get_errors, x, jacobian))
+            get_errors(np.differentiate_root(get_errors, x, jacobian=jacobian))
             return
 
         errors = get_errors(x)

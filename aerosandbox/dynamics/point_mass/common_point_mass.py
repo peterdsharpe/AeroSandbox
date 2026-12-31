@@ -405,6 +405,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         time: Vector,
         add_forces: Callable[..., Any],
         controls: dict[str, Vectorizable] | None = None,
+        *,
         method: IntegrationMethod = "trapezoidal",
     ) -> "_DynamicsPointMassBaseClass":
         """

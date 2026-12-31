@@ -2013,11 +2013,15 @@ def test_solve_sweep(capsys):
     assert [sol is None for sol in sols.flat] == [False, True, False] * 2
     assert sols[1, 2]([x, p, q]) == pytest.approx([2, 2, 10])
     lines = capsys.readouterr().out.splitlines()
-    assert [line.split("|")[0].strip() for line in lines[1:]] == [
+    assert [line.split("|")[0].strip() for line in lines[1:7]] == [
         f"Run {i}/6" for i in range(1, 7)
     ]
-    assert ["Failed" in line for line in lines[1:]] == [False, True, False] * 2
-    assert ["Solved" in line for line in lines[1:]] == [True, False, True] * 2
+    assert ["Failed (infeasible)" in line for line in lines[1:7]] == [False, True, False] * 2
+    assert ["Solved" in line for line in lines[1:7]] == [True, False, True] * 2
+    assert lines[7:] == ["2 of 6 runs failed (infeasible): 2, 5. `sweep.status` says why for each."]
+    # Why each run failed, also in a part
+    assert sols.status.tolist() == [["converged", "infeasible", "converged"]] * 2
+    assert sols[:, 1].status.tolist() == ["infeasible"] * 2
 
     get_values = opti.solve_sweep(values, verbose=False)
     assert get_values(q * x**2) == pytest.approx(

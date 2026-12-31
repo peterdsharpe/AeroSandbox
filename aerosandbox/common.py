@@ -17,6 +17,7 @@ import copy
 import functools
 import inspect
 from typing import Any, Callable, Generic, Iterable, Iterator, NamedTuple, Self, TypeVar, overload
+from os import PathLike
 from pathlib import Path
 import platform
 import sys
@@ -902,6 +903,7 @@ class AeroSandboxObject(ABC):
     def __init_subclass__(cls, **kwargs):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded, and let it take its old names."""
         super().__init_subclass__(**kwargs)
+        _renamed.check_old_members(cls)
         if "_old_names" in vars(cls):
             _renamed.OLD_NAMES.update(cls._old_names)
         if "__init__" in vars(cls) and _renamed.old_names(cls):
@@ -924,6 +926,19 @@ class AeroSandboxObject(ABC):
             by_position, by_name_only, _ = _renamed.get_rules(cls.__init__)
             by_position = by_position and by_position[1:]  # Without `self`
             _renamed.check_arguments(f"{cls.__name__}()", (by_position, by_name_only, {}), args, {})
+            first = args[0]
+            if (
+                by_position
+                and by_position[0] == "name"
+                and (isinstance(first, (list, AeroSandboxObject)) or hasattr(first, "shape") and np.size(first) > 1)
+            ):
+                # Else, `asb.Wing([xsec_1, xsec_2])` would be a wing without cross-sections, named by a list. What can be a
+                # name stays, as in 4.6: also a number, a tuple, or an array of one string.
+                then = f", such as `{by_position[1]}=...`" if len(by_position) > 1 else ""
+                raise TypeError(
+                    f"{cls.__name__}(): the first argument is `name`, a `str`, not of type `{type(args[0]).__name__}`. Give the "
+                    f"others by name{then}."
+                )
         if kwargs:
             names, takes_others = _get_argument_names(cls)
             # The old names of the table of a class go to its `__init__`
@@ -1069,11 +1084,13 @@ class AeroSandboxObject(ABC):
 
         return are_equal(get_attributes(self), get_attributes(other))
 
+    @_renamed.renamed_arguments  # Names `allow_pickle` in its error for a 4.x call that gives it by position
     def save(
         self,
         filename: str | Path | None = None,
         verbose: bool = True,
         automatically_add_extension: bool = True,
+        *,
         allow_pickle: bool = False,
     ) -> None:
         """Save the object to a ``.asb`` file, which ``aerosandbox.load()`` can read.
@@ -1238,9 +1255,11 @@ class AeroSandboxObject(ABC):
         self.__dict__ = solved.__dict__
 
 
+@_renamed.renamed_arguments  # Names `allow_pickle` in its error for a 4.x call that gives it by position
 def load(
     filename: str | Path,
     verbose: bool = True,
+    *,
     allow_pickle: bool = False,
 ) -> AeroSandboxObject:
     """Load an AeroSandbox object from a ``.asb`` file.
@@ -1547,6 +1566,8 @@ class ImplicitAnalysis(AeroSandboxObject):
         This decorator ensures that every ImplicitAnalysis has an ``opti``
         property pointing to an optimization environment (``asb.Opti``).
 
+        Experimental: its names, arguments and results may change in any 5.x release.
+
         Parameters
         ----------
         init_method : callable
@@ -1617,6 +1638,8 @@ class ImplicitAnalysis(AeroSandboxObject):
 
         This error occurs when an ImplicitAnalysis subclass's ``__init__`` method
         was not decorated with ``@ImplicitAnalysis.initialize``.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
         """
 
         def __init__(
@@ -1661,6 +1684,8 @@ class ImplicitAnalysis(AeroSandboxObject):
     @property
     def opti_provided(self):
         """Return whether an ``Opti`` environment was provided by the user.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
 
         Returns
         -------

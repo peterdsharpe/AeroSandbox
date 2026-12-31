@@ -2376,7 +2376,7 @@ def test_wing_alone_has_the_drag_of_the_airplane():
         airplane, asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=5, p=0.5)
     )
     aero = analysis.run()
-    wing_aero = analysis.wing_aerodynamics(airplane.wings[0])
+    wing_aero = analysis._wing_aerodynamics(airplane.wings[0])
     assert wing_aero.D == pytest.approx(aero["D"], rel=1e-9)
     assert wing_aero.n_b == pytest.approx(aero["n_b"], rel=1e-9)
 

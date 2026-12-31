@@ -902,7 +902,7 @@ def peak_sun_hours_per_day_on_horizontal(
     )
     time = np.linspace(0, 86400, 1000)
     fluxes = solar_flux(latitude_deg=latitude_deg, day_of_year=day_of_year, time=time)
-    energy_per_area = np.sum(np.trapz(fluxes) * np.diff(time))
+    energy_per_area = np.sum((fluxes[1:] + fluxes[:-1]) / 2 * np.diff(time))
 
     duration_of_equivalent_peak_sun = energy_per_area / solar_flux(
         latitude_deg=latitude_deg, day_of_year=day_of_year, time=0.0

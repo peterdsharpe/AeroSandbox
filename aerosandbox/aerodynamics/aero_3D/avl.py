@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, overload
 
 import aerosandbox.numpy as np
-from aerosandbox._renamed import with_guide
+from aerosandbox._renamed import OldMember, with_guide
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
@@ -92,7 +92,12 @@ class AVL(ExplicitAnalysis):
         Fuselage: dict(panel_resolution=24, panel_spacing="cosine"),
     }
 
-    AVL_spacing_parameters = {
+    # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
+    AVL_spacing_parameters = OldMember("_AVL_spacing_parameters")
+    parse_unformatted_data_output = OldMember("_parse_unformatted_data_output")
+    write_avl_bfile = OldMember("_write_avl_bfile")
+
+    _AVL_spacing_parameters = {
         "uniform": 0,
         "cosine": 1,
         "sine": 2,
@@ -388,7 +393,7 @@ class AVL(ExplicitAnalysis):
                     "\t - On Windows, use `avl.open_interactive()` to run AVL interactively in a new window.\n"
                 )
 
-            res: dict[str, Any] = self.parse_unformatted_data_output(
+            res: dict[str, Any] = self._parse_unformatted_data_output(
                 output_data, data_identifier=" =", overwrite=False
             )
 
@@ -415,7 +420,7 @@ class AVL(ExplicitAnalysis):
             res["CY_b"] = res["CY"]
             res.update(
                 self._convert_axes_of_results(
-                    self.parse_unformatted_data_output(
+                    self._parse_unformatted_data_output(
                         body_axis_derivatives_data,
                         data_identifier=" =",
                         overwrite=False,
@@ -723,7 +728,7 @@ class AVL(ExplicitAnalysis):
             Return AVL's number for a spacing. (Files from AVL may have numbers without a name.)
             """
             return (
-                self.AVL_spacing_parameters[name] if isinstance(name, str) else name
+                self._AVL_spacing_parameters[name] if isinstance(name, str) else name
             )
 
         airplane = self.airplane
@@ -934,7 +939,7 @@ class AVL(ExplicitAnalysis):
         for i, fuse in enumerate(airplane.fuselages):
             fuse_filepath = Path(str(filepath) + f".fuse{i}")
             if filepath is not None:
-                self.write_avl_bfile(fuselage=fuse, filepath=fuse_filepath)
+                self._write_avl_bfile(fuselage=fuse, filepath=fuse_filepath)
             fuse_options = self.get_options(fuse)
 
             avl_file += clean(
@@ -960,7 +965,7 @@ class AVL(ExplicitAnalysis):
         return avl_file
 
     @staticmethod
-    def write_avl_bfile(
+    def _write_avl_bfile(
         fuselage,
         filepath: Path | str | None = None,
         include_name: bool = True,
@@ -1024,7 +1029,7 @@ class AVL(ExplicitAnalysis):
 
     @overload
     @staticmethod
-    def parse_unformatted_data_output(
+    def _parse_unformatted_data_output(
         s: str,
         data_identifier: str = ...,
         cast_outputs_to_float: Literal[True] = ...,
@@ -1033,7 +1038,7 @@ class AVL(ExplicitAnalysis):
 
     @overload
     @staticmethod
-    def parse_unformatted_data_output(
+    def _parse_unformatted_data_output(
         s: str,
         data_identifier: str,
         cast_outputs_to_float: Literal[False],
@@ -1042,7 +1047,7 @@ class AVL(ExplicitAnalysis):
 
     @overload
     @staticmethod
-    def parse_unformatted_data_output(
+    def _parse_unformatted_data_output(
         s: str,
         data_identifier: str = ...,
         *,
@@ -1051,7 +1056,7 @@ class AVL(ExplicitAnalysis):
     ) -> dict[str, str]: ...
 
     @staticmethod
-    def parse_unformatted_data_output(
+    def _parse_unformatted_data_output(
         s: str,
         data_identifier: str = " = ",
         cast_outputs_to_float: bool = True,

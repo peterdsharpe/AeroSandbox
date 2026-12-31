@@ -42,7 +42,7 @@ def test_tapered_swept_wing_with_dihedral():
     }
     for type, span in spans.items():
         assert wing.span(type) == pytest.approx(span), type
-        assert wing.span(type, _sectional=True) == pytest.approx([span / 2]), type
+        assert wing.span(type, per_section=True) == pytest.approx([span / 2]), type
     assert wing.span() == pytest.approx(13)
 
     perimeter = Airfoil("naca0012").perimeter()
@@ -54,7 +54,7 @@ def test_tapered_swept_wing_with_dihedral():
     }
     for type, area in areas.items():
         assert wing.area(type) == pytest.approx(area), type
-        assert wing.area(type, _sectional=True) == pytest.approx([area / 2]), type
+        assert wing.area(type, per_section=True) == pytest.approx([area / 2]), type
     assert wing.area() == pytest.approx(19.5)
     for method in (wing.span, wing.area):
         with pytest.raises(ValueError, match="type"):
@@ -76,7 +76,11 @@ def test_tapered_swept_wing_with_dihedral():
     airfoil_area = Airfoil("naca0012").area()
     volume = 13 / 3 * airfoil_area * (2**2 + 1**2 + 2 * 1)
     assert wing.volume() == pytest.approx(volume)
-    assert wing.volume(_sectional=True) == pytest.approx([volume / 2])
+    assert wing.volume(per_section=True) == pytest.approx([volume / 2])
+    with pytest.warns(DeprecationWarning, match="`_sectional` is now `per_section`"):  # Its name of before 5.0
+        assert wing.volume(_sectional=True) == pytest.approx([volume / 2])  # ty: ignore[unknown-argument]  # On purpose
+    with pytest.raises(TypeError, match="give `per_section` by name"):  # As 4.6's `wing.volume(True)`
+        wing.aerodynamic_center(0.25, True)  # ty: ignore[too-many-positional-arguments]  # On purpose
     assert "Wing" in repr(wing)
 
     # The right side alone, and the same moved
@@ -2026,7 +2030,7 @@ def test_smooth_loft_of_an_elliptic_wing():
     (placed,) = airplane.wings
     assert len(placed.xsecs) == 17 and placed.symmetric
     assert placed.area() == smooth.area()
-    assert placed.area(_sectional=True) == pytest.approx(pieces.area(_sectional=True))
+    assert placed.area(per_section=True) == pytest.approx(pieces.area(per_section=True))
     assert placed.signed_distance([0.3, 1, 0]) == smooth.signed_distance([0.3, 1, 0])  # Of the curve
     # A resolution of an analysis counts per section of the curve, but at least its 4 pieces
     assert len(placed.subdivide_sections(8).xsecs) == 33

@@ -151,6 +151,7 @@ def get_kulfan_coordinates(
     n_points_per_side: int = _default_n_points_per_side,
     N1: float = 0.5,
     N2: float = 1.0,
+    *,
     enforce_continuous_LE_radius: bool = False,
 ) -> np.ndarray:
     """

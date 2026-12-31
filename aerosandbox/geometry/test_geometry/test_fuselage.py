@@ -324,7 +324,7 @@ def test_volume_with_changing_aspect_ratio():
     volume = np.pi / 4 * 4 / 6 * (1.2 * 1.2 + 4 * 0.61 * 1.1 + 0.02 * 1.0)
     assert fuselage.volume() == pytest.approx(volume)
     assert fuselage.subdivide_sections(10).volume() == pytest.approx(volume)
-    assert sum(fuselage.volume(_sectional=True)) == pytest.approx(volume)
+    assert sum(fuselage.volume(per_section=True)) == pytest.approx(volume)
 
     ### The order of the cross-sections and the sign of their normal vectors do not matter
     backward = asb.Fuselage(xsecs=fuselage.xsecs[::-1])

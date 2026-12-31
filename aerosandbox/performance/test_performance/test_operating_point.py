@@ -33,6 +33,13 @@ def test_default_atmosphere_is_sea_level():
         assert op.atmosphere.pressure() == pytest.approx(101325, rel=1e-3)
 
 
+def test_a_number_as_the_atmosphere_raises_an_error():
+    """`asb.OperatingPoint(30)` flew at 1 m/s in an atmosphere of 30: the first argument is the atmosphere."""
+    with pytest.raises(TypeError, match="`velocity=30`"):
+        asb.OperatingPoint(30)  # ty: ignore[invalid-argument-type]  # On purpose
+    assert asb.OperatingPoint(asb.Atmosphere(altitude=0), 30).velocity == 30
+
+
 def test_indicated_airspeed():
     """
     By definition, this is the airspeed that has the same impact pressure at sea level in the standard atmosphere.

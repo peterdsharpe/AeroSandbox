@@ -526,6 +526,7 @@ class Volume(AeroSandboxObject):
         Its color in drawings. Default: that of `stock`.
     stock : aerosandbox.manufacturing.Stock | None
         What it is made from, which gives its density and color: give this or `density`.
+        Experimental: may change in any 5.x release.
     group : str | None
         What the part is, such as "rib" or "spar_cap", for the bill of materials and the mass check.
     """
@@ -726,7 +727,7 @@ class Cylinder(AeroSandboxObject):
         across = (3 * r**2 + length**2) / 12
         return _diagonal(r**2 / 2 + 0 * length, across, across)
 
-    def mesh(self, n: int = 32):
+    def mesh(self, *, n: int = 32):
         theta = onp.linspace(0, 2 * onp.pi, n, endpoint=False)
         ring = onp.stack([0 * theta, onp.cos(theta), onp.sin(theta)], axis=-1)
         scale = np.stack([self.length / 2 + 0 * self.radius, self.radius, self.radius])
@@ -769,7 +770,7 @@ class Ellipsoid(AeroSandboxObject):
         a, b, c = _components(self.semi_axes)
         return _diagonal((b**2 + c**2) / 5, (a**2 + c**2) / 5, (a**2 + b**2) / 5)
 
-    def mesh(self, n: int = 24):
+    def mesh(self, *, n: int = 24):
         polar = onp.linspace(0, onp.pi, n // 2 + 1)[1:-1]
         around = onp.linspace(0, 2 * onp.pi, n, endpoint=False)
         u, v = onp.meshgrid(polar, around, indexing="ij")

@@ -455,7 +455,7 @@ def test_wave_drag_series_on_triangles():
     weights = onp.outer(weights, weights) / 4 * (1 - u)
     angles, n_terms = onp.array([0.0, 37.0, 90.0, 200.0]), 40
     for mach in (1.0, 1.5):
-        A, start, length = surface.area_series(mach, angles, n_terms)
+        A, start, length = surface.area_series(mach, roll_angles_deg=angles, n_terms=n_terms)
         beta = onp.sqrt(mach**2 - 1)
         for j, theta in enumerate(onp.radians(angles)):
             X = points @ [1, -beta * onp.cos(theta), -beta * onp.sin(theta)]
@@ -475,9 +475,9 @@ def test_wave_drag_series_on_triangles():
         volume = onp.pi * length**2 * A[:, 1] / 16
         assert volume == pytest.approx(surface.volume(), rel=1e-12)
         moved = surface_of(points + [1.3, -2, 0.7], faces)
-        assert moved.area_series(mach, angles, n_terms)[0] == pytest.approx(A, abs=1e-12)
+        assert moved.area_series(mach, roll_angles_deg=angles, n_terms=n_terms)[0] == pytest.approx(A, abs=1e-12)
         mirrored = surface_of(points * [1, -1, 1], faces[:, ::-1])
-        mirrored_A = mirrored.area_series(mach, 180 - angles, n_terms)[0]
+        mirrored_A = mirrored.area_series(mach, roll_angles_deg=180 - angles, n_terms=n_terms)[0]
         assert mirrored_A == pytest.approx(A, abs=1e-12)
 
 
@@ -494,7 +494,7 @@ def test_wave_drag_series_compiles_its_loop_once():
 
     def size(n_terms):
         def f(p):
-            return jax.numpy.sum(surface_of(p, faces).area_series(1.5, [0, 45], n_terms)[0] ** 2)
+            return jax.numpy.sum(surface_of(p, faces).area_series(1.5, roll_angles_deg=[0, 45], n_terms=n_terms)[0] ** 2)
 
         return len(str(jax.make_jaxpr(jax.grad(f))(points)).splitlines())
 
@@ -515,7 +515,7 @@ def test_wave_drag_against_slices():
     surface = make_airplane().closed_surface(triangles=3000)
     assert set(surface._ends) == {0, 1}  # The fuselage's flat base, and no open nose
     mach, angles, n_terms = 1.6, onp.array([-30.0, 60.0]), 12
-    A, start, length = surface.area_series(mach, angles, n_terms)
+    A, start, length = surface.area_series(mach, roll_angles_deg=angles, n_terms=n_terms)
     beta = onp.sqrt(mach**2 - 1)
     # The prism: from the rim of the base, the edges that no other triangle of the base has
     base = surface.faces[surface._ends == 1]
@@ -573,7 +573,7 @@ def test_wave_drag_sears_haack():
     assert surface._symmetric
     expected = sears_haack_drag(0.5, 10.0)
     assert surface.wave_drag_area(1.0, n_roll_angles=1) == pytest.approx(expected, rel=1e-2)
-    A = surface.area_series(2.0, onp.linspace(0, 360, 12, endpoint=False), 64)[0]
+    A = surface.area_series(2.0, roll_angles_deg=onp.linspace(0, 360, 12, endpoint=False), n_terms=64)[0]
     drags = wave_drag_area_from_series(A)
     assert drags == pytest.approx(expected, rel=1e-2)
     assert onp.ptp(drags) < 3e-3 * expected  # Different only by the mesh
@@ -723,7 +723,7 @@ def test_wave_drag_open_ends():
     base, nose = onp.sum(normals[on_ends == 1]), -onp.sum(normals[on_ends == -1])
     assert base == pytest.approx(onp.pi * 0.35**2, rel=2e-2)
     for mach in (1.0, 1.5):
-        A, _, length = surface.area_series(mach, [0.0, 37.0, 90.0], 8)
+        A, _, length = surface.area_series(mach, roll_angles_deg=[0.0, 37.0, 90.0], n_terms=8)
         assert A[:, 0] == pytest.approx(4 * (base - nose) / (onp.pi * length), rel=1e-12)
 
     cylinder = asb.Fuselage(xsecs=[asb.FuselageXSec([x, 0, 0], radius=0.5) for x in (0, 4)])
@@ -789,5 +789,5 @@ def test_wave_drag_open_base():
         assert drags[2.0, 2 * n] - drags[2.0, n] < 0.15 * J**2 * onp.log(2) / onp.pi
     # A point that the triangles don't use, 0.5 L behind, makes the interval longer
     longer = surface_of(onp.concatenate([surface.points, [[1.5 * end, 0, 0]]]), surface.faces, surface._ends)
-    assert longer.area_series(2.0, [0.0], 8)[2] > 1.3 * surface.area_series(2.0, [0.0], 8)[2]
+    assert longer.area_series(2.0, roll_angles_deg=[0.0], n_terms=8)[2] > 1.3 * surface.area_series(2.0, roll_angles_deg=[0.0], n_terms=8)[2]
     assert longer.wave_drag_area(2.0, n_roll_angles=1, n_terms=256) == pytest.approx(drags[2.0, 256], rel=1e-2)

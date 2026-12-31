@@ -10,13 +10,17 @@ backticks up to the end of the sentence, has these experimental parts. Their doc
 `EXPERIMENTAL`; an experimental argument (as `` `Opti.variable(axes=...)` ``) has `EXPERIMENTAL_ARGUMENT` in its entry.
 
 It also checks that the guide to version 5 in the package, aerosandbox/MIGRATING_TO_V5.md, is that of its page.
+And that the calls in the inline code of the pages and docstrings, such as `` `wing.deform(xyz_displacements=d)` ``, fit
+the signatures of the functions that they call.
 """
 
 import ast
+import builtins
 import importlib
 import inspect
 import re
 from pathlib import Path
+from typing import Any
 
 import numpy
 import yaml
@@ -256,7 +260,8 @@ def says_it_is_experimental(owner: object, attribute: str, argument: str | None)
     """Whether an experimental part, from `get_experimental_parts()`, says so (data, which have no docstring, do)."""
     obj = getattr(owner, attribute) if attribute else owner
     if argument:  # Of a class: of its `__init__()`
-        return EXPERIMENTAL_ARGUMENT in get_argument_entry(obj.__init__ if isinstance(obj, type) else obj, argument)
+        function = obj.__init__ if isinstance(obj, type) and obj.__init__.__doc__ else obj  # Else, in the class's docstring
+        return EXPERIMENTAL_ARGUMENT in get_argument_entry(function, argument)
     return obj.__doc__ == type(obj).__doc__ and not isinstance(obj, type) or is_marked(obj)
 
 
@@ -279,6 +284,99 @@ def test_experimental_parts_say_so():
                     assert not is_marked(getattr(obj, member)), (
                         f"{name}.{member} is not experimental in the reference, but its docstring says so"
                     )
+
+
+OLD_CODE = {"move-to-version-5.qmd"}  # Pages that show calls of version 4 on purpose
+OTHER_LIBRARIES = {"onp", "numpy", "plt", "torch", "jax", "jnp", "cas", "casadi", "math", "scipy"}
+INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def get_callables() -> tuple[dict[str, list], dict[str, list]]:
+    """
+    The functions, classes and methods of the reference by their last name, as (the callable, whether it is a method
+    that an instance calls), and apart, those of `aerosandbox.numpy`.
+    """
+    named, numpy_named = {}, {}
+    for name in get_shown_names():
+        obj = get_shown_object(name)
+        if isinstance(obj, type):
+            named.setdefault(name.split(".")[-1], []).append((obj, False))
+            for base, member in get_members(obj):
+                if not isinstance(vars(base)[member], property):
+                    named.setdefault(member, []).append((getattr(obj, member), inspect.isfunction(vars(base)[member])))
+        elif callable(obj):
+            (numpy_named if name.startswith("numpy.") else named).setdefault(name.split(".")[-1], []).append((obj, False))
+    return named, numpy_named
+
+
+def fits(function: Any, is_method: bool, call: ast.Call) -> bool:
+    """Whether the arguments of a call can go to the function: not too many by position, and none by a wrong name."""
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return True
+    try:
+        signature.bind_partial(*[None] * (len(call.args) + is_method), **{k.arg: None for k in call.keywords if k.arg})
+    except TypeError:
+        return False
+    return True
+
+
+def get_misfits(code: str, named: dict[str, list], numpy_named: dict[str, list]) -> list[str]:
+    """The calls of public names in a piece of code that don't fit their signatures. `f()` and `f(x, ...)` are names."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    misfits = []
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or any(k.arg is None for k in call.keywords) or any(
+            isinstance(a, ast.Starred) or isinstance(a, ast.Constant) and a.value is Ellipsis for a in call.args
+        ):
+            continue
+        f, root = call.func, call.func
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if isinstance(f, ast.Name):
+            candidates = [] if hasattr(builtins, f.id) else [c for c in named.get(f.id, []) if not c[1]]
+        elif not isinstance(f, ast.Attribute) or isinstance(root, ast.Name) and root.id in OTHER_LIBRARIES:
+            continue
+        elif isinstance(root, ast.Name) and root.id == "np":
+            candidates = numpy_named.get(f.attr, []) if f.value is root else []
+        else:
+            candidates = named.get(f.attr, [])
+        if candidates and not any(fits(function, is_method, call) for function, is_method in candidates):
+            misfits.append(ast.unparse(call))
+    return misfits
+
+
+def test_inline_code_fits_the_signatures():
+    """
+    Calls of public names in `inline code` of the pages and of docstrings give their arguments as these take them: by
+    name where they must be, and by their names of now. (The code blocks of the pages run when the site is built; this
+    text does not.)
+    """
+    named, numpy_named = get_callables()
+    texts = []  # (where, text)
+    for page in sorted(Path(__file__).parent.rglob("*.qmd")):
+        if page.name not in OLD_CODE:
+            blocks = re.split(r"^\s*```.*$", page.read_text(encoding="utf-8"), flags=re.MULTILINE)
+            texts += [(page.name, block) for block in blocks[::2]]  # Outside of the code blocks
+    for name in get_shown_names():
+        obj = get_shown_object(name)
+        members = [getattr(obj, member) for _, member in get_members(obj)] if isinstance(obj, type) else []
+        for documented in [obj, *members]:
+            if not isinstance(documented, type) and documented.__doc__ == type(documented).__doc__:
+                continue  # Data, such as a dictionary, have the docstring of their type
+            doc = inspect.getdoc(documented) or ""
+            texts.append((name, "\n".join(line for line in doc.splitlines() if not line.lstrip().startswith((">>>", "...")))))
+    misfits = [
+        f"{where}: {misfit}"
+        for where, text in texts
+        for code in INLINE_CODE.finditer(text)
+        for misfit in get_misfits(code[2], named, numpy_named)
+    ]
+    assert not misfits, "These calls don't fit the signatures:\n" + "\n".join(sorted(set(misfits)))
 
 
 def test_migration_guide_is_up_to_date():
