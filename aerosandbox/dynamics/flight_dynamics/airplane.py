@@ -8,7 +8,7 @@ from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import _precision, hold
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -320,8 +320,13 @@ def _characteristic_polynomial(
     return a3, a2, a1, a0
 
 
-def _sqrt(x, scale):  # A square root with bounded derivatives, accurate to 1e-8 * scale
-    return np.sqrt(np.fmax(x, 0) + 1e-16 * scale**2 + 1e-30)
+def _tolerance(*arrays):
+    """The accuracy of a square root near zero, relative to its scale: 1e-8 in double precision, and 2e-4 in single."""
+    return 1e-8 * (_precision(*arrays) / _precision()) ** 0.5
+
+
+def _sqrt(x, scale):  # A square root with bounded derivatives, accurate to `_tolerance()` * scale
+    return np.sqrt(np.fmax(x, 0) + _tolerance(x) ** 2 * scale**2 + 1e-30)
 
 
 def _resolvent_roots(a):
@@ -351,7 +356,8 @@ def _resolvent_roots(a):
 
     # If it has three (Viete)
     sqrt_P = _sqrt(P, scale=a2)
-    angle = np.arccos(np.fmin(np.fmax(R / sqrt_P**3, -1 + 1e-12), 1 - 1e-12)) / 3
+    limit = 1 - max(1e-12, 4 * _precision(*a))  # At 1, the derivative of arccos() is infinite
+    angle = np.arccos(np.fmin(np.fmax(R / sqrt_P**3, -limit), limit)) / 3
     y_if_three = [
         a2 / 3 + 2 * sqrt_P * np.cos(angle + 2 * np.pi * k / 3) for k in range(3)
     ]
@@ -362,12 +368,13 @@ def _resolvent_roots(a):
 def _gives_real_factors(a, y):
     """
     Whether the root y of the resolvent cubic pairs the eigenvalues into two real factors: then (p1 - p2)^2 and
-    (q1 - q2)^2 are not negative, up to the accuracy of y, about 1e-8 of its size near a double root of the cubic.
+    (q1 - q2)^2 are not negative, up to the accuracy of y near a double root of the cubic.
     """
     a3, a2, a1, a0 = a
+    tolerance = _tolerance(*a)
     return np.logical_and(
-        a3**2 - 4 * (a2 - y) >= -1e-8 * (a3**2 + 4 * np.abs(a2) + 4 * np.abs(y)),
-        y**2 - 4 * a0 >= -1e-8 * (y**2 + 4 * np.abs(a0)),
+        a3**2 - 4 * (a2 - y) >= -tolerance * (a3**2 + 4 * np.abs(a2) + 4 * np.abs(y)),
+        y**2 - 4 * a0 >= -tolerance * (y**2 + 4 * np.abs(a0)),
     )
 
 
@@ -387,7 +394,7 @@ def _factor_characteristic_polynomial(
     Where the pairing that `choice` gives has no real factors, the factors are NaN: where two eigenvalues of different
     factors have merged into a complex pair, which shows as a root of the resolvent cubic that gives no real factors, or
     as a cubic with one real root that does not continue the chosen one. They are NaN also where Newton's method has
-    not converged to 1e-8 (of the coefficients' scale), as for two complex pairs that are almost the same.
+    not converged (to `_tolerance()` of the coefficients' scale), as for two complex pairs that are almost the same.
 
     Parameters
     ----------
@@ -473,7 +480,7 @@ def _factor_characteristic_polynomial(
     has_converged = functools.reduce(
         np.logical_and,
         [
-            np.abs(r) <= 1e-8 * scale ** (i + 1) + 1e-300
+            np.abs(r) <= _tolerance(*a) * scale ** (i + 1) + 1e-300
             for i, r in enumerate(residuals)
         ],
     )
