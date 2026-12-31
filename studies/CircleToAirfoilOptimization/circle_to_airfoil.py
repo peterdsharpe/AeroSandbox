@@ -11,30 +11,30 @@ af = asb.KulfanAirfoil(
     lower_weights=opti.variable(
         init_guess=iaf.lower_weights,
         scale=0.1,
-        lower_bound=-0.5,
-        upper_bound=0.5,
+        lower=-0.5,
+        upper=0.5,
     ),
     upper_weights=opti.variable(
         init_guess=iaf.upper_weights,
         scale=0.1,
-        lower_bound=-0.5,
-        upper_bound=0.5,
+        lower=-0.5,
+        upper=0.5,
     ),
     leading_edge_weight=opti.variable(
         init_guess=iaf.leading_edge_weight,
         scale=0.1,
-        lower_bound=-0.5,
-        upper_bound=0.5,
+        lower=-0.5,
+        upper=0.5,
     ),
     TE_thickness=0,
 )
 
-alpha = opti.variable(init_guess=3, lower_bound=1, upper_bound=5)
+alpha = opti.variable(init_guess=3, lower=1, upper=5)
 Re = 6.5e6
 mach = 0.734
 
 aero = af.get_aero_from_neuralfoil(
-    alpha=alpha,
+    alpha_deg=alpha,
     Re=Re,
     mach=mach,
     model_size="large",

@@ -17,16 +17,16 @@ import casadi as cas
 
 optimized_airfoil = asb.KulfanAirfoil(
     name="Optimized",
-    lower_weights=cas.SX.sym("lower_weights", 8, 1),
-    upper_weights=cas.SX.sym("upper_weights", 8, 1),
-    leading_edge_weight=cas.SX.sym("leading_edge_weight", 1, 1),
-    TE_thickness=cas.SX.sym("TE_thickness", 1, 1),
+    lower_weights=cas.MX.sym("lower_weights", 8, 1),
+    upper_weights=cas.MX.sym("upper_weights", 8, 1),
+    leading_edge_weight=cas.MX.sym("leading_edge_weight", 1, 1),
+    TE_thickness=cas.MX.sym("TE_thickness", 1, 1),
 )
 
-alpha = cas.SX.sym("alpha", 1, 1)
+alpha = cas.MX.sym("alpha", 1, 1)
 
 aero = optimized_airfoil.get_aero_from_neuralfoil(
-    alpha=alpha,
+    alpha_deg=alpha,
     Re=Re,
     mach=mach,
     # model_size="xsmall",

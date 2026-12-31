@@ -96,7 +96,7 @@ for study in studies:
 
     opti = asb.Opti()
 
-    V = opti.variable(init_guess=10, lower_bound=0)
+    V = opti.variable(init_guess=10, lower=0)
 
     ### Crank power the rider can sustain, less the drivetrain losses between crank and wheel.
     power_in = ph.power_human(duration, dataset=athlete_type)

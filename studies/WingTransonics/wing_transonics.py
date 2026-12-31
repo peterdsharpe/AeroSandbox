@@ -33,7 +33,7 @@ wing = asb.Wing(
 
 airplane = asb.Airplane(wings=[wing])
 
-op_point = asb.OperatingPoint(velocity=340, alpha=0)
+op_point = asb.OperatingPoint(velocity=340, alpha_deg=0)
 
 aero = asb.AeroBuildup(airplane=airplane, op_point=op_point).run()
 
