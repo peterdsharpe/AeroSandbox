@@ -244,7 +244,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 |---|---|
 | `opti.solver(...)`, which had no effect | `opti.solve(options=...)` |
 | `opti.callback()` | `opti.solve(callback=...)` |
-| `opti.return_status()` | `opti.status`, or `sol.status` |
+| `opti.return_status()` | `opti.stats()["return_status"]`, or `sol.stats()["return_status"]`; `opti.status` and `sol.status` say it in words of AeroSandbox's own, such as `"converged"` |
 | `opti.copy()`, `copy.copy(opti)` | Make the problem again, for example in a function that returns it. |
 | `opti.solve_limited()` | `opti.solve(on_failure="last")` |
 | `opti.value_parameters()`, `opti.value_variables()` | `opti.initial()(p)` for the present value of a parameter `p`, and `opti.initial()` |

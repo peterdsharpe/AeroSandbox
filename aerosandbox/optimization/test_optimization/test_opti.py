@@ -243,6 +243,9 @@ def test_variable_equal_to_an_expression():
     x = opti.variable(init_guess=np.ones(2))
     y = opti.variable(equal_to=2 * x, init_guess=1.0)
     assert y.shape == (2,)
+    ### A given initial guess stays where the expression is NaN at the start
+    z = opti.variable(equal_to=np.sqrt(x - 2), init_guess=0.5)
+    assert get_initial_guess(opti, z) == pytest.approx([0.5, 0.5])
 
 
 def test_variable_with_invalid_options():
@@ -1905,13 +1908,16 @@ def test_a_start_fits_nothing_by_a_count(tmp_path, capsys):
             opti.parameter(1.0, name="p")
             opti.variable(init_guess=1.0, name="q", freeze=True)
     assert [p.name for p in opti._parameters] == ["e[r=1]/p", "e[r=1]/q", "e[r=2]/p", "e[r=2]/q"]
+    with opti.named("wing", name="main"):  # A coordinate may be called `name`
+        opti.parameter(1.0, name="p")
+    assert opti._parameters[-1].name == "wing[name='main']/p"
 
 
 def test_jacobian():
     """Of a built expression, by a variable in its units, by a parameter, or by `opti.x`, as the solver sees it."""
     opti = asb.Opti()
     with pytest.raises(ValueError, match="use none"):
-        opti.jacobian(3.0)
+        opti.jacobian(3.0, opti.x)
     x = opti.variable(init_guess=[1.0, 2.0], scale=10)
     y = opti.variable(init_guess=3.0, log_transform=True)
     p = opti.parameter(4.0)
@@ -1922,12 +1928,19 @@ def test_jacobian():
     assert point(opti.jacobian(x * y, p)) == pytest.approx([0, 0])
     assert np.shape(opti.jacobian(x * p, p)) == (2,)
     assert point(opti.jacobian(x[0] * p, p)) == pytest.approx(1)
-    jacobian = point(opti.jacobian(opti.g))  # By `opti.x`: x / 10 and log(y) / its scale
+    jacobian = point(opti.jacobian(opti.g, opti.x))  # x / 10 and log(y) / its scale
     assert jacobian.shape == (opti.ng, opti.nx)
     assert onp.allclose(jacobian[0, :2] / point(opti.jacobian(opti.g, x))[0], 10)
     assert point(opti.jacobian(3.0, x)) == pytest.approx([0, 0])
     with pytest.raises(TypeError, match="opti.x"):
         opti.jacobian(y, x[0])
+    # A variable or parameter that nothing uses is not in `opti.x` or `opti.p`: an error, not an empty derivative
+    unused, q = opti.variable(init_guess=np.ones(3), name="unused"), opti.parameter(1.0, name="q")
+    with pytest.raises(ValueError, match=r"the variable unused \(.*\), which is not in `opti\.x`.*opti\.jacobian\(y, variable\)"):
+        opti.jacobian(x[0] + np.sum(unused), opti.x)
+    with pytest.raises(ValueError, match=r"the parameter q \(.*\), which is not in `opti\.p`"):
+        opti.jacobian(p * q, opti.p)
+    assert opti.initial()(opti.jacobian(np.sum(x) * q, opti.x)) == pytest.approx(onp.r_[10.0, 10, 0])
 
 
 ### `Opti.solve_sweep()`

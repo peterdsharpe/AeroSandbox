@@ -1,6 +1,7 @@
 """What `OptiSol` promises: values of anything that contains variables, and reports of violated constraints."""
 
 import copy
+import re
 import subprocess
 import sys
 import types
@@ -48,9 +49,12 @@ def test_outcome_of_a_solve_as_attributes():
     assert (sol.status, stats["return_status"]) == ("converged", "Solve_Succeeded")  # In words of its own, and IPOPT's
     assert sol.objective == pytest.approx(3) and sol.objective == sol(3 - (x - 2) ** 4)  # As given to maximize()
     opti.set_initial(x, 1)
-    with pytest.warns(UserWarning, match="Optimization failed"):
+    with pytest.warns(UserWarning, match='Optimization failed.*Maximum_Iterations_Exceeded; `opti.status`: "iteration_limit"') as record:
         failed = opti.solve(max_iter=1, on_failure="last", verbose=False)
+    assert record[0].filename == __file__  # At the user's line
     assert (failed.success, failed.status, failed.iterations) == (False, "iteration_limit", 1)
+    with pytest.raises(TypeError, match=re.escape("Opti.show_infeasibilities(): give `tol` by name")):
+        opti.show_infeasibilities(1e-3)  # ty: ignore[too-many-positional-arguments]
     assert failed.objective == pytest.approx(failed(3 - (x - 2) ** 4))  # Also where the solve stopped
     with pytest.raises(RuntimeError, match="did not run yet"):
         opti.initial().success

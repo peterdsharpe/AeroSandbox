@@ -211,7 +211,7 @@ for name, build in problems.items():
     try:
         opti.solve(verbose=False, options={"show_eval_warnings": False})
     except RuntimeError:
-        print(f"{name:20}{opti.status}")
+        print(f"{name:20}{opti.stats()['return_status']:38}{opti.status}")
 ```
 :::
 

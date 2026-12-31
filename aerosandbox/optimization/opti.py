@@ -1268,7 +1268,7 @@ class Opti:
             `axes={"station": eta}` for a twist at the spanwise stations `eta`: numbers, or labels such as
             `["cruise", "turn"]`. Records save them, so that a start from a record of other stations is
             interpolated along them (see `Opti.set_initial()`).
-            Experimental: its names, arguments and results may change in any 5.x release.
+            Experimental: may change in any 5.x release.
 
             >>> opti = asb.Opti()
             >>> eta = np.linspace(0, 1, 11)
@@ -1307,7 +1307,7 @@ class Opti:
         if equal_to is not None:
             value = self.initial()(equal_to)
             # Of the shape of the expression
-            init_guess = value if init_guess is None else np.add(init_guess, 0 * value)
+            init_guess = value if init_guess is None else np.add(init_guess, np.zeros(np.shape(value)))
         is_manually_frozen = freeze
         categories = self.variable_categories_to_freeze
         freeze = freeze or category in categories or categories in (category, "all")
@@ -1518,7 +1518,7 @@ class Opti:
         return var, log_var, scale
 
     @contextlib.contextmanager
-    def named(self, name: str, **coordinates: float | str) -> Generator[None, None, None]:
+    def named(self, name: str, /, **coordinates: float | str) -> Generator[None, None, None]:
         """
         Name what is declared within: its variables and constraints, those of analyses such as `asb.Trim` among them, are
         labelled in checkpoints and records as "envelope[speed_ratio=1.7]/alpha_deg", and a constraint's `name` and a
@@ -2379,6 +2379,7 @@ class Opti:
         """`sol.violation` of the point where the solver is or was last (see `value()`): the largest violation."""
         return self._point().violation
 
+    @_options_by_name()
     def show_infeasibilities(self, *, tol: float = 1e-3) -> None:
         """`sol.show_infeasibilities()` of the point where the solver is or was last (see `value()`)."""
         self._point().show_infeasibilities(tol=tol)
@@ -2514,10 +2515,10 @@ class Opti:
             )
         return self._problem_so_far
 
-    x = property(lambda self: self._whole("x", lambda: self._problem.variables), doc="All variables that the problem depends on, as the solver sees them: scaled." + _SOLVER_SIDE)  # fmt: skip
+    x = property(lambda self: self._whole("x", lambda: self._problem.variables), doc="All variables that the problem depends on, as the solver sees them: scaled. A variable that neither the objective nor any constraint uses is not in it." + _SOLVER_SIDE)  # fmt: skip
     p = property(
         lambda self: self._whole("p", lambda: self._problem.parameters),
-        doc="All parameters that the problem depends on." + _SOLVER_SIDE,
+        doc="All parameters that the problem depends on. A parameter that neither the objective nor any constraint uses is not in it." + _SOLVER_SIDE,
     )
     f = property(lambda self: self._problem.f, doc="What the solver minimizes." + _SOLVER_SIDE)
     g = property(
@@ -2553,7 +2554,8 @@ class Opti:
             "advanced": "Use `opti.x`, `opti.f`, `opti.g` and `opti.casadi()`.",
             "value_variables": "Use `opti.initial()` for the initial guess, or `sol(x)`.",
             "value_parameters": "Use `opti.initial()(p)` for the present value of a parameter `p`.",
-            "return_status": "Use `sol.status`, or `opti.status` where the solver is or ended.",
+            "return_status": "Use `opti.stats()['return_status']` for IPOPT's word, such as 'Solve_Succeeded', or `opti.status` "
+            "for AeroSandbox's own, such as 'converged' (also `sol.stats()` and `sol.status`).",
             "solve_limited": "Use `opti.solve(on_failure='last')`.",
             "to_function": "Write a function that returns `opti.solve({p: value})(x)`.",
             "copy": "Make the problem again, for example in a function that returns it.",
@@ -2747,7 +2749,7 @@ class Opti:
             Controls the verbosity of the solver. If True, IPOPT will print its progress to
             the console, and CasADi warns if a value of the model is invalid (NaN or infinite).
         jit : bool
-            Experimental. If True, the optimization problem will be compiled to C++ and then
+            [Optional] If True, the optimization problem will be compiled to C++ and then
             JIT-compiled using the CasADi JIT compiler. This can lead to significant
             speedups, but may also lead to unexpected behavior, and may not work on all
             platforms. This has no effect, with a warning, if the problem contains a function of
@@ -2755,6 +2757,7 @@ class Opti:
             compiled to C++. (For the same reason, such a problem fails with a compiler error if
             you pass `options={"jit": True}` instead.) Compiling takes seconds to minutes, once per
             problem, so it pays off for many solves of the same problem, as in a sweep.
+            This shows the solver's side, and may change with the solver in any 5.x release.
         detect_simple_bounds : bool
             [Optional] If True, IPOPT gets each element of a constraint that is a positive
             multiple of one element of a variable, with limits that are numbers, such as
@@ -2765,11 +2768,13 @@ class Opti:
             which any element is not such a multiple stays a constraint in all its elements.
             Duals are those of the constraints as written, either way; where two constraints
             bound the same element, their sum is, and how it is shared may differ.
+            This shows the solver's side, and may change with the solver in any 5.x release.
         expand : bool
             [Optional] If True, CasADi rewrites the problem into its scalar form (`SX`) before it
             solves: CasADi's option `expand`. Each evaluation is then often faster, but building
             takes longer and more memory, so it pays off for small problems solved often. It
             doesn't work with functions of Python, such as `black_box()` or NeuralFoil.
+            This shows the solver's side, and may change with the solver in any 5.x release.
         options : dict | None
             [Optional] The escape hatch: options that go to the engine unchanged, and override the
             arguments above. The engine is CasADi's `nlpsol()` with IPOPT, whose own options begin
@@ -3095,13 +3100,15 @@ class Opti:
             )
             if on_failure == "raise":
                 error = _SolveFailed(
-                    f"Solver failed: its status is '{stats['return_status']}'. `opti.value(x)` gives the values where it "
-                    "stopped."
+                    f"Solver failed: its status is '{stats['return_status']}' (`opti.status`: \"{sol.status}\"). "
+                    "`opti.value(x)` gives the values where it stopped."
                 )
                 error.add_note(advice)
                 raise error
 
             import warnings
+
+            from aerosandbox.common import _user_stacklevel
 
             returned = "Returning last solution"  # The words of before `on_failure="best"`, which filters may match
             if on_failure == "best":
@@ -3110,7 +3117,10 @@ class Opti:
                     if "best_iteration" in stats
                     else "Returning last solution, as no other iterate was feasible and better"
                 )
-            warnings.warn(f"Optimization failed. {returned} ({stats['return_status']}). {advice}")
+            warnings.warn(
+                f"Optimization failed. {returned} ({stats['return_status']}; `opti.status`: \"{sol.status}\"). {advice}",
+                stacklevel=_user_stacklevel(),
+            )
 
         else:
             self._check_held(sol)
@@ -5183,7 +5193,7 @@ class Opti:
             f"another shape: {', '.join(differ) or 'none'}. Its {what} that are not here: {', '.join(unknown) or 'none'}."
         )
 
-    def jacobian(self, y: Vectorizable, x: Unsolved | None = None) -> Unsolved | np.ndarray:
+    def jacobian(self, y: Vectorizable, x: Unsolved) -> Unsolved | np.ndarray:
         """
         Return the derivatives of an expression `y` by `x`, in the shape of `y` and then that of `x`. This is an expression
         too, which `sol()` evaluates, and which constraints and objectives can use.
@@ -5192,9 +5202,10 @@ class Opti:
         ----------
         y : Vectorizable
             An expression of the variables and parameters of this problem, such as `opti.g`.
-        x : Unsolved | None
+        x : Unsolved
             A variable, as `opti.variable()` returned it (the derivatives are then by it in your units), a parameter,
-            `opti.p`, or `opti.x`: all variables, as the solver sees them, which is the default.
+            `opti.p`, or `opti.x`: all variables that the objective and the constraints use, as the solver sees them. If
+            `y` depends on a variable that is not in `opti.x` (or a parameter not in `opti.p`), this raises an error.
 
         Examples
         --------
@@ -5203,11 +5214,11 @@ class Opti:
         >>> opti.subject_to(x[0] * x[1] >= 1)
         >>> sol = opti.initial()
         >>> sol(opti.jacobian(np.sum(x ** 2), x))  # 2 x: [2, 4]
-        >>> jacobian_of_constraints = sol(opti.jacobian(opti.g))  # By `opti.x`
+        >>> jacobian_of_constraints = sol(opti.jacobian(opti.g, opti.x))
 
         For the derivative of a function, see `np.gradient_of()` and `np.jacobian_of()`.
         """
-        x = self.x if x is None else as_array(x)
+        x = as_array(x)
         if type(x) is not Unsolved and np.size(x) == 0:
             raise ValueError(
                 "`x` has no elements: `opti.x` and `opti.p` hold only the variables and parameters that the objective and "
@@ -5216,9 +5227,12 @@ class Opti:
             )
         inputs = {i.symbol.node: i for i in [*self._variables, *self._parameters]}
         arrays = {i.array.node: i for i in self._variables if i.array is not None}
-        wholes = {
-            whole.node: parts
-            for whole, parts in ((self.x, self._problem.variables), (self.p, self._problem.parameters))
+        wholes = {  # The arrays of all used variables or parameters: the parts, those declared, and what they are
+            whole.node: (parts, declared, kind)
+            for whole, parts, declared, kind in (
+                (self.x, self._problem.variables, self._variables, ("opti.x", "variable")),
+                (self.p, self._problem.parameters, self._parameters, ("opti.p", "parameter")),
+            )
             if type(whole) is Unsolved
         }
         node = x.node if type(x) is Unsolved else None
@@ -5230,7 +5244,18 @@ class Opti:
             parts = [variable.symbol]
             slope = np.ravel(_spread(variable.scale * x if variable.is_log else variable.scale, x.shape))
         elif node in wholes:
-            parts = wholes[node]
+            parts, declared, (name, kind) = wholes[node]
+            used = {part.node for part in parts}
+            y = as_array(y)
+            of_y = {i.node for i in _unsolved.get_inputs([y])} if type(y) is Unsolved else set()
+            left_out = [i for i in declared if i.symbol.node in of_y and i.symbol.node not in used]
+            if left_out:
+                description, location = _describe_variable(left_out[0])
+                label = description if location is None else f"{description} ({location})"
+                raise ValueError(
+                    f"`y` depends on the {kind} {label}, which is not in `{name}`: `{name}` holds only the {kind}s that "
+                    f"the objective and the constraints use. Write `opti.jacobian(y, {kind})` with that {kind} instead."
+                )
         else:
             raise TypeError(
                 "`x` is a variable or a parameter as `opti.variable()` or `opti.parameter()` returned it, `opti.x` or "
@@ -6069,7 +6094,10 @@ class OptiSol:
             engine. AeroSandbox promises these keys: "success", "return_status" (how the solve
             ended, in the solver's own words, such as IPOPT's "Solve_Succeeded"), "iter_count",
             and the time that the solve took, "wall_time" and "cpu_time" (of this process), in
-            seconds; with the options that make them, also "best_iteration" and "resolved_from".
+            seconds; "violation", the largest violation of a constraint divided by its `scale`, after a
+            success and in a callback; in a callback, also the objective of each iteration so far,
+            `["iterations"]["obj"]`; and with the options that make them, "best_iteration" and
+            "resolved_from".
             `sol.success`, `sol.status` (in AeroSandbox's own words) and `sol.iterations` give
             the first three. The other keys, and the words of "return_status", show the solver's
             side, and may change with the solver in any 5.x release.
@@ -6101,6 +6129,8 @@ class OptiSol:
         * "failed": it stopped for another reason, such as "Restoration_Failed" or "Invalid_Number_Detected".
         * "running": the solve goes on: this is an iterate, as in a callback.
         * "interrupted": a callback's error, an error of the model, or Ctrl-C stopped it ("User_Requested_Stop").
+
+        These words are all, also in later 5.x releases: the statuses of a later solver map onto them.
         """
         stats = self.stats()
         return _STATUS.get(stats["return_status"], "converged" if stats["success"] else "failed")
@@ -6380,7 +6410,7 @@ class OptiSol:
         if not self.success:
             raise RuntimeError(
                 "Sensitivities exist only at an optimum, but this solve did not converge "
-                f"(its status is '{self.status}')."
+                f"(its status is '{self.stats()['return_status']}', `sol.status`: \"{self.status}\")."
             )
         return self._problem
 
