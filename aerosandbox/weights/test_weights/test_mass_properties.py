@@ -78,7 +78,11 @@ def test_arrays_and_casadi():
 
 def test_no_mass_gives_a_warning():
     with pytest.warns(UserWarning, match="zero mass"):
-        assert asb.MassProperties().mass == 0
+        assert asb.MassProperties(x_cg=1).mass == 0
+    with warnings.catch_warnings():  # Nothing at all, as the start of a sum, is no mistake
+        warnings.simplefilter("error")
+        parts = [asb.MassProperties(mass=1, x_cg=1), asb.MassProperties(mass=3, x_cg=2)]
+        assert sum(parts, start=asb.MassProperties()).x_cg == pytest.approx(1.75)
 
 
 def test_repr():

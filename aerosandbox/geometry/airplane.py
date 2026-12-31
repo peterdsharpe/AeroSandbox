@@ -1090,7 +1090,7 @@ class Airplane(AeroSandboxObject):
         incidence, length and height), outlines at zero control deflection, the wings and fuselages in light colors by
         kind. For its center of gravity and static margin, and to set its scale, use `mfg.ThreeView` itself.
 
-        With `style="3d"` (or `"shaded"`, the same), the four views of a 3D rendering: top, front, side and isometric,
+        With `style="3d"` (or `"shaded"`, the same), the four views of a 3D rendering: side, front, top and isometric,
         with control surfaces drawn deflected (except leading-edge devices); `"wireframe"` draws them as wireframes.
 
         Parameters
@@ -1123,9 +1123,9 @@ class Airplane(AeroSandboxObject):
             For a 3D style, a 2D NumPy array of Matplotlib axes objects, with shape (2, 2). The axes are
             arranged as follows:
 
-            * axs[0, 0]: Top view
+            * axs[0, 0]: Side view (from the left)
             * axs[0, 1]: Front view
-            * axs[1, 0]: Side view
+            * axs[1, 0]: Top view
             * axs[1, 1]: Isometric view
         """
         import matplotlib.pyplot as plt

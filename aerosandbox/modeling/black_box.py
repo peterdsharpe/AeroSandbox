@@ -2,6 +2,7 @@ import contextlib
 import functools
 import inspect
 import warnings
+import weakref
 from typing import Any, Callable, Literal, Protocol, Sequence, cast
 
 import numpy as _numpy
@@ -13,6 +14,8 @@ from aerosandbox.numpy._unsolved import Operation as _Operation
 from aerosandbox.numpy.typing import Vectorizable
 
 _callbacks = []  # CasADi expressions do not keep their Python callbacks alive, so this does.
+# The steps of black boxes whose second derivatives come from finite differences, for the message of a failed solve
+_DIFFERENCED: "weakref.WeakSet[_Operation]" = weakref.WeakSet()
 
 
 class _BlackBox(Protocol):
@@ -673,12 +676,15 @@ def black_box(
         )
 
     def make_operation(box: cas.Function) -> _Operation:
-        return _Operation(
+        operation = _Operation(
             "black_box",
             lambda *inputs: np.adopt(box(*map(cas.DM, inputs))),
             lambda *inputs: box(*inputs),
             refuse_tensors,
         )
+        if not is_hessian_exact:
+            _DIFFERENCED.add(operation)
+        return operation
 
     wrapped_function = make(pattern)
     dense = BlackBox() if isinstance(sparsity, str) else wrapped_function  # For the derivatives at the initial guess

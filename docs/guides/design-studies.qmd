@@ -2,7 +2,7 @@
 The tools for requirements, explanations, and records (`opti.require()`, `sol.requirements()`, `sol.explain()`, `sol.save()`, `asb.load_records()`, `opti.named()`, and `axes=`) are experimental: their names, arguments and results may change in any 5.x release.
 ---
 title: "Design studies: ask many questions of one model"
-description: "Sweeps, trades, configurations, local optima, requirements, and records of runs: the tools of AeroSandbox for a design study, each shown once on a small glider."
+description: "Sweeps, trades (a Pareto front, by sweeping a bound), configurations, local optima, requirements, and records of runs: the tools of AeroSandbox for a design study, each shown once on a small glider."
 execute:
   warning: false
 ---
@@ -155,7 +155,7 @@ _resolved = sum("resolved_from" in s.stats() for sweep in sweeps.values() for s 
 
 The *rate* is the trade rate, d(sink)/d(hours allowed): `sol.sensitivity()` of the parameter, from the dual variable of the bound, with no further solve. It is exact for a small change, and it is the slope of each curve in @fig-trade. Where a wing doesn't use all the hours that it may, as the foam wing from `{python} f"{hours_allowed[_fo_free][0]:.0f}"` h on, the bound is loose, and its rate is zero.
 
-A bound gives every point of the trade, also where the curve is not convex, and its rate is in the units of the question. A weighted sum, such as minimizing `sink + weight * hours`, gives neither: its points jump across a part of the curve that is not convex, and you have to find the weight that gives the hours you want.
+Each curve is a *Pareto front*: the best sink for each number of hours, where neither can improve without the other getting worse. A bound gives every point of it, also where the curve is not convex, and its rate is in the units of the question. A weighted sum, such as minimizing `sink + weight * hours`, gives neither: its points jump across a part of the curve that is not convex, and you have to find the weight that gives the hours you want.
 
 Two settings of the sweep help in studies:
 
