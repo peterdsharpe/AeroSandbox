@@ -7825,13 +7825,13 @@
       {
         "rule": "not-subscriptable",
         "startColumn": 8,
-        "endColumn": 53,
+        "endColumn": 32,
         "lineCount": 1
       },
       {
         "rule": "not-subscriptable",
         "startColumn": 8,
-        "endColumn": 53,
+        "endColumn": 32,
         "lineCount": 1
       },
       {
