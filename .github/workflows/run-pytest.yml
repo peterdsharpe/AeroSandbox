@@ -111,4 +111,4 @@ jobs:
       - name: Find names defined twice, as when two merged branches each add a method of one name and the later one wins
         run: uvx ruff@0.17.8 check --select F811 aerosandbox
       - name: Check that pyright, too, takes the type aliases of aerosandbox.numpy in the code of a user
-        run: uvx --from pyright@1.1.408 pyright --pythonpath .venv/bin/python aerosandbox/numpy/test_numpy/user_code_with_types.py
+        run: uvx --from pyright==1.1.414 pyright --pythonpath .venv/bin/python aerosandbox/numpy/test_numpy/user_code_with_types.py
