@@ -114,7 +114,7 @@ Each point of the figure is an optimum of its own, with its own airspeed. For th
 
 ## Warm starts: begin at the last solution
 
-By default, every solve of a sweep starts from your initial guesses. With `warm_start=True`, each one starts from the solution before it, from its variables and its dual variables ([the prices of the constraints](sensitivities.qmd)). If such a solve fails, as it can after a large step, it is solved again from the variables alone. Each element of the result is a solution, or `None` where a solve failed. You need these for `sol.iterations`, as here, or for sensitivities:
+By default, every solve of a sweep starts from your initial guesses. With `warm_start=True`, each one starts from the solution before it, from its variables and its dual variables ([the prices of the constraints](sensitivities.qmd)). If such a solve fails, as it can after a large step, it is solved again from the variables alone. Afterwards, also after an error or Ctrl-C, your initial guesses are as before the sweep, so in a loop of sweeps, such as one per latitude, each one starts from them. Each element of the result is a solution, or `None` where a solve failed. You need these for `sol.iterations`, as here, or for sensitivities:
 
 ```{python}
 def count_iterations(solutions):

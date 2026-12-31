@@ -286,7 +286,7 @@ These arguments, methods and keys have other names:
 | `asb.Opti(variable_categories_to_freeze=["wing"])` | `asb.Opti(freeze=["wing"])` |
 | `opti.solve(behavior_on_failure="return_last")`, `"return_best"` | `opti.solve(on_failure="last")`, `"best"` |
 | `opti.set_initial_from_sol(sol)`, `opti.set_initial_from_checkpoint(path)` | `opti.set_initial(sol)`, `opti.set_initial(path)` |
-| `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)`, which starts each run from the variables and also the dual variables of the run before (version 4: from its variables alone), so it often takes fewer iterations. If such a run fails, it is solved again from the variables alone. |
+| `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)`, which starts each run from the variables and also the dual variables of the run before (version 4: from its variables alone), so it often takes fewer iterations. If such a run fails, it is solved again from the variables alone. Afterwards, the initial guess is as before the sweep (version 4: the last solution, which the old name still gives): to start the next solve there, `opti.set_initial(sweep[-1])`. |
 | `solve_sweep(..., solve_kwargs={"max_iter": 500})`, and the same for `solve_multistart()` | `solve_sweep(..., max_iter=500)` |
 | `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called |
 | `opti.debug.value(x)`, `opti.debug.stats()`, and the other methods of `opti.debug` | `opti.value(x)`, `opti.stats()`, and so on: the same point, where the solver is (in a callback), stopped, or starts |

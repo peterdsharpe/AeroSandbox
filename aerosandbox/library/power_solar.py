@@ -512,7 +512,7 @@ def solar_flux(
         irradiation from re-scattering.) Where the sun rises or sets on the panel, as where it
         crosses the horizontal and the horizon, the flux is C^1, as the light comes from the sun's
         disk (radius 16'), not a point. For the energy of a day, `solar_energy_per_day()` is
-        faster and more accurate than a sum of samples.
+        more accurate than a sum of samples, and with numbers as fast as 250 of them.
     air_quality : Literal["typical", "clean", "polluted"]
         Indicates the amount of pollution in the air. A string, one of:
 
@@ -633,9 +633,42 @@ def _flux_parts(
     solar_azimuth = _solar_azimuth_angle_deg(**location)
 
     dip = _dip_of_horizon_deg(altitude)
+    direct_normal_irradiance = _direct_normal_irradiance(
+        solar_elevation, flux_outside_atmosphere, altitude, dip, air_quality
+    )  # This is zero once the sun has set below the horizon, refraction included.
+    diffuse_irradiance = _diffuse_irradiance(
+        solar_elevation, direct_normal_irradiance, flux_outside_atmosphere, panel_tilt_angle_deg, albedo
+    )
+
+    cosine_of_angle_between_panel_normal_and_sun = np.cosd(solar_elevation) * np.sind(
+        panel_tilt_angle_deg
+    ) * np.cosd(panel_azimuth_angle_deg - solar_azimuth) + np.sind(
+        solar_elevation
+    ) * np.cosd(panel_tilt_angle_deg)
+    # Source: https://www.pveducation.org/pvcdrom/properties-of-sunlight/arbitrary-orientation-and-tilt
+    # Author of this code (Peter Sharpe) has manually verified correctness of this vector math.
+
+    return (
+        direct_normal_irradiance,
+        cosine_of_angle_between_panel_normal_and_sun,
+        diffuse_irradiance,
+    )
+
+
+def _direct_normal_irradiance(
+    solar_elevation: Vectorizable,
+    flux_outside_atmosphere: Vectorizable,
+    altitude: Vectorizable,
+    dip: Vectorizable,
+    air_quality: _AirQuality,
+) -> Vectorizable:
+    """
+    Of `_flux_parts()`: the direct normal irradiance [W/m^2] at a true solar elevation [deg], from the flux outside the
+    atmosphere, with `dip` as `_dip_of_horizon_deg(altitude)`.
+    """
     relative_airmass = _airmass_of_ray(solar_elevation, altitude, dip)
 
-    # Source: "Planning and installing..." Earthscan. Full citation in docstring above.
+    # Source: "Planning and installing..." Earthscan. Full citation in the docstring of `solar_flux()`.
     if air_quality == "typical":
         atmospheric_transmission_fraction = 0.70 ** (relative_airmass**0.678)
     elif air_quality == "clean":
@@ -648,12 +681,21 @@ def _flux_parts(
             f"Valid options are: 'typical', 'clean', 'polluted'."
         )
 
-    direct_normal_irradiance = (
+    return (
         flux_outside_atmosphere
         * atmospheric_transmission_fraction
         * _visible_fraction_of_sun(solar_elevation, altitude, dip)
-    )  # This is zero once the sun has set below the horizon, refraction included.
+    )
 
+
+def _diffuse_irradiance(
+    solar_elevation: Vectorizable,
+    direct_normal_irradiance: Vectorizable,
+    flux_outside_atmosphere: Vectorizable,
+    panel_tilt_angle_deg: Vectorizable,
+    albedo: Vectorizable,
+) -> Vectorizable:
+    """Of `_flux_parts()`: the diffuse irradiance on the panel [W/m^2], from the light scattered out of the direct beam."""
     u = solar_elevation / _SUN_RADIUS
     absorption_and_scattering_losses = (flux_outside_atmosphere - direct_normal_irradiance) * (
         _unsolved.mark(  # A known kink of the solar flux, at sunrise
@@ -684,19 +726,7 @@ def _flux_parts(
     # enhancement term for a low sun, exp(0.01 * airmass^1.8). Without it, their model gives less light at low sun
     # than this one: at sea level, by a factor of 1.1 at 15 degrees, 1.2 at 10, and 1.8 at 5.
 
-    cosine_of_angle_between_panel_normal_and_sun = np.cosd(solar_elevation) * np.sind(
-        panel_tilt_angle_deg
-    ) * np.cosd(panel_azimuth_angle_deg - solar_azimuth) + np.sind(
-        solar_elevation
-    ) * np.cosd(panel_tilt_angle_deg)
-    # Source: https://www.pveducation.org/pvcdrom/properties-of-sunlight/arbitrary-orientation-and-tilt
-    # Author of this code (Peter Sharpe) has manually verified correctness of this vector math.
-
-    return (
-        direct_normal_irradiance,
-        cosine_of_angle_between_panel_normal_and_sun,
-        diffuse_irradiance,
-    )
+    return diffuse_irradiance
 
 
 _NODES, _WEIGHTS = onp.polynomial.legendre.leggauss(24)  # On [-1, 1]
@@ -739,8 +769,12 @@ def solar_energy_per_day(
     on a day (near the polar nights and days), the energy is C^1, not C^2, as the integral of a clipped cosine is. At
     the poles, the hour angle is not defined.
 
-    In an optimization, use this rather than a sum of samples of `solar_flux()` over a day, unless the time series is
-    needed, as for the charge of a battery.
+    A trapezoidal sum of 250 samples of `solar_flux()` over the day is off by about 1e-5 of the energy (the median of
+    random places, days and panels), and up to 1e-2, and its second derivatives vary sharply wherever the sun rises or
+    sets on the panel or the horizon at a sample. With numbers, this takes about as long as those samples, as it
+    evaluates the flux only on the pieces that are not empty. In an optimization, all 22 pieces of 24 nodes move with
+    the variables, so its derivatives take about 3 times as long as those of 250 samples. Use it rather than a sum of
+    samples, unless the time series is needed, as for the charge of a battery.
 
     Returns
     -------
@@ -799,25 +833,35 @@ def solar_energy_per_day(
     highs.extend([-bottom_up, bottom_up, top_up])
     lows, highs = np.stack(lows, axis=-1), np.stack(highs, axis=-1)
     widths = np.fmax(highs - lows, 0)  # At 0, a neighbouring piece takes up the end, or the flux there is zero
-    hours = (lows + highs)[..., None] / 2 + widths[..., None] / 2 * _NODES
+    hours = (lows + highs)[..., None] / 2 + widths[..., None] / 2 * _NODES  # [..., piece, node]
+    cos_hours = np.cos(hours)
 
     def per_node(x):
         return np.asarray(x)[..., None, None]
 
-    direct, _, diffuse = _flux_parts(
-        latitude_deg=per_node(latitude_deg),
-        day_of_year=per_node(day_of_year),
-        time=hours * (86400 / (2 * np.pi)),
-        altitude=per_node(altitude),
-        panel_azimuth_angle_deg=per_node(panel_azimuth_angle_deg),
-        panel_tilt_angle_deg=per_node(panel_tilt_angle_deg),
-        air_quality=air_quality,
-        albedo=per_node(albedo),
+    def light(cos_hours, a, b, outside, altitude, dip):
+        """The sun's elevation [deg] and the direct normal irradiance [W/m^2] at these nodes, as in `solar_flux()`."""
+        elevation = np.arcsind(_prepare_for_inverse_trig(a + b * cos_hours))
+        return elevation, _direct_normal_irradiance(elevation, outside, altitude, dip, air_quality)
+
+    outside = solar_flux_outside_atmosphere_normal(day_of_year)
+    point = (a, b, outside, altitude, dip)
+    if np.is_number([hours, *point]):
+        # Only at the nodes of the pieces of nonzero width, which are few for most panels, as the others weigh nothing
+        is_used = onp.broadcast_to((widths > 0)[..., None], hours.shape)
+        elevation, direct = onp.full(hours.shape, -90.0), onp.zeros(hours.shape)
+        elevation[is_used], direct[is_used] = light(
+            cos_hours[is_used], *(onp.broadcast_to(per_node(x), hours.shape)[is_used] for x in point)
+        )
+    else:
+        elevation, direct = light(cos_hours, *map(per_node, point))
+    diffuse = _diffuse_irradiance(
+        elevation[..., -3:, :], direct[..., -3:, :], per_node(outside), per_node(panel_tilt_angle_deg), per_node(albedo)
     )
-    cosine = per_node(A) + per_node(B) * np.cos(hours) + per_node(C) * np.sin(hours)
+    cosine = per_node(A) + per_node(B) * cos_hours[..., :19, :] + per_node(C) * np.sin(hours[..., :19, :])
     sums = np.sum(_WEIGHTS * direct[..., :15, :] * cosine[..., :15, :], axis=-1)  # [..., piece]
     band_sums = np.sum(_WEIGHTS * direct[..., 15:19, :] * _facing_part(cosine[..., 15:19, :]), axis=-1)
-    diffuse_sums = np.sum(_WEIGHTS * diffuse[..., -3:, :], axis=-1)
+    diffuse_sums = np.sum(_WEIGHTS * diffuse, axis=-1)
     integral = (
         np.sum(widths[..., :15] / 2 * sums, axis=-1)
         + np.sum(widths[..., 15:19] / 2 * band_sums, axis=-1)

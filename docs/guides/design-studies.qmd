@@ -271,7 +271,7 @@ The large tail moves the neutral point aft, so the same center of gravity has mo
 
 ## Is it the best optimum? Start from other designs {#sec-studies-multistart}
 
-IPOPT finds an optimum near its start. The optima of other configurations, or of earlier runs, are good starts to try: they are real designs, and a start from a record also has the trim, the angle of attack and the elevator, that goes with them. Here, the foam wing at 8 hours starts from its initial guess (after the sweep, its last solution), from the records of the built-up wing at 10 hours and more, and from a generated start:
+IPOPT finds an optimum near its start. The optima of other configurations, or of earlier runs, are good starts to try: they are real designs, and a start from a record also has the trim, the angle of attack and the elevator, that goes with them. Here, the foam wing at 8 hours starts from its initial guess (as before the sweep), from the records of the built-up wing at 10 hours and more, and from a generated start:
 
 ```{python}
 foam.set_value(f["hours_allowed"], 8)
@@ -387,7 +387,7 @@ In a large study, most of the time goes into iterations, and a few solves that w
 
 ## Good to know
 
-- After a sweep with `warm_start=True`, the initial guesses are the last solution. The parameters have their values from before the sweep.
+- After a sweep, with `warm_start=True` too, the initial guesses and the parameters have their values from before the sweep, as after `solve(warm_start=sol)`.
 - `sol.save()` needs a solution of the problem as it is: save each one before you add constraints or variables.
 - A record from another configuration is a start: its variables are found by label, and else by name, as [above](#sec-studies-starts). If an edit of the script moved their lines, those without a `name` are found by their order, with a warning, if the problems have the same variables in the same order and of the same shapes.
 - For choices that change the problem, such as a construction or the number of trims, build each configuration once, and sweep its parameters. For thousands of runs, [use several processes](speed-up-a-solve.qmd#several-processes).

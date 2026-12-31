@@ -404,6 +404,28 @@ def test_solar_energy_per_day_is_the_integral_of_the_flux(place):
     assert solar_energy_per_day(**place) == pytest.approx(sampled, rel=1e-6)
 
 
+def test_solar_energy_per_day_of_numbers_is_that_of_all_pieces():
+    """With numbers, the flux is evaluated only on the pieces of nonzero width: the energy is that of all of them."""
+    rng = onp.random.default_rng(0)
+    n = 200
+    latitude, day, altitude = rng.uniform(-89, 89, n), rng.uniform(0, 365, n), rng.uniform(0, 25e3, n)
+    latitude[:2], day[:2] = 85, [355, 172]  # The polar night and day
+    tilt, azimuth = rng.uniform(0, 180, n), rng.uniform(0, 360, n)
+
+    def energy(f):
+        return solar_energy_per_day(
+            latitude_deg=f(latitude),
+            day_of_year=f(day),
+            altitude=f(altitude),
+            panel_tilt_angle_deg=f(tilt),
+            panel_azimuth_angle_deg=f(azimuth),
+        )
+
+    opti = asb.Opti()  # Which evaluates all pieces
+    assert energy(lambda x: x) == pytest.approx(opti.value(energy(opti.parameter)), rel=1e-12, abs=1e-6)
+    assert solar_energy_per_day(latitude_deg=85, day_of_year=355) == 0  # Each piece is empty
+
+
 @pytest.mark.parametrize("library", ["opti", "torch", "jax"])
 def test_solar_energy_per_day_has_exact_derivatives(library, request):
     """Its derivatives in latitude, day, tilt, azimuth and altitude equal central differences, in each library."""
