@@ -40,16 +40,12 @@ def test_mass_wing_against_weight_statement():
     Takeoff weight 108,000 lb. The airspeeds are estimates.
     """
     wing = make_DC_9_30_wing()
-    kwargs = {
-        "wing": wing,
-        "design_mass_TOGW": 108e3 * u.lbm,
-        "ultimate_load_factor": 3.75,
-        "suspended_mass": (108e3 - 11391) * u.lbm,
-    }
+    # The wing, the design mass, the ultimate load factor and the suspended mass
+    loads = (wing, 108e3 * u.lbm, 3.75, (108e3 - 11391) * u.lbm)
     mass = 11391 * u.lbm
-    assert mass_wing_simple(**kwargs) == pytest.approx(mass, rel=0.25)
+    assert mass_wing_simple(*loads) == pytest.approx(mass, rel=0.25)
     assert mass_wing(
-        **kwargs, never_exceed_airspeed=175, max_airspeed_for_flaps=85
+        *loads, never_exceed_airspeed=175, max_airspeed_for_flaps=85
     ) == pytest.approx(mass, rel=0.25)
 
 
@@ -58,18 +54,15 @@ def test_mass_wing_engine_relief():
     Torenbeek, Appendix C: k_e = 0.95 for two engines on the wing, and 1 for none. `mass_wing` did
     not pass this on to the basic structure, and always assumed two.
     """
-    kwargs = {
-        "wing": make_DC_9_30_wing(),
-        "design_mass_TOGW": 108e3 * u.lbm,
-        "ultimate_load_factor": 3.75,
-        "suspended_mass": 97e3 * u.lbm,
-        "never_exceed_airspeed": 175,
-        "max_airspeed_for_flaps": 85,
-        "return_dict": True,
-    }
+    # The wing, the design mass, the ultimate load factor, the suspended mass and the airspeeds
+    inputs = (make_DC_9_30_wing(), 108e3 * u.lbm, 3.75, 97e3 * u.lbm, 175, 85)
     none, two, four = [
-        mass_wing(**kwargs, **k_e)["mass_basic_wing"]
-        for k_e in ({"k_e": 1}, {}, {"k_e": 0.90})
+        parts["mass_basic_wing"]
+        for parts in (
+            mass_wing(*inputs, return_dict=True, k_e=1),
+            mass_wing(*inputs, return_dict=True),
+            mass_wing(*inputs, return_dict=True, k_e=0.90),
+        )
     ]
     assert two == pytest.approx(0.95 * none)
     assert four == pytest.approx(0.90 * none)
@@ -98,12 +91,10 @@ def test_mass_wing_by_hand():
         * n**0.55
         * ((b_s / (0.12 * root_chord)) / (W_s / S)) ** 0.30
     )
-    kwargs = {"wing": wing, "ultimate_load_factor": n, "suspended_mass": W_s}
-    assert mass_wing_simple(design_mass_TOGW=W, **kwargs) == pytest.approx(
-        simple, rel=2e-3
-    )
-    light = {"design_mass_TOGW": 1000, "main_gear_mounted_to_wing": False}
-    assert mass_wing_simple(**light, **kwargs) == pytest.approx(
+    assert mass_wing_simple(wing, W, n, W_s) == pytest.approx(simple, rel=2e-3)
+    assert mass_wing_simple(
+        wing, 1000, n, W_s, main_gear_mounted_to_wing=False
+    ) == pytest.approx(
         0.95 * 4.90 / 6.67 * simple, rel=5e-3
     )
 
@@ -123,14 +114,15 @@ def test_mass_wing_by_hand():
         * 0.12**-0.45
         * cos_sweep(0.5) ** -1.325
     )
-    kwargs.update(design_mass_TOGW=W, never_exceed_airspeed=175, k_e=1)
-    assert mass_wing_basic_structure(**kwargs) == pytest.approx(basic, rel=2e-3)
+    # The wing, the design mass, the ultimate load factor, the suspended mass and the never-exceed airspeed
+    inputs = (wing, W, n, W_s, 175)
+    assert mass_wing_basic_structure(*inputs, k_e=1) == pytest.approx(basic, rel=2e-3)
     assert mass_wing_basic_structure(
-        **kwargs, main_gear_mounted_to_wing=False
+        *inputs, k_e=1, main_gear_mounted_to_wing=False
     ) == pytest.approx(0.95 * basic, rel=2e-3)
     # A strut at 40% of the half-span: k_b = 1 - 0.4^2
     assert mass_wing_basic_structure(
-        **kwargs, strut_y_location=0.4 * b / 2
+        *inputs, k_e=1, strut_y_location=0.4 * b / 2
     ) == pytest.approx(0.84**0.55 * basic, rel=2e-3)
 
     S_f = wing.control_surface_area()
@@ -153,7 +145,8 @@ def test_mass_wing_by_hand():
     ) == pytest.approx(1.3 * 1.25 * flaps, rel=2e-3)
 
     parts = mass_wing(
-        **kwargs,
+        *inputs,
+        k_e=1,
         max_airspeed_for_flaps=85,
         flap_deflection_angle_deg=40,
         return_dict=True,
@@ -163,7 +156,8 @@ def test_mass_wing_by_hand():
     )
     assert parts["mass_basic_wing"] == pytest.approx(basic, rel=2e-3)
     assert mass_wing(
-        **kwargs,
+        *inputs,
+        k_e=1,
         max_airspeed_for_flaps=85,
         flap_deflection_angle_deg=40,
         main_gear_mounted_to_wing=False,
