@@ -82,7 +82,7 @@ def check_arguments(
     if n_positional is not None and len(args) > n_positional and by_name_only:
         raise TypeError(
             f"{owner}: give {', '.join(by_name_only)} by name, such as `{by_name_only[0]}=...`, not by position. "
-            f"In AeroSandbox 5.0, angles in degrees, and the arguments after them, are given by name only."
+            f"In AeroSandbox 5.0, angles in degrees, and options, are given by name only."
         )
     old = [k for k in kwargs if k in renamed]
     if old:
@@ -124,7 +124,7 @@ def check_override(owner: str, method, base) -> None:
 def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
     """Make a function or method raise errors that name the new names of its arguments in degrees; see above."""
     rules = get_rules(f)
-    owner = f"{f.__qualname__}()"
+    owner = f"{getattr(f, '__qualname__', f)}()"
 
     @functools.wraps(f)
     def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:

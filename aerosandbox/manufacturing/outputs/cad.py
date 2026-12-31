@@ -31,7 +31,7 @@ _DEFAULT_COLOR = "#b0b0b0"
 
 def _check(airplane: "Airplane", what: str) -> tuple:
     """The placed volumes of an airplane of numbers, or one clear error (see `numbers_only()`)."""
-    from aerosandbox.geometry.common import numbers_only
+    from aerosandbox.geometry._common import numbers_only
 
     numbers_only(airplane, what)
     volumes = airplane.volumes

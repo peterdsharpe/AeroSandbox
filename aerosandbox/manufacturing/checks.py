@@ -28,7 +28,8 @@ The checks, each a `Finding.check`:
 - "can't be cut": each part cut from a sheet is no narrower than the sheet is thick (its outline's widest inscribed
   circle, against its stock's thickness); change the design where it is.
 - "structure's wing": a structure placed for a wing (`mfg.WingStructure`) keeps building for that wing as it was
-  placed, also after `airplane.wings = [...]`; where the airplane's wing at its place differs, by how much.
+  placed, also where its wing was replaced on a placed airplane; where the airplane's wing at its place differs, by
+  how much.
 - "film bridges": where a `mfg.Film` covers a hollow (concave) stretch of a side, at each rib (at each cross-section
   of the wing, if the structure has no ribs), the film bridges it, so that the wing flies a shape other than the
   design's: each such stretch, from where the film leaves the surface to where it meets it again, with the depth of

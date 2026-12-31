@@ -247,9 +247,11 @@ class Airfoil(Polygon):
             import warnings
 
             warnings.warn(
-                "The `generate_polars`, `CL_function`, `CD_function`, and `CM_function` keyword arguments to the "
-                "Airfoil constructor will be deprecated in an upcoming release. Their functionality is replaced"
-                "by `Airfoil.get_aero_from_neuralfoil()`, which is faster and has better properties for optimization.",
+                "The arguments `generate_polars`, `CL_function`, `CD_function`, and `CM_function` of `Airfoil` are "
+                "deprecated, and go in AeroSandbox 6. For the aerodynamics, use `airfoil.get_aero_from_neuralfoil()`, "
+                "which is faster and better for optimization; for polars from XFoil, `airfoil.generate_polars()`. For "
+                "polars of your own, write a function of your own, or define `CL_function()`, `CD_function()` and "
+                "`CM_function()` in a subclass of `Airfoil`.",
                 DeprecationWarning,
                 stacklevel=_user_stacklevel(),
             )

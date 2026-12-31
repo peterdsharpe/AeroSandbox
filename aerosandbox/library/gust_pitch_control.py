@@ -36,6 +36,7 @@ class TransverseGustPitchControl(ImplicitAnalysis):
         "added_mass_lift", "gust_lift", "optimal_lift_history", "optimal_pitching_profile_deg",
         "optimal_pitching_profile_rad", "pitching_lift",
     )  # fmt: skip
+    _private_data = ("_added_mass_lift", "_gust_lift", "_pitching_lift")  # What files hold; see `AeroSandboxObject`
 
     @ImplicitAnalysis.initialize
     def __init__(

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Literal, Sequence
 
 import numpy as onp
 
-from aerosandbox.geometry.common import numbers_only
+from aerosandbox.geometry._common import numbers_only
 from aerosandbox.geometry.polygon import Polygon
 
 if TYPE_CHECKING:

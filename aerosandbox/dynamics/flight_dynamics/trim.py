@@ -115,6 +115,8 @@ class Trim(ImplicitAnalysis):
     >>> trim = sol(trim)
     """
 
+    _private_data = ("_required_thrust", "_unknowns")  # What files hold of these; see `AeroSandboxObject`
+
     @ImplicitAnalysis.initialize
     def __init__(
         self,

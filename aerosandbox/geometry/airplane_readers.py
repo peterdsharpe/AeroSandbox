@@ -27,7 +27,7 @@ from aerosandbox.geometry.airfoil.airfoil_families import (
 )
 from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.geometry.fuselage import Fuselage, FuselageXSec
-from aerosandbox.geometry.common import stack_attribute
+from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.geometry.wing import ControlSurface, Wing, WingXSec
 
 if TYPE_CHECKING:

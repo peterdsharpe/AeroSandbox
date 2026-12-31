@@ -7,7 +7,7 @@ def test_deprecated_control_surface_kwargs():
     The deprecated control_surface_* kwargs (captured via **deprecated_kwargs)
     should warn and build a ControlSurface, not be silently ignored.
     """
-    with pytest.warns(match="control_surfaces"):
+    with pytest.warns(DeprecationWarning, match="go in AeroSandbox 6.*control_surfaces"):
         xsec = WingXSec(
             chord=2,
             airfoil=Airfoil("naca0012"),
@@ -22,7 +22,7 @@ def test_deprecated_control_surface_kwargs():
     assert surface.deflection_deg == 10
 
     ### Defaults should be filled in when only some deprecated kwargs are given
-    with pytest.warns(match="control_surfaces"):
+    with pytest.warns(DeprecationWarning, match="go in AeroSandbox 6.*control_surfaces"):
         xsec = WingXSec(
             chord=2,
             airfoil=Airfoil("naca0012"),

@@ -907,7 +907,8 @@ def test_deform():
     axis = 0.35
     y = np.linspace(0, 5, 6)
     heave, twist = 0.1 * y**2, -y
-    deformed = wing.deform([0.01 * y, 0, heave], twist_deg=twist, axis_x_over_c=axis)
+    displacements = np.stack([0.01 * y, 0 * y, heave], axis=-1)  # (n_xsecs, 3)
+    deformed = wing.deform(xyz_displacements=displacements, twist_deg=twist, axis_x_over_c=axis)
 
     for i in range(6):
         before = wing._compute_xyz_of_WingXSec(i, axis, 0)
@@ -927,11 +928,22 @@ def test_deform():
         assert a.xyz_le == pytest.approx(b.xyz_le)
 
     # Heave alone, the same everywhere, is a translation
-    for a, b in zip(wing.deform([0, 0, 1]).xsecs, wing.translate([0, 0, 1]).xsecs):
+    for a, b in zip(wing.deform(xyz_displacements=[0, 0, 1]).xsecs, wing.translate([0, 0, 1]).xsecs):
         assert a.xyz_le == pytest.approx(b.xyz_le)
 
     with pytest.raises(ValueError, match="6 cross-sections"):
         wing.deform(twist_deg=[1, 2])
+    with pytest.raises(ValueError, match=r"the shape \(6, 3\).*vmap"):
+        wing.deform(xyz_displacements=np.stack([displacements, displacements]))  # A batch: one wing at a time
+    with pytest.raises(ValueError, match=r"the shape \(6, 3\)"):
+        wing.deform(xyz_displacements=displacements.T)  # The components first, as in AeroSandbox 4
+    # The calls of AeroSandbox 4 raise errors that name the argument, also with 3 cross-sections, where the shapes agree
+    three = wing.copy()
+    three.xsecs = three.xsecs[:3]
+    with pytest.raises(TypeError, match="give xyz_displacements"):
+        three.deform([[0, 0, 0], [0, 0, 0], [0, 0.1, 0.2]])
+    with pytest.raises(TypeError, match="displacements"):
+        three.deform(displacements=[0, 0, 1])
 
 
 def test_deflected_shape():
@@ -1141,7 +1153,7 @@ def test_wing_without_span():
 
 
 def test_deprecated_xyz_le_of_wings():
-    with pytest.warns(UserWarning, match="translate") as record:
+    with pytest.warns(DeprecationWarning, match="AeroSandbox 6.*translate") as record:
         wing = make_simple_wing(([1, 0, 0], 1), ([1, 1, 0], 1), xyz_le=[1, 2, 3])
     assert record[0].filename == __file__  # `make_simple_wing()` in this file
     assert wing.xsecs[1].xyz_le == pytest.approx([2, 3, 3])
@@ -1307,7 +1319,7 @@ def test_folds_beside_a_sharp_kink():
         folded.signed_distance([[0.5, 1, 0]])
 
     ### A section to a pointed tip is checked, too, though its plane there has no normal (and a cone does not fold)
-    from aerosandbox.geometry.common import stack_attribute
+    from aerosandbox.geometry._common import stack_attribute
     from aerosandbox.geometry.wing import _fold_margins
 
     pointed = winglet(0.1)
@@ -1764,7 +1776,7 @@ def test_stack_attribute_joins_in_one_call_with_the_same_result(request):
 
     import numpy as onp
 
-    from aerosandbox.geometry.common import (
+    from aerosandbox.geometry._common import (
         _stack_attribute_one_by_one,
         stack_attribute,
     )

@@ -105,7 +105,7 @@ def test_reference_values_follow_the_main_wing(tmp_path):
         Airplane(wings=[tail, make_wing(half_span=5, chord=chord)], s_ref=chord)
         Airplane(wings=[wing], s_ref=np.ones(2))
 
-    airplane.parts[1] = wing.subdivide_sections(2).deform([0, 0, 0])
+    airplane.parts[1] = wing.subdivide_sections(2).deform(xyz_displacements=[0, 0, 0])
     airplane.save(tmp_path / "airplane.asb", verbose=False)
     code, _ = codegen(airplane)
     assert "c_ref=3" in code and "s_ref" not in code

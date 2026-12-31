@@ -378,7 +378,7 @@ def test_check_passes_a_smooth_where():
 
 
 def test_check_lists_known_kinks_of_the_library_apart():
-    from aerosandbox.geometry.common import fraction_between
+    from aerosandbox.geometry._common import fraction_between
 
     opti = asb.Opti()
     x = opti.variable(init_guess=0.3)

@@ -8,7 +8,7 @@ from aerosandbox.common import _Default, _runs_on_batches, are_known_to_be_equal
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
-from aerosandbox.geometry.common import (
+from aerosandbox.geometry._common import (
     fraction_between,
     nonzero,
     square_root,
@@ -842,6 +842,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         """
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
+
+        _private_data = ("_added_velocities", "_count", "_induced_turns")  # What files hold; see `AeroSandboxObject`
 
         s_ref: float  # Reference area [m^2]
         c_ref: float  # Reference chord [m]

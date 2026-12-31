@@ -129,9 +129,9 @@ def test_numbers_only():
     with pytest.raises(TypeError, match="index one airplane of the batch"):
         wing.section_at(0.5)
     wing = make_wing()
-    airfoil = asb.KulfanAirfoil("naca2412")
-    wing.xsecs[1].airfoil = asb.KulfanAirfoil(
-        upper_weights=np.stack([airfoil.upper_weights] * 2), lower_weights=np.stack([airfoil.lower_weights] * 2)
-    )
+    airfoil = asb.KulfanAirfoil("naca2412")  # A batch of weights, set after the constructor (which refuses them)
+    airfoil.upper_weights = np.stack([airfoil.upper_weights] * 2)
+    airfoil.lower_weights = np.stack([airfoil.lower_weights] * 2)
+    wing.xsecs[1].airfoil = airfoil
     with pytest.raises(TypeError, match="index one airplane of the batch"):
         wing.section_at(0.5)
