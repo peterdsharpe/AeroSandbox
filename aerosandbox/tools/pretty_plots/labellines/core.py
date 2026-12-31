@@ -295,11 +295,13 @@ def labelLines(
 
     txts = []
     try:  # A number: the same for all lines
-        yoffsets = [float(yoffsets)] * len(all_lines)
+        offsets = [float(yoffsets)] * len(all_lines)
     except TypeError:
-        if not isinstance(yoffsets, Iterable):
+        # zip also accepts sequences with only __getitem__.
+        if not isinstance(yoffsets, Iterable) and not hasattr(yoffsets, "__getitem__"):
             raise
-    for line, x, yoffset, label in zip(labLines, xvals, yoffsets, labels):
+        offsets = yoffsets
+    for line, x, yoffset, label in zip(labLines, xvals, offsets, labels):
         txts.append(
             labelLine(
                 line,

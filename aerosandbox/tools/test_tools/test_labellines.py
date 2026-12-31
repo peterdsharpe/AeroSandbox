@@ -57,10 +57,15 @@ def test_labels_are_on_their_lines():
         labelLine(ax.get_lines()[0], 3)
 
 
+class _Offsets:
+    def __getitem__(self, i: int) -> float:
+        return [0.1, 0.1][i]
+
+
 @pytest.mark.parametrize(
     "yoffsets",
-    [0.1, np.array(0.1), Fraction(1, 10), (offset for offset in [0.1, 0.1])],
-    ids=["float", "0-d array", "Fraction", "generator"],
+    [0.1, np.array(0.1), Fraction(1, 10), (offset for offset in [0.1, 0.1]), _Offsets()],
+    ids=["float", "0-d array", "Fraction", "generator", "sequence"],
 )
 def test_yoffsets(yoffsets):
     """Anything `float()` takes is the offset of every line; anything else, one per line."""
