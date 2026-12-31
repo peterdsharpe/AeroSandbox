@@ -346,6 +346,57 @@ def mass_wing_spoilers_and_speedbrakes(wing: asb.Wing, mass_basic_wing: float) -
     return mass_spoilers_and_speedbrakes
 
 
+@overload
+def mass_wing(
+    wing: asb.Wing,
+    design_mass_TOGW: float,
+    ultimate_load_factor: float,
+    suspended_mass: float,
+    never_exceed_airspeed: float,
+    max_airspeed_for_flaps: float,
+    main_gear_mounted_to_wing: bool = True,
+    *,
+    flap_deflection_angle_deg: float = 30,
+    strut_y_location: float | None = None,
+    return_dict: Literal[False] = False,
+    k_e: float = 0.95,
+) -> float: ...
+
+
+@overload
+def mass_wing(
+    wing: asb.Wing,
+    design_mass_TOGW: float,
+    ultimate_load_factor: float,
+    suspended_mass: float,
+    never_exceed_airspeed: float,
+    max_airspeed_for_flaps: float,
+    main_gear_mounted_to_wing: bool = True,
+    *,
+    flap_deflection_angle_deg: float = 30,
+    strut_y_location: float | None = None,
+    return_dict: Literal[True],
+    k_e: float = 0.95,
+) -> dict[str, Any]: ...
+
+
+@overload
+def mass_wing(
+    wing: asb.Wing,
+    design_mass_TOGW: float,
+    ultimate_load_factor: float,
+    suspended_mass: float,
+    never_exceed_airspeed: float,
+    max_airspeed_for_flaps: float,
+    main_gear_mounted_to_wing: bool = True,
+    *,
+    flap_deflection_angle_deg: float = 30,
+    strut_y_location: float | None = None,
+    return_dict: bool = False,
+    k_e: float = 0.95,
+) -> float | dict[str, Any]: ...
+
+
 @renamed_arguments
 def mass_wing(
     wing: asb.Wing,
@@ -360,7 +411,7 @@ def mass_wing(
     strut_y_location: float | None = None,
     return_dict: bool = False,
     k_e: float = 0.95,
-) -> float | dict[str, float]:
+) -> float | dict[str, Any]:
     """
     Compute the mass of a wing of an aircraft, according to Torenbeek's "Synthesis of Subsonic
     Airplane Design", 1976, Appendix C: "Prediction of Wing Structural Weight".

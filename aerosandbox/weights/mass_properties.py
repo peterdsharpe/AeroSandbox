@@ -3,10 +3,16 @@ from aerosandbox.common import AeroSandboxObject, _user_stacklevel
 from pathlib import Path
 from typing import Any, Mapping, TYPE_CHECKING
 from aerosandbox.tools.string_formatting import trim_string
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Array, Vectorizable
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airfoil import Airfoil
+
+
+def _matrix(rows: list[list[Vectorizable]]) -> Array:
+    """A matrix of 3 x 3 elements that are numbers or arrays of a batch: shape (..., 3, 3), the batch first."""
+    elements = np.broadcast_arrays(*rows[0], *rows[1], *rows[2])
+    return np.reshape(np.stack(elements, axis=-1), (*np.shape(elements[0]), 3, 3))
 
 
 class MassProperties(AeroSandboxObject):
@@ -380,9 +386,12 @@ class MassProperties(AeroSandboxObject):
 
     @property
     def inertia_tensor(self):
-        """Return the inertia tensor about the component's centroid, as a 3x3 array."""
-        # Returns the inertia tensor about the component's centroid.
-        return np.array(
+        """
+        Return the inertia tensor about the component's centroid, as an array of shape (3, 3).
+
+        For a batch, such as a mass for each operating point, its shape is (..., 3, 3): the axes of the batch come first.
+        """
+        return _matrix(
             [
                 [self.Ixx, self.Ixy, self.Ixz],
                 [self.Ixy, self.Iyy, self.Iyz],
@@ -400,6 +409,8 @@ class MassProperties(AeroSandboxObject):
         If you are effectively using this inertia tensor to solve a linear system, you should use
         a linear algebra solve() method (ideally via Cholesky decomposition) instead, for best
         speed.
+
+        Its shape is that of `inertia_tensor`: (3, 3), or (..., 3, 3) for a batch.
         """
         iIxx, iIyy, iIzz, iIxy, iIyz, iIxz = np.linalg.inv_symmetric_3x3(
             m11=self.Ixx,
@@ -409,13 +420,13 @@ class MassProperties(AeroSandboxObject):
             m23=self.Iyz,
             m13=self.Ixz,
         )
-        return np.array([[iIxx, iIxy, iIxz], [iIxy, iIyy, iIyz], [iIxz, iIyz, iIzz]])
+        return _matrix([[iIxx, iIxy, iIxz], [iIxy, iIyy, iIyz], [iIxz, iIyz, iIzz]])
 
     def get_inertia_tensor_about_point(
         self,
-        x: float = 0.0,
-        y: float = 0.0,
-        z: float = 0.0,
+        x: Vectorizable = 0.0,
+        y: Vectorizable = 0.0,
+        z: Vectorizable = 0.0,
         return_tensor: bool = True,
     ):
         """
@@ -426,13 +437,13 @@ class MassProperties(AeroSandboxObject):
 
         Parameters
         ----------
-        x : float
+        x : Vectorizable
             x-position of the new point, in the same axes as this MassProperties instance is
             specified in.
-        y : float
+        y : Vectorizable
             y-position of the new point, in the same axes as this MassProperties instance is
             specified in.
-        z : float
+        z : Vectorizable
             z-position of the new point, in the same axes as this MassProperties instance is
             specified in.
         return_tensor : bool
@@ -441,7 +452,8 @@ class MassProperties(AeroSandboxObject):
         Returns
         -------
         ndarray or tuple
-            If `return_tensor` is True, the new inertia tensor, as a 2D numpy ndarray.
+            If `return_tensor` is True, the new inertia tensor, as an array of shape (3, 3), or
+            (..., 3, 3) for a batch, whose axes come first.
 
             If `return_tensor` is False, the components of the new inertia tensor, as a tuple.
             If J is the new inertia tensor, the tuple returned is
@@ -459,7 +471,7 @@ class MassProperties(AeroSandboxObject):
         Jxz = self.Ixz - self.mass * R[2] * R[0]
 
         if return_tensor:
-            return np.array(
+            return _matrix(
                 [
                     [Jxx, Jxy, Jxz],
                     [Jxy, Jyy, Jyz],

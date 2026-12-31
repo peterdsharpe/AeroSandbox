@@ -127,6 +127,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         propeller: Propeller,
         op_point: OperatingPoint,
         rpm: Vectorizable,
+        *,
         radial_resolution: int | None = None,
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,

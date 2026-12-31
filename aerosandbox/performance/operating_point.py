@@ -82,6 +82,9 @@ class OperatingPoint(AeroSandboxObject):
 
         Keys are strings that give the name of the variables.
         Values are the variables themselves.
+
+        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
+        give them by name, not by position.
         """
         return _Results(
             {
@@ -175,6 +178,9 @@ class OperatingPoint(AeroSandboxObject):
         """
         'Unpack' a Dict-like state into an array-like that represents the OperatingPoint state.
 
+        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
+        give them by name, not by position.
+
         Parameters
         ----------
         dict_like_state : dict[str, Atmosphere | Vectorizable] | None
@@ -194,6 +200,9 @@ class OperatingPoint(AeroSandboxObject):
     ) -> dict[str, Atmosphere | Vectorizable]:
         """
         'Pack' an array into a Dict that represents the state of the OperatingPoint.
+
+        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
+        give them by name, not by position.
 
         Parameters
         ----------

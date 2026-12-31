@@ -187,11 +187,11 @@ class PerfectGas(AeroSandboxObject):
             "polytropic",
             "isenthalpic",
         ] = "isentropic",
-        new_pressure: float | None = None,
-        new_temperature: float | None = None,
-        new_density: float | None = None,
-        enthalpy_addition_at_constant_pressure: float | None = None,
-        enthalpy_addition_at_constant_volume: float | None = None,
+        new_pressure: Vectorizable | None = None,
+        new_temperature: Vectorizable | None = None,
+        new_density: Vectorizable | None = None,
+        enthalpy_addition_at_constant_pressure: Vectorizable | None = None,
+        enthalpy_addition_at_constant_volume: Vectorizable | None = None,
         polytropic_n: float | None = None,
         inplace=False,
     ) -> "PerfectGas":
@@ -217,15 +217,15 @@ class PerfectGas(AeroSandboxObject):
             * "isenthalpic" (accepted, but not yet implemented; raises NotImplementedError)
 
             The `process` must be specified.
-        new_pressure : float | None
+        new_pressure : Vectorizable | None
             The new pressure after the process [Pa].
-        new_temperature : float | None
+        new_temperature : Vectorizable | None
             The new temperature after the process [K].
-        new_density : float | None
+        new_density : Vectorizable | None
             The new density after the process [kg/m^3].
-        enthalpy_addition_at_constant_pressure : float | None
+        enthalpy_addition_at_constant_pressure : Vectorizable | None
             Enthalpy addition at constant pressure [J/kg].
-        enthalpy_addition_at_constant_volume : float | None
+        enthalpy_addition_at_constant_volume : Vectorizable | None
             Enthalpy addition at constant volume [J/kg].
         polytropic_n : float | None
             If you specified the process type to be "polytropic", you must provide the

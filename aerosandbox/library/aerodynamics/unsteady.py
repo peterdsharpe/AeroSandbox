@@ -1,7 +1,7 @@
 import aerosandbox.numpy as np
 from aerosandbox._renamed import module_getattr, renamed_arguments
 from aerosandbox.numpy._dispatch import scan
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Scalar, Vectorizable
 from typing import Callable
 
 
@@ -442,14 +442,14 @@ def pitching_through_transverse_gust(
 
 
 def airplane_response_to_gust(
-    mass: float,
-    wing_area: float,
-    mean_geometric_chord: float,
-    CLa: float,
-    velocity: float,
-    gust_velocity: float,
-    gust_gradient_distance: float | None = None,
-    density: float = 1.225,
+    mass: Scalar,
+    wing_area: Scalar,
+    mean_geometric_chord: Scalar,
+    CLa: Scalar,
+    velocity: Scalar,
+    gust_velocity: Scalar,
+    gust_gradient_distance: Scalar | None = None,
+    density: Scalar = 1.225,
 ) -> dict[str, np.ndarray]:
     """
     Compute the load factor of an airplane over time, as it flies through a vertical gust.
@@ -473,22 +473,22 @@ def airplane_response_to_gust(
 
     Parameters
     ----------
-    mass : float
+    mass : Scalar
         Mass of the airplane [kg].
-    wing_area : float
+    wing_area : Scalar
         Wing reference area [m^2].
-    mean_geometric_chord : float
+    mean_geometric_chord : Scalar
         Mean geometric chord of the wing (area over span) [m].
-    CLa : float
+    CLa : Scalar
         Slope of the airplane's lift curve in steady flow [1/rad].
-    velocity : float
+    velocity : Scalar
         True airspeed of the airplane [m/s].
-    gust_velocity : float
+    gust_velocity : Scalar
         Peak velocity of the gust [m/s], as a true airspeed. Positive upwards.
-    gust_gradient_distance : float | None
+    gust_gradient_distance : Scalar | None
         The distance H over which the gust rises to its peak [m]. Defaults to 12.5 chords. For
         transports, 14 CFR 25.341(a)(3) asks for the worst H between 9 and 107 meters.
-    density : float
+    density : Scalar
         Air density [kg/m^3].
 
     Returns

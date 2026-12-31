@@ -16,9 +16,9 @@ def motor_electric_performance(
     current: Vectorizable | None = None,
     rpm: Vectorizable | None = None,
     torque: Vectorizable | None = None,
-    kv: float = 1000.0,  # rpm/volt
-    resistance: float = 0.1,  # ohms
-    no_load_current: float = 0.4,  # amps
+    kv: Vectorizable = 1000.0,  # rpm/volt
+    resistance: Vectorizable = 0.1,  # ohms
+    no_load_current: Vectorizable = 0.4,  # amps
 ) -> dict[str, Vectorizable]:
     """
     Predict the performance of an electric motor.
@@ -43,11 +43,11 @@ def motor_electric_performance(
         Motor rotation speed [rpm].
     torque : Vectorizable | None
         Motor torque [N m].
-    kv : float
+    kv : Vectorizable
         Voltage constant [rpm/volt].
-    resistance : float
+    resistance : Vectorizable
         Resistance [ohms].
-    no_load_current : float
+    no_load_current : Vectorizable
         No-load current [amps].
 
     Returns
