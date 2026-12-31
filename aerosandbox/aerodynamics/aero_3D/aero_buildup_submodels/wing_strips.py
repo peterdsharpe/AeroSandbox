@@ -327,7 +327,7 @@ class WingStrips:
         _, yg, _ = wing._compute_frames_of_sections(sections, frames=properties["frames"])
         # Where the mean aerodynamic chord is, from the inner to the outer cross-section
         MAC_fractions = (chords_a + 2 * chords_b) / (3 * (chords_a + chords_b))
-        aerodynamic_centers = wing.aerodynamic_center(_sectional=True)[sections]
+        aerodynamic_centers = wing.aerodynamic_center(per_section=True)[sections]
 
         ### Then, for each strip, the index of its section, whether it is the outer one, and its side
         sides = [1, -1] if wing.symmetric else [1]
@@ -876,7 +876,7 @@ class WingStrips:
         kink_sweep = sum(sweeps) / len(sweeps) * (wing.symmetric or has_two_halves)
 
         ##### Compute the wing span properties
-        # As `wing.span(type="yz", _sectional=True)`, from the quarter chords above: across the untwisted chord
+        # As `wing.span(type="yz", per_section=True)`, from the quarter chords above: across the untwisted chord
         vectors = quarter_chords[1:] - quarter_chords[:-1]
         vectors = (
             vectors[:, [1, 2]]

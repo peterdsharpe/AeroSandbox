@@ -248,7 +248,7 @@ class HotWireCut:
             i, j = panel
             if not 0 <= i < j < len(wing.xsecs):
                 raise ValueError(f"`panel` must be two indices i < j of the {len(wing.xsecs)} cross-sections, not {panel}.")
-            starts = onp.concatenate([[0.0], onp.cumsum(onp.asarray(wing.span(_sectional=True), dtype=float))])
+            starts = onp.concatenate([[0.0], onp.cumsum(onp.asarray(wing.span(per_section=True), dtype=float))])
             span_fractions = (float(starts[i] / starts[-1]), float(starts[j] / starts[-1]))
         assert span_fractions is not None
         if not kerf >= 0:

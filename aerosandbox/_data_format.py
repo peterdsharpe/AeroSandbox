@@ -56,6 +56,8 @@ from aerosandbox.numpy import (
 # class or a new attribute with an underscore, which older versions refuse by name (see `loads()`). For a new public
 # attribute, which older versions would keep without reading it, it writes a higher version only in the files that hold
 # that attribute with another value than its default, so that older versions refuse just these, and read all others.
+# A file of a 5.x release loads in each later 5.x, as the FAQ promises: so a later release keeps reading this version, and
+# reads an attribute that it renamed, also one with an underscore, by its old name too (see `aerosandbox._renamed`).
 FORMAT_VERSION = 2
 
 _DTYPES = [

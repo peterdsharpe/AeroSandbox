@@ -46,7 +46,7 @@ def test_gradient_two_points():
             np.gradient(cas.DM([1.0, 5.0]), x, n=2)
 
 
-@pytest.mark.filterwarnings("ignore::PendingDeprecationWarning")
+@pytest.mark.filterwarnings(r"ignore:`np.trapz\(\)` is deprecated:DeprecationWarning")
 def test_trapz():
     """`trapz(y)` gives the integral of each interval, but `trapz(y, x)` the total, as in NumPy."""
     y = np.array([1.0, 2.0, 4.0])

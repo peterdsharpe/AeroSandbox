@@ -32,7 +32,7 @@ def _wing(symmetric=True, frame=None, parts=(), flat=False):
 
 def _break(wing) -> float:
     """The span fraction of the middle cross-section."""
-    spans = onp.asarray(wing.span(_sectional=True), dtype=float)
+    spans = onp.asarray(wing.span(per_section=True), dtype=float)
     return float(spans[0] / onp.sum(spans))
 
 

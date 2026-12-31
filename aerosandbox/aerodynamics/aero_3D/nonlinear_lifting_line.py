@@ -1,6 +1,7 @@
 import contextlib
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
+from aerosandbox._renamed import OldMember
 from aerosandbox.common import (
     _Default,
     _runs_on_batches,
@@ -10,6 +11,7 @@ from aerosandbox.common import (
 )
 from aerosandbox.optimization.opti import _get_opti
 from aerosandbox.geometry import Airplane
+from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
@@ -110,6 +112,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     >>> outputs = analysis.run()
     """
 
+    # A member of version 4 that is private since 5.0: the old name works until version 6, with a `DeprecationWarning`
+    calculate_fuselage_influences = OldMember("_calculate_fuselage_influences")
+
     # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
     _results = (
         "CD", "CDs", "CL", "CL_over_CD", "CLs", "CMs", "CY", "Cl", "Cm", "Cn", "_halves", "_joints", "_strip_centers",
@@ -123,6 +128,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
     # The moment reference point, if given; see `__init__()`
     xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
+    # Of NeuralFoil; also for analyses that were saved before it was an argument
+    model_size: ModelSize = "medium"
 
     @ImplicitAnalysis.initialize
     def __init__(
@@ -144,6 +151,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         xtr_lower: Scalar = 1.0,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
         section_model: Callable[..., dict] | None = None,
+        model_size: ModelSize = "medium",
         opti: Opti | None = None,
     ):
         """
@@ -200,11 +208,14 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             in `LiftingLine`. If it contains variables of an `Opti`, the equations go into that problem, as with `opti`.
         section_model : Callable[..., dict] | None
             Your own aerodynamics of the sections, in place of NeuralFoil's: a function
-            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`, whose inputs have no
-            `model_size` here. It can hold variables of an `Opti`, but no tensors of PyTorch or JAX:
-            hold NumPy arrays instead, or give the tensors in the airplane or the operating point. By default, the
-            sections' airfoils give their aerodynamics by `get_aero_from_neuralfoil()`.
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`. It can hold variables of
+            an `Opti`, but no tensors of PyTorch or JAX: hold NumPy arrays instead, or give the tensors in the airplane
+            or the operating point. By default, the sections' airfoils give their aerodynamics by
+            `get_aero_from_neuralfoil()`.
             Experimental: may change in any 5.x release.
+        model_size : str
+            The size of the NeuralFoil model to use for 2D airfoil aerodynamics. One of
+            "xsmall", "small", "medium", "large", or "xlarge".
         opti
             An asb.Opti environment.
 
@@ -228,6 +239,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.section_model = section_model
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
+        self.model_size = model_size
         self.n_crit = n_crit
         self.xtr_upper = xtr_upper
         self.xtr_lower = xtr_lower
@@ -537,6 +549,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 Re=Res,
                 mach=machs,
                 control_surfaces=_stack_control_surfaces(control_surfaces),
+                model_size=self.model_size,
                 n_crit=self.n_crit,
                 xtr_upper=self.xtr_upper,
                 xtr_lower=self.xtr_lower,
@@ -950,7 +963,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         strengths = numbers.vortex_strengths
         jacobian = jacobian_of(lambda s: get_residuals(numbers, s), strengths)
         self._given_vortex_strengths = np.differentiate_root(
-            lambda s: get_residuals(self, s), strengths, jacobian
+            lambda s: get_residuals(self, s), strengths, jacobian=jacobian
         )
         try:
             results = self.run()
@@ -986,7 +999,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             return self._initial_vortex_strengths
         inputs = (self.airplane, self.op_point, self.n_crit, self.xtr_upper, self.xtr_lower)
         added_velocity = _get_numbers_of_field(self.added_velocity)
-        at_start = _get_numbers  # Of what the `section_model` gives
+        # Of what the `section_model` gives: as it is, with the derivatives by the sections' angles of attack that the steps
+        # of `LiftingLine` take (here it holds no tensors, see `run()`)
+        at_start = lambda aero: aero  # noqa: E731
         has_numbers = self.solve and not np.is_symbolic([self.areas, self.freestream_velocities])
         if self.opti_provided:  # Where the solver starts
             start = self.opti.initial()
@@ -1005,7 +1020,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             lifting_line = LiftingLine(
                 airplane=airplane,
                 op_point=op_point,
-                model_size="medium",
+                model_size=self.model_size,
                 n_crit=n_crit,
                 xtr_upper=xtr_upper,
                 xtr_lower=xtr_lower,
@@ -1019,7 +1034,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             lifting_line._section_model_gives_numbers = True
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")
-                lifting_line.wing_aerodynamics()
+                lifting_line._wing_aerodynamics()
             strengths = lifting_line.vortex_strengths
             # Not if an airfoil depends on unknowns, or on arrays that JAX traces, whose values are NaN
             if np.is_number(strengths) and np.all(np.isfinite(strengths)):
@@ -1121,14 +1136,14 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         V = V_induced + freestream_velocities
 
         # if self.airplane.fuselages:
-        #     V_induced_fuselage = self.calculate_fuselage_influences(
+        #     V_induced_fuselage = self._calculate_fuselage_influences(
         #         points=points
         #     )
         #     V = V + V_induced_fuselage
 
         return V
 
-    calculate_fuselage_influences = LiftingLine.calculate_fuselage_influences
+    _calculate_fuselage_influences = LiftingLine._calculate_fuselage_influences
 
     def calculate_streamlines(
         self,

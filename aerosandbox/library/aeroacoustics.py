@@ -960,8 +960,8 @@ def _airfoil_self_noise(
 
 def naca0012_boundary_layer_thicknesses(
     reynolds_number: ArrayLike,
-    alpha_deg: ArrayLike,
     *,
+    alpha_deg: ArrayLike,
     chord: ArrayLike,
     tripped: bool,
 ) -> dict[str, Vectorizable]:

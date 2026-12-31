@@ -141,13 +141,12 @@ def test_periodic_endpoints_need_periodic_data():
 
 
 def test_midpoint_deprecation_warning():
-    """The accepted (soon-to-be-deprecated) 'midpoint' alias should emit a
-    PendingDeprecationWarning and compute the trapezoidal result (regression
-    test: it used to raise the warning class as an exception)."""
+    """The old alias 'midpoint' warns with a `DeprecationWarning` that says what to write, and computes the
+    trapezoidal result (regression test: it used to raise the warning class as an exception)."""
     x = np.linspace(0, 10, 11)
     f = x**2
 
-    with pytest.warns(PendingDeprecationWarning):
+    with pytest.warns(DeprecationWarning, match='method="trapezoidal"'):
         result = integrate_discrete_intervals(f, x, method="midpoint")
 
     expected = integrate_discrete_intervals(f, x, method="trapezoidal")

@@ -6,6 +6,7 @@ from itertools import pairwise, product
 import numpy as onp
 
 from aerosandbox import ExplicitAnalysis
+from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
@@ -608,6 +609,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     What it leaves out:
 
+    - The maximum lift: the peak of its lift curve is not that of the airplane, and flaps barely raise it. For a twin
+      of about 2600 kg, it was 1.74 clean and 1.77 with 30 degrees of flap, where `high_lift_wing()` gives 1.23 and
+      1.99. For the stall speed, use `high_lift_wing()` and `Cl_max_airfoil()`.
     - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
       sections if it has twist, taper or partial-span control surfaces.
     - The shape of the load on a planform whose chords narrow and widen again along the span: the strips' loads stay
@@ -709,6 +713,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     >>> neutral_point = aero["x_np"]  # [m]
     """
 
+    # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
+    wing_aerodynamics = OldMember("_wing_aerodynamics")
+    fuselage_aerodynamics = OldMember("_fuselage_aerodynamics")
     _takes_batches_of_geometry = True
 
     # The geometry of the wings, if it is already known. Only set for the copies that compute the stability derivatives.
@@ -1109,7 +1116,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 *[x for _, arrays in wakes for x in arrays],
             )
         fuselage_aero_components = [
-            analysis.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
+            analysis._fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
             for fuse in self.airplane.fuselages
         ]
 
@@ -1452,7 +1459,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         return end_plate_factor, carried_over, ends_outside
 
-    def wing_aerodynamics(
+    def _wing_aerodynamics(
         self,
         wing: Wing,
         include_induced_drag: bool = True,
@@ -2487,7 +2494,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             component._count = count  # Where the components' spans are compared (`run`)
         return components
 
-    def fuselage_aerodynamics(
+    def _fuselage_aerodynamics(
         self, fuselage: Fuselage, include_induced_drag: bool = True
     ) -> AeroComponentResults:
         """

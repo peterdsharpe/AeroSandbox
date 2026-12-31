@@ -238,6 +238,7 @@ def get_characteristic_polynomials(
     op_point: OperatingPoint,
     mass_props: MassProperties,
     aero: dict[str, Vectorizable],
+    *,
     g: float = 9.81,
 ) -> dict[str, np.ndarray]:
     """

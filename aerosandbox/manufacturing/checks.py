@@ -788,7 +788,7 @@ def _sections_and_volumes(wings: list, out: list) -> None:
             out.append(Finding(name, "sizing model",
                                f"its faceted B-rep's volume is {1e9 * built:.1f} mm^3, where `wing.volume()` is "
                                f"{1e9 * given:.1f} mm^3", 1e9 * (built - given), "mm^3"))  # fmt: skip
-        spans = onp.asarray(wing.span(_sectional=True), dtype=float).ravel()
+        spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
         fractions = onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])
         sections = []
         for f in fractions:

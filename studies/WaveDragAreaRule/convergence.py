@@ -75,6 +75,6 @@ if __name__ == "__main__":
             for n_roll_angles in all_roll_angles + ((128, 256) if "Straight" in name else ()):
                 # As wave_drag_area() does, all numbers of terms at once
                 angles = -90 + (onp.arange(n_roll_angles) + 0.5) * 180 / n_roll_angles
-                A = surface.area_series(mach, angles, all_terms[-1])[0]
+                A = surface.area_series(mach, roll_angles_deg=angles, n_terms=all_terms[-1])[0]
                 drags = [wave_drag_area_from_series(A[:, :n]).mean() for n in all_terms]
                 print(f"  {n_roll_angles:4d}", "  ".join(f"{d:.4f}" for d in drags))

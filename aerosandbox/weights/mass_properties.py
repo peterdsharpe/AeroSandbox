@@ -77,7 +77,8 @@ class MassProperties(AeroSandboxObject):
         Parameters
         ----------
         mass : Vectorizable | None
-            Mass of the component [kg].
+            Mass of the component [kg]. Without it, 0: `MassProperties()` is nothing, as the start of a sum; with a
+            position or inertia but no mass, it warns.
         x_cg : Vectorizable
             X-location of the center of gravity of the component [m].
         y_cg : Vectorizable
@@ -103,6 +104,8 @@ class MassProperties(AeroSandboxObject):
             Respective component of the inertia tensor, as measured about the component's center
             of mass. 0 if this is symmetric about y.
         """
+        if mass is None and all(type(x) is float and x == 0 for x in (x_cg, y_cg, z_cg, Ixx, Iyy, Izz, Ixy, Iyz, Ixz)):
+            mass = 0  # Nothing at all, as in `sum(parts, start=asb.MassProperties())`: no mistake to warn of
         if mass is None:
             import warnings
 

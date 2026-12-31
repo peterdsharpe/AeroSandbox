@@ -155,6 +155,14 @@ airplane = asb.Airplane(wings=[wing])
 wing.xsecs[0].chord = 2  # Version 4: s_ref stays the area of the old wing. Version 5: it is the new one's
 ```
 
+**What follows from the inputs of an object is computed where it is used:** the area, mass and stiffnesses of a section of `aerosandbox.structures`, the default `xyz_ref` of an analysis, the beam of `AeroelasticAnalysis`, and the data of an `InterpolatedModel`. Version 4 computed them once, when you made the object, so a change of an input after that did not reach them. A `SkinSection` from a file of version 4 raises an error when it is used: make it again.
+
+```python
+spar = asb.structures.TubeSection(diameter=0.03, wall_thickness=1e-3, material=carbon)
+spar.diameter = 0.04
+spar.EI  # Version 4: of a diameter of 0.03. Version 5: of 0.04
+```
+
 **Copies share no parts.** `copy()` copied only the object itself, so a copied wing had the same cross-sections as the original. The objects that methods such as `translate()` and `subdivide_sections()` return shared airfoils, arrays, and options with the original. Now a change to a copy never changes the original. If your script relied on this, change the original itself. The variables of an `Opti` and the tensors of PyTorch stay the same in a copy, so it is part of the same problem. `deepcopy()` is now the same as `copy()`, with a `DeprecationWarning`.
 
 ```python
@@ -225,7 +233,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `'Sheet' object is not subscriptable` | `airplane.draw_three_view()` draws the dimensioned three-view on a sheet of paper (front, top and side views in mm or m, with a title block) and returns that `mfg.Sheet`. It drew a shaded 3D rendering and returned its axes. | `airplane.draw_three_view(style="3d")[1, 1]` for the 3D rendering's axes, or `sheet.fig` for the sheet's figure |
 | `An array of shape (3, 1) and one of shape (3,)` | NumPy combines each element with each other one. Version 4 went element by element. | `x * y`, without `np.reshape(x, (-1, 1))` |
 | `operands could not be broadcast together` | A matrix that is not square, and a vector with one element for each row. | `A * x[:, None]` |
-| `unsupported format string`, or `operands could not be broadcast together`, with a result of `get_failure_indices()` | Each index has a last axis more, one entry for each case: each point of the section where the stress can be largest, and each case of each load: one for a plain number or NumPy array (its magnitude), two (the load and its negative) for an unknown of an `Opti` or a PyTorch or JAX array. Each case is smooth, for constraints: `opti.subject_to(index <= 1)` holds them all. | `np.max(index, axis=-1)`, the worst case, for reports and plots |
+| `unsupported format string`, or `operands could not be broadcast together`, with a result of `get_failure_indices()` | Each index has a last axis more, one entry for each case: each point of the section where the stress can be largest, and each case of each load: one for a plain number or NumPy array (its magnitude), two (the load and its negative) for an unknown of an `Opti` or a PyTorch or JAX array, but one for both signs of a shear that a buckling index squares where the torque or shear it adds to is a plain zero. Each case is smooth, for constraints: `opti.subject_to(index <= 1)` holds them all. | `np.max(index, axis=-1)`, the worst case, for reports and plots |
 | `joins arrays, but got a single number` | `np.concatenate()` joins only lists and vectors, as in NumPy. | `np.concatenate([[start], x])` |
 | `np.diff(): give prepend, append and period by name` | Version 4 took `period` as the fourth argument, where NumPy takes `prepend`. | `np.diff(x, period=360)` |
 | `np.trapz(): the second argument is x` or `np.quad(): the fourth argument is args` | Version 4 took `modify_endpoints` and `full_output` there, where NumPy and SciPy take `x` and `args`. | `np.trapz(y, modify_endpoints=True)`, `np.quad(f, a, b, full_output=True)` |
@@ -237,6 +245,9 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | ``the argument `alpha` is now `alpha_deg` ``, and the same for other angles, attributes, keys, and functions | Names of angles in degrees end in `_deg`. | The name in the message; see [Angles in degrees](#angles-in-degrees) |
 | ``give `alpha_deg`, `beta_deg`, `p`, `q`, `r` by name`` | Angles in degrees are given by name only, and so are the arguments after them. | `asb.OperatingPoint(atmosphere, velocity, alpha_deg=5)` |
 | ``give `diameter_function`, `wall_thickness_function`, ... by name``, from `TubeSparBendingStructure` | Its options are given by name only. | `TubeSparBendingStructure(length, diameter_function=0.1, n_points=50)` |
+| ``give `allow_pickle` by name``, from `asb.load()` or `save()` | They take `allow_pickle` by name only, so that each call that can run the code of a file says so. | `asb.load(path, allow_pickle=True)` |
+| ``give `per_section` by name``, from `volume()`, `span()`, `area()` or `aerodynamic_center()` | The values by section are `per_section=True`, by name only. | `wing.volume(per_section=True)` |
+| ``AeroSandbox no longer calls `wing_aerodynamics` ``, and the same for `save_solution` and other methods, when a subclass is defined | The method is private since version 5, and the class calls it by the new name, which the message names. | `def _wing_aerodynamics(self, ...)` |
 | ``give `radial_resolution`, `n_crit`, `xtr_upper`, `xtr_lower`, `model_size` by name`` | The options of `BladeElementMomentum` are given by name only: `model_size` moved after `xtr_upper` and `xtr_lower`. | `asb.BladeElementMomentum(propeller, op_point, rpm, model_size="large")` |
 | ``give `model_size`, `include_wave_drag`, ... by name``, and the same for the other analyses and `run_with_stability_derivatives()` | The options of an analysis, all arguments after `xyz_ref` (in `AeroelasticAnalysis`, after `axis_x_over_c`), are given by name only: the same position meant another option in each. | `asb.AeroBuildup(airplane, op_point, model_size="small")`, `run_with_stability_derivatives(beta=False)` |
 | `KeyError: 'force_per_span' is now 'F_g_per_span'`, and the same for `'internal_force'`, `'internal_moment'`, `'root_force'` and `'root_moment'`, from `get_spanwise_loads()` | Vectors along the span are arrays of shape `(..., N, 3)`, with the strips before xyz. | `loads["F_g_per_span"][:, 2]` for `loads["force_per_span"][2]`, the z-components |
@@ -282,6 +293,8 @@ These arguments, methods and keys have other names:
 
 On the right is what works in both versions, except for `Opti`: its old names still work in version 5, with a `DeprecationWarning` (the keys of `sol.stats()` without one). The [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) has the complete list, also for code that uses CasADi directly.
 
+`airplane.export_OpenVSP_vspscript()` works as in version 4, but is experimental now, as are `Airplane.from_OpenVSP()` and `airplane.export_OpenVSP()`: a 5.x release may change them. The [API reference](https://peterdsharpe.github.io/AeroSandbox/reference/) marks the parts that are experimental.
+
 ## Angles in degrees
 
 Each angle in degrees has `_deg` in its name: arguments, attributes, keys of results, and methods and functions that return one. A name without a suffix is SI, so radians for an angle, such as `p`, `q`, and `r`, and the angles of the `Dynamics` classes (`gamma`, `phi`, `bank`). The stability derivatives, such as `CLa`, stay per radian. The functions of `aerosandbox.numpy` for degrees, such as `np.sind()`, keep their names.
@@ -294,7 +307,7 @@ import aerosandbox as asb
 asb.OperatingPoint(velocity=20, alpha=5)
 ```
 
-Arguments in degrees are given by name only, and so are the arguments after them: `asb.OperatingPoint(atmosphere, 20, 5)` is an error, `asb.OperatingPoint(atmosphere, 20, alpha_deg=5)` works. The exception is `xfoil.alpha(5)`, named for XFoil's own angle, which XFoil defines in degrees.
+Arguments in degrees are given by name only, and so are the arguments after them: `asb.OperatingPoint(atmosphere, 20, 5)` is an error, `asb.OperatingPoint(atmosphere, 20, alpha_deg=5)` works. The exceptions are `xfoil.alpha(5)`, named for XFoil's own angle, which XFoil defines in degrees, and `approach_angle_deg` of `library.field_lengths.field_length_analysis()`, which version 4 named so, and took by position.
 
 To update a script, run it and change the name in each error, or replace the names in this table. `.asb` files and pickles of version 4 load with the new names. Search also for old names in strings: `getattr(x, "alpha", None)` returns `None` and `hasattr(x, "alpha")` returns `False`, without an error.
 

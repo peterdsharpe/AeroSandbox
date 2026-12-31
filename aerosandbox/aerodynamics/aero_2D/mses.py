@@ -425,7 +425,7 @@ class MSES(ExplicitAnalysis):
                     .replace("at x,y", "x_ac")
                 )
 
-                run_output = AVL.parse_unformatted_data_output(raw_output)
+                run_output = AVL._parse_unformatted_data_output(raw_output)
 
                 # Merge runs_output and run_output
                 for k in run_output.keys():

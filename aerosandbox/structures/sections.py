@@ -28,6 +28,15 @@ def _signs(x: Vectorizable) -> tuple[Vectorizable, ...]:
     return x, -x
 
 
+def _is_zero(x: Vectorizable) -> bool:
+    """
+    Whether a load is a plain number or NumPy array that is zero everywhere. Then the cases that differ only in what it
+    multiplies are the same, and are given once: the points of a section at which its stress is largest, and in a
+    square, the two signs of a shear that adds to it. Otherwise, each would be the same row twice in an optimization.
+    """
+    return np.is_number(x) and not np.any(x)
+
+
 def _cases(f, *alternatives) -> list[Vectorizable]:
     """Give `f(*choice)` for each choice of one of the alternatives for each argument: the cases of a stress."""
     return [f(*choice) for choice in itertools.product(*alternatives)]
@@ -363,7 +372,12 @@ class _Section(AeroSandboxObject):
         that is, for each point of the section where the largest stress can be, and for each case of
         each load: one per load that is a plain number or a NumPy array (by its magnitude); two (the
         load and its negative) per load that can carry derivatives: an unknown of an `Opti`, or a
-        PyTorch or JAX array (a section must carry a moment that changes sign both ways). Each
+        PyTorch or JAX array (a section must carry a moment that changes sign both ways). No case
+        comes twice: a load that is a plain number or NumPy array that is zero everywhere, such as
+        the default 0, leaves out the cases that differ only in what it multiplies (the points of a
+        `SkinSection` that a moment bends, its skin and its webs that the torque twists), and in a
+        buckling index, which squares the shear, the second sign of a shear that adds to it. (An
+        array of torques with some zero elements keeps two equal cases there.) Each
         entry is smooth, so in an optimization, constrain all of them: `opti.subject_to(index <= 1)`.
         The index of the worst case, for reports, is `np.max(index, axis=-1)`; it has a kink where
         two cases are equal, such as where a moment that can carry derivatives changes sign, so it
@@ -695,7 +709,8 @@ class _CapsAndWebsSection(_Section):
                 + (web_shear / critical["shear"]) ** 2
             ),
             compression_strains,
-            stresses["web_shear"][:2],  # Torsion with each sign of the shear
+            # Torsion with each sign of the shear, which are the same where either is zero (`_is_zero`)
+            stresses["web_shear"][: 1 if _is_zero(torque) or _is_zero(shear) else 2],
         )
 
         def divide(cases, strength):
@@ -1025,14 +1040,14 @@ class SkinSection(_Section):
                     E * (M / p["EI"] * z + M_chordwise / p["EI_chordwise"] * x)
                 ),
                 _signs(bending_moment),
-                p["z_distances"],
+                p["z_distances"][: 1 if _is_zero(bending_moment) else 2],  # Without the moment, all points are the same
                 _signs(chordwise_bending_moment),
-                p["x_distances"],
+                p["x_distances"][: 1 if _is_zero(chordwise_bending_moment) else 2],
             ),
-            "shear": _cases(  # In the skin and in the webs
+            "shear": _cases(  # In the skin and in the webs, which are the same zero without torsion
                 lambda T, thickness: T / (2 * p["enclosed_area"]) / thickness,
                 _signs(torque),
-                (self.skin_thickness, self.web_thickness),
+                (self.skin_thickness, self.web_thickness)[: 1 if _is_zero(torque) else 2],
             ),
         }
 

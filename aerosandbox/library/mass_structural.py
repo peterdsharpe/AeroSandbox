@@ -23,6 +23,13 @@ material_densities = {  # [kg/m^3]
     "PETG": 1270,  # [7]
     "ABS": 1070,  # 1060 to 1080 [9]
     "nylon 12": 1010,  # [10]
+    # Metals, as their nominal densities in MIL-HDBK-5J [13], in lb/in^3: 0.100, 0.098, 0.101, 0.283, 0.286 and 0.160
+    "aluminum 2024": 2770,
+    "aluminum 6061": 2710,
+    "aluminum 7075": 2800,
+    "steel 4130": 7830,  # Chromoly steel, as for welded tubes
+    "stainless steel 304": 7920,
+    "titanium Ti-6Al-4V": 4430,
 }
 """
 Typical densities of materials [kg/m^3], for the `mass_properties()` of wings and fuselages.
@@ -56,6 +63,8 @@ Sources:
 [11] Juan Cruz's correlation for the covering in `mass_hpa_wing()`, 0.0308 kg/m^2 for both sides.
      The thickness is for a polyester film with 1390 kg/m^3.
 [12] The value that `mass_surface_balsa_monokote_cf()` uses. No data sheet was found for it.
+[13] Department of Defense, "Metallic Materials and Elements for Aerospace Vehicle Structures", MIL-HDBK-5J, 2003; the
+     tables of the properties of each alloy (2024, 6061, 7075, 4130, 301 to 304, Ti-6Al-4V).
 """
 
 
@@ -72,8 +81,11 @@ def mass_hpa_wing(
     # Should we include the mass of the spar? Useful if you want to do your own primary structure calculations.
 ):
     """
-    Find the mass of the wing structure of a human powered aircraft (HPA), following Juan Cruz's
-    correlations in http://journals.sfu.ca/ts/index.php/ts/article/viewFile/760/718
+    Find the mass of the wing structure of a human-powered airplane, by default at the ultimate load factor (1.75) and
+    thickness (12.8%) of Daedalus.
+
+    Juan Cruz's correlations for the wings of Daedalus, in http://journals.sfu.ca/ts/index.php/ts/article/viewFile/760/718.
+    For other kinds of airplanes, use the weight correlations of `library.weights`.
 
     Parameters
     ----------
@@ -88,7 +100,7 @@ def mass_hpa_wing(
     n_wing_sections
         Number of wing sections or panels (for disassembly?).
     ultimate_load_factor
-        Ultimate load factor [unitless].
+        Ultimate load factor [unitless]. The default, 1.75, is that of Daedalus.
     type
         Type of bracing: "cantilevered", "one-wire", "multi-wire".
     t_over_c
@@ -157,11 +169,14 @@ def mass_wing_spar(
     n_booms=1,
 ):
     r"""
-    Find the mass of the spar for a wing on a single- or multi-boom lightweight aircraft.
+    Find the mass of the spar of a solar or human-powered airplane, by default at Daedalus's ultimate load factor, 1.75.
 
-    Model originally designed for solar aircraft. Data was fit to the range
-    3 < wing_span < 120 [m] and 5 < supported_mass < 3000 [kg], but validity should extend
-    somewhat beyond that. Extremely accurate fits within this range; R^2 > 0.995 for all fits.
+    A fit to optimized tube spars of such airplanes, with one or more booms. For another kind of airplane, give its
+    `ultimate_load_factor` (1.5 times the limit load factor, such as 1.5 * 3.8 = 5.7 for a normal-category airplane of
+    FAR 23), or use the weight correlations of `library.weights`, which fit such airplanes. The data have spans of 3 to
+    120 m and 5 to 3000 kg of `mass_supported * ultimate_load_factor`, which `OptiSol.validity_report()` checks: a twin
+    of 2600 kg is outside of them already at the default load factor (4550 kg). Within this range, R^2 > 0.995 for all
+    fits.
 
     Source: `AeroSandbox/studies/MultiBoomSparMass_v2`
 
@@ -182,7 +197,7 @@ def mass_wing_spar(
     mass_supported
         Total mass of all fuselages + tails.
     ultimate_load_factor
-        Design load factor. Default taken from Daedalus design.
+        Ultimate load factor. The default, 1.75, is that of Daedalus, a human-powered airplane.
     n_booms
         Number of booms on the design. Can be 1, 2, or 3. Assumes optimal placement of the
         outer booms.
@@ -207,12 +222,12 @@ def mass_wing_spar(
     else:
         raise ValueError("Bad value of n_booms!")
 
+    mass_eff = mass_supported * ultimate_load_factor  # The data's mass, which the ultimate load lifts
     declare_domain(
         "mass_wing_spar",
-        {"span": (span, 3, 120), "mass_supported": (mass_supported, 5, 3000)},
+        {"span": (span, 3, 120), "mass_supported * ultimate_load_factor": (mass_eff, 5, 3000)},
         source="The data of its fit, `AeroSandbox/studies/MultiBoomSparMass_v2`",
     )
-    mass_eff = mass_supported * ultimate_load_factor
 
     spar_mass = c * (span / 40) ** span_exp * (mass_eff / 300) ** mass_exp
 

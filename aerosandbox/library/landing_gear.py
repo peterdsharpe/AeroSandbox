@@ -10,8 +10,10 @@ def tire_size(
     ] = "general_aviation",
 ) -> tuple[float, float]:
     """
-    Compute the required diameter and width of a tire for an airplane, from statistical
-    regression to historical data.
+    Compute the required diameter and width of a tire, by default for a general-aviation airplane.
+
+    A statistical regression to historical data of each `aircraft_type`: give yours, such as
+    "business_twin".
 
     Methodology and constants from Raymer: Aircraft Design: A Conceptual Approach, 5th Edition,
     Table 11.1, pg. 358.
