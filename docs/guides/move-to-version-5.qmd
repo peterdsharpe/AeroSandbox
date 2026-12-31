@@ -181,11 +181,8 @@ CL = aero["CL"][i]  # The stations of operating point i in version 5
 **`get_spanwise_loads()` has the batch first, too.** For a vector of operating points, in `VortexLatticeMethod` and `LiftingLine`, `loads["CL"]`, `loads["shear"]` and the others had one row per strip; now they have one row per operating point, `(..., N)`, and the vectors, by new keys, `(..., N, 3)` (see the errors below). A single operating point gives the same as before.
 
 ```python
-# Version 4: the strips of operating point i. Version 5: strip i of each point
-CL = loads["CL"][:, i]
-
-# The strips of operating point i in version 5
-CL = loads["CL"][i]
+CL = loads["CL"][:, i]  # Version 4: the strips of operating point i. Version 5: strip i of each point
+CL = loads["CL"][i]  # The strips of operating point i in version 5
 ```
 
 Ten changes are less common:
