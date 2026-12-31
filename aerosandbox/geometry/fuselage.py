@@ -189,7 +189,7 @@ class Fuselage(AeroSandboxObject):
     # Objects from old files don't have these
     frame = None
     parts = ()
-    symmetric = _Default(lambda self: False)  # Not given (None): as its parent part; see `Wing.symmetric`
+    symmetric = _Default(lambda self: False, compared_as_given=True)  # Not given (None): as its parent part; see `Wing.symmetric`
     loft = "straight"
     # A placed smooth fuselage is its straight pieces (see `subdivide_sections()`); this is the smooth fuselage as
     # placed, for what uses the curve itself, such as `volume()`. None for any other fuselage.

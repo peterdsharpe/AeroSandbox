@@ -851,10 +851,14 @@ class _Default:
 
     The object stores the input as given, None too, under its own name, so that only inputs are among its numbers (see
     `_to_tree()`), and an edit of the value that it follows shows. In a dataclass, the field's default is None.
+
+    `==` compares the value that is read, unless `compared_as_given`: then the input as given, as for a part's
+    `symmetric`, where None follows the parent part (which may be symmetric) and so differs from False.
     """
 
-    def __init__(self, default: Callable[[Any], Any]) -> None:
+    def __init__(self, default: Callable[[Any], Any], compared_as_given: bool = False) -> None:
         self.default = default
+        self.compared_as_given = compared_as_given
 
     def __set_name__(self, owner: type, name: str) -> None:
         self.name = name
@@ -1061,13 +1065,15 @@ class AeroSandboxObject(ABC):
                 # with non-broadcastable shapes; such attributes are not equal.
                 return False
 
+        def follows_a_value(obj, k: str) -> bool:
+            default = inspect.getattr_static(type(obj), k, None)
+            return type(default) is _Default and not default.compared_as_given
+
         def get_attributes(obj) -> dict[str, Any]:
             # The metadata is about the file that an object was saved to, not about the object. An input that was not
-            # given counts as the value that it follows.
+            # given counts as the value that it follows (see `_Default`).
             return {
-                k: getattr(obj, k)
-                if type(inspect.getattr_static(type(obj), k, None)) is _Default
-                else v
+                k: getattr(obj, k) if follows_a_value(obj, k) else v
                 for k, v in obj.__dict__.items()
                 if k != "_asb_metadata"
             }
@@ -1115,8 +1121,9 @@ class AeroSandboxObject(ABC):
             a function. If False (the default), raise an error. If True, save the
             object with the ``dill`` library instead. Loading such a file can run
             any code that its author put into it, so ``aerosandbox.load()`` also
-            needs ``allow_pickle=True`` to read it. It may not load in another
-            version of Python or AeroSandbox.
+            needs ``allow_pickle=True`` to read it. In another version of Python or
+            AeroSandbox, it may not load, or load wrongly without an error (as an
+            object whose internal attributes that version names otherwise).
 
         Returns
         -------

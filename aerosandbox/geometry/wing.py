@@ -247,7 +247,7 @@ class Wing(AeroSandboxObject):
     parts = ()
     # Not given (None): as its parent part, which a placement reads (see `parts._place()`); read here, at the root of an
     # airplane: False
-    symmetric = _Default(lambda self: False)
+    symmetric = _Default(lambda self: False, compared_as_given=True)
     loft = "straight"
     # A placed smooth wing is its straight pieces (see `subdivide_sections()`); this is the smooth wing as placed, for
     # what uses the curve itself, such as `area()`. None for any other wing.
@@ -391,7 +391,10 @@ class Wing(AeroSandboxObject):
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
-        symmetry_description = "symmetric" if self.symmetric else "asymmetric"
+        given = vars(self).get("symmetric")  # As stored: None follows the parent part
+        symmetry_description = (
+            "symmetry of its parent" if given is None else "symmetric" if given else "asymmetric"
+        )
         return f"Wing '{self.name}' ({len(self.xsecs)} {'xsec' if n_xsecs == 1 else 'xsecs'}, {symmetry_description})"
 
     def translate(self, xyz: np.ndarray | Sequence[float]) -> "Wing":
@@ -470,15 +473,23 @@ class Wing(AeroSandboxObject):
                 )
             return x * np.ones(n)
 
-        shape = tuple(np.shape(xyz_displacements))
+        try:
+            # An array, also of a list of tensors or of unknowns; a tensor as one that meets NumPy's arrays below
+            xyz_displacements = np.asarray(xyz_displacements)
+            shape = tuple(np.shape(xyz_displacements))
+        except ValueError:  # NumPy's, for rows of different lengths, as AeroSandbox 4's `[0, 0, heave]`
+            shape = None
         if shape not in ((3,), (n, 3)):
             raise ValueError(
                 f"`xyz_displacements` must have the shape ({n}, 3), one [x, y, z] for each of the wing's {n} "
-                f"cross-sections, or (3,), but it has the shape {shape}. For a batch of shapes, run a function of one "
-                f"wing with `torch.vmap()` or `jax.vmap()`."
+                f"cross-sections, or (3,), but it has "
+                + ("rows of different lengths" if shape is None else f"the shape {shape}")
+                + ". (The `displacements` of AeroSandbox 4 had the components first: stack them as "
+                "`np.stack([dx, dy, dz], axis=-1)`.) For a batch of shapes, run a function of one wing with "
+                "`torch.vmap()` or `jax.vmap()`."
             )
         displacements = xyz_displacements + np.zeros((n, 3))
-        twist_deg = at_xsecs(twist_deg, "twist_deg")
+        twist_deg = at_xsecs(np.asarray(twist_deg), "twist_deg")
 
         ### Find the vectors from the axis to the leading edge, before and after
         # The direction of each chord line follows from the twist and from the dihedral of the axis.

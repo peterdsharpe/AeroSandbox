@@ -1534,7 +1534,7 @@ def test_files_hold_only_declared_internal_attributes(tmp_path):
         asb.load(file, verbose=False)
     wing = asb.Wing()
     wing._mine = 1
-    with pytest.raises(TypeError, match="`Wing._mine` is an attribute with an underscore that `Wing` does not declare"):
+    with pytest.raises(TypeError, match=r"`Wing._mine` has an underscore.*name the attribute without the underscore"):
         wing.save(file, verbose=False)
 
 

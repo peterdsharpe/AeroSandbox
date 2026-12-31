@@ -932,6 +932,8 @@ def test_deform():
         wing.deform(xyz_displacements=np.stack([displacements, displacements]))  # A batch: one wing at a time
     with pytest.raises(ValueError, match=r"the shape \(6, 3\)"):
         wing.deform(xyz_displacements=displacements.T)  # The components first, as in AeroSandbox 4
+    with pytest.raises(ValueError, match=r"rows of different lengths.*np.stack"):
+        wing.deform(xyz_displacements=[0, 0, heave])  # AeroSandbox 4's layout under the new name
     # The calls of AeroSandbox 4 raise errors that name the argument, also with 3 cross-sections, where the shapes agree
     three = wing.copy()
     three.xsecs = three.xsecs[:3]
@@ -939,6 +941,29 @@ def test_deform():
         three.deform([[0, 0, 0], [0, 0, 0], [0, 0.1, 0.2]])
     with pytest.raises(TypeError, match="displacements"):
         three.deform(displacements=[0, 0, 1])
+
+
+def test_deform_by_tensors():
+    """Tensors of PyTorch, in single precision and with derivatives, deform a wing as NumPy's arrays do."""
+    torch = pytest.importorskip("torch")
+    wing = Wing(
+        symmetric=True,
+        xsecs=[WingXSec(xyz_le=[0.1 * y, y, 0], chord=1, airfoil=Airfoil("naca0012")) for y in range(4)],
+    )
+    y = np.linspace(0, 1, 4)
+    numbers = np.stack([0 * y, 0 * y, 0.1 * y**2], axis=-1)
+    expected = wing.deform(xyz_displacements=numbers, twist_deg=-y)
+    displacements = torch.tensor(numbers, dtype=torch.float32, requires_grad=True)
+    twist = torch.tensor(-y, dtype=torch.float32, requires_grad=True)
+    deformed = wing.deform(xyz_displacements=displacements, twist_deg=twist)
+    for a, b in zip(deformed.xsecs, expected.xsecs):
+        assert a.xyz_le.dtype == torch.float32
+        assert np.get_value(a.xyz_le) == pytest.approx(b.xyz_le, abs=1e-6)
+        assert np.get_value(a.twist_deg) == pytest.approx(b.twist_deg, abs=1e-6)
+    # The derivatives reach the tip: its leading edge rises with the heave there, and with the twist (nose up)
+    tip = torch.as_tensor(deformed.xsecs[-1].xyz_le)
+    tip_z, twist_z = torch.autograd.grad(tip[2], (displacements, twist))
+    assert tip_z[-1, 2] == pytest.approx(1, abs=0.05) and twist_z[-1] > 0
 
 
 def test_deflected_shape():
