@@ -259,6 +259,8 @@ if __name__ == "__main__":  # Needed, since each process imports this file
 
 Save this as a file and run it with `python many_designs.py`. In a notebook, the other processes often cannot find your function. The function must return numbers: a solution cannot be sent from one process to another. If a solve can fail, put it in `try:`, and return `np.nan` after `except RuntimeError:`. Otherwise, one failure stops the script, and you lose all results.
 
+A product of unknowns with a large matrix of numbers, as in a neural network or NeuralFoil called directly, is computed by NumPy's matrix routines, which can start one thread per core. The results are the same, but threads that wait still take processor time. With several processes, set `OPENBLAS_NUM_THREADS=1` (or `OMP_NUM_THREADS=1` for MKL) in the shell before Python starts, so that they don't compete for the cores.
+
 ## A faster linear solver for large problems {#smf-solver}
 
 In each iteration, IPOPT solves a large system of linear equations. By default `Opti` uses [smf-solver](https://github.com/danlil240/smf-solver) for this, even for small problems. AeroSandbox requires the package on Linux (x86-64 and ARM64), Windows (x86-64) and Macs (Intel and Apple silicon). There, if no wheel fits your [version of glibc or macOS](../get-started/01-installation.qmd#no-matching-distribution), pip stops at installation. On other systems and processors, pip leaves it out.
