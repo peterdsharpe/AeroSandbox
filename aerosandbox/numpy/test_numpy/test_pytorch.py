@@ -63,6 +63,12 @@ torch = pytest.importorskip("torch")
 
 CASES = {}
 NOT_YET = {"black_box"}  # Its derivatives come from CasADi
+# No CUDA graph can be captured with these
+NOT_IN_A_GRAPH = {
+    "Airfoil.to_kulfan_airfoil",  # A fit, by a pseudoinverse
+    "AirfoilInviscid", "TransverseGustPitchControl", "TubeSparBendingStructure",  # Each solves an `Opti`
+    "simulate", "solve_ivp",  # Their numbers of steps depend on values
+}  # fmt: skip
 
 
 def case(x0: list[float], name: str | None = None):
@@ -967,7 +973,7 @@ def get_arrays(result) -> list:
     ],
 )
 @pytest.mark.filterwarnings("ignore")
-def test_tensors(name):
+def test_tensors(name, as_captured):
     function, x0 = CASES[name]
     x0 = onp.array(x0, dtype=float)
 
@@ -1002,6 +1008,26 @@ def test_tensors(name):
         assert gradient == pytest.approx(
             slopes[i], abs=tolerance + 1e-9 * min(scale, 1)
         )
+
+    ### The same values and derivatives where nobody can read a value, as while a CUDA graph is captured
+    weights = torch.tensor(onp.where(onp.isfinite(expected), 1 / (onp.abs(expected) + 1e-3 * scale), 0))
+
+    def get_results_and_gradient(x):
+        x = x.detach().clone().requires_grad_()
+        arrays = [torch.as_tensor(array).reshape(-1) for array in get_arrays(function(list(x)))]
+        results = torch.cat(arrays)
+        total = (torch.nan_to_num(results, 0, 0, 0) * weights).sum()
+        return results.detach(), torch.autograd.grad(total, x)[0] * torch.tensor(sizes)
+
+    in_graph = np.hold_at(get_results_and_gradient, x0)
+    if name in NOT_IN_A_GRAPH:
+        with pytest.raises((NotImplementedError, RuntimeError, TypeError)):
+            as_captured(in_graph, x)
+        return
+    results, gradient = as_captured(in_graph, x)
+    assert results.numpy() == pytest.approx(expected, rel=1e-8, abs=1e-9 * scale, nan_ok=True)
+    expected_gradient = get_results_and_gradient(x)[1].numpy()
+    assert gradient.numpy() == pytest.approx(expected_gradient, rel=1e-7, abs=1e-8 * onp.max(onp.abs(expected_gradient)))
 
 
 def make_fuselage(nose_radius, tail_radius) -> asb.Fuselage:
@@ -1139,6 +1165,7 @@ def test_aerobuildup_gradients_at_a_step_in_chord(case):
         "blade_element_momentum",
         "motor_propeller_battery",
         "Trim",
+        "flight_dynamics_modes",
         "mission",
         "airplane_response_to_gust",
     ],
@@ -1149,8 +1176,9 @@ def test_single_precision(name):
     results = []
     for dtype in (torch.float32, torch.float64):
         x = torch.tensor(x0, dtype=dtype, requires_grad=True)
-        arrays = [torch.as_tensor(array) for array in get_arrays(function(list(x)))]
-        assert all(array.dtype == dtype for array in arrays)
+        arrays = get_arrays(function(list(x)))
+        assert all(array.dtype == dtype for array in arrays if isinstance(array, torch.Tensor))
+        arrays = [torch.as_tensor(array) for array in arrays]
         # The sizes of the results differ by orders of magnitude
         total = torch.stack(
             [(torch.abs(array) + 1e-3).log().sum() for array in arrays]
@@ -1158,6 +1186,70 @@ def test_single_precision(name):
         (gradient,) = torch.autograd.grad(total, x)
         results.append(onp.array([total.item(), *(gradient.numpy() * x0)]))
     assert results[0] == pytest.approx(results[1], rel=1e-3, abs=1e-3)
+
+
+def test_second_derivatives_of_solve_and_products(as_captured):
+    """
+    PyTorch gave wrong derivatives of the derivatives in forward mode: until 2.14 of `torch.linalg.solve()`, as in the
+    gradient of a stability derivative (https://github.com/pytorch/pytorch/issues/192540), and in 2.16 still of
+    `torch.cumprod()` where a factor is zero (https://github.com/pytorch/pytorch/issues/196701).
+    """
+
+    def compute(x):
+        a, b = np.stack([np.stack([2 + x[0], x[1] ** 2]), np.stack([x[2] * x[0], 3 - x[1]])]), np.stack([x[2], x[0] * x[1]])
+        factors = np.stack([x[0], x[1] - 0.7, x[2], x[0] * x[2], x[1]])  # The second one is zero
+        products = [np.prod(factors), np.prod(factors[None], axis=(0, 1)), *np.cumprod(factors)]
+        return np.stack([*np.linalg.solve(a, b), *np.linalg.solve(a, b[:, None])[:, 0], *products])
+
+    def compute_by_hand(x):
+        a, b, c, d = 2 + x[0], x[1] ** 2, x[2] * x[0], 3 - x[1]
+        e, f, det = x[2], x[0] * x[1], a * d - b * c
+        solution = [(d * e - b * f) / det, (a * f - c * e) / det]
+        products = [x[0]]
+        for factor in (x[1] - 0.7, x[2], x[0] * x[2], x[1]):
+            products.append(products[-1] * factor)
+        return torch.stack([*solution, *solution, products[-1], products[-1], *products])
+
+    x = torch.tensor([0.4, 0.7, 1.3], dtype=torch.float64)
+    forward, reverse = torch.func.jacfwd, torch.func.jacrev
+    expected = reverse(reverse(compute_by_hand))(x).numpy()
+    for outer, inner in [(forward, forward), (reverse, forward), (forward, reverse), (reverse, reverse)]:
+        second = outer(inner(compute))
+        assert second(x).numpy() == pytest.approx(expected, rel=1e-9, abs=1e-12)
+        assert as_captured(second, x).numpy() == pytest.approx(expected, rel=1e-9, abs=1e-12)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AeroBuildup, geometry",
+        "VortexLatticeMethod, geometry",
+        "LiftingLine, geometry",
+        "blade_element_momentum",
+        "Trim",
+    ],
+)
+def test_cuda_graphs(name):
+    """A replay of a captured graph gives the results and the gradient of a call at the same inputs."""
+    function, x0 = CASES[name]
+
+    def get_results_and_gradient(x):
+        x = x.detach().clone().requires_grad_()
+        results = torch.cat([array.reshape(-1) for array in get_arrays(function(list(x)))])
+        return results.detach(), torch.autograd.grad(results.square().sum().sqrt(), x)[0]
+
+    in_graph = np.hold_at(get_results_and_gradient, onp.array(x0, dtype=float))
+    x = torch.tensor(x0, dtype=torch.float32, device="cuda")
+    in_graph(x)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = in_graph(x)
+    x *= 1.002
+    graph.replay()
+    for output, expected in zip(outputs, get_results_and_gradient(x)):
+        scale = expected.abs().max().item()
+        assert output.cpu().numpy() == pytest.approx(expected.cpu().numpy(), rel=1e-3, abs=1e-4 * scale)
 
 
 @pytest.mark.parametrize("i", range(4))

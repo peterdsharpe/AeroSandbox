@@ -1,5 +1,7 @@
 from aerosandbox.common import (
+    _is_captured,
     _Results,
+    _solve_at_reference,
     _solve_later,
     ImplicitAnalysis,
     are_known_to_be_equal,
@@ -11,6 +13,7 @@ from aerosandbox.numpy.typing import Scalar, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 
 
@@ -484,8 +487,9 @@ class BladeElementMomentum(ImplicitAnalysis):
                 return get_flow(phi)["cross_product"]
 
             library = find_in(self, np.library_of)
+            is_captured = library == "torch" and _is_captured(self)  # In a CUDA graph
             # Traced by `jax.jit()` or `jax.vmap()`
-            is_traced = library == "jax" and is_symbolic
+            is_traced = is_captured or library == "jax" and is_symbolic
             if library is None:
                 phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist))
             else:
@@ -493,7 +497,10 @@ class BladeElementMomentum(ImplicitAnalysis):
                 def solve(numbers):
                     return (_from_batch_first(numbers.run()["phi_deg"], n_stations),)
 
-                if is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
+                if is_captured:
+                    (start,) = _solve_at_reference(self, solve, "BladeElementMomentum")
+                    root = _find_root_near(get_residual, start, None, tolerance=1e-3)
+                elif is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
                     (root,) = _solve_later(self, solve, ((n_stations, n_points),))
                 else:
                     (root,) = solve(get_numbers(self))

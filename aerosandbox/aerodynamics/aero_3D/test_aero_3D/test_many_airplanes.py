@@ -106,16 +106,25 @@ def test_torch_vmap_against_a_loop(name, precision):
     assert batch.numpy() == pytest.approx(expected, rel=tolerance, abs=tolerance)
 
 
-def test_torch_gradients_of_many_airplanes():
+@pytest.mark.parametrize("has_tail", [False, True])
+def test_torch_gradients_of_many_airplanes(has_tail):
+    """
+    The wing and a tail that is symmetric, too, could be two parts of one wing. They are not, in any case of the batch. With
+    the terms for it, which have no weight, the gradients were NaN.
+    """
     torch = pytest.importorskip("torch")
 
     def get_drag(p):
-        return asb.AeroBuildup(make_airplane(p), get_op_point(p)).run()["CD"]
+        airplane = make_airplane(p)
+        if has_tail:
+            xsecs = [asb.WingXSec([p[3], y, 0], 0.15, airfoil=FOIL) for y in (0, 0.3)]
+            airplane.wings = [airplane.wings[0], asb.Wing(name="Tail", symmetric=True, xsecs=xsecs)]
+        return asb.AeroBuildup(airplane, get_op_point(p)).run()["CD"]
 
     gradients = torch.vmap(torch.func.grad(get_drag))(torch.tensor(P))
     step = 1e-6
     for p, gradient in zip(P, gradients):
-        for i in (0, 5):
+        for i in (0, 3, 5):
             change = step * onp.eye(len(p))[i]
             slope = (get_drag(p + change) - get_drag(p - change)) / (2 * step)
             assert float(gradient[i]) == pytest.approx(slope, rel=1e-5, abs=1e-8)

@@ -6,6 +6,7 @@ This module provides numerical differentiation and integration functions.
 from typing import Callable, Literal
 
 from aerosandbox.numpy._dispatch import (
+    convert_like,
     gradient_of,
     library_of,
     numpy as _onp,
@@ -201,6 +202,47 @@ def trapz(
     return integral
 
 
+def _find_root_near(
+    get_residual: Callable, start: _onp.ndarray, inverse: Array | None, tolerance: float, n_steps: int = 8
+) -> Array:
+    """
+    Return a root of `get_residual` near `start`, for arrays without values, as while a CUDA graph is captured, so that
+    nothing can depend on how fast this converges: always `n_steps` steps of Broyden's method, which run the residual once
+    each. `inverse` is the inverse of its Jacobian at the start, `(..., n, n)`, or None if each element of the residual
+    depends on the same element of the root only (then this is the secant method). Where the next step would still be longer
+    than `tolerance`, the root is NaN. It has no derivatives, see `differentiate_root()`.
+    """
+    x = start
+    residual = get_residual(x)
+    by_element = inverse is None
+    if inverse is None:
+        inverse = 1 / gradient_of(lambda x: _onp.sum(get_residual(x)), x, like=residual)
+    x, inverse, residual = convert_like(x, residual), stop_derivatives(inverse), stop_derivatives(residual)
+
+    def times(residual):
+        return inverse * residual if by_element else (inverse @ residual[..., None])[..., 0]
+
+    for _ in range(n_steps):
+        step = -times(residual)
+        x = x + step
+        new_residual = stop_derivatives(get_residual(x))
+        # No update from a step so short that rounding decides it
+        if by_element:
+            change = new_residual - residual
+            is_long = (_onp.abs(step) > tolerance) & (change != 0)
+            inverse = _onp.where(is_long, step / _onp.where(is_long, change, 1), inverse)
+        else:
+            change = times(new_residual - residual)
+            size = _onp.sum(step * change, axis=-1)[..., None, None]
+            is_long = (_onp.max(_onp.abs(step), axis=-1)[..., None, None] > tolerance) & (size != 0)
+            update = (step - change)[..., None] * (step[..., None, :] @ inverse)
+            inverse = inverse + _onp.where(is_long, update / _onp.where(is_long, size, 1), 0)
+        residual = new_residual
+    size = _onp.abs(times(residual))
+    size = size if by_element else _onp.max(size, axis=-1)[..., None]
+    return _onp.where(size <= tolerance, x, _onp.nan)
+
+
 def differentiate_root(
     get_residual: Callable, root: _onp.ndarray, jacobian: _onp.ndarray | None = None
 ) -> Array:
@@ -235,7 +277,7 @@ def differentiate_root(
         slopes = gradient_of(lambda x: _onp.sum(get_residual(x)), root, like=residual)
         inverse = 1 / stop_derivatives(slopes)
     else:
-        inverse = _onp.linalg.inv(jacobian)
+        inverse = _onp.linalg.inv(stop_derivatives(jacobian))
     for _ in range(_unsolved.n_newton_steps() if library == "unsolved" else 2):
         residual = get_residual(root)
         change = residual - stop_derivatives(residual)

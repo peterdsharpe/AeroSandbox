@@ -228,7 +228,8 @@ def _is_zero_here(weight: ArrayLike) -> bool:
     also where the optimizer then takes the weight above 0 (the model without them, smooth); the same airplane with
     numbers has them. The choice is held (`np._dispatch.hold()`): made at the initial guess as it is when the model is
     built, and the `Opti` warns before a solve if the initial guess or a parameter changed since, so that the choice
-    would differ (build the problem again then), and after a solve if it differs at the solution.
+    would differ (build the problem again then), and after a solve if it differs at the solution. In a batch of `vmap()`,
+    it is 0 if it is in all cases: with the terms of a wing of all that no case has, the gradients were NaN.
     Without values, only what is known (a bare symbol of CasADi), or what `np.hold_at()` decides at its reference; under
     `jax.jit()` without one, `hold()` raises an error (`AeroBuildup.run()`'s `np._dispatch.decides_by_values()`).
     """

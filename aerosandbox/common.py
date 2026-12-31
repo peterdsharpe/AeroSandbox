@@ -8,7 +8,7 @@ these objects.
 
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
-from aerosandbox.numpy._dispatch import call_later
+from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold
 from aerosandbox.optimization.opti import Opti, OptiSol, get_opti
 from abc import abstractmethod, ABC
 import contextvars
@@ -182,6 +182,27 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
             return tuple(np.full(shape, np.nan) for shape in shapes)
 
     return call_later(solve_with_numbers, shapes, arrays)
+
+
+def _is_captured(x) -> bool:
+    """Whether a data structure has tensors of PyTorch with which a CUDA graph is captured: nobody can read their values."""
+    return bool(find_in(x, lambda i: np.library_of(i) == "torch" and _has_no_values("torch", i) or None))
+
+
+def _solve_at_reference(x, solve: Callable, name: str):
+    """
+    Return `solve(get_numbers(x))` at the reference of `np.hold_at()`, for an analysis `x` (called `name`) that a CUDA graph
+    is captured with: where a solver with a fixed number of steps starts (see `np.calculus._find_root_near()`).
+    """
+    arrays = []
+    _map_arrays(lambda a: arrays.append(a) or a, x, ("torch",))
+
+    def solve_with_numbers(*values):
+        values = (np.asarray(v, float)[()] for v in values)
+        return solve(get_numbers(_map_arrays(lambda _: next(values), x, ("torch",))))
+
+    with decides_by_values(name):
+        return hold(solve_with_numbers, *arrays, message="where its solver starts")
 
 
 def find_in(x, f: Callable):

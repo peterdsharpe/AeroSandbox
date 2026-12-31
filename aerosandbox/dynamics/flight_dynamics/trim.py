@@ -6,7 +6,16 @@ import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
-from aerosandbox.common import ImplicitAnalysis, _unflatten, find_in, get_numbers
+from aerosandbox.common import (
+    ImplicitAnalysis,
+    _is_captured,
+    _solve_at_reference,
+    _unflatten,
+    find_in,
+    get_numbers,
+)
+from aerosandbox.numpy._dispatch import jacobian_of
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Array, Vectorizable
@@ -334,41 +343,49 @@ class Trim(ImplicitAnalysis):
         x = _onp.zeros((n, len(unknowns)))
         if library in ("torch", "jax"):
             # Solve with numbers, and then differentiate the equations
-            *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g = (
-                get_numbers(inputs)
-            )
-            trim = Trim(
-                *inputs,
-                mass_props,
-                self.controls,
-                bank_angle_deg=bank_angle_deg,
-                flight_path_angle_deg=given_angle_deg,
-                thrust=thrust,
-                analysis=analysis,
-                g=g,
-            )
-            solution = {
-                "alpha_deg": trim.op_point.alpha_deg,
-                "beta_deg": trim.op_point.beta_deg,
-                "flight_path_angle_deg": trim.flight_path_angle_deg,
-                **trim.deflections_deg,
-            }
-            x = _onp.stack(
-                [_onp.broadcast_to(solution[i], shape).reshape(n) for i in unknowns], 1
-            )
-            jacobian = None
-            if is_exact:
-                jacobian = get_exact_jacobian(
-                    functools.partial(trim._get_errors_at, *inputs), x
+            def solve(numbers):
+                *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g = numbers
+                trim = Trim(
+                    *inputs,
+                    mass_props,
+                    self.controls,
+                    bank_angle_deg=bank_angle_deg,
+                    flight_path_angle_deg=given_angle_deg,
+                    thrust=thrust,
+                    analysis=analysis,
+                    g=g,
                 )
-            if jacobian is None:
-                step = 0.01  # [deg]
-                differences = [
-                    trim._get_errors_at(*inputs, x + step * direction)
-                    - trim._get_errors_at(*inputs, x - step * direction)
-                    for direction in _onp.eye(len(unknowns))
-                ]
-                jacobian = _onp.stack(differences, axis=2) / (2 * step)
+                solution = {
+                    "alpha_deg": trim.op_point.alpha_deg,
+                    "beta_deg": trim.op_point.beta_deg,
+                    "flight_path_angle_deg": trim.flight_path_angle_deg,
+                    **trim.deflections_deg,
+                }
+                x = _onp.stack(
+                    [_onp.broadcast_to(solution[i], shape).reshape(n) for i in unknowns], 1
+                )
+                jacobian = None
+                if is_exact:
+                    jacobian = get_exact_jacobian(
+                        functools.partial(trim._get_errors_at, *inputs), x
+                    )
+                if jacobian is None:
+                    step = 0.01  # [deg]
+                    differences = [
+                        trim._get_errors_at(*inputs, x + step * direction)
+                        - trim._get_errors_at(*inputs, x - step * direction)
+                        for direction in _onp.eye(len(unknowns))
+                    ]
+                    jacobian = _onp.stack(differences, axis=2) / (2 * step)
+                return x, jacobian
+
+            if _is_captured(inputs):  # In a CUDA graph: from the trim at the reference, in a fixed number of steps
+                start, jacobian = _solve_at_reference(inputs, solve, "Trim")
+                x = _find_root_near(get_errors, start, _onp.linalg.inv(jacobian), tolerance=1e-3)  # [deg]
+                # One change of each unknown for all points, which do not depend on one another
+                jacobian = jacobian_of(lambda change: get_errors(x + change), _onp.zeros(len(unknowns)), like=x)
+            else:
+                x, jacobian = solve(get_numbers(inputs))
             get_errors(np.differentiate_root(get_errors, x, jacobian))
             return
 

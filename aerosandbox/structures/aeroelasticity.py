@@ -5,6 +5,7 @@ from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import jacobian_of
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _components,
     _get_single_operating_point,
@@ -15,9 +16,12 @@ from aerosandbox.common import (
     ImplicitAnalysis,
     _Default,
     _runs_on_batches,
+    _is_captured,
+    _solve_at_reference,
     _solve_later,
     find_in,
     get_numbers,
+    map_tensors,
     _Results,
 )
 from aerosandbox.geometry import Airplane, Wing
@@ -819,6 +823,16 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 # In `jax.jit()`: NaN without a solution
                 n = beam.n * len(beam.flexibilities)
                 root, jacobian = _solve_later(self, solve, ((n,), (n, n)))
+            elif _is_captured(self):  # In a CUDA graph
+                held = map_tensors(np.stop_derivatives, self)  # The derivatives follow from the equations, below
+                held_beam = held._make_beam()
+
+                def get_residuals(rotations):
+                    return held._compute_residuals(held_beam, rotations)
+
+                start, jacobian = _solve_at_reference(self, solve, "The aeroelastic analysis")
+                root = _find_root_near(get_residuals, start, np.linalg.inv(jacobian), tolerance=1e-5)  # [rad]
+                jacobian = jacobian_of(get_residuals, root)
             else:
                 root, jacobian = solve(get_numbers(self))
             rotations = np.differentiate_root(
