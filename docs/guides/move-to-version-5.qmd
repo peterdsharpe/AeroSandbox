@@ -195,13 +195,14 @@ CL = aero["CL"][:, i]
 CL = aero["CL"][i]
 ```
 
-Five changes are less common:
+Six changes are less common:
 
 - **`isinstance(x, casadi.MX)` is false for variables.** They were matrices of CasADi. Code that picks out what has a variable in it this way, as in `[r == 0 for r in residuals if isinstance(r, cas.MX)]`, now finds nothing. Write `np.is_symbolic(r)` (in version 4, `np.is_casadi_type(r)`). CasADi's own functions, such as `casadi.vertcat(x, y)`, still take variables.
 - **The order of `opti.x` and `opti.g`,** the lists of all variables and constraints. For a matrix, they now go row by row, and not column by column. Use `sol(A)` instead of positions in `opti.x`.
 - **The dual variable of `opti.bounded(low, x, high)`** is one number for each element of `x`, positive at the upper limit and negative at the lower one. It was two numbers.
 - **`asb.NonlinearLiftingLine(..., opti=opti).run()`** adds its equations to your problem. In version 4, it solved the problem.
 - **`airplane.draw_three_view()` draws the dimensioned three-view,** a sheet of paper with the front, top and side views in mm (in m for an airplane over 2 m) and a title block (`mfg.ThreeView`), and returns that sheet. For the shaded 3D rendering of version 4, write `style="3d"` (or `"wireframe"`).
+- **Rotation matrices of a batch have the batch first,** of shape `(..., 3, 3)`: `np.rotation_matrix_3D()`, `np.rotation_matrix_2D()` and `np.rotation_matrix_from_euler_angles()` gave `(3, 3, N)` for N angles. Write `R[i]` for `R[:, :, i]`, and `R @ v[..., None]` turns each vector. A batch of axes has the shape `(..., 3)`: for `(3, N)`, write `np.moveaxis(axis, 0, -1)`.
 
 ## Errors, and what to write {#sec-v5-errors}
 

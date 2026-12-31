@@ -389,11 +389,9 @@ def test_quaternion_from_euler_angles_and_rotation_matrices():
         assert onp.array([dyn.phi, dyn.theta, dyn.psi]) == pytest.approx(
             onp.array([phi, theta, psi])
         )
-        assert get_body_axes_in_earth_axes(dyn) == pytest.approx(
-            onp.moveaxis(matrices, -1, 0)
-        )
+        assert get_body_axes_in_earth_axes(dyn) == pytest.approx(matrices)
 
-    for shape in [(3, 3, 2, 2), (3,)]:  # Only (3, 3) or (3, 3, N)
+    for shape in [(3, 3, 2, 2), (3,), (3, 3, 50)]:  # Only (3, 3) or (N, 3, 3), not the points last
         with pytest.raises(ValueError, match="shape"):
             asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(onp.ones(shape))
 

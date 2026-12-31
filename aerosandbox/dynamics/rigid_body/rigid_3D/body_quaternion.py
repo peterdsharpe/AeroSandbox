@@ -173,7 +173,7 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
         Parameters
         ----------
         rotation_matrix : onp.ndarray
-            The rotation matrix, of shape (3, 3), or (3, 3, N) for N points of a trajectory.
+            The rotation matrix, of shape (3, 3), or (N, 3, 3) for N points of a trajectory.
         mass_props : MassProperties | None
             The mass properties, in geometry axes.
         **state : Any
@@ -197,10 +197,17 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
                 "quaternion itself."
             )
         rot = onp.asarray(rotation_matrix, dtype=float)
-        if rot.ndim not in (2, 3) or rot.shape[:2] != (3, 3):
+        if rot.ndim not in (2, 3) or rot.shape[-2:] != (3, 3):
             raise ValueError(
-                f"`rotation_matrix` must have the shape (3, 3) or (3, 3, N), not {rot.shape}."
+                f"`rotation_matrix` must have the shape (3, 3), or (N, 3, 3) for N points of a trajectory, not "
+                f"{rot.shape}."
+                + (
+                    " The points come first: pass `np.moveaxis(rotation_matrix, -1, 0)`."
+                    if rot.ndim == 3 and rot.shape[:2] == (3, 3)
+                    else ""
+                )
             )
+        rot = onp.moveaxis(rot, (-2, -1), (0, 1))  # The entries first, as the formulas below take them
         # 4 q q^T, from the diagonal and the sums and differences of the other entries
         trace = rot[0, 0] + rot[1, 1] + rot[2, 2]
         diagonal = [1 + trace] + [1 + 2 * rot[i, i] - trace for i in range(3)]
