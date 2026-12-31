@@ -271,8 +271,8 @@ reference:
           summary: {name: aerodynamics.singularities, desc: "Velocities around vortices and sources, to write a potential-flow method of your own."}
           contents:
             - aerodynamics.aero_2D.singularities.calculate_induced_velocity_line_singularities
-            - aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities.calculate_induced_velocity_horseshoe
-            - aerodynamics.aero_3D.singularities.point_source.calculate_induced_velocity_point_source
+            - aerodynamics.aero_3D.singularities.calculate_induced_velocity_horseshoe
+            - aerodynamics.aero_3D.singularities.calculate_induced_velocity_point_source
 
     - title: Airfoils
       desc: Find, shape and analyze airfoils. For most tasks, use `Airfoil.get_aero_from_neuralfoil()`.

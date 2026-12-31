@@ -637,6 +637,12 @@ def test_options_in_avl_file():
     assert first_wing[first_wing.index(["CONTROL"]) + 1][1:3] == ["2", "-0.15"]
     assert lines.index(["YDUPLICATE"]) > lines.index(["SURFACE"], 7)  # Only the second
 
+    # The height of the ground goes with `ground_effect=True`, as in `VortexLatticeMethod`, and only with it
+    with pytest.raises(ValueError, match="give the z-location of the ground"):
+        asb.AVL(airplane, op_point=None, ground_effect=True)
+    with pytest.raises(ValueError, match="needs `ground_effect=True`"):
+        asb.AVL(airplane, op_point=None, ground_effect_height=-1.5)
+
 
 def test_fuselage_file():
     """From the end along the top to the nose, and back along the bottom. A cross-section counts by its area."""

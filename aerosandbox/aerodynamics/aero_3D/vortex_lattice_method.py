@@ -46,14 +46,14 @@ import aerosandbox.geometry.mesh_utilities as mesh_utils
 
 ### Define some helper functions that take a vector and make it a Nx1 or 1xN, respectively.
 # Useful for broadcasting with matrices later.
-def tall(array):
+def _as_column(array):
     """
     Reshape an array into a tall (Nx1) column vector.
     """
     return np.reshape(array, (-1, 1))
 
 
-def wide(array):
+def _as_row(array):
     """
     Reshape an array into a wide (1xN) row vector.
     """
@@ -135,6 +135,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: list[float] | None = None,
+        *,
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
         spanwise_resolution: int = 10,
@@ -154,7 +155,6 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
-        *,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
     ):
         """
@@ -510,7 +510,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             ]
 
         def get_x_over_c(panel_fraction):
-            return tall(
+            return _as_column(
                 np.reshape(
                     (1 - panel_fraction) * strip_nodes[:, :-1]
                     + panel_fraction * strip_nodes[:, 1:],
@@ -541,15 +541,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         )
         spanwise_directions = right_collocation_points - left_collocation_points
         cross = np.cross(aft_directions, spanwise_directions)
-        normal_directions = cross / tall(np.linalg.norm(cross, axis=1))
+        normal_directions = cross / _as_column(np.linalg.norm(cross, axis=1))
 
         # Control surface deflections rotate the normal vectors of the affected panels about the hinge
         # line. Positive deflections move the trailing edge down.
         aft_directions = np.cross(spanwise_directions, normal_directions)
-        aft_directions = aft_directions / tall(np.linalg.norm(aft_directions, axis=1))
-        normal_directions = normal_directions * tall(
+        aft_directions = aft_directions / _as_column(np.linalg.norm(aft_directions, axis=1))
+        normal_directions = normal_directions * _as_column(
             np.cos(control_surface_deflections)
-        ) + aft_directions * tall(np.sin(control_surface_deflections))
+        ) + aft_directions * _as_column(np.sin(control_surface_deflections))
 
         ### Save things to the instance for later access
         self.front_left_vertices = front_left_vertices
@@ -700,7 +700,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             _add_velocities(
                 _compute_freestream_velocities(
                     op_point,
-                    np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
+                    np.add(self.collocation_points, -_as_row(np.array(self.xyz_ref))),
                 ),
                 added_at_collocation_points,
             )
@@ -789,10 +789,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         n_strips = len(self._wing_indices) // self.chordwise_resolution
         is_in_strip = np.kron(np.eye(n_strips), np.ones((1, self.chordwise_resolution)))
         is_in_wing = 1.0 * (
-            tall(np.arange(len(self.airplane.wings))) == wide(self._wing_indices)
+            _as_column(np.arange(len(self.airplane.wings))) == _as_row(self._wing_indices)
         )
         wake_drag_influences = self._compute_wake_drag_influences(joints)
-        areas = tall(self.areas)
+        areas = _as_column(self.areas)
         areas_of_wings = joints @ (is_in_wing @ areas)
 
         solutions = []
@@ -866,7 +866,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 is_in_wing.T @ changes_per_area,
             )
             force_changes = [np.multiply(drag_change, x) for x in drag_direction]
-            arms = np.add(self.vortex_centers, -wide(np.array(self.xyz_ref)))
+            arms = np.add(self.vortex_centers, -_as_row(np.array(self.xyz_ref)))
             moment_changes = _cross(_components(arms), force_changes)
 
             # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
@@ -981,8 +981,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         cores = self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg)
         cores["bound_solid_core_radius"] = (
-            tall(to_own),
-            tall(to_next),
+            _as_column(to_own),
+            _as_column(to_next),
             *self._get_solid_core_radii(self.vortex_bound_leg),
         )
         return self._compute_influences(points, mach, cores)
@@ -1034,15 +1034,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 return radius[rows, :] if len(np.shape(radius)) == 2 else radius
 
             u, v, w = calculate_induced_velocity_horseshoe(
-                x_field=tall(points[rows, 0]) / B,
-                y_field=tall(points[rows, 1]),
-                z_field=tall(z[rows]),
-                x_left=wide(self.left_vortex_vertices[:, 0]) / B,
-                y_left=wide(self.left_vortex_vertices[:, 1]),
-                z_left=wide(self.left_vortex_vertices[:, 2]),
-                x_right=wide(self.right_vortex_vertices[:, 0]) / B,
-                y_right=wide(self.right_vortex_vertices[:, 1]),
-                z_right=wide(self.right_vortex_vertices[:, 2]),
+                x_field=_as_column(points[rows, 0]) / B,
+                y_field=_as_column(points[rows, 1]),
+                z_field=_as_column(z[rows]),
+                x_left=_as_row(self.left_vortex_vertices[:, 0]) / B,
+                y_left=_as_row(self.left_vortex_vertices[:, 1]),
+                z_left=_as_row(self.left_vortex_vertices[:, 2]),
+                x_right=_as_row(self.right_vortex_vertices[:, 0]) / B,
+                y_right=_as_row(self.right_vortex_vertices[:, 1]),
+                z_right=_as_row(self.right_vortex_vertices[:, 2]),
                 trailing_vortex_direction=wake,
                 gamma=1.0,
                 **{name: get_rows(radius) for name, radius in cores.items()},
@@ -1394,7 +1394,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         )
         return np.concatenate(
             [
-                influence @ tall(self.vortex_strengths)
+                influence @ _as_column(self.vortex_strengths)
                 for influence in self._compute_influences(points, op_point.mach())
             ],
             axis=1,
@@ -1420,7 +1420,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         freestream_velocities = np.concatenate(
             _add_velocity_field(
                 _compute_freestream_velocities(
-                    self.op_point, np.add(points, -wide(np.array(self.xyz_ref)))
+                    self.op_point, np.add(points, -_as_row(np.array(self.xyz_ref)))
                 ),
                 self.added_velocity,
                 points,
@@ -1501,7 +1501,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             V = self.get_velocity_at_points(streamlines[:, :, i - 1])
             streamlines[:, :, i] = streamlines[
                 :, :, i - 1
-            ] + length / n_steps * V / tall(np.linalg.norm(V, axis=1))
+            ] + length / n_steps * V / _as_column(np.linalg.norm(V, axis=1))
 
         self.streamlines = streamlines
 
@@ -1587,7 +1587,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             )
             N = len(self.front_left_vertices)
             range_N = np.arange(N)
-            faces = tall(range_N) + wide(np.array([0, 1, 2, 3]) * N)
+            faces = _as_column(range_N) + _as_row(np.array([0, 1, 2, 3]) * N)
 
             mesh = pv.PolyData(
                 *mesh_utils.convert_mesh_to_polydata_format(points, faces)

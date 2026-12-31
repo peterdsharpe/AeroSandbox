@@ -1364,7 +1364,7 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     for _ in range(2):  # The analysis keeps its batch
         assert np.shape(analysis.run()["CL"]) == (1,)
     loads_of_one = analysis.get_spanwise_loads()
-    assert loads_of_one["CL"][:, 0] == pytest.approx(loads["CL"])
+    assert loads_of_one["CL"][0] == pytest.approx(loads["CL"])
     assert np.shape(loads_of_one["root_shear"]) == (1,)
     one = analysis.run_with_stability_derivatives(p=False)
     assert np.shape(one["Cma"]) == (1,) and one["Cma"][0] == pytest.approx(aero["Cma"])
@@ -1825,8 +1825,8 @@ def test_batch_of_operating_points(monkeypatch):
     assert np.shape(aero["wing_aero_components"][1].F_g) == (4, 3)
     loads = batch.get_spanwise_loads(0)
     for key in ("CL", "bending_moment"):
-        assert np.shape(loads[key]) == (len(loads["y"]), 4)
-        expected = onp.stack([l[key] for _, l in singles], axis=1)
+        assert np.shape(loads[key]) == (4, len(loads["y"]))
+        expected = onp.stack([l[key] for _, l in singles])
         assert loads[key] == pytest.approx(expected, rel=1e-10, abs=1e-12)
 
     # A grid of angles of attack and of sideslip

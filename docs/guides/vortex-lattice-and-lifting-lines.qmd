@@ -135,7 +135,7 @@ loads = vlm.get_spanwise_loads(
     axis_x_over_c=0.3,  # Spar at 30% of the chord, for the torque
     include_stall_margin=True,
 )
-# For an array of operating points, use np.argmin(..., axis=0)
+# For an array of operating points, use np.argmin(..., axis=-1)
 weakest = np.argmin(loads["stall_margin"])
 
 print(f"Bending moment at the root: {loads['root_bending_moment']:.2f} N*m")
