@@ -720,8 +720,9 @@ def test_parse_unformatted_data_output_at_end_of_string():
 
     # Its name in 4.6, which is not part of the API since 5.0
     avl = asb.AVL(asb.Airplane(wings=[]), asb.OperatingPoint())
-    with pytest.warns(DeprecationWarning, match="`parse_unformatted_data_output` is now `_parse_unformatted_data_output`"):
-        assert avl.parse_unformatted_data_output("CLtot = 1.0") == {"CLtot": 1.0}
+    for owner in (avl, asb.AVL):
+        with pytest.warns(DeprecationWarning, match="`AVL.parse_unformatted_data_output` is now `AVL._parse_unformatted_data_output`"):
+            assert owner.parse_unformatted_data_output("CLtot = 1.0") == {"CLtot": 1.0}
 
     # Identifier followed only by blanks to end-of-string
     result = asb.AVL._parse_unformatted_data_output("CLtot =    ")

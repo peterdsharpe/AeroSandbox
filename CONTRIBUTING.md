@@ -80,7 +80,7 @@ Within version 5, users rely on [these rules](https://peterdsharpe.github.io/Aer
 
 * **Keep what is stable until version 6:** each public name, argument, position, default, shape of a result, and type of a result. Add instead: a function, a class, a method, a key of results, or an argument with a default.
 
-* **What defines the problem may be given by position, and options only by name.** Put a bare `*` before the options of a new function or class, and add new options after it. An argument that 4.6 took by position keeps its position until version 6. Angles in degrees are given by name, such as `alpha_deg=`; the exceptions are those that 4.6 took by position (`XFoil.alpha()`, `field_length_analysis(approach_angle_deg=...)`). The functions of `aerosandbox.numpy` that NumPy has take their arguments as NumPy does.
+* **What defines the problem may be given by position, and options only by name.** Put a bare `*` before the options of a new function or class, and add new options after it. An argument that 4.6 took by position keeps its position until version 6. Angles in degrees are given by name, such as `alpha_deg=`; the exceptions are functions of an angle, such as `np.sind()`, and those that 4.6 took by position (`XFoil.alpha()`, `field_length_analysis(approach_angle_deg=...)`). The functions of `aerosandbox.numpy` use the names of NumPy's arguments, and their docstrings say where they take others; 5.x need not follow later changes of NumPy. Some experimental parts of `aerosandbox.manufacturing` take angles in degrees by position, too.
 
 * **A default that only sets how accurately a number is computed belongs to the model,** such as `model_size`, `n_crit`, a resolution or a core radius: it may change in a 5.x release, with a line in `CHANGELOG.md` that says by how much results move. Keep every other default.
 
@@ -90,7 +90,7 @@ Within version 5, users rely on [these rules](https://peterdsharpe.github.io/Aer
 
 * **A part whose design may still change is experimental.** The last line of the summary of its docstring is `Experimental: its names, arguments and results may change in any 5.x release.`, and the text of its section in `docs/great-docs.yml` marks it (`docs/test_reference.py` says how, and checks both). An experimental argument of a stable function says `Experimental: may change in any 5.x release.` in its entry. A stable part can't become experimental before version 6.
 
-* **What belongs to the solver is outside these rules:** `options=` of `Opti.solve()`, the keys of `stats()` that its docstring does not name, `Opti.casadi()`, and `opti.x`, `opti.g`, and the like. Their docstrings say so. What users need for their work gets an argument or a result of its own.
+* **What belongs to the solver is outside these rules:** `options=` of `Opti.solve()`, the keys of `stats()`, `Opti.casadi()`, and `opti.x`, `opti.g`, and the like. Their docstrings say so. What users need for their work gets an argument or a result of its own.
 
 ## On Code Style for Scientific Computing
 

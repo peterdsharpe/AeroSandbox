@@ -79,6 +79,8 @@ def test_tapered_swept_wing_with_dihedral():
     assert wing.volume(per_section=True) == pytest.approx([volume / 2])
     with pytest.warns(DeprecationWarning, match="`_sectional` is now `per_section`"):  # Its name of before 5.0
         assert wing.volume(_sectional=True) == pytest.approx([volume / 2])  # ty: ignore[unknown-argument]  # On purpose
+    with pytest.raises(TypeError, match="give `per_section` by name"):  # As 4.6's `wing.volume(True)`
+        wing.aerodynamic_center(0.25, True)  # ty: ignore[too-many-positional-arguments]  # On purpose
     assert "Wing" in repr(wing)
 
     # The right side alone, and the same moved

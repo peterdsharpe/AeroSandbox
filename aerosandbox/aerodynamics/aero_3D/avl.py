@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, overload
 
 import aerosandbox.numpy as np
-from aerosandbox._renamed import with_guide
+from aerosandbox._renamed import OldMember, with_guide
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
@@ -93,9 +93,9 @@ class AVL(ExplicitAnalysis):
     }
 
     # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
-    _old_names = {
-        name: f"_{name}" for name in ("AVL_spacing_parameters", "parse_unformatted_data_output", "write_avl_bfile")
-    }
+    AVL_spacing_parameters = OldMember("_AVL_spacing_parameters")
+    parse_unformatted_data_output = OldMember("_parse_unformatted_data_output")
+    write_avl_bfile = OldMember("_write_avl_bfile")
 
     _AVL_spacing_parameters = {
         "uniform": 0,

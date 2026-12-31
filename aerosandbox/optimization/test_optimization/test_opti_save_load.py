@@ -55,8 +55,17 @@ def test_save_solution(tmp_path):
     opti.cache_filename = tmp_path / "cache.json"
     assert opti._save_solution() == {"Uncategorized": [pytest.approx(1)]}
     assert opti.cache_filename.exists()
-    with pytest.warns(DeprecationWarning, match="`opti._get_solution_dict_from_cache\(\)`, which is not part of the API"):
-        assert opti.get_solution_dict_from_cache() == {"Uncategorized": [pytest.approx(1)]}  # Its name in 4.6
+    # Its name in 4.6, from the class too
+    with pytest.warns(DeprecationWarning, match=r"`Opti.get_solution_dict_from_cache` is now `Opti._get_solution_dict_from_cache`, which is not part of the API"):
+        assert opti.get_solution_dict_from_cache() == {"Uncategorized": [pytest.approx(1)]}
+    with pytest.warns(DeprecationWarning, match="`Opti.save_solution` is now"):
+        assert asb.Opti.save_solution is asb.Opti._save_solution
+    # A subclass that defines it: `solve()` calls the new name, so it would never run
+    with pytest.raises(TypeError, match="Define `_save_solution` instead"):
+
+        class MyOpti(asb.Opti):
+            def save_solution(self):
+                pass
 
 
 @pytest.mark.parametrize(

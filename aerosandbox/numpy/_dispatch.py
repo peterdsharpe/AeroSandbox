@@ -240,7 +240,7 @@ def is_casadi_type(x, recursive: bool = True) -> bool:
     from aerosandbox._renamed import guide_once
 
     warnings.warn(
-        "`np.is_casadi_type()` is now `np.is_symbolic()`, and this name will go." + guide_once(),
+        "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide_once(),
         DeprecationWarning,
         stacklevel=2,
     )

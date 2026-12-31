@@ -208,6 +208,12 @@ def test_save_and_load(tmp_path):
     # A list where the name belongs, as in `asb.Wing([xsec])`, gave a wing without cross-sections
     with pytest.raises(TypeError, match="the first argument is `name`, a `str`, not of type `list`.*`xsecs=...`"):
         asb.Wing([asb.WingXSec()])  # ty: ignore[invalid-argument-type]  # On purpose
+    for not_a_name in (asb.WingXSec(), np.array(["a", "b"])):
+        with pytest.raises(TypeError, match="the first argument is `name`"):
+            asb.Wing(not_a_name)  # ty: ignore[invalid-argument-type]  # On purpose
+    # What can be a name stays one, as in 4.6
+    for name in (1, ("a", "b"), np.array("wing")):
+        asb.Wing(name)  # ty: ignore[invalid-argument-type]  # On purpose
 
 
 def test_default_file_names(tmp_path, monkeypatch, capsys):
@@ -440,6 +446,7 @@ _NOT_OBJECTS = {
     "NoValueYet",
     "Node",
     "Notes",
+    "OldMember",  # The old name of a private member, in its class
     "Operation",
     "Opti",
     "Opti.SolveError",

@@ -1,6 +1,7 @@
 import contextlib
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
+from aerosandbox._renamed import OldMember
 from aerosandbox.common import (
     _Default,
     _runs_on_batches,
@@ -112,7 +113,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     """
 
     # A member of version 4 that is private since 5.0: the old name works until version 6, with a `DeprecationWarning`
-    _old_names = {"calculate_fuselage_influences": "_calculate_fuselage_influences"}
+    calculate_fuselage_influences = OldMember("_calculate_fuselage_influences")
 
     # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
     _results = (

@@ -38,6 +38,7 @@ from typing import Any, Callable, ParamSpec, Sequence, TypeVar, cast
 
 import numpy as onp
 
+from aerosandbox import _renamed
 import aerosandbox.numpy as np
 from aerosandbox.geometry._common import nonzero, square_root
 from aerosandbox.numpy.typing import Scalar
@@ -190,13 +191,16 @@ def on_curve(method: Callable[P, R]) -> Callable[P, R]:
     """
     For the straight pieces of a placed smooth loft, the method of the smooth loft itself, which uses its curve; but
     the values by section (`per_section=True`) are those of the pieces. It takes `per_section`'s name of before 5.0,
-    `_sectional`, with a `DeprecationWarning`.
+    `_sectional`, with a `DeprecationWarning`, and names the options given by position.
     """
 
     name = getattr(method, "__name__")
+    owner, rules = f"{getattr(method, '__qualname__')}()", _renamed.get_rules(method)
 
     @functools.wraps(method)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        # Else, 4.6's `wing.volume(True)`, for `_sectional`, would get Python's error, which doesn't name `per_section`
+        _renamed.check_arguments(owner, rules, args, {})
         if "_sectional" in kwargs:
             warnings.warn(
                 f"{name}(): `_sectional` is now `per_section`. The old name works until version 6.",

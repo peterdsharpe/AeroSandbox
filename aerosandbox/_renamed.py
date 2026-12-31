@@ -20,6 +20,7 @@ bases' tables add to:
 The hooks that use the tables: `AeroSandboxObject` (arguments, attributes, pickles), `_Results` (keys),
 `_data_format.loads()` (files of earlier versions), `renamed_arguments` (functions and methods), and `module_getattr`
 (names of a module, also those that moved or are gone). `by_position_error()` is the error for options given by position.
+A member of version 4 that is private since 5.0 keeps its old name as an `OldMember` in its class.
 
 An error that a script written for AeroSandbox 4 is likely to meet ends with a note that says where the guide to version 5
 is, `with_guide()`, so that its message stays short; the first warning about an old name has its address, `guide_once()`.
@@ -168,6 +169,46 @@ def old_arguments(init: Callable[..., None]) -> Callable[..., None]:
         init(self, *args, **kwargs)
 
     return wrapper
+
+
+class OldMember:
+    """
+    The old name of a member of version 4 that is private since 5.0, in its class: `wing_aerodynamics =
+    OldMember("_wing_aerodynamics")`. It gives the member, from the class or an object, with a `DeprecationWarning`,
+    until version 6. A subclass that defines the old name raises an error, `check_old_members()`.
+    """
+
+    def __init__(self, new: str) -> None:
+        self.new = new
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.old = name
+
+    def __get__(self, obj: Any, cls: type) -> Any:
+        warnings.warn(
+            f"`{cls.__name__}.{self.old}` is now `{cls.__name__}.{self.new}`, which is not part of the API of AeroSandbox: "
+            "it may change or go in any version. The old name works until version 6." + guide_once(),
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
+        return getattr(cls if obj is None else obj, self.new)
+
+
+def check_old_members(cls: type) -> None:
+    """
+    Raise a `TypeError` for a class that defines a member by an old name of a base's, an `OldMember`: the base calls the
+    new name, so the member would never be called.
+    """
+    for name, member in vars(cls).items():
+        old = next((vars(b)[name] for b in cls.__mro__[1:] if name in vars(b)), None)
+        if isinstance(old, OldMember) and not isinstance(member, OldMember):
+            raise with_guide(
+                TypeError(
+                    f"{cls.__name__}.{name}: AeroSandbox no longer calls `{name}`, which is `{old.new}` since version "
+                    f"5.0. Define `{old.new}` instead, which is not part of the API of AeroSandbox: it may change or "
+                    "go in any version."
+                )
+            )
 
 
 def by_position_error(owner: str, given: Sequence[str], taken: Sequence[str]) -> TypeError:

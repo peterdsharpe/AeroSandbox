@@ -6,6 +6,7 @@ from itertools import pairwise, product
 import numpy as onp
 
 from aerosandbox import ExplicitAnalysis
+from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
@@ -713,7 +714,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     """
 
     # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
-    _old_names = {name: f"_{name}" for name in ("wing_aerodynamics", "fuselage_aerodynamics")}
+    wing_aerodynamics = OldMember("_wing_aerodynamics")
+    fuselage_aerodynamics = OldMember("_fuselage_aerodynamics")
     _takes_batches_of_geometry = True
 
     # The geometry of the wings, if it is already known. Only set for the copies that compute the stability derivatives.

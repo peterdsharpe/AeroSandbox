@@ -31,7 +31,7 @@ import types
 import weakref
 import numpy as _onp
 import aerosandbox.numpy as np
-from aerosandbox._renamed import by_position_error, guide_once, with_guide
+from aerosandbox._renamed import OldMember, by_position_error, check_old_members, guide_once, with_guide
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     call_later,
@@ -971,6 +971,17 @@ class Opti:
         `opti.status`, `opti.stats()` and `opti.value(x)` describe where it stopped. As a `RuntimeError`, `except
         RuntimeError` catches it too; `except asb.Opti.SolveError` tells it from an error of the model.
         """
+
+    # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
+    save_solution = OldMember("_save_solution")
+    get_solution_dict_from_cache = OldMember("_get_solution_dict_from_cache")
+    find_variable_declaration = OldMember("_find_variable_declaration")
+    find_constraint_declaration = OldMember("_find_constraint_declaration")
+
+    def __init_subclass__(cls, **kwargs):
+        """Raise an error for a subclass that defines a member by an old name, which `Opti` would never call."""
+        super().__init_subclass__(**kwargs)
+        check_old_members(cls)
 
     @_options_by_name()
     def __init__(
@@ -2604,12 +2615,8 @@ class Opti:
 
     def __getattr__(self, name: str):
         """
-        Say what to use instead of the methods of `casadi.Opti`, which `Opti` inherited before version 5; and give the
-        methods of version 4 that are private since 5.0 by their old names, with a `DeprecationWarning`, until version 6.
+        Say what to use instead of the methods of `casadi.Opti`, which `Opti` inherited before version 5.
         """
-        if name in ("save_solution", "get_solution_dict_from_cache", "find_variable_declaration", "find_constraint_declaration"):
-            _renamed(f"`opti.{name}()`", f"`opti._{name}()`, which is not part of the API of AeroSandbox")
-            return getattr(self, f"_{name}")
         advice = {
             "solver": "Pass the settings to `opti.solve(tolerance=1e-6)`.",
             "callback": "Pass the function to `opti.solve(callback=...)`.",

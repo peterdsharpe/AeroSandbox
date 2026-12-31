@@ -372,7 +372,8 @@ def test_black_box_of_pytorch_errors_and_memory():
     network = torch.nn.Linear(2, 1)
     opti = asb.Opti()
     x = opti.variable(init_guess=np.zeros((3, 2)))
-    opti.minimize(np.sum(black_box(network, n_in=[2], library="torch")(x) ** 2))
+    # With the last term, one minimum: without it, the minima form a plane, and IPOPT's path to one varied
+    opti.minimize(np.sum(black_box(network, n_in=[2], library="torch")(x) ** 2) + 1e-3 * np.sum(x**2))
     opti.solve(verbose=False)
     network = weakref.ref(network)
     del opti, x

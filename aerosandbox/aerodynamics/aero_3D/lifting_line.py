@@ -1,5 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
+from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _find_in
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
@@ -139,7 +140,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     """
 
     # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
-    _old_names = {name: f"_{name}" for name in ("wing_aerodynamics", "calculate_fuselage_influences")}
+    wing_aerodynamics = OldMember("_wing_aerodynamics")
+    calculate_fuselage_influences = OldMember("_calculate_fuselage_influences")
 
     # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
     _results = (
