@@ -608,6 +608,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     What it leaves out:
 
+    - The maximum lift: the peak of its lift curve is not that of the airplane, and flaps barely raise it. For a twin
+      of about 2600 kg, it was 1.74 clean and 1.77 with 30 degrees of flap, where `high_lift_wing()` gives 1.23 and
+      1.99. For the stall speed, use `high_lift_wing()` and `Cl_max_airfoil()`.
     - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
       sections if it has twist, taper or partial-span control surfaces.
     - The shape of the load on a planform whose chords narrow and widen again along the span: the strips' loads stay
