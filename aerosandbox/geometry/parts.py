@@ -250,6 +250,8 @@ class Group(AeroSandboxObject):
         self.parts = list(parts or [])
         self.symmetric = symmetric
 
+    symmetric = _Default(lambda self: False, compared_as_given=True)  # Not given (None): as its parent part
+
     def __repr__(self) -> str:
         return f"Group '{self.name}' ({len(self.parts)} parts)"
 
@@ -567,6 +569,7 @@ class Volume(AeroSandboxObject):
     stock = None
     group = None
     color = _Default(lambda self: None if self.stock is None else self.stock.color)
+    symmetric = _Default(lambda self: False, compared_as_given=True)  # Not given (None): as its parent part
     _mirrored = False  # Whether its axes are a mirror image, which turns the faces of its mesh inside out
     _private_data = ("_xyz", "_axes", "_mirrored")  # What files hold of these; see `AeroSandboxObject`
 

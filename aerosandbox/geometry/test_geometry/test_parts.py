@@ -579,6 +579,15 @@ def test_symmetric_reads_as_a_bool():
     for pod, n_placed in ((nacelle(), 2), (nacelle(symmetric=False), 1)):
         airplane = asb.Airplane(parts=[W(xsecs=xsecs, symmetric=True, parts=[pod])])
         assert len(airplane.fuselages) == n_placed
+    # So parts compare, and print, as given: under a symmetric part, None and False differ
+    assert nacelle() != nacelle(symmetric=False) and W() == W(symmetric=None) != W(symmetric=False)
+    assert "symmetry of its parent" in repr(W()) and "asymmetric" in repr(W(symmetric=False))
+    box = asb.Box([1, 1, 1])
+    for part, asymmetric in (
+        (asb.Group("Mount"), asb.Group("Mount", symmetric=False)),
+        (asb.Volume("Box", box), asb.Volume("Box", box, symmetric=False)),
+    ):
+        assert part.symmetric is False and part != asymmetric
 
 
 def test_save_and_load_a_tree(tmp_path):

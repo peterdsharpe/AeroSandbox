@@ -120,7 +120,7 @@ class Propulsor(AeroSandboxObject):
     # Objects from old files don't have these
     frame = None
     parts = ()
-    symmetric = _Default(lambda self: False)  # Not given (None): as its parent part; see `Wing.symmetric`
+    symmetric = _Default(lambda self: False, compared_as_given=True)  # Not given (None): as its parent part; see `Wing.symmetric`
 
     def _placed(self, pose, mirror: bool, parent) -> list["Propulsor"]:
         """A copy of the propulsor in airplane axes (see `aerosandbox.geometry.parts`), and its mirror image if `mirror`."""

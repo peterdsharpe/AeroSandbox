@@ -51,10 +51,11 @@ from aerosandbox.numpy import (
     sinspace,
 )
 
-# Increase this if older versions of AeroSandbox would read the new files wrongly. 1: AeroSandbox 4.3 to 4.6. 2: 5.0,
-# whose airplanes are trees of parts, which 4.x would load without wings; files of 1 still load. A later 5.x need not
-# increase it for a new class or a new attribute with an underscore, which older versions refuse by name (see
-# `loads()`), but for a new public attribute that older versions would ignore while it changes what the object is.
+# The newest version of the format that this version reads. 1: AeroSandbox 4.3 to 4.6. 2: 5.0, whose airplanes are
+# trees of parts, which 4.x would load without wings; files of 1 still load. A later 5.x need not increase it for a new
+# class or a new attribute with an underscore, which older versions refuse by name (see `loads()`). For a new public
+# attribute, which older versions would keep without reading it, it writes a higher version only in the files that hold
+# that attribute with another value than its default, so that older versions refuse just these, and read all others.
 FORMAT_VERSION = 2
 
 _DTYPES = [
@@ -311,8 +312,9 @@ def dumps(obj, metadata: dict[str, str]) -> str:
                     )
                 if k.startswith("_") and k not in private:
                     raise TypeError(
-                        f"`{path}.{k}` is an attribute with an underscore that `{name}` does not declare as data "
-                        f"(in its `_private_data`)"
+                        f"`{path}.{k}` has an underscore, but it is none of the internal attributes that files hold of "
+                        f"a `{name}` (its `_private_data`). For data of your own, name the attribute without the "
+                        f"underscore"
                     )
                 if isinstance(x, ImplicitAnalysis) and isinstance(v, (Opti, OptiSol)):
                     v = None  # As in `ImplicitAnalysis.save()`, for analyses within `obj`
