@@ -387,7 +387,7 @@ In a large study, most of the time goes into iterations, and a few solves that w
 
 ## Good to know
 
-- After a sweep with `warm_start=True`, the initial guesses are the last solution. The parameters have their values from before the sweep.
+- After a sweep, with `warm_start=True` too, the initial guesses and the parameters have their values from before the sweep, as after `solve(warm_start=sol)`.
 - `sol.save()` needs a solution of the problem as it is: save each one before you add constraints or variables.
 - A record from another configuration is a start: its variables are found by label, and else by name, as [above](#sec-studies-starts). If an edit of the script moved their lines, those without a `name` are found by their order, with a warning, if the problems have the same variables in the same order and of the same shapes.
 - For choices that change the problem, such as a construction or the number of trims, build each configuration once, and sweep its parameters. For thousands of runs, [use several processes](speed-up-a-solve.qmd#several-processes).
