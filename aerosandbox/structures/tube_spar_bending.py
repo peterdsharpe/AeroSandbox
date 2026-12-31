@@ -35,6 +35,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         | Callable[[np.ndarray], np.ndarray] = 175e9,  # Pa
         EI_guess: float | None = None,
         assume_thin_tube: bool = True,
+        opti: "asb.Opti | None" = None,
     ):
         """
         Initialize a structural model that simulates bending of a cantilever tube spar.

@@ -267,7 +267,7 @@ def softmin_scalefree(
 
 
 def softplus(
-    x: float | _np.ndarray,
+    x: Vectorizable,
     beta=1,
     threshold=40,
 ):
@@ -281,7 +281,7 @@ def softplus(
 
     Parameters
     ----------
-    x : float | ndarray
+    x : Vectorizable
         The input value(s).
     beta : float, optional
         Controls the "softness" of the function. Higher values make the
@@ -401,7 +401,7 @@ def swish(
 
 
 def blend(
-    switch: float,
+    switch: Vectorizable,
     value_switch_high,
     value_switch_low,
 ):
@@ -417,7 +417,7 @@ def blend(
 
     Parameters
     ----------
-    switch : float
+    switch : Vectorizable
         A value that acts as a "switch" between the two values.
 
         - If switch is -Inf, value_switch_low is returned.

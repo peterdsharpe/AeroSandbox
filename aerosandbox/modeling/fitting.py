@@ -63,7 +63,7 @@ class FittedModel(SurrogateModel):
         x_data: np.ndarray | dict[str, np.ndarray],
         y_data: np.ndarray,
         parameter_guesses: dict[str, float],
-        parameter_bounds: dict[str, Sequence[float]] | None = None,
+        parameter_bounds: dict[str, Sequence[float | None]] | None = None,
         residual_norm_type: Literal["L1", "L2", "Linf"] = "L2",
         fit_type: Literal["best", "upper bound", "lower bound"] = "best",
         weights: np.ndarray | None = None,
@@ -122,7 +122,7 @@ class FittedModel(SurrogateModel):
               initial guess.
 
             * param_initial_guess is a float; note that only scalar parameters are allowed.
-        parameter_bounds : dict[str, Sequence[float]] | None, optional
+        parameter_bounds : dict[str, Sequence[float | None]] | None, optional
             A dict of bounds on fit parameters. Syntax is {"param_name":(min, max)}.
 
             * May contain only a subset of param_guesses if desired.

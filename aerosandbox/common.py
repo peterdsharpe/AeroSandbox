@@ -1520,8 +1520,9 @@ class ImplicitAnalysis(AeroSandboxObject):
 
     A subclass can rely on what every ``AeroSandboxObject`` does, as ``ExplicitAnalysis``
     lists, and on
-    ``@ImplicitAnalysis.initialize``: it adds the argument ``opti`` to ``__init__()``
-    and sets ``self.opti`` and ``self.opti_provided`` before ``__init__()`` runs. Without
+    ``@ImplicitAnalysis.initialize``: it takes the argument ``opti`` of ``__init__()`` (declare
+    it by keyword, ``opti: Opti | None = None``, so that type checkers know it; ``__init__()``
+    itself gets None) and sets ``self.opti`` and ``self.opti_provided`` before ``__init__()`` runs. Without
     an ``Opti``, given or found among the arguments, it makes one, and after
     ``__init__()``, if that has variables, solves it and puts the solution into the
     attributes. With one, it only adds the equations to it. ``save()`` leaves out the

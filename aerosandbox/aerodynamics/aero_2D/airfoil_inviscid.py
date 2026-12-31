@@ -1,5 +1,6 @@
 import itertools
 import warnings
+from typing import TYPE_CHECKING
 
 from aerosandbox.common import ImplicitAnalysis, _user_stacklevel
 from aerosandbox.geometry import Airfoil
@@ -8,6 +9,9 @@ from aerosandbox.aerodynamics.aero_2D.singularities import (
     calculate_induced_velocity_line_singularities,
 )
 import aerosandbox.numpy as np
+
+if TYPE_CHECKING:
+    from aerosandbox.optimization.opti import Opti
 
 
 class AirfoilInviscid(ImplicitAnalysis):
@@ -33,6 +37,8 @@ class AirfoilInviscid(ImplicitAnalysis):
         airfoil: Airfoil | list[Airfoil],
         op_point: OperatingPoint,
         ground_effect: bool = False,
+        *,
+        opti: "Opti | None" = None,
     ):
         """
         Initialize and set up the inviscid airfoil analysis.
@@ -47,6 +53,10 @@ class AirfoilInviscid(ImplicitAnalysis):
             Whether to model ground effect by adding a mirror image of the singularity
             elements, mirrored about the y=0 line. The air must flow along the ground, so use
             `alpha_deg=0`, and turn the airfoils with `Airfoil.rotate()` instead.
+        opti : Opti | None
+            The optimization problem to add the unknowns and the equations to, by keyword. Found from the
+            variables in the other arguments, so needed only where they have none. Then this does not solve
+            them: after `sol = opti.solve()`, use `sol(analysis)`. Without one, it is solved at once.
         """
         if (
             ground_effect

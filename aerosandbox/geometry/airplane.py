@@ -3,7 +3,7 @@ import itertools
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
 from aerosandbox._renamed import renamed_arguments
-from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, cast
+from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, cast, overload
 import aerosandbox.numpy as np
 import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -1042,6 +1042,34 @@ class Airplane(AeroSandboxObject):
 
         return ax
 
+    @overload
+    def draw_three_view(
+        self,
+        axs: None = None,
+        style: Literal["2d"] = "2d",
+        show: bool = True,
+        paper: "_Paper" = "letter",
+        drawing_style: "DrawingStyle | None" = None,
+    ) -> "Sheet": ...
+    @overload
+    def draw_three_view(
+        self,
+        axs=None,
+        *,
+        style: Literal["3d", "shaded", "wireframe"],
+        show: bool = True,
+        paper: "_Paper" = "letter",
+        drawing_style: "DrawingStyle | None" = None,
+    ) -> np.ndarray: ...
+    @overload
+    def draw_three_view(
+        self,
+        axs=None,
+        style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
+        show: bool = True,
+        paper: "_Paper" = "letter",
+        drawing_style: "DrawingStyle | None" = None,
+    ) -> "Sheet | np.ndarray": ...
     def draw_three_view(
         self,
         axs=None,

@@ -6593,7 +6593,7 @@ class OptiSol:
             [c.lower for c in constraints],
             [c.upper for c in constraints],
         ]
-        return [np.asarray(_flatten(part)) for part in self._get_numbers(parts)]
+        return [_onp.asarray(_flatten(part)) for part in self._get_numbers(parts)]  # Numbers
 
     def _get_constraints_as_written(self) -> list[np.ndarray]:
         """
@@ -6972,11 +6972,19 @@ class OptiSol:
         size = self._get_numbers(of) if normalized else None
         return self._as_sensitivity(sensitivity, size, values, normalized)
 
+    @overload
+    def sensitivity_to(
+        self, expression: Vectorizable, *, of: list | tuple, normalized: bool = False
+    ) -> np.ndarray: ...
+    @overload
+    def sensitivity_to(
+        self, expression: Vectorizable, *, of: ArrayLike | None = None, normalized: bool = False
+    ) -> float | np.ndarray: ...
     def sensitivity_to(
         self,
         expression: Vectorizable,
         *,
-        of: Vectorizable | None = None,
+        of: ArrayLike | None = None,
         normalized: bool = False,
     ) -> float | np.ndarray:
         """
@@ -6997,7 +7005,7 @@ class OptiSol:
         ----------
         expression : Vectorizable
             An array of the model that the problem (or `of`) uses, such as a force, a mass or a power.
-        of : Vectorizable | None
+        of : ArrayLike | None
             What changes, as in `OptiSol.sensitivity()`; by default, the objective.
         normalized : bool
             If True, returns the percent change of `of` per percent added to the expression,

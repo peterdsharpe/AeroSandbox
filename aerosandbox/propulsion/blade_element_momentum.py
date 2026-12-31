@@ -8,6 +8,7 @@ from aerosandbox.common import (
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
 from aerosandbox.numpy.typing import Scalar, Vectorizable
+from aerosandbox.optimization.opti import Opti
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
@@ -133,6 +134,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
         model_size: ModelSize = "small",
+        opti: Opti | None = None,
     ):
         """
         Set up a blade element momentum analysis.
