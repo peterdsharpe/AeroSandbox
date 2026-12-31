@@ -432,6 +432,7 @@ _NOT_OBJECTS = {
     "Notes",
     "Operation",
     "Opti",
+    "Opti.SolveError",
     "OptiSol",
     "OptimizationState",
     "OuterSurface",  # A result of the CAD of a wing or fuselage (geometry/_cad.py), made again from it

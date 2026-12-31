@@ -16,7 +16,7 @@ LAYERS = {
     # Numerics, and the tools beside all layers, which any of them may use
     "numpy": 0,
     "tools": 0,
-    "visualization": 0,
+    "_callers": 0,
     "_optional_packages": 0,
     "_renamed": 0,
     # Optimization, with the base classes of all objects, how to save them, and models for optimization
@@ -26,6 +26,7 @@ LAYERS = {
     "modeling": 1,
     # Geometry
     "geometry": 2,
+    "visualization": 2,
     # Physics. `import aerosandbox` itself brings all layers.
     **dict.fromkeys(
         "aerodynamics atmosphere dynamics library performance propulsion structures weights".split(),

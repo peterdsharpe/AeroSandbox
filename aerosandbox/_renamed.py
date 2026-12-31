@@ -27,6 +27,8 @@ import inspect
 import warnings
 from typing import Any, Callable, Iterable, ParamSpec, Sequence, TypeVar
 
+from aerosandbox._callers import _user_stacklevel
+
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
@@ -107,8 +109,6 @@ def new_name(cls: type, old: str, what: str = "attribute") -> str | None:
     if isinstance(entry, tuple):
         error = TypeError if what == "argument" else AttributeError
         raise error(f"{owner}: the {what} `{old}` is now {entry[1]}. See the guide 'Move to version 5'.")
-    from aerosandbox.common import _user_stacklevel
-
     warnings.warn(
         f"{owner}: the {what} `{old}` is now `{entry}`. The old name works until version 6.",
         DeprecationWarning,
