@@ -379,7 +379,7 @@ def _gives_real_factors(a, y):
 def _factor_characteristic_polynomial(
     a: tuple[Vectorizable, Vectorizable, Vectorizable, Vectorizable],
     choice: Vectorizable,
-    direction: tuple[Vectorizable, Vectorizable] | None,
+    direction: tuple[Vectorizable, Vectorizable, Vectorizable] | None,
 ) -> list[tuple[Vectorizable, Vectorizable]]:
     """
     Factor the polynomial s^4 + a3 * s^3 + a2 * s^2 + a1 * s + a0 into two real quadratics, in the way that `choice` and
@@ -406,17 +406,16 @@ def _factor_characteristic_polynomial(
         complex pair comes near the real axis on the side of the two real eigenvalues where the other choice continues,
         and there the factors are NaN: for 0, in the circle whose diameter joins the real eigenvalues (where R < 0), and
         for 1, outside them, where (a - x) * (a - y) > b^2 for the pair a +- b i and the real eigenvalues x and y.
-    direction : tuple[Vectorizable, Vectorizable] | None
-        (u_p, u_q): the first factor is the one for which (p1 - p2) * u_p + (q1 - q2) * u_q > 0.
-        For the smallest root (choice 1), replace u_p by -a3 * u_q / 4: a positive u_q puts the
-        smaller discriminant first. None gives either order while deciding the names.
+    direction : tuple[Vectorizable, Vectorizable, Vectorizable] | None
+        (u_p, u_q, u_d). Where u_d is not zero, the first factor is the one with the smaller discriminant
+        p^2 / 4 - q if u_d > 0, and the one with the larger if u_d < 0; u_p and u_q are not used. Otherwise, the
+        first factor is the one for which (p1 - p2) * u_p + (q1 - q2) * u_q > 0. None gives either order while
+        deciding the names.
 
-        For choice 1, the order holds wherever the factors are real and do not share a root, whatever path the
-        coefficients take. For choice 0, it depends on the path: two smooth paths from the same coefficients to the
-        same other ones can end with the two factors exchanged (as from a Dutch roll and two real eigenvalues to four
-        real ones, where the Dutch roll can become either pair). That is so for any rule that
-        orders the factors of the largest root, not only for this one: going along one path and back along the other
-        is a loop of the coefficients that exchanges the factors. Decide the order again at the end of such a path.
+        The order by the discriminants holds wherever the cubic has one real root (a complex pair and two real
+        eigenvalues, whose discriminant is larger), and for the smallest root wherever the factors are real and do
+        not share a root. Elsewhere, any rule has a cut where the order jumps, since a loop of the coefficients can
+        exchange the factors of the largest root.
 
     Returns
     -------
@@ -446,8 +445,10 @@ def _factor_characteristic_polynomial(
         by_sum = dp2 * (a3**2 + np.abs(a2) + np.abs(y)) >= dq2
         u_p, u_q = np.where(by_sum, 1, 0), np.where(by_sum, 0, 1)
     else:
-        u_p, u_q = direction
-        u_p = np.where(choice == 1, np.multiply(-a3, u_q) / 4, u_p)
+        u_p, u_q, u_d = direction
+        by_discriminant = u_d != 0  # With u_p = -a3 * u_q / 4, (p1 - p2) * u_p + (q1 - q2) * u_q is -u_q (D1 - D2)
+        u_q = np.where(by_discriminant, u_d, u_q)
+        u_p = np.where(by_discriminant, np.multiply(-a3, u_q) / 4, u_p)
     length = _sqrt(
         dp2 * u_p**2 + 2 * dpdq * u_p * u_q + dq2 * u_q**2,
         scale=(np.abs(dp2) * u_p**2 + np.abs(dq2) * u_q**2) ** 0.5,
@@ -571,6 +572,17 @@ def _decide_factors(a, roll_damping=None):
     )
     choice = np.where(has_one, np.where(R > 0, 0, 1), largest)
     (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, choice, None)
+    # For the lateral modes: where the complex pair lies between the two real eigenvalues, the smallest root, which
+    # continues it wherever the pair stays between them, also where it turns real (the largest is NaN inside the
+    # circle on them). Such a Dutch roll is held by the discriminants, which order the factors where the cubic has one
+    # root (below). Not for the longitudinal modes: there, a short period that oscillates as the phugoid does would
+    # be ordered by the discriminants where their imaginary parts are equal, which a fixed direction leaves alone.
+    is_lateral = roll_damping is not None
+    if is_lateral:
+        complex_first = p1**2 / 4 - q1 <= p2**2 / 4 - q2
+        p_c, p_r = np.where(complex_first, p1, p2), np.where(complex_first, p2, p1)
+        q_r = np.where(complex_first, q2, q1)
+        choice = np.where(np.logical_and(has_one, p_c**2 / 4 - p_c * p_r / 2 + q_r < 0), 1, choice)
     roots = [_roots(p1, q1), _roots(p2, q2)]
     first_is_faster = _magnitude(roots[0][0]) >= _magnitude(roots[1][0])
     roll_sign = None
@@ -649,13 +661,16 @@ def _decide_factors(a, roll_damping=None):
     sign = np.where(first_is_mode, 1.0, -1.0)
     # For the smallest root, four real eigenvalues pair the outer two against the inner two.
     # The outer pair has the larger discriminant. With one complex pair its discriminant is
-    # the smaller one. Hold which is which, not the normal to a fixed line in (p, q).
-    # The difference of discriminants is a3 (p1 - p2) / 4 - (q1 - q2). Where the factors are NaN here, so is the
-    # direction, as for the other choices: no names were decided.
+    # the smaller one. Hold which is which, not the normal to a fixed line in (p, q): for the smallest root, and
+    # where the cubic has one root, so that the names hold while the complex pair stays one, and across where it
+    # turns real. The difference of discriminants is a3 (p1 - p2) / 4 - (q1 - q2). Where the factors are NaN here,
+    # so is the direction, as for the other choices: no names were decided.
     inner_first = np.sign(p2**2 / 4 - q2 - (p1**2 / 4 - q1))  # 1 where the first factor is the inner one
+    by_discriminant = np.logical_or(choice == 1, np.logical_and(has_one, is_lateral))
     direction = (
-        np.where(choice == 1, 0.0, sign * (p1 - p2) / (p1**2 + p2**2 + 1e-300)),
-        np.where(choice == 1, sign * inner_first, sign * (q1 - q2) / (q1**2 + q2**2 + 1e-300)),
+        np.where(by_discriminant, 0.0, sign * (p1 - p2) / (p1**2 + p2**2 + 1e-300)),
+        np.where(by_discriminant, 0.0, sign * (q1 - q2) / (q1**2 + q2**2 + 1e-300)),
+        np.where(by_discriminant, sign * inner_first, 0.0),
     )
     return choice, direction, roll_sign
 
@@ -765,13 +780,21 @@ def get_modes(
     eigenvalues to another: a mode that starts to oscillate, or stops, keeps its name. For
     arrays that JAX traces, which have no values, the rules apply to the traced values.
 
-    Which eigenvalues keep which name can depend on the path that the optimizer takes, where both
-    pairs oscillate at the initial guess (as the usual short period and phugoid), or where the
-    Dutch roll lies outside the circle that has the roll subsidence and the spiral as its diameter:
-    two smooth paths from the same initial guess to the same solution can end with two modes
-    exchanged, as where the optimizer makes all four eigenvalues real. No way of naming them can
-    avoid this. So where the solve warns that the rules give other names at the solution, build
-    the problem again in a new `Opti`, with the solution as its initial guess, and solve it again.
+    The names at the solution depend only on the initial guess, not on the path of the optimizer.
+    For the usual airplane, whose Dutch roll oscillates between the roll subsidence and the spiral
+    at the initial guess, they stay with the same eigenvalues wherever the Dutch roll moves while
+    it oscillates, and where it stops oscillating between the two others. All lateral modes are
+    NaN where these names can't be carried on: where two eigenvalues of different modes merge
+    (below), and where the Dutch roll comes near the real axis beyond the roll subsidence or beyond
+    the spiral: where its imaginary part is less than the square root of the product of the
+    distances of its real part from these two. From
+    other initial guesses (two oscillating pairs, as the usual short period and phugoid; four real
+    lateral eigenvalues; a Dutch roll beyond the roll subsidence or the spiral), the modes are NaN
+    in a similar region, and once the optimizer has moved them past it, the names can be other
+    ones than those that the eigenvalues carried along. No way of naming them can avoid that. The
+    names are then those that the rules give at the solution, or the solve warns that they are
+    other ones: then build the problem again in a new `Opti`, with the solution as its initial
+    guess, and solve it again.
 
     If the optimizer moves two eigenvalues of different modes until they merge into a complex
     pair, these modes no longer exist as named, and all outputs of the two pairs (of the

@@ -852,6 +852,54 @@ def test_names_of_real_eigenvalues_and_ties():
     assert roll_sign == -1
 
 
+def test_names_are_held_where_the_dutch_roll_passes_the_circle():
+    """
+    A Dutch roll that is damped more, from outside the circle that has the roll subsidence and the spiral as its
+    diameter to inside it: its names hold in the solve, where they were NaN inside (and the solve stopped). Named at a
+    Dutch roll faster than the roll subsidence, the factors keep their names while it moves between the two others
+    (they were exchanged on the way, with no NaN).
+    """
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+
+    def get_modes(Cnr):
+        aero = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cma=-0.683, Cmadot=-4.36, Cmq=-9.96, CYb=-0.514)
+        aero |= dict(Clb=-0.074, Cnb=0.0701, Clp=-0.41, Cnp=-0.0575, CYr=0, Clr=0.107, Cnr=Cnr)
+        return asb.get_modes(
+            airplane=asb.Airplane(s_ref=17.09, c_ref=1.737, b_ref=10.18, wings=[]),
+            op_point=asb.OperatingPoint(velocity=53.6),
+            mass_props=asb.MassProperties(mass=1247, Ixx=1421, Iyy=4067, Izz=4786),
+            aero=aero,
+        )
+
+    def is_inside(modes):
+        roll, spiral = (modes[name]["eigenvalue_real"] for name in ("roll_subsidence", "spiral"))
+        return abs(eigenvalue(modes["dutch_roll"]) - (roll + spiral) / 2) < abs(roll - spiral) / 2
+
+    assert not is_inside(get_modes(-0.125))
+    opti = asb.Opti()
+    Cnr = opti.variable(init_guess=-0.125)
+    modes = get_modes(Cnr)
+    opti.subject_to(modes["dutch_roll"]["damping_ratio"] == 0.5)
+    sol = opti.solve(verbose=False)
+    exact = get_modes(sol(Cnr))
+    assert is_inside(exact)
+    for name in exact:
+        assert sol(modes[name]["eigenvalue_real"]) == pytest.approx(exact[name]["eigenvalue_real"])
+
+    ### Named at a Dutch roll of -15 +- 3j, faster than the roll subsidence (-6), and moved to -1 +- 3j
+    others = real_pair(-6, 0.02)
+    held = _decide_factors(product((30, 234), others), -6)
+    t = onp.linspace(0, 1, 101)
+    dutch_roll = (30 - 28 * t, 234 - 224 * t)
+    factors = onp.array(_factor_characteristic_polynomial(product(dutch_roll, others), *held[:2]))
+    exact = onp.array([dutch_roll, onp.broadcast_arrays(*others, t)[:2]])
+    assert onp.all(onp.isfinite(factors))
+    onp.testing.assert_allclose(factors, exact, rtol=1e-9, atol=1e-12)
+
+
 def test_names_are_not_held_from_where_no_rule_gives_them():
     """
     Where four eigenvalues almost coincide at the initial guess, the rules can't pair them. Then the factors held from
