@@ -17,12 +17,12 @@ def test_oswalds_efficiency_of_nita_scholz():
     Nita & Scholz, "Estimating the Oswald Factor from Basic Aircraft Geometrical Parameters", 2012: the span
     efficiency of the wing, times 0.836 for viscous drag, times 1 - 2 (d / b)^2 for the fuselage.
     """
-    kwargs = {"taper_ratio": 0.4, "aspect_ratio": 8}
-    e = oswalds_efficiency(**kwargs)
+    wing = (0.4, 8)  # The taper ratio and the aspect ratio
+    e = oswalds_efficiency(*wing)
     assert e == pytest.approx(0.8232, abs=1e-4)
-    assert _inviscid_span_efficiency(**kwargs) == pytest.approx(e / 0.83625)
+    assert _inviscid_span_efficiency(*wing) == pytest.approx(e / 0.83625)
     assert oswalds_efficiency(
-        **kwargs, fuselage_diameter_to_span_ratio=0.2
+        *wing, fuselage_diameter_to_span_ratio=0.2
     ) == pytest.approx(e * (1 - 2 * 0.2**2))
 
 
@@ -32,7 +32,7 @@ def test_oswalds_efficiency_invalid_method_raises_value_error():
         oswalds_efficiency(
             taper_ratio=0.5,
             aspect_ratio=8,
-            method="raymer",
+            method="raymer",  # ty: ignore[invalid-argument-type]  # Not a method, on purpose
         )
 
 
@@ -95,18 +95,17 @@ def test_oswalds_efficiency_of_jet_transport():
     1 / (Q + 0.38 * CD0 * pi * A), used to take the friction coefficient of a flat plate as CD0,
     which gave 0.92.
     """
-    kwargs = {
-        "taper_ratio": 0.24,
-        "aspect_ratio": 9.45,
-        "sweep_deg": 25,
-        "fuselage_diameter_to_span_ratio": 0.11,
-    }
-    assert 0.7 < oswalds_efficiency(**kwargs) < 0.85
-    assert 0.7 < oswalds_efficiency(**kwargs, method="kroo") < 0.85
+    def e(**options):
+        return oswalds_efficiency(
+            0.24, 9.45, sweep_deg=25, fuselage_diameter_to_span_ratio=0.11, **options
+        )
+
+    assert 0.7 < e() < 0.85
+    assert 0.7 < e(method="kroo") < 0.85
 
     # The viscous term
-    e_1 = oswalds_efficiency(**kwargs, method="kroo", CD0=0.01)
-    e_2 = oswalds_efficiency(**kwargs, method="kroo", CD0=0.03)
+    e_1 = e(method="kroo", CD0=0.01)
+    e_2 = e(method="kroo", CD0=0.03)
     assert 1 / e_2 - 1 / e_1 == pytest.approx(0.38 * 0.02 * np.pi * 9.45)
 
 

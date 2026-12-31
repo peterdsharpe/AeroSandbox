@@ -1,3 +1,5 @@
+from typing import TypedDict
+
 import pytest
 
 import aerosandbox as asb
@@ -11,8 +13,30 @@ from aerosandbox.tools import units as u
 
 g = 9.81
 
+
+
+class Airfield(TypedDict, total=False):
+    """The options of both functions."""
+
+    atmosphere: asb.Atmosphere
+    CD_zero_lift: float
+    obstacle_height: float
+    friction_coefficient: float
+    minimum_V_liftoff_over_V_stall: float
+    maximum_braking_deceleration_g: float
+    approach_angle_deg: float
+    inertia_time: float
+
+
+class TorenbeekAirfield(Airfield, total=False):
+    """The options of `field_length_analysis_torenbeek()`."""
+
+    V_obstacle_over_V_stall: float
+    V_approach_over_V_stall: float
+
+
 ### The defaults of both functions, and a short grass runway in the mountains
-defaults = {
+defaults: Airfield = {
     "atmosphere": asb.Atmosphere(altitude=0),
     "CD_zero_lift": 0.03,
     "obstacle_height": 35 * u.foot,
@@ -21,7 +45,7 @@ defaults = {
     "maximum_braking_deceleration_g": 0.37,
     "approach_angle_deg": 3,
 }
-mountain_airfield = {
+mountain_airfield: Airfield = {
     "atmosphere": asb.Atmosphere(altitude=1500),
     "CD_zero_lift": 0.05,
     "obstacle_height": 50 * u.foot,
@@ -51,13 +75,13 @@ mountain_airfield = {
         ],
     ],
 )
-def test_field_length_analysis_torenbeek_by_hand(n_engines, options):
+def test_field_length_analysis_torenbeek_by_hand(n_engines, options: TorenbeekAirfield):
     """
     Torenbeek, "Synthesis of Subsonic Airplane Design", 1976, Eqs. 5-74 to 5-90, for 20 t, a thrust
     of 30% of the weight, and a lift-to-drag ratio of 12 in the climb. The last of these, with
     braking at 0.37 g, is his 0.863 / (1 + 2.3 * dgamma) * (...) for the balanced field length.
     """
-    inputs = {
+    inputs: TorenbeekAirfield = {
         **defaults,
         "inertia_time": 4.5,
         "V_obstacle_over_V_stall": 1.3,
@@ -170,22 +194,25 @@ def test_field_length_analysis_torenbeek_cannot_climb_raises():
 
 def test_field_length_analysis_torenbeek_in_optimization():
     """The least thrust for a takeoff distance of 1000 m gives this distance with floats, too."""
-    kwargs = {
-        "design_mass_TOGW": 8000,
-        "lift_over_drag_climb": 15,
-        "CL_max": 1.9,
-        "s_ref": 24,
-        "n_engines": 2,
-    }
+    def analyze(thrust):
+        return field_length_analysis_torenbeek(
+            design_mass_TOGW=8000,
+            thrust_at_liftoff=thrust,
+            lift_over_drag_climb=15,
+            CL_max=1.9,
+            s_ref=24,
+            n_engines=2,
+        )
+
     opti = asb.Opti()
     thrust = opti.variable(init_guess=30000, lower=1000)
-    results = field_length_analysis_torenbeek(thrust_at_liftoff=thrust, **kwargs)
+    results = analyze(thrust)
     opti.subject_to(results["takeoff_total_distance"] < 1000)
     opti.minimize(thrust)
     sol = opti.solve(verbose=False)
-    assert field_length_analysis_torenbeek(thrust_at_liftoff=sol(thrust), **kwargs)[
-        "takeoff_total_distance"
-    ] == pytest.approx(1000, rel=1e-4)
+    assert analyze(sol(thrust))["takeoff_total_distance"] == pytest.approx(
+        1000, rel=1e-4
+    )
 
 
 @pytest.mark.parametrize(
@@ -195,9 +222,9 @@ def test_field_length_analysis_torenbeek_in_optimization():
         *[(n, {**mountain_airfield, "inertia_time": 3}) for n in [1, 2, 4]],
     ],
 )
-def test_field_length_analysis_by_hand(n_engines, options):
+def test_field_length_analysis_by_hand(n_engines, options: Airfield):
     """Distances at constant accelerations, V^2 / (2 a), for the airplane of the test above."""
-    inputs = {**defaults, "inertia_time": 2, **options}
+    inputs: Airfield = {**defaults, "inertia_time": 2, **options}
     weight, h, V_failure = 20e3 * g, inputs["obstacle_height"], 50
     inertia_time = inputs["inertia_time"]
     rho = inputs["atmosphere"].density()
@@ -257,19 +284,12 @@ def test_balanced_field_length_from_decision_speed():
     The documented use: find the decision speed at which stopping takes as much runway as going on.
     The result agrees roughly with Torenbeek's formula.
     """
-    kwargs = {
-        "design_mass_TOGW": 20e3,
-        "thrust_at_liftoff": 0.3 * 20e3 * g,
-        "lift_over_drag_climb": 12,
-        "CL_max": 2,
-        "s_ref": 60,
-        "n_engines": 2,
-        "inertia_time": 4.5,
-    }
+    # The design mass, the thrust at liftoff, the lift-to-drag ratio of the climb, CL_max, the area and the engines
+    airplane = (20e3, 0.3 * 20e3 * g, 12, 2, 60, 2)
     opti = asb.Opti()
     V_1 = opti.variable(init_guess=50, lower=0)
     results = field_length_analysis(
-        V_engine_failure_balanced_field_length=V_1, **kwargs
+        *airplane, V_engine_failure_balanced_field_length=V_1, inertia_time=4.5
     )
     accept = results["balanced_field_length_accept"]
     opti.subject_to(accept / 1e3 == results["balanced_field_length_reject"] / 1e3)
@@ -278,7 +298,10 @@ def test_balanced_field_length_from_decision_speed():
     assert 0.7 * results["V_liftoff"] < sol(V_1) < results["V_liftoff"]
     assert sol(accept) > results["takeoff_total_distance"]
     assert sol(accept) == pytest.approx(
-        field_length_analysis_torenbeek(**kwargs)["balanced_field_length"], rel=0.15
+        field_length_analysis_torenbeek(*airplane, inertia_time=4.5)[
+            "balanced_field_length"
+        ],
+        rel=0.15,
     )
 
 

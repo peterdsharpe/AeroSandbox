@@ -1,5 +1,5 @@
 import warnings
-from typing import Any
+from typing import Any, TypedDict
 
 import pytest
 
@@ -108,13 +108,21 @@ def test_electric_propeller_propulsion_analysis_by_hand():
     assert {key: result[key] for key in expected} == pytest.approx(expected)
 
 
-motor_and_battery = {
-    "battery_voltage": 11.1,
-    "kv": 920,
-    "resistance": 0.142,
-    "no_load_current": 0.5,
-    "battery_resistance": 0.05,
-}
+class MotorAndBattery(TypedDict):
+    battery_voltage: float
+    kv: float
+    resistance: float
+    no_load_current: float
+    battery_resistance: float
+
+
+motor_and_battery = MotorAndBattery(
+    battery_voltage=11.1,
+    kv=920,
+    resistance=0.142,
+    no_load_current=0.5,
+    battery_resistance=0.05,
+)
 
 
 class SimpleAirfoil(asb.Airfoil):
@@ -156,16 +164,17 @@ def test_motor_propeller_battery_consistency():
     """
     Throttle and thrust give the same operating point, and the energy balance closes.
     """
-    inputs = {
-        "propeller": asb.Propeller.from_diameter_and_pitch(
-            9 * u.inch, 6 * u.inch, airfoil=SimpleAirfoil("naca4412")
-        ),
-        "op_point": asb.OperatingPoint(velocity=np.array([0, 15])),
-        "esc_efficiency": 0.9,
-        **motor_and_battery,
-    }
-    a = motor_propeller_battery_performance(throttle=0.7, **inputs)
-    b = motor_propeller_battery_performance(thrust=a["thrust"], **inputs)
+    propeller = asb.Propeller.from_diameter_and_pitch(
+        9 * u.inch, 6 * u.inch, airfoil=SimpleAirfoil("naca4412")
+    )
+    op_point = asb.OperatingPoint(velocity=np.array([0, 15]))
+
+    a = motor_propeller_battery_performance(
+        propeller, op_point, throttle=0.7, esc_efficiency=0.9, **motor_and_battery
+    )
+    b = motor_propeller_battery_performance(
+        propeller, op_point, thrust=a["thrust"], esc_efficiency=0.9, **motor_and_battery
+    )
     np.testing.assert_allclose(b["throttle"], 0.7, rtol=1e-6)
     np.testing.assert_allclose(b["rpm"], a["rpm"], rtol=1e-6)
     np.testing.assert_allclose(b["battery power"], a["battery power"], rtol=1e-6)
@@ -230,9 +239,20 @@ def test_motor_propeller_battery_bad_inputs():
     )
     op_point = asb.OperatingPoint(velocity=0)
 
-    def analyze(**kwargs):
+    def analyze(
+        battery_voltage=motor_and_battery["battery_voltage"],
+        battery_resistance=motor_and_battery["battery_resistance"],
+        **throttle_or_thrust,
+    ):
         return motor_propeller_battery_performance(
-            propeller, op_point, **{**motor_and_battery, **kwargs}
+            propeller,
+            op_point,
+            battery_voltage=battery_voltage,
+            kv=motor_and_battery["kv"],
+            resistance=motor_and_battery["resistance"],
+            no_load_current=motor_and_battery["no_load_current"],
+            battery_resistance=battery_resistance,
+            **throttle_or_thrust,
         )
 
     with pytest.raises(ValueError, match="exactly one"):
@@ -259,19 +279,22 @@ def test_gearbox_ratio_is_a_reduction():
     The propeller turns `gearbox_ratio` times slower than the motor, so the motor delivers
     the same shaft power at `gearbox_ratio` times less torque.
     """
-    kwargs = {
-        "total_thrust": 1000,
-        "n_engines": 2,
-        "propeller_diameter": 2.0,
-        "op_point": asb.OperatingPoint(velocity=50),
-        "motor_kv": 100,
-        "motor_no_load_current": 1,
-        "motor_resistance": 0.05,
-        "wire_resistance": 0.01,
-        "battery_voltage": 400,
-    }
-    direct = electric_propeller_propulsion_analysis(**kwargs)
-    geared = electric_propeller_propulsion_analysis(**kwargs, gearbox_ratio=5)
+    def analyze(**gearbox_ratio):
+        return electric_propeller_propulsion_analysis(
+            total_thrust=1000,
+            n_engines=2,
+            propeller_diameter=2.0,
+            op_point=asb.OperatingPoint(velocity=50),
+            motor_kv=100,
+            motor_no_load_current=1,
+            motor_resistance=0.05,
+            wire_resistance=0.01,
+            battery_voltage=400,
+            **gearbox_ratio,
+        )
+
+    direct = analyze()
+    geared = analyze(gearbox_ratio=5)
 
     assert geared["propeller_rpm"] == pytest.approx(direct["propeller_rpm"])
     assert geared["motor_rpm"] == pytest.approx(5 * geared["propeller_rpm"])
