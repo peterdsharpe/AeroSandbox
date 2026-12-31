@@ -17,6 +17,7 @@ import copy
 import functools
 import inspect
 from typing import Any, Callable, Generic, Iterable, Iterator, NamedTuple, Self, TypeVar, overload
+from os import PathLike
 from pathlib import Path
 import platform
 import sys
@@ -924,6 +925,13 @@ class AeroSandboxObject(ABC):
             by_position, by_name_only, _ = _renamed.get_rules(cls.__init__)
             by_position = by_position and by_position[1:]  # Without `self`
             _renamed.check_arguments(f"{cls.__name__}()", (by_position, by_name_only, {}), args, {})
+            if by_position and by_position[0] == "name" and not isinstance(args[0], (str, PathLike, type(None))):
+                # Else, `asb.Wing([xsec_1, xsec_2])` would be a wing without cross-sections, named by a list
+                then = f", such as `{by_position[1]}=...`" if len(by_position) > 1 else ""
+                raise TypeError(
+                    f"{cls.__name__}(): the first argument is `name`, a text, not a {type(args[0]).__name__}. Give the "
+                    f"others by name{then}."
+                )
         if kwargs:
             names, takes_others = _get_argument_names(cls)
             # The old names of the table of a class go to its `__init__`

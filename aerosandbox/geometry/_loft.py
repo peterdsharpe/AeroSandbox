@@ -33,6 +33,7 @@ step: a chord of 100 m from one of 1 m and 0.6 m, 1 mm apart.)
 """
 
 import functools
+import warnings
 from typing import Any, Callable, ParamSpec, Sequence, TypeVar
 
 import numpy as onp
@@ -188,15 +189,23 @@ def on_pieces(method: Callable[P, R]) -> Callable[P, R]:
 def on_curve(method: Callable[P, R]) -> Callable[P, R]:
     """
     For the straight pieces of a placed smooth loft, the method of the smooth loft itself, which uses its curve; but
-    the values by section (`_sectional=True`) are those of the pieces.
+    the values by section (`per_section=True`) are those of the pieces. It takes `per_section`'s name of before 5.0,
+    `_sectional`, with a `DeprecationWarning`.
     """
 
     name = getattr(method, "__name__")
 
     @functools.wraps(method)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        if "_sectional" in kwargs:
+            warnings.warn(
+                f"{name}(): `_sectional` is now `per_section`. The old name works until version 6.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            kwargs["per_section"] = kwargs.pop("_sectional")
         curve = getattr(args[0], "_curve", None)
-        if curve is not None and not kwargs.get("_sectional", False):
+        if curve is not None and not kwargs.get("per_section", False):
             return getattr(curve, name)(*args[1:], **kwargs)
         return method(*args, **kwargs)
 

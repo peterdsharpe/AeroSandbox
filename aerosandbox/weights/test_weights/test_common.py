@@ -199,6 +199,16 @@ def test_save_and_load(tmp_path):
     old.save(tmp_path / "old.asb", verbose=False)
     assert asb.load(tmp_path / "old.asb", verbose=False) == wing
 
+    # What allows code to run is named in each call: the 4.6 calls by position raise an error that names it
+    with pytest.raises(TypeError, match="give `allow_pickle` by name"):
+        asb.load(tmp_path / "old.asb", False, True)  # ty: ignore[too-many-positional-arguments]  # On purpose
+    with pytest.raises(TypeError, match="give `allow_pickle` by name"):
+        wing.save(tmp_path / "wing.asb", False, True, True)  # ty: ignore[too-many-positional-arguments]  # On purpose
+
+    # A list where the name belongs, as in `asb.Wing([xsec])`, gave a wing without cross-sections
+    with pytest.raises(TypeError, match="the first argument is `name`, a text, not a list.*`xsecs=...`"):
+        asb.Wing([asb.WingXSec()])  # ty: ignore[invalid-argument-type]  # On purpose
+
 
 def test_default_file_names(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)

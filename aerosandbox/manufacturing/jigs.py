@@ -569,7 +569,7 @@ def _cradle(wing, f, name, group, others, datum_z, thickness, stock, clearance, 
     for region in below:
         body = body.intersection(region)
     # Under a cross-section between its faces, too: there the surface kinks, and may be lower than at either face
-    spans = onp.asarray(wing.span(_sectional=True), dtype=float).ravel()
+    spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
     for g in (onp.cumsum(spans) / onp.sum(spans))[:-1]:
         o, a, kink = _section(wing, float(g))
         xyz = o + kink[:, :1] * a[:, 0] + kink[:, 1:] * a[:, 2]

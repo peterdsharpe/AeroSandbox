@@ -1086,8 +1086,8 @@ def _drawn(dihedral_deg: float) -> bool:
 
 def _mac(wing: "Wing") -> tuple[float, onp.ndarray]:
     """The mean aerodynamic chord of a wing [m] and the point of its leading edge on the right half [m]."""
-    areas = onp.asarray(wing.area(_sectional=True), dtype=float)
-    leading_edges = onp.asarray(wing.aerodynamic_center(chord_fraction=0, _sectional=True), dtype=float)
+    areas = onp.asarray(wing.area(per_section=True), dtype=float)
+    leading_edges = onp.asarray(wing.aerodynamic_center(chord_fraction=0, per_section=True), dtype=float)
     return float(wing.mean_aerodynamic_chord()), areas @ leading_edges / onp.sum(areas)
 
 
@@ -1566,7 +1566,7 @@ def _airfoil_at(wing: "Wing", fractions: onp.ndarray, span_fraction: float) -> s
 
 def _xsec_fractions(wing: "Wing") -> onp.ndarray:
     """The span fractions of the wing's cross-sections (see `Wing.section_at()`)."""
-    spans = onp.asarray(wing.span(_sectional=True), dtype=float).ravel()
+    spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
     return onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])
 
 

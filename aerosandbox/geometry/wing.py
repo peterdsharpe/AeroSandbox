@@ -523,7 +523,8 @@ class Wing(AeroSandboxObject):
         self,
         type: _SpanType = "yz",
         include_centerline_distance=False,
-        _sectional: bool = False,
+        *,
+        per_section: bool = False,
     ) -> Vectorizable:
         """
         Compute the span, with options for various ways of measuring this (see `type` argument).
@@ -579,7 +580,7 @@ class Wing(AeroSandboxObject):
             elsewhere for symmetric wings. Its distance counts outward, toward the tip, and is not
             the least |y| of the cross-sections: that minimum would have a kink where the root
             crosses the plane in an optimization, where the end that is the root is held.
-        _sectional : bool
+        per_section : bool
             A boolean. If False, returns the total span. If True, returns an array of spans for
             each of the `n-1` lofted sections (between the `n` wing cross-sections in
             wing.xsec).
@@ -587,12 +588,12 @@ class Wing(AeroSandboxObject):
         Returns
         -------
         Vectorizable
-            The span. If `_sectional` is True, returns an array of sectional spans instead.
+            The span. If `per_section` is True, returns an array of sectional spans instead.
         """
         # Check inputs
-        if include_centerline_distance and _sectional:
+        if include_centerline_distance and per_section:
             raise ValueError(
-                "Cannot use `_sectional` with `include_centerline_distance`!"
+                "Cannot use `per_section` with `include_centerline_distance`!"
             )
 
         # Handle overloaded names
@@ -609,7 +610,7 @@ class Wing(AeroSandboxObject):
             vectors = vectors[:, ["xyz".index(axis) for axis in type]]
         sectional_spans = square_root(np.sum(vectors**2, axis=1))
         sectional_spans = self._integrate_on_curve(sectional_spans, lambda w: 1.0, type)
-        if _sectional:
+        if per_section:
             return sectional_spans
 
         half_span = np.sum(sectional_spans)
@@ -631,7 +632,8 @@ class Wing(AeroSandboxObject):
             "planform", "wetted", "xy", "projected", "top", "xz", "side", "yz"
         ] = "planform",
         include_centerline_distance=False,
-        _sectional: bool = False,
+        *,
+        per_section: bool = False,
     ) -> Vectorizable:
         """
         Compute the wing area, with options for various measurement methods (see `type` argument).
@@ -678,7 +680,7 @@ class Wing(AeroSandboxObject):
 
             * If False, this function will simply ignore this fictitious wing area. This is
               the default behavior.
-        _sectional : bool
+        per_section : bool
             A boolean. If False, returns the total area. If True, returns an array of areas for
             each of the `n-1` lofted sections (between the `n` wing cross-sections in
             wing.xsec).
@@ -686,12 +688,12 @@ class Wing(AeroSandboxObject):
         Returns
         -------
         Vectorizable
-            The wing area. If `_sectional` is True, returns an array of sectional areas instead.
+            The wing area. If `per_section` is True, returns an array of sectional areas instead.
         """
         # Check inputs
-        if include_centerline_distance and _sectional:
+        if include_centerline_distance and per_section:
             raise ValueError(
-                "`include_centerline_distance` and `_sectional` cannot both be True!"
+                "`include_centerline_distance` and `per_section` cannot both be True!"
             )
 
         if type == "yz":
@@ -707,12 +709,12 @@ class Wing(AeroSandboxObject):
             chords = chords * np.array(
                 [xsec.airfoil.perimeter() for xsec in self.xsecs]
             )
-        sectional_spans = self.span(type=span_types[type], _sectional=True)
+        sectional_spans = self.span(type=span_types[type], per_section=True)
         sectional_areas = sectional_spans * (chords[1:] + chords[:-1]) / 2
         sectional_areas = self._integrate_on_curve(
             sectional_areas, lambda w: blend(w, chords), span_types[type]
         )
-        if _sectional:
+        if per_section:
             return sectional_areas
 
         half_area = np.sum(sectional_areas)
@@ -820,7 +822,7 @@ class Wing(AeroSandboxObject):
         float
             The length of the mean aerodynamic chord.
         """
-        areas = self.area(_sectional=True)
+        areas = self.area(per_section=True)
         return np.sum(self._get_sectional_MACs() * areas) / np.sum(areas)
 
     def _get_sectional_MACs(self) -> np.ndarray:
@@ -850,12 +852,12 @@ class Wing(AeroSandboxObject):
         """
         twists = stack_attribute(self.xsecs, "twist_deg")
         chords = stack_attribute(self.xsecs, "chord")
-        spans = self.span(type="yz", _sectional=True)
+        spans = self.span(type="yz", per_section=True)
         moments = spans * (chords[1:] * twists[1:] + chords[:-1] * twists[:-1]) / 2
         moments = self._integrate_on_curve(
             moments, lambda w: blend(w, chords) * blend(w, twists)
         )
-        return np.sum(moments) / np.sum(self.area(_sectional=True))
+        return np.sum(moments) / np.sum(self.area(per_section=True))
 
     def mean_sweep_angle_deg(self, x_nondim=0.25) -> float:
         """
@@ -934,7 +936,7 @@ class Wing(AeroSandboxObject):
 
     @on_curve
     def aerodynamic_center(
-        self, chord_fraction: float = 0.25, _sectional=False
+        self, chord_fraction: float = 0.25, *, per_section: bool = False
     ) -> np.ndarray:
         """
         Compute the location of the aerodynamic center of the wing.
@@ -952,7 +954,7 @@ class Wing(AeroSandboxObject):
             like 0.1 or less. Citing Cook, Michael V., "Flight Dynamics Principles", 3rd Ed.,
             Sect. 3.5.3 "Controls-fixed static stability". PDF:
             https://www.sciencedirect.com/science/article/pii/B9780080982427000031
-        _sectional : bool
+        per_section : bool
             A boolean. If False, returns the overall aerodynamic center. If True, returns
             an array with a row for the aerodynamic center of each of the `n-1` lofted sections
             (between the `n` wing cross-sections in wing.xsec).
@@ -986,10 +988,10 @@ class Wing(AeroSandboxObject):
             ) / self._integrate_on_curve(
                 0 * sectional_ACs + 1, lambda w: blend(w, chords)[:, None] * np.ones(3)
             )
-        if _sectional:
+        if per_section:
             return sectional_ACs
 
-        areas = self.area(_sectional=True)
+        areas = self.area(per_section=True)
         aerodynamic_center = areas @ sectional_ACs / np.sum(areas)
 
         if self.symmetric:
@@ -1014,13 +1016,13 @@ class Wing(AeroSandboxObject):
         return sum(tip / root for root, tip in halves) / len(halves)
 
     @on_curve
-    def volume(self, _sectional: bool = False) -> Vectorizable:
+    def volume(self, *, per_section: bool = False) -> Vectorizable:
         """
         Compute the volume of the Wing.
 
         Parameters
         ----------
-        _sectional : bool
+        per_section : bool
             A boolean. If False, returns the total volume. If True, returns an array of volumes
             for each of the `n-1` lofted sections (between the `n` wing cross-sections in
             wing.xsec).
@@ -1057,7 +1059,7 @@ class Wing(AeroSandboxObject):
             sectional_volumes = np.stack(
                 [moments[i][0] if i in moments else sectional_volumes[i] for i in range(len(self.xsecs) - 1)]
             )
-        if _sectional:
+        if per_section:
             return sectional_volumes
 
         volume = np.sum(sectional_volumes)
@@ -1215,9 +1217,9 @@ class Wing(AeroSandboxObject):
         """
 
         if self._curve is not None:  # The pieces of a placed smooth wing: the distance to its curve
-            return self._curve.signed_distance(points, split_ends)
+            return self._curve.signed_distance(points, split_ends=split_ends)
         if np.get_value(self._root_is_last()) == 1:  # From the root, which meets the mirror image
-            return self._reversed().signed_distance(points, split_ends)
+            return self._reversed().signed_distance(points, split_ends=split_ends)
         self._check_folds(
             "the sign of its signed distances is undefined inside the fold (the distances are those to its surface)",
             error=False,
@@ -1425,7 +1427,7 @@ class Wing(AeroSandboxObject):
         if plane is None:
             if not 0 <= span_fraction <= 1:
                 raise ValueError(f"`span_fraction` must be from 0 to 1, not {span_fraction}.")
-            spans = onp.asarray(self.span(_sectional=True), dtype=float)
+            spans = onp.asarray(self.span(per_section=True), dtype=float)
             target = span_fraction * onp.sum(spans)
             starts = onp.concatenate([[0.0], onp.cumsum(spans)])
             i = int(onp.clip(onp.searchsorted(starts, target, side="right") - 1, 0, n_sections - 1))
@@ -1624,7 +1626,7 @@ class Wing(AeroSandboxObject):
             The total control surface area.
         """
         sectional_areas = self.area(
-            type=type, include_centerline_distance=False, _sectional=True
+            type=type, include_centerline_distance=False, per_section=True
         )
 
         control_surface_area = 0.0

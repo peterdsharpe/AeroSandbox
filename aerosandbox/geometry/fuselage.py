@@ -535,13 +535,13 @@ class Fuselage(AeroSandboxObject):
         return np.linalg.norm(self.xsecs[-1].xyz_c - self.xsecs[0].xyz_c)
 
     @on_curve
-    def volume(self, _sectional: bool = False) -> Vectorizable:
+    def volume(self, *, per_section: bool = False) -> Vectorizable:
         """
         Compute the volume of the Fuselage.
 
         Parameters
         ----------
-        _sectional : bool
+        per_section : bool
             A boolean. If False, returns the total volume. If True, returns an array of volumes
             for each of the `n-1` lofted sections (between the `n` fuselage cross-sections in
             fuselage.xsec).
@@ -585,7 +585,7 @@ class Fuselage(AeroSandboxObject):
         # The volume is positive in total, no matter whether the xsecs are given from nose to tail
         # or from tail to nose, and whether their normal vectors point forward or backward.
         sign = np.where(volume < 0, -1, 1)
-        return sign * (sectional_volumes if _sectional else volume)
+        return sign * (sectional_volumes if per_section else volume)
 
     @on_curve
     def mass_properties(
@@ -741,7 +741,7 @@ class Fuselage(AeroSandboxObject):
         """
 
         if self._curve is not None:  # The pieces of a placed smooth fuselage: the distance to its curve
-            return self._curve.signed_distance(points, split_ends)
+            return self._curve.signed_distance(points, split_ends=split_ends)
 
         def dot(a, b):
             return np.sum(a * b, axis=-1)

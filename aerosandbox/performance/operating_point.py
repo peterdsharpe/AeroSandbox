@@ -66,6 +66,13 @@ class OperatingPoint(AeroSandboxObject):
         """
         if atmosphere is None:
             atmosphere = Atmosphere(altitude=0)
+        elif not isinstance(atmosphere, Atmosphere):
+            # Else, `asb.OperatingPoint(30)` would fly at 1 m/s in an atmosphere of 30
+            raise TypeError(
+                f"OperatingPoint(): the first argument is `atmosphere`, an `asb.Atmosphere`, not a "
+                f"{type(atmosphere).__name__}. For an airspeed, write `velocity="
+                f"{atmosphere if isinstance(atmosphere, (int, float)) else '...'}`."
+            )
 
         self.atmosphere = atmosphere
         self.velocity = velocity
