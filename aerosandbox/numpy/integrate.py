@@ -5,6 +5,7 @@ Attributes not defined here fall back to scipy.integrate.
 
 from typing import Any, Callable, Literal, Sequence
 
+from aerosandbox._renamed import with_guide
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     convert_like,
@@ -205,11 +206,12 @@ def solve_ivp(
     import scipy as _scipy  # Slow to load, so only when used
     old = [name for name in ("t_variable", "y_variables") if name in options]
     if old or not callable(fun):
-        raise TypeError(
+        error = TypeError(
             "np.solve_ivp() takes a function `fun(t, y)` of the time and the states, which may contain the variables of "
             "an `Opti`. An expression, with `t_variable` and `y_variables` as in AeroSandbox 4, no longer works"
             + (f" (given: {', '.join(old)})." if old else ".")
         )
+        raise with_guide(error)
     args = args or ()
     y0 = _onp.asarray(y0)
     t0, tf = t_span
@@ -470,11 +472,12 @@ def quad(
     """
     import scipy as _scipy  # Slow to load, so only when used
     if isinstance(args, bool) or "variable_of_integration" in kwargs:
-        raise TypeError(
+        error = TypeError(
             "np.quad(): the fourth argument is `args`, as in SciPy: give `full_output` by name. AeroSandbox 4 took "
             "`full_output` there, and `variable_of_integration` with an expression of CasADi, which is gone: pass a "
             "function of the variable of integration."
         )
+        raise with_guide(error)
 
     def get_number(*args):
         value = func(*args)

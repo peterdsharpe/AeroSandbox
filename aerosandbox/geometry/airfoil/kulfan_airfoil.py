@@ -2,7 +2,7 @@ import functools
 
 import numpy as onp
 import aerosandbox.numpy as np
-from aerosandbox._renamed import renamed_arguments
+from aerosandbox._renamed import renamed_arguments, with_guide
 from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry.airfoil.airfoil import (
     Airfoil,
@@ -577,10 +577,11 @@ class KulfanAirfoil(Airfoil):
             # A batch, (n, 8), would be read as 8 weights of n airfoils each
             shape = None if weights is None else np.shape(weights)
             if shape is None or len(shape) != 1:
-                raise ValueError(
+                error = ValueError(
                     f"`{side}` must be one vector of weights, such as 8 numbers, not of the shape {shape}. "
                     "For a batch of airfoils, run a function of one airfoil with `torch.vmap()` or `jax.vmap()`."
                 )
+                raise with_guide(error)  # As an array (8, n) of n airfoils in version 4
         self.lower_weights = lower_weights
         self.upper_weights = upper_weights
         self.leading_edge_weight = leading_edge_weight

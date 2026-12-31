@@ -21,6 +21,8 @@ Keeping AeroSandbox easy to learn and use is a top priority. *Complexity is opti
 pip install "aerosandbox[full]"
 ```
 
+Coming from AeroSandbox 4? [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) says what changed and how to check your scripts. The package holds it, too, as `aerosandbox/MIGRATING_TO_V5.md`, for a coding agent.
+
 -----
 
 ### What can I do with AeroSandbox?

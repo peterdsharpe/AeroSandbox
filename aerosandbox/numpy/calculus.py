@@ -11,6 +11,7 @@ from aerosandbox.numpy._dispatch import (
     numpy as _onp,
     stop_derivatives,
 )
+from aerosandbox._renamed import with_guide
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy.array import centered_mod as _centered_mod
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar
@@ -62,10 +63,11 @@ def diff(
     array([10, 10, 10])
     """
     if args:
-        raise TypeError(
+        error = TypeError(
             "np.diff(): give `prepend`, `append` and `period` by name, such as `period=360`, not by position. NumPy "
             "takes `prepend` as the fourth argument, and AeroSandbox 4 took `period` there."
         )
+        raise with_guide(error)
     result = _onp.diff(asarray(a), n=n, axis=axis, **kwargs)
     return result if period is None else _centered_mod(result, period)
 
@@ -201,10 +203,11 @@ def trapz(
     )
 
     if isinstance(x, bool):
-        raise TypeError(
+        error = TypeError(
             "np.trapz(): the second argument is `x`, as in NumPy: give `modify_endpoints` by name. AeroSandbox 4 took "
             "`modify_endpoints` there."
         )
+        raise with_guide(error)
     if x is not None or kwargs:
         return _onp.trapezoid(y, x, **kwargs)
 

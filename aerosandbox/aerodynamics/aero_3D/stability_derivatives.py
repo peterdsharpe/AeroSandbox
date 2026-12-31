@@ -6,7 +6,7 @@ import warnings
 from typing import TYPE_CHECKING, Any, Callable, Concatenate, ParamSpec, TypeVar
 
 import aerosandbox.numpy as np
-from aerosandbox._renamed import renamed_arguments
+from aerosandbox._renamed import renamed_arguments, with_guide
 from aerosandbox.common import (
     _float_results,
     _Results,
@@ -101,12 +101,13 @@ def _check_xyz_ref(analysis) -> None:
     """
     xyz_ref = analysis.xyz_ref
     if not isinstance(xyz_ref, (list, tuple)) and np.ndim(xyz_ref) >= 2:
-        raise ValueError(
+        error = ValueError(
             f"{type(analysis).__name__}: `xyz_ref` (or the airplane's) is an array of shape {np.shape(xyz_ref)}. Give a batch "
             "of reference points to the analysis as a list of x, y and z, each a number or an array in the shape of the "
             "batch, such as `xyz_ref=[x, 0, 0]` with `x` of shape (3,). AeroSandbox 5.0 takes no array of points, of shape "
             "(..., 3), here."
         )
+        raise with_guide(error)
 
 
 def _prepares_airplane(

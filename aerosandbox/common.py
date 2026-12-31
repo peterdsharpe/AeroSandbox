@@ -74,12 +74,12 @@ class _Results(dict):
 
     def __missing__(self, key):
         if key in self._old_keys:
-            raise KeyError(
-                f"{key!r} is now {self._old_keys[key]}. See the guide 'Results of the analyses'."
+            raise _renamed.with_guide(
+                KeyError(f"{key!r} is now {self._old_keys[key]}. See the guide 'Results of the analyses'.")
             )
         if _renamed.RENAMED.get(key) in self:
-            raise KeyError(
-                _renamed.message("results", key, _renamed.RENAMED[key], "key")
+            raise _renamed.with_guide(
+                KeyError(_renamed.message("results", key, _renamed.RENAMED[key], "key"))
             )
         raise KeyError(key)
 
@@ -372,18 +372,20 @@ def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeErr
     """Make an error for unexpected keyword arguments, which names those that `cls` takes, and the new names of old ones."""
     renamed = _get_renamed(cls)
     if any(name in renamed for name in unexpected):
-        return TypeError(
+        error = TypeError(
             " ".join(
                 _renamed.message(f"{cls.__name__}()", name, renamed[name])
                 for name in unexpected
                 if name in renamed
             )
         )
-    names, _ = _get_argument_names(cls)
-    return TypeError(
-        f"{cls.__name__}() got unexpected keyword argument(s): "
-        f"{', '.join(repr(name) for name in unexpected)}. Its arguments are: {', '.join(names)}."
-    )
+    else:
+        names, _ = _get_argument_names(cls)
+        error = TypeError(
+            f"{cls.__name__}() got unexpected keyword argument(s): "
+            f"{', '.join(repr(name) for name in unexpected)}. Its arguments are: {', '.join(names)}."
+        )
+    return _renamed.with_guide(error)
 
 
 ##### Objects as trees of numbers, for JAX and PyTorch, and for copies
@@ -576,7 +578,7 @@ class _ReadOnlyList(list):
     """A list in a read-only part (see `_read_only`), such as its cross-sections. Its copies are plain lists."""
 
     def _refuse(self, *args, **kwargs):
-        raise TypeError(f"Cannot change this list: {_READ_ONLY_MESSAGE}")
+        raise _renamed.with_guide(TypeError(f"Cannot change this list: {_READ_ONLY_MESSAGE}"))
 
     append = extend = insert = pop = remove = clear = sort = reverse = _refuse
     __setitem__ = __delitem__ = __iadd__ = __imul__ = _refuse
@@ -589,7 +591,7 @@ class _ReadOnlyDict(dict):
     """A dictionary in a read-only part (see `_read_only`), such as its options. Its copies are plain dictionaries."""
 
     def _refuse(self, *args, **kwargs):
-        raise TypeError(f"Cannot change this dictionary: {_READ_ONLY_MESSAGE}")
+        raise _renamed.with_guide(TypeError(f"Cannot change this dictionary: {_READ_ONLY_MESSAGE}"))
 
     __setitem__ = __delitem__ = __ior__ = clear = pop = popitem = setdefault = (
         update
@@ -949,8 +951,8 @@ class AeroSandboxObject(ABC):
             value = {k: _to_store(type(self), k, v) for k, v in value.items()}
         else:
             if _is_read_only(self):
-                raise AttributeError(
-                    f"Cannot set `{name}` of this {type(self).__name__}: {_READ_ONLY_MESSAGE}"
+                raise _renamed.with_guide(
+                    AttributeError(f"Cannot set `{name}` of this {type(self).__name__}: {_READ_ONLY_MESSAGE}")
                 )
             if name == "airplane" and isinstance(
                 self, (ExplicitAnalysis, ImplicitAnalysis)
@@ -995,10 +997,8 @@ class AeroSandboxObject(ABC):
         """Raise an `AttributeError` if this is the old name of an angle in degrees of this object."""
         new = _renamed.RENAMED[name]
         if new in self.__dict__ or name in _get_renamed(type(self)):
-            raise AttributeError(
-                _renamed.message(type(self).__name__, name, new, "attribute"),
-                name=name,
-                obj=self,
+            raise _renamed.with_guide(
+                AttributeError(_renamed.message(type(self).__name__, name, new, "attribute"), name=name, obj=self)
             )
 
     def __setstate__(self, state: dict) -> None:
@@ -1202,7 +1202,7 @@ class AeroSandboxObject(ABC):
             Use ``copy()``.
         """
         warnings.warn(
-            "`x.deepcopy()` is now the same as `x.copy()`, and goes in AeroSandbox 6. Use `x.copy()`.",
+            "`x.deepcopy()` is now the same as `x.copy()`, and goes in AeroSandbox 6. Use `x.copy()`." + _renamed.guide_once(),
             DeprecationWarning,
             stacklevel=2,
         )
@@ -1228,7 +1228,7 @@ class AeroSandboxObject(ABC):
         import warnings
 
         warnings.warn(
-            "`x.substitute_solution(sol)` is deprecated, and goes in AeroSandbox 6. Use `x = sol(x)`.",
+            "`x.substitute_solution(sol)` is deprecated, and goes in AeroSandbox 6. Use `x = sol(x)`." + _renamed.guide_once(),
             DeprecationWarning,
             stacklevel=2,
         )
@@ -1320,20 +1320,21 @@ def load(
             ValueError,
         ) as e:
             reason = e if isinstance(e, ValueError) else f"it is damaged ({e!r})"
-            raise ValueError(f"Cannot load '{filename}': {reason}.") from e
+            raise _renamed.with_guide(ValueError(f"Cannot load '{filename}': {reason}.")) from e
         obj._asb_metadata = metadata
     elif allow_pickle:
         import dill  # Slow to load, so only when used
 
         obj = dill.loads(contents)
     else:
-        raise ValueError(
+        error = ValueError(
             f"'{filename}' was saved with AeroSandbox 4.2 or earlier, or with `save(allow_pickle=True)`, or it is "
             f"not an AeroSandbox file.\n"
             f"Loading such a file can run any code that its author put into it. If you made it yourself, or trust "
             f"the person who did, use `asb.load(filename, allow_pickle=True)`.\n"
             f"To convert it to the safe format, `save()` the loaded object again."
         )
+        raise _renamed.with_guide(error)
 
     # At this point, the object is loaded
     metadata = getattr(obj, "_asb_metadata", None)

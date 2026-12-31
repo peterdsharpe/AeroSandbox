@@ -2062,6 +2062,64 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
         Failing("naca0012").__array_interface__
 
 
+def test_errors_of_scripts_for_version_4_name_the_guide(tmp_path, monkeypatch):
+    """
+    An error that a script for AeroSandbox 4 is likely to meet ends with a note that names the guide to version 5, which
+    the package holds; one of daily work does not. The first warning about an old name has the guide's address.
+    """
+    import numpy as onp
+
+    from aerosandbox import _renamed
+    from aerosandbox.library import power_solar
+
+    assert _renamed.GUIDE.is_file()
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=5)
+    airplane = asb.Airplane(wings=[asb.Wing(xsecs=[asb.WingXSec(chord=1), asb.WingXSec([0, 1, 0], chord=1)])])
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.ones(3))
+    table = opti.variable(init_guess=np.ones((3, 2)))
+    opti.minimize(np.sum(x**2) + np.sum(table**2))
+    sol = opti.solve(verbose=False)
+    (tmp_path / "old.asb").write_bytes(b"\x80\x04old")  # Such as a pickle of version 4.2
+    for error, f in [
+        (TypeError, lambda: asb.OperatingPoint(alpha=5)),  # ty: ignore[unknown-argument]  # The 4.6 call, on purpose
+        (TypeError, lambda: asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5)),  # ty: ignore[too-many-positional-arguments]
+        (TypeError, lambda: asb.Wing(nam="Wing")),
+        (TypeError, lambda: opti.solve(None, 1000)),  # ty: ignore[too-many-positional-arguments]
+        (AttributeError, lambda: op_point.alpha),
+        (AttributeError, lambda: setattr(airplane.wings[0], "name", "Tail")),
+        (KeyError, lambda: common._Results(CD_induced=0)["CDi"]),
+        (ImportError, lambda: power_solar.solar_elevation_angle),
+        (AttributeError, lambda: opti.solver),
+        (AttributeError, lambda: sol.value_variables),  # ty: ignore[missing-attribute]
+        (AttributeError, lambda: x.numel),  # ty: ignore[missing-attribute]
+        (IndexError, lambda: x[:, 0]),
+        (ValueError, lambda: np.reshape(x, (-1, 1)) * x),
+        (ValueError, lambda: table * x),
+        (TypeError, lambda: onp.asarray(x)),  # Plain NumPy
+        (ValueError, lambda: asb.load(tmp_path / "old.asb")),
+    ]:
+        with pytest.raises(error) as info:
+            f()
+        assert getattr(info.value, "__notes__", None) == [_renamed._GUIDE_NOTE], f"No note on: {info.value!r}"
+
+    # Errors of daily work have no note
+    for error, f in [
+        (KeyError, lambda: common._Results(CL=0)["CX"]),
+        (AttributeError, lambda: x._private),  # ty: ignore[missing-attribute]
+        (TypeError, lambda: opti.variable(name=3)),  # ty: ignore[invalid-argument-type]
+    ]:
+        with pytest.raises(error) as info:
+            f()
+        assert not getattr(info.value, "__notes__", None)
+
+    monkeypatch.setattr(_renamed, "_guide_named", False)
+    with pytest.warns(DeprecationWarning) as record:
+        asb.Opti(variable_categories_to_freeze=[])
+        asb.Opti(variable_categories_to_freeze=[])
+    assert [str(_renamed.GUIDE) in str(w.message) for w in record] == [True, False]
+
+
 def test_each_new_name_of_an_angle_is_in_the_library():
     """Each new name in the table of old names is an argument, attribute, field, function, or key in AeroSandbox."""
     from aerosandbox._renamed import RENAMED

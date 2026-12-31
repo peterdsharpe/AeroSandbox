@@ -30,3 +30,11 @@ An agent's model can be wrong although its code runs and its text sounds right. 
 ## This site for agents
 
 Each page also exists as Markdown: replace `.html` by `.md` in its address. [llms.txt](../llms.txt) lists them all, each with one sentence on what is there. In Python, `help(asb.Trim)` and the like say what a class includes and leaves out, with an example that runs.
+
+## A script for version 4
+
+AeroSandbox comes with its guide to version 5, as the file `MIGRATING_TO_V5.md` in its folder, so that an agent has the one of the version that you have. To move a script, ask for it:
+
+> This script was written for AeroSandbox 4. Move it to version 5, as `MIGRATING_TO_V5.md` in the folder of the installed `aerosandbox` says, and tell me what changed in the results.
+
+An error that such a script is likely to meet ends with the path of this file, so an agent that runs the script finds it, too. The same guide is on this site: [Move a script to AeroSandbox 5](../guides/move-to-version-5.qmd).
