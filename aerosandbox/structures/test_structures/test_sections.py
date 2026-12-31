@@ -1,3 +1,4 @@
+import itertools
 from typing import Literal, TypedDict
 
 import pytest
@@ -383,6 +384,45 @@ def test_known_loads_give_one_case():
     assert count(torque=variables["torque"], shear=200) == 2 * 1
     torch = pytest.importorskip("torch")
     assert count(torque=torch.tensor(-50.0), shear=torch.tensor(200.0)) == 2 * 2
+
+
+def test_no_case_comes_twice():
+    """
+    No two cases of an index are the same function: a load that is a plain zero leaves out the cases that differ only in
+    what it multiplies, and, in a square of the shear, the second sign of a shear that adds to it. Two equal rows made
+    the spar of the guide "Laminates and load factors" take 84 iterations instead of 31.
+    """
+    sections = [
+        TubeSection(0.1, 2e-3, aluminum),
+        BoxSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+        IBeamSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+        SkinSection(asb.Airfoil("naca2412"), 0.5, 1e-3, aluminum, 0.1, 0.4, 2e-3),
+    ]
+    points = [300.0, 200, 50, 100], [-170.0, 130, -20, 60]
+    names = ("bending_moment", "shear", "torque", "chordwise_bending_moment")
+    opti = asb.Opti()
+    variables = {k: opti.variable(init_guess=0.0) for k in names}
+
+    def at(point, x):
+        for k, v in zip(names, point):
+            opti.set_initial(variables[k], v)
+        return np.atleast_1d(opti.initial()(x))
+
+    for section in sections:
+        for is_variable in itertools.product([False, True], repeat=4):
+            loads = {k: variables[k] if b else 0.0 for k, b in zip(names, is_variable)}
+            indices = section.get_failure_indices(**loads)
+            for name in indices:
+                values = np.stack([at(point, indices[name]) for point in points])
+                for i, j in itertools.combinations(range(values.shape[1]), 2):
+                    assert not np.allclose(values[:, i], values[:, j], rtol=1e-12, atol=0), (section, name, loads, i, j)
+
+    # The spar of that guide: the bending moment and the shear vary, without torsion
+    box = sections[1]
+    M, V, T = (variables[k] for k in names[:3])
+    assert np.shape(box.get_failure_indices(M, V)["web_buckling"])[-1] == 1
+    assert np.shape(box.get_failure_indices(M, V, T)["web_buckling"])[-1] == 2
+    assert np.shape(box.get_failure_indices(M, V, torque=np.zeros(3))["web_buckling"])[-1] == 1
 
 
 def test_tensor_loads_with_dimensions_of_numpy():
