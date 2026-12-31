@@ -370,6 +370,7 @@ class _SpanwiseLoads:
     n_crit = 9.0
     xtr_upper = 1.0
     xtr_lower = 1.0
+    section_model: Callable[..., dict] | None = None  # Instead of NeuralFoil, as in `AeroBuildup`
     _panels_per_strip = 1
     # The air's velocity in addition to the freestream, a function of points; also for analyses saved before AeroSandbox 5.0
     added_velocity: Callable[[np.ndarray], np.ndarray] | None = None
@@ -1163,7 +1164,15 @@ class _SpanwiseLoads:
         cos_sweeps = np.reshape(cos_sweeps[strips.start : strips.stop], (1, -1))
         cos_sweeps = np.reshape(np.ones((n_cases, 1)) @ cos_sweeps, -1)
 
-        airfoil_stack = _AirfoilStack(airfoils[strips.start : strips.stop]).take(
+        wings = None  # Of the strips, for a `section_model`
+        if self.section_model is not None:
+            all_wings = self.airplane.wings  # ty: ignore[missing-attribute] (of the analysis)
+            wings = [all_wings[i] for (i, _), (start, stop) in self._strips.items() for _ in range(stop - start)]
+        airfoil_stack = _AirfoilStack(
+            airfoils[strips.start : strips.stop],
+            self.section_model,
+            None if wings is None else wings[strips.start : strips.stop],
+        ).take(
             np.tile(np.arange(n), n_cases)
         )
         stacked_control_surfaces = _stack_control_surfaces(

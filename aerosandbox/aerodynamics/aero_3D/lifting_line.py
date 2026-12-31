@@ -13,6 +13,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _check_section_model,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
@@ -168,6 +169,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         xtr_lower: Scalar = 1.0,
         *,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
+        section_model: Callable[..., dict] | None = None,
     ):
         """
         Initialize and conduct a LiftingLine analysis.
@@ -236,6 +238,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             or JAX that the function contains; write it with the functions of `aerosandbox.numpy`, such as
             `np.add()` and `np.multiply()`, since arrays of NumPy and tensors don't mix in `+` and `*`. By default,
             there is none.
+        section_model : Callable[..., dict] | None
+            What gives the 2D aerodynamics of the sections instead of NeuralFoil, as in `AeroBuildup`. By default, each
+            airfoil gives its own, from `get_aero_from_neuralfoil()`.
         """
         super().__init__()
 
@@ -248,6 +253,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.spanwise_resolution = spanwise_resolution
         self.spanwise_spacing_function = spanwise_spacing_function
         self.added_velocity = added_velocity
+        _check_section_model(section_model)
+        self.section_model = section_model
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
         self.n_crit = n_crit
@@ -634,7 +641,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             1,
         )
 
-        airfoil_stack = _AirfoilStack(airfoils)
+        wings = None  # Of the sections, for a `section_model`
+        if self.section_model is not None:
+            all_wings = self.airplane.wings  # A copy at each access
+            wings = [all_wings[i] for i in wing_indices]
+        airfoil_stack = _AirfoilStack(airfoils, self.section_model, wings)
         stacked_control_surfaces = _stack_control_surfaces(control_surfaces)
         section_cos_sweeps = cos_sweeps
         n_points = len(op_point)

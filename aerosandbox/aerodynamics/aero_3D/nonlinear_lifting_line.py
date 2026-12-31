@@ -16,6 +16,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _check_section_model,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
@@ -141,6 +142,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         xtr_lower: Scalar = 1.0,
         *,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
+        section_model: Callable[..., dict] | None = None,
     ):
         """
         Initialize and conduct a NonlinearLiftingLine analysis.
@@ -194,6 +196,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             The velocity of the air relative to the airplane in addition to the freestream and the rotation, such as
             in the slipstream of a propeller, in a gust, or in the wake of another airplane: a function of points, as
             in `LiftingLine`. If it contains variables of an `Opti`, the equations go into that problem, as with `opti`.
+        section_model : Callable[..., dict] | None
+            What gives the 2D aerodynamics of the sections instead of NeuralFoil, as in `AeroBuildup`. By default, each
+            airfoil gives its own, from `get_aero_from_neuralfoil()`.
         opti
             An asb.Opti environment.
 
@@ -213,6 +218,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.spanwise_resolution = spanwise_resolution
         self.spanwise_spacing_function = spanwise_spacing_function
         self.added_velocity = added_velocity
+        _check_section_model(section_model)
+        self.section_model = section_model
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
         self.n_crit = n_crit
@@ -550,9 +557,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
         Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
 
+        wings = None  # Of the sections, for a `section_model`
+        if self.section_model is not None:
+            all_wings = self.airplane.wings  # A copy at each access
+            wings = [all_wings[i] for i in wing_indices]
         try:
             aero = _get_swept_section_aerodynamics(
-                _AirfoilStack(airfoils),
+                _AirfoilStack(airfoils, self.section_model, wings),
                 alphas=alphas,
                 cos_sweeps=cos_sweeps,
                 Re=Res,
@@ -983,6 +994,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 vortex_core_radius=self.vortex_core_radius,
                 align_trailing_vortices_with_wind=self.align_trailing_vortices_with_wind,
                 added_velocity=added_velocity,
+                section_model=self.section_model,
             )
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")

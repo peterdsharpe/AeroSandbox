@@ -48,6 +48,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import interpolation_matrix
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _check_section_model,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D._results import (
@@ -733,6 +734,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         xtr_lower: Scalar = 1.0,
         *,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
+        section_model: Callable[..., dict] | None = None,
     ):
         """
         Initialize a new AeroBuildup analysis as an object.
@@ -807,6 +809,20 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             variables of an `Opti` and the tensors of PyTorch or JAX that the function contains; write it with the
             functions of `aerosandbox.numpy`, such as `np.add()` and `np.multiply()`, since arrays of NumPy and tensors
             don't mix in `+` and `*`. By default, there is none.
+        section_model : Callable[..., dict] | None
+            What gives the 2D aerodynamics of the wings' sections instead of NeuralFoil: a function
+            `section_model(airfoil, *, alpha_deg, Re, mach, control_surfaces, **inputs)` that returns a dict with "CL",
+            "CD" and "CM", as `Airfoil.get_aero_from_neuralfoil()` does, and optionally "CD_wave" (else 0) and
+            "analysis_confidence" (else 1). It gets many sections at once: `airfoil` stands for all of them, each input
+            has a value for each, and `airfoil.get_aero_from_neuralfoil(**inputs)` gives NeuralFoil's results for all of
+            them in one evaluation, also for airfoils with their own method; its `n_crit`, `xtr_upper` and `xtr_lower` can
+            have a value for each section, too. `inputs` holds `wing`, a list of the `Wing` of each section (copies, as
+            `airplane.wings` gives them: tell them apart by `name`), and `model_size`, `n_crit`, `xtr_upper` and
+            `xtr_lower` as given here, and may hold more in later versions, so the function must take `**inputs`. Other
+            results than these five are not used, but kept. Write it with the functions of `aerosandbox.numpy`, so that it
+            takes numbers, the variables of an `Opti` and tensors alike. For example, a correction of the drag:
+            `lambda airfoil, **inputs: (aero := airfoil.get_aero_from_neuralfoil(**inputs)) | {"CD": 1.1 * aero["CD"]}`.
+            By default, each airfoil gives its own, from `get_aero_from_neuralfoil()`.
         """
         super().__init__()
 
@@ -815,6 +831,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.added_velocity = added_velocity
+        _check_section_model(section_model)
+        self.section_model = section_model
         self.model_size = model_size
         self.include_wave_drag = include_wave_drag
         self.n_crit = n_crit
@@ -1382,6 +1400,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             ends_outside=[None if fin is None else fin[2] for fin in fins],
             pair_force=pair_force,
         )
+        if self.section_model is not None:
+            strips.airfoils._section_model = self.section_model
+            strips.airfoils._wings = [wing for wing, s in zip(wings, strips.slices) for _ in range(s.stop - s.start)]
         if len(strips.pair_states) > 1:
             # Each state's strips; the analysis keeps the pairs' own weights (for the fuselages, `_wings_on_fuselage`)
             natural = self._halves, self._junctions_of_halves
