@@ -719,6 +719,19 @@ class AVL(ExplicitAnalysis):
             )
 
         airplane = self.airplane
+        if self.ground_effect:  # As in `VortexLatticeMethod`: all of each wing is above the ground
+            z = [
+                point[2]
+                for wing in airplane.wings
+                if any(wing._section_has_span(i) for i in range(len(wing.xsecs) - 1))  # Else, no panels
+                for x_nondim in (0, 1)
+                for point in wing.mesh_line(x_nondim=x_nondim, add_camber=False)
+            ]
+            if np.any(np.array(z) <= self.ground_effect_height):
+                raise ValueError(
+                    f"Part of a wing is on or below the ground, which is at z = {self.ground_effect_height}. Set "
+                    "`ground_effect_height` to the z-location of the ground, in geometry axes."
+                )
 
         avl_file = ""
 
