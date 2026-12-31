@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import warnings
 from pathlib import Path
+from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
@@ -248,7 +249,7 @@ class AVL(ExplicitAnalysis):
     def run(
         self,
         run_command: str | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """
         Run AVL on the airplane and operating point that this analysis was constructed with.
 
@@ -385,7 +386,7 @@ class AVL(ExplicitAnalysis):
                     "\t - On Windows, use `avl.open_interactive()` to run AVL interactively in a new window.\n"
                 )
 
-            res = self.parse_unformatted_data_output(
+            res: dict[str, Any] = self.parse_unformatted_data_output(
                 output_data, data_identifier=" =", overwrite=False
             )
 
@@ -714,7 +715,7 @@ class AVL(ExplicitAnalysis):
             Return AVL's number for a spacing. (Files from AVL may have numbers without a name.)
             """
             return (
-                name if isinstance(name, float) else self.AVL_spacing_parameters[name]
+                self.AVL_spacing_parameters[name] if isinstance(name, str) else name
             )
 
         airplane = self.airplane

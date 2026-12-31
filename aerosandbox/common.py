@@ -1370,7 +1370,7 @@ def _get_defaults_and_own_options(
     return defaults, own.get(type(analysis), {})
 
 
-def check_options(
+def _check_options(
     analysis: AeroSandboxObject, geometry_object: AeroSandboxObject
 ) -> None:
     """Raise an error if an object has options for an analysis that the analysis does not know."""
@@ -1465,7 +1465,7 @@ class ExplicitAnalysis(AeroSandboxObject):
             is not in this analysis's defaults, unless it has no defaults at all.
         """
         if self.default_analysis_specific_options:
-            check_options(self, geometry_object)
+            _check_options(self, geometry_object)
         defaults, own = _get_defaults_and_own_options(self, geometry_object)
         return {**copy.deepcopy(defaults), **own}
 

@@ -22,12 +22,6 @@ ROOT = Path(asb.__file__).parent
 NOT_SHOWN = {
     # Parts of classes and functions that are in the reference
     "aerodynamics.aero_3D.aero_buildup_submodels",
-    "aerodynamics.aero_3D.lifting_line.tall",
-    "aerodynamics.aero_3D.lifting_line.wide",
-    "aerodynamics.aero_3D.nonlinear_lifting_line.tall",
-    "aerodynamics.aero_3D.nonlinear_lifting_line.wide",
-    "aerodynamics.aero_3D.vortex_lattice_method.tall",
-    "aerodynamics.aero_3D.vortex_lattice_method.wide",
     "geometry.airplane_readers",  # `from_AVL()` and `from_XFLR5()` of `Airplane` and `MassProperties`
     "geometry.mesh_utilities",  # `mesh_body()` and `draw()`
     "geometry.openvsp_io",  # `Airplane.export_OpenVSP_vspscript()`
@@ -52,7 +46,6 @@ NOT_SHOWN = {
     "visualization.plotly_Figure3D.reflect_over_XZ_plane",  # `asb.reflect_over_XZ_plane()`
     # Unfinished, deprecated, or for maintainers
     "common.are_known_to_be_equal",
-    "common.check_options",
     "common.find_in",
     "common.get_numbers",
     "common.map_tensors",

@@ -904,3 +904,26 @@ def test_options_are_given_by_name(Analysis, fourth):
         analysis = Analysis(airplane, op_point, None)
         with pytest.raises(TypeError, match="give alpha, beta, p, q, r by name"):
             analysis.run_with_stability_derivatives(True, False)
+
+
+@pytest.mark.parametrize("Analysis", [asb.AeroBuildup, *ANALYSES])
+def test_reference_points_of_a_batch_are_a_list(Analysis):
+    """
+    An array of reference points, with xyz last, would be read as components first, so it raises an error, also as the
+    airplane's. A list of x, y and z, each in the shape of the batch, is the form that works (in `AeroBuildup`).
+    """
+    x = np.array([0.0, 0.05, 0.1])
+    points = np.stack([x, 0 * x, 0 * x], axis=-1)
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=np.array([1.0, 3.0, 5.0]))
+    with pytest.raises(ValueError, match=r"xyz_ref=\[x, 0, 0\]"):
+        Analysis(make_airplane(), op_point, xyz_ref=points).run()
+    airplane = make_airplane()
+    airplane.xyz_ref = points.T  # Components first, as `Airplane()` stores a list of three arrays
+    with pytest.raises(ValueError, match=r"of shape \(3, 3\)"):
+        Analysis(airplane, op_point).run()
+    if Analysis is asb.AeroBuildup:
+        Cm = Analysis(make_airplane(), op_point, xyz_ref=[x, 0, 0]).run()["Cm"]
+        for i in range(3):
+            assert Cm[i] == pytest.approx(
+                Analysis(make_airplane(), op_point[i], xyz_ref=[x[i], 0, 0]).run()["Cm"]
+            )

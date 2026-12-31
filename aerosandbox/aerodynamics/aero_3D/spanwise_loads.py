@@ -1,9 +1,9 @@
 import copy
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from itertools import accumulate, pairwise
 from types import SimpleNamespace
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import hold
@@ -50,6 +50,10 @@ from aerosandbox.library.aerodynamics.high_lift import (
     _reference_Re,
 )
 from aerosandbox.numpy.typing import Vectorizable
+
+if TYPE_CHECKING:
+    from aerosandbox.geometry import Airplane
+    from aerosandbox.performance import OperatingPoint
 
 
 def _dot(a: list[np.ndarray], b: list[np.ndarray]) -> np.ndarray:
@@ -231,7 +235,7 @@ def _coincide(a: tuple[Vectorizable, ...], b: tuple[Vectorizable, ...]) -> bool:
     return known is not None and bool(np.sum(known) <= 1e-16)
 
 
-def _find_halves(wings: list[Wing]) -> tuple[int, ...]:
+def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
     """
     Find the wings that are the left half of another wing, as for wings drawn as a right and a left panel.
 
@@ -375,6 +379,23 @@ class _SpanwiseLoads:
     It also has what these analyses share to place their vortices.
     """
 
+    # What the analysis has
+    airplane: "Airplane"
+    op_point: "OperatingPoint"
+    spanwise_resolution: int
+    spanwise_spacing_function: Callable[[float, float, int], np.ndarray]
+    vortex_core_radius: float
+    align_trailing_vortices_with_wind: bool
+    run: Callable[..., dict[str, Any]]
+    # What `run()` sets
+    front_left_vertices: np.ndarray
+    back_left_vertices: np.ndarray
+    back_right_vertices: np.ndarray
+    front_right_vertices: np.ndarray
+    vortex_centers: np.ndarray
+    forces_geometry: np.ndarray
+    moments_geometry: np.ndarray
+
     # Counts and indices, which fix the layout of the model
     _decides_the_model = (
         "spanwise_resolution",
@@ -447,7 +468,7 @@ class _SpanwiseLoads:
             )
         self._check_mirror_images(wings)
 
-    def _check_mirror_images(self, wings: list[Wing]) -> None:
+    def _check_mirror_images(self, wings: Sequence[Wing]) -> None:
         """
         Warn where the root of a symmetric wing almost meets its own mirror image, but does not, after `_start_lattice()`.
 
@@ -831,7 +852,7 @@ class _SpanwiseLoads:
         # A batch that `run()` itself doesn't take. A batch of one ran at its single point; others run here, on copies:
         # as one vector, or one point at a time.
         shape = self.op_point._batch_shape()
-        batch_axes = type(self).run._batch_axes(self)
+        batch_axes = getattr(type(self).run, "_batch_axes", lambda _: 1)(self)  # As in `_StabilityDerivatives`
         if len(shape) > batch_axes:
             n = int(np.prod(shape))
             batch = self.op_point

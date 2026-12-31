@@ -2,7 +2,7 @@ import copy
 import functools
 import re
 import warnings
-from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Concatenate, ParamSpec, TypeVar
 
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
@@ -10,13 +10,16 @@ from aerosandbox.common import (
     _float_results,
     _Results,
     _runs_on_batches,
-    check_options,
+    _check_options,
     find_in,
     _map_arrays,
     map_tensors,
 )
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.performance import OperatingPoint
+
+if TYPE_CHECKING:
+    from aerosandbox.geometry import Airplane
 
 
 def _get_own_airfoil_method(error: Exception) -> str | None:
@@ -89,17 +92,33 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
+def _check_xyz_ref(analysis) -> None:
+    """
+    Raise an error for a moment reference point (the analysis's, or else its airplane's) that is an array of two or more
+    axes. Read as components first, as a list is, an array of points with xyz last would give wrong moments without a word.
+    """
+    xyz_ref = analysis.xyz_ref
+    if not isinstance(xyz_ref, (list, tuple)) and np.ndim(xyz_ref) >= 2:
+        raise ValueError(
+            f"{type(analysis).__name__}: `xyz_ref` (or the airplane's) is an array of shape {np.shape(xyz_ref)}. Give a batch "
+            "of reference points to the analysis as a list of x, y and z, each a number or an array in the shape of the "
+            "batch, such as `xyz_ref=[x, 0, 0]` with `x` of shape (3,). AeroSandbox 5.0 takes no array of points, of shape "
+            "(..., 3), here."
+        )
+
+
 def _prepares_airplane(
     method: Callable[Concatenate[Any, _P], _R],
 ) -> Callable[Concatenate[Any, _P], _R]:
     """
     Let a method of an analysis compute the reference values of its airplane only once, as they follow the geometry. Before,
-    check the names of the airplane's options for this analysis.
+    check the names of the airplane's options for this analysis, and its `xyz_ref` (`_check_xyz_ref()`).
     """
 
     @functools.wraps(method)
     def wrapped(self, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         airplane = self.airplane
+        _check_xyz_ref(self)
         bodies = [*airplane.wings, *airplane.fuselages]
         xsecs = [xsec for body in bodies for xsec in body.xsecs]
         surfaces = [
@@ -109,7 +128,7 @@ def _prepares_airplane(
             for surface in xsec.control_surfaces
         ]
         for part in (airplane, *bodies, *xsecs, *surfaces, *airplane.propulsors):
-            check_options(self, part)
+            _check_options(self, part)
         if not getattr(self, "_takes_batches_of_geometry", False):
             _refuse_batches_of_geometry(type(self).__name__, surfaces)
         self.airplane = airplane._with_fixed_references()
@@ -127,6 +146,11 @@ class _StabilityDerivatives:
 
     Analyses that can share work between similar operating points override `_run_at()`.
     """
+
+    # What the analysis has
+    airplane: "Airplane"
+    op_point: OperatingPoint
+    run: Callable[..., dict[str, Any]]
 
     # Whether arrays in the airplane, such as the deflections of control surfaces, can stand for a batch of airplanes
     _takes_batches_of_geometry = False
@@ -233,14 +257,17 @@ class _StabilityDerivatives:
         radians = {name: radian for name, radian in radians.items() if is_needed[name]}
         coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
 
-        results = derivatives = None
+        exact = None
         if is_exact and radians:
             try:
-                results, derivatives = self._run_with_derivatives(coefficients, radians)
+                exact = self._run_with_derivatives(coefficients, radians)
             except NoValueYet as error:
                 _warn_of_differences(error, "stability derivatives", stacklevel=5)
-        if derivatives is None:
-            results, derivatives = self._get_differences(coefficients, radians, dtype)
+        results, derivatives = (
+            exact
+            if exact is not None
+            else self._get_differences(coefficients, radians, dtype)
+        )
 
         for name in radians:
             for coefficient in coefficients:  # Such as "CLa"
@@ -418,7 +445,7 @@ class _StabilityDerivatives:
         """The results of `run()`, and the derivatives of `_run_with_derivatives()`, but by differences, for black boxes."""
         # Of the finite differences. JAX has only single precision by default.
         step = np.radians(0.001 if dtype is None else 0.03)
-        incremented_op_points = {}
+        incremented_op_points: dict[tuple[str, int], OperatingPoint] = {}
         for name, radian in radians.items():
             for sign in (1, -1):
                 op_point = copy.copy(self.op_point)
@@ -440,19 +467,20 @@ class _StabilityDerivatives:
         }
 
     def _run_at(
-        self, incremented_op_points: dict[str, OperatingPoint]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        self, incremented_op_points: dict[tuple[str, int], OperatingPoint]
+    ) -> tuple[dict[str, Any], dict[tuple[str, int], dict[str, Any]]]:
         """
         Run the analysis at its operating point, and at others that are close to it.
 
         Parameters
         ----------
-        incremented_op_points : dict[str, OperatingPoint]
-            The other operating points. Each key is the name of the only attribute that differs.
+        incremented_op_points : dict[tuple[str, int], OperatingPoint]
+            The other operating points. Each key is the name of the only attribute that differs, and the sign of its
+            change.
 
         Returns
         -------
-        tuple[dict[str, Any], dict[str, dict[str, Any]]]
+        tuple[dict[str, Any], dict[tuple[str, int], dict[str, Any]]]
             The results of `run()`, and at least the coefficients at each of the other points.
         """
         results = self.run()

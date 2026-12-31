@@ -3,7 +3,7 @@ title: "Results of the analyses"
 description: "The names, units, and shapes of the results of AeroBuildup, the vortex lattice method, the lifting lines, and AVL, and how batches of flight conditions shape them."
 ---
 
-All analyses of a whole airplane return a dictionary with the same names for the same quantities. This page lists them, with the analyses that give each one: `AeroBuildup` (A), `VortexLatticeMethod` (V), `LiftingLine` (L), `NonlinearLiftingLine` (N), and `AVL`.
+All analyses of a whole airplane return a dictionary with the same names for the same quantities. This page lists them, with the analyses that give each one: `AeroBuildup` (A), `VortexLatticeMethod` (V), `LiftingLine` (L), `NonlinearLiftingLine` (N), and `AVL`. A 5.x release may add keys, and attributes of the results of each wing, but keeps those that are here, with their meanings and shapes. So look results up by name, and don't count on the set of keys, as in `len(aero)` or a loop over `aero.items()` that expects only these.
 
 ## Shapes {#sec-results-shapes}
 
@@ -25,7 +25,7 @@ print(aero["CL"].shape, aero["F_w"].shape)  # (2, 3) and (2, 3, 3)
 lift = -aero["F_w"][..., 2]  # The z-component at each flight condition, as aero["L"]
 ```
 
-So `aero["F_w"][0]` is the vector of the first flight condition. To pass the three components of a vector on, as to a [dynamics class](dynamics-classes.qmd), write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
+So `aero["F_w"][0]` is the vector of the first flight condition. A batch of moment reference points, one for each flight condition, is a list of   and  each a number or an array of the shape of the batch: `asb.AeroBuildup(airplane, op_point, xyz_ref=[x, 0, 0])`. An array of points, such as one of shape `(3, 3)`, raises an error, as the reference point of the airplane, too: read as components first, it would give wrong moments without a word. To pass the three components of a vector on, as to a [dynamics class](dynamics-classes.qmd), write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
 
 `LiftingLine` solves all flight conditions of a batch at once, and `NonlinearLiftingLine` runs once for each. `Trim` takes a batch of any shape, as do `BladeElementMomentum`, whose results along the blade have their stations last, `(..., n_stations)`, and `AeroelasticAnalysis`, which runs once for each point. `get_spanwise_loads()` follows the same rule (see [below](#sec-results-spanwise)). Only `AeroBuildup` also takes arrays in the airplane, such as a deflection for each flight condition; for many different airplanes, see [Thousands of different airplanes at once](many-airplanes.qmd).
 
