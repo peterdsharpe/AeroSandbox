@@ -37,7 +37,6 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree i
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import (
     WingStrips,
     _chord_axis,
-    _is_zero,
     _two_halves,
 )
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.trefftz_wake import (
@@ -621,8 +620,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - An accurate `Cnb` for airplanes with a fuselage: for the four airplanes that we compared with measurements, it was
       53% too low to 28% too high.
     - Control surfaces at Reynolds numbers of about 1e5 can be far off, since the lift curve of a deflected airfoil is
-      far from straight near zero lift there. A rudder on a fin alone with a NACA 0012 airfoil even acts the wrong way,
-      and so does the elevator of a NACA 0012 tail at Re 1.2e5.
+      far from straight near zero lift there. A rudder on a fin alone with a NACA 0012 airfoil even acts the wrong way.
       Check them with `LiftingLine`.
     - A symmetric `Wing` whose root leaves a gap is analyzed as if a fuselage carried lift across the gap. With that
       fuselage, its neutral point is about 2% of the chord from that of the same wing drawn through. With nothing in a
@@ -676,12 +674,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       10% and beyond, unchecked against a vortex lattice.
     - Low-Reynolds chords: a wing with pinched tips comes out ahead of one with filled tips, where a nonlinear lifting
       line puts it behind.
-    - Static margins below a Reynolds number of about 5e5: each strip's angle of attack comes from a linear lifting
-      line, and lies up to 0.6 degrees from a nonlinear lifting line's. Where the section moment bends across a laminar
-      separation bubble, that moves a wing's Cm slope by about 0.5 per radian per degree. On six small airplanes at Re 2e4
-      to 5e5, the margin over +-1 degree is 0.029 of the chord from `NonlinearLiftingLine`'s (median; up to 0.13, either
-      way), and on a glider at Re 2e4 to 3e4 it is 0.088 against 0.049; 4.6 was as far off. Check margins there with
-      `NonlinearLiftingLine` as the `analysis` of `Trim`.
+    - Static margins below a Reynolds number of about 5e5: each strip's angle of attack comes from a lifting line that
+      is linear to first order in the airfoils' departure from their linear range. Where the section moment bends across
+      a laminar separation bubble, each degree of angle moves a wing's Cm slope by about 0.5 per radian. On six small
+      airplanes at Re 2e4 to 5e5, the margin over +-1 degree is 0.015 of the chord from `NonlinearLiftingLine`'s
+      (median; up to 0.105, either way; 4.6: 0.031 and 0.14), and on a glider at Re 2e4 to 3e4 it is 0.064 against
+      0.049. Check margins there with `NonlinearLiftingLine` as the `analysis` of `Trim`.
+    - The highest lift of a wing is 4% to 5% higher than where the strips' loads came from the linear lifting line
+      alone (seven wings of NACA TN 1270: 12% to 28% above the measurements), since a stalled strip loses less lift by
+      the difference of its airfoil's lift from the linear load than its airfoil's slope there would give.
     - Where wings fold back close to themselves (a C-wing whose upper part lies within about 2% of a chord of its tip,
       or a box wing with a small gap), the lifting line has poles: finite, absurd lift and drag. `run()` warns where the
       induced drag of a group of wings from their own wake is below zero, as an `Opti` does at its solution; in the
@@ -1873,11 +1874,6 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # at low Reynolds numbers, laminar separation bends the lift curve within a degree or two of zero lift, where the
         # tangent can be 2 to 3 times the secant, or negative (S1223 at Re 2e4). +-5 degrees spans these features while
         # staying in attached flow, the range that the linear lifting line describes.
-        # By the same rule, the lift of a group's deflected control surfaces is the mean of their increments at the
-        # secant's two ends, -5 and +5 degrees, added to the clean airfoil's Cl(0), and not their increment at alpha = 0
-        # alone: there, laminar separation can bend the deflected airfoil's lift curve as well, so the increment at 0 was
-        # up to 1.6 times that across the linear range (MH60 at Re 2.5e5), and the lifting line took too much downwash
-        # from it. Where a polar is linear, both are the same.
         Re = Re_per_length
         # One point is enough if the Reynolds number and the deflections are the same at all points.
         n_zero_lift = (
@@ -1909,63 +1905,34 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         n_groups, n_slopes = len(strips.zero_lift_strips), len(strips.slope_strips)
         n_at_zero = n_groups * n_zero_lift
         Re_of_slopes = Re_of_groups(strips.slope_group, strips.slope_chord)
-        Re_of_zero_lift = [Re_of_groups(strips.zero_lift_group, strips.zero_lift_chord)] if n_groups > 0 else []
-        surfaces_of_groups = [strips.control_surfaces[i] for i in strips.zero_lift_strips]
-        # The groups with deflected control surfaces: these are analyzed at alpha = 0 without them, and at the secant's
-        # ends with and without them
-        deflected = [
-            g for g, surfaces in enumerate(surfaces_of_groups) if not all(_is_zero(s.deflection_deg) for s in surfaces)
-        ]
-        n_deflected = len(deflected) * n_zero_lift
         airfoil_aero = _analyze_airfoils(
             strips.airfoils,
             indices=np.concatenate(
-                [
-                    np.repeat(strips.zero_lift_strips, n_zero_lift),
-                    np.tile(np.repeat(strips.slope_strips, n_zero_lift), 2),
-                    np.tile(np.repeat(strips.zero_lift_strips[deflected], n_zero_lift), 4),
-                ]
+                [np.repeat(strips.zero_lift_strips, n_zero_lift), np.tile(np.repeat(strips.slope_strips, n_zero_lift), 2)]
             ).astype(int),
             alpha_deg=np.concatenate(
-                [
-                    np.zeros(n_at_zero),
-                    np.repeat(np.array([-secant_deg, secant_deg]), n_slopes * n_zero_lift),
-                    np.repeat(np.array([-1.0, 1, -1, 1]) * secant_deg, n_deflected),
-                ]
+                [np.zeros(n_at_zero), np.repeat(np.array([-secant_deg, secant_deg]), n_slopes * n_zero_lift)]
             ),
             Re=np.concatenate(
-                Re_of_zero_lift + [Re_of_slopes, Re_of_slopes]
-                + [Re_of_zero_lift[0][g * n_zero_lift : (g + 1) * n_zero_lift] for g in deflected] * 4
+                [Re_of_groups(strips.zero_lift_group, strips.zero_lift_chord), Re_of_slopes, Re_of_slopes]
+                if n_groups > 0
+                else [Re_of_slopes, Re_of_slopes]
             ),
-            mach=np.zeros(n_at_zero + 2 * n_slopes * n_zero_lift + 4 * n_deflected),
+            mach=np.zeros(n_at_zero + 2 * n_slopes * n_zero_lift),
             control_surfaces=_stack_control_surfaces(
-                [[] if g in deflected else surfaces for g, surfaces in enumerate(surfaces_of_groups)]
-                + [[]] * (2 * n_slopes)
-                + [surfaces_of_groups[g] for g in deflected] * 2
-                + [[]] * (2 * len(deflected)),
+                [strips.control_surfaces[i] for i in strips.zero_lift_strips] + [[]] * (2 * n_slopes),
                 n_zero_lift,
             ),
             model_size=self.model_size,
-            set_sizes=(n_at_zero, n_slopes * n_zero_lift, n_slopes * n_zero_lift) + ((n_deflected,) * 4 if n_deflected else ()),
+            set_sizes=(n_at_zero, n_slopes * n_zero_lift, n_slopes * n_zero_lift),
             n_crit=self.n_crit,
             xtr_upper=self.xtr_upper,
             xtr_lower=self.xtr_lower,
         )
         CL_at_zero = np.zeros(n_zero_lift)  # For strips without camber
-        n_at_secant = n_slopes * n_zero_lift
         if n_groups > 0:
-            CL_of_groups = airfoil_aero["CL"][:n_at_zero]
-            if n_deflected > 0:
-                start = n_at_zero + 2 * n_at_secant
-                below, above, clean_below, clean_above = (
-                    airfoil_aero["CL"][start + k * n_deflected : start + (k + 1) * n_deflected] for k in range(4)
-                )
-                increment = (below + above - clean_below - clean_above) / 2
-                parts = [CL_of_groups[g * n_zero_lift : (g + 1) * n_zero_lift] for g in range(n_groups)]
-                for k, g in enumerate(deflected):
-                    parts[g] = parts[g] + increment[k * n_zero_lift : (k + 1) * n_zero_lift]
-                CL_of_groups = np.concatenate(parts)
-            CL_at_zero = np.concatenate([CL_of_groups, CL_at_zero])
+            CL_at_zero = np.concatenate([airfoil_aero["CL"][:n_at_zero], CL_at_zero])
+        n_at_secant = n_slopes * n_zero_lift
         CL_below, CL_above = (airfoil_aero["CL"][n_at_zero + k * n_at_secant : n_at_zero + (k + 1) * n_at_secant] for k in (0, 1))
         kappa = ((CL_above - CL_below) / (2 * np.pi * np.radians(2 * secant_deg)))[
             strips.slope_group[strip_of_case] * n_zero_lift + point_of_case % n_zero_lift
@@ -2075,6 +2042,30 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         spread_weight = 2 * lift_ratio / (1 + load_per_incidence**2)
         spread_weight_opposite = 2 * lift_ratio_opposite / (1 + load_per_incidence_opposite**2)
 
+        def downwashes(load: Array, equal: Array, spread_equal: Array, speed_in_plane: Array) -> tuple:
+            """The downwash of the loads equal and of those opposite on both sides (`analyze_airfoils`), given the load,
+            its part equal on both sides and the spread of that part, and their parts that the lifting line does not
+            spread. Linear in the loads."""
+            unspread_equal = equal - spread_equal
+            unspread_equal = spread_weight * (
+                unspread_equal + (load_per_incidence - 1) * influence(strips.wake.spread_equal, unspread_equal)
+            )
+            downwash_equal = downwash_per_load * equal + lift_per_alpha_lift * unspread_equal
+            circulation = speed_in_plane * (load - kappa * downwash_equal)
+            # The opposite loads take the lifting line's response K (`AirplaneWake.response_opposite`) to the opposite part of
+            # the strips' circulation per unit of their speed, a load, by the same rule as the equal loads, with K / F_0
+            # in place of Lambda
+            opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
+            unspread_opposite = opposite - influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0
+            unspread_opposite = spread_weight_opposite * (
+                unspread_opposite
+                + (load_per_incidence_opposite - 1)
+                * influence(strips.wake.response_opposite, unspread_opposite)
+                / AR_3D_factor_opposite_0
+            )
+            downwash_opposite = downwash_per_load_opposite * opposite + lift_per_alpha_lift_opposite * unspread_opposite
+            return downwash_equal + downwash_opposite, unspread_equal, unspread_opposite
+
         def analyze_airfoils(velocity_from_wings_g, analyze: np.ndarray, cross_wash_g: Array | None = None) -> dict:
             """
             Analyze the airfoil of each strip at its angle of attack.
@@ -2162,28 +2153,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             spread_equal = spread_equal + influence(strips.wake.spread_ruled, ruled)
             if cross_wash_g is not None:  # The cross load's own part keeps each strip's own 3D factor
                 spread_equal = spread_equal + (equal - equal_spread)
-            unspread_equal = equal - spread_equal
-            unspread_equal = spread_weight * (
-                unspread_equal + (load_per_incidence - 1) * influence(strips.wake.spread_equal, unspread_equal)
-            )
-            downwash_equal = downwash_per_load * equal + lift_per_alpha_lift * unspread_equal
             # The circulation is proportional to the velocity in the plane of the airfoil. Sweep in sideslip does not
             # change that, but only the lift for a given circulation, so the sideslip factor is left out here.
             speed_in_plane = speed * velocity_in_plane
-            circulation = speed_in_plane * (load - kappa * downwash_equal)
-            # The opposite loads take the lifting line's response K (`AirplaneWake.response_opposite`) to the opposite part of
-            # the strips' circulation per unit of their speed, a load, by the same rule as the equal loads, with K / F_0
-            # in place of Lambda
-            opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
-            unspread_opposite = opposite - influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0
-            unspread_opposite = spread_weight_opposite * (
-                unspread_opposite
-                + (load_per_incidence_opposite - 1)
-                * influence(strips.wake.response_opposite, unspread_opposite)
-                / AR_3D_factor_opposite_0
-            )
-            downwash_opposite = downwash_per_load_opposite * opposite + lift_per_alpha_lift_opposite * unspread_opposite
-            alpha = alpha - downwash_equal - downwash_opposite
+            downwash, unspread_equal, unspread_opposite = downwashes(load, equal, spread_equal, speed_in_plane)
+            alpha = alpha - downwash
 
             cases = np.flatnonzero(analyze)
             analysis_of_case = np.full(len(analyze), len(cases))  # The zero added below
@@ -2207,6 +2181,29 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 key: np.concatenate([values, np.zeros(1)])[analysis_of_case]
                 for key, values in airfoil_aero.items()
             }
+            # The airfoils' own lift at these angles differs from the linear load there, kappa alpha + Cl(0) / (2 pi), most
+            # at low Reynolds numbers, where laminar separation bends the lift curve, and near the stall. The wake carries
+            # the load that the sections carry, so the difference sheds wake as well: its downwash, by the same linear
+            # lifting line and slopes, changes the angles by -w and the lift by -kappa w. So the load that sheds the wake
+            # is the airfoils' own, to first order in the difference, without another analysis of the airfoils; with
+            # linear airfoils, the difference is zero. (The profile drag and the moment stay those at the analyzed angle.)
+            # (A NACA 0012 tail's elevator at Re 1.2e5 gets 0.61 of a converged `LiftingLine`'s moment instead of 0.20.)
+            # The linear load is that at Mach 0: at the airfoils' Mach number, it is larger by Prandtl and Glauert's 1 / beta,
+            # with beta as the 3D factor's formula takes it (`aerolib.CL_over_Cl`), which already has that in its downwash,
+            # relative to its value at Mach 0.
+            mach_of_airfoils = mach_normal * self.include_wave_drag
+            beta = (
+                np.softmax(1 - mach_of_airfoils**2, mach_of_airfoils**2 - 1, hardness=3.0) / np.softmax(1.0, -1.0, hardness=3.0)
+            ) ** 0.5
+            is_analyzed = analyze | analyze[mirrored_cases]
+            difference = (np.degrees(airfoil_aero["CL"] / (2 * np.pi)) - load_at(alpha)[0] / beta) * is_analyzed
+            equal_difference = (difference + on_other_side(difference)) / 2
+            downwash, unspread_equal_difference, unspread_opposite_difference = downwashes(
+                difference, equal_difference, influence(strips.wake.spread_equal, equal_difference), speed_in_plane
+            )
+            airfoil_aero["CL"] = airfoil_aero["CL"] - 2 * np.pi * kappa * np.radians(downwash * is_analyzed)
+            unspread_equal = unspread_equal + unspread_equal_difference
+            unspread_opposite = unspread_opposite + unspread_opposite_difference
             # The lift coefficient of the circulation, Gamma = 0.5 V_in_plane c CL_airfoil, as a fraction of 0.5 V c,
             # with V the whole local velocity. The lift itself, and the effect of sweep in sideslip on it, follow from
             # the Kutta-Joukowski theorem below. The moment coefficient is of the dynamic pressure of the whole velocity.

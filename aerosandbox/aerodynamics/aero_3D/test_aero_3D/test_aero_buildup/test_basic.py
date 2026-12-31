@@ -968,8 +968,8 @@ def test_part_span_flap_at_low_reynolds_number():
     """
     The lift of a flap on the outer half of a wing (aspect ratio 8, NACA 2412, Re 2.6e5) against a converged
     `LiftingLine` with the same sections: 0.91 of it, as 0.92 with sections of slope 2 pi, where a vortex lattice is
-    0.92 of the lifting line too. The flap's lift taken at alpha = 0 alone, where laminar separation bends the deflected
-    airfoil's lift curve, gave 0.85.
+    0.92 of the lifting line too. Where only the linear load shed the wake, it gave 0.85: laminar separation bends the
+    deflected airfoil's lift curve near alpha = 0.
     """
     xsecs = [
         asb.WingXSec(
@@ -1001,7 +1001,7 @@ def test_part_span_flap_at_low_reynolds_number():
 def test_flying_wing_trims_near_the_stall():
     """
     The flying wing of the skill example (MH60, Re about 1.5e5 to 2.5e5) trims at 1.3 times its stall speed with its
-    elevons: 13 degrees up, where `LiftingLine` takes 18 (4.6: 9). With the elevons' lift taken at alpha = 0 alone,
+    elevons: 13 degrees up, where `LiftingLine` takes 18 (4.6: 9). Where only the linear load shed the wake,
     deflections of up to 30 degrees could not balance it.
     """
     xsecs = []
@@ -1024,6 +1024,43 @@ def test_flying_wing_trims_near_the_stall():
     )
     assert -16 < trim.deflections_deg["Elevon"] < -10
 
+
+
+def test_elevator_of_a_small_tail():
+    """
+    The elevator of a NACA 0012 tail at Re 1.2e5, behind a wing: its pitching moment per degree is 0.61 of a converged
+    `LiftingLine`'s with the same sections (4.6: 0.44). Where only the linear load shed the wake, it was 0.20, and with
+    the flap's lift taken over +-5 degrees, -0.23: the wrong way.
+    """
+    naca2412, naca0012 = asb.Airfoil("naca2412"), asb.Airfoil("naca0012")
+    wing = asb.Wing(
+        symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.25, airfoil=naca2412) for y in (0, 1)]
+    )
+    elevator = asb.ControlSurface(name="Elevator", hinge_point=0.75)
+    tail = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.12, airfoil=naca0012, control_surfaces=[elevator]),
+            asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.12, airfoil=naca0012),
+        ],
+    ).translate([0.9, 0, 0])
+    airplane = asb.Airplane(wings=[wing, tail])
+
+    def moment_per_degree(analysis, **kwargs):
+        Cm = [
+            analysis(
+                airplane.with_control_deflections(deflections_deg={"Elevator": deflection}),
+                asb.OperatingPoint(velocity=15, alpha_deg=3),
+                xyz_ref=[0.08, 0, 0],
+                model_size="medium",
+                **kwargs,
+            ).run()["Cm"]
+            for deflection in (0, 5)
+        ]
+        return (Cm[1] - Cm[0]) / 5
+
+    ratio = moment_per_degree(asb.AeroBuildup) / moment_per_degree(asb.LiftingLine, spanwise_resolution=16)
+    assert 0.45 < ratio < 0.8
 
 @pytest.mark.parametrize("sweep, avl", [(0, (4.603, 5.378)), (30, (4.136, 4.660))])
 def test_lift_slope_at_high_speed(sweep, avl):
