@@ -828,7 +828,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             else:
                 root, jacobian = solve(_get_numbers(self))
             rotations = np.differentiate_root(
-                lambda r: self._compute_residuals(beam, r), root, jacobian
+                lambda r: self._compute_residuals(beam, r), root, jacobian=jacobian
             )
             shape, vlm, aero, forces, moments = self._compute(beam, rotations)
         else:

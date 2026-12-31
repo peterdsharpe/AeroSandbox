@@ -34,7 +34,7 @@ step: a chord of 100 m from one of 1 m and 0.6 m, 1 mm apart.)
 
 import functools
 import warnings
-from typing import Any, Callable, ParamSpec, Sequence, TypeVar
+from typing import Any, Callable, ParamSpec, Sequence, TypeVar, cast
 
 import numpy as onp
 
@@ -203,7 +203,8 @@ def on_curve(method: Callable[P, R]) -> Callable[P, R]:
                 DeprecationWarning,
                 stacklevel=2,
             )
-            kwargs["per_section"] = kwargs.pop("_sectional")
+            named = cast(dict[str, Any], kwargs)
+            named["per_section"] = named.pop("_sectional")
         curve = getattr(args[0], "_curve", None)
         if curve is not None and not kwargs.get("per_section", False):
             return getattr(curve, name)(*args[1:], **kwargs)

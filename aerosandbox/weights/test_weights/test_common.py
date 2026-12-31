@@ -206,7 +206,7 @@ def test_save_and_load(tmp_path):
         wing.save(tmp_path / "wing.asb", False, True, True)  # ty: ignore[too-many-positional-arguments]  # On purpose
 
     # A list where the name belongs, as in `asb.Wing([xsec])`, gave a wing without cross-sections
-    with pytest.raises(TypeError, match="the first argument is `name`, a text, not a list.*`xsecs=...`"):
+    with pytest.raises(TypeError, match="the first argument is `name`, a `str`, not of type `list`.*`xsecs=...`"):
         asb.Wing([asb.WingXSec()])  # ty: ignore[invalid-argument-type]  # On purpose
 
 

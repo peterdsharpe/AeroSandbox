@@ -929,7 +929,7 @@ class AeroSandboxObject(ABC):
                 # Else, `asb.Wing([xsec_1, xsec_2])` would be a wing without cross-sections, named by a list
                 then = f", such as `{by_position[1]}=...`" if len(by_position) > 1 else ""
                 raise TypeError(
-                    f"{cls.__name__}(): the first argument is `name`, a text, not a {type(args[0]).__name__}. Give the "
+                    f"{cls.__name__}(): the first argument is `name`, a `str`, not of type `{type(args[0]).__name__}`. Give the "
                     f"others by name{then}."
                 )
         if kwargs:
