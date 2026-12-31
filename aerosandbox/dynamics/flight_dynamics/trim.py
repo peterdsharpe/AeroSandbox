@@ -138,7 +138,8 @@ class Trim(ImplicitAnalysis):
         Its `trim` holds the trims of the other operating points, with NaN for those without one.
         (The points of a batch are trimmed together: their trims agree with those of single points
         within the tolerance of the solver, about 1e-5 degrees.)
-        A trim that only exists beyond stall may not be found.
+        A trim that only exists beyond stall may not be found. In an optimization, a trim can end beyond stall, where a
+        second angle of attack gives the same lift: limit `trim.alpha_deg` at the slowest speed.
 
         Parameters
         ----------
