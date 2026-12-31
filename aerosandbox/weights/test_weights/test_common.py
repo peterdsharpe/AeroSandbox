@@ -952,6 +952,84 @@ def test_warnings_name_the_users_line_through_a_decorating_context_manager():
     assert (record[0].filename, record[0].lineno) == (__file__, line)
 
 
+def _wing_and_winglet_with_a_gap() -> asb.Airplane:
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec([0, y, 0], 1) for y in (0, 5)])
+    winglet = asb.Wing(name="Winglet", xsecs=[asb.WingXSec([0, 5.05, z], 1) for z in (0, 1)])
+    return asb.Airplane(wings=[wing, winglet])
+
+
+def _wing_with_own_and_plain_airfoils() -> asb.Airplane:
+    """A wing whose own airfoil method is ignored between its two cross-sections, which warns in each analysis."""
+
+    class Own(asb.Airfoil):
+        def get_aero_from_neuralfoil(self, alpha_deg, Re, mach=0.0, **kwargs):
+            return super().get_aero_from_neuralfoil(alpha_deg=alpha_deg, Re=Re, mach=mach, **kwargs)
+
+    xsecs = [
+        asb.WingXSec([0, 0, 0], 1, airfoil=Own("naca2412")),
+        asb.WingXSec([0, 5, 0], 0.5, airfoil=asb.Airfoil("naca0012")),
+    ]
+    return asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)])
+
+
+def _save_without_metadata(path: Path) -> Path:
+    path.write_bytes(pickle.dumps(asb.MassProperties(mass=1)))
+    return path
+
+
+_OP_POINT = asb.OperatingPoint(velocity=20, alpha_deg=3)
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        lambda tmp: asb.VortexLatticeMethod(_wing_and_winglet_with_a_gap(), _OP_POINT).run(),
+        lambda tmp: asb.VortexLatticeMethod(_wing_and_winglet_with_a_gap(), _OP_POINT).run_with_stability_derivatives(),
+        lambda tmp: asb.AeroBuildup(_wing_with_own_and_plain_airfoils(), _OP_POINT).run(),
+        lambda tmp: asb.AeroBuildup(
+            _wing_with_own_and_plain_airfoils(), asb.OperatingPoint(velocity=20, alpha_deg=asb.Opti().variable(3))
+        ).run(),
+        lambda tmp: asb.Trim(
+            _wing_with_own_and_plain_airfoils(),
+            asb.OperatingPoint(velocity=20),
+            asb.MassProperties(mass=5, x_cg=0.25),
+            controls=[],
+        ),
+        lambda tmp: asb.LiftingLine(_wing_with_own_and_plain_airfoils(), _OP_POINT).run(),
+        lambda tmp: _wing_and_winglet_with_a_gap().export_XFLR5_xml(
+            tmp / "a.xml", mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1)
+        ),
+        lambda tmp: asb.load(_save_without_metadata(tmp / "a.asb"), allow_pickle=True),
+        lambda tmp: asb.Opti().variable(),
+        lambda tmp: asb.Wing().deepcopy(),
+    ],
+    ids=[
+        "VortexLatticeMethod.run",
+        "VortexLatticeMethod.run_with_stability_derivatives",
+        "AeroBuildup.run",
+        "AeroBuildup in an Opti",
+        "Trim",
+        "LiftingLine.run",
+        "export_XFLR5_xml",
+        "load",
+        "Opti.variable",
+        "deepcopy",
+    ],
+)
+def test_warnings_name_the_users_line(cause, tmp_path):
+    """The most common warnings that a user causes name the user's line, however deep in AeroSandbox they are raised."""
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        cause(tmp_path)
+    ours = Path(asb.__file__).parent
+    assert any(w.filename == __file__ for w in record)
+    assert [
+        f"{w.filename}:{w.lineno}: {w.message}"
+        for w in record
+        if w.filename != __file__ and Path(w.filename).is_relative_to(ours)
+    ] == []
+
+
 def _implicit_analyses(x) -> list:
     """Return `x` if it is an implicit analysis, and those among its attributes, such as that of `RotorNoise`."""
     if not isinstance(x, asb.AeroSandboxObject):

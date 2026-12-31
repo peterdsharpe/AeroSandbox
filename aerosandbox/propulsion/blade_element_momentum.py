@@ -7,6 +7,7 @@ from aerosandbox.common import (
     _get_numbers,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
+from aerosandbox._callers import _user_stacklevel
 from aerosandbox.numpy.typing import Scalar, Vectorizable
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.performance import OperatingPoint
@@ -539,7 +540,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 warnings.warn(
                     "The propeller brakes so hard (at least at one operating point) that momentum "
                     "theory does not hold. Its drag is a rough estimate there.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
         def finalize(x):  # Results for the whole propeller

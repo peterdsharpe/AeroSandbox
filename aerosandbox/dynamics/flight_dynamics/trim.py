@@ -322,7 +322,7 @@ class Trim(ImplicitAnalysis):
                 return _get_jacobian_of_points(get_errors, x)
             except NoValueYet as error:
                 _warn_of_differences(
-                    error, "Jacobian in `Trim`", stacklevel=6, black_box=black_box
+                    error, "Jacobian in `Trim`", black_box=black_box
                 )
                 is_exact = False
                 return None

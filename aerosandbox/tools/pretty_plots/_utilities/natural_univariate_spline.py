@@ -1,4 +1,5 @@
 from typing import Literal
+from aerosandbox._callers import _user_stacklevel
 
 import numpy as np
 from scipy import interpolate
@@ -71,19 +72,19 @@ class NaturalUnivariateSpline(interpolate.PPoly):
             warnings.warn(
                 "The `ext` argument is deprecated, as a NaturalUnivariateSpline implies extrapolation. It works until version 6: leave it out.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
         if bbox is not None:
             warnings.warn(
                 "The `bbox` argument is deprecated, as a NaturalUnivariateSpline implies extrapolation. It works until version 6: leave it out.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
         if check_finite is not None:
             warnings.warn(
                 "The `check_finite` argument is deprecated. It works until version 6: leave it out.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
 
         ### Compute the t, c, and k parameters for a UnivariateSpline

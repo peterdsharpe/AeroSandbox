@@ -146,6 +146,7 @@ It no longer installs `sortedcontainers`, which nothing in AeroSandbox used, and
 - **Metals in `material_densities`:** aluminum 2024, 6061 and 7075, steel 4130, stainless steel 304, and titanium Ti-6Al-4V, from MIL-HDBK-5J.
 - **`asb.MassProperties()` is nothing, without a warning,** as in `sum(parts, start=asb.MassProperties())`. A position or an inertia without a mass still warns.
 - **Two signs written down:** a positive deflection of a rudder moves the trailing edge of a fin, drawn upward or downward, to the right, and turns the nose right (positive `Cn`): the opposite of the usual convention for rudders. In 4.x, this held for a fin drawn upward; one drawn downward was upside down (see below). And `draw_three_view(style="3d")` returns the side view as `axs[0, 0]` and the top view as `axs[1, 0]`, as it always did; its docstring said the opposite.
+- **Warnings name your line,** also from deep in an analysis: such as a gap between wings in `VortexLatticeMethod`, through `run_with_stability_derivatives()`, an airfoil's own method ignored in `AeroBuildup`, `LiftingLine` or `Trim`, also in an `Opti`, `export_XFLR5_xml()`, and `asb.load()` of a file without metadata, which named a line of AeroSandbox.
 
 ### What can change a model without an error
 

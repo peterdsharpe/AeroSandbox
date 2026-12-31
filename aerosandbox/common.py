@@ -774,7 +774,8 @@ def _register(library: str, classes: Iterable[type["AeroSandboxObject"]]) -> Non
                 _registered[library].add(cls)
     except Exception as e:  # Never stop an import
         warnings.warn(
-            f"The objects of AeroSandbox are no trees of {library}, so its functions cannot take them: {e!r}"
+            f"The objects of AeroSandbox are no trees of {library}, so its functions cannot take them: {e!r}",
+            stacklevel=_user_stacklevel(),
         )
 
 
@@ -1221,7 +1222,7 @@ class AeroSandboxObject(ABC):
         warnings.warn(
             "`x.deepcopy()` is now the same as `x.copy()`, and goes in AeroSandbox 6. Use `x.copy()`." + _renamed.guide_once(),
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         return self.copy()
 
@@ -1247,7 +1248,7 @@ class AeroSandboxObject(ABC):
         warnings.warn(
             "`x.substitute_solution(sol)` is deprecated, and goes in AeroSandbox 6. Use `x = sol(x)`." + _renamed.guide_once(),
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         solved = sol(self)
         if not inplace:
@@ -1360,7 +1361,7 @@ def load(
     if metadata is None:
         warnings.warn(
             "This object was saved without metadata. This may cause compatibility issues.",
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         return obj
 
@@ -1377,13 +1378,13 @@ def load(
                 warnings.warn(
                     f"This object was saved with Python {saved_python_version}, but you are currently using Python {current_python_version}.\n"
                     f"This may cause compatibility issues.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
         except KeyError:
             warnings.warn(
                 "This object was saved without Python version info metadata. This may cause compatibility issues.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
 
     # Check if the AeroSandbox version is different
@@ -1394,13 +1395,13 @@ def load(
             warnings.warn(
                 f"This object was saved with AeroSandbox {saved_asb_version}, but you are currently using AeroSandbox {asb.__version__}.\n"
                 f"This may cause compatibility issues.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
 
     except KeyError:
         warnings.warn(
             "This object was saved without AeroSandbox version info metadata. This may cause compatibility issues.",
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
 
     if verbose:

@@ -1,4 +1,5 @@
 from aerosandbox._optional_packages import optional_package
+from aerosandbox._callers import _user_stacklevel
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox import ExplicitAnalysis
@@ -406,7 +407,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                         f"The leading or the trailing edge of the wing '{wing.name}' has a step within a very short span, "
                         "so the\nresults may be badly wrong. Put the two cross-sections at the same place along the "
                         "span instead.",
-                        stacklevel=3,
+                        stacklevel=_user_stacklevel(),
                     )
 
         self._start_lattice()
@@ -644,7 +645,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                                 f"The wing '{wing.name}' stands on the wing '{other.name}' {along:.3g} m from the "
                                 f"nearest cross-section of '{other.name}', so the forces on '{wing.name}' may be up "
                                 f"to 50% too small. Give '{other.name}' a cross-section there.",
-                                stacklevel=4,
+                                stacklevel=_user_stacklevel(),
                             )
                         if gaps[k] > 0.001 * end[3]:
                             wings_with_gap.setdefault(
@@ -655,13 +656,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 f"There is a gap of {gap:.3g} m ({ratio:.1%} of its chord) between the end of the wing '{name}' and "
                 f"the wing '{other_name}', so the forces on them are smaller than if they touched. If they touch, "
                 f"move the end of '{name}' onto '{other_name}'.",
-                stacklevel=4,
+                stacklevel=_user_stacklevel(),
             )
         for i, j in sorted(overlapping_wings):
             warnings.warn(
                 f"The wings '{wings[i].name}' and '{wings[j].name}' overlap in the same plane, so the results may be "
                 "badly wrong. Draw them as one wing, or move one of them up or down by a few percent of its chord.",
-                stacklevel=4,
+                stacklevel=_user_stacklevel(),
             )
 
     def _solve(

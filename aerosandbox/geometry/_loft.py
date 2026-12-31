@@ -33,6 +33,7 @@ step: a chord of 100 m from one of 1 m and 0.6 m, 1 mm apart.)
 """
 
 import functools
+from aerosandbox._callers import _user_stacklevel
 import warnings
 from typing import Any, Callable, ParamSpec, Sequence, TypeVar, cast
 
@@ -205,7 +206,7 @@ def on_curve(method: Callable[P, R]) -> Callable[P, R]:
             warnings.warn(
                 f"{name}(): `_sectional` is now `per_section`. The old name works until version 6.",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
             named = cast(dict[str, Any], kwargs)
             named["per_section"] = named.pop("_sectional")

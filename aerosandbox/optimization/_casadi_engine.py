@@ -1851,7 +1851,7 @@ class CasadiEngine(Engine):
             warnings.warn(
                 "`jit=True` has no effect: the problem contains a function of Python, such as a black box or NeuralFoil, "
                 "which cannot be compiled.",
-                stacklevel=3,
+                stacklevel=_user_stacklevel(),
             )
         elif jit:
             all_options["jit"] = True

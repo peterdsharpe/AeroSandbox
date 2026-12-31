@@ -25,7 +25,7 @@ from aerosandbox.geometry.parts import (
     _as_placed,
     _walk,
 )
-from aerosandbox.common import _between_user_and_aerosandbox, _make, _ReadOnlyList
+from aerosandbox.common import _make, _ReadOnlyList, _user_stacklevel
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 import copy
 from pathlib import Path
@@ -376,18 +376,12 @@ class Airplane(AeroSandboxObject):
                     "Give each wing a name of its own, and the right one as `main_wing`"
                 )
             # Point to the user's line, also if AeroSandbox reads the airplane from a file
-            import sys
             import warnings
 
-            frame, stacklevel = sys._getframe(), 1
-            while frame.f_back and _between_user_and_aerosandbox(
-                frame.f_globals.get("__name__", "")
-            ):
-                frame, stacklevel = frame.f_back, stacklevel + 1
             warnings.warn(
                 f"The first wing, {names[0]!r}, gives the reference values ({', '.join(values)}), but {largest!r} is larger. "
                 f"{advice}. If the first one is right, write its name.",
-                stacklevel=stacklevel,
+                stacklevel=_user_stacklevel(),
             )
 
     def __repr__(self):
@@ -1916,7 +1910,7 @@ class Airplane(AeroSandboxObject):
             "\n"
             "This function goes in AeroSandbox 6.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         return self.export_XFLR5_xml(*args, **kwargs)
 
@@ -1994,7 +1988,8 @@ class Airplane(AeroSandboxObject):
                 "No wings were specified (`mainwing`, `elevator`, `fin`). Automatically assigning the main wing (the "
                 "first one, unless `Airplane.main_wing` names another) to `mainwing`, and the others in their order to "
                 "`elevator` and `fin`. If this is not correct, manually specify these with (`mainwing`, `elevator`, "
-                "and `fin`) arguments."
+                "and `fin`) arguments.",
+                stacklevel=_user_stacklevel(),
             )
             if len(airplane.wings) > 3:
                 raise ValueError(
@@ -2075,7 +2070,7 @@ class Airplane(AeroSandboxObject):
                     f"XFLR5 mirrors every main wing and elevator, but the wing '{wing.name}' is not symmetric.\n"
                     "In XFLR5, it will have a second half. (To export a wing that is given from tip to tip,\n"
                     "give its right half instead, with `symmetric=True`.)",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
             # XFLR5 twists each cross-section about its quarter-chord point, so the untwisted wing that
@@ -2149,7 +2144,7 @@ class Airplane(AeroSandboxObject):
                     f"XFLR5 cannot twist the root of the wing '{wing.name}' about its span, as the wing has\n"
                     "dihedral there. In XFLR5, the first panel has the same incidence, but the chord line of the\n"
                     f"root also points {sideways:.1f} degrees sideways.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
             # The upper side of a single fin is on the right in XFLR5, and on the left here
@@ -2169,7 +2164,7 @@ class Airplane(AeroSandboxObject):
                     f"has these airfoils turned over: {', '.join(upside_down)}. XFLR5 needs their .dat files, next "
                     "to the .xml file. For each, write one with `turned = airfoil.scale(1, -1)`, "
                     f'`turned.name = "{upside_down[0]}"`, and `turned.write_dat("{upside_down[0]}.dat")`.',
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
             for i, xsec in enumerate(wing.xsecs):
@@ -2390,6 +2385,31 @@ def _mesh_propulsor(propulsor: Propulsor) -> tuple[np.ndarray, np.ndarray]:
     return points, np.array(faces)
 
 
+def _edges(points: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """The edges of a mesh of triangles between faces that are not in one plane, as lines with NaN between them."""
+    points = np.asarray(points, dtype=float)
+    a, b, c = (points[faces[:, k]] for k in range(3))
+    normals = np.cross(b - a, c - a)
+    normals = normals / np.maximum(
+        np.linalg.norm(normals, axis=1, keepdims=True), 1e-300
+    )
+    edges = {}
+    for f, face in enumerate(faces):
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            edges.setdefault(tuple(sorted((int(face[i]), int(face[j])))), []).append(f)
+    lines = [
+        [points[i], points[j], [np.nan] * 3]
+        for (i, j), sides in edges.items()
+        if len(sides) != 2 or normals[sides[0]] @ normals[sides[1]] < 1 - 1e-9
+    ]
+    return np.concatenate(lines, axis=0) if lines else np.zeros((0, 3))
+
+
+def _editable(parts) -> list:
+    """The parts as a list, with copies of those that are read-only (placed), so that the airplane can change them."""
+    return [part.copy() if _is_read_only(part) else part for part in parts]
+
+
 if __name__ == "__main__":
     import aerosandbox as asb
 
@@ -2525,28 +2545,3 @@ if __name__ == "__main__":
 
     airplane.draw_three_view()
     # airplane.export_XFLR5_xml("test.xml", mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1))
-
-
-def _edges(points: np.ndarray, faces: np.ndarray) -> np.ndarray:
-    """The edges of a mesh of triangles between faces that are not in one plane, as lines with NaN between them."""
-    points = np.asarray(points, dtype=float)
-    a, b, c = (points[faces[:, k]] for k in range(3))
-    normals = np.cross(b - a, c - a)
-    normals = normals / np.maximum(
-        np.linalg.norm(normals, axis=1, keepdims=True), 1e-300
-    )
-    edges = {}
-    for f, face in enumerate(faces):
-        for i, j in ((0, 1), (1, 2), (2, 0)):
-            edges.setdefault(tuple(sorted((int(face[i]), int(face[j])))), []).append(f)
-    lines = [
-        [points[i], points[j], [np.nan] * 3]
-        for (i, j), sides in edges.items()
-        if len(sides) != 2 or normals[sides[0]] @ normals[sides[1]] < 1 - 1e-9
-    ]
-    return np.concatenate(lines, axis=0) if lines else np.zeros((0, 3))
-
-
-def _editable(parts) -> list:
-    """The parts as a list, with copies of those that are read-only (placed), so that the airplane can change them."""
-    return [part.copy() if _is_read_only(part) else part for part in parts]

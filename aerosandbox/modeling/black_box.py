@@ -1,4 +1,5 @@
 import contextlib
+from aerosandbox._callers import _user_stacklevel
 import functools
 import inspect
 import warnings
@@ -371,7 +372,7 @@ def black_box(
                     f'With `fd_method="complex"`, the complex step of `{name}` could not be checked for the inputs '
                     f"{', '.join(names[j] for j in sorted(todo & differentiated))}, since central differences are not finite there (such "
                     "as outside of the domain of the code). It is checked at the next calls at which they are.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
         return D
 

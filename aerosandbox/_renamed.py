@@ -316,7 +316,7 @@ def module_getattr(
                 f"`{module}.{name}` is now `{new}`, which is not part of the API of AeroSandbox: it may change or go "
                 f"in any version. The old name works until version 6." + guide_once(),
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
             new_module, new_name = new.rsplit(".", 1)
             return getattr(importlib.import_module(new_module), new_name)

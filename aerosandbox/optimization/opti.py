@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field, replace
+from aerosandbox._callers import _user_stacklevel
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -1401,7 +1402,7 @@ class Opti:
             warnings.warn(
                 f"No initial guess set for Opti.variable(). Defaulting to {init_guess}"
                 f"{' (log-transformed variable)' if log_transform else ''}.",
-                stacklevel=_stacklevel + 1,
+                stacklevel=_user_stacklevel(),
             )
         if log_transform and np.any(init_guess <= 0):
             raise ValueError(
@@ -5228,7 +5229,7 @@ class Opti:
         if error is not None:  # Such as on Windows, while another program has the old file open
             import warnings
 
-            warnings.warn(f"The checkpoint is not saved to `{path}` ({error}); the solve goes on.", stacklevel=2)
+            warnings.warn(f"The checkpoint is not saved to `{path}` ({error}); the solve goes on.", stacklevel=_user_stacklevel())
 
     def _checkpoint_arrays(self, values: Values, iteration: int) -> dict[str, Any]:
         """The arrays of a checkpoint at a point, see `solve(checkpoint=...)`."""
@@ -5365,7 +5366,7 @@ class Opti:
             warnings.warn(
                 f"Some {what} of {path} have other labels here, so they are taken in the order in which they were made, "
                 f"which has the same shapes: {'; '.join(renamed)}.",
-                stacklevel=3,
+                stacklevel=_user_stacklevel(),
             )
             return list(range(len(own)))
         return None
@@ -6290,6 +6291,7 @@ class OptiSol:
                     f"In solution substitution, could not convert an object of type {t}.\n"
                     f"Returning it and hoping for the best.",
                     UserWarning,
+                    stacklevel=_user_stacklevel(),
                 )
 
             return x
