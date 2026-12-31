@@ -651,11 +651,12 @@ def mass_ESC(
     max_power,
 ):
     """
-    Estimate the mass of an ESC.
+    Estimate the mass of the ESC of a model airplane or a drone, of 0.3 to 27 kW.
 
-    A fit to 19 ESCs of T-Motor, from 25 A at 3S to 300 A at 24S (0.3 to 27 kW), with their cables.
-    The data are from the pages of the products at https://store.tmotor.com in December 2026. The
-    masses scatter around the fit by a factor of 1.4 (root mean square).
+    A fit to 19 ESCs of T-Motor, from 25 A at 3S to 300 A at 24S (0.3 to 27 kW), with their cables,
+    which `OptiSol.validity_report()` checks. The data are from the pages of the products at
+    https://store.tmotor.com in December 2026. The masses scatter around the fit by a factor of 1.4
+    (root mean square).
 
     Parameters
     ----------
@@ -668,6 +669,11 @@ def mass_ESC(
     float
         Estimated ESC mass [kg].
     """
+    declare_domain(
+        "mass_ESC",
+        {"max_power": (max_power, 25 * 3 * 3.7, 300 * 24 * 3.7)},
+        source="The data of its fit, 19 ESCs of T-Motor (December 2026)",
+    )
     return 0.0134 + 3.41e-5 * max_power
 
 

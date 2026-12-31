@@ -177,7 +177,8 @@ def test_lifting_lines_against_vortex_lattice(AnalysisClass):
         op_point=asb.OperatingPoint(velocity=40, alpha_deg=4),
         spanwise_resolution=8,
     )
-    loads = AnalysisClass(**options).get_spanwise_loads(include_stall_margin=True)
+    # The stall margins of the same size of NeuralFoil as the vortex lattice
+    loads = AnalysisClass(**options, model_size="small").get_spanwise_loads(include_stall_margin=True)
     expected = asb.VortexLatticeMethod(
         include_profile_drag=True, **options
     ).get_spanwise_loads(include_stall_margin=True)

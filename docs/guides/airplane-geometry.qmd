@@ -161,7 +161,7 @@ You attach an `asb.ControlSurface` to a cross-section, and it reaches to the nex
 
 - `hinge_point`: where the hinge is, as a fraction of the chord. With 0.75, the last quarter moves.
 - `symmetric`: `True` (the default) if both sides move together (flaps, elevator), `False` if they move in opposite directions (ailerons).
-- `deflection_deg`: in degrees. Positive is trailing edge down. For ailerons, this is the side that you described, here the right one.
+- `deflection_deg`: in degrees. Positive is trailing edge down. For ailerons, this is the side that you described, here the right one. On a fin, drawn upward or downward, positive moves the trailing edge to the right, so a rudder turns the nose right (positive `Cn`): the opposite of the usual convention for rudders.
 - `trailing_edge`: `False` for a device at the leading edge, such as a slat. There, a positive deflection turns the nose up, so a drooped nose has a negative one. Not every analysis supports these devices.
 
 The wing calculates their area, too:
@@ -171,7 +171,7 @@ flap_area = wing.control_surface_area(by_name="Flap")
 print(f"Flap area, both sides: {flap_area:.2f} m²")
 ```
 
-To set deflections by name, use `wing.set_control_surface_deflections({"Flap": 10})`. This changes the wing itself. For a complete airplane, `airplane.with_control_deflections({"Flap": 10})` returns a copy, and the original stays as it is.
+To set deflections by name, use `wing.set_control_surface_deflections(deflections_deg={"Flap": 10})`. This changes the wing itself. For a complete airplane, `airplane.with_control_deflections(deflections_deg={"Flap": 10})` returns a copy, and the original stays as it is.
 
 ## Fuselages {#sec-geometry-fuselages}
 
@@ -404,7 +404,7 @@ _common.card(_view, axes=False)
 
 `airplane.draw()` opens a 3D view that you can turn. Its `backend` is `"pyvista"` (the default, in its own window), `"plotly"` (for a browser), or `"matplotlib"`, where `ax=` draws into your own figure. Every drawing method takes `show=False`, so that you can add to the figure first, or save it: `airplane.draw_three_view(style="3d", show=False)`, and then `plt.savefig("three_view.png")`. For line drawings, use `airplane.draw_three_view(style="wireframe")`. Without `style`, `airplane.draw_three_view()` draws the dimensioned three-view of a drawing package instead: the front, top and side views on a sheet of paper, in mm (in m for an airplane over 2 m), with a title block; `sheet = airplane.draw_three_view(show=False)`, then `sheet.save("three_view.pdf")`.
 
-Drawings show the deflections of flaps, ailerons, and other surfaces at the trailing edge. To check signs and sizes, draw `airplane.with_control_deflections({"Flap": 30, "Aileron": 15})`. Slats and other leading-edge devices are drawn without their deflection.
+Drawings show the deflections of flaps, ailerons, and other surfaces at the trailing edge. To check signs and sizes, draw `airplane.with_control_deflections(deflections_deg={"Flap": 30, "Aileron": 15})`. Slats and other leading-edge devices are drawn without their deflection.
 
 ### Wetted area of the airplane {#sec-geometry-wetted}
 

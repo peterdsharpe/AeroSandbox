@@ -13,7 +13,7 @@ import _common  # The look of the figures
 []{#sec-aircraft-aerodynamics}
 []{#sec-aircraft-aero-aerobuildup}
 
-`asb.AeroBuildup` takes an airplane and a flight condition, and returns forces and moments, with friction, stall, and shock waves included. It computes a drag polar with hundreds of points in a few seconds or less, and it works inside an optimization. For most questions about an airplane, it is the method to start with.
+`asb.AeroBuildup` takes an airplane and a flight condition, and returns forces and moments, with friction, stall, and shock waves included. It computes a drag polar with hundreds of points in a few seconds or less, and it works inside an optimization. For most questions about an airplane, it is the method to start with. The peak of its lift curve is not the maximum lift of the airplane, though, and flaps barely raise it: for a twin of about 2,600 kg, it was 1.74 clean and 1.77 with 30° of flap, where `high_lift_wing()` gives 1.23 and 1.99. For the stall speed, use `high_lift_wing()` and `Cl_max_airfoil()` ([Maximum lift, flaps, stall, and takeoff distance](high-lift-and-post-stall.qmd)).
 
 ## The airplane {#sec-aircraft-aero-testcase}
 

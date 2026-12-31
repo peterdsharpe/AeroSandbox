@@ -1025,7 +1025,6 @@ def test_flying_wing_trims_near_the_stall():
     assert -16 < trim.deflections_deg["Elevon"] < -10
 
 
-
 def test_elevator_of_a_small_tail():
     """
     The elevator of a NACA 0012 tail at Re 1.2e5, behind a wing: its pitching moment per degree is 0.61 of a converged
@@ -1061,6 +1060,7 @@ def test_elevator_of_a_small_tail():
 
     ratio = moment_per_degree(asb.AeroBuildup) / moment_per_degree(asb.LiftingLine, spanwise_resolution=16)
     assert 0.45 < ratio < 0.8
+
 
 @pytest.mark.parametrize("sweep, avl", [(0, (4.603, 5.378)), (30, (4.136, 4.660))])
 def test_lift_slope_at_high_speed(sweep, avl):

@@ -1160,6 +1160,30 @@ def test_single_precision(name):
     assert results[0] == pytest.approx(results[1], rel=1e-3, abs=1e-3)
 
 
+def test_single_and_double_precision_together():
+    """
+    They give double precision, as in NumPy: a wing of single precision with an airfoil of double precision (the default
+    dtype) gave an error in a product of matrices.
+    """
+    naca2412 = asb.KulfanAirfoil("naca2412")
+    upper, lower = (torch.as_tensor(w, dtype=torch.float64) for w in (naca2412.upper_weights, naca2412.lower_weights))
+
+    def CD(dtype):
+        span = torch.tensor(10.0, dtype=dtype)
+        airfoil = asb.KulfanAirfoil(upper_weights=upper, lower_weights=lower, leading_edge_weight=0, TE_thickness=0)
+        wing = asb.Wing(symmetric=True, xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0.1, span / 2, 0], chord=0.6, airfoil=airfoil),
+        ])  # fmt: skip
+        return asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=30, alpha_deg=4)).run()["CD"]
+
+    mixed = CD(torch.float32)
+    assert mixed.dtype == torch.float64
+    assert mixed.item() == pytest.approx(CD(torch.float64).item(), rel=1e-5)
+    a, b = np.reshape(torch.ones(6, dtype=torch.float32), (2, 3)), np.reshape(torch.ones(3, dtype=torch.float64), (3, 1))
+    assert (a @ b).dtype == (b.T @ a.T).dtype == torch.float64
+
+
 @pytest.mark.parametrize("i", range(4))
 def test_second_derivatives_through_a_solver(i):
     """A propeller's inflow comes from a solver, so its derivatives do, too."""

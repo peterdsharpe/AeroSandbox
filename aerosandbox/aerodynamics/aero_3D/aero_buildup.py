@@ -608,6 +608,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     What it leaves out:
 
+    - The maximum lift: the peak of its lift curve is not that of the airplane, and flaps barely raise it. For a twin
+      of about 2600 kg, it was 1.74 clean and 1.77 with 30 degrees of flap, where `high_lift_wing()` gives 1.23 and
+      1.99. For the stall speed, use `high_lift_wing()` and `Cl_max_airfoil()`.
     - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
       sections if it has twist, taper or partial-span control surfaces.
     - The shape of the load on a planform whose chords narrow and widen again along the span: the strips' loads stay
@@ -680,9 +683,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       airplanes at Re 2e4 to 5e5, the margin over +-1 degree is 0.015 of the chord from `NonlinearLiftingLine`'s
       (median; up to 0.105, either way; 4.6: 0.031 and 0.14), and on a glider at Re 2e4 to 3e4 it is 0.064 against
       0.049. Check margins there with `NonlinearLiftingLine` as the `analysis` of `Trim`.
-    - The highest lift of a wing is 4% to 5% higher than where the strips' loads came from the linear lifting line
-      alone (seven wings of NACA TN 1270: 12% to 28% above the measurements), since a stalled strip loses less lift by
-      the difference of its airfoil's lift from the linear load than its airfoil's slope there would give.
+    - The highest lift of a wing is too high, by up to a quarter of the measurements of seven
+      wings of NACA TN 1270: a stalled strip gets back lift that its wake's upwash
+      would not give a stalled airfoil. Past the stall, at 30 degrees, the lift is 19% too high; at 45 degrees and above,
+      within 15%.
     - Where wings fold back close to themselves (a C-wing whose upper part lies within about 2% of a chord of its tip,
       or a box wing with a small gap), the lifting line has poles: finite, absurd lift and drag. `run()` warns where the
       induced drag of a group of wings from their own wake is below zero, as an `Opti` does at its solution; in the
@@ -2184,7 +2188,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # The airfoils' own lift at these angles differs from the linear load there, kappa alpha + Cl(0) / (2 pi), most
             # at low Reynolds numbers, where laminar separation bends the lift curve, and near the stall. The wake carries
             # the load that the sections carry, so the difference sheds wake as well: its downwash, by the same linear
-            # lifting line and slopes, changes the angles by -w and the lift by -kappa w. So the load that sheds the wake
+            # lifting line, changes the angles by -w and the lift by -w times the linear load's own slope (kappa in attached flow,
+            # less with cos 2 alpha beyond: with kappa itself, a wing at 45 degrees had 1.6 times its lift). So the load that sheds the wake
             # is the airfoils' own, to first order in the difference, without another analysis of the airfoils; with
             # linear airfoils, the difference is zero. (The profile drag and the moment stay those at the analyzed angle.)
             # (A NACA 0012 tail's elevator at Re 1.2e5 gets 0.61 of a converged `LiftingLine`'s moment instead of 0.20.)
@@ -2201,7 +2206,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             downwash, unspread_equal_difference, unspread_opposite_difference = downwashes(
                 difference, equal_difference, influence(strips.wake.spread_equal, equal_difference), speed_in_plane
             )
-            airfoil_aero["CL"] = airfoil_aero["CL"] - 2 * np.pi * kappa * np.radians(downwash * is_analyzed)
+            slope = kappa * np.cosd(2 * alpha) - 2 * lift_at_zero * np.sind(2 * alpha)
+            airfoil_aero["CL"] = airfoil_aero["CL"] - 2 * np.pi * slope * np.radians(downwash * is_analyzed)
             unspread_equal = unspread_equal + unspread_equal_difference
             unspread_opposite = unspread_opposite + unspread_opposite_difference
             # The lift coefficient of the circulation, Gamma = 0.5 V_in_plane c CL_airfoil, as a fraction of 0.5 V c,
