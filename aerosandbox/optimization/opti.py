@@ -3300,7 +3300,9 @@ class Opti:
             "build the problem again with the initial guesses of your variables taken from the solution, give the new "
             "`Opti` the whole solution with `opti.set_initial(sol, initialize_duals=True)`, so that the unknowns that "
             "`Trim` and other analyses add start there too, and solve it: if it ends at the same optimum, the first one "
-            f"was right. (`set_initial()` on this `Opti` makes no choice again.) See {_HELD_GUIDE}. The choices: "
+            "was right. (`set_initial()` on this `Opti` makes no choice again.) The optimum is right in any case where the "
+            "problem does not use what was chosen, such as modes that you only print: compute that again from the solution's "
+            f"numbers, as in `get_modes(sol(airplane), ...)`. See {_HELD_GUIDE}. The choices: "
             + "; ".join(changed) + ".",
             stacklevel=_user_stacklevel(),
         )
