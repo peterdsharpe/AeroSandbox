@@ -57,7 +57,7 @@ opti.minimize(radius)
 try:
     opti.solve(verbose=False)
 except RuntimeError:
-    print(opti.status)
+    print(opti.stats()["return_status"], opti.status)  # IPOPT's word, and AeroSandbox's
 ```
 
 ## Find the expression
@@ -168,7 +168,7 @@ for smallest_chord in [0, 0.01]:  # m
         sol = opti.solve(verbose=False)
         print(f"Limit {smallest_chord} m: chord = {sol(chord):.3f} m")
     except RuntimeError:
-        status = opti.status
+        status = opti.stats()["return_status"]  # IPOPT's word
         print(f"Limit {smallest_chord} m: {status}")
 ```
 

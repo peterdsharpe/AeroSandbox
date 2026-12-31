@@ -476,10 +476,8 @@ def test_xfoil_results(functional_xfoil):
 def test_xfoil_options(functional_xfoil):
     """The options do what they say: trips, turbulence, inviscid flow, the Mach number, lift as the input."""
 
-    def run(**kwargs):
-        return asb.XFoil(airfoil=make_airfoil(), **{"Re": 1e6, **kwargs}).alpha(
-            alpha_deg=4
-        )
+    def run(Re=1e6, **kwargs):
+        return asb.XFoil(airfoil=make_airfoil(), Re=Re, **kwargs).alpha(alpha_deg=4)
 
     reference = run()
     tripped = run(xtr_upper=0.1, xtr_lower=0.2)

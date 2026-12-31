@@ -1,3 +1,5 @@
+from typing import TypedDict
+
 import aerosandbox.numpy as np
 import casadi as cas
 import pytest
@@ -9,7 +11,20 @@ from aerosandbox.modeling.splines import (
 )
 from aerosandbox.modeling.splines.bezier import quadratic_bezier_patch_from_tangents
 
-ENDS = {"x_a": 1, "x_b": 4}
+
+class Ends(TypedDict):
+    x_a: float
+    x_b: float
+
+
+class Tangents(TypedDict):
+    f_a: float
+    f_b: float
+    dfdx_a: float
+    dfdx_b: float
+
+
+ENDS = Ends(x_a=1, x_b=4)
 
 
 def test_quadratic_bezier_patch():
@@ -60,23 +75,20 @@ def test_cubic_hermite_patch():
     """It is the only cubic polynomial with these values and slopes at the ends."""
     polynomial = np.polynomial.Polynomial([1, -2, 3, 0.5])
     slope = polynomial.deriv()
-    kwargs = {
-        "f_a": polynomial(1),
-        "f_b": polynomial(4),
-        "dfdx_a": slope(1),
-        "dfdx_b": slope(4),
-    }
+    kwargs = Tangents(
+        f_a=polynomial(1), f_b=polynomial(4), dfdx_a=slope(1), dfdx_b=slope(4)
+    )
     x = np.array([0, 1, 1.5, 3, 4, 6])
     assert cubic_hermite_patch(x, **ENDS, **kwargs) == pytest.approx(polynomial(x))
     clipped = cubic_hermite_patch(x, **ENDS, **kwargs, extrapolation="clip")
     assert clipped == pytest.approx(polynomial(np.clip(x, 1, 4)))
     with pytest.raises(ValueError, match="'continue', 'clip'"):
-        cubic_hermite_patch(x, **ENDS, **kwargs, extrapolation="linear")
+        cubic_hermite_patch(x, **ENDS, **kwargs, extrapolation="linear")  # ty: ignore[invalid-argument-type]  # Not an option here, on purpose
 
 
 def test_cosine_hermite_patch():
     """It goes from one tangent to the other: halfway, it is in the middle between them."""
-    kwargs = {"f_a": 2, "f_b": 3, "dfdx_a": -1, "dfdx_b": 5}
+    kwargs = Tangents(f_a=2, f_b=3, dfdx_a=-1, dfdx_b=5)
     step = 1e-6
     x = np.array([1, 4, 2.5, 1 + step, 4 - step])
     f = cosine_hermite_patch(x, **ENDS, **kwargs)
@@ -88,4 +100,4 @@ def test_cosine_hermite_patch():
     linear = cosine_hermite_patch(x, **ENDS, **kwargs, extrapolation="linear")
     assert linear == pytest.approx([2 + 1, 3 + 5 * 2])
     with pytest.raises(ValueError, match="'continue', 'linear'"):
-        cosine_hermite_patch(x, **ENDS, **kwargs, extrapolation="clip")
+        cosine_hermite_patch(x, **ENDS, **kwargs, extrapolation="clip")  # ty: ignore[invalid-argument-type]  # Not an option here, on purpose

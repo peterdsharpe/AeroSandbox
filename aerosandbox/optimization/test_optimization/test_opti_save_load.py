@@ -303,7 +303,7 @@ def test_records(tmp_path):
     assert table.loc[0, ("inputs", "settings.seeds")] == [1, 2]
     stats = table["stats"]
     assert stats["success"].tolist() == [True, True]
-    assert stats["status"].tolist() == ["Solve_Succeeded"] * 2
+    assert stats["status"].tolist() == ["converged"] * 2 and stats["return_status"].tolist() == ["Solve_Succeeded"] * 2
     assert stats["iterations"].tolist() == [sol.iterations for sol in sols]
     assert stats["best_iteration"].isna().all()
     assert (stats["wall_time"] > 0).all() and (stats["cpu_time"] >= 0).all()  # Windows counts it in 15.6 ms steps
@@ -376,7 +376,7 @@ def test_records_of_failures_and_of_other_outputs(tmp_path):
     assert groups == sorted(groups, key=["run", "stats", "outputs", "variables"].index)
     assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "status", "iterations"]].isna().all()
     assert table["stats", "iterations"].tolist()[0] == 1
-    assert table["stats", "status"][0] == "Maximum_Iterations_Exceeded"
+    assert table["stats", "status"][0] == "iteration_limit" and table["stats", "return_status"][0] == "Maximum_Iterations_Exceeded"
     assert table["stats", "objective"].tolist() == pytest.approx([failed(opti.f), 1 + 1 + 0 + 4])
     assert table["stats", "violation"][1] == pytest.approx(2)  # span = 1 against 3
     assert table["outputs"].isna().values.tolist() == [[False, True], [True, False]]

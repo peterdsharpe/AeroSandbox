@@ -1,3 +1,5 @@
+
+The methods for OpenVSP are experimental: their names, arguments and results may change in any 5.x release.
 ---
 title: "Export and import airplanes: STEP, AVL, XFLR5, OpenVSP"
 description: "Save an AeroSandbox airplane, export it to CAD (STEP), AVL, XFLR5, or OpenVSP from Python, and read airplanes from AVL, XFLR5, and OpenVSP files."

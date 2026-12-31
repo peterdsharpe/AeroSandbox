@@ -1,7 +1,9 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import pytest
-from typing import cast
+from typing import Literal, NotRequired, TypedDict, cast, get_args
+
+from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.library.regulations.far_part_23 import (
     design_gust_velocity,
     flight_envelope,
@@ -13,10 +15,37 @@ from aerosandbox.tools import units as u
 
 g = 9.80665
 
+Category = Literal["normal", "utility", "acrobatic", "commuter"]
+DesignInput = Literal[
+    "mass",
+    "wing_area",
+    "mean_geometric_chord",
+    "CL_max",
+    "CL_min",
+    "CLa",
+    "V_cruise_EAS",
+    "V_dive_EAS",
+]
+
+
+class Airplane(TypedDict):
+    """The inputs of `flight_envelope` that describe an airplane."""
+
+    mass: Vectorizable
+    wing_area: Vectorizable
+    mean_geometric_chord: Vectorizable
+    CL_max: Vectorizable
+    CL_min: Vectorizable
+    CLa: Vectorizable
+    V_cruise_EAS: Vectorizable
+    V_dive_EAS: Vectorizable
+    category: NotRequired[Category]
+
+
 ### The light airplane of Gudmundsson, "General Aviation Aircraft Design", as given in ADRpy's
 # notebook "Constructing V-n diagrams in ADRpy" (https://github.com/sobester/ADRpy).
 # ADRpy computes a lift slope of 5.2997 per radian from the aspect ratio of 11.1.
-light_airplane = dict(
+light_airplane = Airplane(
     mass=5872 / g,
     wing_area=12.1,
     mean_geometric_chord=(12.1 / 11.1) ** 0.5,
@@ -28,7 +57,7 @@ light_airplane = dict(
 )
 
 ### An airplane like the Beechcraft 1900D, from the same notebook.
-commuter = dict(
+commuter = Airplane(
     mass=17120 * u.lbm,
     wing_area=310 * u.foot**2,
     mean_geometric_chord=1.6577,
@@ -53,14 +82,14 @@ def test_design_gust_velocity_matches_regulation(design_speed, low, high):
 
 
 @pytest.mark.parametrize("category", ["normal", "commuter"])
-def test_casadi_matches_numpy_at_all_altitudes(category):
+def test_casadi_matches_numpy_at_all_altitudes(category: Category):
     """The gusts are constant below 20,000 ft and above 50,000 ft, also in an optimization."""
     import casadi as cas
 
+    airplane: Airplane = {**light_airplane, "category": category}
+
     def outputs(altitude):
-        envelope = flight_envelope(
-            **{**light_airplane, "category": category}, altitude=altitude
-        )
+        envelope = flight_envelope(**airplane, altitude=altitude)
         return [
             design_gust_velocity(altitude, "V_B"),
             design_gust_velocity(altitude, "V_C"),
@@ -98,7 +127,7 @@ def test_worst_altitude_in_optimization(init_guess):
 
 def test_design_gust_velocity_bad_speed_raises():
     with pytest.raises(ValueError, match="V_B"):
-        design_gust_velocity(0, "V_A")
+        design_gust_velocity(0, "V_A")  # ty: ignore[invalid-argument-type]  # No gust at V_A, on purpose
 
 
 @pytest.mark.parametrize(
@@ -218,7 +247,8 @@ def test_flight_envelope_extremes_match_brute_force():
     rng = np.random.default_rng(0)
     n_stall_limited = 0
     for i in range(200):
-        category = ["normal", "utility", "acrobatic", "commuter"][i % 4]
+        categories: list[Category] = ["normal", "utility", "acrobatic", "commuter"]
+        category = categories[i % 4]
         V_S = rng.uniform(8, 40)
         CL_max = rng.uniform(1.2, 1.8)
         V_C = V_S * rng.uniform(1.2, 4)
@@ -261,8 +291,9 @@ def test_flight_envelope_extremes_match_brute_force():
 
 def test_flight_envelope_light_loading_increases_gust_loads():
     full = flight_envelope(**light_airplane)
+    lighter: Airplane = {**light_airplane, "mass": light_airplane["mass"] * 0.8}
     light = flight_envelope(
-        **{**light_airplane, "mass": light_airplane["mass"] * 0.8},
+        **lighter,
         design_mass_TOGW=light_airplane["mass"],
     )
     assert light["n_max"] > full["n_max"]
@@ -271,26 +302,34 @@ def test_flight_envelope_light_loading_increases_gust_loads():
 
 def test_flight_envelope_vectorized_matches_scalar():
     masses = np.array([400, 600, 800])
-    vectorized = flight_envelope(**{**light_airplane, "mass": masses})
+    several: Airplane = {**light_airplane, "mass": masses}
+    vectorized = flight_envelope(**several)
     for i, mass in enumerate(masses):
-        scalar = flight_envelope(**{**light_airplane, "mass": mass})
+        one: Airplane = {**light_airplane, "mass": mass}
+        scalar = flight_envelope(**one)
         for key in ("n_max", "n_min", "V_n_max", "V_n_min", "V_B"):
             assert vectorized[key][i] == pytest.approx(scalar[key])
 
 
 @pytest.mark.parametrize("airplane", [light_airplane, commuter])
-def test_flight_envelope_gradient_matches_finite_differences(airplane):
+def test_flight_envelope_gradient_matches_finite_differences(airplane: Airplane):
     """CasADi's values and gradients match those of NumPy, for every continuous input."""
     import casadi as cas
 
-    inputs = {"altitude": 9000.0, **airplane}
-    names = [k for k in inputs if k != "category"]
+    design_inputs: tuple[DesignInput, ...] = get_args(DesignInput)
+    names = ["altitude", *design_inputs]
+    category = airplane.get("category")
 
     def extremes(x):
-        envelope = flight_envelope(**{**inputs, **dict(zip(names, x))})
+        altitude, *design = x
+        envelope = (
+            flight_envelope(*design, altitude=altitude)
+            if category is None
+            else flight_envelope(*design, altitude=altitude, category=category)
+        )
         return [envelope["n_max"], envelope["n_min"], envelope["V_B"]]
 
-    x_0 = [float(inputs[k]) for k in names]
+    x_0 = [9000.0, *(float(airplane[k]) for k in design_inputs)]
     x = cas.MX.sym("x", len(names))
     y = cas.vertcat(*extremes([x[i] for i in range(len(names))]))
     y_0, J = cas.Function("f", [x], [y, cas.jacobian(y, x)])(x_0)
@@ -312,13 +351,12 @@ def test_flight_envelope_in_optimization():
     """Find the smallest wing loading at which the gusts are no worse than the maneuvers."""
     opti = asb.Opti()
     wing_area = opti.variable(init_guess=12, lower=3)
-    envelope = flight_envelope(
-        **{
-            **light_airplane,
-            "wing_area": wing_area,
-            "mean_geometric_chord": (wing_area / 11.1) ** 0.5,
-        }
-    )
+    sized: Airplane = {
+        **light_airplane,
+        "wing_area": wing_area,
+        "mean_geometric_chord": (wing_area / 11.1) ** 0.5,
+    }
+    envelope = flight_envelope(**sized)
     opti.maximize(wing_area)
     opti.subject_to(envelope["n_max"] < 4)
     sol = opti.solve(verbose=False)
@@ -396,22 +434,25 @@ def test_flight_envelope_cases_hold_their_branches_in_an_optimization():
 
 def test_flight_envelope_bad_input_raises():
     with pytest.raises(ValueError, match="CL_min"):
-        flight_envelope(**{**light_airplane, "CL_min": 1})
+        CL_min_positive: Airplane = {**light_airplane, "CL_min": 1}
+        flight_envelope(**CL_min_positive)
     with pytest.raises(ValueError, match="V_dive_EAS"):
-        flight_envelope(**{**light_airplane, "V_dive_EAS": 50})
+        V_dive_too_low: Airplane = {**light_airplane, "V_dive_EAS": 50}
+        flight_envelope(**V_dive_too_low)
     with pytest.raises(ValueError, match="category"):
-        flight_envelope(**light_airplane, category="transport")
+        transport: Airplane = {**light_airplane, "category": "transport"}  # ty: ignore[invalid-argument-type]  # Not a category, on purpose
+        flight_envelope(**transport)
 
 
 @pytest.mark.parametrize("airplane", [light_airplane, commuter])
-def test_plot_flight_envelope(airplane):
+def test_plot_flight_envelope(airplane: Airplane):
     """The outline that is drawn has the extremes of the envelope."""
     import matplotlib.pyplot as plt
 
     envelope = flight_envelope(**airplane)
     fig, ax = plt.subplots()
     plot_flight_envelope(envelope, show=False)
-    outline = ax.get_lines()[0].get_ydata()
+    outline = np.asarray(ax.get_lines()[0].get_ydata())
     assert outline.max() == pytest.approx(envelope["n_max"], abs=0.02)
     assert outline.min() == pytest.approx(envelope["n_min"], abs=0.02)
     plt.close(fig)
@@ -423,18 +464,19 @@ def test_limit_load_factors_match_regulation():
     in the normal and commuter categories; 4.4 and 6.0 in the utility and acrobatic categories.
     Negative: 40% of this, or 50% in the acrobatic category.
     """
-    for weight, category, positive, negative_fraction in [
+    cases: list[tuple[float, Category, float, float]] = [
         (3000, "normal", 3.8, 0.4),
         (12500, "normal", 2.1 + 24 / 22.5, 0.4),
         (19000, "commuter", 2.1 + 24 / 29, 0.4),
         (2000, "utility", 4.4, 0.4),
         (2000, "acrobatic", 6.0, 0.5),
-    ]:
+    ]
+    for weight, category, positive, negative_fraction in cases:
         assert limit_load_factors(weight * u.lbm, category) == pytest.approx(
             (positive, -negative_fraction * positive)
         )
     with pytest.raises(ValueError, match="category"):
-        limit_load_factors(1000, "experimental")
+        limit_load_factors(1000, "experimental")  # ty: ignore[invalid-argument-type]  # Not a category, on purpose
 
 
 def test_limit_load_factors_warn_when_the_held_minimum_is_the_other_one():

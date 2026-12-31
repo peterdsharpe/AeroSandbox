@@ -147,7 +147,7 @@ class AirfoilWithTable(asb.Airfoil):
             super().__init__(name)
         self.more_results = more_results
 
-    def get_aero_from_neuralfoil(self, *, alpha_deg, Re, mach, **kwargs):
+    def get_aero_from_neuralfoil(self, *, alpha_deg, Re, mach=0.0, **kwargs):
         if alpha_deg > 20:
             raise ValueError("Too high.")
         return {"CL": 0.1 * alpha_deg, "CD": 0.01, "CM": -0.05, **self.more_results}
@@ -168,16 +168,15 @@ def test_airfoils_with_their_own_method(n):
         control_surfaces=_stack_control_surfaces(control_surfaces[:n]),
     )
     for i, airfoil in enumerate(stack):
-        inputs = {
-            "alpha_deg": alphas[i] - 5,
-            "Re": Res[i],
-            "mach": machs[i],
-            "control_surfaces": control_surfaces[i],
-        }
         expected = {
             "CD_wave": 0,
             "analysis_confidence": 1,
-            **airfoil.get_aero_from_neuralfoil(**inputs),
+            **airfoil.get_aero_from_neuralfoil(
+                alpha_deg=alphas[i] - 5,
+                Re=Res[i],
+                mach=machs[i],
+                control_surfaces=control_surfaces[i],
+            ),
         }
         assert aero.keys() == {"CL", "CD", "CM", "CD_wave", "analysis_confidence"}
         for key in aero:
@@ -317,8 +316,14 @@ def test_transition_in_analyses(analysis):
     drag = get_drag()
     assert get_drag(n_crit=9.0, xtr_upper=1.0, xtr_lower=1.0) == drag
     airfoil_CDs = [
-        airfoil.get_aero_from_neuralfoil(alpha_deg=3, Re=3e6, **transition)["CD"]
-        for transition in ({}, {"n_crit": 4}, {"xtr_upper": 0.05, "xtr_lower": 0.05})
+        aero["CD"]
+        for aero in (
+            airfoil.get_aero_from_neuralfoil(alpha_deg=3, Re=3e6),
+            airfoil.get_aero_from_neuralfoil(alpha_deg=3, Re=3e6, n_crit=4),
+            airfoil.get_aero_from_neuralfoil(
+                alpha_deg=3, Re=3e6, xtr_upper=0.05, xtr_lower=0.05
+            ),
+        )
     ]
     assert airfoil_CDs[1] > 1.2 * airfoil_CDs[0]
     assert airfoil_CDs[2] > 1.2 * airfoil_CDs[1]

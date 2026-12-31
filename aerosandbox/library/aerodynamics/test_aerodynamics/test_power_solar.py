@@ -169,32 +169,31 @@ def test_solar_flux_on_tilted_panels():
     Tilting over the zenith by more than 180 degrees is the same as tilting less in the opposite
     direction. A panel that faces down only gets the light that the ground reflects.
     """
-    kwargs = {"latitude_deg": 40, "day_of_year": 100, "time": 3000}
+    def flux_on(**panel):
+        return solar_flux(latitude_deg=40, day_of_year=100, time=3000, **panel)
+
     for tilt, azimuth in [(30, 200), (90, 0), (150, 90)]:
-        flux = solar_flux(
-            **kwargs, panel_tilt_angle_deg=tilt, panel_azimuth_angle_deg=azimuth
-        )
+        flux = flux_on(panel_tilt_angle_deg=tilt, panel_azimuth_angle_deg=azimuth)
         for same_tilt, same_azimuth in [
             (360 - tilt, azimuth + 180),
             (-tilt, azimuth + 180),
             (tilt + 360, azimuth),
         ]:
-            assert solar_flux(
-                **kwargs,
+            assert flux_on(
                 panel_tilt_angle_deg=same_tilt,
                 panel_azimuth_angle_deg=same_azimuth,
             ) == pytest.approx(flux)
 
     facing_down = {
-        albedo: solar_flux(**kwargs, panel_tilt_angle_deg=180, albedo=albedo)
+        albedo: flux_on(panel_tilt_angle_deg=180, albedo=albedo)
         for albedo in [0, 0.2, 0.8]
     }
     assert facing_down[0] == pytest.approx(0, abs=1e-9)
     assert facing_down[0.8] == pytest.approx(4 * facing_down[0.2])
-    assert solar_flux(**kwargs, albedo=0.8) == pytest.approx(solar_flux(**kwargs))
+    assert flux_on(albedo=0.8) == pytest.approx(flux_on())
 
     with pytest.raises(ValueError, match="air_quality"):
-        solar_flux(**kwargs, air_quality="foggy")
+        flux_on(air_quality="foggy")
 
 
 def test_solar_flux_diffuse_light_on_tilted_panels():

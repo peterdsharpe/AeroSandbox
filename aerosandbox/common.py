@@ -9,7 +9,7 @@ these objects.
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox.numpy._dispatch import call_later
-from aerosandbox.optimization.opti import Opti, OptiSol, get_opti
+from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
 import contextvars
 import copy
@@ -1546,7 +1546,7 @@ class ImplicitAnalysis(AeroSandboxObject):
         @functools.wraps(init_method)
         def init_wrapped(self, *args, opti=None, **kwargs):
             if opti is None:
-                opti = find_in([args, kwargs], get_opti)
+                opti = find_in([args, kwargs], _get_opti)
             if opti is None:
                 self.opti = Opti()
                 self.opti_provided = False

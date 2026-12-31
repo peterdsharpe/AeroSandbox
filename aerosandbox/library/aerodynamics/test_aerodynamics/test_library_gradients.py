@@ -82,17 +82,17 @@ def raymer_transport_masses(mass, span, chord, tip_x, length):
     raymer = raymer_cargo_transport_weights
     wing, fuselage = make_wing(span, chord, tip_x), make_fuselage(length, 4.0)
     airplane = asb.Airplane(wings=[wing], fuselages=[fuselage])
-    loads = {"design_mass_TOGW": mass, "ultimate_load_factor": 3.75}
+    loads = (mass, 3.75)  # The design mass and the ultimate load factor
     return [
-        raymer.mass_wing(wing, **loads),
+        raymer.mass_wing(wing, *loads),
         raymer.mass_hstab(
             wing,
+            *loads,
             wing_to_hstab_distance=length / 2,
             fuselage_width_at_hstab_intersection=1.0,
-            **loads,
         ),
-        raymer.mass_vstab(wing, wing_to_vstab_distance=length / 2, **loads),
-        raymer.mass_fuselage(fuselage, L_over_D=length / 2, main_wing=wing, **loads),
+        raymer.mass_vstab(wing, *loads, wing_to_vstab_distance=length / 2),
+        raymer.mass_fuselage(fuselage, *loads, L_over_D=length / 2, main_wing=wing),
         raymer.mass_main_landing_gear(length / 15, 60 + span / 10, mass),
         raymer.mass_nose_landing_gear(length / 20, mass),
         raymer.mass_nacelles(chord, chord / 3, chord / 3, 3.75, mass / 30, 2),
@@ -112,50 +112,51 @@ def raymer_transport_masses(mass, span, chord, tip_x, length):
 def raymer_general_aviation_masses(mass, span, chord, tip_x, length, velocity):
     raymer = raymer_general_aviation_weights
     wing, fuselage = make_wing(span, chord, tip_x), make_fuselage(length, 1.2)
-    cruise = {"cruise_op_point": op_point(2e3, velocity)}
-    loads = {"design_mass_TOGW": mass, "ultimate_load_factor": 5.7}
+    cruise = op_point(2e3, velocity)
+    loads = (mass, 5.7)  # The design mass and the ultimate load factor
     return [
-        raymer.mass_wing(wing, mass_fuel_in_wing=mass / 6, **loads, **cruise),
-        raymer.mass_hstab(wing, **loads, **cruise),
-        raymer.mass_vstab(wing, **loads, **cruise),
+        raymer.mass_wing(
+            wing, *loads, mass_fuel_in_wing=mass / 6, cruise_op_point=cruise
+        ),
+        raymer.mass_hstab(wing, *loads, cruise_op_point=cruise),
+        raymer.mass_vstab(wing, *loads, cruise_op_point=cruise),
         raymer.mass_fuselage(
             fuselage,
+            *loads,
             L_over_D=span,
             wing_to_tail_distance=length / 2,
             pressure_differential=30 * mass,
-            **loads,
-            **cruise,
+            cruise_op_point=cruise,
         ),
         raymer.mass_main_landing_gear(length / 12, mass),
         raymer.mass_nose_landing_gear(length / 15, mass),
         raymer.mass_engines_installed(1, mass / 8),
         raymer.mass_fuel_system(mass / 5000, 2, 1),
         raymer.mass_flight_controls(
-            asb.Airplane(wings=[wing], fuselages=[fuselage]), **loads
+            asb.Airplane(wings=[wing], fuselages=[fuselage]), *loads
         ),
-        raymer.mass_hydraulics(1.2, design_mass_TOGW=mass, **cruise),
+        raymer.mass_hydraulics(1.2, design_mass_TOGW=mass, cruise_op_point=cruise),
         raymer.mass_avionics(mass / 50),
         raymer.mass_electrical(mass / 40, mass / 50),
-        raymer.mass_air_conditioning_and_anti_ice(mass, 1, 3, mass / 50, **cruise),
+        raymer.mass_air_conditioning_and_anti_ice(
+            mass, 1, 3, mass / 50, cruise_op_point=cruise
+        ),
         raymer.mass_furnishings(mass),
     ]
 
 
 def torenbeek_masses(mass, span, chord, tip_x, length, velocity):
     wing = make_wing(span, chord, tip_x)
-    loads = {
-        "design_mass_TOGW": mass,
-        "ultimate_load_factor": 3.75,
-        "suspended_mass": 0.85 * mass,
-    }
+    # The design mass, the ultimate load factor and the suspended mass
+    loads = (mass, 3.75, 0.85 * mass)
     return [
-        torenbeek_weights.mass_wing_simple(wing, **loads),
+        torenbeek_weights.mass_wing_simple(wing, *loads),
         torenbeek_weights.mass_wing(
             wing,
+            *loads,
             never_exceed_airspeed=velocity,
             max_airspeed_for_flaps=velocity / 2,
             strut_y_location=span / 5,
-            **loads,
         ),
         torenbeek_weights.mass_fuselage_simple(
             make_fuselage(length, 4.0), velocity, length / 2
@@ -179,13 +180,11 @@ def electric_airplane(thrust, diameter, velocity, kv):
     return [result["battery_power"], result["overall_efficiency"]]
 
 
-airplane_on_runway = {"CL_max": 2.0, "n_engines": 2}
-
 # From the inputs, which become optimization variables, to one result or several
 cases = {
     "field_length_analysis_torenbeek": (
         lambda m, T, LD, S: field_lengths.field_length_analysis_torenbeek(
-            m, T, LD, s_ref=S, **airplane_on_runway
+            m, T, LD, s_ref=S, CL_max=2.0, n_engines=2
         ),
         (20e3, 60e3, 12.0, 60.0),
     ),
@@ -196,7 +195,8 @@ cases = {
             LD,
             s_ref=S,
             V_engine_failure_balanced_field_length=V,
-            **airplane_on_runway,
+            CL_max=2.0,
+            n_engines=2,
         ),
         (20e3, 60e3, 12.0, 60.0, 50.0),
     ),

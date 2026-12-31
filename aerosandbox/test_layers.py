@@ -104,12 +104,12 @@ def _imports(source: str, in_functions: bool):
 
 def _get_origins() -> dict[str, str]:
     """Return the module that each name of `aerosandbox/__init__.py` comes from."""
-    origins = {}
+    origins: dict[str, str] = {}
     for node in ast.parse((ROOT / "__init__.py").read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
-            "aerosandbox."
-        ):
-            origins |= {alias.asname or alias.name: node.module for alias in node.names}
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.startswith("aerosandbox."):
+                origins |= {alias.asname or alias.name: module for alias in node.names}
     return origins
 
 

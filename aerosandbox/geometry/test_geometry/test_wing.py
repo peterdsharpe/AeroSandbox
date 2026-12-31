@@ -9,6 +9,10 @@ import aerosandbox.numpy as np
 from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 from aerosandbox import Airfoil, ControlSurface, Wing, WingXSec
 
+# The ways to measure a span or an area of `Wing`
+SpanType = Literal["xyz", "xy", "top", "yz", "front", "xz", "side", "x", "y", "z"]
+AreaType = Literal["planform", "wetted", "xy", "projected", "top", "xz", "side", "yz"]
+
 
 def make_simple_wing(*xsecs, **kwargs) -> Wing:
     """Creates a NACA 0012 wing from (xyz_le, chord) tuples."""
@@ -29,30 +33,32 @@ def test_tapered_swept_wing_with_dihedral():
     wing = make_simple_wing(
         ([3, 0, 0], 2), ([4, 6, 2.5], 1), symmetric=True, name="Wing"
     )
-    for type, span in {
+    spans: dict[SpanType, float] = {
         **dict.fromkeys(("yz", "front"), 13),
         **dict.fromkeys(("xy", "top"), 2 * np.hypot(0.75, 6)),
         **dict.fromkeys(("xz", "side"), 2 * np.hypot(0.75, 2.5)),
         "xyz": 2 * np.hypot(0.75, 6.5),
         **{"x": 1.5, "y": 12, "z": 5},
-    }.items():
+    }
+    for type, span in spans.items():
         assert wing.span(type) == pytest.approx(span), type
         assert wing.span(type, _sectional=True) == pytest.approx([span / 2]), type
     assert wing.span() == pytest.approx(13)
 
     perimeter = Airfoil("naca0012").perimeter()
-    for type, area in {
+    areas: dict[AreaType, float] = {
         "planform": 1.5 * 13,
         "wetted": 1.5 * 13 * perimeter,
         **dict.fromkeys(("xy", "top", "projected"), 1.5 * 12),
         **dict.fromkeys(("xz", "side"), 1.5 * 5),
-    }.items():
+    }
+    for type, area in areas.items():
         assert wing.area(type) == pytest.approx(area), type
         assert wing.area(type, _sectional=True) == pytest.approx([area / 2]), type
     assert wing.area() == pytest.approx(19.5)
     for method in (wing.span, wing.area):
         with pytest.raises(ValueError, match="type"):
-            method("other")
+            method("other")  # ty: ignore[invalid-argument-type]  # Not a type, on purpose
 
     assert wing.aspect_ratio() == pytest.approx(13**2 / 19.5)
     assert wing.taper_ratio() == 0.5
@@ -428,8 +434,7 @@ def test_mesh_body_faces_point_outward(symmetric):
 def test_mesh_thin_surface():
     """The mean camber surface: its area, its order of points and faces, and its normal vectors, which point up."""
     wing = make_simple_wing(([0, 0.5, 0], 2), ([1, 3, 1], 1), symmetric=True)
-    kwargs = dict(chordwise_resolution=4)
-    points, quads = wing.mesh_thin_surface(method="quad", **kwargs)
+    points, quads = wing.mesh_thin_surface(method="quad", chordwise_resolution=4)
     assert points.shape == (20, 3)
     assert quads.shape == (8, 4)
     # Panels are cosine-spaced from the leading edge. In each, from left to right: front, back, back, front
@@ -440,7 +445,7 @@ def test_mesh_thin_surface():
     assert points[quads[4]] == pytest.approx(np.array(tip[::-1] + root[::-1]) * mirror)
     assert points[quads[3, 1:3], 0] == pytest.approx(2)
 
-    points, triangles = wing.mesh_thin_surface(method="tri", **kwargs)
+    points, triangles = wing.mesh_thin_surface(method="tri", chordwise_resolution=4)
     a, b, c = (points[triangles[:, i]] for i in range(3))
     normals = np.cross(b - a, c - a)
     assert np.all(normals[:, 2] > 0)

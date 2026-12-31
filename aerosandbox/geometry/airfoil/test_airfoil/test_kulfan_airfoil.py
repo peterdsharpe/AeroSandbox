@@ -179,7 +179,7 @@ def test_what_a_KulfanAirfoil_cannot_do():
     with pytest.raises(TypeError, match="Kulfan parameters"):
         kulfan.coordinates = np.zeros((10, 2))
     with pytest.raises(TypeError, match="should be either"):
-        kulfan.blend_with_another_airfoil("naca0012")
+        kulfan.blend_with_another_airfoil("naca0012")  # ty: ignore[invalid-argument-type]  # A name, not an Airfoil, on purpose
     with pytest.raises(ValueError, match="lower_weights"):
         asb.KulfanAirfoil("not an airfoil")
     # One side of weights alone, with or without a name to look up, fails at once rather than at the first use
