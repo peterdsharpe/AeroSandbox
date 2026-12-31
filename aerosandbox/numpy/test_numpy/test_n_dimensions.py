@@ -186,6 +186,67 @@ def test_derivative_of_a_norm_of_zero(ord):
     assert slopes([0, 0, 0, 0, 0, 2])[0].full() == pytest.approx(onp.eye(6)[[1, 5]] * [[0], [1]])  # fmt: skip
 
 
+LARGE = onp.random.default_rng(0).normal(size=(40, 300))
+
+
+@pytest.mark.parametrize(
+    "shape, product",
+    [
+        ((3, 40), lambda x: x @ LARGE),
+        ((40,), lambda x: x @ LARGE),
+        ((2, 3, 40), lambda x: x @ LARGE),
+        ((300, 40), lambda x: x @ LARGE[:, 0]),
+        ((300,), lambda x: LARGE @ x),
+        ((300, 3), lambda x: LARGE @ x),
+        ((40, 300), lambda x: LARGE[:, 0] @ x),
+        ((3, 40), lambda x: np.sin(x @ LARGE) @ LARGE.T),
+    ],
+)
+def test_products_with_large_matrices_of_numbers(monkeypatch, shape, product):
+    """In an `Opti`, they are computed by NumPy, with the values and the first and second derivatives of CasADi's own."""
+    from aerosandbox.optimization import _casadi_engine
+
+    value = make_input(shape, seed=0)
+    weights = onp.linspace(-1, 1, onp.size(product(value)))
+
+    def steps(plain=False):
+        """The product, its Jacobian and a Hessian at the value, and whether NumPy computes the product."""
+        y = to_casadi(product(np.sin(asb.Opti().variable(init_guess=value, scale=1))), flat=True)
+        if plain:  # As for `jit=True`
+            [y] = _casadi_engine._without_products([y])
+        [x] = cas.symvar(y)
+        f = cas.Function("f", [x], [y, cas.jacobian(y, x), cas.hessian(cas.dot(cas.DM(weights), y), x)[0]])
+        return [onp.array(r) for r in f(value.ravel())], _uses_numpy(f)
+
+    by_numpy, is_numpy = steps()
+    assert is_numpy
+    assert by_numpy[0].ravel() == pytest.approx(onp.ravel(product(onp.sin(value))), rel=1e-12)
+    compiled, is_numpy = steps(plain=True)
+    assert not is_numpy
+    monkeypatch.setattr(_casadi_engine, "PYTHON_CALL", onp.inf)
+    by_casadi, is_numpy = steps()
+    assert not is_numpy
+    for a, b, c in zip(by_numpy, compiled, by_casadi):
+        assert a == pytest.approx(c, rel=1e-12, abs=1e-12)
+        assert b == pytest.approx(c, rel=1e-12, abs=1e-12)
+
+
+def _uses_numpy(f: cas.Function) -> bool:
+    return any(g.name().startswith("product") for g in f.find_functions())
+
+
+def test_casadi_keeps_its_own_products_of_matrices_with_zeros_and_outside_of_an_opti():
+    """Zeros leave out what they multiply. Users can save such graphs and expand them to SX."""
+    with_zero = LARGE.copy()
+    with_zero[0, 0] = 0
+    for y in (
+        asb.Opti().variable(init_guess=onp.ones((3, 40))) @ with_zero,
+        from_casadi(cas.MX.sym("x", 120), onp.ones((3, 40))) @ LARGE,
+    ):
+        y = to_casadi(y)
+        assert not _uses_numpy(cas.Function("f", cas.symvar(y), [y]))
+
+
 def test_zeros_of_a_constant_leave_out_what_they_multiply():
     """As CasADi does with a single zero, and as `np.array([0, y, z])` did in 4.x: fewer nonzeros for the solver."""
     x = cas.MX.sym("x", 6)
