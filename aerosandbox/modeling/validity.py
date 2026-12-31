@@ -118,23 +118,22 @@ def declare_domain(
             node._domains = (*records, record)
 
 
-# The first entry of the record that NeuralFoil's block step keeps on its node (see `_declare_neuralfoil()`)
+# The first entry of the record of a call of NeuralFoil (see `_declare_neuralfoil()`)
 _NEURALFOIL = "NeuralFoil"
 
 # What `Airfoil.get_aero_from_neuralfoil()` was given, for the call of its normalized airfoil: (airfoil, alpha, Re, mach)
 _given: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("_given", default=None)
 
 
-def _declare_neuralfoil(output: Any, airfoil: Any, alpha_deg: Any, Re: Any, mach: Any) -> None:
+def _declare_neuralfoil(aero: dict[str, Any], airfoil: Any, alpha_deg: Any, Re: Any, mach: Any) -> None:
     """
-    For `OptiSol.validity_report()`: on the node of NeuralFoil's block step that gave `output` (one of its results), keep
-    the airfoil (or stack of airfoils) and the operating point as you gave them, and your line that called it. This is
-    for steps made in an `Opti`, where a call of NeuralFoil takes hundreds of µs anyway: names are found only in the report.
+    For `OptiSol.validity_report()`: on the node of NeuralFoil's block step that gave `aero` (its results), keep the
+    airfoil (or stack of airfoils) and the operating point as you gave them, and your line that called it. Without the
+    block, on the node of each result, together with the confidence, since a problem may use the others alone. This is for
+    calls made in an `Opti`, where one takes hundreds of µs anyway: names are found only in the report.
     """
-    if type(output) is not Unsolved or not output.node.inputs:
-        return
-    block = output.node.inputs[0]
-    if not _is_neuralfoil(block):
+    results = {key: x.node for key, x in aero.items() if type(x) is Unsolved}
+    if "CL" not in results:
         return
     given = _given.get()
     if given is not None:
@@ -142,8 +141,13 @@ def _declare_neuralfoil(output: Any, airfoil: Any, alpha_deg: Any, Re: Any, mach
     frame = sys._getframe(1)
     while frame.f_back is not None and _between_user_and_aerosandbox(frame.f_globals.get("__name__", "")):
         frame = frame.f_back
-    record = (_NEURALFOIL, airfoil, alpha_deg, Re, mach, frame.f_code.co_filename, frame.f_lineno, None)
-    block._domains = (*getattr(block, "_domains", ()), record)
+    record = (_NEURALFOIL, airfoil, alpha_deg, Re, mach, frame.f_code.co_filename, frame.f_lineno)
+    if (inputs := results["CL"].inputs) and _is_neuralfoil(inputs[0]):
+        results = {"analysis_confidence": inputs[0]}
+    for key, node in results.items():
+        # (None on the node that gives the confidence: a reference to itself would stay until the garbage collector runs)
+        confidence = None if key == "analysis_confidence" else aero["analysis_confidence"]
+        node._domains = (*getattr(node, "_domains", ()), (*record, confidence))
 
 
 def _names_of(airfoil: Any) -> Any:
@@ -221,10 +225,12 @@ def _of_problem(sol: OptiSol) -> list[tuple[Node, "_Domain | _Confidence"]]:
             else:
                 location, through = (filename, line), None
             found.append((node, _Domain(model, name, x, float(lower), float(upper), source, location, through)))
-        if _is_neuralfoil(node):
-            # Its outputs: the confidence first
-            confidence = Unsolved(node)[:, 0]
-            given = [r for r in getattr(node, "_domains", ()) if r[0] == _NEURALFOIL]
+        given = [r for r in getattr(node, "_domains", ()) if r[0] == _NEURALFOIL]
+        if given or _is_neuralfoil(node):
+            # The block's first output, or what a result of NeuralFoil's own formulas keeps (None: it is the confidence)
+            confidence = Unsolved(node)[:, 0] if _is_neuralfoil(node) else given[-1][-1]
+            if confidence is None:
+                confidence = Unsolved(node)
             if given:  # The airfoil, the operating point as given, and the user's line
                 _, airfoil, alpha, Re, mach, filename, line, _ = given[-1]
                 point = {"alpha_deg": alpha, "Re": Re, "mach": mach}

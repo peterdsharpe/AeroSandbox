@@ -993,8 +993,8 @@ class KulfanAirfoil(Airfoil):
                     [*start, *inputs[18:]], model_size, fraction, change, include_boundary_layer
                 )
 
-        if use_fast and library == "unsolved":  # For `OptiSol.validity_report()`
-            _declare_neuralfoil(nf_aero["CL"], self, *given)
+        if library == "unsolved":  # For `OptiSol.validity_report()`
+            _declare_neuralfoil(nf_aero, self, *given)
 
         CL = nf_aero["CL"]
         CD = nf_aero["CD"]

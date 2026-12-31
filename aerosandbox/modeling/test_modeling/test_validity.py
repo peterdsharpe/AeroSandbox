@@ -1,5 +1,7 @@
+import gc
 import pickle
 import warnings
+import weakref
 
 import numpy as onp
 import pytest
@@ -179,6 +181,39 @@ def test_neuralfoil_confidence():
     assert len(rows) == 1 and rows[0]["airfoil"] == "sd7037"
     assert rows[0]["location"].startswith("test_validity.py:") and rows[0]["via"] is None
     assert 0 < rows[0]["confidence"] < 1
+
+
+def test_neuralfoil_confidence_of_its_own_formulas(monkeypatch):
+    """With NeuralFoil's own formulas in place of its block step, as from NeuralFoil 0.5 on, the report is the same, also
+    where only results other than the confidence are used. It had no rows then."""
+    from aerosandbox.geometry.airfoil import _neuralfoil_block, kulfan_airfoil
+
+    def make():
+        opti = asb.Opti()
+        alpha = opti.variable(init_guess=[2.0, 25.0])
+        kulfan = asb.KulfanAirfoil("naca4412").get_aero_from_neuralfoil(alpha_deg=alpha, Re=2e5, mach=0.1)
+        plain = asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=alpha + 1, Re=3e5, mach=0.2)
+        unused = asb.Airfoil("e387").get_aero_from_neuralfoil(alpha_deg=alpha, Re=1e5)
+        opti.minimize(np.sum(kulfan["CD"]) - plain["CL"][0])
+        opti.subject_to(plain["analysis_confidence"] >= 0)
+        return opti, weakref.ref(unused["analysis_confidence"].node)
+
+    expected = make()[0].initial().validity_report()["neuralfoil"]
+    monkeypatch.setattr(kulfan_airfoil, "_runs_block_steps", lambda: False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # That optimizations are slower
+        gc.disable()
+        try:
+            opti, unused = make()
+            assert unused() is None  # Its record does not keep it in memory
+        finally:
+            gc.enable()
+    assert not _neuralfoil_block.is_in_graph(opti.f)
+    rows = opti.initial().validity_report()["neuralfoil"]
+    assert sorted(row["airfoil"] for row in rows) == ["naca2412", "naca4412"]
+    for row, other in zip(rows, expected, strict=True):
+        assert row.pop("confidence") == pytest.approx(other.pop("confidence"), rel=1e-6)
+        assert row == other
 
 
 def test_declared_arrays_pickle():
