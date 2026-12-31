@@ -1,4 +1,4 @@
-# The package on a Mac with an Apple processor, apart from `run-pytest.yml`: GitHub often has no Mac for a while ("capacity
+# The package on Macs, apart from `run-pytest.yml`: GitHub often has no Mac for a while ("capacity
 # constraints"), and cancels the job, which should not mark the other tests as failed. It also runs weekly.
 
 name: Tests on macOS
@@ -30,9 +30,15 @@ jobs:
         run: uv run --python 3.14 --extra test --extra cad --no-dev pytest aerosandbox
 
   smf:  # As in `run-pytest.yml`: the tests that solve the most, with smf-solver as IPOPT's linear solver
-    name: optimization with smf-solver, Python 3.14, macOS
-    runs-on: macos-latest
+    name: optimization with smf-solver, Python 3.14, ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macOS, runner: macos-latest }
+          - { system: macOS on Intel, runner: macos-15-intel }  # No other test runs smf-solver's package for Intel
     steps:
       - uses: actions/checkout@v5
       - name: Install uv
@@ -41,10 +47,10 @@ jobs:
           enable-cache: true
       - name: Check that smf-solver is installed and loads, so that the tests use it
         run: >-
-          uv run --python 3.14 --extra test --extra smf --no-dev python -c "import smf_solver; from aerosandbox.optimization._casadi_engine
+          uv run --python 3.14 --extra test --no-dev python -c "import smf_solver; from aerosandbox.optimization._casadi_engine
           import _load_smf; assert _load_smf(), 'smf-solver does not load'; print('smf-solver', smf_solver.version())"
       - name: Test with smf-solver
         run: >-
-          uv run --python 3.14 --extra test --extra smf --no-dev pytest aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures
+          uv run --python 3.14 --extra test --no-dev pytest aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures
           aerosandbox/numpy/test_numpy/test_integrate.py aerosandbox/aerodynamics/aero_3D/test_aero_3D/test_aero_buildup
           aerosandbox/aerodynamics/aero_2D/test_aero_2D/test_neuralfoil_optimization.py

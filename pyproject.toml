@@ -52,6 +52,9 @@ dependencies = [
     "pandas>=2.2.2",
     "scipy>=1.15.0",
     "seaborn>=0.12.2",
+    # IPOPT's linear solver in Opti. These markers select systems and processors, not libc or OS versions.
+    # Pin the version: another can change IPOPT's path and the result. See _can_load_smf before updating.
+    "smf-solver==0.3.7; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
     "tqdm>=4.60.0",
 ]
 
@@ -62,7 +65,7 @@ full = [
     "pyvista>=0.44.0",
 ]
 # CAD of the outer surfaces, and the parts and drawings of `aerosandbox.manufacturing`. cadquery-ocp's Linux wheels are
-# manylinux_2_31, so on Linux this extra needs glibc 2.31 or newer (smf needs 2.17).
+# manylinux_2_31, so on Linux this extra needs glibc 2.31 or newer.
 cad = [
     "cadquery>=2.6.0",
     # NumPy 2.6 and numba 0.68.1's numpy<2.6 made resolvers backtrack cadquery's unbounded numba to 0.53.1, which
@@ -72,12 +75,6 @@ cad = [
     "manifold3d>=3.1.0",
     "shapely>=2.1",  # For `constrained_delaunay_triangles()`
     "trimesh>=4.4.1",
-]
-# A faster linear solver for IPOPT, which `Opti` uses when it is installed (not part of `full`). Only where it has wheels: Linux
-# on x86-64 and ARM (glibc 2.17 or newer; musl has none, so the extra fails there), Windows on x86-64, and macOS on Apple and
-# Intel processors (11 or newer, as CasADi's).
-smf = [
-    "smf-solver==0.3.7; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
 ]
 test = [
     "nbval>=0.11.0",

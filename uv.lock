@@ -33,6 +33,7 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "seaborn" },
+    { name = "smf-solver", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' or platform_machine == 'x86_64' and (sys_platform == 'darwin' or sys_platform == 'linux') or platform_machine == 'aarch64' and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32'" },
     { name = "tqdm" },
 ]
 
@@ -54,9 +55,6 @@ full = [
     { name = "pyvista" },
     { name = "shapely" },
     { name = "trimesh" },
-]
-smf = [
-    { name = "smf-solver", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' or platform_machine == 'x86_64' and (sys_platform == 'darwin' or sys_platform == 'linux') or platform_machine == 'aarch64' and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32'" },
 ]
 test = [
     { name = "array-api-compat" },
@@ -113,11 +111,11 @@ requires-dist = [
     { name = "seaborn", specifier = ">=0.12.2" },
     { name = "shapely", marker = "extra == 'cad'", specifier = ">=2.1" },
     { name = "shapely", marker = "extra == 'test'", specifier = ">=2.1.2" },
-    { name = "smf-solver", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'smf' or platform_machine == 'x86_64' and ((sys_platform == 'darwin' and extra == 'smf') or (sys_platform == 'linux' and extra == 'smf')) or platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'smf' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'smf'", specifier = "==0.3.7" },
+    { name = "smf-solver", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' or platform_machine == 'x86_64' and (sys_platform == 'darwin' or sys_platform == 'linux') or platform_machine == 'aarch64' and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32'", specifier = "==0.3.7" },
     { name = "tqdm", specifier = ">=4.60.0" },
     { name = "trimesh", marker = "extra == 'cad'", specifier = ">=4.4.1" },
 ]
-provides-extras = ["full", "cad", "smf", "test"]
+provides-extras = ["full", "cad", "test"]
 
 [package.metadata.requires-dev]
 dev = [
