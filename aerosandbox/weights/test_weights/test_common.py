@@ -420,6 +420,7 @@ _NOT_OBJECTS = {
     "ImplicitAnalysis.ImplicitAnalysisInitError",
     "IncidenceGauge",  # The building jigs of `aerosandbox.manufacturing`, made again from the airplane
     "Jigs",
+    "Known",  # A type in the example `range_and_fuel.py` of the agent skill
     "LogAutoMinorLocator",
     "MassTable",
     "MultistartResult",  # A result of `Opti.solve_multistart()`, made again by solving
