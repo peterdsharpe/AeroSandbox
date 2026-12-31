@@ -125,7 +125,8 @@ reference:
     - title: Geometry
       desc: >-
         Describe an airplane by its parts, draw it, and measure it. Experimental, and may change in any 5.x release:
-        `Extrusion`, `Sweep`, `BRep`, `FormedSheet`, `ClosedSurface`, and `Airplane.closed_surface()`.
+        `Extrusion`, `Sweep`, `BRep`, `FormedSheet`, `ClosedSurface`, `Airplane.closed_surface()`,
+        `Airplane.draw_three_view(paper=...)`, `Airplane.draw_three_view(drawing_style=...)`, and `Volume(stock=...)`.
       contents:
         - Airplane
         - Wing
@@ -377,7 +378,6 @@ reference:
           contents:
             - library.propulsion_small_solid_rocket.burn_rate_coefficient
             - library.propulsion_small_solid_rocket.c_star
-            - library.propulsion_small_solid_rocket.dubious_min_combustion_pressure
             - library.propulsion_small_solid_rocket.gamma
             - library.propulsion_small_solid_rocket.expansion_ratio_from_pressure
             - library.propulsion_small_solid_rocket.thrust_coefficient
@@ -397,7 +397,6 @@ reference:
             - library.power_battery.BatteryCell
             - library.power_battery.LG_M50
             - library.power_battery.open_circuit_voltage_LG_M50
-            - library.power_battery.GAS_CONSTANT
 
     - title: Structures
       desc: Stresses, deflections and buckling of spars and skins, and wings that bend in flight.

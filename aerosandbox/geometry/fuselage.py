@@ -707,7 +707,7 @@ class Fuselage(AeroSandboxObject):
         return straight_loft_moments(*self._loft_axes(), include)
 
     def signed_distance(
-        self, points: ArrayLike, split_ends: bool = False
+        self, points: ArrayLike, *, split_ends: bool = False
     ) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the fuselage, and negative inside.
@@ -1435,6 +1435,7 @@ class FuselageXSec(AeroSandboxObject):
         height: Scalar | None = None,
         shape: Scalar = 2.0,
         analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
+        *,
         xyz_up: np.ndarray | Sequence[float] | None = None,
         crease: bool = False,
     ):

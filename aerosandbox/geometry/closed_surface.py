@@ -244,7 +244,7 @@ class ClosedSurface:
         return np.sum(corners * _get_normals(self.points, self.faces)) / 6
 
     def area_series(
-        self, mach: float, roll_angles_deg: ArrayLike, n_terms: int
+        self, mach: float, *, roll_angles_deg: ArrayLike, n_terms: int
     ) -> tuple[Array, Array, Array]:
         """
         Return the sine series of the area distribution of each equivalent body of the supersonic area rule.
@@ -404,7 +404,7 @@ class ClosedSurface:
             angles = -90 + (onp.arange(n_roll_angles) + 0.5) * 180 / n_roll_angles
         else:
             angles = -90 + (onp.arange(2 * n_roll_angles) + 0.5) * 180 / n_roll_angles
-        coefficients = self.area_series(mach, angles, n_terms)[0]
+        coefficients = self.area_series(mach, roll_angles_deg=angles, n_terms=n_terms)[0]
         return np.mean(wave_drag_area_from_series(coefficients))
 
     def export(self, filename: Path | str) -> None:

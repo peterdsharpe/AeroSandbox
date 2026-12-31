@@ -1048,6 +1048,7 @@ class Airplane(AeroSandboxObject):
         axs: None = None,
         style: Literal["2d"] = "2d",
         show: bool = True,
+        *,
         paper: "_Paper" = "letter",
         drawing_style: "DrawingStyle | None" = None,
     ) -> "Sheet": ...
@@ -1067,6 +1068,7 @@ class Airplane(AeroSandboxObject):
         axs=None,
         style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
+        *,
         paper: "_Paper" = "letter",
         drawing_style: "DrawingStyle | None" = None,
     ) -> "Sheet | np.ndarray": ...
@@ -1075,6 +1077,7 @@ class Airplane(AeroSandboxObject):
         axs=None,
         style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
+        *,
         paper: "_Paper" = "letter",
         drawing_style: "DrawingStyle | None" = None,
     ) -> "Sheet | np.ndarray":
@@ -1103,16 +1106,19 @@ class Airplane(AeroSandboxObject):
             the user can modify the figure further before showing.
         paper : str
             For `style="2d"`: the paper, one of `mfg.PAPER_SIZES` ("letter", "tabloid", "a4", "a3"), in landscape.
+            Experimental: may change in any 5.x release.
         drawing_style : mfg.DrawingStyle | None
             For `style="2d"`: its units, colors, patterns and line widths (default: `mfg.DrawingStyle()`, its units
-            chosen by the airplane's size).
+            chosen by the airplane's size). Experimental: may change in any 5.x release.
 
         Returns
         -------
         Sheet | np.ndarray
             For `style="2d"`, the `mfg.Sheet` drawn: its figure `sheet.fig`, its axes `sheet.ax` (in mm on the paper),
             its dimensions as data `sheet.dimensions` (a list of `mfg.Dimension`), and `sheet.save("three_view.pdf")`.
-            `mfg.Sheet` itself is experimental, as all of `aerosandbox.manufacturing`.
+            Stable are that it draws the airplane, and `axs`, `style` and `show`; the looks of the drawing can change
+            in any 5.x release. The type that it returns for `style="2d"`, `mfg.Sheet`, is experimental, as all of
+            `aerosandbox.manufacturing`.
 
             For a 3D style, a 2D NumPy array of Matplotlib axes objects, with shape (2, 2). The axes are
             arranged as follows:

@@ -501,7 +501,7 @@ def needs_derivatives(x) -> bool:
     return _module(library_of(x)).needs_derivatives(x)
 
 
-def gradient_of(f, x, like=None):
+def gradient_of(f, x, *, like=None):
     """
     Return the derivatives of the number `f(x)` by `x`, in the shape of `x`. They have derivatives, too.
 

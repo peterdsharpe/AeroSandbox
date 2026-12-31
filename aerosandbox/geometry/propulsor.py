@@ -180,7 +180,7 @@ class Propulsor(AeroSandboxObject):
         return self.xsec_area() * self.length
 
     def signed_distance(
-        self, points: ArrayLike, split_ends: bool = False
+        self, points: ArrayLike, *, split_ends: bool = False
     ) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the propulsor, and negative inside.

@@ -1180,7 +1180,7 @@ class Wing(AeroSandboxObject):
         return mass_props
 
     def signed_distance(
-        self, points: ArrayLike, split_ends: bool = False
+        self, points: ArrayLike, *, split_ends: bool = False
     ) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the wing, and negative inside.

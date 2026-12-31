@@ -2359,13 +2359,13 @@ class Opti:
     # airplane, a copy of its type
     @overload
     def value(
-        self, x: Unsolved | list | tuple | set | frozenset | dict | None, at: "OptiSol | None" = None
+        self, x: Unsolved | list | tuple | set | frozenset | dict | None, *, at: "OptiSol | None" = None
     ) -> Any: ...
 
     @overload
-    def value(self, x: _T, at: "OptiSol | None" = None) -> _T: ...
+    def value(self, x: _T, *, at: "OptiSol | None" = None) -> _T: ...
 
-    def value(self, x: Any, at: "OptiSol | None" = None) -> Any:
+    def value(self, x: Any, *, at: "OptiSol | None" = None) -> Any:
         """
         Return the value of `x` at the point where the solver is, as `sol(x)` does: also of a list, a dictionary or an
         object such as an airplane, as a copy with values.
@@ -5215,6 +5215,7 @@ class Opti:
     def set_initial_from_checkpoint(
         self,
         path: "str | Path | dict[str, Any] | pd.Series",
+        *,
         initialize_primals: bool = True,
         initialize_duals: bool = False,
         verbose: bool = False,

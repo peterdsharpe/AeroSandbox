@@ -179,8 +179,9 @@ def integrate_discrete_intervals(
     elif method in ["trapezoidal", "trapezoid", "trapz", "midpoint"]:
         if method == "midpoint":
             warnings.warn(
-                "The 'midpoint' method will be deprecated at a future point, since 'trapezoidal' is the more accurate term here.",
-                PendingDeprecationWarning,
+                'The method "midpoint" is the trapezoidal rule: write `method="trapezoidal"`. The old name works until '
+                "version 6.",
+                DeprecationWarning,
                 stacklevel=2,
             )
 

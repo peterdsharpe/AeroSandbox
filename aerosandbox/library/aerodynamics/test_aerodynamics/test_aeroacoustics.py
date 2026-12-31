@@ -95,7 +95,7 @@ def thicknesses(delta_star_pressure, delta_star_suction, delta_pressure, delta_s
 
 def bpm_case(f, chord, velocity, alpha, span, tripped, **kwargs):
     bl = aa.naca0012_boundary_layer_thicknesses(
-        velocity * chord / NU, alpha, chord=chord, tripped=tripped
+        velocity * chord / NU, alpha_deg=alpha, chord=chord, tripped=tripped
     )
     return aa.airfoil_self_noise(
         f, velocity, chord, span, alpha_deg=alpha, **bl, distance=1.22, tripped=tripped, **kwargs
@@ -145,7 +145,7 @@ def test_uci_data():
         path, encoding="utf-8"
     ).T
     bl = aa.naca0012_boundary_layer_thicknesses(
-        velocity * chord / NU, alpha, chord=chord, tripped=True
+        velocity * chord / NU, alpha_deg=alpha, chord=chord, tripped=True
     )
     assert bl["displacement_thickness_suction"] == pytest.approx(
         delta_star_suction, rel=0.0025
@@ -324,7 +324,7 @@ BREAKS: dict[
     **{f"G5 at h/delta* = {ratio}": g5_breaks(ratio) for ratio in (0.4, 1.17)},
     "delta_star_0": (
         lambda x: log10(
-            aa.naca0012_boundary_layer_thicknesses(10**x, 0.0, chord=1.0, tripped=True)[
+            aa.naca0012_boundary_layer_thicknesses(10**x, alpha_deg=0.0, chord=1.0, tripped=True)[
                 "displacement_thickness_pressure"
             ]
         ),
@@ -334,7 +334,7 @@ BREAKS: dict[
         f"delta{star}_suction_{'tripped' if tripped else 'untripped'}": (
             lambda alpha, tripped=tripped, key=key: log10(
                 aa.naca0012_boundary_layer_thicknesses(
-                    1e6, alpha, chord=1.0, tripped=tripped
+                    1e6, alpha_deg=alpha, chord=1.0, tripped=tripped
                 )[key]
             ),
             [5.0 if tripped else 7.5, 12.5],

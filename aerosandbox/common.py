@@ -1069,11 +1069,13 @@ class AeroSandboxObject(ABC):
 
         return are_equal(get_attributes(self), get_attributes(other))
 
+    @_renamed.renamed_arguments  # Names `allow_pickle` in its error for a 4.x call that gives it by position
     def save(
         self,
         filename: str | Path | None = None,
         verbose: bool = True,
         automatically_add_extension: bool = True,
+        *,
         allow_pickle: bool = False,
     ) -> None:
         """Save the object to a ``.asb`` file, which ``aerosandbox.load()`` can read.
@@ -1238,9 +1240,11 @@ class AeroSandboxObject(ABC):
         self.__dict__ = solved.__dict__
 
 
+@_renamed.renamed_arguments  # Names `allow_pickle` in its error for a 4.x call that gives it by position
 def load(
     filename: str | Path,
     verbose: bool = True,
+    *,
     allow_pickle: bool = False,
 ) -> AeroSandboxObject:
     """Load an AeroSandbox object from a ``.asb`` file.

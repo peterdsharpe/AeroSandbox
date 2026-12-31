@@ -950,7 +950,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         strengths = numbers.vortex_strengths
         jacobian = jacobian_of(lambda s: get_residuals(numbers, s), strengths)
         self._given_vortex_strengths = np.differentiate_root(
-            lambda s: get_residuals(self, s), strengths, jacobian
+            lambda s: get_residuals(self, s), strengths, jacobian=jacobian
         )
         try:
             results = self.run()
