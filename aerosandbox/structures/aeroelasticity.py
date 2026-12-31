@@ -227,6 +227,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         load_factor: Scalar = 1.0,
         wing: int = 0,
         xyz_ref: list[float] | None = None,
+        *,
         spanwise_resolution: int = 16,
         chordwise_resolution: int = 8,
         include_profile_drag: bool = False,

@@ -616,7 +616,7 @@ def test_analyses_place_the_airplane_once():
         airplane, asb.OperatingPoint(velocity=30, alpha_deg=3), spanwise_resolution=2
     )
     loads = [
-        vlm.get_spanwise_loads(wing)["root_force"]
+        vlm.get_spanwise_loads(wing)["root_F_g"]
         for wing in (airplane.parts[0], airplane.wings[0], 0)
     ]
     assert loads[0] == pytest.approx(loads[1]) and loads[0] == pytest.approx(loads[2])

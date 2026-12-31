@@ -176,7 +176,6 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 | `phi` | `phi_deg` | results of `BladeElementMomentum` |
 | `alfa` | `alpha_deg` | results of `MSES` |
 | `mset_alpha` | `mset_alpha_deg` | `MSES` |
-| `sectional_alphas_zero_lift` | `sectional_alphas_zero_lift_deg` | the results of each wing of `AeroBuildup` |
 | `rotation_angle` | `rotation_angle_deg` | `Airfoil.normalize(return_dict=True)` |
 | `TE_angle()` | `TE_angle_deg()` | `Airfoil`, `KulfanAirfoil` |
 | `mean_twist_angle()`, `mean_sweep_angle()`, `mean_dihedral_angle()` | `mean_twist_angle_deg()`, `mean_sweep_angle_deg()`, `mean_dihedral_angle_deg()` | `Wing` |
@@ -210,6 +209,12 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - `NonlinearLiftingLine.run()["CDi"]`: write `"CD_induced"`. `LiftingLine.run()["wing_aero"]`, which held all wings together: write `"wing_aero_components"`, a list with one for each wing. `AVL.run()["Xnp"]`: write `"x_np"`. Each old key raises a `KeyError` with the new one.
 - `opti.derivative_of()` and `opti.constrain_derivative()` of an array with two or more axes need `axis=`, the axis of time. They took the last one.
 - `NonlinearLiftingLine.run()["CDp"]`: write `"CD_profile"`. `"CDp"` is the derivative with respect to the roll rate, as in the other analyses.
+- Options of the analyses given by position: `AeroBuildup`, `VortexLatticeMethod`, `LiftingLine`, `NonlinearLiftingLine`, `AVL` and `AeroelasticAnalysis` take all arguments after `xyz_ref` by name only, and `run_with_stability_derivatives()` all of its own, since the fourth position was `model_size` in some and `run_symmetric_if_possible` or `avl_command` in others. The error names them: write `asb.AeroBuildup(airplane, op_point, model_size="small")`.
+- `get_spanwise_loads()`: its vectors are arrays whose last axis is xyz, by new keys, and a batch comes first, `(..., N)` along the span, as in all results. `loads["force_per_span"][2]` would now be the third strip's vector, so the old keys raise a `KeyError` that names the new ones: `"F_g_per_span"` (write `loads["F_g_per_span"][:, 2]` for the z-component), `"internal_F_g"`, `"internal_M_g"`, `"root_F_g"` and `"root_M_g"`. For a vector of operating points, write `loads["CL"][i]` for `loads["CL"][:, i]`. Batches of any shape work now, also in `NonlinearLiftingLine`.
+- The lists of each strip of a wing of `AeroBuildup`, `sectional_loads`, `sectional_D_induced`, `sectional_circulations`, `sectional_analysis_confidences` and `sectional_alphas_zero_lift_deg`, raise an `AttributeError`. Three are arrays now, with the strips on their last axis, after a batch: `strip_D_induced`, `strip_circulations` and `strip_analysis_confidences`, with `strip_positions` beside them, `(..., n_strips, 3)`. They are experimental, since the strips may change in 5.x.
+- `asb.AVL(..., ground_effect=True)` without `ground_effect_height`, which put the ground at z = 0, and `ground_effect_height` without `ground_effect=True`, which did nothing, raise a `ValueError`, as in `VortexLatticeMethod`: give both.
+- An `xyz_ref` that is an array of two or more axes, of an analysis or of its airplane, such as `Airplane(xyz_ref=[x, y, z])` with arrays `x`, `y` and `z`, raises a `ValueError`: an array of points with xyz last, of shape `(3, 3)`, would have been read components first. Give the analysis a list, `xyz_ref=[x, y, z]`.
+- Indexing a scalar result, such as `aero["CL"][0]`, is an `IndexError`: results for one operating point are floats (`np.float64`), as 4.3 to 4.6 warned.
 - `airfoil.TE_thickness()`: write `airfoil.TE_thickness`, as for a `KulfanAirfoil`.
 - `KulfanAirfoil` now rejects weights for just one side at construction. Give both `lower_weights` and `upper_weights`, or omit both to fit the airfoil by name.
 - `KulfanAirfoil` with weights of two axes, such as (8, n) for n airfoils, which 5.0's rule of the batch first would read as n weights of 8 airfoils (and (8, 8) silently so): the weights of one airfoil are one vector. For several airfoils, run a function of one with `torch.vmap()` or `jax.vmap()`, or make each.

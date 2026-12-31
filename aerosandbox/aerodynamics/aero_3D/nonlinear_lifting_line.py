@@ -55,14 +55,14 @@ if TYPE_CHECKING:
 
 ### Define some helper functions that take a vector and make it a Nx1 or 1xN, respectively.
 # Useful for broadcasting with matrices later.
-def tall(array):
+def _as_column(array):
     """
     Reshape an array into a tall (Nx1) column vector.
     """
     return np.reshape(array, (-1, 1))
 
 
-def wide(array):
+def _as_row(array):
     """
     Reshape an array into a wide (1xN) row vector.
     """
@@ -128,6 +128,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: list[float] | None = None,
+        *,
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
         spanwise_resolution: int = 8,
@@ -139,7 +140,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
-        *,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
     ):
         """
@@ -397,7 +397,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         diag2 = front_left_vertices - back_right_vertices
         cross = np.cross(diag1, diag2)
         cross_norm = np.linalg.norm(cross, axis=1)
-        normal_directions = cross / tall(cross_norm)
+        normal_directions = cross / _as_column(cross_norm)
         areas = cross_norm / 2
 
         # Compute the location of points of interest on each panel
@@ -464,12 +464,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         )
         rotation_freestream_velocities = (
             self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(vortex_centers, -wide(np.array(self.xyz_ref)))
+                np.add(vortex_centers, -_as_row(np.array(self.xyz_ref)))
             )
         )
 
         freestream_velocities = np.add(
-            wide(steady_freestream_velocity), rotation_freestream_velocities
+            _as_row(steady_freestream_velocity), rotation_freestream_velocities
         )
         # Nx3, represents the freestream velocity at each panel collocation point (c)
         added_changes_along_half_chord = None
@@ -524,7 +524,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         def get_control_point_velocities(vortex_strengths):
             return freestream_velocities + np.concatenate(
-                [influence @ tall(vortex_strengths) for influence in influences],
+                [influence @ _as_column(vortex_strengths) for influence in influences],
                 axis=1,
             )
 
@@ -628,10 +628,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         forces_inviscid_geometry = (
             self.op_point.atmosphere.density()
             * Vi_cross_li
-            * tall(self.vortex_strengths)
+            * _as_column(self.vortex_strengths)
         )
         moments_inviscid_geometry = np.cross(
-            np.add(vortex_centers, -wide(np.array(self.xyz_ref))),
+            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
             forces_inviscid_geometry,
         )
 
@@ -643,7 +643,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             right_vortex_vertices=right_vortex_vertices,
             left_trailing_edge_vertices=left_wake_vertices,
             right_trailing_edge_vertices=right_wake_vertices,
-            vortex_strengths=tall(self.vortex_strengths),
+            vortex_strengths=_as_column(self.vortex_strengths),
             added_velocity=self.added_velocity,
         )
         forces_inviscid_geometry = forces_inviscid_geometry + np.concatenate(
@@ -667,9 +667,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             axis=1,
         )  # Note: a copy, so that we don't modify `self.vortex_bound_leg` in-place.
         moments_pitching_geometry = (
-            (0.5 * self.op_point.atmosphere.density() * tall(V_perpendicular**2))
-            * tall(CMs)
-            * tall(chords**2)
+            (0.5 * self.op_point.atmosphere.density() * _as_column(V_perpendicular**2))
+            * _as_column(CMs)
+            * _as_column(chords**2)
             * bound_leg_YZ
         )
         moment_pitching_geometry = np.sum(moments_pitching_geometry, axis=0)
@@ -680,9 +680,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             0.5
             * self.op_point.atmosphere.density()
             * velocities
-            * tall(velocity_magnitudes)
-            * tall(CDs)
-            * tall(areas)
+            * _as_column(velocity_magnitudes)
+            * _as_column(CDs)
+            * _as_column(areas)
         )
         # In rotation, the air does no work on a section's moment C (see `LiftingLine`), so its force has
         # omega . C / |u| along its flow u, that of the freestream and the rotation (none in still air).
@@ -693,11 +693,11 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         forces_profile_geometry = (
             forces_profile_geometry
             + freestream_velocities
-            * tall(couple_powers / (np.sum(freestream_velocities**2, axis=1) + 1e-30))
+            * _as_column(couple_powers / (np.sum(freestream_velocities**2, axis=1) + 1e-30))
         )
 
         moments_profile_geometry = np.cross(
-            np.add(vortex_centers, -wide(np.array(self.xyz_ref))),
+            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
             forces_profile_geometry,
         )
         force_profile_geometry = np.sum(forces_profile_geometry, axis=0)
@@ -936,8 +936,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         return results
 
     def _run_at(
-        self, incremented_op_points: dict[str, OperatingPoint]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        self, incremented_op_points: dict[tuple[str, int], OperatingPoint]
+    ) -> tuple[dict[str, Any], dict[tuple[str, int], dict[str, Any]]]:
         """See `_StabilityDerivatives`."""
         if self.opti_provided:
             raise ValueError(
@@ -1024,17 +1024,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 )
 
         u_induced, v_induced, w_induced = calculate_induced_velocity_horseshoe(
-            x_field=tall(points[:, 0]),
-            y_field=tall(points[:, 1]),
-            z_field=tall(points[:, 2]),
-            x_left=wide(self.left_vortex_vertices[:, 0]),
-            y_left=wide(self.left_vortex_vertices[:, 1]),
-            z_left=wide(self.left_vortex_vertices[:, 2]),
-            x_right=wide(self.right_vortex_vertices[:, 0]),
-            y_right=wide(self.right_vortex_vertices[:, 1]),
-            z_right=wide(self.right_vortex_vertices[:, 2]),
+            x_field=_as_column(points[:, 0]),
+            y_field=_as_column(points[:, 1]),
+            z_field=_as_column(points[:, 2]),
+            x_left=_as_row(self.left_vortex_vertices[:, 0]),
+            y_left=_as_row(self.left_vortex_vertices[:, 1]),
+            z_left=_as_row(self.left_vortex_vertices[:, 2]),
+            x_right=_as_row(self.right_vortex_vertices[:, 0]),
+            y_right=_as_row(self.right_vortex_vertices[:, 1]),
+            z_right=_as_row(self.right_vortex_vertices[:, 2]),
             trailing_vortex_direction=self._wake_direction,
-            gamma=wide(vortex_strengths),
+            gamma=_as_row(vortex_strengths),
             vortex_core_radius=self.vortex_core_radius,
         )
         u_induced = np.sum(u_induced, axis=1)
@@ -1075,12 +1075,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         rotation_freestream_velocities = np.array(
             self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(points, -wide(np.array(self.xyz_ref)))
+                np.add(points, -_as_row(np.array(self.xyz_ref)))
             )
         )
 
         freestream_velocities = np.add(
-            wide(self.steady_freestream_velocity), rotation_freestream_velocities
+            _as_row(self.steady_freestream_velocity), rotation_freestream_velocities
         )
         if self.added_velocity is not None:
             freestream_velocities = freestream_velocities + self.added_velocity(points)
@@ -1163,7 +1163,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             V = self.get_velocity_at_points(streamlines[:, :, i - 1])
             streamlines[:, :, i] = streamlines[
                 :, :, i - 1
-            ] + length / n_steps * V / tall(np.linalg.norm(V, axis=1))
+            ] + length / n_steps * V / _as_column(np.linalg.norm(V, axis=1))
 
         self.streamlines = streamlines
 
@@ -1247,7 +1247,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             )
             N = len(self.front_left_vertices)
             range_N = np.arange(N)
-            faces = tall(range_N) + wide(np.array([0, 1, 2, 3]) * N)
+            faces = _as_column(range_N) + _as_row(np.array([0, 1, 2, 3]) * N)
 
             mesh = pv.PolyData(
                 *mesh_utils.convert_mesh_to_polydata_format(points, faces)

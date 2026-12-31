@@ -748,7 +748,7 @@ class Trim(ImplicitAnalysis):
         return self.get_static_margin()
 
     def get_static_margin(
-        self, alpha_step_deg: Vectorizable | None = None
+        self, *, alpha_step_deg: Vectorizable | None = None
     ) -> float | np.ndarray:
         """
         Return the static margin in trim, as a fraction of `airplane.c_ref`. Positive is stable.

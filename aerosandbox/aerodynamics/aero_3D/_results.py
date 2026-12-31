@@ -2,8 +2,13 @@
 The results of the aerodynamic analyses of airplanes, by one table of names, units, and shapes: `docs/guides/results.qmd`.
 """
 
+from typing import TYPE_CHECKING, Literal
+
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results, _Results
+
+if TYPE_CHECKING:
+    from aerosandbox.performance import OperatingPoint
 
 
 def as_vectors(vector) -> np.ndarray:
@@ -17,7 +22,9 @@ class _ComponentLoads:
     `F_g` [N] and its moment `M_g` [Nm] in geometry axes, arrays of shape (..., 3), and its `op_point`.
     """
 
-    def _convert(self, vector, to_axes: str) -> np.ndarray:
+    op_point: "OperatingPoint"
+
+    def _convert(self, vector, to_axes: Literal["body", "wind"]) -> np.ndarray:
         components = np.unstack(vector, axis=-1)
         return as_vectors(
             self.op_point.convert_axes(

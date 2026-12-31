@@ -907,12 +907,13 @@ def test_neuralfoil_results_have_the_shape_of_the_inputs(AirfoilClass):
         assert all(np.shape(value) == np.shape(alpha) for value in aero.values())
 
 
-def test_indexing_a_scalar_result_is_deprecated():
-    """Before version 4.3.0, such results were arrays of length 1."""
+def test_indexing_a_scalar_result_is_an_error():
+    """Before version 4.3.0, such results were arrays of length 1; 4.3 to 4.6 warned that indexing them would be an error."""
     CL = asb.Airfoil("naca4412").get_aero_from_neuralfoil(alpha_deg=5, Re=1e6)["CL"]
 
-    with pytest.warns(DeprecationWarning, match="needs no index"):
-        assert CL[0] == CL
+    assert type(CL) is np.float64
+    with pytest.raises(IndexError):
+        CL[0]
     assert not np.iterable(CL)
 
 
