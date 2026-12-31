@@ -176,10 +176,16 @@ def test_coordinates_in_the_opposite_order(tmp_path):
     np.testing.assert_allclose(coordinates.full(), points * np.array([1, -1]))
 
 
+def _as_matrix(points):
+    # Exercise a legacy input. Only constructing the matrix, not reading it in Airfoil, should warn.
+    with pytest.warns(PendingDeprecationWarning, match="the matrix subclass"):
+        return np.asmatrix(points)
+
+
 @pytest.mark.parametrize(
     "convert",
     [
-        np.asmatrix,
+        _as_matrix,
         lambda points: points.astype(str),
         lambda points: points.astype(object),
         lambda points: pytest.importorskip("pandas").DataFrame(points),
