@@ -169,8 +169,11 @@ def test_lifting_lines_against_vortex_lattice(AnalysisClass):
     ).get_spanwise_loads(include_stall_margin=True)
 
     assert list(loads) == list(expected)
-    for key in ["y", "width", "chord", "Re", "CL_max"]:
+    for key in ["y", "width", "chord", "Re"]:
         assert loads[key] == pytest.approx(expected[key], rel=1e-3)
+    # NeuralFoil values: the nonlinear solver's strips use its default "medium" model, the others
+    # the "small" one that `_SpanwiseLoads` defaults to.
+    assert loads["CL_max"] == pytest.approx(expected["CL_max"], rel=3e-3)
     # Lifting-line theory does not hold at the tip.
     assert loads["CL"][:-2] == pytest.approx(expected["CL"][:-2], rel=0.08)
     assert loads["CM"][:-2] == pytest.approx(expected["CM"][:-2], abs=0.015)

@@ -34,7 +34,7 @@ import casadi as cas
 import functools
 import numpy as _onp
 import warnings
-from typing import Any, Callable, TYPE_CHECKING
+from typing import Any, Callable, Literal, TYPE_CHECKING
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
 if TYPE_CHECKING:
@@ -122,6 +122,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
+        model_size: Literal["xsmall", "small", "medium", "large", "xlarge"] = "medium",
     ):
         """
         Initialize and conduct a NonlinearLiftingLine analysis.
@@ -167,6 +168,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             free transition.
             An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
             only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
+        model_size : str
+            The size of the NeuralFoil model to use for 2D airfoil aerodynamics, also in `get_spanwise_loads()`.
+            One of "xsmall", "small", "medium", "large", or "xlarge".
         opti
             An asb.Opti environment.
 
@@ -196,6 +200,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.n_crit = n_crit
         self.xtr_upper = xtr_upper
         self.xtr_lower = xtr_lower
+        self.model_size = model_size
 
         ### Determine whether you should run the problem as symmetric
         self.run_symmetric = False
@@ -511,6 +516,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             n_crit=self.n_crit,
             xtr_upper=self.xtr_upper,
             xtr_lower=self.xtr_lower,
+            model_size=self.model_size,
         )
         CLs = aero["CL"]
         CDs = aero["CD"]
@@ -896,7 +902,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 airplane=self.airplane,
                 op_point=self.op_point,
                 xyz_ref=self.xyz_ref,
-                model_size="medium",
+                model_size=self.model_size,
                 n_crit=self.n_crit,
                 xtr_upper=self.xtr_upper,
                 xtr_lower=self.xtr_lower,
