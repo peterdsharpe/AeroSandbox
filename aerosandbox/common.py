@@ -913,6 +913,8 @@ class AeroSandboxObject(ABC):
     # public attributes and `_results`, and what `aerosandbox.load()` accepts. Those of the bases count, too. So a file
     # with another one, such as one that a later version renamed, raises an error, not loads what nothing reads.
     _private_data: tuple[str, ...] = ()
+    # Old names of arguments and attributes, and what they are now (see `aerosandbox._renamed`); with those of the bases
+    _old_names: dict[str, str | tuple[str, str]] = {}
 
     def __init_subclass__(cls, **kwargs):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded, and let it take its old names."""
@@ -920,7 +922,7 @@ class AeroSandboxObject(ABC):
         if "_old_names" in vars(cls):
             _renamed.OLD_NAMES.update(cls._old_names)
         if "__init__" in vars(cls) and _renamed.old_names(cls):
-            cls.__init__ = _renamed.old_arguments(cls.__init__)
+            setattr(cls, "__init__", _renamed.old_arguments(cls.__init__))  # Its own signature stays, for type checkers
         for name, method in vars(cls).items():
             base = next(
                 (vars(b)[name] for b in cls.__mro__[1:] if name in vars(b)), None

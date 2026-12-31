@@ -1,5 +1,6 @@
 import shutil
 import sys
+from typing import Any
 from pathlib import Path, PureWindowsPath
 
 import aerosandbox as asb
@@ -567,7 +568,7 @@ def test_missing_airfoil_file_raises(tmp_path):
 
 def test_options_in_avl_file():
     """The keywords and the order of the numbers are those of AVL's documentation, `avl_doc.txt`."""
-    options = {
+    options: dict[type | str, dict[str, Any]] = {
         asb.AVL: dict(
             wing_level_spanwise_spacing=False,
             component=4,
@@ -577,7 +578,7 @@ def test_options_in_avl_file():
             drag_polar=dict(CL1=-0.5, CD1=0.02, CL2=0.1, CD2=0.01, CL3=1.2, CD3=0.03),
         )
     }
-    xsec_options = {
+    xsec_options: dict[type | str, dict[str, Any]] = {
         asb.AVL: dict(
             cl_alpha_factor=1.1, spanwise_resolution=7, spanwise_spacing="-sine"
         )

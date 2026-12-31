@@ -125,11 +125,12 @@ def old_arguments(init: Callable[..., None]) -> Callable[..., None]:
 
     @functools.wraps(init)
     def wrapper(self, *args, **kwargs) -> None:
+        cls = type(self)
         for old in [k for k in kwargs if k in OLD_NAMES]:
-            new = new_name(type(self), old, "argument")
+            new = new_name(cls, old, "argument")
             if new is not None:
                 if new in kwargs:
-                    raise TypeError(f"{type(self).__name__}(): give `{new}` alone: `{old}` is its old name.")
+                    raise TypeError(f"{cls.__name__}(): give `{new}` alone: `{old}` is its old name.")
                 kwargs[new] = kwargs.pop(old)
         init(self, *args, **kwargs)
 

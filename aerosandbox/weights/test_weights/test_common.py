@@ -20,6 +20,7 @@ import sys
 import types
 import warnings
 from pathlib import Path
+from typing import Any
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -97,7 +98,7 @@ def test_get_options_combines_defaults_and_those_of_the_object():
     assert MySubclass().get_options(wing) == {"n": 7, "spacing": "cosine"}
     assert MyAnalysis().get_options(wing) == {"n": 5, "spacing": "cosine"}
 
-    options: dict[type, dict[str, int]] = {
+    options: dict[type | str, dict[str, Any]] = {
         asb.AVL: {"spanwise_resolution": 5},
         MyAnalysis: {"n": 5},
     }
@@ -163,7 +164,7 @@ def test_equality_with_arrays_in_containers():
 
     def make_wing(*values):
         return asb.Wing(
-            analysis_specific_options={"a": {"b": [np.array(values), 1], "c": 2}}  # ty: ignore[invalid-argument-type]  # Any data, under a string key
+            analysis_specific_options={"a": {"b": [np.array(values), 1], "c": 2}}
         )
 
     assert make_wing(1, 2) == make_wing(1, 2)
@@ -249,7 +250,7 @@ def _save_and_load(x, tmp_path):
     floats.)
     """
     wing = asb.Wing()
-    wing.analysis_specific_options = {"x": x}  # ty: ignore[invalid-assignment]  # Any data, under a string key
+    wing.analysis_specific_options = {"x": x}
     wing.save(tmp_path / "x.asb", verbose=False)
     return asb.load(tmp_path / "x.asb", verbose=False).analysis_specific_options["x"]
 
@@ -1925,7 +1926,7 @@ def test_substitute_solution():
     wing = asb.Wing(
         name="Wing",
         xsecs=[asb.WingXSec(chord=chord, airfoil=asb.Airfoil("naca0012"))],
-        analysis_specific_options={"a": {"b": (chord, None)}},  # ty: ignore[invalid-argument-type]  # Any data, under a string key
+        analysis_specific_options={"a": {"b": (chord, None)}},
     )
     solved = wing.copy().substitute_solution(sol, inplace=False)
     assert np.is_symbolic(wing.xsecs[0].chord)
@@ -1933,7 +1934,7 @@ def test_substitute_solution():
     for result in (solved, wing):
         assert result.name == "Wing"
         assert result.xsecs[0].chord == pytest.approx(2)
-        assert result.analysis_specific_options["a"]["b"] == (pytest.approx(2), None)  # ty: ignore[invalid-argument-type]  # A string key, as above
+        assert result.analysis_specific_options["a"]["b"] == (pytest.approx(2), None)
 
 
 def test_docs_opens_hosted_documentation(monkeypatch):
