@@ -3,7 +3,7 @@ title: "Results of the analyses"
 description: "The names, units, and shapes of the results of AeroBuildup, the vortex lattice method, the lifting lines, and AVL, and how batches of flight conditions shape them."
 ---
 
-All analyses of a whole airplane return a dictionary with the same names for the same quantities. This page lists them, with the analyses that give each one: `AeroBuildup` (A), `VortexLatticeMethod` (V), `LiftingLine` (L), `NonlinearLiftingLine` (N), and `AVL`.
+All analyses of a whole airplane return a dictionary with the same names for the same quantities. This page lists them, with the analyses that give each one: `AeroBuildup` (A), `VortexLatticeMethod` (V), `LiftingLine` (L), `NonlinearLiftingLine` (N), and `AVL`. A 5.x release may add keys, and attributes of the results of each wing, but keeps those that are here, with their meanings and shapes. So look results up by name, and don't count on the set of keys, as in `len(aero)` or a loop over `aero.items()` that expects only these.
 
 ## Shapes {#sec-results-shapes}
 
@@ -25,9 +25,9 @@ print(aero["CL"].shape, aero["F_w"].shape)  # (2, 3) and (2, 3, 3)
 lift = -aero["F_w"][..., 2]  # The z-component at each flight condition, as aero["L"]
 ```
 
-So `aero["F_w"][0]` is the vector of the first flight condition. To pass the three components of a vector on, as to a [dynamics class](dynamics-classes.qmd), write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
+So `aero["F_w"][0]` is the vector of the first flight condition. In `AeroBuildup`, a batch of moment reference points, one for each flight condition, is a list of $x$, $y$, and $z$, each a number or an array of the shape of the batch: `asb.AeroBuildup(airplane, op_point, xyz_ref=[x, 0, 0])`. An array of points, such as one of shape `(3, 3)`, raises an error, as the reference point of the airplane, too: read as components first, it would give wrong moments without a word. To pass the three components of a vector on, as to a [dynamics class](dynamics-classes.qmd), write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
 
-`LiftingLine` solves all flight conditions of a batch at once, and `NonlinearLiftingLine` runs once for each. `Trim` takes a batch of any shape, as do `BladeElementMomentum`, whose results along the blade have their stations last, `(..., n_stations)`, and `AeroelasticAnalysis`, which runs once for each point. `get_spanwise_loads()` takes a single flight condition, a batch of one, whose axes come last, or in `VortexLatticeMethod` and `LiftingLine`, a vector. Only `AeroBuildup` also takes arrays in the airplane, such as a deflection for each flight condition; for many different airplanes, see [Thousands of different airplanes at once](many-airplanes.qmd).
+`LiftingLine` solves all flight conditions of a batch at once, and `NonlinearLiftingLine` runs once for each. `Trim` takes a batch of any shape, as do `BladeElementMomentum`, whose results along the blade have their stations last, `(..., n_stations)`, and `AeroelasticAnalysis`, which runs once for each point. `get_spanwise_loads()` follows the same rule (see [below](#sec-results-spanwise)). Only `AeroBuildup` also takes arrays in the airplane, such as a deflection for each flight condition; for many different airplanes, see [Thousands of different airplanes at once](many-airplanes.qmd).
 
 ## The table {#sec-results-table}
 
@@ -45,10 +45,14 @@ So `aero["F_w"][0]` is the vector of the first flight condition. To pass the thr
 | `"analysis_confidence"` | the lowest confidence of NeuralFoil in any airfoil, from 0 to 1 | - | `(...)` | A |
 | `"CL_over_CD"` | lift-to-drag ratio | - | `(...)` | N |
 | `"residuals"` | how far each equation of the solver is from zero | - | | N |
-| `"wing_aero_components"` | the results of each wing, in a list, with the same names as attributes: `.F_g`, `.M_b`, ... of shape `(..., 3)`, and `.L`, `.D`, `.m_b`, ... of shape `(...)` | | | A, L |
+| `"wing_aero_components"` | the results of each wing, in a list, with the same names as attributes: `.F_g`, `.M_b`, ... of shape `(..., 3)`, and `.L`, `.D`, `.m_b`, ... of shape `(...)`; in `AeroBuildup`, also the results of each strip (experimental): `.strip_positions` and `.strip_F_g` `(..., n_strips, 3)`, `.strip_D_induced`, `.strip_circulations` and `.strip_analysis_confidences` `(..., n_strips)` | | | A, L |
 | `"fuselage_aero_components"` | the same for each fuselage | | | A, L |
 
 `run_with_stability_derivatives()` adds the derivatives, per radian, of `"CL"`, `"CD"`, `"CY"`, `"Cl"`, `"Cm"`, and `"Cn"` with respect to alpha, beta, and the nondimensional rates: `"CLa"`, `"Cmq"`, `"Cnr"`, and so on (see [Stability derivatives](stability-derivatives.qmd)). With them come the neutral points `"x_np"` and `"x_np_lateral"` [m], of shape `(...)`. AVL has these, too, and also keys of its own, such as `"CDff"` and `"e"` (see [AVL](avl.qmd)).
+
+## Loads along the span {#sec-results-spanwise}
+
+`get_spanwise_loads(wing)` of `VortexLatticeMethod`, `LiftingLine` and `NonlinearLiftingLine` gives the loads on each of the wing's `N` strips, from the root to the tip, with the batch first: `"CL"`, `"lift_per_span"`, `"shear"`, `"bending_moment"`, and the others of its docstring are `(..., N)`, the vectors `"F_g_per_span"` [N/m], `"internal_F_g"` [N] and `"internal_M_g"` [N m] are `(..., N, 3)` in geometry axes, and the loads at the root, such as `"root_bending_moment"`, are `(...)`, with `"root_F_g"` and `"root_M_g"` `(..., 3)`. The positions `"x"`, `"y"`, `"z"`, `"distance_from_root"`, `"width"` and `"chord"` are `(N,)`, the same for all flight conditions. A batch of any shape works; `NonlinearLiftingLine` runs once for each of its points.
 
 ## Names that changed in version 5 {#sec-results-renamed}
 
@@ -61,3 +65,6 @@ An old name raises a `KeyError` that gives the new one, also with `aero.get()`. 
 | `"wing_aero"`, all wings together | `"wing_aero_components"`, one for each wing | `LiftingLine` |
 | `"Xnp"` | `"x_np"` | `AVL` |
 | `"F_g"` and the other vectors as lists of `[x, y, z]`, also `.F_g` of each wing and fuselage | arrays whose last axis is xyz | all |
+| `"force_per_span"`, `"internal_force"`, `"internal_moment"`, `"root_force"`, `"root_moment"` of `get_spanwise_loads()`, lists of `[x, y, z]`, with a batch last, `(N, K)` | `"F_g_per_span"`, `"internal_F_g"`, `"internal_M_g"`, `"root_F_g"`, `"root_M_g"`, arrays whose last axis is xyz, with the batch first, `(K, N, 3)`; all others `(K, N)` | V, L, N |
+| `.sectional_loads`, `.sectional_D_induced`, `.sectional_circulations`, `.sectional_analysis_confidences`, lists with an entry for each strip | `.strip_F_g` and `.strip_positions`, arrays `(..., n_strips, 3)`, and `.strip_D_induced`, `.strip_circulations`, `.strip_analysis_confidences`, arrays `(..., n_strips)`; `.sectional_alphas_zero_lift_deg` is private | A |
+| a scalar result as an array of length 1 (before 4.3), as `aero["CL"][0]` | a number (`np.float64`): its index is an error | all |

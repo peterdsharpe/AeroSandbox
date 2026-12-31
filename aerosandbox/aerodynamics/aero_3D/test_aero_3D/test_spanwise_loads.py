@@ -67,14 +67,16 @@ def test_loads_add_up_to_the_totals_of_the_airplane(AnalysisClass):
     for wing in airplane.wings:
         for side in ["right", "left"] if wing.symmetric else ["right"]:
             loads = analysis.get_spanwise_loads(wing, side=side, axis_x_over_c=0)
-            force += loads["root_force"]
-            moment += loads["root_moment"] + onp.cross(
-                wing.xsecs[0].xyz_le - airplane.xyz_ref, loads["root_force"]
+            force += loads["root_F_g"]
+            moment += loads["root_M_g"] + onp.cross(
+                wing.xsecs[0].xyz_le - airplane.xyz_ref, loads["root_F_g"]
             )
 
+            n = len(loads["y"])
+            assert np.shape(loads["F_g_per_span"]) == np.shape(loads["internal_F_g"]) == (n, 3)
             assert np.sum(
-                np.array(loads["force_per_span"]) * loads["width"], axis=1
-            ) == pytest.approx(np.array(loads["root_force"]))
+                loads["F_g_per_span"] * loads["width"][:, None], axis=0
+            ) == pytest.approx(loads["root_F_g"])
 
     assert force == pytest.approx(onp.array(aero["F_g"]), rel=1e-9, abs=1e-9)
     assert moment == pytest.approx(onp.array(aero["M_g"]), rel=1e-9, abs=1e-9)
@@ -244,27 +246,32 @@ def test_signs_and_sides():
     )
     loads = fin.get_spanwise_loads()
     assert loads["root_shear"] > 0
-    assert loads["root_force"][1] < 0  # The upper side of its airfoil faces left
+    assert loads["root_F_g"][1] < 0  # The upper side of its airfoil faces left
     assert loads["root_bending_moment"] > 0
     assert loads["z"][0] > 0.5
     assert loads["distance_from_root"][-1] == pytest.approx(loads["z"][-1] - 0.5)
 
 
 def test_vectorized_operating_point():
+    """The batch comes first, and vectors have their own axis last, as in all results. The old keys raise errors."""
     airplane = make_airplane()
     op_point = asb.OperatingPoint(
         velocity=np.array([20, 30]), alpha_deg=np.array([0, 5])
     )
     vectorized = analyze(asb.VortexLatticeMethod, airplane, op_point)
     loads = vectorized.get_spanwise_loads(1)
-    assert loads["CL"].shape == (len(loads["y"]), 2)
+    n = len(loads["y"])
+    assert loads["CL"].shape == (2, n) and loads["root_shear"].shape == (2,)
+    assert loads["F_g_per_span"].shape == (2, n, 3) and loads["root_M_g"].shape == (2, 3)
     for i in range(2):
         single = analyze(asb.VortexLatticeMethod, airplane, op_point[i])
         for key, value in single.get_spanwise_loads(1).items():
             if key in ["x", "y", "z", "distance_from_root", "width", "chord"]:
                 assert loads[key] == pytest.approx(value)
             else:
-                assert np.array(loads[key])[..., i] == pytest.approx(np.array(value))
+                assert loads[key][i] == pytest.approx(value)
+    with pytest.raises(KeyError, match="'F_g_per_span', an array whose last axis is xyz"):
+        loads["force_per_span"]
 
 
 def _run_for_gradients(x):  # Angle of attack, and half span
@@ -538,8 +545,8 @@ def test_stall_margin_does_not_depend_on_narrow_strips():
             op_point=asb.OperatingPoint(velocity=40, alpha_deg=np.array([10.0, 17.0])),
             chordwise_resolution=6,
         ).get_spanwise_loads(include_stall_margin=True)
-        critical = np.argmin(loads["stall_margin"][:, 1])
-        return np.min(loads["stall_margin"], axis=0), loads["y"][critical]
+        critical = np.argmin(loads["stall_margin"][1])
+        return np.min(loads["stall_margin"], axis=1), loads["y"][critical]
 
     margins, y_stall = get_stall(0, 6)
     margins_with_narrow_strips, y_stall_with_narrow_strips = get_stall(0, 0.1, 6)

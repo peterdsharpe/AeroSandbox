@@ -178,6 +178,13 @@ CL = aero["CL"][:, i]  # Version 4: the stations of operating point i. Version 5
 CL = aero["CL"][i]  # The stations of operating point i in version 5
 ```
 
+**`get_spanwise_loads()` has the batch first, too.** For a vector of operating points, in `VortexLatticeMethod` and `LiftingLine`, `loads["CL"]`, `loads["shear"]` and the others had one row per strip; now they have one row per operating point, `(..., N)`, and the vectors, by new keys, `(..., N, 3)` (see the errors below). A single operating point gives the same as before.
+
+```python
+CL = loads["CL"][:, i]  # Version 4: the strips of operating point i. Version 5: strip i of each point
+CL = loads["CL"][i]  # The strips of operating point i in version 5
+```
+
 Ten changes are less common:
 
 - **`isinstance(x, casadi.MX)` is false for variables.** They were matrices of CasADi. Code that picks out what has a variable in it this way, as in `[r == 0 for r in residuals if isinstance(r, cas.MX)]`, now finds nothing. Write `np.is_symbolic(r)` (in version 4, `np.is_casadi_type(r)`). CasADi's own functions, such as `casadi.vertcat(x, y)`, still take variables.
@@ -223,6 +230,12 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `This needs a number, but <unsolved ...> is known only after` | An `if`, `max()`, or `float()` needs the value of a variable. A check such as `if np.any(x < 0):` was skipped in version 4. | [`np.where()` and others](aerosandbox-numpy.qmd#sec-faq-no-if). For the check: `if np.is_number(x) and np.any(x < 0):` |
 | ``the argument `alpha` is now `alpha_deg` ``, and the same for other angles, attributes, keys, and functions | Names of angles in degrees end in `_deg`. | The name in the message; see [Angles in degrees](#sec-v5-angles) |
 | `give alpha_deg, beta_deg, p, q, r by name` | Angles in degrees are given by name only, and so are the arguments after them. | `asb.OperatingPoint(atmosphere, velocity, alpha_deg=5)` |
+| `give model_size, include_wave_drag, ... by name`, and the same for the other analyses and `run_with_stability_derivatives()` | The options of an analysis, all arguments after `xyz_ref` (in `AeroelasticAnalysis`, after `axis_x_over_c`), are given by name only: the same position meant another option in each. | `asb.AeroBuildup(airplane, op_point, model_size="small")`, `run_with_stability_derivatives(beta=False)` |
+| `KeyError: 'force_per_span' is now 'F_g_per_span'`, and the same for `'internal_force'`, `'internal_moment'`, `'root_force'` and `'root_moment'`, from `get_spanwise_loads()` | Vectors along the span are arrays of shape `(..., N, 3)`, with the strips before xyz. | `loads["F_g_per_span"][:, 2]` for `loads["force_per_span"][2]`, the z-components |
+| `` `sectional_D_induced`, a list with an entry for each strip, is now `strip_D_induced` ``, and the same for the other lists of each strip | The results of each strip of a wing of `AeroBuildup` are arrays with the strips last, `(..., n_strips)` (experimental). | `wing.strip_D_induced`, `wing.strip_analysis_confidences[i]` for the strip `i` of one operating point |
+| `With ground_effect=True, give the z-location of the ground`, or `ground_effect_height needs ground_effect=True`, from `asb.AVL` | The ground has no default height, as in `VortexLatticeMethod`; it was at z = 0. | `asb.AVL(airplane, op_point, ground_effect=True, ground_effect_height=-1.5)` |
+| `` `xyz_ref` (or the airplane's) is an array of shape `` | An array of reference points would be read components first, also one of shape `(3, 3)` with xyz last. | `asb.AeroBuildup(airplane, op_point, xyz_ref=[x, y, z])`, a list of arrays of the batch's shape |
+| `invalid index to scalar variable`, from `aero["CL"][0]` | Results of one operating point are numbers; 4.3 to 4.6 warned. | `aero["CL"]` |
 | `KeyError: 'CDi' is now 'CD_induced'`, and the same for `'wing_aero'` and `'Xnp'`, also from `"CDi" in aero` and `aero.get("CDi")` | One name for one quantity in all analyses: see [the table of results](results.qmd). | The name in the message |
 | `takes from 1 to 5 positional arguments` or `got multiple values for argument 'axes'`, from `add_force(*aero["F_w"], ...)` | The vectors of a batch are arrays of shape `(n, 3)` now. | `add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")` |
 | `give the one that belongs to with_respect_to as axis=` | `opti.derivative_of()` used the last axis of an array with two or more. A trajectory of vectors has the shape `(n, 3)`, with time first. | `axis=0` |
@@ -291,7 +304,6 @@ To update a script, run it and change the name in each error, or replace the nam
 | `phi` | `phi_deg` | results of `BladeElementMomentum` |
 | `alfa` | `alpha_deg` | results of `MSES` |
 | `mset_alpha` | `mset_alpha_deg` | `MSES` |
-| `sectional_alphas_zero_lift` | `sectional_alphas_zero_lift_deg` | the results of each wing of `AeroBuildup` |
 | `rotation_angle` | `rotation_angle_deg` | `Airfoil.normalize(return_dict=True)` |
 | `TE_angle()` | `TE_angle_deg()` | `Airfoil`, `KulfanAirfoil` |
 | `mean_twist_angle()`, `mean_sweep_angle()`, `mean_dihedral_angle()` | `mean_twist_angle_deg()`, `mean_sweep_angle_deg()`, `mean_dihedral_angle_deg()` | `Wing` |

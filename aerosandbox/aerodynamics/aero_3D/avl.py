@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import warnings
 from pathlib import Path
+from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
@@ -106,12 +107,13 @@ class AVL(ExplicitAnalysis):
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: list[float] | None = None,
+        *,
         avl_command: str = "avl",
         verbose: bool = False,
         timeout: float | int | None = 5,
         working_directory: Path | str | None = None,
         ground_effect: bool = False,
-        ground_effect_height: float = 0,
+        ground_effect_height: float | None = None,
     ):
         """
         Initialize an interface to AVL.
@@ -157,10 +159,12 @@ class AVL(ExplicitAnalysis):
             you can set it to somewhere local for debugging purposes.
         ground_effect : bool
             If True, models ground effect by mirroring the airplane about a ground plane (using
-            AVL's Z-symmetry), located at a z-location given by `ground_effect_height`.
-        ground_effect_height : float
-            The z-location of the ground plane, in geometry axes. Only used if `ground_effect`
-            is True.
+            AVL's Z-symmetry), located at a z-location given by `ground_effect_height`, as in
+            `VortexLatticeMethod`.
+        ground_effect_height : float | None
+            The z-location of the ground plane, in geometry axes [m]. For example, use -3 if the origin of
+            the airplane's geometry is 3 meters above the ground. Needed if `ground_effect` is True, and
+            only then.
         """
         super().__init__()
 
@@ -174,6 +178,14 @@ class AVL(ExplicitAnalysis):
         self.working_directory = working_directory
         self.ground_effect = ground_effect
         self.ground_effect_height = ground_effect_height
+
+        if ground_effect_height is not None and not ground_effect:
+            raise ValueError("`ground_effect_height` needs `ground_effect=True`.")
+        if ground_effect and ground_effect_height is None:
+            raise ValueError(
+                "With `ground_effect=True`, give the z-location of the ground, in geometry axes, as "
+                "`ground_effect_height`."
+            )
 
     def __repr__(self):
         return (
@@ -237,7 +249,7 @@ class AVL(ExplicitAnalysis):
     def run(
         self,
         run_command: str | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """
         Run AVL on the airplane and operating point that this analysis was constructed with.
 
@@ -374,7 +386,7 @@ class AVL(ExplicitAnalysis):
                     "\t - On Windows, use `avl.open_interactive()` to run AVL interactively in a new window.\n"
                 )
 
-            res = self.parse_unformatted_data_output(
+            res: dict[str, Any] = self.parse_unformatted_data_output(
                 output_data, data_identifier=" =", overwrite=False
             )
 
@@ -703,10 +715,23 @@ class AVL(ExplicitAnalysis):
             Return AVL's number for a spacing. (Files from AVL may have numbers without a name.)
             """
             return (
-                name if isinstance(name, float) else self.AVL_spacing_parameters[name]
+                self.AVL_spacing_parameters[name] if isinstance(name, str) else name
             )
 
         airplane = self.airplane
+        if self.ground_effect:  # As in `VortexLatticeMethod`: all of each wing is above the ground
+            z = [
+                point[2]
+                for wing in airplane.wings
+                if any(wing._section_has_span(i) for i in range(len(wing.xsecs) - 1))  # Else, no panels
+                for x_nondim in (0, 1)
+                for point in wing.mesh_line(x_nondim=x_nondim, add_camber=False)
+            ]
+            if np.any(np.array(z) <= self.ground_effect_height):
+                raise ValueError(
+                    f"Part of a wing is on or below the ground, which is at z = {self.ground_effect_height}. Set "
+                    "`ground_effect_height` to the z-location of the ground, in geometry axes."
+                )
 
         avl_file = ""
 
@@ -718,7 +743,7 @@ class AVL(ExplicitAnalysis):
         #Mach
         0        ! AeroSandbox note: This is overwritten later to match the current OperatingPoint Mach during the AVL run.
         #IYsym   IZsym   Zsym
-         0       {1 if self.ground_effect else 0}   {self.ground_effect_height}
+         0       {1 if self.ground_effect else 0}   {self.ground_effect_height if self.ground_effect else 0}
         #Sref    Cref    Bref
         {airplane.s_ref} {airplane.c_ref} {airplane.b_ref}
         #Xref    Yref    Zref
