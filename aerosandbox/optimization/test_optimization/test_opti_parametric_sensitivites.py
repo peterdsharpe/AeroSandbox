@@ -140,7 +140,7 @@ def test_sensitivity_parameters_in_bounds(maximize, detect_simple_bounds):
             **kwargs,
         )
 
-    opti.solve = solve  # ty: ignore[invalid-assignment]  # Only for this test
+    opti.solve = solve  # Only for this test
     parameters = [lower, lower_vector, upper, lower_double, upper_double, target]
     parameters += [lower_var, lower_log, upper_log]
     sol = assert_sensitivities_match_resolves(opti, f, parameters)

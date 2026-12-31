@@ -8,7 +8,7 @@ from aerosandbox.common import (
     get_numbers,
     _map_arrays,
 )
-from aerosandbox.optimization.opti import get_opti
+from aerosandbox.optimization.opti import _get_opti
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -489,7 +489,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             results = self._run_by_numbers()
             if results is not None:
                 return results
-            opti = find_in(freestream_velocities, get_opti)
+            opti = find_in(freestream_velocities, _get_opti)
             if (
                 opti is not None
             ):  # Variables of the user's problem in the field: its equations go there

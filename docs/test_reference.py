@@ -69,7 +69,6 @@ NOT_SHOWN = {
     "geometry.common.numbers_only",
     "geometry.common.square_root",
     "geometry.common.stack_attribute",
-    "optimization.opti.get_opti",
     # The page of the module names its units: see `test_units()`
     "tools.units",
 }
@@ -85,15 +84,6 @@ EXPERIMENTAL_ARGUMENT = "Experimental: may change in any 5.x release."
 # Experimental parts whose docstrings don't have their line yet: other branches add them. Delete each one when its
 # docstring has it (the test says when). This set must be empty, and deleted, before the API of 5.0 is frozen.
 NOT_YET_MARKED = {
-    # optimization/
-    "Opti.require",
-    "Opti.named",
-    "Opti.explain",
-    "Opti.variable(axes=)",
-    "OptiSol.requirements",
-    "OptiSol.explain",
-    "OptiSol.save",
-    "load_records",
     # geometry/
     "Extrusion",
     "Sweep",

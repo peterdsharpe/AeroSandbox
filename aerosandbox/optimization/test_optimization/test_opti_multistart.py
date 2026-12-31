@@ -173,14 +173,14 @@ def test_multistart_from_given_starts(tmp_path):
     assert result.counts == [2, 2]
     assert [run["start"] for run in result.runs] == ["given 1", "given 2", "given 3", "given 4"]
     assert [run["optimum"] for run in result.runs] == [1, 0, 0, 1]
-    assert all(run["status"] == "Solve_Succeeded" and run["success"] for run in result.runs)
+    assert all(run["status"] == "converged" and run["success"] and run["error"] is None for run in result.runs)
     assert [run["objective"] for run in result.runs] == pytest.approx([result[i](opti.f) for i in (1, 0, 0, 1)])
     assert result.runs[0]["iterations"] == 0  # It starts at that optimum
     assert all(run["violation"] == 0 for run in result.runs)
     text = str(result)
     assert "4 of 4 solves converged, to 2 local optima" in text
     assert f"best {result[0](opti.f):.6g}, median " in text and f"worst {result[1](opti.f):.6g}." in text
-    assert "given 2  Solve_Succeeded" in text
+    assert "given 2  converged" in text
     assert opti.initial()(x) == 1
 
     # The generated ones come after the initial guess and the given ones
@@ -330,6 +330,6 @@ def test_multistart_reports_a_start_where_the_model_is_nan():
     result = opti.solve_multistart(n_starts=1, starts=[{x: -1}], verbose=False)
     good, bad = result.runs
     assert good["success"] and good["optimum"] == 0 and good["violation"] == 0
-    assert bad["status"] == "Invalid_Number_Detected" and not bad["success"] and bad["optimum"] is None
+    assert (bad["status"], bad["return_status"]) == ("failed", "Invalid_Number_Detected") and not bad["success"] and bad["optimum"] is None
     assert bad["objective"] == pytest.approx(9) and bad["violation"] == np.inf
-    assert "Invalid_Number_Detected" in str(result)
+    assert "failed" in str(result)
