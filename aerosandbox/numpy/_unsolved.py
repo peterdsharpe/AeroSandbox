@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn
 
 import numpy as np
 
+from aerosandbox._renamed import with_guide
 from aerosandbox.numpy import _dispatch
 from aerosandbox.numpy._dispatch import _libraries, library_of
 
@@ -134,11 +135,12 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         return record(func, *args, **kwargs)
 
     def _no_value(self, *_, hint: str = "", **__) -> NoReturn:
-        raise NoValueYet(
+        error = NoValueYet(
             f"This needs a number, but {self!r} is known only after `opti.solve()`.\n"
             "In formulas, use `np.where()` instead of `if`, `np.maximum()` instead of `max()`, and `np.sin()` instead of "
             "`math.sin()`; join arrays with `np.stack()`. To see a value of the solution, use `sol(x)`." + hint
         )
+        raise with_guide(error)  # As `if np.any(x < 0):`, which version 4 skipped
 
     def __bool__(self) -> NoReturn:
         hint = ""
@@ -151,11 +153,12 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     __hash__ = object.__hash__
 
     def __array__(self, *_, **__):
-        raise NoValueYet(
+        error = NoValueYet(
             f"NumPy cannot put {self!r} into one of its arrays. To join variables, write `np.stack([x, y])`, or use "
             "`import aerosandbox.numpy as np`, where `np.array([x, y])` works, too. To see a value of the solution, use "
             "`sol(x)`."
         )
+        raise with_guide(error)  # As a function of plain NumPy, which took matrices of CasADi in version 4
 
     __float__ = __int__ = __index__ = __complex__ = __dlpack__ = item = tolist = _no_value
     device = "cpu"  # As the array API standard asks, and as array-api-compat says for NumPy's arrays
@@ -186,7 +189,11 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
                     "Which elements this selects is known only after `opti.solve()`. Use `np.where()`."
                 )
             return lookup(self, i)
-        return record(operator.getitem, self, i)
+        try:
+            return record(operator.getitem, self, i)
+        except IndexError as error:  # As `x[:, 0]` of a vector, which version 4 made a column
+            with_guide(error)
+            raise
 
     def __setitem__(self, i, new):
         if is_unsolved(i):
@@ -217,6 +224,13 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
 
     def __iter__(self) -> Iterator["Unsolved"]:
         return (self[i] for i in range(len(self)))
+
+    if not TYPE_CHECKING:  # Type checkers should still find a wrong name
+
+        def __getattr__(self, name: str) -> NoReturn:
+            """Python calls this only for names that it did not find, such as `x.numel()` of CasADi before version 5."""
+            error = AttributeError(f"'Unsolved' object has no attribute {name!r}", name=name, obj=self)
+            raise error if name.startswith("_") else with_guide(error)
 
     def __repr__(self) -> str:
         kind = self.node.name or (self.node.fn.__name__ if self.node.fn else "input")
@@ -426,11 +440,12 @@ def _check_shapes(values):
     for column in shapes:
         if len(column) == 2 and column[1] == 1 < column[0] and column[:1] in shapes:
             n = column[0]
-            raise ValueError(
+            error = ValueError(
                 f"An array of shape ({n}, 1) and one of shape ({n},) give one of shape ({n}, {n}) in NumPy, with all pairs "
                 "of their elements. To go element by element, make the first one a vector, too: `x[:, 0]`. For all "
                 "pairs, say so: `x[:, None] - y[None, :]`."
             )
+            raise with_guide(error)
 
 
 # All steps that something still refers to, by their function and arguments. Physics asks for the same things many times,
@@ -575,10 +590,12 @@ def _record_new(fn, args, kwargs):
     values, args = _values_and_nodes(args, inputs)
     kwvalues, kwargs = _values_and_nodes(kwargs, inputs) if kwargs else ({}, {})
     if fn is np.concatenate and any(np.ndim(x) == 0 for x in values[0]):
-        raise ValueError(
+        error = ValueError(
             "`np.concatenate()` joins arrays, but got a single number. Put it into a list: `np.concatenate([[s], x])`."
         )
-    if fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul):
+        raise with_guide(error)
+    elementwise = fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul)
+    if elementwise:
         _check_shapes(values)
     # (Steps that compute no numbers have no floating-point errors to hide, but a cast's, as in NumPy: most are moves.)
     with _QUIET if fn.__name__ in NO_ARITHMETIC else np.errstate(all="ignore"):
@@ -588,6 +605,10 @@ def _record_new(fn, args, kwargs):
             matrix, *others = values
             regular = np.broadcast_to(np.eye(*np.shape(matrix)[-2:]), np.shape(matrix))
             value = fn(regular, *others) * np.nan
+        except ValueError as error:
+            if elementwise:  # Shapes that don't broadcast, as a matrix and a vector with an element for each row
+                with_guide(error)
+            raise
     if fn in ONLY_SHAPE:
         return value
     return Node(value, fn, args, kwargs, inputs=inputs)

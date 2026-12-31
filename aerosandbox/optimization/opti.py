@@ -8,6 +8,7 @@ from typing import (
     Generator,
     Iterator,
     Literal,
+    NoReturn,
     ParamSpec,
     Sequence,
     TypedDict,
@@ -30,7 +31,7 @@ import types
 import weakref
 import numpy as _onp
 import aerosandbox.numpy as np
-from aerosandbox._renamed import by_position_error
+from aerosandbox._renamed import by_position_error, guide_once, with_guide
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     call_later,
@@ -115,13 +116,13 @@ def _renamed(old: str, new: str, old_value: Any = True, new_value: Any = None) -
     if old_value is None:
         return new_value
     if new_value is not None:
-        raise TypeError(f"Give {new} alone: {old} is its old spelling.")
+        raise with_guide(TypeError(f"Give {new} alone: {old} is its old spelling."))
     import warnings
 
     from aerosandbox.common import _user_stacklevel
 
     warnings.warn(
-        f"{old} is now {new}. The old spelling still works, but may be removed in a later version.",
+        f"{old} is now {new}. The old spelling still works, but may be removed in a later version." + guide_once(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -324,10 +325,11 @@ def _get_axis(axis: int | None, *arrays) -> int:
         return axis
     ndim = max(np.ndim(x) for x in arrays)
     if ndim >= 2:
-        raise ValueError(
+        error = ValueError(
             f"This array has {ndim} axes, so give the one that belongs to `with_respect_to` as `axis=`. Batch axes come "
             "first, and those of each item last: a trajectory of n vectors has the shape (n, 3), and needs `axis=0`."
         )
+        raise with_guide(error)  # Version 4 took the last axis
     return -1
 
 
@@ -1369,7 +1371,8 @@ class Opti:
                 try:
                     _onp.broadcast_to(_onp.empty(np.shape(x), dtype=bool), shape)
                 except ValueError as error:
-                    raise ValueError(f"`{argument}` doesn't fit a variable of the shape {shape}: {error}") from None
+                    message = f"`{argument}` doesn't fit a variable of the shape {shape}: {error}"
+                    raise with_guide(ValueError(message)) from None  # As `opti.variable(guess, 5)` of version 4
 
         ### Set defaults
         if init_guess is not None:
@@ -2473,7 +2476,8 @@ class Opti:
 
         warnings.warn(
             "`opti.debug` will go: `opti.value(x)` is `opti.debug.value(x)`, and `opti.stats()`, `opti.explain()`, "
-            "`opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` are those of `opti.debug`.",
+            "`opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` are those of `opti.debug`."
+            + guide_once(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -2619,7 +2623,8 @@ class Opti:
         message = f"`Opti` has no attribute `{name}`."
         if advice:
             message += f" Before version 5, this was CasADi's. {advice}"
-        raise AttributeError(message, name=name, obj=self)
+        error = AttributeError(message, name=name, obj=self)
+        raise error if name.startswith("_") else with_guide(error)
 
     def casadi(self, x: Vectorizable):
         """
@@ -6005,6 +6010,13 @@ class OptiSol:
 
     def __deepcopy__(self, memo: dict) -> "OptiSol":
         return copy.copy(self)  # The keys of the values are the user's arrays
+
+    if not TYPE_CHECKING:  # Type checkers should still find a wrong name
+
+        def __getattr__(self, name: str) -> NoReturn:
+            """Python calls this only for names that it did not find, such as `sol.value_variables()` of CasADi."""
+            error = AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}", name=name, obj=self)
+            raise error if name.startswith("_") else with_guide(error)
 
     # An unknown, or a list, tuple, set or dictionary that may contain some: its values. (None, as for the dual of a
     # constraint without variables, stays.)

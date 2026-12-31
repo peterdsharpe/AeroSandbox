@@ -14,7 +14,7 @@ Within version 5, an update only adds to the stable parts of AeroSandbox. The pa
 
 # Unreleased
 
-This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. It renames the angles in degrees, such as `alpha` to `alpha_deg`, and an old name is an error that names the new one. Apart from that, most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
+This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. It renames the angles in degrees, such as `alpha` to `alpha_deg`, and an old name is an error that names the new one. Apart from that, most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes. The package holds this guide, too, as `aerosandbox/MIGRATING_TO_V5.md`, for a coding agent, and an error that a script for version 4 is likely to meet ends with a note that names it.
 
 What a 5.x release may change is written down: see [What can an update change?](https://peterdsharpe.github.io/AeroSandbox/guides/faq.html#sec-api-reference-versioning). The API reference shows what is public, and marks the parts that are experimental, such as `aerosandbox.manufacturing`: these may change in any 5.x release, and the others stay until version 6.
 

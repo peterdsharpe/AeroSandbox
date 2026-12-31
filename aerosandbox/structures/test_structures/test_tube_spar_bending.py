@@ -323,7 +323,7 @@ def test_options_by_name_and_old_names():
     The options are given by name. The old names of 4.6 work until version 6, with a warning that names the new one,
     but are not in the signature, nor in the reference.
     """
-    by_position = r"give `diameter_function`, .* it takes `length` by position, and its options by name only\.$"
+    by_position = r"(?m)give `diameter_function`, .* it takes `length` by position, and its options by name only\.$"
     with pytest.raises(TypeError, match=by_position):
         TubeSparBendingStructure(10, 0.1, 1e-3, opti=asb.Opti())
     with pytest.warns(DeprecationWarning, match="`points_per_point_load` is now `n_points`"):

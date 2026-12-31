@@ -19,18 +19,50 @@ bases' tables add to:
 The hooks that use the tables: `AeroSandboxObject` (arguments, attributes, pickles), `_Results` (keys),
 `_data_format.loads()` (files of earlier versions), `renamed_arguments` (functions and methods), and `module_getattr`
 (names of a module, also those that moved or are gone). `by_position_error()` is the error for options given by position.
+
+An error that a script written for AeroSandbox 4 is likely to meet ends with a note that says where the guide to version 5
+is, `with_guide()`, so that its message stays short; the first warning about an old name has its address, `guide_once()`.
+Errors that a script for version 5 meets in daily work, such as a failed solve, have no such note.
 """
 
 import functools
 import importlib
 import inspect
 import warnings
+from pathlib import Path
 from typing import Any, Callable, Iterable, ParamSpec, Sequence, TypeVar
 
 from aerosandbox._callers import _user_stacklevel
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+_E = TypeVar("_E", bound=BaseException)
+
+# The guide to version 5, in the installed package (made from docs/guides/move-to-version-5.qmd), and on the site
+GUIDE = Path(__file__).with_name("MIGRATING_TO_V5.md")
+GUIDE_ADDRESS = "https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html"
+_GUIDE_NOTE = (
+    f"Written for AeroSandbox 4? The guide to version 5, which you can also give to a coding agent: {GUIDE} "
+    f"({GUIDE_ADDRESS})"
+)
+_guide_named = False  # Whether a warning has named the guide in this process
+
+
+def with_guide(error: _E) -> _E:
+    """Add to an error that a script for AeroSandbox 4 is likely to meet a note that names the guide to version 5."""
+    if _GUIDE_NOTE not in getattr(error, "__notes__", ()):
+        error.add_note(_GUIDE_NOTE)
+    return error
+
+
+def guide_once() -> str:
+    """Return a sentence with the address of the guide to version 5 the first time in a process, then nothing."""
+    global _guide_named
+    if _guide_named:
+        return ""
+    _guide_named = True
+    return f" The guide to version 5: {GUIDE} ({GUIDE_ADDRESS})."
+
 
 # Old name -> new name
 RENAMED = {
@@ -84,7 +116,7 @@ def message(owner: str, old: str, new: str, what: str = "argument") -> str:
     """Say what an old name is now."""
     return (
         f"{owner}: the {what} `{old}` is now `{new}`. AeroSandbox 5.0 names each angle in degrees with `_deg`; a "
-        f"name without a suffix is SI. See the guide 'Move to version 5'."
+        "name without a suffix is SI."
     )
 
 
@@ -108,9 +140,9 @@ def new_name(cls: type, old: str, what: str = "attribute") -> str | None:
     owner = f"{cls.__name__}{'()' if what == 'argument' else ''}"
     if isinstance(entry, tuple):
         error = TypeError if what == "argument" else AttributeError
-        raise error(f"{owner}: the {what} `{old}` is now {entry[1]}. See the guide 'Move to version 5'.")
+        raise with_guide(error(f"{owner}: the {what} `{old}` is now {entry[1]}."))
     warnings.warn(
-        f"{owner}: the {what} `{old}` is now `{entry}`. The old name works until version 6.",
+        f"{owner}: the {what} `{old}` is now `{entry}`. The old name works until version 6." + guide_once(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -130,7 +162,7 @@ def old_arguments(init: Callable[..., None]) -> Callable[..., None]:
             new = new_name(cls, old, "argument")
             if new is not None:
                 if new in kwargs:
-                    raise TypeError(f"{cls.__name__}(): give `{new}` alone: `{old}` is its old name.")
+                    raise with_guide(TypeError(f"{cls.__name__}(): give `{new}` alone: `{old}` is its old name."))
                 kwargs[new] = kwargs.pop(old)
         init(self, *args, **kwargs)
 
@@ -143,7 +175,7 @@ def by_position_error(owner: str, given: Sequence[str], taken: Sequence[str]) ->
     `given`, where Python's own error only counts them, and those that it takes by position, `taken`.
     """
     angles = any(name.endswith("_deg") for name in given)
-    return TypeError(
+    error = TypeError(
         f"{owner}: give {', '.join(f'`{name}`' for name in given)} by name, such as `{given[0]}=...`, not by "
         f"position. Since AeroSandbox 5.0, it takes {', '.join(f'`{name}`' for name in taken) or 'nothing'} by "
         f"position, and "
@@ -153,6 +185,7 @@ def by_position_error(owner: str, given: Sequence[str], taken: Sequence[str]) ->
             else "its options by name only."
         )
     )
+    return with_guide(error)
 
 
 def check_arguments(
@@ -164,7 +197,7 @@ def check_arguments(
         raise by_position_error(owner, by_name_only, [n for n in by_position if n not in ("self", "cls")])
     old = [k for k in kwargs if k in renamed]
     if old:
-        raise TypeError(" ".join(message(owner, k, renamed[k]) for k in old))
+        raise with_guide(TypeError(" ".join(message(owner, k, renamed[k]) for k in old)))
 
 
 @functools.cache
@@ -196,7 +229,7 @@ def check_override(owner: str, method, base) -> None:
         return
     old = [k for k in names if RENAMED.get(k) in base_names and RENAMED[k] not in names]
     if old:
-        raise TypeError(" ".join(message(owner, k, RENAMED[k]) for k in old))
+        raise with_guide(TypeError(" ".join(message(owner, k, RENAMED[k]) for k in old)))
 
 
 def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
@@ -231,7 +264,7 @@ def module_getattr(
 
     def __getattr__(name: str) -> Any:
         if name in gone:
-            raise ImportError(f"`{module}.{name}` is gone. {gone[name]}")
+            raise with_guide(ImportError(f"`{module}.{name}` is gone. {gone[name]}"))
         new = hidden.get(name)
         if new is None and moved_to is not None and not name.startswith("__"):
             if hasattr(importlib.import_module(moved_to), name):
@@ -239,7 +272,7 @@ def module_getattr(
         if new is not None:
             warnings.warn(
                 f"`{module}.{name}` is now `{new}`, which is not part of the API of AeroSandbox: it may change or go "
-                f"in any version. The old name works until version 6.",
+                f"in any version. The old name works until version 6." + guide_once(),
                 DeprecationWarning,
                 stacklevel=2,
             )
@@ -247,7 +280,7 @@ def module_getattr(
             return getattr(importlib.import_module(new_module), new_name)
         new = RENAMED.get(name)
         if new is not None and new in module_globals:
-            raise ImportError(message(module, name, new, "function"))
+            raise with_guide(ImportError(message(module, name, new, "function")))
         raise AttributeError(f"module {module!r} has no attribute {name!r}")
 
     return __getattr__
