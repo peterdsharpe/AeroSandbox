@@ -186,7 +186,7 @@ Here the objective fails just below the lower bound of `chord`. The report lists
 
 Use `lower` and `upper` for bounds, especially on log-transformed variables or when `scale` is a parameter. For other variables, the check also recognizes simple linear inequalities on a whole variable, such as `opti.subject_to(chord >= 0)`. It skips constraints on individual elements, nonlinear constraints and limits that depend on other variables.
 
-The check moves one element at a time, keeping the others at the initial guess. Its step is `1e-8 * max(1, abs(bound))` in the solver's units, which are logarithmic for a log-transformed variable. Each bound of each element costs a model evaluation, and each failure another one just inside the bound. On a large model this can take minutes.
+The check moves one element at a time, keeping the others at the initial guess. Its step is `1e-8 * max(1, abs(bound))` in the solver's units, which are logarithmic for a log-transformed variable. Each bound of each element costs a model evaluation, and each failure another one just inside the bound. The check reuses NeuralFoil results where the inputs haven't changed since the previous evaluation. On a large model this can still take minutes.
 
 Take the smallest chord you would build, here 0.01 m. That leaves much more room than the step we just tested. By default, `Opti` passes limits to IPOPT as constraints, even `lower` and `upper`. Trial steps can go farther outside, and two variables can move together. If the formula still gives NaN there, protect its argument.
 

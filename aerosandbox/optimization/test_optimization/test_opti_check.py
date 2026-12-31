@@ -617,6 +617,8 @@ def test_check_tells_a_bound_where_the_model_fails_inside_too():
 def test_check_reports_an_error_beyond_a_bound_but_not_ctrl_c(raised):
     """A black box that raises an error for a negative input: its own message, colons included; Ctrl-C stops."""
 
+    from aerosandbox.optimization import _block
+
     def code(x):
         if x < 0:
             if raised == "Ctrl-C":
@@ -632,8 +634,10 @@ def test_check_reports_an_error_beyond_a_bound_but_not_ctrl_c(raised):
     if raised == "Ctrl-C":
         with pytest.raises(KeyboardInterrupt):
             opti.check(bounds=True)
+        assert _block.newest_runs.eager and not _block.newest_runs.inputs
         return
     report = opti.check(bounds=True)
+    assert _block.newest_runs.eager and not _block.newest_runs.inputs
     [entry] = report["bounds"]
     message = "an error without a message" if raised == "empty" else "outside the domain: x < 0: see 2:3"
     assert entry["error"] == message and not entry["inside"]

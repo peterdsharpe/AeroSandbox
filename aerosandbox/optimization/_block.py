@@ -173,6 +173,16 @@ class _NewestRuns(threading.local):
         return results[key]
 
 
+def keep_for_next_probe(previous: dict) -> None:
+    """
+    Keep the blocks that can evaluate values alone (NeuralFoil, not user black boxes). Only this point's inputs, and
+    no sweeps. The next probe looks up the same key as a solve: input bytes, point count, model and active inputs.
+    """
+    for key, results in newest_runs.inputs.items():
+        if getattr(key[2], "values_alone", False):
+            previous[key] = _without_sweeps(results)
+
+
 def _without_sweeps(results: dict) -> dict:
     """The results without sweeps and continuations, which only a Hessian or Jacobian at the current point needs."""
     for name in ("run", "values"):

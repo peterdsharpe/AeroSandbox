@@ -3684,10 +3684,12 @@ class Opti:
             moved.flat[column - (ends[i] - symbol.size)] = value
             return {**start.values, symbol.node: moved}
 
+        previous: dict = {}  # Only for this check: consecutive probes differ at most in two elements.
+
         def bad_at(column: int, value: float) -> tuple[_onp.ndarray, str | None]:
             """The rows, finite at the start, that are not finite at this point, or the error that the model raises there."""
             try:
-                [got] = _get_engine().evaluate([outputs], at(column, value), self._evaluators)
+                [got] = _get_engine().evaluate([outputs], at(column, value), self._evaluators, previous=previous)
             except Exception as error:  # An error of the model there is what this looks for, but Ctrl-C stops it
                 engine = load_casadi_engine()
                 engine._raise_if_interrupted(error)
@@ -4234,7 +4236,8 @@ class Opti:
             The tightest bound on each side counts.
 
             This can take minutes on large models. It evaluates the whole model's values once
-            per finite bound of each element, and again where it fails. It can miss failures
+            per finite bound of each element, and again where it fails. It reuses NeuralFoil
+            results when the inputs are identical to the last evaluation's. It can miss failures
             that require two elements to move together.
 
         Returns
