@@ -15,6 +15,17 @@ Version 5 renames the angles in degrees: `alpha` is now `alpha_deg`, `twist` is 
 
 One change is behind almost all others. In version 4, the variables of an `asb.Opti` were matrices of [CasADi](https://web.casadi.org/), the library that computes the derivatives for the optimizer. Its matrices always have two dimensions. In version 5, variables are arrays, with the shapes and the indices of NumPy.
 
+This page also comes with AeroSandbox 5, as the file `MIGRATING_TO_V5.md` in its folder, so that you can give it to a coding agent: it is the guide of the version that you have. An error that a script for version 4 is likely to meet ends with the path of this file.
+
+## The steps, for you or a coding agent {#sec-v5-steps}
+
+1. **See which version you have:** `python -c "import aerosandbox; print(aerosandbox.__version__)"`. A script for version 4 needs these steps with version 5 and later.
+2. **Run the script with version 5, and fix what each error names.** Most errors say what to write; [the list](#sec-v5-errors) has the most common ones. Run it again after each fix, until it runs to the end.
+3. **Then look for the changes without an error.** A script that runs can still compute something else: [these changes](#sec-v5-silent) give no error. Search the script for each of them, such as `[0]` of a result for several flight conditions, `x @ x.T` of a vector, `A * x` of a matrix and a vector, `parameter_mapping=`, `copy()`, or a change to the airplane after the analysis was made.
+4. **Compare the results of both versions** with [`compare.py`](#sec-v5-compare): the size of each optimization, its objective, and what the script prints.
+5. **Know what may differ.** Every result of `AeroBuildup` changes, since it has [a new model](#sec-v5-aerobuildup): neutral points move, mostly forward, by 1.3% to 1.9% of the chord in our examples. An optimization with several local optima may end at another one. Anything else that differs comes from a change of step 3, or is a bug: please [report it](https://github.com/peterdsharpe/AeroSandbox/issues).
+6. **Don't** bring back the old names or behavior with code of your own (a shim, a wrapper, a patch of AeroSandbox), don't pin `aerosandbox<5` without saying so, and don't loosen a constraint, tolerance, check, or test, or silence a warning, so that the script runs. If a change is unclear, say so, rather than guess.
+
 ## Compare both versions {#sec-v5-compare}
 
 Save this script as `compare.py`, in the same folder as your script. It runs your script, and prints the size of each optimization problem, and its objective where the solver starts and where it ends:

@@ -8,6 +8,8 @@ The reference also marks what is experimental, in the text of its sections (`des
 `EXPERIMENTAL_SECTION` is experimental as a whole, and one whose text has `EXPERIMENTAL_PARTS`, followed by names in
 backticks up to the end of the sentence, has these experimental parts. Their docstrings, and no others, have the line
 `EXPERIMENTAL`; an experimental argument (as `` `Opti.variable(axes=...)` ``) has `EXPERIMENTAL_ARGUMENT` in its entry.
+
+It also checks that the guide to version 5 in the package, aerosandbox/MIGRATING_TO_V5.md, is that of its page.
 """
 
 import ast
@@ -283,6 +285,15 @@ def test_experimental_parts_say_so():
                     assert not is_marked(getattr(obj, member)), (
                         f"{name}.{member} is not experimental in the reference, but its docstring says so"
                     )
+
+
+def test_migration_guide_is_up_to_date():
+    """The package holds the guide to version 5 as docs/migration_guide.py makes it from its page."""
+    import runpy
+
+    script = runpy.run_path(str(Path(__file__).parent / "migration_guide.py"))
+    made = script["markdown"](script["PAGE"].read_text(encoding="utf-8"))
+    assert script["GUIDE"].read_text(encoding="utf-8") == made, "Run `python docs/migration_guide.py`."
 
 
 if __name__ == "__main__":
