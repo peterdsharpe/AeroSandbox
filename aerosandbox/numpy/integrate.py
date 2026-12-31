@@ -307,6 +307,11 @@ def _solve_ivp_with_derivatives(
         raise NotImplementedError(
             "`dense_output` and `events` do not work with arrays of other libraries than NumPy."
         )
+    if is_symbolic([y0, t0, tf]):
+        raise NotImplementedError(
+            "`solve_ivp()` is a solver that chooses its steps by the values of its inputs, which `jax.jit()`, `vmap()` and "
+            "the capture of a CUDA graph do not have. Use a loop over the cases, or a method with a fixed number of steps."
+        )
     like = [y0, t0, tf, fun(t0, y0)]
     get_rates, get_rates_at_points = _record_rates(fun, t0, y0, like)
     span = float(get_value(t0)), float(get_value(tf))
