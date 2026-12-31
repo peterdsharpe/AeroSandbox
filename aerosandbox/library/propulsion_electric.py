@@ -197,7 +197,9 @@ def motor_propeller_battery_performance(
     opti : Opti | None
         An asb.Opti environment. Needed if any of the other inputs is an optimization variable. Then,
         this adds the rpm and the propeller's inflow angles to it as variables, with their governing
-        equations as constraints.
+        equations as constraints. The rpm starts where motor and propeller match at the initial guess, so
+        give initial guesses for which the throttle is below 1 (this warns if not), and constrain
+        `result["throttle"] <= 1`.
 
     Returns
     -------
