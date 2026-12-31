@@ -55,7 +55,9 @@ def make_brachistochrone(cartesian: bool) -> asb.Opti:
     return opti
 
 
-def test_check_zero_speed():
+def test_check_zero_speed(monkeypatch):
+    solve = asb.Opti.solve  # Someone may wrap it, as `compare.py` of the guide to version 5 does
+    monkeypatch.setattr(asb.Opti, "solve", lambda opti, *args, **kwargs: solve(opti, *args, **kwargs))
     ((kind, message),) = get_problems(make_brachistochrone(cartesian=False))
     assert kind == "not finite"
     assert "`dyn.constrain_derivatives(opti, time)` (element 0 of 99, " in message
