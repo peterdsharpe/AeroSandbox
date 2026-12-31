@@ -131,10 +131,16 @@ print(f"Lift: {weak(lift):.0f} N, drag: {weak(drag):.0f} N")
 
 Here, this point is useful: the lift still equals the weight, and only the thrust is too small. It is the speed with the least drag, so the jet needs at least `{python} f"{weak(drag):,.0f}"` N. Check such a point before you use it, because from another initial guess, the solver can stop at a meaningless one.
 
-But the same message can appear although a solution exists. Here is the original jet, with a poor initial guess of 10 m/s:
+But the same message can appear although a solution exists. Here is the original jet, with a poor initial guess of 10 m/s, and without `log_transform`:
 
 ```{python}
-opti.set_initial(airspeed, 10)  # m/s
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=10)  # m/s
+CL = opti.variable(init_guess=0.5)
+
+pressure = 0.5 * 1.225 * airspeed**2  # Pa
+opti.subject_to(pressure * 22 * CL == 49000)
+opti.subject_to(pressure * 22 * (0.022 + CL**2 / (np.pi * 8 * 0.8)) == 4100)
 lost = opti.solve(on_failure="last", verbose=False)
 
 print(lost.status)

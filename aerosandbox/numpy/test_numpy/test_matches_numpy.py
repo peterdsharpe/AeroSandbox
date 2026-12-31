@@ -1289,6 +1289,8 @@ def test_all_names_of_numpy_are_available():
         assert hasattr(np, name), name
     assert "testing" in dir(np)
     assert not hasattr(np, "not_a_function")
+    assert np.spacing(1.0) == onp.spacing(1.0)  # Not the module of `cosspace()`
+    assert not {"Any", "Callable", "Literal", "overload", "types"} & set(dir(np))  # What our modules import
 
     names = {}
     exec("from aerosandbox.numpy import *", names)

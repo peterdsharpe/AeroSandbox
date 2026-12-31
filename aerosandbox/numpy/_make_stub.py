@@ -141,6 +141,8 @@ def make_stub() -> str:
         _header("from numpy import *"),
         "from scipy.integrate import " + ", ".join(f"{n} as {n}" for n in passed_on),
         imports,
+        # As at run time: NumPy's functions and our types, not the submodules of these names that the imports above load
+        "from numpy import array as array, spacing as spacing\nfrom aerosandbox.numpy import typing as typing\n",
     ]
     for family in [*RESULTS, "JOINS"]:
         for name in globals()[family]:

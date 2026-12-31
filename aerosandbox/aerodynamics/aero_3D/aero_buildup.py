@@ -888,8 +888,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         oswalds_efficiency: float  # The inviscid part of Oswald's efficiency factor [-]
         _sectional_loads: list[tuple[np.ndarray, np.ndarray]]
         # The force of each strip [N], and its point of application relative to `xyz_ref` [m], in geometry axes, each of
-        # shape (..., 3). A wing
-        # has two strips per section, inner and outer, each on the right side and then on the left side if it is symmetric.
+        # shape (..., 3). A wing has two strips per section, inner and outer; if it is symmetric, each strip on the right side
+        # comes before its mirror image on the left.
         # If it is given from tip to tip without a cross-section in the middle, its middle section counts as two.
         _sectional_circulations: list = field(default_factory=list)
         # For wings, the bound circulation of each strip [m^2/s], in the same order
@@ -928,11 +928,24 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
             Experimental: its names, arguments and results may change in any 5.x release.
 
-            A wing has two strips per section, on its right side and then on its left side if it is symmetric; a
-            fuselage has one. Each `strip_...` result has the strips in this order, along its last axis.
+            A wing has two strips per section, inner and outer; if it is symmetric, each strip on the right side comes
+            before its mirror image on the left. A fuselage has one. Each `strip_...` result has the strips in this
+            order, along its last axis (before xyz).
             """
             return np.stack(
                 np.broadcast_arrays(*(xyz for _, xyz in self._sectional_loads)), axis=-2
+            )
+
+        @property
+        def strip_F_g(self) -> Array:
+            """
+            The force of each strip in geometry axes [N], of shape (..., n_strips, 3), as in `strip_positions`, without
+            the induced drag (`strip_D_induced`, along the freestream). Their sum is `F_g` of the wing's results.
+
+            Experimental: its names, arguments and results may change in any 5.x release.
+            """
+            return np.stack(
+                np.broadcast_arrays(*(F for F, _ in self._sectional_loads)), axis=-2
             )
 
         @property
@@ -969,7 +982,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         # The lists of version 4, with an entry for each strip: indexing the arrays instead would give a point of a batch
         sectional_loads = _old_strip_result(
-            "sectional_loads", "`strip_positions`, without the force of each strip"
+            "sectional_loads", "`strip_F_g` and `strip_positions`"
         )
         sectional_circulations = _old_strip_result(
             "sectional_circulations", "`strip_circulations`"

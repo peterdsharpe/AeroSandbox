@@ -19,6 +19,11 @@ opening = propulsion_electric.motor_propeller_battery_performance(
     asb.OperatingPoint(velocity=15), thrust=2, kv=920, resistance=0.14 + 0.15,
     no_load_current=0.5, battery_voltage=11.1, battery_resistance=0.05,
 )
+light = propulsion_electric.motor_propeller_battery_performance(  # A quarter of the thrust: a quarter of the disk loading
+    asb.Propeller.from_diameter_and_pitch(diameter=9 * 0.0254, pitch=6 * 0.0254),
+    asb.OperatingPoint(velocity=15), thrust=0.5, kv=920, resistance=0.14 + 0.15,
+    no_load_current=0.5, battery_voltage=11.1, battery_resistance=0.05,
+)
 ```
 
 []{#sec-apw-propulsion}
@@ -94,7 +99,7 @@ ax.set_title("Large, lightly loaded propellers waste less power")
 plt.show()
 ```
 
-This is why human-powered airplanes and heavy drones have such large propellers (@fig-prop-eta). At high speed, the size matters less. The factor of 0.8 is only a guess: from the blades, we get `{python} f"{opening['shaft power']:.0f}"` W.
+This is why human-powered airplanes and heavy drones have such large propellers (@fig-prop-eta). At high speed, the size matters less. The factor of 0.8 is only a guess: from the blades, we get `{python} f"{opening['shaft power']:.0f}"` W, so here it is `{python} f"{0.8 * shaft_power / opening['shaft power']:.2f}"`. For a small propeller at a low disk loading, it is lower: at a quarter of the thrust, the blades of this propeller give an efficiency of `{python} f"{light['propeller efficiency']:.0%}"`, where the factor 0.8 gives `{python} f"{0.5 * 15 / propeller_shaft_power_from_thrust(0.5, disk_area, 15, 1.225):.0%}"`: their friction stays, while the thrust shrinks. So for small, lightly loaded propellers, as of model airplanes, take the power from the blades.
 
 ## Thrust and power from the blades
 
@@ -328,6 +333,7 @@ print(f"No-load current:      {constants['no_load_current']:.2f} A")
 
 - **At full throttle, the calculated thrust is 15 to 50% too high** if you only count the resistance from the motor's data sheet. The speed controller (ESC), the wires, and the battery have resistance, too: typically 0.2 ohms in all for small motors. The example above includes them: 0.15 ohms with the motor, and 0.05 ohms as `battery_resistance`.
 - **A throttle above 1** means that the voltage of the battery is too low for this thrust. If the calculated thrust is negative, the propeller brakes, and the efficiencies mean nothing.
+- **In an optimization,** `motor_propeller_battery_performance()` starts its rotation speed where motor and propeller match at the initial guess, so make that a design that the motor can fly: initial guesses for which the throttle is below 1 (it warns if not), and a constraint `opti.subject_to(match["throttle"] <= 1)`. A guess that needs more than full throttle starts the solve far from any feasible match, and it can end in `Restoration_Failed`.
 - **Slow-flyer propellers** give about 45% more thrust than the typical blade from diameter and pitch.
 - **Very small or slow propellers:** at a Reynolds number of 24,000 (chord times speed, divided by the kinematic viscosity of the air), the calculated thrust was 35 to 55% too low.
 - **The air must come from the front.** Multirotors in fast forward flight or in a descent are outside of the theory.

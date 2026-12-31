@@ -681,7 +681,10 @@ reference:
         below. All take numbers and arrays, the variables of an optimization, the tensors of PyTorch, and the arrays of
         JAX, whose support is experimental.
     - subtitle: What NumPy does not have
-      desc: Functions that you often need for airplanes and optimizations. Some are like those of SciPy.
+      desc: >-
+        Functions that you often need for airplanes and optimizations. Some are like those of SciPy. Experimental, and
+        may change in any 5.x release: `hold_at()`, `adopt()`, `stop_derivatives()`, `needs_derivatives()`, and
+        `change_precision()`.
       package: aerosandbox.numpy
       contents:
         - kind: page
@@ -725,7 +728,6 @@ reference:
           contents:
             - is_number
             - is_symbolic
-            - is_casadi_type
             - library_of
             - get_value
             - known_value
@@ -881,3 +883,4 @@ reference:
             - library.aerodynamics.viscous.Cd_wave_rae2822
             - library.power_solar.peak_sun_hours_per_day_on_horizontal
             - numpy.trapz
+            - numpy.is_casadi_type

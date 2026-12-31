@@ -639,9 +639,11 @@ def test_options_in_avl_file():
 
     # The height of the ground goes with `ground_effect=True`, as in `VortexLatticeMethod`, and only with it
     with pytest.raises(ValueError, match="give the z-location of the ground"):
-        asb.AVL(airplane, op_point=None, ground_effect=True)
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect=True)
     with pytest.raises(ValueError, match="needs `ground_effect=True`"):
-        asb.AVL(airplane, op_point=None, ground_effect_height=-1.5)
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect_height=-1.5)
+    with pytest.raises(ValueError, match="on or below the ground, which is at z = 0.3"):
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect=True, ground_effect_height=0.3).write_avl()
 
 
 def test_fuselage_file():

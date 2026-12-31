@@ -129,6 +129,12 @@ def test_convert_axes():
             to_body["geometry"].T @ to_body["wind"], abs=1e-12
         )
 
+    # For a batch, a matrix for each point, first
+    matrices = op_points[:2].compute_rotation_matrix_wind_to_geometry()
+    assert matrices.shape == (2, 3, 3)
+    for i in range(2):
+        assert matrices[i] == pytest.approx(op_points[i].compute_rotation_matrix_wind_to_geometry(), abs=1e-12)
+
     # Straight up at an angle of attack of 90 degrees, the airplane falls on its belly, so the air comes from below
     op_point = asb.OperatingPoint(alpha_deg=90, velocity=7)
     assert op_point.compute_freestream_velocity_geometry_axes() == pytest.approx(

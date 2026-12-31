@@ -11,6 +11,9 @@ from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
 from aerosandbox.numpy._unsolved import mark as _mark
 from aerosandbox.numpy.typing import Vectorizable
 
+# What `aerosandbox.numpy` takes from here
+__all__ = ["softmax", "softmin", "softmax_scalefree", "softmin_scalefree", "softplus", "sigmoid", "swish", "blend"]
+
 
 def softmax(
     *args: Vectorizable,

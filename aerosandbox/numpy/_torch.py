@@ -23,7 +23,11 @@ from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 class Array(torch.Tensor):
     """A tensor that also works together with NumPy arrays: they become tensors of its device and precision.
 
-    A plain tensor raises an error for `ndarray * tensor`. Everything else stays as in `torch.Tensor`.
+    A plain tensor raises an error for `ndarray * tensor`. Indexing follows NumPy's rules, also where PyTorch's differ, as
+    for `x[0, :, [1, 2]]` or `x[::-1]`. Everything else stays as in `torch.Tensor`. This is what AeroSandbox gives back for
+    tensors (the guide "Gradients with PyTorch and JAX" promises that), but the name of the class is not public:
+    `x.as_subclass(torch.Tensor)` gives a plain tensor. It pickles as a plain tensor, so that `torch.load()` reads a
+    file without AeroSandbox, also with `weights_only=True`.
     """
 
     # For masks and indices: the type of the floats that they were made from
@@ -149,8 +153,31 @@ for _name in "add sub mul truediv pow".split():
     # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
     setattr(Array, f"__i{_name}__", getattr(Array, f"__{_name}__"))
 
-# PyTorch refuses to copy the result of a calculation
-Array.__deepcopy__ = lambda self, memo: self.clone()
+def _copy(self, deep: bool) -> Array:
+    """
+    A copy, as PyTorch makes it of a leaf: a new leaf (of the same memory for `copy.copy()`). PyTorch refuses to copy the
+    result of a calculation, which this clones, with its derivatives.
+    """
+    if not self.is_leaf:
+        return self.clone()
+    new = self.detach().clone() if deep else self.detach()
+    return new.requires_grad_(self.requires_grad)
+
+
+def _reduce_ex(self, protocol):
+    """
+    As a plain tensor, or a plain `torch.nn.Parameter` (an `Array` with `_is_param`): else a file names this module, and
+    `torch.load()` refuses it without `weights_only=False`, and fails without AeroSandbox.
+    """
+    plain = self.as_subclass(torch.Tensor)
+    if getattr(self, "_is_param", False):
+        plain = torch.nn.Parameter(plain.detach(), self.requires_grad)
+    return plain.__reduce_ex__(protocol)
+
+
+Array.__deepcopy__ = lambda self, memo: _copy(self, deep=True)
+Array.__copy__ = lambda self: _copy(self, deep=False)  # ty: ignore[missing-attribute]
+Array.__reduce_ex__ = _reduce_ex  # ty: ignore[invalid-assignment]
 # In PyTorch, this is the same tensor, so that `y = +x; y[0] = 5` changes `x`, too
 Array.__pos__ = lambda self: self.clone()
 # PyTorch formats only its own class, as in `f"{x:.3f}"`

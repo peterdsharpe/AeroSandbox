@@ -234,7 +234,7 @@ dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")
 dyn.add_moment(*np.unstack(aero["M_b"], axis=-1), axes="body")  # Only for rigid bodies
 ```
 
-The moments are about `airplane.xyz_ref`, so set this to the center of gravity, or pass `xyz_ref=` to `AeroBuildup`. See the [engine-out glide](../examples/engine-out-glide.qmd) for a complete example.
+On a trajectory, `aero["F_w"]` has the shape `(N, 3)`: one force vector at each of the N points. So one component at all points is `aero["F_w"][..., 2]`, as in a limit on the load factor, `opti.subject_to(-aero["F_w"][..., 2] / (mass * 9.81) <= 6)`; `aero["F_w"][2]` is the whole vector at the third point, with no error. The moments are about `airplane.xyz_ref`, so set this to the center of gravity, or pass `xyz_ref=` to `AeroBuildup`. See the [engine-out glide](../examples/engine-out-glide.qmd) for a complete example.
 
 ## What an object can do
 

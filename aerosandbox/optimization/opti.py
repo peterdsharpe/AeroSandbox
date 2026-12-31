@@ -63,6 +63,7 @@ def _get_engine() -> type[Engine]:
     return load_casadi_engine().CasadiEngine
 
 
+_HELD_GUIDE = "https://peterdsharpe.github.io/AeroSandbox/guides/before-you-trust-an-optimum.html#sec-held-choices"
 _MAPPING_HINT = (
     "If you gave a `parameter_mapping`, its values held only for that call: give it to `opti.check()` and "
     "`opti.explain_infeasibility()`, too."
@@ -568,10 +569,6 @@ def _make_constraint(comparison: Unsolved, declaration: tuple) -> _Constraint:
     )
 
 
-class _SolveFailed(RuntimeError):
-    """The solver stopped without a solution."""
-
-
 class _ViolatedParametricConstraint(RuntimeError):
     """
     A constraint between parameters or frozen variables does not hold, so the problem is infeasible.
@@ -729,7 +726,7 @@ def _start_process(build: Callable[[], "Opti"] | None, solve_kwargs: dict) -> No
     """Prepare a process of `Opti.solve_multistart()`: one that was forked has its `Opti` already, else `build()` makes it."""
     if build is not None:
         opti = build()
-        opti.save_to_cache_on_solve, opti._warm_start_duals, opti._start_changed_by = False, False, "multistart"
+        opti.save_to_cache_on_solve, opti._warm_start_duals, opti._held_quiet = False, False, True
         _in_process[:] = [opti, solve_kwargs]
 
 
@@ -747,7 +744,7 @@ def _solve_from(opti: "Opti", point: _onp.ndarray, solve_kwargs: dict) -> tuple[
         return opti.solve(**solve_kwargs), None
     except _ViolatedParametricConstraint:
         raise  # This does not depend on the initial guess.
-    except _SolveFailed as error:
+    except Opti.SolveError as error:
         return OptiSol(opti, _values=opti._newest_values, _stats=opti._newest_stats), error
     except RuntimeError as error:
         return None, error
@@ -951,6 +948,13 @@ class Opti:
     >>> print(sol(x)) # Prints the value of x at the optimum.
     """
 
+    class SolveError(RuntimeError):
+        """
+        The solver ended without a solution, as `opti.solve()` raises it by default (`on_failure="raise"`). Then
+        `opti.status`, `opti.stats()` and `opti.value(x)` describe where it stopped. As a `RuntimeError`, `except
+        RuntimeError` catches it too; `except asb.Opti.SolveError` tells it from an error of the model.
+        """
+
     @_options_by_name()
     def __init__(
         self,
@@ -1065,7 +1069,7 @@ class Opti:
         # choice, how to compare two, `_changes_of_start` when it was checked last], by what is chosen and from what
         self._held: dict[tuple, list] = {}
         self._changes_of_start = 0  # How often the initial guess or a parameter changed
-        self._start_changed_by: Literal["guess", "multistart"] = "guess"  # For the advice of `_check_held_at_start()`
+        self._held_quiet = False  # In `solve_sweep()` and `solve_multistart()`: one warning of held choices, after the runs
         self._start_steps: tuple[int, dict] = (-1, {})  # For `_start_values()`: (`_changes_of_start`, values by step)
 
     ### Primary Methods
@@ -2785,7 +2789,8 @@ class Opti:
         on_failure : Literal["raise", "last", "best"]
             [Optional] What should we do if the optimization fails? Options are:
 
-            * "raise": Raise an exception. This is the default behavior.
+            * "raise": Raise an exception, an `Opti.SolveError` (a `RuntimeError`). This is the default
+              behavior.
 
             * "last": Returns the solution from the last iteration, and raises a
               warning.
@@ -2973,7 +2978,7 @@ class Opti:
                 start[p.node] = _unsolved.value_of_tensor(p.node.args[0])
 
         self._start_steps = (-1, {})  # Mostly for building: not kept in memory
-        self._check_held_at_start(start, "parameters" if parameter_mapping else self._start_changed_by)
+        self._check_held_at_start(start, "parameters" if parameter_mapping else "guess")
 
         on_iteration = None
         unsaved: list = []  # The last iterate, if it is not in the checkpoint yet: (iteration, values)
@@ -3099,7 +3104,7 @@ class Opti:
                 "conflict, run `print(opti.explain_infeasibility())`. " + _MAPPING_HINT
             )
             if on_failure == "raise":
-                error = _SolveFailed(
+                error = Opti.SolveError(
                     f"Solver failed: its status is '{stats['return_status']}' (`opti.status`: \"{sol.status}\"). "
                     "`opti.value(x)` gives the values where it stopped."
                 )
@@ -3144,9 +3149,7 @@ class Opti:
             and not (same or _are_equal)(choice, decide(*v), *v)
         ]
 
-    def _check_held_at_start(
-        self, start: Values, why: Literal["guess", "parameters", "multistart"]
-    ) -> None:
+    def _check_held_at_start(self, start: Values, why: Literal["guess", "parameters"]) -> None:
         """
         Warn if the initial guess or a parameter changed since the model made choices, so that they are other ones where
         the solver starts. `why` says what changed it, for the advice.
@@ -3156,7 +3159,7 @@ class Opti:
             for item in self._held.items()
             if item[1][4] != self._changes_of_start
         ]
-        if not held:
+        if not held or self._held_quiet:
             return
         for _, entry in held:
             entry[4] = self._changes_of_start
@@ -3169,10 +3172,8 @@ class Opti:
             advice = {
                 "guess": "Set the initial guess and the parameters before you build the model (or give `init_guess` when "
                 "you make a variable), or build the problem again, in a new `Opti`.",
-                "parameters": "For these values of the parameters (from `parameter_mapping` or `solve_sweep()`), build the "
+                "parameters": "For these values of the parameters (from `parameter_mapping`), build the "
                 "problem again, in a new `Opti` with these values, for each case whose choices differ.",
-                "multistart": "So the solutions of `solve_multistart()` from such starts may be wrong: build the problem "
-                "again, in a new `Opti` whose initial guess is the start or solution that you want.",
             }[why]
             warnings.warn(
                 "The initial guess or a parameter changed after the model made these choices, and where the solver "
@@ -3183,22 +3184,42 @@ class Opti:
 
     def _check_held(self, sol: "OptiSol") -> None:
         """Warn once if choices that the model holds from the initial guess are other ones at the solution."""
-        if not self._held:
+        if not self._held or self._held_quiet:
             return
         changed = self._changed_held(list(self._held.items()), sol)
         if changed:
-            import warnings
+            self._warn_held(changed, "the solution")
 
-            from aerosandbox.common import _user_stacklevel
+    def _check_held_of_runs(self, sols: dict[str, "OptiSol | None"]) -> tuple[list[str], list[str]]:
+        """
+        For `solve_sweep()` and `solve_multistart()`: of these solutions by label, those that converged and where choices
+        that the model holds are other ones, and those choices.
+        """
+        flagged, changed = [], {}
+        for label, sol in sols.items():
+            found = self._changed_held(list(self._held.items()), sol) if self._held and sol is not None and sol.success else []
+            if found:
+                flagged.append(label)
+                changed.update(dict.fromkeys(found))
+        return flagged, list(changed)
 
-            warnings.warn(
-                "The model made these choices at the initial guess and held them while the optimizer moved the design, "
-                "but at the solution, they are other ones: " + "; ".join(changed) + ". What depends on them may be wrong "
-                "there, such as a load factor too conservative or the names of modes. To choose again, build the problem "
-                "again, in a new `Opti` with the solution as its initial guess, and solve it: `opti.set_initial(sol)` "
-                "alone does not choose again.",
-                stacklevel=_user_stacklevel(),
-            )
+    @staticmethod
+    def _warn_held(changed: list[str], where: str) -> None:
+        """Warn that choices that the model holds from the initial guess are other ones at `where`: what to do, and them."""
+        import warnings
+
+        from aerosandbox.common import _user_stacklevel
+
+        warnings.warn(
+            "Some choices of the model were made at the initial guess and held while the optimizer moved the design, and "
+            f"at {where} they would be made otherwise. Such a solution may be right, or off where they matter. To check one, "
+            "build the problem again with the initial guesses of your variables taken from the solution, give the new "
+            "`Opti` the whole solution with `opti.set_initial(sol, initialize_duals=True)`, so that the unknowns that "
+            "`Trim` and other analyses add start there too, and solve it: if it ends at the same optimum, the first one "
+            f"was right. (`set_initial()` on this `Opti` makes no choice again.) See {_HELD_GUIDE}. The choices: "
+            + "; ".join(changed) + ".",
+            stacklevel=_user_stacklevel(),
+        )
 
     @_options_by_name(
         "update_initial_guesses_between_solves", "verbose", "solve_kwargs", "return_callable", "garbage_collect_between_runs"
@@ -3350,10 +3371,13 @@ class Opti:
             start_time = time.time()
 
             def solve(start: "OptiSol | None") -> "OptiSol | None":
+                self._held_quiet = True  # One warning after the runs
                 try:
                     return self.solve(**solve_kwargs, warm_start=start)
-                except _SolveFailed:
+                except Opti.SolveError:
                     return None
+                finally:
+                    self._held_quiet = False
 
             try:
                 sol = solve(given_start if warm_start is None else warm_start)
@@ -3448,6 +3472,10 @@ class Opti:
                 f"Solved {_count(len(resolved), 'run')} again from a neighbor's design that was feasible there and "
                 "better: " + ", ".join(f"run {numbers[i]} from run {numbers[j]}" for i, j in resolved.items()) + "."
             )
+
+        flagged, changed = self._check_held_of_runs({str(numbers[i]): sols[i] for i in indices})
+        if flagged:
+            self._warn_held(changed, f"the solution{'s of runs' if len(flagged) > 1 else ' of run'} {', '.join(flagged)} of {n_runs}")
 
         result = sols.view(SweepResult)
         result.opti = self
@@ -3611,7 +3639,7 @@ class Opti:
         save_to_cache_on_solve = self.save_to_cache_on_solve
         warm_start_duals = self._warm_start_duals
         self.save_to_cache_on_solve = False
-        self._start_changed_by = "multistart"
+        self._held_quiet = True
         try:
             for k, start in enumerate(starts, 1):
                 self.set_initial(x, initial_x)
@@ -3659,7 +3687,7 @@ class Opti:
             self.set_initial(x, initial_x)
             self.save_to_cache_on_solve = save_to_cache_on_solve
             self._warm_start_duals = warm_start_duals
-            self._start_changed_by = "guess"
+            self._held_quiet = False
 
         ### Each start's result
         tolerance, acceptable, _ = self._tolerances(solve_kwargs)
@@ -3708,6 +3736,15 @@ class Opti:
         result = MultistartResult([solved[i][0] for i, *_ in optima], runs, counts)
         if verbose:
             print(result)
+        flagged, changed = self._check_held_of_runs({str(i): sol for i, (sol, _) in enumerate(solved)})
+        if flagged:
+            reached = sorted({runs[int(i)]["optimum"] for i in flagged})
+            self._warn_held(
+                changed,
+                f"the solutions from {len(flagged)} of the {len(points)} starts ("
+                + ", ".join(runs[int(i)]["start"] for i in flagged)
+                + f"; {'optimum' if len(reached) == 1 else 'optima'} " + ", ".join(map(str, reached)) + " of the result)",
+            )
         return result
 
     def _bounds_of_elements(self) -> tuple[_onp.ndarray, _onp.ndarray]:

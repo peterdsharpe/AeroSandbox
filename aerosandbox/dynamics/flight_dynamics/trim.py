@@ -107,8 +107,7 @@ class Trim(ImplicitAnalysis):
     >>>     op_point=asb.OperatingPoint(velocity=velocity),
     >>>     mass_props=mass_props,
     >>>     controls=["Elevator"],
-    >>>     thrust=0,
-    >>>     opti=opti,
+    >>>     thrust=0,  # (Its `Opti` is found from `velocity`)
     >>> )
     >>> opti.maximize(trim.flight_path_angle_deg)
     >>> sol = opti.solve()
@@ -173,7 +172,8 @@ class Trim(ImplicitAnalysis):
         analysis : Callable[..., Any]
             The aerodynamics analysis, e.g., `asb.AeroBuildup`, `asb.VortexLatticeMethod`, or
             `asb.AVL`. To set its options, use, e.g.,
-            `functools.partial(asb.VortexLatticeMethod, spanwise_resolution=5)`. `Trim` calls it as
+            `functools.partial(asb.VortexLatticeMethod, spanwise_resolution=5)`, or for a
+            finer model of a small airplane, `functools.partial(asb.AeroBuildup, model_size="medium")`. `Trim` calls it as
             `analysis(airplane=..., op_point=...)`, and reads from the dict that its `run()` returns
             "L", "D" and "Y" (the forces along the wind axes) [N], and "l_b", "m_b" and "n_b" (the
             moments about the body axes, at the analysis's `xyz_ref`) [N m]. `get_static_margin()`
@@ -186,11 +186,11 @@ class Trim(ImplicitAnalysis):
             are slow here: a trim can take minutes.
         g : float
             Gravitational acceleration. [m/s^2]
-        opti
-            An asb.Opti environment.
-
-            If provided, adds the unknowns and the equations to that instance, and does not solve
-            them. After `sol = opti.solve()`, use `sol(trim)` to get the trimmed state.
+        opti : Opti | None
+            The optimization problem to add the unknowns and the equations to, by keyword. Found from
+            the variables in the other arguments, so needed only where they have none. Then this does
+            not solve them: after `sol = opti.solve()`, use `sol(trim)` to get the trimmed state.
+            Without one, the trim is solved at once.
 
             If not provided, solves the equations right away.
 

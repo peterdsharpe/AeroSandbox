@@ -65,9 +65,8 @@ def test_totals_and_axes():
     assert 0 < aero["D_wave"] < aero["D_profile"]
     assert aero["D_wave"] == pytest.approx(sum(comp.D_wave for comp in components))
     wing = components[0]
-    for i in range(3):
-        strips = [force[i] for force, _ in wing._sectional_loads]
-        assert sum(strips) == pytest.approx(wing.F_g[i])
+    assert np.shape(wing.strip_F_g) == np.shape(wing.strip_positions) == (len(wing._sectional_loads), 3)
+    assert np.sum(wing.strip_F_g, axis=-2) == pytest.approx(wing.F_g)
 
     ### Body axes point forward, right and down, and geometry axes back, right and up
     for forces, moments in [
@@ -4318,17 +4317,20 @@ def test_structure_held_from_an_initial_guess_that_changes_warns():
         opti.solve(verbose=False)
 
 
-def test_twist_of_a_v_tail_that_moves_its_roots_across_the_plane_warns_of_a_trailing_vortex():
+@pytest.mark.parametrize("start, end", [(0.0, -2.5), (-2.5, 2.0)])
+def test_twist_of_a_v_tail_that_moves_its_roots_across_the_plane_warns_of_a_trailing_vortex(start, end):
     """
     Feather's V-tail (feather.py), with its twist a variable: a twist turns each root section about its own axis, which
     the dihedral tilts, so the trailing points of the two halves' roots, one point at 0 twist, cross the plane of
     symmetry. Each half's root vortex then lies within the other half's root panel (`_near_trailing`'s weight, 0 at the
     initial guess and above 0 at the solution), and the solve warns. The warning names that weight: before, it named
-    only folds and wings that join, which this airplane has none of.
+    only folds and wings that join, which this airplane has none of. The other way, the weight above 0 at the initial
+    guess and 0 at the solution, the terms built are multiplied by 0 there: exact, and no warning (it warned, and its
+    advice took a newcomer's design to a worse optimum).
     """
     airfoil = asb.Airfoil("naca0008")
     opti = asb.Opti()
-    twist = opti.variable(init_guess=0)
+    twist = opti.variable(init_guess=start)
     dihedral = np.rotation_matrix_3D(angle=np.radians(37), axis="X")
     vtail = asb.Wing(
         symmetric=True,
@@ -4337,10 +4339,41 @@ def test_twist_of_a_v_tail_that_moves_its_roots_across_the_plane_warns_of_a_trai
             for x, y, c in [(0, 0, 0.07), (0.016, 0.1, 0.052), (0.044, 0.152, 0.019)]
         ],
     )
-    asb.AeroBuildup(asb.Airplane(wings=[vtail]), asb.OperatingPoint(velocity=10, alpha_deg=2)).run()
-    opti.minimize((twist + 2.5) ** 2)
-    with pytest.warns(UserWarning, match="a trailing vortex near another wing's or side's panel"):
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=2)
+    aero = asb.AeroBuildup(asb.Airplane(wings=[vtail]), op_point).run()
+    opti.minimize((twist - end) ** 2)
+    if end < 0:
+        with pytest.warns(UserWarning, match="a trailing vortex near another wing's or side's panel"):
+            opti.solve(verbose=False)
+        return
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol = opti.solve(verbose=False)
+    plain = asb.AeroBuildup(asb.Airplane(wings=[sol(vtail)]), op_point).run()
+    for key in ("CL", "CD", "Cm"):
+        assert sol(aero[key]) == pytest.approx(plain[key], rel=1e-12, abs=1e-15)
+
+
+def test_a_fin_lifted_off_its_tail_warns_only_of_weights_that_were_0():
+    """
+    A fin built on its tail (a T) and lifted off it by the solve: the T's terms, built and multiplied by its weight, 0 at
+    the solution, are exact there, so neither the T's place nor its weight warns. The weights that were 0 on the tail,
+    and which wings are solved together, still warn: a winglet lifted 5 mm off a tip (1.7% of its chord) has CL off by 2e-4.
+    """
+    airfoil = asb.Airfoil("naca0010")
+    opti = asb.Opti()
+    z = opti.variable(init_guess=0)
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+    fin = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, 0.3, z], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.15, 0.3, z + 0.6], chord=0.35, airfoil=airfoil)])
+    airplane = asb.Airplane(wings=[tail, fin], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0)
+    asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=40, beta_deg=5)).run()
+    opti.minimize((z - 0.3) ** 2)
+    with pytest.warns(UserWarning, match="weight of structure in AeroBuildup's wake") as caught:
         opti.solve(verbose=False)
+    messages = " ".join(str(w.message) for w in caught)
+    assert "(a T)" not in messages and "whether a T in AeroBuildup's wake has weight" not in messages
 
 
 @pytest.mark.parametrize("y_fin", [0.0, 0.3])
@@ -4937,7 +4970,7 @@ def test_wing_in_a_slipstream():
     ]
     assert aero["CL"] > 1.03 * without["CL"]
     lift, lift_without = [
-        np.array([F[2] for F, _ in a["wing_aero_components"][0]._sectional_loads])
+        a["wing_aero_components"][0].strip_F_g[:, 2]
         for a in (aero, without)
     ]
     y = aero["wing_aero_components"][0].strip_positions[:, 1]

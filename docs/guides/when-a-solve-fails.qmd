@@ -120,6 +120,8 @@ except RuntimeError:
 
 The wing has the area that the stall speed needs, and exactly the aspect ratio that we asked for. To have both, its span is `{python} f"{opti.value(span) - 12:.1f}"` m larger than the hangar allows.
 
+The error is an `asb.Opti.SolveError`, a `RuntimeError`, so `except RuntimeError` catches it. Write `except asb.Opti.SolveError` where an error in the model, such as a `ValueError` or a `Trim.TrimError`, should still stop the script, and only a failed solve should not.
+
 In a script that must go on after a failure, use `opti.solve(on_failure="last")`. It gives a warning instead of an error, and returns the last point as if it were a solution. It is not one, so check `sol.success` before you use it.
 
 ## Find invalid numbers {#sec-faq-nan-forensics}

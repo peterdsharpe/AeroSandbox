@@ -978,12 +978,13 @@ class AeroSandboxObject(ABC):
     def __setstate__(self, state: dict) -> None:
         """
         Restore an object from a pickle or a copy, also one of an earlier version: angles in degrees had other names in
-        AeroSandbox 4, and values that are now computed where they are used are dropped.
+        AeroSandbox 4, and values that are now computed where they are used are dropped. Tensors are stored as
+        `__setattr__()` stores them: a pickle has them as plain tensors.
         """
         renamed = _get_renamed(type(self))
         derived = _get_derived_attributes(type(self))
         self.__dict__.update(
-            {renamed.get(k, k): v for k, v in state.items() if k not in derived}
+            {renamed.get(k, k): np.adopt(v) for k, v in state.items() if k not in derived}
         )
 
     def __eq__(self, other):
