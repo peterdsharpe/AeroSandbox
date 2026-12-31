@@ -65,9 +65,8 @@ def test_totals_and_axes():
     assert 0 < aero["D_wave"] < aero["D_profile"]
     assert aero["D_wave"] == pytest.approx(sum(comp.D_wave for comp in components))
     wing = components[0]
-    for i in range(3):
-        strips = [force[i] for force, _ in wing._sectional_loads]
-        assert sum(strips) == pytest.approx(wing.F_g[i])
+    assert np.shape(wing.strip_F_g) == np.shape(wing.strip_positions) == (len(wing._sectional_loads), 3)
+    assert np.sum(wing.strip_F_g, axis=-2) == pytest.approx(wing.F_g)
 
     ### Body axes point forward, right and down, and geometry axes back, right and up
     for forces, moments in [
@@ -4937,7 +4936,7 @@ def test_wing_in_a_slipstream():
     ]
     assert aero["CL"] > 1.03 * without["CL"]
     lift, lift_without = [
-        np.array([F[2] for F, _ in a["wing_aero_components"][0]._sectional_loads])
+        a["wing_aero_components"][0].strip_F_g[:, 2]
         for a in (aero, without)
     ]
     y = aero["wing_aero_components"][0].strip_positions[:, 1]

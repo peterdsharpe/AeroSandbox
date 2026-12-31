@@ -1,4 +1,5 @@
 import copy
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +20,7 @@ from aerosandbox.common import (
     find_in,
     get_numbers,
     _Results,
+    _user_stacklevel,
 )
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.geometry.common import stack_attribute
@@ -196,7 +198,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
 
     # Counts and indices, which fix the layout of the model
     _decides_the_model = (
-        "spanwise_resolution",
+        "min_strips_per_wing",
         "chordwise_resolution",
         "wing",
     )
@@ -219,6 +221,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         EI: ArrayLike,
         GJ: ArrayLike,
         axis_x_over_c: Scalar,
+        *,
         EI_chordwise: ArrayLike | None = None,
         mass_per_length: ArrayLike = 0.0,
         mass_x_over_c: Scalar | None = None,
@@ -227,14 +230,14 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         load_factor: Scalar = 1.0,
         wing: int = 0,
         xyz_ref: list[float] | None = None,
-        *,
-        spanwise_resolution: int = 16,
+        min_strips_per_wing: int = 16,
         chordwise_resolution: int = 8,
         include_profile_drag: bool = False,
         g: float = 9.81,
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
+        spanwise_resolution: int | None = None,
     ):
         """
         Initialize an AeroelasticAnalysis.
@@ -285,7 +288,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             Which of `airplane.wings` is flexible: its index. The other wings are rigid.
         xyz_ref : list[float] | None
             The moment reference point, in geometry axes [m]. Defaults to `airplane.xyz_ref`.
-        spanwise_resolution : int
+        min_strips_per_wing : int
             The least number of strips along each wing (or half of it, if it is symmetric). Each
             section is divided evenly to reach it.
         chordwise_resolution : int
@@ -305,6 +308,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         xtr_lower : Scalar
             Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
             free transition.
+        spanwise_resolution : int | None
+            Deprecated: the name of `min_strips_per_wing` until AeroSandbox 5.0, with a DeprecationWarning. It will go
+            in AeroSandbox 6.
         opti
             An asb.Opti environment.
 
@@ -330,7 +336,16 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.load_factor = load_factor
         self.wing = range(len(airplane.wings))[wing]  # Checks the range
         self.xyz_ref = xyz_ref
-        self.spanwise_resolution = spanwise_resolution
+        if spanwise_resolution is not None:  # Its name until AeroSandbox 5.0
+            warnings.warn(
+                "`spanwise_resolution` of `AeroelasticAnalysis` is now `min_strips_per_wing`: it is the least number "
+                "of strips along each wing, while in the other analyses, `spanwise_resolution` is that of each section. "
+                "The old name will go in AeroSandbox 6.",
+                DeprecationWarning,
+                stacklevel=_user_stacklevel(),
+            )
+            min_strips_per_wing = spanwise_resolution
+        self.min_strips_per_wing = min_strips_per_wing
         self.chordwise_resolution = chordwise_resolution
         self.include_profile_drag = include_profile_drag
         self.g = g
@@ -353,7 +368,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 wing, is_reversed = wing._reversed(), True
             # A smooth wing (as placed, its straight pieces) is divided along its curve, by its own cross-sections
             n_sections = len((wing if wing._curve is None else wing._curve).xsecs) - 1
-            ratio = -(-self.spanwise_resolution // n_sections)  # Rounded up
+            ratio = -(-self.min_strips_per_wing // n_sections)  # Rounded up
             if ratio > 1:
                 wing = wing.subdivide_sections(ratio)
             wings.append(wing)
@@ -955,7 +970,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             raise RuntimeError(
                 f"The wing seems to flutter even at {start:.3g} m/s, the lowest airspeed tried. This is "
                 "probably an error of the model. Check the masses and stiffnesses, and try another "
-                "`spanwise_resolution`."
+                "`min_strips_per_wing`."
             )
         speeds = np.geomspace(start, limit, 2 + int(np.log(limit / start) / 0.04))
         upper = next((speed for speed in speeds if flutters(speed)), np.inf)
