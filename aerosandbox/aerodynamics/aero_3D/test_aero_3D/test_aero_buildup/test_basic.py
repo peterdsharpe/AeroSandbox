@@ -1062,6 +1062,23 @@ def test_elevator_of_a_small_tail():
     assert 0.45 < ratio < 0.8
 
 
+def test_lift_past_the_stall():
+    """
+    A rectangular NACA 2412 wing of aspect ratio 8 at Re 2.6e5 and 45 degrees, far past the stall: 1.14 times the lift
+    of `NonlinearLiftingLine` (0.99). Where the strips answered the downwash of the lift that the stalled ones lose with
+    the lift slope of attached flow, it was 1.57 times.
+    """
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.25, airfoil=asb.Airfoil("naca2412")) for y in (0, 1)],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=15, alpha_deg=45)
+    CL = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
+    expected = asb.NonlinearLiftingLine(airplane, op_point, spanwise_resolution=16).run()["CL"]
+    assert CL == pytest.approx(expected, rel=0.2)
+
+
 @pytest.mark.parametrize("sweep, avl", [(0, (4.603, 5.378)), (30, (4.136, 4.660))])
 def test_lift_slope_at_high_speed(sweep, avl):
     """Compares CLa at Mach 0.1 and 0.6 with AVL 3.40, for an aspect ratio of 8. It is up to 9% higher here."""

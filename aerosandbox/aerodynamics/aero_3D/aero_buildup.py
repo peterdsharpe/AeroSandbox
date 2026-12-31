@@ -683,10 +683,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       airplanes at Re 2e4 to 5e5, the margin over +-1 degree is 0.015 of the chord from `NonlinearLiftingLine`'s
       (median; up to 0.105, either way; 4.6: 0.031 and 0.14), and on a glider at Re 2e4 to 3e4 it is 0.064 against
       0.049. Check margins there with `NonlinearLiftingLine` as the `analysis` of `Trim`.
-    - The highest lift of a wing is too high, by up to a quarter of the measurements of seven
-      wings of NACA TN 1270: a stalled strip gets back lift that its wake's upwash
-      would not give a stalled airfoil. Past the stall, at 30 degrees, the lift is 19% too high; at 45 degrees and above,
-      within 15%.
+    - The highest lift of a wing is too high: by 11% to 28% of the measurements of seven wings of NACA TN 1270, and by
+      12% on a rectangular NACA 2412 wing at Re 2.6e5 against `NonlinearLiftingLine` (1.35 at 19.75 degrees against
+      1.21 at 16), where the stall also comes later. The lift that stalled strips lose lowers the downwash, and
+      each strip answers that with the slope of the linear load, where a stalled airfoil's own slope is near zero:
+      that makes the highest lift 2% to 8% higher than where the strips' loads came from the linear lifting line
+      alone, the most at low Reynolds numbers.
+    - Past the stall, on that wing: at 20 and 30 degrees, the lift is 44% and 19% higher than `NonlinearLiftingLine`'s
+      (with a tail, 47% and 22%); from 45 to 180 degrees, it is within 0.15 of its lift coefficient (with a tail, 0.25),
+      and the pitching moment of the wing with a tail within 0.4.
     - Where wings fold back close to themselves (a C-wing whose upper part lies within about 2% of a chord of its tip,
       or a box wing with a small gap), the lifting line has poles: finite, absurd lift and drag. `run()` warns where the
       induced drag of a group of wings from their own wake is below zero, as an `Opti` does at its solution; in the
@@ -2185,17 +2190,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 key: np.concatenate([values, np.zeros(1)])[analysis_of_case]
                 for key, values in airfoil_aero.items()
             }
-            # The airfoils' own lift at these angles differs from the linear load there, kappa alpha + Cl(0) / (2 pi), most
-            # at low Reynolds numbers, where laminar separation bends the lift curve, and near the stall. The wake carries
-            # the load that the sections carry, so the difference sheds wake as well: its downwash, by the same linear
-            # lifting line, changes the angles by -w and the lift by -w times the linear load's own slope (kappa in attached flow,
-            # less with cos 2 alpha beyond: with kappa itself, a wing at 45 degrees had 1.6 times its lift). So the load that sheds the wake
-            # is the airfoils' own, to first order in the difference, without another analysis of the airfoils; with
-            # linear airfoils, the difference is zero. (The profile drag and the moment stay those at the analyzed angle.)
-            # (A NACA 0012 tail's elevator at Re 1.2e5 gets 0.61 of a converged `LiftingLine`'s moment instead of 0.20.)
-            # The linear load is that at Mach 0: at the airfoils' Mach number, it is larger by Prandtl and Glauert's 1 / beta,
-            # with beta as the 3D factor's formula takes it (`aerolib.CL_over_Cl`), which already has that in its downwash,
-            # relative to its value at Mach 0.
+            # The airfoils' own lift at these angles differs from the linear load there, kappa alpha + Cl(0) / (2 pi),
+            # most at low Reynolds numbers, where laminar separation bends the lift curve, and near the stall. The wake
+            # carries the load that the sections carry, so the difference sheds wake as well: its downwash, by the same
+            # linear lifting line, changes the angles by -w and the lift by -w times the linear load's own slope, kappa
+            # in attached flow and less with cos 2 alpha beyond (with kappa itself, a wing at 45 degrees had 1.6 times
+            # its lift). So the load that sheds the wake is the airfoils' own, to first order in the difference, without
+            # another analysis of the airfoils; with linear airfoils, the difference is zero. (The profile drag and the
+            # moment stay those at the analyzed angle.) A NACA 0012 tail's elevator at Re 1.2e5 gets 0.61 of a converged
+            # `LiftingLine`'s moment instead of 0.20, but at Re 0.6e5 0.76 instead of 0.95.
+            # The linear load is that at Mach 0: at the airfoils' Mach number, it is larger by Prandtl and Glauert's
+            # 1 / beta, with beta as the 3D factor's formula takes it (`aerolib.CL_over_Cl`), which already has that in
+            # its downwash, relative to its value at Mach 0.
             mach_of_airfoils = mach_normal * self.include_wave_drag
             beta = (
                 np.softmax(1 - mach_of_airfoils**2, mach_of_airfoils**2 - 1, hardness=3.0) / np.softmax(1.0, -1.0, hardness=3.0)
