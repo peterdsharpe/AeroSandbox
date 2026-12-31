@@ -3,7 +3,7 @@
 This module provides numerical differentiation and integration functions.
 """
 
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 from aerosandbox.numpy._dispatch import (
     gradient_of,
@@ -77,7 +77,7 @@ def gradient(
     edge_order: Literal[1, 2] = 1,
     n: Literal[1, 2] = 1,
     period: float | None = None,
-) -> Array | list[Array]:
+) -> Any:  # An array, or a list of them for several axes: as NumPy's own `gradient()`, whose results are indexed as either
     """Return the gradient of an N-dimensional array.
 
     Compute the gradient using second-order accurate central differences in

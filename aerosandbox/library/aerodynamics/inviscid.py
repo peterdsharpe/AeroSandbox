@@ -34,10 +34,10 @@ def induced_drag(
 
 
 def _inviscid_span_efficiency(
-    taper_ratio: float,
-    aspect_ratio: float,
-    sweep_deg: float = 0.0,
-) -> float:
+    taper_ratio: Vectorizable,
+    aspect_ratio: Vectorizable,
+    sweep_deg: Vectorizable = 0.0,
+) -> Vectorizable:
     """
     Compute the inviscid span efficiency of a planar, tapered, swept, untwisted wing [-].
 
@@ -78,8 +78,8 @@ def _inviscid_span_efficiency(
 
 
 def _relative_aspect_ratios_of_a_vee(
-    cos_squared_dihedral: float,
-    gap: float = 0.0,
+    cos_squared_dihedral: Vectorizable,
+    gap: Vectorizable = 0.0,
 ) -> tuple[float, float]:
     """
     Compute the effective aspect ratio of a symmetric wing with dihedral, relative to its geometric aspect ratio.
@@ -110,9 +110,9 @@ def _relative_aspect_ratios_of_a_vee(
 
     Parameters
     ----------
-    cos_squared_dihedral : float
+    cos_squared_dihedral : Vectorizable
         The square of the cosine of the dihedral angle [-]. For a wing with a dihedral that varies over the span, the mean.
-    gap : float
+    gap : Vectorizable
         The distance between the roots of the two halves, divided by the length of a half [-].
 
     Returns
@@ -143,14 +143,14 @@ def _relative_aspect_ratios_of_a_vee(
 
 @renamed_arguments
 def oswalds_efficiency(
-    taper_ratio: float,
-    aspect_ratio: float,
+    taper_ratio: Vectorizable,
+    aspect_ratio: Vectorizable,
     *,
-    sweep_deg: float = 0.0,
-    fuselage_diameter_to_span_ratio: float = 0.0,
+    sweep_deg: Vectorizable = 0.0,
+    fuselage_diameter_to_span_ratio: Vectorizable = 0.0,
     method: Literal["nita_scholz", "kroo"] = "nita_scholz",
-    CD0: float = 0.02,
-) -> float:
+    CD0: Vectorizable = 0.02,
+) -> Vectorizable:
     """
     Compute the Oswald's efficiency factor for a planar, tapered, swept wing.
 
@@ -164,25 +164,25 @@ def oswalds_efficiency(
 
     Parameters
     ----------
-    taper_ratio : float
+    taper_ratio : Vectorizable
         Taper ratio of the wing (tip_chord / root_chord) [-]
-    aspect_ratio : float
+    aspect_ratio : Vectorizable
         Aspect ratio of the wing (b^2 / S) [-]
-    sweep_deg : float
+    sweep_deg : Vectorizable
         Wing quarter-chord sweep angle [deg]
-    fuselage_diameter_to_span_ratio : float
+    fuselage_diameter_to_span_ratio : Vectorizable
         Ratio of the fuselage diameter to the wingspan; used for a fuselage-interference
         correction factor [-]
     method : Literal["nita_scholz", "kroo"]
         The estimation method to use. One of "nita_scholz" (default) or "kroo".
-    CD0 : float
+    CD0 : Vectorizable
         Zero-lift drag coefficient of the airplane [-]. Only the "kroo" method uses this, to
         estimate the viscous part of the lift-dependent drag. The default of 0.02 is typical of
         jet transports.
 
     Returns
     -------
-    float
+    Vectorizable
         Oswald's efficiency factor [-]
     """
     e_theo = _inviscid_span_efficiency(taper_ratio, aspect_ratio, sweep_deg)
@@ -224,7 +224,7 @@ def oswalds_efficiency(
 def optimal_taper_ratio(
     *,
     sweep_deg=0.0,
-) -> float:
+) -> Vectorizable:
     """
     Compute the optimal (minimum-induced-drag) taper ratio for a given quarter-chord sweep angle.
 
@@ -256,7 +256,7 @@ def optimal_taper_ratio(
 
     Returns
     -------
-    float
+    Vectorizable
         Optimal taper ratio
     """
     is_forward = sweep_deg < 0
@@ -357,7 +357,7 @@ def CL_over_Cl(
 
 
 def induced_drag_ratio_from_ground_effect(
-    h_over_b: float,
+    h_over_b: Vectorizable,
 ):
     """
     Compute the ratio of actual to free-flight induced drag experienced by a wing in ground effect.
@@ -366,7 +366,7 @@ def induced_drag_ratio_from_ground_effect(
 
     Parameters
     ----------
-    h_over_b : float
+    h_over_b : Vectorizable
         (Height above ground) divided by (wingspan).
 
     Returns

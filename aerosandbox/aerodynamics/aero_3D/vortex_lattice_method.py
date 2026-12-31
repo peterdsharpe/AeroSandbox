@@ -27,6 +27,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _dot,
+    _BoundVortexCores,
     _get_closeness,
     _get_gaps,
     _get_sections,
@@ -123,7 +124,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
     # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
     ground_effect = False
-    ground_effect_height = None
+    ground_effect_height: Scalar | None = None
     free_surface_height = None
     include_profile_drag = False
 
@@ -149,7 +150,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
         ground_effect: bool = False,
-        ground_effect_height: float | None = None,
+        ground_effect_height: Scalar | None = None,
         free_surface_height: float | None = None,
         include_profile_drag: bool = False,
         n_crit: Scalar = 9.0,
@@ -213,7 +214,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         ground_effect : bool
             If True, models ground effect, as `asb.AVL` does: with a mirror image of the airplane
             below the ground.
-        ground_effect_height : float | None
+        ground_effect_height : Scalar | None
             The z-location of the ground, in geometry axes [m]. For example, use -3 if the origin of
             the airplane's geometry is 3 meters above the ground. Needed if `ground_effect` is True.
             The ground is parallel to the x-y plane of the geometry axes at any angle of
@@ -884,8 +885,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             solutions.append(
                 (
                     strengths,
-                    [sum(x) for x in zip(bound_forces, leg_forces, force_changes)],
-                    [sum(x) for x in zip(bound_moments, leg_moments, moment_changes)],
+                    [a + b + c for a, b, c in zip(bound_forces, leg_forces, force_changes)],
+                    [a + b + c for a, b, c in zip(bound_moments, leg_moments, moment_changes)],
                     freestream_velocities_of_point,
                 )
             )
@@ -979,19 +980,21 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             self.is_trailing_edge, np.inf, to_own * np.reshape(ratios, -1)
         )
 
-        cores = self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg)
-        cores["bound_solid_core_radius"] = (
-            _as_column(to_own),
-            _as_column(to_next),
-            *self._get_solid_core_radii(self.vortex_bound_leg),
-        )
+        cores: _BoundVortexCores = {
+            **self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg),
+            "bound_solid_core_radius": (
+                _as_column(to_own),
+                _as_column(to_next),
+                *self._get_solid_core_radii(self.vortex_bound_leg),
+            ),
+        }
         return self._compute_influences(points, mach, cores)
 
     def _compute_influences(
         self,
         points: np.ndarray,
         mach: float,
-        vortex_cores: dict[str, float | np.ndarray | tuple[np.ndarray, ...]] | None = None,
+        vortex_cores: _BoundVortexCores | None = None,
     ) -> list[np.ndarray]:
         """
         Compute the velocities that each horseshoe vortex induces at some points, per unit strength.
@@ -1002,7 +1005,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             A Mx3 array of points, in geometry axes [m].
         mach : float
             The Mach number of the freestream [-].
-        vortex_cores : dict[str, float | np.ndarray | tuple[np.ndarray, ...]] | None
+        vortex_cores : _BoundVortexCores | None
             The arguments of `calculate_induced_velocity_horseshoe()` that set the vortex cores. By default, only the
             `vortex_core_radius` of the analysis.
 
@@ -1025,7 +1028,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         wake = self._wake_direction * np.array([1 / B, 1, 1])
         wake = wake / np.linalg.norm(wake)
 
-        cores = vortex_cores or dict(vortex_core_radius=self.vortex_core_radius)
+        cores: _BoundVortexCores = vortex_cores or {"vortex_core_radius": self.vortex_core_radius}
 
         def compute_rows(z, rows):
             def get_rows(radius):
@@ -1066,7 +1069,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         ### Add the image of the airplane on the other side of the ground or the water surface
         # The image induces the mirrored velocity of what the airplane induces at the mirrored point.
-        if self.ground_effect:  # On the plane, w cancels: no flow through the ground
+        if self.ground_effect and self.ground_effect_height is not None:  # On the plane, w cancels: no flow through the ground
             u_image, v_image, w_image = compute(
                 2 * self.ground_effect_height - points[:, 2]
             )
@@ -1592,16 +1595,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             mesh = pv.PolyData(
                 *mesh_utils.convert_mesh_to_polydata_format(points, faces)
             )
-            scalar_bar_args = {}
-            if colorbar_label is not None:
-                scalar_bar_args["title"] = colorbar_label
             plotter.add_mesh(
                 mesh=mesh,
                 scalars=c,
                 show_edges=True,
                 show_scalar_bar=c is not None,
-                scalar_bar_args=scalar_bar_args,
-                cmap=cmap,
+                scalar_bar_args={"title": colorbar_label} if colorbar_label is not None else {},
+                cmap=cmap,  # ty: ignore[invalid-argument-type]  # pyvista takes any name of a colormap of matplotlib, not only those in its Literal
             )
 
             ### Draw the streamlines
@@ -1627,16 +1627,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 if __name__ == "__main__":
     ### Import Vanilla Airplane
     import aerosandbox as asb
-
-    from pathlib import Path
-
-    geometry_folder = Path(__file__).parent / "test_aero_3D" / "geometries"
-
-    import sys
-
-    sys.path.insert(0, str(geometry_folder))
-
-    from vanilla import airplane as vanilla
+    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.vanilla import (
+        airplane as vanilla,
+    )
 
     ### Do the AVL run
     vlm = VortexLatticeMethod(

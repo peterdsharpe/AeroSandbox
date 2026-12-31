@@ -1,5 +1,6 @@
 import copy
 import functools
+import inspect
 import re
 import warnings
 from typing import TYPE_CHECKING, Any, Callable, Concatenate, ParamSpec, TypeVar
@@ -16,6 +17,7 @@ from aerosandbox.common import (
     map_tensors,
 )
 from aerosandbox.numpy._unsolved import NoValueYet
+from aerosandbox.numpy.typing import Array
 from aerosandbox.performance import OperatingPoint
 
 if TYPE_CHECKING:
@@ -27,7 +29,7 @@ def _get_own_airfoil_method(error: Exception) -> str | None:
     from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 
     ours = {
-        cls.get_aero_from_neuralfoil.__wrapped__.__code__
+        inspect.unwrap(cls.get_aero_from_neuralfoil).__code__  # Under its decorators
         for cls in (Airfoil, KulfanAirfoil)
     }
     traceback, method = error.__traceback__, None
@@ -150,6 +152,7 @@ class _StabilityDerivatives:
     # What the analysis has
     airplane: "Airplane"
     op_point: OperatingPoint
+    xyz_ref: Array  # The moment reference point, which follows the airplane's if not given
     run: Callable[..., dict[str, Any]]
 
     # Whether arrays in the airplane, such as the deflections of control surfaces, can stand for a batch of airplanes

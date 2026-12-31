@@ -1029,7 +1029,7 @@ def check_gradient(function, values, steps, directions=None):
         higher, lower = onp.array(values) + step, onp.array(values) - step
         difference = (function(*higher) - function(*lower)) / 2
         assert gradient @ step == pytest.approx(
-            difference, rel=1e-3, abs=1e-6 * onp.linalg.norm(step)
+            difference, rel=1e-3, abs=1e-6 * float(onp.linalg.norm(step))
         )
 
 

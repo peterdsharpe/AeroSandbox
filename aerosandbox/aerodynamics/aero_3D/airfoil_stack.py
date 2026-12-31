@@ -159,10 +159,11 @@ class _KulfanAirfoilStack(KulfanAirfoil):
         max_thicknesses = {k: af.max_thickness() for k, af in distinct_airfoils.items()}
         self._max_thickness = np.array([max_thicknesses[id(af)] for af in airfoils])
 
-    def to_kulfan_airfoil(self, **kwargs) -> "_KulfanAirfoilStack":
+    def to_kulfan_airfoil(self, *args, **kwargs) -> "_KulfanAirfoilStack":
         return self
 
-    def max_thickness(self) -> np.ndarray:
+    def max_thickness(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> np.ndarray:
+        """The maximum thickness of each airfoil, computed in `__init__()` at the default samples."""
         return self._max_thickness
 
     def take(self, indices: np.ndarray) -> "_KulfanAirfoilStack":
@@ -242,7 +243,7 @@ class _AirfoilStack(Airfoil):
             return np.array([n[key] for n in normalizations])
 
         self.name = "Airfoil stack"
-        self._normalization = {
+        self._normalization: dict[str, Any] = {  # As `Airfoil._normalize_to_kulfan_airfoil()`
             "airfoil": _KulfanAirfoilStack([n["airfoil"] for n in normalizations]),
             "x_translation": stack("x_translation"),
             "y_translation": stack("y_translation"),
@@ -264,7 +265,7 @@ class _AirfoilStack(Airfoil):
                 "N1 = 0.5 and N2 = 1.0."
             )
 
-    def _normalize_to_kulfan_airfoil(self) -> dict:
+    def _normalize_to_kulfan_airfoil(self) -> dict[str, Any]:
         return self._normalization
 
     def take(self, indices: np.ndarray) -> "_AirfoilStack":

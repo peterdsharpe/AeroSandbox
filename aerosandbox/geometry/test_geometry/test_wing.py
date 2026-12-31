@@ -135,7 +135,7 @@ def test_twist_turns_about_the_leading_edge():
     )
     # A NumPy array of cross-sections, as from `np.array(wing.xsecs)[mask]`, worked in 4.4
     expected = Wing(symmetric=True, xsecs=wing.xsecs[::2]).area()
-    wing.xsecs = np.array(wing.xsecs)[[True, False, True]]
+    wing.xsecs = np.array(wing.xsecs)[[True, False, True]]  # ty: ignore[invalid-assignment]  # On purpose
     assert wing.area() == pytest.approx(expected)
 
 
@@ -943,9 +943,9 @@ def test_deform():
     three = wing.copy()
     three.xsecs = three.xsecs[:3]
     with pytest.raises(TypeError, match="give `xyz_displacements`"):
-        three.deform([[0, 0, 0], [0, 0, 0], [0, 0.1, 0.2]])
+        three.deform([[0, 0, 0], [0, 0, 0], [0, 0.1, 0.2]])  # ty: ignore[too-many-positional-arguments]  # On purpose
     with pytest.raises(TypeError, match="displacements"):
-        three.deform(displacements=[0, 0, 1])
+        three.deform(displacements=[0, 0, 1])  # ty: ignore[unknown-argument]  # On purpose
 
 
 def test_deform_by_tensors():

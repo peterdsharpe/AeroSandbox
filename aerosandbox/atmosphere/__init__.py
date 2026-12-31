@@ -1,2 +1,2 @@
-from aerosandbox.atmosphere.atmosphere import Atmosphere
-from aerosandbox.atmosphere.uniform_fluid import UniformFluid
+from aerosandbox.atmosphere.atmosphere import Atmosphere as Atmosphere
+from aerosandbox.atmosphere.uniform_fluid import UniformFluid as UniformFluid

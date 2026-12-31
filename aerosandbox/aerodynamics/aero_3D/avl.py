@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
@@ -105,7 +105,7 @@ class AVL(ExplicitAnalysis):
     def __init__(
         self,
         airplane: Airplane,
-        op_point: OperatingPoint,
+        op_point: OperatingPoint | None,
         xyz_ref: list[float] | None = None,
         *,
         avl_command: str = "avl",
@@ -122,8 +122,8 @@ class AVL(ExplicitAnalysis):
         ----------
         airplane : Airplane
             The airplane object you wish to analyze.
-        op_point : OperatingPoint
-            The operating point you wish to analyze at.
+        op_point : OperatingPoint | None
+            The operating point you wish to analyze at. None: no flight condition, for `write_avl()` only.
         xyz_ref : list[float] | None
             The moment reference point, given as a [x, y, z] location in geometry axes. If left
             as None (default), this is the `xyz_ref` of the airplane object, which is the origin
@@ -422,14 +422,14 @@ class AVL(ExplicitAnalysis):
             )
 
             ##### Add in missing useful results
-            q = self.op_point.dynamic_pressure()
+            q = self._known_op_point().dynamic_pressure()
             S = self.airplane.s_ref
             b = self.airplane.b_ref
             c = self.airplane.c_ref
 
-            res["p"] = res["pb/2V"] * (2 * self.op_point.velocity / b)
-            res["q"] = res["qc/2V"] * (2 * self.op_point.velocity / c)
-            res["r"] = res["rb/2V"] * (2 * self.op_point.velocity / b)
+            res["p"] = res["pb/2V"] * (2 * self._known_op_point().velocity / b)
+            res["q"] = res["qc/2V"] * (2 * self._known_op_point().velocity / c)
+            res["r"] = res["rb/2V"] * (2 * self._known_op_point().velocity / b)
             res["L"] = q * S * res["CL"]
             res["Y"] = q * S * res["CY"]
             res["D"] = q * S * res["CD"]
@@ -438,14 +438,14 @@ class AVL(ExplicitAnalysis):
             res["n_b"] = q * S * b * res["Cn"]
 
             res["F_w"] = [-res["D"], res["Y"], -res["L"]]
-            res["F_b"] = self.op_point.convert_axes(
+            res["F_b"] = self._known_op_point().convert_axes(
                 res["F_w"][0],
                 res["F_w"][1],
                 res["F_w"][2],
                 from_axes="wind",
                 to_axes="body",
             )
-            res["F_g"] = self.op_point.convert_axes(
+            res["F_g"] = self._known_op_point().convert_axes(
                 res["F_b"][0],
                 res["F_b"][1],
                 res["F_b"][2],
@@ -453,14 +453,14 @@ class AVL(ExplicitAnalysis):
                 to_axes="geometry",
             )
             res["M_b"] = [res["l_b"], res["m_b"], res["n_b"]]
-            res["M_g"] = self.op_point.convert_axes(
+            res["M_g"] = self._known_op_point().convert_axes(
                 res["M_b"][0],
                 res["M_b"][1],
                 res["M_b"][2],
                 from_axes="body",
                 to_axes="geometry",
             )
-            res["M_w"] = self.op_point.convert_axes(
+            res["M_w"] = self._known_op_point().convert_axes(
                 res["M_b"][0],
                 res["M_b"][1],
                 res["M_b"][2],
@@ -491,11 +491,11 @@ class AVL(ExplicitAnalysis):
             "CL", "CD" and "CY" in wind axes, and the derivatives of these and of "Cl", "Cm" and
             "Cn" (body axes) with respect to alpha, beta, the rates and the control variables.
         """
-        sa, ca = np.sind(self.op_point.alpha_deg), np.cosd(self.op_point.alpha_deg)
-        sb, cb = np.sind(self.op_point.beta_deg), np.cosd(self.op_point.beta_deg)
+        sa, ca = np.sind(self._known_op_point().alpha_deg), np.cosd(self._known_op_point().alpha_deg)
+        sb, cb = np.sind(self._known_op_point().beta_deg), np.cosd(self._known_op_point().beta_deg)
 
         def to_wind_axes(CX, CY, CZ):
-            x, y, z = self.op_point.convert_axes(
+            x, y, z = self._known_op_point().convert_axes(
                 CX, CY, CZ, from_axes="body", to_axes="wind"
             )
             return {"CL": -z, "CD": -x, "CY": y}
@@ -535,6 +535,12 @@ class AVL(ExplicitAnalysis):
 
         return res
 
+    def _known_op_point(self) -> OperatingPoint:
+        """The operating point; a `ValueError` if there is none, as for an AVL made to write the geometry only."""
+        if self.op_point is None:
+            raise ValueError("This AVL has no operating point (`op_point=None`): it can only write files.")
+        return self.op_point
+
     def _default_keystroke_file_contents(self) -> list[str]:
         run_file_contents = []
 
@@ -560,21 +566,21 @@ class AVL(ExplicitAnalysis):
         # Set parameters
         run_file_contents += [
             "m",
-            f"mn {float(self.op_point.mach())}",
-            f"v {float(self.op_point.velocity)}",
-            f"d {float(self.op_point.atmosphere.density())}",
+            f"mn {float(self._known_op_point().mach())}",
+            f"v {float(self._known_op_point().velocity)}",
+            f"d {float(self._known_op_point().atmosphere.density())}",
             "g 9.81",
             "",
         ]
 
         # Set analysis state
-        p_bar = self.op_point.p * self.airplane.b_ref / (2 * self.op_point.velocity)
-        q_bar = self.op_point.q * self.airplane.c_ref / (2 * self.op_point.velocity)
-        r_bar = self.op_point.r * self.airplane.b_ref / (2 * self.op_point.velocity)
+        p_bar = self._known_op_point().p * self.airplane.b_ref / (2 * self._known_op_point().velocity)
+        q_bar = self._known_op_point().q * self.airplane.c_ref / (2 * self._known_op_point().velocity)
+        r_bar = self._known_op_point().r * self.airplane.b_ref / (2 * self._known_op_point().velocity)
 
         run_file_contents += [
-            f"a a {float(self.op_point.alpha_deg)}",
-            f"b b {float(self.op_point.beta_deg)}",
+            f"a a {float(self._known_op_point().alpha_deg)}",
+            f"b b {float(self._known_op_point().beta_deg)}",
             f"r r {float(p_bar)}",
             f"p p {float(q_bar)}",
             f"y y {float(r_bar)}",
@@ -890,7 +896,7 @@ class AVL(ExplicitAnalysis):
                 airfoil_counter += 1
                 if filepath is not None:
                     airfoil = xsec.airfoil
-                    if len(airfoil.coordinates) > 300:  # AVL has no room for more
+                    if len(airfoil._known_coordinates()) > 300:  # AVL has no room for more
                         airfoil = airfoil.repanel(100)
                     airfoil.write_dat(filepath=af_filepath, include_name=True)
 
@@ -1014,13 +1020,41 @@ class AVL(ExplicitAnalysis):
 
         return string
 
+    @overload
+    @staticmethod
+    def parse_unformatted_data_output(
+        s: str,
+        data_identifier: str = ...,
+        cast_outputs_to_float: Literal[True] = ...,
+        overwrite: bool | None = ...,
+    ) -> dict[str, float]: ...
+
+    @overload
+    @staticmethod
+    def parse_unformatted_data_output(
+        s: str,
+        data_identifier: str,
+        cast_outputs_to_float: Literal[False],
+        overwrite: bool | None = ...,
+    ) -> dict[str, str]: ...
+
+    @overload
+    @staticmethod
+    def parse_unformatted_data_output(
+        s: str,
+        data_identifier: str = ...,
+        *,
+        cast_outputs_to_float: Literal[False],
+        overwrite: bool | None = ...,
+    ) -> dict[str, str]: ...
+
     @staticmethod
     def parse_unformatted_data_output(
         s: str,
         data_identifier: str = " = ",
         cast_outputs_to_float: bool = True,
         overwrite: bool | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, float] | dict[str, str]:
         """
         Parse a (multiline) string of unformatted data into a nice and tidy dictionary.
 
@@ -1098,7 +1132,7 @@ class AVL(ExplicitAnalysis):
             also strings.
         """
 
-        items = {}
+        items: dict[str, Any] = {}  # Of floats or of strings, as `cast_outputs_to_float` says
 
         index = s.find(data_identifier)
 

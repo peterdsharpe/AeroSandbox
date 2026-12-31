@@ -26,7 +26,7 @@ from aerosandbox.geometry.parts import (
     _walk,
 )
 from aerosandbox.common import _between_user_and_aerosandbox, _make, _ReadOnlyList
-from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 import copy
 from pathlib import Path
 
@@ -58,6 +58,7 @@ class Airplane(AeroSandboxObject):
     s_ref: Scalar
     c_ref: Scalar
     b_ref: Scalar
+    xyz_ref: Array  # The moment reference point [x, y, z]; a list of numbers or of variables also works
 
     main_wing: str | None = None  # Objects from old files don't have it
 
@@ -785,7 +786,7 @@ class Airplane(AeroSandboxObject):
         set_equal: bool = True,
         set_axis_visibility: bool | None = None,
         show: bool = True,
-    ) -> "matplotlib.axes.Axes":
+    ) -> "Axes3D":
         """
         Draw a wireframe of the airplane on a Matplotlib 3D axis.
 
@@ -807,7 +808,7 @@ class Airplane(AeroSandboxObject):
 
         Returns
         -------
-        "matplotlib.axes.Axes"
+        Axes3D
             The Matplotlib axis that was drawn on.
         """
         airplane = self._view()
@@ -1308,7 +1309,8 @@ class Airplane(AeroSandboxObject):
             total = functools.reduce(lambda a, b: a + b, volumes)
             if not components or not (isinstance(total.mass, (int, float)) and total.mass == 0):
                 return total
-        return sum(
+        return functools.reduce(
+            lambda a, b: a + b,
             [
                 component.mass_properties(
                     density=density,
@@ -1856,7 +1858,7 @@ class Airplane(AeroSandboxObject):
             airplane.fuselages = []
 
         # No flight condition (`op_point=None`): only the geometry is written
-        avl = AVL(airplane=airplane, op_point=None, xyz_ref=self.xyz_ref)  # ty: ignore[invalid-argument-type]
+        avl = AVL(airplane=airplane, op_point=None, xyz_ref=self.xyz_ref)
         avl.write_avl(filepath=filename, _for_export=True)
 
     def export_XFLR(self, *args, **kwargs) -> str:

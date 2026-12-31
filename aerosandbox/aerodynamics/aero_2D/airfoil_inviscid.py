@@ -126,7 +126,7 @@ class AirfoilInviscid(ImplicitAnalysis):
     @staticmethod
     def _get_trailing_edge_bisector(airfoil: Airfoil) -> np.ndarray:
         """The unit vector that points aft from the trailing edge, halfway between the surfaces."""
-        coordinates = airfoil.coordinates
+        coordinates = airfoil._known_coordinates()
         upper = coordinates[0, :] - coordinates[1, :]
         lower = coordinates[-1, :] - coordinates[-2, :]
         bisector = upper / np.linalg.norm(upper) + lower / np.linalg.norm(lower)
@@ -140,7 +140,8 @@ class AirfoilInviscid(ImplicitAnalysis):
         Analysis and Design System for Low Reynolds Number Airfoils", 1989.
         """
         s = self._get_trailing_edge_bisector(airfoil)
-        gap = airfoil.coordinates[0, :] - airfoil.coordinates[-1, :]
+        coordinates = airfoil._known_coordinates()
+        gap = coordinates[0, :] - coordinates[-1, :]
         t = gap / np.linalg.norm(gap)
         gamma_TE = -airfoil.gamma[0] * (s[0] * t[0] + s[1] * t[1])
         sigma_TE = airfoil.gamma[0] * (s[0] * t[1] - s[1] * t[0])
@@ -312,7 +313,7 @@ class AirfoilInviscid(ImplicitAnalysis):
 
         # NaN out any points inside the airfoil
         for airfoil in self.airfoils:
-            contains = airfoil.contains_points(X, Y)
+            contains = np.asarray(airfoil.contains_points(X, Y))  # An array, since X and Y are
             U[contains] = np.nan
             V[contains] = np.nan
 

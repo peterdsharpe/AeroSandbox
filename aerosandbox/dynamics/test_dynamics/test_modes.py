@@ -132,7 +132,7 @@ def test_modes_are_the_eigenvalues_of_random_airplanes():
 
     ### A vectorized call gives the same as scalar ones
     i = 7
-    scalar_inputs = dict(
+    scalar_inputs: dict[str, Any] = dict(
         airplane=asb.Airplane(
             **{
                 k: getattr(inputs["airplane"], k)[i]

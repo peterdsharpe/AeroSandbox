@@ -1,5 +1,5 @@
 from aerosandbox._renamed import module_getattr
-from aerosandbox.tools.pretty_plots.labellines.core import labelLines
+from aerosandbox.tools.pretty_plots.labellines.core import labelLines as labelLines
 
 __all__ = ["labelLines"]
 __version__ = "0.4.3"

@@ -458,7 +458,7 @@ class Polygon(AeroSandboxObject):
         import matplotlib.pyplot as plt
 
         if color is None:
-            color = plt.gca()._get_lines.get_next_color()
+            color = plt.gca()._get_lines.get_next_color()  # ty: ignore[missing-attribute]  # The next color of lines, as 4.x: Matplotlib has no public way, and `fill()` takes that of patches
 
         plt.fill(self.x(), self.y(), color=color, alpha=0.5, **kwargs)
 

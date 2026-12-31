@@ -16,12 +16,15 @@ import contextvars
 import copy
 import functools
 import inspect
-from typing import Any, Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Generic, Iterable, Iterator, NamedTuple, Self, TypeVar, overload
 from pathlib import Path
 import platform
 import sys
 import warnings
 import weakref
+
+_T = TypeVar("_T")
+_AsbT = TypeVar("_AsbT", bound="AeroSandboxObject")
 
 
 def _float_results(results: dict[str, Any]) -> dict[str, Any]:
@@ -336,7 +339,7 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
             each = one_at_a_time(self) if callable(one_at_a_time) else one_at_a_time
             return 0 if each else 1
 
-        wrapped._batch_axes = batch_axes
+        setattr(wrapped, "_batch_axes", batch_axes)  # Read by `getattr()`, as for a method without it
         return _fits_once(wrapped)
 
     return decorate
@@ -631,9 +634,7 @@ def _from_tree(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
     return obj
 
 
-def _copy(
-    obj: "AeroSandboxObject", copies: dict, freeze: bool = False
-) -> "AeroSandboxObject":
+def _copy(obj: _AsbT, copies: dict, freeze: bool = False) -> _AsbT:
     """
     Return a copy of an object, which shares no array or object that can change with it; `copies` has those made so far,
     by `id()`. The parts that an airplane placed in airplane axes cannot change, so a copy of it shares them (but a copy
@@ -717,7 +718,7 @@ def _how_to_copy(kind: type) -> int:
 _HOW_TO_COPY: dict[type, int] = {}
 
 
-def _copy_by_tree(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
+def _copy_by_tree(obj: _AsbT, copies: dict) -> _AsbT:
     """`_copy()` of an object that keeps its layout as a tree, by that layout."""
 
     def copy_of(x):
@@ -730,22 +731,22 @@ def _copy_by_tree(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject"
                 return x
         return copies[id(x)]
 
-    numbers, (cls, attributes) = _to_tree(obj)
+    numbers, (_, attributes) = _to_tree(obj)
     # Made first, for an object that contains itself
-    new = copies[id(obj)] = _make(cls)
+    new = copies[id(obj)] = _make(type(obj))
     for name, value in _join(attributes, map(copy_of, numbers)).items():
         setattr(new, name, value)
     new.__dict__[_LAYOUT] = attributes
     return new
 
 
-def _register_with_jax(cls: type) -> None:
+def _register_with_jax(cls: type["AeroSandboxObject"]) -> None:
     import jax
 
     jax.tree_util.register_pytree_node(cls, _to_tree, _from_tree)
 
 
-def _register_with_torch(cls: type) -> None:
+def _register_with_torch(cls: type["AeroSandboxObject"]) -> None:
     import torch.utils._pytree  # PyTorch has no public module for this yet
 
     torch.utils._pytree.register_pytree_node(
@@ -761,7 +762,7 @@ _REGISTER = {"jax": _register_with_jax, "torch": _register_with_torch}
 _registered = {library: set() for library in _REGISTER}
 
 
-def _register(library: str, classes: Iterable[type]) -> None:
+def _register(library: str, classes: Iterable[type["AeroSandboxObject"]]) -> None:
     """Make objects of these classes trees of numbers for JAX or PyTorch, so that their functions take them."""
     try:
         for cls in classes:
@@ -774,7 +775,7 @@ def _register(library: str, classes: Iterable[type]) -> None:
         )
 
 
-def _all_classes(cls: type) -> Iterator[type]:
+def _all_classes(cls: type[_T]) -> Iterator[type[_T]]:
     yield cls
     for subclass in cls.__subclasses__():
         yield from _all_classes(subclass)
@@ -783,7 +784,7 @@ def _all_classes(cls: type) -> Iterator[type]:
 _not_loaded = [library for library in _REGISTER if library not in sys.modules]
 
 
-def _make(cls: type):
+def _make(cls: type[_T]) -> _T:
     """
     Return a new object of a class, without calling `__init__()`. All objects are made here, also those that `load()` and
     `copy()` make: first, this registers all classes with JAX or PyTorch if it was imported since AeroSandbox.
@@ -805,7 +806,7 @@ def _register_libraries_loaded_since() -> None:
             _not_loaded.remove(library)
 
 
-class _Default:
+class _Default(Generic[_T]):
     """
     An input that, if not given (None), follows another value where it is read, such as an analysis's `xyz_ref`, which
     follows `airplane.xyz_ref`: `xyz_ref = _Default(lambda self: self.airplane.xyz_ref)` in the class.
@@ -815,6 +816,8 @@ class _Default:
 
     `==` compares the value that is read, unless `compared_as_given`: then the input as given, as for a part's
     `symmetric`, where None follows the parent part (which may be symmetric) and so differs from False.
+
+    Its type is that of the value read, for type checkers: `x: _Default[float] = _Default(...)`; without one, any.
     """
 
     def __init__(self, default: Callable[[Any], Any], compared_as_given: bool = False) -> None:
@@ -824,13 +827,17 @@ class _Default:
     def __set_name__(self, owner: type, name: str) -> None:
         self.name = name
 
-    def __get__(self, obj: Any, owner: type | None = None) -> Any:
+    @overload
+    def __get__(self, obj: None, owner: type | None = None) -> None: ...
+    @overload
+    def __get__(self, obj: object, owner: type | None = None) -> _T: ...
+    def __get__(self, obj: Any, owner: type | None = None) -> _T | None:
         if obj is None:  # On the class, as a dataclass reads the default
             return None
         value = obj.__dict__.get(self.name)
         return self.default(obj) if value is None else value
 
-    def __set__(self, obj: Any, value: Any) -> None:
+    def __set__(self, obj: Any, value: _T | None) -> None:
         obj.__dict__[self.name] = value
 
 
@@ -1172,7 +1179,7 @@ class AeroSandboxObject(ABC):
 
         filename.write_bytes(contents)
 
-    def copy(self):
+    def copy(self) -> Self:
         """
         Return a copy of the object, which shares nothing that can change with it.
 
@@ -1188,7 +1195,7 @@ class AeroSandboxObject(ABC):
         )  # Registers the classes with JAX and PyTorch if they were imported since
         return _copy(self, {})
 
-    def deepcopy(self):
+    def deepcopy(self) -> Self:
         """Do the same as ``copy()``, which now copies all parts that can change.
 
         .. deprecated::

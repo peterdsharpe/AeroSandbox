@@ -324,7 +324,7 @@ class Fuselage(AeroSandboxObject):
         return stacked
 
     @on_curve
-    def area_wetted(self) -> float:
+    def area_wetted(self) -> Scalar:
         """
         Return the wetted area of the fuselage.
 
@@ -374,7 +374,7 @@ class Fuselage(AeroSandboxObject):
     def area_projected(
         self,
         type: Literal["XY", "XZ"] = "XY",
-    ) -> float:
+    ) -> Scalar:
         """
         Return the area of the fuselage as projected onto one of the principal planes.
 
@@ -535,7 +535,7 @@ class Fuselage(AeroSandboxObject):
         return np.linalg.norm(self.xsecs[-1].xyz_c - self.xsecs[0].xyz_c)
 
     @on_curve
-    def volume(self, _sectional: bool = False) -> float | np.ndarray:
+    def volume(self, _sectional: bool = False) -> Vectorizable:
         """
         Compute the volume of the Fuselage.
 
@@ -804,7 +804,7 @@ class Fuselage(AeroSandboxObject):
     def x_centroid_projected(
         self,
         type: Literal["XY", "XZ"] = "XY",
-    ) -> float:
+    ) -> Scalar:
         """
         Return the x_g coordinate of the centroid of the planform area.
 
@@ -897,9 +897,7 @@ class Fuselage(AeroSandboxObject):
                     index_of(i + 1, j),
                 )
 
-        faces = np.array(faces)
-
-        return points, faces
+        return points, np.array(faces)
 
     @on_pieces
     def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable, np.ndarray]:
@@ -1754,7 +1752,7 @@ class FuselageXSec(AeroSandboxObject):
 
     def equivalent_radius(
         self, preserve: Literal["area", "perimeter"] = "area"
-    ) -> float:
+    ) -> Scalar:
         """
         Compute an equivalent radius for non-circular cross-sections.
 

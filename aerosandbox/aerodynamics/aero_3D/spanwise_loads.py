@@ -3,7 +3,7 @@ import warnings
 from collections.abc import Callable, Sequence
 from itertools import accumulate, pairwise
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import numpy as onp
 
@@ -51,16 +51,31 @@ from aerosandbox.library.aerodynamics.high_lift import (
     _find_maximum_of_lift,
     _reference_Re,
 )
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Array, Vectorizable
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import Airplane
     from aerosandbox.performance import OperatingPoint
 
 
+class _VortexCores(TypedDict, total=False):
+    """The vortex cores of `calculate_induced_velocity_horseshoe()`, see `_SpanwiseLoads._get_vortex_cores()`."""
+
+    vortex_core_radius: float
+    trailing_vortex_core_radius: np.ndarray
+    solid_core_radius: tuple[np.ndarray, ...]
+
+
+class _BoundVortexCores(_VortexCores, total=False):
+    """`_VortexCores`, with a solid core of the bound vortices."""
+
+    bound_solid_core_radius: tuple[np.ndarray, ...]
+
+
 def _dot(a: list[np.ndarray], b: list[np.ndarray]) -> np.ndarray:
     """Compute the dot product of two vectors, given as lists of components that broadcast."""
-    return sum(np.multiply(a_i, b_i) for a_i, b_i in zip(a, b))
+    products = [np.multiply(a_i, b_i) for a_i, b_i in zip(a, b)]
+    return sum(products[1:], start=products[0])
 
 
 def _norm(a: list[np.ndarray]) -> np.ndarray:
@@ -384,6 +399,7 @@ class _SpanwiseLoads:
     # What the analysis has
     airplane: "Airplane"
     op_point: "OperatingPoint"
+    xyz_ref: Array  # The moment reference point, which follows the airplane's if not given
     spanwise_resolution: int
     spanwise_spacing_function: Callable[[float, float, int], np.ndarray]
     vortex_core_radius: float
@@ -636,7 +652,7 @@ class _SpanwiseLoads:
 
     def _get_vortex_cores(
         self, wing_indices: np.ndarray, spans: np.ndarray
-    ) -> dict[str, float | np.ndarray | tuple[np.ndarray, ...]]:
+    ) -> _VortexCores:
         """
         Get the vortex cores for the influence of all vortices on all control points, as arguments of
         `calculate_induced_velocity_horseshoe()`.
@@ -654,7 +670,7 @@ class _SpanwiseLoads:
         # neighbors still cancel. But where two wings are joined, their strong vortices only cancel without it.
         joints = self._get_joints()[wing_indices, :][:, wing_indices]
         lengths = np.reshape(np.linalg.norm(spans, axis=1), (-1, 1))
-        return dict(
+        return _VortexCores(
             vortex_core_radius=self.vortex_core_radius,
             trailing_vortex_core_radius=(
                 self.vortex_core_radius + (1 - joints) * (0.01 * lengths)

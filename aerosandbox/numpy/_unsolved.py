@@ -941,6 +941,8 @@ def _average(a, axis=None, weights=None, *, keepdims=False):
     if weights is None:
         return _mean(a, axis, keepdims=keepdims)
     if np.shape(weights) != np.shape(a):
+        if axis is None:  # As NumPy
+            raise TypeError("Axis must be specified when shapes of a and weights differ.")
         weights = np.reshape(weights, [-1 if i == axis % np.ndim(a) else 1 for i in range(np.ndim(a))])  # fmt: skip
     total = np.sum(weights * np.ones(np.shape(a)), axis=axis, keepdims=keepdims)
     return np.sum(a * weights, axis=axis, keepdims=keepdims) / total

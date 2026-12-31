@@ -1388,16 +1388,13 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             mesh = pv.PolyData(
                 *mesh_utils.convert_mesh_to_polydata_format(points, faces)
             )
-            scalar_bar_args = {}
-            if colorbar_label is not None:
-                scalar_bar_args["title"] = colorbar_label
             plotter.add_mesh(
                 mesh=mesh,
                 scalars=c,
                 show_edges=True,
                 show_scalar_bar=c is not None,
-                scalar_bar_args=scalar_bar_args,
-                cmap=cmap,
+                scalar_bar_args={"title": colorbar_label} if colorbar_label is not None else {},
+                cmap=cmap,  # ty: ignore[invalid-argument-type]  # pyvista takes any name of a colormap of matplotlib, not only those in its Literal
             )
 
             ### Draw the streamlines

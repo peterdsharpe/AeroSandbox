@@ -1,3 +1,4 @@
+import matplotlib.patches
 import matplotlib.pyplot as plt
 import aerosandbox.numpy as np
 from aerosandbox.geometry.polygon import Polygon
@@ -79,7 +80,7 @@ def test_contains_points():
 
 def test_contains_points_along_a_line():
     p = Polygon(coordinates=np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
-    assert list(p.contains_points(x=np.array([-0.5, 0.5]), y=0.5)) == [False, True]
+    assert np.array_equal(p.contains_points(x=np.array([-0.5, 0.5]), y=0.5), [False, True])
 
 
 @pytest.mark.parametrize(
@@ -112,5 +113,6 @@ def test_draw():
     corners = np.array([[0, 0], [3, 0], [0, 2]])
     Polygon(coordinates=corners).draw(color="red")
     (patch,) = plt.gca().patches
+    assert isinstance(patch, matplotlib.patches.Polygon)
     assert np.array(patch.get_xy())[:3] == pytest.approx(corners)
     assert plt.gca().get_aspect() == 1

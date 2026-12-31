@@ -19,6 +19,7 @@ from typing import Any, Literal, NamedTuple, Sequence, TYPE_CHECKING
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Scalar
 from aerosandbox.common import (
     AeroSandboxObject,
     _copy,
@@ -126,8 +127,8 @@ class On(AeroSandboxObject):
 
     def __init__(
         self,
-        span_fraction: float,
-        x_over_c: float = 0.0,
+        span_fraction: Scalar,
+        x_over_c: Scalar = 0.0,
         *,
         side: Literal["chord", "camber", "upper", "lower"] = "chord",
     ):

@@ -1105,7 +1105,7 @@ def test_one_nan_does_not_change_the_other_points(AnalysisClass, name):
             )
         ]
     )
-    state = {"velocity": np.array([100.0, 270.0]), "alpha_deg": np.array([2.0, 2.0])}
+    state: dict[str, Any] = {"velocity": np.array([100.0, 270.0]), "alpha_deg": np.array([2.0, 2.0])}
 
     def get_results():
         aero = AnalysisClass(airplane, asb.OperatingPoint(**state)).run()
@@ -1152,7 +1152,7 @@ def test_exact_stability_derivatives(library, request):
     differences of `run()`, within the error of these.
     """
     airplane = make_whole_airplane()
-    state = dict(velocity=20.0, alpha_deg=4.0, beta_deg=3.0, p=0.1, q=0.2, r=-0.1)
+    state: dict[str, Any] = dict(velocity=20.0, alpha_deg=4.0, beta_deg=3.0, p=0.1, q=0.2, r=-0.1)
     radians = dict(alpha_deg=np.degrees(1), beta_deg=np.degrees(1))
     radians |= dict(p=40 / airplane.b_ref, q=40 / airplane.c_ref, r=40 / airplane.b_ref)
 
@@ -3411,7 +3411,8 @@ def test_airfoil_with_its_own_method(monkeypatch):
     original = asb.Airfoil.get_aero_from_neuralfoil
 
     def get_tripped(self, *args, **kwargs):
-        return original(self, *args, **{**kwargs, "xtr_upper": 0.05, "xtr_lower": 0.05})
+        options: dict[str, Any] = {**kwargs, "xtr_upper": 0.05, "xtr_lower": 0.05}
+        return original(self, *args, **options)
 
     def make_airplane(airfoil_class):
         airfoils = [airfoil_class("naca2412"), airfoil_class("naca0010")]

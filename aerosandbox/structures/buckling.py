@@ -1,16 +1,17 @@
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Vectorizable
 from typing import Literal
 
 
 def column_buckling_critical_load(
-    elastic_modulus: float,
-    moment_of_inertia: float,
-    length: float,
+    elastic_modulus: Vectorizable,
+    moment_of_inertia: Vectorizable,
+    length: Vectorizable,
     boundary_condition_type: Literal[
         "pin-pin", "pin-clamp", "clamp-pin", "clamp-clamp", "clamp-free", "free-clamp"
     ] = "pin-pin",
     use_recommended_design_values: bool = True,
-) -> float:
+) -> Vectorizable:
     """
     Compute the critical load for a column or tube in compression to buckle via primary buckling.
 
@@ -18,11 +19,11 @@ def column_buckling_critical_load(
 
     Parameters
     ----------
-    elastic_modulus : float
+    elastic_modulus : Vectorizable
         The elastic modulus of the material [Pa].
-    moment_of_inertia : float
+    moment_of_inertia : Vectorizable
         The moment of inertia of the cross-section [m^4].
-    length : float
+    length : Vectorizable
         The length of the column [m].
     boundary_condition_type : {"pin-pin", "pin-clamp", "clamp-pin", "clamp-clamp", "clamp-free", "free-clamp"}
         The boundary condition type. Options are:
@@ -43,7 +44,7 @@ def column_buckling_critical_load(
 
     Returns
     -------
-    float
+    Vectorizable
         The critical compressive load [N] for the column or tube to buckle via primary buckling.
     """
     if boundary_condition_type == "pin-pin":
@@ -69,11 +70,11 @@ def column_buckling_critical_load(
 
 
 def thin_walled_tube_crippling_buckling_critical_load(
-    elastic_modulus: float,
-    wall_thickness: float,
-    radius: float,
+    elastic_modulus: Vectorizable,
+    wall_thickness: Vectorizable,
+    radius: Vectorizable,
     use_recommended_design_values: bool = True,
-) -> float:
+) -> Vectorizable:
     """
     Compute the critical load for a thin-walled tube in compression to fail in the crippling mode.
 
@@ -102,11 +103,11 @@ def thin_walled_tube_crippling_buckling_critical_load(
 
     Parameters
     ----------
-    elastic_modulus : float
+    elastic_modulus : Vectorizable
         The elastic modulus of the material [Pa].
-    wall_thickness : float
+    wall_thickness : Vectorizable
         The wall thickness of the tube [m].
-    radius : float
+    radius : Vectorizable
         The radius of the tube [m].
     use_recommended_design_values : bool
         Whether to use the recommended design value of crippling_constant (True) or to use the
@@ -114,7 +115,7 @@ def thin_walled_tube_crippling_buckling_critical_load(
 
     Returns
     -------
-    float
+    Vectorizable
         The critical compressive load [N] for the tube to buckle in the crippling mode.
 
     Notes
@@ -152,15 +153,15 @@ def thin_walled_tube_crippling_buckling_critical_load(
 
 
 def plate_buckling_critical_load(
-    length: float,
-    width: float,
-    wall_thickness: float,
-    elastic_modulus: float,
-    poissons_ratio: float = 0.33,
+    length: Vectorizable,
+    width: Vectorizable,
+    wall_thickness: Vectorizable,
+    elastic_modulus: Vectorizable,
+    poissons_ratio: Vectorizable = 0.33,
     side_boundary_condition_type: Literal[
         "clamp-clamp", "pin-pin", "pin-free", "free-pin", "free-free"
     ] = "clamp-clamp",
-) -> float:
+) -> Vectorizable:
     """
     Compute the critical compressive load for a plate to buckle via plate buckling.
 
@@ -190,15 +191,15 @@ def plate_buckling_critical_load(
 
     Parameters
     ----------
-    length : float
+    length : Vectorizable
         The length of the plate [m]. Only used if both sides are free; see note above.
-    width : float
+    width : Vectorizable
         The width of the plate [m].
-    wall_thickness : float
+    wall_thickness : Vectorizable
         The wall thickness of the plate [m].
-    elastic_modulus : float
+    elastic_modulus : Vectorizable
         The elastic modulus of the material [Pa].
-    poissons_ratio : float
+    poissons_ratio : Vectorizable
         The Poisson's ratio of the material [dimensionless].
     side_boundary_condition_type : {"clamp-clamp", "pin-pin", "pin-free", "free-pin", "free-free"}
         The boundary condition type at the sides of the plate. Options are:
@@ -210,7 +211,7 @@ def plate_buckling_critical_load(
 
     Returns
     -------
-    float
+    Vectorizable
         The critical compressive load [N] for the plate to buckle via plate buckling.
     """
 

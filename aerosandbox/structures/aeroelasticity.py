@@ -638,7 +638,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             )
         )
         n = beam.n
-        normal_velocities = np.zeros((len(AIC), n))
+        normal_velocities = np.zeros((len(vlm.collocation_points), n))  # A row for each panel, as in AIC
         for (wing, _), (start, stop) in vlm._strips.items():
             if wing == self.wing:
                 normal_velocities[

@@ -393,7 +393,7 @@ def test_files(tmp_path):
     surface = make_airplane().closed_surface(triangles=3000)
     for extension in ("stl", "obj", "ply", "glb", "vtp"):
         surface.export(tmp_path / f"airplane.{extension}")
-    mesh = trimesh.load(tmp_path / "airplane.stl")
+    mesh = trimesh.load_mesh(tmp_path / "airplane.stl")
     assert mesh.is_watertight and len(mesh.faces) == len(surface.faces)
     assert mesh.volume == pytest.approx(surface.volume(), rel=1e-5)
     mesh = pyvista.read(tmp_path / "airplane.vtp")

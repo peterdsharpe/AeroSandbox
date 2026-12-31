@@ -1,5 +1,7 @@
 """Tests what `VortexLatticeMethod`, `LiftingLine` and `NonlinearLiftingLine` have in common."""
 
+from typing import Any
+
 import pytest
 
 import aerosandbox as asb
@@ -27,9 +29,10 @@ def analyze(AnalysisClass, airplane, spanwise_resolution=2, **kwargs):
         options["chordwise_resolution"] = 3
     if AnalysisClass is asb.LiftingLine:
         options["model_size"] = "medium"  # As in `NonlinearLiftingLine`
+    point: dict[str, Any] = {"velocity": 20, **kwargs}
     return AnalysisClass(
         airplane=airplane,
-        op_point=asb.OperatingPoint(**{"velocity": 20, **kwargs}),
+        op_point=asb.OperatingPoint(**point),
         spanwise_resolution=spanwise_resolution,
         **options,
     )

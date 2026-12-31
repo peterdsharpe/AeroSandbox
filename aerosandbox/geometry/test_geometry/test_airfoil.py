@@ -954,7 +954,7 @@ def test_draw(backend, AirfoilClass):
     else:
         outline, camber_line = [np.stack([t.x, t.y], axis=1) for t in figure.data]
     assert outline == pytest.approx(airfoil.coordinates)
-    assert np.max(camber_line[:, 1]) == pytest.approx(airfoil.max_camber(), rel=1e-3)
+    assert np.max(np.asarray(camber_line)[:, 1]) == pytest.approx(airfoil.max_camber(), rel=1e-3)
 
 
 def test_set_TE_thickness_to_a_variable():

@@ -1,12 +1,12 @@
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
-from aerosandbox.numpy.typing import Array
+from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
 
 
-def sears_haack_drag(radius_max: float, length: float) -> float:
+def sears_haack_drag(radius_max: Vectorizable, length: Vectorizable) -> Vectorizable:
     """
     Compute the idealized drag area (denoted CDA, or equivalently, D/q) of a Sears-Haack body.
 
@@ -22,14 +22,14 @@ def sears_haack_drag(radius_max: float, length: float) -> float:
 
     Parameters
     ----------
-    radius_max : float
+    radius_max : Vectorizable
         The maximum radius of the Sears-Haack body [m].
-    length : float
+    length : Vectorizable
         The length of the Sears-Haack body [m].
 
     Returns
     -------
-    float
+    Vectorizable
         The drag area (CDA, or D/q) of the body [m^2]. To get the drag force, multiply by the
         dynamic pressure.
     """
@@ -37,7 +37,7 @@ def sears_haack_drag(radius_max: float, length: float) -> float:
     return CDA
 
 
-def sears_haack_drag_from_volume(volume: float, length: float) -> float:
+def sears_haack_drag_from_volume(volume: Vectorizable, length: Vectorizable) -> Vectorizable:
     """
     Compute the idealized drag area of a Sears-Haack body, given its volume.
 
@@ -49,14 +49,14 @@ def sears_haack_drag_from_volume(volume: float, length: float) -> float:
 
     Parameters
     ----------
-    volume : float
+    volume : Vectorizable
         The volume of the Sears-Haack body.
-    length : float
+    length : Vectorizable
         The length of the Sears-Haack body.
 
     Returns
     -------
-    float
+    Vectorizable
         The drag area (CDA, or D/q) of the body.
     """
     CDA = 128 * volume**2 / (np.pi * length**4)

@@ -128,7 +128,8 @@ class Airfoil(Polygon):
 
     _results = ("xfoil_data",)  # The raw data of `generate_polars()`; its functions are the model's
 
-    coordinates: Array | None
+    # Not `Array | None`, so that code that reads the coordinates of a known airfoil needs no check of None
+    coordinates: Array
     """The Nx2 array of [x, y] coordinates, or None if none were given and the name is not a known airfoil."""
 
     def __init__(

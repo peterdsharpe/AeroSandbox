@@ -1,7 +1,7 @@
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import ExplicitAnalysis, _Results, refuse_derivatives
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import ConcreteVectorizable, ConcreteArray
+from aerosandbox.numpy.typing import ConcreteArrayLike, ConcreteArray
 import subprocess
 from pathlib import Path
 from aerosandbox.geometry import Airfoil
@@ -608,7 +608,7 @@ class XFoil(ExplicitAnalysis):
     @renamed_arguments
     def alpha(
         self,
-        alpha_deg: ConcreteVectorizable,
+        alpha_deg: ConcreteArrayLike,
         *,
         start_at: float | None = 0,
     ) -> dict[str, ConcreteArray]:
@@ -617,7 +617,7 @@ class XFoil(ExplicitAnalysis):
 
         Parameters
         ----------
-        alpha_deg : ConcreteVectorizable
+        alpha_deg : ConcreteArrayLike
             The angle of attack [degrees]. Can be either a float or an iterable of floats,
             such as an array.
         start_at : float | None
@@ -696,7 +696,7 @@ class XFoil(ExplicitAnalysis):
 
     def cl(
         self,
-        cl: ConcreteVectorizable,
+        cl: ConcreteArrayLike,
         start_at: float | None = 0,
     ) -> dict[str, ConcreteArray]:
         """
@@ -704,7 +704,7 @@ class XFoil(ExplicitAnalysis):
 
         Parameters
         ----------
-        cl : ConcreteVectorizable
+        cl : ConcreteArrayLike
             The lift coefficient [-]. Can be either a float or an iterable of floats, such as
             an array.
         start_at : float | None

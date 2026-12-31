@@ -282,8 +282,8 @@ def _exponents(orders: tuple, N1, N2) -> tuple:
 def _powers(x: tuple, orders: tuple, N1: float, N2: float) -> tuple:
     """`_exponents()`, and the matrix of x^a * (1 - x)^b at these x/c."""
     a, b = _exponents(orders, N1, N2)
-    x = np.reshape(np.array(x), (-1, 1))
-    return a, b, x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
+    column = np.reshape(np.array(x), (-1, 1))
+    return a, b, column ** np.reshape(a, (1, -1)) * (1 - column) ** np.reshape(b, (1, -1))
 
 
 def _relative_derivatives(x: Vectorizable, a: Vectorizable, b: Vectorizable) -> tuple:

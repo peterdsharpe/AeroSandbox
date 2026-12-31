@@ -4,7 +4,7 @@ from typing import Any
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject, map_tensors
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance.operating_point import OperatingPoint
 
 _g = 9.81  # m/s^2
@@ -98,11 +98,11 @@ class Mission(AeroSandboxObject):
 
     def __init__(
         self,
-        drag: Callable[[OperatingPoint, np.ndarray], np.ndarray],
-        fuel_flow: Callable[[OperatingPoint, np.ndarray], np.ndarray] | None = None,
-        electric_power: Callable[[OperatingPoint, np.ndarray], np.ndarray]
+        drag: Callable[[OperatingPoint, Array], Vectorizable],
+        fuel_flow: Callable[[OperatingPoint, Array], Vectorizable] | None = None,
+        electric_power: Callable[[OperatingPoint, Array], Vectorizable]
         | None = None,
-        thrust_available: Callable[[OperatingPoint], np.ndarray] | None = None,
+        thrust_available: Callable[[OperatingPoint], Vectorizable] | None = None,
         altitude: float = 0.0,
     ):
         """
