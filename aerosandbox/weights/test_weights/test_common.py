@@ -358,8 +358,8 @@ def test_load_in_new_session(tmp_path):
         length=1,
         diameter_function=0.1,
         wall_thickness_function=0.01,
-        bending_distributed_force_function=1.0,
-        points_per_point_load=5,
+        force_per_length=1.0,
+        n_points=5,
     )
     spar.save(tmp_path / "spar.asb", verbose=False)
     code = (
@@ -715,9 +715,9 @@ _EXAMPLES = {
         length=1,
         diameter_function=0.1,
         wall_thickness_function=0.01,
-        bending_distributed_force_function=1.0,
-        bending_point_forces={0.5: 1.0},
-        points_per_point_load=5,
+        force_per_length=1.0,
+        point_forces={0.5: 1.0},
+        n_points=5,
     ),
     "UniformFluid": lambda: asb.UniformFluid(
         density=1026, dynamic_viscosity=1.22e-3, speed_of_sound=1507, pressure=111390

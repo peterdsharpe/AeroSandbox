@@ -55,8 +55,8 @@ def bend_spar(p):
         length=p[0] * 10,
         diameter_function=0.1,
         wall_thickness_function=lambda y: 1e-3 * p[1] * (1.2 - y / 10 / p[0]),
-        bending_distributed_force_function=30 * p[2],
-        points_per_point_load=10,
+        force_per_length=30 * p[2],
+        n_points=10,
     ).u[-1]
 
 
@@ -310,7 +310,7 @@ def test_analysis_joins_the_problem_of_its_inputs():
         length=length,
         diameter_function=0.1,
         wall_thickness_function=1e-3,
-        bending_distributed_force_function=30,
+        force_per_length=30,
     )
     opti.subject_to(spar.u[-1] == 0.1)
     sol = opti.solve(verbose=False)
@@ -323,5 +323,5 @@ def bend_spar_of_length(length):
         length=length,
         diameter_function=0.1,
         wall_thickness_function=1e-3,
-        bending_distributed_force_function=30,
+        force_per_length=30,
     ).u[-1]

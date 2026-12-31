@@ -44,3 +44,22 @@ def module_getattr(
         return getattr(importlib.import_module(new_module), new_name)
 
     return __getattr__
+
+
+def renamed_argument(owner: str, old: str, new: str, old_value: Any, new_value: Any, default: Any) -> Any:
+    """
+    Return the value of an argument given by its new name `new`, or, with a `DeprecationWarning` that names the new one, by
+    its old name `old` (if `old_value` is not None). Giving both is a `TypeError`.
+    """
+    if old_value is None:
+        return new_value
+    if not (new_value is default or type(new_value) in (int, float) and new_value == default):
+        raise TypeError(f"{owner}: give `{new}` alone: `{old}` is its old name.")
+    from aerosandbox.common import _user_stacklevel
+
+    warnings.warn(
+        f"{owner}: `{old}` is now `{new}`. The old name works until version 6.",
+        DeprecationWarning,
+        stacklevel=_user_stacklevel(),
+    )
+    return old_value

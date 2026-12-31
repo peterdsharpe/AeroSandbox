@@ -140,8 +140,8 @@ def test_agrees_with_tube_spar_bending_structure():
         length=L,
         diameter_function=lambda y: 0.1 - 0.01 * y,
         wall_thickness_function=1e-3,
-        bending_distributed_force_function=lambda y: 100 * (1 - y / L),
-        points_per_point_load=60,
+        force_per_length=lambda y: 100 * (1 - y / L),
+        n_points=60,
     )
     new = CantileverBeam(
         y=old.y,
