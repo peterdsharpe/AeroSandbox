@@ -1049,10 +1049,9 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
         return _to_numpy(x).reshape(shape)[()]
     for operation, compare in COMPARISONS.items():  # A constraint stays one
         if x.is_op(operation):
-            return compare(adopt(x.dep(0)), adopt(x.dep(1)))
+            sides = [x.dep(0), x.dep(1)]  # A number, such as the 1 of `f(x) == 1` for a `casadi.Function` f, becomes one
+            return compare(*[adopt(side if cas.symvar(side) else cas.evalf(side)) for side in sides])
     symbols = cas.symvar(x)
-    if not symbols:  # Such as the 1 of `f(x) == 1`, for a `casadi.Function` f
-        return adopt(cas.evalf(cas.densify(x)))
     inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
     if all(node is None for node in inputs):  # Only symbols that the user made
         return from_casadi(x, np.full(shape, np.nan), name="expression of CasADi")
