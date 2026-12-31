@@ -10,7 +10,7 @@ This page also comes with AeroSandbox 5, as the file `MIGRATING_TO_V5.md` in its
 
 ## The steps, for you or a coding agent
 
-1. **See which version you have:** `python -c "import aerosandbox; print(aerosandbox.__version__)"`. A script for version 4 needs these steps with version 5 and later.
+1. **See which version you have:** `python -c "import aerosandbox; print(aerosandbox.__version__)"`. A script for version 4 needs these steps with version 5 and later. The version that the script was written for may be in its `requirements.txt` or `pyproject.toml`: for version 3 or older, read [this section](#a-script-for-version-3-or-older) first.
 2. **Run the script with version 5, and fix what each error names.** Most errors say what to write; [the list](#errors-and-what-to-write) has the most common ones, also those that NumPy raises, which can't name this guide. Run it again after each fix, until it runs to the end. To see most of them at once, run the script with version 4.6 first (`"aerosandbox[full]==4.6.2"`): it runs there as before, and warns at each line where version 5 stops or computes something else, as far as it can tell.
 3. **Then look for the changes without an error.** A script that runs can still compute something else: [these changes](#changes-without-an-error) give no error. Search the script for each of them, such as `[0]` of a result for several flight conditions, `x @ x.T` of a vector, `A * x` of a matrix and a vector, `parameter_mapping=`, `copy()`, or a change to the airplane after the analysis was made.
 4. **Compare the results of both versions** with [`compare.py`](#compare-both-versions): the size of each optimization, its objective, and what the script prints.
@@ -37,7 +37,8 @@ def solve_and_print(opti, *args, **kwargs):
     try:
         return solve(opti, *args, **kwargs)
     finally:  # Also if the solver fails
-        with contextlib.suppress(Exception), warnings.catch_warnings(action="ignore"):
+        with contextlib.suppress(Exception), warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             f = opti.stats()["iterations"]["obj"]
             print(f">>> objective: {f[0]:.6g} at the start, {f[-1]:.6g} at the end")
 
@@ -318,6 +319,23 @@ To update a script, run it and change the name in each error, or replace the nam
 | `panel_azimuth_angle`, `panel_tilt_angle` | `panel_azimuth_angle_deg`, `panel_tilt_angle_deg` | `solar_flux()` |
 | `solar_elevation_angle()`, `solar_azimuth_angle()`, `declination_angle()` | `solar_elevation_angle_deg()`, `solar_azimuth_angle_deg()`, `declination_angle_deg()` | `library.power_solar`; also the argument `solar_elevation_angle` of `airmass()` |
 | `alpha_0`, `alpha_1`, ... | `alpha_deg_0`, `alpha_deg_1`, ... | the table of `find_airfoils()` |
+
+## A script for version 3 or older
+
+Compare it with the version that it was written for, not with version 4: some models changed between 3 and 4, without an error. For example, for version 3.2, which needs an old Python, CasADi and NumPy (and perhaps old versions of other packages that your script uses):
+
+```bash
+uv run --no-project --python 3.9 --with "aerosandbox==3.2.*" --with "casadi<3.6" --with "numpy<2" compare.py my_script.py
+```
+
+Then follow the steps above. These changes are older than version 5, and gave no error, or one that does not say everything:
+
+- **`mass_motor_electric()`** takes another model by default, `method="hobbyking"`, which ignores `kv_rpm_volt` and `voltage`. For the model of version 3, write `method="astroflight"`.
+- **`oswalds_efficiency()`** also counts the drag of the airfoils that grows with lift: 0.80 instead of 0.96 for a long wing of one project. If your script adds that drag itself, write `method="kroo", CD0=0`, which gives the number of version 3.
+- **`solar_flux()`**, in the place of `solar_flux_on_horizontal()`, is at sea level unless you give the `altitude`: 20% less energy in a day than at 19 km.
+- **The airfoils of `aerosandbox.library.airfoils`**, such as `naca0008`, had lift and drag as functions, `airfoil.CL_function(alpha, Re, mach, deflection)`. `asb.Airfoil("naca0008")` has only the shape: use `airfoil.get_aero_from_neuralfoil(alpha_deg=..., Re=..., mach=...)`, or, to keep the old numbers, copy the functions from the old version into your script.
+
+Several fits of `aerosandbox.library` were also made again, such as the masses of wires and motor controllers. If you need to know which function moves a result, print what each one gives at the initial guess, with both versions.
 
 ## What you can delete
 
