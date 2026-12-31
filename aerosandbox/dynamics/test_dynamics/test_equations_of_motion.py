@@ -394,6 +394,9 @@ def test_quaternion_from_euler_angles_and_rotation_matrices():
     for shape in [(3, 3, 2, 2), (3,), (3, 3, 50)]:  # Only (3, 3) or (N, 3, 3), not the points last
         with pytest.raises(ValueError, match="shape"):
             asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(onp.ones(shape))
+    # Three points in the layout of 4.6, with the points last, have the right shape, but are no rotations
+    with pytest.raises(ValueError, match="not a rotation"):
+        asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(onp.moveaxis(matrices[:3], 0, -1))
 
     # Half turns about each axis, where q0 = 0
     for i in range(3):

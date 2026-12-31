@@ -131,6 +131,24 @@ def test_tensors_pickle_as_plain_tensors(tmp_path):
     op_point = pickle.loads(pickle.dumps(asb.OperatingPoint(velocity=torch.tensor([10.0, 20.0]))))
     assert type(op_point.velocity) is type(x)  # With NumPy's rules for indexing, as before
     assert type(copy.copy(x)) is type(x) and torch.equal(copy.copy(x), x)
+    leaf = np.sin(torch.tensor([1.0, 2.0])).requires_grad_()
+    for copied in (copy.copy(leaf), copy.deepcopy(leaf)):  # A new leaf, as PyTorch copies one
+        assert type(copied) is type(x) and copied.is_leaf and copied.requires_grad
+    assert type(pickle.loads(pickle.dumps(torch.nn.Parameter(x)))) is torch.nn.Parameter
+
+
+def test_what_pytorch_computes_from_results_keeps_their_class():
+    """
+    Also PyTorch's own functions and modules: their results index as NumPy does, as the guide "Gradients with PyTorch and
+    JAX" says, and `as_subclass(torch.Tensor)` gives a plain tensor for code that relies on PyTorch's rules.
+    """
+    torch = pytest.importorskip("torch")
+    x, plain = np.sin(torch.ones(2, 3, 4)), torch.ones(2, 3, 4)
+    network = torch.nn.Linear(4, 2)
+    results = [x * plain, plain * x, x.sum(-1), x.to(torch.float64), np.stack([x, plain]), torch.stack([x, plain])]
+    assert all(type(y) is type(x) for y in [*results, torch.sin(x), network(x)])
+    assert tuple(network(x)[0, :, [0, 1]].shape) == (2, 3)  # As in NumPy
+    assert tuple(network(x.as_subclass(torch.Tensor))[0, :, [0, 1]].shape) == (3, 2)  # As in PyTorch
 
 
 def test_library_of_numbers_with_derivatives(monkeypatch):

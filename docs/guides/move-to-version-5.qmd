@@ -233,7 +233,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `joins arrays, but got a single number` | `np.concatenate()` joins only lists and vectors, as in NumPy. | `np.concatenate([[start], x])` |
 | `np.diff(): give prepend, append and period by name` | Version 4 took `period` as the fourth argument, where NumPy takes `prepend`. | `np.diff(x, period=360)` |
 | `np.trapz(): the second argument is x` or `np.quad(): the fourth argument is args` | Version 4 took `modify_endpoints` and `full_output` there, where NumPy and SciPy take `x` and `args`. | `np.trapz(y, modify_endpoints=True)`, `np.quad(f, a, b, full_output=True)` |
-| `np.solve_ivp(): t_variable, y_variables of AeroSandbox 4 ... are gone`, or `np.quad()` with `variable_of_integration` | Expressions of CasADi are gone. | A function: `np.solve_ivp(lambda t, y: ..., t_span, y0)` |
+| `np.solve_ivp() takes a function fun(t, y)`, or `np.quad()` with `variable_of_integration` | Expressions of CasADi, with `t_variable` and `y_variables` or `variable_of_integration`, are gone. | A function: `np.solve_ivp(lambda t, y: ..., t_span, y0)` |
 | `keyword argument`, from a function in `np` | All arguments have NumPy's names now. | [The table below](#sec-v5-names), or no name: `np.sum(x)` |
 | `NumPy cannot put <unsolved ...> into one of its arrays` | `np` is plain NumPy. | `import aerosandbox.numpy as np` |
 | `This needs a number, but <unsolved ...> is known only after` | An `if`, `max()`, or `float()` needs the value of a variable. A check such as `if np.any(x < 0):` was skipped in version 4. | [`np.where()` and others](aerosandbox-numpy.qmd#sec-faq-no-if). For the check: `if np.is_number(x) and np.any(x < 0):` |

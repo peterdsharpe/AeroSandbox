@@ -207,6 +207,14 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
                     else ""
                 )
             )
+        # To half of the digits of its numbers: a measured matrix is orthogonal only to its precision
+        dtype = onp.asarray(rotation_matrix).dtype
+        tol = float(onp.finfo(dtype if dtype.kind == "f" else float).eps) ** 0.5
+        if not all(np.is_valid_rotation_matrix(r, tol) for r in rot.reshape(-1, 3, 3)):
+            raise ValueError(
+                "`rotation_matrix` is not a rotation: orthogonal, with a determinant of 1. For N points of a trajectory, "
+                "its shape is (N, 3, 3), with the points first."
+            )
         rot = onp.moveaxis(rot, (-2, -1), (0, 1))  # The entries first, as the formulas below take them
         # 4 q q^T, from the diagonal and the sums and differences of the other entries
         trace = rot[0, 0] + rot[1, 1] + rot[2, 2]

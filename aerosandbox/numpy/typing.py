@@ -47,7 +47,7 @@ time, they leave out PyTorch and JAX, which AeroSandbox does not import, so
 module nor the stub of `aerosandbox.numpy` imports PyTorch or JAX.
 """
 
-from typing import TYPE_CHECKING, Any, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Protocol, Sequence, TypeAlias
 import numpy as _onp
 
 # Public here, for annotations
@@ -251,12 +251,13 @@ To type checkers, this is `Any`: its library is whatever the user passed in (a f
 a NumPy array, a tensor, a JAX array, or a variable of `Opti`).
 """
 
-# Only for type checkers: see "Hybrid Types Are `Any` to Type Checkers" above
+# Only for type checkers: see "Hybrid Types Are `Any` to Type Checkers" above. Declared as aliases, so that pyright
+# takes them in annotations, too
 if TYPE_CHECKING:
-    Scalar = Any
-    Vector = Any
-    Array = Any
-    Vectorizable = Any
-    ArrayLike = Any
-    VectorLike = Any
-    PointLike = Any
+    Scalar: TypeAlias = Any
+    Vector: TypeAlias = Any
+    Array: TypeAlias = Any
+    Vectorizable: TypeAlias = Any
+    ArrayLike: TypeAlias = Any
+    VectorLike: TypeAlias = Any
+    PointLike: TypeAlias = Any

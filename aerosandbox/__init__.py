@@ -1,6 +1,9 @@
 """AeroSandbox: a Python package for design optimization of engineered systems such as aircraft."""
 
 from pathlib import Path
+
+# Named here for type checkers, which would else take `asb.numpy` from `__getattr__()` below (loaded anyway, by all else)
+from aerosandbox import numpy as numpy
 from aerosandbox.common import (
     AeroSandboxFutureWarning,
     AeroSandboxObject,
