@@ -1447,8 +1447,8 @@ def test_smf_solver(monkeypatch):
         first, again = opti.solve(verbose=False), other.solve(verbose=False)
         mumps = opti.solve(verbose=False, options={"ipopt.linear_solver": "mumps"})
         assert first.stats()["linear_solver"] == again.stats()["linear_solver"] == "smf"
-        assert first.iterations == again.iterations
-        assert onp.array_equal(first(x), again(y))
+        assert first.iterations == again.iterations  # The same path. The last digits can differ on Macs with Intel processors
+        assert first(x) == pytest.approx(again(y), abs=1e-12)
         optimum = mumps(x)
         assert first(x) == pytest.approx(optimum, abs=1e-6)
     n_smf = first.iterations
