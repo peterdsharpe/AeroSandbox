@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, TypedDict
 
 import pytest
 
@@ -11,6 +11,13 @@ from aerosandbox.geometry.airfoil.airfoil_families import (
 )
 
 
+class KulfanParameters(TypedDict):
+    upper_weights: np.ndarray
+    lower_weights: np.ndarray
+    leading_edge_weight: float
+    TE_thickness: float
+
+
 def test_NACA_airfoil_from_a_name_or_numbers():
     by_name = get_NACA_coordinates("naca4408", n_points_per_side=50)
     by_numbers = get_NACA_coordinates(
@@ -19,9 +26,12 @@ def test_NACA_airfoil_from_a_name_or_numbers():
     assert by_name.shape == (99, 2)
     assert by_name == pytest.approx(by_numbers)
 
-    for kwargs in [dict(name="naca4408", thickness=0.1), dict(max_camber=0.1)]:
+    for make in [
+        lambda: get_NACA_coordinates(name="naca4408", thickness=0.1),
+        lambda: get_NACA_coordinates(max_camber=0.1),
+    ]:
         with pytest.raises(ValueError, match="specify"):
-            get_NACA_coordinates(**kwargs)
+            make()
 
 
 def test_deprecated_continuous_LE_radius():
@@ -119,7 +129,7 @@ def test_leading_edge_at_a_point(n_points_per_side):
     Coordinates made of Kulfan parameters give these back, also if the nose is much rounder above than below. A parabola
     through the points around the nose has the same curvature on both sides, so it misses this leading edge.
     """
-    parameters = dict(
+    parameters = KulfanParameters(
         upper_weights=np.linspace(0.3, 0.2, 8),
         lower_weights=np.linspace(-0.1, 0.05, 8),
         leading_edge_weight=0.1,
@@ -135,6 +145,7 @@ def test_outline_with_a_gap():
     """Without the last 5% of the lower side, lift was 19% off, without a warning."""
     airfoil = Airfoil("naca2412")
     coordinates = airfoil.coordinates
+    assert coordinates is not None
     is_missing = (coordinates[:, 0] > 0.95) & (np.arange(len(coordinates)) > 200)
     with pytest.raises(ValueError, match="far apart along the chord"):
         Airfoil(coordinates=coordinates[~is_missing]).to_kulfan_airfoil()
@@ -163,7 +174,7 @@ def test_both_fitting_methods_find_the_same_parameters(use_leading_edge_modifica
     """
     Kulfan parameters come back from coordinates made of them. (The "opti" method crashed with a NameError.)
     """
-    parameters = dict(
+    parameters = KulfanParameters(
         lower_weights=np.array([-0.18, -0.1, -0.12, -0.05]),
         upper_weights=np.array([0.2, 0.25, 0.2, 0.3]),
         leading_edge_weight=0.1 * use_leading_edge_modification,

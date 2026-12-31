@@ -7,6 +7,8 @@ semispan of a wing), AVL's thickness correction turned off (`cl_alpha_factor=1`)
 component (`component=1`). The analyses here have far fewer strips.
 """
 
+from typing import Literal
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import casadi as cas
@@ -35,7 +37,7 @@ def make_wing(*xsecs, symmetric=True, airfoil=airfoil) -> asb.Wing:
     )
 
 
-def make_airplane(name: str) -> asb.Airplane:
+def make_airplane(name: Literal["conventional", "flying wing", "T-tail"]) -> asb.Airplane:
     """Make one of three airplanes. Their moment references are not at the origin."""
     if name == "conventional":
         wings = [
