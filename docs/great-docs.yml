@@ -106,10 +106,15 @@ reference:
   desc: >-
     All public classes and functions of AeroSandbox, by task. Units are SI. Angles are in degrees, except where
     the text says otherwise, such as in the `Dynamics` classes. Names without a dot are in `asb`
-    (`import aerosandbox as asb`). The others are in the module that their page names.
+    (`import aerosandbox as asb`). The others are in the module that their page names. What is here stays as it is
+    until version 6, except for the parts that are marked experimental, and for the support of JAX: see
+    [what an update can change](../guides/faq.html#sec-api-reference-versioning).
   sections:
     - title: Optimization
-      desc: Declare variables, constraints and an objective, solve, and read the solution.
+      desc: >-
+        Declare variables, constraints and an objective, solve, and read the solution. Experimental, and may change in
+        any 5.x release: `Opti.require()`, `Opti.named()`, `Opti.explain()`, `Opti.variable(axes=...)`,
+        `OptiSol.requirements()`, `OptiSol.explain()`, `OptiSol.save()`, and `load_records()`.
       contents:
         - Opti
         - OptiSol
@@ -118,7 +123,9 @@ reference:
         - load_records
 
     - title: Geometry
-      desc: Describe an airplane by its parts, draw it, and measure it.
+      desc: >-
+        Describe an airplane by its parts, draw it, and measure it. Experimental, and may change in any 5.x release:
+        `Extrusion`, `Sweep`, `BRep`, `FormedSheet`, `ClosedSurface`, and `Airplane.closed_surface()`.
       contents:
         - Airplane
         - Wing
@@ -294,7 +301,9 @@ reference:
           contents: [aerodynamics.aero_2D.airfoil_polar_functions.airfoil_coefficients_post_stall]
 
     - title: Propulsion and power
-      desc: Propellers, engines, motors, batteries and solar panels.
+      desc: >-
+        Propellers, engines, motors, batteries and solar panels. Experimental, and may change in any 5.x release:
+        `RotorNoise` and `PropellerSlipstream`.
       contents:
         - {name: Propeller, include_inherited: true}
         - PropellerXSec
@@ -593,12 +602,15 @@ reference:
         Each object has a method `save()`, and `load` reads the file. To exchange airplanes with other programs, use
         the methods of `Airplane`: `from_AVL()`, `from_XFLR5()`, `export_AVL()`, `export_XFLR5_xml()`,
         `export_cadquery_geometry()` (STEP files) and `export_OpenVSP_vspscript()`.
+        Experimental, and may change in any 5.x release: `Airplane.from_OpenVSP()`, `Airplane.export_OpenVSP()`, and
+        `Airplane.export_OpenVSP_vspscript()`.
       contents:
         - load
         - AeroSandboxObject
 
     - title: Manufacturing
       desc: >-
+        Experimental: their names, arguments and results may change in any 5.x release.
         Drawings of an airplane, in mm: sheets with a title block, views at drafting scales, a multi-page PDF, the
         dimensioned three-view in third-angle projection, and the sheets of a structure (wing plan, parts at 1:1,
         sections, spar schedule, bill of materials, masses, notes, building board); hot-wire foam cutting (kerfed templates, a synchronized
@@ -663,7 +675,8 @@ reference:
     - title: aerosandbox.numpy
       desc: >-
         Use `import aerosandbox.numpy as np` instead of `import numpy as np`. You get all of NumPy, and the functions
-        below. All take numbers and arrays, the variables of an optimization, and the arrays of PyTorch and JAX.
+        below. All take numbers and arrays, the variables of an optimization, the tensors of PyTorch, and the arrays of
+        JAX, whose support is experimental.
     - subtitle: What NumPy does not have
       desc: Functions that you often need for airplanes and optimizations. Some are like those of SciPy.
       package: aerosandbox.numpy
@@ -825,7 +838,10 @@ reference:
         - run_tests
 
     - title: Write your own analysis
-      desc: The base classes of all analyses. Yours then gets options, saving and use inside an optimization.
+      desc: >-
+        The base classes of all analyses. Yours then gets options, saving and use inside an optimization. The analyses
+        built on them are stable. Subclassing them to write your own is experimental in 5.x: what a subclass can rely
+        on may change.
       contents:
         - ExplicitAnalysis
         - ImplicitAnalysis

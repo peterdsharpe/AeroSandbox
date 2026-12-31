@@ -8,6 +8,8 @@ the climb. The inputs are for a Cessna 172S. The check is Breguet's range equati
 the same drag and engine. Not covered: wind, taxi and takeoff.
 """
 
+from typing import TypedDict, Unpack
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.library.power_gas import piston_engine_performance
@@ -71,6 +73,13 @@ def electric_power(op_point, thrust):  # W, from the battery
 
 
 ##### Masses. Fuel fills the tanks, up to the takeoff mass limit.
+class Known(TypedDict, total=False):  # What `Mission.run()` is told of the flight
+    mass_initial: float
+    mass_final: float
+    energy: float
+    distance: float
+
+
 mass_dry = mass_empty + payload
 room = mass_takeoff_max - mass_dry
 if room <= 0 or (electric and room < battery_mass):
@@ -78,14 +87,14 @@ if room <= 0 or (electric and room < battery_mass):
 if electric:
     mass_takeoff = mass_dry + battery_mass
     energy = 3600 * battery_mass * battery_specific_energy * usable_battery  # J
-    known_mass, limit = {"mass_initial": mass_takeoff}, {"energy": energy}
+    known_mass, limit = Known(mass_initial=mass_takeoff), Known(energy=energy)
 else:
     mass_takeoff = mass_dry + min(fuel_capacity, room)
-    known_mass, limit = {"mass_final": mass_dry}, {"mass_initial": mass_takeoff}
+    known_mass, limit = Known(mass_final=mass_dry), Known(mass_initial=mass_takeoff)
 
 
 ##### The flight. Speeds are equivalent airspeeds: what the airspeed indicator shows.
-def fly(speed, altitude, **limit):  # The cruise is as long as the limit allows
+def fly(speed, altitude, **limit: Unpack[Known]):  # The cruise is as long as the limit allows
     mission = asb.Mission(
         drag,
         fuel_flow=None if electric else fuel_flow,
@@ -97,7 +106,7 @@ def fly(speed, altitude, **limit):  # The cruise is as long as the limit allows
     mission.cruise(equivalent_airspeed=speed)
     mission.loiter(reserve_time, equivalent_airspeed=speed)
     mission.descend(altitude_start, descent_rate, equivalent_airspeed=speed)
-    flight = mission.run(**known_mass, **limit)
+    flight = mission.run(**(known_mass | limit))
     hours = (flight["time"] - reserve_time) / 3600
     return {**flight, "speed": speed, "altitude": altitude, "hours": hours}
 

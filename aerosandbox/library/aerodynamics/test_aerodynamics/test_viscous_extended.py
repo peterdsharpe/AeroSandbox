@@ -1,4 +1,5 @@
 import warnings
+from typing import Literal
 
 import pytest
 
@@ -73,7 +74,7 @@ def test_Cf_flat_plate_methods():
         assert Cf_flat_plate(-1e6, method=method) == pytest.approx(Cf, rel=1e-3)
 
     with pytest.raises(ValueError, match="hybrid-cengel"):
-        Cf_flat_plate(1e6, method="laminar")
+        Cf_flat_plate(1e6, method="laminar")  # ty: ignore[invalid-argument-type]  # Not a method, on purpose
 
 
 def test_Cf_flat_plate_falls_with_reynolds_number():
@@ -131,10 +132,16 @@ def test_Cf_flat_plate_against_prandtl_schlichting(Re_L):
 
 def test_Cf_flat_plate_hybrids_tend_to_their_branches():
     """Far from the transition, the hybrid models agree with the models that they blend."""
-    for method, turbulent in [
+    hybrids: list[
+        tuple[
+            Literal["hybrid-sharpe-convex", "hybrid-sharpe-nonconvex"],
+            Literal["hybrid-schlichting", "hybrid-cengel"],
+        ]
+    ] = [
         ("hybrid-sharpe-convex", "hybrid-schlichting"),
         ("hybrid-sharpe-nonconvex", "hybrid-cengel"),
-    ]:
+    ]
+    for method, turbulent in hybrids:
         assert Cf_flat_plate(1e3, method=method) == pytest.approx(
             Cf_flat_plate(1e3, method="blasius"), rel=1e-3
         )

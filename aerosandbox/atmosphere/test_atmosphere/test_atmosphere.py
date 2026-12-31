@@ -208,19 +208,18 @@ def test_warns_outside_of_valid_range():
 
 
 def test_method_is_case_insensitive():
-    assert Atmosphere(altitude=0, method="ISA").pressure() == pytest.approx(
-        101325, abs=1
-    )
+    upper_case = Atmosphere(altitude=0, method="ISA")  # ty: ignore[invalid-argument-type]  # On purpose
+    assert upper_case.pressure() == pytest.approx(101325, abs=1)
 
 
 def test_bad_method_raises_at_construction():
     with pytest.raises(ValueError, match="method"):
-        Atmosphere(altitude=0, method="nonsense")
+        Atmosphere(altitude=0, method="nonsense")  # ty: ignore[invalid-argument-type]  # Not a method, on purpose
 
 
 def test_bad_method_raises_lazily_if_mutated_after_construction():
     atmo = Atmosphere(altitude=0)
-    atmo.method = "nonsense"
+    atmo.method = "nonsense"  # ty: ignore[invalid-assignment]  # Not a method, on purpose
     with pytest.raises(ValueError, match="method"):
         atmo.pressure()
     with pytest.raises(ValueError, match="method"):

@@ -6,7 +6,7 @@ from aerosandbox.common import find_in, get_numbers
 from aerosandbox.modeling.validity import declare_domain
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
-from aerosandbox.optimization.opti import Opti, get_opti
+from aerosandbox.optimization.opti import Opti, _get_opti
 from aerosandbox.performance.operating_point import OperatingPoint
 from aerosandbox.propulsion import BladeElementMomentum, Propeller
 
@@ -251,7 +251,7 @@ def motor_propeller_battery_performance(
         "esc_efficiency": esc_efficiency,
     }
     if opti is None:
-        opti = find_in(inputs, get_opti)
+        opti = find_in(inputs, _get_opti)
     motor = {"kv": kv, "no_load_current": no_load_current}
 
     def get_imbalance(propeller_performance, rpm):

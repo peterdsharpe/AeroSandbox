@@ -75,41 +75,45 @@ For box wings, draw one `Wing`, not one per part: [the known limitations](aerobu
 
 ## Changes without an error {#sec-v5-silent}
 
-The first three concern vectors and matrices that contain variables, also those that you made with `np.reshape()` or `np.array([[x, 1], [2, y]])`.
+These change what a script computes, and give no error. The most likely come first. Each shows a line that version 4 understood one way and version 5 another, and what to write instead.
 
-**`A[0]` is a row.** It was a single number, and `A[1:]` was a list of all numbers but the first.
+**Forces and moments are arrays whose last axis is $x$, $y$, $z$.** `aero["F_g"]` and the other vectors of the analyses were lists of three components, and so were `.F_g`, `.M_g`, `.F_w`, and the others of each wing and fuselage in `aero["wing_aero_components"]`. For a single flight condition, `aero["F_g"][0]` is still the $x$-component. For a batch, such as `alpha_deg=np.linspace(0, 10, 3)`, it is now the vector of the first flight condition.
 
 ```python
-# Version 4: one constraint. Version 5: one for each column
-opti.subject_to(points[0] == 0)
-
-# One constraint in both versions
-opti.subject_to(points[0, 0] == 0)
+Fx = aero["F_g"][0]  # Version 4: the x-components. Version 5, for a batch: the first vector
+Fx = aero["F_g"][..., 0]  # The x-components in version 5
 ```
 
-If you mean a row, `points[0]` and `points[0, :]` are now the same.
+To pass the components on, write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`. With `*aero["F_w"]`, a trajectory of three points would pass its three vectors as the components, without an error. (With any other number of points, this is an error.) [The table of results](results.qmd) has all names and shapes.
 
-**`A * x` multiplies each column of a square matrix by an element of the vector.** It was each row. The same goes for `+`, `-`, `/`, and comparisons.
+**A value for one solve holds only for this solve.** In version 4, a parameter kept the last value from `opti.solve(parameter_mapping=...)` or `opti.solve_sweep()`, so the next solve used it, too.
 
 ```python
-# A 3x3 table and 3 weights
-# Version 4: row i times weights[i]. Version 5: column i
-weighted = table * weights
-
-# Rows in version 5
-weighted = table * weights[:, None]
+opti.solve(parameter_mapping={payload: 200})
+opti.solve()  # Version 4: with a payload of 200. Version 5: with the value from before
 ```
 
-If the matrix is not square, such as a 3x2 table with 3 weights, version 5 gives an error instead. The product `A @ x` stays as it was.
+To change a value for good, use `opti.set_value(payload, 200)`. This works in both versions.
 
-**`x @ x.T` is a number.** NumPy's vectors have no rows or columns, so `x.T` is `x`. In version 4, this was the matrix of all products.
+**`A[0]` of a matrix is a row.** This concerns matrices that contain variables, also those made with `np.reshape()` or `np.array([[x, 1], [2, y]])`, as do the next two changes. `A[0]` was a single number, and `A[1:]` a list of all numbers but the first. Now `A[0]` is the same as `A[0, :]`.
 
 ```python
-# Version 4: a matrix. Version 5: the sum of the squares
-products = x @ x.T
+opti.subject_to(points[0] == 0)  # Version 4: one constraint. Version 5: one for each column
+opti.subject_to(points[0, 0] == 0)  # One constraint in both versions
+```
 
-# A matrix in both versions
-products = np.outer(x, x)
+**`A * x` multiplies each column of a square matrix by an element of the vector.** It was each row. The same goes for `+`, `-`, `/`, and comparisons. If the matrix is not square, such as a 3x2 table with 3 weights, version 5 gives an error instead. The product `A @ x` stays as it was.
+
+```python
+weighted = table * weights  # Version 4: row i times weights[i]. Version 5: column i
+weighted = table * weights[:, None]  # Rows in version 5
+```
+
+**`x @ x.T` of a vector is a number.** NumPy's vectors have no rows or columns, so `x.T` is `x`. In version 4, this was the matrix of all products.
+
+```python
+products = x @ x.T  # Version 4: a matrix. Version 5: the sum of the squares
+products = np.outer(x, x)  # A matrix in both versions
 ```
 
 This is what version 5 does:
@@ -129,70 +133,49 @@ print("x @ x.T:  ", x @ x.T)
 
 `<unsolved ...>` stands for an array whose value is known only after the solve. What you see is the last step of its formula, its shape, and its value at the initial guess. The shape `()` is a single number.
 
-**A value for one solve holds only for this solve.** In version 4, a parameter kept the last value from `opti.solve(parameter_mapping=...)` or `opti.solve_sweep()`, so the next solve used it, too.
+**An analysis keeps the airplane as it was when you made the analysis.** It makes its own copy then, with the parts placed in airplane axes. A change to your airplane after that, such as a chord or `xyz_ref`, does not reach the analysis, and it gives the results of the old airplane. A change to the `op_point` that you gave still reaches it. So change the airplane first, then make the analysis.
 
 ```python
-opti.solve(parameter_mapping={payload: 200})
-
-# Version 4: with a payload of 200. Version 5: with the value from before
-opti.solve()
+vlm = asb.VortexLatticeMethod(airplane, op_point)
+airplane.parts[0].xsecs[1].chord = 2  # The first wing
+vlm.run()  # Version 4: with the new chord. Version 5: with the old one
 ```
 
-To change a value for good, use `opti.set_value(payload, 200)`. This works in both versions.
+For the same reason, `airplane.wings`, `.fuselages`, and `.propulsors` are now the parts placed in airplane axes: a tuple of read-only copies, also for an airplane without frames ([Parts and frames](parts-and-frames.qmd)). A change to one raises an error ([the list](#sec-v5-errors)). Change the part as given instead, in `airplane.parts` (wings first, then fuselages, then propulsors) or by your own name for it. A copy is not the part that you gave, so `wing in airplane.wings`, `airplane.wings[0] is wing`, and `airplane.wings == [wing, tail]` are now `False`, without an error; `wing in airplane.parts` is `True`.
 
 **The reference area, chord, and span follow the wing.** They turn forces into coefficients, such as `CL`. In version 4, `asb.Airplane` computed them once, so they did not change if you changed the wing later. The forces stay the same. If you give `s_ref`, `c_ref`, and `b_ref` yourself, nothing changes.
 
-**A wing whose cross-sections run toward −y is no longer upside down.** In version 4, a wing turned its twist about the axis from each cross-section to the next. So a wing with `symmetric=False` given from its root to a tip on the left had its twist, its camber and its flaps upside down: the same panel with `twist_deg=3` lifted down. Now positive twist is nose-up, the camber is up, and positive deflections move the trailing edge down, whatever the order: each wing's axes point the way that it runs from its first cross-section to its last, or the opposite way if that is toward −y (for a fin, downward). A left wing is then the left half of a symmetric one, and a fin drawn downward is the same fin drawn upward. If your script gave a left wing the opposite twist, an upside-down airfoil, or the opposite deflection to make up for it, remove that. A wing whose direction passes through vertical, such as a fin whose cant passes 90 degrees, turns over there.
+```python
+airplane = asb.Airplane(wings=[wing])
+wing.xsecs[0].chord = 2  # Version 4: s_ref stays the area of the old wing. Version 5: it is the new one's
+```
+
+**Copies share no parts.** `copy()` copied only the object itself, so a copied wing had the same cross-sections as the original. The objects that methods such as `translate()` and `subdivide_sections()` return shared airfoils, arrays, and options with the original. Now a change to a copy never changes the original. If your script relied on this, change the original itself. The variables of an `Opti` and the tensors of PyTorch stay the same in a copy, so it is part of the same problem. `deepcopy()` is now the same as `copy()`, with a `DeprecationWarning`.
+
+```python
+tail = wing.copy()
+tail.xsecs[0].chord = 0.5  # Version 4: the wing's root chord is 0.5, too. Version 5: only the tail's
+```
+
+**`airplane.draw_three_view()` draws the dimensioned three-view,** a sheet of paper with the front, top and side views in mm (in m for an airplane over 2 m) and a title block (`mfg.ThreeView`), and returns that sheet.
+
+```python
+airplane.draw_three_view()  # Version 4: a shaded 3D rendering. Version 5: the dimensioned three-view
+airplane.draw_three_view(style="3d")  # The shaded 3D rendering in version 5 (or style="wireframe")
+```
+
+**A wing whose cross-sections run toward −y is no longer upside down.** In version 4, a wing turned its twist about the axis from each cross-section to the next. So a wing with `symmetric=False` given from its root to a tip on the left had its twist, its camber and its flaps upside down: the same panel with `twist_deg=3` lifted down. Now positive twist is nose-up, the camber is up, and positive deflections move the trailing edge down, whatever the order. Each wing's axes point the way that it runs from its first cross-section to its last, or the opposite way if that is toward −y (for a fin, downward). A left wing is then the left half of a symmetric one, and a fin drawn downward is the same fin drawn upward. If your script gave a left wing the opposite twist, an upside-down airfoil, or the opposite deflection to make up for it, remove that. A wing whose direction passes through vertical, such as a fin whose cant passes 90 degrees, turns over there.
 
 ```python
 # Version 4: nose-down. Version 5: nose-up, as on a right wing
 left = asb.Wing(xsecs=[asb.WingXSec([0, y, 0], 0.1, twist_deg=3) for y in (0, -0.3)])
 ```
 
-**Copies share no parts.** `copy()` copied only the object itself, so a copied wing had the same cross-sections as the original. The objects that methods such as `translate()` and `subdivide_sections()` return shared airfoils, arrays, and options with the original. Now, changing a copy never changes the original:
+**`BladeElementMomentum`'s results along the blade have the batch first.** For a vector of operating points, `aero["CL"]`, `aero["phi_deg"]`, `aero["thrust_per_length"]` and the others along the blade had one row per station. Now they have one row per operating point, and their last axis goes along the blade, as for a batch of any shape, `(..., n_stations)`. A single operating point gives the same as before.
 
 ```python
-tail = wing.copy()
-tail.xsecs[0].chord = 0.5
-
-# Version 4: the root chord of the wing is 0.5, too. Version 5: only that of the tail
-```
-
-If your script relied on this, change the original itself. The variables of an `Opti` and the tensors of PyTorch stay the same in a copy, so it is part of the same problem. `deepcopy()` is now the same as `copy()`, and will go.
-
-**`airplane.wings` gives copies, and an analysis keeps its own.** Parts can now have parts, with frames ([Parts and frames](parts-and-frames.qmd)), so `airplane.wings`, `.fuselages`, and `.propulsors` are the parts placed in airplane axes: a tuple of read-only copies, also for an airplane without frames. A change to one raises an error ([the list](#sec-v5-errors)). Change the part as given instead, in `airplane.parts` (wings first, then fuselages, then propulsors) or by your own name for it.
-
-**An analysis keeps the airplane as it was when you made the analysis.** It makes its own copy then, with the parts placed in airplane axes. A change to your airplane after that, such as a chord or `xyz_ref`, does not reach the analysis, and it gives the results of the old airplane without an error. Change the airplane first, then make the analysis:
-
-```python
-vlm = asb.VortexLatticeMethod(airplane, op_point)
-airplane.parts[0].xsecs[1].chord = 2  # The first wing
-# Version 4: vlm.run() sees the new chord. Version 5: it does not, so make the analysis again
-vlm = asb.VortexLatticeMethod(airplane, op_point)
-```
-
-A change to the `op_point` that you gave still reaches the analysis.
-
-**Forces and moments are arrays whose last axis is $x$, $y$, $z$.** `aero["F_g"]` and the other vectors of the analyses were lists of three components, and so were `.F_g`, `.M_g`, `.F_w`, and the others of each wing and fuselage in `aero["wing_aero_components"]`. For a single flight condition, `aero["F_g"][0]` is still the $x$-component. But for a batch, such as `alpha=np.linspace(0, 10, 3)`, it is now the vector of the first flight condition.
-
-```python
-# Version 4: the x-components. Version 5, for a batch: the first vector
-Fx = aero["F_g"][0]
-
-# The x-components in version 5
-Fx = aero["F_g"][..., 0]
-```
-
-To pass the components on, write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`: with `*aero["F_w"]`, a trajectory of three points would pass its three vectors as the components, without an error. (With any other number of points, this is an error.) [The table of results](results.qmd) has all names and shapes.
-
-**`BladeElementMomentum`'s results along the blade have the batch first.** For a vector of operating points, `aero["CL"]`, `aero["phi_deg"]`, `aero["thrust_per_length"]` and the others along the blade had one row per station; now they have one row per operating point, and their last axis goes along the blade, as for a batch of any shape, `(..., n_stations)`. A single operating point gives the same as before.
-
-```python
-# Version 4: the stations of operating point i. Version 5: station i of each point
-CL = aero["CL"][:, i]
-
-# The stations of operating point i in version 5
-CL = aero["CL"][i]
+CL = aero["CL"][:, i]  # Version 4: the stations of operating point i. Version 5: station i of each point
+CL = aero["CL"][i]  # The stations of operating point i in version 5
 ```
 
 **Inertia tensors of a batch have the batch first.** For a `MassProperties` with arrays, such as a mass for each point of a trajectory, `inertia_tensor`, `inv_inertia_tensor()` and `get_inertia_tensor_about_point()` are of shape `(n, 3, 3)`; they were `(3, 3, n)`, and an error if some inertias were numbers and others arrays. A single mass gives the same as before, and `xyz_cg` is still a tuple of components.
@@ -205,13 +188,18 @@ I = mass_props.inertia_tensor[i, j]
 I = mass_props.inertia_tensor[..., i, j]
 ```
 
-Five changes are less common:
+Ten changes are less common:
 
 - **`isinstance(x, casadi.MX)` is false for variables.** They were matrices of CasADi. Code that picks out what has a variable in it this way, as in `[r == 0 for r in residuals if isinstance(r, cas.MX)]`, now finds nothing. Write `np.is_symbolic(r)` (in version 4, `np.is_casadi_type(r)`). CasADi's own functions, such as `casadi.vertcat(x, y)`, still take variables.
 - **The order of `opti.x` and `opti.g`,** the lists of all variables and constraints. For a matrix, they now go row by row, and not column by column. Use `sol(A)` instead of positions in `opti.x`.
 - **The dual variable of `opti.bounded(low, x, high)`** is one number for each element of `x`, positive at the upper limit and negative at the lower one. It was two numbers.
 - **`asb.NonlinearLiftingLine(..., opti=opti).run()`** adds its equations to your problem. In version 4, it solved the problem.
-- **`airplane.draw_three_view()` draws the dimensioned three-view,** a sheet of paper with the front, top and side views in mm (in m for an airplane over 2 m) and a title block (`mfg.ThreeView`), and returns that sheet. For the shaded 3D rendering of version 4, write `style="3d"` (or `"wireframe"`).
+- **Shapes are those of NumPy.** A vector of variables has the shape `(3,)`, and a single variable `()`; they were `(3, 1)` and `(1, 1)`, as CasADi's. So `x.shape == (3, 1)` is now `False`. `sol(x)` of a variable or array with one element, such as `opti.variable(init_guess=[3.0])` or `n_vars=1`, gives an array of shape `(1,)`, not a float: leave out `n_vars=1` (or write `init_guess=3.0`) for a number.
+- **Two lists of indices pick elements,** as in NumPy: for a matrix with variables, `A[[0, 2], [1, 2]]` gives `A[0, 1]` and `A[2, 2]`. It was the 2x2 block of rows 0 and 2 and columns 1 and 2, which is now `A[np.ix_([0, 2], [1, 2])]`.
+- **AeroSandbox no longer changes CasADi's own types.** Since 4.4.1, importing it made a boolean mask of a `casadi.MX`, as in `x[[True, False, True]]`, select elements, for all CasADi code in the program. Variables are no longer CasADi's, so version 5 leaves CasADi as it is: in your own CasADi code, such a mask again indexes by 1 and 0, so that this `x[[True, False, True]]` is `[x[1], x[0], x[1]]`. Write the indices, `x[[0, 2]]`, or `x[np.flatnonzero(mask).tolist()]`.
+- **`a += x` makes a new array** if `a` is an array of numbers and `x` contains a variable. Other names of the old array, as `b` after `b = a`, then contain NaN (or, for integers, the old values). Write `a = a + x`, and use `a` afterwards.
+- **`get_failure_indices()` of a section has a last axis more,** one entry for each case of stress. `np.sum(index)` and `np.mean(index)` then include all cases. For the old index, write `np.max(index, axis=-1)`.
+- **`wing.symmetric` is `None` if you don't give it:** the wing is then symmetric if its parent part is, and not at the root of an airplane, as before. `if wing.symmetric:` works as before, but `wing.symmetric == False` is now `False`.
 
 ## Errors, and what to write {#sec-v5-errors}
 
@@ -255,7 +243,8 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `'tuple' object does not support item assignment`, `The parts of an airplane by kind, such as airplane.wings, are a tuple of read-only copies`, or `it is a read-only copy of a part` | `airplane.wings`, `.fuselages`, and `.propulsors` are copies of the parts, placed in airplane axes (see [Parts and frames](parts-and-frames.qmd)). A change to them would change nothing. | Change the part as given: `airplane.parts[0].xsecs[1].chord = 2` for the first wing, `airplane.parts.append(wing)` to add one |
 | `can't decide ... JAX traces the arrays without values, as in jax.jit()` | `AeroBuildup` decides at the values of the geometry which wings join or pair, and `jax.jit()` traces them without values. | `jax.jit(np.hold_at(f, *reference))`, with `reference` the arguments of `f` for one design |
 | `` `init_guess` doesn't fit a variable of the shape (5,) ``, from `opti.variable(guess, 5)` | The second argument is the shape now, as `shape=5`, and the guess must broadcast to it. Version 4 took it as the number of elements, so a guess of five in another shape, such as `(5, 1)`, kept its shape. | `opti.variable(guess)`, or `opti.variable(guess, shape=(5, 1))` |
-| `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `opti.status` for `opti.return_status()`, and `opti.solve(options=...)` for `opti.solver(...)` |
+| ``give `max_iter`, `max_runtime`, `callback` by name``, and the same for other methods of `Opti` and `OptiSol` | The options of `Opti()`, `opti.variable()`, `opti.parameter()`, `opti.solve()`, `opti.solve_sweep()`, `opti.solve_multistart()`, `opti.derivative_of()`, `opti.constrain_derivative()`, `sol.value()`, `sol.sensitivity()` and `sol.show_infeasibilities()` are given by name only: only what defines the problem, such as `init_guess` and `shape`, goes by position. In version 4, `opti.solve(None, 1000, 60, callback)` was possible. | `opti.solve(max_iter=1000, max_runtime=60, callback=callback)` |
+| `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `opti.stats()["return_status"]` for `opti.return_status()` (`opti.status` says it in AeroSandbox's own words, such as `"converged"`), and `opti.solve(options=...)` for `opti.solver(...)` |
 | `OptiSol has no attribute 'value_variables'` | The same, for solutions. | `opti.set_initial(sol)` for `opti.set_initial(sol.value_variables())`, and `sol(p)` for the value of a parameter |
 | `'Unsolved' object has no attribute` | Variables have the methods of arrays, not those of CasADi. | `x.size` for `x.numel()` |
 
@@ -278,11 +267,11 @@ These arguments, methods and keys have other names:
 | `asb.Opti(variable_categories_to_freeze=["wing"])` | `asb.Opti(freeze=["wing"])` |
 | `opti.solve(behavior_on_failure="return_last")`, `"return_best"` | `opti.solve(on_failure="last")`, `"best"` |
 | `opti.set_initial_from_sol(sol)`, `opti.set_initial_from_checkpoint(path)` | `opti.set_initial(sol)`, `opti.set_initial(path)` |
-| `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)` |
+| `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)`, which starts each run from the variables and also the dual variables of the run before (version 4: from its variables alone), so it often takes fewer iterations. If such a run fails, it is solved again from the variables alone. |
 | `solve_sweep(..., solve_kwargs={"max_iter": 500})`, and the same for `solve_multistart()` | `solve_sweep(..., max_iter=500)` |
 | `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called |
 | `opti.debug.value(x)`, `opti.debug.stats()`, and the other methods of `opti.debug` | `opti.value(x)`, `opti.stats()`, and so on: the same point, where the solver is (in a callback), stopped, or starts |
-| `sol.stats()["success"]`, `["return_status"]`, `["iter_count"]` | `sol.success`, `sol.status`, `sol.iterations` |
+| `sol.stats()["success"]`, `["iter_count"]` | `sol.success`, `sol.iterations`; and `sol.status`, which says how the solve ended in words that don't depend on the solver, such as `"converged"` for IPOPT's `"Solve_Succeeded"` in `sol.stats()["return_status"]` |
 
 On the right is what works in both versions, except for `Opti`: its old names still work in version 5, with a `DeprecationWarning` (the keys of `sol.stats()` without one). The [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) has the complete list, also for code that uses CasADi directly.
 
@@ -344,5 +333,5 @@ Some detours are no longer necessary. They still work, so there is no hurry.
 ## Related pages
 
 - [Why `aerosandbox.numpy` instead of NumPy?](aerosandbox-numpy.qmd): how variables behave, and what to write instead of `if`.
-- [Which version do I have, and can an update break my code?](faq.qmd#sec-api-reference-versioning): how to keep a version.
+- [Which version do I have, and what can an update change?](faq.qmd#sec-api-reference-versioning): what stays the same within version 5, and how to keep a version.
 - [When a solve fails](when-a-solve-fails.qmd): if version 5 finds no solution where version 4 did.
