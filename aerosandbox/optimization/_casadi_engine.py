@@ -1051,6 +1051,8 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
         if x.is_op(operation):
             return compare(adopt(x.dep(0)), adopt(x.dep(1)))
     symbols = cas.symvar(x)
+    if not symbols:  # Such as the 1 of `f(x) == 1`, for a `casadi.Function` f
+        return adopt(cas.evalf(cas.densify(x)))
     inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
     if all(node is None for node in inputs):  # Only symbols that the user made
         return from_casadi(x, np.full(shape, np.nan), name="expression of CasADi")
