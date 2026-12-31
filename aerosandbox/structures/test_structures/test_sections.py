@@ -1,3 +1,5 @@
+from typing import Literal, TypedDict
+
 import pytest
 
 import aerosandbox as asb
@@ -12,6 +14,16 @@ from aerosandbox.structures import (
     laminate,
 )
 from aerosandbox.structures.buckling import plate_buckling_critical_load
+
+
+class CapsAndWebs(TypedDict):
+    """The dimensions and the material of a box or an I-beam."""
+
+    width: float
+    height: float
+    cap_thickness: float
+    web_thickness: float
+    cap_material: Material
 
 
 def get_worst_cases(section, **loads):
@@ -56,7 +68,7 @@ def test_box_and_I_beam():
     I-beam is V Q / (I t) (Hibbeler, "Mechanics of Materials", Section 7.2).
     """
     b, h, t = 0.1, 0.05, 1e-3
-    dimensions = dict(
+    dimensions = CapsAndWebs(
         width=b, height=h, cap_thickness=t, web_thickness=t, cap_material=aluminum
     )
     box = BoxSection(**dimensions)
@@ -88,7 +100,8 @@ def test_box_and_I_beam():
     assert beam.GJ < box.GJ / 100
 
     # In torsion, the thickest wall of an open section has the largest shear stress, T t / J (Section 5.6)
-    beam = IBeamSection(**dimensions | dict(web_thickness=3 * t))
+    thick_web: CapsAndWebs = {**dimensions, "web_thickness": 3 * t}
+    beam = IBeamSection(**thick_web)
     J = (2 * b * t**3 + (h - 2 * t) * (3 * t) ** 3) / 3
     assert beam.GJ == pytest.approx(27e9 * J)
     stresses = beam.get_stresses(torque=1)
@@ -221,10 +234,11 @@ def test_plate_buckling(fractions):
         assert stresses[load] == pytest.approx(ritz, rel=tolerance)
 
     if fractions is None:
-        for key, sides in [
+        cases: list[tuple[str, Literal["pin-pin", "pin-free"]]] = [
             ("compression", "pin-pin"),
             ("compression_with_free_side", "pin-free"),
-        ]:
+        ]
+        for key, sides in cases:
             load = plate_buckling_critical_load(
                 1.0, width, t, 70e9, 0.3, side_boundary_condition_type=sides
             )
