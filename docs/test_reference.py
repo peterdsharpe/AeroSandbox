@@ -66,22 +66,6 @@ NOT_YET_MARKED = {
     "Airplane.from_OpenVSP",
     "Airplane.export_OpenVSP",
     "Airplane.export_OpenVSP_vspscript",
-    # propulsion/
-    "RotorNoise",
-    "PropellerSlipstream",
-    # manufacturing/ (its data, such as `STOCKS`, have no docstring of their own)
-    *(
-        f"manufacturing.{name}"
-        for name in (
-            "ThreeView", "WingPlan", "PartsAtScale", "SectionView", "SparSchedule", "BillOfMaterialsSheet",
-            "MassTable", "Notes", "BoardPlan", "DrawingPackage", "DrawingStyle", "Sheet", "TitleBlock", "View",
-            "Dimension", "HotWireCut", "HotWireMachine", "HotWireTemplate", "WingStructure", "Ribs", "JigTabs",
-            "SparCap", "Layer", "Spar", "ShearWeb", "Skin", "Film", "LeadingEdge", "TrailingEdge",
-            "ControlSurfaceSplit", "jigs.for_structure", "Jigs", "IncidenceGauge", "export_step", "export_stl",
-            "bill_of_materials", "BillOfMaterials", "compare_mass", "check", "Finding", "Findings", "Stock",
-            "nest", "StockSheet", "NestedPart", "write_svg", "write_dxf",
-        )
-    ),
 }  # fmt: skip
 
 

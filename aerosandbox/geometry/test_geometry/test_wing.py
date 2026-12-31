@@ -940,7 +940,7 @@ def test_deform():
     # The calls of AeroSandbox 4 raise errors that name the argument, also with 3 cross-sections, where the shapes agree
     three = wing.copy()
     three.xsecs = three.xsecs[:3]
-    with pytest.raises(TypeError, match="give xyz_displacements"):
+    with pytest.raises(TypeError, match="give `xyz_displacements`"):
         three.deform([[0, 0, 0], [0, 0, 0], [0, 0.1, 0.2]])
     with pytest.raises(TypeError, match="displacements"):
         three.deform(displacements=[0, 0, 1])

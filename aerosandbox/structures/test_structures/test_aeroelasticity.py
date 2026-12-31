@@ -229,7 +229,7 @@ def test_smooth_wing_gets_the_strips_it_asks_for():
 
     # The options after `xyz_ref` are given by name only, with an error that names them
     airplane, op_point = asb.Airplane(wings=[make_wing(5, 1)]), asb.OperatingPoint(velocity=20)
-    with pytest.raises(TypeError, match="give spanwise_resolution, .* by name"):
+    with pytest.raises(TypeError, match="give `spanwise_resolution`, .* by name"):
         asb.AeroelasticAnalysis(airplane, op_point, 1e5, 4e4, 0.4, None, 8.0, None, 0.5, (), 1.0, 0, None, 16)
 
 

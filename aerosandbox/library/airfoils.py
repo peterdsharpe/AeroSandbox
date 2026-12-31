@@ -1,5 +1,5 @@
 ### This file contains an assortment of random airfoils to use
-from aerosandbox import _hidden
+from aerosandbox._renamed import module_getattr
 from aerosandbox.geometry.airfoil import Airfoil
 import aerosandbox.numpy as np
 
@@ -50,9 +50,8 @@ def diamond_airfoil(
     )
 
 
-__getattr__ = _hidden.module_getattr(
-    __name__,
-    {},
+__getattr__ = module_getattr(
+    globals(),
     gone={
         **{
             name: f'Use `asb.Airfoil("{airfoil}")`.'

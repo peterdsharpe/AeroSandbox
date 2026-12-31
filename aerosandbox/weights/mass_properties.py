@@ -499,7 +499,8 @@ class MassProperties(AeroSandboxObject):
         Returns
         -------
         bool
-            True if the MassProperties object is physically possible, False otherwise.
+            True if the MassProperties object is physically possible, False otherwise. For a batch, whether all of
+            its objects are.
         """
 
         ### This checks the basics
@@ -520,9 +521,9 @@ class MassProperties(AeroSandboxObject):
         # condition for an inertia tensor to be physically possible.
         impossible_conditions.extend(
             [
-                eigs[0] < -tolerance,
-                eigs[1] < -tolerance,
-                eigs[2] < -tolerance,
+                eigs[..., 0] < -tolerance,
+                eigs[..., 1] < -tolerance,
+                eigs[..., 2] < -tolerance,
             ]
         )
 
@@ -530,13 +531,13 @@ class MassProperties(AeroSandboxObject):
         # tensor to be physically possible.
         impossible_conditions.extend(
             [
-                eigs[0] + eigs[1] < eigs[2] - tolerance,
-                eigs[0] + eigs[2] < eigs[1] - tolerance,
-                eigs[1] + eigs[2] < eigs[0] - tolerance,
+                eigs[..., 0] + eigs[..., 1] < eigs[..., 2] - tolerance,
+                eigs[..., 0] + eigs[..., 2] < eigs[..., 1] - tolerance,
+                eigs[..., 1] + eigs[..., 2] < eigs[..., 0] - tolerance,
             ]
         )
 
-        return not any(impossible_conditions)
+        return not any(np.any(condition) for condition in impossible_conditions)
 
     def _check_that_it_has_inertia(self) -> None:
         """

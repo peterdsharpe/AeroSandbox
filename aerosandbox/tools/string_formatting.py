@@ -1,6 +1,6 @@
 import hashlib
 import aerosandbox.numpy as np
-from aerosandbox._hidden import module_getattr
+from aerosandbox._renamed import module_getattr
 
 
 def eng_string(
@@ -309,7 +309,7 @@ def wrap_text_ignoring_mathtext(
 
 
 __getattr__ = module_getattr(
-    __name__,
+    globals(),
     {name: f"{__name__}._{name}" for name in ("hash_string", "has_balanced_parentheses")},
 )
 

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox._hidden import module_getattr
+from aerosandbox._renamed import module_getattr
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.numpy._dispatch import hold, jacobian_of
 from aerosandbox.numpy.typing import Vectorizable
@@ -1947,4 +1947,4 @@ def high_lift_wing(
     }
 
 
-__getattr__ = module_getattr(__name__, {"HighLiftDevice": f"{__name__}._HighLiftDevice"})
+__getattr__ = module_getattr(globals(), {"HighLiftDevice": f"{__name__}._HighLiftDevice"})

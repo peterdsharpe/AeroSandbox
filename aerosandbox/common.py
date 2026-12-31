@@ -382,9 +382,13 @@ def _get_argument_names(cls: type) -> tuple[list[str], bool]:
 
 @functools.cache
 def _get_renamed(cls: type) -> dict[str, str]:
-    """Return the old names of the angles in degrees of a class, among its arguments, methods, and properties."""
+    """
+    Return the old names of the attributes of a class, with the names that they are stored by: those of its angles in
+    degrees, among its arguments, methods, and properties, and those of its table `_old_names` (see `aerosandbox._renamed`).
+    """
     names = set(inspect.signature(cls.__init__).parameters)
-    return _renamed.renamed_in(names.union(*map(vars, cls.__mro__)))
+    table = {old: new if isinstance(new, str) else new[0] for old, new in _renamed.old_names(cls).items()}
+    return {**_renamed.renamed_in(names.union(*map(vars, cls.__mro__))), **table}
 
 
 def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeError:
@@ -907,8 +911,12 @@ class AeroSandboxObject(ABC):
     _private_data: tuple[str, ...] = ()
 
     def __init_subclass__(cls, **kwargs):
-        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
+        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded, and let it take its old names."""
         super().__init_subclass__(**kwargs)
+        if "_old_names" in vars(cls):
+            _renamed.OLD_NAMES.update(cls._old_names)
+        if "__init__" in vars(cls) and _renamed.old_names(cls):
+            cls.__init__ = _renamed.old_arguments(cls.__init__)
         for name, method in vars(cls).items():
             base = next(
                 (vars(b)[name] for b in cls.__mro__[1:] if name in vars(b)), None
@@ -924,14 +932,15 @@ class AeroSandboxObject(ABC):
         """Create an object, but first check the names of the keyword arguments, and those given by name only."""
         if args:
             # Angles in degrees and options are given by name only; this error names them, which Python's does not
-            n_positional, by_name_only, _ = _renamed.get_rules(cls.__init__)
-            n_positional = None if n_positional is None else n_positional - 1  # `self`
-            _renamed.check_arguments(
-                f"{cls.__name__}()", (n_positional, by_name_only, {}), args, {}
-            )
+            by_position, by_name_only, _ = _renamed.get_rules(cls.__init__)
+            by_position = by_position and by_position[1:]  # Without `self`
+            _renamed.check_arguments(f"{cls.__name__}()", (by_position, by_name_only, {}), args, {})
         if kwargs:
             names, takes_others = _get_argument_names(cls)
-            unexpected = [name for name in kwargs if name not in names]
+            # The old names of the table of a class go to its `__init__`
+            unexpected = [
+                name for name in kwargs if name not in names and name not in _renamed.old_names(cls)
+            ]
             if unexpected and (
                 not takes_others or not _get_renamed(cls).keys().isdisjoint(unexpected)
             ):
@@ -961,16 +970,16 @@ class AeroSandboxObject(ABC):
             ):
                 # The one rule for all analyses: they get the airplane with its parts in airplane axes, placed once
                 value = value._placed() if hasattr(type(value), "_placed") else value
-            if name in _renamed.RENAMED:
+            if name in _renamed.OLD_NAMES:
                 # Else, `xsec.twist = 3` would add an attribute that nothing reads
-                self._check_renamed(name)
+                name = self._new_name(name)
             value = np.adopt(_to_store(type(self), name, value))
         super().__setattr__(name, value)
 
     def __getattr__(self, name: str) -> Any:
-        """Name the new name of an angle in degrees; Python calls this only for attributes that it did not find."""
-        if name in _renamed.RENAMED:
-            self._check_renamed(name)
+        """Name the new name of an old name; Python calls this only for attributes that it did not find."""
+        if name in _renamed.OLD_NAMES and (new := self._new_name(name)) != name:
+            return getattr(self, new)
         # No property has a special name, and NumPy asks for many, such as `__array_interface__`
         if not (name.startswith("__") and name.endswith("__")):
             attribute = inspect.getattr_static(type(self), name, None)
@@ -982,6 +991,18 @@ class AeroSandboxObject(ABC):
             name=name,
             obj=self,
         )
+
+    def _new_name(self, name: str) -> str:
+        """
+        Return the name of the attribute that an old name in the table of this class stands for, with a warning, or
+        raise an error that names the new one; see `aerosandbox._renamed`. Other names stay.
+        """
+        new = _renamed.new_name(type(self), name)
+        if new is not None:
+            return new
+        if name in _renamed.RENAMED:
+            self._check_renamed(name)
+        return name
 
     def _check_renamed(self, name: str) -> None:
         """Raise an `AttributeError` if this is the old name of an angle in degrees of this object."""
@@ -996,7 +1017,8 @@ class AeroSandboxObject(ABC):
     def __setstate__(self, state: dict) -> None:
         """
         Restore an object from a pickle or a copy, also one of an earlier version: angles in degrees had other names in
-        AeroSandbox 4, and values that are now computed where they are used are dropped.
+        AeroSandbox 4, other attributes are in the table of the class (see `aerosandbox._renamed`), and values that are now
+        computed where they are used are dropped.
         """
         renamed = _get_renamed(type(self))
         derived = _get_derived_attributes(type(self))

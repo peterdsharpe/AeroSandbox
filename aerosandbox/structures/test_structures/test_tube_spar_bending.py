@@ -1,3 +1,5 @@
+import inspect
+
 import pytest
 
 import aerosandbox as asb
@@ -317,8 +319,12 @@ def test_draw_with_point_loads():
 
 
 def test_options_by_name_and_old_names():
-    """The options are given by name. The old names of 4.6 work until version 6, with a warning that names the new one."""
-    with pytest.raises(TypeError, match="diameter_function"):
+    """
+    The options are given by name. The old names of 4.6 work until version 6, with a warning that names the new one,
+    but are not in the signature, nor in the reference.
+    """
+    by_position = r"give `diameter_function`, .* it takes `length` by position, and its options by name only\.$"
+    with pytest.raises(TypeError, match=by_position):
         TubeSparBendingStructure(10, 0.1, 1e-3, opti=asb.Opti())
     with pytest.warns(DeprecationWarning, match="`points_per_point_load` is now `n_points`"):
         old = TubeSparBendingStructure(
@@ -329,3 +335,6 @@ def test_options_by_name_and_old_names():
     assert old.n_points == 7 and len(old.y) == 7
     with pytest.raises(TypeError, match="give `n_points` alone"):
         make_beam(asb.Opti(), points_per_point_load=7)  # `make_beam()` gives `n_points`, too
+    assert set(inspect.signature(TubeSparBendingStructure.__init__).parameters).isdisjoint(TubeSparBendingStructure._old_names)
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        TubeSparBendingStructure(length=10, diameter_function=0.1, points_per_load=7, opti=asb.Opti())  # A typo

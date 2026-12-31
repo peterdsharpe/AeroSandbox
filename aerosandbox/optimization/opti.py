@@ -30,6 +30,7 @@ import types
 import weakref
 import numpy as _onp
 import aerosandbox.numpy as np
+from aerosandbox._renamed import by_position_error
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     call_later,
@@ -281,16 +282,12 @@ def _options_by_name(*old_order: str) -> Callable[[Callable[_P, _R]], Callable[_
         by_position = [p.name for p in parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD]
         options = old_order or [p.name for p in parameters.values() if p.kind is p.KEYWORD_ONLY]
         owner = f"{cast(types.FunctionType, method).__qualname__.removesuffix('.__init__')}()"
-        taken = ", ".join(f"`{name}`" for name in by_position[1:]) or "nothing"  # Without `self`
 
         @functools.wraps(method)
         def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
             if len(args) > len(by_position):
                 given = options[: len(args) - len(by_position)]
-                raise TypeError(
-                    f"{owner}: give {', '.join(f'`{name}`' for name in given)} by name, such as `{given[0]}=...`, not "
-                    f"by position. Since AeroSandbox 5.0, it takes {taken} by position, and its options by name only."
-                )
+                raise by_position_error(owner, given, by_position[1:])  # Without `self`
             if "_stacklevel" in parameters:
                 named = cast(dict[str, Any], kwargs)
                 named["_stacklevel"] = named.get("_stacklevel", 1) + 1

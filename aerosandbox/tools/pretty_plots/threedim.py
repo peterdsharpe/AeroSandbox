@@ -3,7 +3,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 import aerosandbox.numpy as np
-from aerosandbox._hidden import module_getattr
+from aerosandbox._renamed import module_getattr
 from typing import Any, Literal, TypeGuard, overload
 
 _preset_view_angles = {
@@ -213,7 +213,7 @@ def set_preset_3d_view_angle(
 
 
 __getattr__ = module_getattr(
-    __name__, {"preset_view_angles": f"{__name__}._preset_view_angles"}
+    globals(), {"preset_view_angles": f"{__name__}._preset_view_angles"}
 )
 
 

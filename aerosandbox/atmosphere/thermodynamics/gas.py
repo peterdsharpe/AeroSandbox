@@ -3,7 +3,7 @@ from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools.string_formatting import eng_string
 from typing import Literal
 
-from aerosandbox._hidden import module_getattr
+from aerosandbox._renamed import module_getattr
 from aerosandbox.atmosphere.atmosphere import gas_constant_universal
 
 
@@ -395,7 +395,7 @@ class PerfectGas(AeroSandboxObject):
 
 
 __getattr__ = module_getattr(
-    __name__,
+    globals(),
     {"universal_gas_constant": "aerosandbox.atmosphere.atmosphere.gas_constant_universal"},
 )
 

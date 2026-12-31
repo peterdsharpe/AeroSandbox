@@ -568,7 +568,7 @@ def test_options_by_name():
         ),
         (lambda: asb.Sweep(0.01, [[0, 0, 0], [1, 0, 0]], "z"), "up"),  # ty: ignore[too-many-positional-arguments]
     ]:
-        with pytest.raises(TypeError, match=f"give {names}"):
+        with pytest.raises(TypeError, match="give " + ", ".join(f"`{name}`" for name in names.split(", "))):
             make()
 
 

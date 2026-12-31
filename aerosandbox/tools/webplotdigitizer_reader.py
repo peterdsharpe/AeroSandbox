@@ -8,7 +8,7 @@ https://github.com/ankitrohatgi/WebPlotDigitizer
 import numpy as np
 from pathlib import Path
 
-from aerosandbox._hidden import module_getattr
+from aerosandbox._renamed import module_getattr
 
 
 def _string_to_float(s: str) -> float:
@@ -80,5 +80,5 @@ def read_webplotdigitizer_csv(
 
 
 __getattr__ = module_getattr(
-    __name__, {"string_to_float": f"{__name__}._string_to_float"}
+    globals(), {"string_to_float": f"{__name__}._string_to_float"}
 )

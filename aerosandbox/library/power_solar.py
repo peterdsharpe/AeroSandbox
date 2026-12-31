@@ -4,7 +4,6 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
-from aerosandbox import _hidden
 from aerosandbox._renamed import module_getattr, renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Callable, Literal
@@ -922,14 +921,12 @@ def mass_MPPT(power: Vectorizable) -> Vectorizable:
     return constant * power**exponent
 
 
-__getattr__ = _hidden.module_getattr(
-    __name__,
-    {},
+__getattr__ = module_getattr(
+    globals(),
     gone={
         "solar_flux_on_horizontal": "Use `solar_flux(latitude_deg=..., day_of_year=..., time=..., altitude=...)`, whose "
         "panel is horizontal by default. Give the `altitude`: it defaults to 0, sea level, where less sunlight arrives.",
     },
-    fallback=module_getattr(globals()),  # Names the new names of renamed functions
 )
 
 if __name__ == "__main__":

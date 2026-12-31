@@ -2028,9 +2028,9 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
     assert "twist" not in vars(xsec)
 
     # Angles in degrees, and the arguments after them, are given by name only
-    with pytest.raises(TypeError, match="give alpha_deg, beta_deg, p, q, r by name"):
+    with pytest.raises(TypeError, match="give `alpha_deg`, `beta_deg`, `p`, `q`, `r` by name"):
         asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5)  # ty: ignore[too-many-positional-arguments]  # The 4.6 call, on purpose
-    with pytest.raises(TypeError, match="give alpha_deg, Re, mach"):
+    with pytest.raises(TypeError, match="give `alpha_deg`, `Re`, `mach`"):
         airfoil.get_aero_from_neuralfoil(5, 1e6)  # ty: ignore[too-many-positional-arguments, missing-argument]  # The 4.6 call, on purpose
     with pytest.raises(TypeError, match="`alpha` is now `alpha_deg`"):
         asb.XFoil(airfoil=airfoil, xfoil_command="none").alpha(alpha=5)  # ty: ignore[unknown-argument, missing-argument]  # The 4.6 call, on purpose
@@ -2155,3 +2155,159 @@ def test_files_and_pickles_of_version_4_have_the_new_names(tmp_path):
         b"\x88\x8c\x19analysis_specific_options\x94}\x94ub."
     )
     assert surface.deflection_deg == 5 and "deflection" not in vars(surface)
+
+
+def test_files_of_version_4_6_with_attributes_of_other_names(tmp_path):
+    """
+    Files of AeroSandbox 4.6.2 (and of 5.0 before the renames) load with the attributes of each class's table
+    `_old_names`: old names of the same values, and lists that became arrays, which the class keeps privately.
+    """
+    from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
+
+    # `beam.save()` of `sol(TubeSparBendingStructure(opti=opti, length=1.0, diameter_function=0.05,
+    # wall_thickness_function=1e-3, bending_point_forces={0.5: -10.0}, bending_distributed_force_function=5.0,
+    # points_per_point_load=5))`, and of `asb.AeroBuildup(...).run()["wing_aero_components"][0]` of a wing with two
+    # cross-sections, in AeroSandbox 4.6.2; only spaces and line breaks differ
+    files = {
+        "beam": """
+{
+ "format": "AeroSandbox",
+ "format_version": 1,
+ "asb_version": "4.6.2",
+ "python_version": "3.14.10",
+ "object": {
+  "$object": "TubeSparBendingStructure",
+  "_opti": null,
+  "_opti_provided": true,
+  "length": 1.0,
+  "diameter_function": 0.05,
+  "wall_thickness_function": 0.001,
+  "bending_point_forces": {"$dict": [[0.5, -10.0]]},
+  "bending_distributed_force_function": 5.0,
+  "points_per_point_load": 5,
+  "elastic_modulus_function": 175000000000.0,
+  "assume_thin_tube": true,
+  "EI_guess": 18.75,
+  "y": {"$array": [0.0, 0.25, 0.5, 0.75, 1.0], "dtype": "float64", "shape": [5]},
+  "diameter": {"$array": [0.05, 0.05, 0.05, 0.05, 0.05], "dtype": "float64", "shape": [5]},
+  "wall_thickness": {"$array": [0.001, 0.001, 0.001, 0.001, 0.001], "dtype": "float64", "shape": [5]},
+  "distributed_force": {"$array": [5.0, 5.0, 5.0, 5.0, 5.0], "dtype": "float64", "shape": [5]},
+  "elastic_modulus": {"$array": [175000000000.0, 175000000000.0, 175000000000.0, 175000000000.0, 175000000000.0],
+   "dtype": "float64", "shape": [5]
+ },
+  "I": {"$array": [4.908738521234053e-08, 4.908738521234053e-08, 4.908738521234053e-08, 4.908738521234053e-08,
+   4.908738521234053e-08], "dtype": "float64", "shape": [5]
+ },
+  "u": {"$array": [0.0, -6.536720876988554e-06, -2.0462778397529384e-05, -3.3820425407027724e-05,
+   -4.5472840883398625e-05], "dtype": "float64", "shape": [5]
+ },
+  "du": {"$array": [0.0, -5.229376701590844e-05, -5.9114693148418196e-05, -4.774648292756856e-05,
+   -4.5472840883398625e-05], "dtype": "float64", "shape": [5]
+ },
+  "ddu": {"$array": [-0.0002910261816537513, -0.0001273239544735162, 7.275654541343786e-05, 1.8189136353359462e-05,
+   0.0], "dtype": "float64", "shape": [5]
+ },
+  "dEIddu": {"$array": [4.999999999999998, 6.249999999999999, -2.5, -1.25, 0.0], "dtype": "float64", "shape": [5]
+ },
+  "bending_moment": {"$array": [2.4999999999999987, 1.0937499999999993, -0.625, -0.15624999999999997, -0.0],
+   "dtype": "float64", "shape": [5]
+ },
+  "shear_force": {"$array": [-4.999999999999998, -6.249999999999999, 2.5, 1.25, -0.0], "dtype": "float64",
+   "shape": [5]
+ },
+  "stress_axial": {"$array": [-1298704.3356298653, -568183.146838066, 324676.08390746644, 81169.02097686661, 0.0],
+   "dtype": "float64", "shape": [5]
+ }
+}
+}
+""",
+        "wing_results": """
+{
+ "format": "AeroSandbox",
+ "format_version": 1,
+ "asb_version": "4.6.2",
+ "python_version": "3.14.10",
+ "object": {
+  "$object": "AeroBuildup.AeroComponentResults",
+  "s_ref": {"$scalar": 0.2, "dtype": "float64"},
+  "c_ref": {"$scalar": 0.20000000000000004, "dtype": "float64"},
+  "b_ref": {"$scalar": 1.0, "dtype": "float64"},
+  "op_point": {"$object": "OperatingPoint", "atmosphere": {"$object": "Atmosphere", "altitude": 0,
+   "method": "differentiable", "temperature_deviation": 0.0, "_valid_altitude_range": {"$tuple": [-5000, 80000]}},
+   "velocity": 10, "alpha_deg": 3, "beta_deg": 0.0, "p": 0.0, "q": 0.0, "r": 0.0
+ },
+  "F_g": [{"$scalar": -0.05251752780469046, "dtype": "float64"}, {"$scalar": 0.0, "dtype": "float64"},
+   {"$scalar": 4.075946384683871, "dtype": "float64"}
+ ],
+  "M_g": [{"$scalar": 0.0, "dtype": "float64"}, {"$scalar": -0.23313638704919482, "dtype": "float64"},
+   {"$scalar": 0.0, "dtype": "float64"}
+ ],
+  "span_effective": {"$scalar": 0.9999995947159682, "dtype": "float64"},
+  "oswalds_efficiency": {"$scalar": 0.962076647143956, "dtype": "float64"},
+  "sectional_loads": [{"$tuple": [[{"$scalar": -0.013129381951172615, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}, {"$scalar": 1.0189865961709677, "dtype": "float64"}], [{"$scalar": 0.0442778710450128,
+   "dtype": "float64"}, {"$scalar": 0.10566243270259354, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}]]}, {"$tuple": [[{"$scalar": -0.013129381951172615, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}, {"$scalar": 1.0189865961709677, "dtype": "float64"}], [{"$scalar": 0.0442778710450128,
+   "dtype": "float64"}, {"$scalar": -0.10566243270259354, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}]]}, {"$tuple": [[{"$scalar": -0.013129381951172615, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}, {"$scalar": 1.0189865961709677, "dtype": "float64"}], [{"$scalar": 0.0442778710450128,
+   "dtype": "float64"}, {"$scalar": 0.39433756729740643, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}]]}, {"$tuple": [[{"$scalar": -0.013129381951172615, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}, {"$scalar": 1.0189865961709677, "dtype": "float64"}], [{"$scalar": 0.0442778710450128,
+   "dtype": "float64"}, {"$scalar": -0.39433756729740643, "dtype": "float64"}, {"$scalar": 0.0,
+   "dtype": "float64"}]]}
+ ],
+  "sectional_circulations": [{"$scalar": 0.33249892273656156, "dtype": "float64"}, {"$scalar": 0.33249892273656156,
+   "dtype": "float64"}, {"$scalar": 0.33249892273656156, "dtype": "float64"}, {"$scalar": 0.33249892273656156,
+   "dtype": "float64"}
+ ],
+  "sectional_alphas_zero_lift_deg": [{"$scalar": -0.0, "dtype": "float64"}, {"$scalar": -0.0, "dtype": "float64"},
+   {"$scalar": -0.0, "dtype": "float64"}, {"$scalar": -0.0, "dtype": "float64"}
+ ],
+  "D_wave": {"$scalar": 1.9860915364155205e-10, "dtype": "float64"},
+  "analysis_confidence": {"$scalar": 0.9544360508329601, "dtype": "float64"},
+  "sectional_analysis_confidences": [{"$scalar": 0.9644360508329601, "dtype": "float64"},
+   {"$scalar": 0.9644360508329601, "dtype": "float64"}, {"$scalar": 0.9644360508329601, "dtype": "float64"},
+   {"$scalar": 0.9644360508329601, "dtype": "float64"}
+ ],
+  "sectional_D_induced": [{"$scalar": 0.022404100882293096, "dtype": "float64"}, {"$scalar": 0.022404100882293096,
+   "dtype": "float64"}, {"$scalar": 0.022404100882293096, "dtype": "float64"}, {"$scalar": 0.022404100882293096,
+   "dtype": "float64"}
+ ]
+}
+}
+""",
+    }
+    loaded = {}
+    for name, text in files.items():
+        (tmp_path / f"{name}.asb").write_text(text)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # The version of AeroSandbox differs
+            loaded[name] = asb.load(tmp_path / f"{name}.asb", verbose=False)
+
+    beam = loaded["beam"]
+    assert isinstance(beam, TubeSparBendingStructure)
+    assert (beam.point_forces, beam.force_per_length, beam.n_points) == ({0.5: -10.0}, 5.0, 5)
+    assert beam.total_force() == pytest.approx(-5.0)
+    assert vars(beam).keys().isdisjoint(TubeSparBendingStructure._old_names)
+    with pytest.warns(DeprecationWarning, match="`points_per_point_load` is now `n_points`"):
+        assert beam.points_per_point_load == 5
+    with pytest.warns(DeprecationWarning, match="`bending_point_forces` is now `point_forces`"):
+        beam.bending_point_forces = {1.0: -1.0}
+    assert beam.point_forces == {1.0: -1.0}
+
+    wing = loaded["wing_results"]
+    assert np.shape(wing.strip_positions) == (4, 3) and np.shape(wing.strip_D_induced) == (4,)
+    assert wing.strip_D_induced == pytest.approx([0.022404100882293096] * 4)
+    with pytest.raises(AttributeError, match="`sectional_D_induced` is now `strip_D_induced`, an array"):
+        wing.sectional_D_induced
+    with pytest.raises(AttributeError, match="`sectional_alphas_zero_lift` is now private"):
+        wing.sectional_alphas_zero_lift  # Its name before 4.6
+    # Files of this version hold the same, and so do pickles of earlier versions
+    wing.save(tmp_path / "again.asb", verbose=False)
+    assert np.all(asb.load(tmp_path / "again.asb", verbose=False).strip_positions == wing.strip_positions)
+    old = type(wing).__new__(type(wing))
+    state = {k: v for k, v in vars(wing).items() if k != "_sectional_D_induced"}
+    old.__setstate__({**state, "sectional_D_induced": [1.0, 2.0]})
+    assert old.strip_D_induced == pytest.approx([1.0, 2.0])

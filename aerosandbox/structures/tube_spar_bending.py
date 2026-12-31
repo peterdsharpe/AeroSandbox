@@ -1,5 +1,4 @@
 import aerosandbox as asb
-from aerosandbox import _hidden
 import aerosandbox.numpy as np
 from aerosandbox.numpy.integrate_discrete import integrate_discrete_intervals
 from typing import Callable
@@ -12,6 +11,12 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
 
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("n_points",)
+    # The names of 4.6, which work until version 6; see `aerosandbox._renamed`
+    _old_names = {
+        "bending_point_forces": "point_forces",
+        "bending_distributed_force_function": "force_per_length",
+        "points_per_point_load": "n_points",
+    }
 
     @asb.ImplicitAnalysis.initialize
     def __init__(
@@ -30,9 +35,6 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         | Callable[[np.ndarray], np.ndarray] = 175e9,  # Pa
         EI_guess: float | None = None,
         assume_thin_tube: bool = True,
-        bending_point_forces: dict[float, float] | None = None,
-        bending_distributed_force_function: float | Callable[[np.ndarray], np.ndarray] | None = None,
-        points_per_point_load: int | None = None,
     ):
         """
         Initialize a structural model that simulates bending of a cantilever tube spar.
@@ -156,9 +158,6 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
                 (wall_thickness / diameter) ^ 2
 
             So, for t/d = 0.1, the relative error is roughly 1%.
-        bending_point_forces, bending_distributed_force_function, points_per_point_load
-            The old names of `point_forces`, `force_per_length` and `n_points`, which work until version 6, with a
-            `DeprecationWarning`.
 
         Examples
         --------
@@ -196,15 +195,6 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         >>> beam.draw()
         """
         ### Parse the inputs
-        owner = "TubeSparBendingStructure()"
-        point_forces = _hidden.renamed_argument(
-            owner, "bending_point_forces", "point_forces", bending_point_forces, point_forces, None
-        )
-        force_per_length = _hidden.renamed_argument(
-            owner, "bending_distributed_force_function", "force_per_length", bending_distributed_force_function,
-            force_per_length, 0.0,
-        )  # fmt: skip
-        n_points = _hidden.renamed_argument(owner, "points_per_point_load", "n_points", points_per_point_load, n_points, 20)
         self.length = length
         self.diameter_function = diameter_function
         self.wall_thickness_function = wall_thickness_function

@@ -60,10 +60,6 @@ def test_diamond_airfoil():
     )
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
-
-
 def test_names_that_are_gone_say_what_to_write():
     """Names of AeroSandbox 3 that are gone raise an error that names the replacement."""
     with pytest.raises(ImportError, match=r'asb\.Airfoil\("naca0008"\)'):
@@ -78,3 +74,7 @@ def test_names_that_are_gone_say_what_to_write():
 
     with pytest.raises(AttributeError):
         power_solar.no_such_function
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])

@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from aerosandbox._hidden import module_getattr
+from aerosandbox._renamed import module_getattr
 
 ### A few functions to take a WAG at the *technological* feasibility of
 #   a nuclear-RTG-powered airplane. Not at all endorsing this as a good idea,
@@ -69,7 +69,7 @@ def po210_specific_power(days_after_formation=0):
 
 
 __getattr__ = module_getattr(
-    __name__,
+    globals(),
     {
         name: f"{__name__}._{name}"
         for name in "helium_4_mass_amu po_210_mass_amu pb_206_mass_amu po_210_half_life c".split()
