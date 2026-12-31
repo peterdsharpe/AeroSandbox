@@ -323,6 +323,31 @@ def hold(decide, *args, message: str, same=None):
     return decision
 
 
+def check_at_solution(problem: Callable[..., str | None], *args) -> None:
+    """
+    Check a result where it has values: `problem(*values)`, with the values of the arrays `args`, says what is wrong with it
+    (a warning's text), or None. With numbers, tensors and arrays of JAX that have values, it warns at once. For unknowns of
+    an `Opti`, the `Opti` keeps it with its held choices (`hold()`), and checks it at each solution that converged, once
+    for a sweep or multistart, and in `validity_report()`. Where JAX or PyTorch trace the arrays, and for tensors on a GPU,
+    it does nothing. Nothing of it enters what a solver or a trace computes.
+    """
+    library = library_of(args)
+    if library == "unsolved":
+        _module(library).check(problem, args)
+        return
+    if is_symbolic(args) or (library == "torch" and _module(library)._compiling()):
+        return
+    if any(getattr(getattr(x, "device", None), "type", "cpu") != "cpu" for x in args):
+        return  # (Tensors on a GPU: their values would make each run wait for it)
+    message = problem(*[get_value(x) for x in args])
+    if message:
+        import warnings
+
+        from aerosandbox._callers import _user_stacklevel
+
+        warnings.warn(message, stacklevel=_user_stacklevel())
+
+
 _FORMULA = object()  # A choice that `hold()` made without values, as a formula
 
 

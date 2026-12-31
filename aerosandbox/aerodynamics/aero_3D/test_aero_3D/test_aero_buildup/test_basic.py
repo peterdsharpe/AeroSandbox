@@ -534,6 +534,74 @@ def test_jax_jit_with_a_reference_holds_the_far_form_as_an_opti_does(request):
         assert onp.asarray(held(jax.numpy.asarray(at))) == pytest.approx(expected, rel=1e-12, abs=1e-14), x
 
 
+def make_c_wing_at_a_pole(h):
+    """A C-wing whose upper part, of twice the chord, lies h above its tip: its lifting line has a pole near h = 8e-4."""
+    points = [[0, 0, 0], [0, 3.99, 0.05 * 3.99 / 4], [0, 4, 0.05], [0, 4, 0.05 + h], [0, 2, 0.05 + h]]
+    wing = asb.Wing(
+        name="C-wing", symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=p, chord=c, airfoil=asb.Airfoil("naca0010")) for p, c in zip(points, [1, 1, 1, 2, 2])],
+    )
+    return asb.Airplane(wings=[wing], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8)
+
+
+def test_impossible_wake_warns_with_numbers_and_at_the_solution_of_an_opti():
+    """
+    Where wings fold back close to themselves, AeroBuildup's lifting line has poles: finite, absurd lift and drag. The
+    induced drag of a group of wings from their own wake alone, the energy that it leaves behind, can't be below zero, so
+    `run()` warns where it is, naming the wings (`trefftz_wake._impossible_wakes`); an `Opti` warns after a solve that ends
+    there, and `validity_report()` says so, with nothing added to what the solver computes.
+    """
+    from aerosandbox.aerodynamics.aero_3D import aero_buildup
+
+    op_point = asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=2)
+    with pytest.warns(UserWarning, match=r"AeroBuildup's wake is impossible: at the wings C-wing, their induced drag is below zero"):
+        aero = asb.AeroBuildup(make_c_wing_at_a_pole(8e-4), op_point).run()
+    assert aero["D_induced"] < 0
+
+    def build(check=aero_buildup.check_at_solution):
+        opti = asb.Opti()
+        h = opti.variable(init_guess=1e-3)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(aero_buildup, "check_at_solution", check)
+            CL = asb.AeroBuildup(make_c_wing_at_a_pole(h), op_point).run()["CL"]
+        opti.subject_to(h == 8e-4)
+        opti.minimize(CL**2)
+        return opti, CL
+
+    opti, CL = build()
+    sizes = [cas.Function("f", cas.symvar(x), [x]).n_nodes() for x in (opti.casadi(CL), opti.casadi(build(lambda *_: None)[1]))]
+    assert sizes[0] == sizes[1]  # The check adds nothing to the graph
+    with pytest.warns(UserWarning, match=r"At the solution: AeroBuildup's wake is impossible: at the wings C-wing") as record:
+        sol = opti.solve(verbose=False)
+    (message,) = [str(w.message) for w in record if "wake is impossible" in str(w.message)]
+    assert sol.validity_report()["wrong"] == [message.removeprefix("At the solution: ")]
+
+
+def test_ordinary_airplanes_have_possible_wakes():
+    """
+    The check of `test_impossible_wake_warns_with_numbers_and_at_the_solution_of_an_opti` gives no false alarm on
+    ordinary airplanes, in sideslip and rotation, at negative lift, and on two wings in formation, a small one in the
+    upwash of the other: the check is of the drag of each group of wings from their own wake, which can't be negative,
+    not of each wing's drag with the other's wash in it, which can.
+    """
+    import warnings
+
+    airfoil = asb.Airfoil("naca0010")
+    wing = lambda points, chord: asb.Wing(xsecs=[asb.WingXSec(xyz_le=p, chord=chord, airfoil=airfoil) for p in points])
+    formation = asb.Airplane(  # A small wing just outboard of a large one's tip, in its upwash
+        wings=[wing([[0, -4, 0], [0, 4, 0]], 1), wing([[2, 4.1, 0], [2, 5.1, 0]], 0.3)], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8
+    )
+    op_points = [
+        asb.OperatingPoint(velocity=60, alpha_deg=4, beta_deg=5),
+        asb.OperatingPoint(velocity=30, alpha_deg=-6, beta_deg=-2, p=0.4, q=0.2, r=0.3),
+    ]
+    for airplane in (make_whole_airplane(), make_airplane_with_control_surfaces(aileron=5, elevator=-3), formation):
+        for op_point in op_points:
+            with warnings.catch_warnings():
+                warnings.filterwarnings("error", message="AeroBuildup's wake is impossible")
+                asb.AeroBuildup(airplane, op_point).run()
+
+
 @pytest.mark.parametrize(
     "points, chords",
     [

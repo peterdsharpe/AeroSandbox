@@ -1538,6 +1538,14 @@ def _hold_nowhere(decide, args, decision, message: str, same) -> None:
 hold: Callable[..., None] = _hold_nowhere
 
 
+def _check_nowhere(problem, args) -> None:
+    """Note a check of `_dispatch.check_at_solution()`, to make at each solution of the `Opti` that `args` belong to. The
+    optimization layer puts its own function here, as for `hold`."""
+
+
+check: Callable[..., None] = _check_nowhere
+
+
 def _no_start_values(args) -> list | None:
     """
     Return the values of the arrays `args` at the initial guess of the `Opti` that they belong to, as it is now, for
