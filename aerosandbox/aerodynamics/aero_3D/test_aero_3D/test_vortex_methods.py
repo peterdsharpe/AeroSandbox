@@ -579,3 +579,45 @@ def test_wing_with_a_high_aspect_ratio_acts_like_its_airfoil(AnalysisClass):
     CDi = aero["CL"] ** 2 / (np.pi * span)
     assert aero["CD"] == pytest.approx(expected["CD"] + 1.5 * CDi, abs=0.5 * CDi)
     assert aero["Cm"] == pytest.approx(expected["CM"], rel=0.02)
+
+
+@pytest.mark.parametrize("solve", [True, False])
+def test_nonlinear_lifting_line_model_size_reaches_neuralfoil(solve):
+    """`model_size` picks the NeuralFoil model of the section aerodynamics, in `run()` and `run(solve=False)`."""
+    from unittest.mock import patch
+
+    from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _AirfoilStack
+
+    airfoil = asb.Airfoil("naca2412")
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=airfoil),
+                    asb.WingXSec(xyz_le=[0, 4, 0], chord=0.6, airfoil=airfoil),
+                ],
+            )
+        ]
+    )
+    op_point = asb.OperatingPoint(velocity=50, alpha_deg=3)
+
+    sizes = []
+    original = _AirfoilStack.get_aero_from_neuralfoil
+
+    def record(self, **kwargs):
+        sizes.append(kwargs.get("model_size"))
+        return original(self, **kwargs)
+
+    with patch.object(_AirfoilStack, "get_aero_from_neuralfoil", record):
+        for requested, expected in ((None, "medium"), ("large", "large")):
+            sizes.clear()
+            analysis = asb.NonlinearLiftingLine(
+                airplane=airplane,
+                op_point=op_point,
+                spanwise_resolution=2,
+                opti=None if solve else asb.Opti(),
+                **({} if requested is None else {"model_size": requested}),
+            )
+            analysis.run(solve=solve)
+            assert sizes and set(sizes) == {expected}
