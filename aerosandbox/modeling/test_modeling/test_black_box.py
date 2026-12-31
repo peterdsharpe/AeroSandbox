@@ -350,6 +350,7 @@ def test_black_box_of_a_pytorch_network():
     np.testing.assert_allclose(wrapped(np.array([1.0, 2.0]), 1.0, 2.0), 4.0)
     tensor = torch.tensor([[1.0, 2.0]], requires_grad=True)
     wrapped(tensor, 1.0, 2.0).sum().backward()
+    assert tensor.grad is not None
     np.testing.assert_allclose(tensor.grad, [[0.0, 8.0]])
 
 
@@ -362,7 +363,7 @@ def test_black_box_of_pytorch_errors_and_memory():
     from aerosandbox.optimization import _block
 
     with pytest.raises(ValueError, match='"torch", "jax"'):
-        black_box(lambda x: x, library="pytorch")
+        black_box(lambda x: x, library="pytorch")  # ty: ignore[invalid-argument-type]  # Misspelled, on purpose
     wrapped = black_box(lambda x: x if x > 0 else -x, library="torch")
     with pytest.raises(Exception) as error:
         wrapped(np.ones(3))

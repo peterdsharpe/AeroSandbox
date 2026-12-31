@@ -328,7 +328,7 @@ def test_process_invalid_inputs():
         air.process("isenthalpic", new_pressure=2e5)
 
     with pytest.raises(ValueError):  # Invalid process name
-        air.process("not_a_process", new_pressure=2e5)
+        air.process("not_a_process", new_pressure=2e5)  # ty: ignore[invalid-argument-type]  # Not a process, on purpose
 
 
 def test_defaults_agree_with_the_standard_atmosphere():

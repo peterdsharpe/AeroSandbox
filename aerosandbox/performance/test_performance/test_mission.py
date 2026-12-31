@@ -471,13 +471,15 @@ def test_results_add_up():
 
 def test_payload_range():
     """The corners of the diagram are the missions they should be, also if the tanks are too small or too large."""
-    model = dict(
-        drag=lambda op_point, lift: lift / 17,
-        fuel_flow=lambda op_point, thrust: 1.6e-5 * thrust,
-    )
-    trip = asb.Mission(**model)
+    def make_mission():
+        return asb.Mission(
+            drag=lambda op_point, lift: lift / 17,
+            fuel_flow=lambda op_point, thrust: 1.6e-5 * thrust,
+        )
+
+    trip = make_mission()
     trip.cruise(velocity=230)
-    reserves = asb.Mission(**model)
+    reserves = make_mission()
     reserves.loiter(30 * u.minute, velocity=100)
     reserve_ratio = np.exp(g * 1.6e-5 / 17 * 30 * u.minute)
 
@@ -507,12 +509,12 @@ def test_payload_range():
 
 def test_errors():
     """Missions that make no sense, or that the airplane cannot fly, raise an error that says why."""
-    model = dict(drag=drag_737, fuel_flow=fuel_flow_737)
+    model = (drag_737, fuel_flow_737)  # The drag and the fuel flow
 
     with pytest.raises(ValueError, match="fuel_flow"):
         asb.Mission(drag=drag_737)
 
-    mission = asb.Mission(**model)
+    mission = asb.Mission(*model)
     with pytest.raises(ValueError, match="no segments"):
         mission.run(mass_initial=60e3)
     with pytest.raises(ValueError, match="thrust_available"):
@@ -522,12 +524,16 @@ def test_errors():
     with pytest.raises(ValueError, match="exactly one"):
         mission.cruise(1000e3, velocity=200, mach=0.7)
     with pytest.raises(ValueError, match="one number"):
-        mission.cruise(1000e3, velocity=(200, 210))
+        mission.cruise(1000e3, velocity=(200, 210))  # ty: ignore[invalid-argument-type]  # Two numbers, on purpose
 
     mission.cruise(1000e3, velocity=200)
-    for kwargs in [{}, dict(mass_initial=7e4, mass_final=6e4), dict(energy=1.0)]:
+    for run in [
+        lambda: mission.run(),
+        lambda: mission.run(mass_initial=7e4, mass_final=6e4),
+        lambda: mission.run(energy=1.0),
+    ]:
         with pytest.raises(ValueError, match="All segments have"):
-            mission.run(**kwargs)
+            run()
 
     mission.loiter(velocity=150)
     with pytest.raises(ValueError, match="mass_initial, mass_final"):
@@ -552,9 +558,9 @@ def test_errors():
         electric.run(mass_initial=60e3, energy=1e6)
 
     # `payload_range()` needs fuel, and an open cruise: not an open loiter, and not none.
-    loiter = asb.Mission(**model)
+    loiter = asb.Mission(*model)
     loiter.loiter(velocity=150)
-    closed = asb.Mission(**model)
+    closed = asb.Mission(*model)
     closed.cruise(1000e3, velocity=200)
     for mission in [electric, loiter, closed]:
         with pytest.raises(ValueError, match="payload_range"):

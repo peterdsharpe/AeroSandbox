@@ -45,13 +45,17 @@ def test_indicial_gust_response(angle_of_attack, chord):
 
 def test_transverse_gust_lift_is_chord_invariant():
     reduced_time = np.linspace(0, 10, 5)
-    kwargs = dict(
-        gust_velocity_profile=top_hat_gust,
-        plate_velocity=10.0,
-        angle_of_attack_deg=20.0,  # constant
-    )
-    cl_chord_1 = calculate_lift_due_to_transverse_gust(reduced_time, **kwargs, chord=1)
-    cl_chord_4 = calculate_lift_due_to_transverse_gust(reduced_time, **kwargs, chord=4)
+    def cl(chord):
+        return calculate_lift_due_to_transverse_gust(
+            reduced_time,
+            gust_velocity_profile=top_hat_gust,
+            plate_velocity=10.0,
+            angle_of_attack_deg=20.0,  # constant
+            chord=chord,
+        )
+
+    cl_chord_1 = cl(1)
+    cl_chord_4 = cl(4)
 
     assert cl_chord_1 == pytest.approx(cl_chord_4)
 
@@ -153,7 +157,7 @@ def test_transverse_gust_ndarray_angle_of_attack_raises():
             reduced_time,
             gust_velocity_profile=top_hat_gust,
             plate_velocity=10.0,
-            angle_of_attack_deg=np.ones(5),
+            angle_of_attack_deg=np.ones(5),  # ty: ignore[invalid-argument-type]  # An array, on purpose
         )
 
 
@@ -262,7 +266,7 @@ def test_airplane_response_to_gust_rejects_arrays(name):
         inputs = {**gust_test_airplane, "gust_velocity": 15}
         inputs[name] = np.linspace(9, 107, n)
         with pytest.raises(ValueError, match=f"`{name}` must be a single number"):
-            airplane_response_to_gust(**inputs)
+            airplane_response_to_gust(**inputs)  # ty: ignore[invalid-argument-type]  # An array, on purpose
 
 
 def test_airplane_response_to_gust_gradient_matches_finite_differences():
@@ -360,15 +364,14 @@ def test_wagner_and_kussner_known_values():
 
 def test_integer_reduced_time():
     """Integer arrays of reduced time used to truncate the lift to whole numbers."""
-    for function, kwargs in [
-        (calculate_lift_due_to_pitching_profile, {"angle_of_attack_deg": 5.0}),
-        (
-            calculate_lift_due_to_transverse_gust,
-            {"gust_velocity_profile": lambda s: 1.0, "plate_velocity": 2.0},
+    for function in [
+        lambda t: calculate_lift_due_to_pitching_profile(t, angle_of_attack_deg=5.0),
+        lambda t: calculate_lift_due_to_transverse_gust(
+            t, gust_velocity_profile=lambda s: 1.0, plate_velocity=2.0
         ),
     ]:
-        assert function(np.arange(0, 20, 5), **kwargs) == pytest.approx(
-            function(np.arange(0.0, 20.0, 5.0), **kwargs)
+        assert function(np.arange(0, 20, 5)) == pytest.approx(
+            function(np.arange(0.0, 20.0, 5.0))
         )
 
 

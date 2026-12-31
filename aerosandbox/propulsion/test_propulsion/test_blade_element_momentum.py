@@ -1,3 +1,5 @@
+from typing import TypedDict
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.conftest import jax_in_double_precision
@@ -73,8 +75,17 @@ apc_thickness += [0.104, 0.102, 0.101, 0.100, 0.100, 0.099, 0.099, 0.100, 0.100]
 
 # For each: diameter [inches], geometry (radius / R, chord / R, twist [deg]), airfoils, rpm, and measurements as
 # (J, CT, CP).
-propellers = {
-    "NR640 9 inch, 15 deg": dict(
+class PropellerData(TypedDict):
+    diameter: float
+    geometry: str
+    airfoils: list[asb.Airfoil]
+    rpm: float
+    measurements: list[tuple[float, float, float]]
+    tolerance: float
+
+
+propellers: dict[str, PropellerData] = {
+    "NR640 9 inch, 15 deg": PropellerData(
         diameter=9,
         geometry="""
             0.15  0.1203  41.485
@@ -109,7 +120,7 @@ propellers = {
         ],
         tolerance=0.05,
     ),
-    "DA4002 9x4.76": dict(
+    "DA4002 9x4.76": PropellerData(
         diameter=9,
         geometry="""
             0.15  0.1253  44.221
@@ -140,7 +151,7 @@ propellers = {
         ],
         tolerance=0.13,
     ),
-    "APC Thin Electric 11x5.5": dict(
+    "APC Thin Electric 11x5.5": PropellerData(
         diameter=11,
         geometry="""
             0.15  0.124  41.11

@@ -51,7 +51,7 @@ def test_modified_DAPCA_IV_options():
     but not to the engines and avionics, whose costs the user gives.
     """
 
-    def analyze(**kwargs):
+    def analyze(cpi_relative_to_2012_dollars=1, **kwargs):
         return modified_DAPCA_IV_production_cost_analysis(
             design_empty_weight=1000,
             design_maximum_airspeed=80,
@@ -60,7 +60,8 @@ def test_modified_DAPCA_IV_options():
             cost_per_engine=50e3,
             cost_avionics_per_airplane=20e3,
             n_pax=4,
-            **{"cpi_relative_to_2012_dollars": 1, **kwargs},
+            cpi_relative_to_2012_dollars=cpi_relative_to_2012_dollars,
+            **kwargs,
         )
 
     base = analyze()
@@ -196,22 +197,25 @@ def test_jet_transport_direct_operating_cost_domestic():
     1993. The source uses maintenance data of the engine's maker, instead of the general formula. It
     rounds the prices to 0.1 million dollars.
     """
-    kwargs = {
-        "mass_takeoff_max": 158000 * u.lbm,
-        "mass_landing_max": 146448 * u.lbm,
-        "mass_airframe": 76587 * u.lbm,
-        "price_airframe": 33.7e6,
-        "n_engines": 2,
-        "thrust_static_per_engine": 26610 * u.lbf,
-        "price_per_engine": 4.10e6,
-        "n_seats": 150,
-        "flight_time": (1.622 - 0.22) * u.hour,
-        "fuel_mass": 7061 * u.lbm,
-        "flights_per_year": 2100,
-        "fuel_price": 0.65 / (6.7 * u.lbm),
-        "cpi_relative_to_1993_dollars": 1,
-    }
-    costs = jet_transport_direct_operating_cost_analysis(**kwargs)
+    def analyze(**changes):
+        return jet_transport_direct_operating_cost_analysis(
+            mass_takeoff_max=158000 * u.lbm,
+            mass_landing_max=146448 * u.lbm,
+            mass_airframe=76587 * u.lbm,
+            price_airframe=33.7e6,
+            n_engines=2,
+            thrust_static_per_engine=26610 * u.lbf,
+            price_per_engine=4.10e6,
+            n_seats=150,
+            flight_time=(1.622 - 0.22) * u.hour,
+            fuel_mass=7061 * u.lbm,
+            flights_per_year=2100,
+            fuel_price=0.65 / (6.7 * u.lbm),
+            cpi_relative_to_1993_dollars=1,
+            **changes,
+        )
+
+    costs = analyze()
     expected = {
         "cockpit_crew": (850, 0.002),
         "cabin_crew": (417, 0.002),
@@ -230,9 +234,7 @@ def test_jet_transport_direct_operating_cost_domestic():
         assert costs[key] == pytest.approx(value, rel=tolerance), key
 
     # Crews are also paid while the airplane taxis; loans cost in proportion to their interest rate.
-    changed = jet_transport_direct_operating_cost_analysis(
-        **kwargs, taxi_time=0.5 * u.hour, interest_rate=0.04
-    )
+    changed = analyze(taxi_time=0.5 * u.hour, interest_rate=0.04)
     factors = {"cockpit_crew": 1.902 / 1.622, "cabin_crew": 1.902 / 1.622}
     factors["interest"] = 0.5
     for key in costs.keys() - {"total"}:

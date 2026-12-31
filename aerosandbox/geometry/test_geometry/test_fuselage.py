@@ -29,7 +29,7 @@ def test_elliptic_fuselage():
     )
     for method in (fuselage.area_projected, xsecs[0].equivalent_radius):
         with pytest.raises(ValueError, match="Bad value"):
-            method("other")
+            method("other")  # ty: ignore[invalid-argument-type]  # Not an option, on purpose
     assert "Pod" in repr(fuselage)
 
 
@@ -111,9 +111,13 @@ def test_points_on_the_surface():
 
 
 def test_size_of_a_cross_section_is_given_once():
-    for kwargs in [dict(), dict(width=1), dict(radius=1, height=2)]:
+    for make in [
+        lambda: asb.FuselageXSec(),
+        lambda: asb.FuselageXSec(width=1),
+        lambda: asb.FuselageXSec(radius=1, height=2),
+    ]:
         with pytest.raises(ValueError, match="radius"):
-            asb.FuselageXSec(**kwargs)
+            make()
 
 
 def test_propulsor():
@@ -205,7 +209,7 @@ def test_fineness_ratio():
     )
 
     with pytest.raises(ValueError):
-        fuselage.fineness_ratio(assumed_shape="not-a-shape")
+        fuselage.fineness_ratio(assumed_shape="not-a-shape")  # ty: ignore[invalid-argument-type]  # Not a shape, on purpose
 
 
 def test_frames_are_orthonormal_in_every_direction():
