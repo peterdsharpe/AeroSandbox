@@ -20,6 +20,11 @@ from aerosandbox.geometry.parts import (
     Mesh as Mesh,
     SparBox as SparBox,
 )
-from aerosandbox.geometry.part_shapes import Extrusion as Extrusion, Sweep as Sweep, BRep as BRep, FormedSheet as FormedSheet
+from aerosandbox.geometry.part_shapes import (
+    Extrusion as Extrusion,
+    Sweep as Sweep,
+    BRep as BRep,
+    FormedSheet as FormedSheet,
+)
 from aerosandbox.geometry.polygon import Polygon as Polygon
 import aerosandbox.geometry.mesh_utilities as mesh_utils

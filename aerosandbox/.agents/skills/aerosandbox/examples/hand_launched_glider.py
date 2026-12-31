@@ -104,9 +104,10 @@ for aspect_ratio in aspect_ratios:
     c = best_span / aspect_ratio
     m = total_mass(best_span, c)
     V = 6 * np.ones_like(alphas)
+    cl, parts = drag_coefficients(best_span, c, V, alphas)
     for _ in range(5):  # the lift coefficient depends a little on the speed, so repeat
-        cl, parts = drag_coefficients(best_span, c, V, alphas)
         V = np.sqrt(2 * m * g / (rho * best_span * c * cl))
+        cl, parts = drag_coefficients(best_span, c, V, alphas)
     sink = V * sum(parts.values()) / cl
     i = np.argmin(sink)
     grid_sink_rates.append(sink[i])

@@ -6,9 +6,10 @@ version of NumPy or SciPy (in the environment of the job "Types (ty)").
 `__init__.py` makes NumPy's names at run time, so type checkers would not see them. The stub has NumPy's own names and
 signatures (`from numpy import *`), the names that `__init__.py` imports, and those of `scipy.integrate` that it passes
 on. The families of NumPy's functions below also take arrays of another library (PyTorch, JAX, the unknowns of an
-`Opti`), and give back that type if one of their arrays is one: `np.sin(x)` is a tensor for a tensor, and so is
-`np.add(ndarray, tensor)`. For NumPy's arrays and numbers only, they give what NumPy gives. Their first arguments have
-NumPy's names and kinds. Neither the stub nor `aerosandbox.numpy.typing` imports PyTorch or JAX.
+`Opti`), and give back that type if one of their arrays is one: `np.sin(x)` is a tensor for a tensor, and so are
+`np.add(ndarray, tensor)` and `np.asarray(tensor)`. For NumPy's arrays and numbers only, they give what NumPy gives.
+Their first arguments have NumPy's names and kinds. Neither the stub nor `aerosandbox.numpy.typing` imports PyTorch or
+JAX.
 """
 
 import inspect
@@ -32,6 +33,7 @@ JOINS = """stack concatenate vstack hstack dstack column_stack""".split()
 SHAPES = """
 reshape expand_dims broadcast_to tile repeat swapaxes moveaxis roll take diagonal
 """.split()
+ARRAYS = """array asarray""".split()
 LINALG = {"norm": "REDUCTIONS", "det": "REDUCTIONS", "inv": "SHAPES", "solve": "BINARY"}
 
 # For each family: the number of arrays, and what comes out for numbers only, for NumPy's arrays, and for anything else
@@ -42,6 +44,7 @@ RESULTS = {
     "TERNARY": (3, None, "Any", "Any"),
     "REDUCTIONS": (1, None, "Any", "Any"),
     "SHAPES": (1, None, "_NDArray[Any]", "_NDArray[Any]"),
+    "ARRAYS": (1, None, "_NDArray[Any]", "_NDArray[Any]"),
 }
 
 HEADER = """\
@@ -99,7 +102,8 @@ def _overloads(name: str, function, family: str) -> str:
         (["_NumPy"] * i + ["_A"] + ["Any"] * (n - i - 1), "_A")
         for i in reversed(range(n))
     ]
-    cases.append((["_NumPyArrayLike"] * n, others))
+    # `array()` and `asarray()` take any object, as NumPy's do
+    cases.append(([("Any" if family == "ARRAYS" else "_NumPyArrayLike")] * n, others))
     signatures = [_signature(name, parameters, types, r) for types, r in cases]
     return "\n".join([WHERE] * (name == "where") + signatures)
 
@@ -141,8 +145,9 @@ def make_stub() -> str:
         _header("from numpy import *"),
         "from scipy.integrate import " + ", ".join(f"{n} as {n}" for n in passed_on),
         imports,
-        # As at run time: NumPy's functions and our types, not the submodules of these names that the imports above load
-        "from numpy import array as array, spacing as spacing\nfrom aerosandbox.numpy import typing as typing\n",
+        # As at run time: NumPy's function and our types, not the submodules of these names that the imports above load
+        # (`array` is a family below)
+        "from numpy import spacing as spacing\nfrom aerosandbox.numpy import typing as typing\n",
     ]
     for family in [*RESULTS, "JOINS"]:
         for name in globals()[family]:

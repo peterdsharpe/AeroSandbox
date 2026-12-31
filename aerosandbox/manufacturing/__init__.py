@@ -8,7 +8,11 @@ solve, and one airplane of a batch. Inputs are in SI units, as in the rest of Ae
 Experimental: its names, arguments and results may change in any 5.x release.
 """
 
-from aerosandbox.manufacturing.bill_of_materials import BillOfMaterials as BillOfMaterials, bill_of_materials as bill_of_materials, compare_mass as compare_mass
+from aerosandbox.manufacturing.bill_of_materials import (
+    BillOfMaterials as BillOfMaterials,
+    bill_of_materials as bill_of_materials,
+    compare_mass as compare_mass,
+)
 from aerosandbox.manufacturing.materials import STOCKS as STOCKS, Stock as Stock
 from aerosandbox.manufacturing.outputs.cad import export_step as export_step, export_stl as export_stl
 from aerosandbox.manufacturing.outputs.drawings import (
@@ -22,7 +26,11 @@ from aerosandbox.manufacturing.outputs.drawings import (
     TitleBlock as TitleBlock,
     View as View,
 )
-from aerosandbox.manufacturing.hot_wire import HotWireCut as HotWireCut, HotWireMachine as HotWireMachine, HotWireTemplate as HotWireTemplate
+from aerosandbox.manufacturing.hot_wire import (
+    HotWireCut as HotWireCut,
+    HotWireMachine as HotWireMachine,
+    HotWireTemplate as HotWireTemplate,
+)
 
 __all__ = [
     "BillOfMaterials",
@@ -83,7 +91,13 @@ from aerosandbox.manufacturing.checks import CHECKS as CHECKS, Finding as Findin
 
 __all__ += ["CHECKS", "Finding", "Findings", "check"]
 
-from aerosandbox.manufacturing.outputs.cut_files import NestedPart as NestedPart, StockSheet as StockSheet, nest as nest, write_dxf as write_dxf, write_svg as write_svg
+from aerosandbox.manufacturing.outputs.cut_files import (
+    NestedPart as NestedPart,
+    StockSheet as StockSheet,
+    nest as nest,
+    write_dxf as write_dxf,
+    write_svg as write_svg,
+)
 
 __all__ += ["NestedPart", "StockSheet", "nest", "write_dxf", "write_svg"]
 

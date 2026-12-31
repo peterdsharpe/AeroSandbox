@@ -2,7 +2,7 @@ import contextlib
 import functools
 import inspect
 import warnings
-from typing import Callable, Literal, Sequence
+from typing import Any, Callable, Literal, Protocol, Sequence, cast
 
 import numpy as _numpy
 from numpy.typing import ArrayLike
@@ -13,6 +13,14 @@ from aerosandbox.numpy._unsolved import Operation as _Operation
 from aerosandbox.numpy.typing import Vectorizable
 
 _callbacks = []  # CasADi expressions do not keep their Python callbacks alive, so this does.
+
+
+class _BlackBox(Protocol):
+    """What `black_box()` returns: the wrapped function, with the pattern of its derivatives as `sparsity`."""
+
+    sparsity: _numpy.ndarray | None
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Vectorizable: ...
 
 
 def black_box(
@@ -26,7 +34,7 @@ def black_box(
     library: Literal["torch", "jax"] | None = None,
     sparsity: ArrayLike | Literal["nan"] | None = None,
     hessian: Callable | None = None,
-) -> Callable[..., Vectorizable]:
+) -> _BlackBox:
     """
     Wrap an outside function, allowing it to be used in AeroSandbox / CasADi optimization
     problems.
@@ -284,7 +292,9 @@ def black_box(
             ]
             return np.reshape(operation(*columns), batch + ((n_out,) if n_out > 1 else ()))
 
-        return _with_signature(function, signature, lengths, call, is_batch=True)
+        wrapped = _with_signature(function, signature, lengths, call, is_batch=True)
+        wrapped.sparsity = None  # Derivatives are exact, without a pattern
+        return cast(_BlackBox, wrapped)  # A function with this attribute
 
     ### Compute finite-differencing options
     if fd_method == "smoothed":  # The name in the documentation of earlier versions
@@ -724,7 +734,7 @@ def black_box(
     wrapped.wrapped_function = wrapped_function
     wrapped.wrapper_class = BlackBox
     wrapped.sparsity = pattern
-    return wrapped
+    return cast(_BlackBox, wrapped)  # A function with these attributes
 
 
 def _with_signature(function, signature, lengths, call, is_elementwise=False, is_batch=False):

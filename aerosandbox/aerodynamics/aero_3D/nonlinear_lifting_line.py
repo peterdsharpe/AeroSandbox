@@ -144,6 +144,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         xtr_lower: Scalar = 1.0,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
         section_model: Callable[..., dict] | None = None,
+        opti: Opti | None = None,
     ):
         """
         Initialize and conduct a NonlinearLiftingLine analysis.

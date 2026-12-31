@@ -8,6 +8,7 @@ from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
 from aerosandbox.common import ImplicitAnalysis, _unflatten, find_in, get_numbers
 from aerosandbox.numpy._unsolved import NoValueYet
+from aerosandbox.optimization.opti import Opti
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
@@ -129,6 +130,7 @@ class Trim(ImplicitAnalysis):
         thrust: Vectorizable | None = None,
         analysis: Callable[..., Any] = AeroBuildup,
         g: float = 9.81,
+        opti: Opti | None = None,
     ):
         """
         Trim an airplane.

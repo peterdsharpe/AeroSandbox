@@ -23,6 +23,7 @@ from aerosandbox.common import (
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.optimization.opti import Opti
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
 
@@ -238,6 +239,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
+        opti: Opti | None = None,
     ):
         """
         Initialize an AeroelasticAnalysis.

@@ -66,7 +66,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from collections.abc import Callable, Sequence
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 
 def _take_control_surfaces(control_surfaces: list[ControlSurface], indices):
@@ -1025,13 +1025,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     @decides_by_values("AeroBuildup")
     def run(
         self,
-    ) -> dict[str, float | np.ndarray | list[float | np.ndarray]]:
+    ) -> dict[str, Any]:
         """
         Compute the aerodynamic forces and moments on the airplane.
 
         Returns
         -------
-        dict[str, float | np.ndarray | list[float | np.ndarray]]
+        dict[str, Any]
             A dictionary with keys:
 
             - 'F_g' : an [x, y, z] list of forces in geometry axes [N]
