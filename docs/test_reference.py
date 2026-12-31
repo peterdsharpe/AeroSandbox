@@ -334,7 +334,7 @@ def says_it_is_experimental(owner: object, attribute: str, argument: str | None)
 
 
 def test_experimental_parts_say_so():
-    """What the reference marks as experimental has the line `EXPERIMENTAL` in its docstring, and nothing else has it."""
+    """What the reference marks as experimental has the line `EXPERIMENTAL` in its docstring, and nothing else does."""
     parts = get_experimental_parts()
     assert NOT_YET_MARKED <= parts.keys(), NOT_YET_MARKED - parts.keys()
     for key, part in parts.items():
