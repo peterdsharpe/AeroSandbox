@@ -3160,6 +3160,11 @@ class Opti:
                 "To look for mistakes in the model, run `print(opti.check())`. To find out which constraints "
                 "conflict, run `print(opti.explain_infeasibility())`. " + _MAPPING_HINT
             )
+            if (self._engine_settings or {}).get("exact_hessian") and self._has_differenced_black_box():
+                advice = (
+                    "A black box of this problem gets its second derivatives from finite differences, which are wrong "
+                    "where its function has a kink, such as in a table: try `opti.solve(exact_hessian=False)`. " + advice
+                )
             if on_failure == "raise":
                 error = Opti.SolveError(
                     f"Solver failed: its status is '{stats['return_status']}' (`opti.status`: \"{sol.status}\"). "
@@ -3190,6 +3195,13 @@ class Opti:
                 self.save_solution()
 
         return sol
+
+    def _has_differenced_black_box(self) -> bool:
+        """Whether the constraints or the objective use a black box whose second derivatives are finite differences."""
+        from aerosandbox.modeling.black_box import _DIFFERENCED
+
+        nodes = _unsolved.in_order([c.g for c in self._constraints] + [self._objective])
+        return any(isinstance(node.fn, _unsolved.Operation) and node.fn in _DIFFERENCED for node in nodes)
 
     def _changed_held(self, held: list, sol: "OptiSol") -> tuple[list[str], list[str]]:
         """
@@ -3397,7 +3409,9 @@ class Opti:
         SweepResult
             A NumPy object-array of `OptiSol` objects, with the same shape as the broadcasted
             parameter value arrays. Runs where the solver failed contain None instead of an
-            `OptiSol`. Called with any expression `x` (e.g., a variable or a function of
+            `OptiSol`, and `sweep.status` says why: an array of the same shape, with the word of `sol.status` of each
+            run, such as "converged", "iteration_limit" or "infeasible" (also for parameters that violate a constraint
+            that no variable can change). Called with any expression `x` (e.g., a variable or a function of
             variables), as in `sweep(x)`, it returns an array of that expression's value in each
             solution (i.e., elementwise `sol.value(x)`), with NaN entries for runs where the
             solver failed. If `x` is a vector, its elements are along the last axis of this array.
@@ -3433,6 +3447,7 @@ class Opti:
         numbers = {index: i + 1 for i, index in enumerate(indices)}  # Of each run, as printed
         infeasible = set()  # The runs whose parameters violate a constraint that the solver can't change
         parameters = {}  # The values of all parameters in each run
+        statuses = np.empty(values[0].shape, dtype=object)  # The word of `sol.status` of each run, also of a failed one
 
         def run(index: tuple, label: str, warm_start: "OptiSol | None" = None) -> "OptiSol | None":
             # Collect garbage before each run, to avoid memory issues.
@@ -3480,13 +3495,16 @@ class Opti:
                 if verbose:
                     print(" Infeasible for these parameter values.")
                 infeasible.add(index)
+                statuses[index] = "infeasible"
 
                 return None
 
+            statuses[index] = (self if sol is None else sol).status
             if verbose:
                 iterations = (self if sol is None else sol).iterations
+                outcome = "Solved" if sol is not None and sol.success else f"Failed ({statuses[index]})"
                 print(
-                    f" {'Failed' if sol is None else 'Solved'} in {iterations} iterations, "
+                    f" {outcome} in {iterations} iterations, "
                     f"{time.time() - start_time:.2f} sec."
                 )
             return sol
@@ -3535,6 +3553,7 @@ class Opti:
                             if not (violation <= feasible and f < better):
                                 continue
                             label = f"Run {numbers[index]}/{n_runs} again, from run {numbers[other]}"
+                            status = statuses[index]  # Stays, unless the new solution replaces this one
                             if is_chained:
                                 sol = run(index, label, design)
                             else:
@@ -3544,6 +3563,7 @@ class Opti:
                                 sol = run(index, label)
                             score = self._score_of(sol)
                             if not score < better:
+                                statuses[index] = status
                                 if verbose:
                                     print("  Not better: the solution before stays.")
                                 continue
@@ -3568,8 +3588,16 @@ class Opti:
             self._warn_held(changed, of_runs(flagged))
         self._warn_wrong(wrong, of_runs)
 
+        failed = [str(numbers[i]) for i in indices if sols[i] is None]
+        if verbose and failed:
+            words = sorted({statuses[i] for i in indices if sols[i] is None})
+            print(
+                f"{len(failed)} of {_count(n_runs, 'run')} failed ({', '.join(words)}): {', '.join(failed)}. `sweep.status` "
+                "says why for each."
+            )
+
         result = sols.view(SweepResult)
-        result.opti = self
+        result.opti, result.status = self, statuses
         return result
 
     @_options_by_name()
@@ -5889,12 +5917,22 @@ class SweepResult(_onp.ndarray):
     What `Opti.solve_sweep()` returns: a NumPy object-array of the solutions of its runs, of the shape of the parameters'
     values, with None where a run failed. `sweep[i]` is the solution of run `i`, and `sweep(x)` is the value of `x` in
     each run, with NaN where a run failed.
+
+    `sweep.status` is an array of the same shape, with the word of `sol.status` of each run, also of a failed one, such
+    as "converged", "iteration_limit" or "infeasible". A part, such as `sweep[1:]`, has the part of it.
     """
 
     opti: "Opti | None" = None
+    status: Any = None  # An array of the words of each run, or None in an array made otherwise, such as `sweep.T`
 
     def __array_finalize__(self, obj: Any) -> None:
         self.opti = getattr(obj, "opti", None)  # Also in a part, such as `sweep[1:]`
+
+    def __getitem__(self, index: Any) -> Any:
+        item = super().__getitem__(index)
+        if isinstance(item, SweepResult) and self.status is not None:
+            item.status = self.status[index]
+        return item
 
     def __call__(self, x: Any) -> np.ndarray:
         """
