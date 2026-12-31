@@ -66,7 +66,7 @@ def test_totals_and_axes():
     assert aero["D_wave"] == pytest.approx(sum(comp.D_wave for comp in components))
     wing = components[0]
     for i in range(3):
-        strips = [force[i] for force, _ in wing.sectional_loads]
+        strips = [force[i] for force, _ in wing._sectional_loads]
         assert sum(strips) == pytest.approx(wing.F_g[i])
 
     ### Body axes point forward, right and down, and geometry axes back, right and up
@@ -927,8 +927,12 @@ def test_wave_drag_and_analysis_confidence():
     assert stalled["analysis_confidence"] < 0.9 < low_speed["analysis_confidence"] <= 1
     # The wing's and the airplane's confidence is a smooth minimum of the strips': never above it, at most 0.01 below
     [wing] = stalled["wing_aero_components"]
-    assert len(wing.sectional_analysis_confidences) == len(wing.sectional_loads)
-    lowest = min(wing.sectional_analysis_confidences)
+    n_strips = len(wing._sectional_loads)
+    assert np.shape(wing.strip_positions) == (n_strips, 3)
+    assert np.shape(wing.strip_analysis_confidences) == (n_strips,)
+    lowest = min(wing.strip_analysis_confidences)
+    with pytest.raises(AttributeError, match="is now `strip_analysis_confidences`"):
+        wing.sectional_analysis_confidences  # A list in version 4
     for value in (wing.analysis_confidence, stalled["analysis_confidence"]):
         assert lowest - 0.01 <= value <= lowest
 
@@ -944,7 +948,8 @@ def test_wave_drag_and_analysis_confidence():
     values, slopes = [np.array(x).ravel() for x in function(rates[None, :])]
     aero = run_rolling(rates)
     [wing] = aero["wing_aero_components"]
-    lowest = np.min(np.array(wing.sectional_analysis_confidences), axis=0)
+    assert np.shape(wing.strip_analysis_confidences) == (len(rates), n_strips)
+    lowest = np.min(wing.strip_analysis_confidences, axis=-1)
     assert np.all((lowest - 0.01 <= values) & (values <= lowest + 1e-12))
     assert values == pytest.approx(aero["analysis_confidence"], rel=1e-12)
     assert slopes[0] > 0 > slopes[-1]  # The side that is lowest changes
@@ -4821,7 +4826,7 @@ def test_added_velocity_of_a_rotation():
         aero["wing_aero_components"], expected["wing_aero_components"]
     ):  # Without the induced drag
         moment_drag = []
-        for (force, xyz), (expected_force, _) in zip(wing.sectional_loads, expected_wing.sectional_loads):
+        for (force, xyz), (expected_force, _) in zip(wing._sectional_loads, expected_wing._sectional_loads):
             u = velocity_g + np.cross(xyz, -rotation)
             u = u / np.linalg.norm(u)
             moment_drag.append((np.array(expected_force) - np.array(force)) @ u * u)
@@ -4829,8 +4834,8 @@ def test_added_velocity_of_a_rotation():
         assert np.max(np.abs(moment_drag)) > 1e-6 * np.max(np.abs(expected_wing.F_g))  # Beyond the tolerance below
         for key, tolerance, added in (
             ("F_g", 1e-6, np.sum(moment_drag, axis=0)),
-            ("M_g", 1e-6, np.sum(np.cross([xyz for _, xyz in wing.sectional_loads], moment_drag), axis=0)),
-            ("sectional_circulations", 1e-12, 0),
+            ("M_g", 1e-6, np.sum(np.cross(wing.strip_positions, moment_drag), axis=0)),
+            ("strip_circulations", 1e-12, 0),
         ):
             value, expected_value = (
                 np.array(getattr(wing, key)) + added,
@@ -4932,10 +4937,10 @@ def test_wing_in_a_slipstream():
     ]
     assert aero["CL"] > 1.03 * without["CL"]
     lift, lift_without = [
-        np.array([F[2] for F, _ in a["wing_aero_components"][0].sectional_loads])
+        np.array([F[2] for F, _ in a["wing_aero_components"][0]._sectional_loads])
         for a in (aero, without)
     ]
-    y = np.array([xyz[1] for _, xyz in aero["wing_aero_components"][0].sectional_loads])
+    y = aero["wing_aero_components"][0].strip_positions[:, 1]
     in_stream = np.abs(y - 0.4) < 0.15
     assert np.sum(lift[in_stream]) > 1.2 * np.sum(lift_without[in_stream])
     assert np.max(lift[in_stream]) > 5 * np.max(lift_without[in_stream])  # Of the swirl

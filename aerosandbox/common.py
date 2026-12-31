@@ -52,33 +52,14 @@ def _user_stacklevel() -> int:
     return level
 
 
-class _FloatResult(np.float64):
-    """
-    A float that can still be indexed like an array of length 1, with a DeprecationWarning.
-
-    Before AeroSandbox 4.3.0, many aerodynamic results were arrays of length 1 for scalar inputs.
-    """
-
-    __iter__ = None  # Otherwise, `__getitem__` would make this look like a sequence
-
-    def __getitem__(self, index):
-        warnings.warn(
-            "This result is now a float, not an array of length 1, so it needs no index. "
-            "In a future version of AeroSandbox, indexing it will be an error.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return np.array([float(self)])[index]
-
-
 def _float_results(results: dict[str, Any]) -> dict[str, Any]:
-    """Convert the scalars in a dictionary of results, and in its lists, to `_FloatResult`."""
+    """Convert the scalars in a dictionary of results, and in its lists, to floats (`np.float64`), which take no index."""
 
     def convert(x):
         if isinstance(x, (list, tuple)):
             return type(x)(convert(i) for i in x)
         if isinstance(x, (float, np.ndarray)) and np.ndim(x) == 0:
-            return _FloatResult(x)
+            return np.float64(x)
         return x
 
     return {k: convert(v) for k, v in results.items()}
@@ -98,9 +79,11 @@ class _Results(dict):
     results` and `results.get(key)`, so that code written for 4.x can't take another branch without notice.
     """
 
+    _old_keys: dict[str, str] = _RENAMED_RESULTS  # Keys of earlier versions, and what to write instead
+
     def _is_renamed(self, key) -> bool:
         return not dict.__contains__(self, key) and (
-            key in _RENAMED_RESULTS
+            key in self._old_keys
             or dict.__contains__(self, _renamed.RENAMED.get(key))
         )
 
@@ -115,9 +98,9 @@ class _Results(dict):
         return super().get(key, default)
 
     def __missing__(self, key):
-        if key in _RENAMED_RESULTS:
+        if key in self._old_keys:
             raise KeyError(
-                f"{key!r} is now {_RENAMED_RESULTS[key]}. See the guide 'Results of the analyses'."
+                f"{key!r} is now {self._old_keys[key]}. See the guide 'Results of the analyses'."
             )
         if _renamed.RENAMED.get(key) in self:
             raise KeyError(
@@ -1410,6 +1393,16 @@ class ExplicitAnalysis(AeroSandboxObject):
     without requiring iteration or solving a system of equations. Examples
     include simple aerodynamic panel methods or lookup-table-based models.
 
+    Using an analysis made from this class, such as ``AeroBuildup``, is stable.
+    Subclassing it is experimental: its names, arguments and results may change in any 5.x release.
+
+    A subclass can rely on what every ``AeroSandboxObject`` does (copies, ``save()``
+    and ``load()``, ``sol(analysis)`` after an optimization, and trees of numbers for
+    JAX and PyTorch), on errors that name the arguments of its ``__init__()`` for
+    unknown or old ones, and on ``get_options()`` with
+    ``default_analysis_specific_options``. The decorators with which AeroSandbox's own
+    analyses take batches of operating points are private.
+
     This class provides the "analysis-specific options" feature, which allows
     geometry objects to be tagged with flags that change how different analyses
     act on them.
@@ -1487,6 +1480,18 @@ class ImplicitAnalysis(AeroSandboxObject):
     This class provides infrastructure for working with AeroSandbox's ``Opti``
     optimization environment. Subclasses should use the ``@ImplicitAnalysis.initialize``
     decorator on their ``__init__`` methods.
+
+    Using an analysis made from this class, such as ``NonlinearLiftingLine``, is stable.
+    Subclassing it is experimental: its names, arguments and results may change in any 5.x release.
+
+    A subclass can rely on what every ``AeroSandboxObject`` does, as ``ExplicitAnalysis``
+    lists, and on
+    ``@ImplicitAnalysis.initialize``: it adds the argument ``opti`` to ``__init__()``
+    and sets ``self.opti`` and ``self.opti_provided`` before ``__init__()`` runs. Without
+    an ``Opti``, given or found among the arguments, it makes one, and after
+    ``__init__()``, if that has variables, solves it and puts the solution into the
+    attributes. With one, it only adds the equations to it. ``save()`` leaves out the
+    ``Opti``. AeroSandbox's own analyses may solve in other ways, such as in ``run()``.
 
     Notes
     -----

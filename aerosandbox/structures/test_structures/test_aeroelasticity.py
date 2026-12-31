@@ -227,6 +227,11 @@ def test_smooth_wing_gets_the_strips_it_asks_for():
     smooth, straight = (analysis(loft, 16)._make_flutter_model()[1] for loft in ("smooth", "straight"))
     assert smooth[:3] == pytest.approx(straight[:3], rel=1e-9)
 
+    # The options after `xyz_ref` are given by name only, with an error that names them
+    airplane, op_point = asb.Airplane(wings=[make_wing(5, 1)]), asb.OperatingPoint(velocity=20)
+    with pytest.raises(TypeError, match="give spanwise_resolution, .* by name"):
+        asb.AeroelasticAnalysis(airplane, op_point, 1e5, 4e4, 0.4, None, 8.0, None, 0.5, (), 1.0, 0, None, 16)
+
 
 @pytest.mark.parametrize("sweep", [0, 40])
 def test_vibration_in_slow_air(sweep):
@@ -528,7 +533,7 @@ def test_small_deflections_agree_with_beam():
         y=y,
         EI=EI,
         GJ=GJ,
-        force_per_length=np.interp(y, loads["y"], loads["force_per_span"][2]),
+        force_per_length=np.interp(y, loads["y"], loads["F_g_per_span"][:, 2]),
         torque_per_length=np.interp(y, loads["y"], loads["torque_per_span"])
         + 2 * 9.81 * 3 * 0.1 * 0.5,
         point_torques={2: -2 * 9.81 * 5 * 0.3},
@@ -552,7 +557,7 @@ def test_small_deflections_agree_with_beam():
     assert aero["shear"][-1] == pytest.approx(0, abs=1e-6)
 
     # Fore and aft, there is the drag, and a part of the weight, which is not normal to the chord
-    aft = np.trapezoid(np.interp(y, loads["y"], loads["force_per_span"][0]) * y, y)
+    aft = np.trapezoid(np.interp(y, loads["y"], loads["F_g_per_span"][:, 0]) * y, y)
     aft += weight * np.sind(4) * (3 * 4 * 2 + 5 * 2)
     assert aero["chordwise_bending_moment"][0] == pytest.approx(aft, rel=2e-2)
 

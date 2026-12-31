@@ -128,6 +128,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: list[float] | None = None,
+        *,
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
         spanwise_resolution: int = 8,
@@ -139,7 +140,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
-        *,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
     ):
         """

@@ -5,6 +5,7 @@ import warnings
 from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
 
 import aerosandbox.numpy as np
+from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
     _float_results,
     _Results,
@@ -143,8 +144,10 @@ class _StabilityDerivatives:
         and getattr(type(self).run, "_batch_axes", lambda _: 1)(self) == 0
     )
     @_prepares_airplane
+    @renamed_arguments  # Names the options in its error for a 4.x call that gives them by position
     def run_with_stability_derivatives(
         self,
+        *,
         alpha: bool = True,
         beta: bool = True,
         p: bool = True,
@@ -207,7 +210,9 @@ class _StabilityDerivatives:
         if dtype is not None:  # It has too few digits for the finite differences below
             analysis = map_tensors(np.change_precision, self)
             if find_in(analysis, _get_single_precision) is None:
-                results = analysis.run_with_stability_derivatives(alpha, beta, p, q, r)
+                results = analysis.run_with_stability_derivatives(
+                    alpha=alpha, beta=beta, p=p, q=q, r=r
+                )
                 results, attributes = map_tensors(
                     lambda x: np.change_precision(x, dtype), [results, vars(analysis)]
                 )

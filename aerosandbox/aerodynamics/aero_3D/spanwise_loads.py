@@ -1,3 +1,4 @@
+import copy
 import warnings
 from collections.abc import Callable
 from itertools import accumulate, pairwise
@@ -6,6 +7,7 @@ from typing import Literal
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import hold
+from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _get_airfoils_of_strips,
@@ -33,7 +35,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import _user_stacklevel, get_numbers
+from aerosandbox.common import _Results, _user_stacklevel, get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.parts import _source
@@ -337,6 +339,25 @@ def _get_numbers_of_field(
     if field is None:
         return None
     return lambda points: get_numbers(field(points))
+
+
+class _Loads(_Results):
+    """
+    The loads along the span. Before version 5, its vectors were lists of their x, y, and z components, by other keys,
+    which raise a `KeyError` that names the new ones: `loads["force_per_span"][2]` is not the third strip's force.
+    """
+
+    _old_keys = {
+        old: f"{new!r}, an array whose last axis is xyz, after the strips' axis"
+        for old, new in [
+            ("force_per_span", "F_g_per_span"),
+            ("internal_force", "internal_F_g"),
+            ("internal_moment", "internal_M_g"),
+        ]
+    } | {
+        old: f"{new!r}, an array whose last axis is xyz"
+        for old, new in [("root_force", "root_F_g"), ("root_moment", "root_M_g")]
+    }
 
 
 class _SpanwiseLoads:
@@ -721,7 +742,7 @@ class _SpanwiseLoads:
         side: Literal["right", "left"] = "right",
         axis_x_over_c: float = 0.25,
         include_stall_margin: bool = False,
-    ) -> dict[str, Vectorizable | list[Vectorizable]]:
+    ) -> dict[str, Vectorizable]:
         """
         Compute the loads along the span of a wing: local lift coefficients, lift per meter of span,
         shear, bending moment, torque, and more.
@@ -753,12 +774,14 @@ class _SpanwiseLoads:
 
         Returns
         -------
-        dict[str, Vectorizable | list[Vectorizable]]
+        dict[str, Vectorizable]
             A dictionary of arrays with one value for each of the wing's N strips, from the root to the
-            tip. If the operating point is vectorized, with length K, then all quantities that depend on
-            it have the shape (N, K). Only `VortexLatticeMethod` and `LiftingLine` take such a batch. The
-            others take a batch of one, whose axes come last, such as (N, 1). For other batches, get the loads of one
-            operating point at a time.
+            tip, along their last axis, and vectors with one more axis, of length 3, for x, y, and z. For a
+            batch of operating points, all quantities that depend on it have the shape of the batch first:
+            (..., N), and (..., N, 3) for vectors. The positions, widths, and chords along the span are
+            (N,), the same for all points. A batch of more axes than `run()` takes itself runs again here:
+            as one vector in `VortexLatticeMethod` and `LiftingLine`, and once for each point in
+            `NonlinearLiftingLine`.
 
             At the control point of each strip, on the reference axis. (This point is close to the middle
             of the strip. Next to a wing tip, it is closer to the tip.)
@@ -777,20 +800,20 @@ class _SpanwiseLoads:
             - 'lift_per_span', 'drag_per_span' : the same forces per span [N/m]
             - 'torque_per_span' : the pitching moment about the reference axis, per span [Nm/m].
               Positive is nose-up.
-            - 'force_per_span' : the whole force per span, as [x, y, z] components in geometry axes [N/m]
+            - 'F_g_per_span' : the whole force per span, in geometry axes [N/m], (..., N, 3)
             - 'shear' : the internal shear force, normal to the surface [N]. It is positive if the
               loads outboard pull towards the upper side of the airfoil.
             - 'bending_moment' : the internal bending moment, about an axis parallel to the x-axis
               [Nm]. It is positive if it bends the tip towards the upper side of the airfoil.
             - 'torque' : the internal torque [Nm], about a line through this point that runs along the
               span, perpendicular to the x-axis. Positive turns the nose of the outboard part up.
-            - 'internal_force', 'internal_moment' : the whole internal force [N] and moment about this
-              point [Nm], as [x, y, z] components in geometry axes. They are the sum of all loads
+            - 'internal_F_g', 'internal_M_g' : the whole internal force [N] and moment about this
+              point [Nm], in geometry axes, (..., N, 3). They are the sum of all loads
               outboard. For a swept spar, project the moment on the spar's direction to get its torque.
 
-            And at the root, where the reference axis meets the first cross-section, scalars (or arrays
-            of length K): 'root_shear', 'root_bending_moment', 'root_torque', 'root_force', and
-            'root_moment', defined in the same way.
+            And at the root, where the reference axis meets the first cross-section, of the shape of the
+            batch, (...): 'root_shear', 'root_bending_moment', 'root_torque', and the vectors 'root_F_g'
+            and 'root_M_g', (..., 3), defined in the same way.
 
             These are the aerodynamic loads only. Subtract the wing's weight times the load factor to
             get the net loads on the structure.
@@ -805,31 +828,54 @@ class _SpanwiseLoads:
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
         """
-        # A batch that `run()` itself doesn't take: a batch of one ran at its single point
+        # A batch that `run()` itself doesn't take. A batch of one ran at its single point; others run here, on copies:
+        # as one vector, or one point at a time.
         shape = self.op_point._batch_shape()
-        if len(shape) > type(self).run._batch_axes(self):
-            if np.prod(shape) > 1:
-                raise ValueError(
-                    f"{type(self).__name__}.get_spanwise_loads() can't take a batch of operating points of shape "
-                    f"{shape}. Get the loads of one point at a time: set `op_point` to `op_point[i]` (or `op_point[i, j]`) "
-                    "in a loop, and call `get_spanwise_loads()` for each."
-                )
+        batch_axes = type(self).run._batch_axes(self)
+        if len(shape) > batch_axes:
+            n = int(np.prod(shape))
             batch = self.op_point
-            self.op_point = batch[(0,) * len(shape)]
-            try:
-                loads = self.get_spanwise_loads(
+            points = batch._map_inputs(
+                lambda x: np.reshape(np.broadcast_to(x, shape), n)
+            )
+
+            def get_loads(op_point) -> dict:
+                analysis = copy.copy(self)
+                analysis.op_point = op_point
+                analysis.run()
+                return analysis.get_spanwise_loads(
                     wing, side, axis_x_over_c, include_stall_margin
                 )
-            finally:
-                self.op_point = batch
+
+            if n == 1:
+                self.op_point = points[0]
+                try:
+                    of_points = [
+                        self.get_spanwise_loads(
+                            wing, side, axis_x_over_c, include_stall_margin
+                        )
+                    ]
+                finally:
+                    self.op_point = batch
+            elif batch_axes == 1:
+                of_points = [get_loads(points)]
+            else:
+                of_points = [get_loads(points[i]) for i in range(n)]
             geometry = ("x", "y", "z", "distance_from_root", "width", "chord")
 
-            def add_axes(x):
-                if isinstance(x, list):
-                    return [add_axes(i) for i in x]
-                return np.reshape(x, np.shape(x) + shape)
+            def of_batch(key: str):
+                if len(of_points) == 1 and n > 1:  # Of the vector
+                    value = of_points[0][key]
+                else:
+                    value = np.stack([loads[key] for loads in of_points])
+                return np.reshape(value, shape + np.shape(value)[1:])
 
-            return {k: v if k in geometry else add_axes(v) for k, v in loads.items()}
+            return _Loads(
+                {
+                    key: value if key in geometry else of_batch(key)
+                    for key, value in of_points[0].items()
+                }
+            )
 
         # An analysis that was run and saved before AeroSandbox 4.3.0 has no `_strip_centers`.
         if not (hasattr(self, "forces_geometry") and hasattr(self, "_strip_centers")):
@@ -920,17 +966,23 @@ class _SpanwiseLoads:
         root_force = [np.sum(f, axis=0) for f in forces]
         root_moment = [np.sum(m, axis=0) for m in moments_about_origin]
 
+        # From the root to the tip: of shape (N,), or (K, N) for a batch of K points. Vectors have one more axis, xyz.
+        rows = np.arange(n)[::-1] if from_last else slice(None)
+
+        def along_span(x):
+            return np.reshape(x, -1)[rows]
+
         if _is_vectorized(self.op_point):
 
             def at_strips(x):
-                return x
+                return np.transpose(x[rows])
 
             def at_root(x):
                 return np.reshape(x, -1)
         else:
 
             def at_strips(x):
-                return np.reshape(x, -1)
+                return along_span(x)
 
             def at_root(x):
                 return np.reshape(x, -1)[0]
@@ -958,12 +1010,12 @@ class _SpanwiseLoads:
         )
 
         loads = {
-            "x": np.reshape(middle[0], -1),
-            "y": np.reshape(middle[1], -1),
-            "z": np.reshape(middle[2], -1),
-            "distance_from_root": np.reshape(np.sum(width) - sum_outboard(width), -1),
-            "width": np.reshape(width, -1),
-            "chord": np.reshape(chord, -1),
+            "x": along_span(middle[0]),
+            "y": along_span(middle[1]),
+            "z": along_span(middle[2]),
+            "distance_from_root": along_span(np.sum(width) - sum_outboard(width)),
+            "width": along_span(width),
+            "chord": along_span(chord),
             "Re": at_strips(strip.Re),
             "CL": at_strips(lift_per_span / force_unit),
             "CD": at_strips(drag_per_span / force_unit),
@@ -971,17 +1023,17 @@ class _SpanwiseLoads:
             "lift_per_span": at_strips(lift_per_span),
             "drag_per_span": at_strips(drag_per_span),
             "torque_per_span": at_strips(torque_per_span),
-            "force_per_span": [at_strips(per_span(f)) for f in forces],
+            "F_g_per_span": as_vectors([at_strips(per_span(f)) for f in forces]),
             "shear": at_strips(shear),
             "bending_moment": at_strips(bending_moment),
             "torque": at_strips(torque),
-            "internal_force": [at_strips(f) for f in internal_force],
-            "internal_moment": [at_strips(m) for m in internal_moment],
+            "internal_F_g": as_vectors([at_strips(f) for f in internal_force]),
+            "internal_M_g": as_vectors([at_strips(m) for m in internal_moment]),
             "root_shear": at_root(root_shear),
             "root_bending_moment": at_root(root_bending_moment),
             "root_torque": at_root(root_torque),
-            "root_force": [at_root(f) for f in root_force],
-            "root_moment": [at_root(m) for m in root_moment],
+            "root_F_g": as_vectors([at_root(f) for f in root_force]),
+            "root_M_g": as_vectors([at_root(m) for m in root_moment]),
         }
 
         if include_stall_margin:
@@ -1012,17 +1064,7 @@ class _SpanwiseLoads:
                 )
             )
 
-        if from_last:  # From the root to the tip
-            rows = np.arange(n)[::-1]
-            loads = {
-                key: value
-                if key.startswith("root_")
-                else [v[rows] for v in value]
-                if isinstance(value, list)
-                else value[rows]
-                for key, value in loads.items()
-            }
-        return loads
+        return _Loads(loads)
 
     def _describe_strips(
         self, strips: range, axis_x_over_c: float = 0.25
