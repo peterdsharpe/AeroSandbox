@@ -183,8 +183,7 @@ class Extrusion(AeroSandboxObject):
         return found[0].copy(), found[1].copy()
 
     def _mesh(self):
-        with optional_package():
-            import shapely
+        import shapely
 
         rings = [self.outline, *self.holes]
         plane = onp.concatenate(rings)
@@ -817,8 +816,7 @@ class FormedSheet(AeroSandboxObject):
         ring = onp.concatenate([flat[0, ::-1], flat[1:, 0], flat[-1, 1:], flat[-2:0:-1, -1]])
         overlap = self.overlap if overlap is None else overlap
         if overlap:
-            with optional_package():
-                import shapely
+            import shapely
 
             grown = shapely.Polygon(ring).buffer(overlap, join_style="mitre", mitre_limit=10.0)
             ring = onp.asarray(grown.exterior.coords)[:-1]

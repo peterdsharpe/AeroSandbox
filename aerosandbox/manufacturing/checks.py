@@ -53,7 +53,6 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as onp
 
-from aerosandbox._optional_packages import optional_package
 
 if TYPE_CHECKING:
     from aerosandbox.geometry._cad import _Surface
@@ -143,8 +142,8 @@ def check(
     """
     Check that the parts of an airplane fit its own model, and say where they don't, by how much (see the module).
 
-    It needs shapely (`pip install "aerosandbox[cad]"`). The checks of B-reps need CadQuery, and those of overlaps
-    manifold3d; without them, they are listed in `Findings.skipped`.
+    The checks of B-reps need CadQuery, and those of overlaps manifold3d (`pip install "aerosandbox[cad]"`); without them,
+    they are listed in `Findings.skipped`.
 
     Experimental: its names, arguments and results may change in any 5.x release.
 
@@ -171,9 +170,7 @@ def check(
     """
     from aerosandbox.manufacturing.outputs.cad import _check, _names
 
-    volumes = list(_check(airplane, "`mfg.check()`"))  # Before the import: the error needs no shapely
-    with optional_package("cad"):
-        import shapely  # noqa: F401
+    volumes = list(_check(airplane, "`mfg.check()`"))
     if surface not in ("faceted", "spline"):
         raise ValueError(f'`surface` must be "faceted" or "spline", not {surface!r}.')
     placed = airplane._placed()

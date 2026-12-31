@@ -508,7 +508,6 @@ def test_wave_drag_against_slices():
     open: the cuts are of the surface continued there by a prism along x, far beyond the interval (Harris's cylinder).
     """
     pytest.importorskip("trimesh")
-    pytest.importorskip("shapely")
     pytest.importorskip("networkx")  # trimesh's `section_multiplane()` needs it
     import trimesh
     from numpy.polynomial import chebyshev

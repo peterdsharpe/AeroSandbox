@@ -168,10 +168,6 @@ def test_fixed_references_follow_changes_of_the_main_wing():
             "plotly",
             lambda airplane: airplane.wings[0].xsecs[0].airfoil.draw(backend="plotly"),
         ),
-        (
-            "shapely",
-            lambda airplane: airplane.wings[0].xsecs[0].airfoil.as_shapely_polygon(),
-        ),
     ],
 )
 def test_missing_optional_package(monkeypatch, package, use):

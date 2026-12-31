@@ -1,4 +1,3 @@
-from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable
 from aerosandbox.common import AeroSandboxObject
@@ -405,8 +404,7 @@ class Polygon(AeroSandboxObject):
         shapely.Polygon
             A shapely.Polygon object representing this polygon.
         """
-        with optional_package():
-            import shapely
+        import shapely
 
         return shapely.Polygon(self.coordinates)
 

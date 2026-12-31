@@ -34,7 +34,6 @@ from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import numpy as onp
 
-from aerosandbox._optional_packages import optional_package
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry._common import numbers_only
 
@@ -1876,8 +1875,6 @@ class WingStructure(AeroSandboxObject):
         cached = _BUILT.get(key)
         if cached is not None and cached[0]() is owner and cached[1] == bare and cached[2] == self.items:
             return cached[3]
-        with optional_package("cad"):
-            import shapely  # noqa: F401
         groups = _Build(self, wing).build()
         reference = weakref.ref(owner, lambda r: _BUILT.pop(key, None) if _BUILT.get(key, (None,))[0] is r else None)
         _BUILT[key] = (reference, bare.copy(), [item.copy() for item in self.items], groups)

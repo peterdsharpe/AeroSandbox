@@ -230,8 +230,7 @@ def nest(
     length, width = _sheet_size(stock)
     if stock.grain is not None and stock.grain not in _GRAIN_DEG:
         raise ValueError(f"A sheet's grain runs along its {' or '.join(_GRAIN_DEG)}, not {stock.grain!r}.")
-    with optional_package("cad"):
-        import shapely
+    import shapely
 
     items = []
     usable = onp.array([length, width]) - 2 * margin

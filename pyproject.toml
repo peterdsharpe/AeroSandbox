@@ -52,6 +52,7 @@ dependencies = [
     "pandas>=2.2.2",
     "scipy>=1.15.0",
     "seaborn>=0.12.2",
+    "shapely>=2.1",  # For the views of `draw_three_view()`, polygons with holes, and `constrained_delaunay_triangles()`
     # IPOPT's linear solver in Opti. These markers select systems and processors, not libc or OS versions.
     # Pin the version: another can change IPOPT's path and the result. See _can_load_smf before updating.
     "smf-solver==0.3.7; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
@@ -73,7 +74,6 @@ cad = [
     "numba>=0.63.0",
     "ezdxf>=1.4.0",
     "manifold3d>=3.1.0",
-    "shapely>=2.1",  # For `constrained_delaunay_triangles()`
     "trimesh>=4.4.1",
 ]
 test = [
@@ -83,7 +83,6 @@ test = [
     "pytest-xdist[psutil]>=3.8.0",
     "ezdxf>=1.4.0",
     "pyyaml>=6.0.2",
-    "shapely>=2.1.2",
     "array-api-compat>=1.16.0",
 ]
 
@@ -117,7 +116,6 @@ dev = [
     "pytest-cov>=7.0.0",
     "pytest-xdist[psutil]>=3.8.0",
     "pyvista>=0.46.4",
-    "shapely>=2.1.2",
     "sympy>=1.14.0",
     "trimesh>=4.9.0",
 ]

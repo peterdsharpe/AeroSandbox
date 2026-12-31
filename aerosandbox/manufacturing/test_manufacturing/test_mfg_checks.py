@@ -5,12 +5,11 @@ import importlib.util
 
 import numpy as onp
 import pytest
+import shapely
 
 import aerosandbox as asb
 import aerosandbox.manufacturing as mfg
 from aerosandbox.manufacturing.wing_structure import _rotation_frame
-
-shapely = pytest.importorskip("shapely")
 
 BALSA = mfg.STOCKS["balsa sheet 1/16 in, medium"]
 THIN = mfg.STOCKS["balsa sheet 1/32 in, medium"]

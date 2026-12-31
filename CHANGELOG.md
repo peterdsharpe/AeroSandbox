@@ -24,6 +24,8 @@ It needs CasADi 3.8.1 or newer, which pip installs with it. On Macs with Apple p
 
 It needs NumPy 2.2 or newer (4.4 worked with 2.0), which pip installs with it.
 
+It installs shapely, which `airplane.draw_three_view()` and polygons need: a plain `pip install aerosandbox` is enough for them.
+
 It no longer installs `sortedcontainers`, which nothing in AeroSandbox used, and `aerosandbox[full]` no longer installs `sympy`, which only scripts for deriving formulas used. If your own code imports one of them, install it yourself.
 
 ### What is new

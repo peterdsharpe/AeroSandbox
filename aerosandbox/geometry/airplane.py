@@ -1083,6 +1083,7 @@ class Airplane(AeroSandboxObject):
         Sheet | np.ndarray
             For `style="2d"`, the `mfg.Sheet` drawn: its figure `sheet.fig`, its axes `sheet.ax` (in mm on the paper),
             its dimensions as data `sheet.dimensions` (a list of `mfg.Dimension`), and `sheet.save("three_view.pdf")`.
+            `mfg.Sheet` itself is experimental, as all of `aerosandbox.manufacturing`.
 
             For a 3D style, a 2D NumPy array of Matplotlib axes objects, with shape (2, 2). The axes are
             arranged as follows:

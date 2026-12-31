@@ -46,7 +46,6 @@ def test_perimeter():
 
 
 def test_jaccard_similarity():
-    pytest.importorskip("shapely")
 
     p1 = Polygon(coordinates=np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
     p2 = p1.copy()

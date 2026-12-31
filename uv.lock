@@ -33,6 +33,7 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "seaborn" },
+    { name = "shapely" },
     { name = "smf-solver", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' or platform_machine == 'x86_64' and (sys_platform == 'darwin' or sys_platform == 'linux') or platform_machine == 'aarch64' and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32'" },
     { name = "tqdm" },
 ]
@@ -43,7 +44,6 @@ cad = [
     { name = "ezdxf" },
     { name = "manifold3d" },
     { name = "numba" },
-    { name = "shapely" },
     { name = "trimesh" },
 ]
 full = [
@@ -53,7 +53,6 @@ full = [
     { name = "numba" },
     { name = "plotly" },
     { name = "pyvista" },
-    { name = "shapely" },
     { name = "trimesh" },
 ]
 test = [
@@ -64,7 +63,6 @@ test = [
     { name = "pytest-cov" },
     { name = "pytest-xdist", extra = ["psutil"] },
     { name = "pyyaml" },
-    { name = "shapely" },
 ]
 
 [package.dev-dependencies]
@@ -80,7 +78,6 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-xdist", extra = ["psutil"] },
     { name = "pyvista" },
-    { name = "shapely" },
     { name = "sympy" },
     { name = "trimesh" },
 ]
@@ -109,8 +106,7 @@ requires-dist = [
     { name = "pyyaml", marker = "extra == 'test'", specifier = ">=6.0.2" },
     { name = "scipy", specifier = ">=1.15.0" },
     { name = "seaborn", specifier = ">=0.12.2" },
-    { name = "shapely", marker = "extra == 'cad'", specifier = ">=2.1" },
-    { name = "shapely", marker = "extra == 'test'", specifier = ">=2.1.2" },
+    { name = "shapely", specifier = ">=2.1" },
     { name = "smf-solver", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' or platform_machine == 'x86_64' and (sys_platform == 'darwin' or sys_platform == 'linux') or platform_machine == 'aarch64' and sys_platform == 'linux' or platform_machine == 'AMD64' and sys_platform == 'win32'", specifier = "==0.3.7" },
     { name = "tqdm", specifier = ">=4.60.0" },
     { name = "trimesh", marker = "extra == 'cad'", specifier = ">=4.4.1" },
@@ -130,7 +126,6 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.0.0" },
     { name = "pytest-xdist", extras = ["psutil"], specifier = ">=3.8.0" },
     { name = "pyvista", specifier = ">=0.46.4" },
-    { name = "shapely", specifier = ">=2.1.2" },
     { name = "sympy", specifier = ">=1.14.0" },
     { name = "trimesh", specifier = ">=4.9.0" },
 ]

@@ -1,7 +1,5 @@
 """Tests of the airfoils in the UIUC database, and of `Airfoil.repanel()` on them."""
 
-import importlib.util
-
 import pytest
 
 import aerosandbox as asb
@@ -14,7 +12,6 @@ def find_problems(af: asb.Airfoil) -> list[str]:
     x, y = af.x(), af.y()
     distances = np.linalg.norm(np.diff(af.coordinates, axis=0), axis=1)
     thicknesses = af.local_thickness(np.linspace(np.min(x), np.max(x), 501))
-    has_shapely = importlib.util.find_spec("shapely") is not None
     checks = {
         "has fewer than 4 points": af.n_points() < 4,
         "has a strange area": not 0 < af.area() < 0.6,
@@ -28,7 +25,7 @@ def find_problems(af: asb.Airfoil) -> list[str]:
             af.TE_thickness == 0 and af.TE_angle_deg() <= 0
         ),
         "has surfaces that end at different x": abs(x[0] - x[-1]) > 0.02,
-        "crosses itself": has_shapely and not af.as_shapely_polygon().is_valid,
+        "crosses itself": not af.as_shapely_polygon().is_valid,
     }
     return [problem for problem, is_present in checks.items() if is_present]
 
@@ -64,7 +61,6 @@ def test_repanel(name):
     The new airfoil has the asked number of points, at cosine-spaced distances along each side, and the same shape:
     where it has few points, the smooth curve through them is a little outside of the polygon.
     """
-    pytest.importorskip("shapely")
     af = asb.Airfoil(name)
     new = af.repanel(n_points_per_side=100)
     assert new.n_points() == 199
