@@ -3625,10 +3625,139 @@ class Opti:
                 _onp.asarray(v, dtype=float)
                 for v in at([slopes, _flatten([c.lower for c in bounds]), _flatten([c.upper for c in bounds])])
             )
-            # Each row is the element times a positive number (1, but for rounding)
-            _onp.fmax.at(lower, columns, below[rows] / slopes)
-            _onp.fmin.at(upper, columns, above[rows] / slopes)
+            # Each row is the element times a positive number (1, but for rounding), but for a limit that has variables
+            alone = _onp.bincount(rows)[rows] == 1
+            _onp.fmax.at(lower, columns[alone], below[rows[alone]] / slopes[alone])
+            _onp.fmin.at(upper, columns[alone], above[rows[alone]] / slopes[alone])
         return lower, upper
+
+    def _beyond_bounds(
+        self, start: "OptiSol", start_values: _onp.ndarray, lbg: _onp.ndarray, ubg: _onp.ndarray
+    ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+        """
+        For `check(bounds=True)`: move each element of `opti.x` that has a bound of its own just across it, and, where the
+        model is not finite there, just inside it, the other elements at `start`, and evaluate the objective and the
+        constraints (their values only, by one function kept until the problem changes). `start_values`, `lbg` and `ubg`
+        are theirs at `start`, the objective in row 0.
+
+        Take the tightest declared bound or affine inequality on a whole variable in solver coordinates. A tangent of
+        a nonlinear constraint is no bound. Step by IPOPT's default relaxation factor times max(1, abs(bound)).
+
+        Returns one dictionary for each element, side and kind where an output that is finite at `start` is not (or the
+        model raises an error): just beyond the bound only, or already just inside it; those whose start is nearest to the
+        bound first; and the items of the two problems of `check()` that list them by variable and side, of each kind.
+        """
+        problem = self._problem
+        symbols = problem.variables
+        ends = _onp.cumsum([v.size for v in symbols], dtype=int)
+        starts_of = {v.node: (i, int(end) - v.size) for i, (v, end) in enumerate(zip(symbols, ends))}
+        bounds = dict(zip(("lower", "upper"), self._bounds_of_elements()))
+        row = 1
+        for c in problem.constraints:
+            rows, row = slice(row, row + c.g.size), row + c.g.size
+            if type(c.g) is not Unsolved or c.lower is c.upper or c.role is not None:
+                continue
+            base, factor, offset = _graph_check._affine(c.g.node)
+            found = starts_of.get(base) if type(base) is _unsolved.Node else None
+            if found is None or symbols[found[0]].shape != c.g.shape:
+                continue
+            factor, offset = (_onp.broadcast_to(_onp.asarray(k, dtype=float), c.g.shape).ravel() for k in (factor, offset))
+            with _onp.errstate(divide="ignore", invalid="ignore"):
+                low, high = (lbg[rows] - offset) / factor, (ubg[rows] - offset) / factor
+            low, high = _onp.where(factor > 0, low, high), _onp.where(factor > 0, high, low)
+            columns = found[1] + _onp.flatnonzero(factor != 0)
+            _onp.fmax.at(bounds["lower"], columns, low[factor != 0])
+            _onp.fmin.at(bounds["upper"], columns, high[factor != 0])
+
+        outputs = self._whole("outputs", lambda: [problem.f, *(c.g for c in problem.constraints)])
+        if not is_unsolved(outputs):
+            return [], [], []
+        x = _onp.asarray(start(self.x), dtype=float).ravel()
+        is_finite = _onp.isfinite(start_values)
+        declarations = {v.symbol.node: v for v in self._variables}
+
+        def at(column: int, value: float) -> Values:
+            """The starting point with this one element moved."""
+            i = int(_onp.searchsorted(ends, column, side="right"))
+            symbol = symbols[i]
+            moved = _onp.array(start.values[symbol.node], dtype=float)
+            moved.flat[column - (ends[i] - symbol.size)] = value
+            return {**start.values, symbol.node: moved}
+
+        previous: dict = {}  # Only for this check: consecutive probes differ at most in two elements.
+
+        def bad_at(column: int, value: float) -> tuple[_onp.ndarray, str | None]:
+            """The rows, finite at the start, that are not finite at this point, or the error that the model raises there."""
+            try:
+                [got] = _get_engine().evaluate([outputs], at(column, value), self._evaluators, previous=previous)
+            except Exception as error:  # An error of the model there is what this looks for, but Ctrl-C stops it
+                engine = load_casadi_engine()
+                engine._raise_if_interrupted(error)
+                return _onp.array([], dtype=int), engine._error_text(error)
+            return _onp.flatnonzero(~_onp.isfinite(_onp.ravel(got)) & is_finite), None
+
+        def describe_rows(rows: _onp.ndarray) -> list[str]:
+            return ["the objective"] * bool(_onp.any(rows == 0)) + self._describe_constraints(rows[rows > 0] - 1)
+
+        entries, groups = [], {}
+        for side, sign in (("lower", -1), ("upper", 1)):
+            for column in _onp.flatnonzero(_onp.isfinite(bounds[side])):
+                bound = float(bounds[side][column])
+                step = 1e-8 * max(1.0, abs(bound))
+                rows, error = bad_at(column, bound + sign * step)
+                if not rows.size and error is None:
+                    continue
+                inside = float(_onp.clip(bound - sign * step, bounds["lower"][column], bounds["upper"][column]))
+                inside_rows, inside_error = bad_at(column, inside)
+                # An exception inside the bound leaves no way to tell which outputs fail only beyond it.
+                kinds = []
+                if inside_rows.size or inside_error is not None:
+                    kinds.append((True, inside_rows, inside_error))
+                if inside_error is None:
+                    only_beyond = _onp.setdiff1d(rows, inside_rows)
+                    if only_beyond.size or error is not None:
+                        kinds.append((False, only_beyond, error))
+                i = int(_onp.searchsorted(ends, column, side="right"))
+                element = int(column - (ends[i] - symbols[i].size))
+                declaration = declarations[symbols[i].node]
+
+                def in_user_units(point: Values) -> float:
+                    return float(_onp.ravel(OptiSol(self, point)(declaration.array))[element])
+
+                user_bound = in_user_units(at(column, bound))
+                user_start = in_user_units(start.values)
+                for is_inside, kind_rows, kind_error in kinds:
+                    probe = inside if is_inside else bound + sign * step
+                    entry = {
+                        "variable": _describe_elements(*_describe_variable(declaration), [element], symbols[i].shape),
+                        "side": side, "bound": user_bound, "at": in_user_units(at(column, probe)),
+                        "start": user_start, "inside": is_inside,
+                        "distance": float(abs(x[column] - bound)), "outputs": describe_rows(kind_rows), "error": kind_error,
+                    }  # fmt: skip
+                    entries.append(entry)
+                    groups.setdefault((is_inside, i, side), []).append((entry, element))
+        entries.sort(key=lambda e: e["distance"])
+
+        items: dict[bool, list[tuple[float, str]]] = {False: [], True: []}
+        for (is_inside, i, side), members in groups.items():
+            members.sort(key=lambda member: member[0]["distance"])
+            entry, element = members[0]
+            name = _describe_elements(
+                *_describe_variable(declarations[symbols[i].node]), sorted(e for _, e in members), symbols[i].shape
+            )
+            if len(members) > 1:
+                name += f"; element {_get_index(element, symbols[i].shape)}"
+            which = "inside" if is_inside else ("below" if side == "lower" else "above")
+            where = f"at {entry['at']:.10g}, just {which} it"
+            what = entry["error"] or ", ".join(entry["outputs"][:3]) + (
+                f" and {len(entry['outputs']) - 3} more" if len(entry["outputs"]) > 3 else ""
+            )
+            items[is_inside].append((entry["distance"], (
+                f"{name} starts at {entry['start']:.3g} ({entry['distance']:.1e} in the solver's units from its {side} "
+                f"bound, {entry['bound']:.3g}); {where}: {what}"
+            )))  # fmt: skip
+        beyond, inside = ([text for _, text in sorted(items[k], key=lambda item: item[0])] for k in (False, True))
+        return entries, beyond, inside
 
     def _solve_from_each(
         self, points: list[_onp.ndarray], solve_kwargs: dict, processes: int, build: Callable[[], "Opti"] | None
@@ -4011,6 +4140,7 @@ class Opti:
         second_derivatives: bool = False,
         at: "OptiSol | None" = None,
         kinks: bool = False,
+        bounds: bool = False,
     ) -> _Report:
         """
         Look for mistakes in the model that keep it from being solved, without solving it.
@@ -4022,6 +4152,10 @@ class Opti:
           such as "`np.sqrt`, of a negative number". It also looks for NaN and
           infinite values where the solver has to go: where all equality constraints on a
           single variable hold, such as `opti.subject_to(speed[0] == 0)`.
+
+        * With `bounds=True`, values that are NaN or infinite just beyond a variable's bound,
+          where the solver can step, such as `np.sqrt(chord)` for `lower=0`. The report lists
+          failures just inside the bound separately.
 
         * Variables that affect neither the objective nor any other variable, so that their
           optimal value is arbitrary.
@@ -4088,6 +4222,24 @@ class Opti:
             and 672 constraints with NeuralFoil, where the rest takes half a minute, and about 3
             s again for the same initial guess. By default, it lists these steps untested, under
             the key "untested", by function and by the constraint that they are in.
+        bounds : bool
+            [Optional] If True, move one element at a time just beyond each bound, with all other
+            elements at their initial guesses. If the model raises an error or a finite output
+            becomes NaN or infinite, check just inside too. The step in solver coordinates is
+            `1e-8 * max(1, abs(bound))`. This uses IPOPT's default `bound_relax_factor` on the
+            scaled variable, logarithmic for a log-transformed variable. IPOPT can relax an
+            inequality by a different amount: it uses the units of the constraint.
+
+            Use `lower` and `upper` to specify bounds. For variables with a numerical scale and no
+            log transform, this also recognizes simple linear inequalities on a whole variable,
+            such as `opti.subject_to(x >= 0)`. It skips limits that depend on other variables,
+            constraints on individual elements such as `x[0] >= 0`, and nonlinear constraints.
+            The tightest bound on each side counts.
+
+            This can take minutes on large models. It evaluates the whole model's values once
+            per finite bound of each element, and again where it fails. It reuses NeuralFoil
+            results when the inputs are identical to the last evaluation's. It can miss failures
+            that require two elements to move together.
 
         Returns
         -------
@@ -4108,7 +4260,13 @@ class Opti:
             "kind" ("kink" or "jump") and "is_on". Its key "violated" lists up to 5 constraints that the initial
             guess violates, the worst first, each with the keys "constraint", "location", "violation" (as written),
             "scaled" (in the solver's units) and "text". The kinds of problems that this adds are
-            "repeated", "implied", "dependent" and "kink".
+            "repeated", "implied", "dependent" and "kink". With `bounds=True`, the report adds
+            the kinds "beyond bound" and "inside bound". The key "bounds" lists one dictionary
+            per element, side and kind, nearest to the start first. Its keys are "variable" (with
+            the element), "side" ("lower" or "upper"), "bound", "at" (the failing value) and
+            "start" in your units, "distance" (from the start to the bound in solver coordinates),
+            "inside" (True if the failure occurs just inside, False if only beyond), "outputs"
+            (those that fail) and "error" (the model's error message, or None).
 
         Examples
         --------
@@ -4124,6 +4282,13 @@ class Opti:
         >>> opti.minimize(np.maximum(x - 1, 1 - x) + x / 2)
         >>> sol = opti.solve(verbose=False, on_failure="last")
         >>> print(opti.check(at=sol, kinks=True))  # Names np.maximum, and how close the point is to its switch.
+
+        A model that is NaN just below a bound, where the solver can step:
+
+        >>> opti = asb.Opti()
+        >>> chord = opti.variable(init_guess=0.01, lower=0)
+        >>> opti.minimize(chord**0.5 + 1 / chord)
+        >>> print(opti.check(bounds=True))  # Names chord, just below its lower bound 0.
 
         In a script, `assert not opti.check()["problems"]` stops if there are any.
         """
@@ -4254,6 +4419,25 @@ class Opti:
                     "is NaN or infinite once the equality constraints on single variables hold",
                     set_point.values,
                 )
+
+        ### Move each element just across each of its bounds, where the solver can go, and look for NaN and infinity there.
+        beyond_bounds, beyond, inside = self._beyond_bounds(initial, initial_values, lbg, ubg) if bounds else ([], [], [])
+        if beyond:
+            add_problem(
+                "beyond bound",
+                "These outputs become NaN or infinite (or the model raises an error) just beyond these bounds. "
+                "IPOPT's line search can step across a bound. The check steps 1e-8 * max(1, abs(bound)) beyond it "
+                "in the solver's units (logarithmic for a log-transformed variable). Start farther inside, move "
+                "the bound inward by a margin you would build, or make the model finite there:",
+                beyond,
+            )
+        if inside:
+            add_problem(
+                "inside bound",
+                "Already just inside these bounds, the model is NaN or infinite (or raises an error), though it is "
+                "finite at the initial guess, and the solver can go there:",
+                inside,
+            )
 
         ### Look for variables without any effect.
         # If there is an objective, an inequality with only one variable (i.e., a bound) is not an effect.
@@ -4537,6 +4721,7 @@ class Opti:
 
         results = {"known_kinks": known_kinks, "untested": untested, "violated": violated[:5]}
         results |= {} if nearest is None else {"switches": nearest}
+        results |= {"bounds": beyond_bounds} if bounds else {}
         return _Report(_wrap("\n".join(lines)), problems=problems, scales=scales, auto_scale=auto_scale, **results)
 
     @overload

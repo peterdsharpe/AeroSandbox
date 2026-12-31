@@ -94,8 +94,8 @@ These functions need care:
 
 Our model already contains `load_factor >= 1`. That does not help, for two reasons:
 
-- **Constraints hold at the solution, not on the way.** The solver may start outside of the limits, and may leave them between two iterations. It needs a value and a slope there to find its way back.
-- **Limits are relaxed a little.** IPOPT, the solver, moves all of them outward by about $10^{-8}$ (its option `bound_relax_factor`). With `x >= 0`, it may evaluate your model at $x = -10^{-8}$.
+- **Trial steps may violate constraints.** The solver may start outside the limits or leave them between iterations. It needs a value and a slope there to find its way back.
+- **IPOPT relaxes bounds slightly.** Even a lower bound of zero can admit a value of $-10^{-8}$ in the solver's units (IPOPT option `bound_relax_factor`).
 
 So write a model that gives finite numbers around the allowed region, too. Here are four ways, the best one first.
 
@@ -172,11 +172,23 @@ for smallest_chord in [0, 0.01]:  # m
         print(f"Limit {smallest_chord} m: {status}")
 ```
 
-The status is a different one here, because the numbers go bad only at the end. `opti.check()` finds nothing, since it looks at the initial guess.
+The initial chord is positive, so `opti.check()` finds nothing. But IPOPT can try a slightly negative chord during a line search. To check for that before solving, use `bounds=True`:
 
-A chord of zero is not a design. Take the smallest one that you would build: small compared to normal values, but much larger than $10^{-8}$.
+```{python}
+opti = asb.Opti()
+chord = opti.variable(init_guess=0.3, lower=0)  # m
+opti.minimize(2 * chord**0.8)
+report = opti.check(bounds=True)
+print(report["problems"][0]["message"])
+```
 
-This works because the limit is on a single variable. If your initial guess obeys such a limit, the solver stays inside it, except for the $10^{-8}$. (It may leave the limit only if it has trouble meeting the constraints.) A limit on a computed quantity, such as `load_factor >= 1`, gives no such protection.
+Here the objective fails just below the lower bound of `chord`. The report lists failures just inside a bound separately. In a script, `report["bounds"]` gives the variable, element, side, starting value, failing value and affected outputs or error message.
+
+Use `lower` and `upper` for bounds, especially on log-transformed variables or when `scale` is a parameter. For other variables, the check also recognizes simple linear inequalities on a whole variable, such as `opti.subject_to(chord >= 0)`. It skips constraints on individual elements, nonlinear constraints and limits that depend on other variables.
+
+The check moves one element at a time, keeping the others at the initial guess. Its step is `1e-8 * max(1, abs(bound))` in the solver's units, which are logarithmic for a log-transformed variable. Each bound of each element costs a model evaluation, and each failure another one just inside the bound. The check reuses NeuralFoil results where the inputs haven't changed since the previous evaluation. On a large model this can still take minutes.
+
+Take the smallest chord you would build, here 0.01 m. That leaves much more room than the step we just tested. By default, `Opti` passes limits to IPOPT as constraints, even `lower` and `upper`. IPOPT relaxes a constraint in its own units, so the distance can differ from the step we tested. Trial steps can go farther outside, and two variables can move together. If the formula still gives NaN there, protect its argument.
 
 ## 3. Protect the argument with `np.softmax()`
 

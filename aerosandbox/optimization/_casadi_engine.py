@@ -30,6 +30,7 @@ import itertools
 import math
 import operator
 import os
+import re
 import threading
 import time
 import traceback
@@ -1582,6 +1583,16 @@ def _raise_if_interrupted(error: Exception) -> None:
         raise KeyboardInterrupt from None
 
 
+def _error_text(error: Exception) -> str:
+    """Show a model error on one line, without CasADi's traceback around a Python error."""
+    text = str(error).strip()
+    if not text.startswith("Error in Function::"):
+        return f"{type(error).__name__}: {(text.splitlines() or [''])[0]}"
+    # CasADi passes on only the message, after where its wrapper of Python caught it
+    found = re.search(r"\.cxx:\d+:\s*", text)
+    return " ".join((text[found.end() :] if found else text.splitlines()[-1]).split()) or "an error without a message"
+
+
 class CasadiEngine(Engine):
     """Solves problems with IPOPT, with derivatives from CasADi."""
 
@@ -1862,7 +1873,11 @@ class CasadiEngine(Engine):
 
     @staticmethod
     def evaluate(
-        arrays: Sequence[u.Unsolved | np.ndarray], values: Values, kept: dict | None = None
+        arrays: Sequence[u.Unsolved | np.ndarray],
+        values: Values,
+        kept: dict | None = None,
+        *,
+        previous: dict | None = None,
     ) -> list[np.ndarray]:
         nodes = [x.node if type(x) is u.Unsolved else None for x in arrays]
         in_solve = _block.newest_runs.calls is not None  # Whose runs at the current point a callback reuses
@@ -1887,9 +1902,20 @@ class CasadiEngine(Engine):
                 refs = [weakref.ref(n) for n in inputs]
                 store[key] = [weakref.ref(n) for n in nodes], columns, symbols, refs, function
         points = [cas.DM(np.ravel(_get_value(node, values))) for node in inputs if node is not None]  # (All, see above)
-        results = function.call(points)
-        if not in_solve:
-            _block.forget_runs()
+        # A check inside a solver callback already has the solver's runs. Don't change their lifetime or settings.
+        if in_solve:
+            results = function.call(points)
+        else:
+            try:
+                if previous is not None:
+                    _block.newest_runs.before.update(previous)
+                    previous.clear()
+                    _block.newest_runs.eager = False  # Values only, no Jacobian follows a bound probe.
+                results = function.call(points)
+                if previous is not None:
+                    _block.keep_for_next_probe(previous)
+            finally:
+                _block.forget_runs()
         return [
             _to_numpy(result).reshape(_shape(x if node is None else node)).copy()
             for result, x, node in zip(results, arrays, nodes)

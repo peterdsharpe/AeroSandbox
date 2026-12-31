@@ -502,3 +502,145 @@ def test_check_lists_kinks_untested_by_default():
     assert [p["kind"] for p in opti.check(kinks=True)["problems"]] == ["kink"]
     at = opti.check(at=opti.initial())  # The point needs `kinks=True` as well
     assert "switches" not in at and at["untested"] == report["untested"]
+
+
+def test_check_finds_nan_just_beyond_a_bound():
+    """
+    As Feather's V-tail: a root chord 32 um above its bound of 0, in units of 0.05 m, and a model that is NaN for a
+    negative chord. Each element alone, the nearest first, named once for its variable and side; a nonlinear constraint
+    is no bound, and the start stays.
+    """
+    opti = asb.Opti()
+    guess = onp.array([3.2e-5, 0.05, 0.04, 0.03])
+    chords = opti.variable(init_guess=guess, scale=0.05, lower=0, upper=0.1)  # m
+    span = opti.variable(init_guess=1.0, lower=0.5)  # m, finite beyond its bound
+    area = np.sum(chords**0.8) * span / 4  # NaN for a negative chord
+    opti.subject_to([area >= 0.01, span**2 <= 4])
+    opti.minimize(area + 1e-3 / span)
+    report = opti.check(bounds=True)
+    ((kind, message),) = [(p["kind"], p["message"]) for p in report["problems"]]
+    assert kind == "beyond bound"
+    text = " ".join(message.split())
+    assert "`chords` (all 4 elements, test_opti_check.py:" in text and "; element 0 starts at 3.2e-05 (6.4e-04" in text
+    assert "lower bound, 0); at -5e-10, just below it: the objective, `area >= 0.01` (test_opti_check.py:" in text
+    assert "span" not in text and "upper" not in text
+    entries = report["bounds"]
+    assert [e["side"] for e in entries] == ["lower"] * 4 and not any(e["inside"] or e["error"] for e in entries)
+    assert entries[0]["variable"].startswith("`chords` (element 0 of 4, ")
+    assert entries[0]["bound"] == 0 and entries[0]["at"] == pytest.approx(-5e-10) and entries[0]["start"] == 3.2e-5
+    assert entries[0]["distance"] == pytest.approx(6.4e-4) and len(entries[0]["outputs"]) == 2
+    onp.testing.assert_array_equal(opti.initial()(chords), guess)
+
+    # Not without `bounds=True`, and not where the model is finite beyond the bound
+    assert "bounds" not in opti.check() and not opti.check()["problems"]
+    opti = asb.Opti()
+    chords = opti.variable(init_guess=guess, scale=0.05, lower=0)
+    opti.minimize(np.sum(np.softmax(chords, 1e-3, softness=1e-4) ** 0.8))
+    assert opti.check(bounds=True)["bounds"] == []
+
+
+@pytest.mark.parametrize(
+    "form", ["upper", "reversed", "range", "log", "parameter", "scale", "element", "nonlinear", "equality", "frozen"]
+)
+def test_check_finds_the_bounds_of_each_form(form):
+    """Bounds as `upper`, as constraints on a whole variable in any order, of the logarithm, and from parameters, exactly."""
+    opti = asb.Opti()
+    p = opti.parameter(1.0)
+    upper = p if form == "parameter" else 1 if form in ("upper", "log", "frozen", "scale") else None
+    guess = [0.5, 0.5] if form == "element" else 0.5
+    scale = p if form == "scale" else None
+    x = opti.variable(init_guess=guess, scale=scale, log_transform=form == "log", freeze=form == "frozen", upper=upper)
+    if form == "reversed":
+        opti.subject_to(-2 * x >= -2)
+    elif form == "range":
+        opti.subject_to(opti.bounded(-1, x, 1))
+    elif form == "element":
+        opti.subject_to(x[0] <= 1)  # Not a whole variable: not found
+    elif form == "nonlinear":
+        opti.subject_to(x**3 <= 1)  # Its tangent is no bound
+    elif form == "equality":
+        opti.subject_to(x == 1)
+    y = x if form != "element" else x[0]
+    z = opti.variable(init_guess=1.0)
+    opti.minimize(np.sqrt((p if form == "parameter" else 1) - y) - y + (z - np.sum(x)) ** 2)
+    entries = opti.check(bounds=True)["bounds"]
+    if form in ("element", "nonlinear", "equality", "frozen"):
+        assert entries == []
+    else:
+        [entry] = entries
+        assert entry["side"] == "upper" and entry["bound"] == pytest.approx(1, rel=1e-15) and entry["outputs"] == ["the objective"]
+        assert 1 < entry["at"] < 1 + 3e-8
+    if form == "parameter":
+        [entry] = opti.check({p: 0.9}, bounds=True)["bounds"]
+        assert entry["bound"] == pytest.approx(0.9) and not entry["inside"]
+    if form == "scale":  # The bound stays, and the step is in the units of the scale
+        [entry] = opti.check({p: 2.0}, bounds=True)["bounds"]
+        assert entry["bound"] == pytest.approx(1, rel=1e-15) and entry["at"] - 1 == pytest.approx(2e-8, rel=1e-6)
+
+
+def test_check_takes_no_limit_that_depends_on_a_variable_for_a_bound():
+    """`upper=u` of another variable bounds neither variable alone (`u` is NaN for 0 < u < 1e-6)."""
+    opti = asb.Opti()
+    u = opti.variable(init_guess=1.0)
+    x = opti.variable(init_guess=0.5, upper=u)
+    opti.minimize(np.sqrt(u - 1e-6) + np.sqrt(1 - x))
+    assert opti.check(bounds=True)["bounds"] == []
+
+
+def test_check_tells_a_bound_where_the_model_fails_inside_too():
+    """NaN at the bound already, inside it: another problem, of the kind "inside bound", not that of the start."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2, lower=0)
+    opti.minimize(np.sqrt(x - 1))
+    report = opti.check(bounds=True)
+    assert [p["kind"] for p in report["problems"]] == ["inside bound"]
+    assert "Already just inside these bounds" in report["problems"][0]["message"]
+    [entry] = report["bounds"]
+    assert entry["inside"] and entry["start"] == 2 and entry["distance"] == 1  # In units of its scale, 2
+
+    # One output fails just inside, another only beyond: each is told, as its own kind
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2, lower=0)
+    opti.subject_to(np.sqrt(x - 4e-8) >= 1)  # NaN just inside: 2e-8, in units of its scale, 2
+    opti.minimize(np.sqrt(x))
+    report = opti.check(bounds=True)
+    assert [p["kind"] for p in report["problems"]] == ["beyond bound", "inside bound"]
+    beyond, inside = (" ".join(p["message"].split()) for p in report["problems"])
+    assert "just below it: the objective" in beyond and "sqrt" not in beyond
+    assert "at 2e-08, just inside it: `np.sqrt(x - 4e-08) >= 1`" in inside and "objective" not in inside
+    assert [e["at"] for e in report["bounds"]] == pytest.approx([2e-8, -2e-8], abs=1e-20)
+    assert [(e["inside"], e["outputs"][0][:12]) for e in report["bounds"]] == [
+        (True, "`np.sqrt(x -"),
+        (False, "the objectiv"),
+    ]
+
+
+@pytest.mark.parametrize("raised", ["error", "empty", "Ctrl-C"])
+def test_check_reports_an_error_beyond_a_bound_but_not_ctrl_c(raised):
+    """A black box that raises an error for a negative input: its own message, colons included; Ctrl-C stops."""
+
+    from aerosandbox.optimization import _block
+
+    def code(x):
+        if x < 0:
+            if raised == "Ctrl-C":
+                raise KeyboardInterrupt
+            if raised == "empty":
+                raise ValueError()
+            raise ValueError("outside the domain: x < 0: see 2:3")
+        return x**2
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5, lower=0)
+    opti.minimize(asb.black_box(code, n_in=1)(x) + (x - 1) ** 2)
+    if raised == "Ctrl-C":
+        with pytest.raises(KeyboardInterrupt):
+            opti.check(bounds=True)
+        assert _block.newest_runs.eager and not _block.newest_runs.inputs
+        return
+    report = opti.check(bounds=True)
+    assert _block.newest_runs.eager and not _block.newest_runs.inputs
+    [entry] = report["bounds"]
+    message = "an error without a message" if raised == "empty" else "outside the domain: x < 0: see 2:3"
+    assert entry["error"] == message and not entry["inside"]
+    assert f"just below it: {message}" in " ".join(str(report).split())

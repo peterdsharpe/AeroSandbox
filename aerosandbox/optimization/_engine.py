@@ -141,11 +141,16 @@ class Engine:
 
     @staticmethod
     def evaluate(
-        arrays: Sequence[Unsolved | np.ndarray], values: Values, kept: dict | None = None
+        arrays: Sequence[Unsolved | np.ndarray],
+        values: Values,
+        kept: dict | None = None,
+        *,
+        previous: dict | None = None,
     ) -> list[np.ndarray]:
         """
         Return the values of some arrays at a point. An engine may keep what it prepared for these arrays in `kept`, if
-        given, for the next call with them.
+        given, for the next call with them. For successive checks of bounds, `previous` holds results of parts of the
+        model at the last point, to reuse only for identical inputs.
         """
         raise NotImplementedError
 

@@ -732,6 +732,52 @@ def test_memory():
     assert len(_block.newest_runs.inputs) == 0
 
 
+def test_bounds_reuse_only_identical_neuralfoil_inputs_within_one_check(monkeypatch):
+    """Four probes that don't move the airfoil, then one that does. No reuse across checks or after errors."""
+    opti = asb.Opti()
+    chords = opti.variable(init_guess=np.ones(4), lower=0)
+    alpha = opti.variable(init_guess=3, lower=-5)
+    Re = opti.parameter(1e6)
+    CL = naca2412.get_aero_from_neuralfoil(alpha_deg=alpha, Re=Re, model_size="xsmall")["CL"]
+    opti.minimize(CL + anp.sum(chords**2))
+    seen: list[bytes] = []
+    run = _neuralfoil_block._NeuralFoil.run
+
+    def counted(self, X, n, active):
+        if not active:
+            seen.append(X)
+        return run(self, X, n, active)
+
+    monkeypatch.setattr(_neuralfoil_block._NeuralFoil, "run", counted)
+    runs = _block.newest_runs
+    for reynolds in (1e6, 1e6, 2e6):
+        assert not opti.check(bounds=True, parameter_mapping={Re: reynolds})["bounds"]
+        assert not runs.inputs and not runs.before and not runs.with_tensors and runs.eager
+        assert runs.calls is None and runs.exact_hessian and not _casadi_engine._evaluators
+    assert len(seen) == 6 and seen[:2] == seen[2:4] and len(set(seen)) == 4
+    assert opti.initial()(Re) == 1e6
+
+
+def test_bounds_during_solve_keep_the_solvers_settings():
+    other, *_ = make_problem()
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5)
+    opti.minimize((x - 1) ** 2)
+    checked = []
+
+    def check(i):
+        if i == 0:
+            runs = _block.newest_runs
+            calls = runs.calls
+            assert calls is not None and not runs.exact_hessian
+            checked.append(other.check(bounds=True)["bounds"])
+            assert runs.calls == calls and not runs.exact_hessian
+
+    assert opti.solve(callback=check, exact_hessian=False, verbose=False)(x) == pytest.approx(1.0)
+    assert checked == [[]]
+    assert not _block.newest_runs.inputs and not _casadi_engine._evaluators
+
+
 def test_a_callback_reuses_its_function_and_the_runs():
     """
     `opti.value(...)` in a callback, in each iteration: the function made for the first evaluation serves all others, the
