@@ -2,10 +2,16 @@
 Checks that the plots show the right data, with the right labels, and not how they look.
 """
 
+from typing import Any
+
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import pytest
+from matplotlib.patches import Wedge
+from matplotlib.ticker import MultipleLocator
+from matplotlib.text import Annotation
 
 import aerosandbox.tools.pretty_plots as p
 
@@ -151,6 +157,11 @@ def test_set_ticks():
         all_ticks = np.sort(np.concatenate([major_ticks, axis.get_minorticklocs()]))
         assert np.diff(all_ticks) == pytest.approx(minor)
 
+    _, ax = plt.subplots()  # Gave an AttributeError
+    with pytest.raises(ValueError, match="3D axes"):
+        p.set_ticks(x_major=1, z_major=1)
+    assert not isinstance(ax.xaxis.get_major_locator(), MultipleLocator)  # Unchanged
+
 
 def test_equal():
     _, ax = plt.subplots()
@@ -173,7 +184,7 @@ def test_figure3d_and_its_views():
     p.set_preset_3d_view_angle("left_isometric")
     assert ax.elev == pytest.approx(35.264, abs=1e-3)  # arcsin(1 / sqrt(3))
     with pytest.raises(ValueError, match="'top'"):
-        p.set_preset_3d_view_angle("nope")
+        p.set_preset_3d_view_angle("nope")  # ty: ignore[invalid-argument-type]  # On purpose
 
     plt.subplots()
     assert not p.ax_is_3d()
@@ -187,11 +198,14 @@ def test_hline_and_vline():
     p.vline(5, text="stall", text_kwargs={"fontsize": 5})
     p.vline(6)
     horizontal, vertical, _ = ax.get_lines()
-    assert list(horizontal.get_ydata()) == [3, 3]
-    assert list(vertical.get_xdata()) == [5, 5]
+    assert list(np.asarray(horizontal.get_ydata())) == [3, 3]
+    assert list(np.asarray(vertical.get_xdata())) == [5, 5]
     assert [text.get_text() for text in ax.texts] == ["limit", "stall"]
-    assert ax.texts[0].xy == (0.5, 3) and ax.texts[0].get_color() == "crimson"
-    assert ax.texts[1].xy == (5, 0.5) and ax.texts[1].get_fontsize() == 5
+    horizontal_text, vertical_text = ax.texts
+    assert isinstance(horizontal_text, Annotation)
+    assert isinstance(vertical_text, Annotation)
+    assert horizontal_text.xy == (0.5, 3) and horizontal_text.get_color() == "crimson"
+    assert vertical_text.xy == (5, 0.5) and vertical_text.get_fontsize() == 5
 
 
 def test_colors():
@@ -249,9 +263,23 @@ def test_pie(sort_by, order):
     assert center == "Mass"
     for label, wedge, name in zip(labels, ax.patches, order, strict=True):
         assert label == f"{name}: {values[name]} ({100 * values[name] / 8})"
+        assert isinstance(wedge, Wedge)
         assert wedge.theta2 - wedge.theta1 == pytest.approx(360 * values[name] / 8)
         color = {"a": "green", "b": "blue", "c": "red"}[name]
         assert wedge.get_facecolor() == mpl.colors.to_rgba(color)
+
+
+def test_pie_of_series_with_another_index():
+    """Names and colors go with the values by position, not by index label."""
+    _, ax = plt.subplots()
+    data = [("values", [2, 5, 1]), ("names", "cab"), ("colors", ["r", "g", "b"])]
+    series: dict[str, Any] = {  # pandas data, which users pass
+        key: pd.Series(list(column), index=[10, 11, 12]) for key, column in data
+    }
+    p.pie(**series, sort_by="values")
+    assert [text.get_text() for text in ax.texts if text.get_text()] == list("bca")
+    colors = [wedge.get_facecolor() for wedge in ax.patches]
+    assert colors == [mpl.colors.to_rgba(color) for color in "brg"]
 
 
 def test_pie_errors():
@@ -259,6 +287,8 @@ def test_pie_errors():
         p.pie(values=[3, 1], names=["a", "b"], sort_by="not_a_valid_option")  # ty: ignore[invalid-argument-type]  # On purpose
     with pytest.raises(ValueError):
         p.pie(values=[3, 1], names=["a", "b", "c"])
+    with pytest.raises(ValueError, match="needs `colors`"):
+        p.pie(values=[3, 1], names=["a", "b"], sort_by="colors")
 
 
 ### Lines
@@ -294,7 +324,7 @@ def test_plot_smooth_arguments():
     assert y_smooth[-1] == pytest.approx(y[-1])
 
     with pytest.raises(ValueError, match="function_of"):  # Was: UnboundLocalError
-        p.plot_smooth(y, function_of="z")
+        p.plot_smooth(y, function_of="z")  # ty: ignore[invalid-argument-type]  # On purpose
     for args in [(), (y, y, "-", y)]:
         with pytest.raises(ValueError, match="syntax"):
             p.plot_smooth(*args)
@@ -362,7 +392,7 @@ def test_plot_with_bootstrapped_uncertainty(log_scale):
         "Raw Data",
     ]
     # From the 5% to the 25% quantile, for example, at each point
-    band = ax.collections[2].get_paths()[0].vertices
+    band = np.asarray(ax.collections[2].get_paths()[0].vertices)
     for quantile in (0.05, 0.25):
         for corner in zip(x_fit, np.quantile(y_fits, quantile, axis=0)):
             assert np.min(np.linalg.norm(band - corner, axis=1)) < 1e-9
@@ -418,12 +448,15 @@ def test_contour():
 def test_contour_of_points_that_are_not_on_a_grid(kind, log_scale):
     x, y = GRID
     z = x + y
+    kwargs: dict[str, Any] = {}
     if kind == "points":
-        args, kwargs = [a.flatten() for a in (x, y, z)], {}
+        args = [a.flatten() for a in (x, y, z)]
     elif kind == "mask":
-        args, kwargs = (x, y, z), {"mask": x < 1.8}
+        args = (x, y, z)
+        kwargs["mask"] = x < 1.8
     else:
-        args, kwargs = (x, y, np.where(x < 1.8, z, np.nan)), {"drop_nans": True}
+        args = (x, y, np.where(x < 1.8, z, np.nan))
+        kwargs["drop_nans"] = True
     lines, _, _ = p.contour(
         *args, levels=[3, 3.5], x_log_scale=log_scale, y_log_scale=log_scale, **kwargs
     )
@@ -433,8 +466,9 @@ def test_contour_of_points_that_are_not_on_a_grid(kind, log_scale):
     if kind != "points":
         assert np.max(points[:, 0]) < 1.8
 
+    kwargs["drop_nans"] = True
     with pytest.raises(ValueError, match="max_side_length_nondim"):
-        p.contour(*args, max_side_length_nondim=1e-3, **{**kwargs, "drop_nans": True})
+        p.contour(*args, max_side_length_nondim=1e-3, **kwargs)
 
 
 @pytest.mark.parametrize("decades", [0, 0.5, 1.8, 3, 12])

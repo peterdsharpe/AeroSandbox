@@ -1,4 +1,5 @@
 import warnings
+from collections.abc import Iterable
 from math import atan2, degrees
 
 import matplotlib.patheffects as path_effects
@@ -293,11 +294,14 @@ def labelLines(
         xvals = [num2date(x).replace(tzinfo=ax.xaxis.get_units()) for x in xvals]
 
     txts = []
-    try:
-        yoffsets = [float(yoffsets)] * len(all_lines)
+    try:  # A number: the same for all lines
+        offsets = [float(yoffsets)] * len(all_lines)
     except TypeError:
-        pass
-    for line, x, yoffset, label in zip(labLines, xvals, yoffsets, labels):
+        # zip also accepts sequences with only __getitem__.
+        if not isinstance(yoffsets, Iterable) and not hasattr(yoffsets, "__getitem__"):
+            raise
+        offsets = yoffsets
+    for line, x, yoffset, label in zip(labLines, xvals, offsets, labels):
         txts.append(
             labelLine(
                 line,

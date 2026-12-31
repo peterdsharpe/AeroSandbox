@@ -1,7 +1,10 @@
 import matplotlib.pyplot as plt
 import matplotlib as mpl
+import matplotlib.ticker
+import matplotlib.tri
 import numpy as np
-from typing import Callable, Literal
+from numbers import Integral
+from typing import Any, Callable, Literal
 from aerosandbox.tools.string_formatting import eng_string
 
 
@@ -26,10 +29,10 @@ def contour(
     mask: np.ndarray | None = None,
     drop_nans: bool | None = None,
     # smooth: bool | int = False, # TODO implement
-    contour_kwargs: dict | None = None,
-    contourf_kwargs: dict | None = None,
-    colorbar_kwargs: dict | None = None,
-    linelabels_kwargs: dict | None = None,
+    contour_kwargs: dict[str, Any] | None = None,
+    contourf_kwargs: dict[str, Any] | None = None,
+    colorbar_kwargs: dict[str, Any] | None = None,
+    linelabels_kwargs: dict[str, Any] | None = None,
     **kwargs,
 ):
     """
@@ -157,7 +160,7 @@ def contour(
     if linelabels_kwargs is None:
         linelabels_kwargs = {}
 
-    shared_kwargs = kwargs
+    shared_kwargs: dict[str, Any] = kwargs  # Passed to both contour and contourf
     if levels is not None:
         shared_kwargs["levels"] = levels
     if alpha is not None:
@@ -172,10 +175,8 @@ def contour(
 
         Z_ratio = np.nanmax(Z) / np.nanmin(Z)
 
-        try:
-            default_levels = int(levels)
-        except TypeError:
-            default_levels = 31
+        # Matplotlib uses the locator only for a number of levels
+        default_levels = int(levels) if isinstance(levels, Integral) else 31
 
         if Z_ratio <= 1 or Z_ratio > 1e8:
             # If Z is constant (Z_ratio == 1), the subdivision computation
@@ -188,7 +189,7 @@ def contour(
                 default_levels / np.log10(Z_ratio)
             ).astype(int)
             locator = mpl.ticker.LogLocator(
-                subs=np.geomspace(1, 10, divisions_per_decade + 1)[:-1]
+                subs=np.geomspace(1, 10, divisions_per_decade + 1)[:-1].tolist()
             )
 
         shared_kwargs = {
@@ -339,16 +340,12 @@ def contour(
             else:
                 if Z_ratio >= 10**2.05:
                     cbar_ax.set_major_locator(mpl.ticker.LogLocator())
-                    cbar_ax.set_minor_locator(
-                        mpl.ticker.LogLocator(subs=np.arange(1, 10))
-                    )
+                    cbar_ax.set_minor_locator(mpl.ticker.LogLocator(subs=range(1, 10)))
                     cbar_ax.set_major_formatter(mpl.ticker.LogFormatterSciNotation())
                     cbar_ax.set_minor_formatter(mpl.ticker.NullFormatter())
                 elif Z_ratio >= 10**1.5:
                     cbar_ax.set_major_locator(mpl.ticker.LogLocator())
-                    cbar_ax.set_minor_locator(
-                        mpl.ticker.LogLocator(subs=np.arange(1, 10))
-                    )
+                    cbar_ax.set_minor_locator(mpl.ticker.LogLocator(subs=range(1, 10)))
                     cbar_ax.set_major_formatter(mpl.ticker.LogFormatterSciNotation())
                     cbar_ax.set_minor_formatter(
                         mpl.ticker.LogFormatterSciNotation(
@@ -356,11 +353,9 @@ def contour(
                         )
                     )
                 else:
-                    cbar_ax.set_major_locator(
-                        mpl.ticker.LogLocator(subs=np.arange(1, 10))
-                    )
+                    cbar_ax.set_major_locator(mpl.ticker.LogLocator(subs=range(1, 10)))
                     cbar_ax.set_minor_locator(
-                        mpl.ticker.LogLocator(subs=np.arange(10, 100) / 10)
+                        mpl.ticker.LogLocator(subs=(np.arange(10, 100) / 10).tolist())
                     )
                     cbar_ax.set_major_formatter(mpl.ticker.ScalarFormatter())
                     cbar_ax.set_minor_formatter(mpl.ticker.NullFormatter())

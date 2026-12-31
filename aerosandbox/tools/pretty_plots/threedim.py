@@ -1,8 +1,9 @@
-import matplotlib
-import mpl_toolkits
 import matplotlib.pyplot as plt
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d.axes3d import Axes3D
 import aerosandbox.numpy as np
-from typing import Literal
+from typing import Any, Literal, TypeGuard, overload
 
 preset_view_angles = {
     # Given in the form:
@@ -22,16 +23,44 @@ preset_view_angles["top"] = preset_view_angles["XY"]
 preset_view_angles["side"] = preset_view_angles["XZ"]
 
 
+@overload
+def figure3d(
+    nrows: Literal[1] = ...,
+    ncols: Literal[1] = ...,
+    orthographic: bool = ...,
+    box_aspect: tuple[float, float, float] | None = ...,
+    adjust_colors: bool = ...,
+    computed_zorder: bool = ...,
+    ax_kwargs: dict | None = ...,
+    *,
+    squeeze: Literal[True] = ...,
+    **fig_kwargs: Any,
+) -> tuple[Figure, Axes3D]: ...
+
+
+@overload
+def figure3d(  # Several axes, or `squeeze=False`: an array of them, as `plt.subplots()`
+    nrows: int = ...,
+    ncols: int = ...,
+    orthographic: bool = ...,
+    box_aspect: tuple[float, float, float] | None = ...,
+    adjust_colors: bool = ...,
+    computed_zorder: bool = ...,
+    ax_kwargs: dict | None = ...,
+    **fig_kwargs: Any,
+) -> tuple[Figure, Any]: ...
+
+
 def figure3d(
     nrows: int = 1,
     ncols: int = 1,
     orthographic: bool = True,
-    box_aspect: tuple[float] | None = None,
+    box_aspect: tuple[float, float, float] | None = None,
     adjust_colors: bool = True,
     computed_zorder: bool = True,
     ax_kwargs: dict | None = None,
     **fig_kwargs,
-) -> tuple[matplotlib.figure.Figure, mpl_toolkits.mplot3d.axes3d.Axes3D]:
+) -> tuple[Figure, Any]:
     """
     Create a new 3D figure. Args and kwargs are passed into matplotlib.pyplot.figure().
 
@@ -43,7 +72,7 @@ def figure3d(
         The number of columns of subplots.
     orthographic : bool
         Whether to use an orthographic (rather than perspective) projection.
-    box_aspect : tuple[float] | None
+    box_aspect : tuple[float, float, float] | None
         If given, the aspect ratio of the axes' bounding box.
     adjust_colors : bool
         Whether to adjust the axes' background colors (moving them onto the panes).
@@ -57,7 +86,8 @@ def figure3d(
     Returns
     -------
     tuple[matplotlib.figure.Figure, mpl_toolkits.mplot3d.axes3d.Axes3D]
-        A tuple of (fig, ax).
+        A tuple of (fig, ax). For several subplots (or `squeeze=False`), `ax` is a NumPy array of
+        3D axes, as with `plt.subplots()`.
     """
     ### Set defaults
     if ax_kwargs is None:
@@ -100,13 +130,21 @@ def figure3d(
     return fig, ax
 
 
-def ax_is_3d(ax: matplotlib.axes.Axes = None) -> bool:
+@overload
+def ax_is_3d(ax: Axes) -> TypeGuard[Axes3D]: ...
+
+
+@overload
+def ax_is_3d(ax: None = None) -> bool: ...  # Checks the current axes
+
+
+def ax_is_3d(ax: Axes | None = None) -> bool:
     """
     Determine if a Matplotlib axis object is 3D or not.
 
     Parameters
     ----------
-    ax : matplotlib.axes.Axes
+    ax : matplotlib.axes.Axes | None
         The axis object. If not given, uses the current active axes.
 
     Returns

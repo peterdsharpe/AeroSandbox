@@ -51,7 +51,7 @@ class Timer(object):
         name: str | None = None,
         verbose: bool = True,
     ):
-        self.name: str = name
+        self.name: str | None = name
         self.verbose: bool = verbose
         self.runtime: float = np.nan
 

@@ -1,5 +1,6 @@
-from typing import Iterable, Callable
+from typing import Callable, Sequence
 import matplotlib.pyplot as plt
+from matplotlib.typing import ColorType
 
 import numpy as np
 from aerosandbox.tools.statistics import time_series_uncertainty_quantification as tsuq
@@ -11,10 +12,10 @@ from aerosandbox.tools.pretty_plots.utilities.natural_univariate_spline import (
 def plot_with_bootstrapped_uncertainty(
     x: np.ndarray,
     y: np.ndarray,
-    ci: float | Iterable[float] | np.ndarray | None = 0.95,
+    ci: float | Sequence[float] | np.ndarray | None = 0.95,
     x_stdev: None | float = 0.0,
     y_stdev: None | float = None,
-    color: str | tuple[float] | None = None,
+    color: ColorType | None = None,
     draw_data: bool = True,
     label_line: bool | str = "Best Estimate",
     label_ci: bool = True,
@@ -41,14 +42,14 @@ def plot_with_bootstrapped_uncertainty(
         The independent variable of the dataset. A 1D NumPy array.
     y : np.ndarray
         The dependent variable of the dataset. A 1D NumPy array.
-    ci : float | Iterable[float] | np.ndarray | None
+    ci : float | Sequence[float] | np.ndarray | None
         The confidence interval(s) to plot, each in the range (0, 1). If None, no confidence
         intervals are plotted.
     x_stdev : None | float
         The standard deviation of the noise in `x`. If None, it is estimated from the data.
     y_stdev : None | float
         The standard deviation of the noise in `y`. If None, it is estimated from the data.
-    color : str | tuple[float] | None
+    color : ColorType | None
         The color of the line and confidence intervals. If None, the next color in the current
         color cycle is used.
     draw_data : bool
@@ -92,15 +93,8 @@ def plot_with_bootstrapped_uncertainty(
     if y_log_scale:
         y = np.log(y)
 
-    ### Make sure `ci` is a NumPy array
-    if ci is None:
-        ci = []
-    else:
-        try:
-            iter(ci)
-        except TypeError:
-            ci = [ci]
-    ci = np.array(ci)
+    ### Make sure `ci` is a 1D NumPy array
+    ci = np.array([] if ci is None else ci, ndmin=1)
 
     ### Make sure `ci` is sorted
     ci = np.sort(ci)
@@ -158,17 +152,26 @@ def plot_with_bootstrapped_uncertainty(
         upper_ci = np.nanquantile(y_bootstrap_fits, q=upper_quantiles, axis=0)
 
         for i, ci_val in enumerate(ci):
-            settings = dict(
-                color=color, alpha=ci_to_alpha_mapping(ci_val), linewidth=0, zorder=1.5
-            )
+            alpha = ci_to_alpha_mapping(ci_val)
             plt.fill_between(
                 x_fit,
                 lower_ci[i],
                 lower_ci[i + 1],
                 label=f"{ci_val:.0%} CI" if label_ci else None,
-                **settings,
+                color=color,
+                alpha=alpha,
+                linewidth=0,
+                zorder=1.5,
             )
-            plt.fill_between(x_fit, upper_ci[i], upper_ci[i + 1], **settings)
+            plt.fill_between(
+                x_fit,
+                upper_ci[i],
+                upper_ci[i + 1],
+                color=color,
+                alpha=alpha,
+                linewidth=0,
+                zorder=1.5,
+            )
 
     ### Plot the data
     if draw_data:
