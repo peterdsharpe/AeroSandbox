@@ -1447,8 +1447,8 @@ def test_smf_solver(monkeypatch):
         first, again = opti.solve(verbose=False), other.solve(verbose=False)
         mumps = opti.solve(verbose=False, options={"ipopt.linear_solver": "mumps"})
         assert first.stats()["linear_solver"] == again.stats()["linear_solver"] == "smf"
-        assert first.iterations == again.iterations
-        assert onp.array_equal(first(x), again(y))
+        assert first.iterations == again.iterations  # The same path. The last digits can differ on Macs with Intel processors
+        assert first(x) == pytest.approx(again(y), abs=1e-12)
         optimum = mumps(x)
         assert first(x) == pytest.approx(optimum, abs=1e-6)
     n_smf = first.iterations
@@ -1666,17 +1666,22 @@ def test_warm_start_from_a_solution():
     opti.constrain_derivative(a, v, with_respect_to=time)
     opti.subject_to([x[0] == 0, x[-1] == distance, v[0] == 0, v[-1] == 0])
     opti.minimize(np.mean(a**2))
+    cold = opti.initial()
     sol = opti.solve(verbose=False)
     n_cold = sol.iterations
 
     assert opti.solve(verbose=False, warm_start=sol).iterations <= 1
     opti.set_initial(sol, initialize_duals=True)
     n_duals = opti.solve({distance: 1.001}, verbose=False).iterations
-    opti.set_initial(sol)
+    opti.set_initial(cold, initialize_duals=True)  # Duals of zero
+    opti.set_initial(cold)  # And solves start from the variables alone
+    before = opti.initial()._values
     warm = opti.solve({distance: 1.001}, verbose=False, warm_start=sol)
     assert warm(x[-1]) == pytest.approx(1.001)
     assert warm.iterations <= n_duals < n_cold
-    assert not opti._warm_start_duals  # As before this solve
+    # As before this solve: the variables, the duals, and whether solves start from them
+    assert all(onp.array_equal(opti.initial()._values[k], value) for k, value in before.items())
+    assert not opti._warm_start_duals
 
 
 def test_warm_starts_keep_the_solver(new_solvers):
@@ -2043,7 +2048,7 @@ def test_solve_sweep_with_options():
         (dict(solve_kwargs={"max_iter": 2}), dict(max_iter=2), r"the keywords of `solve\(\)` themselves"),
         (dict(update_initial_guesses_between_solves=True), dict(warm_start=True), "`warm_start=True`"),
     ]:
-        opti.set_initial(x, 30)  # (A sweep with warm starts leaves its last solution as the initial guess.)
+        opti.set_initial(x, 30)  # (The old name leaves the last solution as the initial guess.)
         expected = count_iterations(**new)
         opti.set_initial(x, 30)
         with pytest.warns(DeprecationWarning, match=f"is now {message}") as caught:
@@ -2075,9 +2080,27 @@ def test_solve_sweep_continues_with_the_duals():
     opti.subject_to([np.sum(x) >= p, x >= 0.1 * p, x[0] <= 2 * x[1]])
     opti.minimize(np.sum(x**2 * np.arange(1, 6)))
     values = np.linspace(1, 2, 8)
+    before = opti.initial()._values
+
+    def is_as_before():  # The initial guesses of the variables and of the duals
+        return all(onp.array_equal(opti.initial()._values[k], value) for k, value in before.items())
+
     sols = opti.solve_sweep({p: values}, verbose=False, warm_start=True)
     warm = [sol.iterations for sol in sols]
-    assert opti.initial()(x) == pytest.approx(sols[-1](x), abs=1e-12)  # Afterwards, the last solution, as in 4.x
+    assert is_as_before()  # So that the next sweep starts there too
+    calls = []
+
+    def stop(iteration):  # Ctrl-C in the second run
+        calls.append(iteration)
+        if len(calls) > warm[0] + 2:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        opti.solve_sweep({p: values}, verbose=False, warm_start=True, callback=stop)
+    assert is_as_before()
+    with pytest.warns(DeprecationWarning, match="is now `warm_start=True`"):
+        old = opti.solve_sweep({p: values}, verbose=False, update_initial_guesses_between_solves=True)
+    assert opti.initial()(x) == pytest.approx(old[-1](x), abs=1e-12)  # The old name: the last solution, as in 4.x
     # A warm start of one's own goes to each run
     given = opti.solve_sweep({p: values}, verbose=False, warm_start=sols[0])
     assert [sol(opti.f) for sol in given] == pytest.approx([sol(opti.f) for sol in sols], rel=1e-7)

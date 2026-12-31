@@ -14,6 +14,8 @@ import aerosandbox.numpy as np  # instead of numpy wherever optimization variabl
 
 Units are SI. Angles in degrees have `_deg` in their names (`alpha_deg`, `twist_deg`, `deflection_deg`); a name without a suffix is SI, so radians for angles. Arguments in degrees are given by name only. Geometry axes: x aft, y right, z up.
 
+A script written for AeroSandbox 4 (with `alpha=` instead of `alpha_deg=`, `n_vars=`, or matrices of CasADi): read `MIGRATING_TO_V5.md`, in the folder of the installed `aerosandbox`, first, and follow its steps.
+
 ## Which tool
 
 | Task | Use | Know this |

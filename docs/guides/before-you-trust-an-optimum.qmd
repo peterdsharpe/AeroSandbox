@@ -299,7 +299,7 @@ sol_again = again.solve(verbose=False)
 print(f"{sol_again(weight_again):.0f} lb, for {sol_again(load_factor_again):.2f} g")
 ```
 
-If the second solve ends at the same optimum, the first one was right. This one doesn't: at `{python} f"{sol(weight):.0f}"` lb, the formula is lower than 3.8, so the first design carried `{python} f"{sol(weight) - sol_again(weight_again):.0f}"` lb of structure that it does not need. The second solve does not warn, so its design stands. After `solve_sweep()` or `solve_multistart()`, one warning names the runs whose solutions to check in this way.
+If the second solve ends at the same optimum, the first one was right. This one doesn't: at `{python} f"{sol(weight):.0f}"` lb, the formula is lower than 3.8, so the first design carried `{python} f"{sol(weight) - sol_again(weight_again):.0f}"` lb of structure that it does not need. The second solve does not warn, so its design stands. If your problem does not use what was chosen, such as modes of flight that you only print, the optimum is right in any case: compute them again from the solution's numbers, as in `get_modes(sol(airplane), ...)`. After `solve_sweep()` or `solve_multistart()`, one warning names the runs whose solutions to check in this way.
 
 ## Good to know
 

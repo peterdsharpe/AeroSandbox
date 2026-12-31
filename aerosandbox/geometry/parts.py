@@ -19,6 +19,7 @@ from typing import Any, Literal, NamedTuple, Sequence, TYPE_CHECKING
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox._renamed import with_guide
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox.common import (
     AeroSandboxObject,
@@ -402,11 +403,12 @@ class _PlacedParts(tuple):
     """The placed parts of an airplane, such as `airplane.wings`: a tuple, whose errors say how to change the parts."""
 
     def _refuse(self, *args, **kwargs):
-        raise TypeError(
+        error = TypeError(
             "The parts of an airplane by kind, such as `airplane.wings`, are a tuple of read-only copies, placed in "
             "airplane axes. To add or remove a part, change `airplane.parts` (or a part's `parts`), or on an airplane "
             "without frames or children, set `airplane.wings = [...]`."
         )
+        raise with_guide(error)
 
     append = extend = insert = pop = remove = clear = __setitem__ = __delitem__ = (
         _refuse

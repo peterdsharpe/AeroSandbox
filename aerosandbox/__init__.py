@@ -1,4 +1,8 @@
-"""AeroSandbox: a Python package for design optimization of engineered systems such as aircraft."""
+"""
+AeroSandbox: a Python package for design optimization of engineered systems such as aircraft.
+
+For a script written for AeroSandbox 4, see MIGRATING_TO_V5.md in this folder: the guide to version 5.
+"""
 
 from pathlib import Path
 

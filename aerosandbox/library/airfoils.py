@@ -54,7 +54,7 @@ __getattr__ = module_getattr(
     globals(),
     gone={
         **{
-            name: f'Use `asb.Airfoil("{airfoil}")`.'
+            name: f'Use `asb.Airfoil("{airfoil}")` for its shape, and its `get_aero_from_neuralfoil()` for its lift and drag.'
             for name, airfoil in {
                 "naca0008": "naca0008",
                 "e216": "e216",

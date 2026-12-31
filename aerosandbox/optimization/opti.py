@@ -8,6 +8,7 @@ from typing import (
     Generator,
     Iterator,
     Literal,
+    NoReturn,
     ParamSpec,
     Sequence,
     TypedDict,
@@ -30,7 +31,7 @@ import types
 import weakref
 import numpy as _onp
 import aerosandbox.numpy as np
-from aerosandbox._renamed import by_position_error
+from aerosandbox._renamed import by_position_error, guide_once, with_guide
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     call_later,
@@ -115,13 +116,13 @@ def _renamed(old: str, new: str, old_value: Any = True, new_value: Any = None) -
     if old_value is None:
         return new_value
     if new_value is not None:
-        raise TypeError(f"Give {new} alone: {old} is its old spelling.")
+        raise with_guide(TypeError(f"Give {new} alone: {old} is its old spelling."))
     import warnings
 
     from aerosandbox.common import _user_stacklevel
 
     warnings.warn(
-        f"{old} is now {new}. The old spelling still works, but may be removed in a later version.",
+        f"{old} is now {new}. The old spelling still works, but may be removed in a later version." + guide_once(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -324,10 +325,11 @@ def _get_axis(axis: int | None, *arrays) -> int:
         return axis
     ndim = max(np.ndim(x) for x in arrays)
     if ndim >= 2:
-        raise ValueError(
+        error = ValueError(
             f"This array has {ndim} axes, so give the one that belongs to `with_respect_to` as `axis=`. Batch axes come "
             "first, and those of each item last: a trajectory of n vectors has the shape (n, 3), and needs `axis=0`."
         )
+        raise with_guide(error)  # Version 4 took the last axis
     return -1
 
 
@@ -1369,7 +1371,8 @@ class Opti:
                 try:
                     _onp.broadcast_to(_onp.empty(np.shape(x), dtype=bool), shape)
                 except ValueError as error:
-                    raise ValueError(f"`{argument}` doesn't fit a variable of the shape {shape}: {error}") from None
+                    message = f"`{argument}` doesn't fit a variable of the shape {shape}: {error}"
+                    raise with_guide(ValueError(message)) from None  # As `opti.variable(guess, 5)` of version 4
 
         ### Set defaults
         if init_guess is not None:
@@ -2332,6 +2335,26 @@ class Opti:
             },
         )
 
+    @contextlib.contextmanager
+    def _keeping_initial(self) -> Generator[None, None, None]:
+        """
+        Let a start given to a solve or a sweep hold for it only: afterwards, also after an error or Ctrl-C, the initial
+        guesses of the variables and of the dual variables are as before, and so is whether solves start from the duals.
+        """
+        variables = [(v, v.value.copy(), v.traced_value) for v in self._variables]
+        duals = [(stored, stored.copy()) for stored in (self._stores[c.dual.node][0] for c in self._constraints)]
+        warm_start_duals = self._warm_start_duals
+        try:
+            yield
+        finally:
+            for v, value, traced_value in variables:
+                if not _onp.array_equal(v.value, value, equal_nan=True):
+                    self._changes_of_start += 1
+                v.value[...], v.traced_value = value, traced_value
+            for stored, value in duals:
+                stored[...] = value
+            self._warm_start_duals = warm_start_duals
+
     # As `OptiSol.__call__()`: an unknown, or a container that may hold some, gives values; anything else, such as an
     # airplane, a copy of its type
     @overload
@@ -2453,7 +2476,8 @@ class Opti:
 
         warnings.warn(
             "`opti.debug` will go: `opti.value(x)` is `opti.debug.value(x)`, and `opti.stats()`, `opti.explain()`, "
-            "`opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` are those of `opti.debug`.",
+            "`opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` are those of `opti.debug`."
+            + guide_once(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -2599,7 +2623,8 @@ class Opti:
         message = f"`Opti` has no attribute `{name}`."
         if advice:
             message += f" Before version 5, this was CasADi's. {advice}"
-        raise AttributeError(message, name=name, obj=self)
+        error = AttributeError(message, name=name, obj=self)
+        raise error if name.startswith("_") else with_guide(error)
 
     def casadi(self, x: Vectorizable):
         """
@@ -2859,9 +2884,9 @@ class Opti:
             iterations=15, objective_change=1e-4)`.
         warm_start : OptiSol | None
             [Optional] Start from this solution of the same problem (possibly with other parameter
-            values): from its variables and dual variables, which this sets as the initial guess,
-            as `opti.set_initial(sol, initialize_duals=True)` does (later solves start from
-            the duals only if that was called). The solver moves this start off the bounds by only
+            values): from its variables and dual variables, as `opti.set_initial(sol,
+            initialize_duals=True)` sets them, but for this solve only: afterwards, also after an
+            error or Ctrl-C, the initial guess is as before. The solver moves this start off the bounds by only
             1e-9, so that it stays at the point it is given rather than moving inside first. (IPOPT:
             `warm_start_init_point` and the `warm_start_*_push` options, the same for every warm
             start, so that the solver is not built again.) The barrier parameter starts as IPOPT's
@@ -2965,10 +2990,12 @@ class Opti:
             if unknown:
                 raise ValueError(f"`acceptable` has the keys {', '.join(map(repr, _ACCEPTABLE))}, not {unknown}.")
             engine_options.update({_ACCEPTABLE[k]: v for k, v in acceptable.items()})
-        if warm_start is not None:
-            warm_start_duals = self._warm_start_duals
-            self.set_initial(warm_start, initialize_duals=True)
-            self._warm_start_duals = warm_start_duals  # Only for this solve
+        if warm_start is None:
+            start = self.initial()._values
+        else:
+            with self._keeping_initial():  # For this solve only
+                self.set_initial(warm_start, initialize_duals=True)
+                start = self.initial()._values
             # Constants, so that the solver is kept from one warm start to the next
             engine_options.update({f"ipopt.warm_start_{k}_push": 1e-9 for k in ("bound", "slack_bound", "mult_bound")})
         engine_options.update(options or {})
@@ -3001,7 +3028,6 @@ class Opti:
             # For each variable, whether nothing says its size
             "auto_scale": self._free_variables() if auto_scale else None,
         }
-        start = self.initial()._values
         for p in self._problem.parameters:
             if (
                 p.node.library
@@ -3274,7 +3300,9 @@ class Opti:
             "build the problem again with the initial guesses of your variables taken from the solution, give the new "
             "`Opti` the whole solution with `opti.set_initial(sol, initialize_duals=True)`, so that the unknowns that "
             "`Trim` and other analyses add start there too, and solve it: if it ends at the same optimum, the first one "
-            f"was right. (`set_initial()` on this `Opti` makes no choice again.) See {_HELD_GUIDE}. The choices: "
+            "was right. (`set_initial()` on this `Opti` makes no choice again.) The optimum is right in any case where the "
+            "problem does not use what was chosen, such as modes that you only print: compute that again from the solution's "
+            f"numbers, as in `get_modes(sol(airplane), ...)`. See {_HELD_GUIDE}. The choices: "
             + "; ".join(changed) + ".",
             stacklevel=_user_stacklevel(),
         )
@@ -3334,8 +3362,9 @@ class Opti:
             sweep along a parameter: on a fine sweep, a point then often takes about half the
             iterations of a start from the variables alone. If such a solve fails, as it can after
             a large step of the parameters, it is solved again from the variables alone.
-            (Afterwards, the initial guess is the last solution.) If a solution, each run starts
-            from it, as `opti.solve(warm_start=sol)` does.
+            If a solution, each run starts from it, as `opti.solve(warm_start=sol)` does. Either
+            way, the start holds for this sweep only: afterwards, also after an error or Ctrl-C,
+            the initial guess is as before, so a loop of sweeps starts each one from it.
         verbose : bool
             If True, prints a progress line for each run, along with its parameter values
             and whether it succeeded or failed.
@@ -3356,7 +3385,8 @@ class Opti:
             than its neighbors. Off by default, as it costs evaluations of the model; leave it off
             to follow one branch of solutions on purpose, such as for hysteresis.
         update_initial_guesses_between_solves : bool | None
-            The old name of `warm_start=True`. It still works, with a `DeprecationWarning`.
+            The old name of `warm_start=True`. It still works, with a `DeprecationWarning`, and as
+            in 4.6, leaves the last solution as the initial guess.
         **solve_options
             The keywords of `Opti.solve()` for each solve, such as `max_iter=500` or
             `on_failure="last"`, but `verbose`, which is this method's own, and `warm_start`. By
@@ -3461,67 +3491,68 @@ class Opti:
                 )
             return sol
 
-        # (Not with `np.vectorize()`, which shows a warning if the engine divides by zero during a solve.)
-        sols = np.empty(values[0].shape, dtype=object)
-        last, last_index = None, None
-        for index in indices:
-            sols[index] = run(index, f"Run {numbers[index]}/{n_runs}", last)
-            if is_chained and sols[index] is not None:
-                last, last_index = sols[index], index
-
-        ### Check each run against its neighbors' designs, until no run changes
-        is_changed = check_neighbors and n_runs > 1
-        resolved = {}  # Run: the neighbor it started from
-        tolerance, feasible, scores, variables, initial_x = 0.0, 0.0, {}, [], None
-        if is_changed:
-            tolerance, _, feasible = self._tolerances(solve_kwargs)
-            if "feasibility_tolerance" in solve_kwargs:
-                feasible = solve_kwargs["feasibility_tolerance"]
-            variables = self._problem.variables
-            initial_x = self.initial()(self.x)
-            scores = {i: self._score_of(sols[i]) for i in indices}
-        versions = dict.fromkeys(indices, 0)  # How often each run changed
-        checked = set()  # (run, neighbor, and their versions)
-        while is_changed:
-            is_changed = False
+        # The initial guess stays as it was, but by 4.6's name `update_initial_guesses_between_solves=True`: then, it is the
+        # last solution, as in 4.6
+        keeps_initial = not update_initial_guesses_between_solves
+        with self._keeping_initial() if keeps_initial else contextlib.nullcontext():
+            # (Not with `np.vectorize()`, which shows a warning if the engine divides by zero during a solve.)
+            sols = np.empty(values[0].shape, dtype=object)
+            last, last_index = None, None
             for index in indices:
-                for axis in range(len(sols.shape)):
-                    for step in (-1, 1):
-                        other = index[:axis] + (index[axis] + step,) + index[axis + 1 :]
-                        if index in infeasible or not 0 <= other[axis] < sols.shape[axis]:
-                            continue
-                        design, key = sols[other], (index, other, versions[index], versions[other])
-                        if design is None or key in checked:
-                            continue
-                        checked.add(key)
-                        here = scores[index]
-                        f, violation = self._score(
-                            {**parameters[index], **{v.node: design._values[v.node] for v in variables}}
-                        )
-                        better = here - tolerance * abs(here) if _onp.isfinite(here) else _onp.inf
-                        if not (violation <= feasible and f < better):
-                            continue
-                        label = f"Run {numbers[index]}/{n_runs} again, from run {numbers[other]}"
-                        if is_chained:
-                            sol = run(index, label, design)
-                        else:
-                            warm_start_duals = self._warm_start_duals
-                            self.set_initial(design)
-                            self._warm_start_duals = warm_start_duals
-                            sol = run(index, label)
-                        score = self._score_of(sol)
-                        if not score < better:
-                            if verbose:
-                                print("  Not better: the solution before stays.")
-                            continue
-                        assert sol is not None
-                        sol.stats()["resolved_from"] = other
-                        sols[index], scores[index], resolved[index] = sol, score, other
-                        versions[index] += 1
-                        is_changed = True
-        if resolved and not is_chained:
-            self.set_initial(cast(Unsolved, self.x), initial_x)
-        if last_index is not None:  # The initial guess is the last solution, as after each solve
+                sols[index] = run(index, f"Run {numbers[index]}/{n_runs}", last)
+                if is_chained and sols[index] is not None:
+                    last, last_index = sols[index], index
+
+            ### Check each run against its neighbors' designs, until no run changes
+            is_changed = check_neighbors and n_runs > 1
+            resolved = {}  # Run: the neighbor it started from
+            tolerance, feasible, scores, variables = 0.0, 0.0, {}, []
+            if is_changed:
+                tolerance, _, feasible = self._tolerances(solve_kwargs)
+                if "feasibility_tolerance" in solve_kwargs:
+                    feasible = solve_kwargs["feasibility_tolerance"]
+                variables = self._problem.variables
+                scores = {i: self._score_of(sols[i]) for i in indices}
+            versions = dict.fromkeys(indices, 0)  # How often each run changed
+            checked = set()  # (run, neighbor, and their versions)
+            while is_changed:
+                is_changed = False
+                for index in indices:
+                    for axis in range(len(sols.shape)):
+                        for step in (-1, 1):
+                            other = index[:axis] + (index[axis] + step,) + index[axis + 1 :]
+                            if index in infeasible or not 0 <= other[axis] < sols.shape[axis]:
+                                continue
+                            design, key = sols[other], (index, other, versions[index], versions[other])
+                            if design is None or key in checked:
+                                continue
+                            checked.add(key)
+                            here = scores[index]
+                            f, violation = self._score(
+                                {**parameters[index], **{v.node: design._values[v.node] for v in variables}}
+                            )
+                            better = here - tolerance * abs(here) if _onp.isfinite(here) else _onp.inf
+                            if not (violation <= feasible and f < better):
+                                continue
+                            label = f"Run {numbers[index]}/{n_runs} again, from run {numbers[other]}"
+                            if is_chained:
+                                sol = run(index, label, design)
+                            else:
+                                warm_start_duals = self._warm_start_duals
+                                self.set_initial(design)
+                                self._warm_start_duals = warm_start_duals
+                                sol = run(index, label)
+                            score = self._score_of(sol)
+                            if not score < better:
+                                if verbose:
+                                    print("  Not better: the solution before stays.")
+                                continue
+                            assert sol is not None
+                            sol.stats()["resolved_from"] = other
+                            sols[index], scores[index], resolved[index] = sol, score, other
+                            versions[index] += 1
+                            is_changed = True
+        if not keeps_initial and last_index is not None:
             warm_start_duals = self._warm_start_duals
             self.set_initial(sols[last_index])
             self._warm_start_duals = warm_start_duals
@@ -4842,7 +4873,7 @@ class Opti:
             )
 
         ### Look for steps that kink or jump: the user's, and the library's known ones apart
-        tolerance = cast(float, (self._engine_settings or {}).get("tolerance", inspect.signature(Opti.solve).parameters["tolerance"].default))
+        tolerance = cast(float, (self._engine_settings or {}).get("tolerance", _TOLERANCE))
         def describe_output(k: int) -> str:
             if k == 0:
                 return "the objective"
@@ -5981,6 +6012,13 @@ class OptiSol:
 
     def __deepcopy__(self, memo: dict) -> "OptiSol":
         return copy.copy(self)  # The keys of the values are the user's arrays
+
+    if not TYPE_CHECKING:  # Type checkers should still find a wrong name
+
+        def __getattr__(self, name: str) -> NoReturn:
+            """Python calls this only for names that it did not find, such as `sol.value_variables()` of CasADi."""
+            error = AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}", name=name, obj=self)
+            raise error if name.startswith("_") else with_guide(error)
 
     # An unknown, or a list, tuple, set or dictionary that may contain some: its values. (None, as for the dual of a
     # constraint without variables, stays.)

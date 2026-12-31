@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, overload
 
 import aerosandbox.numpy as np
+from aerosandbox._renamed import with_guide
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
@@ -180,12 +181,13 @@ class AVL(ExplicitAnalysis):
         self.ground_effect_height = ground_effect_height
 
         if ground_effect_height is not None and not ground_effect:
-            raise ValueError("`ground_effect_height` needs `ground_effect=True`.")
-        if ground_effect and ground_effect_height is None:
-            raise ValueError(
+            raise with_guide(ValueError("`ground_effect_height` needs `ground_effect=True`."))
+        if ground_effect and ground_effect_height is None:  # Version 4 put the ground at z = 0
+            error = ValueError(
                 "With `ground_effect=True`, give the z-location of the ground, in geometry axes, as "
                 "`ground_effect_height`."
             )
+            raise with_guide(error)
 
     def __repr__(self):
         return (
