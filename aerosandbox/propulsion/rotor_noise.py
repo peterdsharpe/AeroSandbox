@@ -307,7 +307,7 @@ class RotorNoise(ExplicitAnalysis):
         ----------
         analysis : BladeElementMomentum
             The analysis of the propeller, which gives its geometry, operating point and loads. With arrays of operating
-            points or rpm, each result gets a last axis with one element per point. Its airfoils must give a pitching
+            points or rpm, the axes of that batch come first in each result, as in the results of the analysis. Its airfoils must give a pitching
             moment ("CM"), as NeuralFoil does; otherwise, the results are NaN.
         observer_positions : ArrayLike
             Positions of the observers (microphones), an array of shape (n, 3) [m]. In the same axes as the propeller's
@@ -365,7 +365,8 @@ class RotorNoise(ExplicitAnalysis):
         Returns
         -------
         dict[str, Any]
-            A dictionary. Each result has a last axis with one element per operating point if the analysis has several:
+            A dictionary. Where the analysis has a batch of operating points, the axes of that batch come first in each
+            result but "band_frequency", as in the results of the analysis, such as (n_points, n_observers, n_harmonics):
 
             - "tone_frequency" : frequency of each harmonic, m B rpm / 60 [Hz]. Shape (n_harmonics,).
             - "tone_mean_square" : mean square pressure of each tone, its rms pressure squared [Pa^2]. Shape
@@ -396,7 +397,7 @@ class RotorNoise(ExplicitAnalysis):
         ##### Stations along the blade, with one column per operating point
         interpolate, difference = analysis._station_matrices()
         n_stations = len(interpolate)
-        has_scalar_inputs = np.ndim(results["thrust"]) == 0
+        batch_shape = np.shape(results["thrust"])
 
         def results_at_stations(key):  # One row per station, one column per point
             return np.transpose(np.reshape(results[key], (-1, n_stations)))
@@ -553,8 +554,8 @@ class RotorNoise(ExplicitAnalysis):
             / (2 * np.pi)
         )
 
-        def finalize(x):  # Without the axis of the points, if there is a single one
-            return x[..., 0] if has_scalar_inputs else x
+        def finalize(x):  # The axes of the points first, in the shape of the batch of the analysis (none for one point)
+            return np.reshape(np.moveaxis(x, -1, 0), (*batch_shape, *np.shape(x)[:-1]))
 
         def level(x):
             return finalize(10 * np.log10(x / _REFERENCE_PRESSURE**2))

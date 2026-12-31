@@ -228,6 +228,8 @@ def for_structure(
     counts them once. For a set for each half, to build both at once on one board, give `both_halves=True`: they have
     mirror images, and are counted twice.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     airplane : Airplane

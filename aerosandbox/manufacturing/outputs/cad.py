@@ -151,6 +151,8 @@ def export_step(
     Write the airplane as one STEP assembly, in mm, with a named and colored solid for each part: the outer surfaces of
     its wings (each half) and fuselages, at zero deflection, and every `Volume` with its B-rep.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     airplane : Airplane
@@ -205,6 +207,8 @@ def export_stl(
 ) -> list[Path]:
     """
     Write an STL file of each part (each placed `Volume`, mirror twins too), in mm, named after the part.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------

@@ -194,6 +194,8 @@ def nest(
     one, the part slides toward the sheet's side, then toward its start, as far as it stays `gap` from the others
     (exactly, to 1e-9 m). The result depends only on the parts and the stock.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     volumes : Iterable[Volume]
@@ -480,6 +482,8 @@ def write_svg(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
     programs differ in their DPI. The first sheet is at the top. The text is SVG text: some cutting programs leave it
     out. The sheets' outlines and the squares are lines of the "text" group: set it to draw, or off, not to cut.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     sheets : StockSheet | Sequence[StockSheet]
@@ -537,6 +541,8 @@ def write_dxf(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
     sheet's outline and title, and below each sheet a 50 mm calibration square, labeled: measure it after importing).
     The first sheet is at the top. The sheets' outlines and the squares are on the layer TEXT: set it to draw, or off,
     not to cut.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------

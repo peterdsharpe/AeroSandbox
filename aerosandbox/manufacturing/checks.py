@@ -145,6 +145,8 @@ def check(
     It needs shapely (`pip install "aerosandbox[cad]"`). The checks of B-reps need CadQuery, and those of overlaps
     manifold3d; without them, they are listed in `Findings.skipped`.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     airplane : Airplane
