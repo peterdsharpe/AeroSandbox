@@ -5,7 +5,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.geometry import Wing
-from aerosandbox.geometry.common import fraction_between
+from aerosandbox.geometry._common import fraction_between
 
 
 def tall(array):

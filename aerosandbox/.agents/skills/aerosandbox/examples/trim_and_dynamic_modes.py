@@ -134,8 +134,8 @@ for name, feel in {
     "roll_subsidence": "A roll comes to rest once the ailerons are back to neutral.",
     "spiral": "A small bank slowly levels out, or slowly grows. A rough estimate.",
 }.items():
-    decay = -modes[name]["eigenvalue_real"]  # 1/s
-    frequency = modes[name]["eigenvalue_imag"]  # rad/s; zero if it does not oscillate
+    decay = -float(modes[name]["eigenvalue_real"])  # 1/s
+    frequency = float(modes[name]["eigenvalue_imag"])  # rad/s; zero if it does not oscillate
     text = f"time constant {duration(1 / abs(decay))}"
     if frequency > 0:
         text = f"period {duration(2 * np.pi / frequency)}, "

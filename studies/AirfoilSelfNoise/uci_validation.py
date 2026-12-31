@@ -51,7 +51,7 @@ if __name__ == "__main__":
     piecewise = bpm.airfoil_self_noise(
         f, U, chord, span, alpha, *delta_star_bpm, distance
     )["total"]
-    smooth = aa.airfoil_self_noise(f, U, chord, span, alpha, **bl, distance=distance)[
+    smooth = aa.airfoil_self_noise(f, U, chord, span, alpha_deg=alpha, **bl, distance=distance)[
         "total"
     ]
     attached = alpha < bpm.alpha0(M)
@@ -103,7 +103,7 @@ if __name__ == "__main__":
                 f"NeuralFoil (xtr = {xtr}) / BPM, {key:36s}: median {onp.median(ratio):.2f}, from {ratio.min():.2f} to {ratio.max():.2f}"
             )
         with_neuralfoil = aa.airfoil_self_noise(
-            f, U, chord, span, alpha, **thickness, distance=distance
+            f, U, chord, span, alpha_deg=alpha, **thickness, distance=distance
         )["total"]
         summary(
             f"Smooth BPM with NeuralFoil's boundary layers (xtr = {xtr}) - data",

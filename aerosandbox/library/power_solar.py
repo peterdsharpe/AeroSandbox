@@ -572,7 +572,7 @@ def solar_flux(
             )
         warnings.warn(
             f"solar_flux() received deprecated keyword argument(s) "
-            f"{', '.join(repr(key) for key in deprecated_kwargs)}, which are ignored.",
+            f"{', '.join(repr(key) for key in deprecated_kwargs)}, which are ignored, and work until version 6: leave them out.",
             DeprecationWarning,
             stacklevel=3,  # Past `renamed_arguments`
         )
@@ -851,7 +851,8 @@ def peak_sun_hours_per_day_on_horizontal(
     import warnings
 
     warnings.warn(
-        "Use `solar_flux()` function from this module instead and integrate, which allows far greater granularity.",
+        "`peak_sun_hours_per_day_on_horizontal()` is deprecated and works until version 6. Integrate `solar_flux()` "
+        "over the day instead, which allows far greater granularity.",
         DeprecationWarning,
         stacklevel=3,  # Past `renamed_arguments`
     )
@@ -920,7 +921,13 @@ def mass_MPPT(power: Vectorizable) -> Vectorizable:
     return constant * power**exponent
 
 
-__getattr__ = module_getattr(globals())  # Names the new names of renamed functions
+__getattr__ = module_getattr(
+    globals(),
+    gone={
+        "solar_flux_on_horizontal": "Use `solar_flux(latitude_deg=..., day_of_year=..., time=..., altitude=...)`, whose "
+        "panel is horizontal by default. Give the `altitude`: it defaults to 0, sea level, where less sunlight arrives.",
+    },
+)
 
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
@@ -929,7 +936,7 @@ if __name__ == "__main__":
     # plt.switch_backend('WebAgg')
 
     base_color = p.palettes["categorical"][0]
-    quality_colors = {
+    quality_colors: dict[_AirQuality, tuple[float, float, float]] = {
         "clean": p.adjust_lightness(base_color, amount=1.2),
         "typical": p.adjust_lightness(base_color, amount=0.7),
         "polluted": p.adjust_lightness(base_color, amount=0.2),
@@ -1019,6 +1026,7 @@ z [deg],AM [-],Solar Flux Lower Bound [W/m^2],Solar Flux Upper Bound [W/m^2]
         **base_kwargs,
         panel_tilt_angle_deg=90 - solar_elevation_angle_deg(**base_kwargs),
         panel_azimuth_angle_deg=solar_azimuth_angle_deg(**base_kwargs),
+        air_quality="typical",
     )
     elevations = solar_elevation_angle_deg(**base_kwargs)
 

@@ -2267,7 +2267,7 @@ def _root_normal(wing: Wing, s: dict, halves: bool | Scalar = 0.0) -> tuple[Scal
     if are_known_to_be_equal(halves, 0.0):
         return n_y[at], n_z[at]
     from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import _tolerance
-    from aerosandbox.geometry.common import stack_attribute
+    from aerosandbox.geometry._common import stack_attribute
 
     y = [x.xyz_le[1] for x in wing.xsecs]
     tolerance = _tolerance(stack_attribute(wing.xsecs, "chord"))

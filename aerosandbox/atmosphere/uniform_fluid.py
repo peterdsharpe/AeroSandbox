@@ -44,6 +44,7 @@ class UniformFluid(Atmosphere):
     False
     """
 
+    _private_data = ("_density", "_dynamic_viscosity", "_speed_of_sound", "_pressure")  # See `AeroSandboxObject`
     _vectorized_attributes = (
         "_density",
         "_dynamic_viscosity",

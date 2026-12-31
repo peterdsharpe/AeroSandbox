@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Callable
 import aerosandbox.numpy as np
 from aerosandbox.modeling.interpolation import InterpolatedModel
 from aerosandbox.modeling.surrogate_model import _as_arrays
@@ -45,7 +45,7 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         x_data: np.ndarray | dict[str, np.ndarray],
         y_data: np.ndarray,
         x_data_resample: int | dict[str, int | np.ndarray] = 10,
-        resampling_interpolator: object | None = None,
+        resampling_interpolator: Callable | None = None,
         resampling_interpolator_kwargs: dict[str, Any] | None = None,
         fill_value=np.nan,  # Default behavior: return NaN for all inputs outside data range.
         interpolated_model_kwargs: dict[str, Any] | None = None,
@@ -86,7 +86,7 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
 
               * If the values are 1D np.ndarrays, then those 1D np.ndarrays are used as the
                 resampled spacing for the given axis.
-        resampling_interpolator : object, optional
+        resampling_interpolator : Callable, optional
             Indicates the interpolator to use in order to resample the unstructured data onto a
             structured grid. By default, this is scipy.interpolate.RBFInterpolator; any other should
             have the same `__init__` and `__call__` syntax. See reference here:
@@ -172,11 +172,7 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
             pass
 
         # If it didn't work, this implies that x_data is multidimensional, and hence a dict-like object. Validate this.
-        try:  # Determine type of `x_data`
-            x_data.keys()
-            x_data.values()
-            x_data.items()
-        except AttributeError:
+        if not isinstance(x_data, dict):
             raise TypeError("`x_data` must be a dict-like object!")
 
         # Make the interpolator, based on x_data and y_data.

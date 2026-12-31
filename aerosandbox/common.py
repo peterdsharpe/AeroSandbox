@@ -382,9 +382,13 @@ def _get_argument_names(cls: type) -> tuple[list[str], bool]:
 
 @functools.cache
 def _get_renamed(cls: type) -> dict[str, str]:
-    """Return the old names of the angles in degrees of a class, among its arguments, methods, and properties."""
+    """
+    Return the old names of the attributes of a class, with the names that they are stored by: those of its angles in
+    degrees, among its arguments, methods, and properties, and those of its table `_old_names` (see `aerosandbox._renamed`).
+    """
     names = set(inspect.signature(cls.__init__).parameters)
-    return _renamed.renamed_in(names.union(*map(vars, cls.__mro__)))
+    table = {old: new if isinstance(new, str) else new[0] for old, new in _renamed.old_names(cls).items()}
+    return {**_renamed.renamed_in(names.union(*map(vars, cls.__mro__))), **table}
 
 
 def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeError:
@@ -440,6 +444,20 @@ def _get_derived_attributes(cls: type) -> frozenset[str]:
         name
         for c in cls.__mro__
         for name in vars(c).get("_derived_in_old_versions", ())
+    )
+
+
+@functools.cache
+def _get_private_data(cls: type) -> frozenset[str]:
+    """
+    Return the names of the attributes with an underscore that files hold: those of `_private_data`,
+    `_decides_the_model` and `_results` of each base.
+    """
+    return frozenset(
+        name
+        for c in cls.__mro__
+        for kind in ("_private_data", "_decides_the_model", "_results")
+        for name in vars(c).get(kind, ())
     )
 
 
@@ -820,10 +838,14 @@ class _Default:
 
     The object stores the input as given, None too, under its own name, so that only inputs are among its numbers (see
     `_to_tree()`), and an edit of the value that it follows shows. In a dataclass, the field's default is None.
+
+    `==` compares the value that is read, unless `compared_as_given`: then the input as given, as for a part's
+    `symmetric`, where None follows the parent part (which may be symmetric) and so differs from False.
     """
 
-    def __init__(self, default: Callable[[Any], Any]) -> None:
+    def __init__(self, default: Callable[[Any], Any], compared_as_given: bool = False) -> None:
         self.default = default
+        self.compared_as_given = compared_as_given
 
     def __set_name__(self, owner: type, name: str) -> None:
         self.name = name
@@ -887,10 +909,20 @@ class AeroSandboxObject(ABC):
     # What methods keep on an object for later queries, which is not in its tree; see above. Those of the bases count, too.
     # `_asb_metadata` is what `save()` and `load()` keep, so that a loaded object has the tree of a fresh one.
     _results: tuple[str, ...] = ("_asb_metadata",)
+    # The attributes with an underscore that are data, as a placed wing's turned axes: what `save()` writes besides the
+    # public attributes and `_results`, and what `aerosandbox.load()` accepts. Those of the bases count, too. So a file
+    # with another one, such as one that a later version renamed, raises an error, not loads what nothing reads.
+    _private_data: tuple[str, ...] = ()
+    # Old names of arguments and attributes, and what they are now (see `aerosandbox._renamed`); with those of the bases
+    _old_names: dict[str, str | tuple[str, str]] = {}
 
     def __init_subclass__(cls, **kwargs):
-        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
+        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded, and let it take its old names."""
         super().__init_subclass__(**kwargs)
+        if "_old_names" in vars(cls):
+            _renamed.OLD_NAMES.update(cls._old_names)
+        if "__init__" in vars(cls) and _renamed.old_names(cls):
+            setattr(cls, "__init__", _renamed.old_arguments(cls.__init__))  # Its own signature stays, for type checkers
         for name, method in vars(cls).items():
             base = next(
                 (vars(b)[name] for b in cls.__mro__[1:] if name in vars(b)), None
@@ -905,15 +937,16 @@ class AeroSandboxObject(ABC):
     def __new__(cls, *args, **kwargs):
         """Create an object, but first check the names of the keyword arguments, and those given by name only."""
         if args:
-            # Angles in degrees are given by name only; this error names them, which Python's does not
-            n_positional, by_name_only, _ = _renamed.get_rules(cls.__init__)
-            n_positional = None if n_positional is None else n_positional - 1  # `self`
-            _renamed.check_arguments(
-                f"{cls.__name__}()", (n_positional, by_name_only, {}), args, {}
-            )
+            # Angles in degrees and options are given by name only; this error names them, which Python's does not
+            by_position, by_name_only, _ = _renamed.get_rules(cls.__init__)
+            by_position = by_position and by_position[1:]  # Without `self`
+            _renamed.check_arguments(f"{cls.__name__}()", (by_position, by_name_only, {}), args, {})
         if kwargs:
             names, takes_others = _get_argument_names(cls)
-            unexpected = [name for name in kwargs if name not in names]
+            # The old names of the table of a class go to its `__init__`
+            unexpected = [
+                name for name in kwargs if name not in names and name not in _renamed.old_names(cls)
+            ]
             if unexpected and (
                 not takes_others or not _get_renamed(cls).keys().isdisjoint(unexpected)
             ):
@@ -943,16 +976,16 @@ class AeroSandboxObject(ABC):
             ):
                 # The one rule for all analyses: they get the airplane with its parts in airplane axes, placed once
                 value = value._placed() if hasattr(type(value), "_placed") else value
-            if name in _renamed.RENAMED:
+            if name in _renamed.OLD_NAMES:
                 # Else, `xsec.twist = 3` would add an attribute that nothing reads
-                self._check_renamed(name)
+                name = self._new_name(name)
             value = np.adopt(_to_store(type(self), name, value))
         super().__setattr__(name, value)
 
     def __getattr__(self, name: str) -> Any:
-        """Name the new name of an angle in degrees; Python calls this only for attributes that it did not find."""
-        if name in _renamed.RENAMED:
-            self._check_renamed(name)
+        """Name the new name of an old name; Python calls this only for attributes that it did not find."""
+        if name in _renamed.OLD_NAMES and (new := self._new_name(name)) != name:
+            return getattr(self, new)
         # No property has a special name, and NumPy asks for many, such as `__array_interface__`
         if not (name.startswith("__") and name.endswith("__")):
             attribute = inspect.getattr_static(type(self), name, None)
@@ -964,6 +997,18 @@ class AeroSandboxObject(ABC):
             name=name,
             obj=self,
         )
+
+    def _new_name(self, name: str) -> str:
+        """
+        Return the name of the attribute that an old name in the table of this class stands for, with a warning, or
+        raise an error that names the new one; see `aerosandbox._renamed`. Other names stay.
+        """
+        new = _renamed.new_name(type(self), name)
+        if new is not None:
+            return new
+        if name in _renamed.RENAMED:
+            self._check_renamed(name)
+        return name
 
     def _check_renamed(self, name: str) -> None:
         """Raise an `AttributeError` if this is the old name of an angle in degrees of this object."""
@@ -978,8 +1023,9 @@ class AeroSandboxObject(ABC):
     def __setstate__(self, state: dict) -> None:
         """
         Restore an object from a pickle or a copy, also one of an earlier version: angles in degrees had other names in
-        AeroSandbox 4, and values that are now computed where they are used are dropped. Tensors are stored as
-        `__setattr__()` stores them: a pickle has them as plain tensors.
+        AeroSandbox 4, other attributes are in the table of the class (see `aerosandbox._renamed`), and values that are now
+        computed where they are used are dropped. Tensors are stored as `__setattr__()` stores them: a pickle has them as
+        plain tensors.
         """
         renamed = _get_renamed(type(self))
         derived = _get_derived_attributes(type(self))
@@ -1027,13 +1073,15 @@ class AeroSandboxObject(ABC):
                 # with non-broadcastable shapes; such attributes are not equal.
                 return False
 
+        def follows_a_value(obj, k: str) -> bool:
+            default = inspect.getattr_static(type(obj), k, None)
+            return type(default) is _Default and not default.compared_as_given
+
         def get_attributes(obj) -> dict[str, Any]:
             # The metadata is about the file that an object was saved to, not about the object. An input that was not
-            # given counts as the value that it follows.
+            # given counts as the value that it follows (see `_Default`).
             return {
-                k: getattr(obj, k)
-                if type(inspect.getattr_static(type(obj), k, None)) is _Default
-                else v
+                k: getattr(obj, k) if follows_a_value(obj, k) else v
                 for k, v in obj.__dict__.items()
                 if k != "_asb_metadata"
             }
@@ -1081,8 +1129,9 @@ class AeroSandboxObject(ABC):
             a function. If False (the default), raise an error. If True, save the
             object with the ``dill`` library instead. Loading such a file can run
             any code that its author put into it, so ``aerosandbox.load()`` also
-            needs ``allow_pickle=True`` to read it. It may not load in another
-            version of Python or AeroSandbox.
+            needs ``allow_pickle=True`` to read it. In another version of Python or
+            AeroSandbox, it may not load, or load wrongly without an error (as an
+            object whose internal attributes that version names otherwise).
 
         Returns
         -------
@@ -1172,7 +1221,7 @@ class AeroSandboxObject(ABC):
             Use ``copy()``.
         """
         warnings.warn(
-            "`x.deepcopy()` is now the same as `x.copy()`, and will go. Use `x.copy()`.",
+            "`x.deepcopy()` is now the same as `x.copy()`, and goes in AeroSandbox 6. Use `x.copy()`.",
             DeprecationWarning,
             stacklevel=2,
         )
@@ -1198,7 +1247,7 @@ class AeroSandboxObject(ABC):
         import warnings
 
         warnings.warn(
-            "`x.substitute_solution(sol)` is deprecated and will go. Use `x = sol(x)`.",
+            "`x.substitute_solution(sol)` is deprecated, and goes in AeroSandbox 6. Use `x = sol(x)`.",
             DeprecationWarning,
             stacklevel=2,
         )
@@ -1363,12 +1412,15 @@ def load(
 def _get_defaults_and_own_options(
     analysis: AeroSandboxObject, geometry_object: AeroSandboxObject
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return the options that an analysis knows for an object, and those that the object has for the analysis."""
+    """
+    Return the options that an analysis knows for an object, and those that the object has for the analysis: for its
+    class, or else for the nearest of its bases, so that a subclass of `AeroBuildup` gets the options for `AeroBuildup`.
+    """
     table = getattr(analysis, "default_analysis_specific_options", {})
     classes = type(geometry_object).__mro__
     defaults = next((table[cls] for cls in classes if cls in table), {})
     own = getattr(geometry_object, "analysis_specific_options", None) or {}
-    return defaults, own.get(type(analysis), {})
+    return defaults, next((own[cls] for cls in type(analysis).__mro__ if cls in own), {})
 
 
 def _check_options(
@@ -1502,6 +1554,8 @@ class ImplicitAnalysis(AeroSandboxObject):
     automatically. If the user provides an existing ``Opti`` environment, the
     analysis is added to it but not solved (allowing multi-disciplinary coupling).
     """
+
+    _private_data = ("_opti", "_opti_provided")  # `save()` writes no `Opti`, but None
 
     @staticmethod
     def initialize(init_method):

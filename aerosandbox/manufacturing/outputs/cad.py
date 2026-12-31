@@ -4,6 +4,8 @@ The CAD of an airplane's tree of parts: one STEP assembly of everything, and an 
 The wings' and fuselages' outer surfaces are those of the shared loft (`aerosandbox.geometry._cad`), at zero deflection:
 faceted by default, which is AeroSandbox's own straight loft exactly. Every `Volume` is the B-rep of its shape. Mirror
 twins are mirrored geometry, never a mirrored `Location`, which would make an inside-out solid.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ _DEFAULT_COLOR = "#b0b0b0"
 
 def _check(airplane: "Airplane", what: str) -> tuple:
     """The placed volumes of an airplane of numbers, or one clear error (see `numbers_only()`)."""
-    from aerosandbox.geometry.common import numbers_only
+    from aerosandbox.geometry._common import numbers_only
 
     numbers_only(airplane, what)
     volumes = airplane.volumes
@@ -149,6 +151,8 @@ def export_step(
     Write the airplane as one STEP assembly, in mm, with a named and colored solid for each part: the outer surfaces of
     its wings (each half) and fuselages, at zero deflection, and every `Volume` with its B-rep.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     airplane : Airplane
@@ -203,6 +207,8 @@ def export_stl(
 ) -> list[Path]:
     """
     Write an STL file of each part (each placed `Volume`, mirror twins too), in mm, named after the part.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------

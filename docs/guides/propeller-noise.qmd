@@ -22,7 +22,7 @@ A propeller hums. Each time a blade passes, the air near it gets a push, so the 
 | `"band_SPL"`, `"band_mean_square"` | broadband noise and tones in each band [dB, Pa²] | (microphones, bands) |
 | `"OASPL"`, `"dBA"` | overall level of both (the broadband noise within the bands, the tones at any frequency), and A-weighted [dB, dBA] | (microphones,) |
 
-: The results of `RotorNoise.run()`. With several operating points, each has a last axis for them. {#tbl-rotor-noise-results}
+: The results of `RotorNoise.run()`. With a batch of operating points, the axes of the batch come first in each, as in the results of `BladeElementMomentum`. {#tbl-rotor-noise-results}
 
 The levels are in decibels relative to 20 µPa, the threshold of hearing. The method is Hanson's (1980), in the frequency domain: the loads and the thickness of each piece of a blade make a tone whose strength comes from a Bessel function. For forces at one radius, it gives the formulas of Gutin (hover) and of Garrick and Watkins (forward flight), and `RotorNoise` matches them to 10 digits.
 

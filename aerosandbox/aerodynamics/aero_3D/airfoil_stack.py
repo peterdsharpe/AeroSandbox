@@ -94,17 +94,13 @@ class _KulfanAirfoilStack(KulfanAirfoil):
     _only_forces = True
 
     def __init__(self, airfoils: list[KulfanAirfoil]):
-        super().__init__(
-            name="Airfoil stack",
-            lower_weights=[
-                np.array([af.lower_weights[i] for af in airfoils]) for i in range(8)
-            ],
-            upper_weights=[
-                np.array([af.upper_weights[i] for af in airfoils]) for i in range(8)
-            ],
-            leading_edge_weight=np.array([af.leading_edge_weight for af in airfoils]),
-            TE_thickness=np.array([af.TE_thickness for af in airfoils]),
-        )
+        # Not `KulfanAirfoil.__init__()`, which takes the weights of one airfoil: here, each weight is a row of all
+        self.name = "Airfoil stack"
+        self.lower_weights = [np.array([af.lower_weights[i] for af in airfoils]) for i in range(8)]
+        self.upper_weights = [np.array([af.upper_weights[i] for af in airfoils]) for i in range(8)]
+        self.leading_edge_weight = np.array([af.leading_edge_weight for af in airfoils])
+        self.TE_thickness = np.array([af.TE_thickness for af in airfoils])
+        self.N1, self.N2 = 0.5, 1.0
         if any(af._blend is not None for af in airfoils):
             blends = [
                 af._blend

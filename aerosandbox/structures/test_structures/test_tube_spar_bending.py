@@ -1,3 +1,5 @@
+import inspect
+
 import pytest
 
 import aerosandbox as asb
@@ -40,8 +42,8 @@ def test_uniform_load(load, assume_thin_tube):
         diameter_function=diameter,
         wall_thickness_function=thickness,
         elastic_modulus_function=E,
-        bending_distributed_force_function=load,
-        points_per_point_load=50,
+        force_per_length=load,
+        n_points=50,
         assume_thin_tube=assume_thin_tube,
     )
     beam = opti.solve(verbose=False)(beam)
@@ -76,7 +78,7 @@ def make_beam(opti, **kwargs):
             "length": 10,
             "diameter_function": 0.1,
             "wall_thickness_function": 1e-3,
-            "points_per_point_load": 100,
+            "n_points": 100,
             **kwargs,
         },
     )
@@ -93,7 +95,7 @@ def test_load_as_optimization_variable(uniform):
     q = opti.variable(init_guess=100, lower=0)
     beam = make_beam(
         opti,
-        bending_distributed_force_function=(
+        force_per_length=(
             q if uniform else lambda y: q * (1 - y / 10)
         ),
     )
@@ -107,7 +109,7 @@ def test_length_as_optimization_variable():
     """The longest spar with 1 m of tip deflection: L = (8 * E * I * u / q)^(1/4)."""
     opti = asb.Opti()
     length = opti.variable(init_guess=5, lower=1)
-    beam = make_beam(opti, length=length, bending_distributed_force_function=100)
+    beam = make_beam(opti, length=length, force_per_length=100)
     opti.subject_to(beam.u[-1] <= 1)
     opti.maximize(length)
     sol = opti.solve(verbose=False)
@@ -121,7 +123,7 @@ def test_sizing_with_elliptical_load():
     beam = make_beam(
         opti,
         length=length,
-        bending_distributed_force_function=lambda y: (
+        force_per_length=lambda y: (
             1000 / length * 4 / np.pi * (1 - (y / length) ** 2 + 1e-6) ** 0.5
         ),
     )
@@ -138,7 +140,7 @@ def test_elastic_modulus_as_optimization_variable():
     opti = asb.Opti()
     E = opti.variable(init_guess=70e9, lower=1e9)
     beam = make_beam(
-        opti, elastic_modulus_function=E, bending_distributed_force_function=100
+        opti, elastic_modulus_function=E, force_per_length=100
     )
     opti.subject_to(beam.u[-1] <= 1)
     opti.minimize(E / 1e9)
@@ -168,8 +170,8 @@ def test_free_diameter_and_thickness(length, load, max_stress, min_thickness):
         length=length,
         diameter_function=None,
         wall_thickness_function=None,
-        bending_distributed_force_function=load,
-        points_per_point_load=40,
+        force_per_length=load,
+        n_points=40,
     )
     opti.subject_to(
         [
@@ -208,8 +210,8 @@ def test_size_of_diameter_variable(tapered):
             length=length,
             diameter_function=diameter if tapered else D,
             wall_thickness_function=(lambda y: diameter(y) / 40) if tapered else D / 40,
-            bending_distributed_force_function=load,
-            points_per_point_load=40,
+            force_per_length=load,
+            n_points=40,
         )
         opti.subject_to(beam.stress_axial / 300e6 <= 1)
         opti.minimize(D / length * 30)
@@ -224,7 +226,7 @@ def test_size_of_diameter_variable(tapered):
 def test_load_as_parameter():
     opti = asb.Opti()
     q = opti.parameter(100)
-    beam = make_beam(opti, bending_distributed_force_function=q)
+    beam = make_beam(opti, force_per_length=q)
     sol = opti.solve(verbose=False)
     assert sol(beam.u[-1]) == pytest.approx(100 * 10**4 / (8 * EI), rel=1e-3)
 
@@ -238,7 +240,7 @@ def test_load_with_zero_net_force():
     opti = asb.Opti()
     beam = make_beam(
         opti,
-        bending_distributed_force_function=lambda y: 100 * np.sin(2 * np.pi * y / 10),
+        force_per_length=lambda y: 100 * np.sin(2 * np.pi * y / 10),
     )
     sol = opti.solve(verbose=False)
     expected = -100 * 10**4 / EI * (1 / (6 * np.pi) + 1 / (8 * np.pi**3))
@@ -253,7 +255,7 @@ def test_point_load(y_point):
     at the tip, at a node, and between two nodes.
     """
     opti = asb.Opti()
-    beam = make_beam(opti, bending_point_forces={y_point: -50})
+    beam = make_beam(opti, point_forces={y_point: -50})
     beam = opti.solve(verbose=False)(beam)
 
     expected = -50 * y_point**2 * (30 - y_point) / (6 * EI)
@@ -272,10 +274,10 @@ def test_point_loads_and_distributed_load_add_up():
 
     points = {2.5: -200, 7: 30}
     assert tip_deflection(
-        bending_distributed_force_function=20, bending_point_forces=points
+        force_per_length=20, point_forces=points
     ) == pytest.approx(
-        tip_deflection(bending_distributed_force_function=20)
-        + sum(tip_deflection(bending_point_forces={k: v}) for k, v in points.items()),
+        tip_deflection(force_per_length=20)
+        + sum(tip_deflection(point_forces={k: v}) for k, v in points.items()),
         rel=1e-6,
     )
 
@@ -291,8 +293,8 @@ def test_point_load_and_its_location_as_optimization_variables():
     weight = opti.variable(init_guess=10, lower=0)
     beam = make_beam(
         opti,
-        bending_distributed_force_function=40,
-        bending_point_forces={location: -200, 8: -weight},
+        force_per_length=40,
+        point_forces={location: -200, 8: -weight},
     )
     opti.subject_to([beam.bending_moment[0] ** 2 / 400**2 <= 1, location <= 6])
     opti.minimize(weight / 10 - location / 1000)
@@ -304,13 +306,35 @@ def test_point_load_and_its_location_as_optimization_variables():
 
 def test_point_load_beyond_the_tip_raises():
     with pytest.raises(ValueError, match="not on the spar"):
-        make_beam(asb.Opti(), bending_point_forces={12: 100})
+        make_beam(asb.Opti(), point_forces={12: 100})
 
 
 def test_draw_with_point_loads():
     import matplotlib.pyplot as plt
 
     opti = asb.Opti()
-    beam = make_beam(opti, bending_point_forces={4: -50})
+    beam = make_beam(opti, point_forces={4: -50})
     opti.solve(verbose=False)(beam).draw(show=False)
     assert "-50 N" in [text.get_text() for text in plt.gcf().axes[1].texts]
+
+
+def test_options_by_name_and_old_names():
+    """
+    The options are given by name. The old names of 4.6 work until version 6, with a warning that names the new one,
+    but are not in the signature, nor in the reference.
+    """
+    by_position = r"give `diameter_function`, .* it takes `length` by position, and its options by name only\.$"
+    with pytest.raises(TypeError, match=by_position):
+        TubeSparBendingStructure(10, 0.1, 1e-3, opti=asb.Opti())
+    with pytest.warns(DeprecationWarning, match="`points_per_point_load` is now `n_points`"):
+        old = TubeSparBendingStructure(
+            length=10, diameter_function=0.1, wall_thickness_function=1e-3, points_per_point_load=7, opti=asb.Opti()
+        )
+    with pytest.warns(DeprecationWarning, match="`bending_distributed_force_function` is now `force_per_length`"):
+        assert make_beam(asb.Opti(), bending_distributed_force_function=100).force_per_length == 100
+    assert old.n_points == 7 and len(old.y) == 7
+    with pytest.raises(TypeError, match="give `n_points` alone"):
+        make_beam(asb.Opti(), points_per_point_load=7)  # `make_beam()` gives `n_points`, too
+    assert set(inspect.signature(TubeSparBendingStructure.__init__).parameters).isdisjoint(TubeSparBendingStructure._old_names)
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        TubeSparBendingStructure(length=10, diameter_function=0.1, points_per_load=7, opti=asb.Opti())  # A typo

@@ -2,6 +2,8 @@ import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
 from typing import Literal
 
+from aerosandbox.numpy.typing import Vectorizable
+
 
 def induced_drag(
     lift,
@@ -273,13 +275,13 @@ def optimal_taper_ratio(
 
 @renamed_arguments
 def CL_over_Cl(
-    aspect_ratio: float,
-    mach: float = 0.0,
+    aspect_ratio: Vectorizable,
+    mach: Vectorizable = 0.0,
     *,
-    sweep_deg: float = 0.0,
+    sweep_deg: Vectorizable = 0.0,
     Cl_is_compressible: bool = True,
-    eta: float = 1.0,
-) -> float:
+    eta: Vectorizable = 1.0,
+) -> Vectorizable:
     """
     Compute the ratio of 3D lift coefficient (with compressibility) to the 2D lift coefficient.
 
@@ -289,11 +291,11 @@ def CL_over_Cl(
 
     Parameters
     ----------
-    aspect_ratio : float
+    aspect_ratio : Vectorizable
         The aspect ratio of the wing.
-    mach : float
+    mach : Vectorizable
         The freestream Mach number.
-    sweep_deg : float
+    sweep_deg : Vectorizable
         The sweep of the wing, in degrees. To be most accurate, this should be the sweep at the
         locus of thickest points along the wing.
     Cl_is_compressible : bool
@@ -310,13 +312,13 @@ def CL_over_Cl(
 
         For most accurate results, set this flag to True, and then model profile
         characteristics separately.
-    eta : float
+    eta : Vectorizable
         The lift slope of the airfoil as a fraction of thin-airfoil theory's 2 pi (DATCOM's kappa, or eta). A
         steeper airfoil loses more of its lift to the downwash, so the ratio falls as this rises.
 
     Returns
     -------
-    float
+    Vectorizable
         The ratio CL_3D / CL_2D.
     """
     prandtl_glauert_beta_squared_ideal = 1 - mach**2

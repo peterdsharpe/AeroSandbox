@@ -1,5 +1,5 @@
 from aerosandbox._optional_packages import optional_package
-from aerosandbox.tools import inspect_tools
+from aerosandbox.tools import _inspect_tools as inspect_tools
 import aerosandbox.numpy as np
 import re
 import warnings

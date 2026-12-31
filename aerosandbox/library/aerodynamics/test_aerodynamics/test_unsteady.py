@@ -266,7 +266,7 @@ def test_airplane_response_to_gust_rejects_arrays(name):
         inputs = {**gust_test_airplane, "gust_velocity": 15}
         inputs[name] = np.linspace(9, 107, n)
         with pytest.raises(ValueError, match=f"`{name}` must be a single number"):
-            airplane_response_to_gust(**inputs)  # ty: ignore[invalid-argument-type]  # An array, on purpose
+            airplane_response_to_gust(**inputs)  # An array, on purpose
 
 
 def test_airplane_response_to_gust_gradient_matches_finite_differences():

@@ -898,11 +898,11 @@ def test_options_are_given_by_name(Analysis, fourth):
     error that names them. So are those of `run_with_stability_derivatives()`.
     """
     airplane, op_point = make_airplane(), asb.OperatingPoint(velocity=20)
-    with pytest.raises(TypeError, match=f"give {fourth}, .* by name"):
+    with pytest.raises(TypeError, match=f"give `{fourth}`, .* by name"):
         Analysis(airplane, op_point, None, True)
     if hasattr(Analysis, "run_with_stability_derivatives"):
         analysis = Analysis(airplane, op_point, None)
-        with pytest.raises(TypeError, match="give alpha, beta, p, q, r by name"):
+        with pytest.raises(TypeError, match="give `alpha`, `beta`, `p`, `q`, `r` by name"):
             analysis.run_with_stability_derivatives(True, False)
 
 

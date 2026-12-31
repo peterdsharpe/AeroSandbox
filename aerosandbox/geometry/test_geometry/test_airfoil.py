@@ -317,7 +317,7 @@ def test_add_control_surface_with_polar_functions():
     If the Airfoil has polar functions (deprecated constructor path), add_control_surface() should carry them
     over, with the changes in lift, drag, and moment due to the deflection.
     """
-    with pytest.warns(DeprecationWarning) as record:
+    with pytest.warns(DeprecationWarning, match="go in AeroSandbox 6.*subclass of `Airfoil`") as record:
         af = Airfoil(
             "naca0012",
             CL_function=lambda alpha, Re, mach=0, deflection=0: 0.1 * alpha,

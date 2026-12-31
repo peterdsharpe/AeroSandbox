@@ -33,35 +33,14 @@ NOT_SHOWN = {
     "geometry.mesh_utilities",  # `mesh_body()` and `draw()`
     "geometry.openvsp_io",  # `Airplane.export_OpenVSP_vspscript()`
     "numpy.integrate_discrete",  # `np.integrate_discrete_intervals()`, which is in `aerosandbox.numpy` itself
-    "tools.inspect_tools",  # The names in the messages of `Opti`
-    "tools.pretty_plots.labellines.utils",  # `labelLines()`
-    "tools.pretty_plots.threedim.preset_view_angles",  # `set_preset_3d_view_angle()`, which says what names it has
-    "tools.pretty_plots.utilities",  # `plot_smooth()` and `plot_with_bootstrapped_uncertainty()`
-    "tools.webplotdigitizer_reader.remove_nan_rows",  # `read_webplotdigitizer_csv()`, like the next one
-    "tools.webplotdigitizer_reader.string_to_float",
-    # Constants within the model of a radioisotope generator
-    "library.power_nuclear_rtg.c",
-    "library.power_nuclear_rtg.helium_4_mass_amu",
-    "library.power_nuclear_rtg.pb_206_mass_amu",
-    "library.power_nuclear_rtg.po_210_half_life",
-    "library.power_nuclear_rtg.po_210_mass_amu",
-    # A type hint
-    "library.aerodynamics.high_lift.HighLiftDevice",
     # Copies of names that are in the reference
-    "atmosphere.thermodynamics.gas.universal_gas_constant",  # `gas_constant_universal`
     "numpy.calculus.asarray",  # NumPy's
-    "visualization.plotly_Figure3D.reflect_over_XZ_plane",  # `asb.reflect_over_XZ_plane()`
     # Unfinished, deprecated, or for maintainers
     "common.are_known_to_be_equal",
     "common.find_in",
     "common.get_numbers",
     "common.map_tensors",
     "common.refuse_derivatives",
-    "geometry.common.fraction_between",
-    "geometry.common.nonzero",
-    "geometry.common.numbers_only",
-    "geometry.common.square_root",
-    "geometry.common.stack_attribute",
     # The page of the module names its units: see `test_units()`
     "tools.units",
 }
@@ -73,37 +52,6 @@ EXPERIMENTAL = "Experimental: its names, arguments and results may change in any
 EXPERIMENTAL_SECTION = "Experimental: their names, arguments and results may change in any 5.x release."
 EXPERIMENTAL_PARTS = "Experimental, and may change in any 5.x release:"
 EXPERIMENTAL_ARGUMENT = "Experimental: may change in any 5.x release."
-
-# Experimental parts whose docstrings don't have their line yet: other branches add them. Delete each one when its
-# docstring has it (the test says when). This set must be empty, and deleted, before the API of 5.0 is frozen.
-NOT_YET_MARKED = {
-    # geometry/
-    "Extrusion",
-    "Sweep",
-    "BRep",
-    "FormedSheet",
-    "geometry.closed_surface.ClosedSurface",
-    "Airplane.closed_surface",
-    "Airplane.from_OpenVSP",
-    "Airplane.export_OpenVSP",
-    "Airplane.export_OpenVSP_vspscript",
-    # propulsion/
-    "RotorNoise",
-    "PropellerSlipstream",
-    # manufacturing/ (its data, such as `STOCKS`, have no docstring of their own)
-    *(
-        f"manufacturing.{name}"
-        for name in (
-            "ThreeView", "WingPlan", "PartsAtScale", "SectionView", "SparSchedule", "BillOfMaterialsSheet",
-            "MassTable", "Notes", "BoardPlan", "DrawingPackage", "DrawingStyle", "Sheet", "TitleBlock", "View",
-            "Dimension", "HotWireCut", "HotWireMachine", "HotWireTemplate", "WingStructure", "Ribs", "JigTabs",
-            "SparCap", "Layer", "Spar", "ShearWeb", "Skin", "Film", "LeadingEdge", "TrailingEdge",
-            "ControlSurfaceSplit", "jigs.for_structure", "Jigs", "IncidenceGauge", "export_step", "export_stl",
-            "bill_of_materials", "BillOfMaterials", "compare_mass", "check", "Finding", "Findings", "Stock",
-            "nest", "StockSheet", "NestedPart", "write_svg", "write_dxf",
-        )
-    ),
-}  # fmt: skip
 
 
 def get_sections() -> list[dict]:
@@ -319,13 +267,8 @@ def says_it_is_experimental(owner: object, attribute: str, argument: str | None)
 def test_experimental_parts_say_so():
     """What the reference marks as experimental has the line `EXPERIMENTAL` in its docstring, and nothing else does."""
     parts = get_experimental_parts()
-    assert NOT_YET_MARKED <= parts.keys(), NOT_YET_MARKED - parts.keys()
     for key, part in parts.items():
-        marked = says_it_is_experimental(*part)
-        if key in NOT_YET_MARKED:
-            assert not marked, f"{key} is marked now: remove it from NOT_YET_MARKED"
-        else:
-            assert marked, f"{key} is experimental: its docstring needs the line {EXPERIMENTAL!r}"
+        assert says_it_is_experimental(*part), f"{key} is experimental: its docstring needs the line {EXPERIMENTAL!r}"
 
     experimental = {id(owner) for owner, attribute, argument in parts.values() if not attribute}
     experimental_members = {(id(owner), attribute) for owner, attribute, argument in parts.values() if not argument}

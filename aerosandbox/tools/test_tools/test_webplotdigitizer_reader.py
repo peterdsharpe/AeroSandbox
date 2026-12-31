@@ -1,10 +1,7 @@
 import numpy as np
 import pytest
 
-from aerosandbox.tools.webplotdigitizer_reader import (
-    read_webplotdigitizer_csv,
-    remove_nan_rows,
-)
+from aerosandbox.tools.webplotdigitizer_reader import read_webplotdigitizer_csv
 
 
 @pytest.mark.parametrize("ending", ["", "\n", "\n\n"])
@@ -29,7 +26,3 @@ def test_read_one_series(tmp_path):
     assert list(data) == ["data"]
     np.testing.assert_array_equal(data["data"], [[-1, 10], [2, np.nan], [3, 30]])
 
-
-def test_remove_nan_rows():
-    a = np.array([[1, 2], [3, np.nan], [5, 6]])
-    np.testing.assert_array_equal(remove_nan_rows(a), [[1, 2], [5, 6]])

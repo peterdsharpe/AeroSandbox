@@ -71,7 +71,8 @@ class Airplane(AeroSandboxObject):
         s_ref: Scalar | None = None,
         c_ref: Scalar | None = None,
         b_ref: Scalar | None = None,
-        analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
+        *,
         main_wing: str | None = None,
         parts: Sequence | None = None,
     ):
@@ -105,7 +106,7 @@ class Airplane(AeroSandboxObject):
         b_ref : Scalar | None
             Reference span. If undefined, it is the span of the main wing, and follows the
             geometry.
-        analysis_specific_options : dict[type, dict[str, Any]] | None
+        analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
             geometry object.
@@ -195,6 +196,8 @@ class Airplane(AeroSandboxObject):
 
     # Files of AeroSandbox 4 have lists of these instead of `parts`; `aerosandbox.load()` puts them at the root
     _parts_of_old_files = ("wings", "fuselages", "propulsors")
+    # What AeroSandbox 4.6 stored for the reference values, which now follow the geometry where they are read
+    _derived_in_old_versions = ("_references_from_geometry", "_geometry_of_references")
 
     def __setstate__(self, state: dict) -> None:
         """Restore an airplane from a pickle or a copy, also one of AeroSandbox 4, whose parts were lists by kind."""
@@ -255,26 +258,31 @@ class Airplane(AeroSandboxObject):
         return _PlacedParts(_placed_parts(parts, kind))
 
     def _set_parts_of_kind(self, kind: type, parts) -> None:
-        """Replace the parts of a kind. If the airplane has frames or children, all its parts are placed first."""
-        others = self.parts if _is_flat(self.parts) else _placed_parts(self.parts)
+        """Replace the parts of a kind, on an airplane without frames or children (as all of AeroSandbox 4's)."""
+        if not _is_flat(self.parts):
+            name = f"{kind.__name__.lower()}s"
+            raise TypeError(
+                f"`airplane.{name} = [...]` replaces the {name} of an airplane without frames or children, but this "
+                "one has parts with frames or children, which would no longer follow their parents. Replace a part "
+                "with its children, `airplane = airplane.replace(name, part)`, or change the parts as given, in "
+                "`airplane.parts`."
+            )
         parts = list(parts)
 
         def goes(part) -> bool:
-            """Whether a placed part goes: one of this kind, or one whose volumes are of it. The parts that hung from a
-            wing, structures included, stay as they were placed."""
+            """Whether a part goes: one of this kind, or a placed structure whose volumes are of it."""
             return isinstance(part, kind) or _builds_volumes(part, kind)
 
-        self.parts = _editable([part for part in others if not goes(part)] + parts)
+        self.parts = _editable([part for part in self.parts if not goes(part)] + parts)
 
     @property
     def wings(self) -> tuple[Wing, ...]:
         """
         The wings, placed in airplane axes: a tuple of read-only copies. To change a wing, change it in `parts`.
 
-        To replace all wings, set this to a list (of wings in airplane axes). Then the airplane has no frames or
-        children any more: all of its parts are placed in airplane axes, and the parts that hung from a wing stay as they
-        were placed: a volume keeps its place, and a structure (`mfg.WingStructure`) is built for its wing as it was. To
-        change a wing together with its parts, change the wing in `parts`.
+        To replace all wings of an airplane without frames or children (as all of AeroSandbox 4's), set this to a list.
+        On an airplane with them, this raises an error: replace a wing with its children (`airplane.replace()`), or
+        change the parts as given, in `parts`.
         """
         return self._parts_of_kind(Wing)
 
@@ -416,6 +424,8 @@ class Airplane(AeroSandboxObject):
         Its points are functions of the airplane's dimensions: if these are PyTorch tensors, JAX arrays, or unknowns of
         an `asb.Opti`, so are the points, with their derivatives. It includes the wings (with deflected control surfaces)
         and the fuselages, but not the propulsors. Needs the package `manifold3d`.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
 
         Parameters
         ----------
@@ -1294,7 +1304,7 @@ class Airplane(AeroSandboxObject):
             for d in (density, areal_density, linear_density)
         ):
             # Without densities, wings and fuselages have no mass: the airplane is its volumes, unless these have none
-            total = sum(volumes[1:], volumes[0])
+            total = functools.reduce(lambda a, b: a + b, volumes)
             if not components or not (isinstance(total.mass, (int, float)) and total.mass == 0):
                 return total
         return sum(
@@ -1776,6 +1786,8 @@ class Airplane(AeroSandboxObject):
         If AeroSandbox cannot represent something in the file, one warning lists it with the names of the
         parts.
 
+        Experimental: its names, arguments and results may change in any 5.x release.
+
         Examples
         --------
         >>> airplane = asb.Airplane.from_OpenVSP("c130.vsp3", scale=0.3048)  # The model is in feet
@@ -1806,7 +1818,7 @@ class Airplane(AeroSandboxObject):
             * Control surfaces, hollow bodies such as nacelles, meshes, and parts made by scripts are left out,
               with a warning. Colors, masses, and the settings of OpenVSP's analyses are not read.
         """
-        from aerosandbox.geometry.openvsp_io.vsp3 import read_vsp3
+        from aerosandbox.geometry.openvsp_io._vsp3 import read_vsp3
 
         return read_vsp3(path, scale)
 
@@ -1842,7 +1854,8 @@ class Airplane(AeroSandboxObject):
             airplane = self.copy()
             airplane.fuselages = []
 
-        avl = AVL(airplane=airplane, op_point=None, xyz_ref=self.xyz_ref)
+        # No flight condition (`op_point=None`): only the geometry is written
+        avl = AVL(airplane=airplane, op_point=None, xyz_ref=self.xyz_ref)  # ty: ignore[invalid-argument-type]
         avl.write_avl(filepath=filename, _for_export=True)
 
     def export_XFLR(self, *args, **kwargs) -> str:
@@ -1864,7 +1877,7 @@ class Airplane(AeroSandboxObject):
             "\n"
             "Please update your code to use `Airplane.export_XFLR5_xml()` instead.\n"
             "\n"
-            "This function will be removed in a future version of AeroSandbox.",
+            "This function goes in AeroSandbox 6.",
             DeprecationWarning,
             stacklevel=2,
         )
@@ -2180,6 +2193,8 @@ class Airplane(AeroSandboxObject):
         Control surfaces and the lengths of propulsors are left out, with a warning. The masses of an airplane and
         the colors of its parts are not written.
 
+        Experimental: its names, arguments and results may change in any 5.x release.
+
         Parameters
         ----------
         filename : Path | str
@@ -2190,7 +2205,7 @@ class Airplane(AeroSandboxObject):
         None
             None (writes the file to disk).
         """
-        from aerosandbox.geometry.openvsp_io.vsp3 import write_vsp3
+        from aerosandbox.geometry.openvsp_io._vsp3 import write_vsp3
 
         write_vsp3(self, filename)
 
@@ -2205,6 +2220,8 @@ class Airplane(AeroSandboxObject):
         propeller disk, and also a cylinder if it has a length.
 
         To write a model that OpenVSP opens directly, use `Airplane.export_OpenVSP()`.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
 
         To import the `.vspscript` file into OpenVSP:
 

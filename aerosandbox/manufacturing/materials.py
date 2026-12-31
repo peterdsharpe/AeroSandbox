@@ -3,6 +3,8 @@ What parts are made from: `Stock`, a material in one form as it is sold, and a s
 
 The numbers of the library are typical: the density of balsa varies by a factor of three between sheets, and that of
 cloth and film by brand. Weigh yours, and make a `Stock` of your own numbers.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ class Stock(AeroSandboxObject):
 
     Give it to a part (`asb.Volume(stock=...)`) for its density and color, and use its sizes for the part's shape, such
     as `asb.Extrusion(thickness=stock.thickness)`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------
@@ -71,6 +75,7 @@ class Stock(AeroSandboxObject):
         name: str,
         form: _Form,
         density: float,
+        *,
         thickness: float | None = None,
         width: float | None = None,
         diameter: float | None = None,

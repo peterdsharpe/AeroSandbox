@@ -1,38 +1,9 @@
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
+from aerosandbox.geometry.common import reflect_over_XZ_plane
 
 with optional_package():
     import plotly.graph_objects as go
-
-
-def reflect_over_XZ_plane(input_vector):
-    """
-    Take in a vector or an array and flip the y-coordinates.
-
-    Parameters
-    ----------
-    input_vector
-        A vector or list of vectors to flip.
-
-    Returns
-    -------
-    ndarray
-        Vector with flipped sign on y-coordinate.
-    """
-    input_vector = np.array(input_vector)
-    shape = input_vector.shape
-    if len(shape) == 1:
-        return input_vector * np.array([1, -1, 1])
-    elif len(shape) == 2:
-        if not shape[1] == 3:
-            raise ValueError(
-                "The function expected either a 3-element vector or a Nx3 array!"
-            )
-        return input_vector * np.array([1, -1, 1])
-    else:
-        raise ValueError(
-            "The function expected either a 3-element vector or a Nx3 array!"
-        )
 
 
 class Figure3D:

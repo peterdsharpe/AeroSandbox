@@ -51,8 +51,12 @@ from aerosandbox.numpy import (
     sinspace,
 )
 
-# Increase this if older versions of AeroSandbox cannot read the new files.
-FORMAT_VERSION = 1
+# The newest version of the format that this version reads. 1: AeroSandbox 4.3 to 4.6. 2: 5.0, whose airplanes are
+# trees of parts, which 4.x would load without wings; files of 1 still load. A later 5.x need not increase it for a new
+# class or a new attribute with an underscore, which older versions refuse by name (see `loads()`). For a new public
+# attribute, which older versions would keep without reading it, it writes a higher version only in the files that hold
+# that attribute with another value than its default, so that older versions refuse just these, and read all others.
+FORMAT_VERSION = 2
 
 _DTYPES = [
     "bool",
@@ -182,6 +186,7 @@ def dumps(obj, metadata: dict[str, str]) -> str:
         _ReadOnlyDict,
         _ReadOnlyList,
         _Results,
+        _get_private_data,
     )
     from aerosandbox.optimization import Opti, OptiSol
 
@@ -296,6 +301,7 @@ def dumps(obj, metadata: dict[str, str]) -> str:
                 )
 
             encoded = encoded_objects[id(x)] = {"$object": name}
+            private = _get_private_data(type(x))
             for k, v in x.__dict__.items():
                 if k == "_asb_metadata":
                     continue
@@ -303,6 +309,12 @@ def dumps(obj, metadata: dict[str, str]) -> str:
                     raise TypeError(
                         f"`{path}.{k}` is not an attribute for data (it replaces a method or property of `{name}`, or "
                         f"has a special name)"
+                    )
+                if k.startswith("_") and k not in private:
+                    raise TypeError(
+                        f"`{path}.{k}` has an underscore, but it is none of the internal attributes that files hold of "
+                        f"a `{name}` (its `_private_data`). For data of your own, name the attribute without the "
+                        f"underscore"
                     )
                 if isinstance(x, ImplicitAnalysis) and isinstance(v, (Opti, OptiSol)):
                     v = None  # As in `ImplicitAnalysis.save()`, for analyses within `obj`
@@ -394,6 +406,7 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
     """
     from aerosandbox.common import (
         _get_derived_attributes,
+        _get_private_data,
         _get_renamed,
         _make,
         _to_store,
@@ -489,6 +502,7 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
         # now computed where they are used
         renamed = _get_renamed(cls)
         derived = _get_derived_attributes(cls)
+        private = _get_private_data(cls)
         for k, v in attributes.items():
             if k in derived:
                 continue
@@ -496,6 +510,11 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
             check(
                 _is_attribute_name(k, cls),
                 f"{k!r} is not a valid attribute of `{name}`",
+            )
+            check(
+                not k.startswith("_") or k in private,
+                f"a `{name}` in it has the internal attribute {k!r}, which this version of AeroSandbox does not know: "
+                f"the version that saved it stores a `{name}` otherwise",
             )
             # Not `setattr()`, which would call the setters of properties
             obj.__dict__[k] = _to_store(

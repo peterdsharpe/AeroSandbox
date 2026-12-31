@@ -8,7 +8,7 @@ from scipy.spatial import KDTree
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.numpy._dispatch import scan
-from aerosandbox.geometry.common import square_root
+from aerosandbox.geometry._common import square_root
 from aerosandbox.numpy.typing import Array, ArrayLike
 
 if TYPE_CHECKING:
@@ -25,6 +25,8 @@ class ClosedSurface:
     unknowns of an `asb.Opti`, so are the points, with derivatives also at the seams.
 
     Make it with `Airplane.closed_surface()`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Attributes
     ----------

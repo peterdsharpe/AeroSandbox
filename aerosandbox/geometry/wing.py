@@ -2,6 +2,7 @@ from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
     are_known_to_be_equal,
     AeroSandboxObject,
+    _Default,
     _to_tree,
     _unexpected_arguments_error,
     _user_stacklevel,
@@ -13,7 +14,7 @@ import numpy as onp
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.mesh_utilities import _MeshMethod
-from aerosandbox.geometry.common import (
+from aerosandbox.geometry._common import (
     _as_points,
     nonzero,
     square_root,
@@ -84,8 +85,9 @@ class Wing(AeroSandboxObject):
         name: str | None = None,
         xsecs: list["WingXSec"] | None = None,
         symmetric: bool | None = None,
-        color: (str | tuple[float]) | None = None,
-        analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        color: str | tuple[float, float, float] | tuple[float, float, float, float] | None = None,
+        analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
+        *,
         frame: "Frame | None" = None,
         parts: Sequence | None = None,
         loft: Literal["straight", "smooth"] = "straight",
@@ -103,8 +105,9 @@ class Wing(AeroSandboxObject):
             A list of wing cross-sections ("xsecs") in the form of WingXSec objects.
         symmetric : bool | None
             Is the wing symmetric across the XZ plane? None (the default): as its parent part, which is not, at the
-            root of an airplane. With True, so are its parts, unless they say otherwise.
-        color : (str | tuple[float]) | None
+            root of an airplane. With True, so are its parts, unless they say otherwise. The attribute is a bool:
+            `wing.symmetric` reads False where none was given, and a placed copy (`airplane.wings`) has its own.
+        color : str | tuple[float, float, float] | tuple[float, float, float, float] | None
             Determines what color to use for this component when drawing the airplane.
             Optional, and for visualization purposes only. If left as None, a default color
             will be chosen at the time of drawing (usually, black). Can be any color format
@@ -121,7 +124,7 @@ class Wing(AeroSandboxObject):
               'r' -> red
 
             See also: https://matplotlib.org/stable/tutorials/colors/colors.html
-        analysis_specific_options : dict[type, dict[str, Any]] | None
+        analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
             geometry object.
@@ -215,7 +218,9 @@ class Wing(AeroSandboxObject):
             import warnings
 
             warnings.warn(
-                "The `xyz_le` input for Wing is pending deprecation and will be removed in a future version. Use Wing().translate(xyz) instead.",
+                "The `xyz_le` argument of `Wing` is deprecated, and goes in AeroSandbox 6. Use "
+                "`Wing(...).translate(xyz)` instead.",
+                DeprecationWarning,
                 stacklevel=_user_stacklevel(),
             )
             xyz_le = kwargs.pop("xyz_le")
@@ -240,6 +245,9 @@ class Wing(AeroSandboxObject):
     # Objects from old files don't have these
     frame = None
     parts = ()
+    # Not given (None): as its parent part, which a placement reads (see `parts._place()`); read here, at the root of an
+    # airplane: False
+    symmetric = _Default(lambda self: False, compared_as_given=True)
     loft = "straight"
     # A placed smooth wing is its straight pieces (see `subdivide_sections()`); this is the smooth wing as placed, for
     # what uses the curve itself, such as `area()`. None for any other wing.
@@ -254,6 +262,8 @@ class Wing(AeroSandboxObject):
     _has_two_halves_given: bool | None = None
     # Of a body of `_get_bodies()` from tip to tip: the index of the cross-section where its halves meet; else None.
     _seam: int | None = None
+    # What files hold of these; see `AeroSandboxObject`
+    _private_data = ("_curve", "_x_axis", "_span_sign_given", "_has_two_halves_given", "_seam")
 
     def _placed(self, pose, mirror: bool, parent) -> list["Wing"]:
         """A copy of the wing in airplane axes (see `aerosandbox.geometry.parts`); its mirror image is `symmetric`."""
@@ -283,7 +293,7 @@ class Wing(AeroSandboxObject):
     def _frame_on(self, on) -> "_Pose":
         """
         The place and the axes of the wing at `on` (an `asb.On`), in the wing's own axes: x along the twisted chord, z
-        normal to the wing, y = z × x. Piecewise linear along the span, so `on.span` may be a variable.
+        normal to the wing, y = z × x. Piecewise linear along the span, so `on.span_fraction` may be a variable.
         """
         from aerosandbox.geometry.parts import _Pose
 
@@ -298,24 +308,24 @@ class Wing(AeroSandboxObject):
             z_nondim = np.stack(
                 [
                     np.reshape(
-                        xsec.airfoil.local_camber(on.chord)
-                        + sign * xsec.airfoil.local_thickness(on.chord),
+                        xsec.airfoil.local_camber(on.x_over_c)
+                        + sign * xsec.airfoil.local_thickness(on.x_over_c),
                         (),
                     )
                     for xsec in self.xsecs
                 ]
             )
-        points = self._compute_points(on.chord, z_nondim)
+        points = self._compute_points(on.x_over_c, z_nondim)
         directions, _ = self._get_span_directions()
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
         lengths = np.sum((xyz_le[1:] - xyz_le[:-1]) * directions, axis=-1)
         ends = np.cumsum(lengths)
         target = (
-            (on.span * ends[-1])[..., None] if np.ndim(on.span) else on.span * ends[-1]
+            (on.span_fraction * ends[-1])[..., None] if np.ndim(on.span_fraction) else on.span_fraction * ends[-1]
         )
         # How far along each section; the starts are a row for a batch of spans, which a vector of as many sections would
         # multiply as an ambiguous pair, refused by arrays of an optimization
-        starts = np.reshape(ends - lengths, (1,) * np.ndim(on.span) + (-1,))
+        starts = np.reshape(ends - lengths, (1,) * np.ndim(on.span_fraction) + (-1,))
         weights = np.clip((target - starts) / nonzero(lengths), 0, 1)
 
         def along(rows):
@@ -381,7 +391,10 @@ class Wing(AeroSandboxObject):
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
-        symmetry_description = "symmetric" if self.symmetric else "asymmetric"
+        given = vars(self).get("symmetric")  # As stored: None follows the parent part
+        symmetry_description = (
+            "symmetry of its parent" if given is None else "symmetric" if given else "asymmetric"
+        )
         return f"Wing '{self.name}' ({len(self.xsecs)} {'xsec' if n_xsecs == 1 else 'xsecs'}, {symmetry_description})"
 
     def translate(self, xyz: np.ndarray | Sequence[float]) -> "Wing":
@@ -406,8 +419,8 @@ class Wing(AeroSandboxObject):
     @renamed_arguments
     def deform(
         self,
-        displacements: Sequence[ArrayLike] = (0, 0, 0),
         *,
+        xyz_displacements: ArrayLike = (0.0, 0.0, 0.0),
         twist_deg: ArrayLike = 0.0,
         axis_x_over_c: float = 0.25,
     ) -> "Wing":
@@ -422,11 +435,11 @@ class Wing(AeroSandboxObject):
 
         Parameters
         ----------
-        displacements : Sequence[ArrayLike]
-            How far the points on the axis move, as a list of the [x, y, z] components in geometry axes
-            [m]. So the third is the heave, and the first bends the wing aft. Each is a single value, or
-            an array with one value for each cross-section. (For an array of points, with one row for
-            each cross-section, pass its transpose.)
+        xyz_displacements : ArrayLike
+            How far the points on the axis move [m], in geometry axes: an array (n_xsecs, 3), one [x, y, z]
+            for each cross-section, as points are given everywhere, or one [x, y, z] (3,) for all of
+            them. So the last column is the heave, and the first bends the wing aft. (The `displacements`
+            of AeroSandbox 4 had the components first: give its transpose.)
         twist_deg : ArrayLike
             The twist that is added to that of the cross-sections, positive nose-up [degrees]. A single
             value, or an array with one value for each cross-section. As in `WingXSec`, it turns the
@@ -446,7 +459,9 @@ class Wing(AeroSandboxObject):
 
         >>> wing = wing.subdivide_sections(10)
         >>> y_over_b = np.linspace(0, 1, len(wing.xsecs))
-        >>> wing.deform([0, 0, 0.5 * y_over_b**2], twist_deg=-2 * y_over_b, axis_x_over_c=0.35)
+        >>> heave = 0.5 * y_over_b**2
+        >>> wing.deform(xyz_displacements=np.stack([0 * heave, 0 * heave, heave], axis=-1), twist_deg=-2 * y_over_b,
+        ...             axis_x_over_c=0.35)
         """
         n = len(self.xsecs)
 
@@ -458,10 +473,23 @@ class Wing(AeroSandboxObject):
                 )
             return x * np.ones(n)
 
-        displacements = np.stack(
-            [at_xsecs(x, "displacements") for x in displacements], axis=1
-        )
-        twist_deg = at_xsecs(twist_deg, "twist_deg")
+        try:
+            # An array, also of a list of tensors or of unknowns; a tensor as one that meets NumPy's arrays below
+            xyz_displacements = np.asarray(xyz_displacements)
+            shape = tuple(np.shape(xyz_displacements))
+        except ValueError:  # NumPy's, for rows of different lengths, as AeroSandbox 4's `[0, 0, heave]`
+            shape = None
+        if shape not in ((3,), (n, 3)):
+            raise ValueError(
+                f"`xyz_displacements` must have the shape ({n}, 3), one [x, y, z] for each of the wing's {n} "
+                f"cross-sections, or (3,), but it has "
+                + ("rows of different lengths" if shape is None else f"the shape {shape}")
+                + ". (The `displacements` of AeroSandbox 4 had the components first: stack them as "
+                "`np.stack([dx, dy, dz], axis=-1)`.) For a batch of shapes, run a function of one wing with "
+                "`torch.vmap()` or `jax.vmap()`."
+            )
+        displacements = xyz_displacements + np.zeros((n, 3))
+        twist_deg = at_xsecs(np.asarray(twist_deg), "twist_deg")
 
         ### Find the vectors from the axis to the leading edge, before and after
         # The direction of each chord line follows from the twist and from the dihedral of the axis.
@@ -1320,10 +1348,10 @@ class Wing(AeroSandboxObject):
         ------
         TypeError
             For unknowns of an `Opti`, tensors, arrays of JAX, and batches: it needs numbers of one wing, such as
-            `sol(wing)` after a solve (the error of `aerosandbox.geometry.common.numbers_only()`).
+            `sol(wing)` after a solve (the error of `aerosandbox.geometry._common.numbers_only()`).
         """
         from aerosandbox.geometry._loft import PIECES, weights
-        from aerosandbox.geometry.common import numbers_only
+        from aerosandbox.geometry._common import numbers_only
         from aerosandbox.geometry.parts import Frame
         from aerosandbox.geometry.polygon import Polygon
 
@@ -1734,7 +1762,7 @@ class Wing(AeroSandboxObject):
         num_j = len(points) - 1
         points = np.reshape(points, (-1, 3))
 
-        faces = []
+        face_list = []
 
         def index_of(iloc, jloc):
             return iloc + jloc * (num_i + 1)
@@ -1745,10 +1773,10 @@ class Wing(AeroSandboxObject):
         def add_face(*indices):
             entry = list(indices)
             if method == "quad":
-                faces.append(entry[reverse])
+                face_list.append(entry[reverse])
             elif method == "tri":
-                faces.append([entry[0], entry[1], entry[3]][reverse])
-                faces.append([entry[1], entry[2], entry[3]][reverse])
+                face_list.append([entry[0], entry[1], entry[3]][reverse])
+                face_list.append([entry[1], entry[2], entry[3]][reverse])
 
         if mesh_surface:
             for i in range(num_i):
@@ -1783,7 +1811,7 @@ class Wing(AeroSandboxObject):
                     index_of(i + 1, 0),
                 )
 
-        faces = np.array(faces)
+        faces = np.array(face_list)
 
         if mesh_symmetric and self.symmetric:
             flipped_points = np.multiply(points, np.array([[1, -1, 1]]))
@@ -2508,11 +2536,11 @@ class Wing(AeroSandboxObject):
             )
 
         ### Rows along the span, from the trailing edge over the upper side. Their points are as far apart as the rows,
-        # times STRETCH, and the same on both sides of the trailing edge.
+        # times _STRETCH, and the same on both sides of the trailing edge.
         corners = np.get_value(get_corners(self))
         gaps = np.linalg.norm(np.diff(corners, axis=0), axis=2)
         gaps = np.maximum(np.append(gaps, gaps[-1:], 0), np.append(gaps[:1], gaps, 0))
-        widths = mesh_utils.STRETCH * np.maximum(np.maximum(gaps, gaps[::-1]), size / 8)
+        widths = mesh_utils._STRETCH * np.maximum(np.maximum(gaps, gaps[::-1]), size / 8)
         lengths = np.linalg.norm(np.diff(corners, axis=1), axis=2)
         lengths = np.maximum(lengths, lengths[::-1])
         a, b = widths[:, :-1], widths[:, 1:]  # The steps grow geometrically from a to b
@@ -2531,7 +2559,7 @@ class Wing(AeroSandboxObject):
         faces = []
         for i in range(n_rows):
             a, b = (i - 1, i) if i < n_per_side else (i, i - 1)
-            strip = mesh_utils.zip_rows(rows[a], rows[b], positions[a], positions[b])
+            strip = mesh_utils._zip_rows(rows[a], rows[b], positions[a], positions[b])
             faces.append(strip if i < n_per_side else strip[:, ::-1])
         # Where each point is: its row, its position along the span, and how far it is on the way to the opposite row
         row = [np.repeat(np.arange(n_rows), np.diff(starts))]
@@ -2555,7 +2583,7 @@ class Wing(AeroSandboxObject):
                 total += m
             c, h = columns, heights
             for i in range(1, n_per_side):
-                strip = mesh_utils.zip_rows(c[i - 1], c[i], h[i - 1], h[i])
+                strip = mesh_utils._zip_rows(c[i - 1], c[i], h[i - 1], h[i])
                 faces.append(strip[:, ::direction])
 
         row, position, inside = map(np.concatenate, (row, position, inside))
@@ -3891,6 +3919,8 @@ class _AirfoilOfLoft(Airfoil):
     analyses that use the camber, such as `VortexLatticeMethod`, give the same results with numbers and variables.
     """
 
+    _private_data = ("_airfoils", "_blend_fraction")
+
     def __init__(self, name, coordinates, airfoil_a, airfoil_b, blend_fraction):
         super().__init__(name=name, coordinates=coordinates)
         self._airfoils = (airfoil_a, airfoil_b)
@@ -4009,7 +4039,7 @@ class WingXSec(AeroSandboxObject):
         twist_deg: Scalar = 0.0,
         airfoil: Airfoil | None = None,
         control_surfaces: list["ControlSurface"] | None = None,
-        analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
         crease: bool = False,
         **deprecated_kwargs,
     ):
@@ -4041,7 +4071,7 @@ class WingXSec(AeroSandboxObject):
             Airfoil associated with this cross-section. [aerosandbox.Airfoil]
         control_surfaces : list["ControlSurface"] | None
             A list of control surfaces in the form of ControlSurface objects.
-        analysis_specific_options : dict[type, dict[str, Any]] | None
+        analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
             geometry object.
@@ -4150,7 +4180,10 @@ class WingXSec(AeroSandboxObject):
             import warnings
 
             warnings.warn(
-                "DEPRECATED: Define control surfaces using the `control_surfaces` parameter, which takes in a list of asb.ControlSurface objects.",
+                "The arguments `control_surface_is_symmetric`, `control_surface_hinge_point` and "
+                "`control_surface_deflection` of `WingXSec` are deprecated, and go in AeroSandbox 6. Give "
+                "`control_surfaces=[asb.ControlSurface(...)]` instead.",
+                DeprecationWarning,
                 stacklevel=_user_stacklevel(),
             )
             control_surface_is_symmetric = deprecated_kwargs.pop(
@@ -4225,7 +4258,7 @@ class ControlSurface(AeroSandboxObject):
         deflection_deg: Scalar = 0.0,
         hinge_point: Scalar = 0.75,
         trailing_edge: bool = True,
-        analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
     ):
         """
         Define a new control surface.
@@ -4251,7 +4284,7 @@ class ControlSurface(AeroSandboxObject):
             So, a drooped leading edge has a negative deflection. Support is experimental for
             leading-edge control surfaces; be aware that not all modules may treat this
             correctly.
-        analysis_specific_options : dict[type, dict[str, Any]] | None
+        analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
             geometry object.

@@ -693,7 +693,7 @@ case([0.1, 1e-3, 10], "TubeSparBendingStructure")(
         length=10,
         diameter_function=x[0],
         wall_thickness_function=x[1],
-        bending_distributed_force_function=x[2],
+        force_per_length=x[2],
     ).u[-1]
 )
 add_function(buckling.column_buckling_critical_load, [70e9, 1e-7, 2])

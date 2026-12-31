@@ -3,6 +3,8 @@ Cut files of an airplane's flat parts: the parts of one stock nested on sheets o
 the sheet's, and written as SVG or DXF in mm, cut and score lines and text apart, with a 50 mm calibration square beside
 each sheet, since programs that import them differ in their DPI. They are machine files: in mm whatever the units of
 the drawings (`mfg.DrawingStyle`), as cutters and their software take them, and with no fills or patterns.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -50,6 +52,8 @@ class NestedPart:
     `FormedSheet`'s flat pattern), and its transform, the 3 x 3 matrix that takes the part's own (u, v) [m] to the
     sheet's (x, y) [m], x along the sheet's length from its corner. A mirror twin's transform mirrors (its determinant
     is -1), so that its marks and label come out on its top face as on the other half's part.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, name: str, shape: "Extrusion", transform: "onp.ndarray | Sequence"):
@@ -96,6 +100,8 @@ class StockSheet:
     """
     One sheet of a stock as sold (`stock.sold_as`: its length, along x, and its width), with the parts nested on it; or
     one length of a stock sold in lengths (a strip, rod or tube: `sold_as` its length, and its width or diameter).
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, stock: "Stock", parts: list[NestedPart]):
@@ -188,6 +194,8 @@ def nest(
     one, the part slides toward the sheet's side, then toward its start, as far as it stays `gap` from the others
     (exactly, to 1e-9 m). The result depends only on the parts and the stock.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     volumes : Iterable[Volume]
@@ -205,7 +213,7 @@ def nest(
     list[StockSheet]
         The sheets, each with its parts.
     """
-    from aerosandbox.geometry.common import numbers_only
+    from aerosandbox.geometry._common import numbers_only
 
     what = "`mfg.nest()`"
     volumes = list(volumes)
@@ -474,6 +482,8 @@ def write_svg(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
     programs differ in their DPI. The first sheet is at the top. The text is SVG text: some cutting programs leave it
     out. The sheets' outlines and the squares are lines of the "text" group: set it to draw, or off, not to cut.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     sheets : StockSheet | Sequence[StockSheet]
@@ -531,6 +541,8 @@ def write_dxf(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
     sheet's outline and title, and below each sheet a 50 mm calibration square, labeled: measure it after importing).
     The first sheet is at the top. The sheets' outlines and the squares are on the layer TEXT: set it to draw, or off,
     not to cut.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------

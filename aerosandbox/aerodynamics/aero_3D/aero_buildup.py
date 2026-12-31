@@ -8,7 +8,7 @@ from aerosandbox.common import _Default, _runs_on_batches, are_known_to_be_equal
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
-from aerosandbox.geometry.common import (
+from aerosandbox.geometry._common import (
     fraction_between,
     nonzero,
     square_root,
@@ -481,18 +481,6 @@ def _two_halves_states(wings: list[Wing]) -> list[tuple[Scalar, list[Wing]]] | N
     return of_states
 
 
-def _old_strip_result(old: str, new: str) -> property:
-    """An attribute of the results of a wing in version 4, a list with an entry for each strip, which raises an error."""
-
-    def get(self):
-        raise AttributeError(
-            f"`{old}`, a list with an entry for each strip, is now {new}. The results of each strip are arrays whose "
-            "last axis is the strips, after the axes of a batch. See the guide 'Results of the analyses'."
-        )
-
-    return property(get)
-
-
 def _blended_components(states: list[tuple[Scalar, list]]) -> list:
     """
     The wings' components from their analyses in each state of their structure (`_states`: the pairs of halves,
@@ -855,6 +843,22 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
 
+        _private_data = (  # What files hold; see `AeroSandboxObject`
+            "_added_velocities", "_count", "_induced_turns", "_sectional_loads", "_sectional_circulations",
+            "_sectional_alphas_zero_lift_deg", "_sectional_analysis_confidences", "_sectional_D_induced",
+        )  # fmt: skip
+        # The lists of version 4, with an entry for each strip, which files and pickles of earlier versions hold: the
+        # arrays instead, indexed as the lists were, would give a point of a batch. See `aerosandbox._renamed`.
+        _old_names = {
+            "sectional_loads": ("_sectional_loads", "`strip_F_g` and `strip_positions`"),
+            "sectional_alphas_zero_lift": ("_sectional_alphas_zero_lift_deg", "private"),
+            "sectional_alphas_zero_lift_deg": ("_sectional_alphas_zero_lift_deg", "private"),
+            **{
+                f"sectional_{name}": (f"_sectional_{name}", f"`strip_{name}`, an array with the strips last")
+                for name in ("circulations", "analysis_confidences", "D_induced")
+            },
+        }
+
         s_ref: float  # Reference area [m^2]
         c_ref: float  # Reference chord [m]
         b_ref: float  # Reference span [m]
@@ -960,21 +964,6 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             return self._of_strips(
                 self._sectional_analysis_confidences, "strip_analysis_confidences"
             )
-
-        # The lists of version 4, with an entry for each strip: indexing the arrays instead would give a point of a batch
-        sectional_loads = _old_strip_result(
-            "sectional_loads", "`strip_F_g` and `strip_positions`"
-        )
-        sectional_circulations = _old_strip_result(
-            "sectional_circulations", "`strip_circulations`"
-        )
-        sectional_alphas_zero_lift_deg = _old_strip_result(
-            "sectional_alphas_zero_lift_deg", "private"
-        )
-        sectional_analysis_confidences = _old_strip_result(
-            "sectional_analysis_confidences", "`strip_analysis_confidences`"
-        )
-        sectional_D_induced = _old_strip_result("sectional_D_induced", "`strip_D_induced`")
 
         def __repr__(self):
             F_w = self.F_w

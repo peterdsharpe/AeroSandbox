@@ -239,7 +239,8 @@ class Mission(AeroSandboxObject):
         """
         if descent_rate is not None:
             if isinstance(descent_rate, (tuple, list)):
-                descent_rate = tuple(-rate for rate in descent_rate)
+                start, end = descent_rate
+                descent_rate = (-start, -end)
             else:
                 descent_rate = -descent_rate
 
@@ -778,15 +779,18 @@ class Mission(AeroSandboxObject):
 
         ### Fly it
         if _is_open(segment) and self.fuel_flow is not None:
+            assert mass_start is not None and mass_end is not None  # Given for an open segment
             # Equal steps in the logarithm of the mass
             log_mass_change = np.log(mass_end / mass_start)
             state = fly(mass_start * np.exp(log_mass_change * s))
             duration = -log_mass_change * state["mass"] / state["fuel_flow"]
         elif _is_open(segment):
+            assert mass_start is not None and energy is not None  # Given for an open segment without fuel
             state = fly(mass_start * np.ones(n_points))
             duration = energy / state["electric_power"]
         else:
             mass_known = mass_start if mass_start is not None else mass_end
+            assert mass_known is not None  # One of the two is given
             log_mass = np.zeros(n_points)  # Relative to `mass_known`
             for iteration in range(100):
                 state = fly(mass_known * np.exp(log_mass))

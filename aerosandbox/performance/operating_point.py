@@ -82,6 +82,9 @@ class OperatingPoint(AeroSandboxObject):
 
         Keys are strings that give the name of the variables.
         Values are the variables themselves.
+
+        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
+        give them by name, not by position.
         """
         return _Results(
             {
@@ -153,11 +156,13 @@ class OperatingPoint(AeroSandboxObject):
         if new_state is None:
             new_state = {}
 
-        if not hasattr(new_state, "keys"):
+        if isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys"):
             # Assume it's an iterable that has been sorted, and pack it into a dict-like.
-            new_state = self.pack_state(new_state)
+            state = self.pack_state(new_state)
+        else:
+            state = new_state
 
-        for key in new_state.keys():  # Overwrite each of the specified state variables
+        for key in state.keys():  # Overwrite each of the specified state variables
             if key not in self.__dict__:
                 if key in _renamed.RENAMED:
                     # An old name raises an error that names the new one
@@ -165,13 +170,16 @@ class OperatingPoint(AeroSandboxObject):
                 raise ValueError(
                     f"`{self.__class__.__name__}` has no state variable '{key}'; it has: {list(self.state)}."
                 )
-            setattr(self, key, new_state[key])
+            setattr(self, key, state[key])
 
     def unpack_state(
         self, dict_like_state: dict[str, Atmosphere | Vectorizable] | None = None
     ) -> tuple[Atmosphere | Vectorizable, ...]:
         """
         'Unpack' a Dict-like state into an array-like that represents the OperatingPoint state.
+
+        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
+        give them by name, not by position.
 
         Parameters
         ----------
@@ -192,6 +200,9 @@ class OperatingPoint(AeroSandboxObject):
     ) -> dict[str, Atmosphere | Vectorizable]:
         """
         'Pack' an array into a Dict that represents the state of the OperatingPoint.
+
+        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
+        give them by name, not by position.
 
         Parameters
         ----------

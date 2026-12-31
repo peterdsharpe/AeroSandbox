@@ -1,5 +1,4 @@
 import copy
-import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -20,10 +19,9 @@ from aerosandbox.common import (
     find_in,
     get_numbers,
     _Results,
-    _user_stacklevel,
 )
 from aerosandbox.geometry import Airplane, Wing
-from aerosandbox.geometry.common import stack_attribute
+from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
@@ -204,6 +202,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     )
 
     _derived_in_old_versions = ("_beam", "_undeformed_vlm", "_rotations")
+    # The name of 4.6, which works until version 6 (see `aerosandbox._renamed`); in the other analyses,
+    # `spanwise_resolution` is that of each section
+    _old_names = {"spanwise_resolution": "min_strips_per_wing"}
 
     # For analyses that were saved before AeroSandbox 5.0, which do not have these
     n_crit = 9.0
@@ -237,7 +238,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
-        spanwise_resolution: int | None = None,
     ):
         """
         Initialize an AeroelasticAnalysis.
@@ -308,9 +308,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         xtr_lower : Scalar
             Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
             free transition.
-        spanwise_resolution : int | None
-            Deprecated: the name of `min_strips_per_wing` until AeroSandbox 5.0, with a DeprecationWarning. It will go
-            in AeroSandbox 6.
         opti
             An asb.Opti environment.
 
@@ -336,15 +333,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.load_factor = load_factor
         self.wing = range(len(airplane.wings))[wing]  # Checks the range
         self.xyz_ref = xyz_ref
-        if spanwise_resolution is not None:  # Its name until AeroSandbox 5.0
-            warnings.warn(
-                "`spanwise_resolution` of `AeroelasticAnalysis` is now `min_strips_per_wing`: it is the least number "
-                "of strips along each wing, while in the other analyses, `spanwise_resolution` is that of each section. "
-                "The old name will go in AeroSandbox 6.",
-                DeprecationWarning,
-                stacklevel=_user_stacklevel(),
-            )
-            min_strips_per_wing = spanwise_resolution
         self.min_strips_per_wing = min_strips_per_wing
         self.chordwise_resolution = chordwise_resolution
         self.include_profile_drag = include_profile_drag
@@ -541,7 +529,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         if shape is not None:
             displacements = [b - a for a, b in zip(beam.points, shape.points)]
             wings[self.wing] = wings[self.wing].deform(
-                [np.array([d[i] for d in displacements]) for i in range(3)],
+                xyz_displacements=np.stack([np.array([d[i] for d in displacements]) for i in range(3)], axis=-1),
                 twist_deg=shape.twist_deg,
                 axis_x_over_c=self.axis_x_over_c,
             )

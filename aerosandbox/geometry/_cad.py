@@ -125,7 +125,7 @@ def wing_surface(
         Whether to measure `tolerance_mm` and `volume_change_mm3`, which takes longer than building a spline loft
         (for a few hundred points, about ten times as long). If False, both are None.
     """
-    from aerosandbox.geometry.common import numbers_only
+    from aerosandbox.geometry._common import numbers_only
 
     numbers_only(wing, "The CAD of a wing")
     with optional_package("cad"):
@@ -260,7 +260,7 @@ def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurfa
     import copy
 
     import aerosandbox.numpy as np
-    from aerosandbox.geometry.common import numbers_only
+    from aerosandbox.geometry._common import numbers_only
 
     numbers_only(fuse, "The CAD of a fuselage")
     with optional_package("cad"):

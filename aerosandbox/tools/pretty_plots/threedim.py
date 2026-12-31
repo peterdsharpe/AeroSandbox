@@ -3,9 +3,10 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 import aerosandbox.numpy as np
+from aerosandbox._renamed import module_getattr
 from typing import Any, Literal, TypeGuard, overload
 
-preset_view_angles = {
+_preset_view_angles = {
     # Given in the form:
     #   * key is the view name
     #   * value is a tuple of three floats: (elev, azim, roll)
@@ -18,9 +19,9 @@ preset_view_angles = {
     "left_isometric": (np.arctan2d(1, 2**0.5), -135, 0),
     "right_isometric": (np.arctan2d(1, 2**0.5), 135, 0),
 }
-preset_view_angles["front"] = preset_view_angles["-YZ"]
-preset_view_angles["top"] = preset_view_angles["XY"]
-preset_view_angles["side"] = preset_view_angles["XZ"]
+_preset_view_angles["front"] = _preset_view_angles["-YZ"]
+_preset_view_angles["top"] = _preset_view_angles["XY"]
+_preset_view_angles["side"] = _preset_view_angles["XZ"]
 
 
 @overload
@@ -192,11 +193,11 @@ def set_preset_3d_view_angle(
         raise Exception("Can't set a 3D view angle on a non-3D plot!")
 
     try:
-        elev, azim, roll = preset_view_angles[preset_view]
+        elev, azim, roll = _preset_view_angles[preset_view]
     except KeyError:
         raise ValueError(
             f"Input '{preset_view}' is not a valid preset view. Valid presets are:\n"
-            + "\n".join([f"  * '{k}'" for k in preset_view_angles.keys()])
+            + "\n".join([f"  * '{k}'" for k in _preset_view_angles.keys()])
         )
 
     if roll == 0:
@@ -209,6 +210,11 @@ def set_preset_3d_view_angle(
         )
     else:
         ax.view_init(elev=elev, azim=azim, roll=roll)
+
+
+__getattr__ = module_getattr(
+    globals(), {"preset_view_angles": f"{__name__}._preset_view_angles"}
+)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ cooling and takeoff are not checked. The script runs for about a minute.
 """
 
 from itertools import product
+from typing import Any
 
 from scipy.interpolate import PchipInterpolator
 
@@ -103,7 +104,7 @@ def match_thrusts(diameter, pitch):
 ### Try every pair. A small propeller loses power by speeding up the air a lot, a large
 ### one by blade friction. A motor with a lower Kv needs less current, but more voltage.
 battery_hours = endurance / 60 / (1 - reserve)  # at cruise power, from full to empty
-pairs = []
+pairs: list[dict[str, Any]] = []  # Of each pair that works: its name, sizes, energy and mass
 for diameter, pitch in product(diameters, pitches):
     rpm, torque, blade_alpha = match_thrusts(diameter, pitch)
     if not np.all(blade_alpha <= max_blade_alpha):  # Also if there is no solution

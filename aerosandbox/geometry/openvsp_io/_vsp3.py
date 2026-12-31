@@ -130,7 +130,10 @@ def _camber_6_series(x, cl, a):
 
 
 def _read_numbers(curve: ET.Element, tag: str) -> np.ndarray:
-    return np.array(curve.findtext(f".//{tag}").replace(",", " ").split(), dtype=float)
+    text = curve.findtext(f".//{tag}")
+    if text is None:
+        raise ValueError(f"An airfoil of the file has no `{tag}`.")
+    return np.array(text.replace(",", " ").split(), dtype=float)
 
 
 def _read_airfoil(xml: ET.Element, curve: dict, kind: int, note: Callable) -> Airfoil:

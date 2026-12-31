@@ -573,6 +573,14 @@ class KulfanAirfoil(Airfoil):
                 TE_thickness = parameters["TE_thickness"]
 
         ### Handle the Kulfan parameters
+        for side, weights in (("lower_weights", lower_weights), ("upper_weights", upper_weights)):
+            # A batch, (n, 8), would be read as 8 weights of n airfoils each
+            shape = None if weights is None else np.shape(weights)
+            if shape is None or len(shape) != 1:
+                raise ValueError(
+                    f"`{side}` must be one vector of weights, such as 8 numbers, not of the shape {shape}. "
+                    "For a batch of airfoils, run a function of one airfoil with `torch.vmap()` or `jax.vmap()`."
+                )
         self.lower_weights = lower_weights
         self.upper_weights = upper_weights
         self.leading_edge_weight = leading_edge_weight
@@ -1934,6 +1942,8 @@ class _VariableBlend(KulfanAirfoil):
     Coordinates can't be variables, so this is a KulfanAirfoil. For analyses, it also keeps what the Kulfan parameters
     of the two airfoils leave out: the exact camber and thickness, and the angle of the chord line.
     """
+
+    _private_data = ("_airfoils", "_blend_fraction", "_blend")
 
     def __init__(self, a: Airfoil, b: Airfoil, blend_fraction: Scalar):
         self._airfoils = (a, b)

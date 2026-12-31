@@ -38,7 +38,7 @@ from typing import Any, Callable, ParamSpec, Sequence, TypeVar
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.geometry.common import nonzero, square_root
+from aerosandbox.geometry._common import nonzero, square_root
 from aerosandbox.numpy.typing import Scalar
 
 P = ParamSpec("P")

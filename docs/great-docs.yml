@@ -796,7 +796,6 @@ reference:
             - tools.pretty_plots.qp
             - tools.pretty_plots.hline
             - tools.pretty_plots.vline
-            - tools.pretty_plots.labellines.labelLine
             - tools.pretty_plots.labellines.labelLines
             - tools.pretty_plots.figure3d
             - tools.pretty_plots.ax_is_3d
@@ -813,8 +812,6 @@ reference:
             - tools.string_formatting.eng_string
             - tools.string_formatting.latex_sci_notation_string
             - tools.string_formatting.trim_string
-            - tools.string_formatting.hash_string
-            - tools.string_formatting.has_balanced_parentheses
             - tools.string_formatting.wrap_text_ignoring_mathtext
         - kind: page
           path: tools.code_benchmarking
@@ -832,14 +829,6 @@ reference:
           path: tools.webplotdigitizer_reader
           summary: {name: tools.webplotdigitizer_reader, desc: "Read data that you took from a picture of a plot."}
           contents: [tools.webplotdigitizer_reader.read_webplotdigitizer_csv]
-        - kind: page
-          path: tools.python
-          summary: {name: tools.python, desc: "Run scripts, convert notebooks to scripts, and import modules late."}
-          contents:
-            - tools.python.run_python_file
-            - tools.python.run_all_python_files
-            - tools.python.convert_ipynb_to_py
-            - tools.python.lazy_import
         - kind: page
           path: visualization
           summary: {name: visualization, desc: "3D figures with Plotly."}

@@ -4,6 +4,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 import aerosandbox as asb
+from aerosandbox import _data_format
 import aerosandbox.numpy as np
 from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.structures import CantileverBeam
@@ -229,7 +230,7 @@ def test_smooth_wing_gets_the_strips_it_asks_for():
 
     # The options after `axis_x_over_c` are given by name only, with an error that names them
     airplane, op_point = asb.Airplane(wings=[make_wing(5, 1)]), asb.OperatingPoint(velocity=20)
-    with pytest.raises(TypeError, match="give EI_chordwise, mass_per_length, .* by name"):
+    with pytest.raises(TypeError, match="give `EI_chordwise`, `mass_per_length`, .* by name"):
         asb.AeroelasticAnalysis(airplane, op_point, 1e5, 4e4, 0.4, None, 8.0)
     # The name of `min_strips_per_wing` until version 5, which means another thing in the other analyses
     kwargs = dict(EI=1e5, GJ=4e4, axis_x_over_c=0.4)
@@ -237,6 +238,14 @@ def test_smooth_wing_gets_the_strips_it_asks_for():
         old = asb.AeroelasticAnalysis(airplane, op_point, spanwise_resolution=2, **kwargs)
     assert old.min_strips_per_wing == 2
     assert old._make_beam().n == asb.AeroelasticAnalysis(airplane, op_point, min_strips_per_wing=2, **kwargs)._make_beam().n
+    # Files and pickles of 4.6 store it by its old name
+    text = _data_format.dumps(old, {}).replace('"min_strips_per_wing"', '"spanwise_resolution"')
+    assert '"spanwise_resolution"' in text
+    loaded, _ = _data_format.loads(text)
+    assert loaded.min_strips_per_wing == 2 and "spanwise_resolution" not in vars(loaded)
+    copy = type(old).__new__(type(old))
+    copy.__setstate__({"spanwise_resolution" if k == "min_strips_per_wing" else k: v for k, v in vars(old).items()})
+    assert copy.min_strips_per_wing == 2
 
 
 @pytest.mark.parametrize("sweep", [0, 40])
