@@ -8,7 +8,7 @@ from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import _precision, hold
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -320,8 +320,8 @@ def _characteristic_polynomial(
     return a3, a2, a1, a0
 
 
-def _sqrt(x, scale):  # A square root with bounded derivatives, accurate to 1e-8 * scale
-    return np.sqrt(np.fmax(x, 0) + 1e-16 * scale**2 + 1e-30)
+def _sqrt(x, scale):  # A square root with bounded derivatives, accurate to sqrt(eps) * scale, eps the precision of x
+    return np.sqrt(np.fmax(x, 0) + _precision(x, scale) * scale**2 + 1e-30)
 
 
 def _resolvent_roots(a):
@@ -349,32 +349,37 @@ def _resolvent_roots(a):
     root = np.exp(np.log(root_cubed) / 3)
     y_if_one = a2 / 3 + np.where(R >= 0, 1, -1) * (root + P / root)
 
-    # If it has three (Viete)
+    # If it has three (Viete). Where it has one, this gets neutral inputs, so that its derivatives stay finite.
+    has_one = R**2 >= P**3
     sqrt_P = _sqrt(P, scale=a2)
-    angle = np.arccos(np.fmin(np.fmax(R / sqrt_P**3, -1 + 1e-12), 1 - 1e-12)) / 3
+    ratio = np.where(has_one, 0.0, R) / np.where(has_one, 1.0, sqrt_P**3)
+    bound = 1 - _precision(ratio)  # Below 1, where arccos has a finite slope
+    angle = np.arccos(np.fmin(np.fmax(ratio, -bound), bound)) / 3
     y_if_three = [
         a2 / 3 + 2 * sqrt_P * np.cos(angle + 2 * np.pi * k / 3) for k in range(3)
     ]
 
-    return R**2 >= P**3, R, y_if_one, y_if_three
+    return has_one, R, y_if_one, y_if_three
 
 
 def _gives_real_factors(a, y):
     """
     Whether the root y of the resolvent cubic pairs the eigenvalues into two real factors: then (p1 - p2)^2 and
-    (q1 - q2)^2 are not negative, up to the accuracy of y, about 1e-8 of its size near a double root of the cubic.
+    (q1 - q2)^2 are not negative, up to the accuracy of y near a double root of the cubic, sqrt(eps) of its size, for
+    the precision eps of the numbers (1.5e-8 in float64, 3.5e-4 in float32).
     """
     a3, a2, a1, a0 = a
+    tolerance = _precision(*a, y) ** 0.5
     return np.logical_and(
-        a3**2 - 4 * (a2 - y) >= -1e-8 * (a3**2 + 4 * np.abs(a2) + 4 * np.abs(y)),
-        y**2 - 4 * a0 >= -1e-8 * (y**2 + 4 * np.abs(a0)),
+        a3**2 - 4 * (a2 - y) >= -tolerance * (a3**2 + 4 * np.abs(a2) + 4 * np.abs(y)),
+        y**2 - 4 * a0 >= -tolerance * (y**2 + 4 * np.abs(a0)),
     )
 
 
 def _factor_characteristic_polynomial(
     a: tuple[Vectorizable, Vectorizable, Vectorizable, Vectorizable],
     choice: Vectorizable,
-    direction: tuple[Vectorizable, Vectorizable],
+    direction: tuple[Vectorizable, Vectorizable] | None,
 ) -> list[tuple[Vectorizable, Vectorizable]]:
     """
     Factor the polynomial s^4 + a3 * s^3 + a2 * s^2 + a1 * s + a0 into two real quadratics, in the way that `choice` and
@@ -387,7 +392,8 @@ def _factor_characteristic_polynomial(
     Where the pairing that `choice` gives has no real factors, the factors are NaN: where two eigenvalues of different
     factors have merged into a complex pair, which shows as a root of the resolvent cubic that gives no real factors, or
     as a cubic with one real root that does not continue the chosen one. They are NaN also where Newton's method has
-    not converged to 1e-8 (of the coefficients' scale), as for two complex pairs that are almost the same.
+    not converged to sqrt(eps) of the coefficients' scale (eps, the precision of the numbers: 1.5e-8 in float64), as for
+    two complex pairs that are almost the same.
 
     Parameters
     ----------
@@ -400,8 +406,17 @@ def _factor_characteristic_polynomial(
         complex pair comes near the real axis on the side of the two real eigenvalues where the other choice continues,
         and there the factors are NaN: for 0, in the circle whose diameter joins the real eigenvalues (where R < 0), and
         for 1, outside them, where (a - x) * (a - y) > b^2 for the pair a +- b i and the real eigenvalues x and y.
-    direction : tuple[Vectorizable, Vectorizable]
+    direction : tuple[Vectorizable, Vectorizable] | None
         (u_p, u_q): the first factor is the one for which (p1 - p2) * u_p + (q1 - q2) * u_q > 0.
+        For the smallest root (choice 1), replace u_p by -a3 * u_q / 4: a positive u_q puts the
+        smaller discriminant first. None gives either order while deciding the names.
+
+        For choice 1, the order holds wherever the factors are real and do not share a root, whatever path the
+        coefficients take. For choice 0, it depends on the path: two smooth paths from the same coefficients to the
+        same other ones can end with the two factors exchanged (as from a Dutch roll and two real eigenvalues to four
+        real ones, where the Dutch roll can become either pair). That is so for any rule that
+        orders the factors of the largest root, not only for this one: going along one path and back along the other
+        is a loop of the coefficients that exchanges the factors. Decide the order again at the end of such a path.
 
     Returns
     -------
@@ -425,7 +440,14 @@ def _factor_characteristic_polynomial(
     dp2 = a3**2 - 4 * (a2 - y)
     dq2 = y**2 - 4 * a0
     dpdq = a3 * y - 2 * a1
-    u_p, u_q = direction
+    if direction is None:
+        # At the reference only. Use the larger component in common units. The products q can
+        # coincide even when the sums p are well separated, and vice versa.
+        by_sum = dp2 * (a3**2 + np.abs(a2) + np.abs(y)) >= dq2
+        u_p, u_q = np.where(by_sum, 1, 0), np.where(by_sum, 0, 1)
+    else:
+        u_p, u_q = direction
+        u_p = np.where(choice == 1, np.multiply(-a3, u_q) / 4, u_p)
     length = _sqrt(
         dp2 * u_p**2 + 2 * dpdq * u_p * u_q + dq2 * u_q**2,
         scale=(np.abs(dp2) * u_p**2 + np.abs(dq2) * u_q**2) ** 0.5,
@@ -473,7 +495,7 @@ def _factor_characteristic_polynomial(
     has_converged = functools.reduce(
         np.logical_and,
         [
-            np.abs(r) <= 1e-8 * scale ** (i + 1) + 1e-300
+            np.abs(r) <= _precision(*a) ** 0.5 * scale ** (i + 1) + 1e-300
             for i, r in enumerate(residuals)
         ],
     )
@@ -548,7 +570,7 @@ def _decide_factors(a, roll_damping=None):
         np.where(sizes[1] >= sizes[2], 1, 2),
     )
     choice = np.where(has_one, np.where(R > 0, 0, 1), largest)
-    (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, choice, (0, 1))
+    (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, choice, None)
     roots = [_roots(p1, q1), _roots(p2, q2)]
     first_is_faster = _magnitude(roots[0][0]) >= _magnitude(roots[1][0])
     roll_sign = None
@@ -589,8 +611,13 @@ def _decide_factors(a, roll_damping=None):
             return sum(np.where(i, r, 0) for r, i in zip(reals, is_it))
 
         roll, spiral = sum_of(is_roll), sum_of(is_spiral)
-        q_roll_and_spiral = roll * spiral
-        q_dutch_roll = q1 * q2 / np.where(q_roll_and_spiral == 0, 1, q_roll_and_spiral)
+        # The remaining two roots are known. Their product need not vanish at a neutral spiral.
+        other_two = [np.logical_not(np.logical_or(s, r)) for s, r in zip(is_spiral, is_roll)]
+        p_dutch_roll = -sum_of(other_two)
+        q_dutch_roll = functools.reduce(
+            lambda x, y: x * y, [np.where(i, r, 1) for r, i in zip(reals, other_two)]
+        )
+        p_roll_and_spiral, q_roll_and_spiral = -(roll + spiral), roll * spiral
         y = q_roll_and_spiral + q_dutch_roll
         distances = [np.abs(y_k - y) for y_k in y_if_three]
         closest = np.where(
@@ -598,15 +625,18 @@ def _decide_factors(a, roll_damping=None):
             0,
             np.where(distances[1] <= distances[2], 1, 2),
         )
-        is_real = np.logical_not(np.logical_or(fast_oscillates, slow_oscillates))
+        is_real = np.logical_and(
+            np.logical_not(has_one), np.logical_not(np.logical_or(fast_oscillates, slow_oscillates))
+        )
         choice = np.where(is_real, closest, choice)
-        (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, choice, (0, 1))
-        roots = [_roots(p1, q1), _roots(p2, q2)]
-
+        p1, q1 = np.where(is_real, p_dutch_roll, p1), np.where(is_real, q_dutch_roll, q1)
+        p2, q2 = np.where(is_real, p_roll_and_spiral, p2), np.where(is_real, q_roll_and_spiral, q2)
+        # With one real root of the cubic the oscillation has the smaller discriminant,
+        # even where its imaginary part rounds to zero.
         first_is_mode = np.where(
-            is_real,
-            np.abs(q2 - q_roll_and_spiral) <= np.abs(q1 - q_roll_and_spiral),
-            np.where(fast_oscillates, first_is_faster, np.logical_not(first_is_faster)),
+            has_one,
+            p1**2 / 4 - q1 <= p2**2 / 4 - q2,
+            np.logical_or(is_real, np.where(fast_oscillates, first_is_faster, np.logical_not(first_is_faster))),
         )
         # The roll subsidence is the faster root of the other factor, or the one found above
         other = [
@@ -617,9 +647,15 @@ def _decide_factors(a, roll_damping=None):
         roll_sign = np.where(roll >= -p_other / 2, 1.0, -1.0)
 
     sign = np.where(first_is_mode, 1.0, -1.0)
+    # For the smallest root, four real eigenvalues pair the outer two against the inner two.
+    # The outer pair has the larger discriminant. With one complex pair its discriminant is
+    # the smaller one. Hold which is which, not the normal to a fixed line in (p, q).
+    # The difference of discriminants is a3 (p1 - p2) / 4 - (q1 - q2). Where the factors are NaN here, so is the
+    # direction, as for the other choices: no names were decided.
+    inner_first = np.sign(p2**2 / 4 - q2 - (p1**2 / 4 - q1))  # 1 where the first factor is the inner one
     direction = (
-        sign * (p1 - p2) / (p1**2 + p2**2 + 1e-300),
-        sign * (q1 - q2) / (q1**2 + q2**2 + 1e-300),
+        np.where(choice == 1, 0.0, sign * (p1 - p2) / (p1**2 + p2**2 + 1e-300)),
+        np.where(choice == 1, sign * inner_first, sign * (q1 - q2) / (q1**2 + q2**2 + 1e-300)),
     )
     return choice, direction, roll_sign
 
@@ -728,6 +764,14 @@ def get_modes(
     eigenvalues while the optimizer moves them, so that no mode jumps from one pair of
     eigenvalues to another: a mode that starts to oscillate, or stops, keeps its name. For
     arrays that JAX traces, which have no values, the rules apply to the traced values.
+
+    Which eigenvalues keep which name can depend on the path that the optimizer takes, where both
+    pairs oscillate at the initial guess (as the usual short period and phugoid), or where the
+    Dutch roll lies outside the circle that has the roll subsidence and the spiral as its diameter:
+    two smooth paths from the same initial guess to the same solution can end with two modes
+    exchanged, as where the optimizer makes all four eigenvalues real. No way of naming them can
+    avoid this. So where the solve warns that the rules give other names at the solution, build
+    the problem again in a new `Opti`, with the solution as its initial guess, and solve it again.
 
     If the optimizer moves two eigenvalues of different modes until they merge into a complex
     pair, these modes no longer exist as named, and all outputs of the two pairs (of the
