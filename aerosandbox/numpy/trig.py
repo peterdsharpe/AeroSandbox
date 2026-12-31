@@ -7,6 +7,8 @@ wrapper around NumPy's radian-based functions.
 from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable, Array
 
+__all__ = ["sind", "cosd", "tand", "arcsind", "arccosd", "arctan2d"]  # What `aerosandbox.numpy` takes from here
+
 
 def sind(x: Vectorizable) -> Array:
     """Compute the sine of an angle given in degrees.

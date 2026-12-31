@@ -119,6 +119,42 @@ def test_tensors_of_users_stay_as_they_are():
     assert x.is_leaf
 
 
+def test_tensors_pickle_as_plain_tensors(tmp_path):
+    """So that `torch.load()` reads a file without AeroSandbox, also with `weights_only=True`. Objects store them again."""
+    torch = pytest.importorskip("torch")
+    x = np.sin(torch.tensor([1.0, 2.0]))
+    assert type(x) is not torch.Tensor
+    assert b"aerosandbox" not in pickle.dumps(x)
+    torch.save({"x": x}, tmp_path / "x.pt")
+    loaded = torch.load(tmp_path / "x.pt", weights_only=True)["x"]
+    assert type(loaded) is torch.Tensor and torch.equal(loaded, x)
+    op_point = pickle.loads(pickle.dumps(asb.OperatingPoint(velocity=torch.tensor([10.0, 20.0]))))
+    assert type(op_point.velocity) is type(x)  # With NumPy's rules for indexing, as before
+    assert type(copy.copy(x)) is type(x) and torch.equal(copy.copy(x), x)
+
+
+def test_library_of_numbers_with_derivatives(monkeypatch):
+    """Inside `run_with_stability_derivatives()`, an analysis gets numbers with derivatives: none of them counts as plain."""
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, 0, 0], 1.0), asb.WingXSec([0, 2, 0], 1.0)])
+    analysis = asb.VortexLatticeMethod(
+        asb.Airplane(wings=[wing]),
+        asb.OperatingPoint(velocity=10, alpha_deg=3),
+        spanwise_resolution=2,
+        chordwise_resolution=2,
+    )
+    run, seen = asb.VortexLatticeMethod.run, []
+
+    def spy(self, *args, **kwargs):
+        seen.append(self.op_point.alpha_deg)
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(asb.VortexLatticeMethod, "run", spy)
+    analysis.run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
+    with_derivatives = [x for x in seen if not isinstance(x, (int, float, onp.ndarray, onp.number))]
+    assert with_derivatives
+    assert all(np.library_of(x) is not None and not np.is_number(x) for x in with_derivatives)
+
+
 def test_is_number():
     """Only then may a formula use the value to leave something out."""
     x = asb.Opti().variable(init_guess=0)

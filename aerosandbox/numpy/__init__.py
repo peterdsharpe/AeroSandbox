@@ -34,10 +34,14 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 import numpy as _onp
 from aerosandbox.numpy import _dispatch
 
+# Loaded before NumPy's names, so that `np.array` and `np.spacing` are NumPy's functions, not these modules of ours
+from aerosandbox.numpy import array as _array, spacing as _spacing  # noqa: F401
+
 if _TYPE_CHECKING:
     from numpy import *
 
-globals().update({k: getattr(_dispatch.numpy, k) for k in _dispatch.numpy.__all__})
+# All but `typing`, which is ours (loaded above, with the types of AeroSandbox)
+globals().update({k: getattr(_dispatch.numpy, k) for k in _dispatch.numpy.__all__ if k != "typing"})
 
 
 def __getattr__(name: str):

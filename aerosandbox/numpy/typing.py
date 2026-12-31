@@ -38,8 +38,10 @@ say "the same kind as the input" for an attribute or a returned value, and a uni
 these kinds can be neither indexed (a float has no ``[0]``) nor completed, so each
 hybrid alias is `typing.Any` to type checkers: they check the names of arguments,
 keywords and `Literal`s, not the library of a number. Their names say what is meant,
-and the documentation shows them in signatures. At run time, they are the unions that
-they stand for, as in `isinstance(x, Scalar)`. The `Concrete` aliases stay precise.
+and the documentation shows them in signatures. They are for annotations only: at run
+time, they leave out PyTorch and JAX, which AeroSandbox does not import, so
+`isinstance(x, Scalar)` is False for a tensor. To ask what a value is, use
+`np.is_number()` or `np.library_of()`. The `Concrete` aliases stay precise.
 
 `Unsolved`, the type of the unknowns of an `Opti`, is here for annotations. Neither this
 module nor the stub of `aerosandbox.numpy` imports PyTorch or JAX.

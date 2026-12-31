@@ -32,6 +32,9 @@ from aerosandbox.numpy.trig import *
 # The version of the array API standard that this module follows, which the standard asks for
 __array_api_version__ = "2023.12"
 
+from numpy import array as array, spacing as spacing
+from aerosandbox.numpy import typing as typing
+
 @overload
 def sin(x: _Number, /, *args: Any, **kwargs: Any) -> Any: ...
 @overload

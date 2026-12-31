@@ -38,6 +38,11 @@ def test_quad_numpy_backend():
     # scipy-specific keyword arguments should still pass through:
     val, err = np.integrate.quad(lambda x, k: k * x**2, 0, 1, args=(2.0,), epsabs=1e-10)
     assert val == pytest.approx(2 / 3)
+    # AeroSandbox 4 took `full_output` as the fourth argument, where SciPy takes `args`, and expressions of CasADi
+    with pytest.raises(TypeError, match="full_output"):
+        np.quad(lambda x: x**2, 0, 1, True)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="variable_of_integration"):
+        np.quad(lambda x: x**2, 0, 1, variable_of_integration=None)
 
 
 @pytest.mark.parametrize("a, b", [(0, 2), (2, 0), (-1, -3)])
@@ -164,6 +169,8 @@ def test_solve_ivp_errors():
     for option in options:
         with pytest.raises(NotImplementedError):
             np.solve_ivp(lambda t, y: rate * y, (0, 1), [1.0], **option)
+    with pytest.raises(TypeError, match="t_variable"):  # The expressions of CasADi of AeroSandbox 4
+        np.solve_ivp(lambda t, y: -y, (0, 1), [1.0], t_variable=None)
 
 
 def test_traced_and_weighted_integrals_raise():

@@ -663,7 +663,8 @@ reference:
     - title: aerosandbox.numpy
       desc: >-
         Use `import aerosandbox.numpy as np` instead of `import numpy as np`. You get all of NumPy, and the functions
-        below. All take numbers and arrays, the variables of an optimization, and the arrays of PyTorch and JAX.
+        below. All take numbers and arrays, the variables of an optimization, and the arrays of PyTorch and JAX (JAX as
+        an experiment, which may change in any 5.x release).
     - subtitle: What NumPy does not have
       desc: Functions that you often need for airplanes and optimizations. Some are like those of SciPy.
       package: aerosandbox.numpy
@@ -709,7 +710,6 @@ reference:
           contents:
             - is_number
             - is_symbolic
-            - is_casadi_type
             - library_of
             - get_value
             - known_value
@@ -862,3 +862,4 @@ reference:
             - library.aerodynamics.viscous.Cd_wave_rae2822
             - library.power_solar.peak_sun_hours_per_day_on_horizontal
             - numpy.trapz
+            - numpy.is_casadi_type

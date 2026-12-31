@@ -23,7 +23,11 @@ from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 class Array(torch.Tensor):
     """A tensor that also works together with NumPy arrays: they become tensors of its device and precision.
 
-    A plain tensor raises an error for `ndarray * tensor`. Everything else stays as in `torch.Tensor`.
+    A plain tensor raises an error for `ndarray * tensor`. Indexing follows NumPy's rules, also where PyTorch's differ, as
+    for `x[0, :, [1, 2]]` or `x[::-1]`. Everything else stays as in `torch.Tensor`. This is what AeroSandbox gives back for
+    tensors (the guide "Gradients with PyTorch and JAX" promises that), but the name of the class is not public:
+    `x.as_subclass(torch.Tensor)` gives a plain tensor. It pickles as a plain tensor, so that `torch.load()` reads a
+    file without AeroSandbox, also with `weights_only=True`.
     """
 
     # For masks and indices: the type of the floats that they were made from
@@ -151,6 +155,12 @@ for _name in "add sub mul truediv pow".split():
 
 # PyTorch refuses to copy the result of a calculation
 Array.__deepcopy__ = lambda self, memo: self.clone()
+# As a plain tensor: else a file names this module, and `torch.load()` refuses it without `weights_only=False`, and fails
+# without AeroSandbox. `copy.copy()` would take this way, too, so it copies, as for a NumPy array.
+Array.__reduce_ex__ = (  # ty: ignore[invalid-assignment]
+    lambda self, protocol: self.as_subclass(torch.Tensor).__reduce_ex__(protocol)
+)
+Array.__copy__ = lambda self: self.clone()  # ty: ignore[missing-attribute]
 # In PyTorch, this is the same tensor, so that `y = +x; y[0] = 5` changes `x`, too
 Array.__pos__ = lambda self: self.clone()
 # PyTorch formats only its own class, as in `f"{x:.3f}"`

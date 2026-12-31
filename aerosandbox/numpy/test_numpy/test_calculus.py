@@ -33,6 +33,10 @@ def test_differences_of_angles(to_array):
     assert difference.reshape(-1) == pytest.approx([20, 20, -10, -10])
     gradient = onp.array(np.gradient(angle, 2, period=360))
     assert gradient.reshape(-1) == pytest.approx([10, 10, 2.5, -5, -5])
+    # NumPy's fourth argument is `prepend`, and AeroSandbox 4's was `period`: by name only, so neither is taken for the other
+    assert np.diff([1.0, 4.0], 1, -1, prepend=0).tolist() == [1, 3]
+    with pytest.raises(TypeError, match="by name"):
+        np.diff(angle, 1, -1, 360)
 
 
 def test_gradient_two_points():
@@ -52,6 +56,8 @@ def test_trapz():
     assert np.trapz(y, x) == pytest.approx(7.5)
     assert np.trapz(y, x=x) == pytest.approx(7.5)
     assert np.trapz(y, dx=2) == pytest.approx(9)
+    with pytest.raises(TypeError, match="modify_endpoints"):  # By position in AeroSandbox 4, where NumPy has `x`
+        np.trapz(y, True)
     assert float(np.trapz(cas.DM(y), x)) == pytest.approx(7.5)
 
 

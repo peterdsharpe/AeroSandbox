@@ -7,6 +7,9 @@ from typing import Literal, overload
 from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Array
 
+# What `aerosandbox.numpy` takes from here
+__all__ = ["rotation_matrix_2D", "rotation_matrix_3D", "rotation_matrix_from_euler_angles", "is_valid_rotation_matrix"]
+
 # A principal axis, for `rotation_matrix_3D()`
 _Axis = Literal["x", "y", "z", "X", "Y", "Z"]
 
