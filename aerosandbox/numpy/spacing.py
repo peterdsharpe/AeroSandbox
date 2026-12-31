@@ -3,6 +3,8 @@
 from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable, Array
 
+__all__ = ["cosspace", "sinspace"]  # What `aerosandbox.numpy` takes from here
+
 
 def _between(start: Vectorizable, stop: Vectorizable, fractions: _onp.ndarray) -> Array:
     """Return points between ``start`` and ``stop``, where the fractions are 0 and 1.
