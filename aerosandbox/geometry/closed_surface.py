@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as onp
-from scipy.spatial import cKDTree
+from scipy.spatial import KDTree
 
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
@@ -66,7 +66,7 @@ class ClosedSurface:
         starts = np.cumsum([0] + [len(p) for p in x])
         x = np.concatenate(x)
         tolerance = 1e-10 * np.max(np.ptp(x, axis=0))  # For rounding errors
-        mirrored = cKDTree(x).query(x * [1, -1, 1])[0]  # Fuselages, too
+        mirrored = KDTree(x).query(x * [1, -1, 1])[0]  # Fuselages, too
         known = [  # Fuselages that unknowns can't move sideways
             np.known_value(xsec.xyz_c[1]) is not None
             for fuselage in airplane.fuselages
@@ -84,7 +84,7 @@ class ClosedSurface:
         for i, (faces, ends) in enumerate(zip(self._skins, self._skin_ends)):
             # Points in the same place become one, and triangles without area go
             own = x[starts[i] : starts[i + 1]]
-            pairs = cKDTree(own).query_pairs(tolerance, output_type="ndarray")
+            pairs = KDTree(own).query_pairs(tolerance, output_type="ndarray")
             pairs = pairs[np.argsort(-pairs[:, 0])]  # Each point i < j, the lowest last
             same = np.arange(len(own))
             same[pairs[:, 1]] = pairs[:, 0]
@@ -102,7 +102,7 @@ class ClosedSurface:
                 ids[first_id + i] = i
                 mesh = manifold3d.Mesh64(
                     x[used],
-                    local.reshape(-1, 3),
+                    local.reshape(-1, 3).astype(np.uint64),
                     run_original_id=np.array([first_id + i], dtype=np.uint32),
                     face_id=np.arange(len(faces), dtype=np.uint64),
                 )

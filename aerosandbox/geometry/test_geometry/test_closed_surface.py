@@ -10,7 +10,7 @@ import aerosandbox.numpy as np
 from aerosandbox.conftest import jax_in_double_precision
 
 pytest.importorskip("manifold3d")
-from scipy.spatial import cKDTree
+from scipy.spatial import KDTree
 
 from aerosandbox.geometry.closed_surface import ClosedSurface, _get_normals
 
@@ -83,7 +83,7 @@ def assert_closed_and_free_of_cuts(surface):
         levels
     ):  # All triangles, against those of about the same size
         some = onp.flatnonzero(levels == level)
-        near = cKDTree(centers[some]).query_ball_point(centers, radii + 2**level)
+        near = KDTree(centers[some]).query_ball_point(centers, radii + 2**level)
         pairs.append(
             onp.stack(
                 [

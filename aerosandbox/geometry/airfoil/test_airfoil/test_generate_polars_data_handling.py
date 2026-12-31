@@ -5,6 +5,7 @@ Most of these tests monkeypatch asb.XFoil with a synthetic-data stand-in, so the
 """
 
 from pathlib import Path
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as onp
@@ -84,7 +85,7 @@ def test_generate_polars_cache(fake_xfoil, tmp_path, monkeypatch, folder):
     file without a folder crashed in `os.makedirs("")`.)
     """
     monkeypatch.chdir(tmp_path)
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         alphas_deg=np.linspace(-5, 5, 6),
         Res=np.geomspace(1e5, 1e6, 2),
         cache_filename=f"{folder}polars_cache.json",
@@ -176,10 +177,11 @@ def test_generate_polars_at_a_single_reynolds_number(fake_xfoil, Re):
 def test_generate_polars_accepts_lists(fake_xfoil):
     alphas, Res = [-5, 0, 5], [1e5, 1e6]
     CLs = []
-    for kwargs in [
+    options: list[dict[str, Any]] = [
         dict(alphas_deg=alphas, Res=Res),
         dict(alphas_deg=np.array(alphas), Res=np.array(Res)),
-    ]:
+    ]
+    for kwargs in options:
         af = asb.Airfoil("naca0012")
         af.generate_polars(**kwargs)
         CLs.append(af.CL_function(alpha=4, Re=3e5))

@@ -3,7 +3,7 @@ import itertools
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
 from aerosandbox._renamed import renamed_arguments
-from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
+from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, cast
 import aerosandbox.numpy as np
 import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -34,7 +34,9 @@ if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
     from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
-    from cadquery import Workplane
+    from cadquery import Assembly
+    from mpl_toolkits.mplot3d.axes3d import Axes3D
+    from mpl_toolkits.mplot3d.axis3d import Axis as _Axis3D
     from aerosandbox.manufacturing.outputs.drawings import DrawingStyle, Sheet, _Paper
 
 
@@ -53,9 +55,9 @@ class Airplane(AeroSandboxObject):
     """
 
     # These follow the geometry, unless the user gives numbers: see `__getattr__()`
-    s_ref: float
-    c_ref: float
-    b_ref: float
+    s_ref: Scalar
+    c_ref: Scalar
+    b_ref: Scalar
 
     main_wing: str | None = None  # Objects from old files don't have it
 
@@ -66,9 +68,9 @@ class Airplane(AeroSandboxObject):
         wings: Sequence[Wing] | None = None,
         fuselages: Sequence[Fuselage] | None = None,
         propulsors: Sequence[Propulsor] | None = None,
-        s_ref: float | None = None,
-        c_ref: float | None = None,
-        b_ref: float | None = None,
+        s_ref: Scalar | None = None,
+        c_ref: Scalar | None = None,
+        b_ref: Scalar | None = None,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
         main_wing: str | None = None,
         parts: Sequence | None = None,
@@ -93,14 +95,14 @@ class Airplane(AeroSandboxObject):
             A list of Fuselage objects that are a part of the airplane.
         propulsors : Sequence[Propulsor] | None
             A list of Propulsor objects that are a part of the airplane.
-        s_ref : float | None
+        s_ref : Scalar | None
             Reference area. If undefined, it is the area of the main wing (see `main_wing`), or
             without any wings, that of the first fuselage, seen from above. It follows the
             geometry: if you change the wing, `airplane.s_ref` changes, too.
-        c_ref : float | None
+        c_ref : Scalar | None
             Reference chord. If undefined, it is the mean aerodynamic chord of the main wing, and
             follows the geometry.
-        b_ref : float | None
+        b_ref : Scalar | None
             Reference span. If undefined, it is the span of the main wing, and follows the
             geometry.
         analysis_specific_options : dict[type, dict[str, Any]] | None
@@ -586,17 +588,8 @@ class Airplane(AeroSandboxObject):
             if use_preset_view_angle is not None:
                 p.set_preset_3d_view_angle(use_preset_view_angle)
 
-            ### Set the background pane color
-            if set_background_pane_color is not None:
-                ax.xaxis.pane.set_facecolor(set_background_pane_color)
-                ax.yaxis.pane.set_facecolor(set_background_pane_color)
-                ax.zaxis.pane.set_facecolor(set_background_pane_color)
-
-            ### Set the background pane alpha
-            if set_background_pane_alpha is not None:
-                ax.xaxis.pane.set_alpha(set_background_pane_alpha)
-                ax.yaxis.pane.set_alpha(set_background_pane_alpha)
-                ax.zaxis.pane.set_alpha(set_background_pane_alpha)
+            ### Set the background panes' color and alpha
+            _style_panes(ax, set_background_pane_color, set_background_pane_alpha)
 
             points, faces = mesh_utils.stack_meshes(*meshes)
             if len(faces) > 0:
@@ -828,21 +821,12 @@ class Airplane(AeroSandboxObject):
         if use_preset_view_angle is not None:
             p.set_preset_3d_view_angle(use_preset_view_angle)
 
-        ### Set the background pane color
-        if set_background_pane_color is not None:
-            ax.xaxis.pane.set_facecolor(set_background_pane_color)
-            ax.yaxis.pane.set_facecolor(set_background_pane_color)
-            ax.zaxis.pane.set_facecolor(set_background_pane_color)
-
-        ### Set the background pane alpha
-        if set_background_pane_alpha is not None:
-            ax.xaxis.pane.set_alpha(set_background_pane_alpha)
-            ax.yaxis.pane.set_alpha(set_background_pane_alpha)
-            ax.zaxis.pane.set_alpha(set_background_pane_alpha)
+        ### Set the background panes' color and alpha
+        _style_panes(ax, set_background_pane_color, set_background_pane_alpha)
 
         def plot_line(
             xyz: np.ndarray,
-            symmetric: bool = False,
+            symmetric: bool | None = False,
             color=color,
             linewidth=0.4,
             **kwargs,
@@ -1564,7 +1548,7 @@ class Airplane(AeroSandboxObject):
         minimum_airfoil_TE_thickness: float = 0.001,
         fuselage_tol: float = 1e-4,
         split_leading_edge: bool = True,
-    ) -> "Workplane":
+    ) -> "Assembly":
         """
         Use the CADQuery library (OpenCASCADE backend) to generate a 3D CAD model of the airplane.
 
@@ -1600,7 +1584,7 @@ class Airplane(AeroSandboxObject):
 
         Returns
         -------
-        "Workplane"
+        "Assembly"
             A CADQuery Assembly object containing the CAD parts of the airplane as named
             parts.
         """
@@ -2004,10 +1988,12 @@ class Airplane(AeroSandboxObject):
 
         root = ET.fromstring(base_xml)
         plane = root.find("Plane")
-        plane.find("Name").text = self.name
+        assert plane is not None  # In the template above
+        name, inertia = plane.find("Name"), plane.find("Inertia")
+        assert name is not None and inertia is not None
+        name.text = self.name
 
         ### Add point masses
-        inertia = plane.find("Inertia")
         for i, point_mass in enumerate(point_masses):
             point_mass_xml = ET.SubElement(inertia, "Point_Mass")
 
@@ -2245,6 +2231,18 @@ class Airplane(AeroSandboxObject):
             f.write(vspscript_code)
 
         return vspscript_code
+
+
+def _style_panes(
+    ax: "Axes3D", color: str | tuple[float, float, float] | None, alpha: float | None
+) -> None:
+    """Set the color and the alpha of the background panes of a 3D axes, where given."""
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        pane = cast("_Axis3D", axis).pane  # Matplotlib's stubs know `xaxis` and `yaxis` only as those of 2D axes
+        if color is not None:
+            pane.set_facecolor(color)
+        if alpha is not None:
+            pane.set_alpha(alpha)
 
 
 def _divide_outlines(

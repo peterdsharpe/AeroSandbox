@@ -1,4 +1,5 @@
 import itertools
+from typing import Any
 import warnings
 
 from aerosandbox.geometry.airfoil import Airfoil
@@ -89,8 +90,8 @@ def test_normalize():
         .scale(2, 2)
         .translate(translate_x=3, translate_y=-1)
     )
-    assert moved.coordinates[airfoil.LE_index()] == pytest.approx([3, -1])
-    chord_line = np.mean(moved.coordinates[[0, -1]], axis=0) - np.array([3, -1])
+    assert moved._known_coordinates()[airfoil.LE_index()] == pytest.approx([3, -1])
+    chord_line = np.mean(moved._known_coordinates()[[0, -1]], axis=0) - np.array([3, -1])
     assert chord_line == pytest.approx([2 * np.cosd(7), -2 * np.sind(7)])
 
     result = moved.normalize(return_dict=True)
@@ -113,7 +114,7 @@ def test_set_TE_thickness(thickness, rotation):
     changed = airfoil.set_TE_thickness(thickness)
     assert changed.TE_thickness == pytest.approx(thickness, abs=1e-12)
     # The gap keeps its direction
-    gap, old_gap = (af.coordinates[0] - af.coordinates[-1] for af in (changed, airfoil))
+    gap, old_gap = (af._known_coordinates()[0] - af._known_coordinates()[-1] for af in (changed, airfoil))
     assert gap == pytest.approx(old_gap * thickness / airfoil.TE_thickness, abs=1e-12)
     if rotation == 0:
         x = np.linspace(0, 0.99, 10)
@@ -140,7 +141,7 @@ def test_scale_by_a_negative_number(TE_thickness, scale_x, scale_y):
         airfoil.local_thickness(x), abs=1e-4
     )
     expected = airfoil.coordinates * np.array([scale_x, scale_y])
-    assert set(map(tuple, mirrored.coordinates)) == set(map(tuple, expected))
+    assert set(map(tuple, mirrored._known_coordinates())) == set(map(tuple, expected))
 
 
 def test_coordinates_as_2xN_array_or_list():
@@ -162,7 +163,7 @@ def test_coordinates_in_the_opposite_order(tmp_path):
         )
 
     upside_down = Airfoil("Upside down", coordinates=points * np.array([1, -1]))
-    np.testing.assert_allclose(upside_down.coordinates, e216.scale(1, -1).coordinates)
+    np.testing.assert_allclose(upside_down._known_coordinates(), e216.scale(1, -1)._known_coordinates())
     assert upside_down.max_thickness() == pytest.approx(e216.max_thickness())
     assert upside_down.local_camber(0.5) == pytest.approx(-e216.local_camber(0.5))
 
@@ -175,10 +176,16 @@ def test_coordinates_in_the_opposite_order(tmp_path):
     np.testing.assert_allclose(coordinates.full(), points * np.array([1, -1]))
 
 
+def _as_matrix(points):
+    # Exercise a legacy input. Only constructing the matrix, not reading it in Airfoil, should warn.
+    with pytest.warns(PendingDeprecationWarning, match="the matrix subclass"):
+        return np.asmatrix(points)
+
+
 @pytest.mark.parametrize(
     "convert",
     [
-        np.asmatrix,
+        _as_matrix,
         lambda points: points.astype(str),
         lambda points: points.astype(object),
         lambda points: pytest.importorskip("pandas").DataFrame(points),
@@ -274,7 +281,7 @@ def test_repanel_and_blend_airfoils_with_corners(upper_side):
         0.75 * polygon.area(), rel=5e-3
     )
 
-    coarse = Airfoil("coarse", Airfoil("naca0012").coordinates[::20])
+    coarse = Airfoil("coarse", Airfoil("naca0012")._known_coordinates()[::20])
     x, y = np.array([0.0125, 0.05, 0.2]), np.array([0.01894, 0.03555, 0.05738])
     assert np.allclose(coarse.repanel(100).local_thickness(x) / 2, y, atol=1e-3)
 
@@ -292,7 +299,7 @@ def test_add_control_surface(modify_polars):
             deflection_deg=10, hinge_point_x=0.7, modify_polars=modify_polars
         )
     half_thickness = airfoil.local_thickness(0.7) / 2
-    trailing_edge = np.mean(deflected.coordinates[[0, -1]], axis=0)
+    trailing_edge = np.mean(deflected._known_coordinates()[[0, -1]], axis=0)
     assert trailing_edge == pytest.approx(
         [
             0.7 + 0.3 * np.cosd(10) + half_thickness * np.sind(10),
@@ -371,7 +378,7 @@ def test_optimize_through_control_surface_deflections():
 
     afd = af.add_control_surface(deflection_deg=d, hinge_point_x=0.75)
 
-    opti.minimize((afd.coordinates[0, 1] - 0.2) ** 2)
+    opti.minimize((afd._known_coordinates()[0, 1] - 0.2) ** 2)
 
     sol = opti.solve(verbose=False)
     assert sol(d) == pytest.approx(np.arcsind(-0.2 / 0.25), abs=5)
@@ -379,7 +386,7 @@ def test_optimize_through_control_surface_deflections():
 
 def test_optimize_through_control_surface_deflections_for_CL():
     af = Airfoil("naca0012")
-    af.coordinates = af.coordinates[::5, :]
+    af.coordinates = af._known_coordinates()[::5, :]
 
     opti = asb.Opti()
 
@@ -484,7 +491,7 @@ def test_leading_edge_control_surface_over_the_whole_chord(deflection):
     quarter-chord point of the undeflected airfoil, away from which the lift and drag now act.
     """
     airfoil = asb.KulfanAirfoil("naca4412")
-    kwargs = {"Re": 1e6, "model_size": "xsmall"}
+    kwargs: dict[str, Any] = {"Re": 1e6, "model_size": "xsmall"}
     surface = asb.ControlSurface(
         hinge_point=1, deflection_deg=deflection, trailing_edge=False
     )
@@ -738,7 +745,7 @@ def test_lift_at_zero_mach_is_that_of_neuralfoil():
     import neuralfoil as nf
 
     airfoil = asb.KulfanAirfoil("naca4412")
-    kwargs = {"Re": 1e6, "model_size": "large"}
+    kwargs: dict[str, Any] = {"Re": 1e6, "model_size": "large"}
     aero = airfoil.get_aero_from_neuralfoil(alpha_deg=3, **kwargs, mach=0)
     raw = nf.get_aero_from_kulfan_parameters(
         airfoil.kulfan_parameters, alpha=3, **kwargs
@@ -761,7 +768,7 @@ def test_model_sizes_are_neuralfoils():
 def test_old_names_of_neuralfoil_model_sizes():
     """NeuralFoil 0.3 had eight model sizes, and 0.4 has five."""
     airfoil = asb.Airfoil("naca4412")
-    kwargs = {"alpha_deg": 3, "Re": 1e6}
+    kwargs: dict[str, Any] = {"alpha_deg": 3, "Re": 1e6}
     with pytest.warns(DeprecationWarning, match="xlarge"):
         old = airfoil.get_aero_from_neuralfoil(**kwargs, model_size="xxxlarge")  # ty: ignore[invalid-argument-type]  # On purpose
     new = airfoil.get_aero_from_neuralfoil(**kwargs, model_size="xlarge")
@@ -929,8 +936,8 @@ def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):
     assert get_CL(airfoil) == get_CL(asb.Airfoil("naca4411")) == CL
     assert len(n_fits) == 1
 
-    airfoil.coordinates[:, 1] *= -1  # In place, and so also in the wrong order
-    airfoil.coordinates = airfoil.coordinates[::-1]
+    airfoil._known_coordinates()[:, 1] *= -1  # In place, and so also in the wrong order
+    airfoil.coordinates = airfoil._known_coordinates()[::-1]
     assert get_CL(airfoil) == pytest.approx(-CL, abs=1e-3)
 
 

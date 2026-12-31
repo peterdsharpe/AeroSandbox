@@ -89,8 +89,8 @@ def convert_mesh_to_polydata_format(
     tuple[np.ndarray, np.ndarray]
         (points, faces), except that `faces` is now in a pyvista.PolyData compatible format.
     """
-    faces = [[len(face), *face] for face in faces]
-    faces = np.reshape(np.array(faces), -1)
+    rows = [[len(face), *face] for face in faces]
+    faces = np.reshape(np.array(rows), -1)
     return points, faces
 
 

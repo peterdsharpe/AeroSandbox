@@ -458,6 +458,7 @@ def test_wings_match_CAD(name):
     0.01% of the chord.)
     """
     pytest.importorskip("cadquery")
+    from cadquery import Shape
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
 
@@ -467,6 +468,7 @@ def test_wings_match_CAD(name):
         .generate_cadquery_geometry(minimum_airfoil_TE_thickness=1e-4)
         .children
     ):
+        assert isinstance(part.obj, Shape)  # Each part is a solid
         properties = GProp_GProps()
         BRepGProp.VolumeProperties_s(part.obj.wrapped, properties)
         center = properties.CentreOfMass()

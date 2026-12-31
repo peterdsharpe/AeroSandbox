@@ -99,7 +99,7 @@ class _Pose(NamedTuple):
         return direction if self.axes is None else _apply(self.axes, direction)
 
 
-def _compose(outer: _Pose, inner: _Pose) -> _Pose:
+def _compose(outer: _Pose | None, inner: _Pose) -> _Pose:
     """The pose `inner`, given in the axes of `outer`, in the axes that `outer` is given in."""
     if outer is None:
         return inner
@@ -538,7 +538,7 @@ class Volume(AeroSandboxObject):
         self.mass = mass
         self.density = density
         self.frame = frame
-        self.parts = list(parts or [])
+        self.parts: list = list(parts or [])
         self.symmetric = symmetric
         self.color = color
         self.stock = stock

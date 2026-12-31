@@ -7,7 +7,7 @@ from aerosandbox.common import (
     _user_stacklevel,
 )
 from aerosandbox._renamed import renamed_arguments
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.modeling.validity import _given
 from aerosandbox.geometry.airfoil.airfoil_families import (
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar
+from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar, overload
 import functools
 import inspect
 import json
@@ -128,10 +128,13 @@ class Airfoil(Polygon):
 
     _results = ("xfoil_data",)  # The raw data of `generate_polars()`; its functions are the model's
 
+    coordinates: Array | None
+    """The Nx2 array of [x, y] coordinates, or None if none were given and the name is not a known airfoil."""
+
     def __init__(
         self,
         name: str = "Untitled",
-        coordinates: None | str | Path | np.ndarray = None,
+        coordinates: None | str | os.PathLike | ArrayLike = None,
         **deprecated_keyword_arguments,
     ):
         """
@@ -142,7 +145,7 @@ class Airfoil(Polygon):
         name : str
             Name of the airfoil. Can also be used to auto-generate coordinates; see the
             description of `coordinates` below.
-        coordinates : None | str | Path | np.ndarray
+        coordinates : None | str | os.PathLike | ArrayLike
             A representation of the coordinates that define the airfoil. Can be one of several
             types of input; the following sequence of operations is used to interpret the meaning
             of the parameter:
@@ -354,7 +357,7 @@ class Airfoil(Polygon):
         from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
 
         parameters = get_kulfan_parameters(
-            coordinates=self.coordinates,
+            coordinates=self._known_coordinates(),
             n_weights_per_side=n_weights_per_side,
             N1=N1,
             N2=N2,
@@ -379,18 +382,18 @@ class Airfoil(Polygon):
         This is fast if it was done before for the same coordinates, or for the same tensors in one run of an analysis
         (see `common._fits_once()`). Do not change the result.
         """
-        self.x()  # Raises an error if there are no coordinates
+        coordinates = self._known_coordinates()
         if not np.is_number(
-            self.coordinates
+            coordinates
         ):  # Such as tensors, whose derivatives a cache of values would lose
             fits = _fits.get()
             if fits is None:
-                return _normalize_and_fit(self.coordinates)
-            if id(self.coordinates) not in fits:
-                fits[id(self.coordinates)] = (self.coordinates, _normalize_and_fit(self.coordinates))
-            return fits[id(self.coordinates)][1]
+                return _normalize_and_fit(coordinates)
+            if id(coordinates) not in fits:
+                fits[id(coordinates)] = (coordinates, _normalize_and_fit(coordinates))
+            return fits[id(coordinates)][1]
         return _normalize_and_fit_numbers(
-            np.asarray(self.coordinates, dtype=float).tobytes()
+            np.asarray(coordinates, dtype=float).tobytes()
         )
 
     @renamed_arguments
@@ -399,7 +402,7 @@ class Airfoil(Polygon):
         *,
         alphas_deg=np.linspace(-13, 13, 27),
         Res=np.geomspace(1e3, 1e8, 12),
-        cache_filename: str | None = None,
+        cache_filename: str | os.PathLike | None = None,
         xfoil_kwargs: dict[str, Any] | None = None,
         unstructured_interpolated_model_kwargs: dict[str, Any] | None = None,
         include_compressibility_effects: bool = True,
@@ -428,7 +431,7 @@ class Airfoil(Polygon):
             The range of angles of attack to sample from XFoil at [degrees].
         Res
             The range of Reynolds numbers to sample from XFoil at [dimensionless].
-        cache_filename : str | None
+        cache_filename : str | os.PathLike | None
             A path-like filename (ideally a "*.json" file) that can be used to cache the XFoil
             results, making it much faster to regenerate the results.
 
@@ -1140,7 +1143,7 @@ class Airfoil(Polygon):
 
         return upper_interpolated - lower_interpolated
 
-    def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> float:
+    def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> Scalar:
         """
         Return the maximum camber of the airfoil.
 
@@ -1151,7 +1154,7 @@ class Airfoil(Polygon):
 
         Returns
         -------
-        float
+        Scalar
             The maximum camber, as a fraction of chord.
 
         Notes
@@ -1164,7 +1167,7 @@ class Airfoil(Polygon):
 
     def max_thickness(
         self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)
-    ) -> float:
+    ) -> Scalar:
         """
         Return the maximum thickness of the airfoil.
 
@@ -1175,7 +1178,7 @@ class Airfoil(Polygon):
 
         Returns
         -------
-        float
+        Scalar
             The maximum thickness, as a fraction of chord.
 
         Notes
@@ -1186,7 +1189,7 @@ class Airfoil(Polygon):
         """
         return np.max(self.local_thickness(x_over_c=x_over_c_sample))
 
-    def draw(
+    def draw(  # ty: ignore[incompatible-method-override]  # On purpose: its own options, not those of `Polygon.draw()`
         self, draw_mcl=False, draw_markers=True, backend: Literal["matplotlib", "plotly"] = "matplotlib", show=True
     ) -> "matplotlib.figure.Figure | plotly.graph_objects.Figure | None":
         """
@@ -1275,13 +1278,25 @@ class Airfoil(Polygon):
 
         Equivalent to Airfoil.coordinates[:,0].
         """
+        return self._known_coordinates()[:, 0]
+
+    def y(self) -> np.ndarray:
+        """
+        Return the y coordinates of the airfoil.
+
+        Equivalent to Airfoil.coordinates[:,1].
+        """
+        return self._known_coordinates()[:, 1]
+
+    def _known_coordinates(self) -> Array:
+        """The coordinates; a `ValueError` that says why if there are none."""
         coordinates = self.coordinates
         if coordinates is None:
             raise ValueError(
                 f"Airfoil '{self.name}' has no coordinates: its name is neither a 4-digit NACA airfoil nor in the "
                 "UIUC airfoil database. Pass its coordinates, or the path of its *.dat file, as `coordinates`."
             )
-        return coordinates[:, 0]
+        return coordinates
 
     def LE_index(self) -> int:
         """
@@ -1306,7 +1321,7 @@ class Airfoil(Polygon):
         Includes the leading edge point; be careful about duplicates if using this method in
         conjunction with Airfoil.upper_coordinates().
         """
-        return self.coordinates[self.LE_index() :, :]
+        return self._known_coordinates()[self.LE_index() :, :]
 
     def upper_coordinates(self) -> np.ndarray:
         """
@@ -1317,7 +1332,7 @@ class Airfoil(Polygon):
         Includes the leading edge point; be careful about duplicates if using this method in
         conjunction with Airfoil.lower_coordinates().
         """
-        return self.coordinates[: self.LE_index() + 1, :]
+        return self._known_coordinates()[: self.LE_index() + 1, :]
 
     def LE_radius(self, softness: float = 1e-6):
         """
@@ -1331,7 +1346,7 @@ class Airfoil(Polygon):
         LE_index = self.LE_index()
 
         # The three points closest to the leading edge
-        LE_points = self.coordinates[LE_index - 1 : LE_index + 2, :]
+        LE_points = self._known_coordinates()[LE_index - 1 : LE_index + 2, :]
 
         # Make these 3 points into a triangle; these are the vectors representing edges
         edge_vectors = LE_points - np.roll(LE_points, 1, axis=0)
@@ -1349,18 +1364,20 @@ class Airfoil(Polygon):
         return diameter / 2
 
     @property
-    def TE_thickness(self) -> float:
+    def TE_thickness(self) -> Scalar:
         """
         The thickness of the trailing edge of the airfoil.
         """
-        return np.linalg.norm(self.coordinates[0, :] - self.coordinates[-1, :])
+        coordinates = self._known_coordinates()
+        return np.linalg.norm(coordinates[0, :] - coordinates[-1, :])
 
-    def TE_angle_deg(self) -> float:
+    def TE_angle_deg(self) -> Scalar:
         """
         Return the trailing edge angle of the airfoil, in degrees.
         """
-        upper_TE_vec = self.coordinates[0, :] - self.coordinates[1, :]
-        lower_TE_vec = self.coordinates[-1, :] - self.coordinates[-2, :]
+        coordinates = self._known_coordinates()
+        upper_TE_vec = coordinates[0, :] - coordinates[1, :]
+        lower_TE_vec = coordinates[-1, :] - coordinates[-2, :]
 
         return np.arctan2d(
             upper_TE_vec[0] * lower_TE_vec[1] - upper_TE_vec[1] * lower_TE_vec[0],
@@ -1481,10 +1498,19 @@ class Airfoil(Polygon):
 
         return [new_upper, new_lower]
 
+    @overload
+    def normalize(self, return_dict: Literal[False] = False) -> "Airfoil": ...
+
+    @overload
+    def normalize(self, return_dict: Literal[True]) -> dict[str, Any]: ...
+
+    @overload
+    def normalize(self, return_dict: bool) -> "Airfoil | dict[str, Any]": ...
+
     def normalize(
         self,
         return_dict: bool = False,
-    ) -> "Airfoil | dict[str, Airfoil | float]":
+    ) -> "Airfoil | dict[str, Any]":
         """
         Return a copy of the Airfoil with a normalized set of `coordinates`.
 
@@ -1543,7 +1569,7 @@ class Airfoil(Polygon):
 
         Returns
         -------
-        Airfoil | dict[str, Airfoil | float]
+        Airfoil | dict[str, Any]
             Depending on the value of `return_dict`, either:
 
             - A copy of the airfoil with the new coordinates (default), or
@@ -1608,8 +1634,8 @@ class Airfoil(Polygon):
     def add_control_surface(
         self,
         *,
-        deflection_deg: float = 0.0,
-        hinge_point_x: float = 0.75,
+        deflection_deg: Scalar = 0.0,
+        hinge_point_x: Scalar = 0.75,
         modify_coordinates: bool = True,
         modify_polars: bool = True,
     ) -> "Airfoil":
@@ -1621,9 +1647,9 @@ class Airfoil(Polygon):
 
         Parameters
         ----------
-        deflection_deg : float
+        deflection_deg : Scalar
             Deflection angle [degrees]. Downwards-positive.
-        hinge_point_x : float
+        hinge_point_x : Scalar
             Chordwise location of the hinge, as a fraction of chord (x/c).
         modify_coordinates : bool
             Whether to modify the airfoil coordinates to reflect the control surface deflection.
@@ -1723,7 +1749,9 @@ class Airfoil(Polygon):
 
                     aeros = [
                         section.get_aero_from_neuralfoil(
-                            **dict(zip(("alpha_deg", "Re", "mach"), inputs)),
+                            alpha_deg=inputs[0],
+                            Re=inputs[1],
+                            mach=inputs[2],
                             control_surfaces=surfaces,
                         )
                         for surfaces in ([surface], [])
@@ -1772,7 +1800,7 @@ class Airfoil(Polygon):
 
     def set_TE_thickness(
         self,
-        thickness: float = 0.0,
+        thickness: Scalar = 0.0,
     ) -> "Airfoil":
         """
         Create a modified copy of the Airfoil that has a specified trailing-edge thickness.
@@ -1782,7 +1810,7 @@ class Airfoil(Polygon):
 
         Parameters
         ----------
-        thickness : float
+        thickness : Scalar
             The target trailing-edge thickness, given nondimensionally (e.g., as a fraction of
             chord).
 
@@ -1794,8 +1822,9 @@ class Airfoil(Polygon):
         thickness = np.adopt(thickness)
 
         ### Compute existing trailing-edge properties
-        x_gap = self.coordinates[0, 0] - self.coordinates[-1, 0]
-        y_gap = self.coordinates[0, 1] - self.coordinates[-1, 1]
+        coordinates = self._known_coordinates()
+        x_gap = coordinates[0, 0] - coordinates[-1, 0]
+        y_gap = coordinates[0, 1] - coordinates[-1, 1]
 
         s_gap = (x_gap**2 + y_gap**2) ** 0.5
 
@@ -1850,17 +1879,17 @@ class Airfoil(Polygon):
 
     def scale(
         self,
-        scale_x: float = 1.0,
-        scale_y: float = 1.0,
+        scale_x: Scalar = 1.0,
+        scale_y: Scalar = 1.0,
     ) -> "Airfoil":
         """
         Scale an Airfoil about the origin.
 
         Parameters
         ----------
-        scale_x : float
+        scale_x : Scalar
             Amount to scale in the x-direction.
-        scale_y : float
+        scale_y : Scalar
             Amount to scale in the y-direction. Scaling by a negative y-value will result in
             coordinates being re-ordered such that the order of the coordinates is still correct
             (i.e., starts from the upper-surface trailing edge, continues along the upper surface
@@ -1897,17 +1926,17 @@ class Airfoil(Polygon):
 
     def translate(
         self,
-        translate_x: float = 0.0,
-        translate_y: float = 0.0,
+        translate_x: Scalar = 0.0,
+        translate_y: Scalar = 0.0,
     ) -> "Airfoil":
         """
         Translate an Airfoil by a given amount.
 
         Parameters
         ----------
-        translate_x : float
+        translate_x : Scalar
             Amount to translate in the x-direction.
-        translate_y : float
+        translate_y : Scalar
             Amount to translate in the y-direction.
 
         Returns
@@ -1921,7 +1950,7 @@ class Airfoil(Polygon):
         return Airfoil(name=self.name, coordinates=np.stack((x, y), axis=1))
 
     def rotate(
-        self, angle: float, x_center: float = 0.0, y_center: float = 0.0
+        self, angle: Scalar, x_center: Scalar = 0.0, y_center: Scalar = 0.0
     ) -> "Airfoil":
         """
         Rotate the airfoil counterclockwise by the specified angle, in radians.
@@ -1930,11 +1959,11 @@ class Airfoil(Polygon):
 
         Parameters
         ----------
-        angle : float
+        angle : Scalar
             Angle to rotate, counterclockwise, in radians.
-        x_center : float
+        x_center : Scalar
             The x-coordinate of the center of rotation.
-        y_center : float
+        y_center : Scalar
             The y-coordinate of the center of rotation.
 
         Returns
@@ -1943,7 +1972,7 @@ class Airfoil(Polygon):
             The rotated Airfoil.
         """
 
-        coordinates = np.copy(self.coordinates)
+        coordinates = np.copy(self._known_coordinates())
 
         ### Translate
         translation = np.array([x_center, y_center])
@@ -1963,7 +1992,7 @@ class Airfoil(Polygon):
     def blend_with_another_airfoil(
         self,
         airfoil: "Airfoil",
-        blend_fraction: float = 0.5,
+        blend_fraction: Scalar = 0.5,
         n_points_per_side: int = 100,
     ) -> "Airfoil":
         """
@@ -1975,7 +2004,7 @@ class Airfoil(Polygon):
         ----------
         airfoil : Airfoil
             The other airfoil to blend with.
-        blend_fraction : float
+        blend_fraction : Scalar
             The fraction of the other airfoil to use when blending. Defaults to 0.5 (50%).
 
             * A blend fraction of 0 will return an identical airfoil to this one (self).
@@ -2007,7 +2036,7 @@ class Airfoil(Polygon):
 
         name = _blend_name(self.name, airfoil.name, blend_fraction)
 
-        coordinates = a_fraction * foil_a.coordinates + b_fraction * foil_b.coordinates
+        coordinates = a_fraction * foil_a._known_coordinates() + b_fraction * foil_b._known_coordinates()
 
         return Airfoil(
             name=name,
@@ -2045,7 +2074,7 @@ class Airfoil(Polygon):
         if include_name:
             contents += [self.name]
 
-        contents += ["%f %f" % tuple(coordinate) for coordinate in self.coordinates]
+        contents += ["%f %f" % tuple(coordinate) for coordinate in self._known_coordinates()]
 
         string = "\n".join(contents)
 

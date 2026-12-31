@@ -12,7 +12,7 @@ import functools
 import re
 import warnings
 from pathlib import Path
-from typing import Mapping, TYPE_CHECKING
+from typing import Any, Mapping, TYPE_CHECKING
 from xml.parsers import expat
 
 from scipy.optimize import brentq
@@ -372,9 +372,10 @@ def read_AVL(
         CDp = next_numbers(1)[0]
 
     ### Read the surfaces and bodies as they are in the file
-    parts = []
-    part = section = None
-    defaults = {
+    parts: list[dict[str, Any]] = []
+    part: dict[str, Any] | None = None
+    section: dict[str, Any] | None = None
+    defaults: dict[str, Any] = {
         "scale": [1.0, 1.0, 1.0],
         "translate": [0.0, 0.0, 0.0],
         "angle": 0.0,
@@ -426,7 +427,7 @@ def read_AVL(
                     )
 
         ### Like AVL, scale the airfoil to go from x = 0 to x = 1, and cut out the given range of x
-        coordinates = airfoil.coordinates
+        coordinates = airfoil._known_coordinates()
         x_le = np.min(coordinates[:, 0])
         chord = (coordinates[0, 0] + coordinates[-1, 0]) / 2 - x_le
         if abs(x_le) > 1e-3 or abs(chord - 1) > 1e-3:
@@ -494,15 +495,15 @@ def read_AVL(
         if keyword not in keywords:
             notes.add(line, f"ignored (also by AVL), as it is no keyword: '{text}'")
             continue
-        needs = "SURFACE or BODY"
-        is_misplaced = part is None
-        if not is_misplaced:
-            if keyword in ("BSEC", "BFIL"):
-                needs, is_misplaced = "BODY", not part["is_body"]
-            elif keyword not in ("YDUP", "SCAL", "TRAN"):
-                needs, is_misplaced = "SURFACE", part["is_body"]
-            if keyword in ("NACA", "AIRF", "AFIL", "CLAF", "CONT", "DESI"):
-                needs, is_misplaced = "SECTION", section is None
+        if part is None:
+            raise notes.error(line, f"'{text}' must come after a SURFACE or BODY keyword.")
+        needs, is_misplaced = "", False
+        if keyword in ("BSEC", "BFIL"):
+            needs, is_misplaced = "BODY", not part["is_body"]
+        elif keyword not in ("YDUP", "SCAL", "TRAN"):
+            needs, is_misplaced = "SURFACE", part["is_body"]
+        if keyword in ("NACA", "AIRF", "AFIL", "CLAF", "CONT", "DESI"):
+            needs, is_misplaced = "SECTION", section is None
         if is_misplaced:
             raise notes.error(line, f"'{text}' must come after a {needs} keyword.")
 
@@ -544,14 +545,17 @@ def read_AVL(
             )
             part["sections"].append(section)
         elif keyword in ("NACA", "AIRF", "AFIL"):
+            assert section is not None  # Checked above
             section["airfoil"] = read_airfoil(text, keyword)
         elif keyword == "CLAF":
+            assert section is not None  # Checked above
             factor = next_numbers(1)[0]
             if 0 < factor < 2:
                 section["cl_alpha_factor"] = factor
             else:
                 notes.add(line, f"like AVL, takes CLAF = 1 instead of {factor:g}.")
         elif keyword == "CONT":
+            assert section is not None  # Checked above
             text = next_line()
             control = text.split()[0]
             numbers = _read_numbers(text[len(control) :], 6)
@@ -859,7 +863,7 @@ def _build_AVL_body(
     Build the fuselage of an AVL BODY: a body of revolution about a line in a plane y = constant.
     """
     file, (x_min, x_max) = part["file"]
-    coordinates = Airfoil(part["name"], coordinates=file).coordinates
+    coordinates = Airfoil(part["name"], coordinates=file)._known_coordinates()
     # The middle one of the foremost points, as there are several in a flat nose
     i_nose = int(np.median(np.argwhere(coordinates[:, 0] == np.min(coordinates[:, 0]))))
     sides = [coordinates[: i_nose + 1][::-1], coordinates[i_nose:]]
@@ -1048,7 +1052,7 @@ def read_XFLR5(
                 points.extend(locations)
 
     ### Find the airfoils
-    found: dict[str, Airfoil | None] = {}
+    found: dict[str, Airfoil] = {}
     lines_of_missing: dict[str, int] = {}
     for section in (
         section
@@ -1058,10 +1062,12 @@ def read_XFLR5(
     ):
         for tag in ("left_side_foilname", "right_side_foilname"):
             name = section.get(tag)
-            if name not in found:
-                found[name] = _find_airfoil(name, path.parent, airfoils)
-                if found[name] is None:
+            if name not in found and name not in lines_of_missing:
+                airfoil = _find_airfoil(name, path.parent, airfoils)
+                if airfoil is None:
                     lines_of_missing[name] = section.line
+                else:
+                    found[name] = airfoil
     if lines_of_missing:
         raise ValueError(
             f"{path} has only the names of its airfoils, and these are neither in `airfoils`, nor in a "

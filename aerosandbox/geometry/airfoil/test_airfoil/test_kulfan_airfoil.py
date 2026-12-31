@@ -182,6 +182,11 @@ def test_what_a_KulfanAirfoil_cannot_do():
         kulfan.blend_with_another_airfoil("naca0012")
     with pytest.raises(ValueError, match="lower_weights"):
         asb.KulfanAirfoil("not an airfoil")
+    # One side of weights alone, with or without a name to look up, fails at once rather than at the first use
+    with pytest.raises(ValueError, match="Only `lower_weights` was given"):
+        asb.KulfanAirfoil("naca4412", lower_weights=-0.1 * np.ones(8))
+    with pytest.raises(ValueError, match="Only `upper_weights` was given"):
+        asb.KulfanAirfoil(upper_weights=0.2 * np.ones(8))
 
     five_weights = asb.KulfanAirfoil(
         lower_weights=-0.1 * np.ones(5), upper_weights=0.2 * np.ones(5)

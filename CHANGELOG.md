@@ -221,6 +221,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - `opti.derivative_of()` and `opti.constrain_derivative()` of an array with two or more axes need `axis=`, the axis of time. They took the last one.
 - `NonlinearLiftingLine.run()["CDp"]`: write `"CD_profile"`. `"CDp"` is the derivative with respect to the roll rate, as in the other analyses.
 - `airfoil.TE_thickness()`: write `airfoil.TE_thickness`, as for a `KulfanAirfoil`.
+- `KulfanAirfoil` now rejects weights for just one side at construction. Give both `lower_weights` and `upper_weights`, or omit both to fit the airfoil by name.
 - Misspelled arguments of `Wing`, `Airfoil`, and `get_kulfan_coordinates()`, such as `Wing(symetric=True)`. They were ignored, with a warning.
 - The methods `span()`, `area()`, and `mean_aerodynamic_chord()` of a wing no longer take a vector as a chord, not even with one element. (`AeroBuildup` never did.) With `_sectional=True`, they return arrays, not lists.
 - Misspelled options in `analysis_specific_options`, such as `{asb.AVL: {"chordwse_resolution": 12}}`. They were ignored, with a warning.

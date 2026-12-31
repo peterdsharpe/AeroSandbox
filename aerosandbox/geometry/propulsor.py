@@ -112,7 +112,7 @@ class Propulsor(AeroSandboxObject):
         self.color = color
         self.analysis_specific_options = analysis_specific_options
         self.frame = frame
-        self.parts = list(parts or [])
+        self.parts: list = list(parts or [])
         self.symmetric = symmetric
 
     # Objects from old files don't have these

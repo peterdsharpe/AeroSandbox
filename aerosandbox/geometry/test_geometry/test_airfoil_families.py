@@ -153,7 +153,7 @@ def test_get_kulfan_parameters_without_normalization():
     )
 
     with pytest.raises(ValueError, match="normalize_coordinates=True"):
-        get_kulfan_parameters(2 * airfoil.coordinates, normalize_coordinates=False)
+        get_kulfan_parameters(2 * airfoil._known_coordinates(), normalize_coordinates=False)
 
 
 @pytest.mark.parametrize("use_leading_edge_modification", [True, False])

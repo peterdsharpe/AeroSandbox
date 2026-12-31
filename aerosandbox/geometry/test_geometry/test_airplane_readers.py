@@ -878,8 +878,8 @@ def test_XFLR5_missing_airfoil(tmp_path):
     with pytest.warns(UserWarning, match="frames of the body"):
         airplane = asb.Airplane.from_XFLR5(path, airfoils={"Trainer Foil 10%": foil})
     assert np.array_equal(
-        airplane.wings[0].xsecs[0].airfoil.coordinates,
-        asb.Airfoil("goe383").coordinates,
+        airplane.wings[0].xsecs[0].airfoil._known_coordinates(),
+        asb.Airfoil("goe383")._known_coordinates(),
     )
 
 

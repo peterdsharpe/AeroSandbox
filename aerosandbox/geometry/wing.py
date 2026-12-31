@@ -6,7 +6,7 @@ from aerosandbox.common import (
     _unexpected_arguments_error,
     _user_stacklevel,
 )
-from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
+from typing import Any, Callable, Literal, Sequence, TypeAlias, TYPE_CHECKING
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from aerosandbox.geometry.airfoil.airfoil import _blend_name
 import numpy as onp
@@ -25,12 +25,15 @@ from aerosandbox.geometry._signed_distance import _cross
 import copy
 import functools
 import threading
-from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 
 if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
     from aerosandbox.geometry.parts import Frame, _Pose
     from aerosandbox.geometry.polygon import Polygon
+
+# The planes, axes and their names that `Wing.span()` measures in
+_SpanType: TypeAlias = Literal["xyz", "xy", "top", "yz", "front", "xz", "side", "x", "y", "z"]
 
 
 class Wing(AeroSandboxObject):
@@ -202,7 +205,7 @@ class Wing(AeroSandboxObject):
         self.color = color
         self.analysis_specific_options = analysis_specific_options
         self.frame = frame
-        self.parts = list(parts or [])
+        self.parts: list = list(parts or [])
         if loft not in ("straight", "smooth"):
             raise ValueError(f'`loft` must be "straight" or "smooth", not {loft!r}.')
         self.loft = loft
@@ -490,12 +493,10 @@ class Wing(AeroSandboxObject):
     @on_curve
     def span(
         self,
-        type: Literal[
-            "xyz", "xy", "top", "yz", "front", "xz", "side", "x", "y", "z"
-        ] = "yz",
+        type: _SpanType = "yz",
         include_centerline_distance=False,
         _sectional: bool = False,
-    ) -> float | np.ndarray:
+    ) -> Vectorizable:
         """
         Compute the span, with options for various ways of measuring this (see `type` argument).
 
@@ -557,7 +558,7 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        float | np.ndarray
+        Vectorizable
             The span. If `_sectional` is True, returns an array of sectional spans instead.
         """
         # Check inputs
@@ -567,7 +568,8 @@ class Wing(AeroSandboxObject):
             )
 
         # Handle overloaded names
-        type = {"top": "xy", "front": "yz", "side": "xz"}.get(type, type)
+        aliases: dict[str, _SpanType] = {"top": "xy", "front": "yz", "side": "xz"}
+        type = aliases.get(type, type)
         if type not in ("xyz", "xy", "yz", "xz", "x", "y", "z"):
             raise ValueError("Bad value of 'type'!")
 
@@ -602,7 +604,7 @@ class Wing(AeroSandboxObject):
         ] = "planform",
         include_centerline_distance=False,
         _sectional: bool = False,
-    ) -> float | np.ndarray:
+    ) -> Vectorizable:
         """
         Compute the wing area, with options for various measurement methods (see `type` argument).
 
@@ -655,7 +657,7 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        float | np.ndarray
+        Vectorizable
             The wing area. If `_sectional` is True, returns an array of sectional areas instead.
         """
         # Check inputs
@@ -667,7 +669,7 @@ class Wing(AeroSandboxObject):
         if type == "yz":
             raise ValueError("Area of wing projected to the YZ plane is zero.")
         # The type of span that goes with each type of area
-        span_types = {"planform": "yz", "wetted": "yz"}
+        span_types: dict[str, _SpanType] = {"planform": "yz", "wetted": "yz"}
         span_types |= {"xy": "y", "projected": "y", "top": "y", "xz": "z", "side": "z"}
         if type not in span_types:
             raise ValueError("Bad value of `type`!")
@@ -997,7 +999,7 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        float | np.ndarray
+        Vectorizable
             The computed volume, as `mass_properties(density=1).mass`: of a straight loft, exactly that of the loft of
             the airfoils' own points, with straight lines between them (joined at the union of their x/c, see
             `_outline_coordinates()`). `mesh_body()` and `closed_surface()` draw the airfoils at their own resolution
@@ -1545,8 +1547,7 @@ class Wing(AeroSandboxObject):
     def control_surface_area(
         self,
         by_name: str | None = None,
-        type: Literal["planform", "wetted", "xy", "projected", "top", "xz", "side"]
-        | None = "planform",
+        type: Literal["planform", "wetted", "xy", "projected", "top", "xz", "side"] = "planform",
     ) -> float:
         """
         Compute the total area of all control surfaces on this wing, optionally filtered by name.
@@ -1567,7 +1568,7 @@ class Wing(AeroSandboxObject):
             calculation.
 
             Note: control surface names are set in the asb.ControlSurface constructor.
-        type : Literal["planform", "wetted", "xy", "projected", "top", "xz", "side"] | None
+        type : Literal["planform", "wetted", "xy", "projected", "top", "xz", "side"]
             One of the following options, as a string:
 
             * "planform" (default): First, lofts a quadrilateral mean camber surface between
@@ -4221,8 +4222,8 @@ class ControlSurface(AeroSandboxObject):
         name: str = "Untitled",
         symmetric: bool = True,
         *,
-        deflection_deg: float = 0.0,
-        hinge_point: float = 0.75,
+        deflection_deg: Scalar = 0.0,
+        hinge_point: Scalar = 0.75,
         trailing_edge: bool = True,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
     ):
@@ -4237,10 +4238,10 @@ class ControlSurface(AeroSandboxObject):
         symmetric : bool
             Is the control surface symmetric? If False, control surface is anti-symmetric.
             (e.g., True for flaps, False for ailerons.)
-        deflection_deg : float
+        deflection_deg : Scalar
             Control deflection, in degrees. Positive moves the trailing edge down, on the upper side of the airfoil
             (see `Wing`), whatever the order of the cross-sections.
-        hinge_point : float
+        hinge_point : Scalar
             The location of the control surface hinge, as a fraction of chord. A float in the
             range of 0 to 1.
         trailing_edge : bool

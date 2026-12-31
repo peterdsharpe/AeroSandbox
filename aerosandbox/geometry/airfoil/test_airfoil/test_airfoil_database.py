@@ -43,7 +43,7 @@ def test_airfoil_database_validity():
         coordinates = get_UIUC_coordinates(name)
         airfoil = asb.Airfoil(name, coordinates=coordinates)
         problems[name] = find_problems(airfoil)
-        if not np.array_equal(airfoil.coordinates, coordinates):  # Turned around
+        if not np.array_equal(airfoil._known_coordinates(), coordinates):  # Turned around
             problems[name].append("has points in the opposite order")
     assert len(problems) > 2000
     assert {"sd7037", "ag24", "clarky"} <= set(problems)
@@ -68,8 +68,8 @@ def test_repanel(name):
     af = asb.Airfoil(name)
     new = af.repanel(n_points_per_side=100)
     assert new.n_points() == 199
-    assert new.coordinates[[0, 99, -1]] == pytest.approx(
-        af.coordinates[[0, af.LE_index(), -1]], abs=1e-9
+    assert new._known_coordinates()[[0, 99, -1]] == pytest.approx(
+        af._known_coordinates()[[0, af.LE_index(), -1]], abs=1e-9
     )
     assert af.jaccard_similarity(new) > 1 - 3 / af.n_points()
 
@@ -81,7 +81,7 @@ def test_repanel(name):
 def test_repanel_with_a_duplicate_point():
     af = asb.Airfoil("naca2412")
     af = asb.Airfoil(
-        "Duplicate", np.concatenate([af.coordinates[:50], af.coordinates[49:]])
+        "Duplicate", np.concatenate([af._known_coordinates()[:50], af._known_coordinates()[49:]])
     )
     with pytest.raises(ValueError, match="duplicate point"):
         af.repanel()
