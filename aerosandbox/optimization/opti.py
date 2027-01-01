@@ -579,15 +579,15 @@ def _rebind(f: Any, convert: Callable[[Any], Any], copies: dict | None = None) -
     return new
 
 
-def _is_tight(price, slack, limit, objective: float):
+def _is_tight(multiplier, slack, limit, objective: float):
     """
     Return which inequalities are tight, from their multipliers, distances to their limits, and the sizes of these.
 
-    IPOPT approaches a solution where, for each inequality, either the price or the slack is zero. To see which one it
+    IPOPT approaches a solution where, for each inequality, either the multiplier or the slack is zero. To see which one it
     is, this compares them in relative units.
     """
     size = np.where(np.isnan(limit), 1, limit)
-    return price * size / (abs(objective) or 1) > slack / size
+    return multiplier * size / (abs(objective) or 1) > slack / size
 
 
 def _reason(source: str | None, why: str | None) -> str:
@@ -595,11 +595,67 @@ def _reason(source: str | None, why: str | None) -> str:
     return ": ".join(filter(None, [source, why]))
 
 
-def _price_columns(price: float, steps: list) -> dict[str, Any]:
-    """The "price" and "step" of a report, from the steps of its constraints: one number where all elements have it."""
+def _sensitivity_columns(gain: float, steps: list) -> dict[str, Any]:
+    """The "sensitivity" and "step" of a report, from the steps of its constraints: one number where all elements have it."""
     step = _onp.concatenate([_onp.ravel(s) for s in steps]) if steps else _onp.array([_onp.nan])
     same = _onp.allclose(step, step[0], rtol=0, atol=0, equal_nan=True)
-    return {"price": float(price), "step": float(step[0]) if same else step}
+    return {"sensitivity": float(gain), "step": float(step[0]) if same else step}
+
+
+def _dependent_rows(rows: Any, first: int = 0) -> _onp.ndarray:
+    """
+    Return which rows of a sparse matrix, from the row `first` on, are linearly dependent: involved in a null vector of
+    its transpose. The rows before `first` must be independent of each other, such as the equations of states.
+
+    The rows are normalized. A null vector lives within one connected component of the graph of rows and columns, so
+    each component is decided alone, by a dense SVD: its rank as in `numpy.linalg.matrix_rank()` (singular values above
+    the largest times max(rows, columns) times eps), and a row involved where the null space's component along it exceeds
+    that space's own error, the same tolerance divided by the smallest nonzero singular value (Wedin's bound). A
+    component skips the SVD where its Gram matrix's sparse symmetric LU has no pivot within the LU's backward error,
+    k eps / (1 - k eps) |||L| |U|||_1 (Higham, Theorem 9.3): its rows are then farther from each other's span than the
+    SVD's tolerance.
+    """
+    from scipy import sparse
+    from scipy.sparse import csgraph, linalg
+
+    eps = _onp.finfo(float).eps
+    k = rows.shape[0]
+    dependent = _onp.zeros(k, dtype=bool)
+    if k <= first:
+        return dependent
+    norms = _onp.sqrt(_onp.asarray(rows.multiply(rows).sum(axis=1)).ravel())
+    rows = (sparse.diags(1 / _onp.where(norms > 0, norms, 1)) @ rows).tocsr()
+    graph = sparse.bmat([[None, rows], [rows.T, None]], format="csr")
+    _, labels = csgraph.connected_components(graph != 0, directed=False)
+    for label in _onp.unique(labels[first:k]):  # The components with rows to decide
+        members = _onp.flatnonzero(labels[:k] == label)
+        part = rows[members]
+        part = part[:, _onp.unique(part.indices)]
+        if csgraph.structural_rank(part) == members.size:  # Else certainly dependent
+            gram = (part @ part.T).tocsc()
+            shift = float(abs(gram).sum(axis=0).max()) * eps
+            try:
+                lu = linalg.splu(gram + shift * sparse.identity(members.size, format="csc"), permc_spec="MMD_AT_PLUS_A",
+                                 diag_pivot_thresh=0, options={"SymmetricMode": True})  # fmt: skip
+                n = members.size
+                error = float(abs(abs(lu.L) @ abs(lu.U)).sum(axis=0).max()) * n * eps / (1 - n * eps)
+                if _onp.all(_onp.abs(lu.U.diagonal() - shift) > error):
+                    continue
+            except RuntimeError:
+                pass
+        dense = part.toarray()
+        if not dense.shape[1]:  # Rows without derivatives: any multiplier does
+            dependent[members[members >= first]] = True
+            continue
+        u, singular, _ = _onp.linalg.svd(dense, full_matrices=dense.shape[0] > dense.shape[1])
+        tolerance = singular.max() * max(dense.shape) * eps
+        rank = int(_onp.sum(singular > tolerance))
+        null = u[:, rank:]
+        if not null.shape[1]:
+            continue
+        involved = _onp.linalg.norm(null, axis=1) > (tolerance / singular[rank - 1] if rank else 0)
+        dependent[members[involved & (members >= first)]] = True
+    return dependent
 
 
 def _has_two_parts(constraint: Unsolved) -> bool:
@@ -1807,8 +1863,8 @@ class Opti:
             divided by it, so that its tolerances fit; the solution stays the same. A number, or
             an array that broadcasts to the shape of the constraint. With a list, it applies to
             each constraint of the list. `opti.check()` shows which constraints need one. The reports
-            price the constraint by this step: what easing it by this much gains the objective
-            (`sol.sensitivity_report()`; without a `scale`, by 1% of its limit).
+            give the objective's sensitivity to the constraint per this step: what easing it by this
+            much gains (`sol.sensitivity_report()`; without a `scale`, per 1% of its limit).
         name : str | None
             [Optional] A name for the constraint, such as `name="LD_min"`, which the reports show
             in place of its code: `sol.sensitivity_report()`, `sol.violation`,
@@ -2049,8 +2105,8 @@ class Opti:
             solved design fixed (`sol(...)`) and the points checked, and solve that.
         scale : Vectorizable | None
             [Optional] As for `subject_to()`: the size of a change of the quantity that matters. The report counts a
-            point as met if its margin, divided by this, is within the solver's feasibility tolerance, and prices
-            the requirement by what easing it by this much gains.
+            point as met if its margin, divided by this, is within the solver's feasibility tolerance, and gives
+            its sensitivity per this step: what easing it by this much gains the objective.
         why, source : str | None
             [Optional] As for `subject_to()`: why the requirement is there, and where its limit comes from.
 
@@ -6655,8 +6711,8 @@ class OptiSol:
           "uncommitted_changes" of the repository of the script that runs (of the working directory, in a
           notebook), each None if it isn't in a git repository.
           "limits": one dictionary for each constraint as in `sensitivity_report()`, with the keys "name" (its
-          "constraint" there), "location", "kind", "source", "why", "binding" (its "tight"), "price",
-          "price_percent" and "step". "terms": the value of each term of the objective, if `minimize()` was given
+          "constraint" there), "location", "kind", "source", "why", "binding" (its "tight"), "sensitivity",
+          "sensitivity_percent" and "step". "terms": the value of each term of the objective, if `minimize()` was given
           them. With `reports`, "reports": "requirements", "sensitivity", "validity", each the report's text
           ("text") and data, and "explain", those of `explain()` of each variable with a `name`, by its label (or
           "error", the error that the report raised).
@@ -6748,7 +6804,7 @@ class OptiSol:
             },
             "limits": [
                 {"name": entry["constraint"], "binding": entry["tight"],
-                 **{key: entry[key] for key in ("location", "kind", "source", "why", "price", "price_percent", "step")}}
+                 **{key: entry[key] for key in ("location", "kind", "source", "why", "sensitivity", "sensitivity_percent", "step")}}
                 for entry in self._limits(self._problem)
             ],  # fmt: skip
             "terms": self._terms(),
@@ -6780,7 +6836,7 @@ class OptiSol:
         named = [v for v in self.opti._variables if v.name is not None and v.array is not None and v.symbol.node in self._values]
         return {
             "requirements": data(self.requirements),
-            "sensitivity": data(self.sensitivity_report),
+            "sensitivity": data(functools.partial(self.sensitivity_report, ranges=True)),
             "validity": data(self.validity_report),
             "explain": {_describe_variable(v)[0]: data(functools.partial(self.explain, v.array)) for v in named},
         }  # fmt: skip
@@ -6996,16 +7052,16 @@ class OptiSol:
         ]
         return [_onp.asarray(_flatten(part)) for part in self._get_numbers(parts)]  # Numbers
 
-    def _prices(self, problem: Problem[_Constraint]) -> list[dict[str, Any]]:
+    def _limit_sensitivities(self, problem: Problem[_Constraint]) -> list[dict[str, Any]]:
         """
-        For each constraint of a problem: what easing its limit by one step gains the objective at this point, its price.
+        For each constraint of a problem: what easing its limit by one step gains the objective at this point: its sensitivity.
 
         The step is the constraint's `scale`, the size of a change that matters; without one, 1% of its limit (its
         larger side, as `_get_constraint_limits()` has it); for a bound of zero, 1% of the variable's `scale`; else none
-        (NaN). The price is the multiplier times the step, summed over the elements, in units of the objective (as
-        minimized: so positive where easing gains). Each entry has "price", "step" (in the units of the constraint as
+        (NaN). The sensitivity is the multiplier times the step, summed over the elements, in units of the objective (as
+        minimized: so positive where easing gains). Each entry has "sensitivity", "step" (in the units of the constraint as
         written, by element; for a bound of a log-transformed variable, 1% of the bound), "binding" (by element, as
-        in `requirements()`, all for an equality), "equality", and "worth" (the price of 1% of the limit, as
+        in `requirements()`, all for an equality), "equality", and "worth" (the sensitivity to 1% of the limit, as
         `sensitivity_report()` sums it into "normalized", in units of the objective).
         """
         constraints = problem.constraints
@@ -7028,18 +7084,19 @@ class OptiSol:
             with _onp.errstate(invalid="ignore"):
                 worth = _onp.where(_onp.isfinite(limit), dual * limit, _onp.nan)
                 binding = is_equality | _is_tight(dual, slack, limit, objective)
-                price = _onp.where(binding, dual * step, 0.0)  # (A loose one's multiplier is only the solver's rounding)
+                gain = _onp.where(binding, dual * step, 0.0)  # (A loose one's multiplier is only the solver's rounding)
             if c.log_bound is not None:
                 step_as_written = 0.01 * _onp.ravel(_spread(bound, c.g.shape))
             else:
                 step_as_written = step * _onp.ravel(_spread(unit, c.g.shape))
             entries.append(
                 {
-                    "price": float(_onp.nansum(price)) if _onp.any(~_onp.isnan(price)) else _onp.nan,
+                    "sensitivity": float(_onp.nansum(gain)) if _onp.any(~_onp.isnan(gain)) else _onp.nan,
                     "step": step_as_written,
                     "binding": _onp.asarray(binding, dtype=bool),
                     "equality": is_equality,
                     "worth": float(_onp.nansum(worth)) if _onp.any(~_onp.isnan(worth)) else _onp.nan,
+                    "_step": step,  # In the solver's units
                 }
             )
         return entries
@@ -7047,29 +7104,178 @@ class OptiSol:
     def _limits(self, problem: Problem[_Constraint]) -> list[dict[str, Any]]:
         """
         The constraints of a problem as written in the code, merged over those of one line (as in a loop), each with its
-        price: the "constraints" of `sensitivity_report()`.
+        sensitivity: the "constraints" of `sensitivity_report()`.
         """
         objective = float(self._get_numbers(problem.f))
         required = {r.name for r in self._requirements}
         limits: dict[tuple[str, str], dict[str, Any]] = {}
-        for c, p in zip(problem.constraints, self._prices(problem)):
+        end = 0
+        for c, p in zip(problem.constraints, self._limit_sensitivities(problem)):
+            start, end = end, end + c.g.size
             description, location = self.opti._describe_constraint(c)
             kind = "requirement" if c.name in required else "bound" if c.role is not None else "constraint"
             entry = limits.setdefault(
                 (description, location),
                 {"constraint": description, "location": location, "kind": kind, "source": c.source, "why": c.why,
-                 "tight": False, "normalized": _onp.nan, "price": _onp.nan, "price_percent": _onp.nan, "step": []},
+                 "tight": False, "normalized": _onp.nan, "sensitivity": _onp.nan, "sensitivity_percent": _onp.nan, "step": [],
+                 "_rows": [], "_steps": [], "_binding": []},  # Of its elements of `g`, for `_paths()`
             )  # fmt: skip
             entry["tight"] = bool(entry["tight"] or _onp.any(p["binding"]))
             if objective != 0 and not _onp.isnan(p["worth"]):
                 entry["normalized"] = float(_onp.nansum([entry["normalized"], p["worth"] / abs(objective)]))
-            if not _onp.isnan(p["price"]):
-                entry["price"] = float(_onp.nansum([entry["price"], p["price"]]))
-                entry["price_percent"] = 100 * entry["price"] / abs(objective) if objective != 0 else _onp.nan
+            if not _onp.isnan(p["sensitivity"]):
+                entry["sensitivity"] = float(_onp.nansum([entry["sensitivity"], p["sensitivity"]]))
+                entry["sensitivity_percent"] = 100 * entry["sensitivity"] / abs(objective) if objective != 0 else _onp.nan
             entry["step"].append(p["step"])
+            entry["_rows"].append(_onp.arange(start, end))
+            entry["_steps"].append(p["_step"])
+            entry["_binding"].append(p["binding"])
         for entry in limits.values():
-            entry["step"] = _price_columns(entry["price"], entry["step"])["step"]
+            entry["step"] = _sensitivity_columns(entry["sensitivity"], entry["step"])["step"]
+            for key in ("_rows", "_steps", "_binding"):
+                entry[key] = _onp.concatenate(entry[key])
         return list(limits.values())
+
+    def _paths(self, problem: Problem[_Constraint], limits: list[dict[str, Any]], of: dict[str, Any]) -> None:
+        """
+        Add to each limit of `_limits()` what happens, to first order, as it is eased by steps and the problem is solved
+        again: how far its sensitivity holds, and the change of each result of `of` per step.
+
+        Easing a limit moves its binding elements by their steps, the way that gains. The equations that hold at the
+        optimum (see `_get_equations()`), which decide no set of binding limits, give the derivatives of all variables
+        and multipliers along it, by one sparse solve for all limits. The sensitivity holds until a loose inequality
+        reaches its limit, or the multiplier of a binding one reaches zero: "holds_eased" and "holds_tightened" are
+        these distances in steps (inf if none comes), "until_eased" and "until_tightened" say which limit it is,, and
+        "sensitivity_change" is the change of the sensitivity per step eased (from the multipliers' derivatives). "of" has, for each result, {"sensitivity": its change per step}. "note" says
+        where this is not to be trusted: where a limit is at its limit with no multiplier (the range is then None), or
+        where such a limit is pushed against it along the way (the range may end sooner), where binding limits repeat
+        each other, or where the equations don't determine the solution (the ranges are then None).
+        """
+        from scipy import sparse
+
+        for entry in limits:
+            entry.update(holds_eased=None, until_eased=None, holds_tightened=None, until_tightened=None,
+                         sensitivity_change=None, note=None, of={})  # fmt: skip
+        tight = [entry for entry in limits if entry["tight"] and not _onp.isnan(entry["sensitivity"])]
+        constraints, is_optimum, _ = _get_unknowns(problem)
+        if not tight or not is_optimum:
+            return
+        variables = problem.variables
+        n, m = sum(x.size for x in variables), sum(c.g.size for c in constraints)
+        results = {name: as_array(y) for name, y in of.items()}
+        engine = _get_engine()
+        _, _, _, _, rows, columns, entries = _get_equations(problem, constraints, True)
+        outputs = _flatten([problem.f, *(c.g for c in constraints), *results.values()])
+        j_rows, j_columns, j_entries = engine.jacobian(outputs, variables)
+        numbers, slopes = (_onp.ravel(_onp.asarray(x, dtype=float)) for x in engine.evaluate([entries, j_entries], self._values))
+        jacobian = sparse.csr_matrix((slopes, (j_rows, j_columns)), shape=(int(np.size(outputs)), n))
+
+        ### Which elements bind, and which are at their limit with no multiplier: neither the multiplier nor the distance to
+        # the limit (relative to the objective and the limit) is the solver's feasibility tolerance times the other or
+        # less, as one is where the other is clearly zero. These follow as loose ones (their multiplier stays zero), and may
+        # start binding at once.
+        dual = _onp.concatenate([_onp.ravel(self._values[c.dual.node]) for c in constraints])
+        g, lower, upper = self._get_constraints()
+        is_equality = lower == upper
+        objective = float(self._get_numbers(problem.f))
+        size = self.opti._get_constraint_limits(problem, self)
+        size = _onp.where(_onp.isnan(size), 1.0, size)
+        tolerance = self._feasibility_tolerance
+        with _onp.errstate(invalid="ignore"):
+            slack_lower, slack_upper = g - lower, upper - g
+            slack = _onp.fmin(slack_lower, slack_upper)
+            relative = _onp.abs(dual) * size / (abs(objective) or 1), _onp.abs(slack) / size
+            weak = ~is_equality & (_onp.fmin(*relative) > tolerance * _onp.fmax(*relative))
+            binding = (is_equality | _is_tight(_onp.abs(dual), slack, size, objective)) & ~weak
+        is_weak_row = _onp.isin(rows, n + _onp.flatnonzero(weak))
+        numbers = _onp.where(is_weak_row, _onp.where(rows == columns, 1.0, 0.0), numbers)  # Their multipliers stay
+        try:
+            factors = factorize(rows, columns, numbers)
+            if factors.shape != (n + m, n + m):
+                raise ValueError
+        except ValueError:
+            for entry in tight:
+                entry["note"] = "no range: the equations that hold at this optimum don't determine it"
+            return
+
+        ### Easing moves each element's limit outwards by its step: a binding one's bound the way that gains, a loose
+        # element's only bound (of two, neither). The derivatives of the variables and multipliers along each limit.
+        lower_moves, upper_moves = _onp.zeros((m, len(tight))), _onp.zeros((m, len(tight)))
+        for k, entry in enumerate(tight):
+            elements, step = entry["_rows"], _onp.nan_to_num(entry["_steps"])
+            at_upper = _onp.where(binding[elements], dual[elements] > 0, ~_onp.isfinite(lower[elements]))
+            at_lower = _onp.where(binding[elements], dual[elements] < 0, ~_onp.isfinite(upper[elements]))
+            upper_moves[elements, k] = _onp.where(at_upper & _onp.isfinite(upper[elements]), step, 0)
+            lower_moves[elements, k] = _onp.where(at_lower & _onp.isfinite(lower[elements]), -step, 0)
+        upper_moves[is_equality] = lower_moves[is_equality] = (upper_moves + lower_moves)[is_equality]  # Its one bound
+        # The bound that the conditions hold `g` at, as in `_get_equations()`, moves
+        steps = _onp.where(((dual > 0) | ~_onp.isfinite(lower))[:, None], upper_moves, lower_moves)
+        changes = _onp.zeros((n + m, len(tight)))
+        changes[n:] = -_onp.where(is_equality, 1.0, dual)[:, None] * steps  # Of the conditions, `pull * (g - limit)`
+        changes[n + _onp.flatnonzero(weak)] = 0
+        along = -factors.solve(changes)
+        rates = jacobian @ along[:n]  # Of the objective, the constraints and the results, per step
+        dual_rates = along[n:]
+
+        ### Binding limits that repeat each other, whose multipliers are not unique
+        active = _onp.flatnonzero(binding)
+        dependent = _onp.zeros(m, dtype=bool)
+        dependent[active[_dependent_rows(jacobian[1 : 1 + m][active])]] = True
+        ends = _onp.cumsum([c.g.size for c in constraints])
+
+        def describe(i: int) -> str:
+            k = int(_onp.searchsorted(ends, i, side="right"))
+            c = constraints[k]
+            description = self.opti._describe_constraint(c)[0]
+            if c.g.size > 1:
+                description += f"[{_get_index(int(i - ends[k] + c.g.size), c.g.shape)}]"
+            return description
+
+        ### The first limit that starts or stops binding, each way: a loose one reaches its limit, or the multiplier of a
+        # binding one reaches zero
+        with _onp.errstate(divide="ignore", invalid="ignore"):
+            stops = _onp.where((binding & ~is_equality & ~dependent)[:, None], -dual[:, None] / dual_rates, _onp.nan)
+            g_rates = rates[1 : 1 + m]
+            loose = (~binding & ~weak)[:, None]
+            # A weak one ends no range, but where it would bind within one, that range may end sooner
+            weak_ends = _onp.fmin(
+                _onp.where((weak & _onp.isfinite(lower))[:, None], -slack_lower[:, None] / (g_rates - lower_moves), _onp.nan),
+                _onp.where((weak & _onp.isfinite(upper))[:, None], slack_upper[:, None] / (g_rates - upper_moves), _onp.nan),
+            )
+            reaches_lower = _onp.where(loose & _onp.isfinite(lower)[:, None], -slack_lower[:, None] / (g_rates - lower_moves), _onp.nan)
+            reaches_upper = _onp.where(loose & _onp.isfinite(upper)[:, None], slack_upper[:, None] / (g_rates - upper_moves), _onp.nan)
+        offsets = _onp.cumsum([0, *(int(np.size(y)) for y in results.values())])
+        for k, entry in enumerate(tight):
+            entry["sensitivity_change"] = float(steps[:, k] @ dual_rates[:, k])  # Per step: the gain's second derivative
+            entry["of"] = {
+                name: {"sensitivity": _onp.reshape(rates[1 + m + start : 1 + m + end, k], np.shape(y))[()]}
+                for (name, y), start, end in zip(results.items(), offsets[:-1], offsets[1:])
+            }
+            if not _onp.any(binding[entry["_rows"]]):
+                entry["note"] = ("it is at its limit with no multiplier: easing it gains nothing, and tightened it binds at "
+                                 "once, so its sensitivity changes there")  # fmt: skip
+                continue
+            if _onp.any(dependent[entry["_rows"]]):
+                others = [describe(int(i)) for i in _onp.flatnonzero(dependent) if i not in entry["_rows"]]
+                entry["note"] = (f"it repeats {', '.join(f'`{o}`' for o in others[:2]) or 'itself'} here, so its multiplier, "
+                                 "its sensitivity and its range are not unique")  # fmt: skip
+                continue
+            own = _onp.isin(_onp.arange(m), entry["_rows"])
+            for way, sign in (("eased", 1), ("tightened", -1)):
+                best, event = _onp.inf, None
+                for distances, what in ((stops[:, k], "stops binding"), (reaches_lower[:, k], "binds"), (reaches_upper[:, k], "binds")):
+                    with _onp.errstate(invalid="ignore"):
+                        ahead = _onp.where(sign * distances > 0, sign * distances, _onp.inf)
+                    i = int(_onp.argmin(ahead))
+                    if ahead[i] < best:
+                        best = float(ahead[i])
+                        event = "it stops binding" if what == "stops binding" and own[i] else f"`{describe(i)}` {what}"
+                entry[f"holds_{way}"], entry[f"until_{way}"] = best, event
+                with _onp.errstate(invalid="ignore"):
+                    pushed = _onp.flatnonzero((sign * weak_ends[:, k] > 0) & (sign * weak_ends[:, k] < best))
+                if pushed.size and entry["note"] is None:
+                    entry["note"] = (f"`{describe(int(pushed[0]))}`, at its limit with no multiplier, is pushed against it, so "
+                                     "the range may end sooner")  # fmt: skip
 
     def _get_constraints_as_written(self) -> list[np.ndarray]:
         """
@@ -7215,12 +7421,12 @@ class OptiSol:
         tolerance = float(self._feasibility_tolerance if feasibility_tolerance is None else feasibility_tolerance)
         rows: list[dict[str, Any]] = []
         problem = self._problem
-        prices = self._prices(problem)
-        price_of: dict[str, tuple[float, list]] = {}  # Of each requirement: (price, steps)
-        for c, p in zip(problem.constraints, prices):
-            if c.name is not None and not _onp.isnan(p["price"]):
-                price, steps = price_of.get(c.name, (0.0, []))
-                price_of[c.name] = price + p["price"], [*steps, p["step"]]
+        limit_sensitivities = self._limit_sensitivities(problem)
+        sensitivity_of: dict[str, tuple[float, list]] = {}  # Of each requirement: (sensitivity, steps)
+        for c, p in zip(problem.constraints, limit_sensitivities):
+            if c.name is not None and not _onp.isnan(p["sensitivity"]):
+                gain, steps = sensitivity_of.get(c.name, (0.0, []))
+                sensitivity_of[c.name] = gain + p["sensitivity"], [*steps, p["step"]]
 
         ### The requirements, at the points checked
         for r in self._requirements:
@@ -7264,7 +7470,7 @@ class OptiSol:
                     "multiplier": (_onp.abs(dual) if all(x is not None for x in (dual, lower, upper)) else dual),
                     "reason": reason,
                     "location": _describe_declaration(r.declaration)[1],
-                    **_price_columns(*price_of.get(r.name, (_onp.nan, []))),
+                    **_sensitivity_columns(*sensitivity_of.get(r.name, (_onp.nan, []))),
                     "source": r.source,
                     "why": r.why,
                 }
@@ -7279,7 +7485,7 @@ class OptiSol:
             written = _onp.fmin(g_written - lbg_written, ubg_written - g_written)
         limits = self.opti._get_constraint_limits(problem, self)
         end = 0
-        for c, p in zip(problem.constraints, prices):
+        for c, p in zip(problem.constraints, limit_sensitivities):
             start, end = end, end + c.g.size
             elements = slice(start, end)
             with _onp.errstate(invalid="ignore"):
@@ -7306,7 +7512,7 @@ class OptiSol:
                     "multiplier": float(multiplier) if np.ndim(multiplier) == 0 else multiplier,
                     "reason": None,
                     "location": location,
-                    **_price_columns(p["price"], [p["step"]]),
+                    **_sensitivity_columns(p["sensitivity"], [p["step"]]),
                     "source": c.source,
                     "why": c.why,
                 }
@@ -7394,7 +7600,7 @@ class OptiSol:
         It is a local derivative. In particular, it cannot tell that a constraint that is
         loose now would become active a little further on. If you double a parameter, solve
         again. If constraints that are tight repeat each other, their dual variables, and so
-        the split of the price between them, are not unique; d(of) / d(parameter) is, as long
+        the split of the multiplier between them, are not unique; d(of) / d(parameter) is, as long
         as the equations at the optimum determine the design. If they don't, `of` raises a
         ValueError.
 
@@ -7575,7 +7781,7 @@ class OptiSol:
         return float(sensitivity) if _onp.ndim(sensitivity) == 0 else sensitivity
 
     def sensitivity_report(
-        self, of: Sequence[Vectorizable] | dict[str, Vectorizable] | None = None
+        self, of: Sequence[Vectorizable] | dict[str, Vectorizable] | None = None, *, ranges: bool = False
     ) -> _Report:
         """
         Summarize what drives the optimum: its sensitivity to every parameter, and its tight constraints.
@@ -7591,6 +7797,13 @@ class OptiSol:
             them by name. In a list, a variable or a parameter has its own name, and others
             their place, "of[1]". By default, only the objective. The tight constraints are
             always those of the objective.
+        ranges : bool
+            [Optional] Whether to say, for each tight constraint, how far its sensitivity holds and
+            what easing it changes in each term of the objective and each result of `of` (see
+            "constraints" below). This takes one sparse solve with the equations that hold at the
+            optimum, whose setup can take as long as a fraction of the solve: 0.03 s for a small
+            problem, 1 s for the transport airplane of the examples. Experimental: may change in any
+            5.x release.
 
         Returns
         -------
@@ -7614,21 +7827,37 @@ class OptiSol:
               given them (experimental).
 
             * "constraints": A list with one dictionary per constraint, as written in the
-              code, the highest price first, with the keys "constraint", "location",
-              "tight", "normalized", "price", "price_percent", "step", "kind", "source" and
+              code, the largest "sensitivity" first, with the keys "constraint", "location",
+              "tight", "normalized", "sensitivity", "sensitivity_percent", "step", "kind", "source" and
               "why". "normalized" is how many percent of the objective it is
               worth to move the constraint's limit by 1% (as a magnitude, summed over the
               elements of a vector constraint, and over constraints from the same line of code).
               It is NaN if all these limits are zero, since 1% of them is then meaningless.
-              "price" is what the objective gains, in its units, if the limit is eased by
-              "step" (summed in the same way), and "price_percent" the same in percent of the
+              "sensitivity" is what the objective gains, in its units, if the limit is eased by
+              "step" (summed in the same way), and "sensitivity_percent" the same in percent of the
               objective. "step" is the constraint's `scale`, the size of a change that matters;
               without one, 1% of its limit; for a bound of zero, 1% of the variable's `scale`;
-              else none, and the price is NaN. It is in the units of the constraint as written
+              else none, and the "sensitivity" is NaN. It is in the units of the constraint as written
               (an array where it differs between elements). "kind" is "requirement",
               "constraint" or "bound"; "source" and "why" are those of `subject_to()` (or None).
-              Experimental, as its prices: "price", "price_percent", "step", "kind", "source" and
-              "why" may change in any 5.x release.
+
+              With `ranges`, for each tight one with a step, also how far its sensitivity holds, to first
+              order: "holds_eased" and "holds_tightened", how many steps the limit can be eased
+              or tightened before another limit starts or stops binding (inf if none does),
+              "until_eased" and "until_tightened", which one that is, and "sensitivity_change", the
+              change of the sensitivity per step eased. These are estimates: exact where the
+              limits move with the design in straight lines, and off by up to a factor of 2 in
+              our checks where the model bends; solve again to be sure. They come from one sparse solve
+              with the equations that hold at the optimum, as for `sensitivity()`. "note" says
+              why there is no range (None and "?" in the text) where the first order is not to
+              be trusted: a limit that binds without a multiplier, tight limits that repeat
+              each other, or equations that don't determine the solution. And "of": for each
+              term of the objective (if `minimize()` was given them) and each result of `of`,
+              by its name, {"sensitivity": its change per step that the limit is eased}. A term
+              is as written, with its weight: for the quantity itself, give it in `of`.
+
+              Experimental: "sensitivity", "sensitivity_percent", "step", "kind", "source",
+              "why", the ranges, "note" and "of" of a constraint may change in any 5.x release.
         """
         problem = self._solved_problem
         objective = self._objective
@@ -7700,8 +7929,16 @@ class OptiSol:
                         for key, x in (("sensitivity", part), ("normalized", normalized))
                     }
 
-        ### Constraints
+        ### Constraints, and how far each sensitivity holds, with its changes of the terms of the objective and of `of`
         constraints = self._limits(problem)
+        results = dict(self._objective_terms or {})
+        if of is not None:
+            results.update(zip(names, arrays))
+        if ranges:
+            self._paths(problem, constraints, results)
+        for entry in constraints:
+            for key in ("_rows", "_steps", "_binding"):
+                del entry[key]
 
         ### Put the most important ones first, and those whose importance is unknown (NaN) last.
         def importance(entry: dict) -> float:
@@ -7710,8 +7947,8 @@ class OptiSol:
             return -1 if np.isnan(total) else total
 
         parameters.sort(key=importance, reverse=True)
-        # Constraints by their prices, all in units of the objective; those without one (NaN) last
-        constraints.sort(key=lambda entry: -1 if np.isnan(entry["price"]) else entry["price"], reverse=True)
+        # Constraints by their sensitivities per step, all in units of the objective; those without one (NaN) last
+        constraints.sort(key=lambda entry: -1 if np.isnan(entry["sensitivity"]) else entry["sensitivity"], reverse=True)
 
         ### Write the text.
         max_rows = 20
@@ -7771,22 +8008,72 @@ class OptiSol:
 
         tight = [entry for entry in constraints if entry["tight"]]
         if tight:
-            rows = [("Tight constraints:", "price", "%", "step", "source", "")]
-            for entry in tight[:max_rows]:
+            shown = tight[:max_rows]
+
+            def count(steps: float) -> str:
+                return "inf" if not np.isfinite(steps) else f"{steps:.0f}" if steps >= 100 else f"{steps:.2g}"
+
+            def holds(entry: dict) -> str:
+                if np.isnan(entry["sensitivity"]):
+                    return "-"
+                if entry["holds_eased"] is None:
+                    return "?"
+                return f"-{count(entry['holds_tightened'])} to +{count(entry['holds_eased'])}"
+
+            rows = [("Tight constraints:", "sensitivity", "%", "step", *["holds"] * ranges, "source", "")]
+            for entry in shown:
                 step = entry["step"]
                 rows.append(
                     (
                         f"  {entry['constraint']}",
-                        *(("-", "-") if np.isnan(entry["price"]) else (f"{entry['price']:.3g}", f"{entry['price_percent']:.3g}%")),
+                        *(("-", "-") if np.isnan(entry["sensitivity"]) else (f"{entry['sensitivity']:.3g}", f"{entry['sensitivity_percent']:.2g}%")),
                         f"{step:.3g}" if np.size(step) == 1 else f"[{np.size(step)} values]",
+                        *([holds(entry)] if ranges else []),
                         entry["source"] or "",
                         entry["location"],
                     )
                 )  # fmt: skip
-            lines += ["", *_format_table(rows, "<>>><<")]
+            lines += ["", *_format_table(rows, "<>>>" + ">" * ranges + "<<")]
             if len(tight) > max_rows:
                 lines.append(f"  ... and {len(tight) - max_rows} more")
-            reasons = [entry for entry in tight[:max_rows] if entry["why"]]
+
+            ### What each limit's easing changes in the terms of the objective and the results of `of`, as many as fit
+            of_first = shown[0].get("of") or {}
+            columns = [name for name in of_first if np.size(of_first[name]["sensitivity"]) == 1] if ranges else []
+            for fit in range(len(columns), 0, -1):
+                rows = [("Easing each by a step changes:", *columns[:fit])]
+                rows += [(f"  {e['constraint']}", *[f"{float(e['of'][c]['sensitivity']):+.3g}" for c in columns[:fit]]) for e in shown if e["of"]]
+                table = _format_table(rows, "<" + ">" * fit)
+                if max(map(len, table)) < 100 or fit == 1:
+                    lines += ["", *table]
+                    if fit < len(columns):
+                        lines.append(f"  ({len(columns) - fit} more results: see the report's \"of\")")
+                    break
+
+            ### Where each range ends, and how fast the sensitivity itself changes
+            ends = []
+            for entry in shown if ranges else []:
+                if entry["holds_eased"] is None:
+                    if entry["note"] is not None:
+                        ends.append(f"{entry['constraint']}: {entry['note']}.")
+                    continue
+                parts = []
+                for way in ("eased", "tightened"):
+                    distance, step = entry[f"holds_{way}"], entry["step"]
+                    if not np.isfinite(distance):
+                        parts.append(f"{way}, no other limit starts or stops binding")
+                        continue
+                    amount = f" ({distance * step:.3g})" if np.size(step) == 1 else ""
+                    parts.append(f"{way} {count(distance)} steps{amount}, until {entry[f'until_{way}']}")
+                change = entry["sensitivity_change"] / entry["sensitivity"] if entry["sensitivity"] else np.nan
+                rate = "" if np.isnan(change) else f" Its sensitivity {'grows' if change > 0 else 'falls'} by {abs(100 * change):.2g}% per step eased."
+                but = f" But {entry['note']}." if entry["note"] else ""
+                ends.append(f"{entry['constraint']}: " + "; ".join(parts) + "." + rate + but)
+            if ends:
+                lines += ["", "How far each sensitivity holds, about:"]
+                for text in ends:
+                    lines += textwrap.wrap(text, 91, initial_indent="  ", subsequent_indent="      ")
+            reasons = [entry for entry in shown if entry["why"]]
             if reasons:
                 lines += ["", "Why they are there:", *[f"  {entry['constraint']}: {entry['why']}" for entry in reasons]]
 
@@ -7815,13 +8102,20 @@ class OptiSol:
             lines += [
                 "",
                 *textwrap.wrap(
-                    '"price": what the objective gains, in its units and in percent of it, if you ease the limit by '
-                    '"step" and optimize again: the constraint\'s `scale`, else 1% of its limit. Valid while the same '
-                    "constraints bind.",
+                    '"sensitivity": the change of the objective, in its units and in % of it, for easing the limit by '
+                    'one "step" (its `scale`, else 1% of the limit) and optimizing again, counted as a gain. '
+                    + (
+                        '"holds": about how many steps it can be tightened (-) or eased (+) before another limit '
+                        "starts or stops binding, and its sensitivity changes: a first-order estimate, exact where the "
+                        "limits move in straight lines, else a guide (off by up to a factor of 2 in our checks)."
+                        if ranges
+                        else "How far each holds, and what it changes in each term of the objective: "
+                        "`sensitivity_report(ranges=True)`."
+                    ),
                     91,
                 ),
             ]
-            if any(np.isnan(entry["price"]) for entry in tight):
+            if any(np.isnan(entry["sensitivity"]) for entry in tight):
                 lines.append('"-": no step, since the limit is zero: give the constraint a `scale`.')
 
         return _Report(
@@ -8030,13 +8324,7 @@ class OptiSol:
         # linearly dependent. A multiplier is unique iff no null vector of the transposed Jacobian of the tight rows (by
         # the held variables, with the states following) involves it. These rows are dependent exactly where they are
         # together with the states' equations, by all variables, since the states' own rows are independent; so this
-        # finds the null space of those rows, normalized. A null vector lives within one connected component of the
-        # graph of rows and columns, so each component is decided alone, by a dense SVD: its rank as in
-        # `numpy.linalg.matrix_rank()` (singular values above the largest times max(rows, columns) times eps), and a
-        # row involved where the null space's component along it exceeds that space's own error, the same tolerance
-        # divided by the smallest nonzero singular value (Wedin's bound). A component skips the SVD where its Gram
-        # matrix's sparse symmetric LU has no pivot within the LU's backward error, k eps / (1 - k eps) |||L| |U|||_1
-        # (Higham, Theorem 9.3): its rows are then farther from each other's span than the SVD's tolerance.
+        # finds the rows involved in a null vector of those rows, by `_dependent_rows()`.
         with _onp.errstate(invalid="ignore"):
             slack = _onp.fmin(g_values - lower, upper - g_values)
             tight = is_equality | _is_tight(_onp.abs(dual), slack, opti._get_constraint_limits(problem, self), f_value)
@@ -8044,45 +8332,8 @@ class OptiSol:
         tight = _onp.flatnonzero(tight)
         dependent = _onp.zeros(m, dtype=bool)
         if tight.size:
-            from scipy.sparse import csgraph
-
-            eps = _onp.finfo(float).eps
             rows_of_g = _onp.concatenate([E, tight])
-            rows = g[rows_of_g]
-            norms = _onp.sqrt(_onp.asarray(rows.multiply(rows).sum(axis=1)).ravel())
-            rows = (sparse.diags(1 / _onp.where(norms > 0, norms, 1)) @ rows).tocsr()
-            k = rows.shape[0]
-            graph = sparse.bmat([[None, rows], [rows.T, None]], format="csr")
-            _, labels = csgraph.connected_components(graph != 0, directed=False)
-            for label in _onp.unique(labels[E.size : k]):  # The components with tight rows
-                members = _onp.flatnonzero(labels[:k] == label)
-                part = rows[members]
-                part = part[:, _onp.unique(part.indices)]
-                if csgraph.structural_rank(part) == members.size:  # Else certainly dependent
-                    gram = (part @ part.T).tocsc()
-                    shift = float(abs(gram).sum(axis=0).max()) * eps
-                    try:
-                        lu = linalg.splu(gram + shift * sparse.identity(members.size, format="csc"), permc_spec="MMD_AT_PLUS_A",
-                                         diag_pivot_thresh=0, options={"SymmetricMode": True})  # fmt: skip
-                        n = members.size
-                        error = float(abs(abs(lu.L) @ abs(lu.U)).sum(axis=0).max()) * n * eps / (1 - n * eps)
-                        if _onp.all(_onp.abs(lu.U.diagonal() - shift) > error):
-                            continue
-                    except RuntimeError:
-                        pass
-                dense = part.toarray()
-                if not dense.shape[1]:  # Rows without derivatives: any multiplier does
-                    dependent[rows_of_g[members[members >= E.size]]] = True
-                    continue
-                u, singular, _ = _onp.linalg.svd(dense, full_matrices=dense.shape[0] > dense.shape[1])
-                tolerance = singular.max() * max(dense.shape) * eps
-                rank = int(_onp.sum(singular > tolerance))
-                null = u[:, rank:]
-                if not null.shape[1]:
-                    continue
-                involved = _onp.linalg.norm(null, axis=1) > (tolerance / singular[rank - 1] if rank else 0)
-                involved &= members >= E.size
-                dependent[rows_of_g[members[involved]]] = True
+            dependent[rows_of_g[_dependent_rows(g[rows_of_g], E.size)]] = True
 
         ### Merge the constraints of one line of code, as `sensitivity_report()` does
         required = {r.name for r in self._requirements}

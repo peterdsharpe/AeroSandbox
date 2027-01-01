@@ -303,7 +303,7 @@ def test_records(tmp_path):
 
     table = asb.load_records(str(tmp_path / "climb_*.npz"))
     assert table.columns.names == ["group", "name"]
-    assert list(dict.fromkeys(table.columns.get_level_values(0))) == ["run", "inputs", "stats", "outputs", "variables", "binding", "price"]
+    assert list(dict.fromkeys(table.columns.get_level_values(0))) == ["run", "inputs", "stats", "outputs", "variables", "binding", "sensitivity"]
     assert table["run", "path"].tolist() == [str(path) for path in paths]
     assert table["run", "aerosandbox"].tolist() == [asb.__version__] * 2
     for time in table["run", "time"]:
@@ -384,7 +384,7 @@ def test_records_of_failures_and_of_other_outputs(tmp_path):
     opti.initial().save(tmp_path / "b.npz", outputs={"chord": chord})  # No solve, no solver's stats
     table = asb.load_records([tmp_path / "a.npz", tmp_path / "b.npz"])
     groups = list(table.columns.get_level_values(0))  # Together, also where records have other names
-    assert groups == sorted(groups, key=["run", "stats", "outputs", "variables", "binding", "price"].index)
+    assert groups == sorted(groups, key=["run", "stats", "outputs", "variables", "binding", "sensitivity"].index)
     assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "status", "iterations"]].isna().all()
     assert table["stats", "iterations"].tolist()[0] == 1
     assert table["stats", "status"][0] == "iteration_limit" and table["stats", "return_status"][0] == "Maximum_Iterations_Exceeded"
@@ -439,7 +439,7 @@ def test_a_record_names_the_commit(tmp_path, monkeypatch):
 
 def test_records_keep_their_reports(tmp_path):
     """
-    A record has each limit's price and whether it binds, and the objective's terms; with `reports=True`, the reports,
+    A record has each limit's sensitivity and whether it binds, and the objective's terms; with `reports=True`, the reports,
     which `load_records()` gives back as they printed, without the model. Two runs show which limits changed.
     """
     sols = []
@@ -457,20 +457,20 @@ def test_records_keep_their_reports(tmp_path):
         record = json.loads(str(file["record"]))
     sheet = next(limit for limit in record["limits"] if limit["name"] == "widest sheet")
     assert (sheet["source"], sheet["why"], sheet["kind"], sheet["binding"]) == ("stock", "sold up to it", "constraint", True)
-    assert sheet["price"] == pytest.approx((4 / 1.5**2 - 1) * 0.1, rel=1e-6) and sheet["step"] == pytest.approx(0.1)
+    assert sheet["sensitivity"] == pytest.approx((4 / 1.5**2 - 1) * 0.1, rel=1e-6) and sheet["step"] == pytest.approx(0.1)
     assert record["terms"] == pytest.approx({"width": 1.5, "height": 8 / 3})
 
     table = asb.load_records(str(tmp_path / "*.npz"))
-    assert list(dict.fromkeys(table.columns.get_level_values(0)))[-4:] == ["objective", "binding", "price", "reports"]
+    assert list(dict.fromkeys(table.columns.get_level_values(0)))[-4:] == ["objective", "binding", "sensitivity", "reports"]
     binding = table["binding"]
     assert list(binding.loc[:, binding.nunique() > 1].columns) == ["widest sheet"]  # The area binds in both
     assert binding["widest sheet"].tolist() == [True, False]
-    assert table["price", "widest sheet"].tolist() == pytest.approx([sheet["price"], 0], abs=1e-6)
+    assert table["sensitivity", "widest sheet"].tolist() == pytest.approx([sheet["sensitivity"], 0], abs=1e-6)
     assert table.loc[1, ("objective", "width")] == pytest.approx(2)
 
     reports, (live, w) = table.loc[0, "reports"], sols[0]
     assert str(reports["requirements"]) == str(live.requirements())
-    assert str(reports["sensitivity"]) == str(live.sensitivity_report())
+    assert str(reports["sensitivity"]) == str(live.sensitivity_report(ranges=True))
     assert str(reports["validity"]) == str(live.validity_report())
     assert str(reports["explain"]["width"]) == str(live.explain(w))
     assert reports["sensitivity"]["constraints"][0]["constraint"] == "widest sheet"

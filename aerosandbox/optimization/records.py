@@ -27,7 +27,7 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     * "outputs": the `outputs` of `sol.save()`, by their names;
     * "variables": the variables, by their labels, such as `"span (design.py:12)"`, as in checkpoints;
     * "objective": the value of each term of the objective, by its name, if `minimize()` was given them;
-    * "binding" and "price": for each constraint, by its name (or its code, as in `sol.sensitivity_report()`), whether
+    * "binding" and "sensitivity": for each constraint, by its name (or its code, as in `sol.sensitivity_report()`), whether
       it binds, and what easing it by a step gains the objective (see there). So which limits changed from binding
       to not between two runs is `table["binding"].loc[:, table["binding"].nunique() > 1]`. A record has more of
       each limit, such as its `why`, under `"limits"` in its JSON;
@@ -94,11 +94,11 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
                     **{("variables", str(label)): _cell(saved[str(label)]) for label in saved["variables"]},
                     **{("objective", name): value for name, value in record.get("terms", {}).items()},
                     **{("binding", limit["name"]): limit["binding"] for limit in limits},
-                    **{("price", limit["name"]): limit["price"] for limit in limits},
+                    **{("sensitivity", limit["name"]): limit["sensitivity"] for limit in limits},
                     **{("reports", kind): report for kind, report in _reports(record.get("reports", {})).items()},
                 }
             )
-    groups = ["run", "inputs", "stats", "outputs", "variables", "objective", "binding", "price", "reports"]
+    groups = ["run", "inputs", "stats", "outputs", "variables", "objective", "binding", "sensitivity", "reports"]
     columns = sorted(dict.fromkeys(column for row in rows for column in row), key=lambda column: groups.index(column[0]))
     table = pd.DataFrame({column: _column([row.get(column) for row in rows]) for column in columns})
     if columns:

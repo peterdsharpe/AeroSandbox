@@ -18,7 +18,7 @@ _COLUMNS = (
     "multiplier",
     "reason",
     "location",
-    "price",
+    "sensitivity",
     "step",
     "source",
     "why",
@@ -119,12 +119,12 @@ class RequirementsReport:
       positive where they bind (also with both bounds); for `equal`, it is
       -d(objective) / d(equal). None for a requirement without variables.
     * "location": where it was declared.
-    * "price": what easing the limit by "step" gains the objective, in its units, at the solution, summed over the
+    * "sensitivity": what easing the limit by "step" gains the objective, in its units, at the solution, summed over the
       points where it is enforced (NaN where there is no step): see `OptiSol.sensitivity_report()`.
     * "step": the constraint's `scale`, else 1% of its limit, in the units of the quantity (an array where it differs).
     * "source" and "why": those of `require()` or `subject_to()`, or None.
 
-    "price", "step", "source" and "why" are experimental, as `require()` is.
+    "sensitivity", "step", "source" and "why" are experimental, as `require()` is.
 
     Its rows are dictionaries (`report.rows`, or `for row in report`), `report["margin"]` is a column, `print(report)`
     is a table, and `report.to_pandas()` is a pandas DataFrame (pandas is needed only for that).
@@ -133,7 +133,7 @@ class RequirementsReport:
     def __init__(self, rows: list[dict[str, Any]], tolerance: float, objective: float = _onp.nan):
         self.rows = rows
         self.tolerance = tolerance
-        self.objective = objective  # Its size, for prices in percent of it
+        self.objective = objective  # Its size, for sensitivities in percent of it
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -173,27 +173,27 @@ class RequirementsReport:
                 return "" if row["worst_index"] is None else f"at {row['worst_index']}"
             return "at " + ", ".join(f"{k}={v:.4g}" for k, v in row["worst_point"].items())
 
-        def price(row: dict) -> str:
-            value = row.get("price", _onp.nan)
+        def sensitivity(row: dict) -> str:
+            value = row.get("sensitivity", _onp.nan)
             if _onp.isnan(value):
                 return "-"
             return f"{value:.3g}" + (f" ({100 * value / self.objective:.2g}%)" if self.objective > 0 else "")
 
         if requirements:
-            rows = [("", "", "margin", "worst point", "multiplier", "price", "source", "")]
+            rows = [("", "", "margin", "worst point", "multiplier", "sensitivity", "source", "")]
             for row in requirements:
                 status = "met" if row["met"] else "MISSED"
                 rows.append(
-                    (f"  {row['name']}", status, _text(row["margin"]), worst(row), _text(row["multiplier"]), price(row),
+                    (f"  {row['name']}", status, _text(row["margin"]), worst(row), _text(row["multiplier"]), sensitivity(row),
                      row.get("source") or "", row["location"])
                 )  # fmt: skip
             lines += _format_table(rows, "<<><>><<")
             lines += [f"  {row['name']}: {row['reason']}" for row in requirements if row["reason"]]
         if binding:
-            rows = [("Binding constraints and bounds hit:", "margin", "multiplier", "price", "source", "")]
+            rows = [("Binding constraints and bounds hit:", "margin", "multiplier", "sensitivity", "source", "")]
             for row in binding:
                 name = row["name"] if row["met"] else f"{row['name']} (MISSED)"
-                rows.append((f"  {name}", _text(row["margin"]), _text(row["multiplier"]), price(row),
+                rows.append((f"  {name}", _text(row["margin"]), _text(row["multiplier"]), sensitivity(row),
                              row.get("source") or "", row["location"]))  # fmt: skip
             lines += ["", *_format_table(rows, "<>>><<")]
         reasons = [row for row in self.rows if row.get("why")]
@@ -203,6 +203,6 @@ class RequirementsReport:
             "",
             '"margin": how far the worst point is inside the limit, in its units; below 0: missed.',
             '"multiplier": what tightening the limit by one of its units costs the objective.',
-            '"price": what easing the limit by a step gains the objective: its `scale`, else 1% of the limit.',
+            '"sensitivity": what easing the limit by a step gains the objective: its `scale`, else 1% of the limit.',
         ]
         return "\n".join(lines)

@@ -71,7 +71,7 @@ The optimum is flat: aspect ratios from 7 to 9 differ by about 1% in sink rate. 
 
 ## The script
 
-Copy it from here, or download [`hand_launched_glider.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/hand_launched_glider.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
+Copy it from here, or download [`hand_launched_glider.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/hand_launched_glider.py). It needs AeroSandbox 5.0 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -96,6 +96,8 @@ print(printed)
 **The mass** comes from how such a glider is built: a foam core, glass skins, and a carbon spar that must survive the pull-up after the throw. The spar has to carry the glider's own weight, so its mass is a fraction of the total mass, and the total can be written down directly.
 
 **The check** tries `{python} len(ex.aspect_ratios)` aspect ratios with many angles of attack each, without any optimizer, and finds the same optimum. It tests the optimization, not the drag model, which both share.
+
+**What limits it.** The objective is the sink rate in its three parts, named, and the span limit says why it is there (`why=`, `source="rule"`). So `sol.sensitivity_report(ranges=True)` gives each part's share, what one step more span would save, in m/s, how far that holds, and what it changes in each part of the sink rate.
 
 ## Use it for your own glider
 

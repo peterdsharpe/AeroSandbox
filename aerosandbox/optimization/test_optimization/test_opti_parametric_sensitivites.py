@@ -375,9 +375,9 @@ def _sheet(maximize: bool = False):
     return opti, width_max, w, h
 
 
-def test_sensitivity_report_prices_each_limit_by_a_step():
+def test_sensitivity_report_gives_each_limit_a_sensitivity_per_step():
     """
-    A limit's price is what easing it by a step gains the objective, in its units: the step is its `scale`, else 1% of
+    A limit's sensitivity is what easing it by a step gains the objective, in its units: the step is its `scale`, else 1% of
     it, for a bound of zero 1% of the variable's scale, else none. The report ranks by it, says why each limit is
     there, and gives the objective's terms.
     """
@@ -388,17 +388,17 @@ def test_sensitivity_report_prices_each_limit_by_a_step():
     report = sol.sensitivity_report()
     limits = {e["constraint"]: e for e in report["constraints"]}
     # d(objective) / d(width_max) = 1 - 4 / 1.5 ** 2, over a step of 0.1
-    assert limits["width"]["price"] == pytest.approx(abs(sol.sensitivity(width_max)) * 0.1, rel=1e-6)
-    assert limits["width"]["price"] == pytest.approx((4 / 1.5**2 - 1) * 0.1, rel=1e-6)
-    assert limits["width"]["price_percent"] == pytest.approx(100 * limits["width"]["price"] / objective, rel=1e-6)
+    assert limits["width"]["sensitivity"] == pytest.approx(abs(sol.sensitivity(width_max)) * 0.1, rel=1e-6)
+    assert limits["width"]["sensitivity"] == pytest.approx((4 / 1.5**2 - 1) * 0.1, rel=1e-6)
+    assert limits["width"]["sensitivity_percent"] == pytest.approx(100 * limits["width"]["sensitivity"] / objective, rel=1e-6)
     assert limits["width"]["step"] == pytest.approx(0.1)
-    assert limits["area"]["price"] == pytest.approx(0.04 / 1.5, rel=1e-6)  # 1% of 4, at d(objective) / d(area) = 1 / w
-    assert limits["area"]["price_percent"] == pytest.approx(limits["area"]["normalized"], rel=1e-6)  # As "% per %"
-    assert limits["ballast (lower bound)"]["price"] == pytest.approx(0.02, rel=1e-6)  # 1% of its scale of 2
+    assert limits["area"]["sensitivity"] == pytest.approx(0.04 / 1.5, rel=1e-6)  # 1% of 4, at d(objective) / d(area) = 1 / w
+    assert limits["area"]["sensitivity_percent"] == pytest.approx(limits["area"]["normalized"], rel=1e-6)  # As "% per %"
+    assert limits["ballast (lower bound)"]["sensitivity"] == pytest.approx(0.02, rel=1e-6)  # 1% of its scale of 2
     assert limits["ballast (lower bound)"]["step"] == pytest.approx(0.02)
-    assert np.isnan(limits["floor"]["price"]) and limits["floor"]["tight"]
+    assert np.isnan(limits["floor"]["sensitivity"]) and limits["floor"]["tight"]
     assert [e["constraint"] for e in report["constraints"][:3]] == ["width", "area", "ballast (lower bound)"]
-    assert report["constraints"][-1]["constraint"] == "floor"  # No price: last
+    assert report["constraints"][-1]["constraint"] == "floor"  # No sensitivity: last
     assert (limits["width"]["source"], limits["width"]["why"]) == ("stock", "the widest sheet sold")
     assert (limits["area"]["source"], limits["area"]["why"], limits["area"]["kind"]) == ("physics", None, "constraint")
     assert report["terms"] == pytest.approx({"width": 1.5, "height": 8 / 3, "ballast": 0, "floor": 1}, abs=1e-6)
@@ -409,7 +409,7 @@ def test_sensitivity_report_prices_each_limit_by_a_step():
 
     # Solved again with the width eased by half a step, the objective gains about that much
     eased = opti.solve({width_max: 1.55}, verbose=False, tolerance=1e-12)
-    assert sol.objective - eased.objective == pytest.approx(limits["width"]["price"] / 2, rel=0.1)
+    assert sol.objective - eased.objective == pytest.approx(limits["width"]["sensitivity"] / 2, rel=0.1)
 
     with pytest.raises(ValueError, match="`source` is one of"):
         opti.subject_to(w >= 0, source="guess")
@@ -419,6 +419,82 @@ def test_sensitivity_report_prices_each_limit_by_a_step():
         opti.minimize({})
     with pytest.raises(ValueError, match="'span' has the shape"):
         opti.minimize({"span": np.ones(2) * w})
+
+
+@pytest.mark.parametrize("maximize", [False, True])
+def test_how_far_each_sensitivity_holds_and_what_it_changes_in_each_term(maximize):
+    """
+    Easing the width by steps of 0.1, its multiplier 4 / w**2 - 1 falls by 0.8 / w**3 per step, so to first order it
+    stops binding after 3.28 steps; tightened, the width reaches its own lower bound of 0.1 after 14. Each term of the
+    objective, and each result of `of`, changes along it, and the terms together by the sensitivity.
+    """
+    opti, width_max, w, h = _sheet(maximize)
+    sol = opti.solve(verbose=False, tolerance=1e-12)
+    report = sol.sensitivity_report(of={"area": w * h, "h": h}, ranges=True)
+    limits = {e["constraint"]: e for e in report["constraints"]}
+    width = limits["width"]
+    multiplier, rate = 4 / 1.5**2 - 1, -0.8 / 1.5**3
+    assert width["holds_eased"] == pytest.approx(-multiplier / rate, rel=1e-5)
+    assert width["until_eased"] == "it stops binding"
+    assert width["holds_tightened"] == pytest.approx(14, rel=1e-5)
+    assert width["until_tightened"] == "`w (lower bound)` binds"
+    t = -multiplier / rate
+    assert width["sensitivity_change"] == pytest.approx(0.1 * rate, rel=1e-5)  # d(multiplier) / d(step), times 0.1
+    assert width["note"] is None
+    changes = {name: change["sensitivity"] for name, change in width["of"].items()}
+    sign = -1 if maximize else 1  # The terms as written
+    assert changes["width"] == pytest.approx(sign * 0.1, rel=1e-6)
+    assert changes["height"] == pytest.approx(-sign * 0.4 / 1.5**2, rel=1e-6)  # h = 4 / w
+    assert changes["width"] + changes["height"] == pytest.approx(-sign * width["sensitivity"], rel=1e-6)
+    assert changes["h"] == pytest.approx(-0.4 / 1.5**2, rel=1e-6)  # A result of `of`, as it is
+    assert changes["area"] == pytest.approx(0, abs=1e-8) and changes["ballast"] == pytest.approx(0, abs=1e-8)
+    assert limits["ballast (lower bound)"]["holds_eased"] == np.inf and limits["floor"]["holds_eased"] is None
+    # The gain, solved again half way: within 5% of the sensitivity and its change (3.3%)
+    half = opti.solve({width_max: 1.5 + 0.1 * t / 2}, verbose=False, tolerance=1e-12)
+    assert abs(sol.objective - half.objective) == pytest.approx(0.1 * multiplier * t / 2 + 0.1 * rate * (t / 2) ** 2 / 2, rel=0.05)
+    text = str(report)
+    flat = " ".join(text.split())  # As wrapped
+    assert "-14 to +3.3" in flat and "until `w (lower bound)` binds" in flat and "falls by 30% per step" in flat
+    assert "Easing each by a step changes:" in text
+    assert all(len(line) < 100 for line in text.splitlines() if ".py:" not in line)  # But for where each is
+
+
+def test_no_range_where_the_first_order_is_not_to_be_trusted():
+    """A limit that repeats another, one at its limit with no multiplier, and three at a corner of two variables."""
+
+    def tight(opti):
+        return {e["constraint"]: e for e in opti.solve(verbose=False).sensitivity_report(ranges=True)["constraints"] if e["tight"]}
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0)
+    opti.minimize((x - 2) ** 2)
+    opti.subject_to(x <= 1, name="a")
+    opti.subject_to(x <= 1, name="b")
+    limits = tight(opti)
+    assert "it repeats `b`" in limits["a"]["note"] and "it repeats `a`" in limits["b"]["note"]
+    assert limits["a"]["holds_eased"] is None
+
+    opti = asb.Opti()
+    x, y = opti.variable(init_guess=0.0), opti.variable(init_guess=0.0)
+    opti.minimize((x - 1) ** 2 + y**2)
+    opti.subject_to(x <= 1, name="touched")
+    opti.subject_to(y >= 0.5, name="floor")
+    limits = tight(opti)
+    assert limits["floor"]["holds_eased"] == pytest.approx(100, rel=1e-4) and limits["floor"]["note"] is None
+    if "touched" in limits:  # As the solver leaves its multiplier and its distance: both within its tolerance
+        assert "no multiplier" in limits["touched"]["note"] and limits["touched"]["holds_eased"] is None
+
+    opti = asb.Opti()
+    x, y, z = (opti.variable(init_guess=0.0) for _ in range(3))
+    opti.minimize(-x - y + (z - 3) ** 2)
+    opti.subject_to(x <= 1, name="x cap")
+    opti.subject_to(y <= 1, name="y cap")
+    opti.subject_to(x + y <= 2, name="sum cap")
+    opti.subject_to(z <= 2, name="z cap")
+    limits = tight(opti)
+    assert all("not unique" in limits[name]["note"] for name in ["x cap", "y cap", "sum cap"])
+    assert limits["z cap"]["holds_eased"] == pytest.approx(50, rel=1e-4) and limits["z cap"]["note"] is None
+    assert "?" in str(opti.solve(verbose=False).sensitivity_report(ranges=True))
 
 
 @pytest.mark.parametrize("maximize", [False, True])
@@ -549,7 +625,7 @@ def test_sensitivity_of_any_result_with_an_equality():
 
 
 def test_sensitivity_of_any_result_with_repeated_tight_constraints():
-    """Their duals split the price in no unique way, but the design, and so its derivative, is unique."""
+    """Their duals split the multiplier in no unique way, but the design, and so its derivative, is unique."""
     opti = asb.Opti()
     x = opti.variable(init_guess=5)
     p = opti.parameter(2)

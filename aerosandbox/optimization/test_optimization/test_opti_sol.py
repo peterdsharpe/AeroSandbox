@@ -530,7 +530,7 @@ def test_requirements_with_any_bounds_and_points():
 
 
 def test_requirements_say_why_and_what_each_limit_costs():
-    """Each row has its price (the multiplier times the step: the `scale`, else 1% of the limit), source and reason."""
+    """Each row has its sensitivity (the multiplier times the step: the `scale`, else 1% of the limit), source and reason."""
     opti = asb.Opti()
     x = opti.variable(init_guess=1.0)
     y = opti.variable(init_guess=3.0)
@@ -542,15 +542,15 @@ def test_requirements_say_why_and_what_each_limit_costs():
     report = sol.requirements()
     rows = {row["name"]: row for row in report}
     assert list(rows) == ["battery bay", "floor"]
-    assert rows["battery bay"]["price"] == pytest.approx(2 * 0.5, rel=1e-6)  # -d(objective) / d(upper) = 2 (2 - 1)
+    assert rows["battery bay"]["sensitivity"] == pytest.approx(2 * 0.5, rel=1e-6)  # -d(objective) / d(upper) = 2 (2 - 1)
     assert rows["battery bay"]["step"] == pytest.approx(0.5)
     assert (rows["battery bay"]["source"], rows["battery bay"]["why"]) == ("stock", "room for the battery")
-    assert rows["floor"]["price"] == pytest.approx(2 * 0.01, rel=1e-6)  # 1% of the floor of 1, at 2 y = 2
+    assert rows["floor"]["sensitivity"] == pytest.approx(2 * 0.01, rel=1e-6)  # 1% of the floor of 1, at 2 y = 2
     assert (rows["floor"]["source"], rows["floor"]["why"]) == ("wish", None)
     text = str(report)
     assert "battery bay: room for the battery" in text and "never mind" not in text
-    assert "1 (50%)" in text and "wish" in text  # The price, in percent of the objective of 2
-    assert {"price", "step", "source", "why"} <= set(report.to_pandas().columns)
+    assert "1 (50%)" in text and "wish" in text  # The sensitivity, in percent of the objective of 2
+    assert {"sensitivity", "step", "source", "why"} <= set(report.to_pandas().columns)
 
 
 def make_trimmed_glider(
