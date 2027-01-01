@@ -85,6 +85,47 @@ class _Results(dict):
         raise KeyError(key)
 
 
+class _Later(dict):
+    """
+    A dictionary of results that are computed where they are first read, once, by `compute()`, which gives its items: for
+    results that cost as much as the method that keeps them, such as the errors of the intervals of `simulate()`. Each way
+    of reading it fills it first, so copies, pickles, files, trees and comparisons have the same items as if they had been
+    computed at once. An error of `compute()` is raised where it is read, and again at the next read.
+    """
+
+    def __init__(self, *args, compute: Callable[[], dict] | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._compute = compute
+
+    def _fill(self) -> None:
+        if self._compute is not None:
+            items = self._compute()
+            self._compute = None
+            dict.update(self, items)
+
+    def __reduce_ex__(self, protocol):
+        self._fill()
+        return dict, (dict(self),)
+
+
+def _filled_first(name: str) -> Callable:
+    method = getattr(dict, name)
+
+    def filled(self: _Later, *args, **kwargs):
+        self._fill()
+        return method(self, *args, **kwargs)
+
+    return functools.wraps(method)(filled)
+
+
+# All of them, also those that change it, so that an item given before is not replaced when it is filled
+for _name in (
+    "__getitem__ __iter__ __len__ __contains__ __eq__ __ne__ __repr__ __reversed__ __or__ __ror__ __ior__ __setitem__ "
+    "__delitem__ keys values items get copy setdefault pop popitem update clear"
+).split():
+    setattr(_Later, _name, _filled_first(_name))
+
+
 def _map_tensors(f: Callable, x):
     """Return a copy of a data structure where `f` was applied to the arrays of PyTorch and JAX."""
     return _map_arrays(f, x, ("torch", "jax"))

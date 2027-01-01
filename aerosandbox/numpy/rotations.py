@@ -17,7 +17,7 @@ _Axis = Literal["x", "y", "z", "X", "Y", "Z"]
 def _as_matrix(rot: list[list[Vectorizable]]) -> Array:
     """The array of the entries of a matrix, with the shape of the batch of their arrays first: (..., n, n)."""
     entries = [entry for row in rot for entry in row]
-    if all(_onp.ndim(entry) == 0 for entry in entries):
+    if all(getattr(entry, "ndim", 0) == 0 for entry in entries):  # Numbers (`np.ndim()` would make arrays of them)
         return _onp.array(rot)
     # Gives the constant entries the same shape as the others
     entries = _onp.broadcast_arrays(*entries)

@@ -3,7 +3,7 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
 from aerosandbox.optimization.opti import _get_opti
 from aerosandbox import _renamed
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox.common import AeroSandboxObject, _Later
 from aerosandbox.performance.operating_point import _Axes
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Literal, ParamSpec, Sequence, TypeVar, TYPE_CHECKING
@@ -534,7 +534,9 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             at its end. Each interval starts anew, so their errors do not add up, and they show where
             more points are needed. These errors shrink at one order more than the method, e.g., as
             the cube of the step for "trapezoidal". For "hermite_simpson", the intervals are its groups
-            of three points.
+            of three points. They take about as long as the simulation, so they are computed where they
+            are first read, once, with the trajectory and controls as they were given here and the same
+            `add_forces`; a failure of that simulation of the intervals raises its error there.
 
         Examples
         --------
@@ -566,9 +568,11 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         if controls is None:
             controls = {}
         init_args = list(inspect.signature(self.__class__.__init__).parameters)[1:]
-        inputs = {k: getattr(self, k) for k in init_args if k not in self.state}
+        # A copy, which the errors of the intervals use where they are read, later: as the inputs are now
+        source = self.copy()
+        inputs = {k: getattr(source, k) for k in init_args if k not in self.state}
         angular_momenta = {  # For rigid bodies, e.g., of propellers
-            k: getattr(self, k) for k in ("hx_b", "hy_b", "hz_b") if hasattr(self, k)
+            k: getattr(source, k) for k in ("hx_b", "hy_b", "hz_b") if hasattr(source, k)
         }
 
         if np.is_symbolic([time, self.state, inputs, angular_momenta, controls]):
@@ -580,7 +584,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         time_values = np.get_value(time)
         if time.ndim != 1 or len(time) < 2 or np.any(np.diff(time_values) <= 0):
             raise ValueError("`time` must be a vector of increasing values.")
-        controls = {k: np.asarray(v) for k, v in controls.items()}
+        controls = {k: np.array(v) for k, v in controls.items()}  # Copies, as `source`
         for name, value in {
             **self.state,
             **inputs,
@@ -693,7 +697,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         # The intervals of "hermite_simpson" are its groups of three points.
         step = 2 if method.lower().replace(" ", "_") == "hermite_simpson" else 1
         starts = np.arange(0, n - 1, step)
-        states = np.stack([v * np.ones(n) for v in self.unpack_state()], axis=1)
+        states = np.stack([v * np.ones(n) for v in source.unpack_state()], axis=1)
         t0, dt = time_values[starts], time_values[starts + step] - time_values[starts]
 
         def get_interval_derivatives(s, y):
@@ -701,23 +705,30 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             rates = np.reshape(get_derivatives(t0 + s * dt, y, starts), (len(y), -1))
             return np.reshape((rates * dt).T, (-1,))
 
-        each = np.solve_ivp(
-            fun=get_interval_derivatives,
-            t_span=(0, 1),
-            t_eval=[1],
-            y0=np.reshape(states[starts], (-1,)),
-            method="LSODA",
-            rtol=1e-8,
-            atol=1e-8,
-            lband=len(self.state) - 1,  # Each interval's states depend on their own
-            uband=len(self.state) - 1,
-        )
-        if not each.success:
-            raise RuntimeError(
-                f"The simulation of the intervals failed: {each.message}"
+        names = list(self.state)
+
+        def get_interval_errors() -> dict:
+            each = np.solve_ivp(
+                fun=get_interval_derivatives,
+                t_span=(0, 1),
+                t_eval=[1],
+                y0=np.reshape(states[starts], (-1,)),
+                method="LSODA",
+                rtol=1e-8,
+                atol=1e-8,
+                lband=len(names) - 1,  # Each interval's states depend on their own
+                uband=len(names) - 1,
             )
-        errors = np.reshape(each.y[:, -1], (len(starts), -1)) - states[starts + step]
-        simulated.interval_errors = dict(zip(self.state, errors.T))
+            if not each.success:
+                raise RuntimeError(
+                    f"The simulation of the intervals failed: {each.message}"
+                )
+            errors = np.reshape(each.y[:, -1], (len(starts), -1)) - states[starts + step]
+            return dict(zip(names, errors.T))
+
+        # Computed where it is first read, since it takes about as long as the simulation (not by `__setattr__()`, which
+        # would read it to store it)
+        vars(simulated)["interval_errors"] = _Later(compute=get_interval_errors)
         return simulated
 
     @abstractmethod
