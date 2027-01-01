@@ -169,7 +169,7 @@ def interpolate_cubic(
     Parameters
     ----------
     x : ArrayLike
-        The coordinates at which to evaluate the spline, 1D.
+        The coordinates at which to evaluate the spline: a number, or an array of any shape.
     xp : ArrayLike
         The coordinates of the points, 1D and increasing.
     fp : ArrayLike
@@ -181,8 +181,9 @@ def interpolate_cubic(
     Returns
     -------
     ArrayLike
-        The interpolated values, one row for each ``x``.
+        The interpolated values, one row for each ``x``: of shape ``x.shape + fp.shape[1:]``.
     """
+    x, xp, fp = _onp.asarray(x), _onp.asarray(xp), _onp.asarray(fp)  # Also of lists and pandas
     h = _onp.diff(xp)
     slopes = _onp.diff(fp, axis=0) / h[:, None]
 
@@ -219,8 +220,8 @@ def interpolate_cubic(
     third = (d[:-1] + d[1:] - 2 * slopes) / h[:, None] ** 2
 
     def piece(i):
-        t = (x - xp[i])[:, None]
-        return fp[i] + t * (d[i] + t * (curvature[i] + t * third[i]))
+        t = (x - xp[i])[..., None]
+        return t * (t * (t * third[i] + curvature[i]) + d[i]) + fp[i]  # `t` first: NumPy's arrays don't add tensors
 
     if not is_symbolic([xp, x]):
         i = _onp.searchsorted(get_value(xp), get_value(x), side="right") - 1
@@ -230,7 +231,7 @@ def interpolate_cubic(
     # not taken are cubics of finite numbers, so they give no NaN or overflow. The first and last ones extrapolate.
     result = piece(0)
     for i in range(1, len(h)):
-        result = _onp.where((x >= xp[i])[:, None], piece(i), result)
+        result = _onp.where((x >= xp[i])[..., None], piece(i), result)
     return result
 
 

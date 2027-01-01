@@ -3,7 +3,7 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
 from aerosandbox.optimization.opti import _get_opti
 from aerosandbox import _renamed
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox.common import AeroSandboxObject, _vector_components
 from aerosandbox.performance.operating_point import _Axes
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Literal, ParamSpec, Sequence, TypeVar, TYPE_CHECKING
@@ -41,28 +41,6 @@ def _one_at_rest(speed_squared: Vectorizable) -> Vectorizable:
     """
     is_at_rest = np.where(speed_squared < 1e-28, 1.0, 0.0)
     return _unsolved.mark(is_at_rest, [speed_squared], "the guard at rest of the dynamics", is_known=True)
-
-
-def _components(
-    vector: PointLike, name: str, components: str
-) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-    """
-    Return the x-, y- and z-components of a vector of shape `(..., 3)`, such as `aero["F_w"]`, or of a list of three
-    numbers. A list of arrays raises: it would be three points if it were an array, so its components go by name.
-    """
-    if hasattr(vector, "to_numpy"):  # A table or column of pandas
-        vector = vector.to_numpy()
-    if isinstance(vector, Sequence):
-        if len(vector) != 3 or any(np.ndim(x) != 0 for x in vector):
-            raise TypeError(
-                f"`{name}` is a vector of shape `(..., 3)`, or a list of three numbers. Give arrays of components "
-                f"by name, as {components}."
-            )
-        x, y, z = vector
-        return x, y, z
-    if np.shape(vector)[-1:] != (3,):
-        raise ValueError(f"`{name}` is a vector of shape `(..., 3)`, not of shape {np.shape(vector)}.")
-    return vector[..., 0], vector[..., 1], vector[..., 2]
 
 
 def _numbers_by_position(vector: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
@@ -626,9 +604,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         n = len(time)
         window = np.arange(n - 1)[:, None] + np.arange(-1, 3)
         probes = 1.0 * (np.arange(n)[:, None] % 4 == np.arange(4))
-        integrals = np.integrate_discrete_intervals(
-            probes, time_values[:, None], method=method
-        )
+        integrals = np.integrate_discrete_intervals(probes.T, time_values, method=method).T
         used = integrals[np.arange(n - 1)[:, None], window % 4] != 0
         padded = np.concatenate(
             [time_values[:1] - 1, time_values, time_values[-1:] + 1]

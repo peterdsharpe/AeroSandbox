@@ -458,7 +458,7 @@ def test_broadband_sums():
     and the overall levels are those of the broadband noise alone."""
     two, four = hovering_rotor(2), hovering_rotor(4)
     aero = two.run()
-    observers = [[0, 0, -2.0], [1.5, 0.3, -1.0]]
+    observers = onp.array([[0, 0, -2.0], [1.5, 0.3, -1.0]])
     options: dict[str, Any] = dict(
         observer_positions=observers, analysis_results=aero, azimuth_resolution=16
     )
@@ -536,7 +536,7 @@ def test_broadband_on_the_axis_against_one_section():
     aero = analysis.run()
     height = 2.0  # Below the rotor, which blows downwards
     noise = asb.RotorNoise(
-        analysis, observer_positions=[[0, 0, -height]], analysis_results=aero
+        analysis, observer_positions=onp.array([[0, 0, -height]]), analysis_results=aero
     ).run()
     atmosphere = asb.Atmosphere()
     r, chord, twist = aero["r"], aero["chord"], np.radians(aero["twist_deg"])
@@ -602,7 +602,7 @@ def test_broadband_azimuths_near_the_chord_lines(monkeypatch):
     analysis = hovering_rotor()
     aero = analysis.run()
     elevation = np.radians(9.0)
-    observer = [[1.9 * np.cos(elevation), 0.0, 1.9 * np.sin(elevation)]]
+    observer = onp.array([[1.9 * np.cos(elevation), 0.0, 1.9 * np.sin(elevation)]])
 
     def noise(**kwargs):
         return asb.RotorNoise(analysis, observer, analysis_results=aero, **kwargs).run()
@@ -761,7 +761,7 @@ def test_broadband_smooth_across_zero_angle():
         }
         noise = asb.RotorNoise(
             analysis,
-            observer_positions=[[-0.5, 0.3, 1.5]],
+            observer_positions=onp.array([[-0.5, 0.3, 1.5]]),
             analysis_results=results,
             azimuth_resolution=8,
         ).run()
@@ -815,7 +815,7 @@ def test_in_an_optimization():
     The quietest chord for a thrust: the levels in `Opti` are those of numbers at the optimum, and with numbers, other chords
     (at the rpm for the same thrust) are louder.
     """
-    observers = [[0.3, 0, 2]]
+    observers = onp.array([[0.3, 0, 2]])
     opti = asb.Opti()
     chord = opti.variable(init_guess=0.025, lower=0.01, upper=0.05)
     rpm = opti.variable(init_guess=6000, lower=2000, upper=12000)

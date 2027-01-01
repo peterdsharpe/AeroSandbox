@@ -981,8 +981,12 @@ class Wing(AeroSandboxObject):
         Returns
         -------
         np.ndarray
-            The (x, y, z) coordinates of the aerodynamic center of the wing.
+            The (x, y, z) coordinates of the aerodynamic center of the wing; for an array of `chord_fraction`, one for
+            each, of shape `chord_fraction.shape + (3,)` (or `+ (n-1, 3)`).
         """
+        if np.ndim(chord_fraction) > 0:  # A batch: each center is on the line through those at the ends of the chords
+            start, end = (self.aerodynamic_center(h, per_section=per_section) for h in (0.0, 1.0))
+            return start + np.reshape(chord_fraction, np.shape(chord_fraction) + (1,) * np.ndim(start)) * (end - start)
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
         chords = stack_attribute(self.xsecs, "chord")
         twists = stack_attribute(self.xsecs, "twist_deg")
@@ -1372,6 +1376,11 @@ class Wing(AeroSandboxObject):
         from aerosandbox.geometry.parts import Frame
         from aerosandbox.geometry.polygon import Polygon
 
+        if np.ndim(span_fraction) != 0:
+            raise TypeError(
+                f"`Wing.section_at()` cuts one section: `span_fraction` must be one number, not an array of shape "
+                f"{np.shape(span_fraction)}. For several, call it for each."
+            )
         if self._curve is not None:  # The pieces of a placed smooth wing: the section of its curve
             return self._curve.section_at(span_fraction, plane)
         numbers_only(self, "`Wing.section_at()`", self._batch_shape())

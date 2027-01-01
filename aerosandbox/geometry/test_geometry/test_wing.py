@@ -1382,7 +1382,7 @@ def test_folds_beside_a_sharp_kink():
     with pytest.warns(UserWarning, match="folds over in section 1 "):
         folded.mesh_body()
     with pytest.warns(UserWarning, match="sign of its signed distances is undefined"):
-        folded.signed_distance([[0.5, 1, 0]])
+        folded.signed_distance(np.array([[0.5, 1, 0]]))
 
     ### A section to a pointed tip is checked, too, though its plane there has no normal (and a cone does not fold)
     from aerosandbox.geometry._common import stack_attribute
