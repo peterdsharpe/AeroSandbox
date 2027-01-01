@@ -5,8 +5,8 @@ fit the design's own model) and `asb.review()` (what a colleague would point at)
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
 # The checks of `mfg.check()` (its `CHECKS`)
 _MfgCheck = Literal["valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut",
@@ -35,11 +35,13 @@ class Finding:
         By how much, in `unit`.
     unit : str
         "mm", "mm^2" or "mm^3", or for `asb.review()` also "deg", or "" for a number without a unit.
-    place : str
-        Where, for `asb.review()`: a place along a wing, such as "633 mm from the root (section 4)", or a state of
-        flight, such as "14 m/s, 0.8 kg"; "" where there is none.
     size : float
         The amount relative to the part's own size, by which `asb.review()` ranks what is not surely wrong; 0 if none.
+    data : dict[str, Any]
+        What a program needs to act on it without reading `what`, in SI units, for `asb.review()`: where (the index of
+        the wing, "wing", and of its cross-sections, "xsec" or "xsecs", in `airplane.wings`; the index of the state,
+        "state", in the batch of states), and the numbers it compares, such as "chords" [m] (see `asb.review()`). Empty
+        for `mfg.check()`.
     """
 
     part: str
@@ -47,8 +49,8 @@ class Finding:
     what: str
     amount: float
     unit: Literal["mm", "mm^2", "mm^3", "deg", ""]
-    place: str = ""
     size: float = 0.0
+    data: dict[str, Any] = field(default_factory=dict)
 
     def __str__(self) -> str:
         return f"{self.part}: {self.what} ({self.check})"

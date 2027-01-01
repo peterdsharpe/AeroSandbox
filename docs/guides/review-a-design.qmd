@@ -46,7 +46,7 @@ print(review)
 
 ```{python}
 #| include: false
-_first = review.findings[0]
+_first = review["findings"][0]
 ```
 
 Read it from the top:
@@ -56,13 +56,16 @@ Read it from the top:
 - **Modes** by the first analysis, as in straight, level flight: in a climb or a turn, the spiral can differ, even in sign. Where the state is not trimmed (`Cm` of the first analysis beyond the spread between the analyses), a line says so first, since such a state doesn't last. A mode that doesn't oscillate gets its time constants.
 - **Sizes** in mm at each cross-section that is not on a straight line between its neighbors: the chord, where the airfoil is thickest and how thick, the thinnest place between 5% and 95% of the chord, the nose radius, the trailing edge and the twist. The thinnest place is where a spar, a foam core or a printed wall runs out of room. A chord that falls ever faster along the span and then slower again (an S) is marked "pinched", with how much narrower it is than a straight line: an optimizer can pinch a chord to game a model, but blended wing bodies and strakes have it by design, so it is a mark and not a line of "Worth a look". A chord that falls fast and then slower all along, as a straight inboard trailing edge makes it, is not marked.
 
-The same is data. `review.findings` lists each `Finding` with its `part`, `check`, `what`, `amount` and `unit`, the surely wrong first, and each of `review.sections` has its numbers by name in `data`:
+The same is data: the review is a dictionary, in SI units, whose values of the states have the shape of their batch, here (2, 3), two loadings by three speeds. `review["findings"]` lists each `Finding`, the surely wrong first, with its `part`, `check`, `what`, `amount` and `unit`, and in `data` where it is, by index into the airplane and the batch, and the numbers it compares:
 
 ```{python}
-second = next(s for s in review.sections if s.title.startswith("Second opinion"))
-print([f.check for f in review.findings])
-print(second.data["static margin"]["VortexLatticeMethod"])  # One value for each state
+print(review["findings"][0].data)
+print(review["analyses"]["VortexLatticeMethod"]["static_margin"])  # One value for each state
+print(review["modes"]["spiral"]["eigenvalue_real"])  # As get_modes() gives them
+print(review["sizes"]["Wing"]["chord"])  # [m], one value for each cross-section
 ```
+
+The keys of the analyses are those of their own results ("CL", "CD", "Cm", "x_np", "Cnb", "Clb", and "static_margin" and "alpha_deg"); `review["spread"]` has the spread between them, `review["not_trimmed"]` the states that are not trimmed, `review["seconds"]` what each part took, and `review["text"]` the whole printout, where it is cut short. The docstring of `asb.review()` lists them all.
 
 ## After an optimization {#sec-review-optimum}
 
@@ -83,20 +86,59 @@ opti.subject_to(aero["L"] >= 1.0 * 9.81, name="lift")
 opti.minimize(aero["D"])
 sol = opti.solve(verbose=False)
 
-print(asb.review(sol(design), sol(op)).findings)  # The design
+print(asb.review(sol(design), sol(op))["findings"])  # The design
 print(sol.sensitivity_report())  # What holds the optimum: its tip chord is at its lower bound
 ```
 
 `sol.requirements()` says whether each requirement holds between the points that hold it, and `sol.validity_report()` where a model is used outside of its data; see [Before you trust an optimum](before-you-trust-an-optimum.qmd).
 
+## In a script {#sec-review-script}
+
+Without flight conditions, the review looks at the geometry alone, in a few milliseconds: few enough for a sweep, a test, or an agent's loop. A sweep that keeps only the designs without findings:
+
+```{python}
+def glider_with(tip_chord):
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec([0, 0, 0], 0.22, airfoil=wing_airfoil),
+        asb.WingXSec([0.02, 0.6, 0.04], 0.18, airfoil=wing_airfoil),
+        asb.WingXSec([0.05, 1.25, 0.15], tip_chord, airfoil=wing_airfoil),
+    ])
+    return asb.Airplane(name="Glider", wings=[wing, *glider.wings[1:]])
+
+
+tips = [0.08, 0.12, 0.16, 0.20]
+kept = [tip for tip in tips if not asb.review(glider_with(tip))["findings"]]
+print(kept)  # At 0.20 m, the chord grows outboard
+```
+
+In a test, an assert whose message is the review itself says what it found:
+
+```{python}
+review = asb.review(glider_with(0.12))
+assert not review["findings"], review
+```
+
+The sizes are a table of the cross-sections, `pandas.DataFrame(review["sizes"]["Wing"])`, and the whole review goes to JSON with its arrays as lists and its findings by their fields:
+
+```{python}
+import json
+
+import pandas as pd
+
+print(pd.DataFrame(review["sizes"]["Wing"])[["from_root", "chord", "thickest", "thinnest"]])
+text = json.dumps(review, default=lambda x: x.tolist() if hasattr(x, "tolist") else vars(x))
+```
+
+The second opinion is what costs: about 0.04 s for `AeroBuildup` alone (`analyses=(asb.AeroBuildup,)`), and 0.2 to 0.7 s with the lattice and the lifting line for the same lift, on airplanes of 3 to 15 cross-sections a wing.
+
 ## Good to know
 
 - **Other analyses:** `analyses=` takes classes, as `asb.Trim` does, or `functools.partial` of them to set their options: `analyses=(asb.AeroBuildup, functools.partial(asb.AeroBuildup, model_size="medium"))` compares two sizes of the model, and the table names them by the option in which they differ. The first is the reference, whose lift the others match, and whose modes are shown.
-- **Cost:** the geometry takes a few hundredths of a second. The second opinion runs each analysis once for all states, about each center of gravity, and each other one again for the states whose lift it doesn't match yet, at most twice. The lattice, with the lifting line's strips (4 per section, and 10 chordwise), is the most of it: on a glider of 15 cross-sections, the review takes about 2.7 s for one state, of which the lattice 1.3 s, and 9 s for six speeds, since states of different speeds have different Mach numbers and so matrices of their own. A second loading adds about 2 s. Drop the lattice with `analyses=(asb.AeroBuildup, asb.LiftingLine)`.
+- **Cost:** the geometry takes a few milliseconds, since each airfoil is measured once for the same numbers. The second opinion runs each analysis once for all states, about each center of gravity, and each other one again for the states whose lift it doesn't match yet, at most twice. The lattice, with the lifting line's strips (4 per section, and 10 chordwise), is the most of it: on a glider of 15 cross-sections, the review takes about 2.7 s for one state, of which the lattice 1.3 s, and 9 s for six speeds, since states of different speeds have different Mach numbers and so matrices of their own. A second loading adds about 2 s. Drop the lattice with `analyses=(asb.AeroBuildup, asb.LiftingLine)`.
 - **Stability** is judged only with mass properties, about each center of gravity. A line of "Worth a look" says where all analyses find the airplane unstable, in pitch, in yaw or in roll by sideslip, and in which states, the worst first; and where they differ in the sign of its static margin. Where they differ in the sign of `Cn_beta`, that is a line only where one part of the airplane adds more to it than the whole is, so that its sign comes from a balance of parts that the analyses see differently; where no part does, as for the yawing of a wing without a fin, the table says so instead, as it does for any dispute of the sign of `Cl_beta`, which an aerobatic airplane wants near zero. A positive `Cl_beta` by all analyses is a line: the airplane rolls toward the wind in a sideslip. Without mass properties, the moments are about `airplane.xyz_ref`, which is no center of gravity: the table gives the neutral point in place of the static margin, and nothing of stability is judged.
 - **Not trimmed:** the review analyzes the states as given, and the modes say where a state is not trimmed. For a trimmed state, trim first, and review `trim.op_point` with `airplane.with_control_deflections(deflections_deg=trim.deflections_deg)`, one state at a time where the deflections differ (only `AeroBuildup` takes arrays in the airplane). A `Trim` of this kind takes about 0.2 s.
 - **What it leaves to others:** whether the parts can be made, `aerosandbox.manufacturing.check()`; where the wing stalls first, and trims over the flight envelope, are not part of it yet.
-- **A part that fails** says in the printout what you miss, keeps the error in its section's `data["error"]`, and warns: with `warnings.simplefilter("error")`, it raises.
+- **A part that fails** says in the printout what you miss, keeps the error in `review["errors"]`, and warns: with `warnings.simplefilter("error")`, it raises.
 
 ## Related pages
 

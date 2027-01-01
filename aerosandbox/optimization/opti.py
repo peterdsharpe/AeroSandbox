@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field, replace
 from aerosandbox._callers import _user_stacklevel
+from aerosandbox._report import _Report
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -806,19 +807,6 @@ def _property_error(obj: Any, name: str) -> None:
     """
     if isinstance(inspect.getattr_static(type(obj), name, None), property):
         object.__getattribute__(obj, name)
-
-
-class _Report(dict):
-    """
-    A dictionary of results that is shown as readable text, both by `print()` and at an interactive prompt.
-    """
-
-    def __init__(self, text: str, **results):
-        super().__init__(**results)
-        self._text = text
-
-    def __repr__(self) -> str:
-        return self._text
 
 
 class _Explanation(_Report):

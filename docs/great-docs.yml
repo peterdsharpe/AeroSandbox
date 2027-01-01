@@ -616,7 +616,6 @@ reference:
       contents:
         - review
         - design_review.DesignReview
-        - design_review.Section
 
     - title: Save, load and exchange
       desc: >-
