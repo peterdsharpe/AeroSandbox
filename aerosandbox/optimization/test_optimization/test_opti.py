@@ -2176,6 +2176,44 @@ def test_solve_sweep_solves_a_failed_run_again_from_a_neighbor():
     assert sols[1].stats()["resolved_from"] == (0,) and sols[1](x) < -2
 
 
+def test_solve_sweep_continues_a_failed_run_from_a_neighbor(capsys):
+    """
+    With `warm_start=True`, a run that failed from the initial guess, before any run converged, is solved again from the
+    run after it, as the runs after a converged one start from it. For p = 14, the model is NaN at the initial guess.
+    """
+    opti, x, p = two_basins_sweep()
+    opti.minimize((x**2 - 4) ** 2 + p * x + np.sqrt(4 - p * x))
+    sols = opti.solve_sweep({p: np.array([14, 8])}, warm_start=True)
+    assert sols[1](x) < 0 and sols[0](x) < -2
+    assert sols[0].stats()["resolved_from"] == (1,) and list(sols.status) == ["converged", "converged"]
+    output = capsys.readouterr().out
+    assert "Run 1/2 again, from run 2" in output
+    assert "Solved 1 failed run again from a neighbor that converged: run 1 from run 2." in output
+
+
+def test_solve_sweep_gives_the_same_digits_in_another_process():
+    """
+    A sweep with warm starts through NeuralFoil's block gives the same numbers, to the last digit, in each process, also
+    with another order of sets and dictionaries of strings (`PYTHONHASHSEED`).
+    """
+    code = """
+        import aerosandbox as asb, aerosandbox.numpy as np
+        opti = asb.Opti()
+        speed = opti.variable(init_guess=10, log_transform=True)  # m/s
+        alpha = opti.variable(init_guess=3, lower=-5, upper=12)  # deg
+        weight = opti.parameter(5.0)  # N, of a wing of 0.25 m chord and 1 m span
+        aero = asb.Airfoil("sd7037").get_aero_from_neuralfoil(
+            alpha_deg=alpha, Re=speed * 0.25 / 1.5e-5, model_size="small"
+        )
+        opti.subject_to(0.5 * 1.225 * speed**2 * 0.25 * aero["CL"] == weight)
+        opti.minimize(0.5 * 1.225 * speed**3 * 0.25 * aero["CD"])  # W of drag
+        sweep = opti.solve_sweep({weight: np.linspace(3, 9, 4)}, warm_start=True, verbose=False)
+        print([(sol.iterations, repr(float(sol(speed))), repr(float(sol(alpha)))) for sol in sweep])
+    """
+    first, second = (run_python(code, PYTHONHASHSEED=seed) for seed in ("0", "1"))
+    assert "(" in first and first == second
+
+
 def test_solve_sweep_without_numpy_warnings():
     """
     IPOPT may try points where a constraint is infinite, also in a solve that succeeds. This gave the
