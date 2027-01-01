@@ -3,6 +3,8 @@
 gives, as do their derivatives.
 """
 
+import subprocess
+import sys
 from collections.abc import Callable
 
 import numpy as onp
@@ -363,3 +365,8 @@ def test_numpy_and_nested_compiles_under_torch_compile():
             finally:
                 _torch._send_setitem_here()
     torch._dynamo.reset()
+
+    # A reload of AeroSandbox's module, as by IPython's `%autoreload`, leaves `torch.compile()` as it is
+    reload = "import importlib, torch, aerosandbox.numpy._torch as t; f = torch.compile; importlib.reload(t); "
+    run = "assert torch.compile is f and f(lambda x: x + 1, backend='eager')(torch.ones(1)) == 2"
+    subprocess.run([sys.executable, "-c", reload + run], check=True)

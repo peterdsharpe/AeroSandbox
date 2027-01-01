@@ -195,7 +195,7 @@ def _send_setitem_here() -> None:
     of an array `y` of NumPy, where NumPy fills it with NaN: so that raises an error. All change private classes of PyTorch
     2.16 (`torch._dynamo`), once, and only for an `Array`; the replaced methods are the attributes `original` of the new
     ones. A version where these differ warns, once. Importing `torch._dynamo` takes seconds, which
-    `torch.compile()` does as it is called: so this runs then (`_compile()`), or as AeroSandbox loads what it knows of
+    `torch.compile()` does as it is called: so this runs then (`_prepare_arrays_first()`), or as AeroSandbox loads what it knows of
     PyTorch, if `torch._dynamo` is loaded already; so before anything is traced. Else, for a way to `torch._dynamo` other
     than `torch.compile()`, at the first operation of an `Array` that it traces (`_dynamo_marked_constant`).
     """
@@ -712,16 +712,20 @@ _method_under_compile._dynamo_marked_constant = True  # ty: ignore[missing-attri
 
 # `torch.compile()` imports `torch._dynamo` as it is called: this prepares it for `Array` then, before it traces. (So do
 # `nn.Module.compile()` and `torch.compiler.compile()`, which call it.)
-def _compile(*args, **kwargs):
-    _send_setitem_here()
-    return _compile.original(*args, **kwargs)  # ty: ignore[missing-attribute]
+def _prepare_arrays_first(compile: Callable) -> Callable:
+    @functools.wraps(compile)
+    def prepare_and_compile(*args, **kwargs):
+        _send_setitem_here()
+        return compile(*args, **kwargs)
+
+    setattr(prepare_and_compile, "_prepares_arrays_of_aerosandbox", True)
+    return prepare_and_compile
 
 
 if "torch._dynamo" in sys.modules:
     _send_setitem_here()
-if not hasattr(torch.compile, "original"):  # (Not twice, as for `importlib.reload()`)
-    _compile.original = torch.compile  # ty: ignore[missing-attribute]
-    setattr(torch, "compile", functools.wraps(torch.compile)(_compile))
+if not hasattr(torch.compile, "_prepares_arrays_of_aerosandbox"):  # (Not twice, as for `importlib.reload()`)
+    setattr(torch, "compile", _prepare_arrays_first(torch.compile))
 
 
 def _without_derivatives(x):
