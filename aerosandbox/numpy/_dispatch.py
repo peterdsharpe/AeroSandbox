@@ -308,8 +308,9 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     within `decides_by_values()`, as in `AeroBuildup`, `hold()` raises a `ValueError` instead.
 
     With `built_on_args=True`, all that is built with the choice is computed from `args` too, as the factors of
-    `get_modes()` from the coefficients that decide them: then the `Opti` checks the choice only if its objective or a
-    constraint depends on `args`, since else the choice changes nothing that it solves (such as modes only printed).
+    `get_modes()` from the coefficients that decide them. Then the solve warns of the choice only if its objective or a
+    constraint depends on `args`: else the choice changes nothing that it solves. Where such a choice would be made
+    otherwise at a solution, reading from that solution what depends on `args`, as by `sol(x)`, warns instead, once.
     """
     is_unsolved = library_of(args) == "unsolved"
     values = _module("unsolved").start_values(args) if is_unsolved else None

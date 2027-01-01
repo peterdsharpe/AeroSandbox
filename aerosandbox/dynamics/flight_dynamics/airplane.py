@@ -796,8 +796,9 @@ def get_modes(
     names are then those that the rules give at the solution, or the solve warns that they are
     other ones, for the modes (longitudinal or lateral) that the objective or a constraint uses:
     then build the problem again in a new `Opti`, with the solution as its initial guess, and solve
-    it again. Modes that the problem does not use change nothing that it solves, and are not
-    checked: to print them, compute them again from the solution, `get_modes(sol(airplane), ...)`.
+    it again. Modes that the problem does not use change nothing that it solves: for them,
+    `sol(modes)` warns instead, where the names are other ones; compute them again from the
+    solution's numbers, `get_modes(sol(airplane), ...)`.
 
     If the optimizer moves two eigenvalues of different modes until they merge into a complex
     pair, these modes no longer exist as named, and all outputs of the two pairs (of the
@@ -807,7 +808,8 @@ def get_modes(
     splits between the short period and the phugoid. So start from an initial guess whose modes
     are of the same kind as at the solution, such as a statically stable one, or build the
     problem again from a solution (the names are decided when `get_modes()` runs). The solve warns
-    if the rules give other names at the solution to modes that the problem uses.
+    if the rules give other names at the solution to modes that the problem uses (and `sol()` of
+    the others).
 
     Where two eigenvalues merge, they are not differentiable (their derivatives are infinite), however
     they are computed. For a constraint that must hold there too, such as on a spiral that an

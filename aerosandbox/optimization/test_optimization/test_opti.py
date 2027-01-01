@@ -915,25 +915,51 @@ def test_held_choices_are_checked_with_one_function_until_the_problem_changes():
     assert len(opti._evaluators) == 1
 
 
-def test_held_choices_built_on_their_arrays_warn_only_if_the_problem_uses_them():
+def test_held_choices_built_on_their_arrays_warn_at_the_solve_if_the_problem_uses_them_else_when_read():
     """
     With `built_on_args=True` (as the modes of `get_modes()`), a choice whose arrays neither the objective nor a constraint
-    uses changes nothing that the solver solves: it warned all the same, as for modes that were only printed.
+    uses changes nothing that the solver solves: the solve warned all the same, as for modes that were only printed. Now
+    reading what was built on it warns instead, once for each choice and solution; reading anything else says nothing.
     """
     from aerosandbox.numpy._dispatch import hold
 
+    read = "What you read at this solution was built on choices of the model.*whether 2x - 1 is positive"
     for uses_it in (False, True):
         opti = asb.Opti()
         x = opti.variable(init_guess=1.0)
         y = 2 * x - 1
         positive = hold(lambda y: y > 0, y, message="whether 2x - 1 is positive", built_on_args=True)
         assert positive
-        built = y if positive else -y  # |y|, as the choice holds it
-        opti.minimize((x + 1) ** 2 + (built if uses_it else 0))  # At the optimum, x = -2 or -1: y < 0
+        built = 3 * (y if positive else -y)  # 3 |y|, as the choice holds it
+        opti.minimize((x + 1) ** 2 + (built if uses_it else 0))  # At the optimum, x = -4 or -1: y < 0
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            opti.solve(verbose=False)
+            sol = opti.solve(verbose=False)
         assert any("whether 2x - 1 is positive" in str(w.message) for w in caught) == uses_it
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert sol(x) == pytest.approx(-4) and sol(y) == pytest.approx(-9)  # (What it was decided from is right)
+        opti.minimize((x + 1) ** 2)
+        sol = opti.solve(verbose=False)
+        assert sol(x) == pytest.approx(-1)
+    with pytest.warns(UserWarning, match=read) as caught:
+        assert sol(built) == pytest.approx(-9)  # Built on y > 0: 3 |y| would be 9
+    assert len(caught) == 1 and caught[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol(built), opti.value(built)  # Once for each solution
+        sol(x)
+
+    ### In a sweep, one warning for the runs whose reads meet such choices; none for a solution where it is the same
+    p = opti.parameter(1.0)
+    opti.minimize((x - p) ** 2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sweep = opti.solve_sweep({p: np.array([1.0, -1.0, 2.0, -2.0])}, verbose=False)
+        sweep(x), sweep[0](built)
+    with pytest.warns(UserWarning, match="What you read at 2 of the 4 solutions") as caught:
+        sweep(built)
+    assert len(caught) == 1
 
 
 def test_held_choices_warn_once_for_all_runs_of_a_sweep_or_a_multistart():

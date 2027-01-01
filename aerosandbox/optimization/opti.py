@@ -20,6 +20,7 @@ from typing import (
 )
 import ast
 import contextlib
+import contextvars
 import copy
 import dis
 import functools
@@ -73,6 +74,59 @@ _MAPPING_HINT = (
     "If you gave a `parameter_mapping`, its values held only for that call: give it to `opti.check()` and "
     "`opti.explain_infeasibility()`, too."
 )
+
+# Where `sweep(x)` and `optima(x)` read their solutions: the held choices that each read met, for one warning in all
+_held_reads: contextvars.ContextVar[list | None] = contextvars.ContextVar("held_reads", default=None)
+
+
+def _warn_if_held(held_unused: list, arrays: list) -> None:
+    """
+    Warn, once for each, of the choices of a solution that the problem does not use and that would be made otherwise
+    there (`Opti._changed_held()`), if `arrays`, which are read now, depend on their arrays: they were built on them.
+    """
+    pending = [entry for entry in held_unused if not entry[2]]
+    if not pending:
+        return
+    targets = set().union(*(entry[1] for entry in pending))
+    # What depends on them, not they themselves: their own values are right, such as the coefficients of `get_modes()`
+    roots = _unsolved.nodes_of(arrays)
+    found, seen = set(), set()
+    stack = [node for root in roots for node in root.inputs] + [root for root in roots if root not in targets]
+    while stack and len(found) < len(targets):
+        node = stack.pop()
+        if node not in seen:
+            seen.add(node)
+            if node in targets:
+                found.add(node)
+            stack.extend(node.inputs)
+    messages = []
+    for entry in pending:
+        if entry[1] & found:
+            entry[2] = True
+            messages.append(entry[0])
+    if not messages:
+        return
+    reads = _held_reads.get()
+    if reads is not None:
+        reads.append(messages)
+    else:
+        _warn_held_read(messages, "this solution")
+
+
+def _warn_held_read(messages: list[str], where: str) -> None:
+    """Warn that what is read at `where` was built on choices of the model that would be made otherwise there."""
+    import warnings
+
+    from aerosandbox.common import _user_stacklevel
+
+    warnings.warn(
+        f"What you read at {where} was built on choices of the model that were made at the initial guess and would be made "
+        "otherwise here, so it may be NaN or wrong: " + "; ".join(dict.fromkeys(messages)) + ". The problem does not "
+        "use them, so the optimum is right: compute what you read again from the solution's numbers, as in "
+        f"`get_modes(sol(airplane), sol(op_point), ...)`. See {_HELD_GUIDE}.",
+        stacklevel=_user_stacklevel(),
+    )
+
 
 # Said of what shows the solver's side, such as `opti.g`, which is outside the promise of 5.x
 _SOLVER_SIDE = " This shows the solver's side, and may change with the solver in any 5.x release."
@@ -1110,6 +1164,7 @@ class Opti:
         # Where the solver stopped, also if it failed: the values and the statistics. (Not an `OptiSol`: that refers to this
         # `Opti`, so both would stay in memory until Python's garbage collector runs.)
         self._newest_values, self._newest_stats = {}, None
+        self._newest_held_unused: tuple[Values, list] | None = None  # Those of `OptiSol._held_unused`, of these values
         self._is_solved = False
         self._solve_is_traced = False  # Whether JAX traces the newest solve, which so has no values yet
         # The choices that the model made from the initial guess and holds (see `_hold()`): [how to choose, from what, the
@@ -2430,7 +2485,10 @@ class Opti:
                 "JAX traces this, as in `jax.jit()`, so the solver has no values yet: use `sol(x)`, where `sol` is what "
                 "`opti.solve()` returned."
             )
-        return OptiSol(self, _values={**self.initial()._values, **self._newest_values}, _stats=self._newest_stats)
+        point = OptiSol(self, _values={**self.initial()._values, **self._newest_values}, _stats=self._newest_stats)
+        if self._newest_held_unused is not None and self._newest_held_unused[0] is self._newest_values:
+            point._held_unused = self._newest_held_unused[1]  # (Not of an iterate, as in a callback)
+        return point
 
     def stats(self) -> dict[str, Any]:
         """`sol.stats()` of the point where the solver is or was last (see `value()`), such as after a failed solve."""
@@ -3248,16 +3306,20 @@ class Opti:
         """
         point = OptiSol(self, _values=sol._values)
         point._evaluators = self._evaluators  # A function for them, which each solve needs again, until the problem changes
-        if any(item[1][5] for item in held):  # Choices built on their arrays: only those that the problem depends on
+        unused: set[tuple] = set()  # Choices built on their arrays, which the problem does not depend on: see below
+        if any(item[1][5] for item in held):
             if self._steps_of_problem is None:  # (Kept until the problem changes)
                 self._steps_of_problem = set(
                     _unsolved.in_order([self._objective, [[c.g, c.lower, c.upper] for c in self._constraints]])
                 )
             steps = self._steps_of_problem
-            held = [
-                item for item in held if not item[1][5] or any(n in steps for n in _unsolved.nodes_of(list(item[1][1])))
-            ]
+            unused = {
+                item[0]
+                for item in held
+                if item[1][5] and not any(n in steps for n in _unsolved.nodes_of(list(item[1][1])))
+            }
         changed: list[str] = []
+        read_later: list[list] = []  # Of those that are other ones here: the choice, the nodes of its arrays, whether warned
         wrong: list[str] = []
         for is_check in (False, True):
             of_kind = [item for item in held if (item[1][2] is _CHECK) is is_check]
@@ -3267,13 +3329,21 @@ class Opti:
                 values = point([args for _, (_, args, *_) in of_kind])
             except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
                 continue  # Some are of an analysis that the problem does not contain
-            for ((message, _), (decide, _, choice, same, *_)), v in zip(of_kind, values):
+            for (key, (decide, args, choice, same, *_)), v in zip(of_kind, values):
+                message = key[0]
                 if is_check:  # (Which says what NaN means)
                     wrong += [found] if (found := decide(*v)) else []
                 elif any(_onp.any(_onp.isnan(x)) for x in v):  # Traced by JAX: no values, as in `hold()`
                     continue
                 elif not (same or _are_equal)(choice, decide(*v), *v):
-                    changed.append(message)
+                    if key in unused:
+                        read_later.append([message, set(_unsolved.nodes_of(list(args))), False])
+                    else:
+                        changed.append(message)
+        # They change nothing that the solver solves, but what is built on them: `sol(x)` of that warns (`_warn_if_held()`)
+        sol._held_unused = read_later
+        if sol._values is self._newest_values:  # For `opti.value()`
+            self._newest_held_unused = (sol._values, read_later)
         return changed, list(dict.fromkeys(wrong))
 
     def _check_held_at_start(self, start: Values, why: Literal["guess", "parameters"]) -> None:
@@ -3360,8 +3430,7 @@ class Opti:
             "`Opti` the whole solution with `opti.set_initial(sol, initialize_duals=True)`, so that the unknowns that "
             "`Trim` and other analyses add start there too, and solve it: if it ends at the same optimum, the first one "
             "was right. (`set_initial()` on this `Opti` makes no choice again.) The optimum is right in any case where the "
-            "problem does not use what was chosen, such as modes that you only print: compute that again from the solution's "
-            f"numbers, as in `get_modes(sol(airplane), ...)`. See {_HELD_GUIDE}. The choices: "
+            f"problem does not use what was chosen. See {_HELD_GUIDE}. The choices: "
             + "; ".join(changed) + ".",
             stacklevel=_user_stacklevel(),
         )
@@ -5962,7 +6031,14 @@ def _get_equations(problem: Problem, constraints: list, is_optimum: bool) -> tup
 
 def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None") -> np.ndarray:
     """The value of `x` in each of an array of solutions, with NaN where there is None, of a run that failed."""
-    values = [None if sol is None else sol.value(x) for sol in sols.flat]
+    reads: list = []  # One warning of the held choices that the reads meet, for all solutions
+    token = _held_reads.set(reads)
+    try:
+        values = [None if sol is None else sol.value(x) for sol in sols.flat]
+    finally:
+        _held_reads.reset(token)
+    if reads:
+        _warn_held_read([m for messages in reads for m in messages], f"{len(reads)} of the {sols.size} solutions")
 
     if not (_is_unknown(x) or isinstance(x, (int, float, np.ndarray))):
         # Another type of object, such as an airplane
@@ -6072,6 +6148,8 @@ class OptiSol:
     """
 
     _evaluators: dict | None = None  # Where the engine keeps its functions of the arrays evaluated, if anywhere
+    # Choices that the problem does not use and that would be made otherwise here, for `_warn_if_held()`: of a solution
+    _held_unused: list | tuple = ()
 
     def __init__(
         self,
@@ -6185,6 +6263,8 @@ class OptiSol:
 
     def _evaluate(self, arrays: list) -> list:
         """Return the values of some arrays. If they depend on tensors, so do their values, unless this is only a point."""
+        if self._held_unused:
+            _warn_if_held(self._held_unused, arrays)
         if self._values_with_derivatives or (
             self._has_derivatives and _get_tensors(arrays)
         ):
@@ -6197,7 +6277,9 @@ class OptiSol:
 
     def _get_numbers(self, x: Any) -> Any:
         """Return the value of `x` without derivatives."""
-        return OptiSol(self.opti, _values=self._values)(x)
+        point = OptiSol(self.opti, _values=self._values)
+        point._held_unused = self._held_unused
+        return point(x)
 
     def _values_together(self, x: Any) -> dict[int, float | np.ndarray]:
         """

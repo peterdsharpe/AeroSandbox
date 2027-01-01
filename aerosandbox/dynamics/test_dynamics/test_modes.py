@@ -675,10 +675,11 @@ def test_modes_are_nan_where_their_pairing_is_gone():
     """
     From a statically unstable initial guess, the slow pair splits between the short period and
     the phugoid on the way to stability, so the pairs that the initial guess names are gone: NaN,
-    and not a wrong number. A problem that uses only the Dutch roll gets no warning of them: their
-    names change nothing that it solves (the solve warned, at every optimum of a design study); one
-    that uses them does. The characteristic polynomial and its derivative are right there. Two
-    complex pairs that almost coincide are factored right.
+    and not a wrong number. A problem that uses only the Dutch roll gets no warning of them at the
+    solve, since their names change nothing that it solves (it warned, at every optimum of a design
+    study), but reading them does; one that uses them is warned at the solve. The characteristic
+    polynomial and its derivative are right there. Two complex pairs that almost coincide are
+    factored right.
     """
     aero: dict = dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cmadot=-4.36, Cmq=-9.96)
     aero |= dict(CYb=-0.514, Clb=-0.074, Cnb=0.0701, Clp=-0.41, Cnp=-0.0575)
@@ -699,6 +700,12 @@ def test_modes_are_nan_where_their_pairing_is_gone():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         sol = opti.solve(verbose=False)
+    with pytest.warns(UserWarning, match=r"What you read at this solution.*short period and the phugoid") as caught:
+        sol(held)  # Their names changed: this warns, once
+    assert len(caught) == 1 and "Dutch roll" not in str(caught[0].message)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # Once for this solution; and never what does not depend on them
+        sol(held), opti.value(held["phugoid"]), sol(Cma), sol(inputs), sol(held["dutch_roll"])
     exact = asb.get_modes(**inputs, aero=aero | dict(Cma=-0.683))
     for name in ("phugoid", "short_period"):
         for key in ("damping_ratio", "natural_frequency", "eigenvalue_real"):

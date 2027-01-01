@@ -1652,8 +1652,8 @@ class KulfanAirfoil(Airfoil):
         numbers, the samples choose the crest, so that it jumps there instead, by the error of the samples: 1.4e-5 of the
         chord for crests at 6% and 77% of the chord, of an airfoil 3.4% thick. In an optimization, the crest that is the
         highest at the initial guess is held, so that the maximum is smooth, and the `Opti` warns if the samples of
-        another one are higher at the solution, where the objective or a constraint uses the maximum. (Arrays that JAX
-        traces have no values: for them, the samples choose.)
+        another one are higher at the solution, where the objective or a constraint uses the maximum; else `sol()` of the
+        maximum warns. (Arrays that JAX traces have no values: for them, the samples choose.)
 
         Parameters
         ----------
