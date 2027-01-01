@@ -3499,7 +3499,8 @@ class Opti:
             where = where or ("point" if row["worst_index"] is None else f"point {row['worst_index']}")
             amount = f"by {-row['margin']:.3g}" if _onp.isfinite(row["margin"]) else "with no value there"
             text = f"worst {f'in {label}, ' if label else ''}at {where}, {amount}"
-            return text + (f"; missed in {len(found)} of {len(runs)} {what or 'runs'}" if len(runs) > 1 else "")
+            text += f"; missed in {len(found)} of {len(runs)} {what or 'runs'}" if len(runs) > 1 else ""
+            return f"{reason}; {text}" if (reason := _reason(row["source"], row["why"])) else text
 
         names = [f"{name!r} ({worst(found)})" for name, found in missed.items()]
         one = len(names) == 1
@@ -3615,7 +3616,7 @@ class Opti:
             self._problem_so_far, self._engine, self._engine_settings, self._wholes, self._evaluators,
             self._is_solved, self._newest_values, self._newest_stats, self._checks_later, self.save_to_cache_on_solve,
         )  # fmt: skip
-        tolerance = self._tolerances(solve_options)[2]
+        tolerance = self._tolerances(dict(solve_options))[2]
         with self._keeping_initial():
             if at is not None:
                 self.set_initial(at)

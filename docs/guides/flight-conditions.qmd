@@ -32,7 +32,7 @@ A glider has a wing and a tail with an elevator. Its design variables are the sp
 import aerosandbox as asb
 import aerosandbox.numpy as np
 
-airfoil, tail_airfoil = asb.KulfanAirfoil("sd7037"), asb.KulfanAirfoil("naca0008")
+airfoil, tail_airfoil = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca0012")
 
 
 class Glider:
@@ -73,9 +73,9 @@ class Glide(asb.ImplicitAnalysis):
         op_point = asb.OperatingPoint(velocity=velocity)
         self.trim = asb.Trim(glider.airplane(self.tip_twist), op_point, glider.mass_props,
                              controls=["Elevator"], thrust=0, opti=self.opti)  # No thrust: a glide
-        # Torsion: the lift, 10% of the chord ahead of the spar, twists the wing nose up, and the airfoil's own
-        # moment nose down, more so the faster it flies. Along the half span, the tip turns by torque (b/2)^2 / 2 GJ
-        torque = op_point.dynamic_pressure() * glider.chord**2 * (0.1 * self.trim.aero["CL"] - 0.08)  # N m per m
+        # Torsion: the lift, 10% of the chord ahead of the spar, twists the wing nose up, and the airfoil's own moment
+        # (CM = -0.05) nose down, more so the faster it flies. Along the half span, the tip turns by torque (b/2)^2 / (2 GJ)
+        torque = op_point.dynamic_pressure() * glider.chord**2 * (0.1 * self.trim.aero["CL"] - 0.05)  # N m per m
         self.opti.subject_to(np.radians(self.tip_twist) == torque * (glider.span / 2) ** 2 / (2 * glider.GJ),
                              name="torsion")
         self.sink = -velocity * np.sind(self.trim.flight_path_angle_deg)  # m/s
@@ -86,10 +86,10 @@ The same class works in three places: in the design's problem, where it adds its
 
 ## In the design: one condition for each point {#sec-conditions-loop}
 
-Each point gets its own condition, in a scope of `opti.named()` whose coordinates say which point it is. The scope puts its name before those of the condition's unknowns and constraints, as `"margin[ratio=1.8]/tip twist"`, so that each constraint's `name` is given once, and a record of this run starts each unknown of a later run, also for speeds in between (see [Design studies](design-studies.qmd#sec-studies-starts)). The static margin must be 5% or more from 1 to 1.8 times the speed of the glide; `build()` holds it at the ratios `at`:
+Each point gets its own condition, in a scope of `opti.named()` whose coordinates say which point it is. The scope puts its name before those of the condition's unknowns and constraints, as `"margin[ratio=1.5]/tip twist"`, so that each constraint's `name` is given once, and a record of this run starts each unknown of a later run, also for speeds in between (see [Design studies](design-studies.qmd#sec-studies-starts)). The static margin must be 5% or more from 1 to 1.5 times the speed of the glide; `build()` holds it at the ratios `at`:
 
 ```{python}
-RATIOS = np.linspace(1.0, 1.8, 3)  # Of the speed of the glide
+RATIOS = np.linspace(1.0, 1.5, 3)  # Of the speed of the glide
 
 
 def build(at):
@@ -114,11 +114,11 @@ def build(at):
 
 ## Requirements between the points {#sec-conditions-requirements}
 
-Held at the ratios 1 and 1.8 only, the margin enters the problem at two speeds. After the solve converges, AeroSandbox checks the 3 ratios of `check_over`, each with its own twisted wing, solved with the solution's numbers. If the margin is missed there, it says so, unasked, with the worst point, by how much, and the cure:
+Held at the ratios 1 and 1.5 only, the margin enters the problem at two speeds. After the solve converges, AeroSandbox checks the 3 ratios of `check_over`, each with its own twisted wing, solved with the solution's numbers. If the margin is missed there, it says so, unasked, with the worst point, by how much, and the cure:
 
 ```{python}
 #| warning: true
-opti, glider, glide = build(at=np.array([1.0, 1.8]))
+opti, glider, glide = build(at=np.array([1.0, 1.5]))
 sol = opti.solve(verbose=False)
 ```
 
@@ -147,7 +147,7 @@ If an analysis has no solution at the design, such as a trim that needs more ele
 
 ## A design that holds its margin everywhere {#sec-conditions-cure}
 
-Solved from the saved design, whose record starts each twist and trim by its name (that of 1.4 interpolated between those of 1 and 1.8), the problem with the margin held at all three ratios gives a design that meets it everywhere, and sinks a little faster:
+Solved from the saved design, whose record starts each twist and trim by its name (that of 1.25 interpolated between those of 1 and 1.5), the problem with the margin held at all three ratios gives a design that meets it everywhere, and sinks a little faster:
 
 ```{python}
 opti.set_initial(saved)
@@ -166,7 +166,7 @@ Given numbers, the condition solves itself at once. The pages that analyze the d
 
 ```{python}
 solved = held(glider)  # The design, as numbers
-for speed in [6.0, 8.0, 10.0]:
+for speed in [6.0, 7.0, 8.5]:
     flight = Glide(solved, speed)
     print(f"{speed:4.1f} m/s: sink {flight.sink:.3f} m/s, tip twist {flight.tip_twist:+.2f} deg, "
           f"static margin {flight.static_margin:.3f}")

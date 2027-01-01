@@ -520,7 +520,7 @@ def test_requirements_of_a_sweep_are_checked_once_each_and_a_check_that_fails_si
     def speed(V):  # With numbers where x > 2.5, it gives other values than the solve at `at`: that check raises
         return x * V * (2.0 if not np.is_symbolic(x) and x > 2.5 else 1.0)
 
-    opti.require("speed", speed, upper=3, at=onp.array([1.0]), check_over=onp.linspace(1, 2, 5))
+    opti.require("speed", speed, upper=3, at=onp.array([1.0]), check_over=onp.linspace(1, 2, 5), why="flutter", source="judged")
     checks = []
     run_with_numbers = asb.OptiSol._run_with_numbers
     monkeypatch.setattr(asb.OptiSol, "_run_with_numbers", lambda *args: checks.append(1) or run_with_numbers(*args))
@@ -529,7 +529,7 @@ def test_requirements_of_a_sweep_are_checked_once_each_and_a_check_that_fails_si
     said = [str(w.message) for w in record if "check" in str(w.message)]
     assert len(said) == 2
     assert said[0].startswith("The requirements could not be checked after the solve run 3 (1 of 3 runs): ValueError")
-    assert "'speed' (worst in run 2, at V=2, by 1; missed in 1 of 3 runs)" in said[1]
+    assert "'speed' (judged: flutter; worst in run 2, at V=2, by 1; missed in 1 of 3 runs)" in said[1]  # With its reason
     assert len(checks) == 3
     for sol in sols[:2]:
         sol.requirements()
