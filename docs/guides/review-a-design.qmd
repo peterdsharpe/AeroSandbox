@@ -1,0 +1,105 @@
+---
+title: "Review a design"
+description: "What a critical colleague would say about a finished airplane, in 40 lines: its sizes in mm, what is worth a look, the same numbers by three analyses at the same lift, and its modes, over its speeds and loadings, with asb.review()."
+execute:
+  warning: false
+---
+
+An optimizer goes where the model is wrong, and a design that looks fine in a plot can hide a chord that dips between two sections, a tail whose root has shrunk to nothing, or a stability derivative whose sign depends on which analysis you ask. `asb.review()` looks at a finished design as a colleague would, and prints what it sees. It is experimental: its names, arguments and results may change in any 5.x release.
+
+## A glider over its speeds and loadings {#sec-review-glider}
+
+The review needs only an airplane. With flight conditions, it adds a second opinion, and with mass properties, the moments about the center of gravity and the modes. Both may be batches, which broadcast together as in `asb.Trim`: here three speeds, each at its angle of attack, and two loadings, six states.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+wing_airfoil = asb.KulfanAirfoil("sd7037")
+tail_airfoil = asb.KulfanAirfoil("naca0008")
+glider = asb.Airplane(
+    name="Glider",
+    wings=[
+        asb.Wing(name="Wing", symmetric=True, xsecs=[
+            asb.WingXSec([0, 0, 0], 0.22, twist_deg=2, airfoil=wing_airfoil),
+            asb.WingXSec([0.02, 0.5, 0.03], 0.20, twist_deg=1.5, airfoil=wing_airfoil),
+            asb.WingXSec([0.05, 0.9, 0.08], 0.13, twist_deg=1, airfoil=wing_airfoil),
+            asb.WingXSec([0.08, 1.25, 0.15], 0.11, airfoil=wing_airfoil),
+        ]),
+        asb.Wing(name="Tail", symmetric=True, xsecs=[
+            asb.WingXSec([0.9, 0, 0], 0.11, twist_deg=-2, airfoil=tail_airfoil),
+            asb.WingXSec([0.93, 0.25, 0], 0.07, twist_deg=-2, airfoil=tail_airfoil),
+        ]),
+        asb.Wing(name="Fin", xsecs=[
+            asb.WingXSec([0.88, 0, 0], 0.13, airfoil=tail_airfoil),
+            asb.WingXSec([0.95, 0, 0.2], 0.08, airfoil=tail_airfoil),
+        ]),
+    ],
+)
+op_point = asb.OperatingPoint(velocity=np.array([9.0, 12.0, 16.0]), alpha_deg=np.array([6.0, 3.0, 1.0]))
+mass_props = asb.MassProperties(  # As flown, and with 300 g of ballast behind the CG
+    mass=np.array([[1.0], [1.3]]), x_cg=np.array([[0.06], [0.08]]), Ixx=0.15, Iyy=0.05, Izz=0.2
+)
+review = asb.review(glider, op_point, mass_props)
+print(review)
+```
+
+```{python}
+#| include: false
+_first = review.findings[0]
+```
+
+Read it from the top:
+
+- **Sizes** in mm at each cross-section that is not on a straight line between its neighbors: the chord, where the airfoil is thickest and how thick, the thinnest place between 5% and 95% of the chord, the nose radius, the trailing edge and the twist. The thinnest place is where a spar, a foam core or a printed wall runs out of room.
+- **Worth a look**: each line names the part, the place, the amount, and what it is against. Here: "`{python} _first.what`". Nothing in it is a chosen threshold: a line is an event of sign (sides that cross, a chord that grows outboard, analyses that disagree on whether the airplane is stable), one of the design's numbers against another (a chord below the straight line between its neighbors, a chord no larger than the wing beside it is thick), or a rank among the 2,174 airfoils of the database (a nose sharper, or a wave deeper, than in all but 0.1% of them). So an ordinary airplane gets nothing.
+- **Second opinion**: `AeroBuildup` at the states as given, and `VortexLatticeMethod` and `LiftingLine` each at the angle of attack that gives the same lift, so that the spread between them is not that of their lift slopes. Over several states, each cell runs from the worst state to the best, and the last column names the worst state by the numbers in which the states differ. `Cm` is about the center of gravity: where it is not zero, the state is not trimmed.
+- **Modes** by the first analysis, at the states as given.
+
+The same is data. `review.findings` lists each `Finding` with its `part`, `check`, `what`, `amount` and `unit`, the surely wrong first, and each of `review.sections` has its numbers by name in `data`:
+
+```{python}
+second = next(s for s in review.sections if s.title.startswith("Second opinion"))
+print([f.check for f in review.findings])
+print(second.data["static margin"]["VortexLatticeMethod"])  # One value for each state
+```
+
+## After an optimization {#sec-review-optimum}
+
+The review takes numbers: give it the solution's, `asb.review(sol(airplane), sol(op_point), sol(mass_props))`. What holds the optimum where it is, is in the reports of the solution, which the review leaves to them:
+
+```{python}
+opti = asb.Opti()
+chords = opti.variable(init_guess=np.array([0.2, 0.18, 0.14, 0.1]), lower=0.03)
+alpha = opti.variable(init_guess=4, lower=-5, upper=10)
+wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+    asb.WingXSec([0.25 * (0.22 - chords[i]), y, 0.1 * y**2], chords[i], airfoil=wing_airfoil)
+    for i, y in enumerate([0, 0.5, 0.9, 1.25])
+])
+design = asb.Airplane(name="Optimized wing", wings=[wing])
+op = asb.OperatingPoint(velocity=10.0, alpha_deg=alpha)
+aero = asb.AeroBuildup(design, op).run()
+opti.subject_to(aero["L"] >= 1.0 * 9.81, name="lift")
+opti.minimize(aero["D"])
+sol = opti.solve(verbose=False)
+
+print(asb.review(sol(design), sol(op)).findings)  # The design
+print(sol.sensitivity_report())  # What holds the optimum: its tip chord is at its lower bound
+```
+
+`sol.requirements()` says whether each requirement holds between the points that hold it, and `sol.validity_report()` where a model is used outside of its data; see [Before you trust an optimum](before-you-trust-an-optimum.qmd).
+
+## Good to know
+
+- **Other analyses:** `analyses=` takes classes, as `asb.Trim` does, or `functools.partial` of them to set their options: `analyses=(asb.AeroBuildup, functools.partial(asb.AeroBuildup, model_size="medium"))` compares two sizes of the model, and the table names them by the option in which they differ. The first is the reference, whose lift the others match, and whose modes are shown.
+- **Cost:** the geometry takes a few hundredths of a second. The second opinion runs each other analysis two or three times per state, to match the lift. The lattice is the most of it: on a glider of 15 cross-sections, about 15 s for each speed, since states of different speeds have different Mach numbers and so matrices of their own. States that differ only in their center of gravity cost nothing more: the other analyses run once and their moments are moved. Drop the lattice with `analyses=(asb.AeroBuildup, asb.LiftingLine)`.
+- **"Analyses disagree"** is a line of "Worth a look" only where one part of the airplane adds more to the quantity than the whole is, so that its sign comes from a balance of parts that the analyses see differently. Where no part does, as for the yawing of a wing without a fin, the table says so instead.
+- **Not trimmed:** the review analyzes the states as given. For a trimmed state, trim first, and review `trim.op_point` with `airplane.with_control_deflections(deflections_deg=trim.deflections_deg)`, one state at a time where the deflections differ (only `AeroBuildup` takes arrays in the airplane). A `Trim` of this kind takes about 0.2 s.
+- **What it leaves to others:** whether the parts can be made, `aerosandbox.manufacturing.check()`; where the wing stalls first, and trims over the flight envelope, are not part of it yet.
+- **A part that fails** says in the printout what you miss, keeps the error in its section's `data["error"]`, and warns: with `warnings.simplefilter("error")`, it raises.
+
+## Related pages
+
+- [Before you trust an optimum](before-you-trust-an-optimum.qmd): signs that an optimum exploits a gap in the model.
+- [Which aerodynamic method?](../accuracy/which-aerodynamic-method.qmd): what each analysis of the second opinion models.
+- [Trim and dynamic modes](trim-and-dynamic-modes.qmd): trimmed states, and the modes in depth.

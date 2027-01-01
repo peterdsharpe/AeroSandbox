@@ -690,9 +690,7 @@ def test_review_compares_analyses_at_the_same_lift_in_each_state():
 
     airplane = make_reviewed_airplane()
     op_point = asb.OperatingPoint(velocity=np.array([10.0, 15.0]), alpha_deg=3.0)
-    mass_props = asb.mass_properties_from_radius_of_gyration(
-        mass=np.array([[1.0], [1.4]]), x_cg=np.array([[0.05], [0.08]]), radius_of_gyration_x=0.3,
-        radius_of_gyration_y=0.3, radius_of_gyration_z=0.4)  # fmt: skip
+    mass_props = asb.MassProperties(mass=np.array([[1.0], [1.4]]), x_cg=np.array([[0.05], [0.08]]), Ixx=0.1, Iyy=0.1, Izz=0.2)
     analyses = (asb.AeroBuildup, functools.partial(asb.AeroBuildup, model_size="medium"), asb.LiftingLine)
     review = asb.review(airplane, op_point, mass_props, analyses=analyses)
     text = str(review)

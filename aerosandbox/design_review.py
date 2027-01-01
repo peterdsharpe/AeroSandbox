@@ -50,8 +50,8 @@ _CL_TOLERANCE = 0.5e-3
 # chosen limit.
 _DATABASE = "2,174"
 _NACA_NOSE = 1.1019
-_SHARP = 0.175  # Of NACA's nose radius for the same thickness: the 0.1% quantile
-_WAVE = {"upper": 0.0024, "lower": 0.0075}  # Amplitude over the chord, of each side: the 0.1% quantiles
+_SHARP = 0.176  # Of NACA's nose radius for the same thickness: the 0.1% quantile
+_WAVE = {"upper": 0.0023, "lower": 0.0064}  # Amplitude over the chord, of each side: the 0.1% quantiles
 _RARE = "all but 0.1%"
 
 # What the reader misses where a part of the review fails
@@ -560,7 +560,7 @@ class _Reviewer:
                 return "at its root" if i == root else "at its tip" if i == tip else f"at {_y(s[i])} mm from the root"
 
             def between(a: int, b: int) -> str:  # Two places along the span, inner first
-                start = "the root" if a == root else f"{_y(s[a])}"
+                start = "the root" if a == root else f"{_y(s[a])}" + (" mm" if b == tip else "")
                 end = "the tip" if b == tip else f"{_y(s[b])} mm"
                 return f"from {start} to {end}" + ("" if a == root or b == tip else " from the root")
 
@@ -895,7 +895,7 @@ class _Reviewer:
         from aerosandbox.dynamics.flight_dynamics.airplane import get_modes
 
         states = self.states
-        assert states is not None
+        assert states is not None and states.op_point is not None and states.mass_props is not None
         n = states.n
         modes = get_modes(self.airplane, states.op_point, states.mass_props, self._first)
         section = Section(f"Modes by {self.names[0]}, at the points as given (not trimmed: see Cm above)"
