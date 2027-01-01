@@ -554,6 +554,8 @@ def _feather_members(x_spar, skin=(80e6 / 0.037, 80e6), cap=(140e9, 5e9), web=(0
         ("naca2412 D-box", dict(EI=117937.82380261688, GJ=118899.83189653058, x_sc=0.18707730260069302, mass=2.1131662435787306)),
         ("Feather, one material", dict(EI=56.84243657073847, GJ=52.47545158826957, x_sc=0.03706937330550271)),
         ("Feather", dict(EI=2.996160200340711, GJ=0.15868969559348325, x_sc=0.045351418140751464)),
+        # An optimizer's airfoil, whose lower side turns within 0.01 mm of the nose (8 points per piece gave GJ +3%)
+        ("sharp nose", dict(EI=3.108402770333882, GJ=0.13993511100279055, x_sc=0.04732441089073777)),
     ],
 )
 def test_built_up_section_against_finite_elements(case, reference):
@@ -567,6 +569,20 @@ def test_built_up_section_against_finite_elements(case, reference):
         chord = 1.0
     elif case == "Feather":
         kulfan, chord, members = _FEATHER_KULFAN, _FEATHER_CHORD, _feather_members(_FEATHER_X_SPAR)
+    elif case == "sharp nose":
+        kulfan = (
+            np.array([0.14086420, 0.03391433, 0.60776953, -1.07921190, 1.83275049, -1.39651727, 0.84069132, -0.05400388]),
+            np.array([0.00178262, 0.05509561, -0.10902105, 0.11067446, 0.72264757, -0.71718962, 0.56160600, 0.01700174]),
+            *_FEATHER_KULFAN[2:],
+        )
+        chord, x_spar = _FEATHER_CHORD, 0.2692477750214038
+        balsa = Material(80e6 / 0.037, 80e6, 96, 1e9, 1e9, transverse_modulus=0.015 * 80e6 / 0.037)
+        members = [
+            b._Cover("sealer", 4e-6, 1000, None, (0.0, x_spar)),
+            b._Cover("D-box", 0.37677291638803123e-3, 96, balsa, (0.0, x_spar)),
+            b._Cap("cap", x_spar, 0.3e-3, 3e-3, Material(140e9, 5e9, 1550, 1e9, 1e9), 1550),
+            b._Web("web", x_spar, 0.6297390837245015e-3, balsa, 96),
+        ]
     else:
         kulfan, chord = _FEATHER_KULFAN, _FEATHER_CHORD
         members = _feather_members(_FEATHER_X_SPAR, (71e9, 27e9), None, (71e9, 27e9))

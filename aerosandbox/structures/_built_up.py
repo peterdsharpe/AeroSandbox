@@ -7,8 +7,10 @@ Each side of the airfoil is cut where a cover ends and where a spar cap or a web
 decided with numbers, and held; the places move smoothly within it). Each piece is mapped to theta in [0, pi] by
 x = a + (b - a) (1 - cos theta) / 2, so that the nose's sqrt(x) is smooth in theta and no point falls on an end, and
 integrated by Gauss-Legendre in theta. A cover's mid-line lies inside the surface, along its exact normal, by what lies
-outside it and half its own thickness; its arc length is that of the offset curve, ds (1 - d kappa). A cap sits on the
-innermost cover's inside across its width, tilted to the surface; a web lies between the caps' inner faces.
+outside it and half its own thickness; its arc length is that of the offset curve, ds (1 - d kappa), where the turn of
+the tangent over each piece is exact (so a nose sharper than the points' spacing, which an optimizer finds, costs no
+accuracy), and so is the area that it encloses. A cap sits on the innermost cover's inside across its width, tilted to
+the surface; a web lies between the caps' inner faces.
 
 Torsion and shear come from the graph of the walls that carry shear: its nodes are the nose, the ends of the covers and
 the joints of the webs; its edges are the pieces of the walls and the webs; the caps are booms at its nodes. The flows
@@ -319,7 +321,6 @@ class _Section:
         self.X0, self.Z0 = np.asarray(c)[..., None, None] * x, np.asarray(c)[..., None, None] * z
         self.nx, self.nz = sign * dz / r, -sign / r  # Inward unit normal
         self.tx, self.tz = 1 / r, dz / r  # Unit tangent, aft
-        self.kappa = ddz / r**3  # Curvature of the unit-chord side
         # d(arc of the unit-chord side) / d(theta), times the quadrature's weights
         self.dL = (b - a)[..., None] * (onp.sin(theta) / 2 * weights) * r
         # Each cover's mid-line depth [m] (..., P), where it lies: what is outside it and half its own thickness
@@ -344,13 +345,21 @@ class _Section:
         self._breaks_at = dict(
             X=np.concatenate([zero, cc * xb], axis=-1), Z=np.concatenate([zero, cc * zb], axis=-1),
             nx=np.concatenate([zero + 1, sign * dzb / rb], axis=-1), nz=np.concatenate([zero, -sign / rb], axis=-1),
-            slope=dzb,
+            slope=dzb, phi=np.concatenate([zero + onp.array([onp.pi / 2, -onp.pi / 2]), np.arctan(dzb)], axis=-1),
         )  # fmt: skip
+        # The turn of the tangent over each point's arc, curvature times arc (..., P, G), so that an offset's arc is
+        # c dL + sign d turn. Its sum over a piece is exactly the turn between the piece's ends (vertical at the nose):
+        # what the points miss, where a nose sharper than their spacing turns, is added to its first point
+        phi = self._breaks_at["phi"]
+        turn = np.stack([phi[..., self._at[s, i + 1]] - phi[..., self._at[s, i]] for s, i in self.pieces], axis=-1)
+        self.turn = ddz / r**2 * self.dL
+        self.turn = self.turn + (turn - np.sum(self.turn, axis=-1))[..., None] * onp.eye(self.n_points)[0]
+        self.piece_turn = turn
 
     def _at_depth(self, depth):
         """Points (X, Z) and arc weights ds [m] of a line `depth` (..., P) inside the surface."""
         d = depth[..., None]
-        ds = self.dL * (np.asarray(self.chord)[..., None, None] + self.sign * d * self.kappa)
+        ds = self.dL * np.asarray(self.chord)[..., None, None] + self.sign * d * self.turn
         return self.X0 + d * self.nx, self.Z0 + d * self.nz, ds
 
     def _point(self, side: str, x, depth):
@@ -590,7 +599,8 @@ class _Section:
                     weighted = weighted + G * t[..., p, 0] * self.depth[k][..., p]
             depth = weighted / Gt
             d = depth[..., None]
-            walls["ds"] = self.dL[..., p, :] * (np.asarray(self.chord)[..., None, None] + self.sign[p] * d * self.kappa[..., p, :])
+            walls["ds"] = self.dL[..., p, :] * np.asarray(self.chord)[..., None, None] + self.sign[p] * d * self.turn[..., p, :]
+            walls["depth"] = depth
             walls["X"] = self.X0[..., p, :] + d * self.nx[..., p, :]
             walls["Z"] = self.Z0[..., p, :] + d * self.nz[..., p, :]
             walls["Gt"] = Gt
@@ -694,7 +704,17 @@ class _Section:
                 tx, tz = self.tx[..., p, :], self.tz[..., p, :]
                 self._along = ((walls["X"] - xr[..., None, None]) * tz - (walls["Z"] - zr[..., None, None]) * tx) * ds
                 self._rising = tz * ds
-                o, r = np.sum(self._along, axis=-1), np.sum(self._rising, axis=-1)
+                # Twice the area swept by each wall's mid-line, and its rise, exactly also round a nose sharper than the
+                # points' spacing: from the surface's own (smooth) integrals, its arc, its ends and its turn (the offset's
+                # r x dr = (r0 + d n) x (1 + sign d k) dr0, integrated by parts)
+                b, d = self._breaks_at, walls["depth"]
+                i0 = [self._at[self.pieces[q]] for q in p]
+                i1 = [self._at[self.pieces[q][0], self.pieces[q][1] + 1] for q in p]
+                moment = lambda j: (b["X"][..., j] - xr[..., None]) * b["nz"][..., j] - (b["Z"][..., j] - zr[..., None]) * b["nx"][..., j]
+                dL = np.asarray(self.chord)[..., None, None] * self.dL[..., p, :]
+                o = np.sum(((self.X0[..., p, :] - xr[..., None, None]) * tz - (self.Z0[..., p, :] - zr[..., None, None]) * tx) * dL, axis=-1)
+                o = o + 2 * self.sign[p, 0] * d * np.sum(dL, axis=-1) + d * (moment(i1) - moment(i0)) + d**2 * self.piece_turn[..., p]
+                r = b["Z"][..., i1] + d * b["nz"][..., i1] - b["Z"][..., i0] - d * b["nz"][..., i0]
                 for j, ((a, b), (start, end)) in enumerate(zip(self.edge_nodes, walls["ends"])):
                     self._after.append((cross(end, place[b]), up(end, place[b])))
                     omega.append(o[..., j] + cross(place[a], start) + self._after[-1][0])
