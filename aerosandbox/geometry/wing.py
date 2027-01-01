@@ -16,6 +16,7 @@ import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.mesh_utilities import _MeshMethod
 from aerosandbox.geometry._common import (
     _as_points,
+    _check_kind,
     nonzero,
     square_root,
     stack_attribute,
@@ -200,6 +201,7 @@ class Wing(AeroSandboxObject):
             xsecs: list["WingXSec"] = []
         if analysis_specific_options is None:
             analysis_specific_options = {}
+        _check_kind(xsecs, "xsecs=", WingXSec)
 
         ### Initialize
         self.name = name
@@ -4160,6 +4162,7 @@ class WingXSec(AeroSandboxObject):
             airfoil = Airfoil("naca0012")
         if control_surfaces is None:
             control_surfaces = []
+        _check_kind(control_surfaces, "control_surfaces=", ControlSurface)
         if analysis_specific_options is None:
             analysis_specific_options = {}
 

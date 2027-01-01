@@ -3,6 +3,8 @@ The parts of an airplane as a tree: frames that stack, mirror images that childr
 volumes, and derivatives through all of it. The six cases of the design study are in `make_airplane()`.
 """
 
+import copy
+
 import numpy as onp
 import pytest
 
@@ -438,6 +440,52 @@ def test_parts_by_kind_are_read_only_copies():
     flat.wings = flat.wings[:1]
     assert [w.name for w in flat.wings] == ["main"] and flat.fuselages == before
     flat.parts[0].name = "editable"
+
+
+def test_setting_a_kind_keeps_the_order_and_refuses_other_kinds():
+    """
+    The new parts of a kind take the place of the old ones, or that of their kind (wings first, then fuselages, then
+    propulsors), so that `parts[0]` stays the first wing; a part of another kind where one kind goes raises an error.
+    """
+    w = W(name="w", xsecs=[X([0, y, 0], 0.2, airfoil=N12) for y in (0, 1)])
+    f, p = nacelle(), rotor()
+    names = lambda airplane: [part.name for part in airplane.parts]  # noqa: E731
+    airplane = asb.Airplane(wings=[w], fuselages=[f], propulsors=[p])
+    for change, expected in (
+        (lambda a: setattr(a, "wings", [w.copy()]), ["w", "nacelle", "rotor"]),
+        (lambda a: setattr(a, "propulsors", [p.copy()]), ["w", "nacelle", "rotor"]),
+        (lambda a: setattr(a, "fuselages", []), ["w", "rotor"]),
+    ):
+        for edited in (airplane.copy(), copy.copy(airplane)):
+            change(edited)
+            assert names(edited) == expected
+    bare = asb.Airplane(fuselages=[f], propulsors=[p])
+    bare.wings = [w]  # No wing before: the place of wings, first
+    bare.propulsors = []
+    bare.fuselages = [f, f.copy()]  # In the place of the old one
+    assert names(bare) == ["w", "nacelle", "nacelle"]
+    bare.propulsors = [p]  # After the fuselages
+    assert names(bare) == ["w", "nacelle", "nacelle", "rotor"]
+    assert asb.Airplane(wings=[bare.parts[0]]).wings[0].name == "w"
+
+    for make, message in (
+        (lambda: asb.Airplane(wings=[w, f]), r"`wings=` takes a list of `Wing` objects, but item 1 is a `Fuselage` \('nacelle'\)"),
+        (lambda: asb.Airplane(fuselages=[w]), r"`fuselages=` takes a list of `Fuselage`.*item 0 is a `Wing`"),
+        (lambda: asb.Airplane(propulsors=p), r"`propulsors=` takes a list.*got one `Propulsor`: put it in a list"),
+        (lambda: setattr(bare, "wings", [f]), r"`airplane.wings` takes a list of `Wing`.*`Fuselage`"),
+        (lambda: W(xsecs=[FX([0, 0, 0], radius=1)]), r"`xsecs=` takes a list of `WingXSec`.*`FuselageXSec`"),
+        (lambda: F(xsecs=[X([0, 0, 0], 1, airfoil=N12)]), r"`xsecs=` takes a list of `FuselageXSec`.*`WingXSec`"),
+        (lambda: X(airfoil=N12, control_surfaces=[N12]), r"`control_surfaces=` takes.*`ControlSurface`.*`Airfoil`"),
+    ):
+        with pytest.raises(TypeError, match=message):
+            make()
+    assert names(bare) == ["w", "nacelle", "nacelle", "rotor"]  # A refused change changes nothing
+
+    class MyWing(W):  # Subclasses and objects of other libraries are left to their use
+        pass
+
+    stand_in = type("StandIn", (), {"name": "s"})()
+    assert names(asb.Airplane(wings=[MyWing(name="mine"), stand_in])) == ["mine", "s"]
 
 
 def test_batch_axes_lead():
