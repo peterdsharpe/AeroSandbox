@@ -370,7 +370,7 @@ def _shape(x):
 
 # For the steps whose results have zeros from those of constants: where these are, a mask of the result's shape (a list of
 # them for several results, as of `np.split()`), which NumPy computes as CasADi would the structural zeros of the step
-_zeros: "weakref.WeakKeyDictionary[u.Node, Any]" = weakref.WeakKeyDictionary()
+_zeros = weakref.WeakKeyDictionary()
 
 
 def _column(x):
