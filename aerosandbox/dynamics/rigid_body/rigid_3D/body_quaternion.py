@@ -5,7 +5,7 @@ from aerosandbox.dynamics.rigid_body.rigid_3D.body_euler import (
 )
 import aerosandbox.numpy as np
 from aerosandbox.weights.mass_properties import MassProperties
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Array, Vectorizable
 from typing import Any, Self
 
 
@@ -82,9 +82,12 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
         p: Vectorizable = 0,
         q: Vectorizable = 0,
         r: Vectorizable = 0,
+        *,
+        added_mass: Array | None = None,
     ):
         # Initialize state variables
         self.mass_props = MassProperties(mass=0) if mass_props is None else mass_props
+        self.added_mass = added_mass  # See `DynamicsRigidBody3DBodyEuler`
         self.x_e = x_e
         self.y_e = y_e
         self.z_e = z_e

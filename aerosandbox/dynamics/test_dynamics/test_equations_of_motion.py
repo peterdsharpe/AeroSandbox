@@ -722,3 +722,38 @@ def test_energy(backend):
     assert energies == pytest.approx([9, 9, rotational, 9 + rotational])
     assert point.rotational_kinetic_energy == 0
     assert point.potential_energy == pytest.approx(2 * g * 10)
+
+
+@pytest.mark.parametrize("dynamics_class", RIGID_BODIES_3D)
+def test_added_mass(dynamics_class):
+    """
+    With `added_mass`, the accelerations are (M + M_a)^-1 M times those without it: only the terms of the accelerations
+    get the air's mass. Also for a batch, in an optimization, and where `dyn[i]` selects a point.
+    """
+    rng = onp.random.default_rng(0)
+    root = rng.normal(size=(6, 6))
+    added = root @ root.T / 6 + onp.eye(6)
+    mass_props = asb.MassProperties(mass=2.0, Ixx=0.5, Iyy=0.8, Izz=1.1, Ixz=0.05, Ixy=0.02)
+    state = dict(u_b=np.array([10.0, 12.0]), v_b=1.0, w_b=0.5, p=0.3, q=-0.2, r=0.1)
+
+    def accelerations(**kwargs):
+        dyn = from_euler_angles(dynamics_class)(mass_props=mass_props, theta=0.2, **state, **kwargs)
+        dyn.add_force(Fx=3.0, Fy=-1.0, Fz=np.array([-19.0, -20.0]), axes="body")
+        dyn.add_moment(Mx=0.4, My=-0.3, Mz=0.2, axes="body")
+        dyn.hx_b = 0.05  # A propeller
+        rates = dyn.state_derivatives()
+        return dyn, onp.stack(onp.broadcast_arrays(*[rates[k] for k in ("u_b", "v_b", "w_b", "p", "q", "r")]), -1)
+
+    rigid = onp.zeros((6, 6))
+    rigid[:3, :3] = 2 * onp.eye(3)
+    rigid[3:, 3:] = [[0.5, -0.02, 0.05], [-0.02, 0.8, 0], [0.05, 0, 1.1]]
+    _, without = accelerations()
+    dyn, with_air = accelerations(added_mass=added)
+    assert with_air == pytest.approx(onp.linalg.solve(rigid + added, (rigid @ without.T)).T, rel=1e-12)
+    assert onp.all(dyn[1].added_mass == added) and dyn[1].u_b == 12.0
+
+    opti = asb.Opti()  # A variable's equations are the same
+    u = opti.variable(init_guess=onp.array([10.0, 12.0]))
+    state["u_b"] = u
+    opti.subject_to(u == onp.array([10.0, 12.0]))
+    assert opti.solve(verbose=False)(accelerations(added_mass=added)[1]) == pytest.approx(with_air, rel=1e-10)

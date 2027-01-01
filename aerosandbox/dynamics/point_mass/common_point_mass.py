@@ -365,7 +365,10 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         # Use the attributes of `self`, since the new instance has no forces and moments yet.
         for k in new_instance.__dict__:
-            setattr(new_instance, k, get_item_of_attribute(getattr(self, k)))
+            value = getattr(self, k)
+            if k == "added_mass" and np.ndim(value) <= 2:  # One matrix, of a rigid body, for all points
+                continue
+            setattr(new_instance, k, get_item_of_attribute(value))
 
         return new_instance
 
@@ -587,6 +590,13 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             **angular_momenta,
             **controls,
         }.items():
+            if name == "added_mass":  # Of rigid bodies: one matrix for the whole flight
+                if value is not None and np.ndim(value) != 2:
+                    raise ValueError(
+                        f"`added_mass` has the shape {np.shape(value)}: `simulate()` takes one matrix of shape (6, 6) for "
+                        "the whole flight."
+                    )
+                continue
             if np.length(value) not in (1, len(time)):
                 raise ValueError(
                     f"`{name}` has {np.length(value)} values, but `time` has {len(time)}."
@@ -634,7 +644,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             # The arguments of the constructor of the subclass, which differ by subclass
             arguments: dict[str, Any] = {
                 **self.pack_state(y),
-                **{name: interpolate(v) for name, v in inputs.items()},
+                **{name: v if name == "added_mass" else interpolate(v) for name, v in inputs.items()},
             }
             dyn = self.__class__(**arguments)
             for name, v in angular_momenta.items():

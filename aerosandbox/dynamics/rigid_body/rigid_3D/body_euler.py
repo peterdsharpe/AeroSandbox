@@ -3,7 +3,7 @@ from aerosandbox.dynamics.rigid_body.common_rigid_body import (
 )
 import aerosandbox.numpy as np
 from aerosandbox.weights.mass_properties import MassProperties
-from aerosandbox.numpy.typing import PointLike, Vectorizable
+from aerosandbox.numpy.typing import Array, PointLike, Vectorizable
 from aerosandbox.dynamics.point_mass.common_point_mass import _DynamicsAxes, _components, _numbers_by_position
 
 
@@ -66,6 +66,11 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
 
     The mass properties, `mass_props`, are in geometry axes (x aft, y toward the right wingtip, z up), as
     `Airplane.mass_properties()` gives them.
+
+    `added_mass`, by name, is the added mass of the air, a 6 x 6 matrix (..., 6, 6) in body axes about the center of
+    gravity for [u_b, v_b, w_b, p, q, r], such as from `asb.added_mass()`. The equations of motion then solve
+    (M + M_a) d[u_b, v_b, w_b, p, q, r]/dt = F - (terms of the rigid body's velocity, with its own mass M only), as that
+    function's docstring explains. Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(
@@ -83,9 +88,12 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         p: Vectorizable = 0,
         q: Vectorizable = 0,
         r: Vectorizable = 0,
+        *,
+        added_mass: Array | None = None,
     ):
         # Initialize state variables
         self.mass_props = MassProperties(mass=0) if mass_props is None else mass_props
+        self.added_mass = added_mass
         self.x_e = x_e
         self.y_e = y_e
         self.z_e = z_e
@@ -292,6 +300,23 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         i11, i22, i33, i12, i23, i13 = np.linalg.inv_symmetric_3x3(
             Ixx, Iyy, Izz, Ixy, Iyz, Ixz
         )
+
+        if self.added_mass is not None:  # (M + M_a) d(nu)/dt = M (the accelerations without it)
+            rigid = [
+                [mass, 0, 0, 0, 0, 0],
+                [0, mass, 0, 0, 0, 0],
+                [0, 0, mass, 0, 0, 0],
+                [0, 0, 0, Ixx, Ixy, Ixz],
+                [0, 0, 0, Ixy, Iyy, Iyz],
+                [0, 0, 0, Ixz, Iyz, Izz],
+            ]
+            right = [mass * d_u, mass * d_v, mass * d_w, RHS_L, RHS_M, RHS_N]
+            entries = [x for row in rigid for x in row] + right
+            shape = np.broadcast_shapes(*[np.shape(x) for x in entries], np.shape(self.added_mass)[:-2])
+            entries = [np.broadcast_to(x, shape) for x in entries]
+            matrix = np.reshape(np.stack(entries[:36], axis=-1), (*shape, 6, 6)) + self.added_mass
+            rates = np.linalg.solve(matrix, np.stack(entries[36:], axis=-1)[..., None])[..., 0]
+            return tuple(rates[..., i] for i in range(6))
 
         d_p = i11 * RHS_L + i12 * RHS_M + i13 * RHS_N
         d_q = i12 * RHS_L + i22 * RHS_M + i23 * RHS_N

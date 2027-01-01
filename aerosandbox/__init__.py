@@ -70,6 +70,7 @@ from aerosandbox.propulsion import (
     PropellerSlipstream as PropellerSlipstream,
 )
 from aerosandbox.dynamics import (
+    added_mass as added_mass,
     DynamicsPointMass1DHorizontal as DynamicsPointMass1DHorizontal,
     DynamicsPointMass1DVertical as DynamicsPointMass1DVertical,
     DynamicsPointMass2DCartesian as DynamicsPointMass2DCartesian,
@@ -82,6 +83,7 @@ from aerosandbox.dynamics import (
     get_characteristic_polynomials as get_characteristic_polynomials,
     get_linearized_dynamics as get_linearized_dynamics,
     get_modes as get_modes,
+    LinearizedFlight as LinearizedFlight,
     Trim as Trim,
 )
 from aerosandbox.aerodynamics import (
