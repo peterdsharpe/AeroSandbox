@@ -5,6 +5,7 @@ import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _get_solid_core_factor,
 )
+from aerosandbox.common import _reference_points
 from aerosandbox.performance import OperatingPoint
 
 # The backends of the draw() of the horseshoe analyses (VortexLatticeMethod, LiftingLine, NonlinearLiftingLine)
@@ -56,6 +57,44 @@ def _get_single_operating_point(
     return op_point[(0,) * len(shape)]
 
 
+def _arms(points: np.ndarray, xyz_ref) -> list[np.ndarray]:
+    """
+    Get N points (Nx3) relative to the moment reference point, which is also the center of rotation, as components: each
+    N x 1 for one reference point, or N x K for K of them, one for each operating point of a vector (see
+    `aerosandbox.common._check_reference_points()`).
+    """
+    reference = _reference_points(xyz_ref)
+    if np.ndim(reference) == 1:  # As a row
+        return _components(np.add(points, -np.reshape(reference, (1, 3))))
+    return [
+        np.add(np.reshape(points[:, i], (-1, 1)), -np.reshape(reference[..., i], (1, -1)))
+        for i in range(3)
+    ]
+
+
+def _relative_to(points: np.ndarray, xyz_ref) -> np.ndarray:
+    """
+    Get N points (Nx3) relative to the moment reference point, which is also the center of rotation: Nx3 for one
+    reference point, or K x N x 3 for K of them, one for each operating point of a vector (see
+    `aerosandbox.common._check_reference_points()`).
+    """
+    return np.add(points, -np.expand_dims(_reference_points(xyz_ref), -2))
+
+
+def _get_single_reference_point(xyz_ref, subject: str) -> np.ndarray:
+    """
+    Get the moment reference point as a single point, of shape (3,). A batch of one becomes it, and larger ones raise an
+    error. `subject` says what can't handle these.
+    """
+    point = _reference_points(xyz_ref)
+    if np.ndim(point) > 1 and np.size(point) > 3:
+        raise ValueError(
+            f"{subject} needs a single reference point `xyz_ref`, but here is a batch of shape {np.shape(point)[:-1]}. Make "
+            "a loop over them, with `xyz_ref=points[i]`."
+        )
+    return np.reshape(point, 3)
+
+
 def _get_points_on_strip(
     x_over_c: float | np.ndarray,
     leading_edge_vertices: np.ndarray,
@@ -94,7 +133,7 @@ def _get_points_on_strip(
 
 
 def _compute_freestream_velocities(
-    op_point: OperatingPoint, arms: np.ndarray
+    op_point: OperatingPoint, arms: list[np.ndarray]
 ) -> list[np.ndarray]:
     """
     Compute the velocity of the undisturbed air at points that move with the airplane.
@@ -103,8 +142,9 @@ def _compute_freestream_velocities(
     ----------
     op_point : OperatingPoint
         The operating point, which may be vectorized (length K).
-    arms : np.ndarray
-        The N points, relative to the center of rotation, in geometry axes [m]. Nx3.
+    arms : list[np.ndarray]
+        The N points, relative to the center of rotation, in geometry axes [m], as components, each N x 1 or N x K (see
+        `_arms()`).
 
     Returns
     -------
@@ -116,9 +156,7 @@ def _compute_freestream_velocities(
     )
     # The air turns the other way than the airplane. The signs convert from body to geometry axes.
     angular_velocity = [-op_point.p, op_point.q, -op_point.r]
-    rotation_velocities = _cross(
-        _components(arms), [_wide(x, op_point) for x in angular_velocity]
-    )
+    rotation_velocities = _cross(arms, [_wide(x, op_point) for x in angular_velocity])
     return [
         np.add(_wide(steady, op_point), rotation)
         for steady, rotation in zip(steady_velocity, rotation_velocities)
@@ -173,7 +211,8 @@ def _compute_filament_loads(
     op_point : OperatingPoint
         The operating point, which may be vectorized (length K).
     xyz_ref : np.ndarray
-        The moment reference point, which is also the center of rotation, in geometry axes [m].
+        The moment reference point, which is also the center of rotation, in geometry axes [m]: one, or one for each of
+        the K operating points (see `_arms()`).
     start, end : np.ndarray
         The ends of each of the N filaments, in geometry axes [m]. The circulation runs from `start`
         to `end`. Nx3.
@@ -197,7 +236,7 @@ def _compute_filament_loads(
     """
     if centers is None:
         centers = (start + end) / 2
-    arms = np.add(centers, -np.reshape(np.array(xyz_ref), (1, -1)))
+    arms = _arms(centers, xyz_ref)
     velocities = _compute_freestream_velocities(op_point, arms)
     if added_at_centers is None:
         velocities = _add_velocity_field(velocities, added_velocity, centers)
@@ -212,7 +251,7 @@ def _compute_filament_loads(
         component * strengths
         for component in _cross(velocities, _components(end - start))
     ]
-    return forces, _cross(_components(arms), forces)
+    return forces, _cross(arms, forces)
 
 
 def _compute_chordwise_leg_loads(

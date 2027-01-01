@@ -61,7 +61,7 @@ sections:
       [tutorials](../tutorials/index.html).
     sidebar_groups:
       - section: Optimization
-        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, design-studies.qmd, solve-equations.qmd, constrain-a-derivative.qmd, gradients-pytorch-jax.qmd, before-you-trust-an-optimum.qmd]
+        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, design-studies.qmd, solve-equations.qmd, constrain-a-derivative.qmd, gradients-pytorch-jax.qmd, before-you-trust-an-optimum.qmd, review-a-design.qmd]
       - section: Trouble with the solver
         contents: [when-a-solve-fails.qmd, kinks-and-smoothing.qmd, invalid-numbers.qmd, scaling.qmd, solver-output-and-settings.qmd, speed-up-a-solve.qmd]
       - section: Airplanes and aerodynamics
@@ -602,6 +602,21 @@ reference:
             - modeling.splines.linear_hermite_patch
             - modeling.splines.cosine_hermite_patch
             - modeling.splines.quadratic_bezier_patch_from_tangents
+
+    - title: Review a design
+      desc: >-
+        Experimental: their names, arguments and results may change in any 5.x release.
+        What a critical colleague would say about a finished design, `print(asb.review(airplane, op_point, mass_props))`:
+        what is worth a look (sides that cross, necks, chords that grow outboard, waves, sharp noses, bent hinges, parts
+        in the air, an airplane unstable by all analyses, analyses that disagree on a sign), the same numbers by three
+        analyses at the same lift, the modes, and its sizes in mm at each section, over batches of flight conditions
+        and mass properties. Its
+        findings are `manufacturing.Finding`s, as those of `mfg.check()`. See the guide
+        [Review a design](../guides/review-a-design.html).
+      contents:
+        - review
+        - design_review.DesignReview
+        - design_review.Section
 
     - title: Save, load and exchange
       desc: >-

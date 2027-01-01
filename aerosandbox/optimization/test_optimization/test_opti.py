@@ -1007,6 +1007,64 @@ def test_held_choices_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     assert f"at the solutions from {len(starts)} of the 20 starts ({', '.join(starts)}; optimum 0 of the result)" in message
 
 
+def test_checks_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
+    """
+    A check of the results (`np._dispatch.check_at_solution()`) warned once for each run of a sweep where it found
+    something, as its text had that run's numbers. Now once for each finding of the check, with its runs and the numbers
+    of the last. A check of numbers warns at once; in a problem (`along`), not again at the solution, and
+    `validity_report()` lists it.
+    """
+    from aerosandbox.numpy._dispatch import check_at_solution
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    p = opti.parameter(1.0)
+    check_at_solution(lambda x: f"x is {float(x):.1f}" if x > 1.5 else None, x)
+    opti.minimize((x - p) ** 2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        opti.solve_sweep({p: np.array([1.0, 2.0, 3.0, 4.0])}, verbose=False)
+    assert [str(w.message) for w in caught if "x is" in str(w.message)] == [
+        "At the solutions of runs 2 to 4 of 4, with the numbers of the last: x is 4.0"
+    ]
+
+    # Two findings of one check, in other runs: each with its own runs, as in the crossing and the neck of a wing
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0)
+    p = opti.parameter(0.0)
+    check_at_solution(lambda x: {"high": "x is high" if x > 1.5 else None, "low": "x is low" if x < -0.5 else None}, x)
+    opti.minimize((x - p) ** 2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        sweep = opti.solve_sweep({p: np.array([0.0, 2.0, -1.0, 0.0])}, verbose=False)
+    assert [str(w.message) for w in caught if "x is" in str(w.message)] == [
+        "At the solution of run 2 of 4: x is high", "At the solution of run 3 of 4: x is low"
+    ]
+    assert sweep[1].validity_report()["wrong"] == ["x is high"]
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    check_at_solution(lambda x: "x is negative" if x < 0 else None, x)
+    opti.minimize((x**2 - 4) ** 2 + x)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        optima = opti.solve_multistart(spread=3, verbose=False)
+    starts = [run["start"] for run in optima.runs if run["optimum"] == 0]
+    assert [str(w.message) for w in caught if "x is" in str(w.message)] == [
+        f"At the solutions from {len(starts)} of the 20 starts ({', '.join(starts)}): x is negative"
+    ]
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    with pytest.warns(UserWarning, match="^the part of numbers is wrong$"):
+        check_at_solution(lambda a: "the part of numbers is wrong", np.array(2.0), along=[x])
+    opti.minimize(x**2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol = opti.solve(verbose=False)
+    assert sol.validity_report()["wrong"] == ["the part of numbers is wrong"]
+
+
 def test_a_failed_solve_raises_a_solve_error():
     """It printed as `aerosandbox.optimization.opti._SolveFailed`, a private name. It pickles, for other processes."""
     import pickle
@@ -2068,6 +2126,12 @@ def test_jacobian():
     with pytest.raises(ValueError, match=r"the parameter q \(.*\), which is not in `opti\.p`"):
         opti.jacobian(p * q, opti.p)
     assert opti.initial()(opti.jacobian(np.sum(x) * q, opti.x)) == pytest.approx(onp.r_[10.0, 10, 0])
+    # Derivatives that are constant, as of a sum with a single number or of a comparison, are numbers, which belong to any
+    # problem
+    z = opti.variable(init_guess=onp.ones(7), scale=1)
+    w = np.sum(z[4:]) / 3 + z[:4]
+    opti.subject_to(np.concatenate([w, np.ravel(opti.jacobian(w, z)), np.ravel(opti.jacobian(z[:4] < z[4], z))]) <= 100)
+    assert opti.initial()(opti.g)[-56:] == pytest.approx([*onp.c_[onp.eye(4), onp.full((4, 3), 1 / 3)].ravel(), *[0] * 28])
 
 
 ### `Opti.solve_sweep()`
