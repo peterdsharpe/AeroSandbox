@@ -234,9 +234,10 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         if isinstance(diameter_function, Callable):
             diameter = diameter_function(y)
         elif diameter_function is None:
-            diameter = self.opti.variable(
-                init_guess=length_scale / 30, shape=N, lower=0.0, name="diameter"
-            )
+            with self.opti._adding_design():  # A variable of the design, which `analyze()` holds
+                diameter = self.opti.variable(
+                    init_guess=length_scale / 30, shape=N, lower=0.0, name="diameter"
+                )
             wall_thickness_guess = length_scale / 3000
         else:
             diameter = np.asarray(diameter_function) * np.ones_like(y)
@@ -244,13 +245,14 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         if isinstance(wall_thickness_function, Callable):
             wall_thickness = wall_thickness_function(y)
         elif wall_thickness_function is None:
-            wall_thickness = self.opti.variable(
-                init_guess=wall_thickness_guess,
-                shape=N,
-                lower=0,
-                upper=diameter,
-                name="wall_thickness",
-            )
+            with self.opti._adding_design():
+                wall_thickness = self.opti.variable(
+                    init_guess=wall_thickness_guess,
+                    shape=N,
+                    lower=0,
+                    upper=diameter,
+                    name="wall_thickness",
+                )
         else:
             wall_thickness = np.asarray(wall_thickness_function) * np.ones_like(y)
 

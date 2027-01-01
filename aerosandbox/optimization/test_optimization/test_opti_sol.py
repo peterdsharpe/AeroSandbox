@@ -507,6 +507,35 @@ def test_requirements_missed_are_said_once_for_a_sweep_and_for_the_optima_of_a_m
         assert not opti.solve(verbose=False, max_iter=1, on_failure="last").success
 
 
+def test_requirements_of_a_sweep_are_checked_once_each_and_a_check_that_fails_silences_no_other(monkeypatch):
+    """
+    Each run of a sweep is checked once, at its end, and its report runs nothing again; a run whose check raises is
+    said, and the misses of the other runs still are.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    k = opti.parameter(1.0)
+    opti.minimize((x - k) ** 2)
+
+    def speed(V):  # With numbers where x > 2.5, it gives other values than the solve at `at`: that check raises
+        return x * V * (2.0 if not np.is_symbolic(x) and x > 2.5 else 1.0)
+
+    opti.require("speed", speed, upper=3, at=onp.array([1.0]), check_over=onp.linspace(1, 2, 5))
+    checks = []
+    run_with_numbers = asb.OptiSol._run_with_numbers
+    monkeypatch.setattr(asb.OptiSol, "_run_with_numbers", lambda *args: checks.append(1) or run_with_numbers(*args))
+    with pytest.warns(UserWarning) as record:
+        sols = opti.solve_sweep({k: onp.array([1.0, 2.0, 3.0])}, verbose=False)
+    said = [str(w.message) for w in record if "check" in str(w.message)]
+    assert len(said) == 2
+    assert said[0].startswith("The requirements could not be checked after the solve run 3 (1 of 3 runs): ValueError")
+    assert "'speed' (worst in run 2, at V=2, by 1; missed in 1 of 3 runs)" in said[1]
+    assert len(checks) == 3
+    for sol in sols[:2]:
+        sol.requirements()
+    assert len(checks) == 3
+
+
 def test_requirements_with_any_bounds_and_points():
     """Bounds below, above, on both sides or equal; points in a dictionary, with an airplane, or none; to pandas."""
     opti = asb.Opti()
@@ -654,6 +683,23 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
         assert row["name"] == "static margin" and row["kind"] == "requirement"
         assert "not cross-checked" in row["reason"]
 
+    # A function that loops over its points, a trim for each: where one fails, each point runs as a batch of one, so
+    # that the others are checked, and the reason is the trim's own. (Alone, a point was a number, which it can't loop.)
+    opti, x_cg, airplane, mass_props = make_trimmed_glider(None)
+
+    def each(speeds):
+        trims = [asb.Trim(airplane, asb.OperatingPoint(velocity=v), mass_props, controls=["Elevator"]) for v in speeds]
+        return np.stack([trim.static_margin for trim in trims])
+
+    opti.require("looped", each, lower=0.05, at=onp.array([14.0]), check_over=onp.array([2.0, 8.0, 14.0, 25.0]))
+    with pytest.warns(UserWarning, match="'looped' \\(worst at speeds=2, with no value there\\)"):
+        sol = opti.solve(verbose=False)
+    row = sol.requirements().rows[1]
+    assert row["name"] == "looped" and row["reason"].startswith("at point 0: TrimError: Found no trim")
+    quantity, _ = sol._checked[1]
+    trims = asb.Trim(sol(airplane), asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])), sol(mass_props), controls=["Elevator"])
+    assert onp.isnan(quantity[0]) and quantity[1:] == pytest.approx(trims.static_margin, abs=1e-6)
+
 
 def test_analyze_holds_the_design_and_solves_its_trims():
     """
@@ -675,14 +721,26 @@ def test_analyze_holds_the_design_and_solves_its_trims():
     opti.set_initial(analyzed)
     assert "Among them" not in repr(opti.check())
 
+    # It leaves no trace: the point of `opti.value()` and `opti.stats()` are the last solve's
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sol = opti.solve(verbose=False)
+    opti.analyze()
+    assert opti.value(x_cg) == sol(x_cg) and opti.stats()["iter_count"] == sol.stats()["iter_count"]
+    # Where it ends with an analysis unsolved, it says which
+    with pytest.warns(UserWarning, match="failed"), pytest.raises(asb.Opti.SolveError, match=r"don't hold(?s:.*)trim\.py"):
+        make_trimmed_glider(speeds)[0].analyze(max_iter=1, on_failure="last")
+
     slow = asb.Opti()
     x = slow.variable(init_guess=0.05)
-    with slow.named("slow"):
-        asb.Trim(airplane, asb.OperatingPoint(velocity=2.0), asb.MassProperties(mass=1.5, x_cg=x, Iyy=0.12), controls=["Elevator"])
+    for name, speed in (("slow", 2.0), ("fast", 15.0)):
+        with slow.named(name):
+            asb.Trim(airplane, asb.OperatingPoint(velocity=speed), asb.MassProperties(mass=1.5, x_cg=x, Iyy=0.12), controls=["Elevator"])
     slow.minimize(-x)
     with pytest.raises(asb.Opti.SolveError) as error:
         slow.analyze()
-    assert re.search(r"slow/ at trim.py:\d+: missed by", "\n".join(error.value.__notes__))
+    notes = "\n".join(error.value.__notes__)
+    assert re.search(r"slow/ at trim.py:\d+: missed by", notes) and "fast/" not in notes  # Only what is missed
 
 
 def test_requirements_trim_with_an_analysis_that_is_a_partial_over_a_variable():

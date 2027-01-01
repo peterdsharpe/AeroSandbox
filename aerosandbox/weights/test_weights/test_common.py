@@ -2045,6 +2045,9 @@ def test_implicit_analysis_of_a_user_alone_in_a_design_and_copied(tmp_path):
     assert sol(wings[1].lift) == pytest.approx(10)
     with pytest.raises(TypeError, match=r"`copy\(\)`"):
         copy.deepcopy(wings[0])  # In a problem: its `Opti` is not copied
+    with pytest.raises(TypeError, match=r"`pickle` of an `Opti`(?s:.*)`copy\(\)`"):
+        pickle.dumps(wings[0])
+    assert copy.deepcopy(asb.Opti()).nx == 0  # An empty problem is copied, as before
     assert wings[0].copy().opti is opti
     sol.save(tmp_path / "glide.npz")
     again, wings_again = build([8.0, 10.0, 12.0])

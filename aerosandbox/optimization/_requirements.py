@@ -76,10 +76,13 @@ def points_count(points: Any) -> int | None:
 
 
 def point_at(points: Any, i: int, n: int) -> Any:
-    """Return the point `i` of `n`: for a dictionary, its arrays of that length indexed, and the rest as it is."""
+    """
+    Return the point `i` of `n`, as a batch of one, so that a function written for batches takes it: `points[i:i+1]`;
+    for a dictionary, its arrays of that length so, and the rest as it is.
+    """
     if isinstance(points, dict):
-        return {k: v[i] if _is_batch(v) and len(v) == n else v for k, v in points.items()}
-    return points[i]
+        return {k: v[i : i + 1] if _is_batch(v) and len(v) == n else v for k, v in points.items()}
+    return points[i : i + 1]
 
 
 def _text(x: Any) -> str:

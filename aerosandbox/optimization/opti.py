@@ -12,6 +12,7 @@ from typing import (
     NoReturn,
     ParamSpec,
     Sequence,
+    SupportsIndex,
     TypedDict,
     TypeVar,
     Unpack,
@@ -439,6 +440,8 @@ class _Input:
     is_free: bool = False
     # A state of an analysis of AeroSandbox, which its own equations determine, such as a `Trim`'s (see `Opti._adding_states()`)
     is_state: bool = False
+    # A variable of the design that an analysis of AeroSandbox declares, such as a beam's diameter (see `Opti._adding_design()`)
+    is_design: bool = False
     array: Unsolved | None = None  # x
     # The initial guess of the symbol, if JAX knows it only later
     traced_value: Any = None
@@ -469,6 +472,7 @@ class _Constraint(Constraint):
     why: str | None = None  # As given to `subject_to(..., why=...)`
     source: "_Source | None" = None  # As given to `subject_to(..., source=...)`
     of_derivative: bool = False  # An equation of `Opti.constrain_derivative()`
+    of_design: bool = False  # A constraint of the design that an analysis of AeroSandbox adds (see `Opti._adding_design()`)
 
     @property
     def is_own(self) -> bool:
@@ -1515,7 +1519,8 @@ class Opti:
             expression at the initial guesses of the other variables. The problem stays the same,
             but a result that many parts of a model share, such as the deflection of a wing, is
             then one variable: see the guide "Speed up a solve". If the variable is frozen (also by
-            its category), the expression is held at the variable's value.
+            its category), the expression is held at the variable's value. Otherwise it is a state,
+            which its equation determines: `analyze()` solves for it, and `explain()` lets it follow.
 
             >>> opti = asb.Opti()
             >>> thickness = opti.variable(init_guess=np.ones(100), lower=0.1)
@@ -2140,9 +2145,10 @@ class Opti:
         check_over : Any
             [Optional] The points where it is checked after each solve that converges, of the same kind as `at`,
             such as a fine grid of speeds. Nothing of it joins the problem: after the solve, `f` runs there with
-            numbers, the values of the solution, so a `Trim` in it trims the solved design with numbers. This costs
-            as much as `sol.requirements()`, which then shows it. If not given, nothing runs after the solve, and the
-            report checks the points `at`, from the solution itself. What `f` refers to is kept as it is at this call, so a
+            numbers, the values of the solution, so a `Trim` in it trims the solved design with numbers. That costs
+            about one more evaluation of `f` at all of its points, with numbers, and one at `at` to cross-check it (a
+            sweep's, once for each run, at its end); `sol.requirements()` then shows it and runs nothing again. If not
+            given, nothing runs after the solve, and the report checks the points `at`, from the solution itself. What `f` refers to is kept as it is at this call, so a
             loop may change its variables afterwards; `f` runs on copies, so what it changes there stays unchanged.
             The report checks that `f`, run with numbers at `at`, gives the solve's values there, and raises an
             error if not.
@@ -2155,7 +2161,10 @@ class Opti:
             from the variables in its inputs at `at`. So does an analysis of your own with unknowns of its own, such
             as the flexed shape of a wing at each speed, if it is an `asb.ImplicitAnalysis` (see the guide "One
             flight condition, written once"). Other unknowns that `f` adds itself can't follow: `f` runs with
-            numbers and must add nothing to the problem, so making them there raises an error.
+            numbers and must add nothing to the problem, so making them there raises an error. Where `f` raises an
+            error at the points checked, such as a trim that fails at one of them, it runs at each point alone, as a
+            batch of one (`check_over[i:i+1]`), so that a function written for batches works, and the points where
+            it fails are missed, with its error as the reason.
         scale : Vectorizable | None
             [Optional] As for `subject_to()`: the size of a change of the quantity that matters. The report counts a
             point as met if its margin, divided by this, is within the solver's feasibility tolerance, and gives
@@ -2830,12 +2839,25 @@ class Opti:
             "function that returns it."
         )
 
-    def __deepcopy__(self, memo: dict) -> None:
-        raise TypeError(
-            "`copy.deepcopy()` of an `Opti`, or of something in its problem, such as an analysis made with its variables, "
-            "would copy the whole problem. For a copy in the same problem, use the object's `copy()`; for another "
-            "problem, make it again, for example in a function that returns it."
-        )
+    def _refuse_copy(self, how: str) -> None:
+        """Raise an error if the problem has anything in it: a copy of it would copy the whole problem."""
+        if self._variables or self._parameters or self._constraints or self._requirements:
+            raise TypeError(
+                f"{how} of an `Opti`, or of something in its problem, such as an analysis made with its variables, "
+                "would copy the whole problem. For a copy in the same problem, use the object's `copy()`; for another "
+                "problem, make it again, for example in a function that returns it."
+            )
+
+    def __deepcopy__(self, memo: dict) -> "Opti":
+        self._refuse_copy("`copy.deepcopy()`")
+        new = object.__new__(type(self))  # An empty problem, as before: all of it copied
+        memo[id(self)] = new
+        new.__dict__.update(copy.deepcopy(self.__dict__, memo))
+        return new
+
+    def __reduce_ex__(self, protocol: SupportsIndex) -> Any:
+        self._refuse_copy("`pickle`")
+        return super().__reduce_ex__(protocol)
 
     @staticmethod
     def bounded(lower: Vectorizable, x: Unsolved, upper: Vectorizable) -> Unsolved:
@@ -3431,22 +3453,28 @@ class Opti:
         import warnings
 
         missed: dict[str, list[tuple[str | None, dict]]] = {}
+        failed: list[tuple[str | None, Exception]] = []
         for label, sol in runs:
             if sol is None or not sol.success:
                 continue
             try:
                 rows = sol._requirement_rows(sol._feasibility_tolerance)
             except Exception as error:  # Said as a warning here, and raised by `sol.requirements()`
-                message = str(error).splitlines()[0] if str(error) else ""
-                warnings.warn(
-                    f"The requirements could not be checked after the solve{f' {label}' if label else ''}: "
-                    f"{type(error).__name__}: {message}",
-                    stacklevel=_user_stacklevel(),
-                )
-                return
+                failed.append((label, error))
+                continue
             for r, row in zip(sol._requirements, rows):
                 if r.check_over is not None and not row["met"]:
                     missed.setdefault(row["name"], []).append((label, row))
+        if failed:
+            label, error = failed[0]
+            message = str(error).splitlines()[0] if str(error) else ""
+            where = f" {label}" if label else ""
+            if len(runs) > 1:
+                where += f" ({len(failed)} of {len(runs)} {what or 'runs'})"
+            warnings.warn(
+                f"The requirements could not be checked after the solve{where}: {type(error).__name__}: {message}",
+                stacklevel=_user_stacklevel(),
+            )
         if not missed:
             return
 
@@ -3471,8 +3499,6 @@ class Opti:
     def analyze(
         self,
         at: "OptiSol | str | Path | dict[str, Any] | pd.Series | None" = None,
-        *,
-        free: Sequence[Unsolved] = (),
         **solve_options: Unpack[_SolveOptions],
     ) -> "OptiSol":
         """
@@ -3482,17 +3508,36 @@ class Opti:
         The unknowns are those that analyses declare, such as the angles and deflections of each `asb.Trim` and the
         unknowns of an `asb.ImplicitAnalysis` of your own, and variables declared with `equal_to=`. They are solved
         for from their own equations, within their bounds, with the objective as it is; every other variable, the
-        design, is held at its initial guess, or at `at`. The constraints of the design, and the requirements, are
-        not enforced: `sol.requirements()` and `sol.violation` say which of them the design misses, and by how much.
+        design, is held at its initial guess, or at `at`, also one that an analysis takes as an input, such as the
+        diameter of a `TubeSparBendingStructure`. The constraints of the design, and the requirements, are not
+        enforced: `sol.requirements()` and `sol.violation` say which of them the design misses, and by how much.
 
         This serves three needs: checking a saved design against today's requirements, `opti.analyze("design.npz")`;
         a consistent start, `opti.set_initial(opti.analyze())`, whose trims hold, before a solve, or after a point or
         a model was added to the problem; and finding which analysis has no solution at the start: then this raises
         an `Opti.SolveError` that names the scopes and lines of the equations that are missed most.
 
-        The initial guesses stay as they were.
+        Afterwards, every equation of the analyses holds, or this raises an `Opti.SolveError` that names those that
+        don't. The problem is as before: its initial guesses, `opti.value()`, `opti.stats()` and its cache file.
 
         Experimental: its names, arguments and results may change in any 5.x release.
+
+        An equation of your own that determines an unknown, such as a motor's speed from a balance of torques, is
+        solved here if it is in an `asb.ImplicitAnalysis`, whose unknowns are states; written in the design with
+        `subject_to()`, it is a constraint of the design, held and reported:
+
+        >>> class Motor(asb.ImplicitAnalysis):
+        >>>     @asb.ImplicitAnalysis.initialize
+        >>>     def __init__(self, voltage, *, opti: asb.Opti | None = None):
+        >>>         self.rpm = self.opti.variable(init_guess=3000, lower=0, name="rpm")
+        >>>         torque = 0.01 * (voltage - self.rpm / 1000)  # N m, of the motor
+        >>>         self.opti.subject_to(torque == 2e-9 * self.rpm**2, name="torque")  # N m, of the propeller
+        >>>
+        >>> opti = asb.Opti()
+        >>> voltage = opti.variable(init_guess=8, lower=0)  # V, of the design
+        >>> motor = Motor(voltage)
+        >>> opti.minimize(voltage)
+        >>> opti.analyze()(motor.rpm)  # At 8 V, as `Motor(8.0).rpm`
 
         Parameters
         ----------
@@ -3500,10 +3545,6 @@ class Opti:
             [Optional] Where the design is held: a solution, a checkpoint or record file, a dictionary of values by
             label, or a row of `asb.load_records()`, as `set_initial()` takes them. By default, the initial guesses.
             The unknowns of the analyses start there, too.
-        free : Sequence[Unsolved]
-            [Optional] More variables to solve for: those that equations of your own determine, such as a motor's speed
-            from a balance of torques, which would otherwise be held as part of the design. Its equations are then
-            solved too.
         **solve_options
             As for `solve()`, such as `max_iter` or `on_failure`.
 
@@ -3514,52 +3555,95 @@ class Opti:
             are not solved here are zero.
         """
         problem = self._problem
-        given = {x.node for x in free}
-        freed = {i.symbol.node for i in self._variables if {i.symbol.node, getattr(i.array, "node", None)} & given}
-        states = freed | {i.symbol.node for i in self._variables if i.is_state}
-        variables = [x for x in problem.variables if x.node in states]
+        inputs = {i.symbol.node: i for i in self._variables}
+        states = {x.node for x in problem.variables if inputs[x.node].is_state}
+        # A variable that AeroSandbox's code declares is either a state or part of the design: held, one that isn't
+        # would leave its analysis unsolved, without a word
+        unknown = [
+            i
+            for x in problem.variables
+            if not ((i := inputs[x.node]).is_state or i.is_design)
+            and i.declaration
+            and _is_own_file(str(i.declaration[0]))
+        ]
+        if unknown:
+            names = ", ".join(
+                f"{i.scope}{i.name or _describe_declaration(i.declaration)[0].strip()} ({_describe_declaration(i.declaration)[1]})"
+                for i in unknown
+            )
+            raise RuntimeError(
+                "`analyze()` would hold variables that AeroSandbox declares, as neither an unknown of an analysis nor "
+                f"a part of the design, and so leave their analyses unsolved: {names}. Where you write their equations "
+                "yourself, as for `NonlinearLiftingLine.run(solve=False)`, solve the whole problem instead; otherwise, "
+                "this is a fault of AeroSandbox: please report it."
+            )
 
-        def is_solved(c: _Constraint) -> bool:  # The equations of analyses, those of `free`, and bounds of both
-            inputs = {x.node for x in _unsolved.get_inputs(c.g)}
-            if c.role is not None:
-                return bool(inputs & states)
-            return c.of_states or (c.lower is c.upper and bool(inputs & freed))
+        def is_solved(c: _Constraint) -> bool:  # The equations of analyses, and the bounds of their unknowns
+            return bool({x.node for x in _unsolved.get_inputs(c.g)} & states) if c.role is not None else c.of_states
 
         equations = [c for c in problem.constraints if is_solved(c)]
+        # What analyses made, which must hold afterwards: their equations, and any other equality of AeroSandbox's
+        # own code that is no part of the design
+        of_analyses = [
+            c
+            for c in problem.constraints
+            if c.lower is c.upper
+            and (c.of_states or not (c.of_derivative or c.of_design) and c.is_own)
+        ]
         own = Problem(
-            variables=variables,
+            variables=[x for x in problem.variables if x.node in states],
             parameters=[*problem.parameters, *(x for x in problem.variables if x.node not in states)],
             f=problem.f,
             constraints=equations,
         )
-        kept = (self._problem_so_far, self._engine, self._engine_settings, self._wholes, self._evaluators)
+        kept = (
+            self._problem_so_far, self._engine, self._engine_settings, self._wholes, self._evaluators,
+            self._is_solved, self._newest_values, self._newest_stats, self._checks_later, self.save_to_cache_on_solve,
+        )  # fmt: skip
+        tolerance = self._tolerances(solve_options)[2]
         with self._keeping_initial():
             if at is not None:
                 self.set_initial(at)
-            if not variables:
+            if not own.variables:
                 return self.initial()
             self._problem_so_far, self._engine, self._wholes, self._evaluators = own, None, {}, {}
-            checks_later, self._checks_later = self._checks_later, True  # Its report says what is missed, not a warning
+            self._checks_later = True  # Its report says what is missed, not a warning
+            self.save_to_cache_on_solve = False
             options: dict[str, Any] = {"verbose": False, **solve_options}
             try:
                 sol = self.solve(**options)
             except Opti.SolveError as error:
-                point = OptiSol(self, _values=self._newest_values)
-                error.add_note(self._describe_missed_equations(point, equations))
+                missed = self._missed_equations(OptiSol(self, _values=self._newest_values), equations, tolerance)
+                if missed:
+                    error.add_note(
+                        "With the design held, these equations of analyses have no solution, the largest misses first "
+                        f"(their scope, and where they are written): {missed}. Look at that part of the design, such "
+                        "as a trim that needs more elevator or thrust than it has, or give its unknowns better guesses."
+                    )
                 raise
             finally:
-                self._problem_so_far, self._engine, self._engine_settings, self._wholes, self._evaluators = kept
-                self._checks_later = checks_later
+                (
+                    self._problem_so_far, self._engine, self._engine_settings, self._wholes, self._evaluators,
+                    self._is_solved, self._newest_values, self._newest_stats, self._checks_later,
+                    self.save_to_cache_on_solve,
+                ) = kept  # fmt: skip
         solved = {c.dual.node for c in equations}
         sol._problem_then = problem
         sol._values = {
             **sol._values,
             **{c.dual.node: _onp.zeros(c.g.shape) for c in problem.constraints if c.dual.node not in solved},
         }
+        missed = self._missed_equations(sol, of_analyses, tolerance)
+        if missed:
+            raise Opti.SolveError(
+                "`analyze()` ended where equations of analyses don't hold, so these analyses are not solved, the "
+                f"largest misses first (their scope, and where they are written): {missed}."
+            )
         return sol
 
-    def _describe_missed_equations(self, point: "OptiSol", equations: list[_Constraint]) -> str:
-        """Which analyses have no solution at a design: the equations missed most, by scope and line."""
+    @staticmethod
+    def _missed_equations(point: "OptiSol", equations: list[_Constraint], tolerance: float) -> str:
+        """The equations missed most at a point, beyond the feasibility tolerance, by scope and line; "" if none is."""
         missed: dict[tuple[str, str], float] = {}
         for c in equations:
             if c.lower is not c.upper:
@@ -3572,12 +3656,7 @@ class Opti:
             where = (c.scope or "(no scope)", _describe_declaration(c.declaration)[1])
             missed[where] = max(missed.get(where, 0.0), error)
         worst = sorted(missed.items(), key=lambda item: -item[1])[:3]
-        lines = [f"{scope} at {location}: missed by {error:.3g}" for (scope, location), error in worst if error > 0]
-        return (
-            "With the design held, these equations of analyses have no solution, the largest misses first (their "
-            "scope, and where they are written): " + "; ".join(lines) + ". Look at that part of the design, such as "
-            "a trim that needs more elevator or thrust than it has, or give its unknowns better guesses."
-        )
+        return "; ".join(f"{scope} at {location}: missed by {error:.3g}" for (scope, location), error in worst if error > tolerance)
 
     @staticmethod
     def _tolerances(solve_kwargs: dict) -> tuple[float, float, float]:
@@ -4758,9 +4837,24 @@ class Opti:
         n_variables, n_constraints = len(self._variables), len(self._constraints)
         yield
         for v in self._variables[n_variables:]:
-            v.is_state = True
+            v.is_state = not v.is_design
         for c in self._constraints[n_constraints:]:
-            c.of_states = c.lower is c.upper
+            c.of_states = c.lower is c.upper and not c.of_design
+
+    @contextlib.contextmanager
+    def _adding_design(self) -> Generator[None, None, None]:
+        """
+        Within this, an analysis of AeroSandbox adds variables of the design, which no equation of its own determines,
+        such as a beam's diameter where it is given none, and constraints of the design: no states, nor equations of
+        them, also within `_adding_states()`. `analyze()` holds them, and refuses to hold any other variable that
+        AeroSandbox's own code declares.
+        """
+        n_variables, n_constraints = len(self._variables), len(self._constraints)
+        yield
+        for v in self._variables[n_variables:]:
+            v.is_design = True
+        for c in self._constraints[n_constraints:]:
+            c.of_design = True
 
     def _jacobian_at(self) -> tuple:
         """
@@ -7874,7 +7968,13 @@ class OptiSol:
                 size = _onp.fmax(1.0 if requirement.scale is None else _onp.abs(point(requirement.scale)), _onp.abs(solved))
                 with _onp.errstate(invalid="ignore"):
                     differs = _onp.abs(again - solved) > self._feasibility_tolerance * size
-                if _onp.shape(again) != _onp.shape(solved) or _onp.any(differs | (_onp.isnan(again) != _onp.isnan(solved))):
+                if _onp.shape(again) == _onp.shape(solved) and not _onp.any(differs | (_onp.isnan(again) != _onp.isnan(solved))):
+                    at, over = requirement.at, requirement.check_over
+                    if at is over or (
+                        isinstance(at, _onp.ndarray) and isinstance(over, _onp.ndarray) and _onp.array_equal(at, over)
+                    ):
+                        return again, note  # Held at every point checked (`at=check_over`): nothing to run again
+                else:
                     raise ValueError(
                         f"Requirement {requirement.name!r}: run with the solution's numbers, its function gives other "
                         f"values at `at` than the solve has there ({again} instead of {solved}), so it would check "
@@ -7894,9 +7994,10 @@ class OptiSol:
                     return _onp.nan, "; ".join(filter(None, [reason, note]))
             values: list = []
             reason = None
-            for i in range(n):
+            for i in range(n):  # Each as a batch of one
                 try:
-                    values.append(_onp.asarray(point(f(point_at(points, i, n))), dtype=float))
+                    value = _onp.asarray(point(f(point_at(points, i, n))), dtype=float)
+                    values.append(value.reshape(1) if value.ndim == 0 else value)
                 except (_AddsToProblem, _unsolved.NoValueYet):
                     raise
                 except Exception as error:
@@ -7904,9 +8005,9 @@ class OptiSol:
                     if reason is None:
                         message = str(error).splitlines()[0] if str(error) else ""
                         reason = f"at point {i}: {type(error).__name__}: {message}"
-            shape = next((_onp.shape(v) for v in values if v is not None), ())
+            shape = next((_onp.shape(v) for v in values if v is not None), (1,))
             values = [_onp.full(shape, _onp.nan) if v is None else v for v in values]
-            return _onp.stack(values), "; ".join(filter(None, [reason, note]))
+            return _onp.concatenate(values), "; ".join(filter(None, [reason, note]))
         finally:
             opti._adding_refused_by = None
 
@@ -8443,10 +8544,14 @@ class OptiSol:
         All other variables stay as they are, except the states: variables that equations of the problem determine, such
         as the angles of a `Trim`. These follow along their equations, so each push is a total derivative, as in
         `sensitivity()`, and the equations that determine states push nothing. The split depends on which variables
-        follow: it answers "what sets this variable, with the others held". The states are those of AeroSandbox's
-        analyses that solve equations of their own (each `Trim`, and each `NonlinearLiftingLine` that adds its equations:
-        not with `run(solve=False)`), which follow these equations, and
-        those that you add (`states`), which follow all other equality constraints that involve them.
+        follow: it answers "what sets this variable, with the others held". The states are the unknowns of analyses,
+        which follow their own equations: those of AeroSandbox's analyses that solve equations of their own (each `Trim`,
+        beam, blade-element and aeroelastic analysis, the motor's speed of `motor_propeller_battery_performance()`, and
+        each `NonlinearLiftingLine` that adds its equations: not with `run(solve=False)`), those that an
+        `asb.ImplicitAnalysis` of your own declares, and variables declared with `equal_to=`; the design variables that
+        an analysis declares for you, such as a beam's diameter, are none. Besides, those that you add (`states`)
+        follow all other equality constraints that involve them. So `explain()` of a variable declared with
+        `equal_to=` raises an error, as of any state, and it follows its equation in `explain()` of the others.
 
         Experimental: its names, arguments and results may change in any 5.x release.
 

@@ -1600,11 +1600,15 @@ class ImplicitAnalysis(AeroSandboxObject):
     3. **Names.** Its variables and constraints are named after the scopes of ``Opti.named()`` that it is made in,
        as ``"glide[ratio=1.4]/twist"``. Made more than once in one problem, each goes in a scope of its own, so that
        the ``name`` of a constraint is given once, and records start each one.
-    4. **Its own unknowns.** What it declares in a problem are states, as those of ``Trim``: ``explain()`` lets them
-       follow their equations, and ``Opti.analyze()`` solves for them with the design held.
+    4. **Its own unknowns.** The design comes in through its arguments, as variables of the problem; what its
+       ``__init__()`` declares is solved for, from the equations that it adds there. These unknowns are states, as
+       those of ``Trim``: ``explain()`` lets them follow their equations, and ``Opti.analyze()`` solves for them with
+       the design held. So declare there only what its own equations determine, as many equations as unknowns.
     5. **Derivatives** through it, by PyTorch and JAX, come from its equations, with nothing more to write.
-    6. **Copies.** ``copy()``, ``copy.copy()`` and ``save()`` work always; ``copy.deepcopy()`` and ``pickle``, once
-       it is solved alone. In a problem, its ``Opti`` can't be copied: ``copy()`` gives a copy in the same problem.
+    6. **Copies.** ``copy()`` and ``copy.copy()`` work always; ``copy.deepcopy()`` and ``pickle``, once it is solved
+       alone. In a problem, its ``Opti`` can't be copied: ``copy()`` gives a copy in the same problem, and the others
+       raise a ``TypeError`` that says so. A file: ``save(allow_pickle=True)`` writes one of your own class, once it
+       is solved alone, as for any class that is not AeroSandbox's own, and ``asb.load(allow_pickle=True)`` reads it.
 
     A batch, of speeds or masses that differ by numbers, is an array in one analysis where the analysis takes one;
     what differs in kind, or has unknowns of its own at each point, such as a bent wing, is one analysis for each.
