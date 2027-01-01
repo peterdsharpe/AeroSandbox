@@ -39,8 +39,8 @@ So `aero["F_w"][0]` is the vector of the first flight condition. In `AeroBuildup
 | `"l_b"`, `"m_b"`, `"n_b"` | rolling, pitching, and yawing moment, in body axes | N m | `(...)` | all |
 | `"CL"`, `"CY"`, `"CD"` | their coefficients, with `s_ref` | - | `(...)` | all |
 | `"Cl"`, `"Cm"`, `"Cn"` | coefficients of the moments, with `s_ref` and `b_ref`, `c_ref`, `b_ref` | - | `(...)` | all |
-| `"D_profile"`, `"CD_profile"` | drag without the induced drag: friction, pressure, and waves; in rotation also the drag on the sections' pitching moments, which can make it negative | N, - | `(...)` | A, V with `include_profile_drag=True`, N |
-| `"D_induced"`, `"CD_induced"` | induced drag | N, - | `(...)` | A, V with `include_profile_drag=True`, N |
+| `"D_profile"`, `"CD_profile"` | drag without the induced drag: friction, pressure, and waves; in rotation also the drag on the sections' pitching moments, which can make it negative; in V, 0 without `include_profile_drag=True` | N, - | `(...)` | A, V, L, N |
+| `"D_induced"`, `"CD_induced"` | induced drag: in A, from the wake of each strip and the lift of the fuselages; in V, L and N, the drag of the vortices' forces, and in L also that of the fuselages' lift | N, - | `(...)` | A, V, L, N |
 | `"D_wave"`, `"CD_wave"` | wave drag, which the profile drag includes | N, - | `(...)` | A |
 | `"analysis_confidence"` | the lowest confidence of NeuralFoil in any airfoil, from 0 to 1 | - | `(...)` | A |
 | `"CL_over_CD"` | lift-to-drag ratio | - | `(...)` | N |

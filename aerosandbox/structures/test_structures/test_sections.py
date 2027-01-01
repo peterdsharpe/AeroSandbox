@@ -61,6 +61,19 @@ def test_tube():
     assert indices["axial_strength"] == pytest.approx(300 * 0.055 / I / 460e6)
     assert indices["shear_strength"] == pytest.approx(stresses["shear"] / 270e6)
 
+    # The spar of an insect, 0.2 mm across, at 1.7 MPa: its stress was 1.4 times as large, from a fixed floor of 1e-6 N m
+    section = TubeSection(diameter=2e-4, wall_thickness=2e-5, material=aluminum)
+    I = np.pi / 64 * (2.2e-4**4 - 1.8e-4**4)
+    assert section.get_stresses(bending_moment=1e-6)["axial"] == pytest.approx(1e-6 * 1.1e-4 / I)
+
+    # In single precision, the same floor, a strain of 2^-26: 1 kPa without load (with float32's own precision, 24 MPa)
+    torch = pytest.importorskip("torch")
+    floor = 2.0**-26 * 71e9
+    for moment in (0.0, 1e-9, 1e-6):
+        stress = section.get_stresses(bending_moment=torch.tensor(moment))["axial"]
+        assert stress.dtype == torch.float32
+        assert float(stress) == pytest.approx(((moment * 1.1e-4 / I) ** 2 + floor**2) ** 0.5, rel=1e-5)
+
 
 def test_box_and_I_beam():
     """
@@ -130,7 +143,9 @@ def test_skin():
     for load in ["bending_moment", "chordwise_bending_moment", "torque"]:
         stresses, expected = [x.get_stresses(**{load: 100}) for x in (skin, tube)]
         for key in ["axial", "shear"]:
-            assert stresses[key] == pytest.approx(expected[key], rel=0.015, abs=1)
+            # (Without bending, the tube's axial stress is its floor, a strain of 2^-26: 1 kPa)
+            floor = 2.0**-26 * aluminum.elastic_modulus
+            assert stresses[key] == pytest.approx(expected[key], rel=0.015, abs=1 + floor)
 
     airfoil = asb.Airfoil("naca2412")
     skin = SkinSection(airfoil, chord=2.0, skin_thickness=1e-3, material=aluminum)
