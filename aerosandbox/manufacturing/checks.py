@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as onp
 
+from aerosandbox._findings import Finding as Finding, _MfgCheck as _Check  # One type of finding, with `asb.review()`
 
 if TYPE_CHECKING:
     from aerosandbox.geometry._cad import _Surface
@@ -78,41 +79,8 @@ _ON_THE_BOARD = ("rail", "incidence_gauge", "web_square")  # Jigs of `mfg.jigs` 
 _BUILDING = (*_ON_THE_BOARD, "cradle")  # The jigs of `mfg.jigs` that build a half on its tabs
 _JOINING = ("rest", "dihedral_gauge", "tip_stand")  # And those that hold the halves once the tabs are off
 
-_Check = Literal["valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut",
-                 "too thin", "structure's wing", "film bridges"]  # fmt: skip
 CHECKS = get_args(_Check)
 """The names of the checks, as in `Finding.check`."""
-
-
-@dataclass(frozen=True)
-class Finding:
-    """
-    Where a part does not fit the design's own model, and by how much.
-
-    Experimental: its names, arguments and results may change in any 5.x release.
-
-    Attributes
-    ----------
-    part : str
-        The part: a volume's name (" (mirror)" for a mirror twin), a wing's, or a structure's.
-    check : str
-        The check that found it, one of `mfg.CHECKS`.
-    what : str
-        What failed, with its numbers in mm and degrees.
-    amount : float
-        By how much, in `unit`.
-    unit : str
-        "mm", "mm^2" or "mm^3".
-    """
-
-    part: str
-    check: _Check
-    what: str
-    amount: float
-    unit: Literal["mm", "mm^2", "mm^3"]
-
-    def __str__(self) -> str:
-        return f"{self.part}: {self.what} ({self.check})"
 
 
 class Findings(list[Finding]):

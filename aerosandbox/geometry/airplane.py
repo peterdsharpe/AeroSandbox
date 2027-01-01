@@ -25,13 +25,14 @@ from aerosandbox.geometry.parts import (
     _as_placed,
     _walk,
 )
-from aerosandbox.common import _make, _NoValue, _ReadOnlyList, _user_stacklevel
+from aerosandbox.common import _check_reference_points, _make, _NoValue, _ReadOnlyList, _shape_of_points, _user_stacklevel
 from aerosandbox.geometry._common import _check_kind
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 import copy
 from pathlib import Path
 
 if TYPE_CHECKING:
+    from aerosandbox.geometry.wing import ControlSurface
     from aerosandbox.weights.mass_properties import MassProperties
     from aerosandbox.geometry.closed_surface import ClosedSurface
     from aerosandbox.propulsion.propeller import Propeller
@@ -60,7 +61,7 @@ class Airplane(AeroSandboxObject):
     s_ref: Scalar
     c_ref: Scalar
     b_ref: Scalar
-    xyz_ref: Array  # The moment reference point [x, y, z]; a list of numbers or of variables also works
+    xyz_ref: Array  # The moment reference point [x, y, z], or points (..., 3) or a list of arrays for a batch
 
     main_wing: str | None = None  # Objects from old files don't have it
 
@@ -91,6 +92,9 @@ class Airplane(AeroSandboxObject):
             The point [x, y, z] about which moments are computed. Set it to the center of gravity:
             the default is the origin, [0, 0, 0], and about another point, stability derivatives
             such as `Cma` and `Cnb` do not tell whether the airplane is stable.
+
+            For several loading states, give a batch, which broadcasts with the operating point: points of shape
+            (..., 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them (see `AeroBuildup`).
 
             (In a future version, this will be deprecated and replaced with `asb.MassProperties`.)
         wings : Sequence[Wing] | None
@@ -163,7 +167,9 @@ class Airplane(AeroSandboxObject):
 
         ### Initialize
         self.name = name
-        self.xyz_ref = np.array(xyz_ref)
+        # One point is an array (3,) as given in version 4; a batch stays as given, as a list is never ambiguous
+        _check_reference_points(xyz_ref)
+        self.xyz_ref = np.array(xyz_ref) if _shape_of_points(xyz_ref) == () else xyz_ref
         self.parts = _editable([*wings, *fuselages, *propulsors, *(parts or [])])
         self.analysis_specific_options = analysis_specific_options
 
@@ -375,25 +381,38 @@ class Airplane(AeroSandboxObject):
             setattr(airplane, key, value)
         return airplane
 
-    def _warn_if_the_first_wing_is_small(self) -> None:
-        """Warn if the reference values come from a wing that is smaller than another one, such as a tail."""
-        names_of_values = {"s_ref": "area", "c_ref": "chord", "b_ref": "span"}
-        values = [v for key, v in names_of_values.items() if key not in vars(self)]
-        if not values:
-            return
+    def _small_first_wing(self) -> tuple[list[str], int] | None:
+        """
+        Where the reference values come by default from the first wing (no `main_wing`), and another wing is larger:
+        the keys of the values it gives, and the index of the largest wing. Else None.
+        """
+        if self.main_wing is not None:
+            return None
+        keys = [key for key in ("s_ref", "c_ref", "b_ref") if key not in vars(self)]
+        if not keys:
+            return None
         wings = self._read(Wing)
         if len(wings) < 2:
-            return
+            return None
         try:
             areas = [wing.area() for wing in wings]
         except ValueError:  # A wing without a span
-            return
+            return None
         if np.is_symbolic(areas):
-            return
+            return None
         areas = [np.max(np.get_value(area)) for area in areas]
         if max(areas) > areas[0] * (1 + 1e-6):  # Not for equal ones
-            names = [wing.name for wing in wings]
-            largest = names[areas.index(max(areas))]
+            return keys, areas.index(max(areas))
+        return None
+
+    def _warn_if_the_first_wing_is_small(self) -> None:
+        """Warn if the reference values come from a wing that is smaller than another one, such as a tail."""
+        small = self._small_first_wing()
+        if small is not None:
+            keys, largest_index = small
+            values = [{"s_ref": "area", "c_ref": "chord", "b_ref": "span"}[key] for key in keys]
+            names = [wing.name for wing in self._read(Wing)]
+            largest = names[largest_index]
             if names.count(largest) == 1:
                 advice = f"Write `Airplane(..., main_wing={largest!r})` to use that one"
             else:
@@ -1531,28 +1550,25 @@ class Airplane(AeroSandboxObject):
                 f"It has: {', '.join(repr(n) for n in dict.fromkeys(names)) or 'none'}."
             )
 
+        surfaces = self._control_surfaces()
+        return self._with_deflections(
+            {i: deflections_deg[s.name] for i, s in enumerate(surfaces) if s.name in deflections_deg}
+        )
+
+    def _control_surfaces(self) -> list["ControlSurface"]:
+        """The control surfaces of the wings as given (not their placed copies), in the order of the tree of parts."""
+        return _control_surfaces_of(self.parts)
+
+    def _with_deflections(self, deflections_deg: dict[int, Any]) -> "Airplane":
+        """A copy of the airplane, with the deflection `deflections_deg[i]` of the i-th of `_control_surfaces()`."""
         deflected_airplane = self.copy()
         parts = deflected_airplane.parts
         is_placed = type(parts) is _ReadOnlyList
-        if is_placed:  # Its read-only wings with these surfaces get copies that can change, which are placed, too
-            parts = [
-                part.copy()
-                if isinstance(part, Wing)
-                and not deflections_deg.keys().isdisjoint(
-                    part.get_control_surface_names()
-                )
-                else part
-                for part in parts
-            ]
-
-        # The wings as given, not their placed copies
-        wings = [part for part in _walk(parts) if isinstance(part, Wing)]
-        for name, deflection in deflections_deg.items():
-            for wing in wings:
-                for xsec in wing.xsecs:
-                    for surf in xsec.control_surfaces:
-                        if surf.name == name:
-                            surf.deflection_deg = deflection
+        if is_placed:  # Its read-only wings get copies that can change, which are placed, too
+            parts = [part.copy() if isinstance(part, Wing) else part for part in parts]
+        surfaces = _control_surfaces_of(parts)
+        for i, deflection in deflections_deg.items():
+            surfaces[i].deflection_deg = deflection
 
         if is_placed:
             deflected_airplane.__dict__["parts"] = _ReadOnlyList(
@@ -2492,6 +2508,17 @@ def _edges(points: np.ndarray, faces: np.ndarray) -> np.ndarray:
 def _editable(parts) -> list:
     """The parts as a list, with copies of those that are read-only (placed), so that the airplane can change them."""
     return [part.copy() if _is_read_only(part) else part for part in parts]
+
+
+def _control_surfaces_of(parts) -> list:
+    """The control surfaces of the wings among these parts and their children, in the order of the tree of parts."""
+    return [
+        surface
+        for part in _walk(parts)
+        if isinstance(part, Wing)
+        for xsec in part.xsecs
+        for surface in xsec.control_surfaces
+    ]
 
 
 if __name__ == "__main__":

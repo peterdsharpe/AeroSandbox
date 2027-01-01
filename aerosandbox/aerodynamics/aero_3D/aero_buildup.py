@@ -7,7 +7,7 @@ import numpy as onp
 
 from aerosandbox import ExplicitAnalysis
 from aerosandbox._renamed import OldMember
-from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal
+from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal, _reference_components
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
@@ -772,7 +772,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: PointLike | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         model_size: ModelSize = "small",
         include_wave_drag: bool = True,
@@ -796,10 +796,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             The operating point to analyze at. Note that this can be vectorized (i.e., attributes
             of the OperatingPoint object can be arrays, in which case AeroBuildup analysis will be
             vectorized).
-        xyz_ref : PointLike | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The reference point for the aerodynamic forces and moments. This is the point about
             which the moments are taken, and the point at which the forces are applied. Defaults
             to `airplane.xyz_ref`, which is the origin unless you set it.
+            For several loading states, a batch that broadcasts with the operating point: points of shape
+            (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
+            shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small"
             (the default, as in `LiftingLine` and `BladeElementMomentum`), "medium", "large", or
@@ -1802,7 +1805,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             for value in (surf.deflection_deg, surf.hinge_point)
         ]
         n_deflections = max((np.length(x) for x in deflections), default=1)
-        xyz_ref = [self.xyz_ref[i] for i in range(3)]
+        xyz_ref = _reference_components(self.xyz_ref)
         inputs = [density, mach, *velocity_g, *rotation_g, *xyz_ref]
         _as_vectors(*inputs, *deflections)  # Checks that these are not grids
         n_points = max(n_deflections, *(np.length(x) for x in inputs))
@@ -2658,7 +2661,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             q,
             Re_per_length,
             *velocity_direction,
-            *[self.xyz_ref[i] for i in range(3)],
+            *_reference_components(self.xyz_ref),
             *rotation_g,
         ]
         is_scalar = not any(np.ndim(x) > 0 for x in inputs)

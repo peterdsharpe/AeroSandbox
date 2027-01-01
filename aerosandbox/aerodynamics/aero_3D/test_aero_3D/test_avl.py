@@ -534,6 +534,16 @@ def test_run_with_emulated_avl(tmp_path):
     assert -aero["D"] == aero["F_w"][0] == pytest.approx(F_b @ x_w, rel=1e-4)
     assert aero["L"] == pytest.approx(0.33575 * qS, rel=1e-4)
 
+    ### A batch, here of reference points, runs AVL once for each point; a file holds one
+    points = np.array([[0.3, 0, 0.1], [0.5, 0, 0.1]])
+    batch = asb.AVL(
+        airplane, op_point, xyz_ref=points, avl_command=fake_avl, working_directory=tmp_path, timeout=60
+    ).run()
+    assert np.shape(batch["CL"]) == (2,) and np.shape(batch["F_g"]) == (2, 3)
+    assert "0.5 0.0 0.1" in (tmp_path / "airplane.avl").read_text().split("\n")
+    with pytest.raises(ValueError, match="An .avl file needs a single reference point"):
+        asb.AVL(airplane, None, xyz_ref=points).write_avl()
+
 
 @uses_fake_avl
 def test_timeout(tmp_path):
