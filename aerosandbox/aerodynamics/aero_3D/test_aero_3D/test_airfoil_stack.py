@@ -973,18 +973,19 @@ def test_the_cure_of_a_neck_cures_it():
 def test_analyses_say_where_the_sides_of_the_airfoils_of_a_wing_cross():
     """
     In one warning for an airfoil, with its cross-sections as a range, and the depth in a length where it is deepest; an
-    unnamed airfoil by its place. With a wing of numbers, in an `Opti` too, where `validity_report()` lists it.
+    unnamed airfoil by its place, an unnamed wing by its index. With a wing of numbers, in an `Opti` too, where
+    `validity_report()` lists it.
     """
     good = asb.KulfanAirfoil("ag24")
     crossed = asb.KulfanAirfoil(
         "", upper_weights=good.upper_weights, lower_weights=good.lower_weights + np.array([0, 0, 0, 0.05, 0.3, 0.35, 0.3, 0.1]),
         leading_edge_weight=good.leading_edge_weight,
     )
-    wing = asb.Wing(name="wing", symmetric=True, xsecs=[
+    wing = asb.Wing(symmetric=True, xsecs=[
         asb.WingXSec(xyz_le=[0, y, 0], chord=c, airfoil=crossed) for c, y in zip([0.2, 0.19, 0.16, 0.11], [0, 0.3, 0.6, 0.9])
     ])
     text = (
-        "The airfoil of the wing 'wing' (xsecs[0] to xsecs[3]) has its lower side above its upper side from x/c = 0.53 to "
+        "The airfoil of the wing 'wings[0]' (xsecs[0] to xsecs[3]) has its lower side above its upper side from x/c = 0.53 to "
         "1.00, by up to 2.6% of the chord (5.2 mm at xsecs[0]), deepest at x/c = 0.71. The analyses' numbers for such a "
         "shape mean nothing. Check its weights."
     )

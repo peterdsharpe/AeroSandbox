@@ -53,7 +53,7 @@ def _check_sections(wings: Sequence[Wing], op_point: Any = None) -> None:
             of_xsecs.append(None if (entry := airfoils[id(xsec.airfoil)]) is None else entry[0])
         known = [entry for entry in airfoils.values() if entry is not None]
         layout = (
-            wing.name or f"wings[{k}]",
+            wing.name if wing.name and wing.name != "Untitled" else f"wings[{k}]",
             bool(wing.symmetric),
             [wing._section_has_span(i) for i in range(n - 1)],
             of_xsecs,

@@ -1065,7 +1065,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 section_model=section_model,
             )
             lifting_line._section_model_gives_numbers = True
-            lifting_line._is_guess = True  # It need not converge to be a good guess
+            lifting_line._is_guess = True  # It need not converge to be a good guess, and this analysis warns of the rest
             with onp.errstate(all="ignore"):
                 lifting_line._wing_aerodynamics()
             strengths = lifting_line.vortex_strengths

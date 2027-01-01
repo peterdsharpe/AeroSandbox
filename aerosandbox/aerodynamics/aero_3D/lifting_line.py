@@ -167,8 +167,6 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
     # Whether the `section_model` is known to hold no arrays, as in the guess of `NonlinearLiftingLine`
     _section_model_gives_numbers = False
-    # Whether it is only the guess of `NonlinearLiftingLine`, which need not converge: then no warning that it did not
-    _is_guess = False
 
     def __init__(
         self,
