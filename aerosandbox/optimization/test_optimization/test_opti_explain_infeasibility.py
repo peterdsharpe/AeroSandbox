@@ -232,3 +232,28 @@ def test_explain_infeasibility_prints_nothing(capfd):
     report = opti.explain_infeasibility()
     assert not report["feasible"]
     assert capfd.readouterr() == ("", "")
+
+
+def test_explain_infeasibility_says_why_each_limit_is_there():
+    """The changes name where each limit comes from and why, so that a wish can give before a rule."""
+    opti = asb.Opti()
+    climb = opti.variable(init_guess=1)
+    opti.subject_to(climb >= 2, name="climb rate", why="CS 22.65", source="rule")
+    opti.subject_to(climb <= 1, name="motor", source="stock")
+    report = opti.explain_infeasibility()
+    assert report["changes"]
+    for change in report["changes"]:
+        reason = {"climb rate": "rule: CS 22.65", "motor": "stock"}[change["constraint"].split("`")[1]]
+        assert change["source"] == reason.split(":")[0]
+        assert f"({reason})\n" in str(report) + "\n"
+    (violated,) = opti.initial()._infeasibilities(1e-3)  # What `show_infeasibilities()` prints
+    assert violated["text"].endswith("; rule: CS 22.65)")
+
+    # A limit on parameters alone, which a solve finds violated
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.minimize(x**2)
+    reserve = opti.parameter(3)
+    opti.subject_to(reserve >= 2, why="for the landing", source="wish")
+    with pytest.raises(RuntimeError, match=r"\(test_opti_explain_infeasibility.py:\d+\): wish: for the landing"):
+        opti.solve({reserve: 1}, verbose=False)
