@@ -40,6 +40,7 @@ from aerosandbox.geometry._common import numbers_only
 if TYPE_CHECKING:
     from aerosandbox.geometry.wing import Wing
     from aerosandbox.manufacturing.materials import Stock
+    from aerosandbox.structures._built_up import _Sections
 
 _GROW = 1e-3  # How far a notch or a cut reaches past what it cuts [m], so that it cuts clean (judged)
 _SLIVER = 1e-8  # Pieces of a cut rib smaller than this [m^2] are left out (judged: 0.01 mm^2)
@@ -1858,7 +1859,7 @@ class WingStructure(AeroSandboxObject):
     def __repr__(self) -> str:
         return f"WingStructure '{self.name}' ({len(self.items)} items)"
 
-    def sections(self, wing: "Wing"):
+    def sections(self, wing: "Wing") -> "_Sections":
         """
         The built-up sections of this structure on `wing`, at stations along its span: stiffness, mass and the shear
         center from the same items as its parts, evaluated smoothly, so that every number may be an unknown of an `Opti`
@@ -1878,11 +1879,20 @@ class WingStructure(AeroSandboxObject):
         Returns
         -------
         The sections: `y` (the stations' distance along the span from the root [m], as `Wing.span()` measures it),
-        `chord`, `EI` (up and down) and `EI_chordwise` [N m^2], `GJ` [N m^2], `x_shear_center` and `x_cg` (from the
-        leading edge along the chord [m]), `mass_per_length` [kg/m], each of shape (..., n_stations), `mass()` [kg],
-        of both halves of a symmetric wing (without the ribs), and `margins(loads)`: for loads along the span, the
-        margin of each mode of each member (strength, buckling), whose `constraints()` go to `opti.subject_to()` and
-        whose `sizing()` says, of a solution, what sizes each member and where.
+        `chord`, `EI` and `EI_chordwise` [N m^2], `GJ` [N m^2], `x_shear_center` and `x_cg` (from the leading edge along
+        the chord [m]), `mass_per_length` [kg/m], each of shape (..., n_stations), `mass()` [kg], of both halves of a
+        symmetric wing (without the ribs), and `margins(loads)`: for loads along the span, the margin of each mode of
+        each member (strength, buckling), whose `constraints()` go to `opti.subject_to()` and whose `sizing()` says, of
+        a solution, what sizes each member and where.
+
+        `EI` is the stiffness in bending up and down of a section free to bend fore and aft, as a wing under lift is:
+        EI_zz - EI_xz^2 / EI_xx about the level axes through its neutral axis (Feather's D-box: 1.7 N m^2, where about
+        the level axis it has 3.0); `EI_chordwise` is the other way round. Stresses count the product term, too.
+
+        Where a member with stiffness has no wall or web that carries its shear, or hangs on film alone (as a carbon
+        trailing-edge strip on taut film, whose force lags along the span), no section stands for the wing's twist:
+        a warning says so, and `GJ`, `x_shear_center` and `margins()` raise a `ValueError` (a number would mislead, on
+        the unsafe side), while EI and the mass stand.
         """
         from aerosandbox.structures._built_up import _Sections
 
@@ -1908,7 +1918,8 @@ class WingStructure(AeroSandboxObject):
         out: list = []
         for c in covers:
             thickness = _size(c.stock, "thickness") if c.thickness is None else c.thickness
-            out.append(b._Cover(names[id(c)], thickness, c.stock.density, c.stock.material, c.chord, c.side, c.grain_deg))
+            out.append(b._Cover(names[id(c)], thickness, c.stock.density, c.stock.material, c.chord, c.side, c.grain_deg,
+                                film=isinstance(c, Film)))
         for cap in caps:
             rods = cap._rods()
             layers = tuple((_size(layer.stock, "diameter" if rods else "thickness"), layer.ends_at, layer.stock.density)

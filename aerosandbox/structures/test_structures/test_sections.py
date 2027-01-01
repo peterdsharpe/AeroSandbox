@@ -553,7 +553,8 @@ def _feather_members(x_spar, skin=(80e6 / 0.037, 80e6), cap=(140e9, 5e9), web=(0
         ("naca2412 cell", dict(EI=282004.08763995377, GJ=353237.718101547, x_sc=0.27438593389110205, mass=5.6346433440962596)),
         ("naca2412 D-box", dict(EI=117937.82380261688, GJ=118899.83189653058, x_sc=0.18707730260069302, mass=2.1131662435787306)),
         ("Feather, one material", dict(EI=56.84243657073847, GJ=52.47545158826957, x_sc=0.03706937330550271)),
-        ("Feather", dict(EI=2.996160200340711, GJ=0.15868969559348325, x_sc=0.045351418140751464)),
+        # Free to bend fore and aft, its sheets leaning with the camber, it bends as EI - EI_product^2 / EI_chordwise
+        ("Feather", dict(EI=2.996160200340711, GJ=0.15868969559348325, x_sc=0.045351418140751464, EI_free=1.676077502258883)),
         # Carbon caps 1.2 mm thick: their own torsion is 7% of GJ (Saint-Venant's rectangle)
         ("Feather, 4 cap layers", dict(EI=3.7426201264583057, GJ=0.174257622750567, x_sc=0.05033886554938633, x_sc_tol=0.006)),
         # An optimizer's airfoil, whose lower side turns within 0.01 mm of the nose (8 points per piece gave GJ +3%)
@@ -591,7 +592,10 @@ def test_built_up_section_against_finite_elements(case, reference):
         kulfan, chord = _FEATHER_KULFAN, _FEATHER_CHORD
         members = _feather_members(_FEATHER_X_SPAR, (71e9, 27e9), None, (71e9, 27e9))
     s = b._section(kulfan, chord, members)
-    assert s["EI"] == pytest.approx(reference["EI"], rel=0.005)
+    assert s["EI_level"] == pytest.approx(reference["EI"], rel=0.005)  # About the level axis
+    assert s["EI"] == pytest.approx(s["EI_level"] - s["EI_product"] ** 2 / s["EI_chordwise_level"], rel=1e-12)
+    if "EI_free" in reference:
+        assert s["EI"] == pytest.approx(reference["EI_free"], rel=0.005)
     assert s["GJ"] == pytest.approx(reference["GJ"], rel=0.01)
     assert s["x_shear_center"] == pytest.approx(reference["x_sc"], abs=reference.get("x_sc_tol", 0.003) * chord)
     if "mass" in reference:

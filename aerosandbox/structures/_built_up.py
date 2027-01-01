@@ -52,6 +52,7 @@ class _Cover:
     chord: tuple = (0.0, 1.0)
     side: _Side = "both"
     grain_deg: float = 0.0
+    film: bool = False  # A covering film: a wall where its stock has a material, too soft to make a flange follow at once
 
 
 @dataclass(eq=False)
@@ -922,6 +923,27 @@ class _Section:
                 names.append(stock["item"].name)
         return names
 
+    def _held_by_films(self) -> list[str]:
+        """The members with stiffness along the span whose walls that carry shear, where they are joined, are all films."""
+        films = [
+            all(c.film for k, c in enumerate(self.covers) if self.mask[k, p] and c.material is not None) for p in self.wall_pieces
+        ]  # fmt: skip
+        webs = {k for pair in self.web_nodes for k in pair}
+
+        def on_films(node) -> bool:
+            walls = [films[e] for e, pair in enumerate(self.edge_nodes) if node in pair]
+            return node is not None and node not in webs and bool(walls) and all(walls)
+
+        names = []
+        for (i, side), cap in self._caps.items():
+            if cap["E"] is not None and on_films(self._node_of(side, self._cap_of[i].x_over_c)):
+                names.append(self._cap_of[i].name + ("" if self._cap_of[i].side != "both" else f" ({side})"))
+        for stock in self._stock:
+            node = self.nodes.get(("nose",) if stock["item"].where == "leading" else ("tail",))
+            if stock["E"] is not None and on_films(node):
+                names.append(stock["item"].name)
+        return names
+
     def _margin_data(self, out: dict) -> list[dict]:
         """
         What the margins need, per unit load at each station: for each mode of each member, its demand per unit
@@ -1123,9 +1145,23 @@ def _solve_spd(K, r):
 def _results(s: _Section) -> dict:
     """The results of a section, each (...,) by station, by name, in an order that its members and choices decide."""
     out: dict[Any, Any] = {name: getattr(s, name) for name in (
-        "EA", "x_na", "z_na", "EI", "EI_chordwise", "EI_product", "GJ", "x_shear_center", "mass_per_length", "x_cg", "z_cg"
+        "EA", "x_na", "z_na", "EI_product", "GJ", "x_shear_center", "mass_per_length", "x_cg", "z_cg"
     )}  # fmt: skip
+    # The stiffness in bending up and down of a section free to bend fore and aft (as a wing under lift is), and the
+    # other way round: EI - EI_product^2 / EI_chordwise; and about the level axes
+    out["EI_level"], out["EI_chordwise_level"] = s.EI, s.EI_chordwise
+    free = (s.EI * s.EI_chordwise - s.EI_product**2) if s.stiff else None
+    out["EI"] = free / s.EI_chordwise if s.stiff else s.EI
+    out["EI_chordwise"] = free / s.EI if s.stiff else s.EI_chordwise
     out["without a path"] = tuple(s._without_path())
+    out["held by films"] = tuple(s._held_by_films()) if s._walls is not None else ()
+    # The graph of the walls that carry shear, for models along the span (private): the nodes of each wall piece and
+    # web, their mid-lines, G t and flexibilities, the nodes' places, and the members with stiffness at the nodes
+    out["walls"] = dict(
+        wall_nodes=s.edge_nodes, web_nodes=s.web_nodes, walls=s._walls, webs=s._webs,
+        booms=[dict(member=s._cap_of[i].name, side=side, node=s._node_of(side, s._cap_of[i].x_over_c) if s._walls is not None else None,
+                    EA=None if c["E"] is None else c["E"] * c["A"], X=c["X"], Z=c["Z"]) for (i, side), c in s._caps.items()],
+    )  # fmt: skip
     out.update({("ultimate", k): v for k, v in s.ultimate.items()})
     out.update({("mass", k): v for k, v in s.masses.items()})
     out.update({("mass x", k): v for k, v in s.mass_x.items()})
@@ -1258,8 +1294,6 @@ class _Sections:
     chord: Any
     EI: Any
     EI_chordwise: Any
-    GJ: Any
-    x_shear_center: Any
     mass_per_length: Any
     x_cg: Any
 
@@ -1381,19 +1415,51 @@ class _Sections:
             held = bays() if not unknown else hold(bays, *[eta[k] for k in unknown], message=f"the rib bays of the stations of the structure '{name}'")
             pitch = stack([(stations[k + 1] - stations[k]) * total for k in held])
         r = _section(kulfan, self.chord, self._members, slopes=(d_le, d_chord, pitch))
-        if r["without a path"]:
+        # Members with stiffness that the section's walls don't hold, or hold only through film: its twist, GJ and
+        # shear center are then not the wing's, so they raise an error (a number there would mislead, unsafely)
+        self._unheld = None
+        texts = []
+        for names, why in (
+            (r["without a path"], "no wall or web that carries shear reaches {it}, so nothing holds {it} in the section. "
+             "Add a `ShearWeb`, or a `Skin` whose stock has a `material` where {it} {lies}"),
+            (r["held by films"], "{it} {is} joined to the rest only through film, too soft to make {it} follow the "
+             "section's bending at once: {its} force lags along the span (shear lag), which no section can stand for"),
+        ):  # fmt: skip
+            if names:
+                one = len(names) == 1
+                words = dict(it="it" if one else "them", lies="lies" if one else "lie", **{"is": "is" if one else "are"},
+                             its="its" if one else "their")  # fmt: skip
+                texts.append(f"{', '.join(names)} {'has' if one else 'have'} stiffness along the span, but " + why.format(**words))
+        if texts:
             import warnings
 
-            names = r["without a path"]
-            warnings.warn(
-                f"The structure '{name}': {', '.join(names)} {'has' if len(names) == 1 else 'have'} stiffness along the span, but no wall "
-                "or web that carries shear reaches it, so nothing holds it in the section. Its bending counts in EI as "
-                "if something did: add a `ShearWeb`, or a `Skin` whose stock has a `material` where it lies.",
-                stacklevel=3,
-            )
+            self._unheld = (
+                f"The structure '{name}': " + "; and ".join(texts) + ". So the twist, GJ and the shear center of its "
+                "sections are not those of the wing, and may be far off on the unsafe side (a carbon trailing-edge strip "
+                "on taut film moved Feather's elastic axis from 0.2 to 0.26-0.37 of the chord, and it diverged at 10 m/s, "
+                "not 110). `GJ`, `x_shear_center` and `margins()` raise this error; EI counts the member in full, and the "
+                "mass stands."
+            )  # fmt: skip
+            warnings.warn(self._unheld, stacklevel=3)
         self._results = r
-        for key in ("EI", "EI_chordwise", "GJ", "x_shear_center", "mass_per_length", "x_cg"):
+        for key in ("EI", "EI_chordwise", "mass_per_length", "x_cg"):
             setattr(self, key, r[key])
+
+    @property
+    def GJ(self):
+        """The torsional stiffness [N m^2] (..., n_stations)."""
+        self._check_held()
+        return self._results["GJ"]
+
+    @property
+    def x_shear_center(self):
+        """Where a shear bends the section without twisting it, from the leading edge along the chord [m]."""
+        self._check_held()
+        return self._results["x_shear_center"]
+
+    def _check_held(self):
+        if self._unheld is not None:
+            raise ValueError(self._unheld)
 
     def _integral(self, f):
         """The integral of `f` (..., n_stations) along the span [per m], by Simpson's rule in each bay (f is smooth there)."""
@@ -1427,6 +1493,7 @@ class _Sections:
         (..., n_stations), its leading axes several load cases, as `CantileverBeam` gives them at `y=sections.y`. The
         loads are those the structure must carry (times a factor of safety, if any). A load left out is 0.
         """
+        self._check_held()
         return _Margins(self, loads)
 
 
@@ -1478,12 +1545,13 @@ class _Margins:
         return {f"{self.name}: {row['member']} {row['mode']}": (1 - row["index"]) / np.sqrt(1 + row["index"] ** 2) >= 0
                 for row in self.rows}  # fmt: skip
 
-    def sizing(self) -> str:
+    def sizing(self) -> "_Sizing":
         """
-        What sizes each member (of numbers, such as `sol(margins)`): the mode with the largest demand over capacity,
-        where along the span, and what is left.
+        What sizes each member (of numbers, such as `sol(margins)`): a list of one row for each member, of its mode with
+        the largest demand over capacity, as a dictionary: "member", "mode", "demand_over_capacity", "y" (where along the
+        span [m]), "case" (the index of the load case, of the loads' leading axes) and "source". It prints as a table.
         """
-        lines = [f"What sizes each member of the structure '{self.name}': its mode of the largest demand over capacity, where:"]
+        rows = _Sizing(self.name)
         by_member: dict[str, list] = {}
         for row in self.rows:
             index = onp.asarray(row["index"], dtype=float)
@@ -1493,13 +1561,31 @@ class _Margins:
             k = int(onp.nanargmax(index))
             case = onp.unravel_index(k, index.shape)[:-1]
             by_member.setdefault(row["member"], []).append((float(index.flat[k]), round(float(y.flat[k]), 6) + 0.0, case, row))
-        width = max((len(m) for m in by_member), default=0)
-        modes = max((len(row["mode"]) for row in self.rows), default=0)
         for member, found in by_member.items():
             r, y, case, row = max(found, key=lambda f: f[0])
-            where = f"y = {y:.3f} m" + (f", load case {tuple(int(i) for i in case)}" if case else "")
-            lines.append(f"  {member:<{width}}  {row['mode']:<{modes}}  {r:5.2f} of its capacity at {where} ({row['source']})")
-        return "\n".join(lines)
+            rows.append(dict(member=member, mode=row["mode"], demand_over_capacity=r, y=y,
+                             case=tuple(int(i) for i in case), source=row["source"]))  # fmt: skip
+        return rows
 
     def __repr__(self) -> str:
         return f"Margins of the structure '{self.name}' ({len(self.rows)} modes)"
+
+
+class _Sizing(list):
+    """The rows of `_Margins.sizing()`, which print as a table."""
+
+    def __init__(self, name: str):
+        super().__init__()
+        self.name = name
+
+    def __str__(self) -> str:
+        lines = [f"What sizes each member of the structure '{self.name}': its mode of the largest demand over capacity, where:"]
+        width = max((len(row["member"]) for row in self), default=0)
+        modes = max((len(row["mode"]) for row in self), default=0)
+        for row in self:
+            where = f"y = {row['y']:.3f} m" + (f", load case {row['case']}" if row["case"] else "")
+            lines.append(f"  {row['member']:<{width}}  {row['mode']:<{modes}}  {row['demand_over_capacity']:5.2f} of its "
+                         f"capacity at {where} ({row['source']})")  # fmt: skip
+        return "\n".join(lines)
+
+    __repr__ = __str__

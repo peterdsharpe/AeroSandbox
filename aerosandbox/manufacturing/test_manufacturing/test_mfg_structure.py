@@ -1305,8 +1305,10 @@ def test_structure_sections_size_a_wing_whose_layers_end_where_they_want():
     assert 0.02 < e[1] < e[0] < 0.98
     solved = sol(margins)
     assert max(float(onp.max(row["index"])) for row in solved.rows) <= 1 + 1e-6
-    table = solved.sizing()
-    assert "skin (upper)" in table and "shear web" in table
+    sizing = solved.sizing()  # Rows of what sizes each member, which print as a table
+    assert {row["member"] for row in sizing} >= {"skin (upper)", "shear web", "spar cap (upper)"}
+    assert max(row["demand_over_capacity"] for row in sizing) == pytest.approx(1, abs=1e-6)
+    assert "skin (upper)" in str(sizing)
 
 
 def test_structure_sections_of_tensors_and_a_batch_of_vmap():
@@ -1332,3 +1334,32 @@ def test_structure_sections_of_tensors_and_a_batch_of_vmap():
     assert single.detach().numpy() == pytest.approx(numbers[1], rel=1e-5)
     batch = torch.vmap(EI)(torch.tensor(thicknesses, dtype=torch.float64))
     assert batch.numpy() == pytest.approx(numbers, rel=1e-12)
+
+
+def test_structure_sections_refuse_a_twist_that_hangs_on_a_film():
+    """
+    A carbon trailing-edge strip joined to the D-box only through taut film (its stock with a material, so a wall):
+    its force lags along the span, so the sections' GJ and shear center are not the wing's (Feather's axis moved from
+    0.2 to 0.26-0.37 of the chord). A warning says so, and GJ, x_shear_center and margins() raise; EI and mass stand.
+    """
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    carbon = Material(140e9, 5e9, 1550, 1.2e9, 50e6)
+    strip = mfg.Stock("carbon strip", "strip", 1550, thickness=0.5e-3, width=5e-3, material=carbon)
+    mylar = mfg.Stock("film", "film", 1390, thickness=12e-6, material=Material(4e9, 1.5e9, 1390, 100e6, 50e6))
+    items = [mfg.SparCap(0.3, [mfg.Layer(strip)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, chord=(0, 0.3)),
+             mfg.Film(mylar, chord=(0.3, 1)), mfg.TrailingEdge(strip)]  # fmt: skip
+    wing = _wing(asb.KulfanAirfoil("naca2412"))
+    with pytest.warns(UserWarning, match="trailing edge has stiffness along the span, but it is joined to the rest only through film"):
+        secs = mfg.WingStructure(items=items).sections(wing)
+    for read in (lambda: secs.GJ, lambda: secs.x_shear_center, lambda: secs.margins({"bending_moment": 1.0})):
+        with pytest.raises(ValueError, match="not those of the wing"):
+            read()
+    assert onp.all(onp.asarray(secs.EI) > 0) and float(secs.mass()) > 0
+    items[3] = mfg.Skin(balsa, chord=(0.3, 1))  # A sheet there holds it at once
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert onp.all(onp.isfinite(mfg.WingStructure(items=items).sections(wing).x_shear_center))

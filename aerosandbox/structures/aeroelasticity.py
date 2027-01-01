@@ -138,8 +138,10 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     the wing, and the speeds at which the wing diverges and flutters.
 
     The air loads come from `VortexLatticeMethod`, on the wing in its deformed shape. The wing is a
-    beam along its elastic axis (that of its spar) which is clamped at the wing's first cross-section (at
-    its root, for a symmetric wing given from the tip).
+    beam along its elastic axis, the line of its sections' shear centers, which is clamped at the wing's
+    first cross-section (at its root, for a symmetric wing given from the tip). For one tube spar, that is
+    the spar; for a D-box it lies well ahead of the web: `WingStructure.sections()` gives it
+    (`x_shear_center`).
     It bends and twists under the air loads and its own weight. The wing may be swept: bending then
     also changes the angle of attack.
 
@@ -268,8 +270,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             The stiffness of the wing in torsion [N m^2].
         axis_x_over_c : Scalar
             Where along the chord the elastic axis is, as a fraction of the chord: the line where a
-            force bends the wing without twisting it. For a wing with one tube spar, this is the
-            spar. [-]
+            force bends the wing without twisting it (the shear center). For a wing with one tube spar,
+            this is the spar; for a built-up wing, `WingStructure.sections()` gives it. [-]
         EI_chordwise : ArrayLike | None
             The stiffness of the wing in fore-and-aft bending [N m^2]. By default, the wing does not
             bend this way.
