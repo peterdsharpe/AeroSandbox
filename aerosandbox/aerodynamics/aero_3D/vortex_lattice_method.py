@@ -1058,16 +1058,24 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             return [u / B, v, w]
 
         def compute(z):
+            inputs = [z, points, left, right, mach, *cores.values()]
+
             def compute_block(rows, columns):
-                if np.is_symbolic([z, points, left, right, mach, *cores.values()]):
+                if np.is_symbolic(inputs):
                     return compute_rows(z, rows, columns)
                 # In blocks that fit into the processor's cache, this takes about half the time
-                rows = onp.arange(len(points)) if rows is _EVERY else rows
-                n_rows = max(1, 20_000 // (len(left) if columns is _EVERY else len(columns)))
-                blocks = [compute_rows(z, rows[i : i + n_rows], columns) for i in range(0, len(rows), n_rows)]
+                n_columns = len(range(*columns.indices(len(left)))) if isinstance(columns, slice) else len(columns)
+                n_rows = max(1, 20_000 // n_columns)
+                if isinstance(rows, slice):
+                    start, stop, _ = rows.indices(len(points))
+                    chunks = [slice(i, min(i + n_rows, stop)) for i in range(start, stop, n_rows)]
+                else:
+                    chunks = [rows[i : i + n_rows] for i in range(0, len(rows), n_rows)]
+                blocks = [compute_rows(z, chunk, columns) for chunk in chunks]
                 return [np.concatenate(component) for component in zip(*blocks)]
 
-            return _compute_with_mirror_images(compute_block, len(points), len(left), mirror_images)
+            gather = np.library_of(inputs) != "jax"
+            return _compute_with_mirror_images(compute_block, len(points), len(left), mirror_images, gather=gather)
 
         u, v, w = compute(points[:, 2])
 

@@ -446,14 +446,12 @@ def test_operating_point_with_an_array_of_length_1(
 
 def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
     """The analysis computes the influences at the collocation points and at the vortices only once."""
-    from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method as module
-
     calls = []
-    original = module.calculate_induced_velocity_horseshoe
+    original = asb.VortexLatticeMethod._compute_influences
     monkeypatch.setattr(
-        module,
-        "calculate_induced_velocity_horseshoe",
-        lambda **kwargs: calls.append(1) or original(**kwargs),
+        asb.VortexLatticeMethod,
+        "_compute_influences",
+        lambda self, *args: calls.append(1) or original(self, *args),
     )
     asb.VortexLatticeMethod(
         _airplane_with_tail(),

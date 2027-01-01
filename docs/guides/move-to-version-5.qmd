@@ -231,7 +231,7 @@ Twelve changes are less common:
 - **`get_failure_indices()` of a section has a last axis more,** one entry for each case of stress. `np.sum(index)` and `np.mean(index)` then include all cases. For the old index, write `np.max(index, axis=-1)`.
 - **Options for an analysis reach its subclasses.** A part's `analysis_specific_options={asb.AeroBuildup: {...}}` now also hold when a subclass of `AeroBuildup` runs, unless the part has options for the subclass itself. In version 4, a subclass ignored them.
 - **Rotation matrices of a batch have the batch first,** of shape `(..., 3, 3)`: `np.rotation_matrix_3D()`, `np.rotation_matrix_2D()` and `np.rotation_matrix_from_euler_angles()` gave `(3, 3, N)` for N angles. Write `R[i]` for `R[:, :, i]`, and `R @ v[..., None]` turns each vector. A batch of axes has the shape `(..., 3)`: for `(3, N)`, write `np.moveaxis(axis, 0, -1)`.
-- **`calculate_induced_velocity_horseshoe()` takes only the direction of `trailing_vortex_direction`:** it scales the vector to unit length. Version 4 took a longer or shorter one as it was, which gave the field of no vortex. A vector of zeros raises a `ValueError`.
+- **`calculate_induced_velocity_horseshoe()` takes only the direction of `trailing_vortex_direction`:** it scales the vector to unit length. Version 4 took a longer or shorter one as it was, which gave the field of no vortex. A vector of zeros raises a `ValueError`, and so does any other shape than one vector of 3 components: version 4 also took one direction per point, as an array of shape (3, N), which its documentation did not promise; call it once for each direction instead.
 
 ## Errors, and what to write {#sec-v5-errors}
 

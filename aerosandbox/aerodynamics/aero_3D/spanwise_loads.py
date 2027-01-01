@@ -100,29 +100,28 @@ def _take(x: Any, rows: onp.ndarray | slice, columns: onp.ndarray | slice) -> An
     return x if columns is _EVERY or np.shape(x)[1] == 1 else x[:, columns]
 
 
-def _compute_with_mirror_images(
-    compute: Callable[[onp.ndarray | slice, onp.ndarray | slice], list[np.ndarray]],
-    n_points: int,
-    n_vortices: int,
-    mirror_images: tuple[onp.ndarray, onp.ndarray] | None,
+def _get_runs(is_in: onp.ndarray, images: onp.ndarray) -> list[slice]:
+    """The longest runs of consecutive indices that are `is_in`, and whose images are consecutive, too."""
+    runs, start = [], None
+    for i in range(len(is_in)):
+        if is_in[i] and start is not None and images[i] == images[i - 1] + 1:
+            continue
+        if start is not None:
+            runs.append(slice(start, i))
+        start = i if is_in[i] else None
+    return runs if start is None else [*runs, slice(start, len(is_in))]
+
+
+def _gather_mirror_images(
+    compute: Callable[[Any, Any], list[np.ndarray]], n: int, m: int, is_left: onp.ndarray, images: onp.ndarray
 ) -> list[np.ndarray]:
-    """
-    Compute the velocities [u, v, w] that N vortices of a lattice induce at one point of each (N x N matrices), from
-    `compute(rows, columns)`, the velocities at some of the points (rows) that some of the vortices (columns) induce.
-    With `mirror_images` from `_SpanwiseLoads._get_mirror_images()`, the rows of the left halves of symmetric wings are
-    those of their mirror images in the columns of symmetric wings: the same u and w, and -v. This takes about half the
-    work.
-    """
-    if mirror_images is None:
-        return compute(_EVERY, _EVERY)
-    is_left, images = mirror_images
+    """`_compute_with_mirror_images()` with two computations, of the rows to compute and of the rest, and one gather."""
     rows, left_rows = onp.flatnonzero(~is_left), onp.flatnonzero(is_left)
     is_mirrored = images != onp.arange(len(images))
     mirrored_columns, others = onp.flatnonzero(is_mirrored), onp.flatnonzero(~is_mirrored)
     computed = compute(rows, _EVERY)
     rest = compute(left_rows, others) if len(others) else None
     # Where each element comes from, in the computed rows and then the rest, flattened
-    n, m = n_points, n_vortices
     position = onp.zeros(n, int)
     position[rows] = onp.arange(len(rows))
     index = onp.empty((n, m), int)
@@ -141,6 +140,59 @@ def _compute_with_mirror_images(
             parts.append(-parts[0])
         results.append(np.reshape(np.concatenate(parts)[(v_index if i == 1 else index).ravel()], (n, m)))
     return results
+
+
+def _compute_with_mirror_images(
+    compute: Callable[[slice, slice], list[np.ndarray]],
+    n_points: int,
+    n_vortices: int,
+    mirror_images: tuple[onp.ndarray, onp.ndarray] | None,
+    gather: bool = False,
+) -> list[np.ndarray]:
+    """
+    Compute the velocities [u, v, w] that N vortices of a lattice induce at one point of each (N x N matrices), from
+    `compute(rows, columns)`, the velocities at some of the points (a slice of rows) that some of the vortices (a slice of
+    columns) induce. With `mirror_images` from `_SpanwiseLoads._get_mirror_images()`, the rows of the left halves of
+    symmetric wings are those of their mirror images in the columns of symmetric wings: the same u and w, and -v. This
+    takes about half the work. With `gather`, `compute` also takes arrays of indices, and the matrices are gathered in one
+    step, which takes the least time, but for JAX, whose compiled code computes the gathered elements one by one (5 times
+    the time of a forward run): it gets them put together from slices.
+    """
+    if mirror_images is None:
+        return compute(_EVERY, _EVERY)
+    is_left, images = mirror_images
+    if gather:
+        return _gather_mirror_images(compute, n_points, n_vortices, is_left, images)
+    is_mirrored = images != onp.arange(len(images))
+    # The rows that are computed, and the columns, each with the run of its images, or None for vortices without one
+    computed = {(run.start, run.stop): compute(run, _EVERY) for run in _get_runs(~is_left, onp.arange(n_points))}
+    columns = sorted(
+        [(run, slice(int(images[run.start]), int(images[run.stop - 1]) + 1)) for run in _get_runs(is_mirrored, images)]
+        + [(run, None) for run in _get_runs(~is_mirrored, onp.arange(n_vortices))],
+        key=lambda column: column[0].start,
+    )
+    blocks = []  # Of rows, in their order, each [u, v, w]
+    for run in sorted(
+        [slice(*rows) for rows in computed] + _get_runs(is_left, images), key=lambda run: run.start
+    ):
+        if not is_left[run.start]:
+            blocks.append(computed[run.start, run.stop])
+            continue
+        # The images of these rows, in the run of computed rows that holds them
+        first = int(images[run.start])
+        (start, _), source = next((key, value) for key, value in computed.items() if key[0] <= first < key[1])
+        rows = slice(first - start, first - start + run.stop - run.start)
+        parts = [[], [], []]
+        for columns_run, image in columns:
+            if image is None:
+                values = compute(run, columns_run)
+            else:
+                values = [component[rows, image] for component in source]
+                values[1] = -values[1]
+            for part, value in zip(parts, values):
+                part.append(value)
+        blocks.append([np.concatenate(part, axis=1) if len(part) > 1 else part[0] for part in parts])
+    return [np.concatenate([block[i] for block in blocks], axis=0) for i in range(3)]
 
 
 def _get_sections(wing: Wing, sides: tuple[int, ...]) -> list[tuple[Vectorizable, ...]]:
@@ -873,7 +925,8 @@ class _SpanwiseLoads:
             )
 
         n = np.length(vortex_centers)
-        influences = _compute_with_mirror_images(compute, n, n, self._get_mirror_images())
+        gather = np.library_of([vortex_centers, *left_vertices, *right_vertices]) != "jax"
+        influences = _compute_with_mirror_images(compute, n, n, self._get_mirror_images(), gather=gather)
         influences_along_wake = sum(
             influence * self._wake_direction[i]
             for i, influence in enumerate(influences)

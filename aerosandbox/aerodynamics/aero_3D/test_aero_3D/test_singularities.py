@@ -79,6 +79,8 @@ def test_horseshoe_follows_from_biot_savarts_law(point):
     assert longer == pytest.approx(velocity, rel=1e-14, abs=1e-15)
     with pytest.raises(ValueError, match="trailing_vortex_direction"):
         get_horseshoe_velocity(point, left, right, trailing_vortex_direction=np.zeros(3))
+    with pytest.raises(ValueError, match="trailing_vortex_direction"):  # One direction for all, not one per point
+        get_horseshoe_velocity(point, left, right, trailing_vortex_direction=np.ones((3, 2)))
 
     # A core that is much smaller than the distances changes nothing, and CasADi gives the same.
     cores = dict(
@@ -99,6 +101,12 @@ def test_horseshoe_follows_from_biot_savarts_law(point):
     components = calculate_induced_velocity_horseshoe(*point, *left, *right, trailing_vortex_direction=tensor)
     (gradient,) = torch.autograd.grad(sum(components), tensor)
     assert float(gradient @ tensor) == pytest.approx(0, abs=1e-12 * float(gradient.norm()))
+    # At a vertex, too, they are finite, as the quotients of the branches not taken are
+    components = calculate_induced_velocity_horseshoe(
+        *left, *left, *right, trailing_vortex_direction=tensor, vortex_core_radius=1e-8
+    )
+    (gradient,) = torch.autograd.grad(sum(components), tensor)
+    assert bool(torch.isfinite(gradient).all())
 
 
 def test_a_bound_leg_induces_nothing_on_itself():

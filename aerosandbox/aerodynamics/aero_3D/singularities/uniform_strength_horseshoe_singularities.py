@@ -325,6 +325,20 @@ def _is_real(x: Vectorizable) -> bool:
     return not (getattr(dtype, "is_complex", False) or getattr(dtype, "kind", "") == "c")
 
 
+def _is_zero(x: Vectorizable) -> bool:
+    """Whether `x` is the integer 0, which `_dot_and_cross()` gives for a component that is 0 for all entries."""
+    return isinstance(x, int) and x == 0
+
+
+def _add(p: Vectorizable, q: Vectorizable, sign: int = 1) -> Vectorizable:
+    """p + sign * q, without the work where one of them is the integer 0 (see `_is_zero()`)."""
+    if _is_zero(q):
+        return p
+    if _is_zero(p):
+        return q if sign > 0 else -q
+    return p + q if sign > 0 else p - q
+
+
 def _dot_and_cross(
     r: tuple[Vectorizable, Vectorizable, Vectorizable], u: tuple[Vectorizable, Vectorizable, Vectorizable], skip: bool
 ) -> tuple[Vectorizable, tuple[Vectorizable, Vectorizable, Vectorizable]]:
@@ -332,38 +346,22 @@ def _dot_and_cross(
     The dot product r.u and the cross product r x u of the vectors r and u, given by their components. With `skip`, for
     numbers, the components of u that are 0 and 1, as of an axis (the usual direction of the trailing legs), take no
     work: their terms are left out, or taken as they are, which gives the same. A component that is then 0 for all
-    entries is the number 0. (Graphs of CasADi leave these out by themselves.)
+    entries is the integer 0. (Graphs of CasADi leave these out by themselves.)
     """
 
-    def times(i: int, j: int) -> Vectorizable | None:
-        """r_i u_j, or None where it is 0."""
+    def times(i: int, j: int) -> Vectorizable:
+        """r_i u_j."""
         if skip and u[j] == 0:
-            return None
+            return 0
         return r[i] if skip and u[j] == 1 else r[i] * u[j]
 
-    def add(p: Vectorizable | None, q: Vectorizable | None, sign: int = 1) -> Vectorizable | None:
-        """p + sign * q, where None is 0."""
-        if q is None:
-            return p
-        if p is None:
-            return q if sign > 0 else -q
-        return p + q if sign > 0 else p - q
-
-    def value(p: Vectorizable | None) -> Vectorizable:
-        return 0 if p is None else p
-
-    cross = (
-        value(add(times(1, 2), times(2, 1), -1)),
-        value(add(times(2, 0), times(0, 2), -1)),
-        value(add(times(0, 1), times(1, 0), -1)),
-    )
-    return value(add(add(times(0, 0), times(1, 1)), times(2, 2))), cross
+    cross = tuple(_add(times(i, j), times(j, i), -1) for i, j in ((1, 2), (2, 0), (0, 1)))
+    return functools.reduce(_add, [times(i, i) for i in range(3)]), cross
 
 
 def _sum_of_squares(components: tuple[Vectorizable, ...]) -> Vectorizable:
     """The sum of the squares of the components, without those that are the integer 0 (see `_dot_and_cross()`)."""
-    squares = [c**2 for c in components if not (isinstance(c, int) and c == 0)]
-    return functools.reduce(operator.add, squares) if squares else 0
+    return functools.reduce(_add, [c**2 for c in components if not _is_zero(c)], 0)
 
 
 def calculate_induced_velocity_horseshoe(
@@ -432,7 +430,8 @@ def calculate_induced_velocity_horseshoe(
         The direction that the trailing legs of the horseshoe vortex extend. Given as a single
         3-element vector, shared by all horseshoe vortices. Usually, this is modeled as the
         direction of the freestream. Only its direction counts: it is scaled to unit length. A
-        vector of zeros raises a ValueError (or gives NaN, if it is a tensor or unknown).
+        vector of zeros raises a ValueError (or gives NaN, if it is a tensor or unknown), and so
+        does any other shape than that of one vector, (3,).
     vortex_core_radius : float
         To prevent a vortex singularity, here we use a Kaufmann vortex model. This parameter
         governs the radius of this vortex model. It should be significantly smaller (e.g., at
@@ -492,6 +491,11 @@ def calculate_induced_velocity_horseshoe(
     b_y = np.add(y_field, -y_right)
     b_z = np.add(z_field, -z_right)
 
+    if np.shape(trailing_vortex_direction) != (3,):
+        raise ValueError(
+            "`trailing_vortex_direction` must be one vector of 3 components, shared by all horseshoe vortices, but its "
+            f"shape is {tuple(np.shape(trailing_vortex_direction))}."
+        )
     u_x = trailing_vortex_direction[0]
     u_y = trailing_vortex_direction[1]
     u_z = trailing_vortex_direction[2]
@@ -520,17 +524,23 @@ def calculate_induced_velocity_horseshoe(
     a_dot_b = a_x * b_x + a_y * b_y + a_z * b_z
 
     u = (u_x, u_y, u_z)
-    # (Where leaving out the products by 0 and 1 keeps the precision of the arrays, as NumPy's rules give it)
-    skip = np.is_number([a_x, b_x, *u]) and onp.result_type(a_x, b_x, *u) == onp.result_type(a_x, b_x)
+    # For a direction of numbers, where leaving out the products by 0 and 1 keeps the precision of the arrays (as NumPy's
+    # rules give it for NumPy's, and always for the others)
+    is_known = np.is_number(list(u))
+    skip = is_known and (not np.is_number([a_x, b_x]) or onp.result_type(a_x, b_x, *u) == onp.result_type(a_x, b_x))
     a_dot_u, (a_cross_u_x, a_cross_u_y, a_cross_u_z) = _dot_and_cross((a_x, a_y, a_z), u, skip)
     b_dot_u, (b_cross_u_x, b_cross_u_y, b_cross_u_z) = _dot_and_cross((b_x, b_y, b_z), u, skip)
 
-    # The squared distances from the lines of the trailing legs, |a x u|^2, and |a|^2 = (a.u)^2 + |a x u|^2, for the
-    # unit u: sums of squares, as of the components of a, which then take no more work.
+    # The squared distances from the lines of the trailing legs, |a x u|^2, and |a|^2 = (a.u)^2 + |a x u|^2, for the unit u:
+    # sums of squares, as of the components of a, which then take no more work. For a direction with derivatives, |a|^2 is
+    # that of the components of a, which does not depend on u: at a vertex, where |a| = 0, the derivative of the square
+    # root is infinite, and times those of (a.u)^2 + |a x u|^2 by u, 0 there, it gave NaN.
     squares_a = _sum_of_squares((a_cross_u_x, a_cross_u_y, a_cross_u_z))
     squares_b = _sum_of_squares((b_cross_u_x, b_cross_u_y, b_cross_u_z))
-    norm_a_squared = a_dot_u**2 + squares_a
-    norm_b_squared = b_dot_u**2 + squares_b
+    if is_known:
+        norm_a_squared, norm_b_squared = a_dot_u**2 + squares_a, b_dot_u**2 + squares_b
+    else:
+        norm_a_squared, norm_b_squared = a_x**2 + a_y**2 + a_z**2, b_x**2 + b_y**2 + b_z**2
     norm_a = norm_a_squared**0.5
     norm_b = norm_b_squared**0.5
     norm_a_inv = smoothed_inv(norm_a, x_squared=norm_a_squared)
@@ -589,8 +599,8 @@ def calculate_induced_velocity_horseshoe(
         """
         |a| - a.u. Downstream of the vertex, close to the leg's line, its terms cancel: 1e6 semispans behind a horseshoe,
         to 4 of their 16 digits, and in single precision to none. There (a.u > 0), it is the same function
-        |a x u|^2 / (|a| + a.u), whose terms don't cancel. (|a| + |a.u| is that sum where it is taken, and no less than
-        |a| elsewhere, so that its quotient is finite on both sides, with its derivatives.)
+        |a x u|^2 / (|a| + a.u), whose terms don't cancel. (Elsewhere, its denominator is 1, so that the quotient is
+        finite on both sides, with its derivatives, also at the vertex, where the numbers are 0.)
         """
         if not real:
             return norm - dot
@@ -598,7 +608,8 @@ def calculate_induced_velocity_horseshoe(
             gap = onp.asarray(norm - dot)
             onp.divide(squares, norm + dot, out=gap, where=dot > 0)
             return gap
-        return np.where(dot > 0, squares / (norm + np.abs(dot)), norm - dot)
+        is_behind = dot > 0
+        return np.where(is_behind, squares / np.where(is_behind, norm + dot, 1), norm - dot)
 
     numbers = np.is_number([norm_a, norm_b, a_dot_u, b_dot_u, squares_a, squares_b])
     gap_a = get_gap(norm_a, a_dot_u, squares_a)
