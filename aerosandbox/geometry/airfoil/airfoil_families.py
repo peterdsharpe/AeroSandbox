@@ -757,7 +757,9 @@ def _in_line(points: onp.ndarray) -> onp.ndarray:
     rounding of the coordinates: within the step of their last decimal, as 1e-4 for 0.0125, or for numbers that no
     decimal rounds, within 64 steps of float64 at the largest of them.
     """
-    decimals = next((k for k in range(16) if onp.all(onp.abs(points * 10**k - onp.rint(points * 10**k)) <= 1e-6)), 16)
+    scaled = points[..., None] * 10.0 ** onp.arange(16)  # The number of decimals: the first k that rounds them all
+    is_rounded = onp.all(onp.abs(scaled - onp.rint(scaled)) <= 1e-6, axis=(0, 1))
+    decimals = int(onp.argmax(is_rounded)) if onp.any(is_rounded) else 16
     tolerance = max(10.0**-decimals, 64 * onp.finfo(float).eps * onp.max(onp.abs(points), initial=0))
     before, after, span = points[1:-1] - points[:-2], points[2:] - points[1:-1], points[2:] - points[:-2]
     off = onp.abs(span[:, 0] * before[:, 1] - span[:, 1] * before[:, 0])  # The distance times the length of the span
@@ -844,6 +846,8 @@ def _with_points_on_straight_edges(
         x, y = get_frame(points, onp)
         x = onp.clip(x, 0, 1)
         is_drawn = _straight_edges(points, x, y)
+        if not onp.any(is_drawn):
+            return ()
         spacing = np.cosspace(0, 1, n_points_per_side)
         return tuple(
             (int(i), int(j))
