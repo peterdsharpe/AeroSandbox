@@ -35,6 +35,8 @@ def test_multistart_six_hump_camel():
 
     # The result can be called, as a sweep's, and takes the keywords of `solve()`, also in the old way, with a warning
     assert onp.array_equal(sols(x), [sol(x) for sol in sols])
+    by_name = sols({"x": x, "xy": (x, y)})  # As `sol()` gives them, with an array for each
+    assert onp.array_equal(by_name["xy"][1], [sol(y) for sol in sols]) and onp.array_equal(by_name["x"], sols(x))
     with pytest.warns(DeprecationWarning, match="solve_kwargs") as caught:
         old = opti.solve_multistart(spread=3, verbose=False, solve_kwargs={"max_iter": 100})
     assert caught[0].filename == __file__

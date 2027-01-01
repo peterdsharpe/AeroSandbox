@@ -112,7 +112,8 @@ def show_plot(
     set_ticks : bool
         Boolean that controls whether the tick and grid locations + labels are formatted to be
         (subjectively) more readable. Works with both linear and log scales, and with both 2D
-        and 3D plots.
+        and 3D plots. An axis whose ticks or tick labels you set, such as with `plt.xticks()`,
+        `ax.set_xticklabels()` or `set_ticks()`, keeps them.
     rotate_axis_labels : bool
         Boolean that controls whether the y-axis labels are rotated to be horizontal and
         wrapped to the specified line width. Default is True.
@@ -189,6 +190,12 @@ def show_plot(
                 individual_axes_and_limits[ax.zaxis] = ax.get_zlim()
 
             for i_ax, lims in individual_axes_and_limits.items():
+                # The user's own ticks or labels, such as from `plt.xticks()`, stay (a colorbar sets its own, not the user)
+                is_colorbar = ax.get_label() == "<colorbar>"
+                keeps_locators = not (i_ax.isDefault_majloc and i_ax.isDefault_minloc or is_colorbar)
+                # (Ticks of the user's own places keep matplotlib's labels, as without `show_plot()`)
+                keeps_formatters = keeps_locators or not (i_ax.isDefault_majfmt and i_ax.isDefault_minfmt or is_colorbar)
+
                 maj_loc = None
                 maj_fmt = None
                 min_loc = None
@@ -365,18 +372,17 @@ def show_plot(
                 else:  # For any other scale, just use the default tick locations
                     continue
 
-                if (
-                    len(i_ax.get_major_ticks()) != 0
-                ):  # Unless the user has manually set the ticks to be empty
+                if not keeps_locators and len(i_ax.get_major_ticks()) != 0:  # (Ticks removed stay removed)
                     if maj_loc is not None:
                         i_ax.set_major_locator(maj_loc)
                     if min_loc is not None:
                         i_ax.set_minor_locator(min_loc)
 
-                if maj_fmt is not None:
-                    i_ax.set_major_formatter(maj_fmt)
-                if min_fmt is not None:
-                    i_ax.set_minor_formatter(min_fmt)
+                if not keeps_formatters:
+                    if maj_fmt is not None:
+                        i_ax.set_major_formatter(maj_fmt)
+                    if min_fmt is not None:
+                        i_ax.set_minor_formatter(min_fmt)
 
     ### Determine if a legend should be shown
     legend_axes = [plt.gca()] if axes else []
