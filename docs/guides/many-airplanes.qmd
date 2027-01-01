@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 A neural network that predicts the lift of an airplane from its shape needs thousands of examples. So does a sweep over many designs, or a set of first guesses for an optimization. A loop over the airplanes works, but most of its time goes to Python, once for each airplane.
 
-With PyTorch, `torch.vmap(f)` turns a function `f` of one airplane into one of many: it runs each step of `f` once, for all of them together, as arrays with one more axis. This works through the geometry of AeroSandbox and through most analyses, on a processor or on a graphics card. Each result is equal to that of a loop, to the last few digits. You need `pip install torch`, and no graphics card.
+With PyTorch, `torch.vmap(f)` turns a function `f` of one airplane into one of many: it runs each step of `f` once, for all of them together, as arrays with one more axis. This works through the geometry of AeroSandbox and through most analyses, on a processor or on a graphics card. Each result is equal to that of a loop, to the last few digits. You need `pip install torch`, and no graphics card. For several flights of one airplane, such as several speeds and masses, arrays are enough: [Arrays in, arrays out](arrays-in-arrays-out.qmd).
 
 ## A data set of 1,000 airplanes {#sec-many-data}
 

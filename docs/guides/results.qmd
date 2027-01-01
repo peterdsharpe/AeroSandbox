@@ -7,7 +7,7 @@ All analyses of a whole airplane return a dictionary with the same names for the
 
 ## Shapes {#sec-results-shapes}
 
-A flight condition can be a batch: the inputs of `asb.OperatingPoint` can be arrays of any shape, and they combine as in NumPy. So `velocity` of shape `(3,)` and `alpha_deg` of shape `(2, 1)` are a batch of shape `(2, 3)`, all pairs of the two. Each result has the shape of the batch, `...` below, followed by its own axes: a vector has one more axis, of length 3, for $x$, $y$, and $z$. For a single flight condition, without arrays, a number is a number and a vector has the shape `(3,)`.
+A flight condition can be a batch: the inputs of `asb.OperatingPoint` can be arrays of any shape, and they combine as in NumPy. So `velocity` of shape `(3,)` and `alpha_deg` of shape `(2, 1)` are a batch of shape `(2, 3)`, all pairs of the two. Each result has the shape of the batch, `...` below, followed by its own axes: a vector has one more axis, of length 3, for $x$, $y$, and $z$. For a single flight condition, without arrays, a number is a number and a vector has the shape `(3,)`. The same rule holds in all of AeroSandbox: [Arrays in, arrays out](arrays-in-arrays-out.qmd).
 
 ```{python}
 import aerosandbox as asb
