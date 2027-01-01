@@ -153,7 +153,7 @@ for n, least in zip(steps, sweep(power)):
     print(f"Eased by {n:2d} steps: saves {saved:4.0f} W, the sensitivity promises {promised:4.0f} W")
 ```
 
-The saving follows the sensitivity for a few steps, then falls behind it. Past the best lift coefficient, `{python} f"{sol(CL):.2f}"`, it grows no more, since the stall limit no longer binds (@fig-sensitivity).
+The saving follows the sensitivity for the first step, then falls behind it. Past the best lift coefficient, `{python} f"{sol(CL):.2f}"`, it grows no more, since the stall limit no longer binds (@fig-sensitivity).
 
 ## Are the numbers right?
 

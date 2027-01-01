@@ -636,13 +636,14 @@ def _dependent_rows(rows: Any, first: int = 0) -> _onp.ndarray:
     Return which rows of a sparse matrix, from the row `first` on, are linearly dependent: involved in a null vector of
     its transpose. The rows before `first` must be independent of each other, such as the equations of states.
 
-    The rows are normalized. A null vector lives within one connected component of the graph of rows and columns, so
-    each component is decided alone (one of a single row by its norm: dependent only if it is zero), by a dense SVD: its rank as in `numpy.linalg.matrix_rank()` (singular values above
-    the largest times max(rows, columns) times eps), and a row involved where the null space's component along it exceeds
-    that space's own error, the same tolerance divided by the smallest nonzero singular value (Wedin's bound). A
-    component skips the SVD where its Gram matrix's sparse symmetric LU has no pivot within the LU's backward error,
-    k eps / (1 - k eps) |||L| |U|||_1 (Higham, Theorem 9.3): its rows are then farther from each other's span than the
-    SVD's tolerance.
+    The rows are normalized, by their largest entries first, whose squares could underflow or overflow. A null vector
+    lives within one connected component of the graph of rows and columns, so each component is decided alone: one of a
+    single row by its norm (dependent only if it is zero), the others by a dense SVD: its rank as in
+    `numpy.linalg.matrix_rank()` (singular values above the largest times max(rows, columns) times eps), and a row
+    involved where the null space's component along it exceeds that space's own error, the same tolerance divided by the
+    smallest nonzero singular value (Wedin's bound). A component skips the SVD where its Gram matrix's sparse symmetric
+    LU has no pivot within the LU's backward error, k eps / (1 - k eps) |||L| |U|||_1 (Higham, Theorem 9.3): its rows
+    are then farther from each other's span than the SVD's tolerance.
     """
     from scipy import sparse
     from scipy.sparse import csgraph, linalg
@@ -652,6 +653,8 @@ def _dependent_rows(rows: Any, first: int = 0) -> _onp.ndarray:
     dependent = _onp.zeros(k, dtype=bool)
     if k <= first:
         return dependent
+    largest = abs(sparse.csr_matrix(rows)).max(axis=1).toarray().ravel()
+    rows = sparse.diags(1 / _onp.where(largest > 0, largest, 1)) @ rows
     norms = _onp.sqrt(_onp.asarray(rows.multiply(rows).sum(axis=1)).ravel())
     rows = (sparse.diags(1 / _onp.where(norms > 0, norms, 1)) @ rows).tocsr()
     graph = sparse.bmat([[None, rows], [rows.T, None]], format="csr")
