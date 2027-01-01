@@ -3115,7 +3115,9 @@ class Opti:
             >>> sol = opti.solve()
             >>> x_opt = sol(x) # Get the value of variable x at the optimum.
         """
-        arguments = {k: v for k, v in locals().items() if k != "self"}  # To solve again, see `_solve_adding_missed()`
+        # To solve again, if a requirement adds the points where it is missed: see `_solve_adding_missed()`
+        adds = not self._adding_missed and any(r.add_missed for r in self._requirements)
+        arguments = {k: v for k, v in locals().items() if k not in ("self", "adds")} if adds else {}
         self._set_parameters(parameter_mapping)
         self._check_parametric_constraints()
 
@@ -3233,9 +3235,7 @@ class Opti:
             self._solve_is_traced = True
             return OptiSol(self, _values={**start, **traced}, _has_derivatives=True, _run_later=run)
         sol = run(start)
-        if self._adding_missed or not any(r.add_missed for r in self._requirements):
-            return sol
-        return self._solve_adding_missed(sol, arguments)
+        return self._solve_adding_missed(sol, arguments) if adds else sol
 
     def _solve_adding_missed(self, sol: "OptiSol", arguments: dict) -> "OptiSol":
         """
