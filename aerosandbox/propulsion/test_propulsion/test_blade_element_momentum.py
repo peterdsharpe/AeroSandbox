@@ -522,6 +522,30 @@ def test_opti_converges_from_bad_guess(pitch, initial_rpm):
     assert check["thrust"] == pytest.approx(2, rel=0.02)
 
 
+def test_analyze_solves_the_inflow_angles_with_the_rpm_held():
+    """
+    The inflow angles, declared in `run()`, are states, which `opti.analyze()` solves for with the rpm held: the thrust is
+    that of the problem solved with the rpm fixed there. They were held at their guesses, without a word (3.07 N).
+    """
+    propeller = asb.Propeller.from_diameter_and_pitch(10 * u.inch, 5 * u.inch)
+    op_point = asb.OperatingPoint(velocity=10)
+
+    def build(fixed: bool) -> tuple[asb.Opti, dict]:
+        opti = asb.Opti()
+        rpm = opti.variable(init_guess=6000, lower=1000, name="rpm")
+        aero = asb.BladeElementMomentum(propeller, op_point, rpm, opti=opti).run()
+        opti.subject_to(rpm == 6000 if fixed else aero["thrust"] == 2)
+        opti.minimize(aero["power"])
+        return opti, aero
+
+    opti, aero = build(fixed=False)
+    assert [(v.name, v.is_state) for v in opti._variables] == [("rpm", False), ("phi_deg", True)]
+    fixed, aero_fixed = build(fixed=True)
+    expected = fixed.solve(verbose=False)(aero_fixed["thrust"])
+    assert opti.analyze()(aero["thrust"]) == pytest.approx(expected, rel=1e-6)
+    assert expected == pytest.approx(asb.BladeElementMomentum(propeller, op_point, 6000).run()["thrust"], rel=1e-2)
+
+
 def test_design_optimization():
     """
     Designs the chord, the twist and the rpm for the least power at a given thrust, starting from a standard propeller.

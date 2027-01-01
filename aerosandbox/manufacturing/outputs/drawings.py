@@ -1098,7 +1098,8 @@ class ThreeView:
     the title block.
 
     The outlines are AeroSandbox's own geometry: the wings' polygon lofts (the airfoils' points, joined straight along
-    the span, at zero control deflection) and the fuselages' cross-sections, joined straight. Each view keeps its
+    the span, at zero control deflection) and the fuselages' cross-sections, joined straight. A propeller (`asb.Propeller`) is
+    drawn by its blades and its hub (`Propeller.mesh_body()`), other propulsors not at all. Each view keeps its
     dimensions as data (`View.dimensions`; all of them in `dimensions`), in the units written on the sheet.
 
     Dimensioned: the span of each wing, its root and tip chords (true lengths, along the chord lines), its mean
@@ -1161,7 +1162,20 @@ class ThreeView:
         self._style = style
         wings = self._wings = list(airplane.wings)
         lofts = [_wing_skins(wing) for wing in wings] + [[(_fuselage_skin(f), (True, True))] for f in airplane.fuselages]
-        skins = [skin for body in lofts for skin in body]
+        from aerosandbox.geometry.airplane import _has_blades
+
+        blades = []  # A propeller's blades, drawn only: the first one's skin, turned; and its hub (`Propeller._hub()`)
+        for p in airplane.propulsors:
+            if _has_blades(p):
+                blade = p._blade(points_per_side=7)  # Enough for a propeller on a sheet: its chords are a few mm there
+                skin = _wing_skins(blade)
+                blades += [(p, [(p._turned(points, angle), ends) for points, ends in skin]) for angle in p._turns()]
+                hub = p._hub(skin[0][0][:, 0])
+                if hub is not None:
+                    theta = onp.linspace(0, 2 * onp.pi, 37)[:-1]
+                    rings = [onp.stack(hub.get_disk_3D_coordinates(theta, end), axis=1) for end in (0, 1)]
+                    blades.append((p, [(onp.stack(rings, axis=1), (True, True))]))
+        skins = [skin for body in lofts for skin in body] + [skin for _, body in blades for skin in body]
         if not skins:
             sheet.close()
             raise ValueError("The airplane has no wings or fuselages to draw.")
@@ -1224,6 +1238,8 @@ class ThreeView:
             solids.append(Solid.of_lofts(body, k, style.color("wing", wing.name), own + mirrored, wing.name or ""))
         for body, fuselage in zip(lofts[len(wings):], airplane.fuselages):
             solids.append(Solid.of_lofts(body, k, style.color("fuselage", fuselage.name), (), fuselage.name or ""))
+        for propeller, body in blades:
+            solids.append(Solid.of_lofts(body, k, style.color("propeller", propeller.name), (), propeller.name or ""))
         self._scenes = {name: Scene(view, solids, see_through=style.fill_opacity < 1) for name, view in self.views.items()}
         self._outlines = {name: _draw_scene(sheet, scene, zones=name == "top") for name, scene in self._scenes.items()}
         self._captions: list[tuple[float, float, float, float]] = []

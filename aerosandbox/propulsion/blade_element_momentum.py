@@ -574,25 +574,27 @@ class BladeElementMomentum(ImplicitAnalysis):
                 xtr_lower=initial["transition"][2],
                 model_size=self.model_size,
             ).run()["phi_deg"]
-            phi = np.reshape(
-                self.opti.variable(
-                    init_guess=np.reshape(
-                        _from_batch_first(np.clip(initial_phi, 1, 89), n_stations), -1
+            with self.opti._adding_states():  # Unknowns of the analysis, which `analyze()` solves for
+                phi = np.reshape(
+                    self.opti.variable(
+                        init_guess=np.reshape(
+                            _from_batch_first(np.clip(initial_phi, 1, 89), n_stations), -1
+                        ),
+                        scale=10,
+                        lower=0,
+                        upper=90,
+                        name="phi_deg",
                     ),
-                    scale=10,
-                    lower=0,
-                    upper=90,
-                    name="phi_deg",
-                ),
-                (n_stations, n_points),
-            )
+                    (n_stations, n_points),
+                )
             flow = get_flow(phi)
             # The angle between the two vectors is closer to linear in the unknowns than their cross
             # product, so the optimizer converges from initial guesses that are much further away.
-            self.opti.subject_to(
-                np.reshape(np.arctan2(flow["cross_product"], flow["dot_product"]), -1)
-                == 0
-            )
+            with self.opti._adding_states():  # And their equations
+                self.opti.subject_to(
+                    np.reshape(np.arctan2(flow["cross_product"], flow["dot_product"]), -1)
+                    == 0
+                )
         else:
 
             def get_residual(
