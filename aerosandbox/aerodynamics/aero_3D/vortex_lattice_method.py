@@ -29,12 +29,15 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _wide,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
+    _EVERY,
     _dot,
     _BoundVortexCores,
+    _compute_with_mirror_images,
     _get_closeness,
     _get_gaps,
     _get_sections,
     _SpanwiseLoads,
+    _take,
 )
 from aerosandbox.aerodynamics.aero_3D._results import get_loads
 from aerosandbox.aerodynamics.aero_3D._streamlines import _Streamlines
@@ -995,13 +998,14 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                 *self._get_solid_core_radii(self.vortex_bound_leg),
             ),
         }
-        return self._compute_influences(points, mach, cores)
+        return self._compute_influences(points, mach, cores, self._get_mirror_images())
 
     def _compute_influences(
         self,
         points: np.ndarray,
         mach: float,
         vortex_cores: _BoundVortexCores | None = None,
+        mirror_images: tuple[onp.ndarray, onp.ndarray] | None = None,
     ) -> list[np.ndarray]:
         """
         Compute the velocities that each horseshoe vortex induces at some points, per unit strength.
@@ -1015,6 +1019,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         vortex_cores : _BoundVortexCores | None
             The arguments of `calculate_induced_velocity_horseshoe()` that set the vortex cores. By default, only the
             `vortex_core_radius` of the analysis.
+        mirror_images : tuple[onp.ndarray, onp.ndarray] | None
+            For one point of each panel, placed alike on both halves of a symmetric wing: from `_get_mirror_images()`.
+            Then the influences on the left halves of symmetric wings are those on the right halves, mirrored, which
+            takes about half the work.
 
         Returns
         -------
@@ -1032,45 +1040,48 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                 f"VortexLatticeMethod can't analyze supersonic flow, but the Mach number is {mach:.3g}."
             )
         B = np.sqrt(1 - mach**2)
-        wake = self._wake_direction * np.array([1 / B, 1, 1])
-        wake = wake / np.linalg.norm(wake)
+        wake = self._wake_direction * np.array([1 / B, 1, 1])  # (Its direction only counts)
 
         cores: _BoundVortexCores = vortex_cores or {"vortex_core_radius": self.vortex_core_radius}
 
-        def compute_rows(z, rows):
-            def get_rows(radius):
-                if isinstance(radius, tuple):  # Several radii of one core
-                    return tuple(get_rows(r) for r in radius)
-                return radius[rows, :] if len(np.shape(radius)) == 2 else radius
+        left, right = self.left_vortex_vertices, self.right_vortex_vertices
 
+        def compute_rows(z, rows, columns):
             u, v, w = calculate_induced_velocity_horseshoe(
                 x_field=_as_column(points[rows, 0]) / B,
                 y_field=_as_column(points[rows, 1]),
                 z_field=_as_column(z[rows]),
-                x_left=_as_row(self.left_vortex_vertices[:, 0]) / B,
-                y_left=_as_row(self.left_vortex_vertices[:, 1]),
-                z_left=_as_row(self.left_vortex_vertices[:, 2]),
-                x_right=_as_row(self.right_vortex_vertices[:, 0]) / B,
-                y_right=_as_row(self.right_vortex_vertices[:, 1]),
-                z_right=_as_row(self.right_vortex_vertices[:, 2]),
+                x_left=_as_row(left[columns, 0]) / B,
+                y_left=_as_row(left[columns, 1]),
+                z_left=_as_row(left[columns, 2]),
+                x_right=_as_row(right[columns, 0]) / B,
+                y_right=_as_row(right[columns, 1]),
+                z_right=_as_row(right[columns, 2]),
                 trailing_vortex_direction=wake,
                 gamma=1.0,
-                **{name: get_rows(radius) for name, radius in cores.items()},
+                **{name: _take(radius, rows, columns) for name, radius in cores.items()},
             )
-            return u / B, v, w
+            return [u / B, v, w]
 
         def compute(z):
-            left, right = self.left_vortex_vertices, self.right_vortex_vertices
             inputs = [z, points, left, right, mach, *cores.values()]
-            if np.is_symbolic(inputs):
-                return compute_rows(z, slice(None))
-            # In blocks that fit into the processor's cache, this takes about half the time
-            n_rows = max(1, 20_000 // len(left))
-            blocks = [
-                compute_rows(z, slice(i, i + n_rows))
-                for i in range(0, len(points), n_rows)
-            ]
-            return [np.concatenate(component) for component in zip(*blocks)]
+
+            def compute_block(rows, columns):
+                if np.is_symbolic(inputs):
+                    return compute_rows(z, rows, columns)
+                # In blocks that fit into the processor's cache, this takes about half the time
+                n_columns = len(range(*columns.indices(len(left)))) if isinstance(columns, slice) else len(columns)
+                n_rows = max(1, 20_000 // n_columns)
+                if isinstance(rows, slice):
+                    start, stop, _ = rows.indices(len(points))
+                    chunks = [slice(i, min(i + n_rows, stop)) for i in range(start, stop, n_rows)]
+                else:
+                    chunks = [rows[i : i + n_rows] for i in range(0, len(rows), n_rows)]
+                blocks = [compute_rows(z, chunk, columns) for chunk in chunks]
+                return [np.concatenate(component) for component in zip(*blocks)]
+
+            gather = np.library_of(inputs) != "jax"
+            return _compute_with_mirror_images(compute_block, len(points), len(left), mirror_images, gather=gather)
 
         u, v, w = compute(points[:, 2])
 

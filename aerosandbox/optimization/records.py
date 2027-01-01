@@ -25,7 +25,16 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     * "stats": "status", "return_status", "success", "iterations", "best_iteration", "wall_time", "cpu_time", "objective",
       "violation", "violated_constraint";
     * "outputs": the `outputs` of `sol.save()`, by their names;
-    * "variables": the variables, by their labels, such as `"span (design.py:12)"`, as in checkpoints.
+    * "variables": the variables, by their labels, such as `"span (design.py:12)"`, as in checkpoints;
+    * "objective": the value of each term of the objective, by its name, if `minimize()` was given them;
+    * "binding" and "sensitivity_per_step": for each constraint, by its name, else its code and location, as variables are
+      (`"x <= 2 (design.py:12)"`), whether it binds, and what easing it by a step improves the objective by (see
+      `sol.sensitivity_report()`). So which limits changed from binding to not between two runs is
+      `table["binding"].loc[:, table["binding"].nunique() > 1]`. A record has more of each limit, such as its `why`,
+      under `"limits"` in its JSON;
+    * "reports", of a record saved with `reports=True`: "requirements", "sensitivity" and "validity", each a report
+      that prints as the call did (with its data, as a dictionary), and "explain", a dictionary of these by the
+      variable's label.
 
     A value that is an array is one cell; where a record has no value, as of an output that another record has, the
     cell is missing (NaN or None, as pandas has it: `isna()` finds it). A row is a start, by its variables:
@@ -75,6 +84,7 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
             if "record" not in saved.files:
                 raise ValueError(f"{file} is not a record of `sol.save()`: it has no array `record`.")
             record = json.loads(str(saved["record"]))
+            limits = record.get("limits", [])
             rows.append(
                 {
                     ("run", "path"): str(file),
@@ -83,14 +93,40 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
                     **{("stats", key): value for key, value in record["stats"].items()},
                     **{("outputs", name): _cell(saved[f"{name} [output]"]) for name in record["outputs"]},
                     **{("variables", str(label)): _cell(saved[str(label)]) for label in saved["variables"]},
+                    **{("objective", name): value for name, value in record.get("terms", {}).items()},
+                    **{("binding", limit["name"]): limit["binding"] for limit in limits},
+                    **{("sensitivity_per_step", limit["name"]): limit.get("sensitivity_per_step") for limit in limits},
+                    **{("reports", kind): report for kind, report in _reports(record.get("reports", {})).items()},
                 }
             )
-    groups = ["run", "inputs", "stats", "outputs", "variables"]
+    groups = ["run", "inputs", "stats", "outputs", "variables", "objective", "binding", "sensitivity_per_step", "reports"]
     columns = sorted(dict.fromkeys(column for row in rows for column in row), key=lambda column: groups.index(column[0]))
     table = pd.DataFrame({column: _column([row.get(column) for row in rows]) for column in columns})
     if columns:
         table.columns.names = ["group", "name"]
     return table
+
+
+def _reports(saved: dict[str, Any]) -> dict[str, Any]:
+    """The reports of a record, as `sol.save(reports=True)` stored them, as objects that print as they did."""
+    from aerosandbox.optimization._requirements import RequirementsReport
+    from aerosandbox.optimization.opti import _Explanation, _Report
+
+    def report(data: dict[str, Any], kind: type = _Report) -> Any:
+        data = dict(data)
+        if "error" in data:
+            return _Report(f"Not saved: {data['error']}", **data)
+        if kind is RequirementsReport:
+            return RequirementsReport(data["rows"], data["tolerance"], data["objective"])
+        return kind(data.pop("text"), **data)
+
+    reports: dict[str, Any] = {}
+    for kind in ("requirements", "sensitivity", "validity"):
+        if kind in saved:
+            reports[kind] = report(saved[kind], RequirementsReport if kind == "requirements" else _Report)
+    if "explain" in saved:
+        reports["explain"] = {name: report(data, _Explanation) for name, data in saved["explain"].items()}
+    return reports
 
 
 def _flatten(inputs: dict[str, Any], prefix: str = "") -> Iterator[tuple[str, Any]]:
@@ -103,10 +139,10 @@ def _flatten(inputs: dict[str, Any], prefix: str = "") -> Iterator[tuple[str, An
 
 
 def _column(values: list) -> "pd.Series":
-    """A column: of objects if a value is an array, a list or a dictionary, which is then one cell."""
+    """A column: of objects if a value is an array, a list, a dictionary or a report, which is then one cell."""
     import pandas as pd
 
-    if not any(isinstance(value, (onp.ndarray, list, dict)) for value in values):
+    if all(value is None or isinstance(value, (str, int, float, onp.generic)) for value in values):
         return pd.Series(values)
     cells = onp.empty(len(values), dtype=object)
     for i, value in enumerate(values):

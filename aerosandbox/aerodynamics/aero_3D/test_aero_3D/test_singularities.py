@@ -5,6 +5,7 @@ import math
 import casadi as cas
 import pytest
 
+import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
@@ -73,6 +74,13 @@ def test_horseshoe_follows_from_biot_savarts_law(point):
     )
     expected = integrate_biot_savart(point, left, right, direction)
     assert velocity == pytest.approx(expected, rel=1e-6, abs=1e-9)
+    # Only the direction counts, not its length (as a vector of zeros has none)
+    longer = get_horseshoe_velocity(point, left, right, trailing_vortex_direction=3 * direction)
+    assert longer == pytest.approx(velocity, rel=1e-14, abs=1e-15)
+    with pytest.raises(ValueError, match="trailing_vortex_direction"):
+        get_horseshoe_velocity(point, left, right, trailing_vortex_direction=np.zeros(3))
+    with pytest.raises(ValueError, match="trailing_vortex_direction"):  # One direction for all, not one per point
+        get_horseshoe_velocity(point, left, right, trailing_vortex_direction=np.ones((3, 2)))
 
     # A core that is much smaller than the distances changes nothing, and CasADi gives the same.
     cores = dict(
@@ -86,6 +94,19 @@ def test_horseshoe_follows_from_biot_savarts_law(point):
         **cores,
     )
     assert evaluate(symbolic) == pytest.approx(velocity, rel=1e-6, abs=1e-9)
+
+    # Nor do derivatives see the length: they are zero along the direction
+    torch = pytest.importorskip("torch")
+    tensor = torch.tensor(direction, requires_grad=True)
+    components = calculate_induced_velocity_horseshoe(*point, *left, *right, trailing_vortex_direction=tensor)
+    (gradient,) = torch.autograd.grad(sum(components), tensor)
+    assert float(gradient @ tensor) == pytest.approx(0, abs=1e-12 * float(gradient.norm()))
+    # At a vertex, too, they are finite, as the quotients of the branches not taken are
+    components = calculate_induced_velocity_horseshoe(
+        *left, *left, *right, trailing_vortex_direction=tensor, vortex_core_radius=1e-8
+    )
+    (gradient,) = torch.autograd.grad(sum(components), tensor)
+    assert bool(torch.isfinite(gradient).all())
 
 
 def test_a_bound_leg_induces_nothing_on_itself():
@@ -133,6 +154,30 @@ def test_downwash_on_the_centerline_of_a_horseshoe():
     )
     assert w[1] > 0 > w[2]
     assert [*u, *v] == pytest.approx([0] * 8)
+
+
+@pytest.mark.parametrize("downstream", [(1, 0, 0), (0.6, 0, 0.8)], ids=["along x", "oblique"])
+def test_far_behind_a_small_horseshoe(downstream):
+    """
+    Far behind a small horseshoe, on its centerline, the downwash is -(1 + |r| / x) / (2 pi h), with exact derivatives.
+    |a| - a.u there, 1e6 semispans behind, cancelled to 4 of its 16 digits.
+    """
+    u, lateral = np.array(downstream, dtype=float), np.array([0.0, 1, 0])
+    normal = np.cross(u, lateral)
+    x, h = 1e3, 1e-3
+    r = np.hypot(x, h)
+    opti = asb.Opti()
+    semispan = opti.parameter(value=h)
+    velocity = calculate_induced_velocity_horseshoe(
+        *(x * u), *(-semispan * lateral), *(semispan * lateral), trailing_vortex_direction=u
+    )
+    expected = -(1 + r / x) / (2 * np.pi * h)
+    downwash = sum(c * n for c, n in zip(velocity, normal))
+    assert opti.value(downwash) == pytest.approx(expected, rel=1e-9)
+    numbers = get_horseshoe_velocity(x * u, -h * lateral, h * lateral, trailing_vortex_direction=u)
+    assert numbers @ normal == pytest.approx(expected, rel=1e-9)
+    slope = opti.value(opti.jacobian(downwash, semispan))
+    assert float(slope) == pytest.approx((1 + x / r) / (2 * np.pi * h**2), rel=1e-9)
 
 
 def test_ring_of_two_horseshoes():

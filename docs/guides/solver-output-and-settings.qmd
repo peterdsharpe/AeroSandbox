@@ -262,5 +262,5 @@ A checkpoint is first written to a temporary file, synced to the disk, which the
 ## Related pages
 
 - [When a solve fails](when-a-solve-fails.qmd): the messages of IPOPT, and the tools that find the cause.
-- [Sensitivities](sensitivities.qmd): what else a solution knows, such as the price of each constraint.
+- [Sensitivities](sensitivities.qmd): what else a solution knows, such as the sensitivity to each constraint.
 - [Speed up a slow optimization](speed-up-a-solve.qmd): what to do if the log is fine but slow.
