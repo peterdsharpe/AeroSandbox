@@ -247,6 +247,121 @@ def test_sides_apart_keeps_an_optimizer_from_crossing_them_at_the_edges():
     assert np.all(asb.KulfanAirfoil("naca0012").sides_apart() > 0)
 
 
+def test_where_the_sides_cross():
+    """
+    `_sides_cross()`, the rule of the analyses and of checks of geometry: of a Kulfan shape, beyond the 0.1% of the chord
+    by which fits of real airfoils cross by their error (m9 by 0.079%, the most of the UIUC airfoils); of coordinates,
+    where their fit, which NeuralFoil analyzes, or they themselves, from which the lattices take the camber, cross by as
+    much, beyond what the straight lines between their points may be off. So a sail of no thickness whose sides have
+    points at other x is silent, also of 10 and 7 points.
+    """
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _sides_cross
+
+    good = asb.KulfanAirfoil("ag24")
+    lower = good.lower_weights + np.array([0, 0, 0, 0.05, 0.3, 0.35, 0.3, 0.1])
+    crossed = asb.KulfanAirfoil("crossed", upper_weights=good.upper_weights, lower_weights=lower)
+    crossing, of_coordinates = _sides_cross(crossed), _sides_cross(crossed.to_airfoil())
+    assert crossing is not None and of_coordinates is not None
+    assert tuple(crossing) == pytest.approx((0.0259, 0.71, 0.53, 1.0), abs=0.005)
+    assert of_coordinates.depth == pytest.approx(crossing.depth, rel=0.01)
+
+    def sail(n_upper: int, n_lower: int) -> asb.Airfoil:  # Of no thickness, with points at other x on its sides
+        x_upper, x_lower = ((1 - np.cos(np.linspace(0, np.pi, n))) / 2 for n in (n_upper, n_lower))
+        return asb.Airfoil(coordinates=np.concatenate([
+            np.stack([x, 0.32 * x * (1 - x)], axis=1) for x in (x_upper[::-1], x_lower[1:])
+        ]))
+
+    plate = np.array([[1, 0.0025], [0.5, 0.0025], [0, 0.0025], [0, -0.0025], [0.5, -0.0025], [1, -0.0025]])
+    for sound in (good, asb.KulfanAirfoil("m9"), asb.Airfoil("m9"), sail(81, 53), sail(10, 7),
+                  asb.Airfoil(coordinates=plate), asb.Airfoil("no such airfoil")):
+        assert _sides_cross(sound) is None
+
+    from aerosandbox.geometry.airfoil.airfoil_families import get_NACA_coordinates
+
+    for name in ("naca0012", "naca2412", "naca4412", "naca0006"):  # Coarse, of 10 to 30 points
+        for n in (5, 10, 15):
+            assert _sides_cross(asb.Airfoil(coordinates=get_NACA_coordinates(name, n_points_per_side=n))) is None
+
+    # Coordinates that cross, which their fit smooths away: the lattices and AeroBuildup read the camber from them
+    spiked = asb.Airfoil("naca2412").coordinates.copy()  # The lower side 0.3% of the chord above the upper at x/c 0.9
+    upper = asb.Airfoil("naca2412").upper_coordinates()[::-1]
+    near = (np.arange(len(spiked)) > len(spiked) // 2) & (spiked[:, 0] > 0.88) & (spiked[:, 0] < 0.92)
+    spiked[near, 1] = np.interp(spiked[near, 0], upper[:, 0], upper[:, 1]) + 0.003
+    assert _sides_cross(asb.Airfoil(coordinates=spiked).to_kulfan_airfoil()) is None
+    crossing = _sides_cross(asb.Airfoil(coordinates=spiked))
+    assert crossing is not None and crossing.depth == pytest.approx(0.003, rel=0.05) and 0.88 < crossing.at < 0.92
+
+
+def test_analysis_warns_where_the_sides_cross():
+    """
+    By 2.6% of the chord, as the airfoil of Feather's glider (2026): NeuralFoil's numbers for it look ordinary. The fit
+    of m9 crosses by 0.079% near its thin trailing edge, the most of the UIUC airfoils, whose coordinates don't: silent,
+    as are a flat plate and the same airfoil as coordinates. In an optimization, it warns at the solution; where only
+    the operating point is a variable, at once, and `validity_report()` lists it. A sweep warns once.
+    """
+    good = asb.KulfanAirfoil("ag24")
+    crossed = asb.KulfanAirfoil(
+        "crossed",
+        upper_weights=good.upper_weights,
+        lower_weights=good.lower_weights + np.array([0, 0, 0, 0.05, 0.3, 0.35, 0.3, 0.1]),
+        leading_edge_weight=good.leading_edge_weight,
+    )
+    text = (
+        "The airfoil 'crossed' has its lower side above its upper side from x/c = 0.53 to 1.00, by up to 2.6% of the "
+        "chord, deepest at x/c = 0.71. The analyses' numbers for such a shape mean nothing. "
+    )
+    with pytest.warns(UserWarning, match=re.escape(text + "Check its weights.")):
+        crossed.get_aero_from_neuralfoil(alpha_deg=3, Re=1e5)
+    with pytest.warns(UserWarning, match=r"The airfoil 'crossed' has its .* Check its coordinates\."):
+        asb.Airfoil("crossed", crossed.to_airfoil().coordinates).get_aero_from_neuralfoil(alpha_deg=3, Re=1e5)
+    plate = asb.KulfanAirfoil("plate", upper_weights=np.zeros(8), lower_weights=np.zeros(8))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for airfoil in (asb.KulfanAirfoil("m9"), asb.Airfoil("m9"), plate):
+            airfoil.get_aero_from_neuralfoil(alpha_deg=3, Re=1e5)
+
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3)
+    with pytest.warns(UserWarning, match=re.escape(text + "Check its weights.")):
+        aero = crossed.get_aero_from_neuralfoil(alpha_deg=alpha, Re=1e5)
+    opti.minimize(aero["CD"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # Not again at the solution
+        sol = opti.solve(verbose=False)
+    assert sol.validity_report()["wrong"] == [text + "Check its weights."]
+
+    opti = asb.Opti()
+    lower = opti.variable(init_guess=good.lower_weights)
+    p = opti.parameter(0.0)
+    airfoil = asb.KulfanAirfoil("crossed", upper_weights=good.upper_weights, lower_weights=lower)
+    opti.subject_to(lower == crossed.lower_weights + p)
+    opti.minimize(airfoil.get_aero_from_neuralfoil(alpha_deg=3, Re=1e5)["CD"])
+    cure = re.escape("Add `opti.subject_to(airfoil.sides_apart() > 0)`.")
+    with pytest.warns(UserWarning, match="At the solution: " + re.escape(text) + cure):
+        sol = opti.solve(verbose=False)
+    assert sol.validity_report()["wrong"][0].startswith(text)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        opti.solve_sweep({p: np.array([0.0, 0.02, 0.04])}, verbose=False)
+    [message] = [str(w.message) for w in caught if "lower side" in str(w.message)]
+    assert message.startswith("At the solutions of runs 1 to 3 of 3, with the numbers of the last: The airfoil 'crossed'")
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _sides_cross
+
+    last = _sides_cross(asb.KulfanAirfoil(upper_weights=good.upper_weights, lower_weights=crossed.lower_weights + 0.04))
+    assert last is not None and f"by up to {100 * last.depth:.2g}% of the chord" in message
+
+
+def test_a_warning_shows_once_in_a_loop_that_looks_up_airfoils_by_name():
+    """`KulfanAirfoil(name)` changed the filters of warnings, which made Python forget which ones it had shown: so a loop
+    that built an airplane with it showed a warning of each pass, under the default filter, not once."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        for _ in range(3):
+            asb.KulfanAirfoil("naca0008")
+            warnings.warn("once")
+    assert len(caught) == 1
+
+
 def test_slope_and_curvature_are_the_derivatives_of_the_sides():
     """Against CasADi's derivatives of the coordinates to rounding, and their finite differences; with every term."""
     cas = pytest.importorskip("casadi")
