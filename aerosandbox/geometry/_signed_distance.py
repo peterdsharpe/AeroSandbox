@@ -1423,8 +1423,7 @@ class _Curve:
     with O the origin and U, V the axes of the cross-section, and (A, B) its curve at the parameter p: of a wing, the
     blend of the sections' airfoils, each in proportion to its weight times its chord, as `subdivide_sections()`
     blends them (at the same parameter: for airfoils of coordinates, the same fraction of the length of each side, as
-    `Airfoil.blend_with_another_airfoil()` joins them); of a fuselage, the superellipse of the shape that the curve
-    blends, as `Fuselage.subdivide_sections()` and `volume()` do (`_superellipse_on_curve()`). (Blending the sections' curves point by point would be a different surface wherever the frames turn,
+    `Airfoil.blend_with_another_airfoil()` joins them); of a fuselage, the superellipse of the shape along the loft (`_loft.step_weights()`), as `Fuselage.subdivide_sections()` and `volume()` do (`_superellipse_on_curve()`). (Blending the sections' curves point by point would be a different surface wherever the frames turn,
     thinner by about 8% in the bend of a winglet.) Their derivatives by t are in closed form, from those of the
     curve's weights, and of unit vectors: for a = sum of w_j a_j, d(a / |a|) = (a' - â (â . a')) / |a|.
 
@@ -1543,8 +1542,8 @@ def _curve_frames(curve, coefficients, values, t):
 
     share = None
     if curve.kind == "fuselage":
-        if not curve.shared:  # The exponent of the superellipse follows the curve
-            share = [mix1(d, 11) for d in range(3)]
+        if not curve.shared:  # The exponent of the superellipse, by a smooth step (`_loft.step_weights()`)
+            share = [bases[d][0] * values[1][..., 11] + bases[d][2] * values[2][..., 11] for d in range(3)]
     elif not curve.shared:  # Each airfoil in proportion to its weight times its chord: shares f_k = w_k c_k / s
         chords = [values[k][..., 5] for k in range(4)]
         s = [mix1(d, 5) for d in range(3)]
@@ -1808,9 +1807,11 @@ def _sag_bounds(curve, curves, coefficients, values, data, cells):
         ### The superellipse of the exponent n(t) (`_superellipse_on_curve()`): |u|, |v| <= 1, and their derivatives
         ### by t from those of phi = 1 / n, of c = 2^(-phi) <= 1, and of v = g^phi with g = 1 - |X|^n / 2 in [1/2, 1]
         ### and |X|^n |log |X||^k <= (k / (e n))^k
-        m_n = lowest([at_middle(d, 11) for d in range(4)])
+        ### (It is a smooth step between the section's two exponents, `_loft.step_weights()`: cubic, too)
+        steps = [hermite_bases(tm, d)[0] * vals[1][:, 11] + hermite_bases(tm, d)[2] * vals[2][:, 11] for d in range(4)]
+        m_n = lowest(steps)
         m_n = onp.where(m_n > 0, m_n, 0)
-        n1, n2 = bound(1, 11), bound(2, 11)
+        n1, n2 = (sum(onp.abs(steps[d + e]) * h**e / factorial(e) for e in range(4 - d)) for d in (1, 2))
         ln2 = onp.log(2)
         with onp.errstate(divide="ignore", invalid="ignore"):
             phi1, phi2 = n1 / m_n**2, n2 / m_n**2 + 2 * n1**2 / m_n**3

@@ -116,6 +116,10 @@ def test_smooth_loft():
     points = in_space(polygon, frame)
     assert out_of_plane(points) < 1e-12
     assert onp.abs(wing.signed_distance(points)) == pytest.approx(0, abs=1e-7)
+    ### Given from the tip, the same section, also in the piece next to the root, which is cut (was cut at the tip)
+    for fraction in (0.05, 0.9):
+        tip_first = in_space(*wing._reversed().section_at(1 - fraction))
+        assert tip_first == pytest.approx(in_space(*wing.section_at(fraction)), abs=1e-9)
 
 
 def test_numbers_only():

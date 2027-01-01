@@ -143,8 +143,10 @@ class Fuselage(AeroSandboxObject):
               direction (by the same formula: no special case). At the nose and the tail, the curve is the
               parabola through the end and its neighbour, with the tangent there.
 
-              The center, the normal, the up direction (`xyz_up`, if a section has one), the width, the height and
-              the exponent `shape` follow the curve; the normal and the up direction are then made orthonormal. The
+              The center, the normal, the up direction (`xyz_up`, if a section has one), the width and the height
+              follow the curve, and the normal and the up direction are then made orthonormal. The exponent `shape`
+              goes from one section to the next by a smooth step, 3 u^2 - 2 u^3, flat at each section: C1, and never
+              beyond the two (the curve can be, and where a shape jumps, it would pass 1 or 0). The
               analyses, meshes, drawings and exports see the straight pieces of `subdivide_sections()`, at 4 pieces
               per interval. `volume()` and `area_wetted()` integrate along the curve itself, converged to rounding (by
               Gauss quadrature with 16 points per interval), and so does `mass_properties()` for the inside, exactly
@@ -769,10 +771,8 @@ class Fuselage(AeroSandboxObject):
         if loft_curve is not None and any(loft_curve[1]):
             curved = [c and h for c, h in zip(loft_curve[1], has_length)]
             shapes = xsecs.shape * np.ones(len(self.xsecs))
-            differences = [  # Of the shapes of the cross-sections around each curved section: else, it follows the curve
-                np.known_value(shapes[j] - shapes[i])
-                for i in [i for i, c in enumerate(curved) if c]
-                for j in range(max(i - 1, 0), min(i + 3, len(self.xsecs)))
+            differences = [  # Of the shapes at both ends of each curved section: else, it changes along it
+                np.known_value(shapes[i + 1] - shapes[i]) for i in [i for i, c in enumerate(curved) if c]
             ]
             up = 0 * xsecs.xyz_c if xsecs.xyz_up is None else xsecs.xyz_up
             curve = _Curve(
@@ -1203,7 +1203,7 @@ class Fuselage(AeroSandboxObject):
         array of fractions, one whose numbers are arrays with a value or a row for each. `stacked`: the
         cross-sections, stacked by `_stack_xsecs()`, with their unit normals.
         """
-        from aerosandbox.geometry._loft import weights
+        from aerosandbox.geometry._loft import step_weights, weights
 
         w = weights(*curve, index, u)
         return FuselageXSec(
@@ -1211,7 +1211,7 @@ class Fuselage(AeroSandboxObject):
             xyz_normal=blend(w, stacked.xyz_normal),
             width=blend(w, stacked.width),
             height=blend(w, stacked.height),
-            shape=blend(w, stacked.shape),
+            shape=blend(step_weights(index, u), stacked.shape),  # Between the two sections: see `step_weights()`
             xyz_up=None if stacked.xyz_up is None else blend(w, stacked.xyz_up),
             analysis_specific_options=self.xsecs[index].analysis_specific_options,
         )
@@ -1249,7 +1249,7 @@ class Fuselage(AeroSandboxObject):
         with their exact moments (`_superellipse.outline_moments()`; the area that of `xsec_area()`, as in `volume()`).
         As `Wing._moments_of_curve()` integrates them, by `_loft.section_integrals()`.
         """
-        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, cross, dot, section_integrals, unit, weights
+        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, cross, dot, section_integrals, step_weights, unit, weights
 
         loft_curve = self._curve_of_loft()
         assert loft_curve is not None
@@ -1292,11 +1292,11 @@ class Fuselage(AeroSandboxObject):
             u = [hw * a for a in y[0]], [hw1 * a + hw * b for a, b in zip(*y)]
             v = [hh * a for a in z[0]], [hh1 * a + hh * b for a, b in zip(*z)]
             ### The moments of the cross-section, of one shape or of a blend at each node
-            around = [np.known_value(shapes[j]) for j in w[0]]
+            around = [np.known_value(shapes[j]) for j in (i, i + 1)]
             if all(a is not None for a in around) and all(a == around[0] for a in around):
                 m = [0 * nodes + f for f in outline_moments(float(around[0]))]
             else:
-                m = outline_moments(blend(w[0], shapes))
+                m = outline_moments(blend(step_weights(i, nodes), shapes))
             return section_integrals((o[0], o[1]), u, v, m, node_weights)
 
         return {int(i): integrals(int(i)) for i in onp.flatnonzero(curved)}

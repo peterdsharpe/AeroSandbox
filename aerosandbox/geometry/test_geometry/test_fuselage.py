@@ -713,6 +713,26 @@ def test_volume_and_mass_of_a_smooth_loft_are_those_of_the_curved_surface():
     assert abs(fuselage.subdivide_sections(4).volume() / fuselage.volume() - 1) > 1e-3  # Not that of the pieces
 
 
+def test_smooth_loft_of_a_jump_in_shape():
+    """Where the shape jumps from 2 to 20, it goes between them by a smooth step, C1 and never beyond them, in the
+    pieces, the volume and the distance alike (the Hermite curve dipped to -0.25 next to the jump)."""
+    import numpy as onp
+
+    fuselage = asb.Fuselage(
+        loft="smooth",
+        xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.3, shape=s) for x, s in ((0, 2), (1, 2), (2, 20), (3, 20))],
+    )
+    pieces = fuselage.subdivide_sections(16)
+    shapes = onp.array([xsec.shape for xsec in pieces.xsecs])
+    assert onp.all((shapes >= 2) & (shapes <= 20))
+    assert onp.all(onp.diff(shapes) >= 0)  # Monotone, as the sections' shapes are
+    assert fuselage.volume() == pytest.approx(pieces.volume(), rel=1e-3)
+    points = onp.random.default_rng(0).uniform([-0.1, -0.4, -0.4], [3.1, 0.4, 0.4], (200, 3))
+    d = fuselage.signed_distance(points)
+    gaps = [onp.abs(d - fuselage.subdivide_sections(k).signed_distance(points)).max() for k in (16, 32)]
+    assert gaps[1] < 1e-3 and gaps[1] < gaps[0] / 3  # Converging, as 1 / K^2
+
+
 def test_smooth_loft_behind_a_flat_nose(jax_with_double_precision):
     """A flat nose, 1 mm long or none: the curve stays within the sizes nearby, the same in every library."""
     jax = jax_with_double_precision

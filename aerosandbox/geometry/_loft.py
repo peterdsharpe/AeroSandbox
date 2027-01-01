@@ -127,6 +127,18 @@ def weights(
     return w
 
 
+def step_weights(i: int, u: "float | onp.ndarray", derivative: int = 0) -> dict[int, Any]:
+    """
+    The weights of sections i and i + 1 at the fraction `u` of the curved interval i for a fuselage's exponent `shape`:
+    a smooth step, 3 u^2 - 2 u^3, flat at each section (the Hermite curve with tangents of zero). So it is C1 along
+    the loft, local and linear in the two values, and never leaves the range between them: the Hermite curve of the
+    other numbers can leave it (by up to 0.55 of the range of 4 values), and where a shape jumps, it can pass through
+    1 or 0, which are no shape at all. Or its derivative of that order by `u` (up to 3).
+    """
+    h00, _, h01, _ = hermite_bases(u, derivative)
+    return {i: h00, i + 1: h01}
+
+
 def hermite_bases(u, derivative: int = 0) -> tuple:
     """The cubic Hermite basis functions h00, h10, h01, h11 at `u`, or their derivatives of that order (up to 3)."""
     if derivative == 0:

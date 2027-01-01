@@ -1388,12 +1388,19 @@ class Wing(AeroSandboxObject):
             normal = np.cross(0 * span + x_axis, span)
             cx, cz = (blend(w0, chords * f)[:, None] for f in (cosines, sines))
             u_axis, v_axis = cx * x_axis - cz * normal, cx * normal + cz * x_axis
-            first = int(onp.flatnonzero(has_span)[0])
-            if i == first and self._root_cut((directions, has_span)) is not None:  # As `_moments_of_curve()` cuts it
-                fraction = np.where(t < 1 / PIECES, 1 - PIECES * t, 0.0)[:, None]
-                origin = origin - fraction * (xyz_le[first] - skin[0][first])
-                u_axis = u_axis - fraction * (xg[first] - skin[1][first]) * chords[first]
-                v_axis = v_axis - fraction * (frames[2][first] - skin[3][first]) * chords[first]
+            ### The section at the root, as `_moments_of_curve()` cuts it: the last, for a wing given from the tip
+            root_cut = self._root_cut((directions, has_span))
+            root_last = root_cut is not None and self._seam is None and root_cut[1] == len(self.xsecs) - 1
+            first = int(onp.flatnonzero(has_span)[-1 if root_last else 0])
+            end = first + 1 if root_last else first  # Its cross-section at the root
+            if i == first and root_cut is not None:
+                if root_last:
+                    fraction = np.where(t > 1 - 1 / PIECES, 1 - PIECES * (1 - t), 0.0)[:, None]
+                else:
+                    fraction = np.where(t < 1 / PIECES, 1 - PIECES * t, 0.0)[:, None]
+                origin = origin - fraction * (xyz_le[end] - skin[0][end])
+                u_axis = u_axis - fraction * (xg[end] - skin[1][end]) * chords[end]
+                v_axis = v_axis - fraction * (frames[2][end] - skin[3][end]) * chords[end]
             groups: dict[int, list] = {}  # The cross-sections with the same outline, blended by their shares
             for j in sorted(w0):
                 groups.setdefault(id(coordinates[j]), []).append(j)
