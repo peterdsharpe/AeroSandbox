@@ -481,7 +481,8 @@ def quad(
         )
         raise with_guide(error)
 
-    shape = _onp.broadcast_shapes(_onp.shape(a), _onp.shape(b))
+    is_one = isinstance(a, (int, float)) and isinstance(b, (int, float))  # At once
+    shape = () if is_one else _onp.broadcast_shapes(_onp.shape(a), _onp.shape(b))
     if shape:  # Arrays of limits: each interval alone, with the results in their shape
         n = int(_onp.prod(shape))
         a, b = (_onp.reshape(x * _onp.ones(shape), -1) for x in (a, b))

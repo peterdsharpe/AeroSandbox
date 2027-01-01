@@ -95,7 +95,10 @@ def get_NACA_coordinates(
 
     # Make uncambered coordinates
     # Arrays of parameters are a batch of airfoils, each with its points along the last axes
-    max_camber, camber_loc, thickness = (np.asarray(p)[..., None] for p in (max_camber, camber_loc, thickness))
+    parameters = (max_camber, camber_loc, thickness)
+    is_batch = not all(isinstance(p, (int, float)) for p in parameters) and any(np.ndim(p) != 0 for p in parameters)
+    if is_batch:
+        max_camber, camber_loc, thickness = (np.asarray(p)[..., None] for p in (max_camber, camber_loc, thickness))
     x_t = np.cosspace(0, 1, n_points_per_side)  # Generate some cosine-spaced points
     y_t = (
         5
@@ -110,7 +113,12 @@ def get_NACA_coordinates(
     )
 
     # Prevents divide by zero errors for things like naca0012's
-    camber_loc = np.where(camber_loc == 0, 0.5, camber_loc)
+    if isinstance(camber_loc, (int, float)):
+        camber_loc = 0.5 if camber_loc == 0 else camber_loc
+    elif is_batch or np.is_symbolic(camber_loc):
+        camber_loc = np.where(camber_loc == 0, 0.5, camber_loc)
+    elif camber_loc == 0:
+        camber_loc = 0.5
 
     # Get camber
     y_c = np.where(
@@ -299,9 +307,11 @@ def get_kulfan_coordinates(
     y_upper = y_upper + leading_edge_weight * (x) * (1 - x) ** (np.shape(upper_weights)[-1] + 0.5)
 
     batch = np.broadcast_shapes(np.shape(y_upper)[:-1], np.shape(y_lower)[:-1])  # Of the weights of either side
-    y_upper, y_lower = (y * np.ones(batch + np.shape(y)[-1:]) for y in (y_upper, y_lower))
+    y_upper, y_lower = (y if np.shape(y)[:-1] == batch else y * np.ones(batch + np.shape(y)[-1:]) for y in (y_upper, y_lower))
     y = np.concatenate((y_upper[..., ::-1], y_lower[..., 1:]), axis=-1)
-    x = np.concatenate((x[::-1], x[1:])) + 0 * y
+    x = np.concatenate((x[::-1], x[1:]))
+    if np.ndim(y) > 1:  # The same x for each airfoil of a batch
+        x = x * np.ones(np.shape(y))
     coordinates = np.stack((x, y), axis=-1)
 
     return coordinates

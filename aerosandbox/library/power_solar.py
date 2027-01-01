@@ -832,8 +832,11 @@ def solar_energy_per_day(
     top_up, bottom_up = (half_width(a, b, np.sind(e)) for e in (-_SUN_RADIUS, _SUN_RADIUS))
     lows.extend([-top_up, -bottom_up, bottom_up])
     highs.extend([-bottom_up, bottom_up, top_up])
-    shape = onp.broadcast_shapes(*(np.shape(x) for x in lows + highs))  # Of the batch, for the ends that depend on less
-    lows, highs = (np.stack([x * np.ones(shape) for x in ends], axis=-1) for ends in (lows, highs))
+    try:
+        lows, highs = np.stack(lows, axis=-1), np.stack(highs, axis=-1)
+    except (ValueError, TypeError, RuntimeError):  # Ends that depend on less than the batch: to the shape of all
+        shape = onp.broadcast_shapes(*(np.shape(x) for x in lows + highs))
+        lows, highs = (np.stack([x * np.ones(shape) for x in ends], axis=-1) for ends in (lows, highs))
     widths = np.fmax(highs - lows, 0)  # At 0, a neighbouring piece takes up the end, or the flux there is zero
     hours = (lows + highs)[..., None] / 2 + widths[..., None] / 2 * _NODES  # [..., piece, node]
     cos_hours = np.cos(hours)

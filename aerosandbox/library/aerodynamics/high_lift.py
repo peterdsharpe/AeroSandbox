@@ -492,7 +492,7 @@ def _look_up(
     shape = onp.broadcast_shapes(*(np.shape(x_i) for x_i in x))
 
     def column(x_i):  # The coordinates of one axis at all n points, as a column
-        return np.reshape(x_i * np.ones(shape), (-1, 1))
+        return np.reshape(x_i if np.shape(x_i) == shape else x_i * np.ones(shape), (-1, 1))
 
     points = tuple(onp.asarray(axis, float) for axis in points)
     values = onp.asarray(values, float)

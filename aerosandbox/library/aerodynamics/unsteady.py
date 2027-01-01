@@ -613,6 +613,8 @@ def top_hat_gust(reduced_time: Vectorizable) -> Vectorizable:
     -------
     gust_velocity : float
     """
+    if isinstance(reduced_time, (int, float)):  # One number, at once
+        return 1.0 if 5 <= reduced_time <= 10 else 0.0
     return np.where((reduced_time >= 5) & (reduced_time <= 10), 1.0, 0.0)
 
 
@@ -637,11 +639,10 @@ def sine_squared_gust(reduced_time: Vectorizable) -> Vectorizable:
     start = 5
     finish = 10
     gust_width_to_chord_ratio = 5
-    return np.where(
-        (reduced_time >= start) & (reduced_time <= finish),
-        gust_strength * np.sin((np.pi * reduced_time) / gust_width_to_chord_ratio) ** 2,
-        0.0,
-    )
+    gust_velocity = gust_strength * np.sin((np.pi * reduced_time) / gust_width_to_chord_ratio) ** 2
+    if isinstance(reduced_time, (int, float)):  # One number, at once
+        return gust_velocity if start <= reduced_time <= finish else 0.0
+    return np.where((reduced_time >= start) & (reduced_time <= finish), gust_velocity, 0.0)
 
 
 def gaussian_pitch_deg(reduced_time: Vectorizable) -> Vectorizable:
@@ -673,6 +674,8 @@ def linear_ramp_pitch_deg(reduced_time: Vectorizable) -> Vectorizable:
     angle_of_attack_deg : float
         In degrees.
     """
+    if isinstance(reduced_time, (int, float)):  # One number, at once
+        return -3.3 * reduced_time if reduced_time < 7.5 else 2 * reduced_time - 40
     return np.where(reduced_time < 7.5, -3.3 * reduced_time, 2 * reduced_time - 40)
 
 

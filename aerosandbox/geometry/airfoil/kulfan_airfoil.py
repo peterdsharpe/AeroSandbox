@@ -1372,7 +1372,10 @@ class KulfanAirfoil(Airfoil):
         n = np.length(weights)  # One more than the order of the Bernstein polynomials
         i = np.reshape(np.arange(n), (n,) + (1,) * np.ndim(x))
         S_matrix = comb(n - 1, i) * x**i * (1 - x) ** (n - 1 - i)  # Bernstein polynomial coefficients * weight matrix
-        S_x = np.sum(np.reshape(weights, np.shape(i)) * S_matrix, axis=0)
+        if np.library_of(weights) == "unsolved":  # In an optimization: one product of matrices, fast to differentiate
+            S_x = np.reshape(np.reshape(weights, (1, n)) @ np.reshape(S_matrix, (n, -1)), np.shape(x))
+        else:  # As 4.x, to the last bit
+            S_x = np.sum(np.reshape(weights, np.shape(i)) * S_matrix, axis=0)
         y = x**self.N1 * (1 - x) ** self.N2 * S_x
         y = y + sign * x * self.TE_thickness / 2
         y = y + self.leading_edge_weight * x * (1 - x) ** (n + 0.5)
