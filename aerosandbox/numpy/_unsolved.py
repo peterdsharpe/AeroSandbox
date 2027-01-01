@@ -109,6 +109,13 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
 
         return aerosandbox.numpy
 
+    def __neuralfoil__(self, inputs: list, model_size: str, include_boundary_layer: bool):
+        """
+        NeuralFoil's outputs as one step, for its public functions with unsolved inputs: see `compute_neuralfoil`. Else
+        NotImplemented, and NeuralFoil computes them in its own steps.
+        """
+        return compute_neuralfoil(inputs, model_size, include_boundary_layer)
+
     def __reduce__(self):
         # By default, `pickle` refuses an object whose `__class__` is not its type
         return Unsolved, (self.node,)
@@ -1559,6 +1566,18 @@ def _hold_nowhere(decide, args, decision, message: str, same) -> None:
 
 
 hold: Callable[..., None] = _hold_nowhere
+
+
+def _no_neuralfoil(inputs: list, model_size: str, include_boundary_layer: bool) -> Any:
+    """
+    Return NeuralFoil's outputs for its inputs, in one step, for `Unsolved.__neuralfoil__()`, or NotImplemented. The geometry
+    layer puts its own function here, as the optimization layer does for `hold`: see
+    `aerosandbox.geometry.airfoil._neuralfoil_block.evaluate_for_neuralfoil()`.
+    """
+    return NotImplemented
+
+
+compute_neuralfoil: Callable[..., Any] = _no_neuralfoil
 
 
 def _check_nowhere(problem, args) -> None:
