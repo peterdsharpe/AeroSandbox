@@ -1,5 +1,4 @@
 import functools
-import warnings
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as _onp
@@ -7,8 +6,9 @@ import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
-from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers, _user_stacklevel
+from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers
 from aerosandbox.numpy._unsolved import NoValueYet
+from aerosandbox.numpy._dispatch import check_at_solution
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Array, Vectorizable
@@ -52,7 +52,7 @@ class Trim(ImplicitAnalysis):
     * With one control (e.g., "Elevator"), the pitching moment about the center of gravity is
       zero.
     * With two controls (e.g., "Elevator" and "Aileron"), the rolling and yawing moments are zero
-      too, and the sideslip angle is an additional unknown. A small side force can remain.
+      too, and the sideslip angle is an additional unknown. A small side force can remain: `Trim` warns of it.
     * With three controls (e.g., "Elevator", "Aileron", and "Rudder"), the side force is zero too.
       If little but the fin makes a side force, many sideslip angles come close to this. The one
       that is found can then be large, or jump between similar speeds. Two controls avoid this.
@@ -60,8 +60,9 @@ class Trim(ImplicitAnalysis):
       for a given weight.
 
     So, for a symmetric airplane in straight flight, one control is enough. Moments that are not
-    in the equations are simply left over; see `aero`, which holds those of the air only. Where the thrust of
-    `propulsors` has a moment that no control balances, such as with one engine out and one control, `Trim` warns.
+    in the equations are simply left over; see `aero`, which holds those of the air only. `Trim` warns of a side force
+    that is left over, and where the thrust of `propulsors` has a moment that no control balances, such as with one
+    engine out and one control: with numbers at once, in an optimization at its solution.
 
     The thrust acts along the flight path, through the center of gravity, or with `propulsors`, along their axes
     through their centers, as from an engine above the wing or with one engine out. In a turn, the moments are not
@@ -269,6 +270,15 @@ class Trim(ImplicitAnalysis):
                 "To find the bank angle (`bank_angle_deg=None`), give `turning=False` and three `controls`: in a turn, "
                 "the bank sets the turn rate, and the side force must be among the equations."
             )
+        if not turning and bank_angle_deg is not None and len(controls) < 3:
+            is_level = not np.is_symbolic(bank_angle_deg) and _onp.all(_onp.asarray(np.get_value(bank_angle_deg)) == 0)
+            if not is_level:
+                raise ValueError(
+                    "A straight flight with a bank (`turning=False`) needs three `controls`, such as an elevator, an "
+                    "aileron and a rudder: its side force balances the part of the weight along the wings, and with "
+                    f"fewer, that equation is left out. Got {list(controls)}. Name three, or level the wings "
+                    "(`bank_angle_deg=0`)."
+                )
         given_bank_deg = bank_angle_deg
         if bank_angle_deg is None:
             bank_angle_deg = 0.0  # The initial guess
@@ -329,6 +339,7 @@ class Trim(ImplicitAnalysis):
                 }
                 self._set_state(airplane, op_point, solution)
                 self.opti.subject_to([error == 0 for error in self._get_errors()])
+                self._check_what_is_left_over(1e-6)
 
         inputs = (
             airplane,
@@ -568,7 +579,7 @@ class Trim(ImplicitAnalysis):
             error = Trim.TrimError(message)
             error.trim = self
             raise error
-        self._warn_of_unbalanced_thrust()
+        self._check_what_is_left_over(tolerance)
 
     class TrimError(RuntimeError):
         """
@@ -702,24 +713,27 @@ class Trim(ImplicitAnalysis):
         if self.propulsors is not None:  # Its part along the flight path balances these
             self.thrust = self.thrust / self._get_thrust_line()[0][0]
 
-    def _warn_of_unbalanced_thrust(self) -> None:
-        """Warn where the thrust of `propulsors` has a moment about an axis that no control balances."""
-        if self.propulsors is None or len(self.controls) >= 2:
-            return
-        moments = self._get_thrust_line()[1]
-        names = ["rolling", "pitching", "yawing"]
-        qS = self.op_point.dynamic_pressure() * self.airplane.s_ref
-        lengths = [self.airplane.b_ref, self.airplane.c_ref, self.airplane.b_ref]
-        for i in [0, 2] if self.controls else [0, 1, 2]:
-            coefficient = _onp.asarray(np.get_value(self.thrust * moments[i] / (qS * lengths[i])), float)
-            if _onp.nanmax(_onp.abs(coefficient), initial=0) > 1e-6:  # The tolerance of the trim
-                warnings.warn(
-                    f"The thrust of `propulsors` has a {names[i]} moment about the center of gravity, as a coefficient "
-                    f"up to {_onp.nanmax(_onp.abs(coefficient)):.3g}, which no control balances: this is no trim about "
-                    "that axis, and `trim.aero` does not hold it. Name a control for it, such as an aileron and a rudder "
-                    "(two or three `controls`).",
-                    stacklevel=_user_stacklevel(),
-                )
+    def _check_what_is_left_over(self, tolerance: float) -> None:
+        """
+        Warn of what no equation of the trim balances, beyond its `tolerance` (as a coefficient): with fewer than three
+        controls, the side force, and with fewer than two, the moments of the thrust of `propulsors` (those of the air
+        are in `aero`). With numbers at once, in an `Opti` at its solution.
+        """
+        left = {}  # What is left over, as coefficients, by name
+        if len(self.controls) < 3:
+            left["side force"] = self._get_balance()[4]
+        if self.propulsors is not None and len(self.controls) < 2:
+            moments = self._get_thrust_line()[1]
+            qS = self.op_point.dynamic_pressure() * self.airplane.s_ref
+            lengths = [self.airplane.b_ref, self.airplane.c_ref, self.airplane.b_ref]
+            for i in [0, 2] if self.controls else [0, 1, 2]:
+                name = ["rolling", "pitching", "yawing"][i]
+                left[f"{name} moment of the thrust"] = self.thrust * moments[i] / (qS * lengths[i])
+        if left:
+            per_weight = self.op_point.dynamic_pressure() * self.airplane.s_ref / (self.mass_props.mass * self.g)
+            check_at_solution(
+                functools.partial(_what_is_left_over, list(left), tolerance), *left.values(), per_weight
+            )
 
     @staticmethod
     def _check_propulsors(airplane: Airplane, propulsors: Any) -> None:
@@ -775,6 +789,21 @@ class Trim(ImplicitAnalysis):
         """
         Get the errors of the equations, as coefficients (e.g., of `CL`), which are zero in trim.
         """
+        errors = self._get_balance()
+        n_errors = {0: 1, 1: 2, 2: 4, 3: 5}[len(self.controls)]
+        if self._required_thrust is None:
+            return errors[:n_errors]
+        # In degrees of the flight path angle, so that it is as exact as the other unknowns
+        weight = self.mass_props.mass * self.g
+        return errors[:n_errors] + [
+            (self.thrust - self._required_thrust) / (weight * np.pi / 180)
+        ]
+
+    def _get_balance(self) -> list[Vectorizable]:
+        """
+        Get what is left over of lift, pitching, rolling and yawing moment, and side force, as coefficients, of which
+        `controls` decides how many are equations of the trim.
+        """
         weight = self.mass_props.mass * self.g
         lift = (
             weight * np.cosd(self.flight_path_angle_deg) / np.cosd(self.bank_angle_deg)
@@ -807,13 +836,7 @@ class Trim(ImplicitAnalysis):
             (n_b - (p * H_y - q * H_x)) / (qS * b),
             Y / qS,
         ]
-        n_errors = {0: 1, 1: 2, 2: 4, 3: 5}[len(self.controls)]
-        if self._required_thrust is None:
-            return errors[:n_errors]
-        # In degrees of the flight path angle, so that it is as exact as the other unknowns
-        return errors[:n_errors] + [
-            (self.thrust - self._required_thrust) / (weight * np.pi / 180)
-        ]
+        return errors
 
     def _run_analysis(
         self,
@@ -953,3 +976,24 @@ def _are_mirror_images(a, b) -> bool:
         return True
     mirror = _onp.array([1.0, -1.0, 1.0])
     return all(_onp.allclose(_onp.asarray(np.get_value(x)), mirror * _onp.asarray(np.get_value(y))) for x, y in places)
+
+
+def _what_is_left_over(names: list[str], tolerance: float, *values) -> str | None:
+    """The warning of `Trim._check_what_is_left_over()`, from the values of what is left over and qS / W; None if none."""
+    *coefficients, per_weight = (_onp.asarray(v, float) for v in values)
+    found = []
+    for name, coefficient in zip(names, coefficients):
+        largest = _onp.nanmax(_onp.abs(coefficient), initial=0)
+        if largest > tolerance:
+            if name == "side force":
+                size = _onp.nanmax(_onp.abs(coefficient * per_weight), initial=0)
+                found.append(f"a side force of up to {size:.3g} of the weight (CY {largest:.3g})")
+            else:
+                found.append(f"a {name} about the center of gravity, as a coefficient up to {largest:.3g}")
+    if not found:
+        return None
+    return (
+        f"The trim leaves {' and '.join(found)} unbalanced: no equation holds it, since `controls` names too few "
+        "controls, so this is no steady flight in that direction. (`trim.aero` holds the loads of the air alone.) "
+        "Name more controls, such as an aileron and a rudder: three balance the side force, too."
+    )

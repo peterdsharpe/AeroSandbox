@@ -1,4 +1,5 @@
 import functools
+import warnings
 
 import numpy as onp
 import pytest
@@ -458,8 +459,24 @@ def test_propulsors_in_a_batch_wrong_or_with_a_moment_that_no_control_balances()
     paired = asb.Trim(pair, op_point, mass_props, ["Elevator"], analysis=SimpleAero, propulsors={"Pair": 1.0})
     assert float(paired.thrust) > 0  # A symmetric propulsor and its mirror image share a name
 
-    with pytest.warns(UserWarning, match="has a yawing moment .* which no control balances"):
+    with pytest.warns(UserWarning, match="leaves a yawing moment of the thrust about the center of gravity"):
         asb.Trim(make_twin(), op_point, mass_props, ["Elevator"], analysis=SimpleAero, propulsors={"Left": 1.0})
+    # Also at the solution of an `Opti`
+    opti = asb.Opti()
+    speed = opti.variable(init_guess=14.0, lower=10.0)
+    asb.Trim(make_twin(), asb.OperatingPoint(velocity=speed), mass_props, ["Elevator"], analysis=SimpleAero, propulsors={"Left": 1.0})
+    opti.minimize((speed - 14.0) ** 2)
+    with pytest.warns(UserWarning, match="leaves a yawing moment of the thrust"):
+        opti.solve(verbose=False)
+    # A side force that two controls leave, with its size in parts of the weight; none on a symmetric airplane
+    with pytest.warns(UserWarning, match=r"leaves a side force of up to 0\.\d+ of the weight"):
+        asb.Trim(make_twin(), op_point, mass_props, ["Elevator", "Aileron"], analysis=SimpleAero, propulsors={"Left": 1.0})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        asb.Trim(make_twin(), op_point, mass_props, ["Elevator", "Aileron"], analysis=SimpleAero, propulsors={"Left": 0.5, "Right": 0.5})
+        asb.Trim(make_twin(), op_point, mass_props, ["Elevator", "Aileron"], turning=False, analysis=SimpleAero)  # Level
+    with pytest.raises(ValueError, match=r"needs three `controls`.*Name three, or level the wings"):
+        asb.Trim(make_twin(), op_point, mass_props, ["Elevator", "Aileron"], bank_angle_deg=5.0, turning=False, analysis=SimpleAero)
 
 
 @pytest.mark.parametrize(
