@@ -1,7 +1,7 @@
 import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import jacobian_of
