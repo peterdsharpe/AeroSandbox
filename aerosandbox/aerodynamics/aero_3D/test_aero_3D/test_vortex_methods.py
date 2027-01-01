@@ -978,6 +978,8 @@ def test_reference_points_of_a_batch(Analysis):
         Analysis(make_airplane(), op_point, xyz_ref=np.zeros((3, 2))).run()
     with pytest.raises(ValueError, match="a list of lists of three"):
         Analysis(make_airplane(), op_point, xyz_ref=three.tolist()).run()
+    with pytest.raises(ValueError, match="a list of one item"):
+        Analysis(make_airplane(), op_point, xyz_ref=[three[0]]).run()
     # Three points as a list [x, y, z] of arrays
     Cm = Analysis(make_airplane(), op_point, xyz_ref=list(three.T)).run()["Cm"]
     for j in range(3):

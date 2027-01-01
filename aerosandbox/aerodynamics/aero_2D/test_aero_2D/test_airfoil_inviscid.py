@@ -85,7 +85,7 @@ def test_symmetric_airfoil(capfd):
     assert a.Cl == pytest.approx(0, abs=1e-8)
     assert capfd.readouterr().out == ""
     # It takes one operating point, and says so for a batch
-    with pytest.raises(ValueError, match=r"a batch of shape \(2,\). Make a loop"):
+    with pytest.raises(ValueError, match=r"a batch of shape \(2,\). Make a loop.*np.ndindex\(2,\)"):
         asb.AirfoilInviscid(
             airfoil=asb.Airfoil("naca0012").repanel(20),
             op_point=asb.OperatingPoint(velocity=1, alpha_deg=np.array([0.0, 2.0])),

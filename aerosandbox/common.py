@@ -271,8 +271,9 @@ def _check_reference_points(xyz, name: str = "xyz_ref") -> None:
     """
     if isinstance(xyz, (list, tuple)):
         if len(xyz) != 3 or any(isinstance(x, (list, tuple)) and len(x) == 3 for x in xyz):
+            items = "lists of three" if len(xyz) == 3 else "one item" if len(xyz) == 1 else f"{len(xyz)} items"
             error = ValueError(
-                f"`{name}` is a list of {'lists of three' if len(xyz) == 3 else f'{len(xyz)} items'}, but a list is one "
+                f"`{name}` is a list of {items}, but a list is one "
                 f"point [x, y, z], whose x, y and z may be arrays of a batch. Give points as an array of shape (..., 3), "
                 f"such as `{name}=np.array(points)`, or a batch as a list of arrays, such as `{name}=[np.array(x), 0, 0]`."
             )
