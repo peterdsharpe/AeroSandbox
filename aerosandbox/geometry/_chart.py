@@ -117,13 +117,6 @@ class _PointsChart(_Chart):
             (name for name, s in zip(("upper", "lower"), sides) if onp.any(onp.diff(values[s, 0]) <= 0)), None
         )
         self.linear = [False, False]
-        if self.turns_back is None:
-            from aerosandbox.geometry.airfoil import Airfoil
-
-            try:  # The rule of `Airfoil.repanel()` for sides that are polygons
-                self.linear = [p for _, p in Airfoil._resample_sides(Airfoil(name=self.name, coordinates=values))]
-            except ValueError:
-                self.linear = [True, True]
         ### The parameter of each side: x/c, or the fraction of its length where it turns back
         if self.turns_back is None:
             fractions = [(x[s] - self.x_le) / (x[s[-1]] - self.x_le) for s in sides]
@@ -155,7 +148,39 @@ class _PointsChart(_Chart):
             self.slopes = [-np.flip(slopes[:n], axis=0), slopes[n - 1 :]]
         else:
             self.slopes = [_spline_slopes(a, zs, natural_start=True) for a, zs in zip(self.angles, self.z)]
+        if self.turns_back is None:  # Sides that are polygons
+            self.linear = self._polygons(values, sides)
         self._key = ("points", values.shape, values.tobytes()) if numbers else None
+
+    def _polygons(self, values: onp.ndarray, sides: list) -> list[bool]:
+        """
+        Whether each side is a polygon, by the rule of `Airfoil.repanel()`: where the cubic spline through its points by
+        their length along the side (with a vertical tangent at the leading edge, and no curvature at the trailing
+        edge) leaves the straight lines between them by more than 1% of the side's length, at 100 points spaced as
+        np.cosspace along it. The airfoils of the database stay below 0.6%; a plate or a diamond is above 6%. In NumPy.
+        """
+        result = []
+        for s in sides:
+            points = values[s]  # From the leading edge
+            lengths = onp.concatenate([[0.0], onp.cumsum(onp.hypot(*onp.diff(points, axis=0).T))])
+            total = lengths[-1]
+            if not total > 0:
+                result.append(True)
+                continue
+            at = total * (1 - onp.cos(onp.linspace(0, onp.pi, 100))) / 2
+            k = _bisect(lengths, at)
+            h = onp.diff(lengths)
+            u = ((at - lengths[k]) / h[k])[:, None]
+            slopes = onp.stack(
+                [onp.asarray(_spline_slopes_of_library(list(lengths), list(points[:, c]), "clamped", v, "natural"), dtype=float)
+                 for c, v in ((0, 0.0), (1, -1.0 if s[-1] > s[0] else 1.0))],
+                axis=1,
+            )  # At the nose, the tangent (0, 1) of the upper side, (0, -1) of the lower one
+            h00, h10, h01, h11 = 2 * u**3 - 3 * u**2 + 1, u**3 - 2 * u**2 + u, 3 * u**2 - 2 * u**3, u**3 - u**2
+            spline = h00 * points[k] + h10 * h[k, None] * slopes[k] + h01 * points[k + 1] + h11 * h[k, None] * slopes[k + 1]
+            lines = points[k] + u * (points[k + 1] - points[k])
+            result.append(bool(onp.max(onp.hypot(*(spline - lines).T)) > 0.01 * total))
+        return result
 
     def knots(self, side: int) -> onp.ndarray:
         return self._knots[side]
@@ -196,16 +221,11 @@ def _spline_slopes(angles, z, natural_start: bool = False):
     `natural_start`: there, no curvature), limited where the points run monotonically (see the module).
     """
     numbers = np.is_number(angles) and np.is_number(z)
-    if numbers:
-        from scipy.interpolate import CubicSpline
-
+    if numbers:  # (Without SciPy, whose import takes a second)
         angles, z = onp.asarray(angles, float), onp.asarray(z, float)
-        slopes = CubicSpline(angles, z, bc_type=((2 if natural_start else 1, 0.0), (1, 0.0)))(angles, 1)
-        slopes[-1] = 0.0
-        if not natural_start:
-            slopes[0] = 0.0
+        slopes = onp.array(_spline_slopes_of_library(list(angles), list(z), "natural" if natural_start else "clamped"), dtype=float)
     else:
-        slopes = _spline_slopes_of_library(angles, z, natural_start)
+        slopes = _spline_slopes_of_library(angles, z, "natural" if natural_start else "clamped")
     h = angles[1:] - angles[:-1]
     d = (z[1:] - z[:-1]) / h
     before, after = d[:-1], d[1:]
@@ -223,24 +243,32 @@ def _spline_slopes(angles, z, natural_start: bool = False):
     return np.concatenate([start if natural_start else np.zeros(1), inner, np.zeros(1)])
 
 
-def _spline_slopes_of_library(angles, z, natural_start: bool):
-    """The slopes at the knots of the cubic spline of `_spline_slopes()`, in the library of the inputs (by Thomas)."""
-    n = np.length(z)
-    h = [angles[i + 1] - angles[i] for i in range(n - 1)]
-    d = [(z[i + 1] - z[i]) / h[i] for i in range(n - 1)]
-    # Rows: 2 m_0 + m_1 = 3 d_0 (no curvature at the start) or m_0 = 0; then for i = 1 .. n - 2,
-    # h_i m_(i-1) + 2 (h_(i-1) + h_i) m_i + h_(i-1) m_(i+1) = 3 (h_i d_(i-1) + h_(i-1) d_i); and m_(n-1) = 0
-    if natural_start:
+def _spline_slopes_of_library(t, y, start: str = "clamped", start_slope=0.0, end: str = "clamped", end_slope=0.0):
+    """
+    The slopes at the knots t of the cubic spline through y, in the library of the inputs (by Thomas' algorithm), with
+    at each end a given slope ("clamped") or no curvature ("natural").
+    """
+    n = np.length(y)
+    h = [t[i + 1] - t[i] for i in range(n - 1)]
+    d = [(y[i + 1] - y[i]) / h[i] for i in range(n - 1)]
+    # Rows: m_0 = start_slope, or 2 m_0 + m_1 = 3 d_0; for i = 1 .. n - 2,
+    # h_i m_(i-1) + 2 (h_(i-1) + h_i) m_i + h_(i-1) m_(i+1) = 3 (h_i d_(i-1) + h_(i-1) d_i); and m_(n-1) = end_slope, or
+    # m_(n-2) + 2 m_(n-1) = 3 d_(n-2)
+    if start == "natural":
         c_prime, r_prime = [0.5 + 0 * h[0]], [1.5 * d[0]]
     else:
-        c_prime, r_prime = [0 * h[0]], [0 * d[0]]
+        c_prime, r_prime = [0 * h[0]], [start_slope + 0 * d[0]]
     for i in range(1, n - 1):
         lower, diagonal, upper = h[i], 2 * (h[i - 1] + h[i]), h[i - 1]
         rhs = 3 * (h[i] * d[i - 1] + h[i - 1] * d[i])
         diagonal = diagonal - lower * c_prime[-1]
         c_prime.append(upper / diagonal)
         r_prime.append((rhs - lower * r_prime[-1]) / diagonal)
-    m = [0 * z[0]] * n
+    m = [0 * y[0]] * n
+    if end == "natural":
+        m[n - 1] = (3 * d[n - 2] - r_prime[n - 2]) / (2 - c_prime[n - 2])
+    else:
+        m[n - 1] = end_slope + 0 * y[0]
     for i in range(n - 2, -1, -1):
         m[i] = r_prime[i] - c_prime[i] * m[i + 1]
     return np.stack(m)
@@ -408,36 +436,23 @@ def outlines(charts: Sequence[_Chart]) -> list:
     return [outline(c, upper, lower, nose) for c in charts]
 
 
-def spaced_angles(charts: Sequence[_Chart], n_points_per_side: int, spacing_function_per_side=np.cosspace) -> list:
+def spaced_angles(n_points_per_side: int, spacing_function_per_side=np.cosspace) -> onp.ndarray:
     """
-    The angles (numbers) of `n_points_per_side` points on each side, the same for all charts: spaced as
-    `spacing_function_per_side(0, 1, n)` along the mean length of their sides (as `Airfoil.repanel()` spaces the points
-    of one airfoil), so at the same x/c on every airfoil. Of unknowns of an `Opti`, by their values.
+    The angles (numbers) of `n_points_per_side` points on each side at the x/c `spacing_function_per_side(0, 1, n)`, as
+    `KulfanAirfoil.to_airfoil()` has them (np.cosspace: evenly in a, so dense at the nose), the same on every airfoil
+    whatever its shape, so also in a batch.
     """
-    dense = onp.linspace(0, onp.pi, 2049)
-    targets = onp.clip(onp.asarray(spacing_function_per_side(0, 1, n_points_per_side), dtype=float), 0, 1)
-    angles = []
-    for side in (0, 1):
-        lengths = onp.zeros(len(dense))
-        for chart in charts:
-            x, z = (onp.asarray(np.get_value(v), dtype=float) for v in chart.evaluate(side, dense)[:2])
-            steps = onp.hypot(onp.diff(x), onp.diff(z))
-            total = onp.sum(steps)
-            lengths = lengths + onp.concatenate([[0.0], onp.cumsum(steps)]) / (total if total > 0 else 1.0)
-        lengths = lengths / len(charts)
-        if not lengths[-1] > 0:  # No length at all: by x/c
-            lengths = onp.sin(dense / 2) ** 2
-        a = onp.interp(targets, lengths / lengths[-1], dense)
-        a[0], a[-1] = 0.0, onp.pi
-        angles.append(a)
+    fractions = onp.clip(onp.asarray(spacing_function_per_side(0, 1, n_points_per_side), dtype=float), 0, 1)
+    angles = 2 * onp.arcsin(onp.sqrt(fractions))
+    angles[0], angles[-1] = 0.0, onp.pi
     return angles
 
 
 def spaced(charts: Sequence[_Chart], n_points_per_side: int, spacing_function_per_side=np.cosspace) -> list:
     """The points of the charts at the angles of `spaced_angles()`: the same x/c on every airfoil, for meshes."""
-    upper, lower = spaced_angles(charts, n_points_per_side, spacing_function_per_side)
+    angles = spaced_angles(n_points_per_side, spacing_function_per_side)
     nose = has_nose(charts)
-    return [outline(chart, upper, lower, nose) for chart in charts]
+    return [outline(chart, angles, angles, nose) for chart in charts]
 
 
 def samples(charts: Sequence[_Chart]) -> tuple[list, onp.ndarray]:

@@ -2341,3 +2341,94 @@ def test_smooth_wings_in_frames_and_many_airplanes():
     angles = torch.tensor([0.0, 20.0], dtype=torch.float64)
     batch = torch.vmap(tips)(angles).numpy()
     assert batch[1] == pytest.approx(tips(20.0), abs=1e-12)
+
+
+def _five_wings() -> dict:
+    """Wings of different airfoils: with a flap, with blunt and sharp trailing edges, given from the tip, and smooth."""
+    sd, e423, n12 = Airfoil("sd7037"), Airfoil("e423"), Airfoil("naca0012")
+    flap = n12.add_control_surface(deflection_deg=15, hinge_point_x=0.7)
+
+    def wing(airfoils, loft="straight", **kwargs):
+        places = [([0, 0, 0], 1.0, 2), ([0.1, 1, 0.05], 0.8, 0), ([0.25, 1.8, 0.2], 0.5, -3), ([0.4, 2.3, 0.5], 0.3, -4)]
+        return Wing(loft=loft, xsecs=[WingXSec(xyz_le=p, chord=c, twist_deg=t, airfoil=a)
+                                      for (p, c, t), a in zip(places, airfoils)], **kwargs)
+
+    tip_first = wing([sd, e423, n12], symmetric=True)
+    tip_first.xsecs = tip_first.xsecs[::-1]
+    return {
+        "different airfoils": wing([sd, e423, n12, sd]),
+        "a flap": wing([n12, flap, flap]),
+        "blunt and sharp edges": wing([sd.set_TE_thickness(0.02), e423, n12.set_TE_thickness(0.01)]),
+        "tip first": tip_first,
+        "smooth": wing([sd, e423, n12, sd], loft="smooth"),
+    }
+
+
+@pytest.mark.parametrize("name", list(_five_wings()))
+def test_one_surface_for_all_questions(name):
+    """
+    The one surface between two airfoils, at the same x/c of each (`aerosandbox.geometry._chart`): `volume()` and the
+    mass are its volume; the meshes of `mesh_body()` (of the pieces of a smooth loft) and `closed_surface()` converge to
+    it, extrapolated from two resolutions; `signed_distance()` is zero at its points, those of `section_at()`.
+    """
+    import numpy as onp
+    from scipy.spatial.transform import Rotation
+
+    wing = _five_wings()[name]
+    volume = wing.volume()
+    assert wing.mass_properties(density=1).mass == pytest.approx(volume, rel=1e-13)
+
+    def mesh_volume(points, faces):  # Of its bilinear quadrilaterals: the mean of both ways to cut them in two
+        p, f = onp.asarray(points, dtype=float), onp.asarray(faces)
+        cuts = [onp.concatenate([f[:, [0, 1, 2]], f[:, [0, 2, 3]]]), onp.concatenate([f[:, [0, 1, 3]], f[:, [1, 2, 3]]])]
+        return onp.mean([onp.sum(onp.einsum("ij,ij->i", p[c[:, 0]], onp.cross(p[c[:, 1]], p[c[:, 2]]))) / 6 for c in cuts])
+
+    smooth = wing.loft == "smooth"
+    meshes = [  # Each at twice the resolution: the error falls by 4
+        mesh_volume(*(wing.subdivide_sections(8 * k) if smooth else wing).mesh_body(chordwise_resolution=100 * k))
+        for k in (1, 2)
+    ]
+    # (A smooth loft's pieces end in the planes of their end segments, not of the curve's tangent there: 3e-4 / K here)
+    assert (4 * meshes[1] - meshes[0]) / 3 == pytest.approx(volume, rel=3e-5 if smooth else 1e-5)  # (Corners: slower)
+    surfaces = [
+        asb.Airplane(wings=[wing.subdivide_sections(8 * k) if smooth else wing]).closed_surface(triangles=t).volume()
+        for k, t in ((1, 20_000), (2, 80_000))
+    ]
+    assert (4 * surfaces[1] - surfaces[0]) / 3 == pytest.approx(volume, rel=5e-5)
+    for fraction in (0.0, 0.3, 0.75):
+        polygon, frame = wing.section_at(fraction)
+        turn = onp.eye(3) if frame.angle_deg == 0 else Rotation.from_rotvec(
+            onp.radians(frame.angle_deg) * onp.asarray(frame.axis)
+        ).as_matrix()
+        uv = onp.asarray(polygon.coordinates)
+        points = onp.asarray(frame.xyz) + uv[:, :1] * turn[:, 0] + uv[:, 1:] * turn[:, 2]
+        assert onp.max(onp.abs(wing.signed_distance(points))) < 1e-12
+
+
+def test_one_surface_splits_and_fits():
+    """
+    Between two airfoils at the same x/c, the section of a straight wing of one chord and no twist at the fraction s of
+    its span has the area (1 - s)^2 A_aa + 2 s (1 - s) A_ab + s^2 A_bb, with A_ab the integral of (x_a dz_b + x_b dz_a) / 2
+    along the curves: so its volume is their mean, splitting it changes nothing to rounding, and fitting its airfoils
+    as Kulfan airfoils changes its volume by what the fits change of these three areas alone. (Before, splitting moved
+    the surface by up to 1.4e-5 of the chord, and fitting changed the volume by up to 0.34%.)
+    """
+    import numpy as onp
+
+    from aerosandbox.geometry import _chart
+
+    def areas(airfoils):  # A_aa, A_ab, A_bb
+        (a, b), w = _chart.samples([_chart.chart_of(f) for f in airfoils])
+        return [onp.sum(w * a[0] * a[3]), onp.sum(w * (a[0] * b[3] + b[0] * a[3])) / 2, onp.sum(w * b[0] * b[3])]
+
+    for pair in (("sd7037", "e423"), ("naca2412", "naca0024"), ("fx63137", "naca0009")):
+        airfoils = [Airfoil(name) for name in pair]
+        kulfans = [a.to_kulfan_airfoil() for a in airfoils]
+        volumes = []
+        for foils in (airfoils, kulfans):
+            wing = Wing(xsecs=[WingXSec([0, y, 0], 0.5, airfoil=a) for y, a in zip((0, 2), foils)])
+            assert wing.volume() == pytest.approx(2 * 0.5**2 * onp.mean(areas(foils)), rel=1e-13)
+            assert wing.subdivide_sections(3).volume() == pytest.approx(wing.volume(), rel=1e-13)
+            volumes.append(wing.volume())
+        change = 2 * 0.5**2 * onp.mean(onp.subtract(areas(kulfans), areas(airfoils)))
+        assert volumes[1] - volumes[0] == pytest.approx(change, abs=1e-15)

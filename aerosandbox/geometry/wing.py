@@ -1754,7 +1754,7 @@ class Wing(AeroSandboxObject):
 
         from aerosandbox.geometry._chart import spaced
 
-        # Each airfoil at the same x/c, spaced along the mean length of their sides
+        # Each airfoil at the same x/c
         airfoil_nondim_coordinates = np.stack(
             spaced(self._charts(), chordwise_resolution + 1, chordwise_spacing_function_per_side)
         )
@@ -2541,16 +2541,13 @@ class Wing(AeroSandboxObject):
         n_rows = 2 * n_per_side - 1
         tip = len(self.xsecs) - 1
 
-        def spacing(a, b, n):  # At both ends, a quarter of the average
-            x = np.linspace(0, 1, n)
-            return a + (b - a) * (x - 0.75 * np.sin(2 * np.pi * x) / (2 * np.pi))
-
         from aerosandbox.geometry._chart import chart_of, outline, spaced_angles
 
-        # At the same x/c of each airfoil, spaced along the mean length of their sides (the line of a nose of two
-        # points, a thousandth of the chord, is left out, so that both sides have the same rows)
-        upper, lower = spaced_angles(self._charts(), n_per_side, spacing)
-        angles_key = (upper.tobytes(), lower.tobytes())
+        # At the same x/c of each airfoil, evenly in the angle of their charts, which is dense at the nose (the line of
+        # a nose of two points, a thousandth of the chord, is left out, so that both sides have the same rows)
+        self._charts()  # (Its check of the joins)
+        upper = lower = spaced_angles(n_per_side, np.cosspace)
+        angles_key = (upper.tobytes(),)
 
         def repanel(airfoil: Airfoil) -> np.ndarray:  # Kept while they are numbers (see `_cached()`)
             key = _airfoil_key(airfoil)
@@ -2925,8 +2922,11 @@ class Wing(AeroSandboxObject):
             )
         return charts
 
-    def _one_airfoil(self) -> tuple | None:
-        """(the airfoil, its key) if all cross-sections have the same airfoil (the same object, or the same numbers)."""
+    def _one_airfoil(self) -> tuple:
+        """
+        (the airfoil, its key) if all cross-sections have the same airfoil (the same object, or the same numbers); else
+        (None, the key of each cross-section's airfoil, None where it is not of numbers).
+        """
         airfoils = [xsec.airfoil for xsec in self.xsecs]
         if all(airfoil is airfoils[0] for airfoil in airfoils):
             return airfoils[0], _airfoil_key(airfoils[0])
@@ -2934,7 +2934,26 @@ class Wing(AeroSandboxObject):
         keys = [known[id(a)] if id(a) in known else known.setdefault(id(a), _airfoil_key(a)) for a in airfoils]
         if keys[0] is not None and keys.count(keys[0]) == len(keys):
             return airfoils[0], keys[0]
-        return None
+        return None, keys
+
+    def _joined(self, what: str, compute: Callable, keys: list) -> Any:
+        """
+        `compute(charts)` of the wing's airfoils' charts (`_charts()`), kept by their keys while they are numbers, its
+        arrays read-only (as those of `_cached()`), where no side of them turns back in x (else `_charts()` decides again
+        whether they are joined, by the sections' spans).
+        """
+        key = None if any(k is None for k in keys) else (what, *keys)
+        kept = None if key is None else _kept(key)
+        if kept is not None:
+            return kept
+        charts = self._charts()
+        value = compute(charts)
+        if key is not None and not any(c.turns_back for c in charts):
+            for array in (a for part in value for a in (part if isinstance(part, list) else [part])):
+                if isinstance(array, onp.ndarray):
+                    array.setflags(write=False)
+            _keep(key, value)
+        return value
 
     def _outline_coordinates(self) -> list:
         """
@@ -2944,9 +2963,8 @@ class Wing(AeroSandboxObject):
         points' x/c, so each keeps its own points exactly, and airfoils of the same sampling (NACA, Kulfan) join point by
         point. Kept while they are numbers (see `_cached()`).
         """
-        one = self._one_airfoil()
-        if one is not None:
-            airfoil, key = one
+        airfoil, key = self._one_airfoil()
+        if airfoil is not None:
 
             def compute():
                 coordinates = airfoil.coordinates
@@ -2957,20 +2975,13 @@ class Wing(AeroSandboxObject):
             return [_cached(None if key is None else ("points", key), compute)] * len(self.xsecs)  # (Its points once)
         from aerosandbox.geometry._chart import outlines
 
-        charts = self._charts()
-        keys = [c.key() for c in charts]
-        if any(key is None for key in keys):
-            return outlines(charts)
-        joined: list = []  # Kept, one for each airfoil, so that the moments of their blends are kept too
+        def joined(charts):
+            parts = outlines(charts)
+            return [onp.array(p, dtype=float) for p in parts] if np.is_number(parts) else parts
 
-        def outline(k: int):
-            if not joined:
-                joined.extend(outlines(charts))
-            return joined[k]
+        return list(self._joined("joined", joined, key))
 
-        return [_cached(("joined", tuple(keys), keys[k]), functools.partial(outline, k)) for k in range(len(charts))]
-
-    def _outline_samples(self) -> tuple[list, onp.ndarray]:
+    def _outline_samples(self) -> tuple[list, Any]:
         """
         For integrals over the airfoils' curves, at the same x/c (`_chart.samples()`): for each cross-section, an array
         (4, node) of x/c, z/c and their derivatives along the outline (the same array for the same airfoil), and the
@@ -2978,38 +2989,26 @@ class Wing(AeroSandboxObject):
         """
         from aerosandbox.geometry._chart import chart_of, samples
 
-        one = self._one_airfoil()
-        if one is not None:
-            airfoil, key = one
-
-            if key is None:
-                (s,), w = samples([chart_of(airfoil)])
-                return [np.stack(s)] * len(self.xsecs), w
-            computed_one: list = []
-
-            def one_part(k: int):
-                if not computed_one:
-                    (s,), w = samples([chart_of(airfoil)])
-                    computed_one.extend([onp.stack(s), w])
-                return computed_one[k]
-
-            w = _cached(("sample weights", key), functools.partial(one_part, 1))
-            return [_cached(("samples", key), functools.partial(one_part, 0))] * len(self.xsecs), w
-        charts = self._charts()
-        keys = [c.key() for c in charts]
-        if any(key is None for key in keys):
+        def compute(charts):
             parts, w = samples(charts)
+            if np.is_number(parts):
+                return [onp.array(onp.stack(p), dtype=float) for p in parts], w
             return [np.stack(p) for p in parts], w
-        computed: list = []
 
-        def part(k: int):
-            if not computed:
-                parts, w = samples(charts)
-                computed.extend([onp.stack(p) for p in parts] + [w])
-            return computed[k]
-
-        w = _cached(("sample weights", tuple(keys)), functools.partial(part, len(charts)))
-        return [_cached(("samples", tuple(keys), keys[k]), functools.partial(part, k)) for k in range(len(charts))], w
+        airfoil, key = self._one_airfoil()
+        if airfoil is None:
+            parts, w = self._joined("samples", compute, key)
+            return list(parts), w
+        if key is None:
+            (s,), w = compute([chart_of(airfoil)])
+            return [s] * len(self.xsecs), w
+        kept = _kept(("samples", key))
+        if kept is None:
+            kept = compute([chart_of(airfoil)])
+            for array in (*kept[0], kept[1]):
+                array.setflags(write=False)
+            _keep(("samples", key), kept)
+        return kept[0] * len(self.xsecs), kept[1]
 
     def _skin_outlines(
         self, cut: bool = True, coordinates: list | None = None, geometry: tuple | None = None
@@ -3656,7 +3655,7 @@ def _section_moments(a: onp.ndarray, b: onp.ndarray, w: onp.ndarray) -> onp.ndar
         start = onp.stack([one, a[0], a[1], zero, zero, zero])  # (vector, node)
         end = onp.stack([zero, zero, zero, one, b[0], b[1]])
         middle = onp.stack([zero, a[2], a[3], zero, b[2], b[3]]) / 2  # Of the derivatives along the outline
-        terms = -onp.einsum("j,kj,lj,mj->klm", w, start, end, middle)  # det(X, X_s, X_t), see `_loft_volumes()`
+        terms = -((start * w)[:, None, :] * end[None]) @ middle.T  # det(X, X_s, X_t), see `_loft_volumes()`
         factors = {
             triple: sum(sign * terms[tuple(triple[i] for i in permutation)] for permutation, sign in _PERMUTATIONS)
             for triple in _TRIPLES

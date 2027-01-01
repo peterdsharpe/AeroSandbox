@@ -146,22 +146,38 @@ class _Airfoils:
         self.binomials = onp.array([comb(n - 1, i) for i in range(n)])  # Of the Bernstein polynomials' terms
         self.n = n
         has_points = any(isinstance(c, _chart._PointsChart) for chart in charts for c in leaves(chart))
-        ### The intervals, the same for all airfoils: between the points of all (none for Kulfan airfoils alone)
-        self.grids = [_chart.union_knots(charts, side) if has_points else onp.array([0.0, onp.pi]) for side in (0, 1)]
-        self.intervals = max(len(g) - 1 for g in self.grids) if has_points else 0
+        ### The intervals of each airfoil: between its points (of a blend, those of both), as many for all, the last ones
+        ### empty (none for Kulfan airfoils alone)
+
+        def grids(chart):
+            own = [c for c in leaves(chart) if isinstance(c, _chart._PointsChart)]
+            return [_chart.union_knots(own, side) if own else onp.array([0.0, onp.pi]) for side in (0, 1)]
+
+        self.grids = [grids(chart) for chart in charts]
+        self.intervals = max(len(g) - 1 for gs in self.grids for g in gs) if has_points else 0
+        ### The rows of each interval: where it is picked (from, to, in sin^2), where it starts in a and in sin^2, and the
+        ### polynomials (powers 3 to 0) of (coordinate, variable) with 1: z, 0: x, and 0: in a, 1: in sin^2, where any has them
+        points = [c for chart in charts for c in leaves(chart) if isinstance(c, _chart._PointsChart)]
+        sets = [(1, 0)]
+        if any(c.turns_back or any(c.linear) for c in points):
+            sets.append((1, 1))
+        if any(c.turns_back for c in points):
+            sets.append((0, 1))
+        self.rows = {s: 4 + 4 * i for i, s in enumerate(sets)}
+        self.n_rows = 4 + 4 * len(sets)
         self.nose = _chart.has_nose(charts)
         if self.nose:  # A fourth piece: the line of a nose of two points (counterclockwise, from the upper side)
             self.orientations = onp.array([-1, 1, -1, 1])
-        rows = [self._rows(chart, leaves) for chart in charts]
+        rows = [self._rows(chart, grid) for chart, grid in zip(charts, self.grids)]
         self.data = np.stack([np.stack([np.concatenate(piece) for piece in row]) for row in rows])  # (xsec, piece, .)
 
-    def _rows(self, chart, leaves) -> list:
-        """The data of a chart's three pieces, each as a list of arrays to concatenate."""
+    def _rows(self, chart, grids) -> list:
+        """The data of a chart's pieces, each as a list of arrays to concatenate, on the intervals of `grids` (by side)."""
         from aerosandbox.geometry import _chart
         from scipy.special import comb
 
         if isinstance(chart, _chart._BlendChart):
-            a, b = (self._rows(c, leaves) for c in chart.charts)
+            a, b = (self._rows(c, grids) for c in chart.charts)
             f = chart.fraction
             return [[p + f * (q - p) for p, q in zip(pa, pb)] for pa, pb in zip(a, b)]
         k, m, n = len(self.exponents[0]), self.intervals, self.n
@@ -169,8 +185,8 @@ class _Airfoils:
         sides = []
         for side in (0, 1):
             x_terms, z_terms = no_terms.copy(), no_terms
-            columns = onp.zeros((20, m))
-            grid = self.grids[side]
+            columns = onp.zeros((self.n_rows, m))
+            grid = grids[side]
             picked = onp.full((2, m), 2.0)
             if m:
                 j = len(grid) - 1
@@ -203,8 +219,8 @@ class _Airfoils:
                 start = onp.sin(grid[:-1] / 2) ** 2 - f0
                 for c, values in ((1, z), (0, x_points)) if chart.turns_back is not None else ((1, z),):
                     slope = (values[own + 1] - values[own]) / (f1 - f0)
-                    columns[4 + 8 * c + 4 + 2, :j] = slope  # Power 1 in sin^2
-                    columns[4 + 8 * c + 4 + 3, :j] = values[own] + slope * start  # Power 0
+                    columns[self.rows[c, 1] + 2, :j] = slope  # Power 1 in sin^2
+                    columns[self.rows[c, 1] + 3, :j] = values[own] + slope * start  # Power 0
                 if chart.turns_back is not None:
                     x_terms = no_terms.copy()
             else:  # Cubic in a, from the grid's start: the Hermite polynomial of the airfoil's interval, shifted
@@ -214,10 +230,11 @@ class _Airfoils:
                 d = (z[own + 1] - z[own]) / h
                 c0, c1, c2, c3 = z[own], m0, (3 * d - 2 * m0 - m1) / h, (m0 + m1 - 2 * d) / h**2
                 s = grid[:-1] - a0
-                columns[12 + 0, :j] = c3  # z (4 + 8), cubic in a
-                columns[12 + 1, :j] = 3 * c3 * s + c2
-                columns[12 + 2, :j] = (3 * c3 * s + 2 * c2) * s + c1
-                columns[12 + 3, :j] = ((c3 * s + c2) * s + c1) * s + c0
+                row = self.rows[1, 0]  # z, cubic in a
+                columns[row + 0, :j] = c3
+                columns[row + 1, :j] = 3 * c3 * s + c2
+                columns[row + 2, :j] = (3 * c3 * s + 2 * c2) * s + c1
+                columns[row + 3, :j] = ((c3 * s + c2) * s + c1) * s + c0
             sides.append([x_terms, no_terms, columns.ravel()])
         ### The trailing edge, from its upper corner: cos^2 of that one, sin^2 of the lower one
         corners = [chart.evaluate(side, onp.array([onp.pi])) for side in (0, 1)]
@@ -232,7 +249,7 @@ class _Airfoils:
                 onp.concatenate([onp.zeros(n), [float(xl[0]), float(xu[0])], onp.zeros(len(self.sizes))]),
                 onp.concatenate([onp.zeros(n), [float(zl[0]), float(zu[0])], onp.zeros(len(self.sizes))]),
             ]
-        empty = onp.zeros((20, m))
+        empty = onp.zeros((self.n_rows, m))
         if m:
             empty[0:2] = onp.full((2, m), 2.0)
         pieces = [*sides, [*te, empty.ravel()]]
@@ -286,10 +303,14 @@ class _Airfoils:
 
         s_a, s_f = angle - pick(column(2)), f - pick(column(3))
         out = []
+        variables = ((s_a, 1.0, 0.0), (s_f, np.sin(angle) / 2, np.cos(angle) / 2))
         for c in range(2):
             total = [0.0, 0.0, 0.0]
-            for v, s, ds, dds in ((0, s_a, 1.0, 0.0), (1, s_f, np.sin(angle) / 2, np.cos(angle) / 2)):
-                c3, c2, c1, c0 = (pick(column(4 + 8 * c + 4 * v + i)) for i in range(4))
+            for (coordinate, v), row in self.rows.items():
+                if coordinate != c:
+                    continue
+                s, ds, dds = variables[v]
+                c3, c2, c1, c0 = (pick(column(row + i)) for i in range(4))
                 value = ((c3 * s + c2) * s + c1) * s + c0
                 slope = (3 * c3 * s + 2 * c2) * s + c1
                 bend = 6 * c3 * s + 2 * c2
@@ -1659,8 +1680,11 @@ def _extent(curves, data):
             bound = bound + onp.max(onp.abs(terms[..., :n]) / curves.binomials, axis=-1) * 2 / 3**1.5
         if m:  # In a and in sin^2, on the lengths of each interval in them
             per_interval = 0.0
-            for v, length in enumerate(lengths):
-                columns = [data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(4 + 8 * c + 4 * v, 8 + 8 * c + 4 * v)]
+            for (coordinate, v), row in curves.rows.items():
+                if coordinate != c:
+                    continue
+                length = lengths[v]
+                columns = [data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(row, row + 4)]
                 per_interval = per_interval + sum(onp.abs(x) * length ** (3 - n) for n, x in enumerate(columns))
             bound = bound + onp.max(per_interval, axis=-1)
         bounds.append(bound)
@@ -1692,8 +1716,11 @@ def _slope_bound(curves, data):
         bound = onp.sum(onp.abs(data[..., c * k : (c + 1) * k]) * (a + b) / 2, axis=-1)
         if m:
             per_interval = 0.0
-            for v, (length, factor) in enumerate(zip(lengths, (1.0, 0.5))):
-                c3, c2, c1 = (data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(4 + 8 * c + 4 * v, 7 + 8 * c + 4 * v))
+            for (coordinate, v), row in curves.rows.items():
+                if coordinate != c:
+                    continue
+                length, factor = lengths[v], (1.0, 0.5)[v]
+                c3, c2, c1 = (data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(row, row + 3))
                 slope = 3 * onp.abs(c3) * length**2 + 2 * onp.abs(c2) * length + onp.abs(c1)
                 per_interval = per_interval + factor * onp.where(lengths[1] > 0, slope, 0)
             bound = bound + onp.max(per_interval, axis=-1)
