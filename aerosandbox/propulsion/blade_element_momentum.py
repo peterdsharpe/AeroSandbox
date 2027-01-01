@@ -21,25 +21,20 @@ from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
 from aerosandbox.numpy.calculus import _find_root_near
-from aerosandbox.geometry.airfoil.airfoil import Airfoil, ModelSize
-from aerosandbox.geometry.airfoil.kulfan_airfoil import KulfanAirfoil
+from aerosandbox.geometry.airfoil.airfoil import ModelSize
 
 
-# The largest |CL''| + |CD''| [per degree^2] of sections in `Airfoil.get_aero_from_neuralfoil()`, for each model size of
-# NeuralFoil, in bins of 2 degrees of angle of attack from -24 to 24 degrees; beyond, where the 360-degree model has all but
-# taken over, 0.6 for all. Of 20 airfoils, at Reynolds numbers of 1e4 to 1e7, Mach numbers of 0 to 0.6, n_crit of 4 to 14,
-# with NeuralFoil 0.4.11, on steps of 0.01 degrees. These have settled for "xsmall" and "small": steps of 0.004 degrees
-# find 2% more. For the larger sizes, they have not ("medium" 9% more, "large" 26%, "xlarge" twice as much), so these take
-# their largest value at 0.004 degrees for all bins, and they are still no guarantee. The search marches on these only for
-# airfoils with a `get_aero_from_neuralfoil()` of their own; those of NeuralFoil march on the curves of "small".
+# The largest |CL''| + |CD''| [per degree^2] of sections in `Airfoil.get_aero_from_neuralfoil()`, for the model sizes
+# "xsmall" and "small" of NeuralFoil, in bins of 2 degrees of angle of attack from -24 to 24 degrees; beyond, where the
+# 360-degree model has all but taken over, 0.6 for both. Of 20 airfoils, at Reynolds numbers of 1e4 to 1e7, Mach numbers
+# of 0 to 0.6, n_crit of 4 to 14, with NeuralFoil 0.4.11, on steps of 0.01 degrees. These have settled: steps of 0.004
+# degrees find 2% more. For the larger sizes, they have not ("medium" 9% more, "large" 26%, "xlarge" twice as much), so
+# the search marches on the curves of "small" for them.
 _SECTION_CURVATURE = {
     "xsmall": (4.1, 8.4, 7.1, 3.4, 4.6, 3.5, 6.1, 2.3, 2.0, 1.8, 0.75, 0.57)
     + (4.7, 0.43, 2.4, 4.6, 6.4, 11.0, 14.0, 12.0, 14.0, 11.0, 8.4, 3.2),
     "small": (5.1, 8.2, 14.0, 11.0, 8.5, 5.8, 12.0, 5.9, 2.8, 3.1, 5.5, 3.6)
     + (1.3, 4.1, 2.9, 4.8, 13.0, 16.0, 16.0, 18.0, 18.0, 21.0, 11.0, 4.7),
-    "medium": (113.0,) * 24,
-    "large": (246.0,) * 24,
-    "xlarge": (646.0,) * 24,
 }
 
 
@@ -81,7 +76,8 @@ def _find_bracketed_roots(
     # `a` and `b` bracket the zero, `a` is the newest point, and `c` the one it replaced
     a, fa, b, fb = (onp.array(v, dtype=float) for v in (x_1, f_1, x_2, f_2))
     c, fc = b.copy(), fb.copy()
-    t = fa / (fa - fb)  # Of the way from a to b
+    with onp.errstate(divide="ignore", invalid="ignore"):
+        t = fa / (fa - fb)  # Of the way from a to b
     for n in range(101):
         is_a = onp.abs(fa) < onp.abs(fb)
         x = onp.where(is_a, a, b)
@@ -152,11 +148,11 @@ class BladeElementMomentum(ImplicitAnalysis):
       outward from zero angle of attack, on the side where the equation must have one, where the flow is
       attached. This is certain if the sections' lift and drag curves bend no more sharply than NeuralFoil's
       do, as measured for the model sizes "xsmall" and "small". With the larger sizes, whose curves bend at
-      still finer scales, it is the solution of that size next to the one that is certain with "small". In 17
-      of 457 random cases, one of that size lies closer to zero angle of attack; thrust differs by 0.6% in
-      their median, and by up to 8%. An airfoil with its own `get_aero_from_neuralfoil()` is searched with
-      the bends of NeuralFoil's curves of the chosen size: for the larger sizes, the solution is then likely
-      the first, not certainly.
+      still finer scales, it is the solution of that size next to the one that is certain with "small", on
+      the side where that size's equation says it lies. In 17 of 457 random cases, one of that size lies
+      closer to zero angle of attack; thrust differs by 0.6% in their median, and by up to 8%. For an airfoil
+      with its own `get_aero_from_neuralfoil()`, whose bends are not measured, the search takes NeuralFoil's
+      bounds, so the solution is likely, not certainly, the one it names, at every size.
       An optimizer can end at another one, which can change thrust by about 2%. To check an optimum,
       analyze it once more with numbers.
 
@@ -603,13 +599,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 return get_flow(phi, at, model_size)["cross_product"]
 
             # The search marches on curves whose bends are measured: NeuralFoil's of "xsmall" or "small"
-            has_own_sections = any(
-                type(airfoil).get_aero_from_neuralfoil
-                not in (Airfoil.get_aero_from_neuralfoil, KulfanAirfoil.get_aero_from_neuralfoil)
-                for airfoil, _ in airfoils
-            )
-            is_measured = self.model_size in ("xsmall", "small") or has_own_sections
-            marching_size = self.model_size if is_measured else "small"
+            marching_size = self.model_size if self.model_size in ("xsmall", "small") else "small"
 
             def get_curvature(alpha_1: onp.ndarray, alpha_2: onp.ndarray, at: onp.ndarray) -> onp.ndarray:
                 # The largest second derivative of the residual by the angle of attack between these [per degree^2], over V:
@@ -787,8 +777,9 @@ class BladeElementMomentum(ImplicitAnalysis):
         With `get_final_residual`, that of another model whose bends are not measured, this brackets the first zero of
         `get_residual` (the march's bracket, where the bound leaves room for one zero only; else one of 1e-3 degrees),
         and then finds the zero of `get_final_residual` next to it. Where its sign does not change across the bracket,
-        it steps from the end nearer to its zero by twice the distance that its slope there predicts, and on, at least
-        twice as far each time, until the sign changes.
+        it steps from the end nearer to its zero (outward if it is positive there) by twice the distance to the zero
+        that its slope there gives (or, without a slope, by the width of the bracket, at least 1e-3 degrees);
+        and on, at least twice as far each time, until the sign changes.
 
         Where the residual has no zero on that side (it has a positive value at -90 or +90 degrees), this gives NaN.
         The residual is also zero if the two vectors in `get_flow()` point in opposite directions, which
@@ -902,12 +893,16 @@ class BladeElementMomentum(ImplicitAnalysis):
             at = onp.flatnonzero(onp.isfinite(root))
             lo, hi = [onp.where(onp.isnan(x), root, x)[at] for x in (near_low, near_high)]
             f_lo, f_hi = onp.split(along(onp.concatenate([lo, hi]), onp.concatenate([at, at]), get_final_residual), 2)
-            # Where the sign does not change, steps from the end nearer to the zero, along the slope between both
+            # Where the sign does not change, steps from the end nearer to the zero: twice as far as the slope between both
+            # ends says it lies, if it points towards it, or else the other way (then doubling); without a slope, by the
+            # width of the bracket
             same, is_out = f_lo * f_hi > 0, (f_lo > 0) & (f_hi > 0)
             x_0, f_0, x_1, f_1 = [onp.where(is_out, p, q) for p, q in ((hi, lo), (f_hi, f_lo), (lo, hi), (f_lo, f_hi))]
             with onp.errstate(divide="ignore", invalid="ignore"):
                 slope = (f_hi - f_lo) / (hi - lo)
-                step = onp.where(slope < 0, -2 * f_0 / slope, onp.sign(f_0) * onp.inf)
+                distance = onp.abs(2 * f_0 / slope)
+            is_usable = onp.isfinite(distance) & (distance > 0)
+            step = onp.sign(f_0) * onp.where(is_usable, distance, onp.fmax(hi - lo, tolerance))
             widen = same
             while onp.any(widen):
                 i = onp.flatnonzero(widen)
@@ -916,7 +911,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 # Twice the step to the zero that the two values predict, if further on; else twice this step
                 with onp.errstate(divide="ignore", invalid="ignore"):
                     ratio = f_0[i] / (f_0[i] - f_1[i])
-                step[i] = 2 * step[i] * onp.where(ratio > 1, ratio, 1)
+                step[i] = 2 * step[i] * onp.where(onp.isfinite(ratio) & (ratio > 1), ratio, 1)
                 widen = (f_0 * f_1 > 0) & (start[at] < x_1) & (x_1 < end[at])
             root[at], _, _, converged = _find_bracketed_roots(
                 functools.partial(along, get_residual=get_final_residual), at, x_0, f_0, x_1, f_1, 1e-8
