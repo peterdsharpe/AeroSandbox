@@ -37,7 +37,7 @@ _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS = 0.2
 _BETA_SQUARED_AT_MACH_0 = np.softmax(1, -1, softness=0.5)
 
 
-def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
+def _hinged_camber_weights(surf: "ControlSurface", shape: tuple[int, ...] = ()) -> np.ndarray:
     """
     Compute the change in Kulfan parameters that bends an airfoil's camber line at a hinge.
 
@@ -48,8 +48,10 @@ def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
     Parameters
     ----------
     surf : ControlSurface
-        The control surface. If its deflection or its hinge point is a vector of length N, then the
-        result is given for each of these.
+        The control surface.
+    shape : tuple[int, ...]
+        The shape of the batch, to which its deflection and its hinge point broadcast: the result is given for each of
+        its N points, in flat order.
 
     Returns
     -------
@@ -57,8 +59,8 @@ def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
         A 9xN array: 8 weights to add to both the `lower_weights` and the `upper_weights`, and 1 to
         add to the `leading_edge_weight`.
     """
-    d = np.reshape(surf.deflection_deg, (1, -1))
-    h = np.reshape(surf.hinge_point, (1, -1))
+    d = np.reshape(np.broadcast_to(surf.deflection_deg, shape), (1, -1))
+    h = np.reshape(np.broadcast_to(surf.hinge_point, shape), (1, -1))
     moving_length = 1 - h if surf.trailing_edge else h
 
     ### Angles of the fixed part and of the moving part of the airfoil to the new chord line
@@ -342,6 +344,10 @@ def _deflect(control_surfaces: list) -> tuple:
     # Vector from the old LE to the new LE (y is upwards-positive):
     dx_LE, dy_LE = 0.0, 0.0
     camber_weights = np.zeros((9, 1))
+    # The shape of the batch of the deflections and hinge points, as in NumPy
+    shape = np.broadcast_shapes(
+        *[np.shape(x) for surf in control_surfaces for x in (surf.deflection_deg, surf.hinge_point)]
+    )
 
     for surf in control_surfaces:
         sin_d, cos_d = np.sind(surf.deflection_deg), np.cosd(surf.deflection_deg)
@@ -354,11 +360,9 @@ def _deflect(control_surfaces: list) -> tuple:
             dx_LE = dx_LE + moving_length * (1 - cos_d)
             dy_LE = dy_LE + moving_length * sin_d
 
-        camber_weights = camber_weights + _hinged_camber_weights(surf)
+        camber_weights = camber_weights + _hinged_camber_weights(surf, shape)
 
-    camber_weights = [
-        camber_weights[i, 0] if camber_weights.shape[1] == 1 else np.reshape(camber_weights[i, :], -1) for i in range(9)
-    ]
+    camber_weights = [camber_weights[i, 0] if shape == () else np.reshape(camber_weights[i, :], shape) for i in range(9)]
     return dx_chord, dy_chord, dx_LE, dy_LE, camber_weights
 
 
