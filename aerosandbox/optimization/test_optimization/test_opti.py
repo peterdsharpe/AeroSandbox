@@ -949,8 +949,12 @@ def test_held_choices_built_on_their_arrays_warn_at_the_solve_if_the_problem_use
         warnings.simplefilter("error")
         sol(built), opti.value(built)  # Once for each solution
         sol(x)
-    # Other readers of a solution (they said nothing): its sensitivities, and `opti.debug`
-    for read in (lambda sol: sol.sensitivity_to(y, of=built), lambda sol: sol.opti.debug.value(built)):
+    # Other readers of a solution (they said nothing): its sensitivities, `opti.debug`, and checks of the results
+    from aerosandbox.numpy._dispatch import check_at_solution
+
+    check_at_solution(lambda b: None, built)  # As a model checks its results in `validity_report()`
+    readers = [lambda sol: sol.sensitivity_to(y, of=built), lambda sol: sol.opti.debug.value(built)]
+    for read in [*readers, lambda sol: sol.validity_report()]:
         sol = opti.solve(verbose=False)
         with pytest.warns(UserWarning, match="What you read at this solution"):
             with warnings.catch_warnings():
