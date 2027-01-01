@@ -3,6 +3,7 @@
 import functools
 import inspect
 import operator
+import sys
 
 import numpy as np
 import torch
@@ -35,12 +36,14 @@ class Array(torch.Tensor):
 
     @classmethod
     def __torch_function__(cls, func, types, args=(), kwargs=None):
-        # `torch.compile()` ignores the `__getitem__()` of a subclass of tensors (ours is below) and runs PyTorch's, whose
-        # rules differ from NumPy's, as for `x[0, :, i]`; it sends it here, though. It sends no `__setitem__()` here, so
-        # `x[...] = new` follows PyTorch's rules under it. (Only then: without it, a plain tensor indexed by an `Array`
-        # comes here too, and keeps PyTorch's rules.)
-        if func is torch.Tensor.__getitem__ and _compiling():
-            return _getitem(*args)
+        # `torch.compile()` ignores the `__getitem__()`, `__setitem__()` and operators of a subclass of tensors (ours are
+        # below) and runs PyTorch's, whose rules differ from NumPy's, as for `x[0, :, i]`; it sends them here, though (see
+        # `_send_setitem_here()`). (Only then: without it, a plain tensor indexed by an `Array` comes here too, and keeps
+        # PyTorch's rules.)
+        if _compiling():
+            name = _method_under_compile(func)
+            if name is not None:
+                return getattr(cls, name)(*args)
         result = super().__torch_function__(func, types, args, kwargs or {})
         if type(result) is cls:
             with torch._C.DisableTorchFunctionSubclass():
@@ -96,12 +99,53 @@ _compiling = (
 )
 
 
+def _send_setitem_here() -> None:
+    """
+    Make `torch.compile()` send `x[...] = new` of an `Array` to `Array.__torch_function__()`, as it sends `x[...]` and as
+    PyTorch does without compiling. It would write by PyTorch's rules, where NumPy's differ, without a word. This changes
+    a private class of PyTorch 2.16 (`torch._dynamo`), once, and only for an `Array`: its own `__setitem__()` would be
+    the fix there. PyTorch imports `torch._dynamo` as it compiles for the first time, so this runs as AeroSandbox loads
+    what it knows of PyTorch, if PyTorch has it, and else while PyTorch compiles (`_dynamo_marked_constant` below).
+    """
+    if getattr(_send_setitem_here, "done", False):
+        return
+    _send_setitem_here.done = True  # ty: ignore[missing-attribute]
+    try:
+        from torch._dynamo.variables import ConstantVariable
+        from torch._dynamo.variables.builder import SourcelessBuilder
+        from torch._dynamo.variables.torch_function import (
+            TensorWithTFOverrideVariable,
+            can_dispatch_torch_function,
+            dispatch_torch_function,
+        )
+
+        original = TensorWithTFOverrideVariable.mp_ass_subscript_impl
+    except (ImportError, AttributeError):  # Other versions: the tests say whether they need this
+        return
+
+    def mp_ass_subscript_impl(self, tx, key, value):
+        if value is None or not issubclass(self.class_type, Array) or not can_dispatch_torch_function(
+            tx, (self, key, value), {}
+        ):
+            return original(self, tx, key, value)
+        dispatch_torch_function(tx, SourcelessBuilder.create(tx, torch.Tensor.__setitem__), (self, key, value), {})
+        return ConstantVariable.create(None)
+
+    TensorWithTFOverrideVariable.mp_ass_subscript_impl = mp_ass_subscript_impl
+
+
+# While it traces, `torch.compile()` calls a function so marked, instead of tracing it
+_send_setitem_here._dynamo_marked_constant = True  # ty: ignore[missing-attribute]
+
+
 def _apply(function, args, kwargs=None):
     """Call a function of PyTorch. Results of integers and masks have NumPy's precision, such as `np.sum(x > 0) / 3`."""
     kwargs = kwargs or {}
     result = function(*args, **kwargs)
     # `torch.compile` cannot trace a write to `__class__`: while it compiles, `_wrap()` makes the `Array`
     compiling = _compiling()
+    if compiling:
+        _send_setitem_here()
     if type(result) is torch.Tensor and not kwargs and result.is_floating_point() and not compiling:
         # The common case, at once: the same as below, for floats from floats, as in `x * y`
         first = args[0]
@@ -149,9 +193,36 @@ for _name in _OPERATORS.split():
 
     setattr(Array, f"__{_name}__", _operator)
 
-for _name in "add sub mul truediv pow".split():
+_IN_PLACE = "add sub mul truediv pow"
+for _name in _IN_PLACE.split():
     # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
     setattr(Array, f"__i{_name}__", getattr(Array, f"__{_name}__"))
+
+
+def _functions_of_operators() -> dict[object, str]:
+    """
+    The names of the methods of `Array` by the functions that `torch.compile()` sends to `Array.__torch_function__()` in their place, as
+    it finds them (`populate_builtin_to_tensor_fn_map()` of `torch._dynamo`): it ignores the methods, and would compute by
+    PyTorch's rules where NumPy's differ, as for `mask * 1.5` (in single precision) and `x += y` (in place). For a
+    reversed operator, as in `1 - x`, it sends `x` first. An explicit `x.mul(y)` is the same function as `x * y` there.
+    """
+    seen = []
+
+    class _Record(torch.overrides.TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            seen.append(func)
+            return func(*args, **(kwargs or {}))
+
+    methods = {}
+    with _Record():
+        for name in [*_OPERATORS.split(), *[f"i{name}" for name in _IN_PLACE.split()]]:
+            is_reversed = name.startswith("r")
+            x = torch.ones(1, dtype=torch.long if name in ("and", "or") else torch.float64)
+            operation = getattr(operator, name[is_reversed:] + "_" * (name in ("and", "or")))
+            operation(*((1, x) if is_reversed else (x.clone(), x)))
+            methods.setdefault(seen[-1], f"__{name}__")
+    return methods
+
 
 def _copy(self, deep: bool) -> Array:
     """
@@ -255,12 +326,12 @@ def _as_arrays(x: torch.Tensor, index) -> tuple[tuple, tuple[int, ...]]:
             parts.append(i)
     arrays = [k for k, i in enumerate(parts) if isinstance(i, torch.Tensor)]
     # Separated by a slice, `None` or `...`, the axes of the arrays come first, as in NumPy
-    is_together = arrays[-1] - arrays[0] == len(arrays) - 1
+    is_together = not arrays or arrays[-1] - arrays[0] == len(arrays) - 1
     rest = x.ndim - sum([i is not None and i is not ... and id(i) not in new_axes for i in parts])
     k = next((k for k, i in enumerate(parts) if i is ...), len(parts))
     parts[k : k + 1] = [slice(None)] * rest
     block = torch.broadcast_shapes(*[i.shape for i in parts if isinstance(i, torch.Tensor)])
-    first = next(k for k, i in enumerate(parts) if isinstance(i, torch.Tensor))
+    first = next((k for k, i in enumerate(parts) if isinstance(i, torch.Tensor)), len(parts))
     start = sum([not isinstance(i, torch.Tensor) for i in parts[:first]]) if is_together else 0
     axis, sizes, ranges = 0, [], []
     for i in parts:
@@ -307,7 +378,8 @@ def _getitem(self, index):
         and any([_is_array(i) and not _is_0d(i) for i in parts])
     )
     with torch._C.DisableTorchFunctionSubclass():
-        if _in_batch(index):
+        # While `torch.compile()` traces, the values are not known either
+        if _in_batch(index) or (needs_numpy and _compiling()):
             index, shape = _as_arrays(self, index)
             return _apply(torch.reshape, [torch.Tensor.__getitem__(self, index), shape])
         if needs_numpy:
@@ -327,11 +399,15 @@ def _setitem(self, index, new):
     parts = index if isinstance(index, tuple) else (index,)
     with torch._C.DisableTorchFunctionSubclass():
         new = _tensor(new, self).to(self.dtype)
-        if _in_batch(index):
+        needs_numpy = any([_runs_backwards(i) or _is_array(i) for i in parts])
+        # While `torch.compile()` traces, the values are not known either
+        if _in_batch(index) or (needs_numpy and _compiling()):
             index, shape = _as_arrays(self, index)
             new = torch.broadcast_to(new, shape).reshape(torch.broadcast_shapes(*[i.shape for i in index]))
+            if _compiling():
+                new = _last_of_repeats(self, index, new)
             return torch.Tensor.__setitem__(self, index, new)
-        if any([_runs_backwards(i) or _is_array(i) for i in parts]):
+        if needs_numpy:
             numbers = np.arange(self.numel()).reshape(self.shape)
             numbers = numbers[tree(_value_of, index)]
             new = torch.broadcast_to(new, numbers.shape).reshape(-1)
@@ -345,7 +421,35 @@ def _setitem(self, index, new):
         torch.Tensor.__setitem__(self, index, new)
 
 
+def _last_of_repeats(x: torch.Tensor, index: tuple, new: torch.Tensor) -> torch.Tensor:
+    """
+    Where `x[index] = new` meets a position more than once, the last value, as in NumPy, at each of them, and only its
+    derivative: PyTorch keeps any one of them, and gives each its derivative. (NumPy finds them for `_setitem()`.)
+    """
+    position = torch.zeros((), dtype=torch.long, device=x.device)
+    for i, n in zip(index, x.shape):
+        position = position * n + i % n
+    position = torch.broadcast_to(position, new.shape).reshape(-1)
+    order = torch.arange(len(position), device=x.device)
+    last = torch.full((x.numel(),), -1, device=x.device).scatter_reduce(0, position, order, "amax")[position]
+    values = new.reshape(-1)
+    return torch.where(last == order, values, values.detach()[last]).reshape(new.shape)
+
+
 Array.__getitem__, Array.__setitem__ = _getitem, _setitem
+# Constant, so that `torch.compile()` does not compile again when it changes
+_UNDER_COMPILE = {torch.Tensor.__getitem__: "__getitem__", torch.Tensor.__setitem__: "__setitem__"} | _functions_of_operators()
+
+
+def _method_under_compile(func) -> str | None:
+    return _UNDER_COMPILE.get(func)
+
+
+# Called, not traced: `torch.compile()` does not find the functions of PyTorch in a dict of them as keys, and keeps a
+# name, not a function, as the constant result
+_method_under_compile._dynamo_marked_constant = True  # ty: ignore[missing-attribute]
+if "torch._dynamo" in sys.modules:
+    _send_setitem_here()
 
 
 def _without_derivatives(x):
@@ -391,6 +495,8 @@ def change_precision(x, dtype=None):
 
 
 def adopt(x) -> Array:
+    if _compiling():
+        _send_setitem_here()
     if isinstance(x, Array):
         return x
     # `maybe_current_level()`, `maybe_get_level()` and `temporarily_pop_interpreter_stack()` are private functions of PyTorch.
@@ -545,7 +651,7 @@ def _convert(x, dtype):
 
 def _reduction(function):
     def reduce(a, axis=None, *, keepdims=False):
-        if a.dtype == torch.bool and function not in (torch.any, torch.all):
+        if a.dtype == torch.bool and function not in (torch.any, torch.all, torch.amax, torch.amin):  # As NumPy
             a = a.long()
         if function is torch.mean and not a.is_floating_point():
             a = _convert(a, float)

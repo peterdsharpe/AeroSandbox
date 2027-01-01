@@ -134,6 +134,62 @@ def test_indices_under_torch_compile():
     assert torch.equal(torch.tensor(X)[0, :, np.adopt(i)], torch.tensor(X)[0, :, i])
 
 
+def test_writes_and_operators_under_torch_compile():
+    """
+    `x[...] = new` and the operators as without compiling, also as one graph, where PyTorch's rules differ from NumPy's:
+    the axes of `x[0, :, i]`, a value of single precision, a position twice (the last value stays, with its derivative
+    only), under `torch.compile(torch.vmap(f))`, `x += y` (a new array), and masks and integers with floats.
+    """
+    if not torch._dynamo.is_dynamo_supported():
+        pytest.skip("torch.compile() does not work with this Python")
+    i, repeated = torch.tensor([2, 0, 3]), torch.tensor([1, 1, 0])
+
+    def write(x, new):
+        x = np.adopt(x) + 0
+        x[0, :, i] = new
+        x[1, repeated, ::-2] = new[:, :2] * 2
+        return x
+
+    def operators(x):
+        x = np.adopt(x)
+        y = x
+        x += 1.0
+        mask = x > 5
+        return y, x, mask * 1.5, 1 - x, (mask * 2) // 3, np.max(mask, axis=1)
+
+    x = torch.tensor(X)
+    new = (100 + torch.arange(9.0).reshape(3, 3)).requires_grad_()  # Single precision, into double
+    want = X.copy()
+    want[0, :, i.numpy()] = new.detach().numpy()
+    want[1, repeated.numpy(), ::-2] = new.detach().numpy()[:, :2] * 2
+    weights = torch.tensor(X) + 1
+    gradient = torch.func.grad(lambda new: (write(x, new) * weights).sum())(new.detach())
+    compilers = [
+        lambda f: torch.compile(f, backend="eager", fullgraph=True),
+        lambda f: torch.compile(f, backend="aot_eager", dynamic=True),
+    ]
+    for compile in compilers:
+        torch._dynamo.reset()
+        got = compile(write)(x, new)
+        assert onp.array_equal(got.detach().numpy(), want)
+        new.grad = None
+        (got * weights).sum().backward()
+        assert new.grad is not None and torch.equal(new.grad, gradient.float())
+        torch._dynamo.reset()
+        for a, b in zip(compile(operators)(x), operators(x), strict=True):
+            assert torch.equal(a, b) and a.dtype == b.dtype
+    assert onp.array_equal(operators(x)[0].numpy(), X) and operators(x)[5].dtype == torch.bool
+    torch._dynamo.reset()
+
+    def vmapped(i):
+        x = np.adopt(torch.tensor(X)) + 0 * i.sum()
+        x[..., i] = torch.tensor([7.0, 8.0])
+        return x
+
+    got = torch.compile(torch.vmap(vmapped), backend="eager")(INDICES)
+    assert torch.equal(got, torch.stack([vmapped(i) for i in INDICES]))
+
+
 def test_mask():
     with pytest.raises(ValueError, match="mask"):
         torch.vmap(lambda x: np.adopt(x)[x > 0])(torch.tensor([[1.0, -1.0], [2.0, 3.0]]))
