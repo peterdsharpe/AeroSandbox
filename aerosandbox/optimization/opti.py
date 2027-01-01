@@ -79,7 +79,7 @@ _MAPPING_HINT = (
 _held_reads: contextvars.ContextVar[list | None] = contextvars.ContextVar("held_reads", default=None)
 
 
-def _warn_if_held(held_unused: list, arrays: list) -> None:
+def _warn_if_held(held_unused: Sequence[list], arrays: list) -> None:
     """
     Warn, once for each, of the choices of a solution that the problem does not use and that would be made otherwise
     there (`Opti._changed_held()`), if `arrays`, which are read now, depend on their arrays: they were built on them.
