@@ -1863,15 +1863,22 @@ class WingStructure(AeroSandboxObject):
 
     def sections(self, wing: "Wing") -> "_Sections":
         """
-        The built-up sections of this structure on `wing`, at stations along its span: stiffness, mass and the shear
-        center from the same items as its parts, evaluated smoothly, so that every number may be an unknown of an `Opti`
-        (the airfoils' Kulfan weights, the chords, a cap's `x_over_c`, a layer's `ends_at`, a skin's `chord` and the
-        `thickness` of skins and webs). The stations lie along each bay between the wing's cross-sections and the layers'
-        ends, and move with the ends; where a layer ends, there is one station with it and one without. Each member
-        that runs along the span is cut by the stations' planes, so a swept one counts 1 / cos of its sweep. Members
-        count their stiffness where their stock has a `material`, and their mass in any case.
+        The built-up sections of this structure on `wing`, at stations along its structural line: stiffness, mass, the
+        shear center and the margins of its members, from the same items as its parts, evaluated smoothly, so that every
+        number may be an unknown of an `Opti` (the airfoils' Kulfan weights, the chords, a cap's `x_over_c`, a layer's
+        `ends_at` and the `thickness` of skins and webs). Members count their stiffness where their stock has a
+        `material`, and their mass in any case.
 
         Experimental: its names, arguments and results may change in any 5.x release.
+
+        The sections are normal to the structure's line, per length along it, as a beam along the spar and
+        `AeroelasticAnalysis` take them: the line runs at the first `SparCap`'s x/c (else the first `Spar`'s, else the
+        quarter chord), straight between the wing's cross-sections, and each station's section is its airfoil squeezed
+        along the chord by the cosine of the line's sweep (exact for a straight, prismatic wing). `y` is the length along
+        the line, so a lift per span w is a force per length w * cos_sweep along it. Near a swept root, within about a
+        chord of it, the real normal section crosses into the other half; there the sections go on as if the wing did,
+        as a beam clamped at the line's root. The stations lie along each bay between the wing's cross-sections and the
+        layers' ends, and move with the ends; where a layer ends, there is one station with it and one without.
 
         Parameters
         ----------
@@ -1880,21 +1887,35 @@ class WingStructure(AeroSandboxObject):
 
         Returns
         -------
-        The sections: `y` (the stations' distance along the span from the root [m], as `Wing.span()` measures it),
-        `chord`, `EI` and `EI_chordwise` [N m^2], `GJ` [N m^2], `x_shear_center` and `x_cg` (from the leading edge along
-        the chord [m]), `mass_per_length` [kg/m], each of shape (..., n_stations), `mass()` [kg], of both halves of a
-        symmetric wing (without the ribs), and `margins(loads)`: for loads along the span, the margin of each mode of
-        each member (strength, buckling), whose `constraints()` go to `opti.subject_to()` and whose `sizing()` says, of
-        a solution, what sizes each member and where.
+        The sections, each result of shape (..., n_stations): `y` (the length along the line from the root [m]),
+        `cos_sweep` (of the line), `chord` (the wing's), `EI` and `EI_chordwise` [N m^2], `GJ` [N m^2] about the line,
+        `shear_center_x_over_c` and `cg_x_over_c` (fractions of the chord, as `AeroelasticAnalysis(axis_x_over_c=)`
+        takes its axis), `mass_per_length` [kg/m] along the line; `mass()` [kg], of both halves of a symmetric wing
+        (without the ribs); and `margins(bending_moment=, shear=, torque=)`, the failure index of each mode of each
+        member under loads along the line, whose `constraints()` go to `opti.subject_to()` and whose `sizing()` says,
+        of a solution, what sizes each member and where.
 
         `EI` is the stiffness in bending up and down of a section free to bend fore and aft, as a wing under lift is:
         EI_zz - EI_xz^2 / EI_xx about the level axes through its neutral axis (Feather's D-box: 1.7 N m^2, where about
-        the level axis it has 3.0); `EI_chordwise` is the other way round. Stresses count the product term, too.
+        the level axis it has 3.0); `EI_chordwise` is the other way round. Stresses count the product term, too; a beam
+        of `EI` alone leaves out the coupling of the two bendings. Each cover is read at points along it, so its largest
+        strain is where it is.
 
-        Where a member with stiffness has no wall or web that carries its shear, or hangs on film alone (as a carbon
-        trailing-edge strip on taut film, whose force lags along the span), no section stands for the wing's twist:
-        a warning says so, and `GJ`, `x_shear_center` and `margins()` raise a `ValueError` (a number would mislead, on
-        the unsafe side), while EI and the mass stand.
+        The margins check each cap's and strip's strength at its corners (in tension and in compression, by
+        `compressive_strength` where the material has one) and a cap's buckling on its web; each web's strength, its
+        shear strength, and its buckling under compression, bending in its plane and shear together; each cover's
+        strength, shear strength and buckling (compression and shear together, between its edges and the ribs,
+        curved); a spar tube's strength and shear strength. Not checked: crippling, the ribs (crushing), bonds, a
+        post-buckled skin, and films, whose tension is not modeled (a film wrinkles at once under compression or shear;
+        it carries its share of the torsion only while it stays taut).
+
+        These are the numbers of section theory, far from the root. The root holds the sections' warping, so that near
+        it the wing twists less, and about another axis (by lane "walls", 13% of the twist per torque for Feather's wing,
+        whose carbon trailing-edge strip lies on an open film); a layer's end releases its force, which twists the wing
+        a little, too. A model of the walls along the span has both. Where a member with stiffness has no wall or web
+        that carries its shear, no section stands for the wing's twist: a warning says so, and `GJ`,
+        `shear_center_x_over_c` and `margins()` raise a `ValueError` (a number would mislead), while EI and the mass
+        stand.
         """
         from aerosandbox.structures._built_up import _Sections
 

@@ -1205,8 +1205,9 @@ def _full_glider(case):
 @pytest.mark.parametrize("case", ["swept 15, tapered, twisted", "V-tail 35", "rods, no web"])
 def test_structure_sections_weigh_as_the_parts(case):
     """
-    One description, two evaluators: each group's mass within 0.5% and its center along the chord within 0.5 mm. A swept
-    member counts 1 / cos of its sweep, a sheet its thickness in the stations' planes, the plane of symmetry ends the
+    One description, two evaluators: each group's mass within 0.5% and its center along the chord within 0.5 mm. The
+    sections are normal to the spar, along which a member at another sweep counts its area in their planes and its mass
+    per length along the spar, a sheet its thickness in the stations' planes, the plane of symmetry ends the
     members at a V-tail's root, rods lie side by side, and edge stock as far forward (aft) as it fits.
     """
     structure, wing = _full_glider(case)
@@ -1221,7 +1222,7 @@ def test_structure_sections_weigh_as_the_parts(case):
         props = [v.mass_properties() for v in airplane.volumes if v.group == group]
         x_parts = sum(p.mass * p.x_cg for p in props) / sum(p.mass for p in props)
         m, mx = (onp.asarray(secs._results[key, member]) for key in ("mass", "mass x"))
-        x_sections = secs._integral(mx + m * x_le) / secs._integral(m)
+        x_sections = secs._integral(mx / secs.cos_sweep + m * x_le) / secs._integral(m)  # From its section normal to the spar
         assert x_sections == pytest.approx(x_parts, abs=5e-4), member
     assert float(secs.mass()) == pytest.approx(sum(groups[g] for g in groups if g != "rib"), rel=0.005)
 
@@ -1247,18 +1248,51 @@ def test_structure_sections_of_unknowns():
     opti = asb.Opti()
     secs = make(*[opti.variable(init_guess=g) for g in guess])
     numbers = make(*guess)
-    for key in ("y", "EI", "GJ", "x_shear_center", "mass_per_length", "x_cg"):
+    for key in ("y", "cos_sweep", "EI", "GJ", "shear_center_x_over_c", "mass_per_length", "cg_x_over_c"):
         assert opti.value(getattr(secs, key), opti.initial()) == pytest.approx(getattr(numbers, key), rel=1e-12), key
     assert opti.value(secs.mass(), opti.initial()) == pytest.approx(numbers.mass(), rel=1e-12)
     y = onp.asarray(numbers.y)
-    assert onp.sum(onp.isclose(y, 0.6 * 0.5)) == 2  # One station with the layer, one without
+    assert onp.sum(onp.isclose(y, 0.6 * y[-1])) == 2  # One station with the layer, one without
     batch = make(0.6, onp.array([1e-3, 2e-3]), 0.5e-3, 0.3, 0.2)  # A batch of skins
     assert onp.shape(batch.EI) == (2, len(y))
     assert batch.EI[0] == pytest.approx(numbers.EI, rel=1e-12)
 
 
+@pytest.mark.parametrize("sweep_deg", [10.0, 30.0, 45.0, -30.0])
+def test_structure_sections_of_a_swept_wing_are_normal_to_its_spar(sweep_deg):
+    """
+    A straight wing swept along its spar has the sections of the unswept wing of the same normal section (the airfoil
+    squeezed along its chord by cos, the chord times cos, the span over cos), per length along the spar, as a beam along
+    it takes them: the streamwise cuts had EI 1 / cos too high, EI_chordwise 1 / cos^3, GJ 1.22 at 30 degrees, and a
+    shear center 1.4% of the chord aft. `y` runs along the spar, and the same loads along it give the same margins.
+    """
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    carbon = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    items = lambda: [mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, chord=(0, 0.3))]  # noqa: E731
+    foil, cos = asb.KulfanAirfoil("naca2412"), onp.cos(onp.radians(sweep_deg))
+    squeezed = asb.KulfanAirfoil(upper_weights=foil.upper_weights / cos, lower_weights=foil.lower_weights / cos,
+                                 leading_edge_weight=foil.leading_edge_weight / cos, TE_thickness=foil.TE_thickness / cos)  # fmt: skip
+    swept = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=foil),
+                                            asb.WingXSec(xyz_le=[0.75 * onp.tan(onp.radians(sweep_deg)), 0.75, 0], chord=0.2, airfoil=foil)])  # fmt: skip
+    normal = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2 * cos, airfoil=squeezed),
+                                             asb.WingXSec(xyz_le=[0, 0.75 / cos, 0], chord=0.2 * cos, airfoil=squeezed)])  # fmt: skip
+    s, n = mfg.WingStructure(items=items()).sections(swept), mfg.WingStructure(items=items()).sections(normal)
+    assert onp.asarray(s.cos_sweep) == pytest.approx(cos) and onp.asarray(s.y) == pytest.approx(onp.asarray(n.y))
+    for key in ("EI", "EI_chordwise", "GJ", "shear_center_x_over_c", "mass_per_length", "cg_x_over_c"):
+        assert onp.asarray(getattr(s, key)) == pytest.approx(onp.asarray(getattr(n, key)), rel=1e-9), key
+    assert float(s.mass()) == pytest.approx(float(n.mass()), rel=1e-9)
+    loads = lambda secs: dict(bending_moment=40 * cos * (secs.y[-1] - secs.y) ** 2 / 2, shear=40 * cos * (secs.y[-1] - secs.y))  # noqa: E731
+    for a, b in zip(s.margins(**loads(s)).rows, n.margins(**loads(n)).rows):
+        assert onp.asarray(a["failure_index"]) == pytest.approx(onp.asarray(b["failure_index"]), rel=1e-9, abs=1e-12)
+
+
 def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
-    """A cap under the film alone has stiffness and nothing to carry its shear: a warning names it; with a web, none."""
+    """
+    A cap under the film alone has stiffness and nothing to carry its shear: a warning names it, and GJ, the shear
+    center and the margins raise (EI and the mass stand); with a web, or a skin, silent.
+    """
     import warnings
 
     from aerosandbox.structures import Material
@@ -1267,7 +1301,11 @@ def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
     balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
     wing = _wing(asb.KulfanAirfoil("naca2412"))
     with pytest.warns(UserWarning, match=r"spar cap \(upper\), spar cap \(lower\) have stiffness along the span, but no wall"):
-        mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Film(FILM)]).sections(wing)
+        secs = mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Film(FILM)]).sections(wing)
+    for read in (lambda: secs.GJ, lambda: secs.shear_center_x_over_c, lambda: secs.margins(bending_moment=1.0)):
+        with pytest.raises(ValueError, match="not those of the wing"):
+            read()
+    assert onp.all(onp.asarray(secs.EI) > 0) and float(secs.mass()) > 0
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Film(FILM)]).sections(wing)
@@ -1277,38 +1315,54 @@ def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
 def test_structure_sections_size_a_wing_whose_layers_end_where_they_want():
     """
     A sizing solve: the caps' layer ends, the D-box's and the web's thicknesses are unknowns, the margins are the
-    constraints; the layers end within the span, as whole layers (no rounding), and every margin holds at the solution.
+    constraints; the layers end within the span, as whole layers (no rounding), every margin holds at the solution, the
+    solve warns of no held choice, and the same structure of the solution's numbers has the same margins.
     """
+    import warnings
+
     from aerosandbox.structures import Material
 
     balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
     strip = mfg.Stock("carbon strip", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
-    opti = asb.Opti()
-    ends = opti.variable(init_guess=onp.array([0.7, 0.4]), lower_bound=0, upper_bound=1)
-    opti.subject_to(ends[1] <= ends[0])
-    t_skin, t_web = (opti.variable(init_guess=0.8e-3, lower_bound=0.2e-3, upper_bound=3e-3) for _ in range(2))
-    structure = mfg.WingStructure(items=[
-        mfg.Ribs(onp.linspace(0, 1, 16), balsa),
-        mfg.SparCap(0.3, [mfg.Layer(strip), mfg.Layer(strip, ends_at=ends[0]), mfg.Layer(strip, ends_at=ends[1])]),
-        mfg.ShearWeb(balsa, thickness=t_web), mfg.Skin(balsa, chord=(0, 0.3), thickness=t_skin),
-    ])  # fmt: skip
+
+    def structure(ends, t_skin, t_web):
+        return mfg.WingStructure(items=[
+            mfg.Ribs(onp.linspace(0, 1, 16), balsa),
+            mfg.SparCap(0.3, [mfg.Layer(strip), mfg.Layer(strip, ends_at=ends[0]), mfg.Layer(strip, ends_at=ends[1])]),
+            mfg.ShearWeb(balsa, thickness=t_web), mfg.Skin(balsa, chord=(0, 0.3), thickness=t_skin),
+        ])  # fmt: skip
+
     foil = asb.KulfanAirfoil("naca2412")
     wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=foil),
                                            asb.WingXSec(xyz_le=[0, 0.75, 0], chord=0.2, airfoil=foil)])  # fmt: skip
-    secs = structure.sections(wing)
     w = 40.0  # Lift per span [N/m], uniform
-    margins = secs.margins(dict(bending_moment=w * (0.75 - secs.y) ** 2 / 2, shear=w * (0.75 - secs.y)))
-    opti.subject_to(margins.constraints(), source="physics")
+
+    def margins(secs):
+        return secs.margins(bending_moment=w * (0.75 - secs.y) ** 2 / 2, shear=w * (0.75 - secs.y))
+
+    opti = asb.Opti()
+    ends = opti.variable(init_guess=onp.array([0.7, 0.4]), lower=0, upper=1)
+    opti.subject_to(ends[1] <= ends[0])
+    t_skin, t_web = (opti.variable(init_guess=0.8e-3, lower=0.2e-3, upper=3e-3) for _ in range(2))
+    secs = structure(ends, t_skin, t_web).sections(wing)
+    m = margins(secs)
+    opti.subject_to(m.constraints(), source="physics")
     opti.minimize(secs.mass() / 0.01)
-    sol = opti.solve(verbose=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        sol = opti.solve(verbose=False)
+    assert not [str(c.message) for c in caught if "choices" in str(c.message)]
     e = onp.asarray(sol(ends))
     assert 0.02 < e[1] < e[0] < 0.98
-    solved = sol(margins)
-    assert max(float(onp.max(row["index"])) for row in solved.rows) <= 1 + 1e-6
+    solved = sol(m)
+    assert max(float(onp.max(row["failure_index"])) for row in solved.rows) <= 1 + 1e-6
     sizing = solved.sizing()  # Rows of what sizes each member, which print as a table
     assert {row["member"] for row in sizing} >= {"skin (upper)", "shear web", "spar cap (upper)"}
-    assert max(row["demand_over_capacity"] for row in sizing) == pytest.approx(1, abs=1e-6)
+    assert max(row["failure_index"] for row in sizing) == pytest.approx(1, abs=1e-6)
     assert "skin (upper)" in str(sizing)
+    again = margins(structure(e, float(sol(t_skin)), float(sol(t_web))).sections(wing))
+    for row, number in zip(solved.rows, again.rows):
+        assert onp.asarray(number["failure_index"]) == pytest.approx(onp.asarray(row["failure_index"]), rel=1e-6, abs=1e-9)
 
 
 def test_structure_sections_of_tensors_and_a_batch_of_vmap():
@@ -1336,30 +1390,72 @@ def test_structure_sections_of_tensors_and_a_batch_of_vmap():
     assert batch.numpy() == pytest.approx(numbers, rel=1e-12)
 
 
-def test_structure_sections_refuse_a_twist_that_hangs_on_a_film():
-    """
-    A carbon trailing-edge strip joined to the D-box only through taut film (its stock with a material, so a wall):
-    its force lags along the span, so the sections' GJ and shear center are not the wing's (Feather's axis moved from
-    0.2 to 0.26-0.37 of the chord). A warning says so, and GJ, x_shear_center and margins() raise; EI and mass stand.
-    """
+_FEATHER = dict(  # Feather's root airfoil and chord, spar at 0.319 c; balsa, carbon and Mylar as its own models have them
+    upper_weights=[0.06902734, 0.36013002, -0.19176369, 0.41187882, -0.03964196, 0.15223998, 0.13885759, 0.13366122],
+    lower_weights=[-0.06902734, 0.37549227, -0.88174026, 1.49987148, -0.84241402, 0.18563885, 0.41006429, -0.21268086],
+    leading_edge_weight=-0.1401579640946181, TE_thickness=0.0008679640806596008,
+)  # fmt: skip
+
+
+def _feather_items(aft):
     from aerosandbox.structures import Material
 
-    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
-    carbon = Material(140e9, 5e9, 1550, 1.2e9, 50e6)
-    strip = mfg.Stock("carbon strip", "strip", 1550, thickness=0.5e-3, width=5e-3, material=carbon)
-    mylar = mfg.Stock("film", "film", 1390, thickness=12e-6, material=Material(4e9, 1.5e9, 1390, 100e6, 50e6))
-    items = [mfg.SparCap(0.3, [mfg.Layer(strip)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, chord=(0, 0.3)),
-             mfg.Film(mylar, chord=(0.3, 1)), mfg.TrailingEdge(strip)]  # fmt: skip
-    wing = _wing(asb.KulfanAirfoil("naca2412"))
-    with pytest.warns(UserWarning, match="trailing edge has stiffness along the span, but it is joined to the rest only through film"):
-        secs = mfg.WingStructure(items=items).sections(wing)
-    for read in (lambda: secs.GJ, lambda: secs.x_shear_center, lambda: secs.margins({"bending_moment": 1.0})):
-        with pytest.raises(ValueError, match="not those of the wing"):
-            read()
-    assert onp.all(onp.asarray(secs.EI) > 0) and float(secs.mass()) > 0
-    items[3] = mfg.Skin(balsa, chord=(0.3, 1))  # A sheet there holds it at once
+    balsa = Material(80e6 / 0.037, 80e6, 160, 1e7, 1e6, transverse_modulus=0.015 * 80e6 / 0.037)
+    sheet = mfg.Stock("balsa 1/64", "sheet", 160, thickness=0.0254 / 64, material=balsa)
+    web = mfg.Stock("balsa 1/32", "sheet", 160, thickness=0.0254 / 32, material=balsa)
+    strip = mfg.Stock("carbon 0.3 x 3", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 5e7))
+    EA_rod = 140e9 * onp.pi / 4 * 0.25e-6 + 80e6 / 0.037 * 1.5875e-3**2
+    rod = mfg.Stock("rod", "strip", 1550, thickness=1.5875e-3, width=1.5875e-3, material=Material(EA_rod / 1.5875e-3**2, 5e9, 1550, 1e9, 1e7))
+    mylar = mfg.Stock("Mylar", "film", 1390, thickness=7.5e-6, material=Material(4e9, 4e9 / 2.6, 1390, 1e8, 5e7))
+    x = 0.3185834766155563
+    items = [mfg.SparCap(x, [mfg.Layer(strip)]), mfg.ShearWeb(web), mfg.Skin(sheet, chord=(0, x)), mfg.LeadingEdge(rod)]
+    aft_item = {"film on top": mfg.Film(mylar, chord=(x, 1), side="upper"), "balsa on top": mfg.Skin(sheet, chord=(x, 1), side="upper"),
+                "balsa on both sides": mfg.Skin(sheet, chord=(x, 1))}.get(aft)  # fmt: skip
+    return items + ([aft_item, mfg.TrailingEdge(strip)] if aft_item is not None else [])
+
+
+@pytest.mark.parametrize(
+    "aft, reference",
+    [  # Far from the root of a wing 40 chords long: two wall models along the span (lane "walls", and Feather's fe.py)
+        (None, (0.215, 0.208)),
+        ("film on top", (0.385, 0.372)),  # A carbon trailing-edge strip on an open wall: 0.157 c, before its flow fed it
+        ("balsa on top", (0.396,)),  # 0.119 c before
+        ("balsa on both sides", (0.364,)),  # A closed aft cell
+    ],
+)
+def test_structure_sections_of_a_strip_on_an_open_wall(aft, reference):
+    """
+    The shear center of Feather's root section where its strip lies on an open wall, against wall models along the span
+    far from the root, all silent; its warping length (the root holds the warping: 13% of the twist at Feather's half
+    span, for a model along the span). No station of Feather's tapered, dihedral wing gives NaN (its trailing edge's stock had 13).
+    """
     import warnings
 
+    foil = asb.KulfanAirfoil(**_FEATHER)
+    c = 0.20987661344479835
+    long = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=c, airfoil=foil),
+                                           asb.WingXSec(xyz_le=[0, 40 * c, 0], chord=c, airfoil=foil)])  # fmt: skip
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert onp.all(onp.isfinite(mfg.WingStructure(items=items).sections(wing).x_shear_center))
+        secs = mfg.WingStructure(items=_feather_items(aft)).sections(long)
+    assert float(onp.mean(secs.shear_center_x_over_c)) == pytest.approx(onp.mean(reference), abs=0.012)
+    if aft == "film on top":  # Its warping length sqrt(E Gamma / GJ), for models along the span: 0.143 m (lane "walls")
+        section = secs._results["section"]
+        length = onp.sqrt(onp.asarray(section._warping()) / onp.asarray(section.GJ))
+        assert length == pytest.approx(0.143, rel=0.03)
+    if aft == "film on top":  # Feather's planform: chords at its stations, 12.8 degrees of dihedral
+        eta = onp.arange(8) / 7
+        chords = [0.2099, 0.2048, 0.1997, 0.1946, 0.1764, 0.1480, 0.1197, 0.0913]
+        half, dihedral = 1.489055724476123 / 2, onp.radians(12.794708167201831)
+        wing = asb.Wing(symmetric=True, xsecs=[
+            asb.WingXSec(xyz_le=[(0.3186 * (chords[0] - ch)), e * half * onp.cos(dihedral), e * half * onp.sin(dihedral)], chord=ch, airfoil=foil)
+            for e, ch in zip(eta, chords)
+        ])  # fmt: skip
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            secs = mfg.WingStructure(items=_feather_items(aft)).sections(wing)
+        for value in (secs.GJ, secs.shear_center_x_over_c, secs.EI, secs.mass_per_length):
+            assert onp.all(onp.isfinite(value))
+        assert onp.all(onp.diff(secs.shear_center_x_over_c) > -0.01)  # Smooth along the span, no jumps
+
+

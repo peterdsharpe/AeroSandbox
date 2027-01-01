@@ -141,7 +141,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     beam along its elastic axis, the line of its sections' shear centers, which is clamped at the wing's
     first cross-section (at its root, for a symmetric wing given from the tip). For one tube spar, that is
     the spar; for a D-box it lies well ahead of the web: `WingStructure.sections()` gives it
-    (`x_shear_center`).
+    (`shear_center_x_over_c`, a fraction of the chord at each station, normal to the spar, per length along it).
     It bends and twists under the air loads and its own weight. The wing may be swept: bending then
     also changes the angle of attack.
 
