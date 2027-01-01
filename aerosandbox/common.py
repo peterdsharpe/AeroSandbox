@@ -314,7 +314,7 @@ def _vector_components(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = 
     return list(xyz) if isinstance(xyz, (list, tuple)) else [xyz[..., i] for i in range(3)]
 
 
-def _as_vectors(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True):
+def _as_vector_array(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True):
     """Vectors (see `_check_vectors()`) as an array of shape (..., 3)."""
     xyz = _without_pandas(xyz)
     _check_vectors(xyz, name, rows_in_version_4=rows_in_version_4)
@@ -410,7 +410,7 @@ class _Batch:
         points = (
             None
             if self.xyz_ref is None
-            else np.reshape(np.broadcast_to(_as_vectors(self.xyz_ref), shape + (3,)), (n, 3))
+            else np.reshape(np.broadcast_to(_as_vector_array(self.xyz_ref), shape + (3,)), (n, 3))
         )
         return (
             None if op_point is None else op_point._map_inputs(flat, scalars=True),

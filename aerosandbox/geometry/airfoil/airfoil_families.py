@@ -95,10 +95,12 @@ def get_NACA_coordinates(
 
     # Make uncambered coordinates
     # Arrays of parameters are a batch of airfoils, each with its points along the last axes
-    parameters = (max_camber, camber_loc, thickness)
-    is_batch = not all(isinstance(p, (int, float)) for p in parameters) and any(np.ndim(p) != 0 for p in parameters)
-    if is_batch:
-        max_camber, camber_loc, thickness = (np.asarray(p)[..., None] for p in (max_camber, camber_loc, thickness))
+    is_batch = False
+    if not all(isinstance(p, (int, float)) for p in (max_camber, camber_loc, thickness)):  # Arrays of their library
+        max_camber, camber_loc, thickness = (np.asarray(p) for p in (max_camber, camber_loc, thickness))
+        is_batch = any(np.ndim(p) != 0 for p in (max_camber, camber_loc, thickness))
+        if is_batch:
+            max_camber, camber_loc, thickness = (p[..., None] for p in (max_camber, camber_loc, thickness))
     x_t = np.cosspace(0, 1, n_points_per_side)  # Generate some cosine-spaced points
     y_t = (
         5
