@@ -9,6 +9,7 @@ concrete AeroSandboxObject used elsewhere to exercise base-class behavior.
 
 import ast
 import contextlib
+import copy
 import functools
 import inspect
 import json
@@ -1995,6 +1996,90 @@ def test_save_implicit_analysis(tmp_path):
     assert loaded.Cl == analysis.Cl
     assert loaded.airfoils == analysis.airfoils
     assert isinstance(loaded.opti, asb.Opti)
+
+
+class BentWing(asb.ImplicitAnalysis):
+    """
+    A user's flight condition: a wing that bends under its own lift, `stiffness * bend + bend**3 == lift`, which takes
+    10% of its lift slope per unit of bend, trimmed to carry its weight. Its unknowns, at each speed of a batch: the bend
+    and the angle of attack.
+    """
+
+    @asb.ImplicitAnalysis.initialize
+    def __init__(self, stiffness, velocity, weight=10.0, *, opti: asb.Opti | None = None):
+        shape = np.shape(velocity)
+        self.bend = self.opti.variable(init_guess=np.zeros(shape), name="bend")
+        self.alpha_deg = self.opti.variable(init_guess=np.full(shape, 5.0), scale=5, upper=15, name="alpha_deg")
+        self.lift = 0.5 * 1.225 * velocity**2 * 0.5 * 0.1 * self.alpha_deg * (1 - 0.1 * self.bend)
+        self.opti.subject_to(self.lift == weight, name="trim")
+        self.opti.subject_to(stiffness * self.bend + self.bend**3 == self.lift, name="bending")
+
+
+def test_implicit_analysis_of_a_user_alone_in_a_design_and_copied(tmp_path):
+    """
+    The contract of `ImplicitAnalysis`: alone, it solves with numbers and keeps no `Opti`, so it can be copied and
+    pickled; a batch gives each point's own solution; in a design, its unknowns are states, named by the scopes it is
+    made in, once each; a record starts each one; with no solution alone, `SolveError`.
+    """
+    alone = BentWing(3.0, 10.0)
+    assert not alone.opti_provided and alone.opti.nx == 0  # A new, empty `Opti`, as after `asb.load()`
+    assert alone.lift == pytest.approx(10) and alone.bend**3 + 3 * alone.bend == pytest.approx(10)
+    for other in (copy.deepcopy(alone), pickle.loads(pickle.dumps(alone)), alone.copy()):
+        assert other.bend == pytest.approx(alone.bend) and other.alpha_deg == pytest.approx(alone.alpha_deg)
+    batch = BentWing(3.0, np.array([8.0, 10.0]))
+    assert batch.alpha_deg == pytest.approx([BentWing(3.0, 8.0).alpha_deg, alone.alpha_deg])
+    with pytest.raises(asb.Opti.SolveError):
+        BentWing(3.0, 2.0)  # Too slow: more than 15 degrees
+
+    def build(speeds):
+        opti = asb.Opti()
+        stiffness = opti.variable(init_guess=3.0, lower=0.5, name="stiffness")
+        wings = []
+        for v in speeds:
+            with opti.named("glide", speed=v):
+                wings.append(BentWing(stiffness, v))
+        opti.minimize(stiffness + sum(w.bend for w in wings))
+        return opti, wings
+
+    opti, wings = build([8.0, 12.0])
+    assert all(v.is_state for v in opti._variables[1:]) and not opti._variables[0].is_state
+    sol = opti.solve(verbose=False)
+    assert sol(wings[1].lift) == pytest.approx(10)
+    with pytest.raises(TypeError, match=r"`copy\(\)`"):
+        copy.deepcopy(wings[0])  # In a problem: its `Opti` is not copied
+    with pytest.raises(TypeError, match=r"`pickle` of an `Opti`(?s:.*)`copy\(\)`"):
+        pickle.dumps(wings[0])
+    assert copy.deepcopy(asb.Opti()).nx == 0  # An empty problem is copied, as before
+    assert wings[0].copy().opti is opti
+    sol.save(tmp_path / "glide.npz")
+    again, wings_again = build([8.0, 10.0, 12.0])
+    again.set_initial(tmp_path / "glide.npz")  # By the scopes' speeds: 10 m/s between the two
+    start = again.initial()(wings_again[1].alpha_deg)
+    assert sol(wings[1].alpha_deg) < start < sol(wings[0].alpha_deg)
+    BentWing(opti.variable(init_guess=3.0), 9.0)
+    with pytest.raises(ValueError, match=r"already(?s:.*)opti\.named"):
+        BentWing(opti.variable(init_guess=3.0), 10.0)  # Twice without a scope of its own
+
+    # `analyze()` names the bound that keeps an analysis from a solution, and an unknown that no equation determines
+    slow = asb.Opti()
+    with slow.named("slow"):
+        BentWing(slow.variable(init_guess=3.0), 2.0)  # More than 15 degrees
+    with pytest.raises(asb.Opti.SolveError) as error:
+        slow.analyze()
+    assert re.search(r"bounds(?s:.*)slow/alpha_deg \(upper bound\) at test_common\.py:\d+", "\n".join(error.value.__notes__))
+
+    class Loose(asb.ImplicitAnalysis):
+        @asb.ImplicitAnalysis.initialize
+        def __init__(self, x, *, opti: asb.Opti | None = None):
+            self.y = self.opti.variable(init_guess=1.0, name="y")
+            self.loose = self.opti.variable(init_guess=0.0, name="loose")  # In no equation
+            self.opti.subject_to(self.y == 2 * x)
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    opti.minimize((Loose(x).loose - 7) ** 2 + x**2)
+    with pytest.raises(ValueError, match=r"2 elements, but their equations 1 element(?s:.*)In no equation: loose \(test_common"):
+        opti.analyze()  # It came back at 7, wherever the objective pulled it
 
 
 def test_substitute_solution_deprecation_warning_points_at_caller():
