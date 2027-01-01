@@ -67,7 +67,7 @@ def drag_coefficients(span, chord, speed, alpha):
 
 ##### Optimize
 opti = asb.Opti()
-span = opti.variable(init_guess=1.2, lower=0.5, upper=span_limit)  # m
+span = opti.variable(init_guess=1.2, lower=0.5)  # m
 chord = opti.variable(init_guess=0.15, lower=0.05, upper=0.5)  # m
 speed = opti.variable(init_guess=6, lower=2, upper=15)  # m/s
 alpha = opti.variable(init_guess=4, lower=-2, upper=10)  # deg, wing section
@@ -78,8 +78,10 @@ CL, CD_parts = drag_coefficients(span, chord, speed, alpha)
 CD = sum(CD_parts.values())
 sink_rate = speed * CD / CL  # m/s, for shallow glides
 
-opti.subject_to(0.5 * rho * speed**2 * wing_area * CL == weight)
-opti.minimize(sink_rate)
+opti.subject_to(0.5 * rho * speed**2 * wing_area * CL == weight, name="lift", source="physics")
+opti.subject_to(span <= span_limit, name="span", source="rule", why="the largest span of the class F3K")
+# The sink rate, in its parts: each part of the drag sinks the glider by its share
+opti.minimize({name: speed * part / CL for name, part in CD_parts.items()})
 sol = opti.solve(verbose=False)
 
 best_sink_rate = sol(sink_rate)
@@ -90,6 +92,9 @@ print(f"Total mass:      {sol(weight) / g:7.3f} kg")
 print(f"Gliding speed:   {sol(speed):7.2f} m/s (CL {sol(CL):.2f})")
 print(f"Reynolds number: {sol(rho * speed * chord / mu):7.0f}")
 print(f"Lowest sink rate:{best_sink_rate:7.3f} m/s")
+
+# What each limit costs, and what easing it changes in each part of the sink rate
+print(sol.sensitivity_report())
 
 ##### Check: try a grid of aspect ratios and angles of attack, without an optimizer.
 # This tests the optimization, not the models, which both of them share.
