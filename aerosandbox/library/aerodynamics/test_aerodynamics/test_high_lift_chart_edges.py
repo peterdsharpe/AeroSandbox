@@ -159,7 +159,8 @@ def test_charts_are_unchanged_inside():
         beyond = hl._BEYOND[name] if name and len(points) > 1 else (hl._BEYOND[name],) if name else None
         looked_up = hl._look_up(points, values, *grid, beyond=beyond)
         reference = scipy_spline(points, values)(onp.stack(grid, axis=1))
-        assert onp.array_equal(looked_up, reference), name
+        # (The last digit can differ, on Macs with Apple's processors: SciPy's compiled code fuses products and sums there)
+        assert looked_up == pytest.approx(reference, rel=1e-14, abs=1e-15), name
         with_one_beyond = hl._look_up(
             points, values, *[onp.append(g, p[-1] + 1) for g, p in zip(grid, points)], beyond=beyond
         )
