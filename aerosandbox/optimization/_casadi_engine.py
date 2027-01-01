@@ -71,6 +71,55 @@ def _has_steps_with_one_number(expression: cas.MX) -> bool:
     return False
 
 
+def _expand_but_opaque_steps(outputs: list[cas.MX], inputs: list[cas.MX]) -> list[cas.MX] | None:
+    """
+    `outputs`, as a graph of `inputs` in which all is in CasADi's scalar form (SX) but the steps that have none: linear
+    solves (as of `np.linalg.solve()`), functions of Python (`black_box()`, NeuralFoil) and functions that contain them.
+    These stay as they are, and what comes before, between and after them is expanded (the option `expand` of
+    `opti.solve()`), with the same values and derivatives. None if there are no such steps: CasADi expands all.
+    """
+    f = cas.Function("f", inputs, outputs)
+    opaque: dict[int, bool] = {}  # For each function that a step calls: whether it can't be expanded
+
+    def is_opaque(step: cas.MX, op: int) -> bool:
+        if op == cas.OP_SOLVE:
+            return True
+        function = step.which_function()
+        if hash(function) not in opaque:
+            try:
+                function.expand()
+                opaque[hash(function)] = False
+            except RuntimeError:
+                opaque[hash(function)] = True
+        return opaque[hash(function)]
+
+    olds: list[cas.MX] = []  # The outputs of the opaque steps, in the order of evaluation
+    symbols: list[cas.MX] = []  # A symbol for each
+    steps = []  # Each opaque step, its inputs, and these as an expanded function of `inputs` and the symbols before it
+    for k in range(f.n_instructions()):
+        op = f.instruction_id(k)
+        if op not in (cas.OP_SOLVE, cas.OP_CALL) or not is_opaque(step := f.instruction_MX(k), op):
+            continue
+        deps = [step.dep(i) for i in range(step.n_dep())]
+        of_symbols = cas.graph_substitute(deps, olds, symbols) if olds else deps
+        steps.append((k, step, deps, cas.Function("inputs", [*inputs, *symbols], of_symbols).expand()))
+        outs = [step.get_output(i) for i in range(step.n_out())]
+        olds += outs
+        symbols += [cas.MX.sym(f"step_{k}_{i}", out.sparsity()) for i, out in enumerate(outs)]
+    if not steps:
+        return None
+    rest = cas.Function("rest", [*inputs, *symbols], cas.graph_substitute(outputs, olds, symbols)).expand()
+
+    values: list[cas.MX] = []
+    for k, step, deps, get_deps in steps:
+        new_deps = get_deps.call([*inputs, *values])
+        if f.instruction_id(k) == cas.OP_CALL:
+            values += step.which_function().call(new_deps)
+        else:
+            values += cas.graph_substitute([step], deps, new_deps)
+    return rest.call([*inputs, *values])
+
+
 def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
     """
     Return the Jacobian of some columns, one below the other, by x: in one mode, or with the rows with the most entries in
@@ -1886,7 +1935,12 @@ class CasadiEngine(Engine):
 
         # These are expressions, since CasADi ignores its option `detect_simple_bounds` if it gets a `Function`. With that
         # option, the `g` that it returns is wrong for simple bounds, so nothing here uses it.
-        self._nlp = {"x": x, "p": p, "f": f, "g": g}
+        nlp_f, nlp_g = f, g
+        # CasADi can't expand linear solves and functions of Python, such as NeuralFoil: then all else is expanded here
+        if expand and "expand" not in options and (expanded := _expand_but_opaque_steps([f, g], [x, p])) is not None:
+            nlp_f, nlp_g = expanded
+            all_options["expand"] = False
+        self._nlp = {"x": x, "p": p, "f": nlp_f, "g": nlp_g}
         # The runs of blocks that one point needs, and whether the solve takes the exact Hessian, see `_block`
         steps = _block.function_of([*columns, f])  # (Once for both uses: making it takes long for a large problem.)
         self._runs = _block.count_calls(steps), approximation != "limited-memory"
@@ -1898,7 +1952,7 @@ class CasadiEngine(Engine):
             specific = given.get("specific_options", {})
             if "jac_g" in given or "nlp_jac_g" in specific:
                 pass
-            elif any(map(given.get, ("detect_simple_bounds", "expand", "jit"))):
+            elif expand or any(map(given.get, ("detect_simple_bounds", "expand", "jit"))):
                 if _has_steps_with_one_number(g):
                     options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"max_num_dir": 1}}}}  # fmt: skip
             elif not columns:  # No constraints: no Jacobian to choose

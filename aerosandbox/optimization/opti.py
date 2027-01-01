@@ -2843,10 +2843,14 @@ class Opti:
             bound the same element, their sum is, and how it is shared may differ.
             This shows the solver's side, and may change with the solver in any 5.x release.
         expand : bool
-            [Optional] If True, CasADi rewrites the problem into its scalar form (`SX`) before it
-            solves: CasADi's option `expand`. Each evaluation is then often faster, but building
-            takes longer and more memory, so it pays off for small problems solved often. It
-            doesn't work with functions of Python, such as `black_box()` or NeuralFoil.
+            [Optional] If True, the problem is rewritten into CasADi's scalar form (`SX`) before it
+            solves: CasADi's option `expand`. Steps that have no such form, linear solves (as in
+            `np.linalg.solve()`), `black_box()` and NeuralFoil, stay as they are, and all around them
+            is expanded. It pays off for models of many steps on single numbers, such as a loop over
+            the elements of a variable: 4 to 13 times faster per iteration on two such problems. For
+            models of whole arrays, as AeroSandbox's analyses are, it is slower: 1.6 to 5 times per
+            iteration on a trajectory, a `VortexLatticeMethod` and an `AeroBuildup`. Building takes
+            longer, too. So time a solve with it before you keep it.
             This shows the solver's side, and may change with the solver in any 5.x release.
         options : dict | None
             [Optional] The escape hatch: options that go to the engine unchanged, and override the
