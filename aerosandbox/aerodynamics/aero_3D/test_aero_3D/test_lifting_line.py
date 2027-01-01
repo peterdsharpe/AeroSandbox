@@ -1669,24 +1669,12 @@ def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():
 
 
 @pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine])
-@pytest.mark.parametrize(
-    "trailing_edge",
-    [
-        True,
-        pytest.param(
-            False,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="LiftingLine's CL is 0.550, AeroBuildup's 0.496, 10.7% apart, and as far apart without the "
-                "surface (0.549 against 0.491): not the surface's. AeroBuildup's lift slope of the loads equal on both "
-                "sides comes from the wake's lifting line now, which moved this CL from 0.533 to 0.491, within 0.5% of "
-                "VortexLatticeMethod's 0.494. The pin compares two methods and is no qualified reference",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("trailing_edge", [True, False])
 def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
-    """A surface at the leading edge lowers the lift. AeroBuildup finds the lift in another way."""
+    """
+    AeroBuildup finds the lift in another way: 5% below the converged lifting lines with a surface at the leading edge,
+    and 3% to 4% below with one at the trailing edge. With 2 panels per section, the lifting lines were 4% higher.
+    """
     surface = asb.ControlSurface(
         deflection_deg=10, hinge_point=0.15, trailing_edge=trailing_edge
     )
@@ -1704,7 +1692,7 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
     )
     airplane = asb.Airplane(wings=[wing])
     op_point = asb.OperatingPoint(velocity=20, alpha_deg=4)
-    CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
+    CL = analysis(airplane, op_point, spanwise_resolution=8).run()["CL"]
     expected = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
     assert CL == pytest.approx(expected, rel=0.1)
 

@@ -964,6 +964,121 @@ def test_control_surfaces(deflection, avl):
         assert change == pytest.approx(value, rel=0.18, abs=0.0025), key
 
 
+def test_part_span_flap_at_low_reynolds_number():
+    """
+    The lift of a flap on the outer half of a wing (aspect ratio 8, NACA 2412, Re 2.6e5) against a converged
+    `LiftingLine` with the same sections: 0.91 of it, as 0.92 with sections of slope 2 pi, where a vortex lattice is
+    0.92 of the lifting line too. Where only the linear load shed the wake, it gave 0.85: laminar separation bends the
+    deflected airfoil's lift curve near alpha = 0.
+    """
+    xsecs = [
+        asb.WingXSec(
+            xyz_le=[0, y, 0],
+            chord=0.25,
+            airfoil=asb.Airfoil("naca2412"),
+            control_surfaces=[asb.ControlSurface(name="Flap", hinge_point=0.75)] if y == 0.5 else [],
+        )
+        for y in (0, 0.5, 1)
+    ]
+    airplane = asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)])
+
+    def lift_per_degree(analysis, **kwargs):
+        CL = [
+            analysis(
+                airplane.with_control_deflections(deflections_deg={"Flap": deflection}),
+                asb.OperatingPoint(velocity=15, alpha_deg=3),
+                model_size="medium",
+                **kwargs,
+            ).run()["CL"]
+            for deflection in (0, 5)
+        ]
+        return (CL[1] - CL[0]) / 5
+
+    ratio = lift_per_degree(asb.AeroBuildup) / lift_per_degree(asb.LiftingLine, spanwise_resolution=16)
+    assert 0.88 < ratio < 0.95
+
+
+def test_flying_wing_trims_near_the_stall():
+    """
+    The flying wing of the skill example (MH60, Re about 1.5e5 to 2.5e5) trims at 1.3 times its stall speed with its
+    elevons: 13 degrees up, where `LiftingLine` takes 18 (4.6: 9). Where only the linear load shed the wake,
+    deflections of up to 30 degrees could not balance it.
+    """
+    xsecs = []
+    for fraction in (0, 0.2, 0.4, 0.6, 0.8, 1):
+        xsecs.append(
+            asb.WingXSec(
+                xyz_le=[0.7 * fraction * np.tand(25), 0.7 * fraction, 0],
+                chord=0.3 - 0.12 * fraction,
+                twist_deg=-2 * fraction,
+                airfoil=asb.Airfoil("mh60"),
+                control_surfaces=[asb.ControlSurface(name="Elevon", hinge_point=0.75)] if fraction >= 0.4 else [],
+            )
+        )
+    trim = asb.Trim(
+        airplane=asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)]),
+        op_point=asb.OperatingPoint(velocity=9.0),
+        mass_props=asb.MassProperties(mass=1.1, x_cg=0.176),
+        controls=["Elevon"],
+        analysis=functools.partial(asb.AeroBuildup, model_size="medium"),
+    )
+    assert -16 < trim.deflections_deg["Elevon"] < -10
+
+
+def test_elevator_of_a_small_tail():
+    """
+    The elevator of a NACA 0012 tail at Re 1.2e5, behind a wing: its pitching moment per degree is 0.61 of a converged
+    `LiftingLine`'s with the same sections (4.6: 0.44). Where only the linear load shed the wake, it was 0.20, and with
+    the flap's lift taken over +-5 degrees, -0.23: the wrong way.
+    """
+    naca2412, naca0012 = asb.Airfoil("naca2412"), asb.Airfoil("naca0012")
+    wing = asb.Wing(
+        symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.25, airfoil=naca2412) for y in (0, 1)]
+    )
+    elevator = asb.ControlSurface(name="Elevator", hinge_point=0.75)
+    tail = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.12, airfoil=naca0012, control_surfaces=[elevator]),
+            asb.WingXSec(xyz_le=[0, 0.3, 0], chord=0.12, airfoil=naca0012),
+        ],
+    ).translate([0.9, 0, 0])
+    airplane = asb.Airplane(wings=[wing, tail])
+
+    def moment_per_degree(analysis, **kwargs):
+        Cm = [
+            analysis(
+                airplane.with_control_deflections(deflections_deg={"Elevator": deflection}),
+                asb.OperatingPoint(velocity=15, alpha_deg=3),
+                xyz_ref=[0.08, 0, 0],
+                model_size="medium",
+                **kwargs,
+            ).run()["Cm"]
+            for deflection in (0, 5)
+        ]
+        return (Cm[1] - Cm[0]) / 5
+
+    ratio = moment_per_degree(asb.AeroBuildup) / moment_per_degree(asb.LiftingLine, spanwise_resolution=16)
+    assert 0.45 < ratio < 0.8
+
+
+def test_lift_past_the_stall():
+    """
+    A rectangular NACA 2412 wing of aspect ratio 8 at Re 2.6e5 and 45 degrees, far past the stall: 1.14 times the lift
+    of `NonlinearLiftingLine` (0.99). Where the strips answered the downwash of the lift that the stalled ones lose with
+    the lift slope of attached flow, it was 1.57 times.
+    """
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.25, airfoil=asb.Airfoil("naca2412")) for y in (0, 1)],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=15, alpha_deg=45)
+    CL = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
+    expected = asb.NonlinearLiftingLine(airplane, op_point, spanwise_resolution=16).run()["CL"]
+    assert CL == pytest.approx(expected, rel=0.2)
+
+
 @pytest.mark.parametrize("sweep, avl", [(0, (4.603, 5.378)), (30, (4.136, 4.660))])
 def test_lift_slope_at_high_speed(sweep, avl):
     """Compares CLa at Mach 0.1 and 0.6 with AVL 3.40, for an aspect ratio of 8. It is up to 9% higher here."""
