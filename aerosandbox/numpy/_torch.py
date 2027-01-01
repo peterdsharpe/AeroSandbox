@@ -126,9 +126,14 @@ def _change_dynamo() -> None:
         from torch._dynamo import symbolic_convert
         from torch._dynamo.variables import ConstantVariable, VariableTracker, misc
         from torch._dynamo.variables.builder import SourcelessBuilder
+        from torch._dynamo.variables.builtin import BuiltinVariable
         from torch._dynamo.variables.torch_function import TensorWithTFOverrideVariable as Variable
         from torch._dynamo.variables.torch_function import can_dispatch_torch_function, dispatch_torch_function
     except ImportError:
+        return _cannot_follow_writes()
+    # `_method_under_compile()` tells an operator by this
+    operators = getattr(BuiltinVariable, "_handle_insert_op_in_graph", None)
+    if operators is None or "dispatch_torch_function" not in _names_in(operators):
         return _cannot_follow_writes()
     store = _names_in(symbolic_convert.InstructionTranslatorBase.STORE_SUBSCR)
     if "call_method" in store and "_is_attr_overridden" in _names_in(Variable.call_method):
@@ -185,10 +190,10 @@ def _cannot_follow_writes() -> None:
     import warnings
 
     warnings.warn(
-        f"AeroSandbox does not know how this version of PyTorch ({torch.__version__}) compiles `x[...] = new` of its "
-        "arrays: under `torch.compile()`, such a write can follow PyTorch's rules of indexing, not NumPy's, without an "
-        "error, as `x[0, :, i] = new` does, which PyTorch writes transposed. PyTorch 2.3 to 2.16 are checked. Use one of "
-        "them, or `torch.compiler.disable()` for a function that writes into an array.",
+        f"AeroSandbox does not know how this version of PyTorch ({torch.__version__}) compiles `x[...] = new` and the "
+        "operators of its arrays: under `torch.compile()`, they can follow PyTorch's rules, not NumPy's, without an "
+        "error, as `x[0, :, i] = new` does, which PyTorch writes transposed. PyTorch 2.16 is checked (2.3 and 2.9 raise "
+        "errors). Use it, or `torch.compiler.disable()` for a function that writes into an array.",
         stacklevel=2,
     )
 
