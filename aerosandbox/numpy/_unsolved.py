@@ -1661,9 +1661,10 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
     return tuple(np.reshape(whole[a:b], shape) for a, b, shape in zip(ends[:-1], ends[1:], shapes))
 
 
-# The errors of the steps of `call_later()` that an engine turned into NaN within a solve, the newest last: a solve that
-# fails can say why
+# The errors of the steps of `call_later()` that an engine turned into NaN within a solve, the newest last (up to 10), and
+# how many there were: a solve that fails can say why
 failures: list[BaseException] = []
+n_failures: int = 0
 
 
 def _solve_sparse(entries, b, rows=None, columns=None):

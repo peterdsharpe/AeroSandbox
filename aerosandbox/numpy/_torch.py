@@ -488,52 +488,54 @@ class _Exact(torch.autograd.Function):
     """
     The identity, for the changes of Newton steps with a fixed Jacobian, whose derivatives are exact up to an order (see
     `np.differentiate_root()`): a derivative of a higher order raises an error, instead of giving a wrong number. Each
-    derivative passes through it, as through all that the solution depends on. Its order is that of the pass of PyTorch
-    that takes it: one more than that of the pass that made the newest of these steps in it (the first of a pass are
-    the newest, since PyTorch goes back from the newest). So a pass of `backward()` or `torch.autograd.grad()`, and one
-    of forward mode (`jvp()`), counts one order.
+    derivative passes through it, as through all that the solution depends on, and its result passes through it again,
+    with the passes that took it: a pass of backward mode (`backward()`, `torch.autograd.grad()`, as `torch.func.grad()`
+    runs it), or a level of forward mode (`jvp()`). The number of these is the order.
     """
 
     generate_vmap_rule = True
 
     @staticmethod
-    def forward(x, order, exact):
+    def forward(x, passes, exact):
         return x.clone()
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        ctx.order, ctx.exact = inputs[1:]
+        ctx.passes, ctx.exact = inputs[1:]
 
     @staticmethod
     def backward(ctx, gradient):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
-        return _Exact.higher(ctx, gradient), None, None
+        return _Exact.higher(ctx, gradient, ("backward", torch._C._current_graph_task_id())), None, None
 
     @staticmethod
     def jvp(ctx, tangent, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
-        return _Exact.higher(ctx, tangent)
+        level = torch._C._functorch.maybe_current_level()
+        if level is None:
+            level = torch.autograd.forward_ad._current_level
+        return _Exact.higher(ctx, tangent, ("forward", level))
 
     @staticmethod
-    def higher(ctx, x):
-        task = torch._C._current_graph_task_id()  # The pass of backward mode, or -1 in forward mode
-        order = ctx.order + 1 if task < 0 else max(_orders.get(task, 0), ctx.order + 1)
-        if task >= 0:
-            _orders[task] = order
-            while len(_orders) > 100:  # Of passes that ended
-                del _orders[next(iter(_orders))]
-        if order > ctx.exact:
+    def higher(ctx, x, this_pass: tuple):
+        passes = ctx.passes | {this_pass}
+        if this_pass[0] == "backward" and this_pass[1] >= 0:  # All that this pass went through, as the newest show first
+            passes = _passes[this_pass[1]] = _passes.get(this_pass[1], frozenset()) | passes
+            while len(_passes) > 100:  # Of passes that ended
+                del _passes[next(iter(_passes))]
+        passes = frozenset(passes)
+        if len(passes) > ctx.exact:
             raise NotImplementedError(
-                f"This needs derivatives of order {order} of the solution of equations, such as of an analysis that "
+                f"This needs derivatives of order {len(passes)} of the solution of equations, such as of an analysis that "
                 f"solves them or of an optimum, but only those up to order {ctx.exact} are exact. Take fewer "
                 "derivatives of it, or compute the highest ones by differences of the lower ones."
             )
-        return _Exact.apply(x, order, ctx.exact)
+        return _Exact.apply(x, passes, ctx.exact)
 
 
-_orders: dict[int, int] = {}  # The order of each pass of backward mode, by its id, as `_Exact` finds it
+_passes: dict[int, frozenset] = {}  # For each pass of backward mode, by its id, the passes of the steps that it went through
 
 
 def exact_to(x: torch.Tensor, order: int) -> Array:
-    return adopt(_Exact.apply(x, 0, order))
+    return adopt(_Exact.apply(x, frozenset(), order))
 
 
 def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:

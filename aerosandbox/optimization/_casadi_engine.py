@@ -1296,31 +1296,31 @@ class _Later(cas.Callback):
 
     def __init__(self, compute: Callable, sizes: list[int], n_out: int):
         super().__init__()
-        self.compute, self.sizes, self.n_out = compute, sizes, n_out
-        self.n_in = sum(sizes)
+        self.compute, self.sizes, self._width_out = compute, sizes, n_out
+        self._width_in = sum(sizes)
         self.last: tuple = (None, None)
         self.construct("call_later")
 
     def get_sparsity_in(self, i):
-        return cas.Sparsity.dense(self.n_in, 1)
+        return cas.Sparsity.dense(self._width_in, 1)
 
     def get_sparsity_out(self, i):
-        return cas.Sparsity.dense(self.n_out, 1)
+        return cas.Sparsity.dense(self._width_out, 1)
 
     has_jac_sparsity = has_forward = has_reverse = lambda self, *args: True
 
     def get_jac_sparsity(self, oind, iind, symmetric):
-        return cas.Sparsity(self.n_out, self.n_in)  # No derivatives
+        return cas.Sparsity(self._width_out, self._width_in)  # No derivatives
 
     def _zeros(self, name: str, n: int, n_seeds: int, n_results: int) -> cas.Function:
-        inputs = [cas.MX.sym("x", self.n_in), cas.MX.sym("y", cas.Sparsity(self.n_out, 1)), cas.MX.sym("s", n_seeds, n)]
+        inputs = [cas.MX.sym("x", self._width_in), cas.MX.sym("y", cas.Sparsity(self._width_out, 1)), cas.MX.sym("s", n_seeds, n)]
         return cas.Function(name, inputs, [cas.MX(n_results, n)])
 
     def get_forward(self, nfwd, name, inames, onames, opts):
-        return self._zeros(name, nfwd, self.n_in, self.n_out)
+        return self._zeros(name, nfwd, self._width_in, self._width_out)
 
     def get_reverse(self, nadj, name, inames, onames, opts):
-        return self._zeros(name, nadj, self.n_out, self.n_in)
+        return self._zeros(name, nadj, self._width_out, self._width_in)
 
     def eval(self, arg):
         x = _to_numpy(arg[0]).ravel()
@@ -1333,7 +1333,8 @@ class _Later(cas.Callback):
                 if _block.newest_runs.calls is None:  # Not in a solve: the error goes to the user
                     raise
                 u.failures[:] = [*u.failures[-9:], error]  # In a solve: NaN, where the optimizer steps back
-                result = np.full(self.n_out, np.nan)
+                u.n_failures += 1
+                result = np.full(self._width_out, np.nan)
             self.last = key, result
         return [cas.DM(self.last[1])]
 

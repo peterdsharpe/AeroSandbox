@@ -56,9 +56,9 @@ class BladeElementMomentum(ImplicitAnalysis):
     * Stalled sections use the 2D post-stall model of `Airfoil.get_aero_from_neuralfoil()`,
       which covers 360 degrees. Stall delay due to rotation is not modeled.
 
-    * Near stall, a station can have several solutions. This gives the one with the smallest angle
-      of attack, also in an optimization: the inflow angles are solved with numbers at each of its
-      iterates, and their derivatives follow from the equations (the implicit function theorem).
+    * Near stall, a station can have several solutions. With numbers, this gives the one with the
+      smallest angle of attack. An optimizer can end at another one, which can change thrust by
+      about 2%. To check an optimum, analyze it once more with numbers.
 
     * In hover, a station without any lift has no torque either, since no air passes through the
       disk to carry it away. In reality, there is still the torque of the profile drag.
@@ -98,7 +98,7 @@ class BladeElementMomentum(ImplicitAnalysis):
     >>> aero["thrust"], aero["power"], aero["efficiency"]  # Arrays with 20 elements
     >>> aero["CL"]  # One row per operating point, and one column per station along the blade
 
-    Inside an optimization problem, where any input may be a variable:
+    Inside an optimization problem, where any input may be a variable, pass `opti` as well:
 
     >>> opti = asb.Opti()
     >>> rpm = opti.variable(init_guess=6000, lower=1000)
@@ -106,6 +106,7 @@ class BladeElementMomentum(ImplicitAnalysis):
     ...     propeller=propeller,
     ...     op_point=asb.OperatingPoint(velocity=10),
     ...     rpm=rpm,
+    ...     opti=opti,
     ... ).run()
     >>> opti.subject_to(aero["thrust"] == 2)
     >>> sol = opti.solve()
@@ -178,10 +179,12 @@ class BladeElementMomentum(ImplicitAnalysis):
             above, and with them, optimizations take more steps, and end more often in a design that is
             not the best.
         opti
-            An asb.Opti environment. Not needed: with variables of an `Opti` among the inputs, the
-            inflow angles are solved with numbers wherever the solver evaluates the problem, as without
-            one, and the results have their exact derivatives. (Before version 5, they were variables of
-            that problem, and the optimizer could end at another solution of their equations.)
+            An asb.Opti environment. Needed if any of the inputs is an optimization variable. Then,
+            `run()` adds the inflow angles to it as variables, with their governing equations as
+            constraints. Solve it with `sol = opti.solve()`. The inflow angles must then stay between 0
+            and 90 degrees, which excludes propellers that blow air forwards. Initial guesses for the
+            rpm from 0.7 to 2 times the solution work well; lower ones usually do. If you don't have one,
+            `motor_propeller_battery_performance()` finds the rpm for a given thrust by itself.
         """
         super().__init__()
 
@@ -261,6 +264,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             *[value for xsec in xsecs for value in xsec.airfoil.__dict__.values()],
         ]
         is_symbolic = np.is_symbolic(inputs)
+        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `_get_numbers()`. Nor
+        # unknowns without an `Opti`, as those of `np.gradient_of()`: these are solved for with numbers, as tensors are.
+        has_unknowns = np.library_of(inputs) == "unsolved" and self.opti_provided
 
         ##### Discretize the blade
         resolution = self.radial_resolution
@@ -415,32 +421,90 @@ class BladeElementMomentum(ImplicitAnalysis):
             }
 
         ##### Solve for the inflow angles
-
-        def get_residual(phi):
-            return get_flow(phi)["cross_product"]
-
-        library = _find_in(self, np.library_of)
-        # Traced by `jax.jit()` or `jax.vmap()`, or unknowns of an outer problem
-        is_traced = (library == "jax" and is_symbolic) or library == "unsolved"
-        if library is None:
-            phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist))
+        if has_unknowns:
+            # Start from the numeric solution at the initial guesses, but with an rpm that is at least high
+            # enough to give the station at 75% radius a typical angle of attack (6 degrees, without
+            # induced velocities). Otherwise, a guess for the rpm that is too low makes the propeller
+            # windmill, with stalled sections, and the optimizer hardly gets out of there: lift falls and
+            # rises again in negative stall, so the equations of these stations have local optima.
+            initial = self.opti.initial()(
+                {
+                    "propeller": propeller,
+                    "op_point": self.op_point,
+                    "rpm": self.rpm,
+                    "Vx": Vx[0, :],
+                    "r": r,
+                    "twist": twist,
+                    "transition": [self.n_crit, self.xtr_upper, self.xtr_lower],
+                }
+            )
+            initial_r = np.ravel(initial["r"])
+            initial_twist = np.ravel(initial["twist"])
+            i = np.argmin(np.abs(initial_r - 0.75 * initial["propeller"].radius))
+            typical_phi = np.maximum(
+                1, initial_twist[i] - np.minimum(6, initial_twist[i] / 2)
+            )
+            typical_speed = np.reshape(
+                np.ravel(initial["Vx"]) / np.tand(typical_phi), batch_shape
+            )
+            initial_phi = BladeElementMomentum(
+                propeller=initial["propeller"],
+                op_point=initial["op_point"],
+                rpm=np.maximum(
+                    initial["rpm"], typical_speed / initial_r[i] * 30 / np.pi
+                ),
+                radial_resolution=resolution,
+                n_crit=initial["transition"][0],
+                xtr_upper=initial["transition"][1],
+                xtr_lower=initial["transition"][2],
+                model_size=self.model_size,
+            ).run()["phi_deg"]
+            phi = np.reshape(
+                self.opti.variable(
+                    init_guess=np.reshape(
+                        _from_batch_first(np.clip(initial_phi, 1, 89), n_stations), -1
+                    ),
+                    scale=10,
+                    lower=0,
+                    upper=90,
+                    name="phi_deg",
+                ),
+                (n_stations, n_points),
+            )
+            flow = get_flow(phi)
+            # The angle between the two vectors is closer to linear in the unknowns than their cross
+            # product, so the optimizer converges from initial guesses that are much further away.
+            self.opti.subject_to(
+                np.reshape(np.arctan2(flow["cross_product"], flow["dot_product"]), -1)
+                == 0
+            )
         else:
 
-            def solve(numbers):
-                return (_from_batch_first(numbers.run()["phi_deg"], n_stations),)
+            def get_residual(phi):
+                return get_flow(phi)["cross_product"]
 
-            if is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
-                (root,) = _solve_later(self, solve, ((n_stations, n_points),))
+            library = _find_in(self, np.library_of)
+            # Traced by `jax.jit()` or `jax.vmap()`, or unknowns of an outer problem
+            is_traced = (library == "jax" and is_symbolic) or library == "unsolved"
+            if library is None:
+                phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist))
             else:
-                (root,) = solve(_get_numbers(self))
-            phi = np.differentiate_root(get_residual, root)
-        flow = get_flow(phi)
-        if not is_traced and np.any(flow["dot_product"] < 0):
-            raise ValueError(
-                "Found no solution of the momentum equations at some stations (at least at one "
-                "operating point). This can happen if the twist is negative, and the propeller "
-                "moves forwards while it hardly turns."
-            )
+
+                def solve(numbers):
+                    return (_from_batch_first(numbers.run()["phi_deg"], n_stations),)
+
+                if is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
+                    (root,) = _solve_later(self, solve, ((n_stations, n_points),))
+                else:
+                    (root,) = solve(_get_numbers(self))
+                phi = np.differentiate_root(get_residual, root)
+            flow = get_flow(phi)
+            if not is_traced and np.any(flow["dot_product"] < 0):
+                raise ValueError(
+                    "Found no solution of the momentum equations at some stations (at least at one "
+                    "operating point). This can happen if the twist is negative, and the propeller "
+                    "moves forwards while it hardly turns."
+                )
 
         ##### Compute the outputs
         W = flow["W"]

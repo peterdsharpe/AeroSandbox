@@ -953,10 +953,10 @@ class Opti:
 
     The formulas and bounds can contain tensors of PyTorch and arrays of JAX. `Opti.solve()` uses their present values, and
     the solution has exact derivatives by them (see `np.differentiate_root()` for their orders). They can also contain the
-    unknowns of an outer problem: the input of `np.gradient_of()`, or variables of another `Opti`. Then the solution is a
-    formula of these, whose values come from a solve again wherever the outer problem evaluates it, each from the solution
-    before, and whose derivatives come from the equations that hold at the solution. So a function that solves an `Opti`
-    can be differentiated, and used within another problem.
+    unknowns of an outer problem: the input of `np.gradient_of()`, and within it, variables of another `Opti`. Then the
+    solution is a formula of these, whose values come from a solve again wherever the outer problem evaluates it, each
+    from the solution before, and whose derivatives come from the equations that hold at the solution. So a function
+    that solves an `Opti` can be differentiated, also within another problem.
 
     Zeros, also those of numbers in arrays such as `np.array([x, 0, 0])`, follow CasADi's rule: zero times or over a variable
     is +0, also where the variable is infinite or NaN or a denominator is zero (NumPy: NaN), and the sign of a zero, as in
@@ -2551,12 +2551,16 @@ class Opti:
 
     def _is_outer(self, node: _unsolved.Node) -> bool:
         """
-        Whether an input of the problem is an unknown of an outer problem: of `np.gradient_of()` or `np.jacobian_of()`, or a
-        variable or parameter of another `Opti` that exists. Its solution is then a function of these, with derivatives by
-        them (see `_outer_inputs()`).
+        Whether an input of the problem is an unknown of an outer problem: of `np.gradient_of()` or `np.jacobian_of()`, or,
+        while one of these runs, a variable or parameter of another `Opti` that exists: then this problem is part of the
+        function that it differentiates. Its solution is then a function of these, with derivatives by them (see
+        `_outer_inputs()`). Otherwise, a variable of another `Opti` is an error, since it is usually a mistake: one
+        problem built with the variables of another.
         """
         if _unsolved.stands_for_value(node):
             return True
+        if not _unsolved._differentiating:
+            return False
         owner = _owners[node]() if node in _owners else self
         return owner is not None and owner is not self
 
@@ -3186,6 +3190,7 @@ class Opti:
         import time
 
         self._is_solved, self._solve_is_traced = False, False
+        failures = _unsolved.n_failures  # Of solves inside, see `_unsolved.call_later()`
         wall_time, cpu_time = time.perf_counter(), time.process_time()
         try:
             values, stats = engine.solve(start, callback)
@@ -3215,6 +3220,11 @@ class Opti:
                 advice = (
                     "A black box of this problem gets its second derivatives from finite differences, which are wrong "
                     "where its function has a kink, such as in a table: try `opti.solve(exact_hessian=False)`. " + advice
+                )
+            if _unsolved.n_failures > failures:  # The reason of the last
+                advice = (
+                    f"A solve inside the model failed at {_unsolved.n_failures - failures} of the points where the solver "
+                    f"evaluated it, which so had no values there (NaN). The last: {_unsolved.failures[-1]!r}. " + advice
                 )
             if on_failure == "raise":
                 error = Opti.SolveError(
@@ -6563,7 +6573,7 @@ class OptiSol:
             k: x for k, x in {**self._values, **tensors}.items() if np.is_symbolic(x)
         }
         # Unknowns of an outer problem, such as of `np.gradient_of()`: they stay symbols, as arrays that JAX traces
-        outer = {p.node: p for p in self.opti._outer_inputs(problem)} if self._run_later else {}
+        outer: dict[Any, Any] = {p.node: p for p in self.opti._outer_inputs(problem)} if self._run_later else {}
         traced |= outer
         like = [*tensors.values(), *traced.values()]
         if not like:
