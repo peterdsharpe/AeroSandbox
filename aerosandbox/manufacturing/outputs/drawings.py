@@ -1099,7 +1099,7 @@ class ThreeView:
 
     The outlines are AeroSandbox's own geometry: the wings' polygon lofts (the airfoils' points, joined straight along
     the span, at zero control deflection) and the fuselages' cross-sections, joined straight. A propeller (`asb.Propeller`) is
-    drawn by its blades (`Propeller.mesh_body()`), other propulsors not at all. Each view keeps its
+    drawn by its blades and its hub (`Propeller.mesh_body()`), other propulsors not at all. Each view keeps its
     dimensions as data (`View.dimensions`; all of them in `dimensions`), in the units written on the sheet.
 
     Dimensioned: the span of each wing, its root and tip chords (true lengths, along the chord lines), its mean
@@ -1164,11 +1164,17 @@ class ThreeView:
         lofts = [_wing_skins(wing) for wing in wings] + [[(_fuselage_skin(f), (True, True))] for f in airplane.fuselages]
         from aerosandbox.geometry.airplane import _has_blades
 
-        blades = []  # A propeller's blades, drawn only: the first one's skin, turned
+        blades = []  # A propeller's blades, drawn only: the first one's skin, turned; and its hub (`Propeller._hub()`)
         for p in airplane.propulsors:
             if _has_blades(p):
-                skin = _wing_skins(p._blade())
+                blade = p._blade(points_per_side=7)  # Enough for a propeller on a sheet: its chords are a few mm there
+                skin = _wing_skins(blade)
                 blades += [(p, [(p._turned(points, angle), ends) for points, ends in skin]) for angle in p._turns()]
+                hub = p._hub(skin[0][0][:, 0])
+                if hub is not None:
+                    theta = onp.linspace(0, 2 * onp.pi, 37)[:-1]
+                    rings = [onp.stack(hub.get_disk_3D_coordinates(theta, end), axis=1) for end in (0, 1)]
+                    blades.append((p, [(onp.stack(rings, axis=1), (True, True))]))
         skins = [skin for body in lofts for skin in body] + [skin for _, body in blades for skin in body]
         if not skins:
             sheet.close()

@@ -143,8 +143,8 @@ It checks that:
 - no two overlap (parts that are glued, by the kinds in `mfg.TOUCHING`, may touch);
 - each part's thickness is its stock's;
 - each rib's split, and the spars there, lie at the aileron's hinge;
-- a control surface with a `travel_deg` (`mfg.ControlSurfaceSplit(..., travel_deg=(-20, 25))`) clears the fixed parts at both ends of its travel: if not, it says where, by how much, and to give more bevel or gap;
-- the airfoils' sides don't cross (where they do, the wing has no inside), and a wing of no thickness, such as a flat-plate tail, has no solid: its CAD is a sheet, which it names (`mfg.export_step()` writes the sheet and warns);
+- a control surface with `deflection_limits_deg` (`asb.ControlSurface(..., deflection_limits_deg=(-20, 25))`) clears the fixed parts at both limits of its travel, and the rest of the airplane (a boom, a fuselage, the other half of a V-tail): if not, it says where, by how much, and to give more bevel or gap, or less travel;
+- the airfoils' sides don't cross (where they do, the wing has no inside), no wing narrows to a neck (a chord no larger than the thickness beside it), and a wing of no thickness, such as a flat-plate tail, has no solid: its CAD is a sheet, which it names (`mfg.export_step()` writes the sheet and warns);
 - the CAD of each wing has the model's cross-sections and volume;
 - a printed part is nowhere thinner than its stock makes well (`Stock(min_wall=...)`: 0.8 mm for the filaments of `mfg.STOCKS`, two lines of a 0.4 mm nozzle);
 - a film bridges no hollow deeper than `tolerance_mm` (0.05 mm by default); each one it bridges is listed at each rib, deepest first.

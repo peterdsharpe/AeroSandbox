@@ -144,6 +144,42 @@ def _loft(sections: list) -> "cq.Solid":
     return cq.Solid(builder.Shape())
 
 
+def _ruled_solid(edges: list[list], lines: list[bool]) -> "cq.Solid":
+    """
+    The ruled loft of `_loft()` for a run of cross-sections whose first or last is a line, of a chord but no thickness
+    (`lines`), where a solid ends in an edge: from the edges of each cross-section (from the trailing edge over the
+    upper side, and one across the trailing edge, which a line has not), ruled faces between corresponding edges, a
+    triangle from a trailing edge to the point of a line's, flat faces at the ends that are not lines, sewn into a solid.
+    """
+    import cadquery as cq
+
+    faces = []
+    for a, b in itertools.pairwise(edges):
+        k = min(len(a), len(b))  # A line has no edge at its trailing edge
+        faces += [cq.Face.makeRuledSurface(e, f) for e, f in zip(a[:k], b[:k])]
+        if len(a) != len(b):
+            edge, point = (a[k], b[0].startPoint()) if len(a) > k else (b[k], a[0].startPoint())
+            faces.append(cq.Face.makeFromWires(cq.Wire.makePolygon([edge.startPoint(), edge.endPoint(), point], close=True)))
+    faces += [cq.Face.makeFromWires(cq.Wire.assembleEdges(edges[j])) for j in (0, -1) if not lines[j]]
+    return _solid_of(faces)
+
+
+def _solid_of(faces: list) -> "cq.Solid":
+    """The solid that faces close, sewn, its faces outward; `_BRepError` where they don't sew into one closed shell (as
+    where an airfoil's sides cross all along it)."""
+    import cadquery as cq
+
+    shell = cq.Shell.makeShell(faces)
+    if shell.ShapeType() != "Shell":
+        raise _BRepError("its faces don't sew into one closed shell, as where the sides of an airfoil cross all along it")
+    solid = cq.Solid.makeSolid(shell)
+    return solid if adaptive_volume(solid, 1e-3) > 0 else cq.Solid(solid.wrapped.Reversed())
+
+
+class _BRepError(RuntimeError):
+    """A B-rep that can't be built from a wing's surface, for `mfg.check()` to name as a finding."""
+
+
 def _distance_to_polyline(samples: onp.ndarray, polyline: onp.ndarray) -> onp.ndarray:
     """The distance of each sample (n, 3) to a polyline (m, 3)."""
     a, b = polyline[:-1], polyline[1:]
@@ -221,13 +257,16 @@ def wing_surface(
             return cq.Edge.makeSpline([cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points])
 
         wires, distances = [], [0.0]
+        edge_lists: list = []  # Of each cross-section, its edges (a line's too), for `_ruled_solid()`
         for j, (xsec, outline, xg, _, zg) in enumerate(zip(wing.xsecs, _divide_outlines(airfoils, split_leading_edge), *wing._compute_frames())):
-            if no_area[j]:  # A point, where the loft ends in a vertex; or a line (see below)
+            parts = [xsec.xyz_le + xsec.chord * part @ onp.stack([xg, zg], axis=0) for part in outline]
+            if no_area[j]:  # A point, where the loft ends in a vertex; or a line, its edges (see below)
                 middle = onp.mean(outlines[:, j], axis=0)
                 point = onp.max(onp.linalg.norm(outlines[:, j] - middle, axis=-1)) <= SHARP
-                wires.append(cq.Vector(*(1000 * middle)) if point else None)
+                line = None if point or not split_leading_edge else [spline(part) for part in parts]  # (Else it doubles back)
+                wires.append(cq.Vector(*(1000 * middle)) if point else line)
+                edge_lists.append(line)
                 continue
-            parts = [xsec.xyz_le + xsec.chord * part @ onp.stack([xg, zg], axis=0) for part in outline]
             edges = [spline(part) for part in parts]
             if skin is not None:  # How far each spline is from the skin's closed outline there [mm]
                 outline_mm = onp.concatenate([skin[:, j], skin[:1, j]])
@@ -240,6 +279,7 @@ def wing_surface(
             if not onp.allclose(parts[0][0], parts[-1][-1], rtol=0, atol=1e-9):
                 edges.append(cq.Edge.makeLine(edges[-1].endPoint(), edges[0].startPoint()))
             wires.append(cq.Wire.assembleEdges(edges))
+            edge_lists.append(edges)
         if skin is not None:
             result.tolerance_mm = max(distances)
     points = 1000 * outlines  # [mm]
@@ -248,10 +288,15 @@ def wing_surface(
         if onp.all(no_area[group]):  # A plate, of no thickness: no solid, but its sheet
             result.flat.append((group[0], group[-1]))
             solids.append(_sheet(points[:, group]))
-        elif surface == "spline" and all(wires[j] is not None for j in group):  # (Else a faceted end at a line)
+        elif surface == "spline" and all(isinstance(wires[j], (cq.Wire, cq.Vector)) for j in group):
             solids.append(_loft([wires[j] for j in group]).clean())
+        elif surface == "spline" and all(isinstance(wires[j], (cq.Wire, list)) for j in group):  # An end at a line
+            solids.append(_ruled_solid([edge_lists[j] for j in group], [isinstance(wires[j], list) for j in group]))
         else:
-            solids.append(_faceted_solid(points[:, group], no_area[group]))
+            try:
+                solids.append(_faceted_solid(points[:, group], no_area[group]))
+            except _BRepError as error:
+                raise _BRepError(f"Wing '{wing.name}', cross-sections {group[0]} to {group[-1]}: {error}") from None
     if not solids:
         raise ValueError(f"Wing '{wing.name}' has no span: it has no surface to build.")
     part = solids[0] if len(solids) == 1 else cq.Compound.makeCompound(solids)
@@ -310,8 +355,7 @@ def _faceted_solid(points: onp.ndarray, no_area: onp.ndarray | None = None) -> "
             continue
         keep = ~same(points[:, j], onp.roll(points[:, j], -1, axis=0))
         faces.append(cq.Face.makeFromWires(cq.Wire.makePolygon([vectors[j][k] for k in onp.flatnonzero(keep)], close=True)))
-    solid = cq.Solid.makeSolid(cq.Shell.makeShell(faces))
-    return solid if adaptive_volume(solid, 1e-3) > 0 else cq.Solid(solid.wrapped.Reversed())
+    return _solid_of(faces)
 
 
 def _report_thickening(wing: "Wing", airfoils: list, result: OuterSurface, measure: bool) -> None:

@@ -107,7 +107,8 @@ def test_propeller_blades(rotation):
     propeller = asb.Propeller.from_diameter_and_pitch(0.25, 0.12, n_blades=3, rotation=rotation, xyz_c=[-0.1, 0, 0])
     points, faces = propeller.mesh_body()
     assert faces.shape[1] == 4
-    blade = points[: len(points) // 3]
+    n = (len(points) - 120) // 3  # The points of each blade, then those of the hub (two rings of 60)
+    blade = points[:n]
     tip = propeller.xsecs[-1]
     assert blade[:, 2].max() == pytest.approx(tip.radius, rel=1e-3) and np.abs(blade[:, 1]).max() < max(x.chord for x in propeller.xsecs)
     # Seen from behind (looking along the thrust, -x), "right" turns clockwise: the top blade moves toward +y
@@ -117,7 +118,14 @@ def test_propeller_blades(rotation):
     assert tail[0] - nose[0] == pytest.approx(tip.chord * np.sind(tip.twist_deg), rel=0.02)  # Downstream, +x
     assert moves * (nose[1] - tail[1]) == pytest.approx(tip.chord * np.cosd(tip.twist_deg), rel=0.02)
     # The other blades are the first turned by 120 and 240 degrees about the axis
-    np.testing.assert_allclose(np.linalg.norm(points[:, 1:], axis=1).reshape(3, -1), np.linalg.norm(blade[:, 1:], axis=1)[None].repeat(3, 0), atol=1e-12)
+    np.testing.assert_allclose(np.linalg.norm(points[: 3 * n, 1:], axis=1).reshape(3, -1), np.linalg.norm(blade[:, 1:], axis=1)[None].repeat(3, 0), atol=1e-12)
+    # The hub (drawn, not designed): a closed cylinder of the radius where the blades begin, as deep as their roots
+    hub, root = points[3 * n :], blade.reshape(-1, len(propeller.xsecs), 3)[:, 0]
+    np.testing.assert_allclose(np.linalg.norm(hub[:, 1:], axis=1), propeller.xsecs[0].radius, rtol=1e-12)
+    assert hub[:, 0].min() == pytest.approx(root[:, 0].min(), abs=1e-12) and hub[:, 0].max() == pytest.approx(root[:, 0].max(), abs=1e-12)
+    r0, propeller.xsecs[0].radius = propeller.xsecs[0].radius, 0  # Blades from the axis: no hub
+    assert propeller._hub() is None and len(propeller.mesh_body()[0]) == 3 * n
+    propeller.xsecs[0].radius = r0
     # draw() and the three-view show the blades; a plain propulsor stays a disk
     airplane = asb.Airplane(propulsors=[propeller, asb.Propulsor(xyz_c=[1, 0, 0], radius=0.1)])
     assert airplane.draw(show=False).n_cells == len(faces) + 29

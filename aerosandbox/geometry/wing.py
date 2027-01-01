@@ -4265,6 +4265,7 @@ class ControlSurface(AeroSandboxObject):
         hinge_point: Scalar = 0.75,
         trailing_edge: bool = True,
         analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
+        deflection_limits_deg: tuple[Scalar, Scalar] | None = None,
     ):
         """
         Define a new control surface.
@@ -4292,6 +4293,13 @@ class ControlSurface(AeroSandboxObject):
             So, a drooped leading edge has a negative deflection. Support is experimental for
             leading-edge control surfaces; be aware that not all modules may treat this
             correctly.
+        deflection_limits_deg : tuple[Scalar, Scalar] | None
+            The least and the greatest deflection that the surface can reach, in degrees, in the sign of
+            `deflection_deg`, such as (-20, 25). For a surface that is not symmetric, each side of the pair on its own:
+            the mirrored side deflects by -`deflection_deg`, and its deflection, too, lies within them. None (the
+            default): not known, and nothing checks them. Nothing raises for a `deflection_deg` outside them;
+            `mfg.check()` turns the surface to both and finds where it hits the parts beside it. They may be unknowns
+            of an `Opti`.
         analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
@@ -4328,6 +4336,10 @@ class ControlSurface(AeroSandboxObject):
         self.hinge_point = hinge_point
         self.trailing_edge = trailing_edge
         self.analysis_specific_options = analysis_specific_options
+        if deflection_limits_deg is not None:
+            self.deflection_limits_deg = _deflection_limits(deflection_limits_deg)
+
+    deflection_limits_deg: tuple[Scalar, Scalar] | None = None  # Also for objects from files without them
 
     def __repr__(self) -> str:
         keys = [
@@ -4338,10 +4350,32 @@ class ControlSurface(AeroSandboxObject):
         ]
         if not self.trailing_edge:
             keys += ["trailing_edge"]
+        if self.deflection_limits_deg is not None:
+            keys += ["deflection_limits_deg"]
 
         info = ", ".join([f"{k}={self.__dict__[k]}" for k in keys])
 
         return f"ControlSurface ({info})"
+
+
+def _deflection_limits(limits) -> tuple[Scalar, Scalar]:
+    """`ControlSurface(deflection_limits_deg=)` as a tuple (least, greatest), checked where they are known numbers."""
+    try:
+        least, greatest = limits
+    except (TypeError, ValueError):
+        raise TypeError(
+            "`deflection_limits_deg` must be the least and the greatest deflection [deg], such as (-20, 25), "
+            f"not {limits!r}."
+        ) from None
+    for x in (least, greatest):
+        if isinstance(x, (str, bytes)) or (np.is_number(x) and not onp.issubdtype(onp.asarray(x).dtype, onp.number)):
+            raise TypeError(f"`deflection_limits_deg` must be two numbers [deg], such as (-20, 25), not {limits!r}.")
+    if np.is_number(least) and np.is_number(greatest) and not onp.all(onp.asarray(least) < onp.asarray(greatest)):
+        raise ValueError(
+            f"`deflection_limits_deg` must be the least deflection, then a greater one [deg], such as (-20, 25), "
+            f"not {limits!r}."
+        )
+    return least, greatest
 
 
 if __name__ == "__main__":

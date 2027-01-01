@@ -21,7 +21,10 @@ The checks, each a `Finding.check`:
   a time) against the other half's parts (mirror images).
 - "interference": no two parts overlap, by their bounding boxes, then the volume and depth of each overlap (by
   manifold3d). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: within 0.001 mm plus what their
-  kinds may reach by `WingStructure`'s stated tolerances, an overlap is a contact.
+  kinds may reach by `WingStructure`'s stated tolerances, an overlap is a contact. A control surface with
+  `deflection_limits_deg` is turned to both: its parts split by `mfg.ControlSurfaceSplit` against the fixed parts of
+  its structure, and its outer surface (aft of its hinge line) against the other parts of the airplane that it clears
+  at rest (fuselages, booms, other wings, the other half of its wing, turned with it).
 - "sizing model": each wing's faceted B-rep (CadQuery) at its cross-sections against `wing.section_at()`, and its
   volume against `wing.volume()`; each part's thickness (and a strip's or rod's section) against its stock's, and the
   length of stock that a strip, rod or tube takes against a length of it as sold (`mfg.nest()` raises for it); and each
@@ -173,6 +176,7 @@ def check(
     >>> mfg.check(airplane).raise_if_any()
     """
     from aerosandbox.manufacturing.outputs.cad import _check, _names
+    from aerosandbox.manufacturing.wing_structure import ControlSurfaceSplit
 
     volumes = list(_check(airplane, "`mfg.check()`"))
     if surface not in ("faceted", "spline"):
@@ -199,9 +203,11 @@ def check(
     tabbed: dict[str, list] = {}  # A rib's name -> the outlines of the jig tabs it has, which come off before covering
     ruled: dict[tuple[str, int], float] = {}  # Covers' departures from ribs' insets (`_ruled_departure()`) [m]
     bridges: list[Finding] = []
+    splits: dict[tuple[int, str], Any] = {}  # The splits of control surfaces, by their wing's id and their name
     for structure in structures:
         wing = _structure_wing(structure, wings, out)
         if wing is not None:
+            splits.update(((id(wing), s.name), s) for s in structure.items if isinstance(s, ControlSurfaceSplit))
             own = list(structure._placed_volumes())
             bridges += _film_bridges(structure, wing, own, _names(own), tolerance_mm)
             tabs = [item.tabs for item in structure.items if getattr(item, "tabs", None) is not None]
@@ -216,6 +222,7 @@ def check(
             ruled.update(_ruled_departure(structure))
     _inside(judged + [(v, n, w, []) for v, n, w in _in_wings(airplane, good, wings)], out)
     if has_manifold:
+        _outer_travel(wings, list(placed.fuselages), splits, out)
         _interference(good, out, {n: o for n, o in tabbed.items() if n not in broken}, ruled)
     _stock_sizes(good, out)
     _walls(good, out)
@@ -307,7 +314,7 @@ def _brep(wing: "Wing", surface: _Surface, out: list, measure: bool) -> Any:
 
     try:
         return _cad.wing_surface(wing, surface, measure=measure)
-    except Standard_Failure as error:
+    except (Standard_Failure, _cad._BRepError) as error:
         out.append(Finding(wing.name or "wing", "valid geometry",
                            f"OpenCASCADE can't build its {surface} B-rep ({type(error).__name__}: {error})", 0.0, "mm"))  # fmt: skip
         return None
@@ -315,13 +322,19 @@ def _brep(wing: "Wing", surface: _Surface, out: list, measure: bool) -> Any:
 
 def _wing_sections(wings: list, out: list) -> None:
     """Each wing's cross-sections whose airfoil's sides cross (the deepest crossing, one finding for a wing), and where a
-    wing has no thickness, so no solid."""
+    wing has no thickness, so no solid. The sides are judged as drawn (`_as_drawn()`), by the rule of `_sides_cross()` for
+    coordinates; where a wing narrows to a neck, by the analyses' rule.
+    """
     from aerosandbox.geometry import _cad
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _crossing_text, _sides_cross
 
     for wing in wings:
         name = wing.name or "wing"
-        crossings = [(cross, j) for j, xsec in enumerate(wing.xsecs) if (cross := _sides_cross(xsec.airfoil)) is not None]
+        drawn: dict[int, Any] = {}  # Each airfoil as the CAD draws it, once
+        for xsec in wing.xsecs:
+            if id(xsec.airfoil) not in drawn:
+                drawn[id(xsec.airfoil)] = _sides_cross(_as_drawn(xsec.airfoil))
+        crossings = [(cross, j) for j, xsec in enumerate(wing.xsecs) if (cross := drawn[id(xsec.airfoil)]) is not None]
         if crossings:  # The deepest, in mm
             cross, j = max(crossings, key=lambda c: c[0].depth * abs(float(wing.xsecs[c[1]].chord)))
             mm = 1e3 * cross.depth * abs(float(wing.xsecs[j].chord))
@@ -335,6 +348,45 @@ def _wing_sections(wings: list, out: list) -> None:
         runs = _cad.flat_runs(wing)
         if runs:
             out.append(Finding(name, "valid geometry", _cad.flat_text(runs), 0.0, "mm"))
+        necks = _necks(wing)
+        if necks:
+            out.append(Finding(name, "valid geometry", f"it narrows to {'; and to '.join(text for _, text in necks)}: a neck, "
+                                                      "not a wing, which can't carry the loads of the parts beside it",
+                               1e3 * min(chord for chord, _ in necks), "mm"))  # fmt: skip
+
+
+def _as_drawn(airfoil):
+    """
+    An airfoil as the CAD draws it: a `KulfanAirfoil` by its coordinates, of float64, so that any crossing of what gets
+    built counts (0.05% of a 5 m root is 2.5 mm), not only one beyond the 0.1% of the chord by which the analyses let
+    its shape cross, as fits of real airfoils do by their error. Sides that lie on each other, as of a sail or a flat
+    plate, don't cross.
+    """
+    from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+
+    if isinstance(airfoil, KulfanAirfoil):
+        return Airfoil(airfoil.name, coordinates=onp.asarray(airfoil.coordinates, dtype=float))
+    return airfoil
+
+
+def _necks(wing: "Wing") -> list[tuple[float, str]]:
+    """Where a wing narrows to a neck, by the analyses' rule (`airfoil_stack._necks()`): the chord [m] of each, and where."""
+    from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _kulfan_shape, _necks as necks_of
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _thickness_of_values
+
+    n = len(wing.xsecs)
+    if n < 2:
+        return []
+    largest: dict[int, float] = {}  # Of each airfoil, its largest thickness / chord, as the analyses take it
+    for xsec in wing.xsecs:
+        if id(xsec.airfoil) not in largest:
+            kulfan = _kulfan_shape(xsec.airfoil)
+            thickness = onp.nan if kulfan is None else _thickness_of_values(*kulfan._shape_arrays(), kulfan.N1, kulfan.N2)[1]
+            largest[id(xsec.airfoil)] = float(onp.max(thickness))
+    chords = onp.array([float(xsec.chord) for xsec in wing.xsecs])
+    ys = onp.array([float(xsec.xyz_le[1]) for xsec in wing.xsecs])
+    thickness = chords * onp.array([largest[id(xsec.airfoil)] for xsec in wing.xsecs])
+    return necks_of(bool(wing.symmetric), [wing._section_has_span(i) for i in range(n - 1)], chords, ys, thickness)
 
 
 ##### Tolerances of "exact"
@@ -1132,58 +1184,77 @@ class _Turned:
         return self._point + c * r + s * onp.cross(a, r) + (1 - c) * (r @ a)[:, None] * a, onp.asarray(faces)
 
 
+def _limits(surface) -> tuple[float, float] | None:
+    """A control surface's `deflection_limits_deg` as numbers, or None where they are not known (or not numbers)."""
+    import aerosandbox.numpy as np
+
+    limits = surface.deflection_limits_deg
+    if limits is None or not all(np.is_number(x) and onp.size(x) == 1 for x in limits):
+        return None
+    return float(onp.ravel(limits[0])[0]), float(onp.ravel(limits[1])[0])
+
+
+def _hinge_lines(wing: "Wing", name: str, side: str) -> list[tuple[onp.ndarray, onp.ndarray, Any, tuple]]:
+    """
+    The hinge line of each panel of a wing that the control surface `name` is on, on a side ("upper" or "lower"),
+    through the hinge points at its cross-sections: (a point, its unit axis, toward the span, about which a positive
+    angle turns the trailing edge down by the right-hand rule, the surface, and the (origin, axes) of the panel's two
+    end sections, as `wing.section_at()`).
+    """
+    spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
+    fractions = onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])
+    airfoil_xc = onp.asarray(wing._outline_coordinates()[0], dtype=float)[:, 0]
+    hinges = []
+    for i in range(len(wing.xsecs) - 1):
+        surface = next((cs for cs in wing.xsecs[i].control_surfaces if cs.name == name), None)
+        if surface is None or spans[i] == 0:
+            continue
+        ends, frames = [], []
+        for f in fractions[i : i + 2]:
+            polygon, frame = wing.section_at(float(f))
+            origin, axes = _pose_axes(frame)
+            uv = onp.asarray(polygon.coordinates, dtype=float)
+            xc = airfoil_xc if len(airfoil_xc) == len(uv) else (uv[:, 0] - uv[:, 0].min()) / onp.ptp(uv[:, 0])
+            u, v = _hinge_point(uv, xc, float(surface.hinge_point), side)
+            ends.append(origin + u * axes[:, 0] + v * axes[:, 2])
+            frames.append((origin, axes))
+        axis = ends[1] - ends[0]
+        axis = axis / onp.linalg.norm(axis) * onp.sign(axis @ frames[0][1][:, 1])  # Toward the span: + turns the trailing edge down
+        hinges.append((ends[0], axis, surface, tuple(frames)))
+    return hinges
+
+
 def _travel(structure, wing: "Wing", out: list) -> None:
     """
-    Each control surface of a structure with a `travel_deg` (`mfg.ControlSurfaceSplit`), turned to the ends of its
-    travel (and for one that is not symmetric, on a symmetric wing, to those of the other half's, mirrored), each of its
-    moving parts about the hinge line of its panel (on the hinge's side, through the hinge points at its
-    cross-sections): the overlaps of its parts with the fixed parts of the structure ("interference"), but films (a
-    film may be the hinge).
+    Each control surface split by a structure (`mfg.ControlSurfaceSplit`) whose `ControlSurface` has
+    `deflection_limits_deg`, turned to both, each of its moving parts about the hinge line of its panel (on the
+    hinge's side, through the hinge points at its cross-sections): the overlaps of its parts with the fixed parts of the
+    structure ("interference"), but films (a film may be the hinge). The limits hold for each side on its own, so the
+    other half, the mirror image, needs no check of its own.
     """
     from aerosandbox.manufacturing.outputs.cad import _names
     from aerosandbox.manufacturing.wing_structure import ControlSurfaceSplit
 
-    splits = [s for s in structure.items if isinstance(s, ControlSurfaceSplit) and s.travel_deg is not None]
+    splits = [s for s in structure.items if isinstance(s, ControlSurfaceSplit)]
     if not splits:
         return
     own = list(structure._placed_volumes())
     volumes = [(v, n) for v, n in zip(own, _names(own))
                if v._axes is None or onp.linalg.det(onp.asarray(v._axes, dtype=float)) > 0]  # fmt: skip
     groups = {group.name: {v.name for v in group.parts} for group in structure._parts_in(structure._wing)}
-    spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
-    fractions = onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])
-    airfoil_xc = onp.asarray(wing._outline_coordinates()[0], dtype=float)[:, 0]
     for split in splits:
         mine = groups.get(split.name, set())
         moving = [(v, n) for v, n in volumes if v.name in mine]
         fixed = [(v, n) for v, n in volumes if v.name not in mine and v.group != "film"]
-        hinges = []  # (point, unit axis toward the span) of each panel that the surface is on
-        for i in range(len(wing.xsecs) - 1):
-            surface = next((cs for cs in wing.xsecs[i].control_surfaces if cs.name == split.name), None)
-            if surface is None or spans[i] == 0:
-                continue
-            ends = []
-            for f in fractions[i : i + 2]:
-                polygon, frame = wing.section_at(float(f))
-                origin, axes = _pose_axes(frame)
-                uv = onp.asarray(polygon.coordinates, dtype=float)
-                xc = airfoil_xc if len(airfoil_xc) == len(uv) else (uv[:, 0] - uv[:, 0].min()) / onp.ptp(uv[:, 0])
-                u, v = _hinge_point(uv, xc, float(surface.hinge_point), split.hinge)
-                ends.append((origin + u * axes[:, 0] + v * axes[:, 2], axes[:, 1]))
-            axis = ends[1][0] - ends[0][0]
-            axis = axis / onp.linalg.norm(axis) * onp.sign(axis @ ends[0][1])  # Toward the span: + turns the trailing edge down
-            hinges.append((ends[0][0], axis, surface))
-        if not hinges or not moving:
+        hinges = _hinge_lines(wing, split.name, split.hinge)
+        limits = _limits(hinges[0][2]) if hinges else None
+        if limits is None or not moving:
             continue
-        least, most = (float(x) for x in split.travel_deg)
-        angles = {least: "", most: ""}  # And whose they are
-        if wing.symmetric and not hinges[0][2].symmetric:  # The other half turns the other way
-            angles = {-most: " (the other half's, mirrored)", -least: " (the other half's, mirrored)", **angles}
-        for angle, whose in sorted(angles.items(), key=lambda a: (abs(a[0]), a[0])):
+        for angle in sorted(limits, key=lambda a: (abs(a), a)):
             turned = []
             for volume, name in moving:  # About the hinge line of the panel nearest its center
                 center = onp.mean(onp.asarray(volume.mesh()[0], dtype=float), axis=0)
-                point, axis, _ = min(hinges, key=lambda h: onp.linalg.norm(onp.cross(center - h[0], h[1])))
+                point, axis, _, _ = min(hinges, key=lambda h: onp.linalg.norm(onp.cross(center - h[0], h[1])))
                 turned.append((_Turned(volume, point, axis, angle), name))
             meshes = [t.mesh()[0] for t, _ in turned]
             low, high = onp.min([m.min(axis=0) for m in meshes], axis=0), onp.max([m.max(axis=0) for m in meshes], axis=0)
@@ -1195,9 +1266,122 @@ def _travel(structure, wing: "Wing", out: list) -> None:
                 pair = finding.part.split(" / ")
                 if len(pair) == 2 and (pair[0] in names) != (pair[1] in names):
                     out.append(Finding(finding.part, "interference",
-                                       f"with '{split.name}' turned to {angle:+.1f} deg, an end of its travel{whose}: {finding.what}. "
-                                       f"Give the split more `bevel_deg` or `gap`, or the surface less travel",
-                                       finding.amount, finding.unit))  # fmt: skip
+                                       f"with '{split.name}' turned to {angle:+.1f} deg, a limit of its travel "
+                                       f"(`deflection_limits_deg`): {finding.what}. Give the split more `bevel_deg` or "
+                                       f"`gap`, or the surface less travel", finding.amount, finding.unit))  # fmt: skip
+
+
+def _rotation(point: onp.ndarray, axis: onp.ndarray, angle_deg: float) -> onp.ndarray:
+    """The 3 x 4 matrix of a turn by an angle [deg] about an axis through a point, by the right-hand rule (Rodrigues)."""
+    c, s = onp.cos(onp.radians(angle_deg)), onp.sin(onp.radians(angle_deg))
+    cross = onp.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    turn = c * onp.eye(3) + s * cross + (1 - c) * onp.outer(axis, axis)
+    return onp.column_stack([turn, point - turn @ point])
+
+
+def _outer_travel(wings: list, fuselages: list, splits: dict, out: list) -> None:
+    """
+    Each control surface with `deflection_limits_deg`, of a wing with a structure or without, by the wing's outer
+    surface: its part aft of the hinge (a plane square to the chord through its hinge line; `gap` aft of it, on the
+    split's hinge side, if a structure splits it, `splits`: by the wing's id and the surface's name, else on the side it
+    turns toward, as AeroSandbox's deflected shape), over the panels it is on, turned to each limit, against the other
+    parts of the airplane that it clears at rest: the fuselages (and booms), the other wings, and the other half of its
+    own wing, whose surface turns with it (the same way if it is symmetric, the other way, within the limits, if not).
+    Not against its own half, which its model joins without a gap at its ends.
+    """
+    import manifold3d
+
+    if not any(_limits(cs) for w in wings for xsec in w.xsecs for cs in xsec.control_surfaces):
+        return
+
+    def solid(points, faces):
+        """A closed mesh [m] as a manifold [mm], its triangles turned outward."""
+        points, faces = 1e3 * onp.asarray(points, dtype=float), onp.asarray(faces)
+        a, b, c = (points[faces[:, k]] for k in range(3))
+        if onp.sum(a * onp.cross(b, c)) < 0:  # Six times its volume: inside out
+            faces = faces[:, ::-1]
+        return manifold3d.Manifold(manifold3d.Mesh(vert_properties=onp.ascontiguousarray(points, dtype=onp.float32),
+                                                   tri_verts=onp.ascontiguousarray(faces, dtype=onp.uint32)))  # fmt: skip
+
+    def depth(a, b) -> tuple[float, float]:
+        volume, area = _volume_and_area(a ^ b)
+        return volume, (2 * volume / area if area > 0 else 0.0)
+
+    mirror = onp.array([[1.0, 0, 0, 0], [0, -1, 0, 0], [0, 0, 1, 0]])
+    bodies = []
+    for f in fuselages:  # Its mesh, closed at its ends
+        points, faces = (onp.asarray(x) for x in f.mesh_body(method="tri", tangential_resolution=36))
+        ring = onp.arange(36)
+        last = len(points) - 36
+        points = onp.concatenate([points, points[:36].mean(axis=0, keepdims=True), points[last:].mean(axis=0, keepdims=True)])
+        ends = [onp.column_stack([onp.full(36, len(points) - 2), (ring + 1) % 36, ring]),
+                onp.column_stack([onp.full(36, len(points) - 1), last + ring, last + (ring + 1) % 36])]  # fmt: skip
+        bodies.append((f.name or "fuselage", solid(points, onp.concatenate([faces, *ends]))))
+    halves = {}
+    for w in wings:
+        half = solid(*w.mesh_body(method="tri", chordwise_resolution=24, mesh_symmetric=False))
+        halves[id(w)] = [half] + ([half.transform(mirror)] if w.symmetric else [])
+    for wing in wings:
+        name = wing.name or "wing"
+        others = bodies + [(f"{w.name or 'wing'}" + (" (mirror)" if k else ""), h)
+                           for w in wings if w is not wing for k, h in enumerate(halves[id(w)])]  # fmt: skip
+        for surface_name in dict.fromkeys(cs.name for xsec in wing.xsecs[:-1] for cs in xsec.control_surfaces):
+            surface = next(cs for xsec in wing.xsecs for cs in xsec.control_surfaces if cs.name == surface_name)
+            limits, symmetric = _limits(surface), surface.symmetric
+            if limits is None:
+                continue
+            least, greatest = limits
+            split = splits.get((id(wing), surface_name))
+            parts = {}  # The surface's part of the wing, by the hinge side, and its fixed rest
+            for side in ("lower", "upper") if split is None else (split.hinge,):
+                hinges = _hinge_lines(wing, surface_name, side)
+                if not hinges:
+                    break
+                moving = []
+                for point, axis, _, ((o0, a0), (o1, a1)) in hinges:
+                    outward = onp.sign((o1 - o0) @ a0[:, 1]) * a0[:, 1]
+                    inward = -onp.sign((o1 - o0) @ a1[:, 1]) * a1[:, 1]
+                    aft = a0[:, 0] - (a0[:, 0] @ axis) * axis
+                    aft = aft / onp.linalg.norm(aft)
+                    gap = 0.0 if split is None else split.gap
+                    piece = halves[id(wing)][0]
+                    for normal, at in ((outward, o0), (inward, o1), (aft, point + gap * aft)):
+                        piece = piece.trim_by_plane(tuple(normal), float(1e3 * normal @ at))
+                    moving.append((piece, 1e3 * point, axis))
+                parts[side] = moving
+            if not parts:
+                continue
+
+            def side(angle: float) -> str:
+                return split.hinge if split is not None else "lower" if angle >= 0 else "upper"
+
+            def turned(angle: float):
+                pieces = parts[side(angle)]
+                return [p.transform(_rotation(at, axis, angle)) for p, at, axis in pieces]
+
+            def state(angle: float) -> list:
+                """The other parts as they are when the surface of this half is at an angle."""
+                if not wing.symmetric:
+                    return others
+                other = angle if symmetric else min(max(-angle, least), greatest)
+                rest = halves[id(wing)][0]
+                for piece, _, _ in parts[side(other)]:
+                    rest = rest - piece
+                own = [rest] + turned(other)
+                return others + [(f"{name} (mirror)", sum(own[1:], own[0]).transform(mirror))]
+
+            clear = {n for n, b in state(0.0) if depth(sum(turned(0.0)[1:], turned(0.0)[0]), b)[1] <= 1e3 * _THIN}
+            for angle in sorted(limits, key=lambda a: (abs(a), a)):
+                pieces = turned(angle)
+                mine = sum(pieces[1:], pieces[0])
+                for other, body in state(angle):
+                    volume, deep = depth(mine, body)
+                    if other in clear and deep > 1e3 * _THIN:
+                        out.append(Finding(f"{name}: {surface_name} / {other}", "interference",
+                                           f"with '{surface_name}' turned to {angle:+.1f} deg, a limit of its travel "
+                                           f"(`deflection_limits_deg`), its outer surface hits '{other}', which it clears "
+                                           f"at rest: they overlap by {volume:.3f} mm^3, {deep:.3f} mm deep (2 x volume / "
+                                           f"surface). Cut the surface clear of it there, or give it less travel", volume, "mm^3"))  # fmt: skip
 
 
 ##### A structure built for a wing the airplane no longer has

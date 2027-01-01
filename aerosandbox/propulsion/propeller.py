@@ -137,18 +137,23 @@ class Propeller(Propulsor):
             _put(image, "rotation", "left" if self.rotation == "right" else "right")
         return copies
 
-    def _blade(self) -> "Wing":
+    def _blade(self, points_per_side: int | None = None) -> "Wing":
         """
         The first blade, a wing in geometry axes, lofted as a wing is (straight between its cross-sections): from the
         hub to the tip along the z-axis of `compute_frame()`, its quarter chord on that radius, its chord at
         `twist_deg` to the disk, its leading edge ahead in the sense of `rotation` and its upper side toward the thrust
-        (`xyz_normal`). The others are this one turned about the axis (`_turns()`).
+        (`xyz_normal`). The others are this one turned about the axis (`_turns()`). With `points_per_side`, its airfoils
+        are repaneled to that many points on each side, for drawings.
         """
         from aerosandbox.geometry.parts import _Pose, _placed_parts
         from aerosandbox.geometry.wing import Wing, WingXSec
 
         sense = 1.0 if self.rotation == "right" else -1.0  # A left-turning propeller's blade is a right one's mirror
         thrust, _, radial = (np.array(v) for v in self.compute_frame())
+        airfoils = {}  # Each once
+        for x in self.xsecs:
+            if id(x.airfoil) not in airfoils:
+                airfoils[id(x.airfoil)] = x.airfoil if points_per_side is None else x.airfoil.repanel(n_points_per_side=points_per_side)
         blade = Wing(
             name=self.name,
             xsecs=[
@@ -156,7 +161,7 @@ class Propeller(Propulsor):
                     xyz_le=[-0.25 * xsec.chord * np.cosd(xsec.twist_deg), sense * xsec.radius, 0.25 * xsec.chord * np.sind(xsec.twist_deg)],
                     chord=xsec.chord,
                     twist_deg=xsec.twist_deg,
-                    airfoil=xsec.airfoil,
+                    airfoil=airfoils[id(xsec.airfoil)],
                 )
                 for xsec in self.xsecs
             ],
@@ -172,12 +177,34 @@ class Propeller(Propulsor):
         along `xyz_normal`, by the right-hand rule."""
         return [360.0 * k / self.n_blades for k in range(self.n_blades)]
 
+    def _hub(self, root: np.ndarray | None = None) -> Propulsor | None:
+        """
+        The hub that the blades are drawn on, drawn, not designed: a cylinder along the axis, of the radius where the
+        blades begin (the first cross-section's), as deep along the axis as the blades' roots are (`root`: the points
+        (n, 3) of the first blade's root section, if known). None if the blades begin at the axis.
+        """
+        import numpy as onp
+
+        radius = float(self.xsecs[0].radius)
+        if radius <= 0:
+            return None
+        thrust = onp.asarray(self.compute_frame()[0], dtype=float)
+        if root is None:
+            root = self._blade()._skin_outlines()[0][:, 0]
+        root = onp.asarray(root, dtype=float)
+        along = (root - onp.asarray(self.xyz_c, dtype=float)) @ thrust
+        start = onp.asarray(self.xyz_c, dtype=float) + float(along.min()) * thrust
+        return Propulsor(name=self.name, xyz_c=start, xyz_normal=thrust, radius=radius, length=float(onp.ptp(along)), color=self.color)
+
     def mesh_body(self, method: Literal["quad", "tri"] = "quad", chordwise_resolution: int = 12) -> tuple[np.ndarray, np.ndarray]:
         """
-        Mesh the surfaces of the blades, each lofted as a wing is (see `Wing.mesh_body()`): from the hub to the tip,
-        their quarter chords on the radii, their chords at `twist_deg` to the disk, their leading edges ahead in the
-        sense of `rotation` and their upper sides toward the thrust. The first blade points along the z-axis of
-        `compute_frame()`, the others follow evenly around the disk.
+        Mesh the surfaces of the blades, each lofted as a wing is (see `Wing.mesh_body()`), and of the hub: from the hub
+        to the tip, their quarter chords on the radii, their chords at `twist_deg` to the disk, their leading edges ahead
+        in the sense of `rotation` and their upper sides toward the thrust. The first blade points along the z-axis of
+        `compute_frame()`, the others follow evenly around the disk. The hub is drawn, not designed: a closed cylinder
+        along the axis, of the radius where the blades begin (the first cross-section's), as deep along the axis as the
+        blades' roots are; none if they begin at the axis. `draw()`, `draw_wireframe()`, `ThreeView` and
+        `generate_cadquery_geometry()` of an airplane show the same.
 
         Experimental: its names, arguments and results may change in any 5.x release.
 
@@ -194,9 +221,18 @@ class Propeller(Propulsor):
             (points, faces) in the standard mesh format (see `aerosandbox.geometry.mesh_utilities`), in geometry axes.
         """
         from aerosandbox.geometry import mesh_utilities
+        from aerosandbox.geometry.airplane import _mesh_propulsor
 
-        points, faces = self._blade().mesh_body(method=method, chordwise_resolution=chordwise_resolution)
-        return mesh_utilities.stack_meshes(*((self._turned(points, angle), faces) for angle in self._turns()))
+        blade = self._blade()
+        points, faces = blade.mesh_body(method=method, chordwise_resolution=chordwise_resolution)
+        meshes = [(self._turned(points, angle), faces) for angle in self._turns()]
+        hub = self._hub(points.reshape(-1, len(self.xsecs), 3)[:, 0])  # (point, xsec, xyz)
+        if hub is not None:
+            hub_points, hub_faces = _mesh_propulsor(hub)
+            if method == "tri":
+                hub_faces = np.concatenate([hub_faces[:, [0, 1, 2]], hub_faces[:, [0, 2, 3]]])
+            meshes.append((hub_points, hub_faces))
+        return mesh_utilities.stack_meshes(*meshes)
 
     def _turned(self, points: np.ndarray, angle_deg: float) -> np.ndarray:
         """Points (..., 3) turned by an angle [deg] about the propeller's axis, by the right-hand rule (Rodrigues)."""

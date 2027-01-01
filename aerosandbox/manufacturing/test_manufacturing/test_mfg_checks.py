@@ -24,9 +24,9 @@ HEXAGON = asb.Airfoil(
 CHORD = 0.2
 
 
-def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.0, chords=(CHORD, CHORD), dihedral_deg=0.0, tabs=None):
-    """A small glider: a symmetric wing with a structure and an aileron, and a stabilizer."""
-    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge)]
+def _glider(hinge=0.75, items=None, airfoil=HEXAGON, sweep_deg=0.0, twist_deg=0.0, chords=(CHORD, CHORD), dihedral_deg=0.0, tabs=None, limits=None):
+    """A small glider: a symmetric wing with a structure and an aileron (with `limits` of its deflection), and a stabilizer."""
+    surfaces = [asb.ControlSurface("Aileron", symmetric=False, hinge_point=hinge, deflection_limits_deg=limits)]
     span = 0.5
     cap = mfg.SparCap(x_over_c=0.4, layers=[mfg.Layer(CARBON, ends_at=1.0), mfg.Layer(CARBON, ends_at=0.6)])
     structure = mfg.WingStructure(name="Wing structure", items=items if items is not None else [
@@ -694,7 +694,7 @@ def test_check_describes_what_has_no_solid(tmp_path):
                               TE_thickness=0)  # fmt: skip
     k = asb.Airfoil("naca0012").to_kulfan_airfoil().kulfan_parameters
     crossed = asb.KulfanAirfoil("crossed", **{**k, "lower_weights": k["lower_weights"] + onp.array([0, 0, 0, 0, .5, .5, .5, 0])})
-    naca = asb.Airfoil("naca0010")
+    naca = asb.Airfoil("naca0010").repanel(n_points_per_side=25)  # Few points: the B-reps are quick
 
     def wing(name, sections, airfoil=naca, symmetric=True, hinge=None):  # (x, y, z, chord)
         surfaces = [] if hinge is None else [asb.ControlSurface("Elevon", hinge_point=hinge)]
@@ -708,9 +708,11 @@ def test_check_describes_what_has_no_solid(tmp_path):
         wing("Step", [(0, 0, -0.1, 0.2), (0, 0.1, -0.1, 0.2), (0, 0.1, -0.1, 0.15), (0, 0.2, -0.1, 0.15)]),
         wing("Tail", [(0.6, 0, 0, 0.1), (0.62, 0.15, 0, 0.0)], plate),
         wing("Canard", [(-0.3, 0, 0, 0.1), (-0.3, 0.1, 0, 0.1)], crossed),
+        wing("Bowtie", [(0, 0, 0.2, 0.1), (0.04, 0.1, 0.2, 0.005), (0, 0.2, 0.2, 0.1)]),  # A neck, by the analyses' rule
     ])  # fmt: skip
     findings = mfg.check(airplane)
-    assert [(f.part, f.check) for f in findings] == [("Tail", "valid geometry"), ("Canard", "valid geometry")]
+    assert [(f.part, f.check) for f in findings] == [("Tail", "valid geometry"), ("Canard", "valid geometry"), ("Bowtie", "valid geometry")]
+    assert "narrows to a chord of 5 mm at its cross-section 1" in findings[2].what and findings[2].amount == pytest.approx(5)
     assert "no thickness from cross-section 0 to 1" in findings[0].what and "sheet" in findings[0].what
     assert "sides of its airfoil 'crossed' cross" in findings[1].what and "Change the airfoil" in findings[1].what
     assert findings[1].amount == pytest.approx(1e3 * 0.1 * -onp.min(crossed.local_thickness(onp.linspace(0, 1, 1001))), rel=0.05)
@@ -721,22 +723,76 @@ def test_check_describes_what_has_no_solid(tmp_path):
         assert delta.isValid() and adaptive_volume(delta) * 2e-9 == pytest.approx(airplane.wings[0].volume(), rel=1e-6)
         with pytest.warns(UserWarning, match="Wing 'Tail': it has no thickness"):
             assembly = mfg.export_step(airplane, tmp_path / "delta.step")
-        assert len(assembly.children) == 9
+        assert len(assembly.children) == 11 and assembly.name == "Delta (airplane)"
+        assert [child.name for child in assembly.children][:2] == ["Delta", "Delta (mirror)"]  # Its own name
+
+
+def test_check_finds_sides_that_cross_as_drawn():
+    """Sides that cross by less than the analyses' tolerance (0.1% of the chord) still cross in what gets built: of a
+    `KulfanAirfoil` given by its weights, and of coordinates. Sides that lie on each other (a sail, a flat plate) don't."""
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _sides_cross
+
+    zero = onp.zeros(8)
+    apart = onp.array([0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.02, -0.03])  # Of the sides' weights: 0.06% near the trailing edge
+    slight = asb.KulfanAirfoil("slight", upper_weights=apart / 2, lower_weights=-apart / 2, leading_edge_weight=0, TE_thickness=0)
+    depth = -onp.min(slight.local_thickness(onp.linspace(0, 1, 2001)))
+    assert 0 < depth < 1e-3 and _sides_cross(slight) is None  # Below the analyses' tolerance
+    sail = asb.KulfanAirfoil("sail", upper_weights=zero + 0.05, lower_weights=zero + 0.05, leading_edge_weight=0, TE_thickness=0)
+    plate = asb.KulfanAirfoil("plate", upper_weights=zero, lower_weights=zero, leading_edge_weight=0, TE_thickness=0)
+
+    def wing(name, airfoil, z):
+        return asb.Wing(name=name, xsecs=[asb.WingXSec(xyz_le=[0, y, z], chord=0.1, airfoil=airfoil) for y in (0, 0.1)])
+
+    airplane = asb.Airplane(name="Sides", parts=[
+        wing("Slight", slight, 0), wing("Coordinates", asb.Airfoil("slight", coordinates=slight.coordinates), 0.1),
+        wing("Sail", sail, 0.2), wing("Plate", plate, 0.3),
+    ])  # fmt: skip
+    found = [f for f in mfg.check(airplane) if "sides of its airfoil" in f.what]
+    assert [f.part for f in found] == ["Slight", "Coordinates"]
+    assert found[0].amount == pytest.approx(1e3 * 0.1 * depth, rel=0.05)
 
 
 def test_check_control_surface_travel():
-    """Turned to the ends of its travel, an aileron hinged below with a bevel of 30 degrees clears its fixed ribs to
-    20 degrees either way, but not to 45 (up: on the other half too, where it turns the other way)."""
+    """Turned to the limits of its deflection, an aileron hinged below with a bevel of 30 degrees clears its fixed ribs
+    to 20 degrees either way, but not 45 degrees up."""
     pytest.importorskip("manifold3d")
 
-    def glider(travel):
+    def glider(limits):
         return _glider(items=[mfg.Ribs(stations=onp.linspace(0, 1, 3), stock=BALSA),
-                              mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30, travel_deg=travel)])  # fmt: skip
+                              mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30)], limits=limits)  # fmt: skip
 
     assert list(mfg.check(glider((-20, 20)))) == []
-    found = _of(mfg.check(glider((-20, 45))), "interference")
-    assert found and all("Aileron rib" in f.part and "turned to -45.0 deg" in f.what and "other half" in f.what
+    found = _of(mfg.check(glider((-45, 20))), "interference")
+    assert found and all("Aileron rib" in f.part and "turned to -45.0 deg" in f.what and "deflection_limits_deg" in f.what
                          and "bevel_deg" in f.what for f in found)  # fmt: skip
+
+
+def test_check_control_surface_travel_by_outer_surfaces():
+    """Without a structure, by the outer surfaces: the ruddervators of a V-tail that meet at its root hit each other
+    when they turn (about hinge lines that lean with the dihedral), and an elevator above a boom hits it turned down
+    far enough; not where they start clear of the root, nor where the travel is less. (Its hinge line is square to
+    the plane of symmetry: a swept one would turn the surfaces' roots into each other, flat too.)"""
+    pytest.importorskip("manifold3d")
+
+    def airplane(limits, root=0.0, dihedral_deg=35.0):
+        surface = asb.ControlSurface("Ruddervator", hinge_point=0.7, deflection_limits_deg=limits)
+        z = onp.tan(onp.radians(dihedral_deg))
+        tail = asb.Wing(name="V-tail", symmetric=True, xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.1, airfoil=asb.Airfoil("naca0010"), control_surfaces=[] if root else [surface]),
+            *([asb.WingXSec(xyz_le=[0, root, root * z], chord=0.1, airfoil=asb.Airfoil("naca0010"), control_surfaces=[surface])] if root else []),
+            asb.WingXSec(xyz_le=[0.014, 0.2, 0.2 * z], chord=0.08, airfoil=asb.Airfoil("naca0010")),
+        ])  # fmt: skip
+        boom = asb.Fuselage(name="Boom", xsecs=[asb.FuselageXSec(xyz_c=[x, 0, -0.02], radius=0.006) for x in (-0.3, 0.12)])
+        return asb.Airplane(name="V", parts=[tail, boom])
+
+    found = _of(mfg.check(airplane((-15, 15))), "interference")
+    assert found and {f.part for f in found} == {"V-tail: Ruddervator / V-tail (mirror)"}
+    assert "turned to" in found[0].what and "clears at rest" in found[0].what and found[0].amount > 0
+    assert _of(mfg.check(airplane((-15, 15), root=0.02)), "interference") == []
+    # Flat, above the boom: only turned far enough down does it reach the boom
+    assert _of(mfg.check(airplane((-10, 10), dihedral_deg=0.0)), "interference") == []
+    found = _of(mfg.check(airplane((-10, 60), dihedral_deg=0.0)), "interference")
+    assert [f.part for f in found] == ["V-tail: Ruddervator / Boom"] and "+60.0 deg" in found[0].what
 
 
 def test_check_printed_wall_too_thin():

@@ -891,22 +891,14 @@ class Airplane(AeroSandboxObject):
 
         airplane = self._with_deflected_shape()
 
-        ##### Wings
-        for wing in airplane.wings:
-            try:
-                if wing.color is not None:
-                    color_to_use = wing.color
-                else:
-                    color_to_use = color
-            except AttributeError:
-                color_to_use = color
-
+        ##### Wings, and the blades of propellers (`plot`: turned about the propeller's axis)
+        def draw_wing(wing: Wing, color_to_use, plot=plot_line) -> None:
             ### LE and TE lines
             for xy in [
                 (0, 0),  # Leading Edge
                 (1, 0),  # Trailing Edge
             ]:
-                plot_line(
+                plot(
                     np.stack(wing.mesh_line(x_nondim=xy[0], z_nondim=xy[1]), axis=0),
                     symmetric=wing.symmetric,
                     linewidth=thick_linewidth,
@@ -918,7 +910,7 @@ class Airplane(AeroSandboxObject):
             afs = [xsec.airfoil for xsec in wing.xsecs]
             thicknesses = np.array([af.local_thickness(x_over_c=x) for af in afs])
 
-            plot_line(
+            plot(
                 np.stack(
                     wing.mesh_line(
                         x_nondim=x, z_nondim=thicknesses / 2, add_camber=True
@@ -929,7 +921,7 @@ class Airplane(AeroSandboxObject):
                 linewidth=thin_linewidth,
                 color=color_to_use,
             )
-            plot_line(
+            plot(
                 np.stack(
                     wing.mesh_line(
                         x_nondim=x, z_nondim=-thicknesses / 2, add_camber=True
@@ -954,7 +946,7 @@ class Airplane(AeroSandboxObject):
                 ]
 
                 for line in [line_upper, line_lower]:
-                    plot_line(
+                    plot(
                         line,
                         symmetric=wing.symmetric,
                         linewidth=(
@@ -964,6 +956,16 @@ class Airplane(AeroSandboxObject):
                         ),
                         color=color_to_use,
                     )
+
+        for wing in airplane.wings:
+            try:
+                if wing.color is not None:
+                    color_to_use = wing.color
+                else:
+                    color_to_use = color
+            except AttributeError:
+                color_to_use = color
+            draw_wing(wing, color_to_use)
 
         ##### Fuselages
         for fuse in airplane.fuselages:
@@ -1018,23 +1020,36 @@ class Airplane(AeroSandboxObject):
             except AttributeError:
                 color_to_use = color
 
+            shape: Propulsor | None = prop  # What is drawn as a disk or a cylinder
+            if _has_blades(prop):  # Its blades, as wings, and its hub
+                blade = prop._blade()
+                lines: dict[float, list] = {}  # All blades' lines of each width, drawn at once
+                for angle in prop._turns():
+                    draw_wing(blade, color_to_use, plot=lambda xyz, angle=angle, p=prop, linewidth=0.4, **_: lines.setdefault(linewidth, []).append(
+                        np.concatenate([p._turned(xyz, angle), np.full((1, 3), np.nan)])))  # fmt: skip
+                for width, group in lines.items():
+                    plot_line(np.concatenate(group), linewidth=width, color=color_to_use)
+                shape = prop._hub(blade._skin_outlines()[0][:, 0])
+            if shape is None:
+                continue
+
             ### Disk
-            if prop.length == 0:
+            if shape.length == 0:
                 plot_line(
-                    np.stack(prop.get_disk_3D_coordinates(), axis=1), color=color_to_use
+                    np.stack(shape.get_disk_3D_coordinates(), axis=1), color=color_to_use
                 )
             ### Cylinder
             else:
                 for l in [0, 1]:
                     theta = np.linspace(0, 2 * np.pi, 60 + 1)
                     plot_line(
-                        np.stack(prop.get_disk_3D_coordinates(theta, l), axis=1),
+                        np.stack(shape.get_disk_3D_coordinates(theta, l), axis=1),
                         color=color_to_use,
                     )
                 for theta in np.linspace(0, 2 * np.pi, 8 + 1)[:-1]:
                     plot_line(
                         np.stack(
-                            prop.get_disk_3D_coordinates(theta, np.array([0, 1])),
+                            shape.get_disk_3D_coordinates(theta, np.array([0, 1])),
                             axis=1,
                         ),
                         linewidth=thin_linewidth,
@@ -1635,7 +1650,8 @@ class Airplane(AeroSandboxObject):
         with a step, e.g., in chord or at the end of a deflected control surface, becomes one
         part with several solids that touch each other; a wing of no thickness, such as a flat plate,
         becomes a sheet of its surface, with a warning; and a pointed tip ends in a vertex.) Each
-        propeller (`asb.Propeller`) becomes its blades, lofted as wings are, and each other propulsor a
+        propeller (`asb.Propeller`) becomes its blades, lofted as wings are, and its hub (drawn, not designed; see
+        `Propeller.mesh_body()`), and each other propulsor a
         solid cylinder, or a circular face if its length is 0. All dimensions are in millimeters, the
         default unit of STEP files.
 
@@ -1705,10 +1721,15 @@ class Airplane(AeroSandboxObject):
             )
 
         for prop in airplane.propulsors:
-            if _has_blades(prop):  # Its blades, lofted as wings are, together one part
-                (blade,) = wing_surface(prop._blade(), "spline", minimum_airfoil_TE_thickness, split_leading_edge, measure=False).solids
+            if _has_blades(prop):  # Its blades, lofted as wings are, and its hub (drawn, not designed), together one part
+                blade_wing = prop._blade()
+                (blade,) = wing_surface(blade_wing, "spline", minimum_airfoil_TE_thickness, split_leading_edge, measure=False).solids
                 axis = [cq.Vector(*(1000 * float(x) for x in prop.xyz_c + k * prop.compute_frame()[0])) for k in (0, 1)]
                 blades = [blade.rotate(*axis, angle) for angle in prop._turns()]
+                hub = prop._hub(blade_wing._skin_outlines()[0][:, 0])
+                if hub is not None:  # (Its blades meet it along a line, the middle of their roots: a part of solids)
+                    blades.append(cq.Solid.makeCylinder(1000 * hub.radius, 1000 * hub.length, pnt=cq.Vector(*(1000 * float(x) for x in hub.xyz_c)),
+                                                        dir=cq.Vector(*(float(x) for x in hub.compute_frame()[0]))))
                 add_to_assembly(cq.Compound.makeCompound(blades), "propeller" if prop.name == "Untitled" else prop.name)
                 continue
             center = cq.Vector(*(1000 * float(x) for x in prop.xyz_c))
@@ -1809,7 +1830,7 @@ class Airplane(AeroSandboxObject):
               Sections without an airfoil become flat plates ("naca0000"), as in AVL.
 
             * Control surfaces have the names of AVL's control variables, and no deflection (except in files that
-              AeroSandbox wrote). Set it with `airplane.with_control_deflections(deflections_deg={"elevator": -3})`.
+              AeroSandbox wrote, which give its deflection and its `deflection_limits_deg` in a comment). Set it with `airplane.with_control_deflections(deflections_deg={"elevator": -3})`.
 
             * What only AVL uses, such as the numbers of vortices, `CLAF`, and `CDCL`, goes into
               the `analysis_specific_options` for `asb.AVL`.
@@ -1910,7 +1931,7 @@ class Airplane(AeroSandboxObject):
 
         Control surfaces become AVL's control variables, in degrees. All with the same name are one control, such as a flap
         that spans several sections. AVL files can't contain deflections, so set them in AVL: in the menu OPER, `d1 d1 10`
-        deflects the first control by 10 degrees. (`from_AVL()` reads those of AeroSandbox from a comment.)
+        deflects the first control by 10 degrees. (`from_AVL()` reads those of AeroSandbox from a comment, with `deflection_limits_deg`.)
 
         Parameters
         ----------

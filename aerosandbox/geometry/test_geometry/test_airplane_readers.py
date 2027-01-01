@@ -547,7 +547,7 @@ def test_AVL_export_of_controls(tmp_path):
     long_names = ["left outboard aileron", "left outboard airbrake"]
     surfaces = [
         *([flap()], [flap(deflection_deg=10)], [flap(0.8)], [], [flap()]),
-        *([asb.ControlSurface(name, symmetric=False)] for name in long_names),
+        *([asb.ControlSurface(name, symmetric=False, deflection_limits_deg=(-25, 15))] for name in long_names),
         [],
     ]
     wing = asb.Wing(

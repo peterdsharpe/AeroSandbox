@@ -715,6 +715,7 @@ def _build_AVL_surface(
 
             gains = np.array([gain, gain_outer]) * direction
             deflection = 0.0
+            limits = None
             surface_name = name
             if re.fullmatch(
                 r"deflections_\d+_\d+|deflect_\d+_\d+_\d+|all_deflections", name
@@ -723,11 +724,12 @@ def _build_AVL_surface(
                 deflection = np.mean(gains)
                 surface_name = inner["control_comments"][name] or name
             elif match := re.fullmatch(
-                r"deflection=(\S+) (.*)", inner["control_comments"][name]
+                r"deflection=(\S+)(?: limits=(\S+),(\S+))? (.*)", inner["control_comments"][name]
             ):
-                # A file that `Airplane.export_AVL()` wrote
+                # A file that `Airplane.export_AVL()` wrote, with the deflection limits if they are known
                 deflection = float(match[1])
-                surface_name = match[2]
+                limits = None if match[2] is None else (float(match[2]), float(match[3]))
+                surface_name = match[4]
             elif gains[0] == gains[1] != 1:
                 notes.add(
                     line,
@@ -760,6 +762,7 @@ def _build_AVL_surface(
                     deflection_deg=deflection,
                     hinge_point=(abs(x_inner) + abs(x_outer)) / 2,
                     trailing_edge=x_inner + x_outer >= 0,
+                    deflection_limits_deg=limits,
                 )
             )
 

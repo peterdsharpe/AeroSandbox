@@ -368,7 +368,7 @@ class ControlSurfaceSplit(AeroSandboxObject):
     faces, so they are shorter by its thickness. A rib outside the split that reaches into its span (one less than half
     its thickness past the split's end) is not cut: it would jam the surface, and `mfg.check()` finds it overlapping
     the spars' ends; move it. A spar longer or wider than its stock's sheets comes in pieces along the span, as a shear web does ("...
-    piece 1"). Their kind is "hinge_spar".
+    piece 1"). Their kind is "hinge_spar". `mfg.check()` turns the moving parts to the ends of their travel, the `ControlSurface`'s `deflection_limits_deg`.
 
     Experimental: its names, arguments and results may change in any 5.x release.
 
@@ -384,20 +384,13 @@ class ControlSurfaceSplit(AeroSandboxObject):
     hinge : str
         "upper" or "lower": the surface that the hinge lies on.
     spar : Stock | None
-        A sheet for the spars at the hinge, on both sides of the gap; None (the default): none, the ribs' ends open.
-    travel_deg : tuple[float, float] | None
-        The least and the most deflection that the surface must reach [degrees], as `ControlSurface.deflection_deg`
-        (positive: trailing edge down), such as (-20, 25): `mfg.check()` turns its moving parts to both ends (and on a
-        symmetric wing, a surface that is not symmetric to the other half's too) and finds where they hit the fixed
-        ones. None (the default): not checked.
-    """
+        A sheet for the spars at the hinge, on both sides of the gap; None (the default): none, the ribs' ends open.    """
 
     spar = None  # Also for a `ControlSurfaceSplit` saved before it could be given
-    travel_deg = None
 
     def __init__(
         self, name: str, *, gap: float = 1e-3, bevel_deg: float = 0.0, hinge: Literal["upper", "lower"] = "lower",
-        spar: "Stock | None" = None, travel_deg: tuple[float, float] | None = None,
+        spar: "Stock | None" = None,
     ):
         if hinge not in ("upper", "lower"):
             raise ValueError(f'`hinge` must be "upper" or "lower", not {hinge!r}.')
@@ -407,8 +400,6 @@ class ControlSurfaceSplit(AeroSandboxObject):
         self.hinge = hinge
         if spar is not None:
             self.spar = spar
-        if travel_deg is not None:
-            self.travel_deg = (float(travel_deg[0]), float(travel_deg[1]))
 
 
 ##### Plane geometry
