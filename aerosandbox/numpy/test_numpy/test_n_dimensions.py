@@ -315,7 +315,7 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     # per unit of distance flown, zero over the airspeed, are known zeros.
     speed, x_ref = opti.variable(init_guess=20.0), opti.variable(init_guess=0.5)
     aero = asb.AeroBuildup(
-        asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=speed, alpha_deg=alpha), xyz_ref=[x_ref, 0, 0]
+        asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=speed, alpha_deg=alpha), xyz_ref=np.array([x_ref, 0, 0])
     )._fuselage_aerodynamics(fuselage)
     assert to_casadi(aero.F_g[1]).is_zero() and not cas.depends_on(to_casadi(aero.F_g), cas.symvar(to_casadi(x_ref))[0])
 
