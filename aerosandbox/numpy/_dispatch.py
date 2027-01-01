@@ -340,13 +340,15 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     return decision
 
 
-def check_at_solution(problem: Callable[..., str | None], *args) -> None:
+def check_at_solution(problem: Callable[..., str | None], *args, along: Any = None) -> None:
     """
     Check a result where it has values: `problem(*values)`, with the values of the arrays `args`, says what is wrong with it
     (a warning's text), or None. With numbers, tensors and arrays of JAX that have values, it warns at once. For unknowns of
     an `Opti`, the `Opti` keeps it with its held choices (`hold()`), and checks it at each solution that converged, once
-    for a sweep or multistart, and in `validity_report()`. Where JAX or PyTorch trace the arrays, and for tensors on a GPU,
-    it does nothing. Nothing of it enters what a solver or a trace computes.
+    for a sweep or multistart (one warning for each check, with the runs where it found something), and in
+    `validity_report()`. So does the `Opti` of `along`, the other inputs of the result, if `args` are numbers and `along`
+    holds its unknowns: then the check warned at once, and `validity_report()` lists what it found. Where JAX or PyTorch
+    trace the arrays, and for tensors on a GPU, it does nothing. Nothing of it enters what a solver or a trace computes.
     """
     library = library_of(args)
     if library == "unsolved":
@@ -363,6 +365,8 @@ def check_at_solution(problem: Callable[..., str | None], *args) -> None:
         from aerosandbox._callers import _user_stacklevel
 
         warnings.warn(message, stacklevel=_user_stacklevel())
+        if library is None and library_of(along) == "unsolved":  # Of a problem: its `validity_report()` lists it
+            _module("unsolved").check(problem, args, along)
 
 
 _FORMULA = object()  # A choice that `hold()` made without values, as a formula
