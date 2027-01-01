@@ -303,7 +303,7 @@ def test_records(tmp_path):
 
     table = asb.load_records(str(tmp_path / "climb_*.npz"))
     assert table.columns.names == ["group", "name"]
-    assert list(dict.fromkeys(table.columns.get_level_values(0))) == ["run", "inputs", "stats", "outputs", "variables"]
+    assert list(dict.fromkeys(table.columns.get_level_values(0))) == ["run", "inputs", "stats", "outputs", "variables", "binding", "sensitivity_per_step"]
     assert table["run", "path"].tolist() == [str(path) for path in paths]
     assert table["run", "aerosandbox"].tolist() == [asb.__version__] * 2
     for time in table["run", "time"]:
@@ -384,7 +384,7 @@ def test_records_of_failures_and_of_other_outputs(tmp_path):
     opti.initial().save(tmp_path / "b.npz", outputs={"chord": chord})  # No solve, no solver's stats
     table = asb.load_records([tmp_path / "a.npz", tmp_path / "b.npz"])
     groups = list(table.columns.get_level_values(0))  # Together, also where records have other names
-    assert groups == sorted(groups, key=["run", "stats", "outputs", "variables"].index)
+    assert groups == sorted(groups, key=["run", "stats", "outputs", "variables", "binding", "sensitivity_per_step"].index)
     assert not table["stats", "success"][0] and table["stats"].loc[1, ["success", "status", "iterations"]].isna().all()
     assert table["stats", "iterations"].tolist()[0] == 1
     assert table["stats", "status"][0] == "iteration_limit" and table["stats", "return_status"][0] == "Maximum_Iterations_Exceeded"
@@ -435,3 +435,61 @@ def test_a_record_names_the_commit(tmp_path, monkeypatch):
     assert table["run", "commit"][:2].tolist() == [commit, commit]
     assert table["run", "uncommitted_changes"][:2].tolist() == [False, True]
     assert table["run"].loc[2, ["commit", "uncommitted_changes"]].isna().all()
+
+
+def test_records_keep_their_reports(tmp_path):
+    """
+    A record has each limit's sensitivity and whether it binds, and the objective's terms; with `reports=True`, the reports,
+    which `load_records()` gives back as they printed, without the model. Two runs show which limits changed.
+    """
+    sols = []
+    for width_max in (1.5, 3.0):
+        opti = asb.Opti()
+        w = opti.variable(init_guess=1, lower=0.1, name="width")
+        h = opti.variable(init_guess=1, lower=0.1)
+        opti.minimize({"width": w, "height": h})
+        opti.subject_to(w * h >= 4, name="area", source="physics")
+        opti.subject_to(w <= width_max, name="widest sheet", scale=0.1, why="sold up to it", source="stock")
+        sols.append((opti.solve(verbose=False), w))
+        sols[-1][0].save(tmp_path / f"{width_max}.npz", reports=width_max == 1.5)
+
+    with onp.load(tmp_path / "1.5.npz") as file:
+        record = json.loads(str(file["record"]))
+    sheet = next(limit for limit in record["limits"] if limit["name"] == "widest sheet")
+    assert (sheet["source"], sheet["why"], sheet["kind"], sheet["binding"]) == ("stock", "sold up to it", "constraint", True)
+    assert sheet["sensitivity_per_step"] == pytest.approx((4 / 1.5**2 - 1) * 0.1, rel=1e-6) and sheet["step"] == pytest.approx(0.1)
+    assert record["terms"] == pytest.approx({"width": 1.5, "height": 8 / 3})
+
+    table = asb.load_records(str(tmp_path / "*.npz"))
+    assert list(dict.fromkeys(table.columns.get_level_values(0)))[-4:] == ["objective", "binding", "sensitivity_per_step", "reports"]
+    binding = table["binding"]
+    assert list(binding.loc[:, binding.nunique() > 1].columns) == ["widest sheet"]  # The area binds in both
+    assert binding["widest sheet"].tolist() == [True, False]
+    assert table["sensitivity_per_step", "widest sheet"].tolist() == pytest.approx([sheet["sensitivity_per_step"], 0], abs=1e-6)
+    assert table.loc[1, ("objective", "width")] == pytest.approx(2)
+
+    reports, (live, w) = table.loc[0, "reports"], sols[0]
+    assert str(reports["requirements"]) == str(live.requirements())
+    assert str(reports["sensitivity"]) == str(live.sensitivity_report())
+    assert str(reports["validity"]) == str(live.validity_report())
+    assert str(reports["explain"]["width"]) == str(live.explain(w))
+    assert reports["sensitivity"]["constraints"][0]["constraint"] == "widest sheet"
+    assert {row["name"]: row["why"] for row in reports["requirements"]}["widest sheet"] == "sold up to it"
+    assert table["reports"].loc[1].isna().all()  # Saved without them
+
+
+def test_records_key_each_unnamed_limit_by_its_code_and_location(tmp_path):
+    """Two limits of the same code on two lines, of which one binds, are two columns, as variables are; a named one is its name."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.zeros(3))
+    opti.minimize(-x[2] + onp.sum(x[:2] ** 2))
+    lim = 0.2
+    opti.subject_to(x[2] <= lim)
+    lim = 0.5
+    opti.subject_to(x[2] <= lim)
+    opti.subject_to(x[0] >= 1, name="floor")
+    opti.solve(verbose=False).save(tmp_path / "a.npz")
+    binding = asb.load_records(tmp_path / "a.npz")["binding"]
+    same_code = sorted((c for c in binding.columns if c.startswith("x[2] <= lim (test_opti_save_load.py:")), key=lambda c: int(c.rsplit(":", 1)[1].rstrip(")")))
+    assert [binding.loc[0, c] for c in same_code] == [True, False]
+    assert binding.loc[0, "floor"]

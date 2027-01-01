@@ -26,11 +26,13 @@ from aerosandbox.numpy._dispatch import is_symbolic as lacks_values
 from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 
 
-if torch.__version__ < "2.15":  # (PyTorch compares its version by its numbers)
+# (PyTorch compares its version by its numbers. Builds of 2.16 before its release, such as NVIDIA's 2.16.0a0, count.)
+if torch.__version__ < "2.16.0.dev0":
     raise ImportError(
-        f"AeroSandbox needs PyTorch 2.15 or newer, but this is {torch.__version__}, where derivatives through the solution of "
-        "linear equations can be wrong without an error, such as the gradient of a stability derivative "
-        "(https://github.com/pytorch/pytorch/issues/192540). Run `pip install --upgrade torch`."
+        f"AeroSandbox needs PyTorch 2.16 or newer, but this is {torch.__version__}. Before 2.15, derivatives through the "
+        "solution of linear equations can be wrong without an error, such as the gradient of a stability derivative "
+        "(https://github.com/pytorch/pytorch/issues/192540), and `torch.compile()` of 2.15 stops at operators such as "
+        "`x ** 2`. Run `pip install --upgrade torch`."
     )
 
 
@@ -559,7 +561,7 @@ def adopt(x) -> Array:
     if isinstance(x, Array):
         return x
     # `maybe_current_level()`, `maybe_get_level()` and `temporarily_pop_interpreter_stack()` are private functions of PyTorch.
-    # They are in PyTorch 2.15 and 2.16.
+    # They are in PyTorch 2.16.
     level = torch._C._functorch.maybe_current_level()
     if level is None or torch._C._functorch.maybe_get_level(x) >= level:
         return x.as_subclass(Array)
