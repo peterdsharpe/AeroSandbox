@@ -21,6 +21,7 @@ from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
 from aerosandbox.numpy.calculus import _find_root_near
+from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 
 
@@ -373,9 +374,8 @@ class BladeElementMomentum(ImplicitAnalysis):
         interpolate, difference = self._station_matrices()
         n_stations = len(interpolate)
 
-        radii = np.reshape(np.array([xsec.radius for xsec in xsecs]), (-1, 1))
-        chords = np.reshape(np.array([xsec.chord for xsec in xsecs]), (-1, 1))
-        twists = np.reshape(np.array([xsec.twist_deg for xsec in xsecs]), (-1, 1))
+        # (A number each: a propeller is one thing, see `stack_attribute()`)
+        radii, chords, twists = (np.reshape(stack_attribute(xsecs, k), (-1, 1)) for k in ("radius", "chord", "twist_deg"))
 
         r = interpolate @ radii
         dr = difference @ radii

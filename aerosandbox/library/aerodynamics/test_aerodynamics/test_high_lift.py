@@ -1131,8 +1131,10 @@ def test_errors(get_airfoil):
         high_lift_airfoil(
             get_airfoil("naca2412"), "slotted", deflection_deg=30, chord_fraction=25
         )
-    with pytest.raises(ValueError, match="single operating point"):
-        high_lift_wing(make_wing(), asb.OperatingPoint(velocity=onp.array([20, 30])))
+    # A batch of operating points: each result in its shape, equal to single calls
+    batch = high_lift_wing(make_wing(), asb.OperatingPoint(velocity=onp.array([[20.0], [30.0]])))
+    assert onp.shape(batch["CL_max"]) == (2, 1)
+    assert batch["CL_max"][1, 0] == pytest.approx(high_lift_wing(make_wing(), asb.OperatingPoint(velocity=30.0))["CL_max"])
 
     # A wing from tip to tip, one towards negative y, a vertical tail
     for symmetric, tips in [

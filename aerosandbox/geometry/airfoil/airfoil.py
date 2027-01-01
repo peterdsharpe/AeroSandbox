@@ -51,9 +51,9 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
         np.adopt(np.array(x) if isinstance(x, (list, tuple)) else x) for x in inputs
     ]
     for x in vectors:
-        if isinstance(x, np.ndarray) and (
-            np.size(x) == 0 or max(x.shape, default=1) < np.size(x)
-        ):
+        if np.ndim(x) > 0 and np.size(x) == 0:
+            raise ValueError(f"An empty batch, of shape {x.shape}: NeuralFoil needs at least one operating point.")
+        if isinstance(x, np.ndarray) and max(x.shape, default=1) < np.size(x):
             raise ValueError(
                 f"This can only be a scalar, or a vector with one value for each operating point, but it is an array of "
                 f"shape {x.shape}. (In `AeroBuildup`, this holds for arrays in the airplane, such as deflections.)"
@@ -117,6 +117,16 @@ def _coordinates_of_name(name: str) -> np.ndarray | None:
             return get_UIUC_coordinates(name=name)
         except FileNotFoundError:
             return None
+
+
+def _one_shape(note: str = "", **values) -> None:
+    """Raise an error for an argument that is an array, of a method that makes one airfoil: it would be a batch of them."""
+    for name, value in values.items():
+        if np.ndim(value) != 0:
+            raise ValueError(
+                f"An airfoil is one shape: `{name}` must be a number, not an array of shape {np.shape(value)}. For several, "
+                f"make one airfoil for each, or run a function of one airfoil with `torch.vmap()` or `jax.vmap()`.{note}"
+            )
 
 
 def _blend_name(a: str, b: str, fraction) -> str:
@@ -1714,6 +1724,11 @@ class Airfoil(Polygon):
         Airfoil
             An Airfoil object with the new control deflection.
         """
+        _one_shape(
+            " (For a wing, `AeroBuildup` takes arrays of the deflections of its control surfaces.)",
+            deflection_deg=deflection_deg,
+            hinge_point_x=hinge_point_x,
+        )
         if modify_coordinates:
             # Find the hinge point
             hinge_point_y = np.where(
@@ -1947,6 +1962,7 @@ class Airfoil(Polygon):
         Airfoil
             A copy of the Airfoil with appropriate scaling applied.
         """
+        _one_shape(scale_x=scale_x, scale_y=scale_y)
         coordinates = np.stack([self.x(), self.y()], axis=1)
 
         if not (np.is_number(scale_x) and scale_x >= 0):
@@ -1991,6 +2007,7 @@ class Airfoil(Polygon):
         Airfoil
             The translated Airfoil.
         """
+        _one_shape(translate_x=translate_x, translate_y=translate_y)
         x = self.x() + translate_x
         y = self.y() + translate_y
 
@@ -2018,6 +2035,7 @@ class Airfoil(Polygon):
         Airfoil
             The rotated Airfoil.
         """
+        _one_shape(angle=angle, x_center=x_center, y_center=y_center)
 
         coordinates = np.copy(self._known_coordinates())
 
@@ -2069,6 +2087,7 @@ class Airfoil(Polygon):
         Airfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
+        _one_shape(blend_fraction=blend_fraction)
         if (
             np.library_of(blend_fraction) == "unsolved"
         ):  # Coordinates can't be variables
