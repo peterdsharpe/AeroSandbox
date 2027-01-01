@@ -7,6 +7,7 @@ import aerosandbox.numpy as np
 from aerosandbox.common import AeroSandboxObject, _Default
 from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.wing import _airfoil_key, _cached
+from aerosandbox.numpy._dispatch import _precision
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.structures.buckling import (
     thin_walled_tube_crippling_buckling_critical_load,
@@ -455,8 +456,8 @@ class TubeSection(_Section):
         moment = np.sqrt(
             np.adopt(bending_moment) ** 2
             + np.adopt(chordwise_bending_moment) ** 2
-            + 1e-12
-        )
+            + (_precision(bending_moment, p["EI"]) * p["EI"] / outer_radius) ** 2
+        )  # Finite derivatives at zero moment: the floor bends the tube by a strain of eps, at any size
         # Torsion and the vertical shear add at one side of the tube, and subtract at the other
         return {
             "axial": [moment * outer_radius / moment_of_inertia],

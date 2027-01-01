@@ -61,6 +61,11 @@ def test_tube():
     assert indices["axial_strength"] == pytest.approx(300 * 0.055 / I / 460e6)
     assert indices["shear_strength"] == pytest.approx(stresses["shear"] / 270e6)
 
+    # The spar of an insect, 0.2 mm across: its stress was 1,000 times as large, from a fixed floor of 1e-6 N m
+    section = TubeSection(diameter=2e-4, wall_thickness=2e-5, material=aluminum)
+    I = np.pi / 64 * (2.2e-4**4 - 1.8e-4**4)
+    assert section.get_stresses(bending_moment=1e-9)["axial"] == pytest.approx(1e-9 * 1.1e-4 / I)
+
 
 def test_box_and_I_beam():
     """
