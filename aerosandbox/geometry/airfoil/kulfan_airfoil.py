@@ -517,14 +517,14 @@ def _sides_cross(airfoil: Airfoil) -> _Crossing | None:
 @functools.lru_cache(maxsize=256)
 def _crossing_of_coordinates(coordinates: bytes) -> _Crossing | None:
     """`_sides_cross()` of coordinates, an Nx2 array of float64 given as bytes, since those can be compared."""
-    coordinates = onp.frombuffer(coordinates).reshape(-1, 2)
-    normalization = _add_leading_edge(Airfoil(coordinates=coordinates)).normalize(return_dict=True)
+    array = onp.frombuffer(coordinates).reshape(-1, 2)
+    normalization = _add_leading_edge(Airfoil(coordinates=array)).normalize(return_dict=True)
     normalized = normalization["airfoil"]
     x = onp.unique(normalized.coordinates[:, 0])
     x = x[(x > 0) & (x < 1)]
     if len(x) == 0:
         return None
-    values = onp.abs(coordinates[onp.isfinite(coordinates)])
+    values = onp.abs(array[onp.isfinite(array)])
     rounding = float(onp.finfo(float).eps * onp.max(values, initial=1.0))
     for places in range(13):  # The last decimal place of all of them
         scaled = values * 10.0**places

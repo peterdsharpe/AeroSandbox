@@ -258,9 +258,10 @@ def test_where_the_sides_cross():
     good = asb.KulfanAirfoil("ag24")
     lower = good.lower_weights + np.array([0, 0, 0, 0.05, 0.3, 0.35, 0.3, 0.1])
     crossed = asb.KulfanAirfoil("crossed", upper_weights=good.upper_weights, lower_weights=lower)
-    depth, at, start, end = _sides_cross(crossed)
-    assert (depth, at, start, end) == pytest.approx((0.0259, 0.71, 0.53, 1.0), abs=0.005)
-    assert _sides_cross(crossed.to_airfoil()).depth == pytest.approx(depth, rel=0.01)  # Its coordinates
+    crossing, of_coordinates = _sides_cross(crossed), _sides_cross(crossed.to_airfoil())
+    assert crossing is not None and of_coordinates is not None
+    assert tuple(crossing) == pytest.approx((0.0259, 0.71, 0.53, 1.0), abs=0.005)
+    assert of_coordinates.depth == pytest.approx(crossing.depth, rel=0.01)
     for sound in (good, asb.KulfanAirfoil("m9"), asb.Airfoil("m9"), asb.Airfoil("no such airfoil")):
         assert _sides_cross(sound) is None
 
