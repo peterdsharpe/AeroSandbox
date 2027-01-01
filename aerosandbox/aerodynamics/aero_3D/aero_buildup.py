@@ -2068,7 +2068,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # The opposite loads take the lifting line's response K (`AirplaneWake.response_opposite`) to the opposite part of
             # the strips' circulation per unit of their speed, a load, by the same rule as the equal loads, with K / F_0
             # in place of Lambda
+            # (Zero in symmetric flow, where the strips of one side take the loads of the other: then a known zero, so that
+            # what follows from it leaves the graph)
             opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
+            opposite = opposite * ~is_symmetric_case
             unspread_opposite = opposite - influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0
             unspread_opposite = spread_weight_opposite * (
                 unspread_opposite
@@ -2281,7 +2284,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             mirrored = on_other_side(circulation)
             return (circulation + mirrored) / (2 * AR_3D_factor) + (
                 circulation - mirrored
-            ) / (2 * AR_3D_factor_opposite)
+            ) / (2 * AR_3D_factor_opposite) * ~is_symmetric_case  # (Zero in symmetric flow, as in `downwashes()`)
 
         cross_wash_g = None
         if len(wings) > 1 and np.any(analyze_in_first_pass):
