@@ -228,7 +228,8 @@ def is_symbolic(x) -> bool:
     """
     Return whether `x` is, or contains, an array without values yet, so that Python can't branch on it.
 
-    This is so for the unknowns of an `Opti`, and while JAX (`jit`, `grad`, `vmap`) or PyTorch (`vmap`) trace a function.
+    This is so for the unknowns of an `Opti`, while JAX (`jit`, `grad`, `vmap`) or PyTorch (`vmap`) trace a function, and for
+    tensors on a GPU while a CUDA graph is captured (`torch.cuda.graph()`).
     To leave something out because of its value, such as zero, ask for `is_number()` instead.
     """
     library = library_of(x)
@@ -284,28 +285,39 @@ def known_value(x):
     if library is None or not is_symbolic(x):
         return get_value(x)
     cases = _get_cases(x)
-    return None if cases is None or _differ(cases) else cases[0]
+    return None if cases is None or differ(cases) else cases[0]
+
+
+def read_batch(x) -> _numpy.ndarray | None:
+    """
+    Return the values of `x` in all cases of a batch of `torch.vmap()` or `jax.vmap()`, along the first axis, also at the
+    reference of `hold_at()`. None outside of a batch, and where no values are known.
+    """
+    library = library_of(x)
+    if library not in ("torch", "jax") or not is_symbolic(x):
+        return None
+    return _module(library).read_cases(x)
 
 
 def varies_in_batch(x) -> bool:
     """Return whether the cases of a batch of `torch.vmap()` or `jax.vmap()` have different values of `x`."""
-    if library_of(x) not in ("torch", "jax") or not is_symbolic(x):
-        return False
-    cases = _get_cases(x)
-    return cases is not None and _differ(cases)
+    cases = read_batch(x)
+    return cases is not None and differ(cases)
 
 
 def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     """
-    Return `decide(*values)`, with the values of the arrays `args` (`get_value()`): a discrete choice that depends on them, such
+    Return `decide(*values)`, with the values of the arrays `args`: a discrete choice that depends on them, such
     as which way a wing runs, made once and held while an optimizer moves them, so that what it chooses has no jump (Peter
     Sharpe's rule, 2026-12-27). For unknowns of an `Opti`, these are the values at its initial guess as it is now (where the
     solver would start), and the `Opti` warns before a solve if the initial guess or a parameter changed since, so that the
     choice where the solver starts is another one, and after a solve if the choice at the solution is another one. The same
     choice of the same arrays, made again (a model built again), replaces the one before. `message` says what
     is chosen, and `same(held, new, *values)` whether two choices agree (by default, if they are equal). Arrays that JAX
-    traces have no values: `decide()` then gets the arrays, and gives a formula, unless `hold_at()` gives a reference;
-    within `decides_by_values()`, as in `AeroBuildup`, `hold()` raises a `ValueError` instead.
+    traces, or that a CUDA graph is captured with, have no values: `decide()` then gets the arrays, and gives a formula,
+    unless `hold_at()` gives a reference; within `decides_by_values()`, as in `AeroBuildup`, `hold()` raises a `ValueError`
+    instead. In a batch of `vmap()` whose cases differ, `decide()` gets the arrays, too, but nothing raises. Where all cases
+    have the same values, it gets those.
 
     With `built_on_args=True`, all that is built with the choice is computed from `args` too, as the factors of
     `get_modes()` from the coefficients that decide them. Then the solve warns of the choice only if its objective or a
@@ -314,26 +326,27 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     A derivative, as of `np.gradient_of()`, depends on what it was taken of (`_unsolved.taken_of`); a choice made while one
     is taken is checked at the solve in any case.
     """
-    is_unsolved = library_of(args) == "unsolved"
+    library = library_of(args)
+    is_unsolved = library == "unsolved"
     values = _module("unsolved").start_values(args) if is_unsolved else None
     if values is None:
-        values = [get_value(x) for x in args]
+        libraries = map(library_of, args)
+        values = [_module(i).value_to_hold(x) if i in ("jax", "torch") else get_value(x) for i, x in zip(libraries, args)]
     choices = _reference.get()
-    if choices is not None and library_of(args) == "jax":  # (Of numbers, by their values, also where a cache skips them)
+    if choices is not None and library in ("jax", "torch"):  # (Of numbers, by their values, also where a cache skips them)
         return choices.make(decide, args, values, message)
     if any(_numpy.any(_numpy.isnan(v)) for v in values):
         name = _decides_by_values.get()
-        if (
-            name is not None
-            and library_of(args) == "jax"
-            and any(library_of(x) == "jax" and _get_cases(x) is None for x in sys.modules["jax"].tree_util.tree_leaves(args))
-        ):  # Traced by `jax.jit()` without a reference (a batch of `jax.vmap()` alone has values)
+        if name is not None and library in ("jax", "torch") and _has_no_values(library, args):
+            # Traced by `jax.jit()` without a reference, or the capture of a CUDA graph (a batch of `vmap()` has values)
             raise ValueError(
-                f"{name} can't decide {message} here: JAX traces the arrays without values, as in `jax.jit()`. "
-                "Decide it at one design and hold it, as an `Opti` does at its initial guess: "
-                "`jax.jit(np.hold_at(f, *reference))`, with `reference` the arguments of `f` for that design."
+                f"{name} can't decide {message} here: the arrays have no values, as in `jax.jit()` or while a CUDA graph is "
+                "captured. Decide it at one design and hold it, as an `Opti` does at its initial guess: "
+                "`jax.jit(np.hold_at(f, *reference))`, or "
+                "`torch.cuda.make_graphed_callables(np.hold_at(f, *reference), reference)`, with `reference` the arguments of "
+                "`f` for that design."
             )
-        return decide(*args)  # Traced by JAX, or a bare symbol of CasADi: the formula
+        return decide(*args)  # No values, or a bare symbol of CasADi: the formula
     decision = decide(*values)
     if is_unsolved:
         _module("unsolved").hold(decide, args, decision, message, same, built_on_args)
@@ -371,17 +384,24 @@ _FORMULA = object()  # A choice that `hold()` made without values, as a formula
 class _Choices:
     """The choices of `hold()` in a run of `hold_at()`: made at the reference, then the same ones in the trace."""
 
-    def __init__(self) -> None:
-        self.made: list[tuple[str, Any]] = []
-        self.recording = True  # At the reference, where arrays of JAX have values only for `hold()`
+    def __init__(self, made: list[tuple[str, Any]] | None = None) -> None:
+        self.made = [] if made is None else made
+        self.recording = made is None  # At the reference, where arrays of JAX and PyTorch have values only for `hold()`
         self.next = 0
 
     def make(self, decide: Callable, args: tuple, values: list, message: str) -> Any:
         if self.recording:
-            values = [_module("jax").value(x) if library_of(x) == "jax" else v for x, v in zip(args, values)]
             has_values = not any(_numpy.any(_numpy.isnan(v)) for v in values)  # Not traced within, as by `scan()`
-            self.made.append((message, decide(*values) if has_values else _FORMULA))
-            return decide(*args) if not has_values else self.made[-1][1]
+            token = _reference.set(None)  # Within `decide()`, all arrays have their values
+            try:
+                decision = decide(*(values if has_values else args))
+            finally:
+                _reference.reset(token)
+            # In a batch whose cases differ, a decision without arrays is one for all cases, which `decide()` can have made
+            # from their values (`_get_cases()`)
+            is_formula = not has_values and library_of(decision) is not None
+            self.made.append((message, _FORMULA if is_formula else decision))
+            return decide(*args) if is_formula else decision
         if self.next == len(self.made) or self.made[self.next][0] != message:
             raise RuntimeError(f"`hold_at()`: the function chose {message!r}, which it did not choose at the reference.")
         decision = self.made[self.next][1]
@@ -396,9 +416,9 @@ _decides_by_values: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 @contextlib.contextmanager
 def decides_by_values(name: str) -> Generator[None, None, None]:
     """
-    Within it (or a function that it decorates), `hold()` raises a `ValueError` that names `hold_at()` where JAX traces
-    its arrays without values and without a reference, in place of the formula: for an analysis, `name`, whose
-    structure comes from values only, so that `jax.jit()` without a reference stops at its first such choice.
+    Within it (or a function that it decorates), `hold()` raises a `ValueError` that names `hold_at()` where its arrays
+    have no values (JAX traces them, or a CUDA graph is captured) and there is no reference, in place of the formula: for an
+    analysis, `name`, whose structure comes from values only, so that it stops at its first such choice.
     """
     token = _decides_by_values.set(name)
     try:
@@ -408,39 +428,58 @@ def decides_by_values(name: str) -> Generator[None, None, None]:
 
 
 def is_at_reference() -> bool:
-    """Whether `hold_at()` runs its function at the reference: arrays of JAX then count as traced, but for `hold()`."""
+    """Whether `hold_at()` runs its function at the reference: arrays then count as without values, but for `hold()`."""
     choices = _reference.get()
     return choices is not None and choices.recording
 
 
 def hold_at(f: Callable, *reference: Any) -> Callable:
     """
-    Return `f`, whose discrete choices (`hold()`) are made at the arguments `reference` while JAX traces it, as by
-    `jax.jit(hold_at(f, *reference))`, and held, as an `Opti` makes them at its initial guess. Arrays that JAX traces
-    have no values, so without a reference these choices are formulas, or every case of a structure, as of a wing's
+    Return `f`, whose discrete choices (`hold()`) are made at the arguments `reference` where its arrays have no values, and
+    held, as an `Opti` makes them at its initial guess: while JAX traces it, as by `jax.jit(hold_at(f, *reference))`, or
+    while PyTorch captures it in a CUDA graph, as `torch.cuda.make_graphed_callables(hold_at(f, *reference), reference)`
+    does. There, without a reference these choices are formulas, or every case of a structure, as of a wing's
     halves: exact, but slower. `AeroBuildup` raises an error then (`decides_by_values()`). Called with values, `f`
     decides by them, as without `hold_at()`.
     Experimental: its names, arguments and results may change in any 5.x release.
 
     `reference` are arguments like those of the calls (the same trees of arrays, which take their types). `f` runs once
-    at them as JAX traces it, so that the run takes the same path as the trace; so `f` must have no side effects.
+    at them as JAX traces it, or in the first call with tensors on a GPU, so that the run takes the same path; so `f` must
+    have no side effects. With PyTorch, the choices are made once and kept: for another reference, call `hold_at()` again.
+
+    Call the returned function once with tensors on the GPU before you capture a graph with `torch.cuda.graph()`;
+    `make_graphed_callables()` does so itself. Otherwise, the run at `reference` happens during the capture, on the CPU, and
+    fails if `f` uses other tensors on the GPU.
     """
 
-    @functools.wraps(f)
-    def held(*args: Any) -> Any:
-        jax = sys.modules.get("jax")
-        if (
-            jax is None
-            or _reference.get() is not None
-            or not any(library_of(x) == "jax" and _get_cases(x) is None for x in jax.tree_util.tree_leaves(args))
-        ):  # Nothing without values (a `vmap` of numbers has them)
-            return f(*args)
+    if _has_tensors(reference):  # Now, since a graph can't copy it from the card
+        reference = _module("torch").on_host(reference)
+
+    def choose(library: _Library, args: tuple) -> list[tuple[str, Any]]:
         choices = _Choices()
         token = _reference.set(choices)
         try:
-            with jax.ensure_compile_time_eval():  # At the reference with values, not into the trace
-                f(*jax.tree_util.tree_map(lambda r, x: jax.numpy.asarray(r, dtype=getattr(x, "dtype", None)), reference, args))
-            choices.recording = False
+            _module(library).run_at_reference(f, reference, args)
+        finally:
+            _reference.reset(token)
+        return choices.made
+
+    of_torch: list[tuple[str, Any]] | None = None  # Its choices, made once: a graph can't read a reference on the card
+
+    @functools.wraps(f)
+    def held(*args: Any) -> Any:
+        nonlocal of_torch
+        if _reference.get() is not None:
+            return f(*args)
+        if of_torch is None and _has_tensors(args) and _module("torch").is_on_gpu(args):
+            of_torch = choose("torch", args)
+        libraries: tuple[_Library, ...] = ("jax", "torch")
+        library = next((i for i in libraries if _has_no_values(i, args)), None)
+        if library is None:  # (A `vmap` of numbers has values)
+            return f(*args)
+        choices = _Choices(choose("jax", args) if library == "jax" else of_torch)
+        token = _reference.set(choices)
+        try:
             result = f(*args)
         finally:
             _reference.reset(token)
@@ -488,6 +527,23 @@ def scan(f: Callable, init: Any, xs: Any = None, length: int | None = None) -> t
     return carry, ys
 
 
+def _has_tensors(x) -> bool:
+    """Whether a tree has tensors of PyTorch. If not, `_torch.py` is not needed, which an older PyTorch can't run."""
+    if "torch" not in sys.modules:
+        return False
+    from torch.utils import _pytree  # PyTorch has no public module for this yet
+
+    return any([library_of(i) == "torch" for i in _pytree.tree_leaves(x)])
+
+
+def _has_no_values(library: _Library, args) -> bool:
+    """Whether a tree has arrays of JAX or PyTorch whose values nobody knows, unlike those in a batch of `vmap()`."""
+    if library not in sys.modules or library == "torch" and not _has_tensors(args):
+        return False
+    module = _module(library)
+    return any([library_of(x) == library and is_symbolic(x) and module.get_cases(x) is None for x in module.leaves(args)])
+
+
 def _get_cases(x):
     """Return the values of all cases of a batch along the first axis, or None if they are unknown, as in `jax.jit()`."""
     if isinstance(x, (list, tuple, dict)):  # As unknown as in any tracing
@@ -495,7 +551,8 @@ def _get_cases(x):
     return _module(library_of(x)).get_cases(x)
 
 
-def _differ(cases) -> bool:
+def differ(cases) -> bool:
+    """Return whether some cases of a batch, along the first axis, differ from the others."""
     return not _numpy.array_equal(cases, cases[:1].repeat(len(cases), 0), equal_nan=True)
 
 

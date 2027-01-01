@@ -4,10 +4,13 @@ from aerosandbox import ImplicitAnalysis, Opti
 from aerosandbox._renamed import OldMember
 from aerosandbox.common import (
     _Default,
+    _is_captured,
     _runs_on_batches,
+    _solve_at_reference,
     _find_in,
     _get_numbers,
     _map_arrays,
+    _map_tensors,
 )
 from aerosandbox.optimization.opti import _get_opti
 from aerosandbox.geometry import Airplane
@@ -48,6 +51,7 @@ import copy
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import jacobian_of
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.numpy.typing import Scalar
 import warnings
@@ -930,7 +934,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
 
     def _run_by_numbers(self) -> dict[str, Any] | None:
         """`run()` for numbers with derivatives and for tensors whose values are known (not in `jax.jit()`), which solve with
-        numbers; None otherwise."""
+        numbers, or at a reference, as for a CUDA graph; None otherwise."""
         library = _find_in(self, np.library_of)
         if library == "unsolved" and _find_in(self, _get_opti) is None:
             # Unknowns of no `Opti`, such as those of `np.gradient_of()`: the solver can't add its equations to a problem,
@@ -948,6 +952,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             self, lambda x: np.is_symbolic(x) or None
         ):
             return self._run_on_tensors()
+        if library == "torch" and _is_captured(self):
+            return self._run_on_tensors()
         return None
 
     def _get_equations(self, results: dict) -> tuple | None:
@@ -963,16 +969,30 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         by the vortex strengths in numbers (exact, in one run on numbers with derivatives). So the results have exact first
         and second derivatives, also in forward mode, as for the stability derivatives.
         """
-        numbers = self._get_numbers()
-        numbers.run()
-
         def get_residuals(analysis, vortex_strengths):
             analysis = copy.copy(analysis)
             analysis._given_vortex_strengths = vortex_strengths
             return analysis.run()["residuals"]
 
-        strengths = numbers.vortex_strengths
-        jacobian = jacobian_of(lambda s: get_residuals(numbers, s), strengths)
+        def solve(numbers):
+            numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
+            numbers.run()
+            strengths = numbers.vortex_strengths
+            return numbers, strengths, jacobian_of(lambda s: get_residuals(numbers, s), strengths)
+
+        if _is_captured(self):  # In a CUDA graph: from the solution at the reference, in a fixed number of steps
+            numbers, start, jacobian = _solve_at_reference(self, solve, "NonlinearLiftingLine")
+            held = _map_tensors(np.stop_derivatives, self)  # The derivatives follow from the equations, below
+            if self.added_velocity is not None:
+                field = self.added_velocity
+                held.added_velocity = lambda points: _map_tensors(np.stop_derivatives, field(points))
+            speed = np.max(np.linalg.norm(numbers.freestream_velocities, axis=-1))
+            strengths = _find_root_near(
+                lambda s: get_residuals(held, s), start, np.linalg.inv(jacobian), scale=speed * np.max(numbers.chords)
+            )
+            jacobian = jacobian_of(lambda s: get_residuals(held, s), strengths)
+        else:
+            numbers, strengths, jacobian = solve(_get_numbers(self))
         self._given_vortex_strengths = np.differentiate_root(
             lambda s: get_residuals(self, s), strengths, jacobian=jacobian
         )
