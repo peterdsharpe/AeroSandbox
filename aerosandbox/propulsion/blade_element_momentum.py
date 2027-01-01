@@ -267,13 +267,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             *[value for xsec in xsecs for value in xsec.airfoil.__dict__.values()],
         ]
         is_symbolic = np.is_symbolic(inputs)
-        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `_get_numbers()`
-        has_unknowns = np.library_of(inputs) == "unsolved"
-        if has_unknowns and not self.opti_provided:
-            raise ValueError(
-                "Some inputs are optimization variables, so `BladeElementMomentum` needs to know the "
-                "optimization problem that they belong to. Pass `opti=opti` as well."
-            )
+        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `_get_numbers()`. Nor
+        # unknowns without an `Opti`, as those of `np.gradient_of()`: these are solved for with numbers, as tensors are.
+        has_unknowns = np.library_of(inputs) == "unsolved" and self.opti_provided
 
         ##### Discretize the blade
         resolution = self.radial_resolution
@@ -492,8 +488,8 @@ class BladeElementMomentum(ImplicitAnalysis):
 
             library = _find_in(self, np.library_of)
             is_captured = library == "torch" and _is_captured(self)  # In a CUDA graph
-            # Traced by `jax.jit()` or `jax.vmap()`
-            is_traced = is_captured or library == "jax" and is_symbolic
+            # Traced by `jax.jit()` or `jax.vmap()`, or unknowns of an outer problem
+            is_traced = is_captured or (library == "jax" and is_symbolic) or library == "unsolved"
             if library is None:
                 phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist))
             else:
@@ -533,7 +529,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         thrust = integrate_over_blades(thrust_per_length)
         torque = integrate_over_blades(torque_per_length)
         power = torque * 2 * np.pi * n
-        Vx = Vx[:1, :]
+        Vx_row = Vx[:1, :]  # (A new name: `get_flow()` may run again when derivatives are taken, with `Vx`)
         diameter = 2 * tip_radius
         disk_area = np.pi * tip_radius**2
 
@@ -541,7 +537,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             mean_induced_velocity = np.sum(
                 axial_induced_velocity * (r * dr), axis=0
             ) / np.sum(r * dr)
-            is_braking = (Vx > 0) & (mean_induced_velocity < -0.4 * Vx)
+            is_braking = (Vx_row > 0) & (mean_induced_velocity < -0.4 * Vx_row)
             if np.any(is_braking):  # See Ning 2021, Eq. 7
                 import warnings
 
@@ -566,11 +562,11 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "thrust": finalize(thrust),
                 "torque": finalize(torque),
                 "power": finalize(power),
-                "efficiency": finalize(thrust * Vx / power),
+                "efficiency": finalize(thrust * Vx_row / power),
                 "figure_of_merit": finalize(
                     np.fabs(thrust) ** 1.5 / (2 * rho * disk_area) ** 0.5 / power
                 ),
-                "J": finalize(Vx / (n * diameter)),
+                "J": finalize(Vx_row / (n * diameter)),
                 "CT": finalize(thrust / (rho * n**2 * diameter**4)),
                 "CP": finalize(power / (rho * n**3 * diameter**5)),
                 "CQ": finalize(torque / (rho * n**2 * diameter**5)),

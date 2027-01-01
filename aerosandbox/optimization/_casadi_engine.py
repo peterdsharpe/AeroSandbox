@@ -1289,6 +1289,7 @@ class _ColumnSweep:
         self.all = cas.densify(cas.jtimes(column, symbol, cas.DM.eye(self.n)))  # For the values, and if all are used
         self.symbols = cas.symvar(column)
         self.function = cas.Function("f", self.symbols, [self.all])
+        self.laters = _laters_in(column)  # They live as long as this (see `_laters`)
         self.last: tuple = (None, None)
 
     def values(self, *values) -> np.ndarray:
@@ -1344,13 +1345,14 @@ def _plan_sweeps(arrays: Sequence) -> None:
 
 def from_casadi(expression, value, name=None) -> u.Unsolved:
     """Return an unsolved array with the elements of a CasADi expression, and the shape of `value`, its initial guess."""
-    return u.Unsolved(
-        u.Node(
-            np.array(value, float)[()],
-            name=name,
-            translation=flatten(cas.MX(expression)),
-        )
-    )
+    translation = flatten(cas.MX(expression))
+    node = u.Node(np.array(value, float)[()], name=name, translation=translation)
+    if laters := _laters_in(translation):  # They live as long as it
+        _kept[node] = laters
+    return u.Unsolved(node)
+
+
+_kept: "weakref.WeakKeyDictionary[u.Node, list]" = weakref.WeakKeyDictionary()  # See `_laters`
 
 
 ##### Graphs for functions of `aerosandbox.numpy`
@@ -1361,6 +1363,95 @@ def stop_derivatives(x: cas.MX) -> cas.MX:
     # `cas.stop_diff(x, 1)` alone would evaluate everything that `x` depends on once more
     symbol = cas.MX.sym("x", *x.shape)
     return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
+
+
+class _Later(cas.Callback):
+    """
+    A function of Python whose results have no derivatives, for `u.call_later()`: it gets the inputs as one column, and
+    gives its results as one column. It keeps its last results, since an optimizer evaluates the values, the Jacobian and
+    the Hessian at the same point, each with the values.
+    """
+
+    def __init__(self, compute: Callable, sizes: list[int], n_out: int):
+        super().__init__()
+        self._compute, self.sizes, self._width_out = compute, sizes, n_out
+        self._width_in = sum(sizes)
+        self.last: tuple = (None, None)
+        name = f"call_later_{next(_later_numbers)}"
+        self.construct(name)
+        _laters[name] = self
+
+    def get_sparsity_in(self, i):
+        return cas.Sparsity.dense(self._width_in, 1)
+
+    def get_sparsity_out(self, i):
+        return cas.Sparsity.dense(self._width_out, 1)
+
+    has_jac_sparsity = has_forward = has_reverse = lambda self, *args: True
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        return cas.Sparsity(self._width_out, self._width_in)  # No derivatives
+
+    def _zeros(self, name: str, n: int, n_seeds: int, n_results: int) -> cas.Function:
+        inputs = [cas.MX.sym("x", self._width_in), cas.MX.sym("y", cas.Sparsity(self._width_out, 1)), cas.MX.sym("s", n_seeds, n)]
+        return cas.Function(name, inputs, [cas.MX(n_results, n)])
+
+    def get_forward(self, nfwd, name, inames, onames, opts):
+        return self._zeros(name, nfwd, self._width_in, self._width_out)
+
+    def get_reverse(self, nadj, name, inames, onames, opts):
+        return self._zeros(name, nadj, self._width_out, self._width_in)
+
+    def eval(self, arg):
+        x = _to_numpy(arg[0]).ravel()
+        key = x.tobytes()
+        if self.last[0] != key:
+            parts = np.split(x, np.cumsum(self.sizes)[:-1])
+            try:
+                result = self._compute(*parts)
+            except Exception as error:
+                if _block.newest_runs.calls is None:  # Not in a solve: the error goes to the user
+                    raise
+                u.failures.errors[:] = [*u.failures.errors[-9:], error]  # In a solve: NaN, where the optimizer steps back
+                u.failures.count += 1
+                result = np.full(self._width_out, np.nan)
+            self.last = key, result
+        return [cas.DM(self.last[1])]
+
+
+# Each `_Later` lives as long as its step, which holds it, and as formulas whose graphs of CasADi contain it, such as
+# derivatives (see `from_casadi()`): CasADi keeps no reference to it. By the name of its function
+_laters: "weakref.WeakValueDictionary[str, _Later]" = weakref.WeakValueDictionary()
+_later_numbers = itertools.count()
+
+
+def _laters_in(expression: cas.MX) -> list[_Later]:
+    """The `_Later`s that a graph calls, if there are any now."""
+    if not _laters:
+        return []
+    names = [f.name() for f in cas.Function("f", cas.symvar(expression), [expression]).find_functions()]
+    return [_laters[name] for name in names if name in _laters]
+
+
+def call_later(compute: Callable, columns: Sequence, n_out: int) -> cas.MX:
+    """The results of `compute` for the values of `columns`, as one column without derivatives (see `u.call_later()`)."""
+    columns = [cas.vec(cas.MX(c)) for c in columns]  # (Vectors and numbers: see `u.call_later()`)
+    sizes = [c.numel() for c in columns]
+    later = getattr(compute, "later", None)
+    if later is None or later.sizes != sizes:
+        later = _Later(compute, sizes, n_out)
+        setattr(compute, "later", later)  # Its step holds it
+    return later(cas.vertcat(*columns))
+
+
+def solve_sparse(rows: np.ndarray, columns: np.ndarray, entries: cas.MX, b: cas.MX) -> cas.MX:
+    """`x` for `A @ x = b`, with a sparse matrix `A` of these entries, which have no derivatives (see `u.solve_sparse()`)."""
+    n = cas.MX(b).numel()
+    pattern, places = cas.Sparsity.triplet(n, n, list(map(int, rows)), list(map(int, columns)), True)
+    # The entries at the same place add up, as in SciPy
+    adding = cas.DM(cas.Sparsity.triplet(pattern.nnz(), len(places), list(places), list(range(len(places)))), 1)
+    matrix = cas.MX(pattern, adding @ cas.vec(cas.MX(entries)))
+    return cas.solve(matrix, cas.MX(b), "qr")
 
 
 @functools.lru_cache(maxsize=16)

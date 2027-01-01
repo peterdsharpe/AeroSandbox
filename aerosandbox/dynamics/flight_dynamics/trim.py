@@ -1,3 +1,4 @@
+import copy
 import functools
 from typing import Any, Callable, Mapping, Sequence
 
@@ -12,6 +13,7 @@ from aerosandbox.common import (
     _get_numbers,
     _is_captured,
     _solve_at_reference,
+    _solve_later,
     _unflatten,
 )
 from aerosandbox.numpy._dispatch import check_at_solution, jacobian_of
@@ -409,8 +411,9 @@ class Trim(ImplicitAnalysis):
         # is done stays as it is. Between rejected steps, Broyden's method updates the Jacobian,
         # which saves runs of the analysis.
         x = _onp.zeros((n, len(unknowns)))
-        if library in ("torch", "jax"):
-            # Solve with numbers, and then differentiate the equations
+        if library in ("torch", "jax", "unsolved", "dual"):
+            # Solve with numbers, and then differentiate the equations. (Unknowns here are of an outer problem, such as of
+            # `np.gradient_of()`: they have no `Opti` of their own. Their numbers are known where it evaluates them.)
             def solve(numbers):
                 *inputs, mass_props, given_bank_deg, given_angle_deg, thrust, g, propulsors = numbers
                 trim = Trim(
@@ -455,9 +458,17 @@ class Trim(ImplicitAnalysis):
                 x = _find_root_near(get_errors, start, _onp.linalg.inv(jacobian), scale=180 / _onp.pi)  # [deg]
                 # One change of each unknown for all points, which do not depend on one another
                 jacobian = jacobian_of(lambda change: get_errors(x + change), _onp.zeros(len(unknowns)), like=x)
+            elif library == "unsolved":
+                m = len(unknowns)
+                x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
             else:
                 x, jacobian = solve(_get_numbers(inputs))
-            get_errors(np.differentiate_root(get_errors, x, jacobian=jacobian))
+
+            # On a copy, since derivatives may run it again later (see `np.differentiate_root()`). Then the state of the root
+            def get_errors_of_copy(x):
+                return copy.copy(self)._get_errors_at(airplane, op_point, x)
+
+            get_errors(np.differentiate_root(get_errors_of_copy, x, jacobian=jacobian))
             return
 
         errors = get_errors(x)

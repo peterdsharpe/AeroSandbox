@@ -11,6 +11,7 @@ from aerosandbox.numpy._dispatch import (
     convert_like,
     gradient_of,
     library_of,
+    root as _root,
     numpy as _onp,
     stop_derivatives,
 )
@@ -273,10 +274,14 @@ def differentiate_root(
     """
     Give derivatives to a root that a solver found with plain numbers, by the implicit function theorem.
 
-    This takes two Newton steps, with a fixed Jacobian: the first gives the right first derivatives, and the second one the
-    second derivatives. Third and higher ones are wrong, except for unknowns of an `Opti` within `gradient_of()` or
-    `jacobian_of()`, such as stability derivatives: then each of these adds a step, for the second derivatives that the
-    optimizer needs of them. The values stay those of the solver.
+    The values stay those of the solver. For tensors of PyTorch and arrays of JAX, the derivatives of each order are exact,
+    in both modes and under `jax.jit()`: the derivatives come from the equations at the root, and those of the
+    derivatives again, as far as they are taken. So `get_residual` may run again whenever derivatives are taken: it must
+    change nothing, and give the same results then (a variable of its closure that changes later would change them).
+    For unknowns of an `Opti`, this takes Newton steps with a fixed Jacobian, one for each order that is exact: two, as an
+    optimizer needs, and one more for each `gradient_of()` or `jacobian_of()` that runs, such as for stability
+    derivatives. `root` may also be unknowns whose values come from a solver wherever an `Opti` evaluates
+    them, as `np.call_later()` gives them; then so may `jacobian`.
 
     Parameters
     ----------
@@ -298,10 +303,20 @@ def differentiate_root(
     if library is None:
         return root
     if jacobian is None:
-        slopes = gradient_of(lambda x: _onp.sum(get_residual(x)), root, like=residual)
-        inverse = 1 / stop_derivatives(slopes)
-    else:
-        inverse = _onp.linalg.inv(stop_derivatives(jacobian))
+        slopes = stop_derivatives(gradient_of(lambda x: _onp.sum(get_residual(x)), root, like=residual))
+    if library in ("torch", "jax"):
+        if jacobian is None:
+            return _root(get_residual, convert_like(root, residual), slopes, lambda b, slopes, _: b / slopes)
+
+        def solve(b, matrix, transposed):
+            matrix = _onp.swapaxes(matrix, -1, -2) if transposed else matrix
+            return _onp.linalg.solve(matrix, b[..., None])[..., 0]
+
+        return _root(get_residual, convert_like(root, residual), convert_like(jacobian, residual), solve)
+    # Unknowns of an `Opti`, and numbers with derivatives (of the first order only)
+    if jacobian is not None and library_of(jacobian) != "unsolved":  # (Unknowns of `call_later()` have none)
+        jacobian = stop_derivatives(jacobian)
+    inverse = 1 / slopes if jacobian is None else _onp.linalg.inv(jacobian)
     for _ in range(_unsolved.n_newton_steps() if library == "unsolved" else 2):
         residual = get_residual(root)
         change = residual - stop_derivatives(residual)

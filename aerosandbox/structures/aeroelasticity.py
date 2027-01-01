@@ -815,8 +815,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             self.opti.subject_to(
                 (self._compute_rotations(beam, shape, moments) - rotations) * beam.n == 0
             )
-        elif (library := _find_in(self, np.library_of)) in ("torch", "jax", "dual"):
-            # Solve with numbers, and then differentiate the equations, with their exact Jacobian
+        elif (library := _find_in(self, np.library_of)) in ("torch", "jax", "dual", "unsolved"):
+            # Solve with numbers, and then differentiate the equations, with their exact Jacobian. (Unknowns here are of an
+            # outer problem, such as of `np.gradient_of()`: they have no `Opti` of their own.)
             def solve(numbers):
                 numbers_beam = numbers._make_beam()
                 root, _ = numbers._solve(numbers_beam)
@@ -825,8 +826,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 )
                 return root, jacobian
 
-            if library == "jax" and _find_in(self, lambda x: np.is_symbolic(x) or None):
-                # In `jax.jit()`: NaN without a solution
+            if library == "unsolved" or (library == "jax" and _find_in(self, lambda x: np.is_symbolic(x) or None)):
+                # In `jax.jit()`: NaN without a solution. For unknowns, a solve wherever they take values
                 n = beam.n * len(beam.flexibilities)
                 root, jacobian = _solve_later(self, solve, ((n,), (n, n)))
             elif _is_captured(self):  # In a CUDA graph

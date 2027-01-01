@@ -905,10 +905,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         if has_tensors or is_symbolic:
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
-            # the equations that they solve. For this, add Newton steps whose value is zero, but not
-            # their derivatives: one for right first derivatives, another for the second ones, and with
-            # variables one more for each derivative that is being taken, such as a stability derivative,
-            # whose second derivatives an optimizer needs. Their Jacobian must be exact for that.
+            # the equations that they solve: for tensors, with `np.differentiate_root()`, exact at each order;
+            # for variables, with Newton steps whose value is zero, but not their derivatives: one for right
+            # first derivatives, another for the second ones, and one more for each derivative that is being
+            # taken, such as a stability derivative, whose second derivatives an optimizer needs. Their
+            # Jacobian must be exact for that.
             vortex_strengths = np.stop_derivatives(vortex_strengths)
             _, CLas, alpha_influences = get_residuals(vortex_strengths)
             if is_symbolic:
@@ -927,14 +928,18 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                 )
             else:
                 jacobian = np.stop_derivatives(jacobian)
-            for _ in range(_unsolved.n_newton_steps() if is_symbolic else 2):
-                # The residuals of `get_residuals()`, without its slopes
-                alphas, _ = get_alphas(vortex_strengths)
-                CLs = get_section_CLs(alphas)
-                residuals = CL_per_vortex_strength * vortex_strengths - CLs
-                vortex_strengths = vortex_strengths - _solve(
-                    jacobian, residuals - np.stop_derivatives(residuals)
-                )
+
+            def get_residuals_only(vortex_strengths):  # Those of `get_residuals()`, without its slopes
+                return CL_per_vortex_strength * vortex_strengths - get_section_CLs(get_alphas(vortex_strengths)[0])
+
+            if np.library_of(CLas) in ("torch", "jax"):  # Exact at each order
+                vortex_strengths = np.differentiate_root(get_residuals_only, vortex_strengths, jacobian=jacobian)
+            else:
+                for _ in range(_unsolved.n_newton_steps() if is_symbolic else 2):
+                    residuals = get_residuals_only(vortex_strengths)
+                    vortex_strengths = vortex_strengths - _solve(
+                        jacobian, residuals - np.stop_derivatives(residuals)
+                    )
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects

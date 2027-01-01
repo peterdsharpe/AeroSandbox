@@ -19,6 +19,7 @@ import math
 import operator
 import string
 import sys
+import threading
 import types
 import weakref
 from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn, Self
@@ -492,6 +493,12 @@ def _values_and_nodes(x, inputs: list) -> tuple:
     if isinstance(x, dict):
         pairs = {k: _values_and_nodes(v, inputs) for k, v in x.items()}
         return {k: v for k, (v, _) in pairs.items()}, {k: n for k, (_, n) in pairs.items()}
+    if kind.__module__ == "aerosandbox.numpy._dual":
+        raise NoValueYet(
+            "Numbers with derivatives of the first order, as `jacobian_of()` of numbers makes, cannot go into a formula "
+            "with unknowns, such as of an `Opti` that solves: its solution needs derivatives of a higher order. Take "
+            "`np.gradient_of()` by each input instead, or give a tensor of PyTorch or an array of JAX."
+        )
     return x, _node_or_copy(x)
 
 
@@ -712,6 +719,20 @@ def make_fixed(value, name: str) -> Unsolved:
 def is_fixed(node: Node) -> bool:
     """Return whether this is an input of `make_fixed()`."""
     return node in _fixed
+
+
+# The inputs that `gradient()` and `jacobian()` differentiate by, which stand for other arrays: a result never keeps them
+_by_value = weakref.WeakSet()
+
+
+def stands_for_value(node: Node) -> bool:
+    """
+    Return whether this input stands for a value while a `gradient()` or `jacobian()` differentiates by it, which belongs
+    to no `Opti`: an `Opti` whose problem depends on one solves at its value, and at each other one that it takes where it
+    is evaluated (see `call_later()`). An input of `make_fixed()` does so only while one differentiates by it: afterwards,
+    it stays in the results, and a problem that they go into takes its value.
+    """
+    return node in _by_value or (node in _fixed and node in _differentiating)
 
 
 ONLY_SHAPE = {
@@ -1428,6 +1449,7 @@ def gradient(f, x):
     x = as_array(x)
     x = x if type(x) is Unsolved else np.asarray(x, float)
     symbol = make_input(value_of(x), "x")
+    _by_value.add(symbol.node)
     _differentiating.append(symbol.node)
     try:
         y = as_array(f(symbol))
@@ -1441,9 +1463,13 @@ def gradient(f, x):
     if type(y) is not Unsolved:  # It does not depend on `x`
         return np.zeros(np.shape(x))
     _, places, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
-    entries = evaluate(
-        entries, {**{i.node: i for i in get_inputs(entries)}, symbol.node: x}
-    )
+    if len(places) == 0:  # No derivatives, as of a function that is linear in `x`, differentiated again
+        return np.zeros(np.shape(x))
+    values = {i.node: i for i in get_inputs(entries)}
+    for node in values:  # Inputs that stand for their values, as of stability derivatives: those, as in `_at_x()`
+        if is_fixed(node) and node not in _differentiating:
+            values[node] = node.value
+    entries = evaluate(entries, {**values, symbol.node: x})
     numbers = np.full(np.size(x), len(places))  # The others are zero
     numbers[places] = np.arange(len(places))
     return name_origins(np.append(entries, 0)[np.reshape(numbers, np.shape(x))], y, [symbol])
@@ -1467,6 +1493,8 @@ def _run_on_symbol(f, x, has_aux: bool):
     is_number = type(x) is not Unsolved
     x = np.asarray(x, float) if is_number else x
     symbol = make_fixed(x, "x") if is_number else make_input(value_of(x), "x")
+    if not is_number:
+        _by_value.add(symbol.node)
     _differentiating.append(symbol.node)
     try:
         y, aux = f(symbol) if has_aux else (f(symbol), None)
@@ -1504,6 +1532,8 @@ def jacobian(f, x, has_aux: bool = False):
     if type(y) is not Unsolved:  # It does not depend on `x`
         return (np.zeros(shape), aux) if has_aux else np.zeros(shape)
     rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
+    if len(rows) == 0:  # No derivatives
+        return (np.zeros(shape), aux) if has_aux else np.zeros(shape)
     entries = _at_x(entries, x, is_number, symbol)
     numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
@@ -1692,3 +1722,67 @@ stop_derivatives = Operation(
     lambda x: load_engine().stop_derivatives(x),
     _dispatch.stop_derivatives,
 )
+
+
+def convert_like(x, like):
+    return x  # Numbers go into formulas as they are
+
+
+def call_later(f, shapes: tuple, inputs: list) -> tuple:
+    """
+    Return arrays with these shapes, the results of `f` for the values of the inputs, without derivatives: one step, which
+    computes them again wherever the inputs take other values, as at each iterate of an optimizer, so that `f` can be a
+    solver of numbers. An engine evaluates it with the values of its inputs; outside of a solve, an error of `f` stays
+    an error, and within one, the results are NaN, as for a model that has none there (see `failures`).
+    """
+    inputs = [as_array(x) for x in inputs]
+    sizes = [math.prod(shape) for shape in shapes]
+    input_shapes = [np.shape(value_of(x)) for x in inputs]
+
+    def compute(*values):
+        results = f(*[np.reshape(np.asarray(v, float), s) for v, s in zip(values, input_shapes)])
+        return np.concatenate([np.ravel(np.asarray(r, float)) for r in results] or [np.zeros(0)])
+
+    def to_casadi(*columns):
+        return load_engine().call_later(compute, columns, sum(sizes))
+
+    def formula(*values):  # For arrays of PyTorch or JAX among its inputs
+        return _dispatch.call_later(lambda *v: (compute(*v),), ((sum(sizes),),), list(values))[0]
+
+    step = Operation("call_later", compute, to_casadi, formula)
+    whole = record(step, *[np.ravel(x) if np.ndim(value_of(x)) > 1 else x for x in inputs])
+    ends = np.cumsum([0, *sizes])
+    return tuple(np.reshape(whole[a:b], shape) for a, b, shape in zip(ends[:-1], ends[1:], shapes))
+
+
+class _Failures(threading.local):
+    """
+    The errors of the steps of `call_later()` that an engine turned into NaN within a solve in this thread, the newest last
+    (up to 10), and how many there were: a solve that fails can say why.
+    """
+
+    def __init__(self):
+        self.errors: list[BaseException] = []
+        self.count = 0
+
+
+failures = _Failures()
+
+
+def _solve_sparse(entries, b, rows=None, columns=None):
+    return _dispatch.factorize(rows, columns, entries).solve(np.asarray(b, float))
+
+
+def solve_sparse(rows, columns, entries, b):
+    """
+    `x` for `A @ x = b`, with a sparse matrix `A` whose entries have no derivatives (as from `call_later()`), and `b` an
+    unsolved array: one step, linear in `b`.
+    """
+    rows, columns = np.asarray(rows), np.asarray(columns)
+    step = Operation(
+        "solve_sparse",
+        lambda entries, b: _solve_sparse(entries, b, rows, columns),
+        lambda entries, b: load_engine().solve_sparse(rows, columns, entries, b),
+        lambda entries, b: _dispatch.solve_sparse(rows, columns, _dispatch.get_value(entries), b),
+    )
+    return record(step, as_array(entries), as_array(b))

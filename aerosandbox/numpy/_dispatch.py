@@ -576,6 +576,22 @@ def needs_derivatives(x) -> bool:
     return _module(library_of(x)).needs_derivatives(x)
 
 
+def root(get_residual, value, matrix, solve):
+    """
+    Return `value`, a root of `get_residual()` that a solver found with numbers, as an array of the library of the arrays
+    that the residual depends on (PyTorch or JAX), with the derivatives by them that follow from the implicit function
+    theorem, exact at each order. `solve(b, matrix, transposed)` solves linear equations with the Jacobian of the residual
+    by the root there, or its transpose, whose numbers `matrix` holds (or `None`). The residual may run again when
+    derivatives are taken, so it must change nothing.
+    """
+    return _module(library_of(value)).root(get_residual, value, matrix, solve)
+
+
+def solver_of_sparse(rows, columns, entries, like):
+    """`solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers, for arrays like `like`."""
+    return _module(library_of(like)).solver_of_sparse(rows, columns, entries)
+
+
 def gradient_of(f, x, *, like=None):
     """
     Return the derivatives of the number `f(x)` by `x`, in the shape of `x`. They have derivatives, too.
@@ -584,6 +600,16 @@ def gradient_of(f, x, *, like=None):
     array, pass that as `like`, for its library and precision.
 
     If `f` works on each element of a vector, `np.gradient_of(lambda x: np.sum(f(x)), x)` gives the slope at each one.
+
+    Through an analysis that solves equations, such as `asb.NonlinearLiftingLine`, `asb.Trim`, or a function that solves
+    an `Opti` of its own, this is the total derivative: the solution moves along, by the implicit function theorem. The
+    analysis then solves its own problem, also with `opti=`, instead of adding its equations to yours: at each point
+    where the derivative is evaluated, as at each iteration of your solve, where it starts from its solution before
+    (and from its own initial guess at the first of each of your solves). So each evaluation costs about one solve of
+    that analysis: for values alone, let its equations join your problem with `opti=`. The derivatives are exact up to
+    the second order, as a solver needs, and one order more for each `np.gradient_of()` that runs (for tensors of
+    PyTorch and arrays of JAX, each order). A derivative checker (`derivative_test`) that steps by 1e-8 sees the
+    tolerance of the solve inside, not wrong derivatives.
     """
     like = x if like is None else like
     library = library_of(like)
@@ -652,10 +678,15 @@ def convert_like(x, like):
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     """
-    Return arrays with these shapes: the results of `f` for the values of the inputs, which `jax.jit()` or
-    `jax.vmap()` traces now. When the traced function runs, JAX calls `f` with NumPy arrays.
+    Return arrays with these shapes: the results of `f` for the values of the inputs, without derivatives, such as the
+    solution of a solver of numbers. Where `jax.jit()` or `jax.vmap()` traces the inputs now, JAX calls `f` with NumPy
+    arrays when the traced function runs; for unknowns of an `Opti`, the engine calls it wherever it evaluates them, as at
+    each iterate of a solve.
     """
-    return _module(library_of(inputs)).call_later(f, shapes, inputs)
+    library = library_of(inputs)
+    if library is None:
+        return tuple(f(*inputs))
+    return _module(library).call_later(f, shapes, inputs)
 
 
 def solve_sparse(rows, columns, entries, b):
