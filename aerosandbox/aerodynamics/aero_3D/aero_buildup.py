@@ -624,8 +624,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - An accurate `Cnb` for airplanes with a fuselage: for the four airplanes that we compared with measurements, it was
       53% too low to 28% too high.
     - Control surfaces at Reynolds numbers of about 1e5 can be far off, since the lift curve of a deflected airfoil is
-      far from straight near zero lift there. A rudder on a fin alone with a NACA 0012 airfoil even acts the wrong way.
-      Check them with `LiftingLine`.
+      far from straight near zero lift there: 1 degree of rudder on a fin alone with a NACA 0012 airfoil gets 0.01 of
+      the side force that `LiftingLine` gives it at Re 7.5e4 and 0.17 at 1.5e5 (5 degrees: 0.8 to 0.9), and with
+      "xsmall", the opposite sign at 7.5e4. Check them with `LiftingLine`.
     - A symmetric `Wing` whose root leaves a gap is analyzed as if a fuselage carried lift across the gap. With that
       fuselage, its neutral point is about 2% of the chord from that of the same wing drawn through. With nothing in a
       gap of 10% to 40% of the chord, the neutral point comes out 12% to 20% of the chord too far forward; draw each
@@ -663,6 +664,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - A box wing drawn as three `Wing`s differs from one drawn as one `Wing` (its `Cl` -0.0026 against -0.0101). Draw
       it as one `Wing`.
     - A notched V-tail differs by 2.7% in CD, drawn with a cross-section added at the notch or without.
+    - A wing drawn with more cross-sections on the same surface differs by up to 1.1% in `Clp` (a tapered wing in six
+      sections against one; `CLa` 0.4%) with NeuralFoil's "small" and larger networks, and by 0.04% with "xsmall".
     - Two exactly vertical fins whose roots are within 0.8% of a chord of each other have one wrong value at exactly 0
       degrees of splay (CY and `Cl` 7% off, `Cn` of the other sign). An accepted exception to smoothness.
     - A biplane at exactly zero gap has a kink, as thin plates have: CL rises by 0.19% per 0.1% of a chord of gap,
@@ -763,7 +766,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         op_point: OperatingPoint,
         xyz_ref: np.ndarray | list[float] | None = None,
         *,
-        model_size: ModelSize = "xsmall",
+        model_size: ModelSize = "small",
         include_wave_drag: bool = True,
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
@@ -790,14 +793,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             which the moments are taken, and the point at which the forces are applied. Defaults
             to `airplane.xyz_ref`, which is the origin unless you set it.
         model_size : str
-            The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small",
-            "medium", "large", or "xlarge". Larger models are slower and closer to XFoil. This
-            matters most at Reynolds numbers below about 200,000, where "medium" or larger is the
-            better choice: at 50,000, the RMS difference from XFoil is 0.05 in the lift coefficient
-            of an airfoil with "xsmall", 0.02 with "small" and 0.014 with "medium". In an
-            optimization, "small" takes about 1.5 times as long as "xsmall", and "medium" 3 to 4
-            times. Static margins with larger models follow XFoil's nonlinear lift of thin tails
-            there, so they can be farther from those of AVL.
+            The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small"
+            (the default, as in `LiftingLine` and `BladeElementMomentum`), "medium", "large", or
+            "xlarge". Larger models are slower and closer to XFoil. "xsmall", the default of version
+            4, is the fastest, but below a Reynolds number of about 50,000 its lift slopes are far off
+            (12% from XFoil's at 30,000, against 2% with "small"): on a small glider at 50,000, its
+            neutral point is 4.8% of the chord from that with "xlarge", against 0.1% with "small".
+            "medium" is worth it where drag must be right to a few percent: an airfoil's drag is then
+            3.1% from XFoil's on average (2.7% at Reynolds numbers of 30,000 to 100,000), against 3.7%
+            with "small", for 1.1 to 1.7 times the time per iteration of an optimization; its
+            neutral points are no closer to those of "xlarge". Static margins with larger models
+            follow XFoil's nonlinear lift of thin tails at low Reynolds numbers, so they can be
+            farther from those of AVL.
         include_wave_drag : bool
             Whether to include wave drag in the analysis. Defaults to True.
         n_crit : Scalar

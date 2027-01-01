@@ -875,7 +875,8 @@ def _describe_declaration(
 def _describe_variable(variable: _Input) -> tuple[str, str]:
     """Describe a variable as `_describe_declaration()` does: by its scopes and its `name`, if it has one."""
     description, location = _describe_declaration(variable.declaration)
-    return variable.scope + (variable.name or description), location
+    # (Code run from a string has no source to take a name from)
+    return variable.scope + (variable.name or description or f"the variable of {location}"), location
 
 
 def _name_in_list(name: str, list_index: int | None) -> str:
@@ -3385,7 +3386,11 @@ class Opti:
             dual variables, as `opti.solve(warm_start=sol)` does. Useful for continuation of a
             sweep along a parameter: on a fine sweep, a point then often takes about half the
             iterations of a start from the variables alone. If such a solve fails, as it can after
-            a large step of the parameters, it is solved again from the variables alone.
+            a large step of the parameters, it is solved again from the variables alone. A run
+            that still fails, or that failed from the initial guess before any run converged, is
+            solved again in the same way after the sweep, from each neighbor that converged (the runs
+            next to it along each axis), until no run changes; `sol.stats()["resolved_from"]` then
+            says from which. This costs solves only where runs fail.
             If a solution, each run starts from it, as `opti.solve(warm_start=sol)` does. Either
             way, the start holds for this sweep only: afterwards, also after an error or Ctrl-C,
             the initial guess is as before, so a loop of sweeps starts each one from it.
@@ -3527,24 +3532,28 @@ class Opti:
         with self._keeping_initial() if keeps_initial else contextlib.nullcontext():
             # (Not with `np.vectorize()`, which shows a warning if the engine divides by zero during a solve.)
             sols = np.empty(values[0].shape, dtype=object)
+            checked = set()  # (run, neighbor, and their versions)
             last, last_index = None, None
             for index in indices:
                 sols[index] = run(index, f"Run {numbers[index]}/{n_runs}", last)
+                if last_index is not None and not self._score_of(sols[index]) < _onp.inf:
+                    checked.add((index, last_index, 0, 0))  # Failed from there already
                 if is_chained and sols[index] is not None:
                     last, last_index = sols[index], index
 
-            ### Check each run against its neighbors' designs, until no run changes
-            is_changed = check_neighbors and n_runs > 1
-            resolved = {}  # Run: the neighbor it started from
+            ### Check each run against its neighbors' designs, until no run changes. With continuation, a failed run also
+            ### starts again from each neighbor that converged, as the runs after a converged one start from it.
+            is_changed = (check_neighbors or is_chained) and n_runs > 1
+            resolved, continued = {}, set()  # Run: the neighbor it started from; the failed runs among them
             tolerance, feasible, scores, variables = 0.0, 0.0, {}, []
             if is_changed:
+                scores = {i: self._score_of(sols[i]) for i in indices}
+            if is_changed and check_neighbors:
                 tolerance, _, feasible = self._tolerances(solve_kwargs)
                 if "feasibility_tolerance" in solve_kwargs:
                     feasible = solve_kwargs["feasibility_tolerance"]
                 variables = self._problem.variables
-                scores = {i: self._score_of(sols[i]) for i in indices}
             versions = dict.fromkeys(indices, 0)  # How often each run changed
-            checked = set()  # (run, neighbor, and their versions)
             while is_changed:
                 is_changed = False
                 for index in indices:
@@ -3558,12 +3567,16 @@ class Opti:
                                 continue
                             checked.add(key)
                             here = scores[index]
-                            f, violation = self._score(
-                                {**parameters[index], **{v.node: design._values[v.node] for v in variables}}
-                            )
                             better = here - tolerance * abs(here) if _onp.isfinite(here) else _onp.inf
-                            if not (violation <= feasible and f < better):
+                            is_continued = is_chained and here == _onp.inf and scores[other] < _onp.inf
+                            if not (is_continued or check_neighbors):
                                 continue
+                            if not is_continued:
+                                f, violation = self._score(
+                                    {**parameters[index], **{v.node: design._values[v.node] for v in variables}}
+                                )
+                                if not (violation <= feasible and f < better):
+                                    continue
                             label = f"Run {numbers[index]}/{n_runs} again, from run {numbers[other]}"
                             status = statuses[index]  # Stays, unless the new solution replaces this one
                             if is_chained:
@@ -3577,22 +3590,30 @@ class Opti:
                             if not score < better:
                                 statuses[index] = status
                                 if verbose:
-                                    print("  Not better: the solution before stays.")
+                                    print("  Not better: the solution before stays." if here < _onp.inf else "  Failed again.")
                                 continue
                             assert sol is not None
                             sol.stats()["resolved_from"] = other
                             sols[index], scores[index], resolved[index] = sol, score, other
+                            if is_continued:
+                                continued.add(index)
                             versions[index] += 1
                             is_changed = True
         if not keeps_initial and last_index is not None:
             warm_start_duals = self._warm_start_duals
             self.set_initial(sols[last_index])
             self._warm_start_duals = warm_start_duals
-        if verbose and resolved:
-            print(
-                f"Solved {_count(len(resolved), 'run')} again from a neighbor's design that was feasible there and "
-                "better: " + ", ".join(f"run {numbers[i]} from run {numbers[j]}" for i, j in resolved.items()) + "."
-            )
+        for is_failed, noun, how in [
+            (False, "run", "again from a neighbor's design that was feasible there and better"),
+            (True, "failed run", "again from a neighbor that converged"),
+        ]:
+            these = [i for i in resolved if (i in continued) == is_failed]
+            if verbose and these:
+                print(
+                    f"Solved {_count(len(these), noun)} {how}: "
+                    + ", ".join(f"run {numbers[i]} from run {numbers[resolved[i]]}" for i in these)
+                    + "."
+                )
 
         flagged, changed, wrong = self._check_held_of_runs({str(numbers[i]): sols[i] for i in indices})
         of_runs = lambda labels: f"the solution{'s of runs' if len(labels) > 1 else ' of run'} {', '.join(labels)} of {n_runs}"

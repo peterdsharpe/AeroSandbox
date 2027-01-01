@@ -912,8 +912,9 @@ class KulfanAirfoil(Airfoil):
             "xlarge". Larger models are slower and more accurate: the mean difference in drag from
             XFoil is 3.9%, 2.3%, 1.6%, 1.1% and 0.9%, at angles of attack from -4 to 12 degrees.
             If an optimization at Reynolds numbers below about 200,000 takes many steps, or ends in
-            different designs from different initial guesses, solve it with "xsmall" first, and start
-            the larger model from that solution.
+            different designs from different initial guesses, solve it with a smaller model first, and
+            start the larger one from that solution. Below a Reynolds number of about 50,000, take
+            "small" for that: the lift slopes of "xsmall" are far off there (12% at 30,000).
         control_surfaces : list["ControlSurface"] | None
             Control surfaces to apply to the airfoil before analysis. They bend the camber line of
             the airfoil at the hinge, without a gap. All coefficients still refer to the chord
