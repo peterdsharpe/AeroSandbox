@@ -627,3 +627,45 @@ def test_built_up_section_in_optimization():
     numbers = b._section(_FEATHER_KULFAN, _FEATHER_CHORD * np.array([1.0, 0.7, 0.4]), _feather_members(_FEATHER_X_SPAR))
     for key in ("EI", "GJ", "x_shear_center", "mass_per_length"):
         assert opti.value(s[key], opti.initial()) == pytest.approx(numbers[key], rel=1e-12)
+
+
+def test_built_up_section_margins_by_hand():
+    """
+    The modes against the textbooks, on an aluminum I-beam in a NACA 0012 (no skins), a closed skin, and a panel:
+    beam theory at the caps' outer fibers, the web's shear flow at mid-height (V Q / I), Hetenyi's 2 sqrt(k EI), Bredt's
+    T / (2 A) and a square plate's 4 pi^2 D / (b^2 t).
+    """
+    from aerosandbox.structures import _built_up as b
+
+    airfoil = asb.KulfanAirfoil("naca0012")
+    kulfan = (airfoil.upper_weights, airfoil.lower_weights, airfoil.leading_edge_weight, airfoil.TE_thickness)
+    chord, h_cap, w_cap, t_web = 0.3, 2e-3, 20e-3, 1e-3
+    members = [b._Cap("cap", 0.3, h_cap, w_cap, aluminum, 2810), b._Web("web", 0.3, t_web, aluminum, 2810, grain_deg=0.0)]
+    s = b._Section(b._Surface(*kulfan), chord, members)
+    r = b._results(s)
+    rows = {(row["member"], row["mode"]): row for row in r["margins"]}
+    cap = s._caps[id(members[0]), "upper"]
+    web = s._webs[0]
+    # Beam theory: positive bending compresses the upper cap's outer fiber, E M (z - z_na) / EI
+    outer = float(cap["Z"] + h_cap / 2)
+    assert float(rows["cap (upper)", "strength"]["stress"]) == pytest.approx(-71e9 * (outer - float(s.z_na)) / float(s.EI), rel=1e-9)
+    # Shear flow at the web's mid-height: V / I times the first moment of the cap and the web's upper half, E-weighted
+    h = float(web["h"])
+    Q = float(cap["A"]) * (float(cap["Z"]) - float(s.z_na)) + t_web * (h / 2) ** 2 / 2
+    assert abs(float(rows["web", "shear strength"]["shear"])) * t_web == pytest.approx(71e9 * Q / float(s.EI), rel=1e-6)
+    # Hetenyi: the cap on the web as an elastic foundation, k = E t / (h / 2)
+    k = 71e9 * t_web / (h / 2)
+    assert float(rows["cap (upper)", "buckling on the web"]["critical"]) == pytest.approx(2 * (k * 71e9 * w_cap * h_cap**3 / 12) ** 0.5, rel=1e-9)
+    # Bredt: a closed skin of 1 mm, its shear flow per unit torque 1 / (2 A) of the area its mid-line encloses
+    t = 1e-3
+    s = b._Section(b._Surface(*kulfan), chord, [b._Cover("skin", t, 2810, aluminum, (0.0, 1.0))])
+    row = next(row for row in b._results(s)["margins"] if row["member"] == "skin (upper)" and row["mode"] == "buckling")
+    x = np.cos(np.linspace(np.pi, 0, 2001)) / 2 + 0.5
+    enclosed = np.trapezoid(airfoil.local_thickness(x), x) * chord**2 - t * 2.04 * chord / 2  # Less half the wall, about
+    assert abs(float(row["torque"])) * t == pytest.approx(1 / (2 * enclosed), rel=0.01)
+    # A square panel between ribs, in compression along the span: 4 pi^2 D / (b^2 t)
+    s.pitch = 0.1
+    isotropic = Material(71e9, 71e9 / (2 * 1.33), 2810, 460e6, 270e6, poissons_ratio=0.33)
+    compression, _ = s._panel(isotropic, 0.1, 1e-3)
+    D = 71e9 * 1e-3**3 / (12 * (1 - 0.33**2))
+    assert float(compression) == pytest.approx(4 * np.pi**2 * D / (0.1**2 * 1e-3), rel=1e-9)

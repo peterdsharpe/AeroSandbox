@@ -1272,3 +1272,38 @@ def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
         warnings.simplefilter("error")
         mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Film(FILM)]).sections(wing)
         mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Skin(balsa, chord=(0, 0.3))]).sections(wing)
+
+
+def test_structure_sections_size_a_wing_whose_layers_end_where_they_want():
+    """
+    A sizing solve: the caps' layer ends, the D-box's and the web's thicknesses are unknowns, the margins are the
+    constraints; the layers end within the span, as whole layers (no rounding), and every margin holds at the solution.
+    """
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    strip = mfg.Stock("carbon strip", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    opti = asb.Opti()
+    ends = opti.variable(init_guess=onp.array([0.7, 0.4]), lower_bound=0, upper_bound=1)
+    opti.subject_to(ends[1] <= ends[0])
+    t_skin, t_web = (opti.variable(init_guess=0.8e-3, lower_bound=0.2e-3, upper_bound=3e-3) for _ in range(2))
+    structure = mfg.WingStructure(items=[
+        mfg.Ribs(onp.linspace(0, 1, 16), balsa),
+        mfg.SparCap(0.3, [mfg.Layer(strip), mfg.Layer(strip, ends_at=ends[0]), mfg.Layer(strip, ends_at=ends[1])]),
+        mfg.ShearWeb(balsa, thickness=t_web), mfg.Skin(balsa, chord=(0, 0.3), thickness=t_skin),
+    ])  # fmt: skip
+    foil = asb.KulfanAirfoil("naca2412")
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=foil),
+                                           asb.WingXSec(xyz_le=[0, 0.75, 0], chord=0.2, airfoil=foil)])  # fmt: skip
+    secs = structure.sections(wing)
+    w = 40.0  # Lift per span [N/m], uniform
+    margins = secs.margins(dict(bending_moment=w * (0.75 - secs.y) ** 2 / 2, shear=w * (0.75 - secs.y)))
+    opti.subject_to(margins.constraints(), source="physics")
+    opti.minimize(secs.mass() / 0.01)
+    sol = opti.solve(verbose=False)
+    e = onp.asarray(sol(ends))
+    assert 0.02 < e[1] < e[0] < 0.98
+    solved = sol(margins)
+    assert max(float(onp.max(row["index"])) for row in solved.rows) <= 1 + 1e-6
+    table = solved.sizing()
+    assert "skin (upper)" in table and "shear web" in table

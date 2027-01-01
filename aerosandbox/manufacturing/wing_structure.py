@@ -1879,12 +1879,15 @@ class WingStructure(AeroSandboxObject):
         -------
         The sections: `y` (the stations' distance along the span from the root [m], as `Wing.span()` measures it),
         `chord`, `EI` (up and down) and `EI_chordwise` [N m^2], `GJ` [N m^2], `x_shear_center` and `x_cg` (from the
-        leading edge along the chord [m]), `mass_per_length` [kg/m], each of shape (..., n_stations), and `mass()` [kg],
-        of both halves of a symmetric wing (without the ribs).
+        leading edge along the chord [m]), `mass_per_length` [kg/m], each of shape (..., n_stations), `mass()` [kg],
+        of both halves of a symmetric wing (without the ribs), and `margins(loads)`: for loads along the span, the
+        margin of each mode of each member (strength, buckling), whose `constraints()` go to `opti.subject_to()` and
+        whose `sizing()` says, of a solution, what sizes each member and where.
         """
         from aerosandbox.structures._built_up import _Sections
 
-        return _Sections(wing, self._members(), self.name)
+        ribs = [f for item in self.items if isinstance(item, Ribs) for f in item.stations]
+        return _Sections(wing, self._members(), self.name, ribs=ribs)
 
     def _members(self) -> list:
         """Its items as the plain members of `aerosandbox.structures._built_up`, outermost cover first."""

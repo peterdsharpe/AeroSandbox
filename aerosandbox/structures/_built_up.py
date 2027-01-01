@@ -232,8 +232,10 @@ class _Section:
 
     def __init__(self, surface: _Surface, chord, members: list, *, n_points: int = 8, buckled=(), decisions=None, slopes=None):
         self.surface, self.chord, self.members = surface, chord, list(members)
-        # Along the span, per length: the leading edge's move aft and the chord's change, (...,) each; None: straight
+        # Along the span, per length: the leading edge's move aft and the chord's change, (...,) each, and the pitch of
+        # the ribs [m] (None: none); None: straight, without ribs
         self.slopes = slopes
+        self.pitch = None if slopes is None or len(slopes) < 3 else slopes[2]
         self.buckled = set(buckled)  # Names of members left out of the stiffness of `ultimate` (a buckled skin)
         self.covers = [m for m in members if isinstance(m, _Cover)]  # Outermost first
         self.caps = [m for m in members if isinstance(m, _Cap)]
@@ -330,7 +332,7 @@ class _Section:
         # where the surface runs aft (sweep) or in (taper) along the span (as the parts' offsets)
         self.cut = 1.0
         if self.slopes is not None:
-            d_le, d_chord = (np.asarray(v)[..., None, None] for v in self.slopes)
+            d_le, d_chord = (np.asarray(v)[..., None, None] for v in self.slopes[:2])
             self.cut = np.sqrt(1 + (self.nx * (d_le + x * d_chord) + self.nz * z * d_chord) ** 2)
         # d(arc of the unit-chord side) / d(theta), times the quadrature's weights
         self.dL = (b - a)[..., None] * (onp.sin(theta) / 2 * weights) * r
@@ -464,14 +466,17 @@ class _Section:
                 own_chordwise = A * w**2 / 12
                 E = None if cap.material is None else cap.material.elastic_modulus
                 add(E, cap.density, A, X, Z, own * cos2 + own_chordwise * sin2, own_chordwise * cos2 + own * sin2, name=cap.name)
-                self._caps[id(cap), side] = dict(X=X, Z=Z, A=A, E=E, inner=Z - s * h / 2 * np.sqrt(cos2), h=h, w=w)
+                self._caps[id(cap), side] = dict(X=X, Z=Z, A=A, E=E, inner=Z - s * h / 2 * np.sqrt(cos2), h=h, w=w, own=own)
+        self._web_of_cap: dict = {}  # (cap, side): the web that ends at it, of `_webs`
         self._webs = []
         for web in self.webs:
             ends = []
             for side in ("upper", "lower"):
-                cap = next((v for (i, s), v in self._caps.items() if s == side and self._same_x(i, web)), None)
-                if cap is not None:
-                    ends.append(cap["inner"])
+                key = next((key for key in self._caps if key[1] == side and self._same_x(key[0], web)), None)
+                if key is not None:
+                    ends.append(self._caps[key]["inner"])
+                    if web.material is not None:
+                        self._web_of_cap[key] = len(self._webs)
                 else:
                     ends.append(self._point(side, web.x_over_c, self._inside_at(side, web.x_over_c))[1])
             top, bottom = ends
@@ -726,12 +731,15 @@ class _Section:
         self._cap_of = {id(c): c for c in self.caps}
         self._walls = None
         GJ = 0.0
+        self._twist_flows = None  # The start flow of each edge per unit twist rate [N/m per rad/m]
         if self.wall_pieces or self._webs:
             self._walls = self._walls_and_webs()
             self._Omega, self._rise = self._paths(None)
             if self.C.shape[1]:
                 OC = self._Omega @ self.C  # Twice each loop's area (..., L)
-                GJ = np.sum(OC * _solve_spd(self._loop_matrix(self._walls["F"]), OC), axis=-1)
+                loops = _solve_spd(self._loop_matrix(self._walls["F"]), OC)
+                GJ = np.sum(OC * loops, axis=-1)
+                self._twist_flows = loops @ self.C.T
         for X, Z, ds, t, E, G in self._layers:
             if G is not None:
                 GJ = GJ + G * np.sum(t**3 * ds, axis=(-2, -1)) / 3
@@ -902,8 +910,135 @@ class _Section:
                 names.append(stock["item"].name)
         return names
 
-    def _crest(self, k: int, side: str):
-        """The height of cover k's mid-line [m] at its point on a side farthest from the neutral axis (chosen with the values)."""
+    def _margin_data(self, out: dict) -> list[dict]:
+        """
+        What the margins need, per unit load at each station: for each mode of each member, its demand per unit
+        bending moment (positive bends the tip up), shear (up, through the shear center) and torque (nose up, about the
+        shear center) [Pa per N m, N, N m], or its force, and its capacity; see `_Margins`. Also the crests of the
+        covers, which `out` gets.
+        """
+        from aerosandbox.structures.sections import Material
+
+        det = self.EI * self.EI_chordwise - self.EI_product**2
+
+        def strain(X, Z):  # Along the span, per unit bending moment: compression above the neutral axis
+            return -(self.EI_chordwise * (Z - self.z_na) - self.EI_product * (X - self.x_na)) / det
+
+        def turned(material, grain_deg: float):  # The material of a sheet, its grain at grain_deg from the span
+            E, G = _rotated(material, grain_deg)
+            E_across = _rotated(material, grain_deg + 90)[0]
+            nu = material.poissons_ratio * (1.0 if grain_deg % 180 == 0 else material.transverse_modulus / material.elastic_modulus)
+            return Material(E, G, material.density, material.axial_strength, material.shear_strength, transverse_modulus=E_across,
+                            poissons_ratio=nu)  # fmt: skip
+
+        flows, twist = getattr(self, "_unit_flows", None), self._twist_flows
+        rows: list[dict] = []
+        n_walls = len(self.wall_pieces)
+        for (i, side), cap in self._caps.items():
+            member = self._cap_of[i]
+            if cap["E"] is None:
+                continue
+            s = 1.0 if side == "upper" else -1.0
+            name = member.name + ("" if member.side != "both" else f" ({side})")
+            rows.append(dict(member=name, mode="strength", source="beam theory", side=s,
+                             stress=cap["E"] * strain(cap["X"], cap["Z"] + s * cap["h"] / 2), strength=member.material.axial_strength))
+            w = self._web_of_cap.get((i, side))
+            if w is not None:  # Its buckling into the web: a beam on an elastic foundation
+                web = self._webs[w]
+                E_vertical = _rotated(web["web"].material, 90.0 - web["web"].grain_deg)[0]
+                k = E_vertical * web["t"] / (web["h"] / 2)  # The foundation's modulus: the web's half-height [N/m^2]
+                rows.append(dict(member=name, mode="buckling on the web", source="Hetenyi, Beams on Elastic Foundation (1946)",
+                                 side=s, force=-cap["E"] * cap["A"] * strain(cap["X"], cap["Z"]),
+                                 critical=2 * np.sqrt(k * cap["E"] * cap["own"])))  # fmt: skip
+        for k, web in enumerate(self._webs):
+            q_V = 0.0 if flows is None else flows["q"][..., n_walls + k] + flows["running"]["mid_web"][k]
+            q_T = 0.0 if twist is None else twist[..., n_walls + k] / self.GJ
+            material = turned(web["web"].material, web["web"].grain_deg)
+            shear_critical = self._panel(material, web["h"], web["t"], compression=False)[1]
+            name = web["web"].name
+            rows.append(dict(member=name, mode="shear strength", source="thin-walled shear flow", shear=q_V / web["t"],
+                             torque=q_T / web["t"], strength=web["web"].material.shear_strength))
+            rows.append(dict(member=name, mode="shear buckling", source="long plate, NASA TN D-8257 (1976)",
+                             shear=q_V / web["t"], torque=q_T / web["t"], strength=shear_critical))
+            depth = self._point("upper", web["web"].x_over_c, 0.0)[1] - self._point("lower", web["web"].x_over_c, 0.0)[1]
+            rows.append(dict(member=name, mode="fits between the caps", source="geometry", room=web["h"], depth=depth))
+        for k, cover in enumerate(self.covers):
+            for side in _sides(cover.side):
+                if cover.material is None:
+                    continue
+                p, g = self._crest_point(k, side)
+                X, Z, ds, t, E, G = self._layers[k]
+                out["crest", cover.name, side] = Z[..., p, g]
+                s = 1.0 if side == "upper" else -1.0
+                name = cover.name + ("" if cover.side != "both" else f" ({side})")
+                thickness = np.asarray(cover.thickness)
+                stress = E * strain(X[..., p, g], Z[..., p, g])
+                rows.append(dict(member=name, mode="strength", source="beam theory", side=s, stress=stress,
+                                 strength=cover.material.axial_strength))
+                # Buckling between its edges on this side and between the ribs, curved at the crest (Bruhn C9:
+                # 0.3 of the orthotropic cylinder's stress, for imperfections), in compression and shear together
+                here = [q for q, (sd, _) in enumerate(self.pieces) if sd == side and self.mask[k, q]]
+                width = np.sum(np.sum(ds[..., here, :], axis=-1), axis=-1)
+                material = turned(cover.material, cover.grain_deg)
+                compression_critical, shear_critical = self._panel(material, width, thickness)
+                _, dz, ddz = self.surface.at(self.x[..., p : p + 1, g : g + 1], self.is_upper[p : p + 1])
+                radius = np.asarray(self.chord) * (1 + dz[..., 0, 0] ** 2) ** 1.5 / np.abs(ddz[..., 0, 0])
+                curved = 0.3 * thickness / radius * np.sqrt(material.elastic_modulus * material.transverse_modulus / 3)
+                j = self.wall_pieces.index(p) if p in self.wall_pieces else None
+                q_V = 0.0 if flows is None or j is None else flows["q"][..., j] + flows["running"]["walls"][..., j, g]
+                q_T = 0.0 if twist is None or j is None else twist[..., j] / self.GJ
+                rows.append(dict(member=name, mode="buckling", source="long plate, NASA TN D-8257 (1976); Bruhn C9", side=s,
+                                 stress=stress, critical=compression_critical + curved, shear=q_V / thickness,
+                                 torque=q_T / thickness, shear_critical=shear_critical))  # fmt: skip
+        return rows
+
+    def _panel(self, material, width, thickness, compression: bool = True) -> tuple:
+        """
+        The stresses [Pa] at which a panel of a sheet buckles, between the ribs (`pitch` apart along the span; None: far
+        apart) and `width` across, simply supported, of a `material` whose elastic modulus is along the span: in
+        compression along the span, in whole half-waves m between the ribs (Timoshenko and Gere, Theory of Elastic
+        Stability, 2nd ed., section 9.11, orthotropic; m the least's at the start, held), and in shear, as the long plate
+        of its shorter side (NASA TN D-8257 (1976)), also held.
+        """
+        a = self.pitch
+        long_plate = material._get_plate_buckling_stresses(width=width, thickness=thickness)
+        if a is None:
+            return long_plate["compression"], long_plate["shear"]
+        nu2 = material._poissons_ratio_squared
+        Q11, Q22 = material.elastic_modulus / (1 - nu2), material.transverse_modulus / (1 - nu2)
+        Q3 = material.poissons_ratio * Q22 + 2 * material.shear_modulus
+
+        def stress(m):
+            return onp.pi**2 * thickness**2 / 12 * (Q11 * (m / a) ** 2 + 2 * Q3 / width**2 + Q22 * (a / m) ** 2 / width**4)
+
+        values = lambda x: onp.asarray(np.get_value(x) if not np.is_number(x) else x, dtype=float)  # noqa: E731
+
+        def least():  # At each station, of the values
+            a_, w_ = onp.broadcast_arrays(values(a), values(width))
+            m = onp.arange(1, 65).reshape(-1, *[1] * a_.ndim)
+            best = onp.argmin(Q11 * (m / a_) ** 2 + 2 * Q3 / w_**2 + Q22 * (a_ / m) ** 2 / w_**4, axis=0) + 1
+            return tuple(best.ravel().tolist()), best.shape
+
+        def shorter():  # Whether the width is the shorter side, at each station
+            a_, w_ = onp.broadcast_arrays(values(a), values(width))
+            return tuple((w_ <= a_).ravel().tolist()), a_.shape
+
+        if compression:
+            m, shape = self._decide(least)
+            compression = stress(onp.reshape(onp.array(m, dtype=float), shape))
+        narrow, shape = self._decide(shorter)
+        narrow = onp.reshape(onp.array(narrow, dtype=bool), shape)
+        if narrow.all():
+            return compression, long_plate["shear"]
+        from aerosandbox.structures.sections import Material
+
+        across = Material(material.transverse_modulus, material.shear_modulus, material.density, material.axial_strength,
+                          material.shear_strength, transverse_modulus=material.elastic_modulus,
+                          poissons_ratio=material.poissons_ratio * material.transverse_modulus / material.elastic_modulus)  # fmt: skip
+        return compression, np.where(narrow, long_plate["shear"], across._get_plate_buckling_stresses(width=a, thickness=thickness)["shear"])
+
+    def _crest_point(self, k: int, side: str) -> tuple[int, int]:
+        """The point (piece, Gauss point) of cover k's mid-line on a side farthest from the neutral axis (chosen with the values)."""
         Z = self._layers[k][1]
         pieces = [p for p, (s, _) in enumerate(self.pieces) if s == side and self.mask[k, p]]
         sign = 1.0 if side == "upper" else -1.0
@@ -913,13 +1048,19 @@ class _Section:
             values = onp.asarray(np.get_value(flat) if not np.is_number(flat) else flat, dtype=float)
             return int(onp.argmax(sign * onp.reshape(values, (-1, values.shape[-1])).mean(axis=0)))
 
-        return flat[..., self._decide(choose)]
+        i = self._decide(choose)
+        return pieces[i // self.n_points], i % self.n_points
+
+    def _crest(self, k: int, side: str):
+        """The height of cover k's mid-line [m] at its point on a side farthest from the neutral axis."""
+        p, g = self._crest_point(k, side)
+        return self._layers[k][1][..., p, g]
 
     def _shear_center(self):
         """Where a vertical shear twists the section not at all [m from the leading edge]."""
         if self._walls is None:
             return self.x_na
-        flows = self._flows(shear=1.0)
+        flows = self._unit_flows = self._flows(shear=1.0)
         return self.x_na + flows["torque"] / flows["rise"]
 
 
@@ -983,10 +1124,7 @@ def _results(s: _Section) -> dict:
     for w in s._webs:
         for q in ("h", "top", "bottom"):
             out["web", w["web"].name, q] = w[q]
-    for k, cover in enumerate(s.covers):
-        for side in _sides(cover.side):
-            if cover.material is not None:
-                out["crest", cover.name, side] = s._crest(k, side)
+    out["margins"] = s._margin_data(out)
     return out
 
 
@@ -1101,7 +1239,7 @@ class _Sections:
     mass_per_length: Any
     x_cg: Any
 
-    def __init__(self, wing, members: list, name: str = "structure"):
+    def __init__(self, wing, members: list, name: str = "structure", ribs=()):
         self.name = name
         xsecs = wing.xsecs
         if len(xsecs) < 2:
@@ -1205,7 +1343,20 @@ class _Sections:
                 member = dataclasses.replace(m, thickness=along(m.thickness), chord=tuple(map(along, m.chord)))
             self._members.append(member)
         self._kulfan = kulfan
-        r = _section(kulfan, self.chord, self._members, slopes=(d_le, d_chord))
+        # The ribs' pitch at each station [m], of the ribs' bay that holds it (decided at the start, and held)
+        pitch = None
+        stations = sorted({float(f) for f in ribs})
+        if len(stations) > 1:
+            unknown = [k for k, e in enumerate(eta) if not np.is_number(e)]
+
+            def bays(*held):
+                given = dict(zip(unknown, held))
+                v = [float(onp.mean(onp.asarray(given[k] if k in given else e, dtype=float))) for k, e in enumerate(eta)]
+                return tuple(int(onp.clip(onp.searchsorted(stations, x, side="right") - 1, 0, len(stations) - 2)) for x in v)
+
+            held = bays() if not unknown else hold(bays, *[eta[k] for k in unknown], message=f"the rib bays of the stations of the structure '{name}'")
+            pitch = stack([(stations[k + 1] - stations[k]) * total for k in held])
+        r = _section(kulfan, self.chord, self._members, slopes=(d_le, d_chord, pitch))
         if r["without a path"]:
             import warnings
 
@@ -1244,3 +1395,87 @@ class _Sections:
         # -tan(dihedral) times the moment of the mass about the chord line there
         return 2 * (total - self._root_dihedral * mz[..., 0])
 
+
+    def margins(self, loads) -> "_Margins":
+        """
+        The margins of each member at the stations, for `loads`: a dictionary of "bending_moment" (positive bends the
+        tip up), "shear" (positive up) and "torque" (nose up, about the line of shear centers), each at the stations,
+        (..., n_stations), its leading axes several load cases, as `CantileverBeam` gives them at `y=sections.y`. The
+        loads are those the structure must carry (times a factor of safety, if any). A load left out is 0.
+        """
+        return _Margins(self, loads)
+
+
+def _stack_cases(cases: list):
+    return cases[0] if len(cases) == 1 else np.stack(np.broadcast_arrays(*cases), axis=0)
+
+
+class _Margins:
+    """
+    The margins of a structure's members along the span, under loads (see `_Sections.margins()`): for each mode of each
+    member, its demand over its capacity at each station (..., n_stations), which must be at most 1. A load that is a
+    number gives one case, by its sign; one that is an unknown, both signs, where its sign matters.
+    """
+
+    _LOADS = ("bending_moment", "shear", "torque")
+
+    def __init__(self, sections: _Sections, loads):
+        unknown = set(loads) - set(self._LOADS)
+        if unknown:
+            raise ValueError(f"`loads` has {sorted(unknown)}, which the margins don't know; they take {list(self._LOADS)}.")
+        M, V, T = (loads.get(k, 0.0) for k in self._LOADS)
+        from aerosandbox.structures.sections import _signs
+
+        self.name = sections.name
+        self.y = sections.y
+        self.rows: list[dict] = []
+        for row in sections._results["margins"]:
+            mode = row["mode"]
+            if mode == "strength":
+                cases = [m * (-row["side"] * row["stress"]) / row["strength"] for m in _signs(M)]
+                index, signs = _stack_cases(cases), len(cases) > 1
+            elif mode == "buckling on the web":
+                index, signs = M * row["force"] / row["critical"], False
+            elif mode in ("shear strength", "shear buckling"):
+                tau = V * row["shear"] + T * row["torque"]
+                index, signs = _stack_cases([tau / row["strength"], -tau / row["strength"]]), True
+            elif mode == "fits between the caps":
+                index, signs = 1 - row["room"] / row["depth"], False
+            else:  # Buckling of a cover: compression and shear together (NASA TN D-8257, Eq. 28)
+                tau = V * row["shear"] + T * row["torque"]
+                index, signs = M * (-row["stress"]) / row["critical"] + (tau / row["shear_critical"]) ** 2, False
+            self.rows.append(dict(member=row["member"], mode=mode, source=row["source"], index=index, signs=signs))
+
+    def constraints(self) -> dict:
+        """
+        The constraints that the margins hold, by name ("<structure>: <member> <mode>"), for `opti.subject_to()`: each
+        (1 - r) / sqrt(1 + r^2) >= 0 of the demand over the capacity r, a form bounded where r is large or small.
+        """
+        return {f"{self.name}: {row['member']} {row['mode']}": (1 - row["index"]) / np.sqrt(1 + row["index"] ** 2) >= 0
+                for row in self.rows}  # fmt: skip
+
+    def sizing(self) -> str:
+        """
+        What sizes each member (of numbers, such as `sol(margins)`): the mode with the largest demand over capacity,
+        where along the span, and what is left.
+        """
+        lines = [f"What sizes each member of the structure '{self.name}': its mode of the largest demand over capacity, where:"]
+        by_member: dict[str, list] = {}
+        for row in self.rows:
+            index = onp.asarray(row["index"], dtype=float)
+            if row["signs"]:  # The worse sign
+                index = index.max(axis=0)
+            y = onp.broadcast_to(onp.asarray(self.y, dtype=float), index.shape)
+            k = int(onp.nanargmax(index))
+            case = onp.unravel_index(k, index.shape)[:-1]
+            by_member.setdefault(row["member"], []).append((float(index.flat[k]), round(float(y.flat[k]), 6) + 0.0, case, row))
+        width = max((len(m) for m in by_member), default=0)
+        modes = max((len(row["mode"]) for row in self.rows), default=0)
+        for member, found in by_member.items():
+            r, y, case, row = max(found, key=lambda f: f[0])
+            where = f"y = {y:.3f} m" + (f", load case {tuple(int(i) for i in case)}" if case else "")
+            lines.append(f"  {member:<{width}}  {row['mode']:<{modes}}  {r:5.2f} of its capacity at {where} ({row['source']})")
+        return "\n".join(lines)
+
+    def __repr__(self) -> str:
+        return f"Margins of the structure '{self.name}' ({len(self.rows)} modes)"
