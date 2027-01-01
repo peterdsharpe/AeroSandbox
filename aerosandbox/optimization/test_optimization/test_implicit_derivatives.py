@@ -325,3 +325,188 @@ def bend_spar_of_length(length):
         wall_thickness_function=1e-3,
         force_per_length=30,
     ).u[-1]
+
+
+##### `np.gradient_of()` through every analysis that solves equations inside
+
+
+def make_wing(span=2.0, **control_surface) -> asb.Wing:
+    surfaces = [asb.ControlSurface(**control_surface)] if control_surface else []
+    return asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=0.3, airfoil=asb.Airfoil("naca2412"), control_surfaces=surfaces),
+            asb.WingXSec(xyz_le=[0.02, span / 2, 0], chord=0.2, airfoil=asb.Airfoil("naca2412")),
+        ],
+    )
+
+
+def lift_of_nonlinear_lifting_line(alpha):
+    airplane = asb.Airplane(wings=[make_wing()])
+    op_point = asb.OperatingPoint(velocity=15, alpha_deg=alpha)
+    return asb.NonlinearLiftingLine(airplane, op_point, spanwise_resolution=2, model_size="xsmall").run()["CL"]
+
+
+def lift_slope_of_nonlinear_lifting_line(alpha):
+    airplane = asb.Airplane(wings=[make_wing()])
+    analysis = asb.NonlinearLiftingLine(
+        airplane, asb.OperatingPoint(velocity=15, alpha_deg=alpha), spanwise_resolution=2, model_size="xsmall"
+    )
+    return analysis.run_with_stability_derivatives(alpha=True, beta=False, p=False, q=False, r=False)["CLa"]
+
+
+def trimmed_angle_of_attack(velocity):
+    tail = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[0.9, 0, 0.1],
+                chord=0.15,
+                airfoil=asb.Airfoil("naca0010"),
+                control_surfaces=[asb.ControlSurface(name="Elevator")],
+            ),
+            asb.WingXSec(xyz_le=[0.93, 0.3, 0.1], chord=0.1, airfoil=asb.Airfoil("naca0010")),
+        ],
+    )
+    trim = asb.Trim(
+        asb.Airplane(wings=[make_wing(), tail]),
+        asb.OperatingPoint(velocity=velocity),
+        asb.MassProperties(mass=1.0, x_cg=0.15),
+        ["Elevator"],
+    )
+    return trim.op_point.alpha_deg
+
+
+def heave_of_aeroelastic_wing(velocity):
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=[-0.03, y, 0], chord=0.1, airfoil=asb.Airfoil("naca0018")) for y in (0, 0.5)],
+    )
+    aero = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[wing]),
+        op_point=asb.OperatingPoint(velocity=velocity, alpha_deg=5),
+        EI=4.0,
+        GJ=3.0,
+        EI_chordwise=3300,
+        axis_x_over_c=0.3,
+        g=0,
+        chordwise_resolution=2,
+    )
+    return aero.run()["heave"][-1]
+
+
+def thrust_of_propeller(rpm):
+    propeller = asb.Propeller(
+        n_blades=2,
+        xsecs=[
+            asb.PropellerXSec(radius=r, chord=0.03, twist_deg=2 / r, airfoil=asb.Airfoil("naca4412"))
+            for r in onp.linspace(0.02, 0.15, 4)
+        ],
+    )
+    return asb.BladeElementMomentum(propeller, asb.OperatingPoint(velocity=5), rpm=rpm, model_size="xsmall").run()[
+        "thrust"
+    ]
+
+
+def lift_of_airfoil(alpha):
+    return asb.AirfoilInviscid(
+        airfoil=asb.Airfoil("naca4408").repanel(30), op_point=asb.OperatingPoint(velocity=1, alpha_deg=alpha)
+    ).Cl
+
+
+def fitted_slope(scale):
+    x = onp.linspace(0, 1, 20)
+    y = np.asarray(scale) * np.sin(x) + x
+    return asb.FittedModel(lambda x, p: p["a"] * x + p["b"] * x**2, x, y, {"a": 1.0, "b": 0.0}, verbose=False).parameters["a"]
+
+
+class _Root(asb.ImplicitAnalysis):
+    """An analysis of a user's, which only declares its equations."""
+
+    @asb.ImplicitAnalysis.initialize
+    def __init__(self, p, *, opti=None):
+        self.a = self.opti.variable(init_guess=1)
+        self.b = self.opti.variable(init_guess=2)
+        self.opti.subject_to([self.a == self.b**2, self.b * self.a == p])
+
+
+SOLVERS = {
+    "NonlinearLiftingLine": (lift_of_nonlinear_lifting_line, 4.0, 1e-3),
+    "its stability derivatives": (lift_slope_of_nonlinear_lifting_line, 4.0, 1e-3),
+    "Trim": (trimmed_angle_of_attack, 15.0, 1e-3),
+    "AeroelasticAnalysis": (heave_of_aeroelastic_wing, 20.0, 1e-3),
+    "BladeElementMomentum": (thrust_of_propeller, 4000.0, 1.0),
+    "AirfoilInviscid": (lift_of_airfoil, 3.0, 1e-3),
+    "TubeSparBendingStructure": (lambda x: bend_spar([x, 2.1, 0.7]), 1.3, 1e-4),
+    "FittedModel": (fitted_slope, 2.0, 1e-3),
+    "ImplicitAnalysis of a user": (lambda p: _Root(p).b, 3.0, 1e-4),
+    "a function that solves an Opti": (lambda x: optimize([x, 2.1, 0.7]), 1.3, 1e-4),
+}
+
+
+@pytest.mark.parametrize("name", SOLVERS)
+def test_gradient_of_through_a_solver(name):
+    """
+    `np.gradient_of()` takes the solution of the equations along, as for tensors: at numbers, giving numbers, twice, and
+    of a variable of an `Opti`, which the analysis solves at each iteration. It raised an error for all of these.
+    """
+    f, x0, step = SOLVERS[name]
+    slope = np.gradient_of(f, x0)
+    assert isinstance(slope, (float, onp.ndarray)) and onp.ndim(slope) == 0  # Numbers, also through stability derivatives
+    assert slope == pytest.approx((f(x0 + step) - f(x0 - step)) / (2 * step), rel=1e-5)
+    # The second derivative, against differences of the exact first ones
+    curvature = (np.gradient_of(f, x0 + step) - np.gradient_of(f, x0 - step)) / (2 * step)
+    assert np.gradient_of(lambda x: np.gradient_of(f, x), x0) == pytest.approx(curvature, rel=1e-4, abs=1e-9 * abs(slope))
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.02 * x0)
+    opti.subject_to(x == x0)
+    in_problem = np.gradient_of(f, x)
+    sol = opti.solve(verbose=False)
+    assert sol(in_problem) == pytest.approx(slope, rel=1e-6)
+
+
+def test_third_derivatives_of_an_optimum(jax_with_double_precision):
+    """
+    x = p^(1/3) minimizes x^4/4 - p x. Its third derivative was -0.0117 with PyTorch, without an error: two Newton steps
+    give two orders. JAX takes as many steps as it takes derivatives; PyTorch raises an error for the third.
+    """
+    torch = pytest.importorskip("torch")
+    jax = jax_with_double_precision
+
+    def optimum(p):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=1.0)
+        opti.minimize(x**4 / 4 - p * x)
+        return opti.solve(verbose=False)(x)
+
+    third = 10 / 27 * 2 ** (-8 / 3)
+    assert jax.grad(jax.grad(jax.grad(optimum)))(2.0) == pytest.approx(third, rel=1e-7)
+    assert np.gradient_of(lambda a: np.gradient_of(lambda b: np.gradient_of(optimum, b), a), 2.0) == pytest.approx(
+        third, rel=1e-7
+    )
+    p = torch.tensor(2.0, dtype=torch.float64, requires_grad=True)
+    (first,) = torch.autograd.grad(optimum(p), p, create_graph=True)
+    (second,) = torch.autograd.grad(first, p, create_graph=True)
+    assert second.item() == pytest.approx(-2 / 9 * 2 ** (-5 / 3), rel=1e-7)
+    with pytest.raises(NotImplementedError, match="order 3"):
+        torch.autograd.grad(second, p)
+
+
+def test_a_solve_inside_that_fails():
+    """At numbers, its error goes to the user. In a solve, the point has no values, and the solver's error says why."""
+
+    def root(x):
+        opti = asb.Opti()
+        y = opti.variable(init_guess=1.0, lower=0)
+        opti.subject_to(y**2 == x)
+        return opti.solve(verbose=False, max_iter=50)(y)
+
+    with pytest.raises(asb.Opti.SolveError):
+        np.gradient_of(root, -1.0)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2.0)
+    opti.subject_to(x == -1)
+    opti.minimize(np.gradient_of(root, x))
+    with pytest.raises(asb.Opti.SolveError, match="A solve inside the model failed"):
+        opti.solve(verbose=False, max_iter=20)

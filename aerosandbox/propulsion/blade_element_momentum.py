@@ -264,13 +264,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             *[value for xsec in xsecs for value in xsec.airfoil.__dict__.values()],
         ]
         is_symbolic = np.is_symbolic(inputs)
-        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `_get_numbers()`
-        has_unknowns = np.library_of(inputs) == "unsolved"
-        if has_unknowns and not self.opti_provided:
-            raise ValueError(
-                "Some inputs are optimization variables, so `BladeElementMomentum` needs to know the "
-                "optimization problem that they belong to. Pass `opti=opti` as well."
-            )
+        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `_get_numbers()`. Nor
+        # unknowns without an `Opti`, as those of `np.gradient_of()`: these are solved for with numbers, as tensors are.
+        has_unknowns = np.library_of(inputs) == "unsolved" and self.opti_provided
 
         ##### Discretize the blade
         resolution = self.radial_resolution
@@ -488,8 +484,8 @@ class BladeElementMomentum(ImplicitAnalysis):
                 return get_flow(phi)["cross_product"]
 
             library = _find_in(self, np.library_of)
-            # Traced by `jax.jit()` or `jax.vmap()`
-            is_traced = library == "jax" and is_symbolic
+            # Traced by `jax.jit()` or `jax.vmap()`, or unknowns of an outer problem
+            is_traced = (library == "jax" and is_symbolic) or library == "unsolved"
             if library is None:
                 phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist))
             else:
