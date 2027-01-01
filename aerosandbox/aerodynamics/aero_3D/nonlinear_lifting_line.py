@@ -957,9 +957,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
     def _run_on_tensors(self) -> dict[str, Any]:
         """
         `run()` for tensors of PyTorch or JAX: solve with numbers, and give the solution its derivatives by the tensors from
-        its equations, with `np.differentiate_root()`: two Newton steps, in the library of the tensors, with the Jacobian
-        by the vortex strengths in numbers (exact, in one run on numbers with derivatives). So the results have exact first
-        and second derivatives, also in forward mode, as for the stability derivatives.
+        its equations, with `np.differentiate_root()`, with the Jacobian by the vortex strengths in numbers (exact, in one run
+        on numbers with derivatives). So the results have exact derivatives of each order, also in forward mode, as for the
+        stability derivatives.
         """
         def get_residuals(analysis, vortex_strengths):
             analysis = copy.copy(analysis)
