@@ -260,6 +260,9 @@ def test_counts_from_one_function():
     assert _block.count_calls(steps) == _block.count_calls(cas.veccat(*columns, cas.sum1(factors))) >= 2
     assert _block.contain_derivatives(columns, steps) == _block.contain_derivatives(columns) == [False, True]
     assert _block.contain_derivatives([], steps) == [] and _block.count_calls(None) == 0
+    # Marks end where their steps end: the rows after a derivative, and those before it
+    later = [cas.jacobian(factors, x)[:, 0], 2 * factors, 3 * x, cas.sin(cas.jacobian(factors, x)[:, 1])]
+    assert _block.contain_derivatives(later) == [True, False, False, True]
 
 
 def test_is_in_optimization():
@@ -267,3 +270,23 @@ def test_is_in_optimization():
     assert _block.is_in_optimization([cas.Opti().variable() * 2, 1.0])
     assert not _block.is_in_optimization([cas.MX.sym("x"), cas.DM(1)])
     assert not _block.is_in_optimization([1.0, onp.ones(3)])
+
+
+def test_translation_knows_the_inputs_of_an_opti(monkeypatch):
+    """
+    Translating an array, the engine tells a model whether its inputs are of an `Opti` from the array's graph, without a
+    search of CasADi's graph of those inputs: a block for an `Opti`'s variable, also with a symbol of the user's; the formula
+    for the user's own symbols alone.
+    """
+    from aerosandbox.optimization import _casadi_engine
+
+    x = asb.Opti().variable(init_guess=onp.ones(3))
+    y = np.adopt(cas.MX.sym("y"))  # The user's own symbol
+    searched = []
+    symvar = cas.symvar
+    monkeypatch.setattr(cas, "symvar", lambda e: searched.append(e.is_symbolic()) or symvar(e))
+    of_opti = _casadi_engine.to_casadi(_get_solid_core_factor(x * y * Q[:3], x**2 + 0.1), flat=True)
+    of_user = _casadi_engine.to_casadi(_get_solid_core_factor(y * Q[:3], y**2 + 0.1), flat=True)
+    assert searched and all(searched)  # Only inputs themselves
+    monkeypatch.undo()
+    assert _block.count_calls(of_opti) == 1 and _block.count_calls(of_user) == 0

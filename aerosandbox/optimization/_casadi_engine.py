@@ -1046,7 +1046,8 @@ def to_casadi(x, flat=False):
         for node in u.in_order(x, is_done=lambda n: n.translation is not None):
             column = _translate_input(node) if node.fn is None else _translate(node)
             # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
-            column = _repeat(column, np.size(node.value))
+            if type(column) is cas.MX and column.numel() == 1:  # (Only then, since `np.size()` takes long)
+                column = _repeat(column, np.size(node.value))
             zeros = _translate(node, sparse=True) if node.fn is not None and _has_known_zeros(node) else None
             if isinstance(zeros, list) and any(map(_is_sparse, zeros)):  # As from `np.split()`
                 _zeros[node] = zeros
