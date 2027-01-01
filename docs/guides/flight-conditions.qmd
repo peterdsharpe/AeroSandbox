@@ -126,7 +126,7 @@ def build(analyses={"AeroBuildup": asb.AeroBuildup}):
     for name, analysis in analyses.items():  # One requirement for each model
         opti.require(f"static margin ({name})",
                      functools.partial(static_margins, name=name, analysis=analysis),
-                     lower=0.05, at=np.array([1.0, 1.8]), check_over=np.linspace(0.9, 1.8, 5))
+                     lower=0.05, at=np.array([1.0, 1.8]), check_over=np.linspace(0.9, 1.8, 4))
     opti.minimize(glide.sink)
     return opti, design, glide
 ```
@@ -161,7 +161,7 @@ from pathlib import Path
 
 saved = Path(tempfile.mkdtemp()) / "glider.npz"  # Or a folder of your own
 sol.save(saved)
-lattice = functools.partial(asb.VortexLatticeMethod, spanwise_resolution=3, chordwise_resolution=3)
+lattice = functools.partial(asb.VortexLatticeMethod, spanwise_resolution=3, chordwise_resolution=2)
 both, *_ = build({"AeroBuildup": asb.AeroBuildup, "lattice": lattice})
 both.set_initial(saved)  # The design held by AeroBuildup alone, fitted by label
 both.set_initial(both.analyze())  # The lattice's trims solved there, too
