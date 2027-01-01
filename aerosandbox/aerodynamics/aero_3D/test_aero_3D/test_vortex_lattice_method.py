@@ -446,14 +446,12 @@ def test_operating_point_with_an_array_of_length_1(
 
 def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
     """The analysis computes the influences at the collocation points and at the vortices only once."""
-    from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method as module
-
     calls = []
-    original = module.calculate_induced_velocity_horseshoe
+    original = asb.VortexLatticeMethod._compute_influences
     monkeypatch.setattr(
-        module,
-        "calculate_induced_velocity_horseshoe",
-        lambda **kwargs: calls.append(1) or original(**kwargs),
+        asb.VortexLatticeMethod,
+        "_compute_influences",
+        lambda self, *args: calls.append(1) or original(self, *args),
     )
     asb.VortexLatticeMethod(
         _airplane_with_tail(),
@@ -462,6 +460,51 @@ def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
         chordwise_resolution=1,
     ).run_with_stability_derivatives()
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "options, beta_deg, is_mirrored",
+    [
+        ({}, 3, True),
+        ({"align_trailing_vortices_with_wind": True}, 0, True),
+        ({"align_trailing_vortices_with_wind": True}, 3, False),  # The wakes are no mirror images
+        ({"ground_effect": True, "ground_effect_height": -1.0}, 0, True),
+    ],
+)
+def test_influences_on_left_halves_are_mirror_images(monkeypatch, options, beta_deg, is_mirrored):
+    """
+    The influences on the left halves of symmetric wings, which are mirrored from those on the right halves, are those
+    computed there, with the cores of the panels, a compressible flow, an aileron, a roll rate, and a fin, which is not
+    mirrored. Only sideslip with the wakes along the wind makes the wakes of the two halves no mirror images.
+    """
+    airplane = _airplane_with_tail()
+    airplane.wings = [
+        *airplane.wings,
+        asb.Wing(
+            symmetric=False,
+            xsecs=[
+                asb.WingXSec(xyz_le=[4, 0, 0.5], chord=0.6),
+                asb.WingXSec(xyz_le=[4.3, 0, 1.3], chord=0.4),
+            ],
+        ),
+    ]
+    vlm = asb.VortexLatticeMethod(
+        airplane,
+        asb.OperatingPoint(velocity=150, alpha_deg=5, beta_deg=beta_deg, p=0.2),
+        spanwise_resolution=3,
+        chordwise_resolution=2,
+        **options,
+    )
+    vlm.run()
+    assert (vlm._get_mirror_images() is not None) == is_mirrored
+    mach = vlm.op_point.mach()
+    mirrored = [vlm._compute_influences_on_panels(points, mach) for points in (vlm.collocation_points, vlm.vortex_centers)]
+    monkeypatch.setattr(asb.VortexLatticeMethod, "_get_mirror_images", lambda self: None)
+    for points, influences in zip((vlm.collocation_points, vlm.vortex_centers), mirrored):
+        computed = vlm._compute_influences_on_panels(points, mach)
+        scale = max(onp.max(onp.abs(x)) for x in computed)
+        for a, b in zip(influences, computed):
+            assert a == pytest.approx(b, rel=0, abs=1e-13 * scale)
 
 
 def _airplane_above_ground():
@@ -1043,6 +1086,7 @@ def test_profile_drag_matches_lifting_line(alpha):
     lifting_line = asb.LiftingLine(**options).run()
 
     assert aero["D_induced"] == pytest.approx(inviscid["D"])
+    assert inviscid["D_induced"] == inviscid["D"] and inviscid["D_profile"] == 0  # All of it, without profile drag
     assert aero["CL"] == pytest.approx(inviscid["CL"], rel=0.005)
     # At zero angle of attack, two thirds of this is profile drag.
     assert aero["CD"] == pytest.approx(lifting_line["CD"], rel=0.1)

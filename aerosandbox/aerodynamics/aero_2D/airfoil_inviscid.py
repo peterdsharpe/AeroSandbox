@@ -58,6 +58,12 @@ class AirfoilInviscid(ImplicitAnalysis):
             variables in the other arguments, so needed only where they have none. Then this does not solve
             them: after `sol = opti.solve()`, use `sol(analysis)`. Without one, it is solved at once.
         """
+        shape = op_point._batch_shape()
+        if shape != ():
+            raise ValueError(
+                f"AirfoilInviscid takes a single operating point, but here is a batch of shape {shape}. Make a loop, "
+                f"such as `[asb.AirfoilInviscid(airfoil, op_point[i]) for i in np.ndindex{shape}]`."
+            )
         if (
             ground_effect
             and not np.is_symbolic(op_point.alpha_deg)

@@ -1295,15 +1295,21 @@ def _for_each_case(f, inputs):
     import torch
     from torch._C import _functorch
 
+    from aerosandbox.numpy._torch import get_cases
+
+    all_cases = [get_cases(x) if isinstance(x, torch.Tensor) else [x] for x in inputs]
+    cases = [c for c in all_cases if c is not None]
+    if len(cases) < len(all_cases):
+        raise NotImplementedError(
+            "`signed_distance()` searches for the nearest point by the values of its inputs, which nobody can read while a "
+            "CUDA graph is captured. Call it outside of the graph."
+        )
     batched = [x for x in inputs if np.is_symbolic(x)]
     level = _functorch.maybe_get_level(batched[0])
     if any(np.is_symbolic(_functorch.get_unwrapped(x)) for x in batched):
         raise NotImplementedError(
             "`signed_distance()` works under one `torch.vmap()`, not under several."
         )
-    from aerosandbox.numpy._torch import get_cases
-
-    cases = [get_cases(x) if isinstance(x, torch.Tensor) else [x] for x in inputs]
     n = max(len(c) for c in cases)
     results = onp.stack(
         [f(*[c[i if len(c) > 1 else 0] for c in cases]) for i in range(n)]

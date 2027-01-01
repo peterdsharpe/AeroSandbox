@@ -56,6 +56,10 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
 # Steps whose derivatives by an argument are constant. If it is a single number and the other one a vector, CasADi up to 3.8.2
 # gets them wrong in reverse mode with several directions (see `_spread()`).
 WRONG_WITH_ONE_NUMBER = {getattr(cas, f"OP_{name}") for name in "ADD SUB FMOD REMAINDER IF_ELSE_ZERO".split()}
+# The elementwise functions whose translations have such steps between their arguments, or whose derivatives have: those of
+# `arctan2(y, x)` add `x * x` and `y * y`, so that its second derivatives are wrong. (Those of the other steps are
+# right with a single number up to the third order in every mode, in CasADi 3.8.1 and 3.8.2.)
+WITH_STEPS_WRONG_WITH_ONE_NUMBER = {"add", "subtract", "fmod", "remainder", "where", "maximum", "minimum", "arctan2"}
 
 
 def _has_steps_with_one_number(expression: cas.MX) -> bool:
@@ -69,6 +73,55 @@ def _has_steps_with_one_number(expression: cas.MX) -> bool:
             if n_x != n_y and not (x if n_x == 1 else y).is_constant():
                 return True
     return False
+
+
+def _expand_but_opaque_steps(outputs: list[cas.MX], inputs: list[cas.MX]) -> list[cas.MX] | None:
+    """
+    `outputs`, as a graph of `inputs` in which all is in CasADi's scalar form (SX) but the steps that have none: linear
+    solves (as of `np.linalg.solve()`), functions of Python (`black_box()`, NeuralFoil) and functions that contain them.
+    These stay as they are, and what comes before, between and after them is expanded (the option `expand` of
+    `opti.solve()`), with the same values and derivatives. None if there are no such steps: CasADi expands all.
+    """
+    f = cas.Function("f", inputs, outputs)
+    opaque: dict[int, bool] = {}  # For each function that a step calls: whether it can't be expanded
+
+    def is_opaque(step: cas.MX, op: int) -> bool:
+        if op == cas.OP_SOLVE:
+            return True
+        function = step.which_function()
+        if hash(function) not in opaque:
+            try:
+                function.expand()
+                opaque[hash(function)] = False
+            except RuntimeError:
+                opaque[hash(function)] = True
+        return opaque[hash(function)]
+
+    olds: list[cas.MX] = []  # The outputs of the opaque steps, in the order of evaluation
+    symbols: list[cas.MX] = []  # A symbol for each
+    steps = []  # Each opaque step, its inputs, and these as an expanded function of `inputs` and the symbols before it
+    for k in range(f.n_instructions()):
+        op = f.instruction_id(k)
+        if op not in (cas.OP_SOLVE, cas.OP_CALL) or not is_opaque(step := f.instruction_MX(k), op):
+            continue
+        deps = [step.dep(i) for i in range(step.n_dep())]
+        of_symbols = cas.graph_substitute(deps, olds, symbols) if olds else deps
+        steps.append((k, step, deps, cas.Function("inputs", [*inputs, *symbols], of_symbols).expand()))
+        outs = [step.get_output(i) for i in range(step.n_out())]
+        olds += outs
+        symbols += [cas.MX.sym(f"step_{k}_{i}", out.sparsity()) for i, out in enumerate(outs)]
+    if not steps:
+        return None
+    rest = cas.Function("rest", [*inputs, *symbols], cas.graph_substitute(outputs, olds, symbols)).expand()
+
+    values: list[cas.MX] = []
+    for k, step, deps, get_deps in steps:
+        new_deps = get_deps.call([*inputs, *values])
+        if f.instruction_id(k) == cas.OP_CALL:
+            values += step.which_function().call(new_deps)
+        else:
+            values += cas.graph_substitute([step], deps, new_deps)
+    return rest.call([*inputs, *values])
 
 
 def _get_jacobian(columns: list[cas.MX], x: cas.MX) -> cas.MX:
@@ -441,19 +494,22 @@ def _keeps_zeros(name, args) -> bool:
     return True
 
 
-def _spread(x, shape, sparse=False):
+def _spread(x, shape, sparse=False, repeat=True):
     """
     Broadcast an array, except for a constant number: CasADi's formulas do that themselves. For `sparse`, see `_broadcast()`.
 
-    A single number that depends on variables is repeated, too. With a vector, CasADi up to 3.8.2 gets the derivatives of
-    some steps wrong in reverse mode with several directions, such as those of `vector + number`: only the first row has
-    the derivatives by the number (https://github.com/casadi/casadi/pull/4542).
+    A single number that depends on variables is repeated, too, for a step with `repeat`. With a vector, CasADi up to 3.8.2
+    gets the derivatives of the steps `WRONG_WITH_ONE_NUMBER` wrong in reverse mode with several directions, such as those
+    of `vector + number`: only the first row has the derivatives by the number (https://github.com/casadi/casadi/pull/4542).
+    So it gets those of steps wrong whose derivatives have such steps, one order later (`WITH_STEPS_WRONG_WITH_ONE_NUMBER`).
+    Its other steps broadcast the number themselves, in less time.
     """
     own = _shape(x)
     if type(x) is u.Node and own == shape:  # (As `_broadcast()` does, in less time)
         return _known_zeros(x) if sparse else _column(x)
     if type(x) is u.Node and math.prod(own) == 1:
-        return _repeat(_known_zeros(x) if sparse else _column(x), math.prod(shape))
+        column = _known_zeros(x) if sparse else _column(x)
+        return _repeat(column, math.prod(shape)) if repeat else column
     if math.prod(own) == 1:
         return cas.DM(1, 1) if sparse and not _all(x) else _constant(x)
     return _broadcast(x, shape, sparse)
@@ -595,9 +651,10 @@ def _move(fn, args, kwargs, sparse=False):
     return [read(i) for i in index] if isinstance(index, (list, tuple)) else read(index)
 
 
-# A call of a function of Python, as a `_Product`, takes about as long as CasADi's own loops take for a product of a vector
-# with a matrix of this many numbers (some 3 microseconds, 2026). By the matrix alone, so that whether a product is a
-# `_Product` does not depend on the number of points in an array, nor does the size of the graph.
+# A call of a function of Python, as a `_Product`, takes some 3 microseconds (2026). With a layer of a neural network before
+# it, a `_Product` and its derivatives take less time than CasADi's own from about 1,000 numbers of the matrix for a vector,
+# and 250 for 30 columns; with 8 rows or columns, from 1,000 to 4,000 numbers. By the matrix alone, so that whether a product
+# is a `_Product` does not depend on the number of points in an array, nor does the size of the graph.
 PYTHON_CALL = 3_000
 
 
@@ -658,12 +715,46 @@ def _get_product(KT: np.ndarray, p: int) -> _Product:
     return _products.setdefault((id(KT), p), _Product(KT, p)) if product is None else product
 
 
+# Steps whose results are affine in their arrays, if at most one factor of a product is an array, and only the numerator of a
+# quotient, and the steps whose elements each depend on one element of each array (see `_derivatives()`)
+AFFINE = MOVES_AND_JOINS | {"add", "subtract", "negative", "positive", "multiply", "divide", "matmul", "sum", "broadcast_to"}
+OF_ONE_ELEMENT = ELEMENTWISE.keys() | MOVES_AND_JOINS | {"broadcast_to"}
+_kinds: "weakref.WeakKeyDictionary[u.Node, tuple[bool, bool]]" = weakref.WeakKeyDictionary()
+
+
+def _derivatives(node) -> tuple[bool, bool]:
+    """
+    Return whether the derivatives of a node by the inputs are constant (it is affine in them), and whether they can be dense
+    (its elements depend on several elements of an input), by the steps of its graph, as `_is_of_opti()`, each walked once.
+    """
+    for n in u.in_order([node], is_done=lambda n: n in _kinds):
+        name = n.fn.__name__ if n.fn is not None else None
+        arrays = [type(x) is u.Node for x in n.args]
+        kinds = [_kinds[i] for i in n.inputs]
+        _kinds[n] = (
+            n.fn is None
+            or (
+                name in AFFINE
+                and all(affine for affine, _ in kinds)
+                and not (name in ("multiply", "matmul") and sum(arrays) > 1)
+                and not (name == "divide" and arrays[1])
+            ),
+            n.fn is not None and (name not in OF_ONE_ELEMENT or any(dense for _, dense in kinds)),
+        )
+    return _kinds[node]
+
+
 def _by_blas(a, b):
     """
     Return a @ b as a `_Product` if one factor is a matrix of at least `PYTHON_CALL` numbers, none of which is 0 (which would
     be zeros of CasADi's structure, see `_product()`), or infinite or NaN, so that the result is the same, and the other one
-    depends on variables of an `Opti`. Else None: other graphs of CasADi keep its own products, so that users can still save
-    them and expand them to SX, which CasADi cannot do with a `casadi.Callback` (as `_block.is_in_optimization()`).
+    depends on variables of an `Opti`, with derivatives that are not constant and can be dense, as after a layer of a neural
+    network (`_derivatives()`). Else None:
+    - CasADi computes the derivatives of its own product by constant ones once, as a constant, such as the Jacobian of a
+      constraint `K @ x`, and by sparse ones, such as those of `sin(x)`, in a time of their entries: those of a `_Product`
+      would take the time of dense ones in each evaluation.
+    - Other graphs of CasADi keep its own products, so that users can still save them and expand them to SX, which CasADi
+      cannot do with a `casadi.Callback` (as `_block.is_in_optimization()`).
     """
     if (type(a) is u.Node) is (type(b) is u.Node):
         return None
@@ -673,7 +764,7 @@ def _by_blas(a, b):
         return None
     n = _shape(x)[-1] if x is a else _shape(x)[0]
     p = math.prod(_shape(x)) // n  # The columns of M
-    if K.size < PYTHON_CALL or not (np.isfinite(K).all() and K.all()):
+    if K.size < PYTHON_CALL or not (np.isfinite(K).all() and K.all()) or _derivatives(x) != (False, True):
         return None
     # K @ M for a constant b: (a @ b).T = b.T @ a.T, so K is b.T, of which NumPy's copy is b, and M is a.T. For a constant
     # a: K is a, and M is b, whose rows CasADi stores one after the other, so that it is transposed, before and after.
@@ -709,10 +800,10 @@ def _matmul(a, b, sparse=False):
         return product
 
     def transposed(b, a):
-        # Return the transpose of the product, as CasADi stores columns. It is several times faster at products of large
-        # matrices if the first one has few rows.
+        # Return the transpose of the product, as CasADi stores columns. CasADi's loops run down the columns of the first
+        # factor, so its derivatives take up to 70 times as long if that has few rows, as a row times a matrix.
         b, a = cas.reshape(b, -1, m), a if a.size1() == n else cas.reshape(a, n, -1)
-        return b @ a if b.size1() <= a.size2() else (a.T @ b.T).T
+        return b @ a if b.size1() >= a.size2() else (a.T @ b.T).T
 
     keep = sparse and _keeps_zeros("multiply", (a, b))  # As for the products of elements
     if sparse and not keep:
@@ -968,7 +1059,7 @@ def _translate(node, sparse=False):
             stored = _to_numpy(cas.DM(_spread(y, shape, sparse=True).sparsity(), 1)).ravel() > 0
             stored = np.broadcast_to(stored, math.prod(shape))
             return cas.DM(np.where(stored, 0, np.nan))  # (NaN, as from constants, too)
-        columns = [_spread(x, shape, sparse) for x in args]
+        columns = [_spread(x, shape, sparse, name in WITH_STEPS_WRONG_WITH_ONE_NUMBER) for x in args]
         f = ELEMENTWISE[name]
         if cas.MX in map(type, columns):
             f = MX_ELEMENTWISE.get(name, f)
@@ -1192,6 +1283,8 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
             left, right = [side if cas.symvar(side) else cas.evalf(side) for side in (x.dep(0), x.dep(1))]
             return compare(adopt(left), adopt(right))
     symbols = cas.symvar(x)
+    if not symbols:  # A constant that CasADi has not computed, such as a Jacobian of `vector + number`
+        return adopt(cas.evalf(x))
     inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
     if all(node is None for node in inputs):  # Only symbols that the user made
         return from_casadi(x, np.full(shape, np.nan), name="expression of CasADi")
@@ -1913,7 +2006,12 @@ class CasadiEngine(Engine):
 
         # These are expressions, since CasADi ignores its option `detect_simple_bounds` if it gets a `Function`. With that
         # option, the `g` that it returns is wrong for simple bounds, so nothing here uses it.
-        self._nlp = {"x": x, "p": p, "f": f, "g": g}
+        nlp_f, nlp_g = f, g
+        # CasADi can't expand linear solves and functions of Python, such as NeuralFoil: then all else is expanded here
+        if expand and "expand" not in options and (expanded := _expand_but_opaque_steps([f, g], [x, p])) is not None:
+            nlp_f, nlp_g = expanded
+            all_options["expand"] = False
+        self._nlp = {"x": x, "p": p, "f": nlp_f, "g": nlp_g}
         # The runs of blocks that one point needs, and whether the solve takes the exact Hessian, see `_block`
         steps = _block.function_of([*columns, f])  # (Once for both uses: making it takes long for a large problem.)
         self._runs = _block.count_calls(steps), approximation != "limited-memory"
@@ -1925,7 +2023,7 @@ class CasadiEngine(Engine):
             specific = given.get("specific_options", {})
             if "jac_g" in given or "nlp_jac_g" in specific:
                 pass
-            elif any(map(given.get, ("detect_simple_bounds", "expand", "jit"))):
+            elif expand or any(map(given.get, ("detect_simple_bounds", "expand", "jit"))):
                 if _has_steps_with_one_number(g):
                     options = {**options, "specific_options": {**specific, "nlp_jac_g": {"helper_options": {"max_num_dir": 1}}}}  # fmt: skip
             elif not columns:  # No constraints: no Jacobian to choose

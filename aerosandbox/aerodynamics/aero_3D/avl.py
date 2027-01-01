@@ -5,15 +5,17 @@ import subprocess
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Any, Literal, overload
+from typing import Any, Literal, Sequence, overload
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import PointLike
 from aerosandbox._renamed import OldMember, with_guide
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
 )
-from aerosandbox.common import ExplicitAnalysis, _Default, _Results, _refuse_derivatives
+from aerosandbox.common import ExplicitAnalysis, _Default, _Results, _refuse_derivatives, _runs_on_batches
+from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _get_single_reference_point
 from aerosandbox.geometry import Airplane, ControlSurface, Fuselage, Wing, WingXSec
 from aerosandbox.performance import OperatingPoint
 
@@ -113,7 +115,7 @@ class AVL(ExplicitAnalysis):
         self,
         airplane: Airplane,
         op_point: OperatingPoint | None,
-        xyz_ref: list[float] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         avl_command: str = "avl",
         verbose: bool = False,
@@ -131,10 +133,11 @@ class AVL(ExplicitAnalysis):
             The airplane object you wish to analyze.
         op_point : OperatingPoint | None
             The operating point you wish to analyze at. None: no flight condition, for `write_avl()` only.
-        xyz_ref : list[float] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, given as a [x, y, z] location in geometry axes. If left
             as None (default), this is the `xyz_ref` of the airplane object, which is the origin
             unless you set it.
+            For a batch of them, as in `AeroBuildup`, AVL runs once for each point.
         avl_command : str
             The command-line argument to call AVL.
 
@@ -253,6 +256,7 @@ class AVL(ExplicitAnalysis):
                     "Ability to auto-launch interactive AVL sessions isn't yet implemented for non-Windows OSes."
                 )
 
+    @_runs_on_batches(one_at_a_time=True)  # AVL runs one point at a time
     @_prepares_airplane
     def run(
         self,
@@ -733,6 +737,7 @@ class AVL(ExplicitAnalysis):
             )
 
         airplane = self.airplane
+        xyz_ref = _get_single_reference_point(self.xyz_ref, "An .avl file")
         if self.ground_effect:  # As in `VortexLatticeMethod`: all of each wing is above the ground
             z = [
                 point[2]
@@ -761,7 +766,7 @@ class AVL(ExplicitAnalysis):
         #Sref    Cref    Bref
         {airplane.s_ref} {airplane.c_ref} {airplane.b_ref}
         #Xref    Yref    Zref
-        {self.xyz_ref[0]} {self.xyz_ref[1]} {self.xyz_ref[2]}
+        {xyz_ref[0]} {xyz_ref[1]} {xyz_ref[2]}
         # CDp
         {airplane_options["profile_drag_coefficient"]}
         """

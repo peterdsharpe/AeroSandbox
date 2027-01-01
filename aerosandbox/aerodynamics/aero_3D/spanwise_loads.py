@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import hold, read_batch
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
@@ -18,6 +18,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _add_velocity_field,
+    _arms,
     _components,
     _compute_freestream_velocities,
     _cross,
@@ -37,7 +38,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import _Results, _user_stacklevel, _get_numbers
+from aerosandbox.common import _Batch, _Results, _user_stacklevel, _get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.parts import _source
@@ -81,6 +82,118 @@ def _dot(a: list[np.ndarray], b: list[np.ndarray]) -> np.ndarray:
 def _norm(a: list[np.ndarray]) -> np.ndarray:
     """Compute the length of a vector, given as a list of its components."""
     return np.sqrt(_dot(a, a) + 1e-30)  # Its gradient is finite, even in still air
+
+
+_EVERY = slice(None)  # All rows or columns
+
+
+def _take(x: Any, rows: onp.ndarray | slice, columns: onp.ndarray | slice) -> Any:
+    """
+    Take some rows and columns of a matrix with a row for each point and a column for each vortex, where it has more than
+    one of these (one broadcasts). Tuples of these are taken one by one, and anything else is taken as it is.
+    """
+    if isinstance(x, tuple):
+        return tuple(_take(y, rows, columns) for y in x)
+    if len(np.shape(x)) != 2:
+        return x
+    if rows is not _EVERY and np.shape(x)[0] > 1:
+        x = x[rows, :]
+    return x if columns is _EVERY or np.shape(x)[1] == 1 else x[:, columns]
+
+
+def _get_runs(is_in: onp.ndarray, images: onp.ndarray) -> list[slice]:
+    """The longest runs of consecutive indices that are `is_in`, and whose images are consecutive, too."""
+    runs, start = [], None
+    for i in range(len(is_in)):
+        if is_in[i] and start is not None and images[i] == images[i - 1] + 1:
+            continue
+        if start is not None:
+            runs.append(slice(start, i))
+        start = i if is_in[i] else None
+    return runs if start is None else [*runs, slice(start, len(is_in))]
+
+
+def _gather_mirror_images(
+    compute: Callable[[Any, Any], list[np.ndarray]], n: int, m: int, is_left: onp.ndarray, images: onp.ndarray
+) -> list[np.ndarray]:
+    """`_compute_with_mirror_images()` with two computations, of the rows to compute and of the rest, and one gather."""
+    rows, left_rows = onp.flatnonzero(~is_left), onp.flatnonzero(is_left)
+    is_mirrored = images != onp.arange(len(images))
+    mirrored_columns, others = onp.flatnonzero(is_mirrored), onp.flatnonzero(~is_mirrored)
+    computed = compute(rows, _EVERY)
+    rest = compute(left_rows, others) if len(others) else None
+    # Where each element comes from, in the computed rows and then the rest, flattened
+    position = onp.zeros(n, int)
+    position[rows] = onp.arange(len(rows))
+    index = onp.empty((n, m), int)
+    index[rows, :] = position[rows, None] * m + onp.arange(m)
+    index[onp.ix_(left_rows, others)] = len(rows) * m + onp.arange(len(left_rows) * len(others)).reshape(len(left_rows), -1)
+    mirrored = onp.ix_(left_rows, mirrored_columns)
+    index[mirrored] = position[images[left_rows], None] * m + images[mirrored_columns]
+    v_index = index.copy()  # From -v, after those
+    v_index[mirrored] += len(rows) * m + len(left_rows) * len(others)
+    results = []
+    for i, component in enumerate(computed):
+        parts = [np.reshape(component, -1)]
+        if rest is not None:
+            parts.append(np.reshape(rest[i], -1))
+        if i == 1:
+            parts.append(-parts[0])
+        results.append(np.reshape(np.concatenate(parts)[(v_index if i == 1 else index).ravel()], (n, m)))
+    return results
+
+
+def _compute_with_mirror_images(
+    compute: Callable[[slice, slice], list[np.ndarray]],
+    n_points: int,
+    n_vortices: int,
+    mirror_images: tuple[onp.ndarray, onp.ndarray] | None,
+    gather: bool = False,
+) -> list[np.ndarray]:
+    """
+    Compute the velocities [u, v, w] that N vortices of a lattice induce at one point of each (N x N matrices), from
+    `compute(rows, columns)`, the velocities at some of the points (a slice of rows) that some of the vortices (a slice of
+    columns) induce. With `mirror_images` from `_SpanwiseLoads._get_mirror_images()`, the rows of the left halves of
+    symmetric wings are those of their mirror images in the columns of symmetric wings: the same u and w, and -v. This
+    takes about half the work. With `gather`, `compute` also takes arrays of indices, and the matrices are gathered in one
+    step, which takes the least time, but for JAX, whose compiled code computes the gathered elements one by one (5 times
+    the time of a forward run): it gets them put together from slices.
+    """
+    if mirror_images is None:
+        return compute(_EVERY, _EVERY)
+    is_left, images = mirror_images
+    if gather:
+        return _gather_mirror_images(compute, n_points, n_vortices, is_left, images)
+    is_mirrored = images != onp.arange(len(images))
+    # The rows that are computed, and the columns, each with the run of its images, or None for vortices without one
+    computed = {(run.start, run.stop): compute(run, _EVERY) for run in _get_runs(~is_left, onp.arange(n_points))}
+    columns = sorted(
+        [(run, slice(int(images[run.start]), int(images[run.stop - 1]) + 1)) for run in _get_runs(is_mirrored, images)]
+        + [(run, None) for run in _get_runs(~is_mirrored, onp.arange(n_vortices))],
+        key=lambda column: column[0].start,
+    )
+    blocks = []  # Of rows, in their order, each [u, v, w]
+    for run in sorted(
+        [slice(*rows) for rows in computed] + _get_runs(is_left, images), key=lambda run: run.start
+    ):
+        if not is_left[run.start]:
+            blocks.append(computed[run.start, run.stop])
+            continue
+        # The images of these rows, in the run of computed rows that holds them
+        first = int(images[run.start])
+        (start, _), source = next((key, value) for key, value in computed.items() if key[0] <= first < key[1])
+        rows = slice(first - start, first - start + run.stop - run.start)
+        parts = [[], [], []]
+        for columns_run, image in columns:
+            if image is None:
+                values = compute(run, columns_run)
+            else:
+                values = [component[rows, image] for component in source]
+                values[1] = -values[1]
+            for part, value in zip(parts, values):
+                part.append(value)
+        blocks.append([np.concatenate(part, axis=1) if len(part) > 1 else part[0] for part in parts])
+    return [np.concatenate([block[i] for block in blocks], axis=0) for i in range(3)]
 
 
 def _get_sections(wing: Wing, sides: tuple[int, ...]) -> list[tuple[Vectorizable, ...]]:
@@ -249,10 +362,12 @@ def _coincide(a: tuple[Vectorizable, ...], b: tuple[Vectorizable, ...]) -> bool:
     if np.sum(np.get_value(gap)) > 1e-16:  # Not NaN, as under `jax.vmap()`, where `np.known_value()` can tell
         return False
     known = np.known_value(gap)
-    return known is not None and bool(np.sum(known) <= 1e-16)
+    if known is None:  # In a batch, each airplane has a rounding error of its own
+        return bool(np.known_value(gap <= 1e-16))
+    return bool(np.sum(known) <= 1e-16)
 
 
-def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
+def _find_halves(wings: Sequence[Wing], get_ends: Callable[[Wing], list] = _get_ends) -> tuple[int, ...]:
     """
     Find the wings that are the left half of another wing, as for wings drawn as a right and a left panel.
 
@@ -286,7 +401,7 @@ def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
     ends = [
         (i, wing.symmetric, (x, side * y, z, chord), side * further[1])
         for i, wing in enumerate(wings)
-        for (x, y, z, chord), further in _get_ends(wing)
+        for (x, y, z, chord), further in get_ends(wing)
         for side in ((1, -1) if wing.symmetric else (1,))
     ]
     ends = [(*end[:3], get_side(end[3])) for end in ends if _coincide(end[2][1:2], (0,))]
@@ -300,6 +415,31 @@ def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
                 halves[max(a, b)] = min(a, b)
                 paired |= {a, b}
     return tuple(halves)
+
+
+def _check_halves_in_batch(wings: Sequence[Wing], halves: tuple[int, ...]) -> None:
+    """
+    Raise an error for a batch of `vmap()` unless `halves` (`_find_halves()`) are those of each of its airplanes alone: a
+    lifting line that runs on through the joint is one of another layout than two that end there.
+    """
+    if sum(not wing.symmetric for wing in wings) < 2:
+        return
+    ends = [(wing, end) for wing in wings for end in _get_ends(wing)]
+    cases = read_batch(np.array([[*place, *further] for _, (place, further) in ends]))
+    if cases is None:
+        return
+    # Airplanes with the same ends on the plane of symmetry, sides, and ends at the same place have the same halves
+    gaps = onp.sum((cases[:, :, None, :4] - cases[:, None, :, :4]) ** 2, axis=-1)
+    kinds = onp.concatenate([cases[:, :, 1] ** 2 <= 1e-16, onp.sign(cases[:, :, 5]), (gaps <= 1e-16).reshape(len(cases), -1)], axis=1)
+    for case in cases[onp.unique(kinds, axis=0, return_index=True)[1]]:
+        alone = _find_halves(wings, lambda wing: [(x[:4], x[4:]) for (w, _), x in zip(ends, case) if w is wing])
+        if alone != halves:
+            left = next(i for i in range(len(wings)) if alone[i] != halves[i])
+            right = min(alone[left], halves[left])
+            raise NotImplementedError(
+                f"The wings '{wings[right].name}' and '{wings[left].name}' are the two halves of one wing in some airplanes "
+                "of this batch, but not in others. Analyze these in separate batches, or in a loop."
+            )
 
 
 def _compute_strip_centers(
@@ -396,6 +536,10 @@ class _SpanwiseLoads:
     It also has what these analyses share to place their vortices.
     """
 
+    # Whether it is only the guess of `NonlinearLiftingLine`, which warns of the same geometry itself, and which need not
+    # converge: then no warning of either
+    _is_guess = False
+
     # What the analysis has
     airplane: "Airplane"
     op_point: "OperatingPoint"
@@ -477,6 +621,10 @@ class _SpanwiseLoads:
         self._turned_over = ()  # The indices of the wings whose faces are turned (`_is_turned_over()`)
         self._joints = []
         wings = self.airplane.wings
+        if not wings:
+            raise ValueError(
+                f"`{type(self).__name__}` models wings, but the airplane has none. For fuselages alone, use `asb.AeroBuildup`."
+            )
         self._halves = _find_halves(wings)
         sections_of = {}  # Of each wing and side, found once (a plain dict, which `torch.compile` reads)
         for i, wing in enumerate(wings):
@@ -508,6 +656,8 @@ class _SpanwiseLoads:
         its chord, so a root less than 3.5% of its chord from the plane of symmetry), a gap of more than 0.1% of its
         chord is a gap. A root further from the plane, as for a wing on each side of a fuselage, gets no warning.
         """
+        if self._is_guess:
+            return
         for i, (wing, joints) in enumerate(zip(wings, self._joints)):
             sections = _get_sections(wing, (-1,)) if wing.symmetric else []
             for end, _, joined in joints:
@@ -575,6 +725,8 @@ class _SpanwiseLoads:
             [np.full(stop - start, i) for (i, _), (start, stop) in self._strips.items()]
         )
         halves = getattr(self, "_halves", None)  # None in analyses saved before it
+        if halves is not None:
+            _check_halves_in_batch(self.airplane.wings, halves)
         lines = wings if halves is None else np.array(halves, dtype=int)[wings]
         positions = _get_positions_along_wings(
             strips=self._strips,
@@ -678,6 +830,31 @@ class _SpanwiseLoads:
             solid_core_radius=self._get_solid_core_radii(spans),
         )
 
+    def _get_mirror_images(self) -> tuple[onp.ndarray, onp.ndarray] | None:
+        """
+        Get, for each panel, whether it is on the left half of a symmetric wing, and the index of its mirror image across
+        the plane y = 0: the same panel on the other half (or itself, on another wing). The left half of the lattice of a
+        symmetric wing is the mirror image of its right half, with the left and right edges of each panel swapped, so a
+        vortex on it induces the mirror image of the velocity of its image at the mirrored point: the same u and w, and
+        -v (see `_compute_with_mirror_images()`). None if no wing is symmetric, or if the trailing vortices are not
+        mirror images of each other, as with sideslip and `align_trailing_vortices_with_wind`.
+        """
+        if self.align_trailing_vortices_with_wind:
+            beta = self.op_point.beta_deg
+            if not (np.is_number(beta) and onp.all(onp.asarray(beta) == 0)):
+                return None
+        n = self._panels_per_strip
+        images = onp.arange(max(stop for _, stop in self._strips.values()) * n)
+        is_left = onp.zeros(len(images), bool)
+        for (wing, side), (start, stop) in self._strips.items():
+            if side == "left":
+                first = self._strips[wing, "right"][0]
+                left = onp.arange(start * n, stop * n)
+                right = onp.arange(first * n, (first + stop - start) * n)
+                images[left], images[right] = right, left
+                is_left[left] = True
+        return (is_left, images) if is_left.any() else None
+
     @property
     def _wake_direction(self) -> np.ndarray:
         """The direction of the trailing vortices, as a unit vector in geometry axes."""
@@ -770,15 +947,26 @@ class _SpanwiseLoads:
             )
         )
 
-        influences = calculate_induced_velocity_horseshoe(
-            *[np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3)],
-            *left_vertices,
-            *right_vertices,
-            gamma=1.0,
-            trailing_vortex_direction=self._wake_direction,
+        cores = {
             **self._get_vortex_cores(wing_indices, spans),
-            bound_solid_core_radius=bound_core_radii,
-        )
+            "bound_solid_core_radius": bound_core_radii,
+        }
+
+        def compute(rows, columns):
+            return list(
+                calculate_induced_velocity_horseshoe(
+                    *[np.reshape(vortex_centers[rows, i], (-1, 1)) for i in range(3)],
+                    *_take(tuple(left_vertices), rows, columns),
+                    *_take(tuple(right_vertices), rows, columns),
+                    gamma=1.0,
+                    trailing_vortex_direction=self._wake_direction,
+                    **{name: _take(value, rows, columns) for name, value in cores.items()},
+                )
+            )
+
+        n = np.length(vortex_centers)
+        gather = np.library_of([vortex_centers, *left_vertices, *right_vertices]) != "jax"
+        influences = _compute_with_mirror_images(compute, n, n, self._get_mirror_images(), gather=gather)
         influences_along_wake = sum(
             influence * self._wake_direction[i]
             for i, influence in enumerate(influences)
@@ -880,52 +1068,47 @@ class _SpanwiseLoads:
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
         """
-        # A batch that `run()` itself doesn't take. A batch of one ran at its single point; others run here, on copies:
-        # as one vector, or one point at a time.
-        shape = self.op_point._batch_shape()
+        # A batch that `run()` itself doesn't take, as `_runs_on_batches()` splits it: of operating points, reference
+        # points and deflections. A batch of one runs at its single point; others run here, on copies: as vectors (one for
+        # each setting of the deflections), or one point at a time.
+        batch = _Batch(self)
         batch_axes = getattr(type(self).run, "_batch_axes", lambda _: 1)(self)  # As in `_StabilityDerivatives`
-        if len(shape) > batch_axes:
-            n = int(np.prod(shape))
-            batch = self.op_point
-            points = batch._map_inputs(
-                lambda x: np.reshape(np.broadcast_to(x, shape), n)
-            )
+        if not batch.is_as_given(batch_axes):
+            shape, n = batch.shape, batch.n
 
-            def get_loads(op_point) -> dict:
-                analysis = copy.copy(self)
-                analysis.op_point = op_point
+            def get_loads(analysis) -> dict:
                 analysis.run()
                 return analysis.get_spanwise_loads(
                     wing, side, axis_x_over_c, include_stall_margin
                 )
 
             if n == 1:
-                self.op_point = points[0]
-                try:
-                    of_points = [
-                        self.get_spanwise_loads(
-                            wing, side, axis_x_over_c, include_stall_margin
-                        )
-                    ]
-                finally:
-                    self.op_point = batch
-            elif batch_axes == 1:
-                of_points = [get_loads(points)]
+                of_points = [
+                    (
+                        0,
+                        batch.run_at_its_point(
+                            lambda a: a.get_spanwise_loads(wing, side, axis_x_over_c, include_stall_margin)
+                        ),
+                    )
+                ]
+            elif batch_axes == 0:
+                of_points = [(i, get_loads(batch.part(i))) for i in range(n)]
             else:
-                of_points = [get_loads(points[i]) for i in range(n)]
+                groups = batch.groups() if batch.deflections else [np.arange(n)]
+                of_points = [(g, get_loads(batch.part(g, g[0]))) for g in groups]
             geometry = ("x", "y", "z", "distance_from_root", "width", "chord")
+            # Where each point went: an index, for a single point, or indices, for a vector
+            order = np.argsort(np.concatenate([np.reshape(i, -1) for i, _ in of_points]))
 
             def of_batch(key: str):
-                if len(of_points) == 1 and n > 1:  # Of the vector
-                    value = of_points[0][key]
-                else:
-                    value = np.stack([loads[key] for loads in of_points])
+                values = [loads[key] if np.ndim(i) else np.expand_dims(loads[key], 0) for i, loads in of_points]
+                value = np.concatenate(values, axis=0)[order]
                 return np.reshape(value, shape + np.shape(value)[1:])
 
             return _Loads(
                 {
                     key: value if key in geometry else of_batch(key)
-                    for key, value in of_points[0].items()
+                    for key, value in of_points[0][1].items()
                 }
             )
 
@@ -1154,9 +1337,9 @@ class _SpanwiseLoads:
         span_direction = [x / width for x in span_vector]
         normal = [span_direction[0], -span_direction[2], span_direction[1]]
 
-        arms = [middle[i] - self.xyz_ref[i] for i in range(3)]
+        arms = _arms(np.concatenate(middle, axis=1), self.xyz_ref)
         velocities = _add_velocity_field(
-            _compute_freestream_velocities(self.op_point, np.concatenate(arms, axis=1)),
+            _compute_freestream_velocities(self.op_point, arms),
             self.added_velocity,
             np.concatenate(middle, axis=1),
         )
@@ -1534,5 +1717,4 @@ class _SpanwiseLoads:
         panel_forces = [
             spread @ np.multiply(drag, direction) for direction in strip.drag_direction
         ]
-        arms = np.add(self.vortex_centers, -np.reshape(np.array(self.xyz_ref), (1, -1)))
-        return panel_forces, _cross(_components(arms), panel_forces)
+        return panel_forces, _cross(_arms(self.vortex_centers, self.xyz_ref), panel_forces)

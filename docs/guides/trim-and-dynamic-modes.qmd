@@ -94,9 +94,26 @@ The result is also an airplane: `trim.airplane` has the deflected elevator, and 
 
 - **Turns and climbs:** `bank_angle_deg=` and `flight_path_angle_deg=` give steady turns, climbs, and glides. Both are in **degrees**, unlike `bank` and `gamma` of the [dynamics classes](dynamics-classes.qmd), which are in radians. With `thrust=` instead of a flight path angle, `Trim` finds the angle: `thrust=0` is a glide, and `trim.flight_path_angle_deg` its angle.
 - **One control** balances the pitching moment. This is enough for a symmetric airplane in straight flight.
-- **Two controls**, such as an elevator and an aileron, also balance the rolling and yawing moments, with a sideslip angle that `Trim` finds. A small side force can remain.
+- **Two controls**, such as an elevator and an aileron, also balance the rolling and yawing moments, with a sideslip angle that `Trim` finds. A small side force can remain, and `Trim` warns of it.
 - **Three controls**, with a rudder, remove the side force, too. The sideslip angle can then become large, or jump between similar speeds. If this happens, use two. A positive rudder deflection moves the trailing edge of a fin, drawn upward or downward, to the right, and turns the nose right (positive `Cn`): the opposite of the usual convention for rudders.
-- **An engine out:** `Trim` puts the thrust along the flight path, through the center of gravity. For an engine off the centerline, write the trim yourself, with a [dynamics class](dynamics-classes.qmd): in an `Opti`, a `DynamicsRigidBody3DBodyEuler` with the forces and moments of `AeroBuildup`, gravity (`add_gravity_force()`), the thrust, and its yawing moment, `add_moment(Mz=-y_engine * thrust, axes="body")` for an engine at `y_engine`; then constrain its `state_derivatives()` of `u_b`, `v_b`, `w_b`, `p`, `q`, `r` and `z_e` to zero.
+- **A thrust line off the center of gravity, several engines, an engine out:** `Trim` puts the thrust along the flight path, through the center of gravity. With `propulsors=`, it comes from the airplane's propulsors, by name, each with its share: `propulsors={"Left": 0.5, "Right": 0.5}`, or `{"Left": 1.0}` with the right engine out. Each pushes at its `xyz_c` along its `xyz_normal`, so a thrust line above the center of gravity needs another elevator, and one engine out needs rudder (three `controls`). `trim.thrust` is the sum.
+- **Straight flight with a bank:** `bank_angle_deg=` is a coordinated turn. With `turning=False`, it is a straight flight instead: no turn rate, and the side force balances the part of the weight along the wings. Give three controls (elevator, aileron, rudder). Three such flights, for a twin with the right engine out:
+
+  ```python
+  controls = ["Elevator", "Aileron", "Rudder"]
+  one_engine = {"Left": 1.0}
+  # 5 degrees of bank, the left wing down, towards the live engine: the sideslip, aileron and rudder are found
+  asb.Trim(airplane, asb.OperatingPoint(velocity=V), mass_props, controls, propulsors=one_engine,
+           bank_angle_deg=-5, turning=False, flight_path_angle_deg=2)
+  # Without sideslip: the bank is found (bank_angle_deg=None), at the sideslip of the operating point, 0
+  asb.Trim(airplane, asb.OperatingPoint(velocity=V), mass_props, controls, propulsors=one_engine,
+           bank_angle_deg=None, turning=False, flight_path_angle_deg=2)
+  # A steady sideslip to land in a crosswind, at 8 degrees of sideslip: the bank is found
+  asb.Trim(airplane, asb.OperatingPoint(velocity=V, beta_deg=8), mass_props, controls,
+           bank_angle_deg=None, turning=False, flight_path_angle_deg=-4)
+  ```
+
+  These give the flights that a `DynamicsRigidBody3DBodyEuler` in an `Opti` gives, with all its state derivatives but the position's constrained to zero: to 1e-4 degrees for the first, on a twin of the airplane above.
 - **Inside an optimization**, give it your variables. `Trim` then adds its unknowns and equations to your problem.
 
 For example, this finds the best glide of the trimmed airplane. The speed is a variable, and with no thrust, `Trim` finds the flight path angle:
@@ -119,6 +136,58 @@ print(f"Speed: {sol(speed):.0f} m/s")
 ```
 
 (The real airplane goes down about twice as steeply, since this model has no landing gear, no struts, and no stopped propeller. See [How far does a Cessna 152 glide?](../examples/engine-out-glide.qmd))
+
+## Several speeds, several loadings {#sec-several-states}
+
+An airplane flies at several speeds, and with several loadings: one pilot or two, full tanks or empty. What differs between these states by numbers is an array, and the arrays broadcast as in NumPy: speeds of shape `(3,)` and loadings of shape `(2, 1)` give results of shape `(2, 3)`, one for each pair, equal to single calls. This holds for the operating point, the mass properties, the moment reference point `xyz_ref`, and control deflections, in `Trim`, in all aerodynamics analyses and their stability derivatives, in `get_modes()`, and in `get_linearized_dynamics()`, whose matrices are then `(2, 3, 4, 4)`. A vector keeps its three components last: `aero["F_g"]` is `(2, 3, 3)`.
+
+Here are the pilot alone and two people with bags, each at three speeds:
+
+```{python}
+loadings = asb.mass_properties_from_radius_of_gyration(
+    mass=np.array([[560], [757]]),  # kg: one row for each loading
+    x_cg=np.array([[0.36], [0.52]]), z_cg=-0.6,  # m
+    radius_of_gyration_x=1.3, radius_of_gyration_y=1.4, radius_of_gyration_z=1.7,
+)
+speeds = asb.OperatingPoint(velocity=np.array([30, 40, 50]))  # m/s
+trims = asb.Trim(airplane, speeds, loadings, controls=["Elevator"])
+
+print("loading  V [m/s]  alpha [°]  elevator [°]  static margin")
+for i, name in enumerate(["solo", "full"]):
+    for j, V in enumerate(speeds.velocity):
+        print(f"{name:>7}{V:9.0f}{trims.op_point.alpha_deg[i, j]:11.1f}"
+              f"{trims.deflections_deg['Elevator'][i, j]:14.1f}{trims.static_margin[i, j]:15.0%}")
+```
+
+The moments of an analysis are about `xyz_ref`, here the center of gravity of each loading: `mass_props.xyz_cg` is a list `[x, y, z]`, whose `x` has the shape `(2, 1)`. An array of points of shape `(..., 3)` works too. So the modes of each state come from one call of each function:
+
+```{python}
+op_point = trims.op_point  # Of shape (2, 3), with the angles of attack of the trims
+aero = asb.AeroBuildup(
+    trims.airplane, op_point, xyz_ref=loadings.xyz_cg
+).run_with_stability_derivatives()
+modes = asb.get_modes(trims.airplane, op_point, loadings, aero)
+print("Damping ratio of the short period:\n", np.round(modes["short_period"]["damping_ratio"], 2))
+```
+
+**A requirement over all states** is one constraint on the array. This finds how far aft the center of gravity of the full airplane may be, with the pilot alone 16 cm ahead of it, for a static margin of at least 5% at all speeds, with both loadings:
+
+```{python}
+opti = asb.Opti()
+x_cg = opti.variable(init_guess=0.5)  # m, of the full airplane
+loadings = asb.mass_properties_from_radius_of_gyration(
+    mass=np.array([[560], [757]]), x_cg=x_cg + np.array([[-0.16], [0]]), z_cg=-0.6,
+    radius_of_gyration_x=1.3, radius_of_gyration_y=1.4, radius_of_gyration_z=1.7,
+)
+trims = asb.Trim(airplane, speeds, loadings, controls=["Elevator"])
+opti.subject_to(trims.static_margin >= 0.05)
+opti.maximize(x_cg)
+sol = opti.solve(verbose=False)
+print(f"Aftmost center of gravity: {sol(x_cg):.2f} m")
+print("Static margins:\n", np.round(sol(trims.static_margin), 3))
+```
+
+What differs by its shape is not a batch: a wing that bends otherwise at each speed, a flap of another size, another engine. An airplane is one airplane, so make a list of airplanes and a loop, or use `torch.vmap()` or `jax.vmap()` (see [Thousands of different airplanes at once](many-airplanes.qmd)); the error of an analysis says so. One caution for reference points: an array of shape `(3, 3)` is an error, as version 4 read it as the rows x, y and z, and version 5 as three points. Give three points as `xyz_ref=list(points.T)`.
 
 ## What happens after a gust? {#sec-dynamics-stack-modes}
 
@@ -265,7 +334,7 @@ For the pitch rate, plot `np.degrees(flight.q)`.
 
 - **If there is no trim, you get an error.** It names the first speed that fails, and the likely cause, such as a speed below the stall.
 - **In an optimization, a trim can end beyond the stall.** Close to the stall, two angles of attack give the lift that you need, and both are trims. An optimizer takes the one that suits it, such as one beyond the stall that a static margin allows, without an error. So limit the angle of attack at your slowest speed, as in `opti.subject_to(trim.op_point.alpha_deg <= 12)`, and trim the finished design again with numbers: `asb.Trim(sol(airplane), ...)` starts from small angles and finds the trim before the stall.
-- **`Trim` assumes** that the thrust acts along the flight path and through the center of gravity.
+- **`Trim` assumes** that the thrust acts along the flight path and through the center of gravity, unless `propulsors=` says where it acts.
 - **A requirement held at one speed is met only there.** An optimizer finds where the curves bend its way. For a small glider at Reynolds numbers of 25,000 to 45,000, one optimization put the design speed on a sharp bend of the airfoils' lift curve. The static margin there, over ±1° of angle of attack, was +0.08; at 0.9 times that speed it was −0.14, and at 1.1 to 1.4 times, between 0 and −0.09. So hold the static margin and the modes at several speeds across the range that you fly. At such Reynolds numbers, take the margin over a range of angles of attack, as `trim.get_static_margin(alpha_step_deg=2)` does, and not from the local slopes.
 - **To constrain a mode in an optimization**, such as "the spiral doubles in no less than 20 s", where the optimizer may merge it with another mode, use `asb.get_characteristic_polynomials()`. Its coefficients stay smooth where eigenvalues merge, and its documentation shows how to write such constraints.
 - **Modes are valid for small disturbances** from level flight. They are only as good as the moments of inertia and the derivatives. The inertia is an estimate here.

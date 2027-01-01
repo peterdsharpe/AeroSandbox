@@ -875,7 +875,7 @@ def test_neuralfoil_takes_lists_and_grids(AirfoilClass):
         alpha_deg=np.array([[0], [5]]), Re=1e6, mach=np.array([0, 0.3, 0.5])
     )
     assert np.shape(grid["CL"]) == (2, 3)
-    for i, j in np.ndindex(2, 3):
+    for i, j in itertools.product(range(2), range(3)):
         point = airfoil.get_aero_from_neuralfoil(
             alpha_deg=[0, 5][i], Re=1e6, mach=[0, 0.3, 0.5][j]
         )
@@ -961,6 +961,16 @@ def test_neuralfoil_results_have_the_shape_of_the_inputs(AirfoilClass):
     for alpha in (np.array([5.0]), np.linspace(0, 5, 3)):
         aero = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=1e6)
         assert all(np.shape(value) == np.shape(alpha) for value in aero.values())
+
+    # Deflections broadcast with the operating points, too: two flap settings and three angles
+    alpha, deflections = np.linspace(0, 6, 3), np.array([[0.0], [10.0]])
+    flaps = [asb.ControlSurface(deflection_deg=deflections, hinge_point=0.8)]
+    aero = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=1e6, control_surfaces=flaps)
+    for i, j in itertools.product(range(2), range(3)):
+        one = [asb.ControlSurface(deflection_deg=deflections[i, 0], hinge_point=0.8)]
+        expected = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha[j], Re=1e6, control_surfaces=one)
+        for key in ("CL", "CD", "CM"):
+            assert aero[key][i, j] == pytest.approx(expected[key], rel=1e-9), key
 
 
 def test_indexing_a_scalar_result_is_an_error():

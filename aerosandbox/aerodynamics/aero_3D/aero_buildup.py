@@ -7,7 +7,7 @@ import numpy as onp
 
 from aerosandbox import ExplicitAnalysis
 from aerosandbox._renamed import OldMember
-from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal
+from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal, _reference_components
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
@@ -21,7 +21,7 @@ from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import check_at_solution, decides_by_values, hold
-from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
+from aerosandbox.numpy.typing import Array, ArrayLike, PointLike, Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
     jorgensen_eta,
@@ -53,6 +53,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import in
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _check_sections,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D._results import (
@@ -771,7 +772,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: np.ndarray | list[float] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         model_size: ModelSize = "small",
         include_wave_drag: bool = True,
@@ -795,10 +796,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             The operating point to analyze at. Note that this can be vectorized (i.e., attributes
             of the OperatingPoint object can be arrays, in which case AeroBuildup analysis will be
             vectorized).
-        xyz_ref : np.ndarray | list[float] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The reference point for the aerodynamic forces and moments. This is the point about
             which the moments are taken, and the point at which the forces are applied. Defaults
             to `airplane.xyz_ref`, which is the origin unless you set it.
+            For several loading states, a batch that broadcasts with the operating point: points of shape
+            (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
+            shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small"
             (the default, as in `LiftingLine` and `BladeElementMomentum`), "medium", "large", or
@@ -916,7 +920,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         _private_data = (  # What files hold; see `AeroSandboxObject`
             "_added_velocities", "_count", "_induced_turns", "_sectional_loads", "_sectional_circulations",
-            "_sectional_alphas_zero_lift_deg", "_sectional_analysis_confidences", "_sectional_D_induced",
+            "_sectional_alphas_zero_lift_deg", "_sectional_analysis_confidences", "_sectional_D_induced", "_D_induced",
         )  # fmt: skip
         # The lists of version 4, with an entry for each strip, which files and pickles of earlier versions hold: the
         # arrays instead, indexed as the lists were, would give a point of a batch. See `aerosandbox._renamed`.
@@ -952,6 +956,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         _sectional_alphas_zero_lift_deg: list = field(default_factory=list)
         # For wings, the zero-lift angle of attack of the airfoil of each strip [deg], in the same order
         D_wave: float | np.ndarray = 0.0  # The wave drag [N], which `D` includes
+        _D_induced: float | np.ndarray = 0.0
+        # For a fuselage with `include_induced_drag=True`, the induced drag [N] that `F_g` includes
         analysis_confidence: float | np.ndarray = 1.0
         # For wings, the lowest confidence of NeuralFoil in any of the airfoil analyses [-], as a smooth minimum over the
         # strips: never above the lowest strip's, and at most 0.01 below it. A lower limit on it in an optimization is one
@@ -1124,6 +1130,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         analysis = copy.copy(self)
         analysis.op_point = copy.copy(self.op_point)
         analysis.op_point.atmosphere = _evaluate_once(self.op_point.atmosphere)
+        _check_sections(self.airplane.wings, self.op_point)  # As given: its cross-sections in their order
         analysis.airplane = _in_frame_order(self.airplane)
         wakes: list = []
         token = _wakes_of_run.set(wakes)
@@ -1798,7 +1805,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             for value in (surf.deflection_deg, surf.hinge_point)
         ]
         n_deflections = max((np.length(x) for x in deflections), default=1)
-        xyz_ref = [self.xyz_ref[i] for i in range(3)]
+        xyz_ref = _reference_components(self.xyz_ref)
         inputs = [density, mach, *velocity_g, *rotation_g, *xyz_ref]
         _as_vectors(*inputs, *deflections)  # Checks that these are not grids
         n_points = max(n_deflections, *(np.length(x) for x in inputs))
@@ -2654,7 +2661,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             q,
             Re_per_length,
             *velocity_direction,
-            *[self.xyz_ref[i] for i in range(3)],
+            *_reference_components(self.xyz_ref),
             *rotation_g,
         ]
         is_scalar = not any(np.ndim(x) > 0 for x in inputs)
@@ -2899,6 +2906,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             oswalds_efficiency=oswalds_efficiency,
             _sectional_loads=[(F_g, finish(drag_moment_arm))],
             D_wave=finish(drag_wave[:, 0]),
+            _D_induced=finish(D_induced[:, 0]) if include_induced_drag else 0.0,
             _added_velocities=added_velocities,
         )
 

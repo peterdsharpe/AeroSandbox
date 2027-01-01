@@ -1,6 +1,6 @@
 ---
 title: "Sensitivities: what does each requirement cost?"
-description: "One solve also tells you what drives the best design: its sensitivity to every input, and the price of every constraint (shadow prices, dual variables)."
+description: "One solve also tells you what drives the best design: its sensitivity to every input and to every constraint (the dual variables)."
 execute:
   warning: false
 ---
@@ -18,7 +18,7 @@ What does one more kilogram cost? Should you work on the drag, or on the wing ar
 
 An electric airplane flies level, at the speed that needs the least power. If it flies faster, friction costs more. If it flies slower, the wing must work harder, and the drag that comes with lift grows. The optimizer finds the speed in between.
 
-The inputs whose price we want to know are parameters, made with `opti.parameter()`. A parameter is a number that the optimizer cannot change, but that you can change between solves.
+The inputs whose effect we want to know are parameters, made with `opti.parameter()`. A parameter is a number that the optimizer cannot change, but that you can change between solves.
 
 ```{python}
 import aerosandbox as asb
@@ -39,8 +39,9 @@ pressure = 0.5 * air_density * airspeed**2  # Pa
 CD = CD0 + CL**2 / (np.pi * 8 * 0.9)  # aspect ratio 8, span efficiency 0.9
 power = pressure * wing_area * CD * airspeed  # W
 
-lift_price = opti.subject_to(pressure * wing_area * CL == weight)
-stall_price = opti.subject_to(CL <= CL_max)
+lift_dual = opti.subject_to(pressure * wing_area * CL == weight, name="lift", source="physics")
+stall_dual = opti.subject_to(CL <= CL_max, name="stall", source="physics",
+                            why="the wing stalls above its maximum lift coefficient")
 opti.minimize(power)
 sol = opti.solve(verbose=False)
 
@@ -61,7 +62,7 @@ Read the first column. It says by how many percent the least power changes if an
 - **Wing area and air density** have a minus sign: more of them saves power.
 - **A higher limit on the lift coefficient** saves nothing here. The airplane flies at `{python} f"{sol(CL):.2f}"`, below its limit of 1.6, so the limit does not matter.
 
-A constraint is *tight* if the best design touches its limit. The report lists only those, because a loose constraint has no price. The last column says where you wrote each input or constraint. (In a notebook, a number stands for the cell.)
+A constraint is *tight* if the best design touches its limit. The report lists only those, because a loose constraint has no sensitivity. The last column says where you wrote each input or constraint. (In a notebook, a number stands for the cell.)
 
 For a single number in the units of your problem, use `sol.sensitivity()`:
 
@@ -70,9 +71,9 @@ watts_per_newton = sol.sensitivity(weight)
 print(f"One more kilogram costs {9.81 * watts_per_newton:.0f} W")
 ```
 
-## The price of a limit
+## The sensitivity to a limit
 
-`opti.subject_to()` returns the *dual variable* of the constraint, also known as its Lagrange multiplier or shadow price. It says how much the objective would improve if the limit moved by one unit.
+`opti.subject_to()` returns the *dual variable* of the constraint, also known as its Lagrange multiplier. It says how much the objective would improve if the limit moved by one unit.
 
 Suppose that our airplane has a simpler wing, which stalls at a lift coefficient of 1.3:
 
@@ -81,14 +82,14 @@ simpler = opti.solve(parameter_mapping={CL_max: 1.3}, verbose=False)
 
 print(f"Lift coefficient: {simpler(CL):.2f}")
 print(f"Power:            {simpler(power) / 1000:.2f} kW")
-print(f"Price of the limit: {simpler(stall_price):.0f} W per unit")
+print(f"Sensitivity to the limit: {simpler(stall_dual):.0f} W per unit")
 ```
 
-Now the airplane flies at its limit, and the limit has a price. Flaps that raise it by 0.01 would save `{python} f"{0.01 * simpler(stall_price):.0f}"` W. Whether they are worth it depends on what they weigh, and you know the price of weight, too.
+Now the airplane flies at its limit, and the objective is sensitive to it. Flaps that raise it by 0.01 would save `{python} f"{0.01 * simpler(stall_dual):.0f}"` W. Whether they are worth it depends on what they weigh, and you know the sensitivity to weight, too.
 
 ```{python}
-#| label: fig-price
-#| fig-cap: "The least power for each maximum lift coefficient. The price at 1.3 is the slope of the curve there."
+#| label: fig-sensitivity
+#| fig-cap: "The least power for each maximum lift coefficient. The sensitivity at 1.3 is the slope of the curve there."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import matplotlib.pyplot as plt
@@ -99,15 +100,15 @@ least_power = np.array([
     for limit in limits
 ]) / 1000  # kW
 start = simpler(power) / 1000
-price = simpler(stall_price) / 1000  # kW per unit
+slope = simpler(stall_dual) / 1000  # kW per unit
 
 fig, ax = plt.subplots(figsize=(7, 4))
 ax.plot(limits, least_power, color="C0")
-ax.plot(limits, start - price * (limits - 1.3), "--", color="C3", linewidth=1.5)
+ax.plot(limits, start - slope * (limits - 1.3), "--", color="C3", linewidth=1.5)
 ax.plot(1.3, start, "o", color="C3")
 for text, x, y, offset, style in [
     ("simpler wing", 1.3, start, (8, 6), dict(color="C3", weight="bold")),
-    ("what the price promises", 1.35, start - 0.05 * price, (-8, -14),
+    ("what the sensitivity promises", 1.35, start - 0.05 * slope, (-8, -14),
      dict(color="C3", ha="right")),
     ("least power", 1.55, least_power[-1], (0, 8),
      dict(color="C0", weight="bold", ha="center")),
@@ -117,7 +118,7 @@ drop = np.ptp(least_power)
 ax.set_ylim(least_power.min() - 0.2 * drop, least_power.max() + 0.05 * drop)
 ax.set_xlabel("Maximum lift coefficient [-]")
 ax.set_ylabel("Least power [kW]")
-ax.set_title("A price holds only nearby")
+ax.set_title("A sensitivity holds only nearby")
 plt.show()
 ```
 
@@ -128,7 +129,31 @@ plt.show()
 _common.card(ax, (1.49, 20.42, "least power", "C0"), (1.24, 20.37, "sensitivity", "C3"))
 ```
 
-A price is the slope at one point, so it holds only nearby (@fig-price). Raising the limit by 0.1 does not save ten times as much, because the price falls to zero as the limit approaches `{python} f"{sol(CL):.2f}"`, the best lift coefficient. For large changes, [solve again](design-sweeps.qmd).
+A sensitivity is the slope at one point, so it holds only nearby (@fig-sensitivity). Raising the limit by 0.1 does not save ten times as much, because the sensitivity falls to zero as the limit approaches `{python} f"{sol(CL):.2f}"`, the best lift coefficient. For large changes, [solve again](design-sweeps.qmd).
+
+## Why a limit is there, and how far its sensitivity holds {#sec-sensitivity-ranges}
+
+`subject_to()` takes a few words on why a limit is there, `why=`, and where it comes from, `source=`: a "rule", a "wish", "physics", a "stock" size, or a "judged" number. The solver never sees them; the reports show them:
+
+```{python}
+report = simpler.sensitivity_report()
+print(report)
+stall = {entry["constraint"]: entry for entry in report["constraints"]}["stall"]
+```
+
+The sensitivity of a limit is per *step*: its `scale` if you gave one, else 1% of the limit, here `{python} f"{stall['step']:.3f}"` of the lift coefficient. So all are in watts, and you can compare them. With `of=`, or an objective of named terms (`opti.minimize({"name": term, ...})`), the report also says what easing each limit by a step changes in each of them.
+
+A sensitivity is a slope, so it doesn't say how far it holds. To see that, solve at a few values of the limit. If the limit is a parameter, `opti.solve_sweep()` does it in one call:
+
+```{python}
+steps = np.array([1, 4, 8, 20])
+sweep = opti.solve_sweep({CL_max: 1.3 + steps * stall["step"]}, verbose=False)
+for n, least in zip(steps, sweep(power)):
+    saved, promised = simpler(power) - least, n * stall["sensitivity_per_step"]
+    print(f"Eased by {n:2d} steps: saves {saved:4.0f} W, the sensitivity promises {promised:4.0f} W")
+```
+
+The saving follows the sensitivity for the first step, then falls behind it. Past the best lift coefficient, `{python} f"{sol(CL):.2f}"`, it grows no more, since the stall limit no longer binds (@fig-sensitivity).
 
 ## Are the numbers right?
 
@@ -255,10 +280,10 @@ print(f"Sensitivity:      {sol.sensitivity(battery_energy, of=mass):.6f} kg per 
 
 - Sensitivities need a solution that converged. Otherwise, `sol.sensitivity()` raises an error.
 - For the objective, they come from the dual variables alone. For any other result (`of=`), they take one linear solve with the equations that hold at the optimum, but still no new solve of the problem.
-- They hold for small changes. They do not know that another constraint may become tight on the way.
+- They hold for small changes. To see how far, solve at a few values of the input or the limit, as with `opti.solve_sweep()` ([above](#sec-sensitivity-ranges)).
 - A dual variable from `subject_to()` has no sign. For an inequality, the direction is clear, since a tighter limit never helps. For an equality, use `sol.sensitivity()`, which has a sign.
-- Dual variables have the units of your objective. If you minimize the power in kilowatts, prices are in kilowatts, too.
-- If two tight constraints say the same thing, the price is split between them, and the split is arbitrary. The sensitivity of another result still has one value, as long as the equations at the optimum determine the design; if they don't, `of=` raises an error.
+- Dual variables have the units of your objective. If you minimize the power in kilowatts, the sensitivities to limits are in kilowatts, too.
+- If two tight constraints say the same thing, the multiplier is split between them, and the split is arbitrary. The sensitivity of another result still has one value, as long as the equations at the optimum determine the design; if they don't, `of=` raises an error.
 
 ::: {.callout-note collapse="true"}
 ## Why this costs no further solve
@@ -272,4 +297,4 @@ For another result $y$, the design moves too, and it matters how. The conditions
 
 - [Design sweeps](design-sweeps.qmd): what happens far from the best design.
 - [Aircraft sizing](../examples/aircraft-sizing.qmd): the sensitivities of a complete airplane, 15 at a time.
-- [Before you trust an optimum](before-you-trust-an-optimum.qmd): a price of zero, or a very high one, can be a sign of missing physics.
+- [Before you trust an optimum](before-you-trust-an-optimum.qmd): a sensitivity of zero, or a very high one, can be a sign of missing physics.

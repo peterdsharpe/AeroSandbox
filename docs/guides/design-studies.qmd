@@ -93,8 +93,10 @@ def build(config, freeze=()):
                      controls=["Elevator"], thrust=0)
     sink = -speed * np.sind(glide.flight_path_angle_deg)  # m/s
     hours = construction["hours_per_meter"] * span  # h
-    opti.subject_to(hours <= hours_allowed, name="hours")
-    opti.subject_to(glide.op_point.alpha_deg <= 8, name="stall")
+    opti.subject_to(hours <= hours_allowed, name="hours", source="wish",
+                    why="the time the builder has")
+    opti.subject_to(glide.op_point.alpha_deg <= 8, name="stall", source="judged",
+                    why="room below the airfoil's stall, for gusts")
 
     def static_margin(op_point):  # Of the glider, trimmed at each speed
         trim = asb.Trim(glider, op_point, mass_props, controls=["Elevator"])
@@ -104,6 +106,7 @@ def build(config, freeze=()):
         "static margin", static_margin, lower=0.05,
         at=asb.OperatingPoint(velocity=np.array([9.0, 12, 16])),  # m/s
         check_over=asb.OperatingPoint(velocity=np.linspace(9, 16, 29)),
+        source="judged", why="to fly with the stick held",
     )
     opti.minimize(sink)
     quantities = dict(span=span, chord=chord, x_cg=x_cg, speed=speed, sink=sink,
@@ -352,7 +355,22 @@ print(f"Per kilogram of payload:         {speed_per_kg:+.2f} m/s of glide speed"
 print(f"Per kilogram of any added mass:  {sink_per_kg:+.3f} m/s of sink")
 ```
 
-These cost one linear solve each, and hold while the same constraints bind. [Sensitivities](sensitivities.qmd) shows them all at once, with `sol.sensitivity_report()`.
+These cost one linear solve each, and hold while the same constraints bind. [Sensitivities](sensitivities.qmd) shows them all at once, with `sol.sensitivity_report()`. Each limit of `build()` says why it is there and where it comes from (`why=` and `source=`), so the report can tell a wish, the hours, from a judged margin:
+
+```{python}
+print(sol.sensitivity_report())
+```
+
+A wish is the limit to talk about: what one more hour of building is worth, in sink, is the sensitivity to the hours per step, for a step of 1% of 8 hours. It holds for small changes: for more hours, solve again, or sweep them, as in [Sensitivities](sensitivities.qmd#sec-sensitivity-ranges).
+
+Put the hours into the objective instead, with a weight, and the report gives each term's share, and what easing each limit changes in each term. A term is as written, with its weight; for the hours themselves, in hours, ask for them in `of=`:
+
+```{python}
+weighted, w = build(BUILT_UP)
+weighted.minimize({"sink": w["sink"], "hours": 0.002 * w["hours"]})  # 2 mm/s of sink per hour
+traded = weighted.solve(verbose=False)
+print(traded.sensitivity_report(of={"hours [h]": w["hours"]}))
+```
 
 `sol.explain(variable)` asks the question the other way round: what holds a design variable where it is? At the optimum, the objective's push on each variable is balanced by those of the constraints and requirements that bind. It lists each push, in m/s of sink per meter of chord here, the largest first, with the line that made it. The unknowns of `asb.Trim` follow their own equations, so these never show as pushes:
 
@@ -397,6 +415,6 @@ In a large study, most of the time goes into iterations, and a few solves that w
 ## Related pages
 
 - [Design sweeps](design-sweeps.qmd): carpet plots, warm starts, and several starting points, in detail.
-- [Sensitivities](sensitivities.qmd): the price of every input and constraint.
+- [Sensitivities](sensitivities.qmd): the sensitivity to every input and constraint.
 - [Before you trust an optimum](before-you-trust-an-optimum.qmd): signs that an optimum exploits a gap in the model.
 - [When a solve fails](when-a-solve-fails.qmd) and [Solver output and settings](solver-output-and-settings.qmd): what the solver says, and what to change.

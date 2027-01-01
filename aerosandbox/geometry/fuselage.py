@@ -8,6 +8,7 @@ from aerosandbox.geometry.mesh_utilities import _MeshMethod
 import copy
 from aerosandbox.geometry._common import (
     _as_points,
+    _check_kind,
     nonzero,
     share,
     square_root,
@@ -161,6 +162,7 @@ class Fuselage(AeroSandboxObject):
             xsecs: list["FuselageXSec"] = []
         if analysis_specific_options is None:
             analysis_specific_options = {}
+        _check_kind(xsecs, "xsecs=", FuselageXSec)
 
         ### Initialize
         self.name = name

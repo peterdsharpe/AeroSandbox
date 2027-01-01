@@ -161,7 +161,7 @@ def limits(airfoil):
 
 The first three are the limits that Drela used for the Daedalus. To ask only for a thickness of 12% at the thickest place, replace the first one by `airfoil.max_thickness() >= 0.12`. The others belong in every airfoil optimization:
 
-- **No crossing sides:** weights can describe a shape whose upper side is below its lower side. NeuralFoil gives numbers for that, too. `sides_apart()` also keeps the sides apart at the nose and the trailing edge, where the thickness goes to 0 whatever its sign, so `local_thickness() > 0` can't see a crossing there.
+- **No crossing sides:** weights can describe a shape whose upper side is below its lower side. NeuralFoil gives numbers for that, too. An analysis of such a shape warns, and so does a solve that ends there, but the solver sees only the constraint. `sides_apart()` also keeps the sides apart at the nose and the trailing edge, where the thickness goes to 0 whatever its sign, so `local_thickness() > 0` can't see a crossing there.
 - **A round nose:** a sharp one is hard to build, and good only at one angle of attack.
 - **A smooth surface:** the air reacts strongly to waves in the surface, and NeuralFoil is less accurate there. Weights without jumps give a smooth surface. This limit is strict: the weights of the DAE-11 above do jump, although its surface is smooth. To start from such an airfoil, set a higher limit.
 
