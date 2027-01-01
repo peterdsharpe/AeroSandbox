@@ -32,10 +32,12 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
     """Convert the scalars in a dictionary of results, and in its lists, to floats (`np.float64`), which take no index."""
 
     def convert(x):
+        if isinstance(x, np.ndarray):  # Its own `ndim`: results have hundreds of keys, and this runs for each
+            return np.float64(x) if x.ndim == 0 else x
+        if isinstance(x, float):
+            return np.float64(x)
         if isinstance(x, (list, tuple)):
             return type(x)(convert(i) for i in x)
-        if isinstance(x, (float, np.ndarray)) and np.ndim(x) == 0:
-            return np.float64(x)
         return x
 
     return {k: convert(v) for k, v in results.items()}
@@ -1726,6 +1728,20 @@ class ExplicitAnalysis(AeroSandboxObject):
         return {**copy.deepcopy(defaults), **own}
 
 
+def _forget_opti(x: Any, opti: Opti, seen: set[int] | None = None) -> None:
+    """Let each analysis in a data structure that has `opti`, solved alone, keep no `Opti`, as after `asb.load()`."""
+    seen = set() if seen is None else seen
+    if id(x) in seen:
+        return
+    seen.add(id(x))
+    if isinstance(x, ImplicitAnalysis) and x.__dict__.get("_opti") is opti:
+        x.__dict__["_opti"] = None
+    if isinstance(x, AeroSandboxObject):
+        x = x.__dict__
+    for item in x.values() if isinstance(x, dict) else x if isinstance(x, (list, tuple)) else ():
+        _forget_opti(item, opti, seen)
+
+
 class ImplicitAnalysis(AeroSandboxObject):
     """Base class for implicitly-solved analyses.
 
@@ -1737,18 +1753,34 @@ class ImplicitAnalysis(AeroSandboxObject):
     optimization environment. Subclasses should use the ``@ImplicitAnalysis.initialize``
     decorator on their ``__init__`` methods.
 
-    Using an analysis made from this class, such as ``NonlinearLiftingLine``, is stable.
-    Subclassing it is experimental: its names, arguments and results may change in any 5.x release.
+    Writing your own is stable, as using one is, such as a flight condition with a wing bent by its own load (see the
+    guide "One flight condition, written once"). A subclass can rely on what every ``AeroSandboxObject`` does, as
+    ``ExplicitAnalysis`` lists, and on this, which ``@ImplicitAnalysis.initialize`` on its ``__init__()`` gives it:
 
-    A subclass can rely on what every ``AeroSandboxObject`` does, as ``ExplicitAnalysis``
-    lists, and on
-    ``@ImplicitAnalysis.initialize``: it takes the argument ``opti`` of ``__init__()`` (declare
-    it by keyword, ``opti: Opti | None = None``, so that type checkers know it; ``__init__()``
-    itself gets None) and sets ``self.opti`` and ``self.opti_provided`` before ``__init__()`` runs. Without
-    an ``Opti``, given or found among the arguments, it makes one, and after
-    ``__init__()``, if that has variables, solves it and puts the solution into the
-    attributes. With one, it only adds the equations to it. ``save()`` leaves out the
-    ``Opti``. AeroSandbox's own analyses may solve in other ways, such as in ``run()``.
+    1. **In a problem, or alone.** ``__init__()`` takes ``opti`` by keyword (declare it, ``opti: Opti | None = None``,
+       so that type checkers know it; ``__init__()`` itself gets None). With an ``Opti``, given or found from the
+       variables among the arguments, ``self.opti`` is it, ``self.opti_provided`` is True, and the analysis only adds
+       its unknowns and equations to it. Without one, the analysis makes its own, solves it after ``__init__()`` if it
+       has variables, and its attributes are the solution's numbers; a solve that fails raises ``Opti.SolveError``.
+       Then it keeps no ``Opti``: ``self.opti`` is a new, empty one, as after ``asb.load()``.
+    2. **Checked with numbers.** In ``Opti.require(check_over=...)``, it runs with the numbers of the solution and
+       solves itself at the points checked; where that fails, the point is missed, with the error as the reason.
+    3. **Names.** Its variables and constraints are named after the scopes of ``Opti.named()`` that it is made in,
+       as ``"glide[ratio=1.4]/twist"``. Made more than once in one problem, each goes in a scope of its own, so that
+       the ``name`` of a constraint is given once, and records start each one.
+    4. **Its own unknowns.** The design comes in through its arguments, as variables of the problem; what its
+       ``__init__()`` declares is solved for, from the equations that it adds there. These unknowns are states, as
+       those of ``Trim``: ``explain()`` lets them follow their equations, and ``Opti.analyze()`` solves for them with
+       the design held. So declare there only what its own equations determine, as many equations as unknowns.
+    5. **Derivatives** through it, by PyTorch and JAX, come from its equations, with nothing more to write.
+    6. **Copies.** ``copy()`` and ``copy.copy()`` work always; ``copy.deepcopy()`` and ``pickle``, once it is solved
+       alone. In a problem, its ``Opti`` can't be copied: ``copy()`` gives a copy in the same problem, and the others
+       raise a ``TypeError`` that says so. A file: ``save(allow_pickle=True)`` writes one of your own class, once it
+       is solved alone, as for any class that is not AeroSandbox's own, and ``asb.load(allow_pickle=True)`` reads it.
+
+    A batch, of speeds or masses that differ by numbers, is an array in one analysis where the analysis takes one;
+    what differs in kind, or has unknowns of its own at each point, such as a bent wing, is one analysis for each.
+    AeroSandbox's own analyses may solve in other ways, such as in ``run()``.
 
     Notes
     -----
@@ -1766,9 +1798,8 @@ class ImplicitAnalysis(AeroSandboxObject):
         """Decorate the ``__init__`` method of ImplicitAnalysis subclasses.
 
         This decorator ensures that every ImplicitAnalysis has an ``opti``
-        property pointing to an optimization environment (``asb.Opti``).
-
-        Experimental: its names, arguments and results may change in any 5.x release.
+        property pointing to an optimization environment (``asb.Opti``), and gives the
+        analysis what the class ``ImplicitAnalysis`` lists.
 
         Parameters
         ----------
@@ -1815,13 +1846,26 @@ class ImplicitAnalysis(AeroSandboxObject):
                 self.opti = opti
                 self.opti_provided = True
 
-            init_method(self, *args, **kwargs)
+            if self.opti_provided:
+                with self.opti._adding_states():  # Its unknowns, as a `Trim`'s
+                    init_method(self, *args, **kwargs)
+            else:
+                init_method(self, *args, **kwargs)
 
             if not self.opti_provided and self.opti.nx > 0:
-                sol = self.opti.solve(verbose=False)
+                opti = self.opti
+                sol = opti.solve(verbose=False)
                 self.__dict__ = sol(self.__dict__)
+                _forget_opti(self, opti)  # Its results are numbers now: no `Opti`, so that it can be copied and pickled
 
         return init_wrapped
+
+    def __getstate__(self) -> dict:
+        """For `copy.deepcopy()` and `pickle`: an analysis solved alone keeps no `Opti`, as after `asb.load()`."""
+        state = dict(self.__dict__)
+        if not state.get("_opti_provided", True):
+            state["_opti"] = None
+        return state
 
     def save(self, *args, **kwargs) -> None:
         """Save the analysis to a file, without its optimization environment.
@@ -1840,8 +1884,6 @@ class ImplicitAnalysis(AeroSandboxObject):
 
         This error occurs when an ImplicitAnalysis subclass's ``__init__`` method
         was not decorated with ``@ImplicitAnalysis.initialize``.
-
-        Experimental: its names, arguments and results may change in any 5.x release.
         """
 
         def __init__(
@@ -1886,8 +1928,6 @@ class ImplicitAnalysis(AeroSandboxObject):
     @property
     def opti_provided(self):
         """Return whether an ``Opti`` environment was provided by the user.
-
-        Experimental: its names, arguments and results may change in any 5.x release.
 
         Returns
         -------

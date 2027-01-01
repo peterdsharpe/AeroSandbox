@@ -547,7 +547,7 @@ def test_AVL_export_of_controls(tmp_path):
     long_names = ["left outboard aileron", "left outboard airbrake"]
     surfaces = [
         *([flap()], [flap(deflection_deg=10)], [flap(0.8)], [], [flap()]),
-        *([asb.ControlSurface(name, symmetric=False)] for name in long_names),
+        *([asb.ControlSurface(name, symmetric=False, deflection_limits_deg=(-25, 15))] for name in long_names),
         [],
     ]
     wing = asb.Wing(
@@ -588,6 +588,21 @@ def test_AVL_export_of_controls(tmp_path):
         result = asb.Airplane.from_AVL(tmp_path / "airplane.avl").wings[0]
     for old, new in zip(wing.xsecs, result.xsecs, strict=True):
         assert new.control_surfaces == old.control_surfaces
+
+    # Limits in the comment that are not a least and a greater number are a note, and unknown
+    for bad in ["15,-25", "up,down", "-25,15,3", "nan,15"]:
+        (tmp_path / "bad.avl").write_text(text.replace("limits=-25,15", f"limits={bad}"))
+        with pytest.warns(UserWarning, match=f"'left outboard aileron' in its comment, '{re.escape(bad)}'"):
+            read = asb.Airplane.from_AVL(tmp_path / "bad.avl").wings[0]
+        surface = read.xsecs[5].control_surfaces[0]
+        assert (surface.name, surface.deflection_limits_deg) == ("left outboard aileron", None)
+    # So is a deflection that is not a number: 0
+    for bad, shown, limits in [("up limits=", "up", (-25, 15)), ("nan limits=", "nan", (-25, 15)), ("5limits=", "5limits=-25,15", None)]:
+        (tmp_path / "bad.avl").write_text(text.replace("deflection=0 limits=", f"deflection={bad}"))
+        with pytest.warns(UserWarning, match=f"the deflection of 'left outboard aileron' in its comment, '{shown}'"):
+            read = asb.Airplane.from_AVL(tmp_path / "bad.avl").wings[0]
+        surface = read.xsecs[5].control_surfaces[0]
+        assert (surface.name, surface.deflection_deg, surface.deflection_limits_deg) == ("left outboard aileron", 0, limits)
 
 
 def test_AVL_export_without_fuselages(tmp_path):

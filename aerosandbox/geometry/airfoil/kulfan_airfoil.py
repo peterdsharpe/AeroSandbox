@@ -93,11 +93,12 @@ def _get_Cp_at_crest(
     side: Literal["upper", "lower"],
     kulfan_parameters: dict[str, Vectorizable],
     alpha: Vectorizable,
-    Cp: Vectorizable,
+    ue_squared: Vectorizable,
 ) -> Vectorizable:
     """
     Compute the pressure coefficient at the crest of one side of an airfoil: its point that is farthest from the chord
-    line, perpendicular to the freestream. (This is an average over the points that are almost as far.)
+    line, perpendicular to the freestream. (This is an average over the points that are almost as far, weighted as in
+    `np.softmax()`.)
 
     Parameters
     ----------
@@ -107,8 +108,9 @@ def _get_Cp_at_crest(
         The shape of the airfoil, as in `KulfanAirfoil.kulfan_parameters`. Each weight is a number, or a vector.
     alpha : Vectorizable
         Angle of attack [degrees].
-    Cp : Vectorizable
-        The pressure coefficients on this side, at each `nf.bl_x_points` (the last axis), as NeuralFoil gives them.
+    ue_squared : Vectorizable
+        The squared edge velocity over the freestream's on this side, at each `nf.bl_x_points` (the last axis), as
+        NeuralFoil gives it: the incompressible pressure coefficient is 1 minus this.
     """
     sign = 1 if side == "upper" else -1
     weights = [
@@ -116,7 +118,7 @@ def _get_Cp_at_crest(
         kulfan_parameters["leading_edge_weight"],
     ]
     n = max(np.length(weight) for weight in weights)
-    is_scalar = n == 1 and np.ndim(kulfan_parameters["TE_thickness"]) == np.ndim(alpha) == 0 and np.ndim(Cp) == 1
+    is_scalar = n == 1 and np.ndim(kulfan_parameters["TE_thickness"]) == np.ndim(alpha) == 0 and np.ndim(ue_squared) == 1
     x, modes = _crest_mode_shapes()
     # A row for each airfoil, and a column for each x, also for one airfoil: a vector of x would multiply a column of as
     # many airfoils (32) as an ambiguous pair, which arrays of an optimization refuse
@@ -132,9 +134,14 @@ def _get_Cp_at_crest(
     def by_x(value):  # A column, to go with each x
         return np.expand_dims(value, -1)
 
-    heights = sign * (y * by_x(np.cosd(alpha)) - x * by_x(np.sind(alpha)))
-    crest_height = np.softmax(heights, softness=0.0005, axis=-1)
-    Cp_crest = np.sum(np.exp((heights - by_x(crest_height)) / 0.0005) * Cp, axis=-1)
+    # The heights of the points above the chord line, perpendicular to the freestream, over the softness of the mean
+    scale = sign * 0.0005
+    scaled = y * by_x(np.cosd(alpha) / scale) - x * by_x(np.sind(alpha) / scale)
+    # The weights are exp(scaled) over their sum, in one pass: any shift cancels, so the largest one, which keeps exp()
+    # finite, adds no kink
+    weights = np.exp(scaled - np.max(scaled, axis=-1, keepdims=True))
+    Cp_crest = 1 - np.sum(weights * ue_squared, axis=-1) / np.sum(weights, axis=-1)
+    Cp_crest = _unsolved.mark(Cp_crest, [scaled, ue_squared], "np.softmax")
     return Cp_crest[0] if is_scalar else Cp_crest
 
 
@@ -245,19 +252,20 @@ def _evaluate_neuralfoil(
     aero["Bot_Xtr"] = nf_aero["transition"]["lower"]
 
     if include_boundary_layer and include_pressures:
-        # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points` (the last axis)
-        Cp_0 = {
-            side: 1 - nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
+        # Along the airfoil, at `nf.bl_x_points` (the last axis), the incompressible pressure coefficients are 1 minus these
+        ue_squared = {
+            side: nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
             for side in ("upper", "lower")
         }
-        aero["Cpmin"] = np.softmin(
-            np.concatenate([Cp_0["upper"], Cp_0["lower"]], axis=-1),
+        # The soft minimum of 1 - ue^2 (the same, in fewer passes over the stations)
+        aero["Cpmin"] = 1 - np.softmax(
+            np.concatenate([ue_squared["upper"], ue_squared["lower"]], axis=-1),
             softness=0.01,
             axis=-1,
         )
         aero["Cp_crest"] = np.softmin(
             *(
-                _get_Cp_at_crest(side, kulfan_parameters, alpha, Cp_0[side])
+                _get_Cp_at_crest(side, kulfan_parameters, alpha, ue_squared[side])
                 for side in ("upper", "lower")
             ),
             softness=0.01,
@@ -1220,6 +1228,7 @@ class KulfanAirfoil(Airfoil):
         # No suction means no transonic effects
         Cpmin_0 = nf_aero["Cpmin"] if include_boundary_layer else 0.0
         Cp_crest_0 = nf_aero["Cp_crest"] if include_boundary_layer else 0.0
+        sin_alpha = np.sind(alpha)
 
         ##### Extend aerodynamic data to 360 degrees (post-stall) using wind tunnel behavior here.
         if include_360_deg_effects:
@@ -1264,16 +1273,9 @@ class KulfanAirfoil(Airfoil):
             https://www.researchgate.net/publication/342316140_Effects_of_aspect_ratio_and_inclination_angle_on_aerodynamic_loads_of_a_flat_plate
 
             """
-            Cp_if_separated = -1 - 0.5 * np.sind(alpha) ** 2
+            Cp_if_separated = -1 - 0.5 * sin_alpha**2
             Cpmin_0 = np.blend(is_separated, Cp_if_separated, Cpmin_0)
             Cp_crest_0 = np.blend(is_separated, Cp_if_separated, Cp_crest_0)
-
-            Top_Xtr = np.blend(
-                is_separated, 0.5 - 0.5 * np.tanh(10 * np.sind(alpha)), Top_Xtr
-            )
-            Bot_Xtr = np.blend(
-                is_separated, 0.5 + 0.5 * np.tanh(10 * np.sind(alpha)), Bot_Xtr
-            )
 
         ###### Add compressibility effects
 
@@ -1444,7 +1446,7 @@ class KulfanAirfoil(Airfoil):
 
         CM = CM + np.blend(
             has_aerodynamic_center_shift,
-            -0.25 * np.cosd(alpha) * CL - 0.25 * np.sind(alpha) * CD,
+            -0.25 * np.cosd(alpha) * CL - 0.25 * sin_alpha * CD,
             0,
         )
 
@@ -1469,6 +1471,10 @@ class KulfanAirfoil(Airfoil):
         if self._only_forces:
             return _float_results(aero)
 
+        if include_360_deg_effects:  # Transition after stall, left out above when only the forces are returned
+            tanh_of_sin = np.tanh(10 * sin_alpha)
+            Top_Xtr = np.blend(is_separated, 0.5 - 0.5 * tanh_of_sin, Top_Xtr)
+            Bot_Xtr = np.blend(is_separated, 0.5 + 0.5 * tanh_of_sin, Bot_Xtr)
         aero |= {
             "Cpmin": Cpmin,
             "Top_Xtr": Top_Xtr,
