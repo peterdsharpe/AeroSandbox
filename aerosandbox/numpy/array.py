@@ -8,6 +8,8 @@ from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
 # What `aerosandbox.numpy` takes from here
 __all__ = ["length", "is_iterable", "assert_equal_shape", "centered_mod", "dot", "sort", "inner", "outer", "cross"]
 
+_NEXT, _LAST = _onp.array([1, 2, 0]), _onp.array([2, 0, 1])  # For `cross()`: the next and the last component of each
+
 
 def length(a: ArrayLike | Scalar) -> int:
     """Return the number of elements of an array or a list along its first axis, or 1 for a number."""
@@ -167,8 +169,6 @@ def cross(
         and a.ndim >= 1
         and b.ndim >= 1
         and a.shape[-1] == b.shape[-1] == 3
-    ):  # For vectors along the last axis, NumPy takes 2 to 4 times longer than this, with the same products and differences
-        return _onp.stack(
-            cross([a[..., i] for i in range(3)], [b[..., i] for i in range(3)], manual=True), axis=-1
-        )
+    ):  # The products and differences of `manual=True`, of all components at once: faster than NumPy's, 2 to 4 times for many
+        return a[..., _NEXT] * b[..., _LAST] - a[..., _LAST] * b[..., _NEXT]
     return _onp.cross(a, b, *axes, **kwargs)
