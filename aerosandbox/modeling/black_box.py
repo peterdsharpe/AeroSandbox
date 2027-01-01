@@ -1,7 +1,9 @@
 import contextlib
+import contextvars
 from aerosandbox._callers import _user_stacklevel
 import functools
 import inspect
+import threading
 import warnings
 import weakref
 from typing import Any, Callable, Literal, Protocol, Sequence, cast
@@ -17,6 +19,31 @@ from aerosandbox.numpy.typing import Vectorizable
 _callbacks = []  # CasADi expressions do not keep their Python callbacks alive, so this does.
 # The steps of black boxes whose second derivatives come from finite differences, for the message of a failed solve
 _DIFFERENCED: "weakref.WeakSet[_Operation]" = weakref.WeakSet()
+# Within `_recording_jacobians()`: for each black box with `jacobian`, its comparison with differences at its last inputs
+_JACOBIANS: contextvars.ContextVar[dict | None] = contextvars.ContextVar("_JACOBIANS", default=None)
+
+
+class _FailedChecks(threading.local):
+    """The newest error of the check of a complex step in this thread, and how many there were: a solve in which one
+    failed raises it, as the engine turned it into a failed evaluation."""
+
+    def __init__(self):
+        self.error: Exception | None = None
+        self.count = 0
+
+
+_FAILED_CHECKS = _FailedChecks()
+
+
+@contextlib.contextmanager
+def _recording_jacobians(used: dict):
+    """Within it, each black box with `jacobian` that gives its derivatives to numbers (`_dual.Dual`) puts into `used` a
+    function that compares them with differences at these inputs, and returns what differs, or None."""
+    token = _JACOBIANS.set(used)
+    try:
+        yield
+    finally:
+        _JACOBIANS.reset(token)
 
 
 class _BlackBox(Protocol):
@@ -96,8 +123,9 @@ def black_box(
           real numbers only. So at the first call, the derivatives are compared with central
           differences, and an error is raised if they disagree by more than the error of these.
           Where these are not finite, such as at the edge of the domain of the function, a
-          warning says so, and the next calls check again. A function that drops it only on some
-          branches can still pass this check.
+          warning says so, and the next calls check again. So do they where the differences are
+          zero within their error, which a dropped imaginary part gives, too (such as at x = 0 for
+          `abs(x)`). A function that drops it only on some branches can still pass this check.
 
         `asb.Opti` also uses second derivatives by default, and those are only accurate with
         "central", "smoothing" and "complex". Use "forward" and "backward" only together with
@@ -123,10 +151,15 @@ def black_box(
         function, with the settings above (with "complex", from its complex step). If your
         derivatives are noisy or slow, avoid these with `opti.solve(exact_hessian=False)`.
 
-        With wrong derivatives, an optimization fails, or converges to a wrong optimum. To compare
-        yours with finite differences, use `opti.solve(options={"ipopt.derivative_test":
-        "first-order", "ipopt.point_perturbation_radius": 1e-3})`. (By default, this test moves
-        each variable by up to 10, where your function may not work.)
+        With wrong derivatives, an optimization fails, or converges to a wrong optimum. They are
+        not compared with finite differences, which would take calls of your function, but where
+        a `Trim` of numbers finds no trim: then once, where it used them last, and its error says
+        where they differ. To compare yours with finite differences, use
+        `opti.solve(options={"ipopt.derivative_test": "first-order",
+        "ipopt.point_perturbation_radius": 1e-3})`. (By default, this test moves each variable by
+        up to 10, where your function may not work.) Or compare them at a point `x` yourself:
+        `(function(x + h) - function(x - h)) / (2 * h)`, with `h` about 1e-5 times the size of
+        `x`, should be close to `jacobian(x)`.
     library : Literal["torch", "jax"] | None, optional
         The library that the function is written in, from which its first and second derivatives
         come, exactly. None for a function without derivatives.
@@ -355,7 +388,8 @@ def black_box(
 
     def by_complex_step(g: Callable, name: str, x: np.ndarray, rows: np.ndarray | None, groups: list) -> np.ndarray:
         """The derivatives [output, input] of g, as `as_vector()` gives it, at x. They are checked against central
-        differences at the first call, and for inputs where these are not finite there, at the next calls."""
+        differences at the first call, and for inputs where these are not finite there, or zero within their accuracy, at the
+        next calls."""
         vector = as_vector(g, name)
         D = _complex_step(vector, x, rows, groups)
         todo = unchecked.setdefault(name, set(range(n)))
@@ -363,14 +397,14 @@ def black_box(
         if todo & differentiated:
             steps = _numpy.full(n, fd_step) if fd_step is not None else None
             to_check = [group for group in groups if todo.intersection(group.tolist())]
-            failed = _check_complex_step(vector, x, D, to_check, steps, name)
+            failed, untold = _check_complex_step(vector, x, D, to_check, steps, name, rows)
             todo.difference_update(j for group in to_check for j in group.tolist())
-            todo.update(failed)
-            if todo & differentiated and name not in is_warned:
+            todo.update(failed, untold)  # Checked at the next calls
+            if set(failed) & differentiated and name not in is_warned:
                 is_warned.add(name)
                 warnings.warn(
                     f'With `fd_method="complex"`, the complex step of `{name}` could not be checked for the inputs '
-                    f"{', '.join(names[j] for j in sorted(todo & differentiated))}, since central differences are not finite there (such "
+                    f"{', '.join(names[j] for j in sorted(set(failed) & differentiated))}, since central differences are not finite there (such "
                     "as outside of the domain of the code). It is checked at the next calls at which they are.",
                     stacklevel=_user_stacklevel(),
                 )
@@ -431,6 +465,22 @@ def black_box(
         rows, columns = _numpy.nonzero(block)
         return cas.Sparsity.triplet(*block.shape, rows.tolist(), columns.tolist())
 
+    raised: list[Exception] = []  # The first error in a callback since `forward()` called CasADi
+
+    def keeping(eval: Callable) -> Callable:
+        """An error in a callback comes out of CasADi as a `RuntimeError`: this keeps it, for `forward()` to raise."""
+
+        @functools.wraps(eval)
+        def kept(self, args):
+            try:
+                return eval(self, args)
+            except Exception as error:
+                if not raised:
+                    raised.append(error)
+                raise
+
+        return kept
+
     class _Jacobian(cas.Callback):
         """The derivatives of a `BlackBox`, in the form that CasADi asks for. With a pattern, they are checked against it."""
 
@@ -479,6 +529,7 @@ def black_box(
             _callbacks.append(_Hessian(name, self))
             return _callbacks[-1]
 
+        @keeping
         def eval(self, args):
             if jacobian is None:  # By the complex step of the function
                 x = _numpy.concatenate([a.full().reshape(-1) for a in args[:-1]])
@@ -542,6 +593,7 @@ def black_box(
         def get_sparsity_out(self, i):
             return self.of.jac_sparsity(*divmod(i, len(lengths) + 1), False)
 
+        @keeping
         def eval(self, args):
             x = _numpy.concatenate([a.full().reshape(-1) for a in args[: len(lengths)]])
             H = hessians(x, self.of.pattern, self.of.groups, self.of.checked)
@@ -581,6 +633,7 @@ def black_box(
             return cas.Sparsity.dense(n_out, 1)
 
         # Evaluate numerically
+        @keeping
         def eval(self, args):
             f = np.reshape(to_array(function(*to_numpy(args)), "function"), -1)
             if len(f) != n_out:
@@ -693,16 +746,50 @@ def black_box(
         if key not in forwards:
             symbols = [cas.MX.sym(f"x{i}", *a.shape) for i, a in enumerate(arguments)]
             forwards[key] = cas.Function("black_box", symbols, [box(*symbols)]).forward(k)
-        output = box(*arguments)
         seeds = [
             cas.horzcat(*[cas.DM(_numpy.broadcast_to(x.tangent[i], _numpy.shape(v))) for i in range(k)])
             if isinstance(x, Dual) else cas.DM.zeros(a.shape[0], a.shape[1] * k)
             for x, v, a in zip(inputs, values, arguments)
         ]
-        derivatives = forwards[key](*arguments, output, *seeds)
+        raised.clear()
+        try:
+            output = box(*arguments)
+            derivatives = forwards[key](*arguments, output, *seeds)
+        except RuntimeError:  # Of CasADi, for an error in a callback: that error, such as of the check of the complex step
+            if raised:
+                raise raised.pop() from None
+            raise
+        if jacobian is not None and (used := _JACOBIANS.get()) is not None:
+            used[compare] = functools.partial(compare, values, [isinstance(x, Dual) for x in inputs])
         columns = output.shape[1]
         tangent = [np.adopt(derivatives[:, i * columns : (i + 1) * columns]) for i in range(k)]
         return Dual(np.adopt(output), _numpy.stack([_numpy.asarray(t, float) for t in tangent]))
+
+    def compare(values: list, is_differentiated: list[bool]) -> str | None:
+        """
+        Compare `jacobian` with central differences of `function` at each point of `values`, the inputs of the box, by those
+        that are `is_differentiated`, until they differ: for a `Trim` that failed with them. Return what differs, or None.
+        """
+        assert jacobian is not None  # Recorded only with it
+        columns = [_numpy.reshape(_numpy.asarray(v, float), (length, -1)) for v, length in zip(values, lengths)]
+        points = max(c.shape[1] for c in columns)
+        X = _numpy.concatenate([_numpy.broadcast_to(c, (len(c), points)) for c in columns]).T  # [point, input]
+        groups = [_numpy.array([j]) for j, d in enumerate(_numpy.repeat(is_differentiated, lengths)) if d]
+        steps = _numpy.full(n, fd_step) if fd_step is not None else None
+        g, J = as_vector(function, "function"), as_vector(jacobian, "jacobian")
+        for x in X:
+            *_, wrong = _compare_with_differences(g, x, J(x).real.reshape(n_out, n), groups, steps, None)
+            if wrong is not None:
+                i, group, by_jacobian, by_differences, accuracy = wrong
+                at = ", ".join(f"{name} = {value:.6g}" for name, value in zip(names, x))
+                output = "its output" if n_out == 1 else f"output {i}"
+                return (
+                    f"The black box of `{getattr(function, '__name__', 'function')}`: its `jacobian` gives "
+                    f"{by_jacobian:.6g} for the derivative of {output} by {names[group[0]]}, where central differences give "
+                    f"{by_differences:.6g} (to {accuracy:.2g}), at {at}. Correct `jacobian`: wrong derivatives can keep "
+                    "`Trim` from the trim."
+                )
+        return None
 
     def make_operation(box: cas.Function) -> _Operation:
         operation = _Operation(
@@ -854,10 +941,42 @@ def _check_complex_step(
     groups: list[np.ndarray],
     steps: np.ndarray | None,
     name: str,
-) -> list[int]:
+    pattern: np.ndarray | None = None,
+) -> tuple[list[int], list[int]]:
     """
     Raise an error if the derivatives D [output, input] of g at x, by the complex step, disagree with central differences.
-    Return the inputs that could not be checked, in groups where central differences or their accuracy are not finite.
+    Return the inputs that could not be checked, as `_compare_with_differences()` does.
+    """
+    failed, untold, wrong = _compare_with_differences(g, x, D, groups, steps, pattern)
+    if wrong is not None:
+        i, group, by_complex_step, by_differences, accuracy = wrong
+        error = ValueError(
+            f'With `fd_method="complex"`, entry {i} of the derivatives of the outputs of `{name}` by its inputs '
+            f"{group.tolist()} (all inputs in one vector) is {by_complex_step} by the complex step, but "
+            f"{by_differences} by central differences, which are accurate to {accuracy}. So `{name}` "
+            "drops the imaginary part of its inputs somewhere, such as with `abs()`, `numpy.real()`, `float()`, "
+            "`numpy.sign()`, or a compiled library; or it varies on the scale of the steps of this check (then give "
+            "`fd_step=`). Correct that, or use another `fd_method`."
+        )
+        _FAILED_CHECKS.error, _FAILED_CHECKS.count = error, _FAILED_CHECKS.count + 1
+        raise error
+    return failed, untold
+
+
+def _compare_with_differences(
+    g: Callable[[np.ndarray], np.ndarray],
+    x: np.ndarray,
+    D: np.ndarray,
+    groups: list[np.ndarray],
+    steps: np.ndarray | None,
+    pattern: np.ndarray | None,
+) -> tuple[list[int], list[int], tuple | None]:
+    """
+    Compare the derivatives D [output, input] of g at x, exact or said to be, with central differences, by each group of
+    inputs. Return the inputs that this could not check: where central differences or their accuracy are not finite, and
+    where it could not tell, since those of all outputs that depend on an input (by `pattern`, if given) are zero within
+    their accuracy, as a derivative that is wrongly zero is; and the first entry that differs, as (output, group, by D,
+    by differences, accuracy), or None.
 
     For each group of inputs, it moves them by steps d and 2d. Central differences over these have the truncation errors T
     and 4T, so the difference of the two holds 3 T (Richardson). The fourth difference of the same five calls holds the
@@ -872,7 +991,7 @@ def _check_complex_step(
     if steps is None:
         steps = 2.0 ** _numpy.round(_numpy.log2(_numpy.cbrt(eps) * _numpy.maximum(1, _numpy.abs(x))))
     middle = g(x).real
-    failed = []
+    failed, untold = [], []
     for group in groups:
         d = _numpy.zeros_like(x)
         d[group] = steps[group]
@@ -886,18 +1005,16 @@ def _check_complex_step(
         )
         if not _numpy.all(_numpy.isfinite(tolerance)):  # Such as outside of the domain of g: no check of these entries
             failed.extend(group.tolist())
+        is_told = _numpy.abs(central) > tolerance  # False for NaN
+        for j in group.tolist():
+            depends = _numpy.ones(len(central), bool) if pattern is None else pattern[:, j]
+            if _numpy.any(depends) and not _numpy.any(is_told & depends):
+                untold.append(j)
         wrong = _numpy.flatnonzero(_numpy.abs(D @ d - central) > tolerance)
         if len(wrong) > 0:
             i, h = wrong[0], _numpy.max(d)
-            raise ValueError(
-                f'With `fd_method="complex"`, entry {i} of the derivatives of the outputs of `{name}` by its inputs '
-                f"{group.tolist()} (all inputs in one vector) is {(D @ d)[i] / h} by the complex step, but "
-                f"{central[i] / h} by central differences, which are accurate to {tolerance[i] / h}. So `{name}` "
-                "drops the imaginary part of its inputs somewhere, such as with `abs()`, `numpy.real()`, `float()`, "
-                "`numpy.sign()`, or a compiled library; or it varies on the scale of the steps of this check (then give "
-                "`fd_step=`). Correct that, or use another `fd_method`."
-            )
-    return failed
+            return failed, untold, (i, group, (D @ d)[i] / h, central[i] / h, tolerance[i] / h)
+    return failed, untold, None
 
 
 def _differentiable_operation(function, lengths, n_out, library) -> _Operation:

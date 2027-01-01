@@ -1,4 +1,5 @@
 import functools
+import re
 import warnings
 
 import numpy as onp
@@ -1496,3 +1497,53 @@ def test_black_boxes_in_trim_and_stability_derivatives(kind):
     assert result.deflections_deg["Elevator"] == pytest.approx(expected.deflections_deg["Elevator"], abs=1e-6)
     exact = Formula(result.airplane, result.op_point, xyz_ref=mass_props.xyz_cg).run_with_stability_derivatives()
     assert stability["Cma"] == pytest.approx(exact["Cma"], rel=1e-9 if kind != "plain" else 1e-5)
+
+
+def test_black_boxes_whose_derivatives_are_wrong():
+    """
+    The complex step of a function that drops the imaginary part, such as `abs(x) ** 2`, is found by its check as soon as
+    the check can tell (not at the start of `Trim`, alpha = 0, where the slope is 0 either way), and raises its own
+    `ValueError` in `Trim` or `linearize()`, in `run_with_stability_derivatives()` and in an `Opti`. A wrong `jacobian=` is
+    used as given, in `run_with_stability_derivatives()` too, and compared with differences only where `Trim` finds no
+    trim, whose error then says where they differ.
+    """
+
+    def analysis(square, scale=1e-4):
+        class Boxed(SimpleAero):
+            def run(self):
+                results = super().run()
+                extra = scale * square(self.op_point.alpha_deg)
+                qSc = self.op_point.dynamic_pressure() * self.airplane.s_ref * self.airplane.c_ref
+                return results | dict(Cm=results["Cm"] + extra, m_b=results["m_b"] + extra * qSc)
+
+        return Boxed
+
+    def trim(analysis, velocity=np.array([12.0, 14.0]), **kwargs):
+        return asb.Trim(make_airplane(), asb.OperatingPoint(velocity=velocity), mass_props, ["Elevator"],
+                        analysis=analysis, flight_path_angle_deg=3.0, **kwargs)  # fmt: skip
+
+    def drops():
+        return asb.black_box(lambda x: abs(x) ** 2, fd_method="complex")
+
+    with pytest.raises(ValueError, match="drops the imaginary part"):
+        trim(analysis(drops())).linearize()
+    op_point = asb.OperatingPoint(velocity=12.0, alpha_deg=3.0)
+    with pytest.raises(ValueError, match="drops the imaginary part"):
+        analysis(drops())(make_airplane(), op_point).run_with_stability_derivatives()
+    opti = asb.Opti()
+    trim(analysis(drops()), velocity=12.0, opti=opti)
+    with pytest.raises(ValueError, match="drops the imaginary part"):
+        opti.solve(verbose=False)
+
+    wrong = asb.black_box(lambda x: x**2, jacobian=lambda x: 10.0)  # Where it is 2 x
+    stability = [
+        analysis(square)(make_airplane(), op_point).run_with_stability_derivatives()["Cma"]
+        for square in (wrong, lambda x: x**2)
+    ]
+    assert stability[0] - stability[1] == pytest.approx(1e-4 * (10 - 2 * 3) * 180 / np.pi, rel=1e-9)
+    with pytest.raises(asb.Trim.TrimError) as error:
+        trim(analysis(wrong, scale=1.0))
+    found = re.search(r"`jacobian` gives 10 for the derivative of its output by x, where central differences give "
+                      r"(\S+) \(to \S+\), at x = (\S+)\.", str(error.value))  # fmt: skip
+    assert found is not None, str(error.value)
+    assert float(found[1]) == pytest.approx(2 * float(found[2]), rel=1e-5)

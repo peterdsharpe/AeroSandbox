@@ -792,6 +792,37 @@ def test_black_box_complex_step_where_it_cannot_be_checked():
         np.testing.assert_allclose(results[1], results[0], atol=1e-8)
 
 
+def test_black_box_complex_step_checked_where_it_can_tell():
+    """
+    Where the slopes are zero, as of `abs(x) ** 2` at 0, a complex step that drops the imaginary part agrees with central
+    differences: the check tells nothing there, so the next calls check again, and find it. Once it could tell, the check
+    costs no more calls: five (at x, and 1 and 2 steps to each side) once for each box. In an `Opti`, its error comes
+    through as it is.
+    """
+    x = cas.MX.sym("x")
+    for f, drops in [(lambda x: abs(x) ** 2, True), (lambda x: x**2, False)]:
+        calls = []
+        J = cas.Function("J", [x], [cas.jacobian(black_box(lambda x: calls.append(x) or f(x), fd_method="complex")(x), x)])
+        J(0.0)  # Its first call also sets up the box
+        costs = []  # The calls of the function at each point
+        for point in [0.0, 1.5, 2.0]:
+            before = len(calls)
+            if drops and point == 1.5:
+                with pytest.raises(RuntimeError, match="drops the imaginary part"):
+                    J(point)
+                break
+            assert float(J(point)) == 2 * point
+            costs.append(len(calls) - before)
+        if not drops:
+            assert costs[0] == costs[1] == costs[2] + 5  # Checked at 0 again, and at 1.5 for good
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0)
+    opti.minimize(black_box(lambda x: abs(x) ** 2, fd_method="complex")(x) + (x - 3) ** 2)
+    with pytest.raises(ValueError, match="drops the imaginary part"):
+        opti.solve(verbose=False)
+
+
 def test_a_failed_solve_with_differenced_second_derivatives_says_what_to_try():
     """Second derivatives by finite differences are wrong at a kink, so a failed solve suggests `exact_hessian=False`."""
     kinked = black_box(lambda x: abs(x - 1) + x**2)
