@@ -207,8 +207,8 @@ def get_linearized_dynamics(
         * "A_lateral", for the state [v, p, r, phi]: velocity to the right [m/s] (v / V is the
           sideslip angle), roll rate [rad/s], yaw rate [rad/s], and bank angle [rad].
 
-        If the inputs are arrays of length N (e.g., many velocities), each matrix has the shape
-        (N, 4, 4).
+        For a batch, such as speeds of shape (3,) and masses of shape (2, 1), each matrix has the shape of the
+        batch, then (4, 4): here (2, 3, 4, 4). A batch of one keeps its axis: (1, 4, 4).
 
     Examples
     --------
@@ -222,7 +222,7 @@ def get_linearized_dynamics(
     def to_matrix(rows):
         entries = [entry for row in rows for entry in row]
         matrix = np.stack(np.broadcast_arrays(*entries), axis=-1)
-        return np.reshape(matrix, (4, 4) if matrix.size == 16 else (-1, 4, 4))
+        return np.reshape(matrix, np.shape(matrix)[:-1] + (4, 4))  # The batch first
 
     A_longitudinal, A_lateral = _linearized_dynamics(
         airplane, op_point, mass_props, aero, g
@@ -260,7 +260,8 @@ def get_characteristic_polynomials(
     dict[str, np.ndarray]
         "longitudinal" and "lateral": the coefficients [1, a3, a2, a1, a0] of s^4 + a3 * s^3 + a2 * s^2 + a1 * s + a0,
         highest power first as from `np.poly()`, so that `np.polyval(p, s)` gives its value and `np.roots(p)` the
-        eigenvalues [1/sec]. If the inputs are arrays of length N, each has the shape (5, N).
+        eigenvalues [1/sec]. For a batch, the coefficients come first, as `np.polyval()` and `np.roots()` take them: (5, ...),
+        such as (5, 2, 3) for speeds of shape (3,) and masses of shape (2, 1).
 
     Notes
     -----

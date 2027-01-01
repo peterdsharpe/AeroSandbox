@@ -239,10 +239,11 @@ def _are_known_to_be_equal(a, b) -> bool:
     return bool(np.all(a == b))
 
 
-def _stack(trees: list):
+def _stack(trees: list, join: Callable[[list], Any] = np.stack):
     """
     Stack the results of a loop along a new first axis: their arrays, also within lists, dictionaries and objects. An
     attribute of an object that is the same number in all, such as the reference area of a wing's results, stays.
+    `join` puts the arrays together, in place of `np.stack()`.
     """
     first = trees[0]
     if isinstance(first, AeroSandboxObject):
@@ -252,16 +253,16 @@ def _stack(trees: list):
             if np.ndim(v) == 0
             and not isinstance(v, (list, tuple, dict))
             and all(_are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
-            else _stack([vars(tree)[k] for tree in trees])
+            else _stack([vars(tree)[k] for tree in trees], join)
             for k, v in vars(first).items()
         }
         return result
     if isinstance(first, dict):
-        return type(first)({k: _stack([tree[k] for tree in trees]) for k in first})
+        return type(first)({k: _stack([tree[k] for tree in trees], join) for k in first})
     if isinstance(first, (list, tuple)):
-        return type(first)(_stack(list(items)) for items in zip(*trees))
+        return type(first)(_stack(list(items), join) for items in zip(*trees))
     if _is_array(first):
-        return np.stack(trees)
+        return join(trees)
     return first  # Such as a string, which is the same for all
 
 
@@ -286,10 +287,70 @@ def _unflatten(tree, n: int, shape: tuple):
     return tree
 
 
+def _check_reference_points(xyz, name: str = "xyz_ref") -> None:
+    """
+    Check reference points, such as an analysis's `xyz_ref`, by the rule of AeroSandbox 5 for vectors.
+
+    An array (of NumPy, PyTorch, JAX, or an `Opti`) is points, of shape (..., 3), with x, y and z last. A list or tuple is
+    one point [x, y, z], whose x, y and z are numbers or arrays that broadcast, for a batch, as `MassProperties.xyz_cg`
+    and AeroSandbox 4 give them. What AeroSandbox 4 read otherwise raises an error, never a silent change: an array whose
+    last axis is not 3 (it read an array of shape (3, n) as the rows x, y and z), one of shape (3, 3), which both versions
+    read, each in its own way, and a list that holds lists or tuples of three, which could be points or rows.
+    """
+    if isinstance(xyz, (list, tuple)):
+        if len(xyz) != 3 or any(isinstance(x, (list, tuple)) and len(x) == 3 for x in xyz):
+            items = "lists of three" if len(xyz) == 3 else "one item" if len(xyz) == 1 else f"{len(xyz)} items"
+            error = ValueError(
+                f"`{name}` is a list of {items}, but a list is one "
+                f"point [x, y, z], whose x, y and z may be arrays of a batch. Give points as an array of shape (..., 3), "
+                f"such as `{name}=np.array(points)`, or a batch as a list of arrays, such as `{name}=[np.array(x), 0, 0]`."
+            )
+            raise _renamed.with_guide(error)
+        return
+    shape = np.shape(xyz)
+    if shape == (3, 3):
+        error = ValueError(
+            f"`{name}` is an array of shape (3, 3). AeroSandbox 5 reads an array as points, one in each row, with x, y and "
+            "z last, but AeroSandbox 4 read it as the rows x, y and z. Say which by a list [x, y, z]: "
+            f"`{name}=list(points.T)` for three points, or `{name}=list(xyz)` for the rows x, y and z."
+        )
+        raise _renamed.with_guide(error)
+    if shape[-1:] != (3,):
+        error = ValueError(
+            f"`{name}` is an array of shape {shape}, but points are arrays of shape (..., 3), with x, y and z last, or a "
+            f"list [x, y, z]. (AeroSandbox 4 read an array of shape (3, n) as the rows x, y and z: give `list(xyz)` for "
+            "these.)"
+        )
+        raise _renamed.with_guide(error)
+
+
+def _reference_components(xyz, name: str = "xyz_ref") -> list:
+    """The x, y and z of reference points (see `_check_reference_points()`): numbers or arrays that broadcast."""
+    _check_reference_points(xyz, name)
+    return list(xyz) if isinstance(xyz, (list, tuple)) else [xyz[..., i] for i in range(3)]
+
+
+def _reference_points(xyz, name: str = "xyz_ref"):
+    """Reference points (see `_check_reference_points()`) as an array of shape (..., 3)."""
+    _check_reference_points(xyz, name)
+    if not isinstance(xyz, (list, tuple)):
+        return xyz
+    if all(np.ndim(x) == 0 for x in xyz):  # One point
+        return np.array(list(xyz))
+    return np.stack(np.broadcast_arrays(*xyz), axis=-1)
+
+
+def _shape_of_points(xyz) -> tuple[int, ...]:
+    """The shape of the batch of reference points (see `_check_reference_points()`)."""
+    if isinstance(xyz, (list, tuple)):
+        return np.broadcast_shapes(*[np.shape(x) for x in xyz])
+    return np.shape(xyz)[:-1]
+
+
 def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
     """
-    Raise an error if the airplane has arrays, such as deflections, and the batch of operating points has two or more
-    axes. The analysis would pair them with the operating points in flattened order.
+    Raise an error if the airplane has hinge points that are arrays, and the batch has two or more axes. (`AeroBuildup`
+    takes them for a batch of one axis; deflections broadcast in all analyses, see `_Batch`.)
     """
     airplane = getattr(analysis, "airplane", None)
     surfaces = [
@@ -299,16 +360,119 @@ def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
         for surface in xsec.control_surfaces
     ]
     for surface in surfaces:
-        for name in ("deflection_deg", "hinge_point"):
-            own = np.shape(getattr(surface, name))
-            if own == ():
-                continue
-            if len(shape) >= 2:
-                raise ValueError(
-                    f"{type(analysis).__name__} can't take a {name} of shape {own} with a batch of operating points of "
-                    f"shape {shape}: arrays in the airplane only go with a batch of one axis. Give both as vectors, such "
-                    "as `np.ravel()` of `np.broadcast_arrays(alpha, deflection)`, and reshape the results."
-                )
+        own = np.shape(surface.hinge_point)
+        if own != () and len(shape) >= 2:
+            raise ValueError(
+                f"{type(analysis).__name__} can't take a hinge_point of shape {own} with a batch of shape {shape}: "
+                "a hinge point is geometry, which goes with a batch of one axis only (in `AeroBuildup`). Give both as "
+                "vectors, such as `np.ravel()` of `np.broadcast_arrays(alpha, hinge_point)`, and reshape the results, or "
+                "make a loop over the airplanes."
+            )
+
+
+class _Batch:
+    """
+    The batch of an analysis: its operating point, its moment reference point `xyz_ref` (if it has one), and the
+    deflections of its control surfaces that are arrays, broadcast together as in NumPy (see `_runs_on_batches()`).
+    """
+
+    def __init__(self, analysis) -> None:
+        self.analysis = analysis
+        op_point = analysis.op_point  # None for an AVL that only writes files
+        self.shape_of_op_point = () if op_point is None else op_point._batch_shape()
+        self.xyz_ref = getattr(analysis, "xyz_ref", None)
+        if self.xyz_ref is not None:
+            _check_reference_points(self.xyz_ref)
+        airplane = getattr(analysis, "airplane", None)
+        surfaces = airplane._control_surfaces() if hasattr(airplane, "_control_surfaces") else []
+        # Those that are arrays, by the index of their surface in `Airplane._control_surfaces()`
+        self.deflections: dict[int, Any] = {
+            i: surface.deflection_deg for i, surface in enumerate(surfaces) if np.ndim(surface.deflection_deg) > 0
+        }
+        shapes = {
+            "the operating point": self.shape_of_op_point,
+            **({} if self.xyz_ref is None else {"`xyz_ref`": _shape_of_points(self.xyz_ref)}),
+            **{f"the deflection of {surfaces[i].name!r}": np.shape(v) for i, v in self.deflections.items()},
+        }
+        try:
+            self.shape = np.broadcast_shapes(*shapes.values())
+        except ValueError:
+            raise ValueError(
+                f"{type(analysis).__name__}: the batches of "
+                + ", ".join(f"{name} {shape}" for name, shape in shapes.items())
+                + " don't broadcast together. Batches follow NumPy's rule of broadcasting: for every pair of them, use "
+                "shapes such as (4, 1) and (3,)."
+            ) from None
+        self.n = int(np.prod(self.shape))
+
+    def is_as_given(self, batch_axes: int) -> bool:
+        """Whether the analysis takes the batch as it is: that of its operating point, with as many axes as it takes."""
+        return (
+            self.shape == self.shape_of_op_point
+            and len(self.shape) <= batch_axes
+            and (not self.deflections or getattr(self.analysis, "_takes_batches_of_geometry", False))
+        )
+
+    @functools.cached_property
+    def _flat(self) -> tuple:
+        """The operating point, the reference points (n, 3), and the deflections, of the flat batch."""
+        shape, n = self.shape, self.n
+
+        def flat(x):
+            return x if x is None else np.reshape(np.broadcast_to(x, shape), n)
+
+        op_point = self.analysis.op_point
+        points = (
+            None
+            if self.xyz_ref is None
+            else np.reshape(np.broadcast_to(_reference_points(self.xyz_ref), shape + (3,)), (n, 3))
+        )
+        return (
+            None if op_point is None else op_point._map_inputs(flat, scalars=True),
+            points,
+            {k: flat(v) for k, v in self.deflections.items()},
+        )
+
+    def part(self, index, setting: int | None = None):
+        """
+        A copy of the analysis at some items of the flat batch: a single point at an index, else a vector of points. With
+        `setting`, an item whose deflections all of them have (see `groups()`), these are numbers.
+        """
+        op_point, points, deflections = self._flat
+        analysis = copy.copy(self.analysis)
+        analysis.op_point = None if op_point is None else op_point[index]
+        if points is not None:
+            p = points[index]
+            analysis.xyz_ref = p if np.ndim(p) == 1 else [p[:, i] for i in range(3)]  # A list, which is never ambiguous
+        if deflections:
+            analysis.airplane = analysis.airplane._with_deflections(
+                {i: v[index if setting is None else setting] for i, v in deflections.items()}
+            )
+        return analysis
+
+    def run_at_its_point(self, run: Callable[[Any], Any]) -> Any:
+        """
+        `run(analysis)` for a batch of one, on a copy of the analysis at its single point. What the run sets on the copy
+        then goes onto the analysis, as a run at a single point leaves it there (for `get_spanwise_loads()` and `draw()`),
+        but for the batch, which stays as given: the analysis is never changed while it runs, as in another thread.
+        """
+        analysis = self.part(0)
+        results = run(analysis)
+        batch = ("op_point", "xyz_ref", "airplane")
+        self.analysis.__dict__.update({k: v for k, v in vars(analysis).items() if k not in batch})
+        return results
+
+    def groups(self) -> list:
+        """
+        The items of the flat batch, by the settings of the deflections: the same numbers go together, each unknown and
+        tensor by itself. A vortex lattice solves once for each, as its matrix of influences depends on them.
+        """
+        values = list(self._flat[2].values())
+        if not np.is_number(values):
+            return [np.arange(i, i + 1) for i in range(self.n)]
+        _, inverse = np.unique(np.stack(values, axis=1), axis=0, return_inverse=True)
+        inverse = np.reshape(inverse, -1)
+        return [np.flatnonzero(inverse == i) for i in range(int(np.max(inverse)) + 1)]
 
 
 # Within a run of an analysis: the fits of the airfoils whose coordinates are tensors or JAX arrays, by the id of the
@@ -334,47 +498,49 @@ def _fits_once(method: Callable) -> Callable:
 
 def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Callable:
     """
-    Let a method of an analysis, such as `run()`, take a batch of operating points of any shape.
+    Let a method of an analysis, such as `run()`, take a batch of any shape.
 
-    The rule: the inputs of `op_point` broadcast as in NumPy, to the shape of the batch. Each result has the shape of the
-    batch, followed by its own axes: a force has the shape `(..., 3)`. A single operating point (only scalars) gives results
-    without batch axes, and a batch of one keeps its axis.
+    The rule: the inputs of `op_point`, the moment reference point `xyz_ref` (points of shape (..., 3), see
+    `_check_reference_points()`) and the deflections of the control surfaces broadcast as in NumPy, to the shape of the
+    batch (see `_Batch`). Each result has the shape of the batch, followed by its own axes: a force has the shape
+    `(..., 3)`. A single operating point (only scalars) gives results without batch axes, and a batch of one keeps its
+    axis.
 
-    The method itself takes a vector of operating points, or with `one_at_a_time=True`, a single one, and a loop does the
-    rest. `one_at_a_time` can also be a function of the analysis, for options with which the method can't take a vector.
-    Its results for the whole batch go only into what it returns, not into the attributes of the analysis. But such a
-    batch of one runs on the analysis itself, at its single point, so that it keeps its results, as for
-    `get_spanwise_loads()`. Then it gets its batch back.
+    The method itself takes a vector of operating points, with one reference point, or one for each (then `xyz_ref` is a
+    list of vectors x, y and z), or with `one_at_a_time=True`, a single one, and a loop does the rest. `one_at_a_time`
+    can also be a function of the analysis, for options with which the method can't take a vector. Deflections that are
+    arrays go as a vector to an analysis with `_takes_batches_of_geometry`; to the others, as one vector for each setting.
+    Its results for the whole batch go only into what it returns, not into the attributes of the analysis. But those of
+    such a batch of one go there, too, as for `get_spanwise_loads()` (see `_Batch.run_at_its_point()`).
     """
 
     def decorate(method: Callable) -> Callable:
         @functools.wraps(method)
         def wrapped(self, *args, **kwargs):
-            shape = self.op_point._batch_shape()
+            batch = _Batch(self)
+            shape, n = batch.shape, batch.n
             _check_arrays_in_airplane(self, shape)
-            if len(shape) <= batch_axes(self):
+            if batch.is_as_given(batch_axes(self)):
                 return method(self, *args, **kwargs)
-            n = int(np.prod(shape))
-            op_point = self.op_point._map_inputs(
-                lambda x: np.reshape(np.broadcast_to(x, shape), n)
-            )
 
-            def run(op_point):
-                analysis = copy.copy(self)
-                analysis.op_point = op_point
+            def run(analysis):
                 return method(analysis, *args, **kwargs)
 
             if n == 1:
-                batch = self.op_point
-                self.op_point = op_point[0]
-                try:
-                    results = _stack([method(self, *args, **kwargs)])
-                finally:
-                    self.op_point = batch
+                results = _stack([batch.run_at_its_point(run)])
             elif batch_axes(self) == 0:
-                results = _stack([run(op_point[i]) for i in range(n)])
+                results = _stack([run(batch.part(i)) for i in range(n)])
+            elif not batch.deflections or getattr(self, "_takes_batches_of_geometry", False):
+                results = run(batch.part(slice(None)))
             else:
-                results = run(op_point)
+                groups = batch.groups()
+                order = np.argsort(np.concatenate(groups))
+
+                def join(arrays):
+                    arrays = [x if np.ndim(x) else np.ones(len(g)) * x for x, g in zip(arrays, groups)]
+                    return np.concatenate(arrays, axis=0)[order]
+
+                results = _stack([run(batch.part(g, g[0])) for g in groups], join)
             results = _unflatten(results, n, shape)
             # Results that are the same for all points, such as a drag of zero, get the shape of the batch, too.
             return type(results)(
