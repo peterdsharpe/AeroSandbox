@@ -10,6 +10,7 @@ from typing import Any
 import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox.common import _are_known_to_be_equal
+from aerosandbox.geometry._common import share
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, Wing, WingXSec
 from aerosandbox.geometry.airfoil.kulfan_airfoil import (
     _CROSSING_CURE,
@@ -236,7 +237,7 @@ def _get_airfoil_between(
         return a
     weight_a = (1 - span_fraction) * xsec_a.chord
     weight_b = span_fraction * xsec_b.chord
-    airfoil = _VariableBlend(a, b, weight_b / (weight_a + weight_b + 1e-100))
+    airfoil = _VariableBlend(a, b, share(weight_b, weight_a + weight_b, span_fraction))  # (Two chords of zero: as if equal)
     if (
         _has_own_aerodynamics(a) or _has_own_aerodynamics(b)
     ) and not _has_own_aerodynamics(airfoil):
