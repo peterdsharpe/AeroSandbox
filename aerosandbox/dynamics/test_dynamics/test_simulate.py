@@ -143,7 +143,8 @@ def test_simulate_interval_errors(method, order):
         simulated = sol(dyn).simulate(
             time, add_forces, {"force": sol(force)}, method=method
         )
-        errors = simulated.interval_errors
+        errors = sol(dyn).interval_errors(time, add_forces, {"force": sol(force)}, method=method)
+        assert "interval_errors" not in vars(simulated)  # `simulate()` flies the whole trajectory only
         # One for each interval, or for each group of three points of "hermite_simpson"
         assert len(errors["x_e"]) == (n_points - 1) // (2 if order == 4 else 1)
         return abs(simulated.x_e[-1] - 1), np.max(np.abs(errors["x_e"]))
