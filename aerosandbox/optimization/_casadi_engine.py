@@ -924,10 +924,22 @@ def _translate(node, sparse=False):
     if sparse and name not in SPARSE_STEPS:
         return None
     if isinstance(fn, u.Operation):
-        get = functools.partial(
-            u.tree, lambda x: _matrix(x) if type(x) is u.Node else x
-        )
-        return flatten(fn.to_casadi(*get(args), **get(kwargs)))
+        known = {}  # See `_block.known_inputs`
+
+        def matrix(x):
+            if type(x) is not u.Node:
+                return x
+            m = _matrix(x)
+            known[id(m)] = _is_of_opti(x)
+            return m
+
+        get = functools.partial(u.tree, matrix)
+        args, kwargs = get(args), get(kwargs)
+        token = _block.known_inputs.set(known)
+        try:
+            return flatten(fn.to_casadi(*args, **kwargs))
+        finally:
+            _block.known_inputs.reset(token)
     if (
         name == "getitem"
         and type(args[0]) is u.Node
@@ -987,6 +999,20 @@ def _translate(node, sparse=False):
 
 # The input that each symbol stands for, by the hash of the symbol
 _inputs = weakref.WeakValueDictionary()
+
+# Of translated nodes: whether they depend on an input of an `Opti` (see `_is_of_opti()`)
+_of_opti = weakref.WeakKeyDictionary()
+
+
+def _is_of_opti(node) -> bool:
+    """
+    `_block.is_in_optimization()` of a translated node, from the symbols of the inputs of its graph: those of an `Opti`, or
+    those that the user made (adopted). This walks each node once, not CasADi's whole graph at each model.
+    """
+    for n in u.in_order([node], is_done=lambda n: n in _of_opti):
+        inputs = n.inputs
+        _of_opti[n] = any(_of_opti[i] for i in inputs) if inputs else _block.is_in_optimization([n.translation])
+    return _of_opti[node]
 
 
 def _translate_input(node):
