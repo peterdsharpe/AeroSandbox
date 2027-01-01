@@ -1463,8 +1463,34 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         Note: Must be called on a SOLVED AeroProblem object. To solve an AeroProblem, use
         opti.solve(). To substitute a solved solution, use ap = sol(ap).
 
-        The streamlines are those given, of shape (..., n_steps, 3), such as from `trace_streamlines()`; by default,
-        new ones from `trace_streamlines()`.
+
+        Parameters
+        ----------
+        c : np.ndarray | None
+            The value of each panel, which gives its color. By default, the vortex strengths.
+        cmap : str | None
+            The name of a colormap of Matplotlib, for `c`.
+        colorbar_label : str | None
+            The title of the color bar.
+        show : bool
+            Whether to show the figure.
+        show_kwargs : dict | None
+            The keyword arguments of the backend's `show()`.
+        draw_streamlines : bool
+            Whether to draw streamlines. If False, `streamlines` is ignored.
+        recalculate_streamlines : bool
+            Whether to calculate again, with their defaults, the streamlines that `calculate_streamlines()` keeps as
+            `streamlines`, as in version 4. Without those, each `draw()` calculates new ones.
+        backend : Literal["pyvista", "plotly"]
+            The library that draws.
+        streamlines : np.ndarray | None
+            The points of the streamlines to draw, of shape (..., n_steps, 3), such as from `trace_streamlines()`. By
+            default, those that `calculate_streamlines()` keeps, or else new ones from `trace_streamlines()`.
+
+        Returns
+        -------
+        pyvista.Plotter | plotly.graph_objects.Figure
+            The figure.
         """
         _get_single_operating_point(self.op_point, "VortexLatticeMethod.draw()")
 

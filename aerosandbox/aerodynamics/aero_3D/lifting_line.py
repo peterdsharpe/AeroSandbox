@@ -1258,8 +1258,34 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         Note: Must be called on a SOLVED AeroProblem object. To solve an AeroProblem, use
         opti.solve(). To substitute a solved solution, use ap = sol(ap).
 
-        The streamlines are those given, of shape (..., n_steps, 3), such as from `trace_streamlines()`; by default,
-        new ones from `trace_streamlines()`.
+
+        Parameters
+        ----------
+        c : np.ndarray | None
+            The value of each panel, which gives its color. By default, the vortex strengths.
+        cmap : str | None
+            The name of a colormap of Matplotlib, for `c`.
+        colorbar_label : str | None
+            The title of the color bar.
+        show : bool
+            Whether to show the figure.
+        show_kwargs : dict | None
+            The keyword arguments of the backend's `show()`.
+        draw_streamlines : bool
+            Whether to draw streamlines. If False, `streamlines` is ignored.
+        recalculate_streamlines : bool
+            Whether to calculate again, with their defaults, the streamlines that `calculate_streamlines()` keeps as
+            `streamlines`, as in version 4. Without those, each `draw()` calculates new ones.
+        backend : Literal["pyvista", "plotly"]
+            The library that draws.
+        streamlines : np.ndarray | None
+            The points of the streamlines to draw, of shape (..., n_steps, 3), such as from `trace_streamlines()`. By
+            default, those that `calculate_streamlines()` keeps, or else new ones from `trace_streamlines()`.
+
+        Returns
+        -------
+        pyvista.Plotter | plotly.graph_objects.Figure
+            The figure.
         """
         _get_single_operating_point(self.op_point, "LiftingLine.draw()")
         if show_kwargs is None:
@@ -1354,59 +1380,6 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         else:
             raise ValueError("Bad value of `backend`!")
-            # # Fuselages
-            # for fuse_id in range(len(self.airplane.fuselages)):
-            #     fuse: Fuselage = self.airplane.fuselages[fuse_id]
-            #
-            #     for xsec_id in range(len(fuse.xsecs) - 1):
-            #         xsec_1: FuselageXSec = fuse.xsecs[xsec_id]
-            #         xsec_2: FuselageXSec = fuse.xsecs[xsec_id + 1]
-            #
-            #         r1 = xsec_1.equivalent_radius(preserve="area")
-            #         r2 = xsec_2.equivalent_radius(preserve="area")
-            #         points_1 = np.zeros((fuse.xsec_perimeter, 3))
-            #         points_2 = np.zeros((fuse.xsec_perimeter, 3))
-            #         for point_index in range(fuse.xsec_perimeter):
-            #             from aerosandbox.numpy import rotation_matrix_3D
-            #             rot = rotation_matrix_3D(
-            #                 2 * np.pi * point_index / fuse.xsec_perimeter,
-            #                 [1, 0, 0],
-            #                 True
-            #             ).toarray()
-            #             points_1[point_index, :] = rot @ np.array([0, 0, r1])
-            #             points_2[point_index, :] = rot @ np.array([0, 0, r2])
-            #         points_1 = points_1 + np.array(xsec_1.xyz_c).reshape(-1)
-            #         points_2 = points_2 + np.array(xsec_2.xyz_c).reshape(-1)
-            #
-            #         for point_index in range(fuse.circumferential_panels):
-            #
-            #             fig.add_quad(points=[
-            #                 points_1[(point_index) % fuse.xsec_perimeter, :],
-            #                 points_1[(point_index + 1) % fuse.xsec_perimeter, :],
-            #                 points_2[(point_index + 1) % fuse.xsec_perimeter, :],
-            #                 points_2[(point_index) % fuse.xsec_perimeter, :],
-            #             ],
-            #                 intensity=0,
-            #             )
-
-            # if draw_streamlines:
-            #     if (not hasattr(self, 'streamlines')) or recalculate_streamlines:
-            #         if self.verbose:
-            #             print("Calculating streamlines...")
-            #         seed_points = (back_left_vertices + back_right_vertices) / 2
-            #         self.calculate_streamlines(seed_points=seed_points)
-            #
-            #     if self.verbose:
-            #         print("Parsing streamline data...")
-            #     n_streamlines = self.streamlines[0].shape[0]
-            #     n_timesteps = len(self.streamlines)
-            #
-            #     for streamlines_num in range(n_streamlines):
-            #         streamline = [self.streamlines[ts][streamlines_num, :] for ts in range(n_timesteps)]
-            #         fig.add_streamline(
-            #             points=streamline,
-            #             mirror=self.run_symmetric
-            #         )
 
 
 if __name__ == "__main__":

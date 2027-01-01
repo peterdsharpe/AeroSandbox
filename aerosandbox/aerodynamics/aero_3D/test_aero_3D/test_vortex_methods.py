@@ -346,7 +346,8 @@ def test_streamlines(AnalysisClass):
     streamlines = analysis.trace_streamlines(n_steps=8)
     n = len(streamlines)
     assert n >= 100 and streamlines.shape == (n, 8, 3)
-    assert not hasattr(analysis, "streamlines")  # It keeps nothing
+    with pytest.raises(AttributeError, match=r"trace_streamlines\(\)"):  # It keeps nothing
+        analysis.streamlines
 
     x, y, z = streamlines[
         :, 0
@@ -373,6 +374,16 @@ def test_streamlines(AnalysisClass):
         old = analysis.calculate_streamlines(seeds, 5, 10)
     assert analysis.streamlines is old and old.shape == (2, 3, 5)
     assert np.moveaxis(old, 1, 2) == pytest.approx(batch[0], rel=1e-15)
+    with pytest.warns(DeprecationWarning):  # One seed point of shape (3,) is one line, as in version 4
+        assert analysis.calculate_streamlines(seeds[0], 5, 10) == pytest.approx(old[:1], rel=1e-15)
+    assert analysis.trace_streamlines(np.zeros((0, 3)), n_steps=5).shape == (0, 5, 3)
+
+    # Neither layout is drawn as the other: the argument is (..., n_steps, 3), the attribute (n, 3, n_steps)
+    with pytest.raises(ValueError, match=r"\(\.\.\., n_steps, 3\).*trace_streamlines.*np\.moveaxis"):
+        analysis.draw(show=False, streamlines=old)
+    analysis.streamlines = batch[0]
+    with pytest.raises(ValueError, match=r"\(n, 3, n_steps\).*trace_streamlines.*np\.moveaxis"):
+        analysis.draw(show=False)
 
     # With unknowns of an `Opti`
     opti = asb.Opti()

@@ -2,11 +2,11 @@
 
 import warnings
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aerosandbox.numpy as np
 from aerosandbox._callers import _user_stacklevel
-from aerosandbox._renamed import guide_once
+from aerosandbox._renamed import guide_once, with_guide
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import Airplane
@@ -85,7 +85,9 @@ class _Streamlines:
             )
 
         points = [np.reshape(seed_points, (-1, 3))]
-        for _ in range(1, n_steps):
+        if np.shape(points[0])[0] == 0:  # No seed points, so no velocities to evaluate
+            points *= n_steps
+        for _ in range(len(points), n_steps):
             V = self.get_velocity_at_points(points[-1])
             points.append(
                 points[-1]
@@ -118,6 +120,8 @@ class _Streamlines:
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
+        if seed_points is not None:  # Nx3, as in version 4, also for one point
+            seed_points = np.reshape(seed_points, (-1, 3))
         streamlines = np.moveaxis(
             self.trace_streamlines(seed_points, n_steps=n_steps, length=length), -1, -2
         )
@@ -132,11 +136,41 @@ class _Streamlines:
         else new ones. As in version 4, those of `calculate_streamlines()`, or that a script set as `self.streamlines`,
         of shape (n, 3, n_steps), are drawn instead of new ones, and calculated again if `recalculate`.
         """
-        if streamlines is None:
-            if not hasattr(self, "streamlines"):
-                streamlines = self.trace_streamlines()
-            else:
-                if recalculate:
-                    self.streamlines = np.moveaxis(self.trace_streamlines(), -1, -2)
-                streamlines = np.moveaxis(self.streamlines, -2, -1)
+        name = type(self).__name__
+        if streamlines is not None:
+            if np.ndim(streamlines) < 2 or np.shape(streamlines)[-1] != 3:
+                raise ValueError(
+                    f"{name}.draw(streamlines=...) takes the points of streamlines as an array of shape "
+                    f"(..., n_steps, 3), as `trace_streamlines()` gives them, not {np.shape(streamlines)}. For "
+                    "streamlines of shape (n, 3, n_steps), as `calculate_streamlines()` gives them, write "
+                    "`np.moveaxis(streamlines, -2, -1)`."
+                )
+        elif not hasattr(self, "streamlines"):
+            streamlines = self.trace_streamlines()
+        else:
+            if recalculate:
+                self.streamlines = np.moveaxis(self.trace_streamlines(), -1, -2)
+            if np.ndim(self.streamlines) < 2 or np.shape(self.streamlines)[-2] != 3:
+                raise ValueError(
+                    f"`{name}.streamlines` holds streamlines of shape (n, 3, n_steps), as `calculate_streamlines()` "
+                    f"gives them, not {np.shape(self.streamlines)}. To draw streamlines of shape (..., n_steps, 3), "
+                    "as `trace_streamlines()` gives them, write `draw(streamlines=streamlines)`, or "
+                    "`np.moveaxis(streamlines, -1, -2)` for this attribute."
+                )
+            streamlines = np.moveaxis(self.streamlines, -2, -1)
         return np.reshape(streamlines, (-1, *np.shape(streamlines)[-2:]))
+
+    def __getattr__(self, name: str) -> Any:
+        """Say where the streamlines are, which `draw()` no longer keeps; Python calls this only for missing attributes."""
+        if name == "streamlines":
+            raise with_guide(
+                AttributeError(
+                    f"{type(self).__name__!r} object has no attribute 'streamlines': only the deprecated "
+                    "`calculate_streamlines()` keeps them, and `draw()` no longer does. Write `streamlines = "
+                    "analysis.trace_streamlines()`, of shape (n, n_steps, 3), and `analysis.draw(streamlines="
+                    "streamlines)` to draw them.",
+                    name=name,
+                    obj=self,
+                )
+            )
+        return super().__getattr__(name)  # ty: ignore[missing-attribute]  # That of `AeroSandboxObject`
