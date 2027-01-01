@@ -232,7 +232,8 @@ def _is_zero_here(weight: ArrayLike, *, layout: bool = False) -> bool:
     would differ (build the problem again then), and after a solve if it differs at the solution: only where the weight
     was 0 and is not, since terms built and multiplied by a weight that is 0 at the solution are exact there. With
     `layout`, the choice sets a layout instead (which wings are solved together, a wing's spacing, a state of its own),
-    which differs either way, so that a weight that is 0 only at the solution warns, too.
+    which differs either way, so that a weight that is 0 only at the solution warns, too. In a batch of `vmap()`, it is 0
+    if it is in all cases: with the terms of a wing of all that no case has, the gradients were NaN.
     Without values, only what is known (a bare symbol of CasADi), or what `np.hold_at()` decides at its reference; under
     `jax.jit()` without one, `hold()` raises an error (`AeroBuildup.run()`'s `np._dispatch.decides_by_values()`).
     """
@@ -2494,7 +2495,7 @@ def _joined_plain(
         extra_R.append(guard(J.R[rows_J][:, perm2] * wide(sign2)))
         extra_TR.append(guard(J.TR[rows_J][:, perm2] * wide(sign2)))
         extra_owners.append(guard(W * J.owners[rows_J][:, perm]))
-        extra_other.append(J.other_groups[rows_J][:, perm2])
+        extra_other.append(guard(J.other_groups[rows_J][:, perm2]))
         extra_folds += [folds[members[0]] * np.ones(J.panels[0].n)] + [folds[m] * np.ones(J.panels[new_of[m]].n) for m in blended if m not in members]
         if others:
             outside = onp.concatenate([panels_of(m) for m in others])
@@ -2533,7 +2534,7 @@ def _joined_plain(
         R=np.concatenate([plain.R] + extra_R, axis=0),
         TR=np.concatenate([TR] + extra_TR, axis=0),
         owners=np.concatenate([tall(of_panels) * plain.owners] + extra_owners, axis=0),
-        other_groups=onp.concatenate([plain.other_groups] + extra_other, axis=0),
+        other_groups=np.concatenate([plain.other_groups] + extra_other, axis=0),
         panel_folds=np.concatenate([np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)])] + extra_folds),
         wash=wash, F_ratio_equal=F_equal, F_ratio_opposite=F_opposite, F_lifting_line=F_lifting_line, spread_equal=spread_equal, spread_ruled=spread_ruled,
         cross=cross, pair_spread=pair_spread, response=plain.response, pair_response=pair_response,
@@ -3085,7 +3086,7 @@ def _tee_blend(
         R=np.concatenate([x.R for x in wakes], axis=0),
         TR=np.concatenate([x.TR for x in wakes], axis=0),
         owners=np.concatenate([weight * x.owners for weight, x in zip(weights, wakes)], axis=0),
-        other_groups=onp.concatenate([x.other_groups for x in wakes], axis=0),
+        other_groups=np.concatenate([x.other_groups for x in wakes], axis=0),
         wash=mix([x.wash for x in wakes]),
         F_ratio_equal=mix([x.F_ratio_equal for x in wakes]),
         F_ratio_opposite=mix([x.F_ratio_opposite for x in wakes]),
@@ -4319,12 +4320,9 @@ class _Wake:
             self.blocks = list(zip(panels_of, strips_of))
         else:
             self.TR = self.T @ self.R
-        # (Of TR: 1 where the panel and the strip are in different groups, for `AirplaneWake`)
-        group_of = onp.zeros(n_wings, dtype=int)
-        for k, members in enumerate(self.groups):
-            group_of[members] = k
-        apart = (tall(onp.repeat(group_of, [pn.n for pn in panels])) != wide(onp.repeat(group_of, n_s))) * 1.0
-        self.other_groups = onp.concatenate([apart, apart], axis=1)
+        # (Of TR: 1 where the wings of the panel and the strip are apart, 0 where they touch, for `AirplaneWake`. By their
+        # weight, as all else: wings that touch in some airplanes of a batch of `vmap()` only are in one group in all.)
+        self.other_groups = np.concatenate([1 - same_strip.T, 1 - same_strip.T], axis=1)
 
         ### 3. Velocities on the strips of other groups. Bound legs: a continuous flat plate's (`_plate_wash`), and the
         # normal wash taken with thin-airfoil weights (Pistolesi's rule for a linear wash; it holds where wings are close).

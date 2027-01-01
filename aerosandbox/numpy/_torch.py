@@ -1,23 +1,37 @@
 """PyTorch's functions with NumPy's names and arguments."""
 
+import contextlib
 import functools
 import inspect
 import operator
+import weakref
+from typing import Any, Callable, NoReturn
 
 import numpy as np
 import torch
 import torch._functorch.pyfunctorch
+from torch.utils import _pytree  # PyTorch has no public module for this yet
 
 from aerosandbox.numpy._dispatch import (
     JOINS,
     _libraries,
+    differ,
     factorize,
     invalidate,
+    is_at_reference,
     library_of,
     split_aux,
 )
 from aerosandbox.numpy._dispatch import is_symbolic as lacks_values
 from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
+
+
+if torch.__version__ < "2.15":  # (PyTorch compares its version by its numbers)
+    raise ImportError(
+        f"AeroSandbox needs PyTorch 2.15 or newer, but this is {torch.__version__}, where derivatives through the solution of "
+        "linear equations can be wrong without an error, such as the gradient of a stability derivative "
+        "(https://github.com/pytorch/pytorch/issues/192540). Run `pip install --upgrade torch`."
+    )
 
 
 class Array(torch.Tensor):
@@ -88,12 +102,64 @@ def _wrap(result, args):
 
 
 # True while `torch.compile` traces (it folds the call), so that `_apply()` leaves out what it cannot trace. Of PyTorch's
-# checks, this one costs least in eager mode; older versions of PyTorch lack it.
-_compiling = (
-    getattr(torch.compiler, "is_dynamo_compiling", None)
-    or getattr(torch.compiler, "is_compiling", None)
-    or (lambda: False)
-)
+# checks, this one costs least in eager mode.
+_compiling = torch.compiler.is_dynamo_compiling
+
+
+def _is_captured(x: torch.Tensor) -> bool:
+    """
+    Whether a CUDA graph is being captured (`torch.cuda.graph()`), so that nobody can read the values of `x`. A replay
+    repeats the same work on the card for other inputs, without Python: so, as while `jax.jit()` traces, no value may
+    decide anything, and nothing may wait for the card.
+    """
+    # (`x.is_cuda` last: for an `Array`, PyTorch runs `__torch_function__()` for it, which takes longer than the others)
+    return torch.cuda.is_initialized() and torch.cuda.is_current_stream_capturing() and x.is_cuda
+
+
+# Small arrays of NumPy that formulas used on a GPU, by their contents: a copy to the card takes longer than most
+# operations there, and a captured CUDA graph would repeat it at each replay. The oldest one goes first.
+_constants: dict[tuple, torch.Tensor] = {}
+_MAX_CONSTANTS, _MAX_BYTES_OF_A_CONSTANT = 2**11, 2**15
+_CPU = torch.device("cpu")
+
+
+def _constant(x: np.ndarray, device: torch.device, dtype: torch.dtype | None = None) -> torch.Tensor:
+    """Return an array of NumPy as a tensor on a device, which others may use, too: nobody may write to it."""
+    # (The first comparison takes a sixth of the time of `device.type`, which makes a string.)
+    if device == _CPU or device.type != "cuda" or _compiling() or type(torch.empty(0)) is not torch.Tensor:
+        # (PyTorch can't take all of NumPy's arrays, such as reversed ones, so this copies them. Where `torch.empty()`
+        # gives another type, PyTorch traces without any numbers, as for an export: no such tensor may stay as a constant.)
+        return torch.as_tensor(x.copy(), dtype=dtype, device=device)
+    is_captured = torch.cuda.is_current_stream_capturing()
+    key = (x.tobytes(), x.shape, x.dtype, dtype, device) if x.nbytes <= _MAX_BYTES_OF_A_CONSTANT else None
+    result = _constants.get(key) if key is not None else None
+    if result is None:
+        # Not in a transform of `torch.func`, nor in inference mode, since others use it outside of these
+        with torch._C._DisableFuncTorch(), torch.inference_mode(False):
+            result = torch.from_numpy(x.copy()).to(dtype=dtype)
+            if is_captured:  # Nothing may wait for the card, so the graph copies it at each replay, from memory that it keeps
+                return result.pin_memory().to(device, non_blocking=True)
+            result = result.to(device)
+        if key is not None:
+            _constants[key] = result
+            if len(_constants) > _MAX_CONSTANTS:  # (Another thread may do the same)
+                _constants.pop(next(iter(list(_constants))), None)
+    if is_captured:
+        _keep_for_graph(result)
+    return result
+
+
+def _keep_for_graph(x: torch.Tensor) -> None:
+    """Keep the memory of a tensor, which the CUDA graph that is being captured reads at each replay, as long as that."""
+    graph = torch.cuda.CUDAGraph.get_currently_capturing_graph()
+    weakref.finalize(graph, lambda x: None, x).atexit = False
+
+
+def _refuse_in_graph(what: str, advice: str = "") -> NoReturn:
+    raise RuntimeError(
+        f"{what} needs the values of a tensor, which nobody can read while a CUDA graph is captured.{advice} See the guide "
+        "'Gradients with PyTorch and JAX'."
+    )
 
 
 def _apply(function, args, kwargs=None):
@@ -153,6 +219,24 @@ for _name in "add sub mul truediv pow".split():
     # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
     setattr(Array, f"__i{_name}__", getattr(Array, f"__{_name}__"))
 
+_READS = {
+    "__bool__": "`if x:`, or `bool(x)`,",
+    "__float__": "`float(x)`",
+    "__int__": "`int(x)`",
+    "__index__": "A tensor as a number of Python, as in `range(x)`,",
+    "item": "`x.item()`",
+    "tolist": "`x.tolist()`",
+}
+for _name, _what in _READS.items():
+    # While a CUDA graph is captured, PyTorch's own error does not say what went wrong
+    def _read(self, *args, _original=getattr(torch.Tensor, _name), _what=_what):
+        if _is_captured(self):
+            _refuse_in_graph(_what, " Use `np.where()` instead of `if`, and `np.maximum()` instead of `max()`.")
+        return _original(self, *args)
+
+    setattr(Array, _name, _read)
+
+
 def _copy(self, deep: bool) -> Array:
     """
     A copy, as PyTorch makes it of a leaf: a new leaf (of the same memory for `copy.copy()`). PyTorch refuses to copy the
@@ -201,15 +285,15 @@ def _move(function, x, *args, **kwargs):
         if isinstance(i, torch.Tensor) and is_symbolic(i):
             raise ValueError(
                 f"`np.{function.__name__}()` needs the values of its arguments other than the array, which "
-                "`torch.vmap()` does not have. Pass them from outside of the function that it maps."
+                "`torch.vmap()` and the capture of a CUDA graph do not have. Pass them from outside, as NumPy's arrays."
             )
         return _value_of(i)
 
     numbers = np.arange(1, x.numel() + 1).reshape(x.shape)
-    numbers = function(numbers, *tree(value_of, args), **tree(value_of, kwargs))
-    numbers = torch.as_tensor(np.array(numbers), device=x.device)
-    result = torch.Tensor.__getitem__(x.reshape(-1), (numbers - 1).clamp(0))
-    return result.masked_fill(numbers == 0, 0)
+    numbers = np.asarray(function(numbers, *tree(value_of, args), **tree(value_of, kwargs)))
+    is_zero = numbers == 0
+    result = torch.Tensor.__getitem__(x.reshape(-1), _constant(np.maximum(numbers - 1, 0), x.device))
+    return result.masked_fill(_constant(is_zero, x.device), 0) if is_zero.any() else result
 
 
 def _is_array(i) -> bool:
@@ -228,7 +312,8 @@ def _is_0d(i) -> bool:
 def _as_arrays(x: torch.Tensor, index) -> tuple[tuple, tuple[int, ...]]:
     """
     Return an index of arrays only, which takes from `x` what NumPy takes with `index`, and the shape that NumPy gives, for
-    an index with arrays whose values `torch.vmap()` does not have, so that NumPy can't move the numbers (see `_move()`).
+    an index with arrays whose values `torch.vmap()` or the capture of a CUDA graph do not have, so that NumPy can't move
+    the numbers (see `_move()`).
 
     PyTorch alone can put the axes elsewhere: it puts those of `x[0, :, i]` last, and under `torch.vmap()`, its axis of
     the batch separates the arrays from slices before them, so that `x[:, i] = new` writes elsewhere. It also takes an
@@ -245,12 +330,14 @@ def _as_arrays(x: torch.Tensor, index) -> tuple[tuple, tuple[int, ...]]:
         elif isinstance(i, (bool, np.bool_)) or getattr(i, "dtype", None) in (torch.bool, np.bool_):
             if lacks_values(i) or isinstance(i, (bool, np.bool_)):
                 raise ValueError(
-                    "Under `torch.vmap()`, a mask whose values it does not have can't index, nor a mask together with "
-                    "arrays of the batch: the number of elements is not known. Use `np.where()`."
+                    "Under `torch.vmap()`, or while a CUDA graph is captured, a mask whose values are not known can't index, "
+                    "nor a mask together with arrays of the batch: the number of elements is not known. Use `np.where()`."
                 )
-            parts += torch.nonzero(torch.as_tensor(i, device=x.device), as_tuple=True)
+            parts += [_constant(k, x.device) for k in np.nonzero(_value_of(i))]
+        elif isinstance(i, torch.Tensor):
+            parts.append(i.to(x.device))
         elif _is_array(i) or isinstance(i, (int, np.integer)):
-            parts.append(torch.as_tensor(i, device=x.device))
+            parts.append(_constant(np.asarray(i), x.device))
         else:
             parts.append(i)
     arrays = [k for k, i in enumerate(parts) if isinstance(i, torch.Tensor)]
@@ -289,12 +376,31 @@ def _lists_as_arrays(index, x: torch.Tensor):
     """Take a list of tensors as one array, as NumPy does. PyTorch takes `x[[t0, t1]]` as `x[t0, t1]`."""
 
     def convert(i):
-        return _tensor(i, x) if type(i) is list and _find(i) is not None else i
+        if type(i) is not list:
+            return i
+        return np.asarray(i, dtype=None if i else int) if _find(i) is None else _tensor(i, x)
 
     if type(index) is list:
         return convert(index)
     if type(index) is tuple and list in map(type, index):
         return tuple(map(convert, index))
+    return index
+
+
+def _on_device(index, x: torch.Tensor):
+    """An index with arrays of NumPy as one of tensors on the GPU of `x`. PyTorch would copy them there in each call."""
+
+    def convert(i):
+        if not isinstance(i, np.ndarray) or i.ndim == 0:
+            return (i,)
+        return tuple(_constant(k, x.device) for k in (np.nonzero(i) if i.dtype == bool else (i,)))
+
+    if isinstance(index, np.ndarray):
+        index = (index,)
+    if type(index) is tuple and np.ndarray in map(type, index):
+        if any([getattr(i, "dtype", None) == bool for i in index]) and _find(index) is None:
+            np.broadcast_to(0, x.shape)[index]  # An error if the shape of a mask is not that of `x`
+        return tuple([k for i in index for k in convert(i)])
     return index
 
 
@@ -312,11 +418,14 @@ def _getitem(self, index):
             return _apply(torch.reshape, [torch.Tensor.__getitem__(self, index), shape])
         if needs_numpy:
             return _apply(_move, [operator.getitem, self, index])
-        return _apply(torch.Tensor.__getitem__, [self, index])
+        return _apply(torch.Tensor.__getitem__, [self, _on_device(index, self) if self.is_cuda else index])
 
 
 def _in_batch(index) -> bool:
-    """Return whether an index holds tensors whose values `torch.vmap()` does not have. Fast for plain numbers."""
+    """
+    Return whether an index holds tensors without values, in `torch.vmap()` or the capture of a CUDA graph. Fast for plain
+    numbers.
+    """
     if type(index) is tuple:
         return any([isinstance(i, torch.Tensor) and is_symbolic(i) for i in index])
     return isinstance(index, torch.Tensor) and is_symbolic(index)
@@ -337,11 +446,8 @@ def _setitem(self, index, new):
             new = torch.broadcast_to(new, numbers.shape).reshape(-1)
             # The last one stays if a position repeats, and only that one has a derivative
             numbers, last = np.unique(numbers.ravel()[::-1], return_index=True)
-            new = new[torch.as_tensor(new.numel() - 1 - last, device=new.device)]
-            index = tuple(
-                torch.as_tensor(i, device=self.device)
-                for i in np.unravel_index(numbers, self.shape)
-            )
+            new = new[_constant(new.numel() - 1 - last, new.device)]
+            index = tuple(_constant(i, self.device) for i in np.unravel_index(numbers, self.shape))
         torch.Tensor.__setitem__(self, index, new)
 
 
@@ -355,6 +461,11 @@ def _without_derivatives(x):
 
 
 def is_symbolic(x) -> bool:
+    # At the reference of `hold_at()`, too, so that its run takes the same path
+    return _is_captured(x) or is_at_reference() or _in_vmap(x)
+
+
+def _in_vmap(x) -> bool:
     # Not while `torch.compile()` traces, which cannot trace the functions of functorch (a graph break, and no whole graph
     # with an index of tensors). `get_value()` then breaks the graph and gives the values, as without it. So under
     # `torch.compile(torch.vmap(f))`, this does not see the batch: what needs values there raises an error.
@@ -362,20 +473,74 @@ def is_symbolic(x) -> bool:
 
 
 def get_value(x) -> np.ndarray:
-    if is_symbolic(x):
-        return np.full(x.shape, np.nan)
+    return np.full(x.shape, np.nan) if is_symbolic(x) else _read_value(x)
+
+
+def _read_value(x) -> np.ndarray:
     with torch._C._DisableFuncTorch():
         return _without_derivatives(x).detach().cpu().numpy()
 
 
-def get_cases(x) -> np.ndarray:
-    """Return the values of all cases of the batches of `torch.vmap()`, along the first axis."""
+def value_to_hold(x) -> np.ndarray:
+    """
+    The value of `x` for `hold()`, also at the reference of `hold_at()`. In a batch of `torch.vmap()`, it is that of all
+    cases if they have the same. NaN if they differ, or while a CUDA graph is captured.
+    """
+    if not (_is_captured(x) or _in_vmap(x)):
+        return _read_value(x)
+    cases = read_cases(x)
+    return np.full(x.shape, np.nan) if cases is None or differ(cases) else cases[0]
+
+
+def get_cases(x) -> np.ndarray | None:
+    """
+    Return the values of all cases of the batches of `torch.vmap()`, along the first axis. None while a CUDA graph is
+    captured, which knows none.
+    """
+    return None if is_at_reference() else read_cases(x)
+
+
+def read_cases(x) -> np.ndarray | None:
     x = _without_derivatives(x)
-    if not is_symbolic(x):
-        return get_value(x)[None]
+    if _is_captured(x):
+        return None
+    if not _in_vmap(x):
+        return _read_value(x)[None]
     axis = torch._C._functorch.maybe_get_bdim(x)
-    cases = get_cases(torch._C._functorch.get_unwrapped(x))
-    return np.moveaxis(cases, axis + 1, 1).reshape(-1, *x.shape)
+    cases = read_cases(torch._C._functorch.get_unwrapped(x))
+    return None if cases is None else np.moveaxis(cases, axis + 1, 1).reshape(-1, *x.shape)
+
+
+leaves = _pytree.tree_leaves
+
+
+def on_host(x):
+    """Return a tree with its tensors on the CPU, for the reference of `hold_at()`: a graph can't be captured otherwise."""
+    if not any(isinstance(i, torch.Tensor) for i in leaves(x)):
+        return x
+    return _pytree.tree_map(lambda x: x.detach().cpu() if isinstance(x, torch.Tensor) else x, x)
+
+
+def is_on_gpu(x) -> bool:
+    """Whether a tree has a tensor on a GPU, with which a CUDA graph can be captured."""
+    return any(isinstance(i, torch.Tensor) and (i.is_cuda or _is_captured(i)) for i in leaves(x))
+
+
+def run_at_reference(f: Callable, reference: tuple, args: tuple) -> None:
+    """
+    Run `f` at the arguments `reference`, of the types of `args`, for its choices, see `hold_at()`: on the CPU while a CUDA
+    graph is captured, since it reads their values.
+    """
+
+    def convert(r, x) -> Any:
+        if not isinstance(x, torch.Tensor):
+            return r
+        r = torch.as_tensor(r, dtype=x.dtype, device="cpu" if _is_captured(x) else x.device)
+        if x.requires_grad and torch._C._functorch.maybe_current_level() is None:
+            r = r.clone().requires_grad_()
+        return adopt(r) if isinstance(x, Array) else r
+
+    f(*_pytree.tree_map(convert, reference, args))
 
 
 def needs_derivatives(x) -> bool:
@@ -394,7 +559,7 @@ def adopt(x) -> Array:
     if isinstance(x, Array):
         return x
     # `maybe_current_level()`, `maybe_get_level()` and `temporarily_pop_interpreter_stack()` are private functions of PyTorch.
-    # They are in PyTorch 2.16, and probably since about 2.1 (not checked). Without them, this raises an AttributeError.
+    # They are in PyTorch 2.15 and 2.16.
     level = torch._C._functorch.maybe_current_level()
     if level is None or torch._C._functorch.maybe_get_level(x) >= level:
         return x.as_subclass(Array)
@@ -413,23 +578,22 @@ def gradient(f, x: torch.Tensor) -> Array:
 
 
 def jacobian(f, x: torch.Tensor, has_aux: bool = False):
-    if (
-        torch._C._functorch.maybe_current_level() is not None
-    ):  # As in `torch.vmap()`, which `forward_ad` can't go through
-        if not has_aux:
-            return torch.func.jacfwd(lambda x: f(adopt(x)))(x)
-        from torch.utils import _pytree
+    from torch.autograd import forward_ad
 
+    in_transform = torch._C._functorch.maybe_current_level() is not None  # As in `torch.vmap()`
+    if in_transform or forward_ad._current_level >= 0:  # `forward_ad` can't go through these
+        # Nor can `jacfwd()` go through a `forward_ad` of somebody else
+        differentiate = torch.func.jacfwd if in_transform else torch.func.jacrev
+        if not has_aux:
+            return differentiate(lambda x: f(adopt(x)))(x)
         split, join = split_aux(
             lambda x: f(adopt(x)),
             _pytree.tree_flatten,
             lambda layout, leaves: _pytree.tree_unflatten(leaves, layout),
         )
-        jacobian, arrays = torch.func.jacfwd(split, has_aux=True)(x)
+        jacobian, arrays = differentiate(split, has_aux=True)(x)
         return jacobian, join(arrays)
     # PyTorch's own forward mode, one input at a time. (With `jacfwd()`, derivatives of single precision get double.)
-    from torch.autograd import forward_ad
-
     columns, aux = [], None
     for i, direction in enumerate(
         torch.eye(x.numel(), dtype=x.dtype, device=x.device)
@@ -459,6 +623,8 @@ class _Solve(torch.autograd.Function):
 
     @staticmethod
     def forward(b, get_factors, trans):
+        if _is_captured(b):
+            _refuse_in_graph("The derivative of what a solver found")
         if not b.any():
             return torch.zeros_like(b)
         columns = b.detach().cpu().numpy().astype(float).reshape(len(b), -1)
@@ -486,17 +652,23 @@ class _Solve(torch.autograd.Function):
 
 def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
     get_factors = functools.cache(lambda: factorize(rows, columns, entries))
+    if b.device.type != "cpu" and needs_derivatives(b):
+        # `backward()` runs in a thread of PyTorch's own there. SciPy never frees factors that another thread made than the
+        # one that drops them, and Python then ends with exit code 120 (https://github.com/scipy/scipy/issues/15921)
+        with contextlib.suppress(ValueError):  # Who needs the derivatives gets this error
+            get_factors()
     return adopt(_Solve.apply(b, get_factors, "N"))
 
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     raise NotImplementedError(
-        "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
+        "A solver needs the values of its inputs, which `torch.vmap()` and the capture of a CUDA graph do not have. Use a "
+        "loop, or `torch.stack([f(x) for x in xs])`."
     )
 
 
 def convert_like(x, like) -> Array:
-    return adopt(_tensor(x, _find(like)))
+    return adopt(_tensor(x, _find(like)).clone())  # The user's own, who may write to it
 
 
 def _find(x):
@@ -525,9 +697,7 @@ def _tensor(x, like: torch.Tensor):
     if isinstance(x, (list, tuple)) and _find(x) is not None:
         return torch.stack(torch.broadcast_tensors(*[_tensor(i, like) for i in x]))
     x = np.asarray(x)
-    if x.dtype.kind == "f":
-        return torch.as_tensor(x.copy(), dtype=_get_precision(like), device=like.device)
-    return torch.as_tensor(x.copy(), device=like.device)
+    return _constant(x, like.device, _get_precision(like) if x.dtype.kind == "f" else None)
 
 
 def _promote(tensors):
@@ -559,7 +729,30 @@ def _reduction(function):
     return reduce
 
 
+def _cumprod(x, axis):
+    if not x.is_floating_point():
+        return torch.cumprod(x, axis)
+    # PyTorch's own reads whether a factor is zero, for its derivatives, so no CUDA graph can be captured with them. And if
+    # one is, derivatives of those in forward mode are wrong without an error (in 2.16, see
+    # https://github.com/pytorch/pytorch/issues/196701). So multiply each element with the product of those before it: of
+    # one, then two, then four, ...
+    n, k = x.shape[axis], 1
+    if n < 2:
+        return x.clone()  # Not `x` itself, which others may write to
+    while k < n:
+        x = torch.cat([x.narrow(axis, 0, k), x.narrow(axis, k, n - k) * x.narrow(axis, 0, n - k)], axis)
+        k *= 2
+    return x
+
+
 def _prod(x, axis=None, keepdim=False):
+    if _is_captured(x) and x.is_floating_point() and x.numel() > 0:  # Its derivatives read whether a factor is zero
+        if axis is None or x.ndim == 0:
+            x, axis = x.reshape(-1), 0
+        for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
+            last = _cumprod(x, int(i)).narrow(int(i), -1, 1)
+            x = last if keepdim else last.squeeze(int(i))
+        return x
     if axis is None:
         return torch.prod(x)
     for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
@@ -659,7 +852,7 @@ def _split(ary, indices_or_sections, axis=0, split=np.split):
 
 
 def _quantile(a, q, axis=None, *, keepdims=False):
-    q = torch.as_tensor(q, dtype=a.dtype, device=a.device)
+    q = q.to(a) if isinstance(q, torch.Tensor) else _constant(np.asarray(q, dtype=float), a.device, a.dtype)
     return torch.quantile(a, q, axis, keepdims)
 
 
@@ -672,12 +865,28 @@ def _vector_norm(x, *, axis=None, keepdims=False, ord=2):
 
 
 def _solve(a, b):
-    """Only a 1D array `b` is a vector, as in NumPy. PyTorch takes a matrix as several vectors if `a` has three dimensions."""
+    """
+    Only a 1D array `b` is a vector, as in NumPy. PyTorch takes a matrix as several vectors if `a` has three dimensions.
+
+    A singular matrix is an error, but where `a` has no values, the result is not finite, as in JAX: in a batch of
+    `torch.vmap()`, a formula can solve a case that it then does not use. (There, a matrix with NaN is an error on ARM
+    processors and GPUs, and not on others.)
+    """
     if b.ndim == 1:
-        return torch.linalg.solve(a, b[:, None])[..., 0]
-    return torch.linalg.solve(
-        a, b.expand(torch.broadcast_shapes(a.shape[:-2], b.shape[:-2]) + b.shape[-2:])
-    )
+        return _solve(a, b[:, None])[..., 0]
+    if not _is_captured(a):
+        b = b.expand(torch.broadcast_shapes(a.shape[:-2], b.shape[:-2]) + b.shape[-2:])
+        return torch.linalg.solve_ex(a, b, check_errors=not is_symbolic(a))[0]
+    # PyTorch reads whether `a` is singular, here or in the derivatives, and none of its functions leaves that out in all of
+    # them but the inverse. With this step of refinement, the result is as accurate as that of `torch.linalg.solve()` (in
+    # single precision, up to a condition number of about 1e5), and its derivatives of any order are exact.
+    inverse = _inv(a)
+    x = inverse @ b
+    return x + inverse @ (b - a @ x)
+
+
+def _inv(a):
+    return torch.linalg.inv_ex(a, check_errors=not is_symbolic(a))[0]
 
 
 def _svd(a, full_matrices=True, compute_uv=True):
@@ -772,7 +981,7 @@ _OF_ONE_ARRAY = dict(
     argmax=lambda a, axis=None, *, keepdims=False: torch.argmax(a, axis, keepdims),
     argmin=lambda a, axis=None, *, keepdims=False: torch.argmin(a, axis, keepdims),
     cumsum=_along_axis(torch.cumsum, default=None),
-    cumprod=_along_axis(torch.cumprod, default=None),
+    cumprod=_along_axis(_cumprod, default=None),
     sort=_along_axis(lambda a, axis: torch.sort(a, dim=axis).values),
     argsort=_along_axis(lambda a, axis: torch.argsort(a, dim=axis, stable=True)),
     quantile=_quantile,
@@ -805,12 +1014,16 @@ _OF_ONE_ARRAY = dict(
         "linalg.vector_norm": _vector_norm,
         "linalg.pinv": lambda a, rcond=None: torch.linalg.pinv(a, rtol=rcond),
         "linalg.svd": _svd,
+        "linalg.inv": _inv,
+        "linalg.cholesky": lambda a, *, upper=False: torch.linalg.cholesky_ex(
+            a, upper=upper, check_errors=not _is_captured(a)
+        )[0],
     },
     **_take_from_torch(
         "absolute arccos arccosh arcsin arcsinh arctan arctanh argwhere atleast_1d atleast_2d atleast_3d ceil cos cosh "
         "deg2rad exp exp2 expm1 fix floor isfinite isinf isnan log log10 log1p log2 logical_not negative rad2deg reciprocal "
-        "signbit sin sinc sinh sqrt square swapaxes tan tanh trunc linalg.cholesky linalg.cond linalg.det linalg.eigh "
-        "linalg.eigvals linalg.eigvalsh linalg.inv linalg.matrix_power linalg.matrix_rank linalg.qr linalg.slogdet "
+        "signbit sin sinc sinh sqrt square swapaxes tan tanh trunc linalg.cond linalg.det linalg.eigh "
+        "linalg.eigvals linalg.eigvalsh linalg.matrix_power linalg.matrix_rank linalg.qr linalg.slogdet "
         "linalg.svdvals"
     ),
     **{
@@ -863,8 +1076,15 @@ _OF_ARRAYS = dict(
     ),
 )
 _FUNCTIONS = _OF_ONE_ARRAY | _OF_ARRAYS
+# These give their arguments back, or views of them
+_RETURN_ARGUMENTS = {"broadcast_arrays", "atleast_1d", "atleast_2d", "atleast_3d"}
 # PyTorch wants arrays of the same type for these
 _SAME_TYPE = {"cross", "matmul", "kron", "isclose", "allclose", "isin", "linalg.solve"}  # fmt: skip
+# PyTorch reads values for these: for the size of the result, or since its solver runs on the CPU in part
+_READ_VALUES = set(
+    "argwhere flatnonzero nonzero unique linalg.cond linalg.eigh linalg.eigvals linalg.eigvalsh linalg.lstsq "
+    "linalg.matrix_rank linalg.pinv linalg.svd linalg.svdvals".split()
+)
 # The options of functions of several arrays. All their other arguments are arrays.
 _OPTIONS = {"axis", "axisa", "axisb", "axisc", "atol", "equal_nan", "period", "rcond", "rtol", "side"}  # fmt: skip
 
@@ -911,11 +1131,18 @@ def _call(function, args, kwargs):
 
     with torch._C.DisableTorchFunctionSubclass():
         like = _find([*args, *kwargs.values()])
+        if name in _READ_VALUES and _is_captured(like):
+            _refuse_in_graph(f"`np.{name}()`")
 
         def convert(x):
-            return x if x is None or isinstance(x, str) else _tensor(x, like)
+            if x is None or isinstance(x, str):
+                return x
+            new = _tensor(x, like)
+            return new.clone() if name in _RETURN_ARGUMENTS and new is not x else new  # A `_constant()` is not for writing
 
-        if name in JOINS:
+        if name in _RETURN_ARGUMENTS:
+            args = [convert(x) for x in args]
+        elif name in JOINS:
             args = ([convert(x) for x in args[0]], *args[1:])
         elif name in _OF_ARRAYS:
             args = [convert(x) for x in args]
