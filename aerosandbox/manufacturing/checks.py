@@ -52,6 +52,7 @@ Experimental: its names, arguments and results may change in any 5.x release.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import re
 from dataclasses import dataclass
 from collections import Counter
@@ -1455,7 +1456,7 @@ def _outer_travel(wings: list, fuselages: list, splits: dict, out: list) -> None
                         cure = "Cut the surface clear of it there, or give it less travel"
                         if other == f"{name} (mirror)" and low[1] <= 0 <= high[1]:  # At the plane of symmetry
                             gap_mm = float(onp.max(onp.abs([low[1], high[1]])))
-                            if gap_mm <= 1e3 * (ControlSurfaceSplit.__init__.__kwdefaults__["gap"] if split is None else split.gap):
+                            if gap_mm <= 1e3 * (inspect.signature(ControlSurfaceSplit).parameters["gap"].default if split is None else split.gap):
                                 continue  # Less than the gap that a builder leaves at a surface's end
                             cure = (f"Leave a gap of {onp.ceil(10 * gap_mm) / 10:.1f} mm or more at its end at the plane "
                                     f"of symmetry, whatever is beside it (a fixed part there is hit the same way), or "
