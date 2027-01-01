@@ -324,6 +324,11 @@ def test_sensitivity_errors():
     with pytest.raises(RuntimeError, match="did not converge"):
         sol.sensitivity(x_min)
 
+    # Of a point that the solver did not reach, one error that says so
+    for ask in (lambda s: s.sensitivity_report(), lambda s: s.sensitivity(x_min), lambda s: s.sensitivity_to(x**2)):
+        with pytest.raises(RuntimeError, match=r"the solver did not run for this point, as for `opti.initial\(\)`"):
+            ask(opti.initial())
+
 
 def test_sensitivity_report_with_zero_and_infinite_limits():
     """
@@ -351,6 +356,190 @@ def test_sensitivity_report_with_zero_and_infinite_limits():
     assert worth["partly_bounded (upper bound)"] == pytest.approx(0, abs=1e-6)
     assert np.isnan(worth["only_zero >= 0"])
     assert report["constraints"][-1]["constraint"] == "only_zero >= 0"
+
+
+def _sheet(maximize: bool = False):
+    """
+    The least width + height of an area of 4, with a width of at most 1.5 (so the height is 8/3), a ballast whose
+    bound of 0 is hit, and a floor of 1, written as a limit of zero; the objective in named terms.
+    """
+    opti = asb.Opti()
+    width_max = opti.parameter(1.5)
+    w = opti.variable(init_guess=1, lower=0.1)
+    h = opti.variable(init_guess=1, lower=0.1)
+    ballast = opti.variable(init_guess=1, lower=0, scale=2)
+    floor = opti.variable(init_guess=2)
+    terms = {"width": w, "height": h, "ballast": ballast, "floor": floor}
+    if maximize:
+        opti.maximize({name: -term for name, term in terms.items()})
+    else:
+        opti.minimize(terms)
+    opti.subject_to(w * h >= 4, name="area", source="physics")
+    opti.subject_to(w <= width_max, name="width", scale=0.1, why="the widest sheet sold", source="stock")
+    opti.subject_to(floor - 1 >= 0, name="floor")
+    return opti, width_max, w, h
+
+
+def test_sensitivity_report_gives_each_limit_a_sensitivity_per_step():
+    """
+    A limit's sensitivity is what easing it by a step gains the objective, in its units: the step is its `scale`, else 1% of
+    it, for a bound of zero 1% of the variable's scale, else none. The report ranks by it, says why each limit is
+    there, and gives the objective's terms.
+    """
+    opti, width_max, w, h = _sheet()
+    sol = opti.solve(verbose=False, tolerance=1e-12)
+    assert sol(w) == pytest.approx(1.5) and sol(h) == pytest.approx(8 / 3)
+    objective = 1.5 + 8 / 3 + 0 + 1
+    report = sol.sensitivity_report()
+    limits = {e["constraint"]: e for e in report["constraints"]}
+    # d(objective) / d(width_max) = 1 - 4 / 1.5 ** 2, over a step of 0.1
+    assert limits["width"]["sensitivity_per_step"] == pytest.approx(abs(sol.sensitivity(width_max)) * 0.1, rel=1e-6)
+    assert limits["width"]["sensitivity_per_step"] == pytest.approx((4 / 1.5**2 - 1) * 0.1, rel=1e-6)
+    assert limits["width"]["sensitivity_percent"] == pytest.approx(100 * limits["width"]["sensitivity_per_step"] / objective, rel=1e-6)
+    assert limits["width"]["step"] == pytest.approx(0.1)
+    assert limits["area"]["sensitivity_per_step"] == pytest.approx(0.04 / 1.5, rel=1e-6)  # 1% of 4, at d(objective) / d(area) = 1 / w
+    assert limits["area"]["sensitivity_percent"] == pytest.approx(limits["area"]["normalized"], rel=1e-6)  # As "% per %"
+    assert limits["ballast (lower bound)"]["sensitivity_per_step"] == pytest.approx(0.02, rel=1e-6)  # 1% of its scale of 2
+    assert limits["ballast (lower bound)"]["step"] == pytest.approx(0.02)
+    assert np.isnan(limits["floor"]["sensitivity_per_step"]) and limits["floor"]["tight"]
+    assert [e["constraint"] for e in report["constraints"][:3]] == ["width", "area", "ballast (lower bound)"]
+    assert report["constraints"][-1]["constraint"] == "floor"  # No sensitivity: last
+    assert (limits["width"]["source"], limits["width"]["why"]) == ("stock", "the widest sheet sold")
+    assert (limits["area"]["source"], limits["area"]["why"], limits["area"]["kind"]) == ("physics", None, "constraint")
+    assert report["terms"] == pytest.approx({"width": 1.5, "height": 8 / 3, "ballast": 0, "floor": 1}, abs=1e-6)
+    assert report["objective"] == pytest.approx(objective)
+    text = str(report)
+    assert "the sum of:" in text and "width: the widest sheet sold" in text and "stock" in text
+    assert "give the constraint a `scale`" in text
+
+    # Solved again with the width eased by half a step, the objective gains about that much
+    eased = opti.solve({width_max: 1.55}, verbose=False, tolerance=1e-12)
+    assert sol.objective - eased.objective == pytest.approx(limits["width"]["sensitivity_per_step"] / 2, rel=0.1)
+
+    with pytest.raises(ValueError, match="`source` is one of"):
+        opti.subject_to(w >= 0, source="guess")
+    with pytest.raises(TypeError, match="short text"):
+        opti.subject_to(w >= 0, why=3)
+    with pytest.raises(TypeError, match="dictionary of them"):
+        opti.minimize({})
+    with pytest.raises(ValueError, match="'span' has the shape"):
+        opti.minimize({"span": np.ones(2) * w})
+
+
+@pytest.mark.parametrize("maximize", [False, True])
+def test_what_easing_each_limit_changes_in_each_term(maximize):
+    """
+    Easing the width by a step of 0.1, each term of the objective, and each result of `of`, changes to first order as
+    solved again, and the terms together by the sensitivity: with named terms alone, and with `of`.
+    """
+    opti, width_max, w, h = _sheet(maximize)
+    sol = opti.solve(verbose=False, tolerance=1e-12)
+    sign = -1 if maximize else 1  # The terms as written
+    for of in (None, {"area": w * h, "h": h}):
+        report = sol.sensitivity_report(of=of)
+        limits = {e["constraint"]: e for e in report["constraints"]}
+        width = limits["width"]
+        changes = width["changes"]
+        assert changes["width"] == pytest.approx(sign * 0.1, rel=1e-6)
+        assert changes["height"] == pytest.approx(-sign * 0.4 / 1.5**2, rel=1e-6)  # h = 4 / w
+        assert changes["width"] + changes["height"] == pytest.approx(-sign * width["sensitivity_per_step"], rel=1e-6)
+        assert changes["ballast"] == pytest.approx(0, abs=1e-8)
+        assert "changes" not in limits["floor"]  # No step
+        assert list(changes) == ["width", "height", "ballast", "floor", *(of or {})]
+        text = str(report)
+        assert "Easing each by a step changes:" in text and "% of obj." in text
+        assert all(len(line) < 100 for line in text.splitlines() if ".py:" not in line)  # But for where each is
+    assert changes["h"] == pytest.approx(-0.4 / 1.5**2, rel=1e-6)  # A result of `of`, as it is
+    assert changes["area"] == pytest.approx(0, abs=1e-8)
+    # As solved again, a hundredth of a step further
+    eased = opti.solve({width_max: 1.501}, verbose=False, tolerance=1e-12)
+    assert 100 * (eased(h) - sol(h)) == pytest.approx(changes["h"], rel=1e-2)
+    # Of the parameter, from the same solve, as `sensitivity(of=...)` gives it
+    (parameter,) = report["parameters"]
+    assert parameter["of"]["h"]["sensitivity"] == pytest.approx(sol.sensitivity(width_max, of=h), rel=1e-9)
+
+    with pytest.raises(ValueError, match="'height', as a term of the objective does"):
+        sol.sensitivity_report(of={"height": h})
+    # Without named terms or `of`, no changes, and no solve for them
+    opti.minimize(w + h)
+    assert all("changes" not in e for e in opti.solve(verbose=False).sensitivity_report()["constraints"])
+
+
+def test_no_changes_where_the_equations_at_the_optimum_do_not_determine_them():
+    """A limit that repeats another, and three at a corner of two variables: NaN, with a line that says why."""
+
+    def report(opti, of):
+        return opti.solve(verbose=False).sensitivity_report(of=of)
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0)
+    opti.minimize((x - 2) ** 2)
+    opti.subject_to(x <= 1, name="a")
+    opti.subject_to(x <= 1, name="b")
+    found = report(opti, {"x": x})
+    limits = {e["constraint"]: e for e in found["constraints"]}
+    assert np.isnan(limits["a"]["changes"]["x"]) and np.isnan(limits["b"]["changes"]["x"])
+    assert 'a: "-", since it repeats `b` here, so that its multiplier is not unique.' in str(found)
+
+    opti = asb.Opti()
+    x, y, z = (opti.variable(init_guess=0.0) for _ in range(3))
+    opti.minimize(-x - y + (z - 3) ** 2)
+    opti.subject_to(x <= 1, name="x cap")
+    opti.subject_to(y <= 1, name="y cap")
+    opti.subject_to(x + y <= 2, name="sum cap")
+    opti.subject_to(z <= 2, name="z cap")
+    found = report(opti, {"z": z, "x": x})
+    limits = {e["constraint"]: e for e in found["constraints"]}
+    assert all(np.isnan(limits[name]["changes"]["x"]) for name in ["x cap", "y cap", "sum cap"])
+    assert limits["z cap"]["changes"] == pytest.approx({"z": 0.02, "x": 0}, abs=1e-8)  # 1% of 2
+
+    # Two elements of one line of code that repeat each other
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0)
+    opti.minimize((x - 2) ** 2)
+    for _ in range(2):
+        opti.subject_to(x <= 1)
+    found = report(opti, {"x": x})
+    assert "it repeats another element of it here" in str(found)
+
+
+@pytest.mark.parametrize("maximize", [False, True])
+def test_explain_splits_the_objective_into_its_terms(maximize):
+    """Each term of the objective pushes on its own, and together they push as the objective does; with the reasons."""
+    opti, width_max, w, h = _sheet(maximize)
+    sol = opti.solve(verbose=False, tolerance=1e-12)
+    report = sol.explain(w)
+    pushes = {t["term"]: t["push"] for t in report["terms"]}
+    assert pushes["objective: width"] == pytest.approx(-1)  # Down by 1 per unit, with the height held
+    assert "objective" not in pushes and pushes["objective: height"] == pytest.approx(0, abs=1e-8)  # The height held
+    assert sum(pushes.values()) == pytest.approx(0, abs=1e-8)
+    assert {t["term"]: t["source"] for t in report["terms"]}["width"] == "stock"
+    assert "width (stock): the widest sheet sold" in str(report)
+
+
+def test_the_printed_tight_constraints_are_the_users_limits():
+    """
+    The equations that AeroSandbox adds itself, as those of `derivative_of()`, are no limits that a user can ease: the
+    data has them, as "model", the printed table not. A loop that gives each limit its own reason keeps each. Without
+    any source, no column of them.
+    """
+    opti = asb.Opti()
+    t = np.linspace(0, 1, 6)
+    q = opti.variable(init_guess=np.zeros(6), name="q")
+    q_dot = opti.derivative_of(q, with_respect_to=t, derivative_init_guess=0)
+    opti.minimize(np.sum(q_dot**2))
+    opti.subject_to(q[0] == 0)
+    opti.subject_to(q[-1] == 1)
+    for i in range(1, 5):
+        opti.subject_to(q[i] <= 0.5 * t[i] + 0.25, why=f"clearance {i}")
+    report = opti.solve(verbose=False).sensitivity_report()
+    (model,) = [e for e in report["constraints"] if e["kind"] == "model"]
+    assert model["tight"] and model["location"] not in str(report)
+    (clearance,) = [e for e in report["constraints"] if e["why"]]
+    assert clearance["why"] == "clearance 1; clearance 2; clearance 3; clearance 4"
+    text = str(report)
+    assert "q[i] <= 0.5 * t[i] + 0.25: clearance 1; clearance 2; clearance 3; clearance 4" in text
+    assert "q[0] == 0" in text and "source" not in text
 
 
 def test_sensitivity_report_of_minimal_problem():
@@ -467,7 +656,7 @@ def test_sensitivity_of_any_result_with_an_equality():
 
 
 def test_sensitivity_of_any_result_with_repeated_tight_constraints():
-    """Their duals split the price in no unique way, but the design, and so its derivative, is unique."""
+    """Their duals split the multiplier in no unique way, but the design, and so its derivative, is unique."""
     opti = asb.Opti()
     x = opti.variable(init_guess=5)
     p = opti.parameter(2)
