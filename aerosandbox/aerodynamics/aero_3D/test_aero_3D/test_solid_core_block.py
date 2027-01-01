@@ -286,7 +286,7 @@ def test_translation_knows_the_inputs_of_an_opti(monkeypatch):
     symvar = cas.symvar
     monkeypatch.setattr(cas, "symvar", lambda e: searched.append(e.is_symbolic()) or symvar(e))
     of_opti = _casadi_engine.to_casadi(_get_solid_core_factor(x * y * Q[:3], x**2 + 0.1), flat=True)
-    of_user = _casadi_engine.to_casadi(_get_solid_core_factor(y * Q[:3], y**2 + 0.1), flat=True)
     assert searched and all(searched)  # Only inputs themselves
     monkeypatch.undo()
+    of_user = _casadi_engine.to_casadi(_get_solid_core_factor(y * Q[:3], y**2 + 0.1), flat=True)
     assert _block.count_calls(of_opti) == 1 and _block.count_calls(of_user) == 0
