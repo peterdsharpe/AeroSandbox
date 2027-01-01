@@ -16,7 +16,7 @@ Most analyses of AeroSandbox take these arrays in place of numbers: in the geome
 
 To find the best design, you don't need any of this: [`asb.Opti`](optimization-basics.qmd) has its own gradients, handles constraints, and [is faster](#sec-gradients-when).
 
-PyTorch and JAX do not come with AeroSandbox. For this page, `pip install torch` is enough (2.15 or newer), and you need no graphics card. For [the part on JAX](#sec-gradients-jax), which AeroSandbox supports only as an experiment, `pip install jax`.
+PyTorch and JAX do not come with AeroSandbox. For this page, `pip install torch` is enough (2.16 or newer), and you need no graphics card. For [the part on JAX](#sec-gradients-jax), which AeroSandbox supports only as an experiment, `pip install jax`.
 
 ## Which dimension of an airplane matters most? {#sec-gradients-drag}
 
