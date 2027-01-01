@@ -176,7 +176,7 @@ def test_interpn_nearest_and_errors(grid):
     with pytest.raises(TypeError, match="NumPy"):
         np.interpn(points, cas.DM(values[0]), xi)  # ty: ignore[invalid-argument-type]  # On purpose
     with pytest.raises(ValueError, match="bounds_error"):
-        np.interpn(points, values, cas.MX(cas.DM(xi)))
+        np.interpn(points, values, cas.MX.sym("xi", *xi.shape))
 
 
 def test_interpn_bspline_casadi():
