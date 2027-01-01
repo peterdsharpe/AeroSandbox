@@ -1296,8 +1296,11 @@ def nodes_of(x) -> list[Node]:
     return [node for i in x for node in nodes_of(i)]
 
 
-def in_order(outputs, is_done=lambda node: False) -> list:
-    """Return all nodes that `outputs` depend on, each one after those that it needs itself."""
+def in_order(outputs, is_done=lambda node: False, origins: bool = False) -> list:
+    """
+    Return all nodes that `outputs` depend on, each one after those that it needs itself. With `origins`, also the steps
+    that derivatives were taken of (`taken_of`), as for what a result was built on.
+    """
     order, seen = [], set()
     stack: list[Any] = nodes_of(outputs)  # Nodes to visit, and below each `_READY` the node whose inputs are above it
     while stack:
@@ -1308,7 +1311,36 @@ def in_order(outputs, is_done=lambda node: False) -> list:
             seen.add(node)
             stack += (node, _READY)
             stack += node.inputs
+            if origins and node in taken_of:
+                stack += taken_of[node]
     return order
+
+
+# What a derivative was taken of, by its node: the engine's derivative has only inputs in its graph, so these are the steps
+# outside of it that the differentiated result was computed from. Walks that look for what a result was built on, such as
+# `Opti`'s for the held choices that a problem uses (`built_on_args` of `hold()`), follow them (`in_order(origins=True)`).
+taken_of: "weakref.WeakKeyDictionary[Node, tuple[Node, ...]]" = weakref.WeakKeyDictionary()
+
+
+def name_origins(derivatives, y, by: list) -> Any:
+    """
+    Return the arrays `derivatives`, of `y` by the inputs `by`, with what they were taken of in `taken_of`: the steps of
+    `y` that don't depend on `by` and that its steps that do depend on.
+    """
+    arrays = [d for d in (derivatives if isinstance(derivatives, list) else [derivatives]) if type(d) is Unsolved]
+    if not arrays:
+        return derivatives
+    inside = set(nodes_of(by))
+    found: dict = {}
+    for node in in_order(y, origins=True):
+        sources = node.inputs + taken_of.get(node, ())
+        if node in inside or any(s in inside for s in sources):
+            inside.add(node)
+            found.update((s, None) for s in sources if s not in inside)  # (Each comes before its users: outside for good)
+    if found:
+        for d in arrays:
+            taken_of[d.node] = tuple(found)
+    return derivatives
 
 
 _READY = object()  # Of `in_order()`
@@ -1360,7 +1392,7 @@ def gradient(f, x):
     )
     numbers = np.full(np.size(x), len(places))  # The others are zero
     numbers[places] = np.arange(len(places))
-    return np.append(entries, 0)[np.reshape(numbers, np.shape(x))]
+    return name_origins(np.append(entries, 0)[np.reshape(numbers, np.shape(x))], y, [symbol])
 
 
 _differentiating = []  # The inputs by which the calls of `gradient()` and `jacobian()` that are running differentiate
@@ -1421,7 +1453,7 @@ def jacobian(f, x, has_aux: bool = False):
     entries = _at_x(entries, x, is_number, symbol)
     numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
-    result = np.append(entries, 0)[np.reshape(numbers, shape)]
+    result = name_origins(np.append(entries, 0)[np.reshape(numbers, shape)], y, [symbol])
     return (result, aux) if has_aux else result
 
 
@@ -1446,6 +1478,7 @@ def jacobian_columns(f, x, has_aux: bool = False) -> list | tuple[list, Any]:
         places = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
         places[rows, numbers] = np.arange(len(rows))
         columns = [np.reshape(np.append(entries, 0)[places[:, i]], np.shape(y)) for i in range(np.size(x))]
+    columns = name_origins(columns, y, [symbol])
     return (columns, aux) if has_aux else columns
 
 
@@ -1460,7 +1493,7 @@ def jacobian_formula(y, x) -> "Unsolved | np.ndarray":
     rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [x])
     numbers = np.full((np.size(y), x.size), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
-    return np.append(entries, 0)[numbers]
+    return name_origins(np.append(entries, 0)[numbers], y, [x])
 
 
 def _get_function(fn):

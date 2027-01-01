@@ -79,26 +79,43 @@ _MAPPING_HINT = (
 _held_reads: contextvars.ContextVar[list | None] = contextvars.ContextVar("held_reads", default=None)
 
 
-def _warn_if_held(held_unused: Sequence[list], arrays: list) -> None:
+class _UnreadChoices:
+    """
+    The choices of a solution that its problem does not use and that would be made otherwise there (`Opti._keep_unread()`):
+    each [what is chosen, the nodes of its arrays, whether a read warned of it]; and the steps that reads found to depend
+    on none of them, which the next reads skip.
+    """
+
+    __slots__ = ("entries", "clean")
+
+    def __init__(self, entries: list[list]) -> None:
+        self.entries, self.clean = entries, set()
+
+
+def _warn_if_held(unread: _UnreadChoices, arrays: list) -> None:
     """
     Warn, once for each, of the choices of a solution that the problem does not use and that would be made otherwise
-    there (`Opti._changed_held()`), if `arrays`, which are read now, depend on their arrays: they were built on them.
+    there, if `arrays`, which are read now, depend on their arrays: they were built on them.
     """
-    pending = [entry for entry in held_unused if not entry[2]]
+    pending = [entry for entry in unread.entries if not entry[2]]
     if not pending:
         return
     targets = set().union(*(entry[1] for entry in pending))
     # What depends on them, not they themselves: their own values are right, such as the coefficients of `get_modes()`
     roots = _unsolved.nodes_of(arrays)
-    found, seen = set(), set()
-    stack = [node for root in roots for node in root.inputs] + [root for root in roots if root not in targets]
+    found, seen, clean = set(), set(), unread.clean
+    stack = [node for root in roots for node in (*root.inputs, *_unsolved.taken_of.get(root, ()))]
+    stack += [root for root in roots if root not in targets]
     while stack and len(found) < len(targets):
         node = stack.pop()
-        if node not in seen:
+        if node not in seen and node not in clean:
             seen.add(node)
             if node in targets:
                 found.add(node)
             stack.extend(node.inputs)
+            stack.extend(_unsolved.taken_of.get(node, ()))  # (What a derivative was taken of)
+    if not found:  # The walk went through all that these depend on, and met none of them (nor will later reads)
+        clean |= seen
     messages = []
     for entry in pending:
         if entry[1] & found:
@@ -274,6 +291,8 @@ def _hold(decide, args, decision, message: str, same, built_on_args: bool) -> No
     """
     opti = _get_opti(args)
     if opti is not None:
+        # Made while a derivative is taken, its arrays may be only in the graph of what is differentiated: checked at the solve
+        built_on_args = built_on_args and not _unsolved._differentiating
         opti._held[(message, _unsolved._key(args))] = [decide, args, decision, same, opti._changes_of_start, built_on_args]
 
 
@@ -650,6 +669,10 @@ class _NoStatistics(AttributeError, RuntimeError):
     The solver did not run yet, so there are no statistics, nor `status`, `success` and `iterations`: an `AttributeError`,
     so that `hasattr(opti, "status")` is False and tools that look at all attributes work, and the `RuntimeError` it was.
     """
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        if key != "name":  # Which Python sets, to add "Did you mean ...?" to the message: there is no such name here
+            super().__setattr__(key, value)
 
 
 def _property_error(obj: Any, name: str) -> None:
@@ -1164,7 +1187,7 @@ class Opti:
         # Where the solver stopped, also if it failed: the values and the statistics. (Not an `OptiSol`: that refers to this
         # `Opti`, so both would stay in memory until Python's garbage collector runs.)
         self._newest_values, self._newest_stats = {}, None
-        self._newest_held_unused: tuple[Values, list] | None = None  # Those of `OptiSol._held_unused`, of these values
+        self._newest_held_unused: "tuple[Values, _UnreadChoices | None] | None" = None  # `OptiSol._held_unused` of these
         self._is_solved = False
         self._solve_is_traced = False  # Whether JAX traces the newest solve, which so has no values yet
         # The choices that the model made from the initial guess and holds (see `_hold()`): [how to choose, from what, the
@@ -2570,7 +2593,9 @@ class Opti:
             stacklevel=_user_stacklevel(),
         )
         point = self._point()
-        return _Debug(self, _values=point._values, _stats=point._stats)
+        debug = _Debug(self, _values=point._values, _stats=point._stats)
+        debug._held_unused = point._held_unused
+        return debug
 
     def dual(self, constraint: Unsolved | str) -> Any:
         """
@@ -3299,10 +3324,11 @@ class Opti:
         nodes = _unsolved.in_order([c.g for c in self._constraints] + [self._objective])
         return any(isinstance(node.fn, _unsolved.Operation) and node.fn in _DIFFERENCED for node in nodes)
 
-    def _changed_held(self, held: list, sol: "OptiSol") -> tuple[list[str], list[str]]:
+    def _changed_held(self, held: list, sol: "OptiSol") -> tuple[list[str], list[str], list[list]]:
         """
         Say which of these choices that the model holds are other ones at this point, and what its checks
-        (`np._dispatch.check_at_solution()`) find wrong here.
+        (`np._dispatch.check_at_solution()`) find wrong here; and of those that are other ones, those that the problem does
+        not use (`built_on_args`), for `_keep_unread()`.
         """
         point = OptiSol(self, _values=sol._values)
         point._evaluators = self._evaluators  # A function for them, which each solve needs again, until the problem changes
@@ -3310,7 +3336,7 @@ class Opti:
         if any(item[1][5] for item in held):
             if self._steps_of_problem is None:  # (Kept until the problem changes)
                 self._steps_of_problem = set(
-                    _unsolved.in_order([self._objective, [[c.g, c.lower, c.upper] for c in self._constraints]])
+                    _unsolved.in_order([self._objective, [[c.g, c.lower, c.upper] for c in self._constraints]], origins=True)
                 )
             steps = self._steps_of_problem
             unused = {
@@ -3340,11 +3366,16 @@ class Opti:
                         read_later.append([message, set(_unsolved.nodes_of(list(args))), False])
                     else:
                         changed.append(message)
-        # They change nothing that the solver solves, but what is built on them: `sol(x)` of that warns (`_warn_if_held()`)
-        sol._held_unused = read_later
+        return changed, list(dict.fromkeys(wrong)), read_later
+
+    def _keep_unread(self, sol: "OptiSol", read_later: list[list]) -> None:
+        """
+        Keep on a solution the choices that its problem does not use and that would be made otherwise there: they change
+        nothing that the solver solves, but reading what is built on them, as `sol(x)`, warns (`_warn_if_held()`).
+        """
+        sol._held_unused = _UnreadChoices(read_later) if read_later else None
         if sol._values is self._newest_values:  # For `opti.value()`
-            self._newest_held_unused = (sol._values, read_later)
-        return changed, list(dict.fromkeys(wrong))
+            self._newest_held_unused = (sol._values, sol._held_unused)
 
     def _check_held_at_start(self, start: Values, why: Literal["guess", "parameters"]) -> None:
         """
@@ -3360,7 +3391,7 @@ class Opti:
             return
         for _, entry in held:
             entry[4] = self._changes_of_start
-        changed, _ = self._changed_held(held, OptiSol(self, _values=start))
+        changed, _, _ = self._changed_held(held, OptiSol(self, _values=start))
         if changed:
             import warnings
 
@@ -3386,7 +3417,8 @@ class Opti:
         """
         if not self._held or self._held_quiet:
             return
-        changed, wrong = self._changed_held(list(self._held.items()), sol)
+        changed, wrong, read_later = self._changed_held(list(self._held.items()), sol)
+        self._keep_unread(sol, read_later)
         if changed:
             self._warn_held(changed, "the solution")
         self._warn_wrong({message: [] for message in wrong}, lambda labels: "the solution")
@@ -3398,7 +3430,10 @@ class Opti:
         """
         flagged, changed, wrong = [], {}, {}
         for label, sol in sols.items():
-            found, failed = self._changed_held(list(self._held.items()), sol) if self._held and sol is not None and sol.success else ([], [])
+            if not (self._held and sol is not None and sol.success):
+                continue
+            found, failed, read_later = self._changed_held(list(self._held.items()), sol)
+            self._keep_unread(sol, read_later)
             if found:
                 flagged.append(label)
                 changed.update(dict.fromkeys(found))
@@ -5584,7 +5619,7 @@ class Opti:
         rows, columns, entries = _get_engine().jacobian(np.reshape(y, -1), parts)
         numbers = _onp.full((y.size, sum(part.size for part in parts)), len(rows))  # The others are zero
         numbers[rows, columns] = _onp.arange(len(rows))
-        return np.reshape(np.append(entries, 0)[numbers] / slope, shape)
+        return _unsolved.name_origins(np.reshape(np.append(entries, 0)[numbers] / slope, shape), y, parts)
 
     def _save_solution(self):
         """
@@ -6149,7 +6184,7 @@ class OptiSol:
 
     _evaluators: dict | None = None  # Where the engine keeps its functions of the arrays evaluated, if anywhere
     # Choices that the problem does not use and that would be made otherwise here, for `_warn_if_held()`: of a solution
-    _held_unused: list | tuple = ()
+    _held_unused: "_UnreadChoices | None" = None
 
     def __init__(
         self,
@@ -6263,7 +6298,7 @@ class OptiSol:
 
     def _evaluate(self, arrays: list) -> list:
         """Return the values of some arrays. If they depend on tensors, so do their values, unless this is only a point."""
-        if self._held_unused:
+        if self._held_unused is not None:
             _warn_if_held(self._held_unused, arrays)
         if self._values_with_derivatives or (
             self._has_derivatives and _get_tensors(arrays)
@@ -6723,6 +6758,8 @@ class OptiSol:
         result = _onp.zeros((np.size(of), sum(x.size for x in by)))
         if type(of) is not Unsolved:
             return result
+        if self._held_unused is not None:  # A read, as `sensitivity(of=...)`: of the values where the solution is
+            _warn_if_held(self._held_unused, [of])
         constraints, is_optimum, unknowns = _get_unknowns(problem)
         _, _, residuals, residual_rows, rows, columns, entries = _get_equations(
             problem, constraints, is_optimum

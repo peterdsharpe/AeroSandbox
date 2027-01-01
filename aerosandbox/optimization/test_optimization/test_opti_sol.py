@@ -6,6 +6,7 @@ import inspect
 import re
 import subprocess
 import sys
+import traceback
 import types
 import warnings
 import weakref
@@ -67,8 +68,9 @@ def test_outcome_of_a_solve_as_attributes():
     unsolved.minimize(unsolved.variable(init_guess=1) ** 2)
     for point in (unsolved, unsolved.initial()):
         assert not any(hasattr(point, name) for name in ("status", "success", "iterations"))
-        with pytest.raises(RuntimeError, match="There are no statistics, since the solver did not run yet"):
+        with pytest.raises(RuntimeError, match="There are no statistics, since the solver did not run yet") as error:
             point.status
+        assert "Did you mean" not in "".join(traceback.format_exception_only(error.value))  # (Python added one)
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # Nor do the names that will go warn, such as `debug`
         names = dict(inspect.getmembers(unsolved))

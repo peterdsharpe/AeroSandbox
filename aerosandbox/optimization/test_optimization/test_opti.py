@@ -949,6 +949,13 @@ def test_held_choices_built_on_their_arrays_warn_at_the_solve_if_the_problem_use
         warnings.simplefilter("error")
         sol(built), opti.value(built)  # Once for each solution
         sol(x)
+    # Other readers of a solution (they said nothing): its sensitivities, and `opti.debug`
+    for read in (lambda sol: sol.sensitivity_to(y, of=built), lambda sol: sol.opti.debug.value(built)):
+        sol = opti.solve(verbose=False)
+        with pytest.warns(UserWarning, match="What you read at this solution"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)  # (Of `opti.debug`)
+                read(sol)
 
     ### In a sweep, one warning for the runs whose reads meet such choices; none for a solution where it is the same
     p = opti.parameter(1.0)

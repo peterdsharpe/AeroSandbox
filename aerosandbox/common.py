@@ -851,6 +851,10 @@ class _NoValue(AttributeError, ValueError):
     is False and tools that look at all attributes work, and the `ValueError` it was.
     """
 
+    def __setattr__(self, key: str, value: Any) -> None:
+        if key != "name":  # Which Python sets, to add "Did you mean ...?" to the message: there is no such name here
+            super().__setattr__(key, value)
+
 
 class AeroSandboxFutureWarning(FutureWarning):
     """

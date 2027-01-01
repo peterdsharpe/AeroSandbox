@@ -115,6 +115,19 @@ def test_maximum_of_two_equal_crests_holds_its_crest_in_an_optimization():
         sol = opti.solve(verbose=False)
     assert sol(held) < max_thickness(w0 + 1e-3) - 1e-5
 
+    # Also where it uses the maximum only through a derivative, whose graph has only inputs: made while it is taken, or
+    # before. (The solve said nothing.)
+    for inside in (True, False):
+        opti = asb.Opti()
+        w = opti.variable(init_guess=w0)
+        opti.subject_to(w == w0 + 1e-3)
+        t = None if inside else max_thickness(w)
+        used = np.gradient_of(lambda v: v * (max_thickness(w) if inside else t), 1.0)  # The thickness
+        opti.minimize((used - 0.2) ** 2)
+        with pytest.warns(UserWarning, match="which crest of a Kulfan airfoil is the highest"):
+            sol = opti.solve(verbose=False)
+        assert sol(used) < max_thickness(w0 + 1e-3) - 1e-5
+
 
 @pytest.mark.parametrize("exponent", ["N1", "N2"])
 def test_maxima_at_as_many_samples_as_terms_in_an_optimization(exponent):

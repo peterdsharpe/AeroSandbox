@@ -311,6 +311,8 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     `get_modes()` from the coefficients that decide them. Then the solve warns of the choice only if its objective or a
     constraint depends on `args`: else the choice changes nothing that it solves. Where such a choice would be made
     otherwise at a solution, reading from that solution what depends on `args`, as by `sol(x)`, warns instead, once.
+    A derivative, as of `np.gradient_of()`, depends on what it was taken of (`_unsolved.taken_of`); a choice made while one
+    is taken is checked at the solve in any case.
     """
     is_unsolved = library_of(args) == "unsolved"
     values = _module("unsolved").start_values(args) if is_unsolved else None
