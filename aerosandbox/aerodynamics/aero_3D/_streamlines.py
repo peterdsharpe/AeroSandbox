@@ -23,7 +23,7 @@ class _Streamlines:
     verbose: bool
     back_left_vertices: np.ndarray
     back_right_vertices: np.ndarray
-    get_velocity_at_points: Callable[[np.ndarray], np.ndarray]
+    get_velocity_at_points: Callable[..., np.ndarray]
 
     def _get_trailing_edges(self) -> tuple[np.ndarray, np.ndarray]:
         """Return the left and right ends of the trailing edges where streamlines start by default, (n, 3) each."""
