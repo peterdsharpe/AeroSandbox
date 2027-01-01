@@ -1,8 +1,7 @@
 """Unknowns with any number of dimensions behave as NumPy's arrays: values, shapes, and first derivatives."""
 
-from typing import Any, Sequence
-
 import gc
+from typing import Any, Sequence
 
 import casadi as cas
 import numpy as onp
@@ -205,38 +204,59 @@ VECTOR = onp.random.default_rng(1).normal(size=3000)
         ((3, 40), lambda x: np.sin(x @ LARGE) @ LARGE.T),
     ],
 )
-def test_products_with_large_matrices_of_numbers(monkeypatch, shape, product):
-    """In an `Opti`, they are computed by NumPy, with the values and the first and second derivatives of CasADi's own."""
+def test_products_with_large_matrices_of_numbers(shape, product):
+    """
+    In an `Opti`, where the derivatives of the unknown factor are neither constant nor sparse, they are computed by NumPy,
+    with the values of NumPy's product and the first and second derivatives of CasADi's own.
+    """
     from aerosandbox.optimization import _casadi_engine
 
     value = make_input(shape, seed=0)
-    weights = onp.linspace(-1, 1, onp.size(product(value)))
-
-    def steps(plain=False):
-        """The product, its Jacobian and a Hessian at the value, and whether NumPy computes the product."""
-        result = product(np.sin(asb.Opti().variable(init_guess=value, scale=1)))  # Keeps its products alive
-        y = to_casadi(result, flat=True)
-        if plain:  # As for `jit=True`
-            [y] = _casadi_engine._without_products([y])
-        [x] = cas.symvar(y)
-        f = cas.Function("f", [x], [y, cas.jacobian(y, x), cas.hessian(cas.dot(cas.DM(weights), y), x)[0]])
-        return [onp.array(r) for r in f(value.ravel())], _uses_numpy(f)
-
-    by_numpy, is_numpy = steps()
-    assert is_numpy
-    assert by_numpy[0].ravel() == pytest.approx(onp.ravel(product(onp.sin(value))), rel=1e-12)
-    compiled, is_numpy = steps(plain=True)
-    assert not is_numpy
-    monkeypatch.setattr(_casadi_engine, "PYTHON_CALL", onp.inf)
-    by_casadi, is_numpy = steps()
-    assert not is_numpy
-    for a, b, c in zip(by_numpy, compiled, by_casadi):
-        assert a == pytest.approx(c, rel=1e-12, abs=1e-12)
-        assert b == pytest.approx(c, rel=1e-12, abs=1e-12)
+    weights = cas.DM(onp.linspace(-1, 1, onp.size(product(value))))
+    result = product(_dense(asb.Opti().variable(init_guess=value, scale=1)))  # Keeps its products alive
+    y = to_casadi(result, flat=True)
+    [x] = cas.symvar(y)
+    f = cas.Function("f", [x], [y, cas.jacobian(y, x), cas.hessian(cas.dot(weights, y), x)[0]])
+    assert _uses_numpy(f)
+    [plain] = _casadi_engine._without_products([y])  # As for `jit=True`, which CasADi can expand, too
+    x_sx = cas.SX.sym("x", x.numel())
+    y_sx = cas.Function("y", [x], [plain]).expand()(x_sx)
+    reference = cas.Function("f", [x_sx], [cas.jacobian(y_sx, x_sx), cas.hessian(cas.dot(weights, y_sx), x_sx)[0]])
+    y_value, *derivatives = (onp.array(r) for r in f(value.ravel()))
+    assert y_value.ravel() == pytest.approx(onp.ravel(product(_dense(value))), rel=1e-12)
+    for a, b in zip(derivatives, reference(value.ravel())):
+        assert a == pytest.approx(onp.array(b), rel=1e-12, abs=1e-12)
 
 
 def _uses_numpy(f: cas.Function) -> bool:
     return any(g.name().startswith("product") for g in f.find_functions())
+
+
+def _dense(x):
+    """An array whose derivatives by x are not constant and, by its steps, can be dense (those by two elements of x are)."""
+    return np.sin(x + np.sum(x[..., :2]) / 10)
+
+
+def test_casadi_keeps_its_own_products_where_derivatives_are_constant():
+    """
+    CasADi computes the derivatives of its own products by constant ones, of an affine factor, once, as constants, and by
+    sparse ones, such as those of `np.sin(x)`, in a time of their entries. It keeps them where the matrix has zeros, which
+    leave out what they multiply, and outside of an `Opti`, so that users can save such graphs and expand them to SX.
+    """
+    with_zero = LARGE.copy()
+    with_zero[0, 0] = 0
+    x = asb.Opti().variable(init_guess=onp.ones((3, 40)))
+    for y, by_numpy in [
+        (x @ LARGE, False),
+        ((2 * x[::-1] - 1) @ LARGE + np.sum(x), False),
+        (np.sin(x) @ LARGE, False),
+        (np.sin(x @ LARGE) @ LARGE.T, True),
+        (np.concatenate([x[:1], _dense(x[1:])]) @ LARGE, True),
+        (_dense(x) @ with_zero, False),
+        (_dense(from_casadi(cas.MX.sym("x", 120), onp.ones((3, 40)))) @ LARGE, False),
+    ]:
+        y = to_casadi(y)
+        assert _uses_numpy(cas.Function("f", cas.symvar(y), [y])) == by_numpy
 
 
 def test_products_live_as_long_as_their_problem():
@@ -246,7 +266,7 @@ def test_products_live_as_long_as_their_problem():
     def solve(i):
         opti = asb.Opti()
         x = opti.variable(init_guess=onp.zeros(40), scale=1)
-        y = np.sum(np.tanh(x @ (LARGE * (1 + i / 10)) - 1) ** 2)
+        y = np.sum(np.tanh(_dense(x) @ (LARGE * (1 + i / 10)) - 1) ** 2)
         opti.minimize(y + np.sum(x**2))
         exported = opti.casadi(y)
         return opti.solve(verbose=False), x, y, cas.Function("y", cas.symvar(exported), [exported])
@@ -262,18 +282,6 @@ def test_products_live_as_long_as_their_problem():
     assert len(_casadi_engine._products) > live[0]
     assert sol(y) == pytest.approx(float(function(sol(x))), rel=1e-12)
     assert not _uses_numpy(function)
-
-
-def test_casadi_keeps_its_own_products_of_matrices_with_zeros_and_outside_of_an_opti():
-    """Zeros leave out what they multiply. Users can save such graphs and expand them to SX."""
-    with_zero = LARGE.copy()
-    with_zero[0, 0] = 0
-    for y in (
-        asb.Opti().variable(init_guess=onp.ones((3, 40))) @ with_zero,
-        from_casadi(cas.MX.sym("x", 120), onp.ones((3, 40))) @ LARGE,
-    ):
-        y = to_casadi(y)
-        assert not _uses_numpy(cas.Function("f", cas.symvar(y), [y]))
 
 
 def test_zeros_of_a_constant_leave_out_what_they_multiply():

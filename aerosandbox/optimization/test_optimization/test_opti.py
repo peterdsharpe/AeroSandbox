@@ -2126,6 +2126,12 @@ def test_jacobian():
     with pytest.raises(ValueError, match=r"the parameter q \(.*\), which is not in `opti\.p`"):
         opti.jacobian(p * q, opti.p)
     assert opti.initial()(opti.jacobian(np.sum(x) * q, opti.x)) == pytest.approx(onp.r_[10.0, 10, 0])
+    # Derivatives that are constant, as of a sum with a single number or of a comparison, are numbers, which belong to any
+    # problem
+    z = opti.variable(init_guess=onp.ones(7), scale=1)
+    w = np.sum(z[4:]) / 3 + z[:4]
+    opti.subject_to(np.concatenate([w, np.ravel(opti.jacobian(w, z)), np.ravel(opti.jacobian(z[:4] < z[4], z))]) <= 100)
+    assert opti.initial()(opti.g)[-56:] == pytest.approx([*onp.c_[onp.eye(4), onp.full((4, 3), 1 / 3)].ravel(), *[0] * 28])
 
 
 ### `Opti.solve_sweep()`

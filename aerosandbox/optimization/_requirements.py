@@ -76,10 +76,13 @@ def points_count(points: Any) -> int | None:
 
 
 def point_at(points: Any, i: int, n: int) -> Any:
-    """Return the point `i` of `n`: for a dictionary, its arrays of that length indexed, and the rest as it is."""
+    """
+    Return the point `i` of `n`, as a batch of one, so that a function written for batches takes it: `points[i:i+1]`;
+    for a dictionary, its arrays of that length so, and the rest as it is.
+    """
     if isinstance(points, dict):
-        return {k: v[i] if _is_batch(v) and len(v) == n else v for k, v in points.items()}
-    return points[i]
+        return {k: v[i : i + 1] if _is_batch(v) and len(v) == n else v for k, v in points.items()}
+    return points[i : i + 1]
 
 
 def _text(x: Any) -> str:
@@ -88,10 +91,10 @@ def _text(x: Any) -> str:
         return "-"
     x = _onp.asarray(x, dtype=float)
     if x.ndim == 0:
-        return f"{float(x):.4g}"
+        return f"{float(x) + 0.0:.4g}"  # (+ 0.0: no "-0")
     i = int(_onp.nanargmax(_onp.abs(x))) if _onp.any(_onp.isfinite(x)) else 0
     index = [int(j) for j in _onp.unravel_index(i, x.shape)]
-    return f"{float(x.flat[i]):.4g} at {index}"
+    return f"{float(x.flat[i]) + 0.0:.4g} at {index}"
 
 
 class RequirementsReport:
@@ -112,7 +115,7 @@ class RequirementsReport:
       None if there is only one.
     * "reason": why the quantity is missing at some points (NaN there, and missed), such as a `TrimError` where
       there is no trim: the first point's error; and a note if the numbers could not be cross-checked with the
-      solve's values at `at`, at a point that is not feasible. Otherwise None.
+      solve's values at `at`, at a point whose equations don't hold. Otherwise None.
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
       where it isn't binding. For a requirement, d(objective) / d(lower) and -d(objective) / d(upper), which are
