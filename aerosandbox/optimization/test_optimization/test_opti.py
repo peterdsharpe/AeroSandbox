@@ -2194,22 +2194,6 @@ def test_solve_sweep_continues_a_failed_run_from_a_neighbor(capsys):
     assert "Solved 1 failed run again from a neighbor that converged: run 1 from run 2." in output
 
 
-def test_solve_sweep_continues_a_failed_run_from_the_initial_guess(capsys):
-    """
-    With `warm_start=True`, a run that failed from each neighbor that converged is solved again from the initial guess,
-    so that "failed" means that each start failed. For p = -14, the model is NaN at the design of p = 8, but not at the
-    initial guess.
-    """
-    opti, x, p = two_basins_sweep()
-    opti.minimize((x**2 - 4) ** 2 + p * x + np.sqrt(4 - p * x))
-    sols = opti.solve_sweep({p: np.array([8, -14])}, warm_start=True)
-    assert sols[0](x) < -2 and sols[1](x) > 2 and list(sols.status) == ["converged", "converged"]
-    assert "resolved_from" not in sols[1].stats() and opti.initial()(x) == 0.3
-    output = capsys.readouterr().out
-    assert "Run 2/2 again, from the initial guess" in output
-    assert "Solved 1 failed run again from the initial guess: 2." in output
-
-
 def test_solve_sweep_gives_the_same_digits_in_another_process():
     """
     A sweep with warm starts through NeuralFoil's block gives the same numbers, to the last digit, in each process, also

@@ -3390,9 +3390,8 @@ class Opti:
             that still fails, or that failed from the initial guess before any run converged, is
             solved again in the same way after the sweep, from each neighbor that converged (the runs
             next to it along each axis), until no run changes; `sol.stats()["resolved_from"]` then
-            says from which. A run that fails from all of them is solved once more from the initial
-            guess, unless it started there already. So a run that fails here failed from each start
-            that the sweep had. This costs solves only where runs fail.
+            says from which. So a run that fails here failed from each neighbor that converged (and from
+            the initial guess, if no run had converged before it). This costs solves only where runs fail.
             If a solution, each run starts from it, as `opti.solve(warm_start=sol)` does. Either
             way, the start holds for this sweep only: afterwards, also after an error or Ctrl-C,
             the initial guess is as before, so a loop of sweeps starts each one from it.
@@ -3534,16 +3533,12 @@ class Opti:
         # The initial guess stays as it was, but by 4.6's name `update_initial_guesses_between_solves=True`: then, it is the
         # last solution, as in 4.6
         keeps_initial = not update_initial_guesses_between_solves
-        initial, initial_duals = self.initial(), self._warm_start_duals  # The user's start
         with self._keeping_initial() if keeps_initial else contextlib.nullcontext():
             # (Not with `np.vectorize()`, which shows a warning if the engine divides by zero during a solve.)
             sols = np.empty(values[0].shape, dtype=object)
             checked = set()  # (run, neighbor, and their versions)
-            cold = set()  # The runs solved from the initial guess
             last, last_index = None, None
             for index in indices:
-                if last is None:
-                    cold.add(index)
                 sols[index] = run(index, f"Run {numbers[index]}/{n_runs}", last)
                 if last_index is not None and not self._score_of(sols[index]) < _onp.inf:
                     checked.add((index, last_index, 0, 0))  # Failed from there already
@@ -3551,11 +3546,9 @@ class Opti:
                     last, last_index = sols[index], index
 
             ### Check each run against its neighbors' designs, until no run changes. With continuation, a failed run also
-            ### starts again from each neighbor that converged, as the runs after a converged one start from it, and at
-            ### last from the initial guess, so that a run fails only if every start failed.
+            ### starts again from each neighbor that converged, as the runs after a converged one start from it.
             is_changed = (check_neighbors or is_chained) and n_runs > 1
             resolved, continued = {}, set()  # Run: the neighbor it started from; the failed runs among them
-            from_initial = []  # The failed runs solved from the initial guess
             tolerance, feasible, scores, variables = 0.0, 0.0, {}, []
             if is_changed:
                 scores = {i: self._score_of(sols[i]) for i in indices}
@@ -3610,25 +3603,6 @@ class Opti:
                                 continued.add(index)
                             versions[index] += 1
                             is_changed = True
-                if not is_chained or is_changed:
-                    continue
-                for index in indices:
-                    if scores[index] < _onp.inf or index in cold or index in infeasible:
-                        continue
-                    cold.add(index)
-                    status = statuses[index]
-                    self.set_initial(initial, initialize_duals=initial_duals)
-                    sol = run(index, f"Run {numbers[index]}/{n_runs} again, from the initial guess")
-                    score = self._score_of(sol)
-                    if not score < _onp.inf:
-                        statuses[index] = status
-                        if verbose:
-                            print("  Failed again.")
-                        continue
-                    sols[index], scores[index] = sol, score
-                    from_initial.append(index)
-                    versions[index] += 1
-                    is_changed = True
         if not keeps_initial and last_index is not None:
             warm_start_duals = self._warm_start_duals
             self.set_initial(sols[last_index])
@@ -3644,13 +3618,6 @@ class Opti:
                     + ", ".join(f"run {numbers[i]} from run {numbers[resolved[i]]}" for i in these)
                     + "."
                 )
-        if verbose and from_initial:
-            print(
-                f"Solved {_count(len(from_initial), 'failed run')} again from the initial guess: "
-                + ", ".join(str(numbers[i]) for i in from_initial)
-                + "."
-            )
-
         flagged, changed, wrong = self._check_held_of_runs({str(numbers[i]): sols[i] for i in indices})
         of_runs = lambda labels: f"the solution{'s of runs' if len(labels) > 1 else ' of run'} {', '.join(labels)} of {n_runs}"
         if flagged:
@@ -3663,7 +3630,7 @@ class Opti:
             is_local = any(statuses[i] == "infeasible" and i not in infeasible for i in indices if sols[i] is None)
             print(
                 f"{len(failed)} of {_count(n_runs, 'run')} failed ({', '.join(words)}): {', '.join(failed)}"
-                + (", from the initial guess and from each neighbor that converged" if is_chained and n_runs > 1 else "")
+                + (", also from each neighbor that converged" if is_chained and n_runs > 1 else "")
                 + ". `sweep.status` says why for each"
                 + (
                     '; "infeasible" means that the solver found no solution from where it started, which is no proof '
@@ -6012,8 +5979,8 @@ class SweepResult(_onp.ndarray):
     `sweep.status` is an array of the same shape, with the word of `sol.status` of each run, also of a failed one, such
     as "converged", "iteration_limit" or "infeasible". A part, such as `sweep[1:]`, has the part of it. "infeasible"
     means that the solver found no solution from where it started (or that the parameters violate a constraint that no
-    variable can change): it is no proof that none exists. With `warm_start=True`, a failed run failed from each start
-    that the sweep had: the initial guess and each neighbor that converged.
+    variable can change): it is no proof that none exists. With `warm_start=True`, a failed run failed from the last
+    solution before it (or the initial guess, before any run converged) and from each neighbor that converged.
     """
 
     opti: "Opti | None" = None
