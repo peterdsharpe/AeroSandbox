@@ -15,7 +15,7 @@ import numpy as _onp
 
 from aerosandbox.common import _between_user_and_aerosandbox, _is_own_module
 from aerosandbox.numpy._unsolved import Node, Operation, Unsolved
-from aerosandbox.optimization.opti import _CHECK, OptiSol, _format_table, _Report
+from aerosandbox.optimization.opti import _CHECK, OptiSol, _format_table, _Report, _warn_if_held
 
 
 @dataclass(eq=False)
@@ -336,6 +336,8 @@ def _validity_report(sol: OptiSol) -> _Report:
 
     ### What the checks of models (`np._dispatch.check_at_solution()`) find wrong here, also where the solve failed
     checks = [item for item in sol.opti._held.items() if item[1][2] is _CHECK]
+    if checks and sol._held_unused is not None:  # A check reads its arrays, which may be built on such a choice
+        _warn_if_held(sol._held_unused, [list(item[1][1]) for item in checks])
     wrong = sol.opti._changed_held(checks, point)[1] if checks else []
 
     ### The text

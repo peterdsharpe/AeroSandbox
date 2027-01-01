@@ -195,6 +195,14 @@ class OldMember:
         return getattr(cls if obj is None else obj, self.new)
 
 
+def without_old_members(obj: Any, names: Iterable[str]) -> list[str]:
+    """
+    For `__dir__()`: these names of an object, without the old names of its class (`OldMember`), so that tools that look
+    at all attributes, such as completions and `inspect.getmembers()`, don't warn of names that the user never wrote.
+    """
+    return [name for name in names if not isinstance(inspect.getattr_static(type(obj), name, None), OldMember)]
+
+
 def check_old_members(cls: type) -> None:
     """
     Raise a `TypeError` for a class that defines a member by an old name of a base's, an `OldMember`: the base calls the
@@ -309,6 +317,8 @@ def module_getattr(
       the module `moved_to`, gives the object at its new address, with a `DeprecationWarning`, until version 6;
     - a name in `gone` (name -> what to write instead), and the old name of a renamed function, raise an `ImportError`.
       Not an `AttributeError`, since `from module import name` would replace the message of an `AttributeError` with its own.
+      So `hasattr()` of such a name raises this error, with its cure, and does not give False: old scripts meet these names
+      in `from ... import`, where only an `ImportError` shows the cure, and `dir()` does not list them.
     """
     module = module_globals["__name__"]
     hidden, gone = hidden or {}, gone or {}

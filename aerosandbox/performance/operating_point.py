@@ -470,7 +470,11 @@ class OperatingPoint(AeroSandboxObject):
         * "stability"
 
         This whole function is vectorized, both over the vector and the OperatingPoint (e.g.,
-        a vector of `OperatingPoint.alpha_deg` values).
+        a vector of `OperatingPoint.alpha_deg` values). It takes and returns components. For a
+        vector `v` of shape `(..., 3)`, such as `aero["F_g"]` of a batch, write
+        `convert_axes(*np.unstack(v, axis=-1), ...)`: `*v` passes its points, which for a batch of
+        exactly three looks like a valid call, and gives wrong results without an error. (The
+        analyses give each vector in geometry, body, and wind axes already.)
 
         Wind axes rotations are taken from Eq. 6.7 in Sect. 6.2.2 of Drela's Flight Vehicle
         Aerodynamics textbook, with axes corrections to go from [D, Y, L] to true wind axes
