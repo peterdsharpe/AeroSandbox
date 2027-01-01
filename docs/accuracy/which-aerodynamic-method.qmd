@@ -33,7 +33,7 @@ This table collects the validation of AeroSandbox: comparisons with measurements
 | Airfoil: maximum lift coefficient | wind tunnel, 55 NACA airfoils | 20% (RMS), mostly too high; 4.5% with [`"datcom"`](../guides/high-lift-and-post-stall.qmd) |
 | Wing: slope of the lift | [wind tunnel, one swept wing](wind-tunnel-comparison.qmd) | within 2% |
 | Wing: drag before the stall | the same wing | 11 to 19% too low (`AeroBuildup`) |
-| Wing at Mach 0.84 | [three RANS codes, ONERA M6](../guides/transonic-airfoils.qmd#a-whole-wing) | 31% too little lift at the same angle, 22 to 30% too little drag at the same lift (`AeroBuildup`) |
+| Wing at Mach 0.84 | [three RANS codes, ONERA M6](../guides/transonic-airfoils.qmd#a-whole-wing) | 29% too little lift at the same angle, 25 to 31% too little drag at the same lift (`AeroBuildup`) |
 | Maximum lift with flaps | [four light airplanes at full scale](../guides/high-lift-and-post-stall.qmd) | 13% (RMS) |
 | Static margin, without fuselages | [AVL, 36 airplanes](../guides/stability-derivatives.qmd#good-to-know) | 3% of the chord (median), 10% (largest) |
 | Yaw stability `Cnb`, with a fuselage | [measurements of four airplanes](../guides/stability-derivatives.qmd#good-to-know) | 53% too low to 28% too high |
