@@ -28,6 +28,8 @@ A model is hashable, and has:
   The derivatives of the block are computed at the rows only. Such a model has no `jets` (its block raises an error).
 """
 
+import bisect
+import contextvars
 import functools
 import itertools
 import math
@@ -246,6 +248,12 @@ def has_callbacks(expression: cas.MX) -> bool:
     return any(g.class_name() == "CallbackInternal" for g in f.find_functions())
 
 
+# While the engine translates a step of an array (a model), of each of its inputs as CasADi gets it, by `id()`, whether it
+# depends on an input of an `Opti`: known from the array's graph, so that `is_in_optimization()` need not search CasADi's
+# graph, which takes some milliseconds for the inputs of a model at the end of a long computation.
+known_inputs: contextvars.ContextVar[dict[int, bool] | None] = contextvars.ContextVar("known_inputs", default=None)
+
+
 def is_in_optimization(inputs: list) -> bool:
     """
     Return whether these depend on variables or parameters of an `Opti`, or of a `casadi.Opti`: only then do models
@@ -253,6 +261,9 @@ def is_in_optimization(inputs: list) -> bool:
     to SX, generate C code from them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
     """
     expressions = [x for x in inputs if type(x) is cas.MX]  # (Only these have symbols.)
+    known = known_inputs.get()
+    if known is not None and all(id(x) in known for x in expressions):
+        return any(known[id(x)] for x in expressions)
     return bool(expressions) and any(
         re.match(r"opti\d*_", symbol.name()) for symbol in cas.symvar(cas.veccat(*expressions))
     )
@@ -273,19 +284,32 @@ def contain_derivatives(columns: list[cas.MX], steps: cas.Function | None = None
             is_derivative.add(hash(g))
     if not is_derivative:
         return [False] * len(columns)
-    # Follow them through the steps, whose results take the places of others in the memory of the function
+    n = f.n_instructions()
+    calls = [
+        k
+        for k in range(n)
+        if f.instruction_id(k) == cas.OP_CALL and hash(f.instruction_MX(k).which_function()) in is_derivative
+    ]
+    # Follow them through the steps, whose results take the places of others in the memory of the function. Before the first
+    # call, and wherever no mark is left before the next one, nothing is marked: those steps are skipped.
     marks, results = [False] * f.sz_w(), [False] * f.n_out()
-    for k in range(f.n_instructions()):
+    n_marked, k, is_call = 0, 0, set(calls)
+    while k < n:
+        if not n_marked:
+            later = bisect.bisect_left(calls, k)
+            if later == len(calls):
+                break
+            k = calls[later]
         op, inputs, outputs = f.instruction_id(k), f.instruction_input(k), f.instruction_output(k)
         if op == cas.OP_OUTPUT:
             results[outputs[0]] |= marks[inputs[0]]
-            continue
-        mark = op != cas.OP_INPUT and any(marks[i] for i in inputs if i >= 0)
-        if op == cas.OP_CALL and not mark:
-            mark = hash(f.instruction_MX(k).which_function()) in is_derivative
-        for i in outputs:
-            if i >= 0:
-                marks[i] = mark
+        else:
+            mark = k in is_call or (op != cas.OP_INPUT and any(marks[i] for i in inputs if i >= 0))
+            for i in outputs:
+                if i >= 0:
+                    n_marked += mark - marks[i]
+                    marks[i] = mark
+        k += 1
     return results[: len(columns)]
 
 
