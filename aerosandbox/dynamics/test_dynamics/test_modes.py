@@ -152,6 +152,49 @@ def test_modes_are_the_eigenvalues_of_random_airplanes():
     )
 
 
+def test_modes_do_not_depend_on_the_unit_of_time():
+    """
+    The random airplanes with all eigenvalues 1e-6 and 1e6 times as large (speeds times k, g times k^2): the same names
+    and eigenvalues, times k. Most were NaN at 1e-6 and 1e-4, and some misnamed at 1e-2. In single precision, the factors
+    of their polynomials were all NaN at 1e-6, and many NaN or misnamed from 1e2 on.
+    """
+    from aerosandbox.dynamics.flight_dynamics.airplane import (
+        _decide_factors,
+        _factor_characteristic_polynomial,
+    )
+
+    inputs = make_random_airplanes(2000)
+    op_point = inputs["op_point"]
+
+    def modes(k):
+        faster = asb.OperatingPoint(velocity=op_point.velocity * k, alpha_deg=op_point.alpha_deg)
+        modes = asb.get_modes(**inputs | dict(op_point=faster), g=9.81 * k**2)
+        return onp.array([eigenvalue(mode) / k for mode in modes.values()])
+
+    exact = modes(1)
+    assert onp.isfinite(exact).all(axis=0).mean() > 0.9
+    for k in (1e-6, 1e6):
+        onp.testing.assert_allclose(modes(k), exact, rtol=1e-9)
+
+    ### In single precision, of tensors, with the names decided from their numbers (as `hold()` does)
+    torch = pytest.importorskip("torch")
+    polynomials = asb.get_characteristic_polynomials(**inputs)
+    roll_damping = asb.get_linearized_dynamics(**inputs)["A_lateral"][:, 1, 1]
+    for kind, roll in (("longitudinal", None), ("lateral", roll_damping)):
+        a = polynomials[kind][1:]
+        p, q = onp.array(_factor_characteristic_polynomial(tuple(a), *_decide_factors(tuple(a), roll)[:3])).transpose(1, 0, 2)
+        size = onp.abs(p) + onp.abs(q) ** 0.5  # Of the eigenvalues of each factor
+        for k in (1e-6, 1, 1e6):
+            a_k = tuple((a[i] * k ** (i + 1)).astype(onp.float32) for i in range(4))
+            roll_k = None if roll is None else (roll * k).astype(onp.float32)
+            a3, a2, a1, a0 = map(torch.tensor, a_k)
+            factors = _factor_characteristic_polynomial((a3, a2, a1, a0), *_decide_factors(a_k, roll_k)[:3])
+            assert all(x.dtype == torch.float32 for factor in factors for x in factor)
+            factors = onp.array([[x.numpy() for x in factor] for factor in factors], dtype=float)
+            error = [onp.abs(factors[:, 0] / k - p) / size, onp.abs(factors[:, 1] / k**2 - q) / size**2]
+            assert onp.max(error) < 1e-3, (kind, k)
+
+
 def test_equations_of_motion():
     """
     Checks the matrices, including their axes and signs, against finite differences of the
@@ -748,7 +791,7 @@ def test_modes_are_nan_where_their_pairing_is_gone():
         c.real for c in onp.poly([z, z.conjugate(), w, w.conjugate()])[1:]
     ]
     a = (a3, a2, a1, a0)
-    factors = _factor_characteristic_polynomial(a, *_decide_factors(a)[:2])
+    factors = _factor_characteristic_polynomial(a, *_decide_factors(a)[:3])
     for p, q in factors:
         assert (p, q) == pytest.approx((2, 5), rel=1e-4) or np.isnan(p)
 
@@ -771,7 +814,7 @@ def test_modes_are_finite_while_their_pairing_holds():
         p2, q2 = -(roll + spiral), roll * spiral
         return p1 + p2, q1 + q2 + p1 * p2, p1 * q2 + p2 * q1, q1 * q2
 
-    held = _decide_factors(coefficients(onp.array(-1 + 4j)), roll)[:2]
+    held = _decide_factors(coefficients(onp.array(-1 + 4j)), roll)[:3]
     a, b = onp.meshgrid([-5, -1, -0.1, 0.3, 1], onp.linspace(0.2, 10, 50))
     (p1, q1), (p2, q2) = _factor_characteristic_polynomial(
         coefficients(a + 1j * b), *held
@@ -813,8 +856,8 @@ def test_names_are_held_where_the_dutch_roll_moves():
     frequency = onp.linspace(0.35, 5.6, 65)
     dutch_roll = (0.386 + 0 * frequency, 0.193**2 + frequency**2)
     held = _decide_factors(product((0.386, 0.193**2 + 0.35**2), others), -10)
-    assert held[2] == -1  # The roll subsidence is the root -p / 2 - sqrt(p^2 / 4 - q) of the other factor
-    factors = _factor_characteristic_polynomial(product(dutch_roll, others), *held[:2])
+    assert held[3] == -1  # The roll subsidence is the root -p / 2 - sqrt(p^2 / 4 - q) of the other factor
+    factors = _factor_characteristic_polynomial(product(dutch_roll, others), *held[:3])
     exact = [dutch_roll, onp.broadcast_arrays(*others, frequency)[:2]]
     onp.testing.assert_allclose(onp.array(factors), onp.array(exact), rtol=1e-9)
 
@@ -823,15 +866,15 @@ def test_names_are_held_where_the_dutch_roll_moves():
     change = onp.array([-(2.0**-20), -(2.0**-40), 0, 2.0**-40, 2.0**-20])
     a = product((20, 100 + change), others)
     for held in (_decide_factors(product((20, 101), others), -5), _decide_factors(a, -5)):
-        assert onp.all(held[2] == -1)
-        (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, *held[:2])
+        assert onp.all(held[3] == -1)
+        (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, *held[:3])
         exact = onp.broadcast_arrays(20, change, *others)
         onp.testing.assert_allclose(onp.array([p1, q1 - 100, p2, q2]), onp.array(exact), rtol=1e-9, atol=1e-12)
 
     ### Where the pairing would jump
     held = _decide_factors(product((2, 10), real_pair(-0.5, -20)), -20)
     b = onp.array([2 - 2.0**-16, 2, 2 + 2.0**-16])
-    (p1, q1), (p2, q2) = _factor_characteristic_polynomial(product((0, b**2), real_pair(-1, -4)), *held[:2])
+    (p1, q1), (p2, q2) = _factor_characteristic_polynomial(product((0, b**2), real_pair(-1, -4)), *held[:3])
     assert onp.array_equal(onp.isnan(q1), b < 2)
     exact = onp.array([[0, 0], b[1:] ** 2, [5, 5], [4, 4]])
     onp.testing.assert_allclose(onp.array([p1, q1, p2, q2])[:, 1:], exact, rtol=1e-12, atol=1e-12)
@@ -860,16 +903,16 @@ def test_names_of_real_eigenvalues_and_ties():
     assert len(rolls) == 6384
     dutch_roll, other, roll = onp.array(dutch_rolls, float).T, onp.array(others, float).T, onp.array(rolls, float)
     a = product(dutch_roll, other)
-    choice, direction, roll_sign = _decide_factors(a, roll)
-    factors = _factor_characteristic_polynomial(a, choice, direction)
+    choice, direction, scale, roll_sign = _decide_factors(a, roll)
+    factors = _factor_characteristic_polynomial(a, choice, direction, scale)
     onp.testing.assert_allclose(onp.array(factors), onp.array([dutch_roll, other]), rtol=1e-8, atol=1e-9)
     p, q = other
     onp.testing.assert_allclose(-p / 2 + roll_sign * onp.sqrt(p**2 / 4 - q), roll, rtol=1e-12)
 
     ### Equal products: the Dutch roll -1 +- 3j, the roll subsidence -20 and the spiral -0.5
     a = product((2, 10), real_pair(-20, -0.5))
-    choice, direction, roll_sign = _decide_factors(a, -20)
-    factors = _factor_characteristic_polynomial(a, choice, direction)
+    choice, direction, scale, roll_sign = _decide_factors(a, -20)
+    factors = _factor_characteristic_polynomial(a, choice, direction, scale)
     onp.testing.assert_allclose(onp.array(factors), [[2, 10], [20.5, 10]])
     assert roll_sign == -1
 
@@ -916,7 +959,7 @@ def test_names_are_held_where_the_dutch_roll_passes_the_circle():
     held = _decide_factors(product((30, 234), others), -6)
     t = onp.linspace(0, 1, 101)
     dutch_roll = (30 - 28 * t, 234 - 224 * t)
-    factors = onp.array(_factor_characteristic_polynomial(product(dutch_roll, others), *held[:2]))
+    factors = onp.array(_factor_characteristic_polynomial(product(dutch_roll, others), *held[:3]))
     exact = onp.array([dutch_roll, onp.broadcast_arrays(*others, t)[:2]])
     assert onp.all(onp.isfinite(factors))
     onp.testing.assert_allclose(factors, exact, rtol=1e-9, atol=1e-12)
@@ -936,7 +979,7 @@ def test_names_are_not_held_from_where_no_rule_gives_them():
     for roll_damping in (None, -2):
         held = _decide_factors(a, roll_damping)
         for b in (a, product((2, 10), real_pair(-0.5, -20))):
-            assert onp.all(onp.isnan(_factor_characteristic_polynomial(b, *held[:2])))
+            assert onp.all(onp.isnan(_factor_characteristic_polynomial(b, *held[:3])))
 
 
 @pytest.mark.parametrize(
@@ -982,7 +1025,7 @@ def test_factors_have_exact_derivatives(library, dtype, request):
 
     def factors(a, roll_damping):
         choice = hold(lambda *v: _decide_factors(v[:4], v[4]), *a, roll_damping, message="the names")
-        return [x for factor in _factor_characteristic_polynomial(a, *choice[:2]) for x in factor]
+        return [x for factor in _factor_characteristic_polynomial(a, *choice[:3]) for x in factor]
 
     # The points are apart: the values [i, n], derivatives [i, j, n] and second derivatives [i, j, k, n] at each point n
     if library == "casadi":
