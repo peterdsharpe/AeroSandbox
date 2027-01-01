@@ -1279,8 +1279,9 @@ def to_casadi(x, flat=False):
                 continue
             column = _translate(node)
             # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
-            if type(column) is cas.MX and column.numel() == 1:  # (Only then, since `np.size()` takes long)
-                column = _repeat(column, np.size(node.value))
+            value = node.value
+            if type(value) is np.ndarray and value.size > 1 and type(column) is cas.MX and column.numel() == 1:
+                column = _repeat(column, value.size)
             zeros = _known_zeros_of(node) if _has_known_zeros(node) else None
             if isinstance(zeros, list):  # As from `np.split()`
                 if any(part.any() for part in zeros):
