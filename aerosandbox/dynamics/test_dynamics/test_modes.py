@@ -1189,7 +1189,7 @@ def test_added_mass_of_elliptic_and_rectangular_wings_and_of_spheroids():
             k1, k2 = alpha_0 / (2 - alpha_0), beta_0 / (2 - beta_0)
             k_rotation = e**4 * (beta_0 - alpha_0) / ((2 - e**2) * (2 * e**2 - (2 - e**2) * (beta_0 - alpha_0)))
         pitch = k_rotation * displaced * (a**2 + b**2) / 5
-        tolerance = 0.015 if fineness == 1.0 else 1e-3  # (The factors take a fineness ratio of at least 1.01)
+        tolerance = 1e-3
         assert onp.diag(added[0]) == pytest.approx(
             [k1 * displaced, k2 * displaced, k2 * displaced, 0, pitch, pitch], rel=tolerance, abs=1e-4 * displaced * a**2
         )

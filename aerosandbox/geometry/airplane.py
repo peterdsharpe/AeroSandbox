@@ -380,25 +380,38 @@ class Airplane(AeroSandboxObject):
             setattr(airplane, key, value)
         return airplane
 
-    def _warn_if_the_first_wing_is_small(self) -> None:
-        """Warn if the reference values come from a wing that is smaller than another one, such as a tail."""
-        names_of_values = {"s_ref": "area", "c_ref": "chord", "b_ref": "span"}
-        values = [v for key, v in names_of_values.items() if key not in vars(self)]
-        if not values:
-            return
+    def _small_first_wing(self) -> tuple[list[str], int] | None:
+        """
+        Where the reference values come by default from the first wing (no `main_wing`), and another wing is larger:
+        the keys of the values it gives, and the index of the largest wing. Else None.
+        """
+        if self.main_wing is not None:
+            return None
+        keys = [key for key in ("s_ref", "c_ref", "b_ref") if key not in vars(self)]
+        if not keys:
+            return None
         wings = self._read(Wing)
         if len(wings) < 2:
-            return
+            return None
         try:
             areas = [wing.area() for wing in wings]
         except ValueError:  # A wing without a span
-            return
+            return None
         if np.is_symbolic(areas):
-            return
+            return None
         areas = [np.max(np.get_value(area)) for area in areas]
         if max(areas) > areas[0] * (1 + 1e-6):  # Not for equal ones
-            names = [wing.name for wing in wings]
-            largest = names[areas.index(max(areas))]
+            return keys, areas.index(max(areas))
+        return None
+
+    def _warn_if_the_first_wing_is_small(self) -> None:
+        """Warn if the reference values come from a wing that is smaller than another one, such as a tail."""
+        small = self._small_first_wing()
+        if small is not None:
+            keys, largest_index = small
+            values = [{"s_ref": "area", "c_ref": "chord", "b_ref": "span"}[key] for key in keys]
+            names = [wing.name for wing in self._read(Wing)]
+            largest = names[largest_index]
             if names.count(largest) == 1:
                 advice = f"Write `Airplane(..., main_wing={largest!r})` to use that one"
             else:

@@ -804,7 +804,7 @@ def test_jacobian_of_any_analysis_but_avl_is_exact(monkeypatch):
     """
     `Trim` differentiates any analysis other than AVL exactly, also one of the user's: in one run on numbers with
     derivatives, not one run for each unknown. One that needs plain numbers gets finite differences, with a warning, as
-    does one with a black box; `linearize()` of either says that it needs numbers.
+    does one with a black box without derivatives of its own; `linearize()` of either says that it needs numbers.
     """
     import math
 
@@ -845,7 +845,7 @@ def test_jacobian_of_any_analysis_but_avl_is_exact(monkeypatch):
     with pytest.warns(UserWarning, match=r"NeedsNumbers.run\(\) needs numbers"):
         differences = trim(NeedsNumbers)
     assert n_exact < UsersAnalysis.n_runs
-    with pytest.warns(UserWarning, match=r"WithBlackBox.run\(\) needs numbers"):
+    with pytest.warns(UserWarning, match=r"The black box of `<lambda>` has no derivatives of its own"):
         boxed = trim(WithBlackBox)
     for result in (differences, boxed):
         with pytest.raises(NotImplementedError, match=r"run\(\) needs numbers"):
@@ -1344,10 +1344,22 @@ def test_linearize_a_batch_of_speeds_and_loadings():
     assert np.shape(modes["phugoid"]["eigenvalue_imag_approx"]) == (3, 2)
     polynomial = lin.characteristic_polynomial()
     assert np.shape(polynomial) == (9, 3, 2)
+
+    def with_propeller(lin):  # The example of `Trim.linearize()`, a thrust at constant power, for batches, too
+        trim = lin.trim
+        direction = trim.op_point.convert_axes(1, 0, 0, from_axes="wind", to_axes="body")
+        changes = [-trim.thrust / trim.op_point.velocity * d for d in direction]
+        thrust_by_state = np.stack(np.broadcast_arrays(*changes, 0, 0, 0, 0, 0), axis=-1)
+        return lin.A + lin.B[..., -1:] * thrust_by_state[..., None, :]
+
     for i, j in [(0, 0), (2, 1)]:
         one = asb.MassProperties(mass=masses[0, j], x_cg=0.08, z_cg=0.01, Ixx=0.1, Iyy=0.12, Izz=0.2, Ixz=-0.005)
         single = asb.Trim(airplane, asb.OperatingPoint(velocity=speeds[i, 0]), one, ["Elevator"], flight_path_angle_deg=5.0).linearize()
         assert lin.A[i, j] == pytest.approx(single.A, rel=1e-6, abs=1e-6 * onp.abs(single.A).max())
+        direction = onp.array([*single.trim.op_point.convert_axes(1, 0, 0, from_axes="wind", to_axes="body"), 0, 0, 0, 0, 0])
+        by_outer = single.A + onp.outer(single.B[:, -1], -single.trim.thrust / speeds[i, 0] * direction)
+        assert with_propeller(single) == pytest.approx(by_outer, rel=1e-12, abs=1e-12)
+        assert with_propeller(lin)[i, j] == pytest.approx(by_outer, rel=1e-6, abs=1e-6 * onp.abs(by_outer).max())
         for name, mode in single.modes().items():
             assert modes[name]["eigenvalue_real"][i, j] == pytest.approx(mode["eigenvalue_real"], rel=1e-5, abs=1e-8)
         eigenvalues = onp.sort_complex(onp.linalg.eigvals(single.A))
@@ -1420,6 +1432,8 @@ def test_get_modes_at_the_op_point_of_a_trim_warns_of_a_climb_or_a_turn_only_whe
     [message] = caught(climb)
     assert "climbs at 15°" in message and "the spiral diverges, where they say that it dies out" in message
     assert "trim.linearize().modes()" in message
+    op = climb.op_point  # Equal to an operating point of the same numbers, though its climb is noted
+    assert op == asb.OperatingPoint(velocity=14.0, alpha_deg=op.alpha_deg, beta_deg=op.beta_deg, p=op.p, q=op.q, r=op.r)
     copy = climb.op_point.copy()
     assert copy._get_flight_path_angle_deg() == 15.0
     copy.velocity = 15.0
@@ -1603,3 +1617,51 @@ def test_turbulence_response_of_a_batch_and_of_unstable_trims():
         lateral = name in ("beta_deg", "phi_deg", "p", "r")
         assert onp.isnan(value) == lateral and onp.isnan(gusts[name][1])
         assert lateral or gusts[name][0] == pytest.approx(value, rel=1e-9)
+
+
+@pytest.mark.parametrize("kind", ["jacobian", "torch", "plain"])
+def test_black_boxes_in_trim_and_stability_derivatives(kind):
+    """
+    A black box with derivatives of its own, from `jacobian=` or `library="torch"`, gives exact ones to `Trim`,
+    `linearize()` and `run_with_stability_derivatives()` with numbers, without a word; one without them gives finite
+    differences, with one warning each, that names it. For a batch of trims, too.
+    """
+    if kind == "torch":
+        pytest.importorskip("torch")
+        square = asb.black_box(lambda x: x**2, library="torch")
+    elif kind == "jacobian":
+        square = asb.black_box(lambda x: x**2, jacobian=lambda x: 2 * x)
+    else:
+        square = asb.black_box(lambda x: x**2)
+
+    class Boxed(SimpleAero):
+        def run(self, square=square):
+            results = super().run()
+            extra = 1e-4 * square(self.op_point.alpha_deg)  # A moment that grows with the square of the angle
+            qSc = self.op_point.dynamic_pressure() * self.airplane.s_ref * self.airplane.c_ref
+            return results | dict(Cm=results["Cm"] + extra, m_b=results["m_b"] + extra * qSc)
+
+    class Formula(Boxed):
+        def run(self):
+            return super().run(square=lambda x: x**2)
+
+    def trim(analysis):
+        return asb.Trim(make_airplane(), asb.OperatingPoint(velocity=np.array([12.0, 14.0])), mass_props, ["Elevator"],
+                        analysis=analysis, flight_path_angle_deg=3.0)  # fmt: skip
+
+    expected = trim(Formula)
+    with warnings.catch_warnings(record=True) as records:
+        warnings.simplefilter("always")
+        result = trim(Boxed)
+        stability = Boxed(result.airplane, result.op_point, xyz_ref=mass_props.xyz_cg).run_with_stability_derivatives()
+    messages = [str(record.message) for record in records if "black box" in str(record.message)]
+    if kind == "plain":
+        assert len(messages) == 2 and all("has no derivatives of its own, so finite differences" in m for m in messages)
+        with pytest.raises(NotImplementedError, match="needs numbers"):
+            result.linearize()
+    else:
+        assert messages == []
+        assert result.linearize().A == pytest.approx(expected.linearize().A, rel=1e-9, abs=1e-12)
+    assert result.deflections_deg["Elevator"] == pytest.approx(expected.deflections_deg["Elevator"], abs=1e-6)
+    exact = Formula(result.airplane, result.op_point, xyz_ref=mass_props.xyz_cg).run_with_stability_derivatives()
+    assert stability["Cma"] == pytest.approx(exact["Cma"], rel=1e-9 if kind != "plain" else 1e-5)

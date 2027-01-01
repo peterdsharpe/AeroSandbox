@@ -1304,12 +1304,13 @@ class AeroSandboxObject(ABC):
             return type(default) is _Default and not default.compared_as_given
 
         def get_attributes(obj) -> dict[str, Any]:
-            # The metadata is about the file that an object was saved to, not about the object. An input that was not
-            # given counts as the value that it follows (see `_Default`).
+            # The metadata is about the file that an object was saved to, not about the object, and the flight path that
+            # a `Trim` notes on its operating point is about the trim. An input that was not given counts as the value
+            # that it follows (see `_Default`).
             return {
                 k: getattr(obj, k) if follows_a_value(obj, k) else v
                 for k, v in obj.__dict__.items()
-                if k != "_asb_metadata"
+                if k not in ("_asb_metadata", "_flight_path")
             }
 
         return are_equal(get_attributes(self), get_attributes(other))

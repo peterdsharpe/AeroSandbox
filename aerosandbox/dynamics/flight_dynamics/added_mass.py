@@ -268,9 +268,9 @@ def _of_fuselage(fuselage: Fuselage, reference) -> Array:
     deviations = across - mean_across[..., None, :, :]
 
     volume = np.abs(total)
-    e, alpha_0, beta_0 = _spheroid_coefficients((np.pi / 6 * np.sum(lengths) ** 3 / volume) ** 0.5)
-    difference = beta_0 - alpha_0
-    rotation = e**4 * difference / (2 * e**2 - (2 - e**2) * difference)  # Lamb's k' (a^2 + b^2) / a^2, a / b the fineness
+    x, alpha_0, beta_0, difference = _spheroid_coefficients((np.pi / 6 * np.sum(lengths) ** 3 / volume) ** 0.5)
+    # Lamb's k' (a^2 + b^2) / a^2, with a / b the fineness, x = 1 - b^2 / a^2, and difference = (beta_0 - alpha_0) / x
+    rotation = x**2 * difference / (2 - (2 - x) * difference)
     return volume * (
         beta_0 / (2 - beta_0) * np.sum(_outer(mean_across, mean_across), axis=-3)
         + rotation * np.sum(shares[:, None, None] * np.sum(_outer(deviations, deviations), axis=-3), axis=-3)

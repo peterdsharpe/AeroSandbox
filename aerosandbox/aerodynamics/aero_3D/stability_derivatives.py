@@ -52,10 +52,19 @@ def _warn_of_differences(
     error: NoValueYet, what: str, black_box: str | None = None
 ) -> None:
     """
-    Warn that `what` comes from finite differences, if `error` came from an airfoil's own method that needs numbers, or
-    from `black_box`, the name of a user's code, if given. Else raise it. Derivatives are exact, by the rule of AeroSandbox,
-    except for black boxes: such as an airfoil's own method that needs numbers, and may run another program.
+    Warn that `what` comes from finite differences, if `error` came from an airfoil's own method that needs numbers, from
+    an `asb.black_box()` without derivatives of its own, or from `black_box`, the name of a user's code, if given. Else
+    raise it. Derivatives are exact, by the rule of AeroSandbox, except for black boxes: such as an airfoil's own method
+    that needs numbers, and may run another program.
     """
+    box = error.black_box  # Set by `asb.black_box()`
+    if box is not None:
+        warnings.warn(
+            f"{box} has no derivatives of its own, so finite differences give the {what}; give it `jacobian=` or "
+            "`library=` for exact ones.",
+            stacklevel=_user_stacklevel(),
+        )
+        return
     method = _get_own_airfoil_method(error) or black_box
     if method is None:
         raise error
