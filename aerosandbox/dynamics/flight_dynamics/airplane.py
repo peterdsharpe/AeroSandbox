@@ -983,7 +983,8 @@ def _modes(a_longitudinal: tuple, a_lateral: tuple, roll_damping: Vectorizable) 
     def pair(p, q, scale):  # With the eigenvalues divided by `scale` for `_roots()`, as for the factors
         fast, slow = _roots(np.divide(p, scale), np.divide(q, scale**2))
         less_stable = [np.multiply(np.where(fast[0] >= slow[0], f, s), scale) for f, s in zip(fast, slow)]
-        natural_frequency = q**0.5  # NaN if q < 0
+        with onp.errstate(invalid="ignore"):  # NaN if q < 0, as the docstring says, without NumPy's warning
+            natural_frequency = q**0.5
         return {
             "eigenvalue_real": to_float(less_stable[0]),
             "eigenvalue_imag": to_float(less_stable[1]),
