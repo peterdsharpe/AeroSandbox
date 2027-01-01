@@ -173,7 +173,7 @@ def wind_speed_world_95(altitude, *, latitude_deg, day_of_year):
     """
 
     lowest_altitude = altitudes_world[0]
-    if not np.is_symbolic(altitude) and np.all(np.array(altitude) < lowest_altitude):
+    if not np.is_symbolic(altitude) and np.size(altitude) and np.all(np.array(altitude) < lowest_altitude):
         raise ValueError(
             f"The wind data start at an altitude of {lowest_altitude:.0f} m; got a highest "
             f"`altitude` of {np.max(np.array(altitude)):.0f} m. Over the United States, "

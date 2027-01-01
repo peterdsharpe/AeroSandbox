@@ -84,12 +84,25 @@ def test_symmetric_airfoil(capfd):
         )
     assert a.Cl == pytest.approx(0, abs=1e-8)
     assert capfd.readouterr().out == ""
-    # It takes one operating point, and says so for a batch
-    with pytest.raises(ValueError, match=r"a batch of shape \(2,\). Make a loop.*np.ndindex\(2,\)"):
-        asb.AirfoilInviscid(
-            airfoil=asb.Airfoil("naca0012").repanel(20),
-            op_point=asb.OperatingPoint(velocity=1, alpha_deg=np.array([0.0, 2.0])),
-        )
+
+
+def test_batch_of_operating_points():
+    """A batch of speeds and angles gives what each gives alone: the same equations, with two right-hand sides."""
+    airfoils = [
+        asb.Airfoil("naca4412").repanel(20),
+        asb.Airfoil("naca0012").repanel(15).scale(0.4, 0.4).translate(1.1, -0.1),
+    ]
+    velocity, alpha = np.array([[1.0], [3.0]]), np.array([0.0, 2.0, 5.0])
+    batch = asb.AirfoilInviscid(airfoils, asb.OperatingPoint(velocity=velocity, alpha_deg=alpha))
+    u, v = batch.calculate_velocity(0.5, 0.3)
+    assert np.shape(batch.Cl) == np.shape(u) == np.shape(batch.total_vorticity) == (2, 3)
+    for i, j in np.ndindex(2, 3):
+        one = asb.AirfoilInviscid(airfoils, asb.OperatingPoint(velocity=velocity[i, 0], alpha_deg=alpha[j]))
+        assert batch.Cl[i, j] == pytest.approx(one.Cl, rel=1e-9, abs=1e-12)
+        assert (u[i, j], v[i, j]) == pytest.approx(one.calculate_velocity(0.5, 0.3), rel=1e-9)
+        for a, b in zip(batch.airfoils, one.airfoils):
+            assert a.Cl[i, j] == pytest.approx(b.Cl, rel=1e-9, abs=1e-12)
+            assert a.gamma[i, j] == pytest.approx(b.gamma, rel=1e-9, abs=1e-12)
 
 
 def test_airfoil_is_not_modified():

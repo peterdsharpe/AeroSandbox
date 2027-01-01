@@ -824,7 +824,7 @@ def test_neuralfoil_takes_lists_and_grids(AirfoilClass):
             alpha_deg=[0, 5][i], Re=1e6, mach=[0, 0.3, 0.5][j]
         )
         assert grid["CL"][i, j] == pytest.approx(point["CL"], rel=1e-12)
-    with pytest.raises(ValueError, match="scalar"):
+    with pytest.raises(ValueError, match="empty batch"):
         airfoil.get_aero_from_neuralfoil(alpha_deg=[], Re=1e6)
 
 
@@ -925,6 +925,31 @@ def test_indexing_a_scalar_result_is_an_error():
     with pytest.raises(IndexError):
         CL[0]
     assert not np.iterable(CL)
+
+
+def test_neuralfoil_with_numbers_takes_few_steps_through_the_array_layer():
+    """
+    With numbers, a call for a few points takes about 1 ms, and each function of `aerosandbox.numpy` that it calls adds
+    its choice of the library. Converting the 200 results to floats, twice, once took 400 of these calls (2027-01-01).
+    """
+    import sys
+
+    wrapper = np.exp.__code__  # That of all of `aerosandbox.numpy`'s functions
+    airfoil = asb.Airfoil("naca4412")
+    kwargs: dict[str, Any] = {"alpha_deg": np.linspace(0, 10, 22), "Re": 1e6, "mach": 0.3}
+    airfoil.get_aero_from_neuralfoil(**kwargs)  # What loads once
+    calls = []
+
+    def profile(frame, event, arg):
+        if event == "call" and frame.f_code is wrapper:
+            calls.append(None)
+
+    sys.setprofile(profile)
+    try:
+        airfoil.get_aero_from_neuralfoil(**kwargs)
+    finally:
+        sys.setprofile(None)
+    assert 100 < len(calls) < 300  # 215 today; 653 before
 
 
 def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):

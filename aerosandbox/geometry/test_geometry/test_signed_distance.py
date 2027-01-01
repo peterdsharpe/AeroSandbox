@@ -937,9 +937,9 @@ def test_smooth_loft_split_ends_and_ties():
         assert onp.all(split.max(axis=-1)[d > 1e-12] > 0)
     ### The curve through these centres passes x = 1.2 before it ends there; the sections themselves do not
     bulge = [asb.FuselageXSec(xyz_c=[x, 0, z], radius=0.1) for x, z in ((0, 0), (1, 0), (1.2, 0.6))]
-    asb.Fuselage(xsecs=bulge).signed_distance([[0.5, 0, 0]], split_ends=True)
+    asb.Fuselage(xsecs=bulge).signed_distance(onp.array([[0.5, 0, 0]]), split_ends=True)
     with pytest.raises(ValueError, match="one side of the plane"):
-        asb.Fuselage(loft="smooth", xsecs=bulge).signed_distance([[0.5, 0, 0]], split_ends=True)
+        asb.Fuselage(loft="smooth", xsecs=bulge).signed_distance(onp.array([[0.5, 0, 0]]), split_ends=True)
 
     torch = pytest.importorskip("torch")
     angles = onp.linspace(0, onp.pi, 9)
@@ -1005,7 +1005,7 @@ def test_smooth_loft_finds_the_closest_point():
                                      ([0.45, 2, 0.4], 0.4, -2), ([0.55, 2, 0.7], 0.3, -2)]
             ],
         )
-        assert blended.signed_distance([[0.95324417, 1.88510792, 0.10231083]]) == pytest.approx(
+        assert blended.signed_distance(onp.array([[0.95324417, 1.88510792, 0.10231083]])) == pytest.approx(
             [8.7916e-4], abs=2e-8
         )  # Was -1.0570e-3
         ### A long interval that bends back inward after a short one: points on the surface (vertices of its pieces)

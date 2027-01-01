@@ -23,6 +23,7 @@ import _common  # The look of the figures
 5. **Why wouldn't this work in real life?** Your answer ("it would snap", "it can't take off") names the missing constraint or effect.
 6. **Did the solve warn of choices made at the initial guess?** Build the problem again at the solution and solve it, see [below](#sec-held-choices).
 7. **Did it warn that a result is wrong?** Some models know when theirs are: the analyses, where the sides of an airfoil cross or a wing narrows to a neck; `AeroBuildup`, where its wake is impossible. Each warns after the solve (once for a sweep or a multistart), or at once where what it checks is fixed, and `sol.validity_report()` lists it, see [below](#sec-validity-report).
+8. **Would a colleague point at something?** `print(asb.review(sol(airplane), sol(op_point), sol(mass_props)))` shows what is worth a look (a tail without a root, a center of gravity behind the neutral point), the same numbers by three analyses at the same lift, and the design's sizes in mm, over all its speeds and loadings; see [Review a design](review-a-design.qmd).
 
 The tutorial [The wing that was too good to be true](../tutorials/wing-optimization.html) repairs an absurd wing in this way, step by step. Here, we compare two models like its first and its last.
 
@@ -307,11 +308,12 @@ If the second solve ends at the same optimum, the first one was right. This one 
 ## Good to know
 
 - **"Infeasible" is sometimes the right answer.** Above the limit, the solver fails because no airplane exists. But it can also fail below, from a poor initial guess. So we started each solve of the better model from the last solution. Without that, some of them fail, although a design exists.
-- **A better model is still a model.** It has no tail, and its friction is that of a flat plate, so its lift-to-drag ratio is too good. Check the final design with a method that the optimizer did not use.
+- **A better model is still a model.** It has no tail, and its friction is that of a flat plate, so its lift-to-drag ratio is too good. Check the final design with a method that the optimizer did not use, as [`asb.review()`](review-a-design.qmd) does.
 - **Sensitivities show missing physics, too.** If a requirement that should matter has a [sensitivity](sensitivities.qmd) of zero, find out why.
 
 ## Related pages
 
+- [Review a design](review-a-design.qmd): what a colleague would point at in the finished design.
 - [The wing that was too good to be true](../tutorials/wing-optimization.html): the tutorial that adds one fact after the other.
 - [Aircraft sizing](../examples/aircraft-sizing.qmd): the same wing model in a complete airplane with fuel and range.
 - [Several starting points](design-sweeps.qmd#sec-solvers-multistart): more on `opti.solve_multistart()`.

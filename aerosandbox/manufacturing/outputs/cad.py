@@ -11,6 +11,7 @@ Experimental: its names, arguments and results may change in any 5.x release.
 from __future__ import annotations
 
 import re
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -149,7 +150,9 @@ def export_step(
 ) -> "cq.Assembly":
     """
     Write the airplane as one STEP assembly, in mm, with a named and colored solid for each part: the outer surfaces of
-    its wings (each half) and fuselages, at zero deflection, and every `Volume` with its B-rep.
+    its wings (each half) and fuselages, at zero deflection, and every `Volume` with its B-rep. Each part has its own name (with a
+    number after it where two would share one); the assembly has the airplane's name, with " (airplane)" after it if
+    a part has that name.
 
     Experimental: its names, arguments and results may change in any 5.x release.
 
@@ -172,9 +175,10 @@ def export_step(
     with optional_package("cad"):
         import cadquery as cq
 
-    from aerosandbox.geometry._cad import fuselage_surface, wing_surface
+    from aerosandbox._callers import _user_stacklevel
+    from aerosandbox.geometry._cad import flat_text, fuselage_surface, wing_surface
 
-    assembly = cq.Assembly(name=airplane.name or "airplane")
+    parts: list[tuple] = []  # (solid, unique name, color), named before the assembly, which may not share a name
     names: set[str] = set()
 
     def add(solid, name: str, color) -> None:
@@ -182,17 +186,26 @@ def export_step(
         while unique in names:
             unique, i = f"{name} {i}", i + 1
         names.add(unique)
-        assembly.add(solid, name=unique, color=_color(color))
+        parts.append((solid, unique, color))
 
     for wing in airplane.wings:
         name = wing.name or "wing"
-        solids = wing_surface(wing, surface, measure=False).solids
-        for i, solid in enumerate(solids):
+        result = wing_surface(wing, surface, measure=False)
+        if result.flat:  # Its sheet is in the file
+            warnings.warn(f"Wing '{name}': {flat_text(result.flat)}.", stacklevel=_user_stacklevel())
+        for i, solid in enumerate(result.solids):
             add(solid, name if i == 0 else f"{name} (mirror)", getattr(wing, "color", None))
     for fuselage in airplane.fuselages:
         add(fuselage_surface(fuselage).solids[0], fuselage.name or "fuselage", getattr(fuselage, "color", None))
     for volume, name in zip(volumes, _names(volumes)):
         add(_volume_solid(volume), name, volume.color)
+    base = title = airplane.name or "airplane"
+    i = 1
+    while title in names:  # A part keeps its own name
+        title, i = f"{base} (airplane)" + (f" {i}" if i > 1 else ""), i + 1
+    assembly = cq.Assembly(name=title)
+    for solid, name, color in parts:
+        assembly.add(solid, name=name, color=_color(color))
     assembly.export(str(path), exportType="STEP")
     return assembly
 

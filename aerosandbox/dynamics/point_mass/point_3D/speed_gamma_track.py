@@ -2,7 +2,7 @@ from aerosandbox.common import _Results
 from aerosandbox.dynamics.point_mass.common_point_mass import (
     _DynamicsPointMassBaseClass,
     _DynamicsAxes,
-    _components,
+    _vector_components,
     _numbers_by_position,
 )
 from aerosandbox.weights.mass_properties import MassProperties
@@ -248,7 +248,7 @@ class DynamicsPointMass3DSpeedGammaTrack(_DynamicsPointMassBaseClass):
             The axis system that the specified force is in.
         """
         if force is not None:
-            Fx, Fy, Fz = _components(force, "force", "`Fx=...`, `Fy=...`, `Fz=...`")
+            Fx, Fy, Fz = _vector_components(force, "force", rows_in_version_4=False)
         Fx_w, Fy_w, Fz_w = self.convert_axes(
             x_from=Fx, y_from=Fy, z_from=Fz, from_axes=axes, to_axes="wind"
         )

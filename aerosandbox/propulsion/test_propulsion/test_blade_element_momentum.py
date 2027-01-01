@@ -419,6 +419,22 @@ def test_solves_everywhere():
         assert np.all(aero["torque_per_length"] * swirl >= -1e-9)
 
 
+@pytest.mark.parametrize("model_size, alpha_deg", [("small", 13.906), ("large", 13.676)])
+def test_takes_the_attached_solution(model_size, alpha_deg):
+    """
+    Near stall, a station can have three solutions within 5 degrees; numbers give the one nearest to zero angle of
+    attack, at 13.9 degrees here, not the stalled one at 19.0 degrees, which a coarse search finds. With "large",
+    the solution of that size next to it.
+    """
+    aero = asb.BladeElementMomentum(
+        asb.Propeller.from_diameter_and_pitch(0.4063, 0.3420),
+        asb.OperatingPoint(asb.Atmosphere(altitude=753.8), velocity=8.628),
+        rpm=9827.6,
+        model_size=model_size,
+    ).run()
+    assert aero["alpha_deg"][1] == pytest.approx(alpha_deg, abs=0.01)
+
+
 def test_warns_in_hard_braking():
     """
     A flat, wide-bladed propeller that spins fast in a wind is a heavily loaded turbine.
@@ -504,6 +520,30 @@ def test_opti_converges_from_bad_guess(pitch, initial_rpm):
     # The solver may end at another solution of a station near stall, so allow for 2%
     check = asb.BladeElementMomentum(propeller, op_point, sol(rpm)).run()
     assert check["thrust"] == pytest.approx(2, rel=0.02)
+
+
+def test_analyze_solves_the_inflow_angles_with_the_rpm_held():
+    """
+    The inflow angles, declared in `run()`, are states, which `opti.analyze()` solves for with the rpm held: the thrust is
+    that of the problem solved with the rpm fixed there. They were held at their guesses, without a word (3.07 N).
+    """
+    propeller = asb.Propeller.from_diameter_and_pitch(10 * u.inch, 5 * u.inch)
+    op_point = asb.OperatingPoint(velocity=10)
+
+    def build(fixed: bool) -> tuple[asb.Opti, dict]:
+        opti = asb.Opti()
+        rpm = opti.variable(init_guess=6000, lower=1000, name="rpm")
+        aero = asb.BladeElementMomentum(propeller, op_point, rpm, opti=opti).run()
+        opti.subject_to(rpm == 6000 if fixed else aero["thrust"] == 2)
+        opti.minimize(aero["power"])
+        return opti, aero
+
+    opti, aero = build(fixed=False)
+    assert [(v.name, v.is_state) for v in opti._variables] == [("rpm", False), ("phi_deg", True)]
+    fixed, aero_fixed = build(fixed=True)
+    expected = fixed.solve(verbose=False)(aero_fixed["thrust"])
+    assert opti.analyze()(aero["thrust"]) == pytest.approx(expected, rel=1e-6)
+    assert expected == pytest.approx(asb.BladeElementMomentum(propeller, op_point, 6000).run()["thrust"], rel=1e-2)
 
 
 def test_design_optimization():

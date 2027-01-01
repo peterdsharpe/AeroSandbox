@@ -377,8 +377,13 @@ class Polygon(AeroSandboxObject):
             A boolean array of the same size as x and y, with values corresponding to whether
             the points are inside the Polygon.
         """
+        if np.is_symbolic([x, y]):
+            raise TypeError(
+                "`contains_points()` needs the values of the points, which are not known yet. It gives booleans, without "
+                "derivatives, so give it numbers, such as `sol(x)` after a solve."
+            )
         try:
-            x, y = np.broadcast_arrays(x, y)
+            x, y = np.broadcast_arrays(np.get_value(x), np.get_value(y))  # Numbers: the result has no derivatives
         except ValueError as e:
             raise ValueError("Inputs x and y could not be broadcast together!") from e
 
