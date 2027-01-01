@@ -454,7 +454,7 @@ def test_propulsors_in_a_batch_wrong_or_with_a_moment_that_no_control_balances()
         (untitled, {"Untitled": 1.0}, ValueError, "2 propulsors named 'Untitled'.*give each its own name"),
     ):
         with pytest.raises(error, match=message):
-            asb.Trim(airplane, op_point, mass_props, controls, analysis=SimpleAero, propulsors=propulsors)  # ty: ignore[invalid-argument-type]
+            asb.Trim(airplane, op_point, mass_props, controls, analysis=SimpleAero, propulsors=propulsors)
     paired = asb.Trim(pair, op_point, mass_props, ["Elevator"], analysis=SimpleAero, propulsors={"Pair": 1.0})
     assert float(paired.thrust) > 0  # A symmetric propulsor and its mirror image share a name
 
