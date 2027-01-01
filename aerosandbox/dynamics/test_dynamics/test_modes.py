@@ -176,7 +176,8 @@ def test_modes_do_not_depend_on_the_unit_of_time():
     for k in (1e-6, 1e6):
         onp.testing.assert_allclose(modes(k), exact, rtol=1e-9)
 
-    ### In single precision
+    ### In single precision, of tensors, with the names decided from their numbers (as `hold()` does)
+    torch = pytest.importorskip("torch")
     polynomials = asb.get_characteristic_polynomials(**inputs)
     roll_damping = asb.get_linearized_dynamics(**inputs)["A_lateral"][:, 1, 1]
     for kind, roll in (("longitudinal", None), ("lateral", roll_damping)):
@@ -186,8 +187,11 @@ def test_modes_do_not_depend_on_the_unit_of_time():
         for k in (1e-6, 1, 1e6):
             a_k = tuple((a[i] * k ** (i + 1)).astype(onp.float32) for i in range(4))
             roll_k = None if roll is None else (roll * k).astype(onp.float32)
-            factors = onp.array(_factor_characteristic_polynomial(a_k, *_decide_factors(a_k, roll_k)[:3]))
-            assert factors.dtype == onp.float32
+            factors = _factor_characteristic_polynomial(
+                tuple(map(torch.tensor, a_k)), *_decide_factors(a_k, roll_k)[:3]
+            )
+            assert all(x.dtype == torch.float32 for factor in factors for x in factor)
+            factors = onp.array([[x.numpy() for x in factor] for factor in factors], dtype=float)
             error = [onp.abs(factors[:, 0] / k - p) / size, onp.abs(factors[:, 1] / k**2 - q) / size**2]
             assert onp.max(error) < 1e-3, (kind, k)
 
