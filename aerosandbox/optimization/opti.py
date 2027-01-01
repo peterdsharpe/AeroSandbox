@@ -16,6 +16,7 @@ from typing import (
     TypeVar,
     Unpack,
     cast,
+    get_args,
     overload,
 )
 import ast
@@ -463,6 +464,13 @@ class _Constraint(Constraint):
     # An equation of the states of an analysis of AeroSandbox (see `Opti._adding_states()`)
     of_states: bool = False
     scope: str = ""  # As for `_Input`; a `name` begins with it
+    why: str | None = None  # As given to `subject_to(..., why=...)`
+    source: "Source | None" = None  # As given to `subject_to(..., source=...)`
+
+    @property
+    def has_scale(self) -> bool:
+        """Whether `subject_to()` was given a `scale`: then the solver sees the constraint in units of it."""
+        return self.role is None and not (isinstance(self.unit, int) and self.unit == 1)
 
     @property
     def user_dual(self) -> Unsolved:
@@ -487,6 +495,12 @@ class _Requirement:
     argument: str  # The name of the function's argument, for points that are an array
     scale: Any  # As given to `subject_to()`
     declaration: tuple  # (filename, lineno, code_context)
+    why: str | None = None  # As given to `require()`
+    source: "Source | None" = None
+
+
+Source = Literal["rule", "wish", "physics", "stock", "judged"]
+_SOURCES: tuple[str, ...] = get_args(Source)
 
 
 def _get_margin(quantity, lower, upper, equal):
@@ -574,6 +588,18 @@ def _is_tight(price, slack, limit, objective: float):
     """
     size = np.where(np.isnan(limit), 1, limit)
     return price * size / (abs(objective) or 1) > slack / size
+
+
+def _reason(source: str | None, why: str | None) -> str:
+    """Where a limit comes from and why it is there, as `subject_to()` was given them, in a few words."""
+    return ": ".join(filter(None, [source, why]))
+
+
+def _price_columns(price: float, steps: list) -> dict[str, Any]:
+    """The "price" and "step" of a report, from the steps of its constraints: one number where all elements have it."""
+    step = _onp.concatenate([_onp.ravel(s) for s in steps]) if steps else _onp.array([_onp.nan])
+    same = _onp.allclose(step, step[0], rtol=0, atol=0, equal_nan=True)
+    return {"price": float(price), "step": float(step[0]) if same else step}
 
 
 def _has_two_parts(constraint: Unsolved) -> bool:
@@ -795,6 +821,14 @@ def _to_json(x: Any) -> Any:
     if isinstance(x, os.PathLike):
         return os.fspath(x)
     raise TypeError(f"A record's `inputs` are what JSON can write, but this is of the type {type(x).__name__}: {x!r}")
+
+
+def _to_json_or_text(x: Any) -> Any:
+    """As `_to_json()`, and for what JSON can't write in a report, its text."""
+    try:
+        return _to_json(x)
+    except TypeError:
+        return repr(x)
 
 
 def _wrap(text: str) -> str:
@@ -1159,6 +1193,7 @@ class Opti:
         self._parameters: list[_Input] = []
         self._constraints: list[_Constraint] = []
         self._objective = 0.0
+        self._objective_terms: dict[str, Any] | None = None  # The terms of the objective by name, if given so
         self._maximize = False  # Was the objective given to `maximize()`?
 
         # What `set_initial()` and `set_value()` can set: the array that holds the values, and the function that turns
@@ -1690,6 +1725,8 @@ class Opti:
         *,
         scale: Vectorizable | None = None,
         name: None = None,
+        why: str | None = None,
+        source: Source | None = None,
         _stacklevel: int = 1,
     ) -> dict: ...
 
@@ -1700,6 +1737,8 @@ class Opti:
         *,
         scale: Vectorizable | None = None,
         name: str | None = None,
+        why: str | None = None,
+        source: Source | None = None,
         _stacklevel: int = 1,
     ) -> list: ...
 
@@ -1710,6 +1749,8 @@ class Opti:
         *,
         scale: Vectorizable | None = None,
         name: str | None = None,
+        why: str | None = None,
+        source: Source | None = None,
         _stacklevel: int = 1,
     ) -> Unsolved | None: ...
 
@@ -1723,6 +1764,8 @@ class Opti:
         *,
         scale: Vectorizable | None = None,
         name: str | None = None,
+        why: str | None = None,
+        source: Source | None = None,
         _stacklevel: int = 1,
     ) -> Unsolved | list | dict | None:
         """
@@ -1763,13 +1806,28 @@ class Opti:
             `scale=1e3` for `lift >= weight` in N, if a few kN matter. The solver sees both sides
             divided by it, so that its tolerances fit; the solution stays the same. A number, or
             an array that broadcasts to the shape of the constraint. With a list, it applies to
-            each constraint of the list. `opti.check()` shows which constraints need one.
+            each constraint of the list. `opti.check()` shows which constraints need one. The reports
+            price the constraint by this step: what easing it by this much gains the objective
+            (`sol.sensitivity_report()`; without a `scale`, by 1% of its limit).
         name : str | None
             [Optional] A name for the constraint, such as `name="LD_min"`, which the reports show
             in place of its code: `sol.sensitivity_report()`, `sol.violation`,
             `sol.show_infeasibilities()`, `opti.check()` and `opti.explain_infeasibility()`. In a
             list, the constraint `i` is `name[i]`. `opti.dual(name)` gives what this call returns.
             Each name can be given once in an `Opti`.
+        why : str | None
+            [Optional] Why the constraint is there, in a few words, such as `why="CS 22.65: 360 m in
+            4 minutes"`. The reports show it with the constraint: `sol.requirements()`,
+            `sol.sensitivity_report()`, `sol.explain()`, `opti.explain_infeasibility()`, and records
+            (`sol.save()`). The solver never sees it. With a list or a dictionary, it applies to each.
+            Experimental: its names, arguments and results may change in any 5.x release.
+        source : Literal["rule", "wish", "physics", "stock", "judged"] | None
+            [Optional] Where the limit comes from, for the same reports: "rule" (a regulation or a
+            standard), "wish" (what the designer or a customer asks for), "physics" (it must hold for
+            the model to be true, such as lift equal to weight), "stock" (a part or a size that can be
+            bought), or "judged" (a number chosen by judgment, such as a margin). So a report can tell
+            the limits that can be traded, the wishes and the judged ones, from the others.
+            Experimental: its names, arguments and results may change in any 5.x release.
         _stacklevel : int
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where constraints are declared in the event that they are subclassing
@@ -1784,6 +1842,19 @@ class Opti:
             (None for a constraint without variables.)
         """
         self._refuse_while_checking()
+        ### The reason and the source of each constraint made here, which only the reports show
+        if why is not None or source is not None:
+            if why is not None and not isinstance(why, str):
+                raise TypeError(f"`why` is a short text, not {type(why).__name__}.")
+            if source is not None and source not in _SOURCES:
+                raise ValueError(f"`source` is one of {', '.join(map(repr, _SOURCES))}, not {source!r}.")
+            n, n_parametric = len(self._constraints), len(self._parametric_constraints)
+            dual = self.subject_to(constraint, scale=scale, name=name, _stacklevel=_stacklevel + 1)
+            for new in self._constraints[n:]:
+                new.why, new.source = why, source
+            for entry in self._parametric_constraints[n_parametric:]:
+                entry["why"], entry["source"] = why, source
+            return dual
         ### Name each constraint of a dictionary by its key. (A loop, as for lists below.)
         if isinstance(constraint, dict):
             if name is not None:
@@ -1927,6 +1998,8 @@ class Opti:
         at: Any = None,
         check_over: Any = None,
         scale: Vectorizable | None = None,
+        why: str | None = None,
+        source: Source | None = None,
     ) -> Any:
         """
         Hold a quantity within bounds at some points, such as operating points, and check it at more of them after the
@@ -1976,7 +2049,10 @@ class Opti:
             solved design fixed (`sol(...)`) and the points checked, and solve that.
         scale : Vectorizable | None
             [Optional] As for `subject_to()`: the size of a change of the quantity that matters. The report counts a
-            point as met if its margin, divided by this, is within the solver's feasibility tolerance.
+            point as met if its margin, divided by this, is within the solver's feasibility tolerance, and prices
+            the requirement by what easing it by this much gains.
+        why, source : str | None
+            [Optional] As for `subject_to()`: why the requirement is there, and where its limit comes from.
 
         Returns
         -------
@@ -2009,7 +2085,7 @@ class Opti:
             constraint = quantity <= upper
         else:
             constraint = self.bounded(lower, quantity, upper)
-        dual = self.subject_to(constraint, scale=scale, name=name, _stacklevel=2)
+        dual = self.subject_to(constraint, scale=scale, name=name, why=why, source=source, _stacklevel=2)
         try:
             argument = next(iter(inspect.signature(f).parameters))
         except (StopIteration, TypeError, ValueError):
@@ -2026,6 +2102,8 @@ class Opti:
                 argument=argument,
                 scale=scale,
                 declaration=declaration,
+                why=why,
+                source=source,
             )
         )
         return dual
@@ -2080,7 +2158,8 @@ class Opti:
                     description = _name_in_list(entry["name"], entry["list_index"])
                 if entry["role"] is not None:  # Then, this describes a variable.
                     description += f" ({entry['role']})"
-                violated.append(f"    `{description}` ({location})")
+                reason = _reason(entry.get("source"), entry.get("why"))
+                violated.append(f"    `{description}` ({location})" + (f": {reason}" if reason else ""))
 
         if violated:
             raise _ViolatedParametricConstraint(
@@ -2093,16 +2172,19 @@ class Opti:
 
     def minimize(
         self,
-        f: Scalar,
+        f: Scalar | dict[str, Scalar],
     ) -> None:
         """
         Set the objective function that the optimizer will attempt to minimize upon `Opti.solve()`.
 
         Parameters
         ----------
-        f : Scalar
+        f : Scalar | dict[str, Scalar]
             The objective: a scalar expression, typically a function of the optimization
-            variables.
+            variables. Or a dictionary of named terms, whose sum is the objective, such as
+            `{"sink": sink_rate, "build hours": 0.01 * hours}`: the reports then give each
+            term's value and share (`sol.sensitivity_report()`, `sol.explain()`, records of
+            `sol.save()`). Experimental: its names, arguments and results may change in any 5.x release.
 
             For best solver performance, scale the objective so that it is of order ~1 at the
             optimum (analogous to the guidance for the `scale` argument of `Opti.variable()`).
@@ -2117,7 +2199,7 @@ class Opti:
 
     def maximize(
         self,
-        f: Scalar,
+        f: Scalar | dict[str, Scalar],
     ) -> None:
         """
         Set the objective function that the optimizer will attempt to maximize upon `Opti.solve()`.
@@ -2126,9 +2208,9 @@ class Opti:
 
         Parameters
         ----------
-        f : Scalar
+        f : Scalar | dict[str, Scalar]
             The objective: a scalar expression, typically a function of the optimization
-            variables.
+            variables, or a dictionary of named terms, whose sum is the objective.
 
         Returns
         -------
@@ -2138,7 +2220,18 @@ class Opti:
         self._set_objective(f)
         self._maximize = True
 
-    def _set_objective(self, f: Scalar) -> None:
+    def _set_objective(self, f: Scalar | dict[str, Scalar]) -> None:
+        self._objective_terms = None
+        if isinstance(f, dict):
+            if not f or not all(isinstance(name, str) for name in f):
+                raise TypeError("The terms of an objective are a dictionary of them by their names, which are texts.")
+            terms = {}
+            for name, term in f.items():
+                term = _unsolved.record_tensor(as_array(term))
+                if np.size(term) != 1:
+                    raise ValueError(f"Each term of the objective is a single number, but {name!r} has the shape {np.shape(term)}.")
+                terms[name] = np.reshape(term, ())
+            f, self._objective_terms = sum(terms.values()), terms
         f = _unsolved.record_tensor(as_array(f))
         if np.size(f) != 1:
             raise ValueError(
@@ -4535,6 +4628,8 @@ class Opti:
                 changes.append(
                     {
                         "constraint": f"`{description}` ({location})",
+                        "source": constraint.source,
+                        "why": constraint.why,
                         "relative": (
                             float(np.nanmax(relative))
                             if np.any(np.isfinite(relative))
@@ -4569,7 +4664,8 @@ class Opti:
                 amount = f"{change['absolute']:.4g}"
                 if np.isfinite(change["relative"]):
                     amount = f"{100 * change['relative']:.3g}%, or {amount}"
-                lines.append(f"    {change['constraint']} by {amount}")
+                reason = _reason(change["source"], change["why"])
+                lines.append(f"    {change['constraint']} by {amount}" + (f" ({reason})" if reason else ""))
             if len(changes) > max_rows:
                 lines.append(f"    ... and {len(changes) - max_rows} more")
 
@@ -6225,6 +6321,7 @@ class OptiSol:
         options = cast(dict, (opti._engine_settings or {}).get("options") or {})
         self._feasibility_tolerance = float(options.get("ipopt.constr_viol_tol", 1e-4))
         self._maximize = opti._maximize
+        self._objective_terms = opti._objective_terms
         self._has_derivatives = _has_derivatives
         self._run_later = _run_later
         self._values_with_derivatives = self._differentiate() if _has_derivatives else {}
@@ -6539,6 +6636,7 @@ class OptiSol:
         *,
         inputs: dict[str, Any] | None = None,
         outputs: dict[str, Any] | None = None,
+        reports: bool = False,
     ) -> None:
         """
         Save a record of this run: what went in, what came out, and how the solve went. `asb.load_records()` reads many
@@ -6555,6 +6653,12 @@ class OptiSol:
           (its version), "aerosandbox_commit", and "commit" and
           "uncommitted_changes" of the repository of the script that runs (of the working directory, in a
           notebook), each None if it isn't in a git repository.
+          "limits": one dictionary for each constraint as in `sensitivity_report()`, with the keys "name" (its
+          "constraint" there), "location", "kind", "source", "why", "binding" (its "tight"), "price",
+          "price_percent" and "step". "terms": the value of each term of the objective, if `minimize()` was given
+          them. With `reports`, "reports": "requirements", "sensitivity", "validity", each the report's text
+          ("text") and data, and "explain", those of `explain()` of each variable with a `name`, by its label (or
+          "error", the error that the report raised).
 
         It is written as checkpoints are: at once, so that a crash leaves the old file. If the file can't be replaced, as
         on Windows while another program has it open, this raises the error, and the old file stays. Save a solution
@@ -6573,6 +6677,10 @@ class OptiSol:
             What to record of the result, by name: anything that `sol()` gives a number or an array of floats for,
             such as `{"span": span, "sink_rate": op.sink_rate}`. Unlike a variable's label, which says where it was
             declared, these names stay when the script changes, so they are the columns to compare runs by.
+        reports : bool
+            [Optional] Whether to store the reports too, as data and text: `requirements()`, `sensitivity_report()`,
+            `validity_report()`, and `explain()` of each variable with a `name`, so that `asb.load_records()` gives
+            them back on another machine, without the model. They take as long as these calls do.
 
         Examples
         --------
@@ -6637,6 +6745,13 @@ class OptiSol:
                 "violation": violation["value"],
                 "violated_constraint": violation["constraint"],
             },
+            "limits": [
+                {"name": entry["constraint"], "binding": entry["tight"],
+                 **{key: entry[key] for key in ("location", "kind", "source", "why", "price", "price_percent", "step")}}
+                for entry in self._limits(self._problem)
+            ],  # fmt: skip
+            "terms": self._terms(),
+            **({"reports": self._reports()} if reports else {}),
             "run": {
                 "time": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
                 "aerosandbox": asb.__version__,
@@ -6644,10 +6759,30 @@ class OptiSol:
                 **dict(zip(("commit", "uncommitted_changes"), _git_state(_script_folder()))),
             },
         }
-        arrays["record"] = _onp.array(json.dumps(record, default=_to_json))
+        arrays["record"] = _onp.array(json.dumps(record, default=_to_json if not reports else _to_json_or_text))
         error = _write_npz(path, arrays)
         if error is not None:
             raise error
+
+    def _reports(self) -> dict[str, Any]:
+        """For `save(reports=True)`: the reports of this point as data, each with its text, or the error that it raised."""
+
+        def data(report: Callable[[], Any]) -> dict[str, Any]:
+            try:
+                result = report()
+            except Exception as error:
+                return {"error": f"{type(error).__name__}: {error}"}
+            if isinstance(result, RequirementsReport):
+                return {"text": repr(result), "rows": result.rows, "tolerance": result.tolerance, "objective": result.objective}
+            return {"text": repr(result), **result}
+
+        named = [v for v in self.opti._variables if v.name is not None and v.array is not None and v.symbol.node in self._values]
+        return {
+            "requirements": data(self.requirements),
+            "sensitivity": data(self.sensitivity_report),
+            "validity": data(self.validity_report),
+            "explain": {_describe_variable(v)[0]: data(functools.partial(self.explain, v.array)) for v in named},
+        }  # fmt: skip
 
     @property
     def _problem(self) -> Problem[_Constraint]:
@@ -6845,6 +6980,11 @@ class OptiSol:
         f = self._get_numbers(self._solved_problem.f)
         return -f if self._maximize else f
 
+    def _terms(self) -> dict[str, float]:
+        """The value of each term of the objective, by its name, if `minimize()` or `maximize()` was given them."""
+        terms = self._objective_terms or {}
+        return {name: float(value) for name, value in zip(terms, self._get_numbers(list(terms.values())))}
+
     def _get_constraints(self) -> list[np.ndarray]:
         """Return the values of all constraints, and of their lower and upper limits."""
         constraints = self._problem.constraints
@@ -6854,6 +6994,81 @@ class OptiSol:
             [c.upper for c in constraints],
         ]
         return [_onp.asarray(_flatten(part)) for part in self._get_numbers(parts)]  # Numbers
+
+    def _prices(self, problem: Problem[_Constraint]) -> list[dict[str, Any]]:
+        """
+        For each constraint of a problem: what easing its limit by one step gains the objective at this point, its price.
+
+        The step is the constraint's `scale`, the size of a change that matters; without one, 1% of its limit (its
+        larger side, as `_get_constraint_limits()` has it); for a bound of zero, 1% of the variable's `scale`; else none
+        (NaN). The price is the multiplier times the step, summed over the elements, in units of the objective (as
+        minimized: so positive where easing gains). Each entry has "price", "step" (in the units of the constraint as
+        written, by element; for a bound of a log-transformed variable, 1% of the bound), "binding" (by element, as
+        in `requirements()`, all for an equality), "equality", and "worth" (the price of 1% of the limit, as
+        `sensitivity_report()` sums it into "normalized", in units of the objective).
+        """
+        constraints = problem.constraints
+        objective = float(self._get_numbers(problem.f))
+        g, lbg, ubg = self._get_constraints()
+        limits = self.opti._get_constraint_limits(problem, self)
+        units, bounds = self._get_numbers([[c.unit for c in constraints], [c.log_bound for c in constraints]])
+        entries, end = [], 0
+        for c, unit, bound in zip(constraints, units, bounds):
+            start, end = end, end + c.g.size
+            dual = _onp.abs(_onp.ravel(self._values[c.dual.node]))
+            limit = limits[start:end]
+            with _onp.errstate(invalid="ignore"):
+                slack = _onp.fmin(g[start:end] - lbg[start:end], ubg[start:end] - g[start:end])
+            is_equality = bool(_onp.all(lbg[start:end] == ubg[start:end]))
+            # In the solver's units, in which a constraint with a `scale` is divided by it
+            step = _onp.ones(c.g.size) if c.has_scale else 0.01 * limit
+            if c.role is not None:
+                step = _onp.where(_onp.isnan(step), 0.01, step)
+            with _onp.errstate(invalid="ignore"):
+                worth = _onp.where(_onp.isfinite(limit), dual * limit, _onp.nan)
+                binding = is_equality | _is_tight(dual, slack, limit, objective)
+                price = _onp.where(binding, dual * step, 0.0)  # (A loose one's multiplier is only the solver's rounding)
+            if c.log_bound is not None:
+                step_as_written = 0.01 * _onp.ravel(_spread(bound, c.g.shape))
+            else:
+                step_as_written = step * _onp.ravel(_spread(unit, c.g.shape))
+            entries.append(
+                {
+                    "price": float(_onp.nansum(price)) if _onp.any(~_onp.isnan(price)) else _onp.nan,
+                    "step": step_as_written,
+                    "binding": _onp.asarray(binding, dtype=bool),
+                    "equality": is_equality,
+                    "worth": float(_onp.nansum(worth)) if _onp.any(~_onp.isnan(worth)) else _onp.nan,
+                }
+            )
+        return entries
+
+    def _limits(self, problem: Problem[_Constraint]) -> list[dict[str, Any]]:
+        """
+        The constraints of a problem as written in the code, merged over those of one line (as in a loop), each with its
+        price: the "constraints" of `sensitivity_report()`.
+        """
+        objective = float(self._get_numbers(problem.f))
+        required = {r.name for r in self._requirements}
+        limits: dict[tuple[str, str], dict[str, Any]] = {}
+        for c, p in zip(problem.constraints, self._prices(problem)):
+            description, location = self.opti._describe_constraint(c)
+            kind = "requirement" if c.name in required else "bound" if c.role is not None else "constraint"
+            entry = limits.setdefault(
+                (description, location),
+                {"constraint": description, "location": location, "kind": kind, "source": c.source, "why": c.why,
+                 "tight": False, "normalized": _onp.nan, "price": _onp.nan, "price_percent": _onp.nan, "step": []},
+            )  # fmt: skip
+            entry["tight"] = bool(entry["tight"] or _onp.any(p["binding"]))
+            if objective != 0 and not _onp.isnan(p["worth"]):
+                entry["normalized"] = float(_onp.nansum([entry["normalized"], p["worth"] / abs(objective)]))
+            if not _onp.isnan(p["price"]):
+                entry["price"] = float(_onp.nansum([entry["price"], p["price"]]))
+                entry["price_percent"] = 100 * entry["price"] / abs(objective) if objective != 0 else _onp.nan
+            entry["step"].append(p["step"])
+        for entry in limits.values():
+            entry["step"] = _price_columns(entry["price"], entry["step"])["step"]
+        return list(limits.values())
 
     def _get_constraints_as_written(self) -> list[np.ndarray]:
         """
@@ -6998,6 +7213,13 @@ class OptiSol:
         """
         tolerance = float(self._feasibility_tolerance if feasibility_tolerance is None else feasibility_tolerance)
         rows: list[dict[str, Any]] = []
+        problem = self._problem
+        prices = self._prices(problem)
+        price_of: dict[str, tuple[float, list]] = {}  # Of each requirement: (price, steps)
+        for c, p in zip(problem.constraints, prices):
+            if c.name is not None and not _onp.isnan(p["price"]):
+                price, steps = price_of.get(c.name, (0.0, []))
+                price_of[c.name] = price + p["price"], [*steps, p["step"]]
 
         ### The requirements, at the points checked
         for r in self._requirements:
@@ -7041,11 +7263,13 @@ class OptiSol:
                     "multiplier": (_onp.abs(dual) if all(x is not None for x in (dual, lower, upper)) else dual),
                     "reason": reason,
                     "location": _describe_declaration(r.declaration)[1],
+                    **_price_columns(*price_of.get(r.name, (_onp.nan, []))),
+                    "source": r.source,
+                    "why": r.why,
                 }
             )
 
         ### The binding inequalities and bounds, other than the requirements
-        problem = self._problem
         required = {r.name for r in self._requirements}
         objective = float(self._get_numbers(problem.f))
         g, lbg, ubg = self._get_constraints()
@@ -7054,7 +7278,7 @@ class OptiSol:
             written = _onp.fmin(g_written - lbg_written, ubg_written - g_written)
         limits = self.opti._get_constraint_limits(problem, self)
         end = 0
-        for c in problem.constraints:
+        for c, p in zip(problem.constraints, prices):
             start, end = end, end + c.g.size
             elements = slice(start, end)
             with _onp.errstate(invalid="ignore"):
@@ -7081,9 +7305,12 @@ class OptiSol:
                     "multiplier": float(multiplier) if np.ndim(multiplier) == 0 else multiplier,
                     "reason": None,
                     "location": location,
+                    **_price_columns(p["price"], [p["step"]]),
+                    "source": c.source,
+                    "why": c.why,
                 }
             )
-        return RequirementsReport(rows, tolerance)
+        return RequirementsReport(rows, tolerance, abs(objective))
 
     def _run_with_numbers(self, requirement: _Requirement, points: Any) -> tuple[Any, str | None]:
         """
@@ -7382,12 +7609,25 @@ class OptiSol:
 
             * "of": The names of the results, with `of`.
 
+            * "terms": The value of each term of the objective, by its name, if `minimize()` was
+              given them (experimental).
+
             * "constraints": A list with one dictionary per constraint, as written in the
-              code, the most important ones first, with the keys "constraint", "location",
-              "tight", and "normalized". The latter is how many percent of the objective it is
+              code, the highest price first, with the keys "constraint", "location",
+              "tight", "normalized", "price", "price_percent", "step", "kind", "source" and
+              "why". "normalized" is how many percent of the objective it is
               worth to move the constraint's limit by 1% (as a magnitude, summed over the
               elements of a vector constraint, and over constraints from the same line of code).
               It is NaN if all these limits are zero, since 1% of them is then meaningless.
+              "price" is what the objective gains, in its units, if the limit is eased by
+              "step" (summed in the same way), and "price_percent" the same in percent of the
+              objective. "step" is the constraint's `scale`, the size of a change that matters;
+              without one, 1% of its limit; for a bound of zero, 1% of the variable's `scale`;
+              else none, and the price is NaN. It is in the units of the constraint as written
+              (an array where it differs between elements). "kind" is "requirement",
+              "constraint" or "bound"; "source" and "why" are those of `subject_to()` (or None).
+              Experimental, as its prices: "price", "price_percent", "step", "kind", "source" and
+              "why" may change in any 5.x release.
         """
         problem = self._solved_problem
         objective = self._objective
@@ -7460,37 +7700,7 @@ class OptiSol:
                     }
 
         ### Constraints
-        g, lbg, ubg = self._get_constraints()
-        limits = self.opti._get_constraint_limits(problem, self)
-        constraints, end = {}, 0
-        for c in problem.constraints:
-            start, end = end, end + c.g.size
-            elements = slice(start, end)
-
-            limit = limits[elements]
-            price = np.abs(np.ravel(self._values[c.dual.node]))
-            slack = np.minimum(g[elements] - lbg[elements], ubg[elements] - g[elements])
-            is_equality = np.all(lbg[elements] == ubg[elements])
-
-            is_tight = is_equality or np.any(_is_tight(price, slack, limit, objective))
-
-            description, location = self.opti._describe_constraint(c)
-            # Merge constraints from the same place in the code, such as those declared in a loop.
-            entry = constraints.setdefault(
-                (description, location),
-                {
-                    "constraint": description,
-                    "location": location,
-                    "tight": False,
-                    "normalized": np.nan,
-                },
-            )
-            entry["tight"] = bool(entry["tight"] or is_tight)
-            has_limit = np.isfinite(limit)
-            if objective != 0 and np.any(has_limit):
-                worth = np.sum((price * limit)[has_limit]) / abs(objective)
-                entry["normalized"] = float(np.nansum([entry["normalized"], worth]))
-        constraints = list(constraints.values())
+        constraints = self._limits(problem)
 
         ### Put the most important ones first, and those whose importance is unknown (NaN) last.
         def importance(entry: dict) -> float:
@@ -7499,7 +7709,8 @@ class OptiSol:
             return -1 if np.isnan(total) else total
 
         parameters.sort(key=importance, reverse=True)
-        constraints.sort(key=importance, reverse=True)
+        # Constraints by their prices, all in units of the objective; those without one (NaN) last
+        constraints.sort(key=lambda entry: -1 if np.isnan(entry["price"]) else entry["price"], reverse=True)
 
         ### Write the text.
         max_rows = 20
@@ -7511,6 +7722,13 @@ class OptiSol:
         lines = [
             f"Objective: {objective:.6g} ({'maximized' if self._maximize else 'minimized'})"
         ]
+        terms = self._terms()
+        if terms:
+            lines[0] += ", the sum of:"
+            lines += _format_table(
+                [(f"  {name}", f"{value:.4g}", f"{100 * value / objective:.3g}%" if objective else "") for name, value in terms.items()],
+                "<>>",
+            )  # fmt: skip
 
         if parameters and names:
             rows = [("Parameters:", *names, "value", "")]
@@ -7552,18 +7770,24 @@ class OptiSol:
 
         tight = [entry for entry in constraints if entry["tight"]]
         if tight:
-            rows = [("Tight constraints:", "% per %", "")]
+            rows = [("Tight constraints:", "price", "%", "step", "source", "")]
             for entry in tight[:max_rows]:
+                step = entry["step"]
                 rows.append(
                     (
                         f"  {entry['constraint']}",
-                        percentage(entry).lstrip("+"),
+                        *(("-", "-") if np.isnan(entry["price"]) else (f"{entry['price']:.3g}", f"{entry['price_percent']:.3g}%")),
+                        f"{step:.3g}" if np.size(step) == 1 else f"[{np.size(step)} values]",
+                        entry["source"] or "",
                         entry["location"],
                     )
-                )
-            lines += ["", *_format_table(rows, "<><")]
+                )  # fmt: skip
+            lines += ["", *_format_table(rows, "<>>><<")]
             if len(tight) > max_rows:
                 lines.append(f"  ... and {len(tight) - max_rows} more")
+            reasons = [entry for entry in tight[:max_rows] if entry["why"]]
+            if reasons:
+                lines += ["", "Why they are there:", *[f"  {entry['constraint']}: {entry['why']}" for entry in reasons]]
 
         if constraints:
             lines += [
@@ -7577,18 +7801,27 @@ class OptiSol:
                 "Each column: how much this result changes per unit of the parameter, if you change the",
                 "parameter and optimize again. Valid for small changes only.",
             ]
-        if (parameters and not names) or tight:
-            what = "the limit of the constraint," if names else "the parameter, or the limit of the constraint,"
+        if parameters and not names:
             lines += [
                 "",
                 *textwrap.wrap(
-                    f'"% per %": how many percent the objective changes if you change {what} by 1% and optimize '
+                    '"% per %": how many percent the objective changes if you change the parameter by 1% and optimize '
                     "again. Valid for small changes only.",
                     91,
                 ),
             ]
-            if any(np.isnan(entry["normalized"]) for entry in tight):
-                lines.append('"-": this is undefined, since the limit is zero.')
+        if tight:
+            lines += [
+                "",
+                *textwrap.wrap(
+                    '"price": what the objective gains, in its units and in percent of it, if you ease the limit by '
+                    '"step" and optimize again: the constraint\'s `scale`, else 1% of its limit. Valid while the same '
+                    "constraints bind.",
+                    91,
+                ),
+            ]
+            if any(np.isnan(entry["price"]) for entry in tight):
+                lines.append('"-": no step, since the limit is zero: give the constraint a `scale`.')
 
         return _Report(
             "\n".join(lines),
@@ -7596,6 +7829,7 @@ class OptiSol:
             parameters=parameters,
             constraints=constraints,
             **({"of": names} if of is not None else {}),
+            **({"terms": terms} if terms else {}),
         )
 
     def explain(
@@ -7851,7 +8085,17 @@ class OptiSol:
 
         ### Merge the constraints of one line of code, as `sensitivity_report()` does
         required = {r.name for r in self._requirements}
-        terms: dict[tuple[str, str], dict[str, Any]] = {("objective", ""): {"term": "objective", "kind": "objective", "push": pushes[0], "unique": True, "location": ""}}  # fmt: skip
+        parts = [("objective", pushes[0])]
+        if self._objective_terms:  # Its own terms, whose pushes add up to its push
+            rows, columns, entries = engine.jacobian(_flatten(list(self._objective_terms.values())), symbols)
+            entries = _onp.ravel(_onp.asarray(self._get_numbers(entries), dtype=float))
+            by_term = sparse.csr_matrix((entries, (rows, columns)), shape=(len(self._objective_terms), int(ends[-1])))
+            by_term = (1 if self._maximize else -1) * total(by_term, D) / per_unit
+            parts = [(f"objective: {name}", push) for name, push in zip(self._objective_terms, by_term)]
+        terms: dict[tuple[str, str], dict[str, Any]] = {
+            (name, ""): {"term": name, "kind": "objective", "push": push, "unique": True, "location": "", "source": None, "why": None}
+            for name, push in parts
+        }  # fmt: skip
         end = 0
         for c in constraints:
             start, end = end, end + c.g.size
@@ -7861,8 +8105,9 @@ class OptiSol:
             kind = "requirement" if c.name in required else "bound" if c.role is not None else "constraint"
             entry = terms.setdefault(
                 (description, location),
-                {"term": description, "kind": kind, "push": 0.0, "unique": True, "location": location},
-            )
+                {"term": description, "kind": kind, "push": 0.0, "unique": True, "location": location,
+                 "source": c.source, "why": c.why},
+            )  # fmt: skip
             entry["push"] = entry["push"] + pushes[1 + start : 1 + end].sum(axis=0)
             entry["unique"] = entry["unique"] and not dependent[start:end].any()
         ranked = sorted(terms.values(), key=lambda t: -_onp.max(_onp.abs(t["push"])))
@@ -7928,6 +8173,12 @@ class OptiSol:
                 "* These tight constraints repeat each other here, so the split between them is not unique: only their "
                 "sum is."
             )
+        reasons = [t for t in shown[:max_rows] if t["why"] or t["source"]]
+        if reasons:  # Such as "span (rule): FAI class F3K"
+            lines += ["", "Why they are there:"]
+            for t in reasons:
+                source = f" ({t['source']})" if t["source"] and t["why"] else ""
+                lines.append(f"  {t['term']}{source}: {t['why'] or t['source']}")
         lines += [
             "",
             *textwrap.wrap(
@@ -7993,6 +8244,8 @@ class OptiSol:
             text = f"{_describe_elements(description, location, [worst - start], c.g.shape)}: {relation} (violation: {violation[worst]:.4g}"
             if scaled[worst] != violation[worst]:
                 text += f"; {scaled[worst]:.4g} in units of its scale"
+            if reason := _reason(c.source, c.why):
+                text += f"; {reason}"
             entries.append(
                 {"constraint": description, "location": location, "violation": float(violation[worst]), "scaled": float(scaled[worst]), "text": text + ")"}
             )  # fmt: skip

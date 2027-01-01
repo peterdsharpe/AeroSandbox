@@ -353,6 +353,88 @@ def test_sensitivity_report_with_zero_and_infinite_limits():
     assert report["constraints"][-1]["constraint"] == "only_zero >= 0"
 
 
+def _sheet(maximize: bool = False):
+    """
+    The least width + height of an area of 4, with a width of at most 1.5 (so the height is 8/3), a ballast whose
+    bound of 0 is hit, and a floor of 1, written as a limit of zero; the objective in named terms.
+    """
+    opti = asb.Opti()
+    width_max = opti.parameter(1.5)
+    w = opti.variable(init_guess=1, lower=0.1)
+    h = opti.variable(init_guess=1, lower=0.1)
+    ballast = opti.variable(init_guess=1, lower=0, scale=2)
+    floor = opti.variable(init_guess=2)
+    terms = {"width": w, "height": h, "ballast": ballast, "floor": floor}
+    if maximize:
+        opti.maximize({name: -term for name, term in terms.items()})
+    else:
+        opti.minimize(terms)
+    opti.subject_to(w * h >= 4, name="area", source="physics")
+    opti.subject_to(w <= width_max, name="width", scale=0.1, why="the widest sheet sold", source="stock")
+    opti.subject_to(floor - 1 >= 0, name="floor")
+    return opti, width_max, w, h
+
+
+def test_sensitivity_report_prices_each_limit_by_a_step():
+    """
+    A limit's price is what easing it by a step gains the objective, in its units: the step is its `scale`, else 1% of
+    it, for a bound of zero 1% of the variable's scale, else none. The report ranks by it, says why each limit is
+    there, and gives the objective's terms.
+    """
+    opti, width_max, w, h = _sheet()
+    sol = opti.solve(verbose=False, tolerance=1e-12)
+    assert sol(w) == pytest.approx(1.5) and sol(h) == pytest.approx(8 / 3)
+    objective = 1.5 + 8 / 3 + 0 + 1
+    report = sol.sensitivity_report()
+    limits = {e["constraint"]: e for e in report["constraints"]}
+    # d(objective) / d(width_max) = 1 - 4 / 1.5 ** 2, over a step of 0.1
+    assert limits["width"]["price"] == pytest.approx(abs(sol.sensitivity(width_max)) * 0.1, rel=1e-6)
+    assert limits["width"]["price"] == pytest.approx((4 / 1.5**2 - 1) * 0.1, rel=1e-6)
+    assert limits["width"]["price_percent"] == pytest.approx(100 * limits["width"]["price"] / objective, rel=1e-6)
+    assert limits["width"]["step"] == pytest.approx(0.1)
+    assert limits["area"]["price"] == pytest.approx(0.04 / 1.5, rel=1e-6)  # 1% of 4, at d(objective) / d(area) = 1 / w
+    assert limits["area"]["price_percent"] == pytest.approx(limits["area"]["normalized"], rel=1e-6)  # As "% per %"
+    assert limits["ballast (lower bound)"]["price"] == pytest.approx(0.02, rel=1e-6)  # 1% of its scale of 2
+    assert limits["ballast (lower bound)"]["step"] == pytest.approx(0.02)
+    assert np.isnan(limits["floor"]["price"]) and limits["floor"]["tight"]
+    assert [e["constraint"] for e in report["constraints"][:3]] == ["width", "area", "ballast (lower bound)"]
+    assert report["constraints"][-1]["constraint"] == "floor"  # No price: last
+    assert (limits["width"]["source"], limits["width"]["why"]) == ("stock", "the widest sheet sold")
+    assert (limits["area"]["source"], limits["area"]["why"], limits["area"]["kind"]) == ("physics", None, "constraint")
+    assert report["terms"] == pytest.approx({"width": 1.5, "height": 8 / 3, "ballast": 0, "floor": 1}, abs=1e-6)
+    assert report["objective"] == pytest.approx(objective)
+    text = str(report)
+    assert "the sum of:" in text and "width: the widest sheet sold" in text and "stock" in text
+    assert "give the constraint a `scale`" in text
+
+    # Solved again with the width eased by half a step, the objective gains about that much
+    eased = opti.solve({width_max: 1.55}, verbose=False, tolerance=1e-12)
+    assert sol.objective - eased.objective == pytest.approx(limits["width"]["price"] / 2, rel=0.1)
+
+    with pytest.raises(ValueError, match="`source` is one of"):
+        opti.subject_to(w >= 0, source="guess")
+    with pytest.raises(TypeError, match="short text"):
+        opti.subject_to(w >= 0, why=3)
+    with pytest.raises(TypeError, match="dictionary of them"):
+        opti.minimize({})
+    with pytest.raises(ValueError, match="'span' has the shape"):
+        opti.minimize({"span": np.ones(2) * w})
+
+
+@pytest.mark.parametrize("maximize", [False, True])
+def test_explain_splits_the_objective_into_its_terms(maximize):
+    """Each term of the objective pushes on its own, and together they push as the objective does; with the reasons."""
+    opti, width_max, w, h = _sheet(maximize)
+    sol = opti.solve(verbose=False, tolerance=1e-12)
+    report = sol.explain(w)
+    pushes = {t["term"]: t["push"] for t in report["terms"]}
+    assert pushes["objective: width"] == pytest.approx(-1)  # Down by 1 per unit, with the height held
+    assert "objective" not in pushes and pushes["objective: height"] == pytest.approx(0, abs=1e-8)  # The height held
+    assert sum(pushes.values()) == pytest.approx(0, abs=1e-8)
+    assert {t["term"]: t["source"] for t in report["terms"]}["width"] == "stock"
+    assert "width (stock): the widest sheet sold" in str(report)
+
+
 def test_sensitivity_report_of_minimal_problem():
     opti = asb.Opti()
     x = opti.variable(init_guess=5)
