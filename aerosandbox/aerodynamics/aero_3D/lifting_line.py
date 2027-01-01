@@ -29,6 +29,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D._results import _ComponentLoads, get_loads
+from aerosandbox.aerodynamics.aero_3D._streamlines import _Streamlines
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _get_own_airfoil_method,
     _prepares_airplane,
@@ -82,7 +83,7 @@ def _solve(matrices: np.ndarray, vectors: np.ndarray) -> np.ndarray:
     return np.linalg.solve(matrices, np.expand_dims(vectors, -1))[..., 0]
 
 
-class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
+class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitAnalysis):
     """
     A lifting line analysis of wings, which gives their lift distribution and their induced and viscous drag, also in stall.
 
@@ -1238,81 +1239,6 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         return fuselage_influences
 
-    def calculate_streamlines(
-        self,
-        seed_points: np.ndarray | None = None,
-        n_steps: int = 300,
-        length: float | None = None,
-    ) -> np.ndarray:
-        """
-        Compute streamlines, starting at specific seed points.
-
-        After running this function, a new instance variable `LiftingLine.streamlines` is
-        computed.
-
-        Uses simple forward-Euler integration with a fixed spatial stepsize (i.e., velocity
-        vectors are normalized before ODE integration). After investigation, it's not worth doing
-        fancier ODE integration methods (adaptive schemes, RK substepping, etc.), due to the
-        near-singular conditions near vortex filaments.
-
-        Parameters
-        ----------
-        seed_points : np.ndarray | None
-            A Nx3 ndarray that contains a list of points where streamlines are started. Will be
-            auto-calculated if not specified.
-        n_steps : int
-            The number of individual streamline steps to trace. Minimum of 2.
-        length : float | None
-            The approximate total length of the streamlines desired, in meters. Will be
-            auto-calculated if not specified.
-
-        Returns
-        -------
-        streamlines : np.ndarray
-            A 3D array with dimensions: (n_seed_points) x (3) x (n_steps). Consists of
-            streamlines data.
-
-            Result is also saved as an instance variable, LiftingLine.streamlines.
-        """
-        if self.verbose:
-            print("Calculating streamlines...")
-        if length is None:
-            length = self.airplane.c_ref * 5
-        if seed_points is None:
-            left_TE_vertices = self.back_left_vertices
-            right_TE_vertices = self.back_right_vertices
-            N_streamlines_target = 200
-            seed_points_per_panel = np.maximum(
-                1, N_streamlines_target // len(left_TE_vertices)
-            )
-
-            nondim_node_locations = np.linspace(0, 1, seed_points_per_panel + 1)
-            nondim_seed_locations = (
-                nondim_node_locations[1:] + nondim_node_locations[:-1]
-            ) / 2
-
-            seed_points = np.concatenate(
-                [
-                    x * left_TE_vertices + (1 - x) * right_TE_vertices
-                    for x in nondim_seed_locations
-                ]
-            )
-
-        streamlines = np.empty((len(seed_points), 3, n_steps))
-        streamlines[:, :, 0] = seed_points
-        for i in range(1, n_steps):
-            V = self.get_velocity_at_points(streamlines[:, :, i - 1])
-            streamlines[:, :, i] = streamlines[
-                :, :, i - 1
-            ] + length / n_steps * V / _as_column(np.linalg.norm(V, axis=1))
-
-        self.streamlines = streamlines
-
-        if self.verbose:
-            print("Streamlines calculated.")
-
-        return streamlines
-
     def draw(
         self,
         c: np.ndarray | None = None,
@@ -1323,12 +1249,17 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         draw_streamlines=True,
         recalculate_streamlines=False,
         backend: _DrawBackend = "pyvista",
+        *,
+        streamlines: np.ndarray | None = None,
     ):
         """
         Draw the solution.
 
         Note: Must be called on a SOLVED AeroProblem object. To solve an AeroProblem, use
         opti.solve(). To substitute a solved solution, use ap = sol(ap).
+
+        The streamlines are those given, of shape (..., n_steps, 3), such as from `trace_streamlines()`; by default,
+        new ones from `trace_streamlines()`.
         """
         _get_single_operating_point(self.op_point, "LiftingLine.draw()")
         if show_kwargs is None:
@@ -1338,9 +1269,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             c = np.reshape(self.vortex_strengths, -1)  # Also of a batch of one
             colorbar_label = "Vortex Strengths"
 
-        if draw_streamlines:
-            if (not hasattr(self, "streamlines")) or recalculate_streamlines:
-                self.calculate_streamlines()
+        lines = (
+            self._get_streamlines_to_draw(streamlines, recalculate_streamlines)
+            if draw_streamlines
+            else []
+        )
 
         if backend == "plotly":
             from aerosandbox.visualization.plotly_Figure3D import Figure3D
@@ -1360,8 +1293,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 )
 
             if draw_streamlines:
-                for i in range(self.streamlines.shape[0]):
-                    fig.add_streamline(self.streamlines[i, :, :].T)
+                for line in lines:
+                    fig.add_streamline(line)
 
             return fig.draw(
                 show=show,
@@ -1407,9 +1340,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             if draw_streamlines:
                 import aerosandbox.tools.pretty_plots as p
 
-                for i in range(self.streamlines.shape[0]):
+                for line in lines:
                     plotter.add_mesh(
-                        pv.Spline(self.streamlines[i, :, :].T),
+                        pv.Spline(line),
                         color=p.adjust_lightness("#7700FF", 1.5),
                         opacity=0.7,
                         line_width=1,

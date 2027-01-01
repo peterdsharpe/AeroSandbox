@@ -31,6 +31,7 @@ HIDDEN = {
     "__setattr__",
     "export_XFLR",  # Deprecated
     "substitute_solution",  # Deprecated
+    "calculate_streamlines",  # Deprecated
 }
 
 

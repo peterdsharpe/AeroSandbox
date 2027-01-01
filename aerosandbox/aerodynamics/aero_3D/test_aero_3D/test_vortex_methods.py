@@ -343,43 +343,67 @@ def test_streamlines(AnalysisClass):
     """By default, they start at the trailing edge, and are five reference chords long."""
     analysis = analyze(AnalysisClass, make_single_wing(), alpha_deg=8)
     analysis.run()
-    streamlines = analysis.calculate_streamlines(n_steps=8)
+    streamlines = analysis.trace_streamlines(n_steps=8)
     n = len(streamlines)
-    assert n >= 100 and streamlines.shape == (n, 3, 8)
-    assert analysis.streamlines is streamlines
+    assert n >= 100 and streamlines.shape == (n, 8, 3)
+    assert not hasattr(analysis, "streamlines")  # It keeps nothing
 
     x, y, z = streamlines[
-        :, :, 0
+        :, 0
     ].T  # The trailing edge runs from x = 1 to 1.4 m, 3 m from the root.
     assert x == pytest.approx(1 + 0.4 / 3 * np.abs(y), abs=0.002)
     assert z == pytest.approx(0, abs=0.01)
     assert np.min(y) == pytest.approx(-np.max(y)) and np.max(y) > 2.9
 
-    steps = np.diff(streamlines, axis=2)
-    lengths = np.linalg.norm(steps, axis=1)
+    steps = np.diff(streamlines, axis=1)
+    lengths = np.linalg.norm(steps, axis=-1)
     assert lengths == pytest.approx(5 * 0.8 / 8)
-    velocities = analysis.get_velocity_at_points(streamlines[:, :, 3])
+    velocities = analysis.get_velocity_at_points(streamlines[:, 3])
     speeds = np.linalg.norm(velocities, axis=1)
-    assert steps[:, :, 3] == pytest.approx(velocities / speeds[:, None] * 0.5)
+    assert steps[:, 3] == pytest.approx(velocities / speeds[:, None] * 0.5)
 
-    seed = np.array([[-2, 1, 0.5]])
-    [streamline] = analysis.calculate_streamlines(seed, n_steps=5, length=10)
-    assert streamline[:, 0] == pytest.approx(seed[0])
-    assert np.linalg.norm(np.diff(streamline, axis=1), axis=0) == pytest.approx(2)
+    seeds = np.array([[-2, 1, 0.5], [3, -1, 0.2]])
+    batch = analysis.trace_streamlines(np.stack([seeds, seeds]), n_steps=5, length=10)
+    assert batch.shape == (2, 2, 5, 3)  # Seed points (..., 3) give (..., n_steps, 3)
+    assert batch[1, 0, 0] == pytest.approx(seeds[0])
+    assert np.linalg.norm(np.diff(batch[1, 0], axis=0), axis=-1) == pytest.approx(2)
+
+    # The method of version 4 gives the xyz components before the steps, and keeps them for `draw()`
+    with pytest.warns(DeprecationWarning, match=r"until version 6\. Use `trace_streamlines\(\)`"):
+        old = analysis.calculate_streamlines(seeds, 5, 10)
+    assert analysis.streamlines is old and old.shape == (2, 3, 5)
+    assert np.moveaxis(old, 1, 2) == pytest.approx(batch[0], rel=1e-15)
+
+    # With unknowns of an `Opti`
+    opti = asb.Opti()
+    velocity = opti.variable(init_guess=10.0)
+    opti.subject_to(velocity == 20)
+    in_opti = analyze(AnalysisClass, make_single_wing(), alpha_deg=8, velocity=velocity)
+    in_opti.run()
+    streamlines = in_opti.trace_streamlines(seeds, n_steps=5, length=10)
+    sol = opti.solve(verbose=False)
+    assert sol(streamlines) == pytest.approx(batch[0], rel=1e-6)
 
 
 @pytest.mark.parametrize("backend", ["pyvista", "plotly"])
 @pytest.mark.parametrize("AnalysisClass", ANALYSES)
 def test_draw(AnalysisClass, backend):
-    """The panels have the color of their vortex strength, and the streamlines are those that were calculated last."""
+    """
+    The panels have the color of their vortex strength, and the streamlines are those given, or those that a script for
+    version 4 set, (n, 3, n_steps).
+    """
     package = pytest.importorskip(backend)
     if backend == "pyvista" and package.vtk_version_info < (9, 4):
         pytest.skip("Without a display, VTK before 9.4 aborts the process")
     analysis = analyze(AnalysisClass, make_single_wing(), alpha_deg=8)
     analysis.run()
     seeds = np.array([[1.5, 1, 0], [1.5, 2, 0]])
-    analysis.calculate_streamlines(seeds, n_steps=4)
-    figure = analysis.draw(backend=backend, show=False)
+    streamlines = analysis.trace_streamlines(seeds, n_steps=4)
+    if backend == "pyvista":
+        figure = analysis.draw(backend=backend, show=False, streamlines=streamlines)
+    else:
+        analysis.streamlines = np.moveaxis(streamlines, -1, -2)
+        figure = analysis.draw(backend=backend, show=False)
     n_panels = len(analysis.vortex_strengths)
     if backend == "pyvista":
         panels, *streamlines = figure.meshes

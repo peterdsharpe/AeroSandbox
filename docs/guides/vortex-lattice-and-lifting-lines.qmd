@@ -56,13 +56,13 @@ print(f"CD: {vlm_aero['CD']:.4f} (induced drag only)")
 #| fig-cap: "The panels of the glider. The vortices are strongest at the front of the wing, away from its tips. The thin lines are streamlines behind the wing."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-vlm.calculate_streamlines(length=1.2)  # m
-vlm.streamlines = vlm.streamlines[:40:3]  # The first 40 start at the wing
+streamlines = vlm.trace_streamlines(length=1.2)[:40:3]  # m; the first 40 start at the wing
 plotter = vlm.draw(
     c=np.maximum(vlm.vortex_strengths, 0),
     cmap="YlOrRd",
     colorbar_label="",
     show=False,
+    streamlines=streamlines,
 )
 plotter.remove_bounds_axes()
 plotter.hide_axes()
@@ -83,7 +83,9 @@ plotter.show(jupyter_backend="static", window_size=(1000, 520))
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_plotter = vlm.draw(c=np.maximum(vlm.vortex_strengths, 0), cmap="YlOrRd", show=False)
+_plotter = vlm.draw(
+    c=np.maximum(vlm.vortex_strengths, 0), cmap="YlOrRd", show=False, streamlines=streamlines
+)
 _plotter.remove_scalar_bar()
 _plotter.remove_bounds_axes()
 _plotter.hide_axes()

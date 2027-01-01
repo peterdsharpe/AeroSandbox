@@ -466,6 +466,19 @@ add_analysis(asb.VortexLatticeMethod, spanwise_resolution=3, chordwise_resolutio
 add_analysis(asb.LiftingLine, 1, model_size="xsmall", spanwise_resolution=3)
 add_analysis(asb.NonlinearLiftingLine, 1, spanwise_resolution=2)
 
+
+@case([1.2, 3], "VortexLatticeMethod, streamlines")
+def _(x):
+    """Streamlines from points behind the wing and the tail, by the root chord and the angle of attack."""
+    airplane = make_airplane([9, x[0], *AIRPLANE[2:]])
+    op_point = asb.OperatingPoint(velocity=40, alpha_deg=x[1])
+    analysis = asb.VortexLatticeMethod(
+        airplane, op_point, spanwise_resolution=3, chordwise_resolution=3
+    )
+    analysis.run()
+    seeds = np.array([[1.5, 2, 0], [5, 1, 0.3]])
+    return analysis.trace_streamlines(seeds, n_steps=4, length=2)
+
 ##### Mass properties and dynamics
 
 
