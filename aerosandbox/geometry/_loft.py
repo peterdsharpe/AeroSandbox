@@ -129,7 +129,8 @@ def weights(
 
 def step_weights(i: int, u: "float | onp.ndarray", derivative: int = 0) -> dict[int, Any]:
     """
-    The weights of sections i and i + 1 at the fraction `u` of the curved interval i for a fuselage's exponent `shape`:
+    The weights of sections i and i + 1 at the fraction `u` of the curved interval i for a fuselage's exponent `shape`,
+    and, each times its chord, for a smooth wing's airfoils:
     a smooth step, 3 u^2 - 2 u^3, flat at each section (the Hermite curve with tangents of zero). So it is C1 along
     the loft, local and linear in the two values, and never leaves the range between them: the Hermite curve of the
     other numbers can leave it (by up to 0.55 of the range of 4 values), and where a shape jumps, it can pass through

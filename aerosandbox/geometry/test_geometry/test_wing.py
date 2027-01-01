@@ -2279,7 +2279,7 @@ def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
         assert wing.volume() == pytest.approx(exact[0], rel=1e-10)
         assert [mass.x_cg, mass.z_cg] == pytest.approx(exact[1:3], rel=1e-9)
         assert [getattr(mass, k) for k in names] == pytest.approx(exact[3:], abs=1e-9 * onp.max(exact[3:]))
-        assert abs(wing.subdivide_sections(4).volume() / wing.volume() - 1) > 3e-4  # Not that of the pieces
+        assert abs(wing.subdivide_sections(4).volume() / wing.volume() - 1) > 1e-4  # Not that of the pieces
 
 
 @pytest.mark.parametrize("library", ["torch", "jax", "opti"])

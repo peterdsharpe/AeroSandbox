@@ -753,6 +753,7 @@ def _search(
     with_ends=True,
     curve=None,
     curve_values=(),
+    areas=None,
 ):
     """
     Find the closest point of the surface to each point, with the values of the inputs only.
@@ -761,9 +762,13 @@ def _search(
     (0 to 1 from the first to the second cross-section), whether each of them is free (not at its end), the sign of the
     distance, and a one-hot column of the cross-section of a flat face, if that is closest.
     With `curve` (a `_Curve`) and its numbers `curve_values` (coefficients, values, data of the curves), its curved
-    intervals are curved patches.
+    intervals are curved patches. `areas`: whether each cross-section's curve encloses anything (`curves.has_area()`),
+    if known: it depends on the data only, not on the points, and is costly for the many intervals of airfoils of
+    coordinates.
     """
     n_xsecs, n_pieces = len(origins), np.shape(first)[1]
+    if areas is None:
+        areas = [curves.has_area(data[i]) for i in range(n_xsecs)]
     is_open = bool(is_open)
     lo, hi = curves.ranges(first)
     n_sections = n_xsecs - 1
@@ -814,7 +819,7 @@ def _search(
             )
         )
         det = g11 * g22 - g12**2
-        if det <= 0 or not curves.has_area(data[i]):
+        if det <= 0 or not areas[i]:
             return None
         r1, r2 = q @ u_axes[i], q @ v_axes[i]
         u, v = (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
@@ -949,7 +954,7 @@ def _search(
     has_area = onp.array(
         [
             onp.linalg.norm(onp.cross(u_axes[i], v_axes[i])) > 0
-            and curves.has_area(data[i])
+            and areas[i]
             for i in range(n_xsecs)
         ]
     )
@@ -1142,6 +1147,7 @@ def signed_distance_to_loft(points, loft, split_ends=False):
         with onp.errstate(
             all="ignore"
         ):  # Of branches of `np.where()` that do not count
+            areas = [loft.curves.has_area(d) for d in values[7]]  # Once, for all blocks
             return onp.concatenate(
                 [
                     _search(
@@ -1152,6 +1158,7 @@ def signed_distance_to_loft(points, loft, split_ends=False):
                         with_ends=not split_ends,
                         curve=curve,
                         curve_values=curve_values,
+                        areas=areas,
                     )
                     for i in range(0, max(len(flat_points), 1), block)
                 ]
@@ -1438,8 +1445,8 @@ class _Curve:
         P(p, t) = O(t) + A(p, t) U(t) + B(p, t) V(t),
 
     with O the origin and U, V the axes of the cross-section, and (A, B) its curve at the parameter p: of a wing, the
-    blend of the sections' airfoils, each in proportion to its weight times its chord, as `subdivide_sections()`
-    blends them (at the same parameter, the same x/c of each side, see `aerosandbox.geometry._chart`); of a fuselage, the superellipse of the shape along the loft (`_loft.step_weights()`), as `Fuselage.subdivide_sections()` and `volume()` do (`_superellipse_on_curve()`). (Blending the sections' curves point by point would be a different surface wherever the frames turn,
+    blend of the section's two airfoils, each in proportion to its smooth step (`_loft.step_weights()`) times its
+    chord, as `subdivide_sections()` blends them (at the same parameter, the same x/c of each side, see `aerosandbox.geometry._chart`); of a fuselage, the superellipse of the shape along the loft (`_loft.step_weights()`), as `Fuselage.subdivide_sections()` and `volume()` do (`_superellipse_on_curve()`). (Blending the sections' curves point by point would be a different surface wherever the frames turn,
     thinner by about 8% in the bend of a winglet.) Their derivatives by t are in closed form, from those of the
     curve's weights, and of unit vectors: for a = sum of w_j a_j, d(a / |a|) = (a' - â (â . a')) / |a|.
 
@@ -1560,15 +1567,16 @@ def _curve_frames(curve, coefficients, values, t):
     if curve.kind == "fuselage":
         if not curve.shared:  # The exponent of the superellipse, by a smooth step (`_loft.step_weights()`)
             share = [bases[d][0] * values[1][..., 11] + bases[d][2] * values[2][..., 11] for d in range(3)]
-    elif not curve.shared:  # Each airfoil in proportion to its weight times its chord: shares f_k = w_k c_k / s
-        chords = [values[k][..., 5] for k in range(4)]
-        s = [mix1(d, 5) for d in range(3)]
+    elif not curve.shared:  # Each airfoil in proportion to its weight times its chord: shares f_k = g_k / s, g_k = w_k c_k
+        ### with w the smooth step between the section's two (`_loft.step_weights()`), so the others' are 0
+        g = [[0 * t, bases[d][0] * values[1][..., 5], bases[d][2] * values[2][..., 5], 0 * t] for d in range(3)]
+        s = [g[d][1] + g[d][2] for d in range(3)]
         s0 = nonzero(s[0])
         share = []
         for k in range(4):
-            f0 = w[0][k] * chords[k] / s0
-            f1 = (w[1][k] * chords[k] - f0 * s[1]) / s0
-            f2 = (w[2][k] * chords[k] - 2 * f1 * s[1] - f0 * s[2]) / s0
+            f0 = g[0][k] / s0
+            f1 = (g[1][k] - f0 * s[1]) / s0
+            f2 = (g[2][k] - 2 * f1 * s[1] - f0 * s[2]) / s0
             share.append((f0, f1, f2))
     return origin, u_axis, v_axis, share
 
@@ -1771,8 +1779,6 @@ def _sag_bounds(curve, curves, coefficients, values, data, cells):
     coef = coefficients[I]
     vals = [values[curve.slots[I, k]] for k in range(4)]
     w = [[sum(coef[:, 4 * k + b] * hermite_bases(tm, d)[b] for b in range(4)) for k in range(4)] for d in range(4)]
-    w_bound = [[sum(onp.abs(w[d + e][k]) * h**e / factorial(e) for e in range(4 - d)) for k in range(4)]
-               for d in range(4)]
 
     def norm(x):
         return onp.linalg.norm(x, axis=-1) if x.ndim > 1 else onp.abs(x)
@@ -1855,19 +1861,25 @@ def _sag_bounds(curve, curves, coefficients, values, data, cells):
             F2 = ln2 * phi2 + 2 * phi1 * g1 + (g2 + g1**2) / m_n
             a = b = (1.0 + 0 * m, onp.maximum(ln2 * phi1, F1), onp.maximum(ln2**2 * phi1**2 + ln2 * phi2, F1**2 + F2))
     else:
-        m_s = lowest([at_middle(d, 5) for d in range(4)])
+        ### The shares f_k = g_k / s, g_k = w_k c_k, with w the smooth step between the section's two (`_curve_frames()`):
+        ### g_k and s are cubic in t, bounded on the piece by their Taylor series at its middle
+        g = [[0 * tm, hermite_bases(tm, d)[0] * vals[1][:, 5], hermite_bases(tm, d)[2] * vals[2][:, 5], 0 * tm]
+             for d in range(4)]
+        g_bound = [[sum(onp.abs(g[d + e][k]) * h**e / factorial(e) for e in range(4 - d)) for k in range(4)]
+                   for d in range(3)]
+        s = [g[d][1] + g[d][2] for d in range(4)]
+        m_s = lowest(s)
         m_s = onp.where(m_s > 0, m_s, 0)
-        s1, s2 = bound(1, 5), bound(2, 5)
+        s1, s2 = (sum(onp.abs(s[d + e]) * h**e / factorial(e) for e in range(4 - d)) for d in (1, 2))
         ### The shares sum to 1, so the curve is the section's own plus the shares of the differences from it
         reference = data[curve.slots[I, 1]]
         a, b = (list(onp.max(e, -1) for e in _extent(curves, reference)), [0 * m] * 2)
         a, b = [a[0], 0 * m, 0 * m], [a[1], 0 * m, 0 * m]
         with onp.errstate(divide="ignore", invalid="ignore"):
             for k in range(4):
-                c = onp.abs(vals[k][:, 5])
-                f0 = w_bound[0][k] * c / m_s
-                f1 = (w_bound[1][k] * c + f0 * s1) / m_s
-                f2 = (w_bound[2][k] * c + 2 * f1 * s1 + f0 * s2) / m_s
+                f0 = g_bound[0][k] / m_s
+                f1 = (g_bound[1][k] + f0 * s1) / m_s
+                f2 = (g_bound[2][k] + 2 * f1 * s1 + f0 * s2) / m_s
                 eu, ev = (onp.max(e, -1) for e in _difference_extent(curves, data[curve.slots[I, k]], reference))
                 a = [x + f * eu for x, f in zip(a, (f0, f1, f2))]
                 b = [x + f * ev for x, f in zip(b, (f0, f1, f2))]

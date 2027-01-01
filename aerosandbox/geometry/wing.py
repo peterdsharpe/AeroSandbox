@@ -178,8 +178,10 @@ class Wing(AeroSandboxObject):
               curves. At an end, the curve is the parabola through the end and its neighbour, with the tangent there.
 
               The leading edge and the chord vector (chord and twist as chord * [cos(twist), sin(twist)], in the
-              section's axes) follow the curve, and the airfoils are blended as the points of the surface are: each
-              with its weight in the curve, times its chord. The analyses, meshes, drawings and exports see the
+              section's axes) follow the curve, and the airfoils are blended between the two sections by a smooth
+              step, 3u^2 - 2u^3 of the fraction u between them, each airfoil with its weight times its chord (as a
+              straight loft blends with 1 - u and u): C1, and never beyond the two airfoils (the 4 weights of the
+              curve, which can be negative, gave sides that crossed where the trailing edges' thicknesses differ).The analyses, meshes, drawings and exports see the
               straight pieces of `subdivide_sections()`, at 4 pieces per interval (4 are within 1e-6 of 16 in the
               drag of `AeroBuildup`); an analysis with a `spanwise_resolution` gets that many per interval of the
               curve, but at least 4: with 2 or 3, it gets 4 per interval, in its own spacing (such as
@@ -192,7 +194,7 @@ class Wing(AeroSandboxObject):
               curve as theirs; in a straight interval (next to a crease), for the ruled surface of `loft="straight"`,
               which its pieces do not approach where the twist or the chord changes along it (by up to about 1e-3
               of the chord). Where the airfoils differ, its cross-sections blend their curves with the shares of the
-              pieces' airfoils (each airfoil's weight in the curve times its chord), at the same x/c of each side, as
+              pieces' airfoils (each airfoil's smooth step times its chord), at the same x/c of each side, as
               everything joins airfoils (see "Between two airfoils" below). Where the surface crosses itself (a bend
               tighter than the airfoil's half thickness), inside and outside are not defined, nor is the sign there.
 
@@ -1365,7 +1367,7 @@ class Wing(AeroSandboxObject):
             For unknowns of an `Opti`, tensors, arrays of JAX, and batches: it needs numbers of one wing, such as
             `sol(wing)` after a solve (the error of `aerosandbox.geometry._common.numbers_only()`).
         """
-        from aerosandbox.geometry._loft import PIECES, weights
+        from aerosandbox.geometry._loft import PIECES, step_weights, weights
         from aerosandbox.geometry._common import numbers_only
         from aerosandbox.geometry.parts import Frame
         from aerosandbox.geometry.polygon import Polygon
@@ -1420,12 +1422,15 @@ class Wing(AeroSandboxObject):
                 origin = origin - fraction * (xyz_le[end] - skin[0][end])
                 u_axis = u_axis - fraction * (xg[end] - skin[1][end]) * chords[end]
                 v_axis = v_axis - fraction * (frames[2][end] - skin[3][end]) * chords[end]
-            groups: dict[int, list] = {}  # The cross-sections with the same outline, blended by their shares
-            for j in sorted(w0):
+            ### The cross-sections with the same outline, blended by their shares: the smooth step between the section's
+            ### two, each times its chord (`_loft.step_weights()`, as `_moments_of_curve()`)
+            steps = step_weights(i, t)
+            groups: dict[int, list] = {}
+            for j in sorted(steps):
                 groups.setdefault(id(coordinates[j]), []).append(j)
-            size = blend(w0, chords)
+            size = sum(steps[j] * chords[j] for j in steps)
             outline = sum(
-                (sum(w0[j] * chords[j] for j in group) / size)[:, None, None] * coordinates[group[0]]
+                share(sum(steps[j] * chords[j] for j in group), size, sum(steps[j] for j in group))[:, None, None] * coordinates[group[0]]
                 for group in groups.values()
             )
             cut = origin[:, None] + outline[..., :1] * u_axis[:, None] + outline[..., 1:] * v_axis[:, None]
@@ -2165,7 +2170,7 @@ class Wing(AeroSandboxObject):
         ]
         curve = self._curve_of_loft()
         if curve is not None:
-            from aerosandbox.geometry._loft import weights
+            from aerosandbox.geometry._loft import step_weights, weights
 
             xyz_les = [xsec.xyz_le for xsec in self.xsecs]
 
@@ -2185,7 +2190,7 @@ class Wing(AeroSandboxObject):
                     w = weights(*curve, i, s)
                     xyz_le = blend(w, xyz_les)
                     chord_x, chord_z = (blend(w, values) for values in chord_vectors)
-                    airfoil = _get_airfoil_of_curve(self.xsecs, w, i)
+                    airfoil = _get_airfoil_of_curve(self.xsecs, step_weights(i, s), i)
                 else:
                     # The surface between two cross-sections is ruled, so the vector from the leading to
                     # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
@@ -2318,7 +2323,7 @@ class Wing(AeroSandboxObject):
         (by default those of `_loft.GAUSS_NODES`; the first piece of a cut root on its own), converged to rounding.
         """
         from aerosandbox.geometry._loft import (
-            GAUSS_NODES, GAUSS_WEIGHTS, PIECES, cross, dot, outline_moments, section_integrals, unit, weights
+            GAUSS_NODES, GAUSS_WEIGHTS, PIECES, cross, dot, outline_moments, section_integrals, step_weights, unit, weights
         )
 
         loft_curve = self._curve_of_loft()
@@ -2380,8 +2385,10 @@ class Wing(AeroSandboxObject):
                 p, u, v = ([a - fraction * c for a, c in zip(axis, cut)] for axis, cut in zip((p, u, v), cuts))
                 p1, u1, v1 = ([a - slope * c for a, c in zip(axis, cut)] for axis, cut in zip((p1, u1, v1), cuts))
 
-            ### The moments of the cross-section, of the airfoils' outlines blended by their shares
-            slots = sorted(w[0])
+            ### The moments of the cross-section, of the airfoils' outlines blended by their shares: the smooth step
+            ### between the section's two (`_loft.step_weights()`), each times its chord, as `_get_airfoil_of_curve()`
+            steps = step_weights(i, t)
+            slots = sorted(steps)
             groups: dict[int, list] = {}  # Of the cross-sections with the same outline
             for j in slots:
                 groups.setdefault(id(coordinates[j]), []).append(j)
@@ -2392,8 +2399,8 @@ class Wing(AeroSandboxObject):
                     else outline_moments(outline, sample_weights)
                 )
             else:
-                size = mix(0, chords)
-                shares = [sum(w[0][j] * chords[j] for j in group) / size for group in groups.values()]
+                size = sum(steps[j] * chords[j] for j in slots)
+                shares = [share(sum(steps[j] * chords[j] for j in group), size, sum(steps[j] for j in group)) for group in groups.values()]
                 outlines = [coordinates[group[0]] for group in groups.values()]
                 if numbers:
                     m = _evaluate_moments(_blended_moments(outlines, sample_weights)[1], shares)
@@ -4047,9 +4054,11 @@ def _get_airfoil_of_curve(
     xsecs: list["WingXSec"], weights: dict[int, Scalar], index: int
 ) -> Airfoil:
     """
-    The airfoil at a point of a smooth loft in section `index`, where the sections have these weights: as in
-    `_get_airfoil_of_loft()`, each airfoil counts with its weight times its chord. Blended from the two sections
-    of the section first, so that the sum of the weights so far is never near zero.
+    The airfoil at a point of a smooth loft in section `index`, where the sections have these weights (the smooth step
+    between the section's two, `_loft.step_weights()`, so that it never leaves the two: the weights of the curve, which
+    it took before, can be negative, and gave sides that cross): as in `_get_airfoil_of_loft()`, each airfoil counts
+    with its weight times its chord. Blended from the two sections of the section first, so that the sum of the
+    weights so far is never near zero.
     """
     order = [index, index + 1] + [j for j in weights if j not in (index, index + 1)]
     airfoils = [xsecs[j].airfoil for j in order]

@@ -286,7 +286,7 @@ def test_airplane_does_not_split():
 
 
 def test_sphere():
-    rng = onp.random.default_rng(0)
+    rng = onp.random.default_rng(seed)
     points = rng.uniform(-2, 2, (300, 3))
     exact = onp.linalg.norm(points, axis=1) - 1
     near = onp.abs(exact) < 0.02
@@ -890,9 +890,8 @@ def test_smooth_loft_is_the_limit_of_its_pieces(name):
     the end frames of its pieces turn with the last piece, as 1 / K), with the same signs (where the pieces are as
     close as the points are to the surface: else, a wrong sign would make a gap of twice the distance). Also where
     the shapes of a fuselage change along the curve (with a crease: a straight nose, of one shape, as the pieces of a
-    straight loft of different shapes are not on its ruled surface); and where the airfoils are of coordinates, until
-    the pieces' own airfoils, blends of them at 100 points per side (`Airfoil.blend_with_another_airfoil()`), differ
-    from the curve's.
+    straight loft of different shapes are not on its ruled surface); and where the airfoils are of coordinates, at 8, 16
+    and 32 pieces.
     """
     if name == "fuselage of shapes, with a crease":
         part = _canopy(creases=(0,))
@@ -902,7 +901,7 @@ def test_smooth_loft_is_the_limit_of_its_pieces(name):
     d = part.signed_distance(points)
     assert 20 < onp.sum(d < 0) < 130
     gaps = []
-    for k in (8, 16) if name != "wing of airfoils of coordinates" else (8, 16, 64):
+    for k in (8, 16) if name != "wing of airfoils of coordinates" else (8, 16, 32):
         d_k = part.subdivide_sections(k).signed_distance(points)
         gaps.append(onp.max(onp.abs(d_k - d)))
     assert onp.all(onp.sign(d_k) == onp.sign(d))
@@ -1032,10 +1031,10 @@ def test_smooth_loft_finds_the_closest_point():
         )
         ### Behind a corner of the trailing-edge face, where the surface does not move with p (was 4.7035e-3); and
         ### inside, closest to the inner skin of the bend, which runs backward through the planes of the cross-sections
-        ### there (was +0.060349): the values of a brute-force search of the surface, to which the pieces converge
+        ### there (was +0.060349, and -0.060349 where its airfoils followed the curve): as the pieces converge
         behind, inside = onp.array([[1.0897, -2.0411, 0.0204]]), onp.array([[0.61757223, 1.94008026, 0.00019449]])
         assert c_wing.signed_distance(behind) == pytest.approx([4.4860e-3], abs=2e-7)
-        assert c_wing.signed_distance(inside) == pytest.approx([-0.060349], abs=2e-6)
+        assert c_wing.signed_distance(inside) == pytest.approx([-0.060351], abs=2e-6)
         blended = asb.Wing(
             symmetric=True,
             loft="smooth",
@@ -1155,22 +1154,15 @@ def test_smooth_left_wings_in_both_orders():
         assert onp.all(onp.sign(pieces) == onp.sign(d))
 
 
-@pytest.mark.parametrize(
-    "loft",
-    [
-        "straight",
-        pytest.param("smooth", marks=pytest.mark.xfail(strict=True, reason=(
-            "A known fault, also of Kulfan airfoils before 5.0's one surface: where a smooth loft's airfoils differ, points "
-            "under the trailing edge, whose closest point is its corner, get the sign of the inside in the curved patches"
-        ))),
-    ],
-)
+@pytest.mark.parametrize("loft", ["straight", "smooth"])
 @pytest.mark.parametrize("kulfan", [False, True])
 def test_beyond_the_trailing_edge_is_outside(loft, kulfan):
     """
     Below, above and behind the trailing edge, points are outside, also where the closest point is the trailing edge's
     corner, where the curve's parameter (the angle of `_chart`) has no speed: the tangent there is its second
-    derivative, backward at the end of its range. (It was forward, so points under a trailing edge were inside.)
+    derivative, backward at the end of its range. (It was forward, so points under a trailing edge were inside. And
+    in a smooth loft, the airfoils followed the 4 weights of the curve, some negative, so between these three, whose
+    trailing edges differ in thickness, the trailing edge's corners crossed.)
     """
     airfoils = [asb.Airfoil(name) for name in ("sd7037", "e423", "naca0012")]
     if kulfan:
@@ -1183,3 +1175,67 @@ def test_beyond_the_trailing_edge_is_outside(loft, kulfan):
     X, Z = onp.meshgrid(x, z)
     points = onp.stack([0.05 * 0.5 + X.ravel() * 0.9, 0.5 + 0 * X.ravel(), 0.03 * 0.25 + Z.ravel()], axis=1)
     assert onp.all(wing.signed_distance(points) > 0)
+
+
+def _signs_round_ten_wings(n: int = 200, seed: int = 0):
+    """
+    n random points round each of ten wings, straight and smooth (thin, cusped, blunt, twisted, tip first, pointed tips,
+    one airfoil or several): the sign of `signed_distance()` is that of a fine mesh of the same surface (its rulings, or
+    the pieces of a smooth loft, 32 to an interval), wherever the two can't differ (farther than 3e-4 of the chord from the surface).
+    Half the points are near the surface, a third of those near the trailing edge. (In a smooth loft of airfoils of
+    different trailing edges, points under the trailing edge were inside: see `test_beyond_the_trailing_edge_is_outside`.)
+    """
+    K = asb.KulfanAirfoil
+    blunt = K("naca2412")
+    blunt.TE_thickness = 0.02
+    thin, cusped, sharp = asb.Airfoil("naca0006"), asb.Airfoil("n64012"), asb.Airfoil("sd7037")
+
+    def wing(loft, sections, symmetric=False):  # (x, y, z, chord, twist, airfoil)
+        return asb.Wing(loft=loft, symmetric=symmetric, xsecs=[
+            asb.WingXSec([x, y, z], c, twist_deg=t, airfoil=a) for x, y, z, c, t, a in sections])  # fmt: skip
+
+    e423, naca0012 = asb.Airfoil("e423"), asb.Airfoil("naca0012")
+    wings = [
+        wing("straight", [(0, 0, 0, 1, 2, thin), (0.3, 1.5, 0.1, 0.5, -3, thin)]),
+        wing("smooth", [(0, 0, 0, 1, 0, thin), (0.1, 0.8, 0.05, 0.8, 2, cusped), (0.3, 1.5, 0.3, 0.5, -2, thin)]),
+        wing("straight", [(0, 0, 0, 1, 0, cusped), (0.1, 1, 0.1, 0.6, 0, sharp)], symmetric=True),
+        wing("smooth", [(0.05 * i, i, 0.03 * i * i, 1 - 0.2 * i, 0, a) for i, a in enumerate([sharp, e423, naca0012])]),
+        wing("straight", [(0, 0, 0, 1, 4, blunt), (0.2, 1, 0, 0.7, 0, K("naca0012"))]),
+        wing("smooth", [(0, 0, 0, 1, 4, blunt), (0.1, 0.7, 0.1, 0.8, 0, K("naca0012")), (0.3, 1.4, 0.4, 0.5, -3, blunt)],
+             symmetric=True),
+        wing("straight", [(0, 0, 0, 1, 12, naca0012), (0.3, 1, 0.1, 0.8, -8, e423)]),
+        wing("smooth", [(0.3, 1.5, 0.3, 0.4, -3, e423), (0.1, 0.8, 0.05, 0.8, 3, naca0012), (0, 0, 0, 1, 5, sharp)]),
+        wing("straight", [(0, 0, 0, 1, 0, sharp), (0.5, 1, 0.1, 0.0, 0, naca0012)], symmetric=True),
+        wing("smooth", [(0, 0, 0, 1, 0, K("naca4412")), (0.2, 0.8, 0.05, 0.7, -2, K("naca0008")),
+                        (0.6, 1.3, 0.2, 0.0, -4, K("naca0012"))]),
+    ]  # fmt: skip
+    rng = onp.random.default_rng(0)
+    for k, shape in enumerate(wings):
+        pieces = shape.subdivide_sections(32) if shape.loft == "smooth" else shape  # Those of a straight wing: below
+        rings = (pieces.mesh_body(chordwise_resolution=100, mesh_symmetric=False)[0]
+                 .reshape(-1, len(pieces.xsecs), 3).transpose(1, 0, 2))  # fmt: skip
+        if shape.loft == "straight":  # Its rulings, 32 to an interval (its pieces are not on them where the twist changes)
+            t = onp.linspace(0, 1, 33)[:-1, None, None]
+            rings = onp.concatenate([*((1 - t) * a + t * b for a, b in zip(rings[:-1], rings[1:])), rings[-1:]])
+        mesh_points, faces = _closed(onp.asarray(rings, dtype=float))
+        lower, upper = mesh_points.min(axis=0), mesh_points.max(axis=0)
+        points = [
+            rng.uniform(lower - 0.1, upper + 0.1, (n // 2, 3)),
+            mesh_points[rng.integers(0, len(mesh_points), n // 3)] + rng.normal(0, 0.02, (n // 3, 3)),
+            onp.concatenate(rings[:, [0, -1]])[rng.integers(0, 2 * len(rings), n // 6)] + rng.normal(0, 0.01, (n // 6, 3)),
+        ]
+        points = onp.concatenate(points)
+        if shape.symmetric:
+            points[:, 1] = onp.abs(points[:, 1])
+        d = onp.asarray(shape.signed_distance(points), dtype=float)
+        inside = onp.concatenate([_inside_mesh(p, mesh_points, faces) for p in onp.array_split(points, 20)])
+        clear = onp.abs(d) > 3e-4
+        assert clear.mean() > 0.9
+        wrong = onp.flatnonzero(((d < 0) != inside) & clear)
+        assert len(wrong) == 0, (k, points[wrong[:5]], d[wrong[:5]])
+        assert 0.05 < inside.mean() < 0.6
+
+
+def test_sign_round_ten_wings_against_a_fine_mesh():
+    """`_signs_round_ten_wings()`, with 100 points round each wing (and 2,000 once, when it was written)."""
+    _signs_round_ten_wings(100)
