@@ -217,10 +217,11 @@ def solve_ivp(
     t0, tf = t_span
     inputs = [y0, t0, tf, fun(t0, y0, *args)]
     library = library_of(inputs)
-    if library == "jax" and is_symbolic(inputs):
+    if library in ("jax", "torch") and is_symbolic(inputs):
         raise NotImplementedError(
-            "`solve_ivp()` chooses its steps by the values of the solution, which `jax.jit()` and `jax.vmap()` do not know. "
-            "`jax.grad()` alone works. Inside of `jax.jit()`, take steps of your own, such as with `jax.lax.scan()`."
+            "`solve_ivp()` chooses its steps by the values of the solution, which `jax.jit()`, `vmap()`, and the capture of a "
+            "CUDA graph do not know (`jax.grad()` alone works). There, take a fixed number of steps of your own, in a loop, or "
+            "inside of `jax.jit()` with `jax.lax.scan()`."
         )
     if library not in (None, "unsolved"):
         return _solve_ivp_with_derivatives(
