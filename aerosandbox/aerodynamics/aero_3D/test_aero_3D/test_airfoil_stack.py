@@ -676,13 +676,6 @@ def test_section_model_in_each_library(analysis, in_library):
         return run_with(analysis, airplane, n_crit=n_crit, section_model=more_drag)["CD"]
 
     assert in_library(get_CD_of_transition, 7.0) == pytest.approx(get_CD_of_transition(7.0), rel=1e-8)
-    if analysis is asb.NonlinearLiftingLine:  # `np.gradient_of()` goes through its solver, with numbers
-        assert np.gradient_of(get_CD, x0) == pytest.approx(slope, rel=1e-4)
-        torch = pytest.importorskip("torch")
-        alpha = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
-        (derivative,) = torch.autograd.grad(get_CD(alpha), alpha)
-        assert float(derivative) == pytest.approx(slope, rel=1e-4)
-        return
     assert in_library(lambda x: np.gradient_of(get_CD, x), x0) == pytest.approx(slope, rel=1e-4)
 
 

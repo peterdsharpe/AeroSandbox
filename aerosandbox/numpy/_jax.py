@@ -205,20 +205,28 @@ def call(path: str, *args, **kwargs):
     return function(*args, **kwargs)
 
 
-def n_derivatives(x) -> int:
-    """
-    Return how many derivatives JAX takes of arrays in `x` as it traces them now: the depth of its tracers of forward and
-    reverse mode (`jax.jvp()`, `jax.grad()`, and those built on them), without those of `jax.jit()` and `jax.vmap()`.
-    """
-    depth = 0
-    for leaf in jax.tree_util.tree_leaves(x):
-        n = 0
-        while isinstance(leaf, jax.core.Tracer):
-            if hasattr(leaf, "primal"):  # Of `jax.jvp()`, and of `jax.linearize()` that `jax.grad()` takes
-                n, leaf = n + 1, leaf.primal
-            elif hasattr(leaf, "val"):  # Of `jax.vmap()`
-                leaf = leaf.val
-            else:
-                break
-        depth = max(depth, n)
-    return depth
+def root(get_residual, value, matrix, solve) -> jax.Array:
+    """See `_dispatch.root()`: `jax.lax.custom_root()`, whose derivatives are exact at each order, also under `jax.jit()`."""
+    value = jax.lax.stop_gradient(value)
+    matrix = None if matrix is None else jax.lax.stop_gradient(matrix)
+
+    def solve_linear(linearized, b):
+        return jax.lax.custom_linear_solve(
+            linearized, b, lambda _, b: solve(b, matrix, False), lambda _, b: solve(b, matrix, True)
+        )
+
+    return jax.lax.custom_root(get_residual, value, lambda f, guess: value, solve_linear)
+
+
+def solver_of_sparse(rows, columns, entries):
+    """`solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers (which may be traced)."""
+
+    def solve(b, matrix, transposed):
+        def solve_numbers(entries, b):
+            if not np.any(b):  # So that an error comes only if somebody needs derivatives
+                return np.asarray(b)
+            return factorize(rows, columns, entries).solve(np.asarray(b, float), "T" if transposed else "N").astype(b.dtype)
+
+        return jax.pure_callback(solve_numbers, b, entries, b, vmap_method="sequential")
+
+    return solve

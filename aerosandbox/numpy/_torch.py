@@ -4,12 +4,14 @@ import contextlib
 import functools
 import inspect
 import operator
+import threading
 import weakref
 from typing import Any, Callable, NoReturn
 
 import numpy as np
 import torch
 import torch._functorch.pyfunctorch
+import torch.overrides
 from torch.utils import _pytree  # PyTorch has no public module for this yet
 
 from aerosandbox.numpy._dispatch import (
@@ -558,6 +560,12 @@ def change_precision(x, dtype=None):
 
 
 def adopt(x) -> Array:
+    if _modes.active:  # A new alias of a tensor, which `_Inputs` and `_Replace` must know (PyTorch sends them no `as_subclass()`)
+        return _modes.active[-1].adopt(x)
+    return _adopt(x)
+
+
+def _adopt(x) -> Array:
     if isinstance(x, Array):
         return x
     # `maybe_current_level()`, `maybe_get_level()` and `temporarily_pop_interpreter_stack()` are private functions of PyTorch.
@@ -568,7 +576,7 @@ def adopt(x) -> Array:
     # A tensor from outside of a transform, such as one that `torch.func.grad()` gives back in an object, as it ends. The
     # transform would make the new tensor one of its own, which is no longer valid once it ends, so this leaves it out.
     with torch._functorch.pyfunctorch.temporarily_pop_interpreter_stack():
-        return adopt(x)
+        return _adopt(x)
 
 
 def stop_derivatives(x):
@@ -652,58 +660,197 @@ class _Solve(torch.autograd.Function):
         return _Solve.apply(b.movedim(in_dims[0], -1), *settings), b.ndim - 1
 
 
-class _Exact(torch.autograd.Function):
+class _Modes(threading.local):
+    def __init__(self):
+        self.active: list = []  # `_Inputs` and `_Replace` that run now, the newest last
+
+
+_modes = _Modes()
+
+
+class _Mode(torch.overrides.TorchFunctionMode):
+    def __enter__(self):
+        _modes.active.append(self)
+        return super().__enter__()
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        _modes.active.remove(self)
+        return super().__exit__(exc_type, exc_val, exc_tb)
+
+
+class _Inputs(_Mode):
     """
-    The identity, for the changes of Newton steps with a fixed Jacobian, whose derivatives are exact up to an order (see
-    `np.differentiate_root()`): a derivative of a higher order raises an error, instead of giving a wrong number. Each
-    derivative passes through it, as through all that the solution depends on, and its result passes through it again,
-    with the passes that took it: a pass of backward mode (`backward()`, `torch.autograd.grad()`, as `torch.func.grad()`
-    runs it), or a level of forward mode (`jvp()`). The number of these is the order.
+    Collects the tensors that a function of PyTorch takes from elsewhere, as from a closure, and that have derivatives: in
+    the order in which it first uses them, without those that it makes (or is given in `made`). An alias that `adopt()`
+    makes stands for its tensor.
+    """
+
+    def __init__(self, made: list):
+        super().__init__()
+        self.found: list[torch.Tensor] = []
+        self.made = {id(x) for x in made}
+        self.kept = list(made)  # So that no id of them is taken again while this lives
+        self.sources: dict[int, torch.Tensor] = {}  # Of the aliases that `adopt()` made
+        # Tensors of transforms that begin inside, such as `torch.vmap()`, are made there
+        level = torch._C._functorch.maybe_current_level()
+        self.level = -1 if level is None else level
+
+    def adopt(self, x):
+        alias = _adopt(x)
+        if alias is not x:
+            self.sources[id(alias)] = x
+            self.kept.append(alias)
+        return alias
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        for x in _pytree.tree_leaves((args, kwargs)):
+            while isinstance(x, torch.Tensor) and id(x) in self.sources:
+                x = self.sources[id(x)]
+            if (
+                isinstance(x, torch.Tensor)
+                and id(x) not in self.made
+                and x.is_floating_point()
+                and torch._C._functorch.maybe_get_level(x) <= self.level
+                and needs_derivatives(x)
+            ):
+                self.found.append(x)
+                self.made.add(id(x))
+        result = func(*args, **kwargs)
+        made = [x for x in _pytree.tree_leaves(result) if isinstance(x, torch.Tensor)]
+        self.made.update(map(id, made))
+        self.kept += made
+        return result
+
+
+class _Replace(_Mode):
+    """Runs a function with other tensors in place of those that `_Inputs` found, also in the aliases of `adopt()`."""
+
+    def __init__(self, old: list[torch.Tensor], new: tuple):
+        super().__init__()
+        self.new = {id(a): _adopt(b) if isinstance(a, Array) else b for a, b in zip(old, new)}
+        self.old = old  # So that their ids stay theirs
+
+    def adopt(self, x):
+        return _adopt(self.new.get(id(x), x))
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        args, kwargs = _pytree.tree_map(
+            lambda x: self.new.get(id(x), x) if isinstance(x, torch.Tensor) else x, (args, kwargs or {})
+        )
+        result = func(*args, **kwargs)
+        if any(isinstance(x, Array) for x in _pytree.tree_leaves((args, kwargs))):  # As at first, see `Array`
+            result = _pytree.tree_map(lambda r: adopt(r) if type(r) is torch.Tensor else r, result)
+        return result
+
+
+class _Root(torch.autograd.Function):
+    """
+    `value`, a root of `f(root, *inputs)`, with the derivatives that follow from it by the implicit function theorem.
+    `solve(b, matrix, transposed)` solves with the Jacobian of `f` by the root there, whose numbers `matrix` holds. The
+    derivatives of both modes call this again for the root, and for the linear equations that give its derivatives (which
+    are roots too), so that they have derivatives in turn: each order is exact.
     """
 
     generate_vmap_rule = True
 
     @staticmethod
-    def forward(x, passes, exact):
-        return x.clone()
+    def forward(value, matrix, f, solve, *inputs):
+        return value.clone()
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        ctx.passes, ctx.exact = inputs[1:]
+        ctx.f, ctx.solve = inputs[2:4]
+        ctx.save_for_backward(inputs[0], inputs[1], *inputs[4:])
+        ctx.save_for_forward(inputs[0], inputs[1], *inputs[4:])
 
     @staticmethod
     def backward(ctx, gradient):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
-        return _Exact.higher(ctx, gradient, ("backward", torch._C._current_graph_task_id())), None, None
+        value, matrix, *inputs = ctx.saved_tensors
+        f, solve = ctx.f, ctx.solve
+        if torch.is_grad_enabled():  # Derivatives of these derivatives may follow
+            x = _Root.apply(value, matrix, f, solve, *inputs)
+            multipliers = solve(gradient, matrix, True)
+            multipliers = _Root.apply(multipliers, matrix, _transposed(f), _swap(solve), gradient, x, *inputs)
+        else:
+            x, multipliers = value, solve(gradient, matrix, True)
+        vjp = torch.func.vjp(lambda *p: f(x, *p), *inputs)[1]
+        return None, None, None, None, *[-g for g in vjp(multipliers)]
 
     @staticmethod
-    def jvp(ctx, tangent, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
-        level = torch._C._functorch.maybe_current_level()
-        if level is None:
-            level = torch.autograd.forward_ad._current_level
-        return _Exact.higher(ctx, tangent, ("forward", level))
-
-    @staticmethod
-    def higher(ctx, x, this_pass: tuple):
-        passes = ctx.passes | {this_pass}
-        if this_pass[0] == "backward" and this_pass[1] >= 0:  # All that this pass went through, as the newest show first
-            passes = _passes[this_pass[1]] = _passes.get(this_pass[1], frozenset()) | passes
-            while len(_passes) > 100:  # Of passes that ended
-                del _passes[next(iter(_passes))]
-        passes = frozenset(passes)
-        if len(passes) > ctx.exact:
-            raise NotImplementedError(
-                f"This needs derivatives of order {len(passes)} of the solution of equations, such as of an analysis that "
-                f"solves them or of an optimum, but only those up to order {ctx.exact} are exact. Take fewer "
-                "derivatives of it, or compute the highest ones by differences of the lower ones."
-            )
-        return _Exact.apply(x, passes, ctx.exact)
+    def jvp(ctx, *tangents):
+        value, matrix, *inputs = ctx.saved_tensors
+        f, solve = ctx.f, ctx.solve
+        tangents = [torch.zeros_like(x) if t is None else t for x, t in zip(inputs, tangents[4:])]
+        x = _Root.apply(value, matrix, f, solve, *inputs)
+        change = _jvp(lambda *p: f(x, *p), inputs, tangents)
+        return _Root.apply(solve(-change, matrix, False), matrix, _linearized(f), solve, change, x, *inputs)
 
 
-_passes: dict[int, frozenset] = {}  # For each pass of backward mode, by its id, the passes of the steps that it went through
+def _jvp(f, primals, tangents):
+    """The derivatives of `f` in the direction of the tangents, by reverse mode twice: `torch.func.jvp()` can't run in
+    PyTorch's forward mode (`forward_ad`)."""
+    y = f(*primals)
+    transpose = torch.func.vjp(lambda v: torch.func.vjp(f, *primals)[1](v), torch.zeros_like(y))[1]
+    return transpose(tuple(tangents))[0]
 
 
-def exact_to(x: torch.Tensor, order: int) -> Array:
-    return adopt(_Exact.apply(x, frozenset(), order))
+def _transposed(f):
+    """The residual of J(x, p)^T m = g, for the derivatives of reverse mode, a function of (m, g, x, *p)."""
+
+    def residual(multipliers, gradient, x, *p):
+        return torch.func.vjp(lambda x: f(x, *p), x)[1](multipliers)[0] - gradient
+
+    return residual
+
+
+def _linearized(f):
+    """The residual of J(x, p) d + change = 0, for the derivatives of forward mode, a function of (d, change, x, *p)."""
+    return lambda d, change, x, *p: _jvp(lambda x: f(x, *p), (x,), (d,)) + change
+
+
+def _swap(solve):
+    return lambda b, matrix, transposed: solve(b, matrix, not transposed)
+
+
+def _forward_levels() -> int:
+    """
+    The number of levels of derivatives that run now, as `torch.func.jacrev()`, if one is of forward mode, or 0. PyTorch
+    gives the derivatives of the forward rule (`jvp()`) of a function of its own no derivatives of higher orders in
+    forward mode (PyTorch 2.16: `jacfwd(jacfwd(f))` of such an `f`, even of `sin`, gives 0).
+    """
+    levels = torch._functorch.pyfunctorch.retrieve_all_functorch_interpreters()
+    kinds = [level.key() for level in levels]
+    forward = kinds.count(torch._C._functorch.TransformType.Jvp) + (torch.autograd.forward_ad._current_level >= 0)
+    if not forward:
+        return 0
+    return forward + kinds.count(torch._C._functorch.TransformType.Grad)
+
+
+def root(get_residual, value, matrix, solve) -> Array:
+    """See `_dispatch.root()`."""
+    value = adopt(value.detach())
+    with _Inputs([value]) as inputs:
+        get_residual(value)
+    found = inputs.found
+
+    def f(x, *p):
+        with _Replace(found, p):
+            return get_residual(adopt(x)).as_subclass(torch.Tensor)
+
+    matrix = torch.zeros(0) if matrix is None else matrix.detach()
+    x = adopt(_Root.apply(value, matrix, f, solve, *found))
+    # Newton steps with a fixed Jacobian, of which each makes one more order exact, for PyTorch's forward mode (see above)
+    for _ in range(_forward_levels()):
+        residual = get_residual(x)
+        x = x - solve(residual - residual.detach(), matrix, False)
+    return x
+
+
+def solver_of_sparse(rows, columns, entries):
+    """`solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers, factorized once."""
+    get_factors = functools.cache(lambda: factorize(rows, columns, entries if isinstance(entries, np.ndarray) else get_value(entries)))
+    return lambda b, matrix, transposed: adopt(_Solve.apply(b, get_factors, "T" if transposed else "N"))
 
 
 def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
@@ -721,8 +868,8 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
     is_captured = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
     if is_captured or any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
         raise NotImplementedError(
-            "A solver needs the values of its inputs, which `torch.vmap()` and the capture of a CUDA graph do not have. "
-            "Use a loop, or `torch.stack([f(x) for x in xs])`."
+            "A solver needs the values of its inputs, which `torch.vmap()` and the capture of a CUDA graph do not have. Use a "
+            "loop, or `torch.stack([f(x) for x in xs])`."
         )
     results = f(*[np.asarray(get_value(x), float) if isinstance(x, torch.Tensor) else x for x in inputs])
     return tuple(convert_like(np.asarray(r, float), inputs) for r in results)

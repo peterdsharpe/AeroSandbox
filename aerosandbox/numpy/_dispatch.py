@@ -582,42 +582,20 @@ def needs_derivatives(x) -> bool:
     return _module(library_of(x)).needs_derivatives(x)
 
 
-_running = [0]  # How many `gradient_of()` and `jacobian_of()` of PyTorch, JAX and numbers with derivatives run now
-
-
-@contextlib.contextmanager
-def _differentiating() -> Generator[None, None, None]:
-    _running[0] += 1
-    try:
-        yield
-    finally:
-        _running[0] -= 1
-
-
-def n_newton_steps(library: str | None, like=None) -> int:
+def root(get_residual, value, matrix, solve):
     """
-    Return how many Newton steps with a fixed Jacobian give a root of equations, found with numbers, the derivatives that are
-    needed, one for each order (see `np.differentiate_root()`): two, and one more for each `gradient_of()` and
-    `jacobian_of()` that runs, as for stability derivatives. JAX traces all its derivatives before they run, so for its
-    arrays `like`, one for each of them, if there are more.
+    Return `value`, a root of `get_residual()` that a solver found with numbers, as an array of the library of the arrays
+    that the residual depends on (PyTorch or JAX), with the derivatives by them that follow from the implicit function
+    theorem, exact at each order. `solve(b, matrix, transposed)` solves linear equations with the Jacobian of the residual
+    by the root there, or its transpose, whose numbers `matrix` holds (or `None`). The residual may run again when
+    derivatives are taken, so it must change nothing.
     """
-    if library == "unsolved":
-        return _module(library).n_newton_steps()
-    steps = 2 + _running[0]
-    if library == "jax":
-        steps = max(steps, _module(library).n_derivatives(like))
-    return steps
+    return _module(library_of(value)).root(get_residual, value, matrix, solve)
 
 
-def exact_to(x, order: int):
-    """
-    Return `x`, the change of a Newton step (see `n_newton_steps()`), through which derivatives of higher orders than `order`
-    raise an error, where a library can not tell their number before: in PyTorch. (JAX, and an `Opti` for its unknowns,
-    take as many steps as there are orders.)
-    """
-    library = library_of(x)
-    module = _module(library) if library else None
-    return module.exact_to(x, order) if hasattr(module, "exact_to") else x
+def solver_of_sparse(rows, columns, entries, like):
+    """`solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers, for arrays like `like`."""
+    return _module(library_of(like)).solver_of_sparse(rows, columns, entries)
 
 
 def gradient_of(f, x, *, like=None):
@@ -628,13 +606,22 @@ def gradient_of(f, x, *, like=None):
     array, pass that as `like`, for its library and precision.
 
     If `f` works on each element of a vector, `np.gradient_of(lambda x: np.sum(f(x)), x)` gives the slope at each one.
+
+    Through an analysis that solves equations, such as `asb.NonlinearLiftingLine`, `asb.Trim`, or a function that solves
+    an `Opti` of its own, this is the total derivative: the solution moves along, by the implicit function theorem. The
+    analysis then solves its own problem, also with `opti=`, instead of adding its equations to yours: at each point
+    where the derivative is evaluated, as at each iteration of your solve, where it starts from its solution before
+    (and from its own initial guess at the first of each of your solves). So each evaluation costs about one solve of
+    that analysis: for values alone, let its equations join your problem with `opti=`. The derivatives are exact up to
+    the second order, as a solver needs, and one order more for each `np.gradient_of()` that runs (for tensors of
+    PyTorch and arrays of JAX, each order). A derivative checker (`derivative_test`) that steps by 1e-8 sees the
+    tolerance of the solve inside, not wrong derivatives.
     """
     like = x if like is None else like
     library = library_of(like)
     if library in (None, "unsolved"):
         return _module("unsolved").gradient(f, x)
-    with _differentiating():
-        return _module(library).gradient(f, convert_like(x, like))
+    return _module(library).gradient(f, convert_like(x, like))
 
 
 def jacobian_of(f, x, like=None, has_aux: bool = False):
@@ -648,12 +635,11 @@ def jacobian_of(f, x, like=None, has_aux: bool = False):
     """
     like = x if like is None else like
     library = library_of(like)
+    if library in (None, "dual"):
+        return _module("dual").jacobian(f, x, has_aux)
     if library == "unsolved":
         return _module(library).jacobian(f, x, has_aux)
-    with _differentiating():
-        if library in (None, "dual"):
-            return _module("dual").jacobian(f, x, has_aux)
-        return _module(library).jacobian(f, convert_like(x, like), has_aux)
+    return _module(library).jacobian(f, convert_like(x, like), has_aux)
 
 
 def split_aux(f, flatten, unflatten) -> tuple:

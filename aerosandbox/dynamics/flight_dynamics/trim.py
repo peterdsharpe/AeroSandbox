@@ -456,17 +456,22 @@ class Trim(ImplicitAnalysis):
                     jacobian = _onp.stack(differences, axis=2) / (2 * step)
                 return x, jacobian
 
-            m = len(unknowns)
-            if library == "unsolved":
-                x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
-            elif _is_captured(inputs):  # In a CUDA graph: from the trim at the reference, in a fixed number of steps
+            if _is_captured(inputs):  # In a CUDA graph: from the trim at the reference, in a fixed number of steps
                 start, jacobian = _solve_at_reference(inputs, solve, "Trim")
                 x = _find_root_near(get_errors, start, _onp.linalg.inv(jacobian), scale=180 / _onp.pi)  # [deg]
                 # One change of each unknown for all points, which do not depend on one another
                 jacobian = jacobian_of(lambda change: get_errors(x + change), _onp.zeros(len(unknowns)), like=x)
+            elif library == "unsolved":
+                m = len(unknowns)
+                x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
             else:
                 x, jacobian = solve(_get_numbers(inputs))
-            get_errors(np.differentiate_root(get_errors, x, jacobian=jacobian))
+
+            # On a copy, since derivatives may run it again later (see `np.differentiate_root()`). Then the state of the root
+            def get_errors_of_copy(x):
+                return copy.copy(self)._get_errors_at(airplane, op_point, x)
+
+            get_errors(np.differentiate_root(get_errors_of_copy, x, jacobian=jacobian))
             return
 
         errors = get_errors(x)

@@ -466,31 +466,94 @@ def test_gradient_of_through_a_solver(name):
     assert sol(in_problem) == pytest.approx(slope, rel=1e-6)
 
 
+def optimum_of(p):
+    """x = p^(1/3) minimizes x^4/4 - p x."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    opti.minimize(x**4 / 4 - p * x)
+    return opti.solve(verbose=False)(x)
+
+
 def test_third_derivatives_of_an_optimum(jax_with_double_precision):
     """
-    x = p^(1/3) minimizes x^4/4 - p x. Its third derivative was -0.0117 with PyTorch, without an error: two Newton steps
-    give two orders. JAX takes as many steps as it takes derivatives; PyTorch raises an error for the third.
+    Each order is exact, in each mode: the third was -0.0117 with PyTorch and with JAX under `jax.jit()`, without an error
+    (two Newton steps give two orders), and PyTorch raised an error for a plain second derivative of two first ones.
     """
     torch = pytest.importorskip("torch")
     jax = jax_with_double_precision
+    second, third = -2 / 9 * 2 ** (-5 / 3), 10 / 27 * 2 ** (-8 / 3)
 
-    def optimum(p):
-        opti = asb.Opti()
-        x = opti.variable(init_guess=1.0)
-        opti.minimize(x**4 / 4 - p * x)
-        return opti.solve(verbose=False)(x)
-
-    third = 10 / 27 * 2 ** (-8 / 3)
-    assert jax.grad(jax.grad(jax.grad(optimum)))(2.0) == pytest.approx(third, rel=1e-7)
-    assert np.gradient_of(lambda a: np.gradient_of(lambda b: np.gradient_of(optimum, b), a), 2.0) == pytest.approx(
+    grad = jax.grad
+    assert grad(grad(grad(optimum_of)))(2.0) == pytest.approx(third, rel=1e-7)
+    assert jax.jit(grad(grad(grad(optimum_of))))(2.0) == pytest.approx(third, rel=1e-7)
+    assert grad(grad(grad(jax.checkpoint(optimum_of))))(2.0) == pytest.approx(third, rel=1e-7)
+    assert jax.jacfwd(jax.jacfwd(jax.jacfwd(optimum_of)))(2.0) == pytest.approx(third, rel=1e-7)
+    assert np.gradient_of(lambda a: np.gradient_of(lambda b: np.gradient_of(optimum_of, b), a), 2.0) == pytest.approx(
         third, rel=1e-7
     )
+
     p = torch.tensor(2.0, dtype=torch.float64, requires_grad=True)
-    (first,) = torch.autograd.grad(optimum(p), p, create_graph=True)
-    (second,) = torch.autograd.grad(first, p, create_graph=True)
-    assert second.item() == pytest.approx(-2 / 9 * 2 ** (-5 / 3), rel=1e-7)
-    with pytest.raises(NotImplementedError, match="order 3"):
-        torch.autograd.grad(second, p)
+    (first,) = torch.autograd.grad(optimum_of(p), p, create_graph=True)
+    (second_by_autograd,) = torch.autograd.grad(first, p, create_graph=True, retain_graph=True)
+    assert second_by_autograd.item() == pytest.approx(second, rel=1e-7)
+    assert torch.autograd.grad(second_by_autograd, p, retain_graph=True)[0].item() == pytest.approx(third, rel=1e-7)
+    # Two first derivatives that meet in a second one
+    (first_at_twice,) = torch.autograd.grad(optimum_of(2 * p), p, create_graph=True)
+    assert torch.autograd.grad(first + first_at_twice, p)[0].item() == pytest.approx(
+        second + 4 * (-2 / 9 * 4 ** (-5 / 3)), rel=1e-7
+    )
+    func = torch.func
+    p = torch.tensor(2.0, dtype=torch.float64)
+    for name, d3 in {
+        "grad": func.grad(func.grad(func.grad(optimum_of))),
+        "jacfwd": func.jacfwd(func.jacfwd(func.jacfwd(optimum_of))),
+        "jacfwd of jacrev": func.jacfwd(func.jacrev(func.jacrev(optimum_of))),
+        "jacrev of jacfwd": func.jacrev(func.jacfwd(func.jacfwd(optimum_of))),
+    }.items():
+        assert d3(p).item() == pytest.approx(third, rel=1e-7), name
+
+
+def test_the_same_outer_problem_twice():
+    """
+    Each outer solve starts the solves inside from their own initial guess: y^3 + y^2 / 2 - y = p has two roots near
+    p = 0, and the second solve at p = 0, after one at p = -2, gave the other one.
+    """
+
+    def root(p):
+        opti = asb.Opti()
+        y = opti.variable(init_guess=0.8)
+        opti.subject_to(y**3 + 0.5 * y**2 - y == p)
+        return opti.solve(verbose=False)(y)
+
+    opti = asb.Opti()
+    p = opti.parameter(0.0)
+    x = opti.variable(init_guess=0.0)
+    opti.subject_to(x == np.gradient_of(root, p))
+    slopes = []
+    for value in (0.0, -2.0, 0.0):
+        opti.set_value(p, value)
+        slopes.append(opti.solve(verbose=False)(x))
+    assert slopes[2] == pytest.approx(slopes[0], rel=1e-9)
+
+
+@pytest.mark.xfail(strict=True, reason="A problem inside a nested np.gradient_of() stays in memory (open, see the lane's report)")
+def test_the_solves_inside_are_freed():
+    """The problems inside live as long as the steps of the outer graph: all 300 of 300 stayed in memory."""
+    import gc
+    import weakref
+
+    problems = []
+
+    def root(p):
+        opti = asb.Opti()
+        problems.append(weakref.ref(opti))
+        y = opti.variable(init_guess=1.0)
+        opti.subject_to(y**3 == p)
+        return opti.solve(verbose=False)(y)
+
+    assert np.gradient_of(lambda p: np.gradient_of(root, p), 2.0) == pytest.approx(-2 / 9 * 2 ** (-5 / 3), rel=1e-7)
+    gc.collect()
+    assert problems and all(problem() is None for problem in problems)
 
 
 def test_a_solve_inside_that_fails():
