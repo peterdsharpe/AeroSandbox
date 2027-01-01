@@ -978,11 +978,18 @@ def _trailing_velocity(
     points: Array, vertices: Array, normals: Array, core: Scalar = 1e-8
 ) -> Array:
     """Velocity at the points (rows), along their normals, of semi-infinite vortices from the vertices (columns) to +x, of
-    unit circulation along +x; the trailing legs of `calculate_induced_velocity_horseshoe`."""
+    unit circulation along +x; the trailing legs of `calculate_induced_velocity_horseshoe`.
+
+    Its factor 1 / (|r| (|r| - x)) is (|r| + x) / (|r| d^2), with d the distance from the vortex's line, and the core
+    widens d^2 to d^2 + core^2. (It was x / (x^2 + core^2) of x = |r| - x_r, which is about d^2 / (2 x_r) behind the
+    vortex's start: that cancelled, and its core was in effect about 1e-4 sqrt(x_r / 1 m) m wide, whatever the size of
+    the wings, so that a tail of semispan 1e-6 m gave CL 1e38 and the coefficients depended on the size.)"""
     r = _differences(points, vertices)
-    norm = (r[0] ** 2 + r[1] ** 2 + r[2] ** 2) ** 0.5
-    x = norm - r[0]
-    term = (norm / (norm**2 + core**2)) * (x / (x**2 + core**2)) / (4 * np.pi)
+    d2 = r[1] ** 2 + r[2] ** 2
+    norm = (r[0] ** 2 + d2) ** 0.5
+    # (|r| + x cancels ahead of the start, where the field is of the order of d / x^2: an error of rounding of that of a 2D
+    # vortex, eps / d, as close as it is)
+    term = (norm + r[0]) / (np.where(norm > 0, norm, 1.0) * (d2 + core**2)) / (4 * np.pi)  # (0 at the start itself)
     return (r[1] * tall(normals[:, 2]) - r[2] * tall(normals[:, 1])) * term  # (x_hat cross r) . normal
 
 

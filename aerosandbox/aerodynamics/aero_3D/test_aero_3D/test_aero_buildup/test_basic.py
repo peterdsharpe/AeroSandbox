@@ -4959,6 +4959,60 @@ def uniform(velocity):
     return lambda points: np.ones_like(points) * velocity
 
 
+@pytest.mark.parametrize("scale", [1e-3, 1e3])
+def test_coefficients_of_a_wing_do_not_depend_on_its_size(scale):
+    """
+    A flat tapered wing, scaled by 1e-3 and 1e3, with sections of slope 2 pi and no drag (which the Reynolds number does
+    not change): the same coefficients. The trailing vortices of the wake (`trefftz_wake._trailing_velocity`) had a core
+    of 1e-8 m on |r| - x, which is about d^2 / (2 x) behind their start: in effect 1e-4 m wide 1 m behind it, whatever the
+    size. This wing was 6.8e-6 off at 1e-3, and is 9e-9 off now, by the core of 1e-8 m itself. (Wings with dihedral, or
+    in sideslip, still depend on their size by more: a known fault.)
+    """
+    airfoil = asb.Airfoil("naca0010")
+
+    def thin(airfoil, *, alpha_deg, Re, mach, **inputs):
+        return {"CL": 2 * np.pi * np.radians(alpha_deg), "CD": 0 * alpha_deg, "CM": 0 * alpha_deg}
+
+    def coefficients(k):
+        def wing(rows, symmetric=True):
+            return asb.Wing(symmetric=symmetric, xsecs=[asb.WingXSec(xyz_le=[k * x, k * y, k * z], chord=k * c, airfoil=airfoil) for x, y, z, c in rows])
+
+        airplane = asb.Airplane(
+            wings=[wing([(0, 0, 0, 1), (0.1, 4, 0, 0.6)])],
+            xyz_ref=[0.25 * k, 0, 0], s_ref=8 * k**2, c_ref=k, b_ref=8 * k,
+        )
+        aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=30, alpha_deg=4), section_model=thin).run()
+        return [aero[key] for key in ("CL", "CD", "Cm")]
+
+    assert coefficients(scale) == pytest.approx(coefficients(1.0), rel=5e-8)
+
+
+def test_a_tail_of_almost_no_span_has_a_limit():
+    """
+    A wing, and a tail with a fin on it whose semispan goes to zero: the results have a limit, down to 1e-6 of its chord.
+    (The wake's trailing vortices cancelled in rounding: CL 1e38 at 1e-6, NaN at 1e-7; `trefftz_wake._trailing_velocity`.)
+    Below, its vortices lie within their core of 1e-8 m. At exactly 0, the tail has no span, a clear error. (The limit is
+    not the airplane without the tail: the fin keeps its junction, and its CY is 2.5% off; a known fault.)
+    """
+    airfoil = asb.Airfoil("naca0010")
+    op = asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=3)
+
+    def wing(rows, symmetric=True):
+        return asb.Wing(symmetric=symmetric, xsecs=[asb.WingXSec(xyz_le=[x, y, z], chord=c, airfoil=airfoil) for x, y, z, c in rows])
+
+    def aero(*tail):
+        airplane = asb.Airplane(wings=[wing([(0, 0, 0, 1), (0.1, 4, 0.2, 0.6)]), *tail, wing([(3.9, 0, 0, 0.6), (4.2, 0, 0.8, 0.4)], symmetric=False)])
+        return asb.AeroBuildup(airplane, op).run()
+
+    limit = aero(wing([(4, 0, 0, 0.5), (4, 1e-6, 0, 0.5)]))
+    for semispan in (1e-4, 1e-5):
+        with_tail = aero(wing([(4, 0, 0, 0.5), (4, semispan, 0, 0.5)]))
+        for key in ("CL", "CD", "CY", "Cm"):
+            assert with_tail[key] == pytest.approx(limit[key], rel=1e-3), (semispan, key)
+    with pytest.raises(ValueError, match="has no span"):
+        aero(wing([(4, 0, 0, 0.5), (4, 0, 0, 0.5)]))
+
+
 def test_short_fin_on_a_tail_with_dihedral():
     """
     A central fin of height h on a tail with 5 degrees of dihedral, in sideslip: its side force goes to zero with h. Its
