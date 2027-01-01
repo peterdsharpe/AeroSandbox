@@ -2563,8 +2563,9 @@ class Opti:
         from aerosandbox.common import _user_stacklevel
 
         warnings.warn(
-            "`opti.debug` will go: `opti.value(x)` is `opti.debug.value(x)`, and `opti.stats()`, `opti.explain()`, "
-            "`opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` are those of `opti.debug`."
+            "`opti.debug` is deprecated, and works until version 6: `opti.value(x)` is `opti.debug.value(x)`, and "
+            "`opti.stats()`, `opti.explain()`, `opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` "
+            "are those of `opti.debug`."
             + guide_once(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
