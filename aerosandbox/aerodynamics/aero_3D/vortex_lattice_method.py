@@ -35,6 +35,7 @@ from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _SpanwiseLoads,
 )
 from aerosandbox.aerodynamics.aero_3D._results import get_loads
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _check_sections
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -375,6 +376,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             quantity is an array, with one value for each operating point. This is much faster than a
             loop, since operating points with the same Mach number share one influence matrix.
         """
+        _check_sections(self.airplane.wings)
         self._make_lattice()
         [solution] = self._solve([self.op_point])
         return self._save_solution(solution)

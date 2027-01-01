@@ -21,7 +21,8 @@ import _common  # The look of the figures
 3. **Is the result better than the best in the world?** Then suspect the model first.
 4. **Are very different designs equally good?** Then the model leaves out something that matters in reality. `opti.solve_multistart()` finds this out.
 5. **Why wouldn't this work in real life?** Your answer ("it would snap", "it can't take off") names the missing constraint or effect.
-. **Did the solve warn of choices made at the initial guess?** Build the problem again at the solution and solve it, see [below](#sec-held-choices).
+6. **Did the solve warn of choices made at the initial guess?** Build the problem again at the solution and solve it, see [below](#sec-held-choices).
+7. **Did it warn that a result is wrong?** Some models know when theirs are: the analyses, where the sides of an airfoil cross or a wing narrows to a neck; `AeroBuildup`, where its wake is impossible. Each warns after the solve, and `sol.validity_report()` lists it, see [below](#sec-validity-report).
 
 The tutorial [The wing that was too good to be true](../tutorials/wing-optimization.html) repairs an absurd wing in this way, step by step. Here, we compare two models like its first and its last.
 
@@ -202,6 +203,8 @@ def skin_friction(Re):
     asb.declare_domain("skin_friction", {"Re": (Re, 1e3, 5e5)}, source="Blasius, laminar flat plates")
     return 1.328 / Re**0.5
 ```
+
+Some models also know when their results are wrong, whatever their inputs' ranges, and warn after a solve that ends there; the report lists these first, under "Results that their models know to be wrong here". The analyses of an airplane and `get_aero_from_neuralfoil()` check the airfoils that they read: where their sides cross by more than 0.1% of the chord, they give numbers for a shape that no real airfoil has. They also check where a wing narrows, with wing on both sides, to a chord no larger than the thickness of the wing beside it: a neck, as the root of a V-tail that an optimizer shrank to nothing. A pointed tip is no neck. `AeroBuildup` also says where its wake is impossible.
 
 The report lists only the models whose results the constraints or the objective use: a model whose result the problem never uses reports nothing. The report changes nothing: the solver sees none of it. To keep a fitted model near its data, constrain `FittedModel.distance_to_data(x)`, the squared Mahalanobis distance from the data that it was fitted to. It is 1 at one standard deviation from the mean, and 9 at three: `opti.subject_to(fit.distance_to_data(x) <= 9)`.
 

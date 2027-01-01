@@ -19,6 +19,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _check_sections,
     _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
@@ -322,6 +323,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             For a batch of operating points, each result has the shape of the batch. The analysis
             runs once for each of them.
         """
+        _check_sections(self.airplane.wings)
         # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
         # The arrays of `added_velocity` are within the function: they show in its values, after the mesh.

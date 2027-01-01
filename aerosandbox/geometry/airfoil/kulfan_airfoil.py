@@ -603,7 +603,8 @@ class KulfanAirfoil(Airfoil):
 
     Nothing in the parameters keeps the two sides from crossing, where the lower side is above the upper one, which
     no real airfoil does. NeuralFoil then gives an `analysis_confidence` near 0, and in an optimization its slope
-    there may be too small to lead out of it.  So when the weights are variables, keep the sides apart wherever the
+    there may be too small to lead out of it. The analyses warn where they cross by more than 0.1% of the chord, also at a
+    solution. So when the weights are variables, keep the sides apart wherever the
     optimizer may go:
 
     >>> import aerosandbox as asb
@@ -1083,6 +1084,7 @@ class KulfanAirfoil(Airfoil):
             raise NotImplementedError(
                 "NeuralFoil is only trained to handle airfoils with N1 = 0.5 and N2 = 1.0."
             )
+        self._check_sides()
 
         ### Set up inputs
         given = (alpha_deg, Re, mach)  # As you gave them, for `OptiSol.validity_report()`

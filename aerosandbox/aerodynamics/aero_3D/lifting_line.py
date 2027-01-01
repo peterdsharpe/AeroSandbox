@@ -16,6 +16,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _check_sections,
     _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
@@ -377,6 +378,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             For a batch of operating points, each result has the shape of the batch.
         """
 
+        _check_sections(self.airplane.wings)
         aerobuildup = AeroBuildup(
             airplane=self.airplane,
             op_point=self.op_point,
