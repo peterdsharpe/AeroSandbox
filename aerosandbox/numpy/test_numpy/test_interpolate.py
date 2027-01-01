@@ -140,6 +140,24 @@ def test_interpn(grid, method, to_array):
     assert np.isnan(result).tolist() == [False, True]
 
 
+@pytest.mark.parametrize("method", ["linear", "bspline"])
+def test_interpn_in_one_dimension_is_that_of_scipy(method):
+    """With one axis, AeroSandbox evaluates the spline itself, without SciPy (slow to load), by SciPy's operations in its
+    order: the same numbers, at the knots, between them and outside, also with several values at each point."""
+    import scipy.interpolate
+
+    x = np.sort(np.random.default_rng(0).uniform(-3, 7, 9))
+    values = np.random.default_rng(1).normal(size=(9, 2))
+    xi = np.concatenate([x, np.nextafter(x, np.inf), np.linspace(-5, 9, 101), [np.nan]])
+    degree = {"linear": 1, "bspline": 3}[method]
+    for y in (values[:, 0], values):
+        spline = scipy.interpolate.make_interp_spline(x, y, k=degree)
+        at = np.clip(xi, x[0], x[-1]) if method == "bspline" else xi  # Splines hold their value outside
+        expected = scipy.interpolate.NdBSpline((spline.t,), spline.c, degree)(at[:, None])
+        result = np.interpn((x,), y, xi[:, None], method=method, bounds_error=False, fill_value=None)
+        assert result == pytest.approx(expected, rel=1e-14, abs=1e-14, nan_ok=True)
+
+
 def test_interpn_nearest_and_errors(grid):
     points, values = grid
     xi = np.array([[0.9, 2.4, 1.6]])  # The nearest points are 5 / 3, 2.5, and 2.

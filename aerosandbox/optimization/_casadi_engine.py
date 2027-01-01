@@ -36,7 +36,6 @@ import re
 import sys
 import threading
 import time
-import traceback
 import warnings
 import weakref
 from typing import Any, Callable, Sequence
@@ -1300,10 +1299,10 @@ def make_interpolant(
         return cas.interpolant("interpolant", "linear", grid, np.moveaxis(table, -1, 0).ravel("F"))
     from aerosandbox.numpy.interpolate import _get_spline
 
-    spline = _get_spline(axes, values, degree, outputs)
-    coefficients = spline.c if outputs == 1 else np.moveaxis(spline.c, -1, 0)
+    knots, coefficients = _get_spline(axes, values, degree, outputs)
+    coefficients = coefficients if outputs == 1 else np.moveaxis(coefficients, -1, 0)
     return cas.Function.bspline(
-        "interpolant", spline.t, coefficients.ravel("F"), [degree] * len(spline.t), outputs
+        "interpolant", knots, coefficients.ravel("F"), [degree] * len(knots), outputs
     )
 
 
@@ -1651,6 +1650,8 @@ def _can_load_smf(library: str) -> bool:
     """
     if sys.platform != "linux" or os.uname().machine != "x86_64":
         return True
+    if _has_instructions():  # First, as `importlib.metadata` is slow to load
+        return True
 
     from importlib.metadata import distribution
 
@@ -1666,8 +1667,12 @@ def _can_load_smf(library: str) -> bool:
         ):
             return True
     except (ImportError, OSError, RuntimeError, ValueError):
-        pass  # Unknown build: require the instructions too.
+        pass  # Unknown build: it needs the instructions.
+    return False
 
+
+def _has_instructions() -> bool:
+    """Whether all processors have the instructions that the manylinux2014 wheel of smf-solver needs."""
     # Linux calls LZCNT "abm". Check every processor: a thread can move between them.
     required = {"avx", "avx2", "bmi1", "bmi2", "fma", "f16c", "movbe", "abm"}
     try:
@@ -1931,6 +1936,8 @@ class CasadiEngine(Engine):
             _raise_if_interrupted(error)
             if not for_solver:
                 raise
+            import traceback  # Slow to load, so only when used
+
             traceback.print_exception(error)
             n = sum(self._parametric.numel_out(i) for i in range(self._parametric.n_out()))
             return np.concatenate([p, np.full(n, np.nan)])

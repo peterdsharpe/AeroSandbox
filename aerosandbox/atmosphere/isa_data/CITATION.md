@@ -5,3 +5,5 @@ ISA is the International Standard Atmosphere.
   https://www.engineeringtoolbox.com/international-standard-atmosphere-d_985.html
 
 Date retrieved: Jan. 31, 2021.
+
+* `differentiable_fit` is the default model of `Atmosphere`: the ISA at the knots of its splines, with their coefficients as SciPy fits them (see `test_the_stored_fit_is_that_of_the_isa` in `test_atmosphere/test_atmosphere.py`).

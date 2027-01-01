@@ -30,6 +30,7 @@ Errors that a script for version 5 meets in daily work, such as a failed solve, 
 import functools
 import importlib
 import inspect
+import types
 import warnings
 from pathlib import Path
 from typing import Any, Callable, Iterable, ParamSpec, Sequence, TypeVar
@@ -264,6 +265,14 @@ def check_override(owner: str, method, base) -> None:
         getattr(f, "__func__", f) for f in (method, base)
     )  # staticmethod, classmethod
     if not (callable(method) and callable(base)):
+        return
+    # Most methods have no old name among their variables; these need no `inspect.signature()`, slow for each class
+    if (
+        isinstance(method, types.FunctionType)
+        and not hasattr(method, "__wrapped__")
+        and not hasattr(method, "__signature__")
+        and RENAMED.keys().isdisjoint(method.__code__.co_varnames)
+    ):
         return
     try:
         names, base_names = (inspect.signature(f).parameters for f in (method, base))
