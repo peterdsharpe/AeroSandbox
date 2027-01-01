@@ -934,16 +934,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         """`run()` for numbers with derivatives and for tensors whose values are known (not in `jax.jit()`), which solve with
         numbers; None otherwise."""
         library = _find_in(self, np.library_of)
-        if library == "unsolved" and _find_in(self, _get_opti) is None:
-            # Unknowns of no `Opti`, such as those of `np.gradient_of()`: the solver can't add its equations to a problem,
-            # and its solution, of numbers, would have no derivatives by them
-            raise TypeError(
-                "NonlinearLiftingLine got unknowns of no `Opti`, as `np.gradient_of()` makes them: its solver can't give "
-                "their derivatives. Give the inputs as tensors of PyTorch or JAX, and differentiate the results with "
-                "`torch.autograd.grad()` or `jax.grad()`; or use `LiftingLine`, which `np.gradient_of()` goes through, "
-                "also in an optimization. For the derivatives by the flight condition, use "
-                "`run_with_stability_derivatives()`."
-            )
         if library == "dual":
             return self._run_on_numbers_with_derivatives()
         if library in ("torch", "jax") and not _find_in(
