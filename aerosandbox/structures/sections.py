@@ -1,6 +1,6 @@
 import itertools
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import Any
 
 import aerosandbox.numpy as np
@@ -62,8 +62,8 @@ class Material(AeroSandboxObject):
     density : float
         The density [kg/m^3].
     axial_strength : float
-        The allowable stress along the span, in tension and compression [Pa]. Safety factors are up
-        to you.
+        The allowable stress along the span, in tension, and in compression unless
+        `compressive_strength` is given [Pa]. Safety factors are up to you.
     shear_strength : float
         The allowable shear stress [Pa].
     transverse_modulus : float | None
@@ -71,6 +71,13 @@ class Material(AeroSandboxObject):
         then follows `elastic_modulus`.
     poissons_ratio : float
         Poisson's ratio, for buckling: the strain across the span due to stress along the span [-].
+    compressive_strength : float | None
+        The allowable compressive stress along the span [Pa], by keyword; by default (None), it
+        follows `axial_strength`. Pultruded carbon and balsa are much weaker in compression than in
+        tension. Where a section knows the sign of a stress, it divides by the strength of that sign;
+        where it does not (`TubeSection`, `BoxSection`, `IBeamSection`, which are symmetric, and
+        `SkinSection`, which takes both sides for either sign), by the lower of the two. Experimental:
+        its name and meaning may change in any 5.x release.
 
     Examples
     --------
@@ -89,6 +96,14 @@ class Material(AeroSandboxObject):
     shear_strength: float
     transverse_modulus: _Default[float] = _Default(lambda self: self.elastic_modulus)  # Given, or None: the elastic modulus
     poissons_ratio: float = 0.3
+    _: KW_ONLY
+    compressive_strength: _Default[float] = _Default(lambda self: self.axial_strength)  # Given, or None: axial_strength
+
+    @property
+    def _weaker_axial_strength(self):
+        """The lower of the strengths in tension and compression, for stresses whose sign is not known."""
+        given = self.__dict__.get("compressive_strength")
+        return self.axial_strength if given is None else np.fmin(self.axial_strength, given)
 
     @property
     def _poissons_ratio_squared(self) -> float:
@@ -508,7 +523,7 @@ class TubeSection(_Section):
         )
         return {
             "axial_strength": _stack(
-                [axial / material.axial_strength for axial in stresses["axial"]]
+                [axial / material._weaker_axial_strength for axial in stresses["axial"]]
             ),
             "shear_strength": _stack(
                 [shear / material.shear_strength for shear in stresses["shear"]]
@@ -721,10 +736,10 @@ class _CapsAndWebsSection(_Section):
 
         return {
             "cap_axial_strength": divide(
-                stresses["cap_axial"], self.cap_material.axial_strength
+                stresses["cap_axial"], self.cap_material._weaker_axial_strength
             ),
             "web_axial_strength": divide(
-                stresses["web_axial"], self.web_material.axial_strength
+                stresses["web_axial"], self.web_material._weaker_axial_strength
             ),
             "cap_shear_strength": divide(
                 stresses["cap_shear"], self.cap_material.shear_strength
@@ -1069,7 +1084,7 @@ class SkinSection(_Section):
         )
         return {
             "axial_strength": _stack(
-                [axial / self.material.axial_strength for axial in stresses["axial"]]
+                [axial / self.material._weaker_axial_strength for axial in stresses["axial"]]
             ),
             "shear_strength": _stack(
                 [shear / self.material.shear_strength for shear in stresses["shear"]]

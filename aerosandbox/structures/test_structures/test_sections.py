@@ -60,6 +60,9 @@ def test_tube():
     indices = get_worst_cases(section, bending_moment=300, torque=700)
     assert indices["axial_strength"] == pytest.approx(300 * 0.055 / I / 460e6)
     assert indices["shear_strength"] == pytest.approx(stresses["shear"] / 270e6)
+    # Weaker in compression: a symmetric tube's largest compression is its largest tension
+    weak = TubeSection(diameter=0.1, wall_thickness=0.01, material=Material(71e9, 27e9, 2810, 460e6, 270e6, compressive_strength=230e6))
+    assert get_worst_cases(weak, bending_moment=300)["axial_strength"] == pytest.approx(300 * 0.055 / I / 230e6)
 
     # The spar of an insect, 0.2 mm across, at 1.7 MPa: its stress was 1.4 times as large, from a fixed floor of 1e-6 N m
     section = TubeSection(diameter=2e-4, wall_thickness=2e-5, material=aluminum)
@@ -191,6 +194,31 @@ def test_laminate():
 
     with pytest.raises(ValueError, match="add up"):
         laminate(0.7, 0.5, allowable_strain=0.004)
+
+    # Plies of an isotropic material make an isotropic laminate, whatever the lay-up
+    for fractions in [(1, 0), (0, 1), (0.25, 0.5), (0.1, 0.3)]:
+        material = laminate(*fractions, allowable_strain=0.004, E1=70e9, E2=70e9, G12=70e9 / 2.6, nu12=0.3)
+        assert material.elastic_modulus == pytest.approx(70e9) and material.transverse_modulus == pytest.approx(70e9)
+        assert material.shear_modulus == pytest.approx(70e9 / 2.6) and material.poissons_ratio == pytest.approx(0.3)
+
+
+def test_sheets_turned_at_a_grain():
+    """
+    An isotropic sheet keeps its moduli at every grain; an orthotropic one turned by 90 degrees swaps them; at 45
+    degrees, Jones' Eq. 2.98: 1 / G = 2 (2 / E1 + 2 / E2 + 4 nu12 / E1 - 1 / G12) s^2 c^2 + (s^4 + c^4) / G12.
+    """
+    from aerosandbox.structures._built_up import _turned
+
+    for grain in (0.0, 10.0, 30.0, 45.0, 60.0, 90.0, 135.0):
+        m = _turned(isotropic, grain)
+        assert m.elastic_modulus == pytest.approx(70e9) and m.transverse_modulus == pytest.approx(70e9)
+        assert m.shear_modulus == pytest.approx(70e9 / 2.6) and m.poissons_ratio == pytest.approx(0.3)
+    balsa = Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9, poissons_ratio=0.3, compressive_strength=10e6)
+    m = _turned(balsa, 90.0)
+    assert (m.elastic_modulus, m.transverse_modulus, m.shear_modulus) == pytest.approx((0.05e9, 3e9, 0.1e9))
+    assert m.poissons_ratio == pytest.approx(0.3 * 0.05 / 3) and m.compressive_strength == 10e6
+    shear = 1 / (2 * (2 / 3e9 + 2 / 0.05e9 + 4 * 0.3 / 3e9 - 1 / 0.1e9) / 4 + 0.5 / 0.1e9)
+    assert _turned(balsa, 45.0).shear_modulus == pytest.approx(shear)
 
 
 isotropic = Material(

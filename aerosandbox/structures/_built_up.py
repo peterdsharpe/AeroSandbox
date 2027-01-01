@@ -154,18 +154,34 @@ def _value(x) -> float:
     return float(onp.mean(_values(x)))
 
 
+def _turned(material, grain_deg: float):
+    """
+    The material of an orthotropic sheet whose grain lies at `grain_deg` from the span, in the span's axes: its moduli
+    along and across the span, shear modulus and Poisson's ratio, by the compliances turned (Jones, Mechanics of
+    Composite Materials, 2nd ed., 1999, Eqs. 2.97 and 2.98; the coupling of shear and stretch left out). Its strengths
+    are the material's.
+    """
+    if grain_deg % 180 == 0:
+        return material
+    from aerosandbox.structures.sections import Material
+
+    E1, E2, G, nu = material.elastic_modulus, material.transverse_modulus, material.shear_modulus, material.poissons_ratio
+    S11, S22, S12, S66 = 1 / E1, 1 / E2, -nu / E1, 1 / G
+    c, s = onp.cos(onp.radians(grain_deg)), onp.sin(onp.radians(grain_deg))
+    c2, s2 = c**2, s**2
+    along = S11 * c2**2 + (2 * S12 + S66) * s2 * c2 + S22 * s2**2
+    across = S11 * s2**2 + (2 * S12 + S66) * s2 * c2 + S22 * c2**2
+    both = S12 * (s2**2 + c2**2) + (S11 + S22 - S66) * s2 * c2
+    shear = 2 * (2 * S11 + 2 * S22 - 4 * S12 - S66) * s2 * c2 + S66 * (s2**2 + c2**2)
+    return Material(1 / along, 1 / shear, material.density, material.axial_strength, material.shear_strength,
+                    transverse_modulus=1 / across, poissons_ratio=-both / along,
+                    compressive_strength=material.__dict__.get("compressive_strength"))  # fmt: skip
+
+
 def _rotated(material, grain_deg: float) -> tuple[Any, Any]:
     """The modulus along the span and the shear modulus of an orthotropic sheet, its grain at `grain_deg` from the span."""
-    E1, G = material.elastic_modulus, material.shear_modulus
-    if grain_deg % 180 == 0:
-        return E1, G
-    E2, nu = material.transverse_modulus, material.poissons_ratio
-    if grain_deg % 180 == 90:
-        return E2, G
-    c, s = onp.cos(onp.radians(grain_deg)), onp.sin(onp.radians(grain_deg))
-    E = 1 / (c**4 / E1 + s**4 / E2 + (1 / G - 2 * nu / E1) * s**2 * c**2)
-    G_turned = 1 / (2 * (2 / E1 + 2 / E2 + 4 * nu / E1 - 1 / G) * s**2 * c**2 + (c**2 - s**2) ** 2 / G)
-    return E, G_turned
+    m = _turned(material, grain_deg)
+    return m.elastic_modulus, m.shear_modulus
 
 
 @functools.cache
@@ -958,13 +974,6 @@ class _BuiltUp:
         def strain(X, Z):  # Along the span, per unit bending moment: compression above the neutral axis
             return -(self.EI_chordwise * (Z - self.z_na) - self.EI_product * (X - self.x_na)) / det
 
-        def turned(material, grain_deg: float):  # The material of a sheet, its grain at grain_deg from the span
-            E, G = _rotated(material, grain_deg)
-            E_across = _rotated(material, grain_deg + 90)[0]
-            nu = material.poissons_ratio * (1.0 if grain_deg % 180 == 0 else material.transverse_modulus / material.elastic_modulus)
-            return Material(E, G, material.density, material.axial_strength, material.shear_strength, transverse_modulus=E_across,
-                            poissons_ratio=nu)  # fmt: skip
-
         flows, twist = getattr(self, "_unit_flows", None), self._twist_flows
         rows: list[dict] = []
         n_walls = len(self.wall_pieces)
@@ -979,7 +988,7 @@ class _BuiltUp:
             w = self._web_of_cap.get((i, side))
             if w is not None:  # Its buckling into the web: a beam on an elastic foundation
                 web = self._webs[w]
-                E_vertical = _rotated(web["web"].material, 90.0 - web["web"].grain_deg)[0]
+                E_vertical = _turned(web["web"].material, web["web"].grain_deg).transverse_modulus
                 k = E_vertical * web["t"] / (web["h"] / 2)  # The foundation's modulus: the web's half-height [N/m^2]
                 rows.append(dict(member=name, mode="buckling on the web", source="Hetenyi, Beams on Elastic Foundation (1946)",
                                  side=s, force=-cap["E"] * cap["A"] * strain(cap["X"], cap["Z"]),
@@ -987,7 +996,7 @@ class _BuiltUp:
         for k, web in enumerate(self._webs):
             q_V = 0.0 if flows is None else flows["q"][..., n_walls + k] + flows["running"]["mid_web"][k]
             q_T = 0.0 if twist is None else twist[..., n_walls + k] / self.GJ
-            material = turned(web["web"].material, web["web"].grain_deg)
+            material = _turned(web["web"].material, web["web"].grain_deg)
             shear_critical = self._panel(material, web["h"], web["t"], compression=False)[1]
             name = web["web"].name
             rows.append(dict(member=name, mode="shear strength", source="thin-walled shear flow", shear=q_V / web["t"],
@@ -1013,7 +1022,7 @@ class _BuiltUp:
                 # 0.3 of the orthotropic cylinder's stress, for imperfections), in compression and shear together
                 here = [q for q, (sd, _) in enumerate(self.pieces) if sd == side and self.mask[k, q]]
                 width = np.sum(np.sum(ds[..., here, :], axis=-1), axis=-1)
-                material = turned(cover.material, cover.grain_deg)
+                material = _turned(cover.material, cover.grain_deg)
                 compression_critical, shear_critical = self._panel(material, width, thickness)
                 _, dz, ddz = self.surface.at(self.x[..., p : p + 1, g : g + 1], self.is_upper[p : p + 1])
                 radius = np.asarray(self.chord) * (1 + dz[..., 0, 0] ** 2) ** 1.5 / np.abs(ddz[..., 0, 0])
