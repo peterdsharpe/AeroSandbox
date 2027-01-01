@@ -242,3 +242,54 @@ def test_methods_and_numpy_under_torch_compile():
     torch._dynamo.reset()
     x = np.adopt(torch.tensor([0.5, 1.5], dtype=torch.float32))
     assert torch.compile(lambda x: np.linspace(x[0], x[1], 3), backend="eager")(x).dtype == torch.float32
+
+
+def test_operators_of_all_operands_under_torch_compile():
+    """
+    Each operator and in-place operator, with a plain tensor, an array (of double and of single precision), a mask, a
+    number and an array of NumPy on either side, gives under `torch.compile()` what it gives without, as one graph: the
+    values, their types and precision, and the same changes of its operands, as `t += x` of a plain tensor `t` in place.
+    """
+    if not torch._dynamo.is_dynamo_supported():
+        pytest.skip("torch.compile() does not work with this Python")
+    import operator
+
+    kinds = {
+        "tensor": lambda t: t.clone(),
+        "array": lambda t: np.adopt(t.clone()),
+        "array32": lambda t: np.adopt(t.float()),
+        "mask": lambda t: np.adopt(t.float()) > 0,  # Of single precision
+        "number": lambda t: 1.5,
+        "int": lambda t: 2,
+        "numpy": lambda t: onp.broadcast_to(1.5, (3,)),
+    }
+    names = "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and_ or_ iadd isub imul itruediv ipow"
+
+    def run(t, cases):
+        results = []
+        for name, left, right in cases:
+            a, b = kinds[left](t), kinds[right](t * 2 - 1)
+            x, y = a, b
+            results.append((getattr(operator, name)(x, y), a, b))
+        return results
+
+    t = torch.tensor([1.0, -2.0, 3.0], dtype=torch.float64)
+    cases, want = [], []
+    for name in names.split():
+        for left in kinds:
+            for right in kinds:
+                if {left, right} & {"array", "array32", "mask"}:
+                    try:
+                        want += run(t, [(name, left, right)])
+                    except Exception:  # As PyTorch or NumPy, without compiling
+                        continue
+                    cases.append((name, left, right))
+    torch._dynamo.reset()
+    got = torch.compile(run, backend="eager", fullgraph=True)(t, cases)
+    for case, results, wanted in zip(cases, got, want, strict=True):
+        for a, b in zip(results, wanted, strict=True):
+            assert type(a) is type(b), case
+            if isinstance(a, torch.Tensor):
+                torch.testing.assert_close(a, b, equal_nan=True, msg=f"{case}: {a!r} {b!r}")  # To rounding: `ndarray / x`
+            else:
+                assert onp.array_equal(a, b), (case, a, b)

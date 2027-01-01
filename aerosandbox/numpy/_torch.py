@@ -50,15 +50,22 @@ class Array(torch.Tensor):
     precision: torch.dtype | None = None
 
     @classmethod
-    def __torch_function__(cls, func, types, args=(), kwargs=None):
+    def __torch_function__(cls, func, types, args: tuple = (), kwargs=None):
         # `torch.compile()` ignores the `__getitem__()`, `__setitem__()` and operators of a subclass of tensors (ours are
         # below) and runs PyTorch's, whose rules differ from NumPy's, as for `x[0, :, i]`; it sends them here, though (see
-        # `_send_setitem_here()`). (Only then: without it, a plain tensor indexed by an `Array` comes here too, and keeps
-        # PyTorch's rules.)
+        # `_send_setitem_here()`). As Python calls them: those of an `Array` first, else the reflected operator of the
+        # `Array` on the right, as in `t - x`, while a plain tensor `t` keeps PyTorch's rules in `t[i]`, `t @ x` and
+        # `t += x`, which changes `t`. (With keywords, a method of PyTorch, such as `x.add(y, alpha=2)`.)
         if _compiling():
             name = _method_under_compile(func)
-            if name is not None and not kwargs:  # (With keywords, a method of PyTorch, such as `x.add(y, alpha=2)`)
-                return getattr(cls, name)(*args)
+            if name is not None and not kwargs:
+                if isinstance(args[0], Array):
+                    return getattr(cls, name)(*args)
+                if name in _REFLECTED and len(args) == 2 and isinstance(args[1], Array):
+                    return getattr(cls, _REFLECTED[name])(args[1], args[0])
+            if func is torch.Tensor.numpy:
+                _to_numpy_without_compiling()
+                return _to_numpy(types, args, kwargs)
         result = super().__torch_function__(func, types, args, kwargs or {})
         if type(result) is cls:
             with torch._C.DisableTorchFunctionSubclass():
@@ -87,6 +94,34 @@ class Array(torch.Tensor):
             # As without this method: NumPy converts tensors, unless they need derivatives
             return function._implementation(*args, **kwargs)
         return _call(function, args, kwargs)
+
+
+def _to_numpy(types, args, kwargs):
+    """
+    `x.numpy()` of an `Array` under `torch.compile()`, which runs this without compiling (`_to_numpy_without_compiling()`):
+    it would trace its own call of it in `Array.__torch_function__()` again and again (`to_numpy_helper()` of
+    `torch._dynamo`), for a function of NumPy that it computes itself.
+    """
+    if not getattr(_send_setitem_here, "done", False):  # Nothing of AeroSandbox came first under it
+        _send_setitem_here()
+        torch._dynamo.reset()
+        raise RuntimeError(
+            "`torch.compile()` computed a function of NumPy itself of an array of AeroSandbox by NumPy's rules, not as "
+            "without compiling, since it was the first operation of the process under `torch.compile()`, before "
+            "AeroSandbox could prepare it. Now it is prepared, and `torch._dynamo.reset()` forgot what was compiled: "
+            "call the function again. (Or import `torch._dynamo` before AeroSandbox, which prepares it then.)"
+        )
+    return torch.Tensor.__torch_function__(torch.Tensor.numpy, types, args, kwargs or {})
+
+
+def _to_numpy_without_compiling() -> None:
+    global _to_numpy
+    if not hasattr(_to_numpy, "__wrapped__"):  # (`torch.compiler.disable()` would import `torch._dynamo` as this loads)
+        _to_numpy = torch.compiler.disable(_to_numpy)
+
+
+# Called, not traced
+_to_numpy_without_compiling._dynamo_marked_constant = True  # ty: ignore[missing-attribute]
 
 
 # Now, as `_unsolved.py` does for its own: else `torch.compile()` adds them while it traces, and compiles again on the
@@ -172,11 +207,12 @@ def _send_setitem_here() -> None:
     rules, where NumPy's differ, as for `x[0, :, i]`: so this sends it to `Array.__torch_function__()`, as it sends
     `x[...]`, and as PyTorch does without compiling. And it computes a function of NumPy of an `Array`, such as
     `numpy.expand_dims(x, 0)` in `np.linspace()`, by NumPy's own rules, with an array of NumPy as result: so this sends
-    it to the function of AeroSandbox, as `Array.__array_function__()` does. Both change private classes of PyTorch 2.16
-    (`torch._dynamo`), once, and only for an `Array`; the replaced methods are the attributes `original` of the new
-    ones. Before 2.16, `torch.compile()` stops its graph at `x[...] = new` of an `Array`, which is right too. Any other
-    way warns, once. PyTorch imports `torch._dynamo` as it compiles for the first time, so this runs as AeroSandbox
-    loads what it knows of PyTorch, if PyTorch has it, and else while PyTorch compiles (`_dynamo_marked_constant`).
+    it to the function of AeroSandbox, as `Array.__array_function__()` does. Both change private classes of PyTorch
+    2.16 (`torch._dynamo`), once, and only for an `Array`; the replaced methods are the attributes `original` of the new
+    ones. A version where these differ warns, once. PyTorch imports `torch._dynamo` as it compiles for the first time
+    (which takes seconds, so not before), so this runs as AeroSandbox loads what it knows of PyTorch, if PyTorch has it,
+    and else while PyTorch compiles (`_dynamo_marked_constant`), at the first of AeroSandbox's operations there; if a
+    function of NumPy itself of an `Array` comes first, `_to_numpy()` raises an error.
     """
     with _sending:
         if not getattr(_send_setitem_here, "done", False):
@@ -193,6 +229,7 @@ def _change_dynamo() -> None:
         from torch._dynamo.variables import ConstantVariable, VariableTracker, misc
         from torch._dynamo.variables.builder import SourcelessBuilder
         from torch._dynamo.variables.builtin import BuiltinVariable
+        from torch._dynamo.variables.lists import BaseListVariable
         from torch._dynamo.variables.torch_function import TensorWithTFOverrideVariable as Variable
         from torch._dynamo.variables.torch_function import can_dispatch_torch_function, dispatch_torch_function
     except ImportError:
@@ -202,8 +239,6 @@ def _change_dynamo() -> None:
     if operators is None or "dispatch_torch_function" not in _names_in(operators):
         return _cannot_follow_writes()
     store = _names_in(symbolic_convert.InstructionTranslatorBase.STORE_SUBSCR)
-    if "call_method" in store and "_is_attr_overridden" in _names_in(Variable.call_method):
-        return  # Before 2.16: it calls the method `__setitem__()`, which it does not trace, since `Array` has its own
     original = getattr(Variable, "mp_ass_subscript_impl", None)
     setitem = getattr(symbolic_convert, "generic_setitem", None)
     numpy_function = getattr(getattr(misc, "NumpyVariable", None), "call_function", None)
@@ -227,8 +262,9 @@ def _change_dynamo() -> None:
         return ConstantVariable.create(None)
 
     def has_array(x) -> bool:  # Also in a list, as for `numpy.stack([x, y])`
-        is_array = isinstance(x, Variable) and issubclass(x.class_type, Array)
-        return is_array or any(has_array(i) for i in getattr(x, "items", ()) if isinstance(i, VariableTracker))
+        if isinstance(x, BaseListVariable):
+            return any(has_array(i) for i in x.items)
+        return isinstance(x, Variable) and issubclass(x.class_type, Array)
 
     def call_function(self, tx, args, kwargs):
         if any(has_array(x) for x in [*args, *kwargs.values()]):
@@ -258,8 +294,8 @@ def _cannot_follow_writes() -> None:
     warnings.warn(
         f"AeroSandbox does not know how this version of PyTorch ({torch.__version__}) compiles `x[...] = new` and the "
         "operators of its arrays: under `torch.compile()`, they can follow PyTorch's rules, not NumPy's, without an "
-        "error, as `x[0, :, i] = new` does, which PyTorch writes transposed. PyTorch 2.16 is checked (2.3 and 2.9 raise "
-        "errors). Use it, or `torch.compiler.disable()` for a function that writes into an array.",
+        "error, as `x[0, :, i] = new` does, which PyTorch writes transposed. PyTorch 2.16 is checked. "
+        "Use it, or `torch.compiler.disable()` for a function that writes into an array.",
         stacklevel=2,
     )
 
@@ -284,13 +320,15 @@ def _apply(function, args, kwargs=None):
     compiling = _compiling()
     if compiling:
         _send_setitem_here()
-        args = _masks_as_integers(function, args)  # (It cannot catch the error of PyTorch below)
-    try:
-        result = function(*args, **kwargs)
-    except RuntimeError:
-        if _masks_as_integers(function, args) is args:
-            raise
+        # (It cannot catch the error of PyTorch below.) A mask keeps its precision for what follows, as without it
         result = function(*_masks_as_integers(function, args), **kwargs)
+    else:
+        try:
+            result = function(*args, **kwargs)
+        except RuntimeError:
+            if _masks_as_integers(function, args) is args:
+                raise
+            result = function(*_masks_as_integers(function, args), **kwargs)
     if type(result) is torch.Tensor and not kwargs and result.is_floating_point() and not compiling:
         # The common case, at once: the same as below, for floats from floats, as in `x * y`
         first = args[0]
@@ -323,10 +361,12 @@ for _name in _OPERATORS.split():
     def _operator(
         self, other, _original=getattr(torch.Tensor, f"__{_name}__"), _is_matmul=_name == "matmul"
     ):
-        if type(other) not in _TENSORS_AND_NUMBERS and library_of(other) == "unsolved":
+        # (NumPy's own arrays are of no library: `torch.compile()` cannot trace how `library_of()` finds that the first time)
+        is_numpy = isinstance(other, (np.ndarray, np.generic))
+        if type(other) not in _TENSORS_AND_NUMBERS and not is_numpy and library_of(other) == "unsolved":
             return NotImplemented
         with torch._C.DisableTorchFunctionSubclass():
-            if isinstance(other, (np.ndarray, np.generic)):
+            if is_numpy:
                 other = _tensor(other, self)
             elif type(other) is float and self.ndim == 0 and self.dtype != torch.float64 and self.is_floating_point():
                 # Under `torch.func.jacfwd()`, PyTorch takes a float as a tensor of double precision in the derivatives of
@@ -340,6 +380,9 @@ for _name in _OPERATORS.split():
 
     setattr(Array, f"__{_name}__", _operator)
 
+_REFLECTED = {f"__{name}__": f"__r{name}__" for name in _OPERATORS.split() if f"r{name}" in _OPERATORS.split()} | {
+    "__lt__": "__gt__", "__gt__": "__lt__", "__le__": "__ge__", "__ge__": "__le__", "__eq__": "__eq__", "__ne__": "__ne__"
+}
 _IN_PLACE = "add sub mul truediv pow"
 for _name in _IN_PLACE.split():
     # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
@@ -484,11 +527,15 @@ def _as_arrays(x: torch.Tensor, index) -> tuple[tuple, tuple[int, ...]]:
                     "Under `torch.vmap()`, or while a CUDA graph is captured, a mask whose values are not known can't index, "
                     "nor a mask together with arrays of the batch: the number of elements is not known. Use `np.where()`."
                 )
-            parts += [_constant(k, x.device) for k in np.nonzero(_value_of(i))]
+            parts += (
+                torch.nonzero(torch.as_tensor(i, device=x.device), as_tuple=True)
+                if _compiling()
+                else [_constant(k, x.device) for k in np.nonzero(_value_of(i))]
+            )
         elif isinstance(i, torch.Tensor):
             parts.append(i.to(x.device))
         elif _is_array(i) or isinstance(i, (int, np.integer)):
-            parts.append(_constant(np.asarray(i), x.device))
+            parts.append(torch.as_tensor(i, device=x.device) if _compiling() else _constant(np.asarray(i), x.device))
         else:
             parts.append(i)
     arrays = [k for k, i in enumerate(parts) if isinstance(i, torch.Tensor)]
@@ -530,7 +577,11 @@ def _lists_as_arrays(index, x: torch.Tensor):
     def convert(i):
         if type(i) is not list:
             return i
-        return np.asarray(i, dtype=None if i else int) if _find(i) is None else _tensor(i, x)
+        if _find(i) is not None:
+            return _tensor(i, x)
+        if _compiling():  # `torch.compile()` can't trace what the functions below ask arrays of NumPy
+            return torch.as_tensor(i, dtype=None if i else torch.long, device=x.device)
+        return np.asarray(i, dtype=None if i else int)
 
     if type(index) is list:
         return convert(index)
@@ -903,6 +954,9 @@ def _tensor(x, like: torch.Tensor):
     if isinstance(x, (list, tuple)) and _find(x) is not None:
         return torch.stack(torch.broadcast_tensors(*[_tensor(i, like) for i in x]))
     x = np.asarray(x)
+    if _compiling():  # It can't trace `x.dtype` of an array of NumPy
+        x = torch.as_tensor(x, device=like.device)
+        return x.to(_get_precision(like) or x.dtype) if x.is_floating_point() else x
     return _constant(x, like.device, _get_precision(like) if x.dtype.kind == "f" else None)
 
 
