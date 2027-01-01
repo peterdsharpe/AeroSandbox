@@ -53,7 +53,7 @@ from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.numpy.typing import Scalar
 import warnings
-from typing import Any, Callable, TYPE_CHECKING
+from typing import Any, Callable, Sequence, TYPE_CHECKING
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
 if TYPE_CHECKING:
@@ -139,7 +139,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: list[float] | None = None,
+        xyz_ref: np.ndarray | Sequence[Any] | None = None,
         *,
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
@@ -166,7 +166,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             An Airplane object that you want to analyze.
         op_point : OperatingPoint
             The OperatingPoint that you want to analyze the Airplane at.
-        xyz_ref : list[float] | None
+        xyz_ref : np.ndarray | Sequence[Any] | None
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
             the origin unless you set it.
             For several loading states, a batch that broadcasts with the operating point: points of shape

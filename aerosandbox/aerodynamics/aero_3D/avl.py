@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Any, Literal, overload
+from typing import Any, Literal, Sequence, overload
 
 import aerosandbox.numpy as np
 from aerosandbox._renamed import OldMember, with_guide
@@ -114,7 +114,7 @@ class AVL(ExplicitAnalysis):
         self,
         airplane: Airplane,
         op_point: OperatingPoint | None,
-        xyz_ref: list[float] | None = None,
+        xyz_ref: np.ndarray | Sequence[Any] | None = None,
         *,
         avl_command: str = "avl",
         verbose: bool = False,
@@ -132,7 +132,7 @@ class AVL(ExplicitAnalysis):
             The airplane object you wish to analyze.
         op_point : OperatingPoint | None
             The operating point you wish to analyze at. None: no flight condition, for `write_avl()` only.
-        xyz_ref : list[float] | None
+        xyz_ref : np.ndarray | Sequence[Any] | None
             The moment reference point, given as a [x, y, z] location in geometry axes. If left
             as None (default), this is the `xyz_ref` of the airplane object, which is the origin
             unless you set it.

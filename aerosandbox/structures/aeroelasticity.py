@@ -1,7 +1,7 @@
 import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import jacobian_of
@@ -231,7 +231,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         point_masses: Sequence[MassProperties] = (),
         load_factor: Scalar = 1.0,
         wing: int = 0,
-        xyz_ref: list[float] | None = None,
+        xyz_ref: np.ndarray | Sequence[Any] | None = None,
         min_strips_per_wing: int = 16,
         chordwise_resolution: int = 8,
         include_profile_drag: bool = False,
@@ -288,7 +288,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             follows from `op_point`, so choose the angle of attack to match, or use an `opti`. [-]
         wing : int
             Which of `airplane.wings` is flexible: its index. The other wings are rigid.
-        xyz_ref : list[float] | None
+        xyz_ref : np.ndarray | Sequence[Any] | None
             The moment reference point, in geometry axes [m]. Defaults to `airplane.xyz_ref`.
         min_strips_per_wing : int
             The least number of strips along each wing (or half of it, if it is symmetric). Each

@@ -771,7 +771,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: np.ndarray | list[float] | None = None,
+        xyz_ref: np.ndarray | Sequence[Any] | None = None,
         *,
         model_size: ModelSize = "small",
         include_wave_drag: bool = True,
@@ -795,7 +795,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             The operating point to analyze at. Note that this can be vectorized (i.e., attributes
             of the OperatingPoint object can be arrays, in which case AeroBuildup analysis will be
             vectorized).
-        xyz_ref : np.ndarray | list[float] | None
+        xyz_ref : np.ndarray | Sequence[Any] | None
             The reference point for the aerodynamic forces and moments. This is the point about
             which the moments are taken, and the point at which the forces are applied. Defaults
             to `airplane.xyz_ref`, which is the origin unless you set it.

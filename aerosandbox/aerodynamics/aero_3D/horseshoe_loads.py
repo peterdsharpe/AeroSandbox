@@ -133,7 +133,7 @@ def _get_points_on_strip(
 
 
 def _compute_freestream_velocities(
-    op_point: OperatingPoint, arms: np.ndarray
+    op_point: OperatingPoint, arms: list[np.ndarray]
 ) -> list[np.ndarray]:
     """
     Compute the velocity of the undisturbed air at points that move with the airplane.

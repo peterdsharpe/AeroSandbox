@@ -293,7 +293,7 @@ def _reference_points(xyz, name: str = "xyz_ref"):
 def _shape_of_points(xyz) -> tuple[int, ...]:
     """The shape of the batch of reference points (see `_check_reference_points()`)."""
     if isinstance(xyz, (list, tuple)):
-        return np.broadcast_shapes(*map(np.shape, xyz))
+        return np.broadcast_shapes(*[np.shape(x) for x in xyz])
     return np.shape(xyz)[:-1]
 
 
