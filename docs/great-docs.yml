@@ -61,7 +61,7 @@ sections:
       [tutorials](../tutorials/index.html).
     sidebar_groups:
       - section: Optimization
-        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, design-studies.qmd, solve-equations.qmd, constrain-a-derivative.qmd, gradients-pytorch-jax.qmd, before-you-trust-an-optimum.qmd, review-a-design.qmd]
+        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, design-studies.qmd, flight-conditions.qmd, solve-equations.qmd, constrain-a-derivative.qmd, gradients-pytorch-jax.qmd, before-you-trust-an-optimum.qmd, review-a-design.qmd]
       - section: Trouble with the solver
         contents: [when-a-solve-fails.qmd, kinks-and-smoothing.qmd, invalid-numbers.qmd, scaling.qmd, solver-output-and-settings.qmd, speed-up-a-solve.qmd]
       - section: Airplanes and aerodynamics
@@ -113,7 +113,7 @@ reference:
     - title: Optimization
       desc: >-
         Declare variables, constraints and an objective, solve, and read the solution. Experimental, and may change in
-        any 5.x release: `Opti.require()`, `Opti.named()`, `Opti.explain()`, `Opti.variable(axes=...)`,
+        any 5.x release: `Opti.require()`, `Opti.analyze()`, `Opti.named()`, `Opti.explain()`, `Opti.variable(axes=...)`,
         `OptiSol.requirements()`, `OptiSol.explain()`, `OptiSol.save()`, and `load_records()`.
       contents:
         - Opti
@@ -312,7 +312,7 @@ reference:
     - title: Propulsion and power
       desc: >-
         Propellers, engines, motors, batteries and solar panels. Experimental, and may change in any 5.x release:
-        `RotorNoise` and `PropellerSlipstream`.
+        `RotorNoise`, `PropellerSlipstream` and `Propeller.mesh_body()`.
       contents:
         - {name: Propeller, include_inherited: true}
         - PropellerXSec
@@ -863,9 +863,9 @@ reference:
     - title: Write your own analysis
       desc: >-
         The base classes of all analyses. Yours then gets options, saving and use inside an optimization. The analyses
-        built on them are stable. Subclassing them to write your own is experimental in 5.x: what a subclass can rely
-        on may change. Experimental, and may change in any 5.x release: `ImplicitAnalysis.initialize()`,
-        `ImplicitAnalysis.opti_provided`, and `ImplicitAnalysis.ImplicitAnalysisInitError`.
+        built on them are stable, and so is writing your own `ImplicitAnalysis`, such as a flight condition (see the guide
+        "One flight condition, written once"). Subclassing `ExplicitAnalysis` is experimental in 5.x: what a subclass
+        can rely on may change.
       contents:
         - ExplicitAnalysis
         - ImplicitAnalysis

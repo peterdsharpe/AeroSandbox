@@ -10,7 +10,7 @@ from typing import Literal
 
 # The checks of `mfg.check()` (its `CHECKS`)
 _MfgCheck = Literal["valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut",
-                    "structure's wing", "film bridges"]  # fmt: skip
+                    "too thin", "structure's wing", "film bridges"]  # fmt: skip
 # What `asb.review()` finds (see there)
 _ReviewCheck = Literal["sides cross", "almost no chord", "chord beyond the span", "chord grows outboard", "hinge bends",
                        "sharp nose", "wavy side", "outside the skin", "references", "unstable", "analyses disagree"]  # fmt: skip

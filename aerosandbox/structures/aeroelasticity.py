@@ -808,13 +808,15 @@ class AeroelasticAnalysis(ImplicitAnalysis):
 
         if self.opti_provided:
             n_unknowns = beam.n * len(beam.flexibilities)
-            rotations = self.opti.variable(
-                init_guess=np.zeros(n_unknowns), scale=0.1 / beam.n, name="rotations"
-            )
+            with self.opti._adding_states():  # Unknowns of the analysis, which `analyze()` solves for
+                rotations = self.opti.variable(
+                    init_guess=np.zeros(n_unknowns), scale=0.1 / beam.n, name="rotations"
+                )
             shape, vlm, aero, forces, moments = self._compute(beam, rotations)
-            self.opti.subject_to(
-                (self._compute_rotations(beam, shape, moments) - rotations) * beam.n == 0
-            )
+            with self.opti._adding_states():  # And their equations
+                self.opti.subject_to(
+                    (self._compute_rotations(beam, shape, moments) - rotations) * beam.n == 0
+                )
         elif (library := _find_in(self, np.library_of)) in ("torch", "jax", "dual", "unsolved"):
             # Solve with numbers, and then differentiate the equations, with their exact Jacobian. (Unknowns here are of an
             # outer problem, such as of `np.gradient_of()`: they have no `Opti` of their own.)
