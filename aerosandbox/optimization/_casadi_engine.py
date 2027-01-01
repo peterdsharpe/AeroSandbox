@@ -25,7 +25,6 @@ gives NaN instead of inf.
 import collections
 import ctypes
 import functools
-import hashlib
 import importlib
 import itertools
 import math
@@ -56,6 +55,8 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
 # Steps whose derivatives by an argument are constant. If it is a single number and the other one a vector, CasADi up to 3.8.2
 # gets them wrong in reverse mode with several directions (see `_spread()`).
 WRONG_WITH_ONE_NUMBER = {getattr(cas, f"OP_{name}") for name in "ADD SUB FMOD REMAINDER IF_ELSE_ZERO".split()}
+# The elementwise functions whose translations have such steps between their arguments
+WITH_STEPS_WRONG_WITH_ONE_NUMBER = {"add", "subtract", "fmod", "remainder", "where", "maximum", "minimum"}
 
 
 def _has_steps_with_one_number(expression: cas.MX) -> bool:
@@ -441,19 +442,21 @@ def _keeps_zeros(name, args) -> bool:
     return True
 
 
-def _spread(x, shape, sparse=False):
+def _spread(x, shape, sparse=False, repeat=True):
     """
     Broadcast an array, except for a constant number: CasADi's formulas do that themselves. For `sparse`, see `_broadcast()`.
 
-    A single number that depends on variables is repeated, too. With a vector, CasADi up to 3.8.2 gets the derivatives of
-    some steps wrong in reverse mode with several directions, such as those of `vector + number`: only the first row has
-    the derivatives by the number (https://github.com/casadi/casadi/pull/4542).
+    A single number that depends on variables is repeated, too, for a step with `repeat`. With a vector, CasADi up to 3.8.2
+    gets the derivatives of the steps `WRONG_WITH_ONE_NUMBER` wrong in reverse mode with several directions, such as those
+    of `vector + number`: only the first row has the derivatives by the number (https://github.com/casadi/casadi/pull/4542).
+    Its other steps broadcast the number themselves, in less time, and their derivatives too.
     """
     own = _shape(x)
     if type(x) is u.Node and own == shape:  # (As `_broadcast()` does, in less time)
         return _known_zeros(x) if sparse else _column(x)
     if type(x) is u.Node and math.prod(own) == 1:
-        return _repeat(_known_zeros(x) if sparse else _column(x), math.prod(shape))
+        column = _known_zeros(x) if sparse else _column(x)
+        return _repeat(column, math.prod(shape)) if repeat else column
     if math.prod(own) == 1:
         return cas.DM(1, 1) if sparse and not _all(x) else _constant(x)
     return _broadcast(x, shape, sparse)
@@ -595,124 +598,14 @@ def _move(fn, args, kwargs, sparse=False):
     return [read(i) for i in index] if isinstance(index, (list, tuple)) else read(index)
 
 
-# A call of a function of Python, as a `_Product`, takes about as long as CasADi's own loops take for a product of a vector
-# with a matrix of this many numbers (some 3 microseconds, 2026). By the matrix alone, so that whether a product is a
-# `_Product` does not depend on the number of points in an array, nor does the size of the graph.
-PYTHON_CALL = 3_000
-
-
-class _Product(cas.Callback):
-    """
-    K @ M, for a constant matrix K [r, n] and a dense M [n, p], computed by NumPy with the processor's own routines (BLAS),
-    several times as fast as CasADi's loops over the elements for large K. Its derivatives are such products, too: by K along
-    directions of M, which are more columns of M, and by K.T in reverse mode.
-    """
-
-    def __init__(self, KT: np.ndarray, p: int):
-        super().__init__()
-        self.KT, self.p = KT, p  # (CasADi stores a matrix column by column, so the memory of M holds M.T: K @ M is M.T @ K.T)
-        n, r = KT.shape
-        self._in, self._out = cas.Sparsity.dense(n, p), cas.Sparsity.dense(r, p)
-        self.kept: list[_Product] = []  # Its derivatives, which live as long as it does
-        self.construct(f"product_{r}x{n}x{p}", {"enable_fd": False})
-
-    has_eval_buffer = has_jac_sparsity = has_forward = has_reverse = lambda self, *_: True
-    get_n_in = get_n_out = lambda self: 1
-    get_sparsity_in = lambda self, i: self._in
-    get_sparsity_out = lambda self, i: self._out
-
-    def get_jac_sparsity(self, oind, iind, symmetric):
-        return cas.kron(cas.Sparsity.diag(self.p), cas.Sparsity.dense(self._out.size1(), self._in.size1()))
-
-    def eval_buffer(self, arg, res):
-        n, r = self.KT.shape
-        np.matmul(np.frombuffer(arg[0]).reshape(self.p, n), self.KT, out=np.frombuffer(res[0]).reshape(self.p, r))
-        return 0
-
-    def _derivative(self, KT: np.ndarray, n_directions: int, name, inames, onames) -> cas.Function:
-        M, seeds = cas.MX.sym("M", self._in), cas.MX.sym("seeds", KT.shape[0], self.p * n_directions)
-        result = cas.MX.sym("result", cas.Sparsity(*self._out.shape))  # CasADi passes it, but it is not needed
-        self.kept.append(_get_product(KT, self.p * n_directions))
-        return cas.Function(name, [M, result, seeds], [self.kept[-1](seeds)], inames, onames)
-
-    def get_forward(self, nfwd, name, inames, onames, opts):
-        return self._derivative(self.KT, nfwd, name, inames, onames)
-
-    def get_reverse(self, nadj, name, inames, onames, opts):
-        if not hasattr(self, "KT_T"):
-            self.KT_T = np.ascontiguousarray(self.KT.T)
-        return self._derivative(self.KT_T, nadj, name, inames, onames)
-
-
-# The matrices K.T of `_Product`s by their numbers, and the products by their matrix and columns, while they live. CasADi
-# needs a product to stay alive while a graph calls it: each unknown factor keeps its products (`_users`), so they live as
-# long as what depends on it, such as its `Opti`, a solver or a solution. (A product's matrix stays as long as it does, so
-# that the id of the matrix in the key is not taken by another one.)
-_matrices: "weakref.WeakValueDictionary[tuple, np.ndarray]" = weakref.WeakValueDictionary()
-_products: "weakref.WeakValueDictionary[tuple[int, int], _Product]" = weakref.WeakValueDictionary()
-_users: "weakref.WeakKeyDictionary[u.Node, list[_Product]]" = weakref.WeakKeyDictionary()
-
-
-def _get_product(KT: np.ndarray, p: int) -> _Product:
-    product = _products.get((id(KT), p))  # (A reference, before the table may lose it)
-    return _products.setdefault((id(KT), p), _Product(KT, p)) if product is None else product
-
-
-def _by_blas(a, b):
-    """
-    Return a @ b as a `_Product` if one factor is a matrix of at least `PYTHON_CALL` numbers, none of which is 0 (which would
-    be zeros of CasADi's structure, see `_product()`), or infinite or NaN, so that the result is the same, and the other one
-    depends on variables of an `Opti`. Else None: other graphs of CasADi keep its own products, so that users can still save
-    them and expand them to SX, which CasADi cannot do with a `casadi.Callback` (as `_block.is_in_optimization()`).
-    """
-    if (type(a) is u.Node) is (type(b) is u.Node):
-        return None
-    K = np.asarray(b if type(a) is u.Node else a)
-    x = a if type(a) is u.Node else b
-    if not x.is_variable or K.dtype.kind not in "iuf" or K.ndim not in (1, 2) or (x is b and len(_shape(b)) > 2):
-        return None
-    n = _shape(x)[-1] if x is a else _shape(x)[0]
-    p = math.prod(_shape(x)) // n  # The columns of M
-    if K.size < PYTHON_CALL or not (np.isfinite(K).all() and K.all()):
-        return None
-    # K @ M for a constant b: (a @ b).T = b.T @ a.T, so K is b.T, of which NumPy's copy is b, and M is a.T. For a constant
-    # a: K is a, and M is b, whose rows CasADi stores one after the other, so that it is transposed, before and after.
-    K = np.reshape(K, (n, -1)) if x is a else np.reshape(K, (-1, n)).T
-    key = K.shape, hashlib.blake2b(np.ascontiguousarray(K, dtype=float).tobytes()).digest()
-    KT = _matrices.get(key)
-    KT = _matrices.setdefault(key, np.ascontiguousarray(K, dtype=float)) if KT is None else KT
-    product = _get_product(KT, p)
-    _users.setdefault(x, []).append(product)
-    column = _column(x)
-    M = cas.reshape(column, n, -1) if x is a or len(_shape(b)) == 1 else cas.reshape(column, -1, n).T
-    result = product(M)
-    return _vec(result if x is a or len(_shape(b)) == 1 else result.T)
-
-
-def _without_products(expressions: list[cas.MX]) -> list[cas.MX]:
-    """Return expressions with CasADi's own products for the `_Product`s, which CasADi cannot compile (`jit=True`)."""
-    products = {hash(product): product for product in _products.values()}
-    while True:  # (The products in those put in their place come next)
-        steps = cas.Function("steps", cas.symvar(cas.veccat(*expressions)), expressions)
-        calls = [steps.instruction_MX(k) for k in range(steps.n_instructions()) if steps.instruction_id(k) == cas.OP_CALL]
-        calls = [call for call in calls if hash(call.which_function()) in products]
-        if not calls:
-            return expressions
-        plain = [cas.mtimes(cas.DM(products[hash(call.which_function())].KT.T), call.dep(0)) for call in calls]
-        expressions = cas.graph_substitute(expressions, [call.get_output(0) for call in calls], plain)
-
-
 def _matmul(a, b, sparse=False):
     (*_, n), (m, *_) = _shape(a), _shape(b)
-    product = None if sparse else _by_blas(a, b)
-    if product is not None:
-        return product
 
     def transposed(b, a):
-        # Return the transpose of the product, as CasADi stores columns. It is several times faster at products of large
-        # matrices if the first one has few rows.
+        # Return the transpose of the product, as CasADi stores columns. CasADi's loops run down the columns of the first
+        # factor, so its derivatives take up to 70 times as long if that has few rows, as a row times a matrix.
         b, a = cas.reshape(b, -1, m), a if a.size1() == n else cas.reshape(a, n, -1)
-        return b @ a if b.size1() <= a.size2() else (a.T @ b.T).T
+        return b @ a if b.size1() >= a.size2() else (a.T @ b.T).T
 
     keep = sparse and _keeps_zeros("multiply", (a, b))  # As for the products of elements
     if sparse and not keep:
@@ -956,7 +849,7 @@ def _translate(node, sparse=False):
             stored = _to_numpy(cas.DM(_spread(y, shape, sparse=True).sparsity(), 1)).ravel() > 0
             stored = np.broadcast_to(stored, math.prod(shape))
             return cas.DM(np.where(stored, 0, np.nan))  # (NaN, as from constants, too)
-        columns = [_spread(x, shape, sparse) for x in args]
+        columns = [_spread(x, shape, sparse, name in WITH_STEPS_WRONG_WITH_ONE_NUMBER) for x in args]
         f = ELEMENTWISE[name]
         if cas.MX in map(type, columns):
             f = MX_ELEMENTWISE.get(name, f)
@@ -1004,8 +897,6 @@ def _get_symbols(arrays: list[u.Unsolved]) -> cas.MX:
 def export(x):
     """Return an array as a matrix of CasADi for the user, with its blocks kept for good: CasADi takes no reference to them."""
     matrix = to_casadi(x)
-    if isinstance(matrix, cas.MX) and len(_products):  # So that users can generate code from it
-        [matrix] = _without_products([matrix])
     if isinstance(matrix, cas.MX):  # (Numbers stay as they are)
         _block.keep_blocks(matrix)
     return matrix
@@ -1850,8 +1741,6 @@ class CasadiEngine(Engine):
             all_options["ipopt.hessian_approximation"] = "limited-memory"
         if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             all_options["ipopt.warm_start_init_point"] = "yes"
-        if jit:
-            f, g = _without_products([f, g])
         if jit and _block.has_callbacks(cas.veccat(f, g)):
             warnings.warn(
                 "`jit=True` has no effect: the problem contains a function of Python, such as a black box or NeuralFoil, "

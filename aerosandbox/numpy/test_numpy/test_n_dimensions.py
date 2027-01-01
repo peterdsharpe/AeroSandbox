@@ -2,8 +2,6 @@
 
 from typing import Any, Sequence
 
-import gc
-
 import casadi as cas
 import numpy as onp
 import pytest
@@ -205,75 +203,19 @@ VECTOR = onp.random.default_rng(1).normal(size=3000)
         ((3, 40), lambda x: np.sin(x @ LARGE) @ LARGE.T),
     ],
 )
-def test_products_with_large_matrices_of_numbers(monkeypatch, shape, product):
-    """In an `Opti`, they are computed by NumPy, with the values and the first and second derivatives of CasADi's own."""
-    from aerosandbox.optimization import _casadi_engine
-
+def test_products_with_large_matrices_of_numbers(shape, product):
+    """In an `Opti`, their values and first derivatives are those of NumPy's product, and their Hessians symmetric."""
     value = make_input(shape, seed=0)
     weights = onp.linspace(-1, 1, onp.size(product(value)))
-
-    def steps(plain=False):
-        """The product, its Jacobian and a Hessian at the value, and whether NumPy computes the product."""
-        result = product(np.sin(asb.Opti().variable(init_guess=value, scale=1)))  # Keeps its products alive
-        y = to_casadi(result, flat=True)
-        if plain:  # As for `jit=True`
-            [y] = _casadi_engine._without_products([y])
-        [x] = cas.symvar(y)
-        f = cas.Function("f", [x], [y, cas.jacobian(y, x), cas.hessian(cas.dot(cas.DM(weights), y), x)[0]])
-        return [onp.array(r) for r in f(value.ravel())], _uses_numpy(f)
-
-    by_numpy, is_numpy = steps()
-    assert is_numpy
-    assert by_numpy[0].ravel() == pytest.approx(onp.ravel(product(onp.sin(value))), rel=1e-12)
-    compiled, is_numpy = steps(plain=True)
-    assert not is_numpy
-    monkeypatch.setattr(_casadi_engine, "PYTHON_CALL", onp.inf)
-    by_casadi, is_numpy = steps()
-    assert not is_numpy
-    for a, b, c in zip(by_numpy, compiled, by_casadi):
-        assert a == pytest.approx(c, rel=1e-12, abs=1e-12)
-        assert b == pytest.approx(c, rel=1e-12, abs=1e-12)
-
-
-def _uses_numpy(f: cas.Function) -> bool:
-    return any(g.name().startswith("product") for g in f.find_functions())
-
-
-def test_products_live_as_long_as_their_problem():
-    """Rebuilt problems leave no products behind. A solution outlives its `Opti`, and `opti.casadi()` gives CasADi's own."""
-    from aerosandbox.optimization import _casadi_engine
-
-    def solve(i):
-        opti = asb.Opti()
-        x = opti.variable(init_guess=onp.zeros(40), scale=1)
-        y = np.sum(np.tanh(x @ (LARGE * (1 + i / 10)) - 1) ** 2)
-        opti.minimize(y + np.sum(x**2))
-        exported = opti.casadi(y)
-        return opti.solve(verbose=False), x, y, cas.Function("y", cas.symvar(exported), [exported])
-
-    live = []
-    for i in range(4):
-        solve(i)
-        gc.collect()
-        live.append(len(_casadi_engine._products))
-    assert live[1:] == live[:1] * 3
-    sol, x, y, function = solve(4)
-    gc.collect()
-    assert len(_casadi_engine._products) > live[0]
-    assert sol(y) == pytest.approx(float(function(sol(x))), rel=1e-12)
-    assert not _uses_numpy(function)
-
-
-def test_casadi_keeps_its_own_products_of_matrices_with_zeros_and_outside_of_an_opti():
-    """Zeros leave out what they multiply. Users can save such graphs and expand them to SX."""
-    with_zero = LARGE.copy()
-    with_zero[0, 0] = 0
-    for y in (
-        asb.Opti().variable(init_guess=onp.ones((3, 40))) @ with_zero,
-        from_casadi(cas.MX.sym("x", 120), onp.ones((3, 40))) @ LARGE,
-    ):
-        y = to_casadi(y)
-        assert not _uses_numpy(cas.Function("f", cas.symvar(y), [y]))
+    y = to_casadi(product(np.sin(asb.Opti().variable(init_guess=value, scale=1))), flat=True)
+    [x] = cas.symvar(y)
+    f = cas.Function("f", [x], [y, cas.jacobian(y, x), cas.hessian(cas.dot(cas.DM(weights), y), x)[0]])
+    y_value, jacobian, hessian = (onp.array(r) for r in f(value.ravel()))
+    assert y_value.ravel() == pytest.approx(onp.ravel(product(onp.sin(value))), rel=1e-12)
+    step = 1e-6 * onp.eye(5, value.size)
+    differences = [(product(onp.sin(value + s.reshape(shape))) - product(onp.sin(value - s.reshape(shape)))) / 2e-6 for s in step]  # fmt: skip
+    assert jacobian[:, :5] == pytest.approx(onp.array([onp.ravel(d) for d in differences]).T, rel=1e-6, abs=1e-6)
+    assert hessian == pytest.approx(hessian.T, rel=1e-12, abs=1e-12)
 
 
 def test_zeros_of_a_constant_leave_out_what_they_multiply():

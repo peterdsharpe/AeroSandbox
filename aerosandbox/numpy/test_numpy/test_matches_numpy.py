@@ -27,7 +27,7 @@ import scipy
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy._unsolved import Unsolved
-from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
+from aerosandbox.optimization._casadi_engine import WRONG_WITH_ONE_NUMBER, from_casadi, to_casadi
 
 S = ()  # Shapes: a scalar, vectors, and matrices
 V = (4,)
@@ -778,14 +778,31 @@ BINARY = {
 REVERSE = {"helper_options": {"ad_weight": 1}}
 
 
+@pytest.mark.parametrize("step", sorted(BINARY))
+def test_steps_with_one_number_in_reverse_mode(step):
+    """
+    Of the steps between a vector and a single number that depends on several variables, CasADi up to 3.8.2 gets the
+    Jacobians of exactly `WRONG_WITH_ONE_NUMBER` wrong in reverse mode with several directions. Only before these does the
+    translation repeat the number (see `_casadi_engine._spread()`): the others broadcast it themselves, in less time.
+    """
+    vector, others = cas.MX.sym("vector", 4), cas.MX.sym("others", 3)
+    number, x = cas.sum1(others), cas.vertcat(vector, others)
+    wrong = []
+    for args in ((vector, number), (number, vector)):
+        result = cas.MX.binary(step, *args)
+        forward, reverse = cas.Function("f", [x], [cas.jacobian(result, x, {"helper_options": {"ad_weight": mode}}) for mode in (0, 1)])(onp.linspace(0.6, 1.4, 7))  # fmt: skip
+        wrong.append(not onp.allclose(forward.full(), reverse.full(), rtol=1e-12, atol=1e-12))
+    assert any(wrong) == (step in WRONG_WITH_ONE_NUMBER)
+
+
 def _steps_with_one_number(function: cas.Function) -> list[str]:
     """
-    Return the elementwise steps of a function between a single number that is not a constant and more numbers. CasADi up to
-    3.8.2 gets some of their derivatives wrong in reverse mode with several directions (see `_casadi_engine._spread()`).
+    Return the elementwise steps of a function between a single number that is not a constant and more numbers, of which
+    CasADi up to 3.8.2 gets the derivatives wrong in reverse mode with several directions (see `_casadi_engine._spread()`).
     """
     steps = []
     for i in range(function.n_instructions()):
-        if function.instruction_id(i) in BINARY:
+        if function.instruction_id(i) in WRONG_WITH_ONE_NUMBER:
             x, y = (function.instruction_MX(i).dep(j) for j in range(2))
             if any(a.numel() == 1 < b.numel() and not a.is_constant() for a, b in ((x, y), (y, x))):
                 steps.append(str(function.instruction_MX(i)))

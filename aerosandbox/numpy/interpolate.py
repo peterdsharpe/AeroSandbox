@@ -7,6 +7,8 @@ import math
 from functools import lru_cache as _lru_cache
 from typing import Literal, Sequence
 
+import numpy as _numpy
+
 from aerosandbox.numpy._dispatch import (
     get_value,
     is_symbolic,
@@ -72,21 +74,21 @@ def _evaluate(xi, *table):
         return _get_nd_spline(*table)(xi)
     # One axis, with the operations of SciPy's `NdBSpline` in its order (de Boor's recursion for the bases that are not zero,
     # then their sum), so the same numbers: without SciPy
-    x, degree = _onp.asarray(xi[:, 0], dtype=float), table[2]
+    x, degree = _numpy.asarray(xi[:, 0], dtype=float), table[2]
     n = len(knots) - degree - 1
-    i = _onp.clip(_onp.searchsorted(knots, x, side="right") - 1, degree, n - 1)
-    bases = [_onp.ones_like(x)]
+    i = _numpy.clip(_numpy.searchsorted(knots, x, side="right") - 1, degree, n - 1)
+    bases = [_numpy.ones_like(x)]
     for j in range(1, degree + 1):
-        before, bases = bases, [_onp.zeros_like(x)] + [_onp.zeros(0)] * j
+        before, bases = bases, [_numpy.zeros_like(x)] + [_numpy.zeros(0)] * j
         for m in range(1, j + 1):
             right, left = knots[i + m], knots[i + m - j]
             same = right == left
-            w = before[m - 1] / _onp.where(same, 1.0, right - left)
-            bases[m - 1] = _onp.where(same, bases[m - 1], bases[m - 1] + w * (right - x))
-            bases[m] = _onp.where(same, 0.0, w * (x - left))
-    result = _onp.zeros((len(x),) + coefficients.shape[1:])
+            w = before[m - 1] / _numpy.where(same, 1.0, right - left)
+            bases[m - 1] = _numpy.where(same, bases[m - 1], bases[m - 1] + w * (right - x))
+            bases[m] = _numpy.where(same, 0.0, w * (x - left))
+    result = _numpy.zeros((len(x),) + coefficients.shape[1:])
     for m, basis in enumerate(bases):
-        result = result + coefficients[i - degree + m] * _onp.reshape(basis, (-1,) + (1,) * (coefficients.ndim - 1))
+        result = result + coefficients[i - degree + m] * _numpy.reshape(basis, (-1,) + (1,) * (coefficients.ndim - 1))
     return result
 
 
