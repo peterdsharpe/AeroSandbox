@@ -325,11 +325,11 @@ def test_analysis_warns_where_the_sides_cross():
     with pytest.warns(UserWarning, match=r"The airfoil 'crossed' has its .* Check its coordinates\."):
         asb.Airfoil("crossed", crossed.to_airfoil().coordinates).get_aero_from_neuralfoil(alpha_deg=3, Re=1e5)
     # A sail of no thickness given by 5 and 4 points a side: its coordinates don't cross, its fit does
-    x_upper, x_lower = (1 - np.cos(np.linspace(0, np.pi, 5))) / 2, np.linspace(0, 1, 4)
+    x_upper, x_lower = ((1 - np.cos(np.linspace(0, np.pi, n))) / 2 for n in (5, 4))
     sail = np.concatenate([np.stack([x, 0.32 * x * (1 - x)], axis=1) for x in (x_upper[::-1], x_lower[1:])])
     of_fit = (
         r"The airfoil 'sail': its Kulfan fit, which NeuralFoil analyzes, crosses (at|from) x/c = .*, though its coordinates "
-        r"don't: give more points\."
+        r"don't: give more points of its curve\."
     )
     with pytest.warns(UserWarning, match=of_fit):
         asb.Airfoil("sail", sail).get_aero_from_neuralfoil(alpha_deg=3, Re=1e5)
@@ -368,6 +368,11 @@ def test_analysis_warns_where_the_sides_cross():
 
     last = _sides_cross(asb.KulfanAirfoil(upper_weights=good.upper_weights, lower_weights=crossed.lower_weights + 0.04))
     assert last is not None and f"by up to {100 * last.depth:.2g}% of the chord" in message
+    # Coordinates that it does not look at, as tensors, are named as before, though only their fit is looked at
+    torch = pytest.importorskip("torch")
+    with pytest.warns(UserWarning, match=r"The airfoil 'crossed' has its .* Check its coordinates\."):
+        coordinates = torch.tensor(crossed.to_airfoil().coordinates)
+        asb.Airfoil("crossed", coordinates).get_aero_from_neuralfoil(alpha_deg=3, Re=1e5)
 
 
 def test_a_warning_shows_once_in_a_loop_that_looks_up_airfoils_by_name():

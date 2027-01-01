@@ -631,7 +631,7 @@ def _crossing_warning(airfoil: str, where: str, cure: Literal["weights", "coordi
     if cure == "fit":
         return (
             f"{airfoil}: its Kulfan fit, which NeuralFoil analyzes, crosses {where}, though its coordinates don't: "
-            "give more points."
+            "give more points of its curve."
         )
     return (
         f"{airfoil} has its lower side above its upper side {where}. The analyses' numbers for such a shape mean nothing. "
@@ -643,10 +643,14 @@ def _crossing_warning(airfoil: str, where: str, cure: Literal["weights", "coordi
     )
 
 
-def _cure_of(airfoil: Airfoil, kulfan: "KulfanAirfoil") -> Literal["weights", "coordinates", "variables"]:
-    """What gave the shape `kulfan` of `airfoil`, which a crossing's warning says to check."""
+def _cure_of(airfoil: Airfoil, kulfan: "KulfanAirfoil") -> Literal["weights", "coordinates", "fit", "variables"]:
+    """
+    What gave the shape `kulfan` of `airfoil`, which a crossing's warning says to check: "fit" for coordinates of numbers
+    that don't cross themselves (`_coordinates_cross()`), so that only their Kulfan fit can.
+    """
     if airfoil is not kulfan:
-        return "coordinates"
+        is_checked = np.is_number(airfoil._known_coordinates())
+        return "fit" if is_checked and _coordinates_cross(airfoil) is None else "coordinates"
     return "variables" if np.library_of(kulfan._shape_arrays()) == "unsolved" else "weights"
 
 
@@ -662,7 +666,6 @@ def _crossing_of_airfoil(name: str, N1: float, N2: float, cure, of_coordinates, 
     crossing = _deeper(_crossing(*_thickness_of_values(*values, N1, N2), _CROSSING_TOLERANCE), of_coordinates)
     if crossing is None:
         return None
-    cure = "fit" if cure == "coordinates" and of_coordinates is None else cure
     return _crossing_warning(_the_airfoil(name), _crossing_text(crossing), cure)
 
 
