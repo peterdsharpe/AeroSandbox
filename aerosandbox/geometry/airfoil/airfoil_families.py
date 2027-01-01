@@ -254,7 +254,7 @@ def get_kulfan_coordinates(
         import warnings
 
         warnings.warn(
-            "`enforce_continuous_LE_radius` is deprecated, and goes in AeroSandbox 6. Leave it out, or set the first "
+            "`enforce_continuous_LE_radius` is deprecated, and works until version 6. Leave it out, or set the first "
             "lower weight to minus the first upper one yourself.",
             DeprecationWarning,
             stacklevel=_user_stacklevel(),

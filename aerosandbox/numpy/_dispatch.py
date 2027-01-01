@@ -295,7 +295,7 @@ def varies_in_batch(x) -> bool:
     return cases is not None and _differ(cases)
 
 
-def hold(decide, *args, message: str, same=None):
+def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     """
     Return `decide(*values)`, with the values of the arrays `args` (`get_value()`): a discrete choice that depends on them, such
     as which way a wing runs, made once and held while an optimizer moves them, so that what it chooses has no jump (Peter
@@ -306,6 +306,13 @@ def hold(decide, *args, message: str, same=None):
     is chosen, and `same(held, new, *values)` whether two choices agree (by default, if they are equal). Arrays that JAX
     traces have no values: `decide()` then gets the arrays, and gives a formula, unless `hold_at()` gives a reference;
     within `decides_by_values()`, as in `AeroBuildup`, `hold()` raises a `ValueError` instead.
+
+    With `built_on_args=True`, all that is built with the choice is computed from `args` too, as the factors of
+    `get_modes()` from the coefficients that decide them. Then the solve warns of the choice only if its objective or a
+    constraint depends on `args`: else the choice changes nothing that it solves. Where such a choice would be made
+    otherwise at a solution, reading from that solution what depends on `args`, as by `sol(x)`, warns instead, once.
+    A derivative, as of `np.gradient_of()`, depends on what it was taken of (`_unsolved.taken_of`); a choice made while one
+    is taken is checked at the solve in any case.
     """
     is_unsolved = library_of(args) == "unsolved"
     values = _module("unsolved").start_values(args) if is_unsolved else None
@@ -329,7 +336,7 @@ def hold(decide, *args, message: str, same=None):
         return decide(*args)  # Traced by JAX, or a bare symbol of CasADi: the formula
     decision = decide(*values)
     if is_unsolved:
-        _module("unsolved").hold(decide, args, decision, message, same)
+        _module("unsolved").hold(decide, args, decision, message, same, built_on_args)
     return decision
 
 

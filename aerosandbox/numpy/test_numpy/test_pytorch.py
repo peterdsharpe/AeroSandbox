@@ -549,7 +549,7 @@ def quaternion_from_and_to_euler_angles(x):
 def simulate(x):
     def add_forces(dyn):
         dyn.add_gravity_force()
-        dyn.add_force(-0.01 * dyn.speed**2, 0, axes="wind")
+        dyn.add_force(Fx=-0.01 * dyn.speed**2, axes="wind")
 
     dyn = asb.DynamicsPointMass2DSpeedGamma(
         asb.MassProperties(1), speed=x[0], gamma=x[1]

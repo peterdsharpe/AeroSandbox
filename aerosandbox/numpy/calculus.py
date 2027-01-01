@@ -198,7 +198,7 @@ def trapz(
     import warnings
 
     warnings.warn(
-        "`np.trapz()` is deprecated, as in NumPy 2, and works until AeroSandbox 6. For the integral of each interval, "
+        "`np.trapz()` is deprecated, as in NumPy 2, and works until version 6. For the integral of each interval, "
         'write `np.integrate_discrete_intervals(y, method="trapezoidal")`; for the total, `np.trapezoid(y, x)`.',
         DeprecationWarning,
         stacklevel=_user_stacklevel(),

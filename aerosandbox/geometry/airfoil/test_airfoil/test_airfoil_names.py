@@ -32,6 +32,9 @@ def test_unknown_airfoil_name():
             method()
     with pytest.raises(ValueError, match="'not an airfoil' has no coordinates"):
         airfoil.get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)
+    with pytest.raises(ValueError, match="'not an airfoil' has no coordinates"):
+        airfoil.TE_thickness
+    assert not hasattr(airfoil, "TE_thickness")  # (It raised the `ValueError`)
 
     wing = asb.Wing(
         xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in (0, 1)]

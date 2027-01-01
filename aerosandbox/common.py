@@ -845,6 +845,17 @@ class _Default(Generic[_T]):
         obj.__dict__[self.name] = value
 
 
+class _NoValue(AttributeError, ValueError):
+    """
+    A property has no value, as the reference area of an airplane without wings: an `AttributeError`, so that `hasattr()`
+    is False and tools that look at all attributes work, and the `ValueError` it was.
+    """
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        if key != "name":  # Which Python sets, to add "Did you mean ...?" to the message: there is no such name here
+            super().__setattr__(key, value)
+
+
 class AeroSandboxFutureWarning(FutureWarning):
     """
     A warning about a change in a later version of AeroSandbox, so that it can be filtered alone.
@@ -980,6 +991,9 @@ class AeroSandboxObject(ABC):
                 name = self._new_name(name)
             value = np.adopt(_to_store(type(self), name, value))
         super().__setattr__(name, value)
+
+    def __dir__(self) -> list[str]:
+        return _renamed.without_old_members(self, super().__dir__())
 
     def __getattr__(self, name: str) -> Any:
         """Name the new name of an old name; Python calls this only for attributes that it did not find."""
@@ -1220,7 +1234,7 @@ class AeroSandboxObject(ABC):
             Use ``copy()``.
         """
         warnings.warn(
-            "`x.deepcopy()` is now the same as `x.copy()`, and goes in AeroSandbox 6. Use `x.copy()`." + _renamed.guide_once(),
+            "`x.deepcopy()` is now the same as `x.copy()`, and works until version 6. Use `x.copy()`." + _renamed.guide_once(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -1246,7 +1260,7 @@ class AeroSandboxObject(ABC):
         import warnings
 
         warnings.warn(
-            "`x.substitute_solution(sol)` is deprecated, and goes in AeroSandbox 6. Use `x = sol(x)`." + _renamed.guide_once(),
+            "`x.substitute_solution(sol)` is deprecated, and works until version 6. Use `x = sol(x)`." + _renamed.guide_once(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )

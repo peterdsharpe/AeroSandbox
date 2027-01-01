@@ -2,10 +2,13 @@
 
 import copy
 import functools
+import inspect
 import re
 import subprocess
 import sys
+import traceback
 import types
+import warnings
 import weakref
 from collections import namedtuple
 from dataclasses import dataclass
@@ -59,6 +62,19 @@ def test_outcome_of_a_solve_as_attributes():
     assert failed.objective == pytest.approx(failed(3 - (x - 2) ** 4))  # Also where the solve stopped
     with pytest.raises(RuntimeError, match="did not run yet"):
         opti.initial().success
+
+    # Before a solve, an `AttributeError` too: `hasattr()` and `inspect.getmembers()` raised a `RuntimeError`
+    unsolved = asb.Opti()
+    unsolved.minimize(unsolved.variable(init_guess=1) ** 2)
+    for point in (unsolved, unsolved.initial()):
+        assert not any(hasattr(point, name) for name in ("status", "success", "iterations"))
+        with pytest.raises(RuntimeError, match="There are no statistics, since the solver did not run yet") as error:
+            point.status
+        assert "Did you mean" not in "".join(traceback.format_exception_only(error.value))  # (Python added one)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # Nor do the names that will go warn, such as `debug`
+        names = dict(inspect.getmembers(unsolved))
+    assert "objective" in names and "debug" not in names and "save_solution" not in names
 
 
 def test_values_in_a_structure_are_the_same_as_one_by_one(solved):
