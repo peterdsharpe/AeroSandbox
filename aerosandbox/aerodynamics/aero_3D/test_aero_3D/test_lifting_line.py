@@ -1392,8 +1392,6 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     )
     for _ in range(2):  # The analysis keeps its batch
         assert np.shape(analysis.run()["CL"]) == (1,)
-    wing = analysis.run()["wing_aero_components"][0]  # Its operating point, too, was a number
-    assert np.shape(wing.op_point.alpha_deg) == np.shape(wing.F_g)[:-1] == (1,)
     loads_of_one = analysis.get_spanwise_loads()
     assert loads_of_one["CL"][0] == pytest.approx(loads["CL"])
     assert np.shape(loads_of_one["root_shear"]) == (1,)

@@ -279,7 +279,7 @@ def calculate_lift_due_to_transverse_gust(
 def calculate_lift_due_to_pitching_profile(
     reduced_time: np.ndarray,
     *,
-    angle_of_attack_deg: Callable[[float], float] | float,
+    angle_of_attack_deg: Callable[[float], float] | Vectorizable,
 ):
     """
     Calculate the Duhamel superposition integral of Wagner's problem.
@@ -291,7 +291,7 @@ def calculate_lift_due_to_pitching_profile(
     ----------
     reduced_time : np.ndarray
         Reduced time, equal to the number of semichords travelled. See function reduced_time.
-    angle_of_attack_deg : Callable[[float], float] | float
+    angle_of_attack_deg : Callable[[float], float] | Vectorizable
         The angle of attack as a function of reduced time of the flat plate [deg], or a constant one: a number, or an
         array of them for a batch.
 
@@ -312,7 +312,9 @@ def calculate_lift_due_to_pitching_profile(
             calculate_lift_due_to_pitching_profile(reduced_time, angle_of_attack_deg=angle)
             for angle in np.reshape(angle_of_attack_deg, -1)
         ]
-        return np.reshape(np.stack(each) if each else np.zeros((0, len(reduced_time))), shape + (len(reduced_time),))
+        if not each:  # An empty batch
+            return 0 * np.reshape(angle_of_attack_deg, shape + (1,)) * reduced_time
+        return np.reshape(np.stack(each), shape + (len(reduced_time),))
     if not (reduced_time >= 0).all():
         raise ValueError("Please use positive time. Negative time not supported")
 

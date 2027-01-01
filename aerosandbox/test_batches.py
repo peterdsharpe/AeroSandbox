@@ -717,6 +717,7 @@ ONE_THING = (
 )
 NO_ROW: dict[str, str] = {
     "get_characteristic_polynomials": "keeps its coefficients first, (5, ...), as `np.polyval()` takes them",
+    **dict.fromkeys(["review", "design_review.DesignReview", "design_review.Section"], "reviews one design: its findings are a report, not quantities"),
     "AVL": "runs another program, with numbers only",
     "XFoil": "runs another program, with numbers only",
     "MSES": "runs another program, with numbers only",

@@ -15,7 +15,7 @@ asarray, stack = _onp.asarray, _onp.stack
 
 def finite_difference_coefficients(
     x: ArrayLike,
-    x0: float = 0,
+    x0: ArrayLike = 0,
     derivative_degree: int = 1,
 ) -> Array:
     """Compute the weights (coefficients) in compact finite difference formulas.
@@ -46,7 +46,7 @@ def finite_difference_coefficients(
         grid points, you'll have a first-order-accurate answer.
 
         (``x`` is denoted "alpha" in the paper.)
-    x0 : float, optional
+    x0 : ArrayLike, optional
         The location that you are interested in obtaining a derivative at. This need
         not be on a grid point. Default is 0. An array gives the coefficients for each of its
         elements, with the batch first: of shape `x0.shape + (len(x),)`.

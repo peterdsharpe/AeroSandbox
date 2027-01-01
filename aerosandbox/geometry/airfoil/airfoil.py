@@ -51,7 +51,7 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
         np.adopt(np.array(x) if isinstance(x, (list, tuple)) else x) for x in inputs
     ]
     for x in vectors:
-        if isinstance(x, np.ndarray) and np.size(x) == 0:
+        if np.ndim(x) > 0 and np.size(x) == 0:
             raise ValueError(f"An empty batch, of shape {x.shape}: NeuralFoil needs at least one operating point.")
         if isinstance(x, np.ndarray) and max(x.shape, default=1) < np.size(x):
             raise ValueError(

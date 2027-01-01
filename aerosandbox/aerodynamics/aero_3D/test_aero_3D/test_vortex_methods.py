@@ -1011,6 +1011,8 @@ def test_a_batch_of_one_runs_on_a_copy(Analysis, monkeypatch):
     for key in ("CL", "Cl", "Cm"):
         assert np.shape(results[key]) == (1,)
         assert results[key][0] == pytest.approx(expected[key], rel=1e-12)
+    for wing in results.get("wing_aero_components", []):  # Their operating points, too, were numbers
+        assert np.shape(wing.op_point.alpha_deg) == np.shape(wing.F_g)[:-1] == (1,)
     if hasattr(analysis, "get_spanwise_loads"):
         loads, expected_loads = analysis.get_spanwise_loads(), single.get_spanwise_loads()
         assert loads["CL"][0] == pytest.approx(expected_loads["CL"], rel=1e-12)
