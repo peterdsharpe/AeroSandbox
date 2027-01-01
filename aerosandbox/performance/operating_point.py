@@ -122,8 +122,14 @@ class OperatingPoint(AeroSandboxObject):
         )
 
     def _set_flight_path_angle_deg(self, angle_deg: Vectorizable) -> None:
-        """Keep the flight path angle [deg] of a `Trim` at this operating point, for the values that its inputs have now."""
-        self._flight_path = (angle_deg, [_snapshot(getattr(obj, name)) for obj, name in self._inputs()])
+        """
+        Keep the flight path angle [deg] of a `Trim` at this operating point, for the values that its inputs have now;
+        none, where it is 0 (numbers), so that the operating point of level flight is as any other.
+        """
+        if np.library_of(angle_deg) is None and not _onp.any(angle_deg):
+            self.__dict__.pop("_flight_path", None)
+        else:
+            self._flight_path = (angle_deg, [_snapshot(getattr(obj, name)) for obj, name in self._inputs()])
 
     def _get_flight_path_angle_deg(self) -> Vectorizable | None:
         """

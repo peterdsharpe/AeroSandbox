@@ -119,7 +119,7 @@ def _linearized_dynamics(
     # axes (Etkin and Reid, "Dynamics of Flight", 3rd ed., 1996, eqs. 4.9,18 and 4.9,19), give the spiral or a longitudinal
     # mode another sign
     angle = op_point._get_flight_path_angle_deg()
-    if angle is not None and (np.library_of(angle) is not None or onp.any(angle)):
+    if angle is not None:
         cos, sin = np.cosd(angle), np.sind(angle)
         w_dot_theta = -g * sin / (1 - Z_wdot)
         climb_longitudinal = [
@@ -132,7 +132,7 @@ def _linearized_dynamics(
         check_at_solution(
             _climbs,
             angle,
-            *[_characteristic_polynomial(A)[-1] for A in (A_longitudinal, climb_longitudinal, A_lateral, climb_lateral)],
+            *[_determinant(A) for A in (A_longitudinal, climb_longitudinal, A_lateral, climb_lateral)],
         )
 
     return A_longitudinal, A_lateral
@@ -154,6 +154,20 @@ def _turns(p, q, r, velocity, span) -> str | None:
         f"The op_point turns: its rates p, q, r reach {rate:.3g} rad/s. `get_modes()`, `get_linearized_dynamics()` and "
         "`get_characteristic_polynomials()` are for straight and level flight, so their modes are wrong here. For a "
         "`Trim`, use `trim.linearize().modes()`, which holds in turns and climbs."
+    )
+
+
+def _determinant(A: list[list[Vectorizable]]) -> Vectorizable:
+    """
+    The determinant of a square matrix of nested lists (for a size of 4, the last coefficient a0 of its characteristic
+    polynomial), by its minors along its last row, skipping the entries that are the integer 0.
+    """
+    if len(A) == 1:
+        return A[0][0]
+    return sum(
+        (-1) ** (len(A) - 1 + j) * x * _determinant([row[:j] + row[j + 1 :] for row in A[:-1]])
+        for j, x in enumerate(A[-1])
+        if not (type(x) is int and x == 0)
     )
 
 
