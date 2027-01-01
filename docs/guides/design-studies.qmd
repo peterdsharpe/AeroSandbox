@@ -1,5 +1,3 @@
-
-The tools for requirements, explanations, and records (`opti.require()`, `sol.requirements()`, `sol.explain()`, `sol.save()`, `asb.load_records()`, `opti.named()`, and `axes=`) are experimental: their names, arguments and results may change in any 5.x release.
 ---
 title: "Design studies: ask many questions of one model"
 description: "Sweeps, trades (a Pareto front, by sweeping a bound), configurations, local optima, requirements, and records of runs: the tools of AeroSandbox for a design study, each shown once on a small glider."
@@ -15,6 +13,8 @@ import _common  # The look of the figures
 A design is rarely one solve. What if the climb requirement were stricter? What does one more hour of building buy? Which construction wins? Is this optimum the best one, and does the design meet its requirements between the points where they are held? Each answer is a solve, or many. In a large model, building and solving take nearly all of the time, so a study is fast if it builds each problem once, starts each solve well, catches a worse optimum when one happens, and keeps a record of each run.
 
 This page shows the tools for each step, once, on a small glider. The guides linked from each section say more.
+
+The tools for requirements, explanations, and records (`opti.require()`, `sol.requirements()`, `sol.explain()`, `sol.save()`, `asb.load_records()`, `opti.named()`, and `axes=`) are experimental: their names, arguments and results may change in any 5.x release.
 
 | Question | Tool | More in |
 |---|---|---|
