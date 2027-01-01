@@ -380,7 +380,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             quantity is an array, with one value for each operating point. This is much faster than a
             loop, since operating points with the same Mach number share one influence matrix.
         """
-        _check_sections(self.airplane.wings)
+        _check_sections(self.airplane.wings, self.op_point)
         self._make_lattice()
         [solution] = self._solve([self.op_point])
         return self._save_solution(solution)

@@ -1,3 +1,4 @@
+import re
 import warnings
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -935,11 +936,66 @@ def test_analyses_warn_of_a_wing_that_narrows_to_nothing(analysis):
     with pytest.warns(UserWarning) as caught:
         analysis(asb.Airplane(wings=[tail]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
     [message] = [str(w.message) for w in caught if "neck" in str(w.message)]
-    assert message.startswith(
-        "The wing 'vtail' narrows to a chord of 0.6 mm at its cross-section 0, where it meets its mirror image, beside "
-        "parts of it 30 mm thick: a neck"
+    assert message == (
+        "The wing 'vtail' narrows to a chord of 0.6 mm at xsecs[0], where it meets its mirror image, beside parts 30 mm "
+        "thick: a neck that can't carry the loads of the parts beside it. Make that chord well over 30 mm."
     )
     pinched = _wing([0.2, 0.001, 0.2, 0.2, 0.0, 0.2], [0, 0.5, 1, 1.5, 1.5, 2])  # Also at a step
-    with pytest.warns(UserWarning, match=r"a chord of 1 mm at its cross-section 1, between parts of it 20 mm thick; "
-                      "and to a chord of 0 mm at its cross-sections 3 and 4"):
+    with pytest.warns(UserWarning, match=r"a chord of 1 mm at xsecs\[1\], between parts 2[01] mm thick; and to a chord of "
+                      r"0 mm at xsecs\[3\] and xsecs\[4\], between parts 2[01] mm thick: .* Make each of these chords well"):
         analysis(asb.Airplane(wings=[pinched]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
+
+
+def test_the_cure_of_a_neck_cures_it():
+    """
+    As the chord of a variable, with a lower bound at the number that the warning gives, and also at the thickness that
+    it gives, the bound active at the solution: no warning there. (A bound at the thickness rounded to nearest warned.)
+    """
+    def solve(lower: float) -> list[str]:
+        opti = asb.Opti()
+        root = opti.variable(init_guess=0.1, lower=lower)
+        tail = _wing([root, 0.303, 0.2], [0, 0.2, 0.4], zs=[0, 0.17, 0.34], name="vtail")
+        aero = asb.AeroBuildup(asb.Airplane(wings=[tail]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
+        opti.minimize(aero["D"] + 0.1 * root)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            sol = opti.solve(verbose=False)
+        assert sol(root) == pytest.approx(lower, abs=1e-6)  # On its bound
+        return [str(w.message) for w in caught if "neck" in str(w.message)]
+
+    [message] = solve(0.0)
+    assert message.startswith("At the solution: The wing 'vtail' narrows to a chord of ")
+    assert message.endswith("beside parts 31 mm thick: a neck that can't carry the loads of the parts beside it. Give that "
+                            "chord a lower bound well over 31 mm, such as 61 mm.")
+    assert solve(0.061) == solve(0.031) == []
+
+
+def test_analyses_say_where_the_sides_of_the_airfoils_of_a_wing_cross():
+    """
+    In one warning for an airfoil, with its cross-sections as a range, and the depth in a length where it is deepest; an
+    unnamed airfoil by its place, an unnamed wing by its index. With a wing of numbers, in an `Opti` too, where
+    `validity_report()` lists it.
+    """
+    good = asb.KulfanAirfoil("ag24")
+    crossed = asb.KulfanAirfoil(
+        "", upper_weights=good.upper_weights, lower_weights=good.lower_weights + np.array([0, 0, 0, 0.05, 0.3, 0.35, 0.3, 0.1]),
+        leading_edge_weight=good.leading_edge_weight,
+    )
+    wing = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, y, 0], chord=c, airfoil=crossed) for c, y in zip([0.2, 0.19, 0.16, 0.11], [0, 0.3, 0.6, 0.9])
+    ])
+    text = (
+        "The airfoil of the wing 'wings[0]' (xsecs[0] to xsecs[3]) has its lower side above its upper side from x/c = 0.53 to "
+        "1.00, by up to 2.6% of the chord (5.2 mm at xsecs[0]), deepest at x/c = 0.71. The analyses' numbers for such a "
+        "shape mean nothing. Check its weights."
+    )
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3)
+    with pytest.warns(UserWarning, match=re.escape(text)):
+        aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=10, alpha_deg=alpha)).run()
+    opti.subject_to(aero["CL"] == 0.3)
+    opti.minimize(aero["CD"])
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="At the solution")
+        sol = opti.solve(verbose=False)
+    assert text in sol.validity_report()["wrong"]

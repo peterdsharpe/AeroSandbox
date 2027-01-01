@@ -399,7 +399,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             For a batch of operating points, each result has the shape of the batch.
         """
 
-        _check_sections(self.airplane.wings)
+        _check_sections(self.airplane.wings, self.op_point)
         aerobuildup = AeroBuildup(
             airplane=self.airplane,
             op_point=self.op_point,
@@ -944,7 +944,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
-        if not np.is_symbolic(vortex_strengths):
+        if not np.is_symbolic(vortex_strengths) and not self._is_guess:
             CL_errors = np.max(
                 np.abs(CL_per_vortex_strength * vortex_strengths - section_aero["CL"]),
                 axis=-1,

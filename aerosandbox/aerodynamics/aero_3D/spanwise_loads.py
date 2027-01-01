@@ -424,6 +424,10 @@ class _SpanwiseLoads:
     It also has what these analyses share to place their vortices.
     """
 
+    # Whether it is only the guess of `NonlinearLiftingLine`, which warns of the same geometry itself, and which need not
+    # converge: then no warning of either
+    _is_guess = False
+
     # What the analysis has
     airplane: "Airplane"
     op_point: "OperatingPoint"
@@ -540,6 +544,8 @@ class _SpanwiseLoads:
         its chord, so a root less than 3.5% of its chord from the plane of symmetry), a gap of more than 0.1% of its
         chord is a gap. A root further from the plane, as for a wing on each side of a fuselage, gets no warning.
         """
+        if self._is_guess:
+            return
         for i, (wing, joints) in enumerate(zip(wings, self._joints)):
             sections = _get_sections(wing, (-1,)) if wing.symmetric else []
             for end, _, joined in joints:
