@@ -317,6 +317,8 @@ def module_getattr(
       the module `moved_to`, gives the object at its new address, with a `DeprecationWarning`, until version 6;
     - a name in `gone` (name -> what to write instead), and the old name of a renamed function, raise an `ImportError`.
       Not an `AttributeError`, since `from module import name` would replace the message of an `AttributeError` with its own.
+      So `hasattr()` of such a name raises this error, with its cure, and does not give False: old scripts meet these names
+      in `from ... import`, where only an `ImportError` shows the cure, and `dir()` does not list them.
     """
     module = module_globals["__name__"]
     hidden, gone = hidden or {}, gone or {}

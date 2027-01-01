@@ -1182,7 +1182,7 @@ def test_wing_without_span():
 
 
 def test_deprecated_xyz_le_of_wings():
-    with pytest.warns(DeprecationWarning, match="AeroSandbox 6.*translate") as record:
+    with pytest.warns(DeprecationWarning, match="until version 6.*translate") as record:
         wing = make_simple_wing(([1, 0, 0], 1), ([1, 1, 0], 1), xyz_le=[1, 2, 3])
     assert record[0].filename == __file__  # `make_simple_wing()` in this file
     assert wing.xsecs[1].xyz_le == pytest.approx([2, 3, 3])
@@ -1691,6 +1691,27 @@ def test_subdivided_tensors_keep_an_airfoil_that_two_cross_sections_share(loft, 
         expected = numbers.airfoil.coordinates
         assert expected is not None and np.array_equal(expected, points)
         assert np.array_equal(xsec.airfoil.coordinates.detach().numpy(), points)
+
+
+def test_airfoil_between_two_chords_of_zero_in_single_precision():
+    """
+    Between two cross-sections of no chord, in float32, the airfoil is the blend of equal chords, as the ruled surface has
+    it in the limit: it was 0 / 0, since the floor of 1e-100 is 0 there. So is the superellipse between two fuselage
+    sections of no size.
+    """
+    torch = pytest.importorskip("torch")
+    from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _get_airfoil_between
+    from aerosandbox.geometry.wing import _get_airfoil_of_loft
+
+    zero = torch.tensor(0.0)
+    a, b = (asb.WingXSec(chord=zero, airfoil=asb.Airfoil(name)) for name in ("naca0012", "naca4412"))
+    for get_airfoil in (_get_airfoil_of_loft, _get_airfoil_between):
+        fraction = get_airfoil(a, b, 0.25)._blend_fraction
+        assert fraction.dtype == torch.float32 and float(fraction) == 0.25
+
+    xsecs = [asb.FuselageXSec(xyz_c=[x, 0, 0], width=zero, height=zero, shape=s) for x, s in ((0, 2), (1, 4))]
+    shapes = [xsec.shape for xsec in asb.Fuselage(xsecs=xsecs).subdivide_sections(2).xsecs]
+    assert np.all(np.isfinite([float(s) for s in shapes]))
 
 
 def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
