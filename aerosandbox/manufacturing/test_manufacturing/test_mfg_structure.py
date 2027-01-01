@@ -1255,3 +1255,20 @@ def test_structure_sections_of_unknowns():
     batch = make(0.6, onp.array([1e-3, 2e-3]), 0.5e-3, 0.3, 0.2)  # A batch of skins
     assert onp.shape(batch.EI) == (2, len(y))
     assert batch.EI[0] == pytest.approx(numbers.EI, rel=1e-12)
+
+
+def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
+    """A cap under the film alone has stiffness and nothing to carry its shear: a warning names it; with a web, none."""
+    import warnings
+
+    from aerosandbox.structures import Material
+
+    carbon = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    wing = _wing(asb.KulfanAirfoil("naca2412"))
+    with pytest.warns(UserWarning, match=r"spar cap \(upper\), spar cap \(lower\) have stiffness along the span, but no wall"):
+        mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Film(FILM)]).sections(wing)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Film(FILM)]).sections(wing)
+        mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Skin(balsa, chord=(0, 0.3))]).sections(wing)

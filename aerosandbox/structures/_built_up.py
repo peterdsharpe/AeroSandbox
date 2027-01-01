@@ -890,6 +890,18 @@ class _Section:
         rise = rise + np.sum(q * self._rise + phi, axis=-1)
         return dict(q=q, running=running, torque=torque, rise=rise)
 
+    def _without_path(self) -> list[str]:
+        """The members that carry load along the span, but have no wall or web that carries their shear (by name)."""
+        names = []
+        for (i, side), cap in self._caps.items():
+            if cap["E"] is not None and (self._walls is None or self._node_of(side, self._cap_of[i].x_over_c) is None):
+                names.append(self._cap_of[i].name + ("" if self._cap_of[i].side != "both" else f" ({side})"))
+        for stock in self._stock:
+            end = ("nose",) if stock["item"].where == "leading" else ("tail",)
+            if stock["E"] is not None and (self._walls is None or end not in self.nodes):
+                names.append(stock["item"].name)
+        return names
+
     def _crest(self, k: int, side: str):
         """The height of cover k's mid-line [m] at its point on a side farthest from the neutral axis (chosen with the values)."""
         Z = self._layers[k][1]
@@ -960,6 +972,7 @@ def _results(s: _Section) -> dict:
     out: dict[Any, Any] = {name: getattr(s, name) for name in (
         "EA", "x_na", "z_na", "EI", "EI_chordwise", "EI_product", "GJ", "x_shear_center", "mass_per_length", "x_cg", "z_cg"
     )}  # fmt: skip
+    out["without a path"] = tuple(s._without_path())
     out.update({("ultimate", k): v for k, v in s.ultimate.items()})
     out.update({("mass", k): v for k, v in s.masses.items()})
     out.update({("mass x", k): v for k, v in s.mass_x.items()})
@@ -1193,6 +1206,16 @@ class _Sections:
             self._members.append(member)
         self._kulfan = kulfan
         r = _section(kulfan, self.chord, self._members, slopes=(d_le, d_chord))
+        if r["without a path"]:
+            import warnings
+
+            names = r["without a path"]
+            warnings.warn(
+                f"The structure '{name}': {', '.join(names)} {'has' if len(names) == 1 else 'have'} stiffness along the span, but no wall "
+                "or web that carries shear reaches it, so nothing holds it in the section. Its bending counts in EI as "
+                "if something did: add a `ShearWeb`, or a `Skin` whose stock has a `material` where it lies.",
+                stacklevel=3,
+            )
         self._results = r
         for key in ("EI", "EI_chordwise", "GJ", "x_shear_center", "mass_per_length", "x_cg"):
             setattr(self, key, r[key])
