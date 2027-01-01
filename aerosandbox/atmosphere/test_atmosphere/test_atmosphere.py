@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import warnings
 from pathlib import Path
 
@@ -142,6 +144,46 @@ def test_isa_atmosphere_in_an_optimization():
 
     assert pressure_in_opti == pytest.approx(pressure_numpy, rel=1e-12)
     assert temperature_in_opti == pytest.approx(temperature_numpy, rel=1e-12)
+
+
+def test_the_stored_fit_is_that_of_the_isa():
+    """
+    `isa_data/differentiable_fit.csv` holds the default model: the ISA at its knots, and the coefficients of SciPy's splines
+    through those. To change the knots or the ISA, write the file anew from these.
+    """
+    from scipy.interpolate import make_interp_spline
+
+    from aerosandbox.atmosphere import _diff_atmo_functions as stored
+    from aerosandbox.atmosphere._isa_atmo_functions import pressure_isa, temperature_isa
+
+    altitudes = [0, 5e3, 8e3, 10e3, 10.5e3, 11.5e3, 12e3, 14e3, 18e3, 22e3, 30e3, 34e3, 45e3, 49e3, 53e3, 69e3, 73e3]
+    altitudes += [77e3, 83e3, 87e3, *(87e3 + np.geomspace(5e3, 2000e3, 11)), *(0 - np.geomspace(5e3, 5000e3, 11))]
+    altitudes = np.sort(np.unique(altitudes))
+    assert stored.altitude_knot_points == pytest.approx(altitudes, rel=1e-15)
+    between = np.linspace(-5e6, 2.087e6, 1001)
+    for model, values, coefficients in [
+        (stored.interpolated_temperature, temperature_isa(altitudes), stored.temperature_coefficients),
+        (stored.interpolated_log_pressure, np.log(pressure_isa(altitudes)), stored.log_pressure_coefficients),
+    ]:
+        assert model.y_data_structured == pytest.approx(values, rel=1e-14)
+        spline = make_interp_spline(stored.altitude_knot_points, model.y_data_structured, k=3)
+        assert coefficients == pytest.approx(spline.c, rel=1e-12, abs=1e-12)
+        assert model(between) == pytest.approx(spline(between), rel=1e-13, abs=1e-13)
+
+
+def test_default_model_needs_no_scipy():
+    """SciPy takes longer to load than AeroSandbox, so the default model, with numbers or in an `Opti`, loads none of it."""
+    code = (
+        "import sys, aerosandbox as asb\n"
+        "asb.Atmosphere(altitude=[0, 11e3, 1e5]).density()\n"
+        "opti = asb.Opti()\n"
+        "h = opti.variable(init_guess=1e3, lower=0, upper=2e4)\n"
+        "opti.minimize((asb.Atmosphere(altitude=h).density() - 1) ** 2)\n"
+        "opti.solve(verbose=False)\n"
+        "print(*sorted(m for m in sys.modules if m.startswith('scipy')))"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert result.stdout.split() == []
 
 
 def test_default_model_at_altitudes_of_any_shape():

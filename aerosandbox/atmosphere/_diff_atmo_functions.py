@@ -1,43 +1,23 @@
+"""
+The default atmosphere: a C2-continuous fit to the International Standard Atmosphere (ISA), cubic splines through its
+temperature and the logarithm of its pressure at some altitudes, the knots. `isa_data/differentiable_fit.csv` holds these
+values, and the coefficients of the splines as SciPy fits them, once (`test_the_stored_fit_is_that_of_the_isa` tells how),
+so that the atmosphere needs no SciPy, which takes longer to load than AeroSandbox.
+"""
+
+from pathlib import Path
+
 import aerosandbox.numpy as np
 from aerosandbox.modeling.interpolation import InterpolatedModel
-from aerosandbox.atmosphere._isa_atmo_functions import (
-    pressure_isa,
-    temperature_isa,
-)
+from aerosandbox.numpy.interpolate import _store_fit
 
-# Define the altitudes of knot points
-
-altitude_knot_points = np.array(
-    [
-        0,
-        5e3,
-        8e3,
-        10e3,
-        10.5e3,
-        11.5e3,
-        12e3,
-        14e3,
-        18e3,
-        22e3,
-        30e3,
-        34e3,
-        45e3,
-        49e3,
-        53e3,
-        69e3,
-        73e3,
-        77e3,
-        83e3,
-        87e3,
-    ]
-    + list(87e3 + np.geomspace(5e3, 2000e3, 11))
-    + list(0 - np.geomspace(5e3, 5000e3, 11))
-)
-
-altitude_knot_points = np.sort(np.unique(altitude_knot_points))
-
-temperature_knot_points = temperature_isa(altitude_knot_points)
-pressure_knot_points = pressure_isa(altitude_knot_points)
+(
+    altitude_knot_points,
+    temperature_knot_points,
+    log_pressure_knot_points,
+    temperature_coefficients,
+    log_pressure_coefficients,
+) = np.loadtxt(Path(__file__).parent / "isa_data/differentiable_fit.csv", delimiter=",", skiprows=1, unpack=True)
 
 # creates interpolated model for temperature and pressure
 interpolated_temperature = InterpolatedModel(
@@ -46,8 +26,10 @@ interpolated_temperature = InterpolatedModel(
 )
 interpolated_log_pressure = InterpolatedModel(
     x_data_coordinates=altitude_knot_points,
-    y_data_structured=np.log(pressure_knot_points),
+    y_data_structured=log_pressure_knot_points,
 )
+_store_fit(altitude_knot_points, temperature_knot_points, temperature_coefficients)
+_store_fit(altitude_knot_points, log_pressure_knot_points, log_pressure_coefficients)
 
 
 def _evaluate(model, altitude):
