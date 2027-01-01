@@ -1,4 +1,5 @@
 import functools
+import math
 from aerosandbox._callers import _user_stacklevel
 
 import numpy as onp
@@ -12,16 +13,16 @@ from aerosandbox.geometry.airfoil.airfoil import (
     _blend_name,
     _takes_batches,
 )
-from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
-from aerosandbox.modeling.validity import _declare_neuralfoil
+from aerosandbox.geometry.airfoil.airfoil_families import _add_leading_edge, get_kulfan_parameters
+from aerosandbox.modeling.validity import _declare_neuralfoil, _given
 from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
 import warnings
 from aerosandbox.numpy import _unsolved
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import check_at_solution, hold
 from aerosandbox.numpy.typing import Array, Vectorizable, ArrayLike, Scalar, Vector
-from typing import TYPE_CHECKING, Any, Literal, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast, overload
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
@@ -475,6 +476,124 @@ def _buffet_mach_without_suction(n: int) -> _Taylor2:
     return result
 
 
+# How far the sides of a Kulfan shape may cross without counting, as a fraction of the chord: how far Kulfan fits of real
+# airfoils cross by their error, near a thin trailing edge. Of the 2174 airfoils of the UIUC database, none of whose
+# coordinates cross, the fits of 5 cross, by at most 0.079% of the chord (m9), each by at most 0.27 of its largest error
+# from the coordinates; the largest errors of all fits have a median of 0.057%, and are below 0.12% for 90% of them. This
+# is NeuralFoil's tolerance (`neuralfoil._core.CROSSING_TOLERANCE`), below which its confidence is exactly 1.
+_CROSSING_TOLERANCE = 0.001
+
+
+class _Crossing(NamedTuple):
+    """Where the sides of an airfoil cross, as fractions of the chord."""
+
+    depth: float  # How far the lower side is above the upper one, at most
+    at: float  # Where it is deepest, in x/c
+    start: float  # Where the crossing starts and ends, in x/c: the points next to it, where the sides are apart
+    end: float
+
+
+def _sides_cross(airfoil: Airfoil) -> _Crossing | None:
+    """
+    Where the sides of an airfoil of numbers cross by more than its shape is known to, or None (also for an airfoil
+    without coordinates): for the analyses and for checks of geometry.
+
+    - Coordinates (an `Airfoil`), normalized as the analyses normalize them: where the thickness between them, with the
+      other side joined by straight lines, is below zero by more than twice their rounding, the half of a unit in their
+      last decimal place as given (or of float64). So the rule for coordinates has no chosen number: of the 2174 UIUC
+      airfoils, none cross. (The Kulfan fit that NeuralFoil analyzes for them may cross by its error: see below.)
+    - A `KulfanAirfoil`, exactly, at 399 points from 1.5e-5 of the chord from each edge: where it crosses by more than
+      Kulfan fits of real airfoils do by their error (`_CROSSING_TOLERANCE`, 0.1% of the chord).
+    """
+    if isinstance(airfoil, KulfanAirfoil):
+        parameters = [np.get_value(x) for x in airfoil._shape_arrays()]
+        return _crossing(*_thickness_of_values(*parameters, airfoil.N1, airfoil.N2), _CROSSING_TOLERANCE)
+    coordinates = getattr(airfoil, "coordinates", None)
+    if coordinates is None or not np.is_number(coordinates):
+        return None
+    return _crossing_of_coordinates(onp.asarray(coordinates, dtype=float).tobytes())
+
+
+@functools.lru_cache(maxsize=256)
+def _crossing_of_coordinates(coordinates: bytes) -> _Crossing | None:
+    """`_sides_cross()` of coordinates, an Nx2 array of float64 given as bytes, since those can be compared."""
+    array = onp.frombuffer(coordinates).reshape(-1, 2)
+    normalization = _add_leading_edge(Airfoil(coordinates=array)).normalize(return_dict=True)
+    normalized = normalization["airfoil"]
+    x = onp.unique(normalized.coordinates[:, 0])
+    x = x[(x > 0) & (x < 1)]
+    if len(x) == 0:
+        return None
+    values = onp.abs(array[onp.isfinite(array)])
+    rounding = float(onp.finfo(float).eps * onp.max(values, initial=1.0))
+    for places in range(13):  # The last decimal place of all of them
+        scaled = values * 10.0**places
+        if onp.all(onp.abs(scaled - onp.round(scaled)) <= 1e-9 * onp.maximum(scaled, 1)):
+            rounding = 0.5 * 10.0**-places
+            break
+    thickness = onp.asarray(normalized.local_thickness(x), dtype=float)
+    return _crossing(x, thickness, 2 * rounding * float(normalization["scale_factor"]))
+
+
+@functools.lru_cache(maxsize=16)
+def _side_shapes(n: int, N1: float, N2: float) -> tuple[onp.ndarray, onp.ndarray]:
+    """
+    Points x/c along the chord where checks look at a shape, cosine-spaced from 1.5e-5 to 1 - 1.5e-5 so that they see
+    crossings at the edges, and the heights there of a side with `n` weights for each weight and then the leading-edge
+    weight, as in `KulfanAirfoil.upper_coordinates()`: an (n + 1, 399) array. Read-only.
+    """
+    x = (1 - onp.cos(onp.linspace(0, onp.pi, 401)[1:-1])) / 2
+    i = onp.arange(n)[:, None]
+    bernstein = onp.array([math.comb(n - 1, k) for k in range(n)])[:, None] * x**i * (1 - x) ** (n - 1 - i)
+    shapes = onp.concatenate([x**N1 * (1 - x) ** N2 * bernstein, [x * (1 - x) ** (n + 0.5)]])
+    for array in (x, shapes):
+        array.setflags(write=False)
+    return x, shapes
+
+
+def _thickness_of_values(upper, lower, leading_edge_weight, TE_thickness, N1, N2) -> tuple[onp.ndarray, onp.ndarray]:
+    """The points of `_side_shapes()` and the local thickness there of the airfoil of these Kulfan parameters (numbers)."""
+    upper, lower = (onp.append(onp.ravel(w), leading_edge_weight) for w in (upper, lower))
+    x, upper_shapes = _side_shapes(len(upper) - 1, float(N1), float(N2))
+    lower_shapes = _side_shapes(len(lower) - 1, float(N1), float(N2))[1]
+    return x, upper @ upper_shapes - lower @ lower_shapes + x * TE_thickness
+
+
+def _crossing(x: onp.ndarray, thickness: onp.ndarray, tolerance: float) -> _Crossing | None:
+    """Where the sides cross by more than `tolerance`, from the `thickness` at the points `x`, or None."""
+    deepest = int(onp.argmin(thickness))
+    if not -thickness[deepest] > tolerance:  # (Also for NaN)
+        return None
+    apart = onp.flatnonzero(thickness >= 0)
+    start = apart[apart < deepest].max(initial=-1) + 1
+    end = apart[apart > deepest].min(initial=len(x)) - 1
+    return _Crossing(float(-thickness[deepest]), float(x[deepest]), float(x[start]), float(x[end]))
+
+
+def _crossing_text(crossing: _Crossing, lengths: str = "") -> str:
+    """Say where the sides cross, with the depth as `lengths` too, if given."""
+    lengths = f" ({lengths})" if lengths else ""
+    return (
+        f"from x/c = {crossing.start:.2f} to {crossing.end:.2f}, by up to {100 * crossing.depth:.2g}% of the chord"
+        f"{lengths} at x/c = {crossing.at:.2f}"
+    )
+
+
+_CROSSING_CURE = (
+    "No real airfoil has such a shape, but the analyses give numbers for it. In an optimization, keep the sides apart "
+    "with `opti.subject_to(airfoil.sides_apart() > 0)`."
+)
+
+
+def _crossing_of_airfoil(name: str, N1: float, N2: float, *values) -> str | None:
+    """For `np._dispatch.check_at_solution()`: whether the sides of the airfoil `name` cross, with the values of its
+    upper and lower weights, leading-edge weight and trailing-edge thickness."""
+    crossing = _crossing(*_thickness_of_values(*values, N1, N2), _CROSSING_TOLERANCE)
+    if crossing is None:
+        return None
+    return f"The sides of the airfoil '{name}' cross {_crossing_text(crossing)}. {_CROSSING_CURE}"
+
+
 class KulfanAirfoil(Airfoil):
     """
     An airfoil defined parametrically, using Kulfan (CST) parameters rather than coordinates.
@@ -484,7 +603,8 @@ class KulfanAirfoil(Airfoil):
 
     Nothing in the parameters keeps the two sides from crossing, where the lower side is above the upper one, which
     no real airfoil does. NeuralFoil then gives an `analysis_confidence` near 0, and in an optimization its slope
-    there may be too small to lead out of it. So when the weights are variables, keep the sides apart wherever the
+    there may be too small to lead out of it. The analyses warn where they cross by more than 0.1% of the chord, also at a
+    solution. So when the weights are variables, keep the sides apart wherever the
     optimizer may go:
 
     >>> import aerosandbox as asb
@@ -964,6 +1084,7 @@ class KulfanAirfoil(Airfoil):
             raise NotImplementedError(
                 "NeuralFoil is only trained to handle airfoils with N1 = 0.5 and N2 = 1.0."
             )
+        self._check_sides()
 
         ### Set up inputs
         given = (alpha_deg, Re, mach)  # As you gave them, for `OptiSol.validity_report()`
@@ -1522,6 +1643,29 @@ class KulfanAirfoil(Airfoil):
         TE_factor = 0.99 / 0.01**self.N2
         edges = [upper[0] - lower[0], upper[-1] - lower[-1] + TE_factor * self.TE_thickness]
         return np.concatenate([self.local_thickness(np.linspace(0.01, 0.99, 99)), np.stack(edges)])
+
+    def _shape_arrays(self) -> list:
+        """The upper and lower weights (each as one array), the leading-edge weight and the trailing-edge thickness."""
+        return [
+            *(np.stack([w[i] for i in range(len(w))]) if isinstance(w, (list, tuple)) else w
+              for w in (self.upper_weights, self.lower_weights)),
+            self.leading_edge_weight,
+            self.TE_thickness,
+        ]
+
+    def _check_sides(self) -> None:
+        """
+        Warn if the sides cross (`np._dispatch.check_at_solution()`): with numbers at once, in an `Opti` at its solution.
+        For a coordinate airfoil, whose `get_aero_from_neuralfoil()` analyzes this, its Kulfan fit, it is its coordinates
+        (`_sides_cross()`). An analysis of a wing checks its cross-sections itself, in one warning for the wing, so its
+        stack of them does nothing here.
+        """
+        given = _given.get()
+        if given is None:
+            check_at_solution(functools.partial(_crossing_of_airfoil, self.name, self.N1, self.N2), *self._shape_arrays())
+        elif (crossing := _sides_cross(given[0])) is not None:
+            text = f"The sides of the airfoil '{given[0].name}' cross {_crossing_text(crossing)}. {_CROSSING_CURE}"
+            check_at_solution(lambda: text)  # (Of numbers: at once)
 
     def slope(self, x_over_c: Vectorizable, side: Literal["upper", "lower"]) -> Vectorizable:
         """
