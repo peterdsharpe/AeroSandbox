@@ -832,7 +832,7 @@ def test_check_control_surface_travel_through_a_fuselage():
     # No fuselage: a hinge swept 2 degrees, the overlap at the plane of symmetry; the cure clears it
     found = _of(mfg.check(asb.Airplane(parts=[tail(sweep_deg=2)])), "interference")
     assert {f.part for f in found} == {"Htail: Elevator / Htail (mirror)"} and all(0 < f.amount for f in found)
-    (out,) = {float(re.search(r"Start the surface ([\d.]+) mm or more out from the plane of symmetry", f.what)[1]) for f in found}
+    (out,) = {float(re.findall(r"Start the surface ([\d.]+) mm or more out from the plane of symmetry", f.what)[0]) for f in found}
     assert re.search(r"where x = [-\d.]+ to [-\d.]+ mm, y = -[\d.]+ to [\d.]+ mm, z = ", found[0].what)
     assert 0 < out < 2
     assert _of(mfg.check(asb.Airplane(parts=[tail(root=1e-3 * out, sweep_deg=2)])), "interference") == []
@@ -852,7 +852,7 @@ def test_check_printed_wall_too_thin():
     ring = asb.Volume(name="ring", group="printed", stock=petg, shape=asb.Extrusion(0.03 * circle, 0.004, holes=[0.0294 * circle[::-1]]))
     (found,) = _of(mfg.check(asb.Airplane(parts=[ring])), "too thin")
     assert found.amount == pytest.approx(0.6, abs=1e-3)
-    sides = float(re.search(r"over ([\d.]+) mm\^2", found.what)[1])
+    sides = float(re.findall(r"over ([\d.]+) mm\^2", found.what)[0])
     assert sides == pytest.approx(2 * onp.pi * (30 + 29.4) * 4, rel=1e-3)
 
 

@@ -134,8 +134,11 @@ def test_propeller_blades(rotation):
     airplane = asb.Airplane(propulsors=[propeller, asb.Propulsor(xyz_c=[1, 0, 0], radius=0.1)])
     assert airplane.draw(show=False).n_cells == len(faces) + 29
     if importlib.util.find_spec("cadquery") is not None:  # In the CAD, hub and blades are one valid solid
+        import cadquery as cq
+
         (part,) = asb.Airplane(propulsors=[propeller]).generate_cadquery_geometry().children
-        assert part.name == "propulsor" and part.obj.isValid() and len(part.obj.Solids()) == 1
+        shape = part.obj
+        assert part.name == "propulsor" and isinstance(shape, cq.Shape) and shape.isValid() and len(shape.Solids()) == 1
 
 
 def test_propeller_needs_xsecs():
