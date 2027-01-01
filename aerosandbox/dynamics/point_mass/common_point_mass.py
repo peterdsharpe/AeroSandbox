@@ -50,6 +50,8 @@ def _components(
     Return the x-, y- and z-components of a vector of shape `(..., 3)`, such as `aero["F_w"]`, or of a list of three
     numbers. A list of arrays raises: it would be three points if it were an array, so its components go by name.
     """
+    if hasattr(vector, "to_numpy"):  # A table or column of pandas
+        vector = vector.to_numpy()
     if isinstance(vector, Sequence):
         if len(vector) != 3 or any(np.ndim(x) != 0 for x in vector):
             raise TypeError(
@@ -72,11 +74,10 @@ def _numbers_by_position(vector: str) -> Callable[[Callable[_P, _R]], Callable[_
     that looks just like a valid call with arrays of components, and would compute something wrong without an error. So
     an array by position raises a `TypeError` that shows the calls that work, filled in: the whole `vector` by name,
     such as `aero["F_w"]` for `axes="wind"`, and arrays of components by name. So do `vector` given with components,
-    and options by position.
+    and `axes` by position, which version 4 took fourth.
     """
 
     def decorate(f: Callable[_P, _R]) -> Callable[_P, _R]:
-        checked = _renamed.renamed_arguments(f)  # Names the options in its error for a 4.x call with them by position
         parameters = inspect.signature(f).parameters
         components = list(parameters)[1:4]  # Without `self`
         name: str = getattr(f, "__name__", "")
@@ -85,8 +86,11 @@ def _numbers_by_position(vector: str) -> Callable[[Callable[_P, _R]], Callable[_
         def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
             given: tuple[Any, ...] = args[1:4]
             arrays = [np.shape(x) for x in given if np.ndim(x) != 0]
-            if arrays or (vector in kwargs and (given or kwargs.keys() & set(components))):
+            both = kwargs.get(vector) is not None and (given or kwargs.keys() & set(components))
+            if arrays or both or len(args) > 4:
                 owner = f"{type(args[0]).__name__}.{name}()"
+                if not arrays and not both:  # An option by position: 4.x took `axes` fourth
+                    raise _renamed.by_position_error(owner, ["axes"], components)
                 if not arrays:
                     raise TypeError(
                         f"{owner}: give either `{vector}` or its components, "
@@ -105,7 +109,7 @@ def _numbers_by_position(vector: str) -> Callable[[Callable[_P, _R]], Callable[_
                         f"`(..., 3)`, so `*aero[\"{letter}_w\"]` passes the points of the batch, not the components."
                     )
                 )
-            return checked(*args, **kwargs)
+            return f(*args, **kwargs)
 
         return wrapper
 

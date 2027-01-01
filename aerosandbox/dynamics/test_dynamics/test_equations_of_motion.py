@@ -2,6 +2,7 @@ import itertools
 
 import casadi as cas
 import numpy as onp
+import pandas as pd
 import pytest
 from scipy import optimize
 from scipy.spatial.transform import Rotation
@@ -578,6 +579,10 @@ def test_forces_and_moments_as_vectors(dynamics_class):
     one = derivatives(lambda dyn: dyn.add_force(Fx=1.0, Fy=2.0, Fz=3.0, axes="wind"))
     assert derivatives(lambda dyn: dyn.add_force(*F[0], axes="wind")) == pytest.approx(one)  # As in 4.x
     assert derivatives(lambda dyn: dyn.add_force(force=[1.0, 2, 3], axes="wind")) == pytest.approx(one)
+    assert derivatives(lambda dyn: dyn.add_force(1.0, 2.0, 3.0, force=None, axes="wind")) == pytest.approx(one)
+    table = pd.DataFrame(F, columns=["Fx", "Fy", "Fz"])  # Of pandas, as users pass data
+    assert derivatives(lambda dyn: dyn.add_force(force=table, axes="wind")) == pytest.approx(expected)
+    assert derivatives(lambda dyn: dyn.add_force(force=table.iloc[0], axes="wind")) == pytest.approx(one)
 
     for vectors in (F, F[:1]):
         with pytest.raises(
@@ -591,7 +596,7 @@ def test_forces_and_moments_as_vectors(dynamics_class):
         derivatives(lambda dyn: dyn.add_force(force=[F[:, 0], F[:, 1], F[:, 2]], axes="wind"))
     with pytest.raises(ValueError, match=r"shape `\(\.\.\., 3\)`, not of shape \(3, 2\)"):
         derivatives(lambda dyn: dyn.add_force(force=F[:, :2], axes="wind"))
-    with pytest.raises(TypeError, match="`axes`"):
+    with pytest.raises(TypeError, match=r"give `axes` by name, such as `axes=\.\.\.`"):
         derivatives(lambda dyn: dyn.add_force(1, 2, 3, "wind"))
 
     if dynamics_class in RIGID_BODIES_3D:
