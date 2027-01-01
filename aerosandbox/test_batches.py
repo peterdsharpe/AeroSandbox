@@ -720,7 +720,7 @@ ONE_THING = (
 NO_ROW: dict[str, str] = {
     "get_characteristic_polynomials": "keeps its coefficients first, (5, ...), as `np.polyval()` takes them",
     **dict.fromkeys(
-        ["review", "design_review.DesignReview", "design_review.Section"],
+        ["review", "design_review.DesignReview"],
         "reviews one design: its findings are a report, not quantities; a batch of states gives each quantity's worst "
         "state and its range, not a result for each",
     ),
@@ -993,6 +993,8 @@ IN_SUITE = (  # Rows that the test also checks in an `Opti` and with PyTorch, on
 
 @pytest.mark.parametrize("library", ["Opti", "torch"])
 def test_batches_in_other_libraries(library):  # All rows in one test: PyTorch loads once
+    if library == "torch":
+        pytest.importorskip("torch")
     failed = [(r.name, *c) for r in ROWS if r.name in IN_SUITE for c in check(r, library, quick=True) if c[1] != "ok"]
     assert not failed, failed
 

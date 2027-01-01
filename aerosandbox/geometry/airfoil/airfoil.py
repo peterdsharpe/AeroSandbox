@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar, overload
+from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar, cast, overload
 import copy
 import functools
 import inspect
@@ -71,19 +71,23 @@ def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
 
     names = ("alpha_deg", "Re", "mach", "n_crit", "xtr_upper", "xtr_lower")
     signature = inspect.signature(method)
+    defaults = {name: signature.parameters[name].default for name in names}
 
     @functools.wraps(method)
     def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        inputs = signature.bind(*args, **kwargs)
-        inputs.apply_defaults()
-        values = {name: inputs.arguments[name] for name in names}
-        surfaces = inputs.arguments.get("control_surfaces") or []
+        arguments = cast(dict[str, Any], kwargs)
+        if len(args) > 1:  # Else only `self`, as the methods take the rest by name: without the time of `bind()`
+            arguments = signature.bind(*args, **kwargs).arguments
+        values = {name: arguments.get(name, defaults[name]) for name in names}
+        surfaces = arguments.get("control_surfaces") or []
         numbers = [(surface, a) for surface in surfaces for a in ("deflection_deg", "hinge_point")]
         shape = np.broadcast_shapes(
             *map(np.shape, values.values()), *(np.shape(getattr(s, a)) for s, a in numbers)
         )
         if len(shape) <= 1:
             return method(*args, **kwargs)
+        inputs = signature.bind(*args, **kwargs)
+        inputs.apply_defaults()
         n = int(np.prod(shape))
 
         def flat(x):
@@ -998,13 +1002,11 @@ class Airfoil(Polygon):
 
         ### Move the moment reference from the airfoil's quarter-chord point to (0.25, 0)
         # Lift and drag act along the wind axes, so first convert them to this airfoil's axes
-        CN = raw_aero["CL"] * np.cosd(alpha_deg) + raw_aero["CD"] * np.sind(alpha_deg)
-        CA = raw_aero["CD"] * np.cosd(alpha_deg) - raw_aero["CL"] * np.sind(alpha_deg)
-        raw_aero["CM"] = raw_aero["CM"] + scale * (
-            CA * y_translation_qc - CN * x_translation_qc
-        )
-
-        return _float_results(raw_aero)
+        cos, sin = np.cosd(alpha_deg), np.sind(alpha_deg)
+        CN = raw_aero["CL"] * cos + raw_aero["CD"] * sin
+        CA = raw_aero["CD"] * cos - raw_aero["CL"] * sin
+        CM = raw_aero["CM"] + scale * (CA * y_translation_qc - CN * x_translation_qc)
+        return raw_aero | _float_results({"CM": CM})  # The others are converted already
 
     @renamed_arguments
     def plot_polars(
