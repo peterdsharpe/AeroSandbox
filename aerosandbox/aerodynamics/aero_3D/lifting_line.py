@@ -125,6 +125,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
     If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
     optimization variables, so run the analysis again with the numbers of the solution to check.
 
+    After `run()`, `vortex_centers` are the points on the strips' bound legs where their wash is taken and their forces
+    act. Where the widths of the strips change, as next to a tip or where short strips meet long ones, they are not the
+    middles of the strips, but where the middle of the angle of cosine spacing would be, as in AVL: this gives the lift
+    and the induced drag of many strips with few. The middles of the bound legs are `(left_vortex_vertices +
+    right_vortex_vertices) / 2`. `VortexLatticeMethod` and `NonlinearLiftingLine` place theirs by the same rule.
+
     Examples
     --------
     >>> analysis = asb.LiftingLine(
@@ -314,6 +320,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
 
+        _private_data = ("_F_g_inviscid",)  # What files hold; see `AeroSandboxObject`
+
         s_ref: float  # Reference area [m^2]
         c_ref: float  # Reference chord [m]
         b_ref: float  # Reference span [m]
@@ -322,6 +330,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         M_g: (
             np.ndarray
         )  # The moment about `xyz_ref` in geometry axes [Nm], of shape (..., 3)
+        # Of all wings together: the force of the vortices alone [N], of shape (..., 3), whose drag is the induced drag
+        _F_g_inviscid: np.ndarray | None = None
 
         def __repr__(self):
             F_w = self.F_w
@@ -371,6 +381,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
+            - 'D_induced', the induced drag [N], as in `NonlinearLiftingLine`: the drag of the vortices' forces, and
+              that of the fuselages' lift
+            - 'D_profile', the rest of the drag [N]: friction, pressure and waves. In rotation, it includes the drag
+              on the sections' moments, and can be negative.
+            - 'CD_induced', 'CD_profile', their coefficients [-]
 
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
@@ -420,14 +435,26 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             sum([comp.M_g[..., i] for comp in aero_components]) for i in range(3)
         ]
 
-        return get_loads(
+        # The induced drag, as in `NonlinearLiftingLine`: the drag of the vortices' forces (near field), with the fuselages'
+        other_results = {}
+        F_inviscid = getattr(wing_aero, "_F_g_inviscid", None)  # (None from a subclass's own `_wing_aerodynamics()`)
+        if F_inviscid is not None:
+            F_w = self.op_point.convert_axes(*np.unstack(F_inviscid, axis=-1), from_axes="geometry", to_axes="wind")
+            other_results["D_induced"] = -F_w[0] + sum(comp._D_induced for comp in fuselage_aero_components)
+
+        results = get_loads(
             self.op_point,
             F_g_total,
             M_g_total,
             self.airplane,
+            **other_results,
             wing_aero_components=wing_aero_components,
             fuselage_aero_components=fuselage_aero_components,
         )
+        if F_inviscid is not None:  # The rest: friction, pressure and waves, of the sections and the fuselages
+            results["D_profile"] = results["D"] - results["D_induced"]
+            results["CD_profile"] = results["CD"] - results["CD_induced"]
+        return results
 
     def _wing_aerodynamics(self) -> AeroComponentResults:
         """
@@ -1068,6 +1095,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             op_point=self.op_point,
             F_g=force_total_geometry,
             M_g=moment_total_geometry,
+            _F_g_inviscid=force_inviscid_geometry,
         )
 
     def get_induced_velocity_at_points(

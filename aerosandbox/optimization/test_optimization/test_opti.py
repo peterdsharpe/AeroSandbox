@@ -1170,6 +1170,22 @@ def test_other_forms_of_the_problem(option):
     assert opti.solve(verbose=False, **settings)(x) == pytest.approx(expected)
 
 
+def test_expand_keeps_the_steps_that_casadi_cannot_expand():
+    """
+    `expand=True` expands all but linear solves and functions of Python, which CasADi has no scalar form of, also
+    where one takes what another gives. Before, CasADi stopped with "eval_sx not defined for LinsolQr".
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([1.0, 2.0]))
+    y = np.linalg.solve(np.stack([np.stack([2 + x[0], x[1]]), np.stack([x[1], 3 + x[0]])]), np.array([1.0, 2.0]))
+    z = asb.black_box(lambda a: (a[0] - 3) ** 2 + (a[1] + 1) ** 2, n_in=[2])(np.exp(y))
+    w = np.linalg.solve(np.stack([np.stack([2 + z, x[0]]), np.stack([x[0], 3 + x[1] ** 2])]), y)
+    opti.minimize(np.sum(w**2) + 0.1 * z + np.sum(x**2))
+    opti.subject_to(x[0] + y[1] >= 0.5)
+    expected = opti.solve(verbose=False)(x)
+    assert opti.solve(verbose=False, expand=True)(x) == pytest.approx(expected, rel=1e-6)
+
+
 def test_verbose(capfd):
     opti = asb.Opti()
     x = opti.variable(init_guess=10)

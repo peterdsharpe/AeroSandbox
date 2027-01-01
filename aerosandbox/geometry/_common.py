@@ -84,6 +84,31 @@ def _as_points(points):
     return points
 
 
+def _check_kind(items: Any, argument: str, kind: type) -> None:
+    """
+    Refuse an object of AeroSandbox of another class in a list such as `wings=`, as a fuselage there, or one object
+    instead of a list. Anything else passes (a subclass, a user's own stand-in), to work or fail where it is used.
+    """
+    from aerosandbox.common import AeroSandboxObject
+
+    wanted = f"a list of `{kind.__name__}` objects"
+    if isinstance(items, AeroSandboxObject):
+        raise TypeError(
+            f"`{argument}` takes {wanted}, but got one object, of class `{type(items).__name__}`: put it in a list, `[...]`."
+        )
+    if iter(items) is items:  # An iterator, such as a generator: left to its use, which iterates it once
+        return
+    for i, item in enumerate(items):
+        if isinstance(item, AeroSandboxObject) and not isinstance(item, kind):
+            name = getattr(item, "name", None)
+            raise TypeError(
+                f"`{argument}` takes {wanted}, but item {i}"
+                + (f" ('{name}')" if isinstance(name, str) else "")
+                + f" is of class `{type(item).__name__}`."
+                + (" A group goes in `parts`." if type(item).__name__ == "Group" else "")
+            )
+
+
 def numbers_only(x: Any, what: str, batch_shape: tuple = ()) -> None:
     """
     Raise one clear error unless `x` (an object of AeroSandbox, or arrays in lists and dicts) is numbers of one

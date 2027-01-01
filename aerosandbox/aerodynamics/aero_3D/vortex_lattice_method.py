@@ -363,11 +363,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
-
-            With `include_profile_drag=True`, also:
-
-            - 'D_profile', the profile drag [N]
+            - 'D_profile', the profile drag [N]: 0 without `include_profile_drag=True`
             - 'D_induced', the rest of the drag [N]
+            - 'CD_profile', 'CD_induced', their coefficients [-]
 
             Nondimensional values are nondimensionalized using reference values in the
             VortexLatticeMethod.airplane object.
@@ -1150,9 +1148,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             self.airplane,
             **other_results,
         )
-        if self.include_profile_drag:
-            results["D_induced"] = results["D"] - results["D_profile"]
-            results["CD_induced"] = results["CD"] - results["CD_profile"]
+        if not self.include_profile_drag:  # All of the drag is induced
+            results["D_profile"], results["CD_profile"] = 0 * results["D"], 0 * results["CD"]
+        results["D_induced"] = results["D"] - results["D_profile"]
+        results["CD_induced"] = results["CD"] - results["CD_profile"]
 
         ### Save things to the instance for later access
         self.force_geometry, self.force_body, self.force_wind = [
