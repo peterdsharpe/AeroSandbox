@@ -683,16 +683,20 @@ def judge_again():
     kulfan_airfoil._judge_neuralfoil.cache_clear()
 
 
-def test_needs_neuralfoil_with_its_steps(monkeypatch, judge_again):
-    """The block runs NeuralFoil's own steps, which came with NeuralFoil 0.4.5 (AeroSandbox needs 0.4.9): an older one
-    fails clearly."""
-    monkeypatch.setitem(sys.modules, "neuralfoil._casadi_block", None)
+@pytest.mark.parametrize("module", ["_casadi_block", "_casadi_arrays"])
+def test_needs_neuralfoil_with_its_steps(monkeypatch, judge_again, module):
+    """
+    The block runs NeuralFoil's own steps, which came with NeuralFoil 0.4.5, and AeroSandbox needs 0.4.11, which computes
+    the matrices of CasADi with operations of its own: an older one fails clearly.
+    """
+    monkeypatch.setitem(sys.modules, f"neuralfoil.{module}", None)
     monkeypatch.delitem(sys.modules, _neuralfoil_block.__name__)
-    with pytest.raises(ImportError, match="NeuralFoil 0.4.9"):
-        importlib.import_module(_neuralfoil_block.__name__)
-    with pytest.raises(ImportError, match="NeuralFoil 0.4.9"):  # Analyses, too
+    if module == "_casadi_block":
+        with pytest.raises(ImportError, match="NeuralFoil 0.4.11"):
+            importlib.import_module(_neuralfoil_block.__name__)
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.11.*wrong numbers"):  # Analyses, too
         asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)
-    with pytest.raises(ImportError, match="NeuralFoil 0.4.9"):  # A copy without its version: by its steps
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.11"):  # A copy without its version: by what it has
         kulfan_airfoil._judge_neuralfoil("unknown")
 
 
