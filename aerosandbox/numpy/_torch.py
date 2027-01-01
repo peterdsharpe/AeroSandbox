@@ -137,8 +137,8 @@ def _constant(x: np.ndarray, device: torch.device, dtype: torch.dtype | None = N
             result = result.to(device)
         if key is not None:
             _constants[key] = result
-            if len(_constants) > _MAX_CONSTANTS:
-                del _constants[next(iter(_constants))]
+            if len(_constants) > _MAX_CONSTANTS:  # (Another thread may do the same)
+                _constants.pop(next(iter(list(_constants))), None)
     if is_captured:
         _keep_for_graph(result)
     return result
@@ -155,10 +155,10 @@ def _keep_for_graph(x: torch.Tensor) -> None:
     weakref.finalize(graph, lambda x: None, x).atexit = False
 
 
-def _refuse_in_graph(what: str) -> NoReturn:
+def _refuse_in_graph(what: str, advice: str = "") -> NoReturn:
     raise RuntimeError(
-        f"{what} needs the values of a tensor, which nobody can read while a CUDA graph is captured. In formulas, use "
-        "`np.where()` instead of `if`, and `np.maximum()` instead of `max()`. See the guide 'Gradients with PyTorch and JAX'."
+        f"{what} needs the values of a tensor, which nobody can read while a CUDA graph is captured.{advice} See the guide "
+        "'Gradients with PyTorch and JAX'."
     )
 
 
@@ -219,11 +219,19 @@ for _name in "add sub mul truediv pow".split():
     # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
     setattr(Array, f"__i{_name}__", getattr(Array, f"__{_name}__"))
 
-for _name in "__bool__ __float__ __int__ __index__ item tolist".split():
+_READS = {
+    "__bool__": "`if x:`, or `bool(x)`,",
+    "__float__": "`float(x)`",
+    "__int__": "`int(x)`",
+    "__index__": "A tensor as a number of Python, as in `range(x)`,",
+    "item": "`x.item()`",
+    "tolist": "`x.tolist()`",
+}
+for _name, _what in _READS.items():
     # While a CUDA graph is captured, PyTorch's own error does not say what went wrong
-    def _read(self, *args, _original=getattr(torch.Tensor, _name), _name=_name):
+    def _read(self, *args, _original=getattr(torch.Tensor, _name), _what=_what):
         if _is_captured(self):
-            _refuse_in_graph(f"`{_name}()`" if _name[0] != "_" else f"`{_name.strip('_')}(x)`, or `if x:`,")
+            _refuse_in_graph(_what, " Use `np.where()` instead of `if`, and `np.maximum()` instead of `max()`.")
         return _original(self, *args)
 
     setattr(Array, _name, _read)
@@ -366,6 +374,8 @@ def _on_device(index, x: torch.Tensor):
     if isinstance(index, np.ndarray):
         index = (index,)
     if type(index) is tuple and np.ndarray in map(type, index):
+        if any([getattr(i, "dtype", None) == bool for i in index]) and _find(index) is None:
+            np.broadcast_to(0, x.shape)[index]  # An error if the shape of a mask is not that of `x`
         return tuple([k for i in index for k in convert(i)])
     return index
 
@@ -708,7 +718,7 @@ def _cumprod(x, axis):
 
 def _prod(x, axis=None, keepdim=False):
     if _is_captured(x) and x.is_floating_point() and x.numel() > 0:  # Its derivatives read whether a factor is zero
-        if axis is None:
+        if axis is None or x.ndim == 0:
             x, axis = x.reshape(-1), 0
         for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
             last = _cumprod(x, int(i)).narrow(int(i), -1, 1)
@@ -839,8 +849,8 @@ def _solve(a, b):
         b = b.expand(torch.broadcast_shapes(a.shape[:-2], b.shape[:-2]) + b.shape[-2:])
         return torch.linalg.solve_ex(a, b, check_errors=not is_symbolic(a))[0]
     # PyTorch reads whether `a` is singular, here or in the derivatives, and none of its functions leaves that out in all of
-    # them but the inverse. With this step of refinement, the result is as accurate as that of `torch.linalg.solve()`, and
-    # its derivatives of any order are exact. If `a` is singular, it is not finite.
+    # them but the inverse. With this step of refinement, the result is as accurate as that of `torch.linalg.solve()` (in
+    # single precision, up to a condition number of about 1e5), and its derivatives of any order are exact.
     inverse = _inv(a)
     x = inverse @ b
     return x + inverse @ (b - a @ x)
@@ -1037,6 +1047,8 @@ _OF_ARRAYS = dict(
     ),
 )
 _FUNCTIONS = _OF_ONE_ARRAY | _OF_ARRAYS
+# These give their arguments back, or views of them
+_RETURN_ARGUMENTS = {"broadcast_arrays", "atleast_1d", "atleast_2d", "atleast_3d"}
 # PyTorch wants arrays of the same type for these
 _SAME_TYPE = {"cross", "matmul", "kron", "isclose", "allclose", "isin", "linalg.solve"}  # fmt: skip
 # PyTorch reads values for these: for the size of the result, or since its solver runs on the CPU in part
@@ -1094,14 +1106,17 @@ def _call(function, args, kwargs):
             _refuse_in_graph(f"`np.{name}()`")
 
         def convert(x):
-            return x if x is None or isinstance(x, str) else _tensor(x, like)
+            if x is None or isinstance(x, str):
+                return x
+            new = _tensor(x, like)
+            return new.clone() if name in _RETURN_ARGUMENTS and new is not x else new  # A `_constant()` is not for writing
 
-        if name in JOINS:
+        if name in _RETURN_ARGUMENTS:
+            args = [convert(x) for x in args]
+        elif name in JOINS:
             args = ([convert(x) for x in args[0]], *args[1:])
         elif name in _OF_ARRAYS:
-            before, args = args, [convert(x) for x in args]
-            if name == "broadcast_arrays":  # These come back as they are, but a `_constant()` is not for writing
-                args = [new if new is old else new.clone() for new, old in zip(args, before)]
+            args = [convert(x) for x in args]
             kwargs = {k: v if k in _OPTIONS else convert(v) for k, v in kwargs.items()}
             if name in _SAME_TYPE:
                 args = _promote(args)

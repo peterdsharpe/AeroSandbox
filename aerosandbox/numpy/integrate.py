@@ -208,10 +208,11 @@ def solve_ivp(
     t0, tf = t_span
     inputs = [y0, t0, tf, fun(t0, y0, *args)]
     library = library_of(inputs)
-    if library == "jax" and is_symbolic(inputs):
+    if library in ("jax", "torch") and is_symbolic(inputs):
         raise NotImplementedError(
-            "`solve_ivp()` chooses its steps by the values of the solution, which `jax.jit()` and `jax.vmap()` do not know. "
-            "`jax.grad()` alone works. Inside of `jax.jit()`, take steps of your own, such as with `jax.lax.scan()`."
+            "`solve_ivp()` chooses its steps by the values of the solution, which `jax.jit()`, `vmap()`, and the capture of a "
+            "CUDA graph do not know. Gradients alone work. There, take a fixed number of steps of your own, in a loop "
+            "(within `jax.jit()`, such as with `jax.lax.scan()`)."
         )
     if library not in (None, "unsolved"):
         return _solve_ivp_with_derivatives(
@@ -306,11 +307,6 @@ def _solve_ivp_with_derivatives(
     if events is not None or dense_output:
         raise NotImplementedError(
             "`dense_output` and `events` do not work with arrays of other libraries than NumPy."
-        )
-    if is_symbolic([y0, t0, tf]):
-        raise NotImplementedError(
-            "`solve_ivp()` is a solver that chooses its steps by the values of its inputs, which `jax.jit()`, `vmap()` and "
-            "the capture of a CUDA graph do not have. Use a loop over the cases, or a method with a fixed number of steps."
         )
     like = [y0, t0, tf, fun(t0, y0)]
     get_rates, get_rates_at_points = _record_rates(fun, t0, y0, like)

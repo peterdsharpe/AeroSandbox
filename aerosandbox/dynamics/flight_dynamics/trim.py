@@ -381,7 +381,7 @@ class Trim(ImplicitAnalysis):
 
             if _is_captured(inputs):  # In a CUDA graph: from the trim at the reference, in a fixed number of steps
                 start, jacobian = _solve_at_reference(inputs, solve, "Trim")
-                x = _find_root_near(get_errors, start, _onp.linalg.inv(jacobian), tolerance=1e-3)  # [deg]
+                x = _find_root_near(get_errors, start, _onp.linalg.inv(jacobian), scale=180 / _onp.pi)  # [deg]
                 # One change of each unknown for all points, which do not depend on one another
                 jacobian = jacobian_of(lambda change: get_errors(x + change), _onp.zeros(len(unknowns)), like=x)
             else:

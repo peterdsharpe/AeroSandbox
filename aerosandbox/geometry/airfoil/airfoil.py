@@ -1846,8 +1846,8 @@ class Airfoil(Polygon):
         ### Determine how much the trailing edge should move by in X and Y: along its gap, or if it has none, in Y.
         is_open = (x_gap != 0) | (y_gap != 0)
         s_gap = np.where(is_open, x_gap**2 + y_gap**2, 1) ** 0.5
-        x_adjustment = s_adjustment * x_gap / s_gap
-        y_adjustment = s_adjustment * np.where(is_open, y_gap / s_gap, 1)
+        x_adjustment = np.where(is_open, s_adjustment * x_gap / s_gap, 0)
+        y_adjustment = np.where(is_open, s_adjustment * y_gap / s_gap, s_adjustment)
 
         ### Decompose the existing airfoil coordinates to upper and lower sides, and x and y.
         upper = self.upper_coordinates()

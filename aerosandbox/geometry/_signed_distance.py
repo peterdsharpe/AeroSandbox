@@ -1242,7 +1242,7 @@ def _for_each_case(f, inputs):
     if len(cases) < len(all_cases):
         raise NotImplementedError(
             "`signed_distance()` searches for the nearest point by the values of its inputs, which nobody can read while a "
-            "CUDA graph is captured."
+            "CUDA graph is captured. Call it outside of the graph."
         )
     batched = [x for x in inputs if np.is_symbolic(x)]
     level = _functorch.maybe_get_level(batched[0])

@@ -6,6 +6,7 @@ This module provides numerical differentiation and integration functions.
 from typing import Callable, Literal
 
 from aerosandbox.numpy._dispatch import (
+    _precision,
     convert_like,
     gradient_of,
     library_of,
@@ -203,14 +204,15 @@ def trapz(
 
 
 def _find_root_near(
-    get_residual: Callable, start: _onp.ndarray, inverse: Array | None, tolerance: float, n_steps: int = 8
+    get_residual: Callable, start: _onp.ndarray, inverse: Array | None, scale: float, n_steps: int = 8
 ) -> Array:
     """
     Return a root of `get_residual` near `start`, for arrays without values, as while a CUDA graph is captured, so that
     nothing can depend on how fast this converges: always `n_steps` steps of Broyden's method, which run the residual once
     each. `inverse` is the inverse of its Jacobian at the start, `(..., n, n)`, or None if each element of the residual
-    depends on the same element of the root only (then this is the secant method). Where the next step would still be longer
-    than `tolerance`, the root is NaN. It has no derivatives, see `differentiate_root()`.
+    depends on the same element of the root only (then this is the secant method). Near the root, each step is much shorter
+    than the one before, so it takes one more, but where that is longer than the root of the machine precision times
+    `scale`, the size of the unknowns, the root is NaN. It has no derivatives, see `differentiate_root()`.
     """
     x = start
     residual = get_residual(x)
@@ -218,6 +220,7 @@ def _find_root_near(
     if inverse is None:
         inverse = 1 / gradient_of(lambda x: _onp.sum(get_residual(x)), x, like=residual)
     x, inverse, residual = convert_like(x, residual), stop_derivatives(inverse), stop_derivatives(residual)
+    tolerance = scale * _precision(residual) ** 0.5
 
     def times(residual):
         return inverse * residual if by_element else (inverse @ residual[..., None])[..., 0]
@@ -238,9 +241,9 @@ def _find_root_near(
             update = (step - change)[..., None] * (step[..., None, :] @ inverse)
             inverse = inverse + _onp.where(is_long, update / _onp.where(is_long, size, 1), 0)
         residual = new_residual
-    size = _onp.abs(times(residual))
-    size = size if by_element else _onp.max(size, axis=-1)[..., None]
-    return _onp.where(size <= tolerance, x, _onp.nan)
+    step = -times(residual)
+    size = _onp.abs(step) if by_element else _onp.max(_onp.abs(step), axis=-1)[..., None]
+    return _onp.where(size <= tolerance, x + step, _onp.nan)
 
 
 def differentiate_root(

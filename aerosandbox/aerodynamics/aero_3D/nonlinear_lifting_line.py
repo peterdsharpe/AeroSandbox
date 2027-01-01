@@ -936,9 +936,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             if self.added_velocity is not None:
                 field = self.added_velocity
                 held.added_velocity = lambda points: map_tensors(np.stop_derivatives, field(points))
-            tolerance = 1e-4 * np.max(np.abs(start))
+            speed = np.max(np.linalg.norm(numbers.freestream_velocities, axis=-1))
             strengths = _find_root_near(
-                lambda s: get_residuals(held, s), start, np.linalg.inv(jacobian), tolerance
+                lambda s: get_residuals(held, s), start, np.linalg.inv(jacobian), scale=speed * np.max(numbers.chords)
             )
             jacobian = jacobian_of(lambda s: get_residuals(held, s), strengths)
         else:

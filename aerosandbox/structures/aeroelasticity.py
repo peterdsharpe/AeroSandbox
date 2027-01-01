@@ -831,7 +831,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                     return held._compute_residuals(held_beam, rotations)
 
                 start, jacobian = _solve_at_reference(self, solve, "The aeroelastic analysis")
-                root = _find_root_near(get_residuals, start, np.linalg.inv(jacobian), tolerance=1e-5)  # [rad]
+                root = _find_root_near(get_residuals, start, np.linalg.inv(jacobian), scale=1)  # [rad]
                 jacobian = jacobian_of(get_residuals, root)
             else:
                 root, jacobian = solve(get_numbers(self))

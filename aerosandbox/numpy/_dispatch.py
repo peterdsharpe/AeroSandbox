@@ -293,8 +293,8 @@ def hold(decide, *args, message: str, same=None):
     is chosen, and `same(held, new, *values)` whether two choices agree (by default, if they are equal). Arrays that JAX
     traces, or that a CUDA graph is captured with, have no values: `decide()` then gets the arrays, and gives a formula,
     unless `hold_at()` gives a reference; within `decides_by_values()`, as in `AeroBuildup`, `hold()` raises a `ValueError`
-    instead. So it is for a batch of `vmap()` where its cases have different values (but without the error). Where they
-    have the same, the choice is that of each case.
+    instead. In a batch of `vmap()` whose cases differ, `decide()` gets the arrays, too, but nothing raises. Where all cases
+    have the same values, it gets those.
     """
     library = library_of(args)
     is_unsolved = library == "unsolved"
@@ -312,8 +312,9 @@ def hold(decide, *args, message: str, same=None):
             raise ValueError(
                 f"{name} can't decide {message} here: the arrays have no values, as in `jax.jit()` or while a CUDA graph is "
                 "captured. Decide it at one design and hold it, as an `Opti` does at its initial guess: "
-                "`np.hold_at(f, *reference)` in place of `f`, as in `jax.jit(np.hold_at(f, *reference))`, with `reference` "
-                "the arguments of `f` for that design."
+                "`jax.jit(np.hold_at(f, *reference))`, or "
+                "`torch.cuda.make_graphed_callables(np.hold_at(f, *reference), reference)`, with `reference` the arguments of "
+                "`f` for that design."
             )
         return decide(*args)  # No values, or a bare symbol of CasADi: the formula
     decision = decide(*values)
@@ -384,11 +385,14 @@ def hold_at(f: Callable, *reference: Any) -> Callable:
 
     `reference` are arguments like those of the calls (the same trees of arrays, which take their types). `f` runs once
     at them as JAX traces it, or in the first call with tensors on a GPU, so that the run takes the same path; so `f` must
-    have no side effects. (Call it once before a graph is captured, as `make_graphed_callables()` does. Otherwise, that
-    run is on the CPU, where `f` can't use tensors on the GPU other than its arguments.)
+    have no side effects. With PyTorch, the choices are made once and kept: for another reference, call `hold_at()` again.
+
+    Call the returned function once with tensors on the GPU before you capture a graph with `torch.cuda.graph()`;
+    `make_graphed_callables()` does so itself. Otherwise, the run at `reference` happens during the capture, on the CPU, and
+    fails if `f` uses other tensors on the GPU.
     """
 
-    if "torch" in sys.modules:  # Now, since a graph can't copy it from the card
+    if _has_tensors(reference):  # Now, since a graph can't copy it from the card
         reference = _module("torch").on_host(reference)
 
     def choose(library: _Library, args: tuple) -> list[tuple[str, Any]]:
@@ -407,7 +411,7 @@ def hold_at(f: Callable, *reference: Any) -> Callable:
         nonlocal of_torch
         if _reference.get() is not None:
             return f(*args)
-        if of_torch is None and "torch" in sys.modules and _module("torch").is_on_gpu(args):
+        if of_torch is None and _has_tensors(args) and _module("torch").is_on_gpu(args):
             of_torch = choose("torch", args)
         libraries: tuple[_Library, ...] = ("jax", "torch")
         library = next((i for i in libraries if _has_no_values(i, args)), None)
@@ -463,9 +467,18 @@ def scan(f: Callable, init: Any, xs: Any = None, length: int | None = None) -> t
     return carry, ys
 
 
+def _has_tensors(x) -> bool:
+    """Whether a tree has tensors of PyTorch. If not, `_torch.py` is not needed, which an older PyTorch can't run."""
+    if "torch" not in sys.modules:
+        return False
+    from torch.utils import _pytree  # PyTorch has no public module for this yet
+
+    return any([library_of(i) == "torch" for i in _pytree.tree_leaves(x)])
+
+
 def _has_no_values(library: _Library, args) -> bool:
     """Whether a tree has arrays of JAX or PyTorch whose values nobody knows, unlike those in a batch of `vmap()`."""
-    if library not in sys.modules:
+    if library not in sys.modules or library == "torch" and not _has_tensors(args):
         return False
     module = _module(library)
     return any([library_of(x) == library and is_symbolic(x) and module.get_cases(x) is None for x in module.leaves(args)])

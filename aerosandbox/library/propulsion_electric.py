@@ -301,7 +301,7 @@ def motor_propeller_battery_performance(
 
         if _is_captured(inputs):  # In a CUDA graph
             start = _solve_at_reference(inputs, solve, "motor_propeller_battery_performance()")
-            root = _find_root_near(get_imbalance_at_rpm, start, None, tolerance=1e-4 * np.max(start))
+            root = _find_root_near(get_imbalance_at_rpm, start, None, scale=np.max(start))
         else:
             root = solve(get_numbers(inputs))
         rpm = np.differentiate_root(get_imbalance_at_rpm, root)

@@ -499,7 +499,8 @@ class BladeElementMomentum(ImplicitAnalysis):
 
                 if is_captured:
                     (start,) = _solve_at_reference(self, solve, "BladeElementMomentum")
-                    root = _find_root_near(get_residual, start, None, tolerance=1e-3)
+                    root = _find_root_near(get_residual, start, None, scale=180 / np.pi)  # [deg]
+                    root = np.where(get_flow(root)["dot_product"] < 0, np.nan, root)  # No solution, see below
                 elif is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
                     (root,) = _solve_later(self, solve, ((n_stations, n_points),))
                 else:
