@@ -1585,8 +1585,9 @@ def test_turbulence_response_holds_a_margin_to_the_stall_in_an_optimization():
 
 def test_turbulence_response_of_a_batch_and_of_unstable_trims():
     """
-    A batch equals single calls. Where the spiral grows: in straight flight, NaN for the lateral results only; in a turn,
-    where it moves all, NaN for all; one warning that names it.
+    A batch equals single calls. Where the spiral grows: in straight flight and more slowly than the phugoid dies out,
+    NaN for the lateral results only; faster, in a climb, NaN for all; one warning, that names it. A batch of banks, of
+    which one is a turn, as single calls.
     """
     speeds, sigmas = onp.array([11.0, 14.0, 17.0]), onp.array([[0.3], [1.0]])
     airplane = make_airplane()
@@ -1599,24 +1600,28 @@ def test_turbulence_response_of_a_batch_and_of_unstable_trims():
         for name, value in single.items():
             assert onp.shape(batch[name]) == (2, 3) and batch[name][i, j] == pytest.approx(value, rel=1e-9)
 
-    def climb(bank):
+    def flight(bank, climb):
         airplane = make_airplane()
-        airplane.parts[0].xsecs[-1].xyz_le = np.array([0.04, 1, 0.06])
+        airplane.parts[0].xsecs[-1].xyz_le = np.array([0.04, 1, 0.06])  # Of a spiral that grows
         trim = asb.Trim(airplane, asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator", "Aileron", "Rudder"],
-                        bank_angle_deg=bank, flight_path_angle_deg=10.0, analysis=DihedralAero)  # fmt: skip
+                        bank_angle_deg=bank, flight_path_angle_deg=climb, analysis=DihedralAero)  # fmt: skip
         with warnings.catch_warnings(record=True) as records:
             warnings.simplefilter("always")
             gusts = trim.linearize().turbulence_response(sigma_w=0.5, height_above_ground=20.0)
         return gusts, [str(record.message) for record in records if "unstable" in str(record.message)]
 
-    gusts, [message] = climb(onp.array([0.0, 10.0]))
-    assert "The airplane is unstable at this trim at 2 of its 2 points (spiral +" in message
-    straight, [message] = climb(0.0)
-    assert "has no RMS of beta_deg, phi_deg, p and r (NaN)" in message
+    straight, [message] = flight(0.0, 0.0)  # A spiral of +0.01/s, below the phugoid's -0.04/s
+    assert message.startswith("The airplane is unstable at this trim (spiral +0.01 1/s, doubles in ")
+    assert "has no RMS of beta_deg, phi_deg, p and r (NaN)" in message and "more slowly than they settle" in message
     for name, value in straight.items():
-        lateral = name in ("beta_deg", "phi_deg", "p", "r")
-        assert onp.isnan(value) == lateral and onp.isnan(gusts[name][1])
-        assert lateral or gusts[name][0] == pytest.approx(value, rel=1e-9)
+        assert onp.isnan(value) == (name in ("beta_deg", "phi_deg", "p", "r"))
+    climbing, [message] = flight(0.0, 10.0)  # A spiral of +0.12/s, faster than the phugoid's -0.005/s dies out
+    assert all(onp.isnan(value) for value in climbing.values()) and "the airplane leaves the trim first" in message
+    batch, [message] = flight(onp.array([0.0, 10.0]), 0.0)
+    assert "at 2 of its 2 points" in message
+    turning, _ = flight(10.0, 0.0)
+    for name, value in straight.items():
+        assert batch[name] == pytest.approx([value, turning[name]], rel=1e-9, nan_ok=True)
 
 
 @pytest.mark.parametrize("kind", ["jacobian", "torch", "plain"])

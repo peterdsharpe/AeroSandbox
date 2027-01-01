@@ -161,9 +161,11 @@ class LinearizedFlight(AeroSandboxObject):
 
         **Where the airplane is unstable** at the trim, gusts take it ever further, with no steady RMS: these results
         are then NaN, and it warns once. In straight flight, wings level and without sideslip, the longitudinal states
-        do not see the lateral ones: if only the spiral or the Dutch roll grows, beta_deg, phi_deg, p and r are NaN,
-        and the others hold. In an optimization, nothing is NaN: the solve warns if the airplane is unstable at the
-        solution.
+        do not see the lateral ones: if only the spiral or the Dutch roll grows, and more slowly than the slowest part
+        of the longitudinal swings dies out (of the airplane, as the phugoid, or of the longest gusts), beta_deg,
+        phi_deg, p and r are NaN, and the others hold. One that grows faster takes the airplane from the trim before
+        they settle: then all are NaN. In an optimization, nothing is NaN: the solve warns if the airplane is unstable
+        at the solution.
 
         Parameters
         ----------
@@ -232,7 +234,7 @@ class LinearizedFlight(AeroSandboxObject):
         e = _onp.eye(16)
         gusts = np.concatenate([to_batch(_onp.zeros((6, 8)), 6, 8), to_batch(C_gusts, 6, 8)], axis=-1)
         du, dv, dw = [e[i] - gusts[..., i, :] for i in range(3)]  # Of the air's velocity
-        u, v, w, speed_, p, q, r, phi, theta = [np.asarray(x)[..., None] for x in (*velocity, speed, *rates, bank, pitch)]
+        u, v, w, speed_, p, q, phi, theta = [np.asarray(x)[..., None] for x in (*velocity, speed, *rates[:2], bank, pitch)]
         degrees = 180 / np.pi
         airspeed = (u * du + v * dv + w * dw) / speed_
         specific_force = (  # Along z, in body axes, as an accelerometer reads it: dw/dt + p v - q u - g cos(phi) cos(theta)
@@ -266,11 +268,14 @@ class LinearizedFlight(AeroSandboxObject):
             message="whether the flight is straight and symmetric, so that `turbulence_response()` takes its longitudinal "
             "and lateral states apart",
         )
-        grows = None
+        check_at_solution(
+            functools.partial(_unstable, tolerance=tolerance, is_nan=not np.is_symbolic(A)), A_all, bank, sideslip
+        )
+        no_rms = None
         if not np.is_symbolic(A):  # With values: where a part grows, a stable one in its place, and then NaN
             values = [_onp.broadcast_to(np.get_value(x), batch + s) for x, s in ((A, (8, 8)), (bank, ()), (sideslip, ()))]
             symmetric = _is_symmetric(*values, tolerance=tolerance)
-            grows = _growing(values[0], symmetric)
+            grows, no_rms = _growing(_onp.broadcast_to(np.get_value(A_all), (*batch, 16, 16)), symmetric)
             longitudinal = _onp.isin(_onp.arange(16), _GUSTY_LONGITUDINAL)
             apart = longitudinal[:, None] != longitudinal[None, :]
             A_all = np.where(symmetric[..., None, None] & apart, 0.0, A_all)
@@ -291,13 +296,10 @@ class LinearizedFlight(AeroSandboxObject):
             variances = np.einsum("...ki,...ij,...kj->...k", C_part, X, C_part)
             for k, i in enumerate(responses):
                 results[i] = variances[..., k] ** 0.5
-        if grows is not None:
+        if no_rms is not None:
             for i, group in enumerate((_RESPONSES_LONGITUDINAL, _RESPONSES_LATERAL)):
                 for k in group:
-                    results[k] = np.where(grows[..., i], _onp.nan, results[k])
-        check_at_solution(
-            functools.partial(_unstable, tolerance=tolerance, is_nan=grows is not None), A, bank, sideslip
-        )
+                    results[k] = np.where(no_rms[..., i], _onp.nan, results[k])
         return {name: _onp.asarray(x)[()] if np.library_of(x) is None else x for name, x in zip(_RESPONSES, results)}
 
 
@@ -481,31 +483,38 @@ def _is_symmetric(A, bank, sideslip, *, tolerance: float) -> _onp.ndarray:
     )
 
 
-def _growing(A, symmetric) -> _onp.ndarray:
+def _growing(A_all, symmetric) -> tuple[_onp.ndarray, _onp.ndarray]:
     """
-    Of the values of `lin.A` (..., 8, 8), and where the flight is symmetric: whether the longitudinal and the lateral
-    states grow (..., 2), from the eigenvalues of their own blocks where the flight is symmetric, and else both where a mode
-    of all eight does (or stays, at zero). False where A is not finite, whose results are NaN anyway.
+    Of the values of the matrix of the airplane and its gusts' filters (..., 16, 16), and where the flight is symmetric:
+    whether the longitudinal and the lateral states of the airplane grow (or stay, at zero), and whether the longitudinal
+    and the lateral results have no RMS, each (..., 2). In symmetric flight, each group by its own eigenvalues: a lateral
+    mode that grows leaves the longitudinal results as they are if it grows more slowly than their slowest part dies out,
+    of the airplane or of its gusts; else the airplane leaves the trim before they settle. Elsewhere, both where a mode of
+    the airplane grows. False where the matrix is not finite, whose results are NaN anyway.
     """
-    A = _onp.asarray(A, float)
-    finite = _onp.isfinite(A).all(axis=(-2, -1))
-    A = _onp.where(finite[..., None, None], A, -_onp.eye(8))
+    A_all = _onp.asarray(A_all, float)
+    finite = _onp.asarray(_onp.isfinite(A_all).all(axis=(-2, -1)))
+    A_all = _onp.where(finite[..., None, None], A_all, -_onp.eye(16))
 
-    def grows(states):
-        return _onp.linalg.eigvals(A[..., states, :][..., states]).real.max(axis=-1) >= 0
+    def rates(states):
+        return _onp.linalg.eigvals(A_all[..., states, :][..., states]).real
 
-    every = grows(list(range(8)))
-    parts = [_onp.where(symmetric, grows(list(states)), every) & finite for states in (_LONGITUDINAL, _LATERAL)]
-    return _onp.stack(parts, axis=-1)
+    every = rates(list(range(8))).max(axis=-1) >= 0
+    longitudinal, lateral = rates(list(_GUSTY_LONGITUDINAL)), rates(list(_GUSTY_LATERAL))
+    grows = [_onp.where(symmetric, x.max(axis=-1) >= 0, every) & finite for x in (longitudinal, lateral)]
+    faster = lateral.max(axis=-1) >= (-longitudinal).min(axis=-1)  # Than the slowest longitudinal part dies out
+    no_rms = [grows[0] | (symmetric & grows[1] & faster), grows[1]]
+    return _onp.stack(grows, axis=-1), _onp.stack(no_rms, axis=-1)
 
 
-def _unstable(A, bank, sideslip, *, tolerance: float, is_nan: bool) -> str | None:
+def _unstable(A_all, bank, sideslip, *, tolerance: float, is_nan: bool) -> str | None:
     """The warning of `turbulence_response()` where the airplane is unstable at the trim; None where it is stable."""
-    A, bank, sideslip = (_onp.asarray(x, float) for x in (A, bank, sideslip))
-    batch = _onp.broadcast_shapes(A.shape[:-2], bank.shape, sideslip.shape)
-    A = _onp.broadcast_to(A, (*batch, 8, 8))
-    grows = _growing(A, _is_symmetric(A, bank, sideslip, tolerance=tolerance))
-    unstable = grows.any(axis=-1)
+    A_all, bank, sideslip = (_onp.asarray(x, float) for x in (A_all, bank, sideslip))
+    batch = _onp.broadcast_shapes(A_all.shape[:-2], bank.shape, sideslip.shape)
+    A_all = _onp.broadcast_to(A_all, (*batch, 16, 16))
+    A = A_all[..., :8, :8]
+    grows, no_rms = _growing(A_all, _is_symmetric(A, bank, sideslip, tolerance=tolerance))
+    unstable = _onp.asarray(grows.any(axis=-1))
     if not unstable.any():
         return None
     ### The mode that grows fastest, by its name where it has one
@@ -525,13 +534,20 @@ def _unstable(A, bank, sideslip, *, tolerance: float, is_nan: bool) -> str | Non
         time = f"doubles in {doubling:.2g} s" if doubling < 100 else f"doubles in {doubling:.0f} s"
     where = "" if unstable.size == 1 else f" at {_onp.sum(unstable)} of its {unstable.size} points"
     nan = " (NaN)" if is_nan else ""
+    mode = f"the {name}" if name else "this mode"
     text = (
         f"The airplane is unstable at this trim{where} ({name or 'a mode'} {rate:+.2g} 1/s, {time}), so gusts take it "
         "ever further"
     )
-    if not grows[..., 0].any():
+    if not no_rms[..., 0].any():
         return (
-            f"{text}: `turbulence_response()` has no RMS of beta_deg, phi_deg, p and r{nan}. Its others hold, since in "
-            f"straight flight without sideslip {'the ' + name if name else 'this mode'} does not move them."
+            f"{text}: `turbulence_response()` has no RMS of beta_deg, phi_deg, p and r{nan}. Its others hold: in straight "
+            f"flight without sideslip, {mode} does not move them, and it grows more slowly than they settle."
+        )
+    if not grows[..., 0].any() and _onp.all(_is_symmetric(A, bank, sideslip, tolerance=tolerance)[unstable]):
+        return (
+            f"{text}: `turbulence_response()` has no RMS{nan}. In straight flight without sideslip, {mode} does not move "
+            "the angle of attack, the airspeed and the load factor, but it grows faster than their swings settle, so the "
+            "airplane leaves the trim first."
         )
     return f"{text}: `turbulence_response()` has no RMS{nan}. To hold it stable, see `lin.characteristic_polynomial()`."
