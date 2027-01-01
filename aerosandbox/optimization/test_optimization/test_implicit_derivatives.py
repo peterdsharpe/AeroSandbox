@@ -347,6 +347,12 @@ def lift_of_nonlinear_lifting_line(alpha):
     return asb.NonlinearLiftingLine(airplane, op_point, spanwise_resolution=2, model_size="xsmall").run()["CL"]
 
 
+def lift_of_lifting_line(mach):
+    airplane = asb.Airplane(wings=[make_wing()])
+    op_point = asb.OperatingPoint(velocity=340 * mach, alpha_deg=4)
+    return asb.LiftingLine(airplane, op_point, spanwise_resolution=2, model_size="xsmall").run()["CL"]
+
+
 def lift_slope_of_nonlinear_lifting_line(alpha):
     airplane = asb.Airplane(wings=[make_wing()])
     analysis = asb.NonlinearLiftingLine(
@@ -432,6 +438,7 @@ class _Root(asb.ImplicitAnalysis):
 
 SOLVERS = {
     "NonlinearLiftingLine": (lift_of_nonlinear_lifting_line, 4.0, 1e-3),
+    "LiftingLine": (lift_of_lifting_line, 0.1, 1e-4),
     "its stability derivatives": (lift_slope_of_nonlinear_lifting_line, 4.0, 1e-3),
     "Trim": (trimmed_angle_of_attack, 15.0, 1e-3),
     "AeroelasticAnalysis": (heave_of_aeroelastic_wing, 20.0, 1e-3),
@@ -464,6 +471,23 @@ def test_gradient_of_through_a_solver(name):
     in_problem = np.gradient_of(f, x)
     sol = opti.solve(verbose=False)
     assert sol(in_problem) == pytest.approx(slope, rel=1e-6)
+
+
+@pytest.mark.parametrize("name", SOLVERS)
+def test_eager_jax_through_a_solver(name, jax_with_double_precision):
+    """
+    Arrays of JAX with values, as outside of `jax.jit()`: the residual runs with values, and so may decide by them, as
+    LiftingLine does by its Mach number. `jax.grad()` of LiftingLine and Trim, and a plain call of LiftingLine, raised
+    errors (the residual was traced as in `jax.jit()`).
+    """
+    jax = jax_with_double_precision
+    f, x0, _ = SOLVERS[name]
+    value = f(x0)
+    assert float(f(jax.numpy.asarray(x0))) == pytest.approx(value, rel=1e-9)
+    result, slope = jax.value_and_grad(f)(x0)
+    assert float(result) == pytest.approx(value, rel=1e-9)
+    assert float(slope) == pytest.approx(np.gradient_of(f, x0), rel=1e-7)
+    assert float(jax.grad(jax.grad(f))(x0)) == pytest.approx(np.gradient_of(lambda x: np.gradient_of(f, x), x0), rel=1e-6)
 
 
 def optimum_of(p):
@@ -536,9 +560,8 @@ def test_the_same_outer_problem_twice():
     assert slopes[2] == pytest.approx(slopes[0], rel=1e-9)
 
 
-@pytest.mark.xfail(strict=True, reason="A problem inside a nested np.gradient_of() stays in memory (open, see the lane's report)")
 def test_the_solves_inside_are_freed():
-    """The problems inside live as long as the steps of the outer graph: all 300 of 300 stayed in memory."""
+    """The problems inside live as long as the steps of the outer graph: a nested `np.gradient_of()` kept one forever."""
     import gc
     import weakref
 
@@ -554,6 +577,14 @@ def test_the_solves_inside_are_freed():
     assert np.gradient_of(lambda p: np.gradient_of(root, p), 2.0) == pytest.approx(-2 / 9 * 2 ** (-5 / 3), rel=1e-7)
     gc.collect()
     assert problems and all(problem() is None for problem in problems)
+    # Also those that an outer solve evaluated, through a derivative: the keys of `_unsolved._steps` kept them
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.5)
+    opti.minimize((np.gradient_of(root, x) - 0.2) ** 2)
+    opti.solve(verbose=False)
+    del opti, x
+    gc.collect()
+    assert all(problem() is None for problem in problems)
 
 
 def test_a_solve_inside_that_fails():

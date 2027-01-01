@@ -7,6 +7,7 @@ from typing import Any, Callable, Literal
 from aerosandbox._callers import _user_stacklevel
 
 from aerosandbox.numpy._dispatch import (
+    _FirstRun,
     _precision,
     convert_like,
     gradient_of,
@@ -298,7 +299,8 @@ def differentiate_root(
     Array
         The same root, as an array of that library. For plain NumPy, `root` itself.
     """
-    residual = get_residual(root)
+    first = _FirstRun(get_residual, root)  # Which `_root()` takes on, with what it found
+    residual = first.residual
     library = library_of(residual)
     if library is None:
         return root
@@ -306,13 +308,13 @@ def differentiate_root(
         slopes = stop_derivatives(gradient_of(lambda x: _onp.sum(get_residual(x)), root, like=residual))
     if library in ("torch", "jax"):
         if jacobian is None:
-            return _root(get_residual, convert_like(root, residual), slopes, lambda b, slopes, _: b / slopes)
+            return _root(get_residual, convert_like(root, residual), slopes, lambda b, slopes, _: b / slopes, first=first)
 
         def solve(b, matrix, transposed):
             matrix = _onp.swapaxes(matrix, -1, -2) if transposed else matrix
             return _onp.linalg.solve(matrix, b[..., None])[..., 0]
 
-        return _root(get_residual, convert_like(root, residual), convert_like(jacobian, residual), solve)
+        return _root(get_residual, convert_like(root, residual), convert_like(jacobian, residual), solve, first=first)
     # Unknowns of an `Opti`, and numbers with derivatives (of the first order only)
     if jacobian is not None and library_of(jacobian) != "unsolved":  # (Unknowns of `call_later()` have none)
         jacobian = stop_derivatives(jacobian)

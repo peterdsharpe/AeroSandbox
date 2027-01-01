@@ -17,6 +17,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _check_sections,
     _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
@@ -401,6 +402,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             For a batch of operating points, each result has the shape of the batch.
         """
 
+        _check_sections(self.airplane.wings, self.op_point)
         aerobuildup = AeroBuildup(
             airplane=self.airplane,
             op_point=self.op_point,
@@ -871,7 +873,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             return vortex_strengths, CLas, False
 
         def check_convergence(CL_errors, in_solve: bool = False) -> None:
-            """Warn if the lift coefficients, by how much they are off at each operating point, are not solved."""
+            """
+            Warn if the lift coefficients, by how much they are off at each operating point, are not solved: in a solve, raise.
+
+            Steps that stop between their tolerance (1e-10) and 0.02, as where they jump back and forth across a kink of a
+            lift curve at a low Reynolds number, count as solved, with numbers as in an optimization: that is within
+            the accuracy of the sections' lift, and a point of an optimization so keeps its values, as a run with numbers
+            does.
+            """
             CL_error = np.max(CL_errors)
             if CL_error > 0.02:
                 where = ""
@@ -897,33 +906,26 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             held = _refuse_held_tensors(self, get_section_aerodynamics(get_alphas(0 * V_normal)[0]))
             is_symbolic = np.is_symbolic(held)
             has_tensors = not is_symbolic and np.library_of(held) is not None
-        if is_symbolic and _find_in(self, lambda x: np.library_of(x) == "jax" or None):
-            # Traced by `jax.jit()` or `jax.vmap()`: a run with numbers, when the traced function runs
-            def solve(numbers):
-                numbers.verbose = False
-                numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
-                with warnings.catch_warnings():  # (A run that does not converge can't warn there)
-                    warnings.simplefilter("ignore")
-                    numbers.run()
-                return (np.asarray(numbers.vortex_strengths, float),)
 
-            # (Of a copy, which keeps the attributes that it has now: the arrays set below are no inputs)
-            (vortex_strengths,) = _solve_later(copy.copy(self), solve, (np.shape(V_normal),))
+        def run_with_numbers(numbers):
+            """The strengths from a run of a copy with numbers, for traced arrays. (Its warnings could not show there.)"""
+            numbers.verbose = False
+            numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                numbers.run()
+            return (np.asarray(numbers.vortex_strengths, float),)
+
+        if is_symbolic and _find_in(self, lambda x: np.library_of(x) == "jax" or None):
+            # Traced by `jax.jit()` or `jax.vmap()`: a run with numbers, when the traced function runs. (Of a copy, which
+            # keeps the attributes that it has now: the arrays set below are no inputs)
+            (vortex_strengths,) = _solve_later(copy.copy(self), run_with_numbers, (np.shape(V_normal),))
         elif is_symbolic and _find_in(self, lambda x: np.library_of(x) == "torch" or None):
             # Traced by `torch.vmap()`, or a CUDA graph is captured: always the same steps (see `_find_root_near()`), from
             # the solution at the reference of `np.hold_at()` if there is one, else from that of thin airfoils, and NaN
             # where they do not converge. Their unknowns are the lift coefficients, whose size is 1.
             if _is_captured(self):
-
-                def solve(numbers):
-                    numbers.verbose = False
-                    numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
-                    with warnings.catch_warnings():  # (A run that does not converge gives NaN below)
-                        warnings.simplefilter("ignore")
-                        numbers.run()
-                    return (np.asarray(numbers.vortex_strengths, float),)
-
-                (start,) = _solve_at_reference(self, solve, "LiftingLine")
+                (start,) = _solve_at_reference(self, run_with_numbers, "LiftingLine")
             else:
                 residuals, _, alpha_influences = get_residuals(0 * V_normal)
                 start = -_solve(get_jacobian(thin_airfoil_CLas, alpha_influences), residuals)
@@ -1026,7 +1028,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
-        if not np.is_symbolic(vortex_strengths):
+        if not np.is_symbolic(vortex_strengths) and not self._is_guess:
             check_convergence(
                 np.max(
                     np.abs(CL_per_vortex_strength * vortex_strengths - section_aero["CL"]),

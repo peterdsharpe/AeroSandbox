@@ -521,11 +521,23 @@ def _check_shapes(values):
 _steps = weakref.WeakValueDictionary()
 
 
+def _weakly(x):
+    """
+    A weak reference to `x` if it takes one, for the keys of `_steps`: its steps hold their function and arguments, so
+    these live as long as an entry. A key that held them would keep its step alive wherever they refer to the step, as
+    the function of `call_later()` does through a solution of an `Opti` (and so the `Opti`, forever).
+    """
+    try:
+        return weakref.ref(x)
+    except TypeError:  # (Such as NumPy's functions, which live as long as NumPy)
+        return x
+
+
 def _key(x):
     """Return something to compare the arguments of two steps with. It is equal only if they are the same."""
     kind = type(x)
     if kind is Unsolved:
-        return x.node
+        return weakref.ref(x.node)  # Weakly, as all nodes in keys of `_steps`: see `_weakly()`
     if isinstance(x, (float, np.floating)):
         return kind, x, math.copysign(1, x)  # Since 0.0 == -0.0
     if isinstance(x, (list, tuple)):
@@ -545,15 +557,16 @@ def _with_tensors_and_key(x) -> tuple:
     """Return `tree(record_tensor, x)` and its `_key()`, in one walk."""
     kind = type(x)
     if kind is Unsolved:
-        return x, x.node
+        return x, weakref.ref(x.node)
     if kind in _LEAVES:
         return x, _key(x)
     if isinstance(x, (list, tuple)):
-        items, key = [], [kind]
+        items: list = []
+        key: list[Any] = [kind]
         for i in x:  # (Arrays and numbers at once: they are most items)
             if type(i) is Unsolved:
                 items.append(i)
-                key.append(i.node)
+                key.append(weakref.ref(i.node))
             elif type(i) in _LEAVES:
                 items.append(i)
                 key.append(_key(i))
@@ -567,7 +580,7 @@ def _with_tensors_and_key(x) -> tuple:
         return {k: v for k, (v, _) in pairs.items()}, tuple((k, key) for k, (_, key) in pairs.items())
     if _libraries[kind] in ("torch", "jax"):
         x = record_tensor(x)
-        return x, x.node
+        return x, weakref.ref(x.node)
     return x, _key(x)
 
 
@@ -597,7 +610,7 @@ def record(fn, *args, **kwargs):
         args = (kwargs.pop(next(iter(inspect.signature(fn).parameters))),)
     args, args_key = _with_tensors_and_key(args)
     kwargs, kwargs_key = _with_tensors_and_key(kwargs) if kwargs else ({}, ())
-    key = fn, args_key, kwargs_key
+    key = _weakly(fn), args_key, kwargs_key
     node = _steps.get(key)
     if node is None:
         result = _record_new(fn, args, kwargs)
@@ -614,7 +627,7 @@ def record(fn, *args, **kwargs):
 
 def _get_part(node: Node, i: int) -> Unsolved:
     """Return one of several results of a step, such as `np.split()`."""
-    key = operator.getitem, node, i
+    key = operator.getitem, weakref.ref(node), i
     part = _steps.get(key) or Node(node.value[i], operator.getitem, (node, i))
     _steps[key] = part
     return Unsolved(part)
@@ -1697,9 +1710,9 @@ def _no_neuralfoil(inputs: list, model_size: str, include_boundary_layer: bool, 
 compute_neuralfoil: Callable[..., Any] = _no_neuralfoil
 
 
-def _check_nowhere(problem, args) -> None:
-    """Note a check of `_dispatch.check_at_solution()`, to make at each solution of the `Opti` that `args` belong to. The
-    optimization layer puts its own function here, as for `hold`."""
+def _check_nowhere(problem, args, along=None) -> None:
+    """Note a check of `_dispatch.check_at_solution()`, to make at each solution of the `Opti` that `args` (or `along`)
+    belong to. The optimization layer puts its own function here, as for `hold`."""
 
 
 check: Callable[..., None] = _check_nowhere

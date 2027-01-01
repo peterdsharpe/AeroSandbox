@@ -27,7 +27,7 @@ import scipy
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy._unsolved import Unsolved
-from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
+from aerosandbox.optimization._casadi_engine import WRONG_WITH_ONE_NUMBER, from_casadi, to_casadi
 
 S = ()  # Shapes: a scalar, vectors, and matrices
 V = (4,)
@@ -128,7 +128,7 @@ CASES = [
     ("mod", lambda np, x, y: np.mod(9 * x, y), [(S, S), (V, S), (V, V), (M, S)]),
     ("mod, negative", lambda np, x, y: np.mod(9 * x, -y), [(S, S), (V, S), (V, V)]),
     ("remainder", lambda np, x, y: np.remainder(-9 * x, y), [(S, S), (V, S), (V, V)]),
-    ("arctan2", lambda np, x, y: np.arctan2(x, y - 0.5), [(S, S), (V, V), (M, M)]),
+    ("arctan2", lambda np, x, y: np.arctan2(x, y - 0.5), [(S, S), (V, S), (S, V), (V, V), (M, M)]),
     # Reductions
     *[
         (
@@ -774,18 +774,42 @@ BINARY = {
     getattr(cas, f"OP_{name}")
     for name in "ADD SUB MUL DIV POW CONSTPOW LT LE EQ NE AND OR IF_ELSE_ZERO FMIN FMAX ATAN2 FMOD REMAINDER HYPOT COPYSIGN".split()
 }
-# The Jacobian in reverse mode, with several directions at once
-REVERSE = {"helper_options": {"ad_weight": 1}}
+# The Jacobian in forward mode, and in reverse mode with several directions at once
+FORWARD, REVERSE = ({"helper_options": {"ad_weight": mode}} for mode in (0, 1))
+# The steps whose derivatives have steps of `WRONG_WITH_ONE_NUMBER` between a vector and a single number, if an argument is one
+WRONG_ONE_ORDER_LATER = {cas.OP_ATAN2}
+
+
+@pytest.mark.parametrize("step", sorted(BINARY))
+def test_steps_with_one_number_in_reverse_mode(step):
+    """
+    Of the steps between a vector and a single number that depends on several variables, CasADi up to 3.8.2 gets the
+    Jacobians of `WRONG_WITH_ONE_NUMBER` wrong in reverse mode with several directions, and the second derivatives of
+    `WRONG_ONE_ORDER_LATER`, whose derivatives have such steps. Only before these does the translation repeat the number (see
+    `_casadi_engine._spread()`): the others broadcast it themselves, in less time.
+    """
+    vector, others = cas.MX.sym("vector", 4), cas.MX.sym("others", 3)
+    number, x = cas.sum1(others), cas.vertcat(vector, others)
+    wrong, wrong_later = [], []
+    for args in ((vector, number), (number, vector)):
+        result = cas.MX.binary(step, *args)
+        first = [cas.jacobian(result, x, mode) for mode in (FORWARD, REVERSE)]
+        second = [cas.jacobian(cas.vec(first[0]), x, mode) for mode in (FORWARD, REVERSE)]
+        forward, reverse, forward_2, reverse_2 = cas.Function("f", [x], [*first, *second])(onp.linspace(0.6, 1.4, 7))
+        wrong.append(not onp.allclose(forward.full(), reverse.full(), rtol=1e-12, atol=1e-12))
+        wrong_later.append(not onp.allclose(forward_2.full(), reverse_2.full(), rtol=1e-12, atol=1e-12))
+    assert any(wrong) == (step in WRONG_WITH_ONE_NUMBER)
+    assert any(wrong_later) == (step in WRONG_ONE_ORDER_LATER)
 
 
 def _steps_with_one_number(function: cas.Function) -> list[str]:
     """
-    Return the elementwise steps of a function between a single number that is not a constant and more numbers. CasADi up to
-    3.8.2 gets some of their derivatives wrong in reverse mode with several directions (see `_casadi_engine._spread()`).
+    Return the elementwise steps of a function between a single number that is not a constant and more numbers, of which
+    CasADi up to 3.8.2 gets the derivatives wrong in reverse mode with several directions (see `_casadi_engine._spread()`).
     """
     steps = []
     for i in range(function.n_instructions()):
-        if function.instruction_id(i) in BINARY:
+        if function.instruction_id(i) in WRONG_WITH_ONE_NUMBER | WRONG_ONE_ORDER_LATER:
             x, y = (function.instruction_MX(i).dep(j) for j in range(2))
             if any(a.numel() == 1 < b.numel() and not a.is_constant() for a, b in ((x, y), (y, x))):
                 steps.append(str(function.instruction_MX(i)))

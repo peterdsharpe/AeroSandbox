@@ -23,6 +23,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _check_sections,
     _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
@@ -52,12 +53,12 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 )
 import copy
 
+import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.numpy.typing import PointLike, Scalar
-import warnings
 from typing import Any, Callable, Sequence, TYPE_CHECKING
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
@@ -333,6 +334,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             For a batch of operating points, each result has the shape of the batch. The analysis
             runs once for each of them.
         """
+        _check_sections(self.airplane.wings, self.op_point)
         # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
         # The arrays of `added_velocity` are within the function: they show in its values, after the mesh.
@@ -962,9 +964,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
     def _run_on_tensors(self) -> dict[str, Any]:
         """
         `run()` for tensors of PyTorch or JAX: solve with numbers, and give the solution its derivatives by the tensors from
-        its equations, with `np.differentiate_root()`: two Newton steps, in the library of the tensors, with the Jacobian
-        by the vortex strengths in numbers (exact, in one run on numbers with derivatives). So the results have exact first
-        and second derivatives, also in forward mode, as for the stability derivatives.
+        its equations, with `np.differentiate_root()`, with the Jacobian by the vortex strengths in numbers (exact, in one run
+        on numbers with derivatives). So the results have exact derivatives of each order, also in forward mode, as for the
+        stability derivatives.
         """
         def get_residuals(analysis, vortex_strengths):
             analysis = copy.copy(analysis)
@@ -1061,8 +1063,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 section_model=section_model,
             )
             lifting_line._section_model_gives_numbers = True
-            with warnings.catch_warnings():  # It need not converge to be a good guess
-                warnings.simplefilter("ignore")
+            lifting_line._is_guess = True  # It need not converge to be a good guess, and this analysis warns of the rest
+            with onp.errstate(all="ignore"):
                 lifting_line._wing_aerodynamics()
             strengths = lifting_line.vortex_strengths
             # Not if an airfoil depends on unknowns, or on arrays that JAX traces, whose values are NaN

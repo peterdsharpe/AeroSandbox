@@ -205,10 +205,39 @@ def call(path: str, *args, **kwargs):
     return function(*args, **kwargs)
 
 
-def root(get_residual, value, matrix, solve) -> jax.Array:
-    """See `_dispatch.root()`: `jax.lax.custom_root()`, whose derivatives are exact at each order, also under `jax.jit()`."""
+def _levels_with_values(x) -> int | None:
+    """
+    The number of levels of derivatives that JAX takes of `x` as it runs, as by `jax.grad()` or `jax.jvp()`, where it
+    knows its values (outside of `jax.jit()`, `jax.checkpoint()` and `jax.lax.scan()`), or None where it doesn't.
+    """
+    levels = 0
+    while isinstance(x, jax.core.Tracer):
+        if hasattr(x, "primal"):  # Forward mode, which `jax.grad()` takes too
+            levels, x = levels + 1, x.primal
+        elif hasattr(x, "batch_dim"):  # `jax.vmap()`
+            x = x.val
+        else:
+            return None
+    return levels
+
+
+def root(first, value, matrix, solve) -> jax.Array:
+    """
+    See `_dispatch.root()`. Where JAX knows the values, Newton steps with a fixed Jacobian, one for each level of
+    derivatives that it takes now (it takes them all as the function runs), each of which makes one more order exact: the
+    residual then runs with values, and may choose by them (`np.hold()`, `np.known_value()`), as the analysis does
+    outside. Else, as under `jax.jit()`, `jax.lax.custom_root()`, whose derivatives are exact at each order.
+    """
+    get_residual, residual = first.get_residual, first.residual  # (See `_dispatch._FirstRun`)
     value = jax.lax.stop_gradient(value)
     matrix = None if matrix is None else jax.lax.stop_gradient(matrix)
+    levels = _levels_with_values(residual)
+    if levels is not None:
+        x = value
+        for level in range(levels):
+            residual = residual if level == 0 else get_residual(x)
+            x = x - solve(residual - jax.lax.stop_gradient(residual), matrix, False)
+        return x
 
     def solve_linear(linearized, b):
         return jax.lax.custom_linear_solve(
@@ -218,15 +247,6 @@ def root(get_residual, value, matrix, solve) -> jax.Array:
     return jax.lax.custom_root(get_residual, value, lambda f, guess: value, solve_linear)
 
 
-def solver_of_sparse(rows, columns, entries):
+def solver_of_sparse(rows, columns, entries, like):
     """`solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers (which may be traced)."""
-
-    def solve(b, matrix, transposed):
-        def solve_numbers(entries, b):
-            if not np.any(b):  # So that an error comes only if somebody needs derivatives
-                return np.asarray(b)
-            return factorize(rows, columns, entries).solve(np.asarray(b, float), "T" if transposed else "N").astype(b.dtype)
-
-        return jax.pure_callback(solve_numbers, b, entries, b, vmap_method="sequential")
-
-    return solve
+    return lambda b, matrix, transposed: solve_sparse(*((columns, rows) if transposed else (rows, columns)), entries, b)

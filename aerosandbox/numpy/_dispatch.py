@@ -356,13 +356,16 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     return decision
 
 
-def check_at_solution(problem: Callable[..., str | None], *args) -> None:
+def check_at_solution(problem: Callable[..., str | dict | None], *args, along: Any = None) -> None:
     """
     Check a result where it has values: `problem(*values)`, with the values of the arrays `args`, says what is wrong with it
-    (a warning's text), or None. With numbers, tensors and arrays of JAX that have values, it warns at once. For unknowns of
-    an `Opti`, the `Opti` keeps it with its held choices (`hold()`), and checks it at each solution that converged, once
-    for a sweep or multistart, and in `validity_report()`. Where JAX or PyTorch trace the arrays, and for tensors on a GPU,
-    it does nothing. Nothing of it enters what a solver or a trace computes.
+    (a warning's text), or None; or a dict of such texts by the kind of each finding. With numbers, tensors and arrays of
+    JAX that have values, it warns at once, in one warning. For unknowns of an `Opti`, the `Opti` keeps it with its held
+    choices (`hold()`), and checks it at each solution that converged, once for a sweep or multistart (one warning for
+    each finding of each check, with the runs where it was found), and in `validity_report()`. So does the `Opti` of
+    `along`, the other inputs of the result, if `args` are numbers and `along` holds its unknowns: then the check warned
+    at once, and `validity_report()` lists what it found. Where JAX or PyTorch trace the arrays, and for tensors on a
+    GPU, it does nothing. Nothing of it enters what a solver or a trace computes.
     """
     library = library_of(args)
     if library == "unsolved":
@@ -372,13 +375,16 @@ def check_at_solution(problem: Callable[..., str | None], *args) -> None:
         return
     if any(getattr(getattr(x, "device", None), "type", "cpu") != "cpu" for x in args):
         return  # (Tensors on a GPU: their values would make each run wait for it)
-    message = problem(*[get_value(x) for x in args])
+    found = problem(*[get_value(x) for x in args])
+    message = " ".join(text for text in found.values() if text) if isinstance(found, dict) else found
     if message:
         import warnings
 
         from aerosandbox._callers import _user_stacklevel
 
         warnings.warn(message, stacklevel=_user_stacklevel())
+        if library is None and library_of(along) == "unsolved":  # Of a problem: its `validity_report()` lists it
+            _module("unsolved").check(problem, args, along)
 
 
 _FORMULA = object()  # A choice that `hold()` made without values, as a formula
@@ -387,8 +393,11 @@ _FORMULA = object()  # A choice that `hold()` made without values, as a formula
 class _Choices:
     """The choices of `hold()` in a run of `hold_at()`: made at the reference, then the same ones in the trace."""
 
-    def __init__(self, made: list[tuple[str, Any]] | None = None) -> None:
+    def __init__(self, made: list[tuple[str, Any]] | None = None, *, by_message: bool = False) -> None:
         self.made = [] if made is None else made
+        # Each choice as the first of its message from the last one on, for the later runs of a residual, which may leave
+        # out choices of its first, where arrays without derivatives were numbers then (see `_same_choices()`)
+        self.by_message = by_message
         self.recording = made is None  # At the reference, where arrays of JAX and PyTorch have values only for `hold()`
         self.next = 0
 
@@ -405,6 +414,8 @@ class _Choices:
             is_formula = not has_values and library_of(decision) is not None
             self.made.append((message, _FORMULA if is_formula else decision))
             return decide(*args) if is_formula else decision
+        if self.by_message:
+            self.next = next((i for i in range(self.next, len(self.made)) if self.made[i][0] == message), self.next)
         if self.next == len(self.made) or self.made[self.next][0] != message:
             raise RuntimeError(f"`hold_at()`: the function chose {message!r}, which it did not choose at the reference.")
         decision = self.made[self.next][1]
@@ -576,20 +587,63 @@ def needs_derivatives(x) -> bool:
     return _module(library_of(x)).needs_derivatives(x)
 
 
-def root(get_residual, value, matrix, solve):
+def root(get_residual, value, matrix, solve, *, first: "_FirstRun | None" = None):
     """
     Return `value`, a root of `get_residual()` that a solver found with numbers, as an array of the library of the arrays
     that the residual depends on (PyTorch or JAX), with the derivatives by them that follow from the implicit function
     theorem, exact at each order. `solve(b, matrix, transposed)` solves linear equations with the Jacobian of the residual
     by the root there, or its transpose, whose numbers `matrix` holds (or `None`). The residual may run again when
-    derivatives are taken, so it must change nothing.
+    derivatives are taken, so it must change nothing; it then makes the choices of `hold()` of its first run. `first`, a
+    `_FirstRun` at `value`, is that run, if it has run.
     """
-    return _module(library_of(value)).root(get_residual, value, matrix, solve)
+    if first is None:
+        first = _FirstRun(get_residual, value)
+    return _module(library_of(first.residual)).root(first, value, matrix, solve)
+
+
+class _FirstRun:
+    """
+    The first run of a residual at a root, for `root()`: its result, the residual whose later runs make the choices of
+    `hold()` that this one made (see `_same_choices()`), and, with PyTorch, the tensors that it takes from elsewhere.
+    """
+
+    def __init__(self, get_residual: Callable, x) -> None:
+        self.get_residual = _same_choices(get_residual)
+        self.found = None
+        if "torch" in sys.modules:  # Then it may depend on tensors, also through a closure
+            self.residual, self.found = _module("torch").run_finding_inputs(self.get_residual, x)
+        else:
+            self.residual = self.get_residual(x)
+
+
+def _same_choices(get_residual: Callable) -> Callable:
+    """
+    `get_residual`, whose later runs make the choices of `hold()` that its first made, where `hold_at()` holds them: as in a
+    backward pass, which comes after the function that `hold_at()` wraps (and in PyTorch's own thread for a GPU), or where
+    JAX traces it again.
+    """
+    first: list[Any] = []  # Whether there was a reference, and the choices of the first run
+
+    def run(x):
+        if first:
+            token = _reference.set(_Choices(list(first[1]), by_message=True) if first[0] else None)
+            try:
+                return get_residual(x)
+            finally:
+                _reference.reset(token)
+        choices = _reference.get()
+        count = (lambda: len(choices.made) if choices.recording else choices.next) if choices is not None else (lambda: 0)
+        start = count()
+        residual = get_residual(x)
+        first[:] = [choices is not None, [] if choices is None else choices.made[start : count()]]
+        return residual
+
+    return run
 
 
 def solver_of_sparse(rows, columns, entries, like):
     """`solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers, for arrays like `like`."""
-    return _module(library_of(like)).solver_of_sparse(rows, columns, entries)
+    return _module(library_of(like)).solver_of_sparse(rows, columns, entries, like)
 
 
 def gradient_of(f, x, *, like=None):
