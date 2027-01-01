@@ -231,7 +231,6 @@ Eleven changes are less common:
 - **`get_failure_indices()` of a section has a last axis more,** one entry for each case of stress. `np.sum(index)` and `np.mean(index)` then include all cases. For the old index, write `np.max(index, axis=-1)`.
 - **Options for an analysis reach its subclasses.** A part's `analysis_specific_options={asb.AeroBuildup: {...}}` now also hold when a subclass of `AeroBuildup` runs, unless the part has options for the subclass itself. In version 4, a subclass ignored them.
 - **Rotation matrices of a batch have the batch first,** of shape `(..., 3, 3)`: `np.rotation_matrix_3D()`, `np.rotation_matrix_2D()` and `np.rotation_matrix_from_euler_angles()` gave `(3, 3, N)` for N angles. Write `R[i]` for `R[:, :, i]`, and `R @ v[..., None]` turns each vector. A batch of axes has the shape `(..., 3)`: for `(3, N)`, write `np.moveaxis(axis, 0, -1)`.
-- **A sweep's values of a list, tuple or dictionary are one of arrays,** one array for each element, as `sol()` gives one of values: `opti.solve_sweep(..., return_callable=True)` gave a function that returned an array of lists or dictionaries, one for each run. So `first, second = get_values([x, y])` of a sweep of two runs gives `x` in both runs and `y` in both runs, where it gave the two runs. For the values of one run, write `sweep[i]([x, y])`; for one element in all runs, `sweep({"x": x, "y": y})["x"]`.
 
 ## Errors, and what to write {#sec-v5-errors}
 
@@ -317,7 +316,7 @@ These arguments, methods and keys have other names:
 | `opti.set_initial_from_sol(sol)`, `opti.set_initial_from_checkpoint(path)` | `opti.set_initial(sol)`, `opti.set_initial(path)` |
 | `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)`, which starts each run from the variables and also the dual variables of the run before (version 4: from its variables alone), so it often takes fewer iterations. If such a run fails, it is solved again from the variables alone. Afterwards, the initial guess is as before the sweep (version 4: the last solution, which the old name still gives): to start the next solve there, `opti.set_initial(sweep[-1])`. |
 | `solve_sweep(..., solve_kwargs={"max_iter": 500})`, and the same for `solve_multistart()` | `solve_sweep(..., max_iter=500)` |
-| `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called |
+| `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called. Of a list, tuple or dictionary, as in `sweep([x, y])`, it gives one of arrays, one for each element; the old spelling still gives an entry for each run, as in version 4 |
 | `opti.debug.value(x)`, `opti.debug.stats()`, and the other methods of `opti.debug` | `opti.value(x)`, `opti.stats()`, and so on: the same point, where the solver is (in a callback), stopped, or starts |
 | `sol.stats()["success"]`, `["iter_count"]` | `sol.success`, `sol.iterations`; and `sol.status`, which says how the solve ended in words that don't depend on the solver, such as `"converged"` for IPOPT's `"Solve_Succeeded"` in `sol.stats()["return_status"]` |
 

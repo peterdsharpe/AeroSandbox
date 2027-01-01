@@ -3403,7 +3403,8 @@ class Opti:
             `DeprecationWarning`.
         return_callable : bool
             The old way to get a function of the solutions: the result can be called anyway. It still
-            works, with a `DeprecationWarning`.
+            works, with a `DeprecationWarning`, and as in 4.6, the call of a list, tuple or dictionary
+            then gives an array of them, one for each run.
         garbage_collect_between_runs : bool
             If True, runs a garbage-collection pass (`gc.collect()`) before each solve,
             which can mitigate memory buildup during large sweeps.
@@ -3452,7 +3453,11 @@ class Opti:
         # For each run that doesn't continue from the last one
         given_start = warm_start if isinstance(warm_start, OptiSol) else solve_kwargs.pop("warm_start", None)
         if return_callable:
-            _renamed("`solve_sweep(..., return_callable=True)`", "the result itself, which can be called: `sweep(x)`")
+            _renamed(
+                "`solve_sweep(..., return_callable=True)`",
+                "the result itself, which can be called: `sweep(x)` (for a list, tuple or dictionary `x`, it gives one of "
+                "arrays, one for each element, where the old spelling gives an entry for each run)",
+            )
 
         keys: tuple[Unsolved, ...] = tuple(parameter_mapping.keys())
         values: tuple[np.ndarray, ...] = np.broadcast_arrays(
@@ -3641,7 +3646,7 @@ class Opti:
                 + "."
             )
 
-        result = sols.view(SweepResult)
+        result = sols.view(_SweepResultByRun if return_callable else SweepResult)
         result.opti, result.status = self, statuses
         return result
 
@@ -5939,18 +5944,19 @@ def _get_equations(problem: Problem, constraints: list, is_optimum: bool) -> tup
     return lagrangian, conditions, residuals, residual_rows, rows, columns, entries
 
 
-def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None") -> Any:
+def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None", by_run: bool = False) -> Any:
     """
     The value of `x` in each of an array of solutions, with NaN where there is None, of a run that failed. A list, tuple
-    or dictionary gives one of the same kind, of such arrays, as `sol(x)` gives one of values.
+    or dictionary gives one of the same kind, of such arrays, as `sol(x)` gives one of values; with `by_run`, as in 4.6,
+    an array of them instead, one for each run.
     """
     t = type(x)
-    if issubclass(t, list):
+    if issubclass(t, list) and not by_run:
         return [_values_across(sols, item, opti) for item in x]
-    if issubclass(t, tuple):
+    if issubclass(t, tuple) and not by_run:
         items = [_values_across(sols, item, opti) for item in x]
         return t(*items) if hasattr(t, "_fields") else tuple(items)
-    if issubclass(t, dict):
+    if issubclass(t, dict) and not by_run:
         return {key: _values_across(sols, value, opti) for key, value in x.items()}
     values = [None if sol is None else sol.value(x) for sol in sols.flat]
 
@@ -6003,6 +6009,16 @@ class SweepResult(_onp.ndarray):
         array of solved objects, with NaN where a run failed.
         """
         return _values_across(self, x, self.opti)
+
+
+class _SweepResultByRun(SweepResult):
+    """
+    What `solve_sweep(..., return_callable=True)` returns: a `SweepResult`, whose call gives for a list, tuple or
+    dictionary an array of them, one for each run, as 4.6's function did, so that a script of 4.6 means the same.
+    """
+
+    def __call__(self, x: Any) -> Any:
+        return _values_across(self, x, self.opti, by_run=True)
 
 
 class MultistartResult(list):

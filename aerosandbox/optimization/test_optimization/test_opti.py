@@ -2064,6 +2064,9 @@ def test_solve_sweep_with_options():
     with pytest.warns(DeprecationWarning, match="can be called") as caught:
         sweep = opti.solve_sweep({p: [1, 2]}, verbose=False, return_callable=True)
     assert caught[0].filename == __file__ and sweep(x) == pytest.approx([1, 2], rel=1e-3)
+    # As in 4.6, a list gives an entry for each run, so that `first, second = sweep([x, p])` means the same
+    first, second = sweep([x, p])
+    assert first == [pytest.approx(1, rel=1e-3), 1] and second == [pytest.approx(2, rel=1e-3), 2]
     # Both ways at once are an error
     with pytest.raises(TypeError, match="`max_iter` given both"), pytest.warns(DeprecationWarning):
         count_iterations(max_iter=2, solve_kwargs={"max_iter": 3})
