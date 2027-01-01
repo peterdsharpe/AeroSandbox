@@ -431,6 +431,7 @@ _NOT_OBJECTS = {
     "Figure3D",
     "Finding",  # A result of `mfg.check()`, made again from the airplane
     "Findings",
+    "DesignReview",  # The result of `asb.review()`, made again from the airplane
     "GFG",
     "HotWireCut",  # Hot-wire cutting in `aerosandbox.manufacturing`, made again from the wing
     "HotWireMachine",
@@ -458,6 +459,7 @@ _NOT_OBJECTS = {
     "Problem",
     "RequirementsReport",  # A result of `OptiSol.requirements()`, made again from the solution
     "Scene",  # What a drawing's view shows (manufacturing/outputs/_visibility.py), made again from the parts
+    "Section",  # A part of `asb.review()`'s result
     "SectionView",
     "Sheet",
     "Solid",  # A part's faces in a view, for `Scene`
