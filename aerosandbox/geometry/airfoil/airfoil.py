@@ -101,6 +101,20 @@ def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
     return wrapped
 
 
+def _coordinates_of_name(name: str) -> np.ndarray | None:
+    """
+    The coordinates of the airfoil `name` that `Airfoil(name)` looks up, or None: of a NACA airfoil, or from the UIUC
+    database. A file that can't be read raises its `UnicodeDecodeError`.
+    """
+    try:  # See if it's a NACA airfoil
+        return get_NACA_coordinates(name=name)
+    except (ValueError, NotImplementedError):
+        try:  # See if it's in the UIUC airfoil database
+            return get_UIUC_coordinates(name=name)
+        except FileNotFoundError:
+            return None
+
+
 def _blend_name(a: str, b: str, fraction) -> str:
     """The name of a blend of the airfoils named `a` and `b`, with `fraction` of `b`; a tensor's value is not needed."""
     if np.is_number(fraction):
@@ -202,22 +216,17 @@ class Airfoil(Polygon):
         ### Handle the coordinates
         self.coordinates = None
         if coordinates is None:  # If no coordinates are given
-            try:  # See if it's a NACA airfoil
-                self.coordinates = get_NACA_coordinates(name=self.name)
-            except (ValueError, NotImplementedError):
-                try:  # See if it's in the UIUC airfoil database
-                    self.coordinates = get_UIUC_coordinates(name=self.name)
-                except FileNotFoundError:
-                    pass
-                except UnicodeDecodeError:
-                    import warnings
+            try:
+                self.coordinates = _coordinates_of_name(self.name)
+            except UnicodeDecodeError:
+                import warnings
 
-                    warnings.warn(
-                        f"Airfoil {self.name} was found in the UIUC airfoil database, but could not be parsed.\n"
-                        f"Check for any non-Unicode-compatible characters in the file, or specify the airfoil "
-                        f"coordinates yourself.",
-                        stacklevel=_user_stacklevel(),
-                    )
+                warnings.warn(
+                    f"Airfoil {self.name} was found in the UIUC airfoil database, but could not be parsed.\n"
+                    f"Check for any non-Unicode-compatible characters in the file, or specify the airfoil "
+                    f"coordinates yourself.",
+                    stacklevel=_user_stacklevel(),
+                )
         else:
             try:  # If coordinates is a string, assume it's a filepath to a .dat file
                 self.coordinates = get_file_coordinates(filepath=coordinates)
