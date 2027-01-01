@@ -539,7 +539,8 @@ def test_requirements_with_any_bounds_and_points():
     table = report.to_pandas()
     assert isinstance(table, pd.DataFrame) and list(table["name"]) == report["name"] and "reason" in table
 
-    for bounds in ({}, {"lower": 0, "equal": 1}, {"upper": 1, "equal": 1}):
+    wrong: list[dict[str, Any]] = [{}, {"lower": 0, "equal": 1}, {"upper": 1, "equal": 1}]
+    for bounds in wrong:
         with pytest.raises(TypeError, match="lower="):
             opti.require("bad", lambda: x, **bounds)
 
@@ -555,6 +556,30 @@ def test_requirements_with_any_bounds_and_points():
     loose = opti.solve(verbose=False, options={"ipopt.constr_viol_tol": 1e-2})
     opti.solve(verbose=False)
     assert loose.requirements().tolerance == 1e-2
+
+
+def test_requirements_say_why_and_what_each_limit_costs():
+    """Each row has its sensitivity (the multiplier times the step: the `scale`, else 1% of the limit), source and reason."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    y = opti.variable(init_guess=3.0)
+    opti.minimize((x - 2) ** 2 + y**2)
+    opti.require("battery bay", lambda: x, upper=1, scale=0.5, why="room for the battery", source="stock")
+    opti.subject_to(y >= 1, name="floor", source="wish")
+    opti.subject_to(x >= -5, why="never mind")  # Loose, so not in the report
+    sol = opti.solve(verbose=False)
+    report = sol.requirements()
+    rows = {row["name"]: row for row in report}
+    assert list(rows) == ["battery bay", "floor"]
+    assert rows["battery bay"]["sensitivity_per_step"] == pytest.approx(2 * 0.5, rel=1e-6)  # -d(objective) / d(upper) = 2 (2 - 1)
+    assert rows["battery bay"]["step"] == pytest.approx(0.5)
+    assert (rows["battery bay"]["source"], rows["battery bay"]["why"]) == ("stock", "room for the battery")
+    assert rows["floor"]["sensitivity_per_step"] == pytest.approx(2 * 0.01, rel=1e-6)  # 1% of the floor of 1, at 2 y = 2
+    assert (rows["floor"]["source"], rows["floor"]["why"]) == ("wish", None)
+    text = str(report)
+    assert "battery bay: room for the battery" in text and "never mind" not in text
+    assert "1 (50%)" in text and "wish" in text  # The sensitivity, in percent of the objective of 2
+    assert {"sensitivity_per_step", "step", "source", "why"} <= set(report.to_pandas().columns)
 
 
 def make_trimmed_glider(
