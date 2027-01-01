@@ -742,6 +742,12 @@ def test_in_optimization():
     for key in ["heave", "twist_deg", "bending_moment", "torque"]:
         assert alone[key] == pytest.approx(sol(aero[key]), rel=1e-5, abs=1e-6)
 
+    ### `analyze()` solves for its rotations with the design held, as the analysis alone does at the initial guesses
+    at_guess = asb.AeroelasticAnalysis(
+        op_point=asb.OperatingPoint(velocity=30, alpha_deg=3), **get_kwargs(0.9, 1.0)
+    ).run()
+    assert opti.analyze()(aero["L"]) == pytest.approx(at_guess["L"], rel=1e-6)
+
     ### Gradient: with the implicit function theorem, d(twist)/d(stiffness) at given lift
     import casadi as cas
 

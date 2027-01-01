@@ -368,7 +368,8 @@ class ControlSurfaceSplit(AeroSandboxObject):
     faces, so they are shorter by its thickness. A rib outside the split that reaches into its span (one less than half
     its thickness past the split's end) is not cut: it would jam the surface, and `mfg.check()` finds it overlapping
     the spars' ends; move it. A spar longer or wider than its stock's sheets comes in pieces along the span, as a shear web does ("...
-    piece 1"). Their kind is "hinge_spar".
+    piece 1"). Their kind is "hinge_spar". `mfg.check()` turns the moving parts to the ends of their travel, the
+    `ControlSurface`'s `deflection_limits_deg`.
 
     Experimental: its names, arguments and results may change in any 5.x release.
 

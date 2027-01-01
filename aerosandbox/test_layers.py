@@ -20,6 +20,7 @@ LAYERS = {
     "_optional_packages": 0,
     "_renamed": 0,
     "_findings": 0,  # The one type of a finding, of `mfg.check()` and `asb.review()`
+    "_report": 0,  # The one type of a report, of the optimization's and `asb.review()`
     # Optimization, with the base classes of all objects, how to save them, and models for optimization
     "optimization": 1,
     "common": 1,

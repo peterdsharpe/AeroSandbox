@@ -873,7 +873,8 @@ class AVL(ExplicitAnalysis):
                     name = control_variable_names[wing_index, given_i, j]
                     if _for_export:
                         gain = 1
-                        comment = f"deflection={surf.deflection_deg:.8g} {surf.name}"
+                        limits = "" if surf.deflection_limits_deg is None else " limits=" + ",".join(f"{float(x):.8g}" for x in surf.deflection_limits_deg)
+                        comment = f"deflection={surf.deflection_deg:.8g}{limits} {surf.name}"
                     else:
                         gain = f"{surf.deflection_deg:.8g}"
                         comment = surf.name

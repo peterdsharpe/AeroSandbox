@@ -66,6 +66,9 @@ class Stock(AeroSandboxObject):
         The mass per area of cloth and film [kg/m^2], as sold (g/m^2 / 1000).
     source : str
         Where the numbers come from.
+    min_wall : float | None
+        The thinnest wall that its process makes well [m], for a part printed or molded from it, such as two lines of a
+        0.4 mm nozzle, 0.8 mm: `mfg.check()` finds thinner walls ('too thin'). None: not checked.
     """
 
     thickness = _Default(lambda self: None if self.areal_density is None else self.areal_density / self.density)
@@ -87,6 +90,7 @@ class Stock(AeroSandboxObject):
         areal_density: float | None = None,
         source: str = "",
         family: _Family | None = None,
+        min_wall: float | None = None,
     ):
         if form not in _FORMS:
             raise ValueError(f"`form` must be one of {_FORMS}, not {form!r}.")
@@ -106,6 +110,10 @@ class Stock(AeroSandboxObject):
         self.areal_density = areal_density
         self.source = source
         self.family = family
+        if min_wall is not None:
+            self.min_wall = min_wall
+
+    min_wall = None  # Also for a `Stock` saved before it could be given
 
     def __repr__(self) -> str:
         return f"Stock '{self.name}' ({self.form}, {self.density:g} kg/m^3)"
@@ -140,7 +148,8 @@ def _cloth(name: str, grams_per_square_meter: float, density: float, color: str,
 
 _CLOTH_SOURCE = "typical; weigh yours. Areal weight as sold (dry); fiber density: E-glass 2540, carbon 1780 kg/m^3."
 _FOAM_SOURCE = "typical; weigh yours. Manufacturers' nominal densities (e.g. EPS 20 kg/m^3 grade, Styrofoam/Depron XPS)."
-_PLASTIC_SOURCE = "typical; weigh yours. Solid density of the filament (PLA 1240, PETG 1270 kg/m^3), 1.75 mm."
+_PLASTIC_SOURCE = ("typical; weigh yours. Solid density of the filament (PLA 1240, PETG 1270 kg/m^3), 1.75 mm; thinnest wall "
+                   "two lines of a 0.4 mm nozzle.")
 
 STOCKS: dict[str, Stock] = {
     s.name: s
@@ -183,8 +192,8 @@ STOCKS: dict[str, Stock] = {
               source="typical; weigh yours. Iron-on polyester film with adhesive, 40 to 60 g/m^2 (e.g. Oracover).", family="film"),
         Stock("covering film 30 g/m^2 (light)", "film", 1390, areal_density=0.030, sold_as=(2.0, 0.64),
               color="#ffe040", source="typical; weigh yours. Light iron-on film, 25 to 35 g/m^2 (e.g. Oracover Light).", family="film"),
-        Stock("PLA filament 1.75 mm", "filament", 1240, diameter=1.75e-3, color="#a0a0ff", source=_PLASTIC_SOURCE, family="plastic"),
-        Stock("PETG filament 1.75 mm", "filament", 1270, diameter=1.75e-3, color="#60a060", source=_PLASTIC_SOURCE, family="plastic"),
+        Stock("PLA filament 1.75 mm", "filament", 1240, diameter=1.75e-3, color="#a0a0ff", source=_PLASTIC_SOURCE, family="plastic", min_wall=0.8e-3),
+        Stock("PETG filament 1.75 mm", "filament", 1270, diameter=1.75e-3, color="#60a060", source=_PLASTIC_SOURCE, family="plastic", min_wall=0.8e-3),
     ]
 }  # fmt: skip
 """Typical stocks, by name; each value is typical, with its source: weigh yours."""
