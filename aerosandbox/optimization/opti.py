@@ -487,6 +487,19 @@ class _Requirement:
     argument: str  # The name of the function's argument, for points that are an array
     scale: Any  # As given to `subject_to()`
     declaration: tuple  # (filename, lineno, code_context)
+    add_missed: bool = False  # Whether the solve adds the points of `check_over` where it is missed to `at`
+    added: list = field(default_factory=list)  # Those added: `_AddedPoint`s, in order
+
+
+@dataclass(eq=False)
+class _AddedPoint:
+    """A point of `check_over` that a solve added to a requirement, since the requirement was missed there."""
+
+    index: int  # In `check_over`, along its first axis
+    point: dict  # Its inputs by name, as numbers, such as {"velocity": 13.6}
+    name: str  # Of its constraint, such as "static margin, added at velocity=13.6"
+    quantity: Any  # `f()` there
+    dual: Any  # As `subject_to()` returns it
 
 
 def _get_margin(quantity, lower, upper, equal):
@@ -850,7 +863,9 @@ def _solve_from(opti: "Opti", point: _onp.ndarray, solve_kwargs: dict) -> tuple[
     """Solve from this value of `opti.x`: the solution, also of a failed solve, and the error, if any."""
     import warnings
 
-    opti.set_initial(cast(Unsolved, opti.x), point)
+    # The first elements, if the problem has grown since, by the points that `add_missed` added: these come last
+    x = cast(Unsolved, opti.x)
+    opti.set_initial(x if _onp.size(point) == opti.nx else x[: _onp.size(point)], point)
     try:
         with warnings.catch_warnings():  # Of `on_failure="best"` or "last": its result says how each solve ended
             warnings.filterwarnings("ignore", "Optimization failed", UserWarning)
@@ -1171,6 +1186,7 @@ class Opti:
         self._requirements: list[_Requirement] = []  # See `require()`
         self._scope = ""  # See `named()`
         self._adding_refused_by: str | None = None  # The requirement checked now, see `OptiSol.requirements()`
+        self._adding_missed = False  # Whether a solve adds the points where requirements are missed now
 
         # Should the solver start from the initial values of the dual variables?
         self._warm_start_duals = False
@@ -1927,6 +1943,7 @@ class Opti:
         at: Any = None,
         check_over: Any = None,
         scale: Vectorizable | None = None,
+        add_missed: bool = False,
     ) -> Any:
         """
         Hold a quantity within bounds at some points, such as operating points, and check it at more of them after the
@@ -1936,6 +1953,8 @@ class Opti:
         `subject_to(..., name=name)` does. After it, `sol.requirements()` runs `f(check_over)` with the solution's
         numbers, and says whether the quantity is within its bounds there, and where it is least so: a design may meet
         a requirement at the points where it is enforced, and miss it between them.
+        With `add_missed=True`, the solve makes it hold at the points `check_over` too: after it converges, the worst
+        point where it is missed joins `at`, and the problem is solved again from there, until it is missed nowhere.
 
         Experimental: its names, arguments and results may change in any 5.x release.
 
@@ -1968,15 +1987,22 @@ class Opti:
             `analysis=functools.partial(asb.AeroBuildup, xtr_lower=x)`; not through a lambda or a function
             defined in a function that an object stores. An analysis in it that solves for unknowns of its own,
             such as `asb.Trim`, solves itself there with the numbers: give it no `opti=`, as it takes the problem
-            from the variables in its inputs at `at`. But unknowns that your own model adds for each point, such
-            as the flexed shape of a wing at each speed, can't follow: `f` runs with numbers and must add
-            nothing to the problem, so making them there raises an error. `f` may use a shape solved at one
-            point, such as the design point's, which then stays the same over `check_over`. To check such a
-            quantity with its own shape at more points, put them in `at`, or build the problem again with the
-            solved design fixed (`sol(...)`) and the points checked, and solve that.
+            from the variables in its inputs at `at`. So does an analysis of your own with unknowns of its own, such
+            as the flexed shape of a wing at each speed, if it is an `asb.ImplicitAnalysis` (see the guide "A flight
+            condition, written once"). Other unknowns that `f` adds itself can't follow: `f` runs with numbers and
+            must add nothing to the problem, so making them there raises an error.
         scale : Vectorizable | None
             [Optional] As for `subject_to()`: the size of a change of the quantity that matters. The report counts a
             point as met if its margin, divided by this, is within the solver's feasibility tolerance.
+        add_missed : bool
+            [Optional] If True, the solve adds the points of `check_over` where it is missed: after each solve that
+            converges, the worst point missed, of each requirement given this, joins `at` as a constraint named
+            "<name>, added at <point>", and the problem is solved again, warm-started from the last solution, until
+            no point is missed, or a solve fails, or `max_runtime` is over. The unknowns that a new point adds, such
+            as those of its `Trim`, start as `set_initial()` fits a record of that solution: by their labels, if
+            `f` declares them in a scope of `Opti.named()` with the point's coordinates, else at their guesses. So the solution meets it at every point of `check_over` checked, at the cost of
+            one more solve for each point added. The `Opti` keeps the points added, for later solves too, such as
+            those of a sweep. `sol.requirements()` lists them, and `sol.stats()["added_points"]` too.
 
         Returns
         -------
@@ -1999,17 +2025,11 @@ class Opti:
             raise TypeError(f"Give a requirement `lower=`, `upper=`, both, or `equal=` alone, not {given or 'none'}.")
         if at is None and check_over is not None:
             raise TypeError("`check_over` needs `at`: the points where the solve enforces the requirement.")
+        if add_missed and check_over is None:
+            raise TypeError("`add_missed=True` needs `check_over`: the points where the solve adds those missed.")
         declaration = self._get_declaration(2)
         quantity = f() if at is None else f(at)
-        if equal is not None:
-            constraint = quantity == equal
-        elif upper is None:
-            constraint = quantity >= lower
-        elif lower is None:
-            constraint = quantity <= upper
-        else:
-            constraint = self.bounded(lower, quantity, upper)
-        dual = self.subject_to(constraint, scale=scale, name=name, _stacklevel=2)
+        dual = self.subject_to(self._within(quantity, lower, upper, equal), scale=scale, name=name, _stacklevel=2)
         try:
             argument = next(iter(inspect.signature(f).parameters))
         except (StopIteration, TypeError, ValueError):
@@ -2026,9 +2046,20 @@ class Opti:
                 argument=argument,
                 scale=scale,
                 declaration=declaration,
+                add_missed=bool(add_missed),
             )
         )
         return dual
+
+    def _within(self, quantity: Any, lower: Any, upper: Any, equal: Any) -> Any:
+        """The constraint that a quantity is within the bounds of a requirement."""
+        if equal is not None:
+            return quantity == equal
+        if upper is None:
+            return quantity >= lower
+        if lower is None:
+            return quantity <= upper
+        return self.bounded(lower, quantity, upper)
 
     def _is_satisfied(self, constraint: Vectorizable | bool) -> bool:
         """
@@ -3084,6 +3115,7 @@ class Opti:
             >>> sol = opti.solve()
             >>> x_opt = sol(x) # Get the value of variable x at the optimum.
         """
+        arguments = {k: v for k, v in locals().items() if k != "self"}  # To solve again, see `_solve_adding_missed()`
         self._set_parameters(parameter_mapping)
         self._check_parametric_constraints()
 
@@ -3200,7 +3232,93 @@ class Opti:
             run = functools.partial(run, has_derivatives=False)
             self._solve_is_traced = True
             return OptiSol(self, _values={**start, **traced}, _has_derivatives=True, _run_later=run)
-        return run(start)
+        sol = run(start)
+        if self._adding_missed or not any(r.add_missed for r in self._requirements):
+            return sol
+        return self._solve_adding_missed(sol, arguments)
+
+    def _solve_adding_missed(self, sol: "OptiSol", arguments: dict) -> "OptiSol":
+        """
+        Solve again from `sol` as long as a requirement of `add_missed=True` is missed at a point of its `check_over`,
+        after adding the worst such point of each (see `require()`). `arguments` are those of the first `solve()`.
+        """
+        import time
+        import warnings
+
+        began = time.perf_counter() - sol.stats()["wall_time"]
+        added_points: list[str] = []
+        iterations, cpu_time = [sol.stats()["iter_count"]], sol.stats()["cpu_time"]
+        self._adding_missed = True
+        try:
+            while sol.success:
+                added = self._add_missed(sol)
+                if not added:
+                    break
+                added_points += added
+                remaining = arguments["max_runtime"] - (time.perf_counter() - began)
+                if remaining <= 0:
+                    warnings.warn(
+                        f"The solve's time (`max_runtime`) is over, with requirements still missed at points of "
+                        f"`check_over`: {', '.join(added)}. These were added, but not solved for.",
+                        stacklevel=_user_stacklevel(),
+                    )
+                    break
+                try:
+                    again: dict[str, Any] = {**arguments, "warm_start": sol, "max_runtime": remaining}
+                    sol = self.solve(**again)
+                    iterations.append(sol.stats()["iter_count"])
+                    cpu_time += sol.stats()["cpu_time"]
+                except Opti.SolveError as error:
+                    error.add_note(f"The solve failed after adding, where requirements were missed: {', '.join(added)}.")
+                    raise
+        finally:
+            self._adding_missed = False
+        sol._stats = {
+            **sol.stats(),
+            "added_points": added_points,
+            "iterations_of_each_solve": iterations,
+            "wall_time": time.perf_counter() - began,  # Of all the solves
+            "cpu_time": cpu_time,
+        }
+        return sol
+
+    def _add_missed(self, sol: "OptiSol") -> list[str]:
+        """
+        Add to the problem, for each requirement of `add_missed=True`, the worst point of its `check_over` where `sol`
+        misses it, if it has not been added already, as `require()` adds those of `at`. Return the names of their
+        constraints.
+        """
+        names = []
+        for r in self._requirements:
+            if not r.add_missed:
+                continue
+            lower, upper, equal, scale = sol._get_numbers([*r.bounds, r.scale])
+            points = sol._get_numbers(r.check_over)
+            quantity, _ = sol._run_with_numbers(r, points)
+            n = points_count(points)
+            with _onp.errstate(invalid="ignore"):
+                margin = _onp.asarray(_get_margin(_onp.asarray(quantity, dtype=float), lower, upper, equal))
+                scaled = margin / _onp.broadcast_to(1.0 if scale is None else scale, margin.shape)
+            scaled = _onp.where(_onp.isnan(scaled), -_onp.inf, scaled).reshape(n or 1, -1).min(axis=1)
+            scaled[[a.index for a in r.added]] = _onp.inf  # Each point once: held now, to the solver's tolerance
+            i = int(_onp.argmin(scaled))
+            if scaled[i] >= -sol._feasibility_tolerance:
+                continue
+            point = {
+                k: float(_onp.ravel(v)[i])
+                for k, v in point_inputs(points, r.argument).items()
+                if n is not None and _onp.shape(v)[:1] == (n,) and _onp.size(v) == n
+            }
+            where = ", ".join(f"{k}={v:.4g}" for k, v in point.items()) or f"point {i}"
+            name = f"{r.name}, added at {where}"
+            x = r.f(r.check_over if n is None else point_at(r.check_over, slice(i, i + 1), n))  # A batch of one
+            count = len(self._constraints)
+            dual = self.subject_to(self._within(x, *r.bounds), scale=r.scale, name=name)
+            for c in self._constraints[count:]:
+                c.declaration = r.declaration
+            r.added.append(_AddedPoint(index=i, point=point, name=name, quantity=x, dual=dual))
+            names.append(name)
+        return names
 
     @staticmethod
     def _tolerances(solve_kwargs: dict) -> tuple[float, float, float]:
@@ -4218,6 +4336,11 @@ class Opti:
         """
         if processes == 1 or len(points) == 1:
             return [_solve_from(self, point, solve_kwargs) for point in points]
+        if any(r.add_missed for r in self._requirements):
+            raise NotImplementedError(
+                "A requirement of `add_missed=True` adds points to the problem in each solve, which the processes of "
+                "`processes=` can't share yet: solve with `processes=1`."
+            )
 
         import concurrent.futures
         import multiprocessing
@@ -5334,6 +5457,30 @@ class Opti:
     def _set_initial_from_sol(self, sol: "OptiSol", initialize_primals: bool, initialize_duals: bool) -> None:
         """Start from a solution of this problem: see `set_initial()`."""
         own, other = self._problem, sol._problem
+        if sol.opti is self and own is not other:  # A solution of this problem before it grew, as `add_missed` makes it
+            if initialize_primals:  # Those of the solution, and the new ones as from its record, by label
+                keys = self._checkpoint_keys()
+                old = {
+                    k: _onp.asarray(sol._get_numbers(v.array), dtype=float) for k, v in keys if v.symbol.node in sol._values
+                }
+                new = [(k, v) for k, v in keys if v.symbol.node not in sol._values]
+                for k, v in keys:
+                    if k in old:
+                        self.set_initial(cast(Unsolved, v.array), old[k])
+                if new:
+                    axes = {k: v.axes for k, v in keys if k in old and v.axes}
+                    own = [(k, v.value.shape, v.axes, v.is_log, v.name is not None or bool(v.scope)) for k, v in new]
+                    fitted, _ = remap(own, old, axes)
+                    for (_, v), fit in zip(new, fitted):
+                        if fit is not None:
+                            here = cast(Unsolved, v.array)
+                            self.set_initial(here, _onp.where(fit[1], fit[0], self.initial()(here)))
+            if initialize_duals:
+                for c in other.constraints:
+                    units = self._value_now(c.unit) / sol._get_numbers(c.unit)
+                    self.set_initial(c.dual, sol._values[c.dual.node] * units)
+            self._warm_start_duals = initialize_duals
+            return
         # The scales can differ, as they come from the initial guesses by default. So this uses the user's units.
         if initialize_primals:
             new_ones, old_ones = [
@@ -6220,7 +6367,7 @@ class OptiSol:
         self._values = _values
         self._stats = _stats
         self._problem_then = opti._problem_so_far
-        self._requirements = list(opti._requirements)
+        self._requirements = [replace(r, added=list(r.added)) for r in opti._requirements]  # Those added until now
         # The solver's own tolerance of violations, of the solve that made this point (for `requirements()`)
         options = cast(dict, (opti._engine_settings or {}).get("options") or {})
         self._feasibility_tolerance = float(options.get("ipopt.constr_viol_tol", 1e-4))
@@ -7002,6 +7149,8 @@ class OptiSol:
         ### The requirements, at the points checked
         for r in self._requirements:
             lower, upper, equal, scale, dual = self._get_numbers([*r.bounds, r.scale, r.dual])
+            if r.added:  # The multipliers of the points `at`, then those of the points added
+                dual = _onp.concatenate([_onp.ravel(d) for d in [dual, *self._get_numbers([a.dual for a in r.added])]])
             reason = None
             if r.check_over is None:  # The points where the solve enforces it
                 points, quantity = self._get_numbers([r.at, r.quantity])
@@ -7041,12 +7190,13 @@ class OptiSol:
                     "multiplier": (_onp.abs(dual) if all(x is not None for x in (dual, lower, upper)) else dual),
                     "reason": reason,
                     "location": _describe_declaration(r.declaration)[1],
+                    "added": [a.point or {"index": a.index} for a in r.added] or None,
                 }
             )
 
         ### The binding inequalities and bounds, other than the requirements
         problem = self._problem
-        required = {r.name for r in self._requirements}
+        required = {r.name for r in self._requirements} | {a.name for r in self._requirements for a in r.added}
         objective = float(self._get_numbers(problem.f))
         g, lbg, ubg = self._get_constraints()
         g_written, lbg_written, ubg_written = self._get_constraints_as_written()
@@ -7081,6 +7231,7 @@ class OptiSol:
                     "multiplier": float(multiplier) if np.ndim(multiplier) == 0 else multiplier,
                     "reason": None,
                     "location": location,
+                    "added": None,
                 }
             )
         return RequirementsReport(rows, tolerance)
@@ -7850,7 +8001,7 @@ class OptiSol:
                 dependent[rows_of_g[members[involved]]] = True
 
         ### Merge the constraints of one line of code, as `sensitivity_report()` does
-        required = {r.name for r in self._requirements}
+        required = {r.name for r in self._requirements} | {a.name for r in self._requirements for a in r.added}
         terms: dict[tuple[str, str], dict[str, Any]] = {("objective", ""): {"term": "objective", "kind": "objective", "push": pushes[0], "unique": True, "location": ""}}  # fmt: skip
         end = 0
         for c in constraints:

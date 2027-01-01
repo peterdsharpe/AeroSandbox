@@ -478,6 +478,79 @@ def test_requirements_catch_a_static_margin_missed_between_the_speeds_held():
     assert sol.requirements().missed == []
 
 
+def test_requirements_add_the_points_missed_until_met():
+    """
+    With `add_missed=True`, the solve adds the worst speed missed and solves again, until none is: the optimum of holding
+    all 50, with one constraint more, which the report lists; a later solve keeps it, and adds nothing.
+    """
+    opti, tail_volume = make_glider(V0 * onp.array([0.9, 1.4, 2.0]), add_missed=True)
+    ng = opti.ng
+    sol = opti.solve(verbose=False)
+    factors = 1 + (CHECKED / V0 - 1.2) ** 2
+    worst = int(onp.argmin(factors))  # The speed nearest to 1.2 V0
+    assert sol(tail_volume) == pytest.approx(0.55 / factors[worst])  # As `make_glider(CHECKED)`
+    assert sol.stats()["added_points"] == [f"static margin, added at velocity={CHECKED[worst]:.4g}"]
+    assert len(sol.stats()["iterations_of_each_solve"]) == 2 and opti.ng == ng + 1
+
+    report = sol.requirements()
+    requirement, *binding = report.rows
+    assert requirement["met"] and requirement["margin"] == pytest.approx(0, abs=1e-7)
+    assert requirement["added"] == [{"velocity": pytest.approx(CHECKED[worst])}]
+    assert requirement["multiplier"] == pytest.approx([0, 0, 0, 1 / factors[worst]], abs=1e-7)  # `at`, then added
+    assert [row["name"] for row in binding] == ["span (upper bound)", "chord_min"]  # Not the point added
+    assert f"also held at velocity={CHECKED[worst]:.4g}" in repr(report)
+
+    again = opti.solve(verbose=False)
+    assert again.stats()["added_points"] == [] and opti.ng == ng + 1
+    assert again(tail_volume) == pytest.approx(sol(tail_volume))
+    assert "added_points" not in make_glider(V0 * onp.array([0.9, 1.4, 2.0]))[0].solve(verbose=False).stats()
+    with pytest.raises(TypeError, match="`add_missed=True` needs `check_over`"):
+        opti.require("x", lambda V: tail_volume * V, lower=0, at=onp.array([1.0]), add_missed=True)
+    with pytest.raises(NotImplementedError, match="processes=1"):
+        opti.solve_multistart(n_starts=2, processes=2, verbose=False)
+
+
+class _BentSpar(asb.ImplicitAnalysis):
+    """A spar that bends under a load, `stiffness * bend + bend**3 == load`: an unknown of its own at each load."""
+
+    @asb.ImplicitAnalysis.initialize
+    def __init__(self, stiffness, load, opti=None):
+        self.bend = self.opti.variable(init_guess=0.0, name="bend")
+        self.opti.subject_to(stiffness * self.bend + self.bend**3 == load)
+
+
+def test_requirements_of_an_implicit_analysis_with_unknowns_of_its_own():
+    """
+    A requirement on an `ImplicitAnalysis` with its own unknowns: checked with numbers over `check_over`, where each
+    solves alone, and added where missed, in a scope for each load, until met: at the largest load, bend 1 needs a
+    stiffness of `load - 1`.
+    """
+    loads = onp.linspace(1.5, 4.0, 11)
+    for add_missed in (False, True):
+        opti = asb.Opti()
+        stiffness = opti.variable(init_guess=1.0, lower=0.1)
+        opti.minimize(stiffness)
+
+        def bends(loads):
+            values = []
+            for load in loads:
+                with opti.named("spar", load=float(load)):
+                    values.append(_BentSpar(stiffness, load).bend)
+            return np.stack(values)
+
+        opti.require("bend", bends, upper=1.0, at=loads[:1], check_over=loads, add_missed=add_missed)
+        sol = opti.solve(verbose=False)
+        row = sol.requirements().rows[0]
+        if not add_missed:
+            assert sol(stiffness) == pytest.approx(loads[0] - 1)  # Held at the smallest load only
+            assert not row["met"] and row["worst_point"] == {"loads": pytest.approx(4.0)}
+            bend = onp.roots([1, 0, sol(stiffness), -4.0])  # The real root, at the largest load
+            assert row["margin"] == pytest.approx(1 - bend[onp.isreal(bend)].real[0], rel=1e-6)
+        else:
+            assert sol(stiffness) == pytest.approx(loads[-1] - 1)
+            assert row["met"] and row["added"] == [{"loads": pytest.approx(4.0)}]
+
+
 def test_requirements_with_any_bounds_and_points():
     """Bounds below, above, on both sides or equal; points in a dictionary, with an airplane, or none; to pandas."""
     opti = asb.Opti()
@@ -510,7 +583,8 @@ def test_requirements_with_any_bounds_and_points():
     table = report.to_pandas()
     assert isinstance(table, pd.DataFrame) and list(table["name"]) == report["name"] and "reason" in table
 
-    for bounds in ({}, {"lower": 0, "equal": 1}, {"upper": 1, "equal": 1}):
+    wrong: tuple[dict[str, Any], ...] = ({}, {"lower": 0, "equal": 1}, {"upper": 1, "equal": 1})
+    for bounds in wrong:
         with pytest.raises(TypeError, match="lower="):
             opti.require("bad", lambda: x, **bounds)
 

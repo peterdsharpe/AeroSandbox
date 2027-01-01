@@ -18,6 +18,7 @@ _COLUMNS = (
     "multiplier",
     "reason",
     "location",
+    "added",
 )
 
 
@@ -71,8 +72,11 @@ def points_count(points: Any) -> int | None:
         return None
 
 
-def point_at(points: Any, i: int, n: int) -> Any:
-    """Return the point `i` of `n`: for a dictionary, its arrays of that length indexed, and the rest as it is."""
+def point_at(points: Any, i: int | slice, n: int) -> Any:
+    """
+    Return the point `i` of `n`, or the points of a slice: for a dictionary, its arrays of that length indexed, and the
+    rest as it is.
+    """
     if isinstance(points, dict):
         return {k: v[i] if _is_batch(v) and len(v) == n else v for k, v in points.items()}
     return points[i]
@@ -115,6 +119,8 @@ class RequirementsReport:
       positive where they bind (also with both bounds); for `equal`, it is
       -d(objective) / d(equal). None for a requirement without variables.
     * "location": where it was declared.
+    * "added": for a requirement of `add_missed=True`, the points of `check_over` that the solves added, in order, as
+      their inputs, such as `[{"velocity": 13.6}]`; their multipliers follow those of `at`. Otherwise None.
 
     Its rows are dictionaries (`report.rows`, or `for row in report`), `report["margin"]` is a column, `print(report)`
     is a table, and `report.to_pandas()` is a pandas DataFrame (pandas is needed only for that).
@@ -171,6 +177,10 @@ class RequirementsReport:
                 )
             lines += _format_table(rows, "<<><><")
             lines += [f"  {row['name']}: {row['reason']}" for row in requirements if row["reason"]]
+            for row in requirements:
+                if row["added"]:
+                    points = "; ".join(", ".join(f"{k}={v:.4g}" for k, v in p.items()) for p in row["added"])
+                    lines.append(f"  {row['name']}: also held at {points} (added where it was missed)")
         if binding:
             rows = [("Binding constraints and bounds hit:", "margin", "multiplier", "")]
             for row in binding:
