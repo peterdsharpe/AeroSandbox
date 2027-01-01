@@ -675,6 +675,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - Two halves with a gap at the root have a bump in `Cm` as the gap closes, 1.27 times the change of `Cm` between
       the ends of a scan of the gap.
     - Where a fin lifts off its tail, or a winglet moves off a tip, CD has smooth bumps (up to 0.8% of CD), unchecked.
+    - A fin standing at the root of a wing with 20 to 45 degrees of dihedral: its side force does not go to zero with
+      its height (at 45 degrees, CY 1.4e-4 at a height of 0.2% of the chord, 9.5e-4 at 20%), unchecked.
+    - A wing and a tail drawn on each other with different airfoils give absurd results without a warning (CD 0.68,
+      where the wing alone has 0.016): their loads are opposite, their wakes cancel, and the induced drag stays above 0.
+    - Wings with dihedral, or in sideslip, depend on their absolute size a little (sections that do not depend on the
+      Reynolds number, scaled by 1e-2 or 1e2: up to 0.5% in CD and 5% in CY); the cause is not known.
+    - A fin on a tail whose span goes to zero keeps its junction with it: CY 2.5% off the airplane without the tail.
     - Close fins on a tail stop sharing a vertex between 2% and 4% of a chord apart: twin fins' CL up to 0.8% further
       from a vortex lattice's.
     - A tandem whose rear root is off the plane of symmetry gets 5% to 8% less CL at a gap of 2% of a chord than at
