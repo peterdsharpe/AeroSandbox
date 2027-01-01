@@ -1098,7 +1098,8 @@ class ThreeView:
     the title block.
 
     The outlines are AeroSandbox's own geometry: the wings' polygon lofts (the airfoils' points, joined straight along
-    the span, at zero control deflection) and the fuselages' cross-sections, joined straight. Each view keeps its
+    the span, at zero control deflection) and the fuselages' cross-sections, joined straight. A propeller (`asb.Propeller`) is
+    drawn by its blades (`Propeller.mesh_body()`), other propulsors not at all. Each view keeps its
     dimensions as data (`View.dimensions`; all of them in `dimensions`), in the units written on the sheet.
 
     Dimensioned: the span of each wing, its root and tip chords (true lengths, along the chord lines), its mean

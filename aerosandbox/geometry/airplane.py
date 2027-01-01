@@ -1609,8 +1609,10 @@ class Airplane(AeroSandboxObject):
 
         Each wing (or each half of a symmetric wing) and each fuselage becomes a solid. (A wing
         with a step, e.g., in chord or at the end of a deflected control surface, becomes one
-        part with several solids that touch each other.) Each propulsor becomes a solid
-        cylinder, or a circular face if its length is 0. All dimensions are in millimeters, the
+        part with several solids that touch each other; a wing of no thickness, such as a flat plate,
+        becomes a sheet of its surface, with a warning; and a pointed tip ends in a vertex.) Each
+        propeller (`asb.Propeller`) becomes its blades, lofted as wings are, and each other propulsor a
+        solid cylinder, or a circular face if its length is 0. All dimensions are in millimeters, the
         default unit of STEP files.
 
         Control surfaces are shown with their deflections (except for leading-edge devices).
@@ -1630,7 +1632,8 @@ class Airplane(AeroSandboxObject):
         fuselage_tol : float
             The geometric tolerance (meters) to use when generating the fuselage geometry.
             Fuselage cross-sections whose width or height is below this value are enlarged to
-            this value, to avoid degenerate (point-like) cross-sections.
+            this value, to avoid degenerate (point-like) cross-sections; a pointed end (of no width
+            and no height) is a vertex instead.
         split_leading_edge : bool
             Whether to split each airfoil's outline at the leading edge into separate upper
             and lower splines. If False, the solids have the right shape, but the volume and

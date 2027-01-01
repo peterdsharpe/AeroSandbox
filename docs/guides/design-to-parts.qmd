@@ -143,7 +143,10 @@ It checks that:
 - no two overlap (parts that are glued, by the kinds in `mfg.TOUCHING`, may touch);
 - each part's thickness is its stock's;
 - each rib's split, and the spars there, lie at the aileron's hinge;
+- a control surface with a `travel_deg` (`mfg.ControlSurfaceSplit(..., travel_deg=(-20, 25))`) clears the fixed parts at both ends of its travel: if not, it says where, by how much, and to give more bevel or gap;
+- the airfoils' sides don't cross (where they do, the wing has no inside), and a wing of no thickness, such as a flat-plate tail, has no solid: its CAD is a sheet, which it names (`mfg.export_step()` writes the sheet and warns);
 - the CAD of each wing has the model's cross-sections and volume;
+- a printed part is nowhere thinner than its stock makes well (`Stock(min_wall=...)`: 0.8 mm for the filaments of `mfg.STOCKS`, two lines of a 0.4 mm nozzle);
 - a film bridges no hollow deeper than `tolerance_mm` (0.05 mm by default); each one it bridges is listed at each rib, deepest first.
 
 A check never changes the design. In a script, `findings.raise_if_any()` stops with an error that lists them.
@@ -199,7 +202,7 @@ assembly = mfg.export_step(glider, folder / "glider.step")
 print(f"{len(assembly.children)} solids in glider.step")
 ```
 
-The STEP file is one assembly, in mm, with a named and colored solid for each part, and the outer surfaces of the wings, tail, and pod. The mirror twins are mirrored geometry, so each is a valid solid. `mfg.export_stl()` writes an STL file of each part, for a 3D printer: see the rails [below](#sec-mfg-jigs).
+The STEP file is one assembly, in mm, with a named and colored solid for each part, and the outer surfaces of the wings, tail, and pod. The mirror twins are mirrored geometry, so each is a valid solid. A pointed tip, a fin that starts from a point, and a nose or tail of a fuselage that ends in a point are solids that end in a vertex there. `mfg.export_stl()` writes an STL file of each part, for a 3D printer: see the rails [below](#sec-mfg-jigs).
 
 ## Cut files {#sec-mfg-cut}
 
