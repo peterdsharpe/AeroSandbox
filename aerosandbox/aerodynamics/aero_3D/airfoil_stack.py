@@ -5,7 +5,7 @@ import inspect
 import warnings
 from collections.abc import Callable, Sequence
 from itertools import pairwise
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as onp
 import aerosandbox.numpy as np
@@ -119,6 +119,40 @@ def _problems_of_wing(layout: tuple, *values) -> str | None:
     found += [_CROSSING_CURE] if found else []
 
     ### Necks
+    necks = []
+    for neck in _necks(chords, ys, thickness, has_span, symmetric):
+        station, chord, before, after = neck.station, neck.chord, neck.before, neck.after
+        where = f"cross-section{'s' * (len(station) > 1)} {_listed(station)}"
+        if neck.at_root:
+            where += f", where it meets its mirror image, beside parts of it {_length(before)} thick"
+        else:
+            where += f", between parts of it {' and '.join(dict.fromkeys(map(_length, (before, after))))} thick"
+        necks.append(f"a chord of {_length(chord)} at its {where}")
+    if necks:
+        found.append(
+            f"The wing '{name}' narrows to {'; and to '.join(necks)}: a neck, not a wing, which can't carry the loads of "
+            "the parts beside it. If the chord is a variable, give it a lower bound of at least the thickness beside it."
+        )
+    return " ".join(found) or None
+
+
+class _Neck(NamedTuple):
+    """A place where a wing narrows to a neck (`_necks()`)."""
+
+    station: list[int]  # Its cross-sections: one, or those joined by sections without span
+    chord: float  # The least of their chords [m]
+    before: float  # The thickness of the wing on each side [m]
+    after: float
+    at_root: bool  # Whether it is the root that meets the wing's mirror image
+
+
+def _necks(chords: onp.ndarray, ys: onp.ndarray, thickness: onp.ndarray, has_span: list[bool], symmetric: bool) -> list[_Neck]:
+    """
+    The necks of a wing (see `_problems_of_wing()`), from the chords, the y of the leading edges and the thickness (chord
+    times the largest thickness of the Kulfan shape) of its cross-sections, whether each section has span, and whether
+    it is symmetric. The one rule for the analyses' warning and for `asb.review()`.
+    """
+    n = len(chords)
     stations: list[list[int]] = []  # The cross-sections at each place along the span
     for i in range(n):
         if i > 0 and not has_span[i - 1]:
@@ -141,18 +175,8 @@ def _problems_of_wing(layout: tuple, *values) -> str | None:
             continue
         chord = float(onp.min(chords[station]))
         if chord <= onp.minimum(before, after):  # (Not where a thickness is not known, NaN)
-            where = f"cross-section{'s' * (len(station) > 1)} {_listed(station)}"
-            if station is root:
-                where += f", where it meets its mirror image, beside parts of it {_length(before)} thick"
-            else:
-                where += f", between parts of it {' and '.join(dict.fromkeys(map(_length, (before, after))))} thick"
-            necks.append(f"a chord of {_length(chord)} at its {where}")
-    if necks:
-        found.append(
-            f"The wing '{name}' narrows to {'; and to '.join(necks)}: a neck, not a wing, which can't carry the loads of "
-            "the parts beside it. If the chord is a variable, give it a lower bound of at least the thickness beside it."
-        )
-    return " ".join(found) or None
+            necks.append(_Neck(station, chord, before, after, station is root))
+    return necks
 
 
 def _has_own_aerodynamics(airfoil: Airfoil) -> bool:

@@ -639,28 +639,90 @@ def test_draw_with_plotly():
     assert (min(mesh.y), max(mesh.y)) == pytest.approx((-1.9, 1.9))
 
 
-def test_design_review_points_at_faults_and_not_at_a_sound_airplane():
-    foil = asb.KulfanAirfoil("naca2412")
-    crossed = asb.KulfanAirfoil(upper_weights=foil.upper_weights, lower_weights=foil.upper_weights + 0.05,
-                                leading_edge_weight=foil.leading_edge_weight)  # fmt: skip
+def make_reviewed_airplane(chords=(0.3, 0.25, 0.15), airfoil=None, tail_root=0.12, tail_airfoil=None) -> Airplane:
+    """A wing, a tail and a fin for `asb.review()`, with faults where asked."""
+    airfoil = airfoil or asb.KulfanAirfoil("naca2412")
+    tail_airfoil = tail_airfoil or asb.KulfanAirfoil("naca0010")
+    wing = Wing(name="Wing", symmetric=True, xsecs=[
+        WingXSec([0.25 * (0.3 - c), y, 0.05 * y], c, airfoil=airfoil) for y, c in zip((0, 0.8, 1.5), chords)])
+    tail = Wing(name="Tail", symmetric=True, xsecs=[
+        WingXSec([1.2, y, 0], c, airfoil=tail_airfoil) for y, c in ((0, tail_root), (0.05, 0.12), (0.4, 0.08))])
+    fin = Wing(name="Fin", xsecs=[WingXSec([1.2, 0, 0], 0.15, airfoil=asb.KulfanAirfoil("naca0010")),
+                                  WingXSec([1.3, 0, 0.25], 0.08, airfoil=asb.KulfanAirfoil("naca0010"))])
+    return Airplane(name="Test", wings=[wing, tail, fin])  # fmt: skip
 
-    def airplane(chords=(0.3, 0.25, 0.15), airfoil=foil, tail_root=0.12):
-        wing = Wing(name="Wing", symmetric=True, xsecs=[
-            WingXSec([0.25 * (0.3 - c), y, 0.05 * y], c, airfoil=airfoil) for y, c in zip((0, 0.8, 1.5), chords)])
-        tail = Wing(name="Tail", symmetric=True, xsecs=[
-            WingXSec([1.2, y, 0], c, airfoil=asb.KulfanAirfoil("naca0010")) for y, c in ((0, tail_root), (0.05, 0.12), (0.4, 0.08))])
-        return Airplane(name="Test", wings=[wing, tail])  # fmt: skip
 
-    review = asb.DesignReview(airplane())
+@pytest.mark.filterwarnings("error:.*design review")  # A part of the review that fails raises here
+def test_review_points_at_faults_and_not_at_a_sound_airplane():
+    review = asb.review(make_reviewed_airplane())
     assert review.findings == []
     assert "Worth a look: nothing found" in str(review)
     assert len(str(review).splitlines()) < 40
 
-    cases = {"sides cross": airplane(airfoil=crossed), "chord grows outboard": airplane(chords=(0.3, 0.2, 0.25)),
-             "neck": airplane(tail_root=0.001), "chord pinched": airplane(chords=(0.3, 0.15, 0.12))}  # fmt: skip
-    for kind, faulty in cases.items():
-        review = asb.DesignReview(faulty)
-        (found,) = [f for f in review.findings if f.kind == kind]
-        assert review.findings[0].kind == kind or kind not in ("sides cross", "neck")  # The surely wrong first
+    foil = asb.KulfanAirfoil("naca2412")
+    crossed = asb.KulfanAirfoil(upper_weights=foil.upper_weights, lower_weights=foil.upper_weights + 0.05,
+                                leading_edge_weight=foil.leading_edge_weight)  # fmt: skip
+    cases = {"sides cross": make_reviewed_airplane(airfoil=crossed),
+             "chord grows outboard": make_reviewed_airplane(chords=(0.3, 0.2, 0.25)),
+             "almost no chord": make_reviewed_airplane(tail_root=0.001),
+             "chord dips": make_reviewed_airplane(chords=(0.3, 0.15, 0.12))}  # fmt: skip
+    for check, faulty in cases.items():
+        review = asb.review(faulty)
+        (found,) = [f for f in review.findings if f.check == check]
+        assert review.findings[0].check == check or check not in ("sides cross", "almost no chord")  # Surely wrong first
         assert found.part in ("Wing", "Tail") and found.amount > 0
-        assert found.text in str(review)
+        assert f"{found.part}: {found.what}" in str(review)
+    # The words, with place, amount, and what it is against
+    (dip,) = asb.review(cases["chord dips"]).findings
+    assert dip.what == "the chord dips at 801 mm from the root: 150.0 mm, where a straight line from the root to the tip has 204.0 mm"
+
+    # A coarse airfoil of coordinates: its sizes are its own, and its Kulfan fit's waves are not reported as its own
+    diamond = asb.Airfoil(name="diamond", coordinates=[[1, 0], [0.5, 0.05], [0, 0], [0.5, -0.05], [1, 0]])
+    review = asb.review(make_reviewed_airplane(tail_airfoil=diamond))
+    assert "wavy side" not in [f.check for f in review.findings]
+    assert review.sections[0].title.startswith("Sizes")
+    assert "   12.0  " in "\n".join(review.sections[0].lines)  # The tail's thickest at its root: 10% of 120 mm
+
+
+@pytest.mark.filterwarnings("error:.*design review")
+def test_review_compares_analyses_at_the_same_lift_in_each_state():
+    import functools
+
+    airplane = make_reviewed_airplane()
+    op_point = asb.OperatingPoint(velocity=np.array([10.0, 15.0]), alpha_deg=3.0)
+    mass_props = asb.mass_properties_from_radius_of_gyration(
+        mass=np.array([[1.0], [1.4]]), x_cg=np.array([[0.05], [0.08]]), radius_of_gyration_x=0.3,
+        radius_of_gyration_y=0.3, radius_of_gyration_z=0.4)  # fmt: skip
+    analyses = (asb.AeroBuildup, functools.partial(asb.AeroBuildup, model_size="medium"), asb.LiftingLine)
+    review = asb.review(airplane, op_point, mass_props, analyses=analyses)
+    text = str(review)
+    assert len(text.splitlines()) <= 40
+    assert "4 states: 10 to 15 m/s, 1 to 1.4 kg, CG at x = 50.0 to 80.0 mm" in text.splitlines()[0]
+    (second,) = [s for s in review.sections if s.title.startswith("Second opinion")]
+    names = ["AeroBuildup(model_size='small')", "AeroBuildup(model_size='medium')", "LiftingLine"]
+    assert list(second.data["CL"]) == names
+    lift = second.data["CL"]
+    for name in names[1:]:  # The same lift, at angles of their own
+        assert np.abs(lift[name] - lift[names[0]]).max() <= 0.5e-3
+    assert np.all(second.data["alpha [deg]"][names[0]] == 3.0)
+    assert not np.allclose(second.data["alpha [deg]"]["LiftingLine"], 3.0)
+    margin = second.data["static margin"][names[0]]  # About each state's CG: 30 mm further aft, 30 mm less margin
+    assert margin[0] - margin[2] == pytest.approx(0.03 / airplane.c_ref, rel=1e-2)
+    assert "worst at" in text and "m/s, 1.4 kg" in text  # The states by speed and mass: the CG follows the mass
+    (modes,) = [s for s in review.sections if s.title.startswith("Modes")]
+    assert np.shape(modes.data["modes"]["spiral"]["eigenvalue_real"]) == (4,)
+
+
+def test_review_says_what_a_failed_analysis_leaves_out():
+    def broken(airplane, op_point):
+        raise ValueError("no such wing")
+
+    with pytest.warns(RuntimeWarning, match="broken .* failed, so broken's column is missing: ValueError: no such wing"):
+        review = asb.review(make_reviewed_airplane(), asb.OperatingPoint(velocity=10.0, alpha_deg=3.0),
+                            analyses=(asb.AeroBuildup, broken))  # fmt: skip
+    (second,) = [s for s in review.sections if s.title.startswith("Second opinion")]
+    assert isinstance(second.data["errors"]["broken"], ValueError)
+    assert "broken failed, so its column is missing" in str(review)
+    with pytest.raises(TypeError, match=r"asb.review\(sol\(airplane\)"):
+        opti = asb.Opti()
+        asb.review(make_reviewed_airplane(chords=(opti.variable(init_guess=0.3), 0.25, 0.15)))
