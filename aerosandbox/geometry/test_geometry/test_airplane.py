@@ -639,13 +639,13 @@ def test_draw_with_plotly():
     assert (min(mesh.y), max(mesh.y)) == pytest.approx((-1.9, 1.9))
 
 
-def make_reviewed_airplane(chords=(0.3, 0.25, 0.15), airfoil=None, tail_root=0.12, tail_airfoil=None) -> Airplane:
+def make_reviewed_airplane(chords=(0.3, 0.25, 0.15), airfoil=None, tail_root=0.12, tail_airfoil=None, dihedral=0.05) -> Airplane:
     """A wing, a tail and a fin for `asb.review()`, with faults where asked."""
     airfoil = airfoil or asb.KulfanAirfoil("naca2412")
     tail_airfoil = tail_airfoil or asb.KulfanAirfoil("naca0010")
     ys = (0, 0.8, 1.5) if len(chords) == 3 else np.linspace(0, 1.5, len(chords))
     wing = Wing(name="Wing", symmetric=True, xsecs=[
-        WingXSec([0.25 * (0.3 - c), y, 0.05 * y], c, airfoil=airfoil) for y, c in zip(ys, chords)])
+        WingXSec([0.25 * (0.3 - c), y, dihedral * y], c, airfoil=airfoil) for y, c in zip(ys, chords)])
     tail = Wing(name="Tail", symmetric=True, xsecs=[
         WingXSec([1.2, y, 0], c, airfoil=tail_airfoil) for y, c in ((0, tail_root), (0.05, 0.12), (0.4, 0.08))])
     fin = Wing(name="Fin", xsecs=[WingXSec([1.2, 0, 0], 0.15, airfoil=asb.KulfanAirfoil("naca0010")),
@@ -666,11 +666,12 @@ def test_review_points_at_faults_and_not_at_a_sound_airplane():
                                 leading_edge_weight=foil.leading_edge_weight)  # fmt: skip
     cases = {"sides cross": make_reviewed_airplane(airfoil=crossed),
              "chord grows outboard": make_reviewed_airplane(chords=(0.3, 0.2, 0.25)),
+             "chord beyond the span": make_reviewed_airplane(chords=(0.3, 0.2, 150.0)),  # A tip chord in mm
              "almost no chord": make_reviewed_airplane(tail_root=0.001)}  # fmt: skip
     for check, faulty in cases.items():
         review = asb.review(faulty)
         (found,) = [f for f in review.findings if f.check == check]
-        assert review.findings[0].check == check or check not in ("sides cross", "almost no chord")  # Surely wrong first
+        assert review.findings[0].check == check or check == "chord grows outboard"  # Surely wrong first
         assert found.part in ("Wing", "Tail") and found.amount > 0
         assert f"{found.part}: {found.what}" in str(review)
     # A pinched chord, which falls ever faster and then slower, is marked in the sizes at its place and by its depth;
@@ -679,6 +680,16 @@ def test_review_points_at_faults_and_not_at_a_sound_airplane():
     ((place, mark),) = sizes.data["pinched"]["Wing"].items()
     assert "(section 2)" in place and "55.0 mm" in mark and mark in "\n".join(sizes.lines)
     assert "pinched" not in asb.review(make_reviewed_airplane(chords=(0.3, 0.15, 0.12))).sections[-1].data
+    # Coefficients that refer by default to a first wing smaller than another: a line, and no tail volumes
+    wing, tail, fin = make_reviewed_airplane().wings
+    with pytest.warns(UserWarning, match="gives the reference values"):
+        tail_first = Airplane(name="Test", wings=[tail, wing, fin])
+    review = asb.review(tail_first)
+    (found,) = [f for f in review.findings if f.check == "references"]
+    assert "first wing, Tail" in found.what and "main_wing='Wing'" in found.what
+    assert "tail_volumes" not in review.sections[-1].data
+    tail_first.main_wing = "Tail"  # The user's choice
+    assert asb.review(tail_first).findings == []
 
     # A coarse airfoil of coordinates: its sizes are its own, and its Kulfan fit's waves are not reported as its own
     diamond = asb.Airfoil(name="diamond", coordinates=[[1, 0], [0.5, 0.05], [0, 0], [0.5, -0.05], [1, 0]])
@@ -751,6 +762,12 @@ def test_review_judges_stability_about_the_center_of_gravity_only():
     (second,) = [s for s in review.sections if s.title.startswith("Second opinion")]
     assert "static margin" not in second.data and np.all(np.isfinite(second.data["neutral point"]["AeroBuildup"]))
     assert not [s for s in review.sections if s.title.startswith("Modes")]
+    # Anhedral: it rolls toward the wind in a sideslip, a line after pitch
+    review = asb.review(make_reviewed_airplane(dihedral=-0.2), op_point, aft)
+    unstable = [f for f in review.findings if f.check == "unstable"]
+    pitch, roll = unstable[0], unstable[-1]
+    assert review.findings[0] == pitch
+    assert "static margin" in pitch.what and "rolls toward the wind in a sideslip" in roll.what and "Cl_beta +" in roll.what
 
 
 def test_review_reads_tensors_as_numbers():
