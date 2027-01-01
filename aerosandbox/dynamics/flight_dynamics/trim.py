@@ -1,3 +1,4 @@
+import copy
 import functools
 from typing import Any, Callable, Sequence
 
@@ -388,7 +389,11 @@ class Trim(ImplicitAnalysis):
                 x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
             else:
                 x, jacobian = solve(_get_numbers(inputs))
-            get_errors(np.differentiate_root(get_errors, x, jacobian=jacobian))
+            # On a copy, since derivatives may run it again later (see `np.differentiate_root()`). Then the state of the root
+            def get_errors_of_copy(x):
+                return copy.copy(self)._get_errors_at(airplane, op_point, x)
+
+            get_errors(np.differentiate_root(get_errors_of_copy, x, jacobian=jacobian))
             return
 
         errors = get_errors(x)

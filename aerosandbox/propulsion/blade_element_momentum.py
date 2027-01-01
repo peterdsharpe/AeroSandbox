@@ -521,7 +521,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         thrust = integrate_over_blades(thrust_per_length)
         torque = integrate_over_blades(torque_per_length)
         power = torque * 2 * np.pi * n
-        Vx = Vx[:1, :]
+        Vx_row = Vx[:1, :]  # (A new name: `get_flow()` may run again when derivatives are taken, with `Vx`)
         diameter = 2 * tip_radius
         disk_area = np.pi * tip_radius**2
 
@@ -529,7 +529,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             mean_induced_velocity = np.sum(
                 axial_induced_velocity * (r * dr), axis=0
             ) / np.sum(r * dr)
-            is_braking = (Vx > 0) & (mean_induced_velocity < -0.4 * Vx)
+            is_braking = (Vx_row > 0) & (mean_induced_velocity < -0.4 * Vx_row)
             if np.any(is_braking):  # See Ning 2021, Eq. 7
                 import warnings
 
@@ -554,11 +554,11 @@ class BladeElementMomentum(ImplicitAnalysis):
                 "thrust": finalize(thrust),
                 "torque": finalize(torque),
                 "power": finalize(power),
-                "efficiency": finalize(thrust * Vx / power),
+                "efficiency": finalize(thrust * Vx_row / power),
                 "figure_of_merit": finalize(
                     np.fabs(thrust) ** 1.5 / (2 * rho * disk_area) ** 0.5 / power
                 ),
-                "J": finalize(Vx / (n * diameter)),
+                "J": finalize(Vx_row / (n * diameter)),
                 "CT": finalize(thrust / (rho * n**2 * diameter**4)),
                 "CP": finalize(power / (rho * n**3 * diameter**5)),
                 "CQ": finalize(torque / (rho * n**2 * diameter**5)),

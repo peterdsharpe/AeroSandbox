@@ -19,6 +19,7 @@ import math
 import operator
 import string
 import sys
+import threading
 import types
 import weakref
 from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn
@@ -438,6 +439,12 @@ def _values_and_nodes(x, inputs: list) -> tuple:
     if isinstance(x, dict):
         pairs = {k: _values_and_nodes(v, inputs) for k, v in x.items()}
         return {k: v for k, (v, _) in pairs.items()}, {k: n for k, (_, n) in pairs.items()}
+    if kind.__module__ == "aerosandbox.numpy._dual":
+        raise NoValueYet(
+            "Numbers with derivatives of the first order, as `jacobian_of()` of numbers makes, cannot go into a formula "
+            "with unknowns, such as of an `Opti` that solves: its solution needs derivatives of a higher order. Take "
+            "`np.gradient_of()` by each input instead, or give a tensor of PyTorch or an array of JAX."
+        )
     return x, _node_or_copy(x)
 
 
@@ -1661,10 +1668,18 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
     return tuple(np.reshape(whole[a:b], shape) for a, b, shape in zip(ends[:-1], ends[1:], shapes))
 
 
-# The errors of the steps of `call_later()` that an engine turned into NaN within a solve, the newest last (up to 10), and
-# how many there were: a solve that fails can say why
-failures: list[BaseException] = []
-n_failures: int = 0
+class _Failures(threading.local):
+    """
+    The errors of the steps of `call_later()` that an engine turned into NaN within a solve in this thread, the newest last
+    (up to 10), and how many there were: a solve that fails can say why.
+    """
+
+    def __init__(self):
+        self.errors: list[BaseException] = []
+        self.count = 0
+
+
+failures = _Failures()
 
 
 def _solve_sparse(entries, b, rows=None, columns=None):
