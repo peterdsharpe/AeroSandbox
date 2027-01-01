@@ -311,6 +311,13 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
         asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
     )._fuselage_aerodynamics(fuselage)
     assert to_casadi(aero.F_g[1]).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
+    # Without rotation, its forces do not depend on the reference point, also at an airspeed of the optimizer: the rates
+    # per unit of distance flown, zero over the airspeed, are known zeros.
+    speed, x_ref = opti.variable(init_guess=20.0), opti.variable(init_guess=0.5)
+    aero = asb.AeroBuildup(
+        asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=speed, alpha_deg=alpha), xyz_ref=np.array([x_ref, 0, 0])
+    )._fuselage_aerodynamics(fuselage)
+    assert to_casadi(aero.F_g[1]).is_zero() and not cas.depends_on(to_casadi(aero.F_g), cas.symvar(to_casadi(x_ref))[0])
 
 
 def test_known_zeros_over_unknowns():
@@ -324,6 +331,7 @@ def test_known_zeros_over_unknowns():
     f = cas.Function("f", [s], [to_casadi(zero / (v + 1), flat=True), to_casadi(zero / zero, flat=True)])
     over_v, over_zero = (onp.ravel(r.full()) for r in f([1, 2]))
     assert over_v.tolist() == [0, 0] and onp.isnan(over_zero).all()
+    assert to_casadi((onp.array([0.0, 2.0]) / from_casadi(s, onp.ones(2)))[0]).is_zero()  # Also the zeros of numbers
 
     opti = asb.Opti()
     x = opti.variable(init_guess=-1.0, lower=1)

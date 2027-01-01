@@ -3366,6 +3366,37 @@ def test_symmetric_flow(kwargs):
     assert (sum(lateral) < 1e-9) == is_symmetric
 
 
+@pytest.mark.parametrize("fin_at_unknown_x", [False, True])
+def test_opposite_loads_are_known_zeros_in_symmetric_flow(monkeypatch, fin_at_unknown_x):
+    """
+    In symmetric flow, the loads that are opposite on both sides of a symmetric airplane are zero, and known to be in an
+    optimization, so that the lifting line's response to them is left out of the graph. In sideslip, it stays. A fin
+    that `translate()` placed at an unknown x is in the plane of symmetry, too.
+    """
+    opti = asb.Opti()
+    marker = opti.parameter(0.0)
+    get_wing_strips = asb.AeroBuildup._get_wing_strips
+
+    def marked(self, *args, **kwargs):  # The response, with a parameter that only it contains
+        strips = get_wing_strips(self, *args, **kwargs)
+        assert strips is not None
+        strips.wake.response_opposite = strips.wake.response_opposite + marker
+        return strips
+
+    monkeypatch.setattr(asb.AeroBuildup, "_get_wing_strips", marked)
+    alpha = opti.variable(init_guess=3.0)
+    airplane = make_airplane_with_control_surfaces()
+    if fin_at_unknown_x:
+        airplane.wings = [*airplane.wings[:-1], airplane.wings[-1].translate([opti.variable(init_guess=0.0), 0, 0])]
+    for beta_deg in (0, 1):
+        aero = asb.AeroBuildup(
+            airplane,
+            asb.OperatingPoint(velocity=30, alpha_deg=alpha, beta_deg=beta_deg),
+        ).run()
+        symbol = cas.symvar(to_casadi(marker))[0]
+        assert cas.depends_on(to_casadi(aero["CL"]), symbol) == (beta_deg != 0)
+
+
 def test_deflections_that_are_arrays():
     """The deflections can be different at each operating point, also when computing stability derivatives."""
 
