@@ -456,8 +456,8 @@ class TubeSection(_Section):
         moment = np.sqrt(
             np.adopt(bending_moment) ** 2
             + np.adopt(chordwise_bending_moment) ** 2
-            + (_precision(bending_moment, p["EI"]) * p["EI"] / outer_radius) ** 2
-        )  # Finite derivatives at zero moment: the floor bends the tube by a strain of eps, at any size
+            + _precision(bending_moment, p["EI"]) * (p["EI"] / outer_radius) ** 2
+        )  # Bounded derivatives at zero moment: the floor bends the tube by a strain of sqrt(eps), at any size
         # Torsion and the vertical shear add at one side of the tube, and subtract at the other
         return {
             "axial": [moment * outer_radius / moment_of_inertia],

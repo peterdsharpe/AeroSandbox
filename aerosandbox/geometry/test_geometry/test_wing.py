@@ -1693,6 +1693,27 @@ def test_subdivided_tensors_keep_an_airfoil_that_two_cross_sections_share(loft, 
         assert np.array_equal(xsec.airfoil.coordinates.detach().numpy(), points)
 
 
+def test_airfoil_between_two_chords_of_zero_in_single_precision():
+    """
+    Between two cross-sections of no chord, in float32, the airfoil is the blend of equal chords, as the ruled surface has
+    it in the limit: it was 0 / 0, since the floor of 1e-100 is 0 there. So is the superellipse between two fuselage
+    sections of no size.
+    """
+    torch = pytest.importorskip("torch")
+    from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _get_airfoil_between
+    from aerosandbox.geometry.wing import _get_airfoil_of_loft
+
+    zero = torch.tensor(0.0)
+    a, b = (asb.WingXSec(chord=zero, airfoil=asb.Airfoil(name)) for name in ("naca0012", "naca4412"))
+    for get_airfoil in (_get_airfoil_of_loft, _get_airfoil_between):
+        fraction = get_airfoil(a, b, 0.25)._blend_fraction
+        assert fraction.dtype == torch.float32 and float(fraction) == 0.25
+
+    xsecs = [asb.FuselageXSec(xyz_c=[x, 0, 0], width=zero, height=zero, shape=s) for x, s in ((0, 2), (1, 4))]
+    shapes = [xsec.shape for xsec in asb.Fuselage(xsecs=xsecs).subdivide_sections(2).xsecs]
+    assert np.all(np.isfinite([float(s) for s in shapes]))
+
+
 def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
     opti = asb.Opti()
     span = opti.variable(init_guess=4)
