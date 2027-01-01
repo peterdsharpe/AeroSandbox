@@ -643,8 +643,9 @@ def make_reviewed_airplane(chords=(0.3, 0.25, 0.15), airfoil=None, tail_root=0.1
     """A wing, a tail and a fin for `asb.review()`, with faults where asked."""
     airfoil = airfoil or asb.KulfanAirfoil("naca2412")
     tail_airfoil = tail_airfoil or asb.KulfanAirfoil("naca0010")
+    ys = (0, 0.8, 1.5) if len(chords) == 3 else np.linspace(0, 1.5, len(chords))
     wing = Wing(name="Wing", symmetric=True, xsecs=[
-        WingXSec([0.25 * (0.3 - c), y, 0.05 * y], c, airfoil=airfoil) for y, c in zip((0, 0.8, 1.5), chords)])
+        WingXSec([0.25 * (0.3 - c), y, 0.05 * y], c, airfoil=airfoil) for y, c in zip(ys, chords)])
     tail = Wing(name="Tail", symmetric=True, xsecs=[
         WingXSec([1.2, y, 0], c, airfoil=tail_airfoil) for y, c in ((0, tail_root), (0.05, 0.12), (0.4, 0.08))])
     fin = Wing(name="Fin", xsecs=[WingXSec([1.2, 0, 0], 0.15, airfoil=asb.KulfanAirfoil("naca0010")),
@@ -656,32 +657,39 @@ def make_reviewed_airplane(chords=(0.3, 0.25, 0.15), airfoil=None, tail_root=0.1
 def test_review_points_at_faults_and_not_at_a_sound_airplane():
     review = asb.review(make_reviewed_airplane())
     assert review.findings == []
-    assert "Worth a look: nothing found" in str(review)
-    assert len(str(review).splitlines()) < 40
+    assert len(str(review).splitlines()) <= 45
+    assert review.sections[-1].title.startswith("Sizes")  # Last: the findings first
+    assert "pinched" not in review.sections[-1].data
 
     foil = asb.KulfanAirfoil("naca2412")
     crossed = asb.KulfanAirfoil(upper_weights=foil.upper_weights, lower_weights=foil.upper_weights + 0.05,
                                 leading_edge_weight=foil.leading_edge_weight)  # fmt: skip
     cases = {"sides cross": make_reviewed_airplane(airfoil=crossed),
              "chord grows outboard": make_reviewed_airplane(chords=(0.3, 0.2, 0.25)),
-             "almost no chord": make_reviewed_airplane(tail_root=0.001),
-             "chord dips": make_reviewed_airplane(chords=(0.3, 0.15, 0.12))}  # fmt: skip
+             "almost no chord": make_reviewed_airplane(tail_root=0.001)}  # fmt: skip
     for check, faulty in cases.items():
         review = asb.review(faulty)
         (found,) = [f for f in review.findings if f.check == check]
         assert review.findings[0].check == check or check not in ("sides cross", "almost no chord")  # Surely wrong first
         assert found.part in ("Wing", "Tail") and found.amount > 0
         assert f"{found.part}: {found.what}" in str(review)
-    # The words, with place, amount, and what it is against
-    (dip,) = asb.review(cases["chord dips"]).findings
-    assert dip.what == "the chord dips at 801 mm from the root: 150.0 mm, where a straight line from the root to the tip has 204.0 mm"
+    # A pinched chord, which falls ever faster and then slower, is marked in the sizes at its place and by its depth;
+    # one that falls fast and then slower all along, as a straight inboard trailing edge makes it, is not
+    sizes = asb.review(make_reviewed_airplane(chords=(0.3, 0.28, 0.15, 0.13))).sections[-1]
+    ((place, mark),) = sizes.data["pinched"]["Wing"].items()
+    assert "(section 2)" in place and "55.0 mm" in mark and mark in "\n".join(sizes.lines)
+    assert "pinched" not in asb.review(make_reviewed_airplane(chords=(0.3, 0.15, 0.12))).sections[-1].data
 
     # A coarse airfoil of coordinates: its sizes are its own, and its Kulfan fit's waves are not reported as its own
     diamond = asb.Airfoil(name="diamond", coordinates=[[1, 0], [0.5, 0.05], [0, 0], [0.5, -0.05], [1, 0]])
     review = asb.review(make_reviewed_airplane(tail_airfoil=diamond))
     assert "wavy side" not in [f.check for f in review.findings]
-    assert review.sections[0].title.startswith("Sizes")
-    assert "   12.0  " in "\n".join(review.sections[0].lines)  # The tail's thickest at its root: 10% of 120 mm
+    assert "   12.0  " in "\n".join(review.sections[-1].lines)  # The tail's thickest at its root: 10% of 120 mm
+    # Many wings: the sizes, last, are cut short; a wing of one section says so
+    crowded = Airplane(name="Crowded", wings=list(make_reviewed_airplane().wings) * 10)
+    assert len(str(asb.review(crowded)).splitlines()) == 45 < len(asb.review(crowded).to_text(max_findings=None).splitlines())
+    with pytest.warns(RuntimeWarning, match="a wing needs two or more"):
+        asb.review(Airplane(name="One", wings=[Wing(name="Plank", xsecs=[WingXSec([0, 0, 0], 0.2)])]))
 
 
 @pytest.mark.filterwarnings("error:.*design review")
@@ -694,7 +702,7 @@ def test_review_compares_analyses_at_the_same_lift_in_each_state():
     analyses = (asb.AeroBuildup, functools.partial(asb.AeroBuildup, model_size="medium"), asb.LiftingLine)
     review = asb.review(airplane, op_point, mass_props, analyses=analyses)
     text = str(review)
-    assert len(text.splitlines()) <= 40
+    assert len(text.splitlines()) <= 45
     assert "4 states: 10 to 15 m/s, 1 to 1.4 kg, CG at x = 50.0 to 80.0 mm" in text.splitlines()[0]
     (second,) = [s for s in review.sections if s.title.startswith("Second opinion")]
     names = ["AeroBuildup(model_size='small')", "AeroBuildup(model_size='medium')", "LiftingLine"]
@@ -724,3 +732,30 @@ def test_review_says_what_a_failed_analysis_leaves_out():
     with pytest.raises(TypeError, match=r"asb.review\(sol\(airplane\)"):
         opti = asb.Opti()
         asb.review(make_reviewed_airplane(chords=(opti.variable(init_guess=0.3), 0.25, 0.15)))
+
+
+@pytest.mark.filterwarnings("error:.*design review")
+def test_review_judges_stability_about_the_center_of_gravity_only():
+    airplane, op_point = make_reviewed_airplane(), asb.OperatingPoint(velocity=np.array([10.0, 15.0]), alpha_deg=3.0)
+    aft = asb.MassProperties(mass=1.0, x_cg=np.array([[0.05], [0.8]]), Ixx=0.1, Iyy=0.1, Izz=0.2)  # Sound, then far aft
+    review = asb.review(airplane, op_point, aft)
+    unstable = [f for f in review.findings if f.check == "unstable"]
+    assert unstable and review.findings[0] == unstable[0]  # Before what is only worth a look
+    assert unstable[0].part == "Test" and "800.0 mm" in unstable[0].place  # The worst state
+    (second,) = [s for s in review.sections if s.title.startswith("Second opinion")]
+    margins = np.array(list(second.data["static margin"].values()))  # (analyses, states): states 2 and 3 unstable
+    assert np.all(margins[:, :2] > 0) and np.all(margins[:, 2:] < 0)
+    # Without mass properties, the moments are about xyz_ref, no center of gravity: nothing of stability is judged
+    review = asb.review(airplane, op_point)
+    assert review.findings == []
+    (second,) = [s for s in review.sections if s.title.startswith("Second opinion")]
+    assert "static margin" not in second.data and np.all(np.isfinite(second.data["neutral point"]["AeroBuildup"]))
+    assert not [s for s in review.sections if s.title.startswith("Modes")]
+
+
+def test_review_reads_tensors_as_numbers():
+    torch = pytest.importorskip("torch")
+    op_point = asb.OperatingPoint(velocity=10.0, alpha_deg=3.0)
+    tensors = make_reviewed_airplane(chords=(torch.tensor(0.3, requires_grad=True), 0.25, 0.15))
+    assert str(asb.review(tensors, op_point, analyses=(asb.AeroBuildup,))) == str(
+        asb.review(make_reviewed_airplane(), op_point, analyses=(asb.AeroBuildup,)))

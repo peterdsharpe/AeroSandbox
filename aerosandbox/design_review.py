@@ -1,7 +1,7 @@
 """
-A review of a finished design, as a critical colleague would give it (`asb.review()`): its sizes, at its own scale, what
-is worth a look, the same numbers by other analyses at the same lift, and its modes, in each of its states of flight and
-loading. It prints as text, at most about 40 lines, and its findings are data (`DesignReview.findings`).
+A review of a finished design, as a critical colleague would give it (`asb.review()`): what is worth a look, the same
+numbers by other analyses at the same lift, its modes, and its sizes at its own scale, in each of its states of flight and
+loading. It prints as text, at most 45 lines, and its findings are data (`DesignReview.findings`).
 
 It gives facts with amounts and points at what is worth a look; it never says that a design is wrong. Warnings for what
 is surely wrong (an airfoil whose sides cross) are the analyses' own (`np._dispatch.check_at_solution()`).
@@ -24,10 +24,10 @@ from aerosandbox._findings import Finding, _ReviewCheck
 
 # Imported by `aerosandbox` before this module anyway: the defaults cost no import
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
-from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _kulfan_shape, _necks
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _necks
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D.vortex_lattice_method import VortexLatticeMethod
-from aerosandbox.geometry.airfoil.kulfan_airfoil import _thickness_of_values
+from aerosandbox.geometry.airfoil.kulfan_airfoil import _kulfan_shape, _thickness_of_values
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
@@ -35,13 +35,15 @@ if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
 
 # What is surely wrong, or makes the numbers doubtful, comes first; the rest by its amount relative to the part's own size
-_FIRST: tuple[_ReviewCheck, ...] = ("sides cross", "almost no chord", "analyses disagree", "outside the skin")
+_FIRST: tuple[_ReviewCheck, ...] = ("sides cross", "almost no chord", "unstable", "analyses disagree", "outside the skin")
+_LINES = 45  # At most, printed
 
 # A change smaller than this part of a wing's largest chord is too small to show in its table (four digits), so it is
 # not a finding either: an optimizer holds an inequality to its feasibility tolerance, not exactly.
 _RESOLUTION = 1e-3
 # The analyses of the second opinion are compared at the same lift: to half the last digit of the CL that the table shows
 _CL_TOLERANCE = 0.5e-3
+_CM_DIGIT = 0.5e-4  # Half the last digit of the Cm that the table shows: a smaller Cm is trimmed as far as it shows
 
 # The nose radius of the NACA 4-digit airfoils, r / c = 1.1019 (t / c) ** 2 (Abbott and von Doenhoff, "Theory of Wing
 # Sections", 1959, eq. 6.3), and the depth of a side's waves (`_deepest_wave()`), over the airfoils of AeroSandbox's
@@ -83,15 +85,15 @@ class Section:
 @dataclass
 class DesignReview:
     """
-    What `asb.review()` returns: `print()` it; its `findings`, the surely wrong first; its `sections`, with their numbers
-    by name (`data`); and the time that each part took [s] (`seconds`).
+    What `asb.review()` returns: `print()` it; its `findings`, the surely wrong first; and its `sections`, with their
+    numbers by name (`data`).
 
     Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     head: str
     sections: list[Section]
-    seconds: dict[str, float]
+    _seconds: dict[str, float] = field(default_factory=dict, repr=False)  # What each part took [s]
 
     @property
     def findings(self) -> list[Finding]:
@@ -100,10 +102,16 @@ class DesignReview:
         return sorted(found, key=lambda f: (f.check not in _FIRST, _FIRST.index(f.check) if f.check in _FIRST else 0, -f.size))
 
     def to_text(self, max_findings: int | None = 6) -> str:
-        """The review as text; `max_findings=None` lists all findings, not only the first ones."""
+        """
+        The review as text, at most 45 lines: the sizes, last, are cut short where they don't fit.
+        `max_findings=None` gives all findings and all sizes.
+        """
         lines = [self.head]
         findings = self.findings
+        sizes_from = None  # The line where the sizes begin
         for section in self.sections:
+            if section.title.startswith("Sizes"):
+                sizes_from = len(lines)
             if "error" in section.data:
                 lines += section.lines
             elif section.title == "Worth a look":
@@ -112,6 +120,10 @@ class DesignReview:
                 lines += [title, *(f"  {f.part}: {f.what}" for f in shown)] if findings else ["Worth a look: nothing found"]
             elif section.lines:
                 lines += [section.title, *section.lines]
+        if max_findings is not None and len(lines) > _LINES:
+            rest = len(lines) - _LINES + 1
+            of = " of sizes" if sizes_from is not None and sizes_from < _LINES - 1 else ""
+            lines = lines[: _LINES - 1] + [f"  ... {rest} more lines{of}: print(review.to_text(max_findings=None))"]
         return "\n".join(lines)
 
     def __str__(self) -> str:
@@ -126,41 +138,51 @@ def review(
     op_point: "OperatingPoint | None" = None,
     mass_props: "MassProperties | None" = None,
     *,
-    analyses: Sequence[Callable[..., Any]] = (AeroBuildup, VortexLatticeMethod, LiftingLine),
+    analyses: Sequence[Callable[..., Any]] = (
+        AeroBuildup, functools.partial(VortexLatticeMethod, spanwise_resolution=4), LiftingLine
+    ),
 ) -> DesignReview:
     """
-    Review a design, as a critical colleague would: its sizes at its own scale, what is worth a look, the same numbers by
-    independent analyses at the same lift, and its modes. `print()` the review: at most about 40 lines. Its `findings`
-    are the same as data, the surely wrong first, then by their size relative to the part's own.
+    Review a design, as a critical colleague would: what is worth a look, the same numbers by independent analyses at the
+    same lift, its modes, and its sizes at its own scale. `print()` the review: at most 45 lines. Its `findings` are the
+    same as data, the surely wrong first, then by their size relative to the part's own.
 
     Experimental: its names, arguments and results may change in any 5.x release.
 
-    It needs only an airplane of numbers. With `op_point`, it adds a second opinion: the first analysis at the operating
-    point as given, and each other one at the angle of attack that gives the same lift, with the lift, drag, pitching
-    moment, static margin, Cn_beta and Cl_beta of each. With `mass_props` too, these are about the center of gravity,
-    and the modes follow. `op_point` and `mass_props` may be batches, which broadcast together as in `asb.Trim`: (3,)
-    speeds and (2, 1) masses are six states. Then the review shows each quantity's worst state, named by its numbers,
-    and its range over the states.
+    It needs only an airplane. With `op_point`, it adds a second opinion: the first analysis at the operating point as
+    given, and each other one at the angle of attack that gives the same lift, with the lift, drag, pitching moment,
+    neutral point, Cn_beta and Cl_beta of each, about `airplane.xyz_ref`. With `mass_props` too, these are about the
+    center of gravity, with the static margin in place of the neutral point, and the modes follow. `op_point` and
+    `mass_props` may be batches, which broadcast together as in `asb.Trim`: (3,) speeds and (2, 1) masses are six
+    states. Then the review shows each quantity's worst state, named by its numbers, and its range over the states.
+    Tensors of PyTorch and arrays of JAX are read as their numbers.
 
     What it finds (`Finding.check`), each without a chosen threshold: an event of sign, one of the design's numbers
     against another, or a rank among the 2,174 airfoils of the database:
 
     - "sides cross": an airfoil's lower side above its upper one, by the rule of the analyses' warning.
-    - "almost no chord": where the wing narrows, with wing on both sides, to a chord no larger than the thickness
-      beside it, by the rule of the analyses' warning.
-    - "chord grows outboard", and "chord dips": a chord below the straight line between chords further in and out
-      (below the least concave curve over the chords along the span).
+    - "almost no chord": where the wing narrows, with wing on both sides, to a chord smaller than the thickness beside
+      it, by the rule of the analyses' warning.
+    - "chord grows outboard".
     - "hinge bends": a control surface's hinge line that bends in the plane of the wing.
     - "sharp nose", "wavy side": a nose radius, relative to a NACA airfoil's of the same thickness, or a wave of a side,
       beyond all but 0.1% of the airfoils of the database.
     - "outside the skin": an `asb.Volume` (a space inside the airplane) that sticks out into the air.
-    - "analyses disagree": on the sign of the static margin, Cn_beta or Cl_beta, where their spread is less than what one
-      part of the airplane adds to it (else they don't resolve it, and only the table says so).
+    - With `mass_props` only, where the moments are about the center of gravity: "unstable", in pitch (static margin),
+      yaw (Cn_beta) or roll by sideslip (Cl_beta), by all analyses; and "analyses disagree" on its sign: on the static
+      margin's always, on Cn_beta's or Cl_beta's where one part of the airplane adds more to it than the whole is by any
+      analysis (else they differ in a small number, and only the table says so).
 
-    The sizes of an airfoil of coordinates are of its coordinates; its nose radius is of its Kulfan fit, and its waves
-    those that both have. For a design of an optimization, give its numbers: `asb.review(sol(airplane), sol(op_point),
-    sol(mass_props))`; what holds the optimum is in `sol.requirements()`, `sol.sensitivity_report()` and
-    `sol.validity_report()`. What a process can make is checked by `aerosandbox.manufacturing.check()`.
+    The table of sizes marks a pinched chord: where the chord along the span falls ever faster and then slower again (an
+    S), so that it lies below the straight line over it. It is no finding, since sound wings have it too: a blended wing
+    body, or a strake beside a section inside the fuselage. A chord that falls fast and then slower all along, as a
+    straight inboard trailing edge makes it, lies below that line by design, and is not marked.
+
+    The sizes of an airfoil of coordinates are of its coordinates; its nose radius is of its Kulfan fit ("-" where it is
+    more than half the thickness, where it means nothing), and its waves those that both have. For a design of an
+    optimization, give its numbers: `asb.review(sol(airplane), sol(op_point), sol(mass_props))`; what holds the optimum
+    is in `sol.requirements()`, `sol.sensitivity_report()` and `sol.validity_report()`. What a process can make is
+    checked by `aerosandbox.manufacturing.check()`.
 
     A part of the review that fails says what the reader misses, keeps the error in its section's `data["error"]`, and
     warns (a `RuntimeWarning`), so that `warnings.simplefilter("error")` raises it.
@@ -176,9 +198,10 @@ def review(
     analyses : Sequence[Callable[..., Any]]
         The analyses of the second opinion, the first as the reference: classes such as `asb.AeroBuildup`, or
         `functools.partial(asb.AeroBuildup, model_size="medium")` to set their options, as `asb.Trim` takes them. Each
-        is called as `analysis(airplane=..., op_point=...)`, and its `run_with_stability_derivatives()` gives "CL", "CLa",
-        "x_np", "Cnb", "Clb" and others. The modes come from the first, which then also gives the derivatives by rates.
-        Names are shown from the class; two of one class with the options in which they differ.
+        is called as `analysis(airplane=..., op_point=...)`, with `airplane.xyz_ref` at the centers of gravity, and its
+        `run_with_stability_derivatives()` gives "CL", "CLa", "x_np", "Cnb", "Clb" and others. The modes come from the
+        first, which then also gives the derivatives by rates. Names are shown from the class; two of one class with the
+        options in which they differ. The lattice has the lifting line's strips: 4 per section, 10 chordwise.
 
     Returns
     -------
@@ -204,6 +227,11 @@ def _mm(x) -> str:
     return f"{x:.1f}" if abs(x) < 1e3 else f"{x:.0f}"
 
 
+def _digits(x: float, n: int) -> str:
+    """A number to n significant digits, without an exponent below a million, such as 60000 for 6e4."""
+    return f"{float(f'{x:.{n}g}'):g}"
+
+
 def _y(x) -> str:
     """A place along the span [m], in whole mm."""
     return f"{1e3 * _f(x):.0f}"
@@ -219,6 +247,12 @@ def _upper_hull(x: onp.ndarray, y: onp.ndarray) -> list[int]:
             hull.pop()
         hull.append(k)
     return hull
+
+
+def _off_line(s: onp.ndarray, points: onp.ndarray, j: int) -> float:
+    """How far point j lies from the straight line between its neighbors, at its place `s` along them."""
+    f = (s[j] - s[j - 1]) / (s[j + 1] - s[j - 1]) if s[j + 1] != s[j - 1] else 0.5
+    return float(onp.linalg.norm(points[j] - points[j - 1] - f * (points[j + 1] - points[j - 1])))
 
 
 def _kulfan(airfoil, cache: dict):
@@ -265,8 +299,9 @@ def _section_sizes(airfoil, chord: float, cache: dict) -> dict[str, Any]:
         "crossing": _sides_cross(airfoil), "t_over_c": t_all[i], "TE": chord * _f(shape.TE_thickness),
     })  # fmt: skip
     r = _f(kulfan.LE_radius())
-    out["nose"] = chord * r
-    out["nose_ratio"] = r / (_NACA_NOSE * t_all[i] ** 2) if t_all[i] > 0 else onp.nan
+    if r <= t_all[i] / 2:  # A larger one means nothing: a fit of a plate with square edges, say
+        out["nose"] = chord * r
+        out["nose_ratio"] = r / (_NACA_NOSE * t_all[i] ** 2) if t_all[i] > 0 else onp.nan
     for side in ("upper", "lower"):
         out["waves"][side] = _deepest_wave(kulfan, own, side)
     return out
@@ -398,8 +433,8 @@ def _get_states(op: "OperatingPoint | None", mass: "MassProperties | None") -> _
             return f"CG at {what[0]} = {_mm(lo)} mm" if lo == hi else f"CG at {what[0]} = {_mm(lo)} to {_mm(hi)} mm"
         if what == "mass":
             unit, k = ("kg", 1.0) if hi >= 1 else ("g", 1e3)
-            return f"{k * lo:.4g} {unit}" if lo == hi else f"{k * lo:.4g} to {k * hi:.4g} {unit}"
-        span = f"{lo:.3g}" if lo == hi else f"{lo:.3g} to {hi:.3g}"
+            return f"{_digits(k * lo, 4)} {unit}" if lo == hi else f"{_digits(k * lo, 4)} to {_digits(k * hi, 4)} {unit}"
+        span = _digits(lo, 3) if lo == hi else f"{_digits(lo, 3)} to {_digits(hi, 3)}"
         return {"velocity": f"{span} m/s", "alpha_deg": f"alpha {span} deg", "beta_deg": f"beta {span} deg",
                 "p": f"p {span} rad/s", "q": f"q {span} rad/s", "r": f"r {span} rad/s",
                 "altitude": f"{span} m altitude"}[what]  # fmt: skip
@@ -424,7 +459,7 @@ class _Reviewer:
     """What `review()` does, step by step; its result is `self.review`."""
 
     def __init__(self, airplane, op_point, mass_props, analyses):
-        from aerosandbox.common import _find_in
+        from aerosandbox.common import _find_in, _get_numbers
 
         if _find_in([airplane, op_point, mass_props], lambda x: x if np.is_symbolic(x) else None) is not None:
             raise TypeError(
@@ -433,6 +468,8 @@ class _Reviewer:
             )
         if len(analyses) == 0:
             raise ValueError("Give at least one analysis, such as `analyses=(asb.AeroBuildup,)`.")
+        # Tensors of PyTorch and arrays of JAX as their numbers, once: all that follows reads numbers
+        airplane, op_point, mass_props = _get_numbers([airplane, op_point, mass_props])
         self.airplane = airplane
         self.op_point = op_point
         self.mass_props = mass_props
@@ -442,6 +479,9 @@ class _Reviewer:
         self.seconds: dict[str, float] = {}
         self._kulfans: dict = {}
         self._first: dict[str, onp.ndarray] | None = None  # The first analysis's results, for the modes
+        self._first_names: list[str] = []  # The analyses that gave results
+        self._components: Any = None  # Its wings' results, where it gives them (`AeroBuildup`)
+        self._untrimmed: tuple[onp.ndarray, onp.ndarray, onp.ndarray] | None = None  # Where; the first's Cm; the spread
         sections: list[Section] = []
         start = time.perf_counter()
         try:
@@ -450,7 +490,7 @@ class _Reviewer:
         except Exception as error:  # Said in both sections that need it, and warned of (see `_failed()`)
             measured = error
         self.seconds["measure"] = time.perf_counter() - start
-        # The findings first, whose places the table of sizes shows; it prints first
+        # The findings first, whose places the table of sizes shows; it prints last
         for title, make in (("Worth a look", self._geometry_findings), ("Sizes", self._sizes),
                             ("Second opinion", self._second_opinion), ("Modes", self._modes)):  # fmt: skip
             start = time.perf_counter()
@@ -464,11 +504,11 @@ class _Reviewer:
             self.seconds[title] = time.perf_counter() - start
             if section is not None:
                 sections.append(section)
-        sections.sort(key=lambda s: not s.title.startswith("Sizes"))
+        sections.sort(key=lambda s: s.title.startswith("Sizes"))
         head = f"Design review of {airplane.name}"
-        wings = list(airplane.wings)
-        if wings:
-            head += f": span {_mm(max(wings, key=lambda w: _f(w.area())).span())} mm"
+        if measured is None and (self._wings or list(airplane.fuselages)):  # The references of all coefficients
+            head += (f": b_ref {_mm(airplane.b_ref)} mm, s_ref {_f(airplane.s_ref):.4g} m^2, "
+                     f"c_ref {_mm(airplane.c_ref)} mm")  # fmt: skip
         if self.states is not None:
             head += f"; {self.states.description}"
         self.review = DesignReview(head, sections, self.seconds)
@@ -477,8 +517,11 @@ class _Reviewer:
     def _measure(self) -> None:
         """The numbers of each wing's sections, for the sizes and the findings."""
         self._wings = list(self.airplane.wings)  # Placed copies: each call of `airplane.wings` makes new ones
+        self._wing_names = _names(self._wings, "wings")
         self._geometry: list[dict] = []
-        for wing in self._wings:
+        for wing, name in zip(self._wings, self._wing_names):
+            if len(wing.xsecs) < 2:
+                raise ValueError(f"{name} has {'only one cross-section' if wing.xsecs else 'no cross-sections'}, but a wing needs two or more.")
             chords = onp.array([_f(x.chord) for x in wing.xsecs])
             quarter = onp.asarray(wing._compute_points(0.25), dtype=float)  # (n, 3)
             s = onp.concatenate([[0.0], onp.cumsum(onp.linalg.norm(onp.diff(quarter[:, 1:], axis=0), axis=1))])
@@ -488,28 +531,32 @@ class _Reviewer:
             if not wing.symmetric and onp.linalg.norm(quarter[-1, 1:] - ref) < onp.linalg.norm(quarter[0, 1:] - ref):
                 s = s[-1] - s
             sizes = [_section_sizes(x.airfoil, c, self._kulfans) for x, c in zip(wing.xsecs, chords)]
-            self._geometry.append({"chords": chords, "s": s, "sizes": sizes, "quarter": quarter, "flagged": set()})
+            self._geometry.append({"chords": chords, "s": s, "sizes": sizes, "quarter": quarter, "flagged": set(), "pinched": {}})
 
     def _sizes(self) -> Section:
         section = Section("Sizes [mm, deg]: from root along the span; thickest, and at x/c; thinnest between 5% and 95% of "
                           "the chord; TE: trailing edge")  # fmt: skip
-        areas = [_f(w.area()) for w in self._wings]
-        main = self._wings[int(onp.argmax(areas))] if areas else None
+        airplane = self.airplane
+        # The main wing, which gives the references (see `Airplane.main_wing`)
+        names = [w.name for w in self._wings]
+        main = None if not self._wings else 0 if airplane.main_wing is None else names.index(airplane.main_wing)
+        S, c, b = (_f(airplane.s_ref), _f(airplane.c_ref), _f(airplane.b_ref)) if self._wings else (0.0, 0.0, 0.0)
         for k, (wing, g) in enumerate(zip(self._wings, self._geometry)):
-            name = _name(wing, k)
+            name = self._wing_names[k]
             chords, s, sizes = g["chords"], g["s"], g["sizes"]
             n = len(chords)
             line = (f"  {name}: span {_mm(wing.span())}, area {_f(wing.area()):.4g} m^2, AR {_f(wing.aspect_ratio()):.3g}, "
                     f"taper {_f(wing.taper_ratio()):.2f}, dihedral {_f(wing.mean_dihedral_angle_deg()):.1f}, "
                     f"MAC {_mm(wing.mean_aerodynamic_chord())}")  # fmt: skip
-            if main is not None and wing is not main:
-                # Tail volumes (no function of AeroSandbox gives them): by the x distance of the aerodynamic centers
-                lever = _f(wing.aerodynamic_center()[0] - main.aerodynamic_center()[0])
-                S, c, b = _f(main.area()), _f(main.mean_aerodynamic_chord()), _f(main.span())
+            if main is not None and k != main and _f(wing.area()) < S:
+                # Tail volumes, of wings smaller than s_ref (no function of AeroSandbox gives them): by the x distance
+                # of the aerodynamic centers, with the references of the coefficients
+                lever = _f(wing.aerodynamic_center()[0] - self._wings[main].aerodynamic_center()[0])
                 v_h = _f(wing.area("xy")) * lever / (S * c)
                 v_v = _f(wing.area("xz")) * lever / (S * b)
-                volumes = [f"{v:.3g} {kind}" for v, kind in ((v_h, "horizontal"), (v_v, "vertical")) if abs(v) >= 0.001]
-                line += f"; tail volume {', '.join(volumes)}" if volumes else ""
+                volumes = [f"{abs(v):.3g} {kind}" for v, kind in ((v_h, "horizontal"), (v_v, "vertical")) if abs(v) >= 0.001]
+                ahead = ", ahead of the main wing" if lever < 0 else ""
+                line += f"; tail volume {', '.join(volumes)}{ahead}" if volumes else ""
                 section.data.setdefault("tail_volumes", {})[name] = (v_h, v_v)
             section.lines.append(line)
             rows = [("from root", "chord", "thickest", "at x/c", "thinnest", "nose radius", "TE", "twist")]
@@ -532,18 +579,24 @@ class _Reviewer:
             def mm(x) -> str:
                 return "-" if onp.isnan(x) else _mm(x)
 
+            marks = [""]  # After each row: a pinched chord's
             for i in sorted(show, key=lambda i: s[i]):
                 z = sizes[i]
                 rows.append((_mm(s[i]), _mm(chords[i]), mm(z["thickest"]), "-" if onp.isnan(z["thickest_x"]) else
                              f"{z['thickest_x']:.2f}", mm(z["thinnest"]), mm(z["nose"]), mm(z["TE"]),
                              f"{_f(wing.xsecs[i].twist_deg):.2f}"))  # fmt: skip
+                marks.append(f"   <- {g['pinched'][i]}" if i in g["pinched"] else "")
             widths = [max(len(r[k]) for r in rows) for k in range(len(rows[0]))]
-            section.lines += ["    " + "  ".join(v.rjust(w) for v, w in zip(r, widths)) for r in rows]
+            section.lines += ["    " + "  ".join(v.rjust(w) for v, w in zip(r, widths)) + mark for r, mark in zip(rows, marks)]
+            if g["pinched"]:
+                section.data.setdefault("pinched", {})[name] = {f"{_y(s[i])} mm from the root (section {i})": text
+                                                                for i, text in g["pinched"].items()}  # fmt: skip
             if len(show) < n:
                 section.lines[-1] += f"   ({len(show)} of {n} sections{between})"
-        for k, fuselage in enumerate(self.airplane.fuselages):
+        fuselages = list(self.airplane.fuselages)
+        for fuselage, name in zip(fuselages, _names(fuselages, "fuselages")):
             widest = max((max(_f(x.width), _f(x.height)) for x in fuselage.xsecs), default=0.0)
-            section.lines.append(f"  {_name(fuselage, k)}: length {_mm(fuselage.length())}, widest {_mm(widest)}")
+            section.lines.append(f"  {name}: length {_mm(fuselage.length())}, widest {_mm(widest)}")
         return section
 
     def _geometry_findings(self) -> Section:
@@ -552,7 +605,7 @@ class _Reviewer:
             chords, s, sizes = g["chords"], g["s"], g["sizes"]
             n = len(chords)
             tolerance = _RESOLUTION * max(_f(chords.max()), 1e-12)
-            name = _name(wing, k)
+            name = self._wing_names[k]
             raw: list[tuple[int, Finding]] = []  # (section, finding) at each place: one per kind is kept below
             root, tip = int(onp.argmin(s)), int(onp.argmax(s))
 
@@ -603,21 +656,32 @@ class _Reviewer:
                 beside = min(neck.before, neck.after)
                 add(i, "almost no chord", 1e3 * neck.chord, "mm", f"almost no chord {at(i)}: {_mm(neck.chord)} mm, where "
                     f"the wing beside it is {_mm(beside)} mm thick", 1 - neck.chord / beside if beside > 0 else 1.0)  # fmt: skip
-            # Where the chord along the span dips below the least concave curve over it, by the same hull as a side's
-            # waves. How far it lies below doesn't depend on how many sections the wing has.
+            # A pinched chord, for a mark in the table of sizes (no finding: sound wings have it too): along the span,
+            # below the least concave curve over it (by the same hull as a side's waves), where it falls ever faster and
+            # then slower again, an S: inboard of its deepest place, it is not convex from the bend before (the hull's
+            # point, or the root) on. A chord that falls fast and then slower all along (convex), as a straight inboard
+            # trailing edge makes it, lies below that curve by design. Each part of the wing between bends of its
+            # dihedral on its own, where a winglet's blend falls fast. How far a chord lies below doesn't depend on how
+            # many sections the wing has.
             order = onp.argsort(s, kind="stable")
-            xs, cs = s[order], chords[order]
-            hull = _upper_hull(xs, cs)
-            for a, b in zip(hull[:-1], hull[1:]):
-                if b - a < 2:
-                    continue
-                line = cs[a] + (cs[b] - cs[a]) * (xs[a + 1 : b] - xs[a]) / (xs[b] - xs[a])
-                m = int(onp.argmax(line - cs[a + 1 : b]))
-                k = int(order[a + 1 + m])
-                dip = float(line[m] - cs[a + 1 + m])
-                if dip > tolerance and not any(f.check == "almost no chord" and j == k for j, f in raw):
-                    add(k, "chord dips", 1e3 * dip, "mm", f"the chord dips {at(k)}: {_mm(chords[k])} mm, where a straight line "
-                        f"{between(order[a], order[b])} has {_mm(line[m])} mm", dip / max(chords[k], 1e-12))  # fmt: skip
+            yz = g["quarter"][order][:, 1:]
+            bends = [0, *(j for j in range(1, n - 1) if _off_line(s[order], yz, j) > tolerance), n - 1]
+            for p, q in zip(bends[:-1], bends[1:]):
+                xs, cs = s[order][p : q + 1], chords[order][p : q + 1]
+                hull = _upper_hull(xs, cs)
+                for a, b in zip(hull[:-1], hull[1:]):
+                    if b - a < 2:
+                        continue
+                    line = cs[a] + (cs[b] - cs[a]) * (xs[a + 1 : b] - xs[a]) / (xs[b] - xs[a])
+                    m = int(onp.argmax(line - cs[a + 1 : b]))
+                    dip = float(line[m] - cs[a + 1 + m])
+                    start, deepest = max(a - 1, 0), a + 1 + m
+                    lower = _upper_hull(xs[start : b + 1], -cs[start : b + 1])  # The most convex curve under them
+                    under = onp.interp(xs[start:deepest], xs[start : b + 1][lower], cs[start : b + 1][lower])
+                    j = int(order[p + deepest])
+                    if dip > tolerance and onp.max(cs[start:deepest] - under) > tolerance:  # Else convex: not an S
+                        g["pinched"][j] = f"pinched: {_mm(dip)} mm under a straight line {between(int(order[p + a]), int(order[p + b]))}"
+                        g["flagged"].add(j)
             # Hinge lines: a bend in the plane of the wing, not that of a break in dihedral
             surfaces: dict[str, list[int]] = {}
             for i, xsec in enumerate(wing.xsecs[:-1]):
@@ -660,27 +724,40 @@ class _Reviewer:
         return section
 
     ### The analyses
-    def _run(self, analysis: Callable[..., Any], airplane: "Airplane", op_point: "OperatingPoint", rates: bool) -> dict:
+    def _run(self, analysis: Callable[..., Any], airplane: "Airplane", op_point: "OperatingPoint", rates: bool,
+             beta: bool = True) -> dict:  # fmt: skip
         return analysis(airplane=airplane, op_point=op_point).run_with_stability_derivatives(
-            alpha=True, beta=True, p=rates, q=rates, r=rates
+            alpha=True, beta=beta, p=rates, q=rates, r=rates
         )
 
-    def _at_lift(self, analysis: Callable[..., Any], airplane: "Airplane", op: "OperatingPoint", target: onp.ndarray):
-        """The analysis at the angles of attack at which it gives the lift `target`: up to two Newton steps with its CLa."""
+    def _at_lift(self, analysis: Callable[..., Any], about: Callable[[onp.ndarray], "Airplane"], op: "OperatingPoint",
+                 target: onp.ndarray) -> tuple[dict[str, onp.ndarray], onp.ndarray]:  # fmt: skip
+        """
+        The analysis at the angles of attack at which it gives the lift `target` in each state: Newton steps with its
+        CLa, from a first run without the derivatives by sideslip, each later one only of the states that are still off.
+        `about(index)` is the airplane about the centers of gravity of these states.
+        """
         m = len(target)
         alpha = onp.broadcast_to(onp.asarray(op.alpha_deg, dtype=float), (m,)).copy()
-        r = self._run(analysis, airplane, op, rates=False)
+        everything = onp.arange(m)
+        out = _arrays(self._run(analysis, about(everything), op, rates=False, beta=False), m)
+        done = onp.zeros(m, dtype=bool)  # With all derivatives, at their last angle
         for _ in range(2):
-            miss = target - onp.broadcast_to(onp.ravel(onp.asarray(r["CL"], dtype=float)), (m,))
-            slope = onp.radians(onp.broadcast_to(onp.ravel(onp.asarray(r["CLa"], dtype=float)), (m,)))  # Per degree
-            todo = onp.isfinite(miss) & (onp.abs(miss) > _CL_TOLERANCE) & (slope > 0)  # Not past stall
+            miss = target - out["CL"]
+            slope = onp.radians(out["CLa"])  # Per degree
+            step = onp.isfinite(miss) & (onp.abs(miss) > _CL_TOLERANCE) & (slope > 0)  # Not past stall
+            todo = step | ~done
             if not todo.any():
                 break
-            alpha = alpha + onp.where(todo, miss / onp.where(todo, slope, 1.0), 0.0)
-            op = op._map_inputs(lambda x: x)
-            op.alpha_deg = alpha
-            r = self._run(analysis, airplane, op, rates=False)
-        return r, alpha
+            alpha[step] += miss[step] / slope[step]
+            index = onp.flatnonzero(todo)
+            moved = op._map_inputs(lambda x: x[index])
+            moved.alpha_deg = alpha[index]
+            r = _arrays(self._run(analysis, about(index), moved, rates=False), len(index))
+            for key, value in r.items():
+                out.setdefault(key, onp.full((m, *value.shape[1:]), onp.nan))[index] = value
+            done[index] = True
+        return out, alpha
 
     def _second_opinion(self) -> Section | None:
         if self.op_point is None:
@@ -689,84 +766,42 @@ class _Reviewer:
         assert states is not None and states.op_point is not None
         n, op_n, mass_n = states.n, states.op_point, states.mass_props
         airplane = self.airplane
-        if mass_n is None:
+        if mass_n is None:  # About `airplane.xyz_ref`, which is not a center of gravity: no stability is judged
             cgs = onp.broadcast_to(onp.asarray(airplane.xyz_ref, dtype=float), (n, 3))
-        else:
+        else:  # Each analysis about the center of gravity of each state, in one run
             cgs = onp.stack([mass_n.x_cg, mass_n.y_cg, mass_n.z_cg], axis=-1)
+        self._cgs = cgs
+
+        def about(index: onp.ndarray) -> "Airplane":
+            """The airplane about the centers of gravity of these states: [x, y, z] of arrays, a batch of points."""
+            if mass_n is None:
+                return airplane
+            moved = copy.copy(airplane)
+            moved.xyz_ref = [cgs[index, 0], cgs[index, 1], cgs[index, 2]]
+            return moved
         names = self.names
         first = names[0]
-        results: dict[str, dict[str, onp.ndarray]] = {name: {} for name in names}
+        results: dict[str, dict[str, onp.ndarray]] = {}
         errors: dict[str, Exception] = {}
-        rates = mass_n is not None  # For the modes
-
-        def run(i: int, index: onp.ndarray, about: "Airplane", target: onp.ndarray | None):
-            """Analysis `i` at the states `index`, about `about.xyz_ref`, into `results`; the target lift for the others."""
-            analysis, name = self.analyses[i], names[i]
-            op = op_n._map_inputs(lambda x: x[index])
+        for i, (analysis, name) in enumerate(zip(self.analyses, names)):
             start = time.perf_counter()
             try:
-                if target is None:
-                    r = self._run(analysis, about, op, rates)
-                    alpha = onp.broadcast_to(onp.asarray(op.alpha_deg, dtype=float), (len(index),))
+                if i == 0:  # With the derivatives by rates where the modes follow
+                    run = self._run(analysis, about(onp.arange(n)), op_n, rates=mass_n is not None)
+                    alpha = onp.broadcast_to(onp.asarray(op_n.alpha_deg, dtype=float), (n,))
+                    self._components = run.get("wing_aero_components")
+                    r = _arrays(run, n)
                 else:
-                    r, alpha = self._at_lift(analysis, about, op, target)
+                    r, alpha = self._at_lift(analysis, about, op_n, results[first]["CL"])
             except Exception as error:  # Said in the section, and warned of
                 errors[name] = error
                 _failed("Second opinion", error, f"{name} (in the design review's second opinion)", f"{name}'s column is missing")
-                return
+                if i == 0:
+                    break
+                continue
             finally:
-                self.seconds[name] = self.seconds.get(name, 0.0) + time.perf_counter() - start
-            into = results[name]
-            into.setdefault("alpha", onp.full(n, onp.nan))[index] = alpha
-            for key, value in r.items():
-                if isinstance(value, list) and len(value) == 3 and all(isinstance(v, (float, int, onp.ndarray, onp.generic)) for v in value):
-                    value = onp.stack([onp.broadcast_to(onp.asarray(v, dtype=float), (len(index),)) for v in value], axis=-1)
-                value = onp.asarray(value) if isinstance(value, (float, int, onp.ndarray, onp.generic)) else None
-                if value is None or value.dtype.kind not in "fi":
-                    continue
-                if value.size in (1, len(index)):
-                    into.setdefault(key, onp.full(n, onp.nan))[index] = onp.ravel(value)
-                elif value.shape in ((len(index), 3), (3,)):  # A vector, such as "F_g"
-                    into.setdefault(key, onp.full((n, 3), onp.nan))[index] = value
-
-        def about(cg: onp.ndarray) -> "Airplane":
-            moved = copy.copy(airplane)
-            moved.xyz_ref = cg
-            return moved
-
-        # The first analysis about each center of gravity (its derivatives by rates, for the modes, depend on it)
-        groups = []
-        for cg in onp.unique(cgs, axis=0):
-            index = onp.flatnonzero(onp.all(cgs == cg, axis=1))
-            groups.append((index, about(cg)))
-            run(0, index, groups[-1][1], None)
-        if first not in errors:
-            target = results[first]["CL"]  # The lift, which is the same about any point
-            # The others once for each operating point, about one point, and their moments moved to each center of
-            # gravity along x (a change of y or z would move the moments of all three axes: then about each)
-            same_yz = bool(onp.all(cgs[:, 1:] == cgs[0, 1:]))
-            flights = onp.stack([onp.broadcast_to(onp.asarray(getattr(op_n, k), dtype=float), (n,)) for k in _OP_INPUTS]
-                                + [onp.broadcast_to(onp.asarray(op_n.atmosphere.altitude, dtype=float), (n,))], axis=1)  # fmt: skip
-            keys = flights if same_yz else onp.concatenate([flights, cgs], axis=1)
-            _, first_of, row = onp.unique(keys, axis=0, return_index=True, return_inverse=True)
-            row = onp.ravel(row)
-            at = about(cgs[0])
-            for i in range(1, len(names)):
-                for k, j in enumerate(first_of):
-                    run(i, onp.flatnonzero(row == k), about(cgs[j]) if not same_yz else at, target[row == k])
-                if names[i] in errors or not same_yz:
-                    continue
-                r = results[names[i]]
-                x0, x = cgs[0, 0], cgs[:, 0]
-                q_S = op_n.dynamic_pressure() * _f(airplane.s_ref)
-                c_ref, b_ref = _f(airplane.c_ref), _f(airplane.b_ref)
-                # M about x = M about x0 - (x0 - x) F_z (geometry axes: x aft, z up); the neutral points stay
-                if "Cm" in r and "F_g" in r:
-                    r["Cm"] = r["Cm"] - (x0 - x) * r["F_g"][:, 2] / (q_S * c_ref)
-                if "x_np" in r and "CLa" in r:
-                    r["Cma"] = (x - r["x_np"]) * r["CLa"] / c_ref
-                if "x_np_lateral" in r and "CYb" in r:
-                    r["Cnb"] = (x - r["x_np_lateral"]) * r["CYb"] / b_ref
+                self.seconds[name] = time.perf_counter() - start
+            results[name] = {"alpha": onp.array(alpha, dtype=float), **r}
         section = Section("Second opinion")
         for name, error in errors.items():
             section.lines.append(f"  {name} failed, so its column is missing: {type(error).__name__}: {str(error)[:100]}")
@@ -774,33 +809,43 @@ class _Reviewer:
         if first in errors:
             section.title = f"Second opinion: not shown, since the first analysis, {first}, failed"
             return section
-        names = [name for name in names if name not in errors]
-        self._first = results[first]
+        names = [name for name in names if name in results]
+        self._first, self._first_names = results[first], names
         c_ref = _f(airplane.c_ref)
         nan = onp.full(n, onp.nan)
+        judged = mass_n is not None
+        margin = "static margin" if judged else "neutral point"
         values = {name: {
             "alpha [deg]": results[name]["alpha"],
             "CL": results[name].get("CL", nan),
             # The lattice's drag is induced only: left out
             "CD": nan if _is_of(self.analyses[self.names.index(name)], VortexLatticeMethod) else results[name].get("CD", nan),
             "Cm": results[name].get("Cm", nan),
-            "static margin": (results[name].get("x_np", nan) - cgs[:, 0]) / c_ref,
+            margin: (results[name].get("x_np", nan) - cgs[:, 0]) / c_ref if judged else results[name].get("x_np", nan),
             "Cn_beta": results[name].get("Cnb", nan),
             "Cl_beta": results[name].get("Clb", nan),
         } for name in names}  # fmt: skip
         forms = {"alpha [deg]": "{:.2f}", "CL": "{:.3f}", "CD": "{:.4f}", "Cm": "{:.4f}", "static margin": "{:.1%}",
                  "Cn_beta": "{:.4f}", "Cl_beta": "{:.4f}"}  # fmt: skip
+        if not judged:  # In mm, as the table shows it
+            forms = {(margin if k == "static margin" else k): v for k, v in forms.items()}
+            forms[margin] = "{:.1f}"
+            values = {name: {k: 1e3 * v if k == margin else v for k, v in row.items()} for name, row in values.items()}
+        labels = {"static margin": "static margin, of c_ref", "neutral point": "neutral point x [mm]"}
         # Which way is worse: more drag, less margin and Cn_beta, a less negative Cl_beta; the others a range only
         worse = {"CD": 1, "static margin": -1, "Cn_beta": -1, "Cl_beta": 1}
         what = (f"each analysis at the lift that {first} gives at alpha {_f(op_n.alpha_deg):.2f} deg" if n == 1
                 else f"each analysis at the lift that {first} gives in each state; the worst state first")  # fmt: skip
-        about_what = "the CG" if mass_n is not None else f"x = {_mm(airplane.xyz_ref[0])} mm"
-        section.title = f"Second opinion, about {about_what}: {what}"
+        if judged:
+            section.title = f"Second opinion, about the CG: {what}"
+        else:
+            xyz = ", ".join(_mm(v) for v in cgs[0])
+            section.title = f"Second opinion, about xyz_ref = ({xyz}) mm (no mass_props: no stability judged): {what}"
         table: list[tuple[str, ...]] = [("", *names, "spread" if n == 1 else "worst at")]
         notes = []
         for key, form in forms.items():
             data = onp.array([values[name][key] for name in names])  # (analyses, states)
-            section.data[key] = {name: values[name][key] for name in names}
+            section.data[key] = {name: values[name][key] / (1e3 if key == "neutral point" else 1) for name in names}
             if n == 1:
                 column = data[:, 0]
                 cells = ["-" if onp.isnan(v) else form.format(v) for v in column]
@@ -812,6 +857,8 @@ class _Reviewer:
                     last = f"{100 * (finite.max() - finite.min()):.1f} pt"  # Of c_ref: a margin's spread in its own unit
                 elif key == "alpha [deg]":
                     last = f"{finite.max() - finite.min():.2f} deg"
+                elif key == "neutral point":
+                    last = f"{finite.max() - finite.min():.1f} mm"
                 else:
                     last = f"{(finite.max() - finite.min()) / largest:.0%}" if largest > 0 else ""
             else:
@@ -831,10 +878,10 @@ class _Reviewer:
             if key == "CD":  # The lattice's drag is induced only
                 cells = ["induced only" if _is_of(self.analyses[self.names.index(name)], VortexLatticeMethod) else c
                          for name, c in zip(names, cells)]  # fmt: skip
-            table.append((f"  {key}", *cells, last))
-            if key in ("static margin", "Cn_beta", "Cl_beta") and len(names) > 1:
-                finding, note = self._disagree(key, form, names, data, groups, results)
-                section.findings += [finding] if finding is not None else []
+            table.append((f"  {labels.get(key, key)}", *cells, last))
+            if judged and key in ("static margin", "Cn_beta", "Cl_beta"):
+                found, note = self._judge(key, form, names, data, results)
+                section.findings += found
                 notes += [note] if note else []
         widths = [max(len(r[k]) for r in table) for k in range(len(table[0]))]
         section.lines += ["  ".join(v.ljust(w) if k == 0 else v.rjust(w) for k, (v, w) in enumerate(zip(r, widths))).rstrip()
@@ -842,52 +889,120 @@ class _Reviewer:
         section.lines += notes
         confidence = results[first].get("analysis_confidence")
         if confidence is not None and onp.isfinite(onp.nanmin(confidence)):
-            section.lines.append(f"  NeuralFoil's least confidence in its results ({first}): {onp.nanmin(confidence):.2f}")
+            section.lines.append(f"  NeuralFoil's least confidence in its results ({first}): {onp.nanmin(confidence):.2f}"
+                                 + self._least_confident())  # fmt: skip
+        # Trimmed as far as the analyses tell: the first's Cm no larger than their spread (and than the table shows)
+        cm = onp.array([values[name]["Cm"] for name in names])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # All-NaN states
+            spread = onp.nan_to_num(onp.nanmax(cm, axis=0) - onp.nanmin(cm, axis=0))
+        self._untrimmed = (onp.abs(cm[0]) > onp.maximum(spread, _CM_DIGIT), cm[0], spread)
         return section
 
-    def _disagree(self, key: str, form: str, names: list[str], data: onp.ndarray, groups: list, results: dict):
-        """
-        Where the analyses disagree on the sign of a stability derivative, as the table shows it: a finding where one part
-        of the airplane adds more to it, by the first analysis, than the whole is by any analysis, so that its sign comes
-        from a balance of parts, which the analyses see differently; else a note of the table only, since then no part
-        makes it, and it is within what the analyses resolve (such as the Cn_beta of a wing without a fin).
-        """
-        from aerosandbox.geometry.airplane import Airplane
+    def _least_confident(self) -> str:
+        """Where NeuralFoil's confidence is least, by the first analysis's strips: the wing's section beside it."""
+        components, states = self._components, self.states
+        if not isinstance(components, list) or not hasattr(self, "_geometry") or states is None:
+            return ""
+        least = None  # (confidence, wing, section, state)
+        for k, (component, g) in enumerate(zip(components, self._geometry)):
+            strips = getattr(component, "_sectional_analysis_confidences", None)
+            if not strips:
+                continue
+            confidence = onp.reshape(onp.asarray(component.strip_analysis_confidences, dtype=float), (-1, len(strips)))
+            positions = onp.reshape(onp.asarray(component.strip_positions, dtype=float), (-1, len(strips), 3))
+            state, strip = onp.unravel_index(int(onp.nanargmin(confidence)), confidence.shape)
+            if least is not None and not confidence[state, strip] < least[0]:
+                continue
+            point = positions[state, strip] + self._cgs[min(state, states.n - 1)]
+            mirrored = onp.abs(g["quarter"][:, 1]) if self._wings[k].symmetric else g["quarter"][:, 1]
+            sections = onp.column_stack([g["quarter"][:, 0], mirrored, g["quarter"][:, 2]])
+            point[1] = abs(point[1]) if self._wings[k].symmetric else point[1]
+            i = int(onp.argmin(onp.linalg.norm(sections - point, axis=1)))
+            least = (confidence[state, strip], k, i, int(state))
+        if least is None:
+            return ""
+        _, k, i, state = least
+        s = self._geometry[k]["s"][i]
+        where = f"{self._wing_names[k]}, {_y(s)} mm from the root (section {i})"
+        return f", beside {where}" + (f", at {states.short[state]}" if states.n > 1 else "")
 
+    def _judge(self, key: str, form: str, names: list[str], data: onp.ndarray, results: dict) -> tuple[list[Finding], str]:
+        """
+        The stability in one axis, about the center of gravity, as the table shows it: "unstable" where all analyses give
+        it the unstable sign, with those states, the worst first; "analyses disagree" where they differ in its sign: on
+        the static margin always, and on Cn_beta or Cl_beta where one part of the airplane adds more to it, by the first
+        analysis, than the whole is by any analysis, so that its sign comes from a balance of parts, which the analyses
+        see differently. Else a note of the table: they differ in the sign of a small number, such as the Cn_beta of a
+        wing without a fin.
+        """
         states = self.states
         assert states is not None and states.op_point is not None
-        coefficient, axis = {"static margin": ("Cma", "pitch"), "Cn_beta": ("Cnb", "yaw"), "Cl_beta": ("Clb", "roll")}[key]
+        n = states.n
+        coefficient, axis, sign = {"static margin": ("Cma", "pitch", -1), "Cn_beta": ("Cnb", "yaw", -1),
+                                   "Cl_beta": ("Clb", "roll by sideslip", 1)}[key]  # fmt: skip
+        part = self.airplane.name or "Airplane"
         shown = onp.array([[float(form.format(v).rstrip("%")) if onp.isfinite(v) else onp.nan for v in row] for row in data])
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # All-NaN states
-            differ = (onp.nanmin(shown, axis=0) < 0) & (onp.nanmax(shown, axis=0) > 0)
+            lo, hi = onp.nanmin(shown, axis=0), onp.nanmax(shown, axis=0)
+        found: list[Finding] = []
+
+        def said(state: int) -> str:
+            numbers = [form.format(v) for v in data[:, state] if onp.isfinite(v)]
+            return numbers[0] if len(numbers) == 1 else f"{', '.join(numbers[:-1])} and {numbers[-1]}"
+
+        unstable = hi < 0 if sign < 0 else lo > 0
+        if unstable.any():
+            order = onp.flatnonzero(unstable)[onp.argsort(-sign * data[0, unstable], kind="stable")]
+            w = int(order[0])
+            count = len(order)
+            by = {1: names[0], 2: "both analyses", 3: "all three analyses"}.get(len(names), f"all {len(names)} analyses")
+            if n == 1:
+                where = ""
+            elif count == n:
+                where = f" in all {n} states, the worst at {states.names[w]}"
+            else:
+                listed = "; ".join(states.short[i] for i in order[:3]) + (f"; and {count - 3} more" if count > 3 else "")
+                where = f" in {count} of {n} states, the worst first: {listed}. At the first"
+            what = f"unstable in {axis} by {by}{where}: {key} {said(w)} about the CG at x = {_mm(self._cgs[w, 0])} mm"
+            found.append(Finding(part, "unstable", what, float(data[0, w]), "", states.names[w] if n > 1 else "",
+                                 abs(float(data[0, w]))))  # fmt: skip
+        differ = (lo < 0) & (hi > 0)
         if not differ.any():
-            return None, ""
+            return found, ""
         spreads = onp.nanmax(data, axis=0) - onp.nanmin(data, axis=0)
         state = int(onp.flatnonzero(differ)[onp.argmax(spreads[differ])])
-        [about] = [a for index, a in groups if state in index]
+        where = "" if n == 1 else f" at {states.names[state]}"
+        count = "" if differ.sum() in (1, n) else f" (in {differ.sum()} of {n} states)"
+        listed = ", ".join(f"{name} {form.format(v)}" for name, v in zip(names, data[:, state]) if onp.isfinite(v))
+        what = f"{key}{where}: the analyses differ in its sign, so on whether it is stable in {axis} ({listed}){count}"
+        if key != "static margin":
+            biggest = self._largest_part(coefficient, state, results[names[0]])
+            if biggest is None or not abs(biggest[0]) > onp.nanmax(onp.abs(data[:, state])):
+                return found, f"  {key}: the analyses differ in its sign{where}{count}"
+            what += f"; the {biggest[1]} alone adds {biggest[0]:+.4f}"
+        found.append(Finding(part, "analyses disagree", what, float(spreads[state]), "", where.removeprefix(" at "),
+                             float(spreads[state])))  # fmt: skip
+        return found, ""
+
+    def _largest_part(self, coefficient: str, state: int, own: dict) -> tuple[float, str] | None:
+        """What the part that adds most to a coefficient adds, by the first analysis without it, and the part's name."""
+        from aerosandbox.geometry.airplane import Airplane
+
+        states, airplane = self.states, self.airplane
+        assert states is not None and states.op_point is not None
         one = states.op_point._map_inputs(lambda x: x[state : state + 1])
-        own = results[names[0]]
-        # What each part adds: the first analysis without it, at the same reference values
-        wings, fuselages = list(about.wings), list(about.fuselages)
+        wings, fuselages = list(airplane.wings), list(airplane.fuselages)
         adds = []
-        for k, part in enumerate([*wings, *fuselages]):
-            without = Airplane(name=about.name, xyz_ref=about.xyz_ref, s_ref=about.s_ref, c_ref=about.c_ref,
-                               b_ref=about.b_ref, wings=[w for w in wings if w is not part],
-                               fuselages=[f for f in fuselages if f is not part])  # fmt: skip
-            added = own[coefficient][state] - _f(self._run(self.analyses[0], without, one, rates=False)[coefficient])
-            adds.append((-added / own["CLa"][state] if key == "static margin" else added, _name(part, k if k < len(wings) else k - len(wings))))  # In its own units
-        biggest, part_name = max(adds, key=lambda a: abs(a[0]))
-        where = "" if states.n == 1 else f" at {states.names[state]}"
-        count = "" if differ.sum() in (1, states.n) else f" (in {differ.sum()} of {states.n} states)"
-        if not abs(biggest) > onp.nanmax(onp.abs(data[:, state])):
-            return None, (f"  {key}: the analyses differ in its sign{where}{count}, and no part adds more to it than the "
-                          f"whole is: too small for them to resolve")  # fmt: skip
-        said = ", ".join(f"{name} {form.format(v)}" for name, v in zip(names, data[:, state]) if onp.isfinite(v))
-        what = (f"{key}{where}: the analyses disagree on its sign, so on whether it is stable in {axis} ({said}){count}; "
-                f"the {part_name} alone adds {form.format(biggest) if key == 'static margin' else f'{biggest:+.4f}'}")  # fmt: skip
-        return Finding(self.airplane.name or "Airplane", "analyses disagree", what, float(spreads[state]), "",
-                       where.removeprefix(" at "), float(spreads[state])), ""  # fmt: skip
+        for part, name in zip([*wings, *fuselages], [*_names(wings, "wings"), *_names(fuselages, "fuselages")]):
+            kept = [w for w in wings if w is not part]
+            if not kept:  # The analyses need a wing
+                continue
+            without = Airplane(name=airplane.name, xyz_ref=self._cgs[state], s_ref=airplane.s_ref, c_ref=airplane.c_ref,
+                               b_ref=airplane.b_ref, wings=kept, fuselages=[f for f in fuselages if f is not part])  # fmt: skip
+            adds.append((own[coefficient][state] - _f(self._run(self.analyses[0], without, one, rates=False)[coefficient]), name))
+        return max(adds, key=lambda a: abs(a[0]), default=None)
 
     def _modes(self) -> Section | None:
         if self.op_point is None or self.mass_props is None or self._first is None:
@@ -898,27 +1013,48 @@ class _Reviewer:
         assert states is not None and states.op_point is not None and states.mass_props is not None
         n = states.n
         modes = get_modes(self.airplane, states.op_point, states.mass_props, self._first)
-        section = Section(f"Modes by {self.names[0]}, at the points as given (not trimmed: see Cm above)"
-                          + ("" if n == 1 else "; the worst state first"))  # fmt: skip
+        section = Section(f"Modes by {self.names[0]}, as in straight, level flight (in a climb or a turn the spiral can "
+                          f"differ, even in sign)")  # fmt: skip
+        if self._untrimmed is not None and self._untrimmed[0].any():
+            untrimmed, cm, spread = self._untrimmed
+            w = int(onp.nanargmax(onp.where(untrimmed, onp.abs(cm), onp.nan)))
+            where = "" if n == 1 else f" in {untrimmed.sum()} of {n} states, the most at {states.short[w]}"
+            differ = f", beyond the analyses' spread of {spread[w]:.4f}" if len(self._first_names) > 1 else ""
+            section.lines.append(f"  Not trimmed{where}: Cm {cm[w]:.4f} about the CG by {self.names[0]}{differ}. Trim first (asb.Trim) "
+                                 "and review trim.op_point: see the guide \"Review a design\".")  # fmt: skip
 
         def arr(x) -> onp.ndarray:
             return onp.broadcast_to(onp.ravel(onp.asarray(x, dtype=float)), (n,))
+
+        def constants(wn: float, zeta: float) -> str:  # Of a pair that doesn't oscillate: its two real roots
+            root = onp.sqrt(zeta**2 - 1)
+            return f"{1 / (wn * (zeta + root)):.3g} and {1 / (wn * (zeta - root)):.3g} s"
 
         parts = []
         for name in ("short_period", "phugoid", "dutch_roll"):
             wn, zeta = arr(modes[name]["natural_frequency"]), arr(modes[name]["damping_ratio"])
             label = name.replace("_", " ")
-            gone = ~onp.isfinite(wn)
+            gone = ~onp.isfinite(wn) | (zeta <= -1)  # A real root > 0
+            slow = onp.isfinite(wn) & (zeta >= 1)  # Two real roots < 0: no oscillation
             if n == 1:
-                parts.append(f"{label} diverges (a real root > 0)" if gone[0] else f"{label} {wn[0] / (2 * onp.pi):.3g} Hz, damping {zeta[0]:.2f}")
-            elif gone.all():
+                parts.append(f"{label} diverges (a real root > 0)" if gone[0] else
+                             f"{label} doesn't oscillate (damping {zeta[0]:.2f}): time constants {constants(wn[0], zeta[0])}"
+                             if slow[0] else f"{label} {wn[0] / (2 * onp.pi):.3g} Hz, damping {zeta[0]:.2f}")  # fmt: skip
+                continue
+            if gone.all():
                 parts.append(f"{label} diverges in all states")
-            else:
-                w = int(onp.nanargmin(zeta))
-                hz = wn[~gone] / (2 * onp.pi)
-                text = (f"{label}: least damping {zeta[w]:.2f} (at {states.short[w]}), up to {onp.nanmax(zeta):.2f}; "
-                        f"{hz.min():.3g} to {hz.max():.3g} Hz")  # fmt: skip
-                parts.append(text + (f"; diverges in {gone.sum()} states" if gone.any() else ""))
+                continue
+            w = int(onp.nanargmin(onp.where(gone, onp.nan, zeta)))
+            text = f"{label}: least damping {zeta[w]:.2f} (at {states.short[w]}), up to {onp.nanmax(zeta[~gone]):.2f}"
+            swings = ~gone & ~slow
+            if swings.any():
+                hz = wn[swings] / (2 * onp.pi)
+                text += f"; {hz.min():.3g} to {hz.max():.3g} Hz"
+            if slow.any():
+                root = onp.sqrt(zeta[slow] ** 2 - 1)
+                taus = f"time constants {onp.min(1 / (wn[slow] * (zeta[slow] + root))):.3g} to {onp.max(1 / (wn[slow] * (zeta[slow] - root))):.3g} s"
+                text += f"; doesn't oscillate in {slow.sum()} states: {taus}" if swings.any() else f"; doesn't oscillate: {taus}"
+            parts.append(text + (f"; diverges in {gone.sum()} states" if gone.any() else ""))
         section.lines += ["  " + "; ".join(parts)] if n == 1 else [f"  {p}" for p in parts]
         tau = -1 / arr(modes["roll_subsidence"]["eigenvalue_real"])
         spiral = arr(modes["spiral"]["eigenvalue_real"])
@@ -929,6 +1065,22 @@ class _Reviewer:
         section.lines.append(f"  {roll}; {spiral_text}")
         section.data["modes"] = modes
         return section
+
+
+def _arrays(results: dict, n: int) -> dict[str, onp.ndarray]:
+    """An analysis's results that are numbers, each of the n states: (n,), or (n, 3) for a vector, such as "F_g"."""
+    out = {}
+    for key, value in results.items():
+        if isinstance(value, list) and len(value) == 3 and all(isinstance(v, (float, int, onp.ndarray, onp.generic)) for v in value):
+            value = onp.stack([onp.broadcast_to(onp.asarray(v, dtype=float), (n,)) for v in value], axis=-1)
+        if not isinstance(value, (float, int, onp.ndarray, onp.generic)) or onp.asarray(value).dtype.kind not in "fi":
+            continue
+        value = onp.asarray(value, dtype=float)
+        if value.size in (1, n):
+            out[key] = onp.broadcast_to(onp.ravel(value), (n,)).copy()
+        elif value.shape in ((n, 3), (3,)):
+            out[key] = onp.broadcast_to(value, (n, 3)).copy()
+    return out
 
 
 def _failed(title: str, error: Exception, what: str | None = None, meaning: str | None = None) -> Section:
@@ -944,8 +1096,10 @@ def _failed(title: str, error: Exception, what: str | None = None, meaning: str 
     return Section(title, [f"{title}: not shown. {text[:160]}"], data={"error": error})
 
 
-def _name(part, k: int) -> str:
-    """A part's name, or where it is in its airplane's list of its kind, as the analyses' warnings name it."""
-    from aerosandbox.geometry.wing import Wing
-
-    return part.name or f"{'wings' if isinstance(part, Wing) else 'fuselages'}[{k}]"
+def _names(parts: list, kind: str) -> list[str]:
+    """
+    The parts' names, or where each is in its airplane's list of its kind, as the analyses' warnings name them, such as
+    "wings[2]"; a name that two share, with that place, such as "Wing (wings[1])".
+    """
+    names = [part.name or f"{kind}[{k}]" for k, part in enumerate(parts)]
+    return [f"{name} ({kind}[{k}])" if names.count(name) > 1 else name for k, name in enumerate(names)]

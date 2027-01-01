@@ -1,11 +1,11 @@
 ---
 title: "Review a design"
-description: "What a critical colleague would say about a finished airplane, in 40 lines: its sizes in mm, what is worth a look, the same numbers by three analyses at the same lift, and its modes, over its speeds and loadings, with asb.review()."
+description: "What a critical colleague would say about a finished airplane, in at most 45 lines: what is worth a look, the same numbers by three analyses at the same lift, its modes, and its sizes in mm, over its speeds and loadings, with asb.review()."
 execute:
   warning: false
 ---
 
-An optimizer goes where the model is wrong, and a design that looks fine in a plot can hide a chord that dips between two sections, a tail whose root has shrunk to nothing, or a stability derivative whose sign depends on which analysis you ask. `asb.review()` looks at a finished design as a colleague would, and prints what it sees. It is experimental: its names, arguments and results may change in any 5.x release.
+An optimizer goes where the model is wrong, and a design that looks fine in a plot can hide a tail whose root has shrunk to nothing, a center of gravity behind the neutral point, or a stability derivative whose sign depends on which analysis you ask. `asb.review()` looks at a finished design as a colleague would, and prints what it sees. It is experimental: its names, arguments and results may change in any 5.x release.
 
 ## A glider over its speeds and loadings {#sec-review-glider}
 
@@ -37,8 +37,8 @@ glider = asb.Airplane(
     ],
 )
 op_point = asb.OperatingPoint(velocity=np.array([9.0, 12.0, 16.0]), alpha_deg=np.array([6.0, 3.0, 1.0]))
-mass_props = asb.MassProperties(  # As flown, and with 300 g of ballast behind the CG
-    mass=np.array([[1.0], [1.3]]), x_cg=np.array([[0.06], [0.08]]), Ixx=0.15, Iyy=0.05, Izz=0.2
+mass_props = asb.MassProperties(  # As flown, and with 300 g of ballast far aft
+    mass=np.array([[1.0], [1.3]]), x_cg=np.array([[0.06], [0.12]]), Ixx=0.15, Iyy=0.05, Izz=0.2
 )
 review = asb.review(glider, op_point, mass_props)
 print(review)
@@ -51,10 +51,10 @@ _first = review.findings[0]
 
 Read it from the top:
 
-- **Sizes** in mm at each cross-section that is not on a straight line between its neighbors: the chord, where the airfoil is thickest and how thick, the thinnest place between 5% and 95% of the chord, the nose radius, the trailing edge and the twist. The thinnest place is where a spar, a foam core or a printed wall runs out of room.
-- **Worth a look**: each line names the part, the place, the amount, and what it is against. Here: "`{python} _first.what`". Nothing in it is a chosen threshold: a line is an event of sign (sides that cross, a chord that grows outboard, analyses that disagree on whether the airplane is stable), one of the design's numbers against another (a chord below the straight line between its neighbors, a chord no larger than the wing beside it is thick), or a rank among the 2,174 airfoils of the database (a nose sharper, or a wave deeper, than in all but 0.1% of them). So an ordinary airplane gets nothing.
-- **Second opinion**: `AeroBuildup` at the states as given, and `VortexLatticeMethod` and `LiftingLine` each at the angle of attack that gives the same lift, so that the spread between them is not that of their lift slopes. Over several states, each cell runs from the worst state to the best, and the last column names the worst state by the numbers in which the states differ. `Cm` is about the center of gravity: where it is not zero, the state is not trimmed.
-- **Modes** by the first analysis, at the states as given.
+- **Worth a look**: each line names the part, the place, the amount, and what it is against. Here: "`{python} _first.what`". Nothing in it is a chosen threshold: a line is an event of sign (sides that cross, a chord that grows outboard), one of the design's numbers against another (a chord smaller than the wing beside it is thick), or a rank among the 2,174 airfoils of the database (a nose sharper, or a wave deeper, than in all but 0.1% of them). With mass properties, it judges the stability in pitch, yaw, and roll by sideslip about each center of gravity: unstable by all analyses, or stable by some and unstable by others. So an ordinary airplane gets nothing.
+- **Second opinion**: `AeroBuildup` at the states as given, and `VortexLatticeMethod` and `LiftingLine` each at the angle of attack that gives the same lift, so that the spread between them is not that of their lift slopes. Over several states, each cell runs from the worst state to the best, and the last column names the worst state by the numbers in which the states differ. The static margin is a part of `c_ref`, which the first line gives. `Cm` is about the center of gravity: where it is not zero, the state is not trimmed.
+- **Modes** by the first analysis, as in straight, level flight: in a climb or a turn, the spiral can differ, even in sign. Where the state is not trimmed (`Cm` of the first analysis beyond the spread between the analyses), a line says so first, since such a state doesn't last. A mode that doesn't oscillate gets its time constants.
+- **Sizes** in mm at each cross-section that is not on a straight line between its neighbors: the chord, where the airfoil is thickest and how thick, the thinnest place between 5% and 95% of the chord, the nose radius, the trailing edge and the twist. The thinnest place is where a spar, a foam core or a printed wall runs out of room. A chord that falls ever faster along the span and then slower again (an S) is marked "pinched", with how far it lies below a straight line: an optimizer can pinch a chord to game a model, but blended wing bodies and strakes have it by design, so it is a mark and not a line of "Worth a look". A chord that falls fast and then slower all along, as a straight inboard trailing edge makes it, is not marked.
 
 The same is data. `review.findings` lists each `Finding` with its `part`, `check`, `what`, `amount` and `unit`, the surely wrong first, and each of `review.sections` has its numbers by name in `data`:
 
@@ -92,9 +92,9 @@ print(sol.sensitivity_report())  # What holds the optimum: its tip chord is at i
 ## Good to know
 
 - **Other analyses:** `analyses=` takes classes, as `asb.Trim` does, or `functools.partial` of them to set their options: `analyses=(asb.AeroBuildup, functools.partial(asb.AeroBuildup, model_size="medium"))` compares two sizes of the model, and the table names them by the option in which they differ. The first is the reference, whose lift the others match, and whose modes are shown.
-- **Cost:** the geometry takes a few hundredths of a second. The second opinion runs each other analysis two or three times per state, to match the lift. The lattice is the most of it: on a glider of 15 cross-sections, about 15 s for each speed, since states of different speeds have different Mach numbers and so matrices of their own. States that differ only in their center of gravity cost nothing more: the other analyses run once and their moments are moved. Drop the lattice with `analyses=(asb.AeroBuildup, asb.LiftingLine)`.
-- **"Analyses disagree"** is a line of "Worth a look" only where one part of the airplane adds more to the quantity than the whole is, so that its sign comes from a balance of parts that the analyses see differently. Where no part does, as for the yawing of a wing without a fin, the table says so instead.
-- **Not trimmed:** the review analyzes the states as given. For a trimmed state, trim first, and review `trim.op_point` with `airplane.with_control_deflections(deflections_deg=trim.deflections_deg)`, one state at a time where the deflections differ (only `AeroBuildup` takes arrays in the airplane). A `Trim` of this kind takes about 0.2 s.
+- **Cost:** the geometry takes a few hundredths of a second. The second opinion runs each analysis once for all states, about each center of gravity, and each other one again for the states whose lift it doesn't match yet, at most twice. The lattice, with the lifting line's strips (4 per section, and 10 chordwise), is the most of it: on a glider of 15 cross-sections, the review takes about 3 s for one state, of which the lattice 1.5 s, and 11 s for six speeds, since states of different speeds have different Mach numbers and so matrices of their own. A second loading adds about 2 s. Drop the lattice with `analyses=(asb.AeroBuildup, asb.LiftingLine)`.
+- **Stability** is judged only with mass properties, about each center of gravity. A line of "Worth a look" says where all analyses find the airplane unstable, in pitch, in yaw or in roll by sideslip, and in which states, the worst first; and where they differ in the sign of its static margin. Where they differ in the sign of `Cn_beta` or `Cl_beta`, that is a line only where one part of the airplane adds more to it than the whole is, so that its sign comes from a balance of parts that the analyses see differently; where no part does, as for the yawing of a wing without a fin, the table says so instead. Without mass properties, the moments are about `airplane.xyz_ref`, which is no center of gravity: the table gives the neutral point in place of the static margin, and nothing of stability is judged.
+- **Not trimmed:** the review analyzes the states as given, and the modes say where a state is not trimmed. For a trimmed state, trim first, and review `trim.op_point` with `airplane.with_control_deflections(deflections_deg=trim.deflections_deg)`, one state at a time where the deflections differ (only `AeroBuildup` takes arrays in the airplane). A `Trim` of this kind takes about 0.2 s.
 - **What it leaves to others:** whether the parts can be made, `aerosandbox.manufacturing.check()`; where the wing stalls first, and trims over the flight envelope, are not part of it yet.
 - **A part that fails** says in the printout what you miss, keeps the error in its section's `data["error"]`, and warns: with `warnings.simplefilter("error")`, it raises.
 

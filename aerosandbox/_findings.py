@@ -12,8 +12,8 @@ from typing import Literal
 _MfgCheck = Literal["valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut",
                     "structure's wing", "film bridges"]  # fmt: skip
 # What `asb.review()` finds (see there)
-_ReviewCheck = Literal["sides cross", "almost no chord", "chord grows outboard", "chord dips", "hinge bends",
-                       "sharp nose", "wavy side", "outside the skin", "analyses disagree"]  # fmt: skip
+_ReviewCheck = Literal["sides cross", "almost no chord", "chord grows outboard", "hinge bends",
+                       "sharp nose", "wavy side", "outside the skin", "unstable", "analyses disagree"]  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -28,7 +28,7 @@ class Finding:
     part : str
         The part: a volume's name (" (mirror)" for a mirror twin), a wing's, or a structure's; or the airplane's.
     check : str
-        The check that found it, one of `mfg.CHECKS`, or what `asb.review()` found, such as "chord dips".
+        The check that found it, one of `mfg.CHECKS`, or what `asb.review()` found, such as "chord grows outboard".
     what : str
         What failed, or what is worth a look, with its numbers in mm and degrees.
     amount : float
@@ -36,7 +36,8 @@ class Finding:
     unit : str
         "mm", "mm^2" or "mm^3", or for `asb.review()` also "deg", or "" for a number without a unit.
     place : str
-        Where, if `what` doesn't say it alone, such as "y = 500 mm (section 3)" or a state of flight, "at 14 m/s".
+        Where, for `asb.review()`: a place along a wing, such as "633 mm from the root (section 4)", or a state of
+        flight, such as "14 m/s, 0.8 kg"; "" where there is none.
     size : float
         The amount relative to the part's own size, by which `asb.review()` ranks what is not surely wrong; 0 if none.
     """
