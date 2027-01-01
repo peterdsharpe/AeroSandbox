@@ -83,6 +83,66 @@ def _norm(a: list[np.ndarray]) -> np.ndarray:
     return np.sqrt(_dot(a, a) + 1e-30)  # Its gradient is finite, even in still air
 
 
+_EVERY = slice(None)  # All rows or columns
+
+
+def _take(x: Any, rows: onp.ndarray | slice, columns: onp.ndarray | slice) -> Any:
+    """
+    Take some rows and columns of a matrix with a row for each point and a column for each vortex, where it has more than
+    one of these (one broadcasts). Tuples of these are taken one by one, and anything else is taken as it is.
+    """
+    if isinstance(x, tuple):
+        return tuple(_take(y, rows, columns) for y in x)
+    if len(np.shape(x)) != 2:
+        return x
+    if rows is not _EVERY and np.shape(x)[0] > 1:
+        x = x[rows, :]
+    return x if columns is _EVERY or np.shape(x)[1] == 1 else x[:, columns]
+
+
+def _compute_with_mirror_images(
+    compute: Callable[[onp.ndarray | slice, onp.ndarray | slice], list[np.ndarray]],
+    n_points: int,
+    n_vortices: int,
+    mirror_images: tuple[onp.ndarray, onp.ndarray] | None,
+) -> list[np.ndarray]:
+    """
+    Compute the velocities [u, v, w] that N vortices of a lattice induce at one point of each (N x N matrices), from
+    `compute(rows, columns)`, the velocities at some of the points (rows) that some of the vortices (columns) induce.
+    With `mirror_images` from `_SpanwiseLoads._get_mirror_images()`, the rows of the left halves of symmetric wings are
+    those of their mirror images in the columns of symmetric wings: the same u and w, and -v. This takes about half the
+    work.
+    """
+    if mirror_images is None:
+        return compute(_EVERY, _EVERY)
+    is_left, images = mirror_images
+    rows, left_rows = onp.flatnonzero(~is_left), onp.flatnonzero(is_left)
+    is_mirrored = images != onp.arange(len(images))
+    mirrored_columns, others = onp.flatnonzero(is_mirrored), onp.flatnonzero(~is_mirrored)
+    computed = compute(rows, _EVERY)
+    rest = compute(left_rows, others) if len(others) else None
+    # Where each element comes from, in the computed rows and then the rest, flattened
+    n, m = n_points, n_vortices
+    position = onp.zeros(n, int)
+    position[rows] = onp.arange(len(rows))
+    index = onp.empty((n, m), int)
+    index[rows, :] = position[rows, None] * m + onp.arange(m)
+    index[onp.ix_(left_rows, others)] = len(rows) * m + onp.arange(len(left_rows) * len(others)).reshape(len(left_rows), -1)
+    mirrored = onp.ix_(left_rows, mirrored_columns)
+    index[mirrored] = position[images[left_rows], None] * m + images[mirrored_columns]
+    v_index = index.copy()  # From -v, after those
+    v_index[mirrored] += len(rows) * m + len(left_rows) * len(others)
+    results = []
+    for i, component in enumerate(computed):
+        parts = [np.reshape(component, -1)]
+        if rest is not None:
+            parts.append(np.reshape(rest[i], -1))
+        if i == 1:
+            parts.append(-parts[0])
+        results.append(np.reshape(np.concatenate(parts)[(v_index if i == 1 else index).ravel()], (n, m)))
+    return results
+
+
 def _get_sections(wing: Wing, sides: tuple[int, ...]) -> list[tuple[Vectorizable, ...]]:
     """
     Get where the sections of a wing (1 in `sides`) and of its mirror image (-1) lie.
@@ -678,6 +738,31 @@ class _SpanwiseLoads:
             solid_core_radius=self._get_solid_core_radii(spans),
         )
 
+    def _get_mirror_images(self) -> tuple[onp.ndarray, onp.ndarray] | None:
+        """
+        Get, for each panel, whether it is on the left half of a symmetric wing, and the index of its mirror image across
+        the plane y = 0: the same panel on the other half (or itself, on another wing). The left half of the lattice of a
+        symmetric wing is the mirror image of its right half, with the left and right edges of each panel swapped, so a
+        vortex on it induces the mirror image of the velocity of its image at the mirrored point: the same u and w, and
+        -v (see `_compute_with_mirror_images()`). None if no wing is symmetric, or if the trailing vortices are not
+        mirror images of each other, as with sideslip and `align_trailing_vortices_with_wind`.
+        """
+        if self.align_trailing_vortices_with_wind:
+            beta = self.op_point.beta_deg
+            if not (np.is_number(beta) and onp.all(onp.asarray(beta) == 0)):
+                return None
+        n = self._panels_per_strip
+        images = onp.arange(max(stop for _, stop in self._strips.values()) * n)
+        is_left = onp.zeros(len(images), bool)
+        for (wing, side), (start, stop) in self._strips.items():
+            if side == "left":
+                first = self._strips[wing, "right"][0]
+                left = onp.arange(start * n, stop * n)
+                right = onp.arange(first * n, (first + stop - start) * n)
+                images[left], images[right] = right, left
+                is_left[left] = True
+        return (is_left, images) if is_left.any() else None
+
     @property
     def _wake_direction(self) -> np.ndarray:
         """The direction of the trailing vortices, as a unit vector in geometry axes."""
@@ -770,15 +855,25 @@ class _SpanwiseLoads:
             )
         )
 
-        influences = calculate_induced_velocity_horseshoe(
-            *[np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3)],
-            *left_vertices,
-            *right_vertices,
-            gamma=1.0,
-            trailing_vortex_direction=self._wake_direction,
+        cores = {
             **self._get_vortex_cores(wing_indices, spans),
-            bound_solid_core_radius=bound_core_radii,
-        )
+            "bound_solid_core_radius": bound_core_radii,
+        }
+
+        def compute(rows, columns):
+            return list(
+                calculate_induced_velocity_horseshoe(
+                    *[np.reshape(vortex_centers[rows, i], (-1, 1)) for i in range(3)],
+                    *_take(tuple(left_vertices), rows, columns),
+                    *_take(tuple(right_vertices), rows, columns),
+                    gamma=1.0,
+                    trailing_vortex_direction=self._wake_direction,
+                    **{name: _take(value, rows, columns) for name, value in cores.items()},
+                )
+            )
+
+        n = np.length(vortex_centers)
+        influences = _compute_with_mirror_images(compute, n, n, self._get_mirror_images())
         influences_along_wake = sum(
             influence * self._wake_direction[i]
             for i, influence in enumerate(influences)
