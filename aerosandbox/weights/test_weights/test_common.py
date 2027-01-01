@@ -1157,7 +1157,7 @@ def test_new_objects_share_nothing_that_can_change(name):
 def test_copies_stay_in_the_same_problem():
     """
     Copies keep the variables of an `Opti`, so a solve goes through them, and tensors of PyTorch, with their gradients.
-    `deepcopy()` is the same as `copy()`, and goes in AeroSandbox 6.
+    `deepcopy()` is the same as `copy()`, and works until version 6.
     """
     opti = asb.Opti()
     chord = opti.variable(init_guess=1.0, lower=0.1)

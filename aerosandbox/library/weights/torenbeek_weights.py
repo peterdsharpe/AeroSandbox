@@ -1,6 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox._renamed import renamed_arguments
+from aerosandbox._renamed import module_getattr, renamed_arguments
 import aerosandbox.tools.units as u
 from typing import Any, Literal, overload
 
@@ -542,56 +542,6 @@ def mass_fuselage_simple(
     )
 
 
-def mass_fuselage(
-    fuselage: asb.Fuselage,
-    design_mass_TOGW: float,
-    ultimate_load_factor: float,
-    never_exceed_airspeed: float,
-    wing_to_tail_distance: float,
-):
-    """
-    Compute the mass of the fuselage, using Torenbeek's detailed method (Appendix D).
-
-    Not yet implemented; currently raises NotImplementedError.
-
-    Parameters
-    ----------
-    fuselage : asb.Fuselage
-        The fuselage object. Should be an AeroSandbox Fuselage object.
-    design_mass_TOGW : float
-        The design takeoff gross weight of the entire aircraft [kg].
-    ultimate_load_factor : float
-        The ultimate load factor of the aircraft.
-    never_exceed_airspeed : float
-        The never-exceed airspeed of the aircraft, in m/s.
-    wing_to_tail_distance : float
-        The distance from the quarter-chord of the wing to the quarter-chord of the tail,
-        in meters.
-
-    Raises
-    ------
-    NotImplementedError
-        Always, as this function is not yet implemented.
-    """
-    # TODO Torenbeek Appendix D (PDF page 477)
-
-    # Stage 1: Calculate the weight of the fuselage shell, which carries the primary loads and contributes
-    # approximately 1/3 to 1/2 of the fuselage weight ("gross shell weight").
-
-    # Torenbeek Eq. D-3
-    fuselage.fineness_ratio()
-
-    fuselage.fineness_ratio(assumed_shape="sears-haack")
-
-    # k_lambda = np.softmin(0.56 * fuselage.fineness_ratio(assumed_shape="sears_haack"))
-    # W_sk = 0.05428 * k_lambda * S_g**1.07 * never_exceed_airspeed**0.743
-    # W_sk + W_str + W_fr
-
-    raise NotImplementedError(
-        "This function is incomplete - S_g, W_str, W_fr, and k_lambda calculation are not yet defined."
-    )
-
-
 def mass_propeller(
     propeller_diameter: float,
     propeller_power: float,
@@ -626,3 +576,13 @@ def mass_propeller(
         )
         ** 0.78174
     ) * u.lbm
+
+
+# Torenbeek's detailed method for the fuselage (Appendix D) is not implemented: 4.x had a `mass_fuselage()` that raised
+__getattr__ = module_getattr(
+    globals(),
+    gone={
+        "mass_fuselage": "It always raised `NotImplementedError`: Torenbeek's detailed method (Appendix D) is not "
+        "implemented. Use `mass_fuselage_simple()`, his Eq. 8-16, or `raymer_cargo_transport_weights.mass_fuselage()`.",
+    },
+)

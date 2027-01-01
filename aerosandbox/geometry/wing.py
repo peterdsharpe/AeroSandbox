@@ -16,7 +16,9 @@ import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.mesh_utilities import _MeshMethod
 from aerosandbox.geometry._common import (
     _as_points,
+    _check_kind,
     nonzero,
+    share,
     square_root,
     stack_attribute,
 )
@@ -200,6 +202,7 @@ class Wing(AeroSandboxObject):
             xsecs: list["WingXSec"] = []
         if analysis_specific_options is None:
             analysis_specific_options = {}
+        _check_kind(xsecs, "xsecs=", WingXSec)
 
         ### Initialize
         self.name = name
@@ -218,7 +221,7 @@ class Wing(AeroSandboxObject):
             import warnings
 
             warnings.warn(
-                "The `xyz_le` argument of `Wing` is deprecated, and goes in AeroSandbox 6. Use "
+                "The `xyz_le` argument of `Wing` is deprecated, and works until version 6. Use "
                 "`Wing(...).translate(xyz)` instead.",
                 DeprecationWarning,
                 stacklevel=_user_stacklevel(),
@@ -3834,7 +3837,7 @@ def _get_airfoil_of_loft(
 
     weight_a = (1 - span_fraction) * xsec_a.chord
     weight_b = span_fraction * xsec_b.chord
-    fraction = weight_b / (weight_a + weight_b + 1e-100)
+    fraction = share(weight_b, weight_a + weight_b, span_fraction)  # (Two chords of zero: as if equal)
     return _blend_of_loft(
         airfoil_a, airfoil_b, fraction, _have_the_same_points([airfoil_a, airfoil_b])
     )
@@ -3853,11 +3856,11 @@ def _get_airfoil_of_curve(
     if all(_are_known_to_be_equal(airfoils[0], airfoil) for airfoil in airfoils[1:]):
         return airfoils[0]
     same_points = _have_the_same_points(airfoils)
-    blend, total = airfoils[0], weights[index] * xsecs[index].chord
+    blend, total, total_weight = airfoils[0], weights[index] * xsecs[index].chord, weights[index]
     for j, airfoil in zip(order[1:], airfoils[1:]):
         weight = weights[j] * xsecs[j].chord
-        total = total + weight
-        fraction = weight / (total + 1e-100)
+        total, total_weight = total + weight, total_weight + weights[j]
+        fraction = share(weight, total, weights[j] / nonzero(total_weight))  # (Chords of zero: as if equal)
         blend = _blend_of_loft(blend, airfoil, fraction, same_points)
     return blend
 
@@ -4162,6 +4165,7 @@ class WingXSec(AeroSandboxObject):
             airfoil = Airfoil("naca0012")
         if control_surfaces is None:
             control_surfaces = []
+        _check_kind(control_surfaces, "control_surfaces=", ControlSurface)
         if analysis_specific_options is None:
             analysis_specific_options = {}
 
@@ -4183,7 +4187,7 @@ class WingXSec(AeroSandboxObject):
 
             warnings.warn(
                 "The arguments `control_surface_is_symmetric`, `control_surface_hinge_point` and "
-                "`control_surface_deflection` of `WingXSec` are deprecated, and go in AeroSandbox 6. Give "
+                "`control_surface_deflection` of `WingXSec` are deprecated, and work until version 6. Give "
                 "`control_surfaces=[asb.ControlSurface(...)]` instead.",
                 DeprecationWarning,
                 stacklevel=_user_stacklevel(),
