@@ -1585,7 +1585,7 @@ def test_turbulence_response_holds_a_margin_to_the_stall_in_an_optimization():
 
 def test_turbulence_response_of_a_batch_and_of_unstable_trims():
     """
-    A batch equals single calls. Where the spiral grows: in straight flight and more slowly than the phugoid dies out,
+    A batch equals single calls. Where the spiral grows: in straight flight and more slowly than the longest gusts change,
     NaN for all but the angle of attack; faster, in a climb, NaN for all; one warning, that names it. A batch of banks, of
     which one is a turn, as single calls.
     """
@@ -1607,15 +1607,16 @@ def test_turbulence_response_of_a_batch_and_of_unstable_trims():
                         bank_angle_deg=bank, flight_path_angle_deg=climb, analysis=DihedralAero)  # fmt: skip
         with warnings.catch_warnings(record=True) as records:
             warnings.simplefilter("always")
-            gusts = trim.linearize().turbulence_response(sigma_w=0.5, height_above_ground=20.0)
+            gusts = trim.linearize().turbulence_response(sigma_w=0.5, height_above_ground=100.0)  # Of L_u = 263 m
         return gusts, [str(record.message) for record in records if "unstable" in str(record.message)]
 
-    straight, [message] = flight(0.0, 0.0)  # A spiral of +0.01/s, below the phugoid's -0.04/s
+    straight, [message] = flight(0.0, 0.0)  # A spiral of +0.01/s, below V / L_u = 0.053/s
     assert message.startswith("The airplane is unstable at this trim (spiral +0.01 1/s, doubles in ")
-    assert "has an RMS of alpha_deg only (the others are NaN)" in message and "more slowly than that settles" in message
+    assert "has an RMS of alpha_deg only (the others are NaN)" in message
+    assert "grows more slowly than the longest gusts change" in message
     assert [onp.isnan(value) for value in straight.values()] == [False] + [True] * 8
-    climbing, [message] = flight(0.0, 10.0)  # A spiral of +0.12/s, faster than the phugoid's -0.005/s dies out
-    assert all(onp.isnan(value) for value in climbing.values()) and "the airplane leaves the trim first" in message
+    climbing, [message] = flight(0.0, 10.0)  # A spiral of +0.12/s, faster
+    assert all(onp.isnan(value) for value in climbing.values()) and "leaves the trim before they have swung it" in message
     batch, [message] = flight(onp.array([0.0, 10.0]), 0.0)
     assert "at 2 of its 2 points" in message
     turning, _ = flight(10.0, 0.0)
