@@ -36,6 +36,14 @@ def test_exact_for_polynomials_on_uneven_grids(derivative_degree):
         assert float(np.dot(coefficients, polynomial(x))) == pytest.approx(expected)
 
 
+def test_x0_as_a_list():
+    """`x0` as a list is an array, as in 4.x: `0 * [0.5]` gave an empty array without an error."""
+    for x0 in ([0.5], [0.5, 1.0]):
+        coefficients = np.finite_difference_coefficients([-1.0, 0.0, 1.0], x0)
+        assert np.shape(coefficients) == (len(x0), 3)
+        assert coefficients == pytest.approx(np.finite_difference_coefficients([-1.0, 0.0, 1.0], np.array(x0)))
+
+
 def test_too_few_points():
     with pytest.raises(ValueError, match="at least"):
         np.finite_difference_coefficients(x=[0, 1], x0=0, derivative_degree=2)

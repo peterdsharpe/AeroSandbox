@@ -12,6 +12,7 @@ from aerosandbox.geometry.airfoil.airfoil import (
     _as_vectors,
     _blend_name,
     _coordinates_of_name,
+    _one_shape,
     _takes_batches,
 )
 from aerosandbox.geometry.airfoil.airfoil_families import _add_leading_edge, get_kulfan_parameters
@@ -93,11 +94,12 @@ def _get_Cp_at_crest(
     side: Literal["upper", "lower"],
     kulfan_parameters: dict[str, Vectorizable],
     alpha: Vectorizable,
-    Cp: Vectorizable,
+    ue_squared: Vectorizable,
 ) -> Vectorizable:
     """
     Compute the pressure coefficient at the crest of one side of an airfoil: its point that is farthest from the chord
-    line, perpendicular to the freestream. (This is an average over the points that are almost as far.)
+    line, perpendicular to the freestream. (This is an average over the points that are almost as far, weighted as in
+    `np.softmax()`.)
 
     Parameters
     ----------
@@ -107,8 +109,9 @@ def _get_Cp_at_crest(
         The shape of the airfoil, as in `KulfanAirfoil.kulfan_parameters`. Each weight is a number, or a vector.
     alpha : Vectorizable
         Angle of attack [degrees].
-    Cp : Vectorizable
-        The pressure coefficients on this side, at each `nf.bl_x_points` (the last axis), as NeuralFoil gives them.
+    ue_squared : Vectorizable
+        The squared edge velocity over the freestream's on this side, at each `nf.bl_x_points` (the last axis), as
+        NeuralFoil gives it: the incompressible pressure coefficient is 1 minus this.
     """
     sign = 1 if side == "upper" else -1
     weights = [
@@ -116,7 +119,7 @@ def _get_Cp_at_crest(
         kulfan_parameters["leading_edge_weight"],
     ]
     n = max(np.length(weight) for weight in weights)
-    is_scalar = n == 1 and np.ndim(kulfan_parameters["TE_thickness"]) == np.ndim(alpha) == 0 and np.ndim(Cp) == 1
+    is_scalar = n == 1 and np.ndim(kulfan_parameters["TE_thickness"]) == np.ndim(alpha) == 0 and np.ndim(ue_squared) == 1
     x, modes = _crest_mode_shapes()
     # A row for each airfoil, and a column for each x, also for one airfoil: a vector of x would multiply a column of as
     # many airfoils (32) as an ambiguous pair, which arrays of an optimization refuse
@@ -132,9 +135,14 @@ def _get_Cp_at_crest(
     def by_x(value):  # A column, to go with each x
         return np.expand_dims(value, -1)
 
-    heights = sign * (y * by_x(np.cosd(alpha)) - x * by_x(np.sind(alpha)))
-    crest_height = np.softmax(heights, softness=0.0005, axis=-1)
-    Cp_crest = np.sum(np.exp((heights - by_x(crest_height)) / 0.0005) * Cp, axis=-1)
+    # The heights of the points above the chord line, perpendicular to the freestream, over the softness of the mean
+    scale = sign * 0.0005
+    scaled = y * by_x(np.cosd(alpha) / scale) - x * by_x(np.sind(alpha) / scale)
+    # The weights are exp(scaled) over their sum, in one pass: any shift cancels, so the largest one, which keeps exp()
+    # finite, adds no kink
+    weights = np.exp(scaled - np.max(scaled, axis=-1, keepdims=True))
+    Cp_crest = 1 - np.sum(weights * ue_squared, axis=-1) / np.sum(weights, axis=-1)
+    Cp_crest = _unsolved.mark(Cp_crest, [scaled, ue_squared], "np.softmax")
     return Cp_crest[0] if is_scalar else Cp_crest
 
 
@@ -245,19 +253,20 @@ def _evaluate_neuralfoil(
     aero["Bot_Xtr"] = nf_aero["transition"]["lower"]
 
     if include_boundary_layer and include_pressures:
-        # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points` (the last axis)
-        Cp_0 = {
-            side: 1 - nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
+        # Along the airfoil, at `nf.bl_x_points` (the last axis), the incompressible pressure coefficients are 1 minus these
+        ue_squared = {
+            side: nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
             for side in ("upper", "lower")
         }
-        aero["Cpmin"] = np.softmin(
-            np.concatenate([Cp_0["upper"], Cp_0["lower"]], axis=-1),
+        # The soft minimum of 1 - ue^2 (the same, in fewer passes over the stations)
+        aero["Cpmin"] = 1 - np.softmax(
+            np.concatenate([ue_squared["upper"], ue_squared["lower"]], axis=-1),
             softness=0.01,
             axis=-1,
         )
         aero["Cp_crest"] = np.softmin(
             *(
-                _get_Cp_at_crest(side, kulfan_parameters, alpha, Cp_0[side])
+                _get_Cp_at_crest(side, kulfan_parameters, alpha, ue_squared[side])
                 for side in ("upper", "lower")
             ),
             softness=0.01,
@@ -781,6 +790,7 @@ class KulfanAirfoil(Airfoil):
                     "For a batch of airfoils, run a function of one airfoil with `torch.vmap()` or `jax.vmap()`."
                 )
                 raise with_guide(error)  # As an array (8, n) of n airfoils in version 4
+        _one_shape(leading_edge_weight=leading_edge_weight, TE_thickness=TE_thickness)
         self.lower_weights = lower_weights
         self.upper_weights = upper_weights
         self.leading_edge_weight = leading_edge_weight
@@ -1012,7 +1022,7 @@ class KulfanAirfoil(Airfoil):
         n = alpha.size
         Re = onp.broadcast_to(Re * chord, (n,)).astype(float)
         mach = onp.broadcast_to(mach, (n,)).astype(float)
-        include_pressures = not onp.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
+        include_pressures = not onp.max(mach, initial=0.0) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
         columns = [
             *onp.asarray(self.upper_weights, float),
             *onp.asarray(self.lower_weights, float),
@@ -1220,6 +1230,7 @@ class KulfanAirfoil(Airfoil):
         # No suction means no transonic effects
         Cpmin_0 = nf_aero["Cpmin"] if include_boundary_layer else 0.0
         Cp_crest_0 = nf_aero["Cp_crest"] if include_boundary_layer else 0.0
+        sin_alpha = np.sind(alpha)
 
         ##### Extend aerodynamic data to 360 degrees (post-stall) using wind tunnel behavior here.
         if include_360_deg_effects:
@@ -1264,16 +1275,9 @@ class KulfanAirfoil(Airfoil):
             https://www.researchgate.net/publication/342316140_Effects_of_aspect_ratio_and_inclination_angle_on_aerodynamic_loads_of_a_flat_plate
 
             """
-            Cp_if_separated = -1 - 0.5 * np.sind(alpha) ** 2
+            Cp_if_separated = -1 - 0.5 * sin_alpha**2
             Cpmin_0 = np.blend(is_separated, Cp_if_separated, Cpmin_0)
             Cp_crest_0 = np.blend(is_separated, Cp_if_separated, Cp_crest_0)
-
-            Top_Xtr = np.blend(
-                is_separated, 0.5 - 0.5 * np.tanh(10 * np.sind(alpha)), Top_Xtr
-            )
-            Bot_Xtr = np.blend(
-                is_separated, 0.5 + 0.5 * np.tanh(10 * np.sind(alpha)), Bot_Xtr
-            )
 
         ###### Add compressibility effects
 
@@ -1444,7 +1448,7 @@ class KulfanAirfoil(Airfoil):
 
         CM = CM + np.blend(
             has_aerodynamic_center_shift,
-            -0.25 * np.cosd(alpha) * CL - 0.25 * np.sind(alpha) * CD,
+            -0.25 * np.cosd(alpha) * CL - 0.25 * sin_alpha * CD,
             0,
         )
 
@@ -1469,6 +1473,10 @@ class KulfanAirfoil(Airfoil):
         if self._only_forces:
             return _float_results(aero)
 
+        if include_360_deg_effects:  # Transition after stall, left out above when only the forces are returned
+            tanh_of_sin = np.tanh(10 * sin_alpha)
+            Top_Xtr = np.blend(is_separated, 0.5 - 0.5 * tanh_of_sin, Top_Xtr)
+            Bot_Xtr = np.blend(is_separated, 0.5 + 0.5 * tanh_of_sin, Bot_Xtr)
         aero |= {
             "Cpmin": Cpmin,
             "Top_Xtr": Top_Xtr,
@@ -1507,59 +1515,9 @@ class KulfanAirfoil(Airfoil):
         Returns
         -------
         np.ndarray
-            An Nx2 ndarray of [x, y] coordinates.
+            An Nx2 ndarray of [x, y] coordinates: for an array of x/c, of shape `x_over_c.shape + (2,)`.
         """
-        x_over_c = np.array(x_over_c)
-
-        # Class function
-        C = (x_over_c) ** self.N1 * (1 - x_over_c) ** self.N2
-
-        from scipy.special import comb
-
-        def shape_function(w):
-            # Shape function (Bernstein polynomials)
-            N = np.length(w) - 1  # Order of Bernstein polynomials
-
-            K = comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
-
-            dims = (np.length(w), np.length(x_over_c))
-
-            def wide(vector):
-                return np.tile(np.reshape(vector, (1, dims[1])), (dims[0], 1))
-
-            def tall(vector):
-                return np.tile(np.reshape(vector, (dims[0], 1)), (1, dims[1]))
-
-            S_matrix = (
-                tall(K)
-                * wide(x_over_c) ** tall(np.arange(N + 1))
-                * wide(1 - x_over_c) ** tall(N - np.arange(N + 1))
-            )  # Bernstein polynomial coefficients * weight matrix
-            S_x = np.sum(tall(w) * S_matrix, axis=0)
-
-            # Calculate y output
-            y = C * S_x
-            return y
-
-        y_upper = shape_function(self.upper_weights)
-
-        # Add trailing-edge (TE) thickness
-        y_upper += x_over_c * self.TE_thickness / 2
-
-        # Add Kulfan's leading-edge-modification (LEM)
-        y_upper += (
-            self.leading_edge_weight
-            * (x_over_c)
-            * (1 - x_over_c) ** (np.length(self.upper_weights) + 0.5)
-        )
-
-        return np.stack(
-            (
-                np.reshape(x_over_c, (-1)),
-                y_upper,
-            ),
-            axis=1,
-        )
+        return self._side_coordinates(x_over_c, self.upper_weights, 1)
 
     def lower_coordinates(
         self,
@@ -1579,53 +1537,30 @@ class KulfanAirfoil(Airfoil):
         Returns
         -------
         np.ndarray
-            An Nx2 ndarray of [x, y] coordinates.
+            An Nx2 ndarray of [x, y] coordinates: for an array of x/c, of shape `x_over_c.shape + (2,)`.
         """
-        x_over_c = np.array(x_over_c)
+        return self._side_coordinates(x_over_c, self.lower_weights, -1)
 
-        # Class function
-        C = (x_over_c) ** self.N1 * (1 - x_over_c) ** self.N2
-
+    def _side_coordinates(self, x_over_c: Vectorizable, weights: Vectorizable, sign: int) -> np.ndarray:
+        """
+        The [x, y] coordinates of a side at these x/c, with [x, y] along the last axis: of shape `x_over_c.shape + (2,)`,
+        and (1, 2) for a number.
+        """
         from scipy.special import comb
 
-        def shape_function(w):
-            # Shape function (Bernstein polynomials)
-            N = np.length(w) - 1  # Order of Bernstein polynomials
-
-            K = comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
-
-            dims = (np.length(w), np.length(x_over_c))
-
-            def wide(vector):
-                return np.tile(np.reshape(vector, (1, dims[1])), (dims[0], 1))
-
-            def tall(vector):
-                return np.tile(np.reshape(vector, (dims[0], 1)), (1, dims[1]))
-
-            S_matrix = (
-                tall(K)
-                * wide(x_over_c) ** tall(np.arange(N + 1))
-                * wide(1 - x_over_c) ** tall(N - np.arange(N + 1))
-            )  # Bernstein polynomial coefficients * weight matrix
-            S_x = np.sum(tall(w) * S_matrix, axis=0)
-
-            # Calculate y output
-            y = C * S_x
-            return y
-
-        y_lower = shape_function(self.lower_weights)
-
-        # Add trailing-edge (TE) thickness
-        y_lower -= x_over_c * self.TE_thickness / 2
-
-        # Add Kulfan's leading-edge-modification (LEM)
-        y_lower += (
-            self.leading_edge_weight
-            * (x_over_c)
-            * (1 - x_over_c) ** (np.length(self.lower_weights) + 0.5)
-        )
-
-        return np.stack((np.reshape(x_over_c, (-1)), y_lower), axis=1)
+        x = np.array(x_over_c)
+        x = np.reshape(x, np.shape(x) or (1,))
+        n = np.length(weights)  # One more than the order of the Bernstein polynomials
+        i = np.reshape(np.arange(n), (n,) + (1,) * np.ndim(x))
+        S_matrix = comb(n - 1, i) * x**i * (1 - x) ** (n - 1 - i)  # Bernstein polynomial coefficients * weight matrix
+        if np.library_of(weights) == "unsolved":  # In an optimization: one product of matrices, fast to differentiate
+            S_x = np.reshape(np.reshape(weights, (1, n)) @ np.reshape(S_matrix, (n, -1)), np.shape(x))
+        else:  # As 4.x, to the last bit
+            S_x = np.sum(np.reshape(weights, np.shape(i)) * S_matrix, axis=0)
+        y = x**self.N1 * (1 - x) ** self.N2 * S_x
+        y = y + sign * x * self.TE_thickness / 2
+        y = y + self.leading_edge_weight * x * (1 - x) ** (n + 0.5)
+        return np.stack((x, y), axis=-1)
 
     def local_camber(
         self,
@@ -1650,7 +1585,7 @@ class KulfanAirfoil(Airfoil):
         if np.isscalar(x_over_c):
             return (upper[0, 1] + lower[0, 1]) / 2
         else:
-            return (upper[:, 1] + lower[:, 1]) / 2
+            return (upper[..., 1] + lower[..., 1]) / 2
 
     def local_thickness(
         self,
@@ -1678,7 +1613,7 @@ class KulfanAirfoil(Airfoil):
         if np.isscalar(x_over_c):
             return upper[0, 1] - lower[0, 1]
         else:
-            return upper[:, 1] - lower[:, 1]
+            return upper[..., 1] - lower[..., 1]
 
     def sides_apart(self) -> Vectorizable:
         """
@@ -1821,7 +1756,8 @@ class KulfanAirfoil(Airfoil):
         curvature = (powers * second) @ c
         if np.isscalar(x_over_c):
             return slope[0], curvature[0]
-        return slope, curvature
+        shape = np.shape(x_over_c)  # Computed as one column of points
+        return np.reshape(slope, shape), np.reshape(curvature, shape)
 
     def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> Scalar:
         """
@@ -2082,6 +2018,7 @@ class KulfanAirfoil(Airfoil):
         KulfanAirfoil
             A copy of the KulfanAirfoil with appropriate scaling applied.
         """
+        _one_shape(scale_x=scale_x, scale_y=scale_y)
         if scale_x != 1:
             raise ValueError(
                 "\n".join(
@@ -2132,6 +2069,7 @@ class KulfanAirfoil(Airfoil):
         """
         if np.library_of(blend_fraction) == "unsolved":
             return _VariableBlend(self, airfoil, blend_fraction)
+        _one_shape(blend_fraction=blend_fraction)
 
         if not isinstance(airfoil, KulfanAirfoil):
             try:

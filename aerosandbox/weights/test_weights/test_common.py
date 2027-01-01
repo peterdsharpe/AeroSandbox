@@ -459,7 +459,6 @@ _NOT_OBJECTS = {
     "Problem",
     "RequirementsReport",  # A result of `OptiSol.requirements()`, made again from the solution
     "Scene",  # What a drawing's view shows (manufacturing/outputs/_visibility.py), made again from the parts
-    "Section",  # A part of `asb.review()`'s result
     "SectionView",
     "Sheet",
     "Solid",  # A part's faces in a view, for `Scene`

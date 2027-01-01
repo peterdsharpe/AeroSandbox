@@ -180,7 +180,7 @@ def field_length_analysis_torenbeek(
 
     if not np.is_symbolic(flight_path_angle_climb):
         can_climb = flight_path_angle_climb > 0
-        if not np.any(can_climb):
+        if np.size(can_climb) and not np.any(can_climb):  # (Not of an empty batch)
             raise ValueError(
                 "The computed climb flight path angle is non-positive "
                 f"(flight_path_angle_climb = {flight_path_angle_climb}), meaning the aircraft cannot "

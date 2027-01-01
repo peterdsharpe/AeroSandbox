@@ -605,6 +605,7 @@ def calculate_induced_velocity_horseshoe(
             return norm - dot
         if numbers:  # The quotient only where it is taken, in place
             gap = onp.asarray(norm - dot)
+            gap = gap if gap.flags.writeable else gap.copy()  # (Not so of pandas)
             onp.divide(squares, norm + dot, out=gap, where=dot > 0)
             return gap
         is_behind = dot > 0

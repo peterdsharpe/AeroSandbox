@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field, replace
 from aerosandbox._callers import _user_stacklevel
+from aerosandbox._report import _Report
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -825,19 +826,6 @@ def _property_error(obj: Any, name: str) -> None:
     """
     if isinstance(inspect.getattr_static(type(obj), name, None), property):
         object.__getattribute__(obj, name)
-
-
-class _Report(dict):
-    """
-    A dictionary of results that is shown as readable text, both by `print()` and at an interactive prompt.
-    """
-
-    def __init__(self, text: str, **results):
-        super().__init__(**results)
-        self._text = text
-
-    def __repr__(self) -> str:
-        return self._text
 
 
 class _Explanation(_Report):
@@ -6634,7 +6622,7 @@ class Opti:
             # Both are the same at all points, so one constraint says it all.
             return own(self.subject_to(derivative / _scale == 0, _stacklevel=_stacklevel + 1))
 
-        ### Put the axis first, where `integrate_discrete_intervals()` needs it
+        ### Put the axis first, where `_integrate_intervals()` takes it
         n = np.length(with_respect_to)
         shapes = [np.shape(x) for x in (variable, derivative) if np.size(x) > 1]
         shape = shapes[0] if shapes else (n,)
@@ -6643,10 +6631,10 @@ class Opti:
 
         # TODO scale constraints by variable scale?
         # TODO make
-        from aerosandbox.numpy.integrate_discrete import integrate_discrete_intervals
+        from aerosandbox.numpy.integrate_discrete import _integrate_intervals
 
-        integrals = integrate_discrete_intervals(
-            f=derivative, x=x, multiply_by_dx=True, method=method
+        integrals = _integrate_intervals(
+            f=derivative, x=x, multiply_by_dx=True, method=method, method_endpoints="lower_order"
         )
         integrals = np.moveaxis(integrals, 0, axis)
         change = np.diff(variable, axis=axis) if np.size(variable) > 1 else 0

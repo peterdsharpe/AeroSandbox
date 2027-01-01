@@ -75,13 +75,12 @@ def fraction_between(x, a, b):
 
 
 def _as_points(points):
-    """Return points as an array of shape (..., 3), or raise an error."""
-    points = np.asarray(points)
-    if np.shape(points)[-1:] != (3,):
-        raise ValueError(
-            f"Points must have the shape (..., 3), with x, y, and z last, not {np.shape(points)}."
-        )
-    return points
+    """Return points as an array of shape (..., 3), or raise an error, by the rule for vectors (`_check_vectors()`)."""
+    from aerosandbox.common import _as_vector_array
+
+    if not isinstance(points, (list, tuple)):  # (Also of CasADi, whose matrices are columns)
+        points = np.asarray(points)
+    return np.asarray(_as_vector_array(points, "points", rows_in_version_4=False))
 
 
 def _check_kind(items: Any, argument: str, kind: type) -> None:
