@@ -24,7 +24,7 @@ EXPECTED = {
     # where the model before had 0.346. The vortex lattice's neutral point lies 0.7% of the chord further back still,
     # mostly from the wing's aerodynamic center.
     "stability_and_static_margin.py": {"x_np": 0.696, "x_np_forward": 0.658},
-    "trim_and_dynamic_modes.py": {"static_margin": 0.0901, "period": 34.6},
+    "trim_and_dynamic_modes.py": {"static_margin": 0.0987, "period": 34.6},
     "swept_wing_lift_distribution.py": {
         "CL": 0.581,
         "span_efficiency": 0.968,

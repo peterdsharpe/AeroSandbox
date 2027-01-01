@@ -159,8 +159,10 @@ Each curve is a *Pareto front*: the best sink for each number of hours, where ne
 
 Two settings of the sweep help in studies:
 
-- **`warm_start=True`** starts each solve from the solution before it, with its dual variables, so a fine sweep takes few iterations.
-- **`check_neighbors=True`** catches a worse local optimum: after the sweep, it evaluates the designs of each point's neighbors with this point's parameters, and if one is feasible here and better, solves this point again from it. More hours allowed can never make the glider worse, since the design of fewer hours is still allowed, so a curve that rises is surely a local optimum. `{python} f"Here, it solved {_resolved} points again." if _resolved else "Here, no point had a better neighbor."`
+- **`warm_start=True`** starts each solve from the solution before it, with its dual variables, so a fine sweep takes few iterations. A point that fails, such as the first one from a poor initial guess, is solved again from a neighbor that converged.
+- **`check_neighbors=True`** catches a worse local optimum: after the sweep, it evaluates the designs of each point's neighbors with this point's parameters, and if one is feasible here and better, solves this point again from it. More hours allowed can never make the glider worse, since the design of fewer hours is still allowed, so a curve that rises is surely a local optimum.
+
+`{python} f"Here, {_resolved} of the {sum(s.size for s in sweeps.values())} points {'was' if _resolved == 1 else 'were'} solved again from a neighbor." if _resolved else "Here, no point was solved again from a neighbor."`
 
 ```{python}
 #| label: fig-trade

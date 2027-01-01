@@ -624,8 +624,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - An accurate `Cnb` for airplanes with a fuselage: for the four airplanes that we compared with measurements, it was
       53% too low to 28% too high.
     - Control surfaces at Reynolds numbers of about 1e5 can be far off, since the lift curve of a deflected airfoil is
-      far from straight near zero lift there. A rudder on a fin alone with a NACA 0012 airfoil even acts the wrong way.
-      Check them with `LiftingLine`.
+      far from straight near zero lift there: 1 degree of rudder on a fin alone with a NACA 0012 airfoil gets 0.01 of
+      the side force that `LiftingLine` gives it at Re 7.5e4 and 0.17 at 1.5e5 (5 degrees: 0.8 to 0.9), and with
+      "xsmall", the opposite sign at 7.5e4. Check them with `LiftingLine`.
     - A symmetric `Wing` whose root leaves a gap is analyzed as if a fuselage carried lift across the gap. With that
       fuselage, its neutral point is about 2% of the chord from that of the same wing drawn through. With nothing in a
       gap of 10% to 40% of the chord, the neutral point comes out 12% to 20% of the chord too far forward; draw each
@@ -663,6 +664,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - A box wing drawn as three `Wing`s differs from one drawn as one `Wing` (its `Cl` -0.0026 against -0.0101). Draw
       it as one `Wing`.
     - A notched V-tail differs by 2.7% in CD, drawn with a cross-section added at the notch or without.
+    - A wing drawn with more cross-sections on the same surface differs by up to 1.1% in `Clp` (a tapered wing in six
+      sections against one; `CLa` 0.4%) with NeuralFoil's "small" and larger networks, and by 0.04% with "xsmall".
     - Two exactly vertical fins whose roots are within 0.8% of a chord of each other have one wrong value at exactly 0
       degrees of splay (CY and `Cl` 7% off, `Cn` of the other sign). An accepted exception to smoothness.
     - A biplane at exactly zero gap has a kink, as thin plates have: CL rises by 0.19% per 0.1% of a chord of gap,
@@ -678,12 +681,21 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
       10% and beyond, unchecked against a vortex lattice.
     - Low-Reynolds chords: a wing with pinched tips comes out ahead of one with filled tips, where a nonlinear lifting
       line puts it behind.
-    - Static margins below a Reynolds number of about 5e5: each strip's angle of attack comes from a linear lifting
-      line, and lies up to 0.6 degrees from a nonlinear lifting line's. Where the section moment bends across a laminar
-      separation bubble, that moves a wing's Cm slope by about 0.5 per radian per degree. On six small airplanes at Re 2e4
-      to 5e5, the margin over +-1 degree is 0.029 of the chord from `NonlinearLiftingLine`'s (median; up to 0.13, either
-      way), and on a glider at Re 2e4 to 3e4 it is 0.088 against 0.049; 4.6 was as far off. Check margins there with
-      `NonlinearLiftingLine` as the `analysis` of `Trim`.
+    - Static margins below a Reynolds number of about 5e5: each strip's angle of attack comes from a lifting line that
+      is linear to first order in the airfoils' departure from their linear range. Where the section moment bends across
+      a laminar separation bubble, each degree of angle moves a wing's Cm slope by about 0.5 per radian. On six small
+      airplanes at Re 2e4 to 5e5, the margin over +-1 degree is 0.015 of the chord from `NonlinearLiftingLine`'s
+      (median; up to 0.105, either way; 4.6: 0.031 and 0.14), and on a glider at Re 2e4 to 3e4 it is 0.064 against
+      0.049. Check margins there with `NonlinearLiftingLine` as the `analysis` of `Trim`.
+    - The highest lift of a wing is too high: by 11% to 28% of the measurements of seven wings of NACA TN 1270, and by
+      12% on a rectangular NACA 2412 wing at Re 2.6e5 against `NonlinearLiftingLine` (1.35 at 19.75 degrees against
+      1.21 at 16), where the stall also comes later. The lift that stalled strips lose lowers the downwash, and
+      each strip answers that with the slope of the linear load, where a stalled airfoil's own slope is near zero:
+      that makes the highest lift 2% to 8% higher than where the strips' loads came from the linear lifting line
+      alone, the most at low Reynolds numbers.
+    - Past the stall, on that wing: at 20 and 30 degrees, the lift is 44% and 19% higher than `NonlinearLiftingLine`'s
+      (with a tail, 47% and 22%); from 45 to 180 degrees, it is within 0.15 of its lift coefficient (with a tail, 0.25),
+      and the pitching moment of the wing with a tail within 0.4.
     - Where wings fold back close to themselves (a C-wing whose upper part lies within about 2% of a chord of its tip,
       or a box wing with a small gap), the lifting line has poles: finite, absurd lift and drag. `run()` warns where the
       induced drag of a group of wings from their own wake is below zero, as an `Opti` does at its solution; in the
@@ -754,7 +766,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         op_point: OperatingPoint,
         xyz_ref: np.ndarray | list[float] | None = None,
         *,
-        model_size: ModelSize = "xsmall",
+        model_size: ModelSize = "small",
         include_wave_drag: bool = True,
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
@@ -781,14 +793,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             which the moments are taken, and the point at which the forces are applied. Defaults
             to `airplane.xyz_ref`, which is the origin unless you set it.
         model_size : str
-            The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small",
-            "medium", "large", or "xlarge". Larger models are slower and closer to XFoil. This
-            matters most at Reynolds numbers below about 200,000, where "medium" or larger is the
-            better choice: at 50,000, the RMS difference from XFoil is 0.05 in the lift coefficient
-            of an airfoil with "xsmall", 0.02 with "small" and 0.014 with "medium". In an
-            optimization, "small" takes about 1.5 times as long as "xsmall", and "medium" 3 to 4
-            times. Static margins with larger models follow XFoil's nonlinear lift of thin tails
-            there, so they can be farther from those of AVL.
+            The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small"
+            (the default, as in `LiftingLine` and `BladeElementMomentum`), "medium", "large", or
+            "xlarge". Larger models are slower and closer to XFoil. "xsmall", the default of version
+            4, is the fastest, but below a Reynolds number of about 50,000 its lift slopes are far off
+            (12% from XFoil's at 30,000, against 2% with "small"): on a small glider at 50,000, its
+            neutral point is 4.8% of the chord from that with "xlarge", against 0.1% with "small".
+            "medium" is worth it where drag must be right to a few percent: an airfoil's drag is then
+            3.1% from XFoil's on average (2.7% at Reynolds numbers of 30,000 to 100,000), against 3.7%
+            with "small", for 1.1 to 1.7 times the time per iteration of an optimization; its
+            neutral points are no closer to those of "xlarge". Static margins with larger models
+            follow XFoil's nonlinear lift of thin tails at low Reynolds numbers, so they can be
+            farther from those of AVL.
         include_wave_drag : bool
             Whether to include wave drag in the analysis. Defaults to True.
         n_crit : Scalar
@@ -2046,6 +2062,33 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         spread_weight = 2 * lift_ratio / (1 + load_per_incidence**2)
         spread_weight_opposite = 2 * lift_ratio_opposite / (1 + load_per_incidence_opposite**2)
 
+        def downwashes(load: Array, equal: Array, spread_equal: Array, speed_in_plane: Array) -> tuple:
+            """The downwash of the loads equal and of those opposite on both sides (`analyze_airfoils`), given the load,
+            its part equal on both sides and the spread of that part, and their parts that the lifting line does not
+            spread. Linear in the loads."""
+            unspread_equal = equal - spread_equal
+            unspread_equal = spread_weight * (
+                unspread_equal + (load_per_incidence - 1) * influence(strips.wake.spread_equal, unspread_equal)
+            )
+            downwash_equal = downwash_per_load * equal + lift_per_alpha_lift * unspread_equal
+            circulation = speed_in_plane * (load - kappa * downwash_equal)
+            # The opposite loads take the lifting line's response K (`AirplaneWake.response_opposite`) to the opposite part of
+            # the strips' circulation per unit of their speed, a load, by the same rule as the equal loads, with K / F_0
+            # in place of Lambda
+            # (Zero in symmetric flow, where the strips of one side take the loads of the other: then a known zero, so that
+            # what follows from it leaves the graph)
+            opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
+            opposite = opposite * ~is_symmetric_case
+            unspread_opposite = opposite - influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0
+            unspread_opposite = spread_weight_opposite * (
+                unspread_opposite
+                + (load_per_incidence_opposite - 1)
+                * influence(strips.wake.response_opposite, unspread_opposite)
+                / AR_3D_factor_opposite_0
+            )
+            downwash_opposite = downwash_per_load_opposite * opposite + lift_per_alpha_lift_opposite * unspread_opposite
+            return downwash_equal + downwash_opposite, unspread_equal, unspread_opposite
+
         def analyze_airfoils(velocity_from_wings_g, analyze: np.ndarray, cross_wash_g: Array | None = None) -> dict:
             """
             Analyze the airfoil of each strip at its angle of attack.
@@ -2133,28 +2176,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             spread_equal = spread_equal + influence(strips.wake.spread_ruled, ruled)
             if cross_wash_g is not None:  # The cross load's own part keeps each strip's own 3D factor
                 spread_equal = spread_equal + (equal - equal_spread)
-            unspread_equal = equal - spread_equal
-            unspread_equal = spread_weight * (
-                unspread_equal + (load_per_incidence - 1) * influence(strips.wake.spread_equal, unspread_equal)
-            )
-            downwash_equal = downwash_per_load * equal + lift_per_alpha_lift * unspread_equal
             # The circulation is proportional to the velocity in the plane of the airfoil. Sweep in sideslip does not
             # change that, but only the lift for a given circulation, so the sideslip factor is left out here.
             speed_in_plane = speed * velocity_in_plane
-            circulation = speed_in_plane * (load - kappa * downwash_equal)
-            # The opposite loads take the lifting line's response K (`AirplaneWake.response_opposite`) to the opposite part of
-            # the strips' circulation per unit of their speed, a load, by the same rule as the equal loads, with K / F_0
-            # in place of Lambda
-            opposite = (circulation - on_other_side(circulation)) / (speed_in_plane + on_other_side(speed_in_plane))
-            unspread_opposite = opposite - influence(strips.wake.response_opposite, opposite) / AR_3D_factor_opposite_0
-            unspread_opposite = spread_weight_opposite * (
-                unspread_opposite
-                + (load_per_incidence_opposite - 1)
-                * influence(strips.wake.response_opposite, unspread_opposite)
-                / AR_3D_factor_opposite_0
-            )
-            downwash_opposite = downwash_per_load_opposite * opposite + lift_per_alpha_lift_opposite * unspread_opposite
-            alpha = alpha - downwash_equal - downwash_opposite
+            downwash, unspread_equal, unspread_opposite = downwashes(load, equal, spread_equal, speed_in_plane)
+            alpha = alpha - downwash
 
             cases = np.flatnonzero(analyze)
             analysis_of_case = np.full(len(analyze), len(cases))  # The zero added below
@@ -2178,6 +2204,32 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 key: np.concatenate([values, np.zeros(1)])[analysis_of_case]
                 for key, values in airfoil_aero.items()
             }
+            # The airfoils' own lift at these angles differs from the linear load there, kappa alpha + Cl(0) / (2 pi),
+            # most at low Reynolds numbers, where laminar separation bends the lift curve, and near the stall. The wake
+            # carries the load that the sections carry, so the difference sheds wake as well: its downwash, by the same
+            # linear lifting line, changes the angles by -w and the lift by -w times the linear load's own slope, kappa
+            # in attached flow and less with cos 2 alpha beyond (with kappa itself, a wing at 45 degrees had 1.6 times
+            # its lift). So the load that sheds the wake is the airfoils' own, to first order in the difference, without
+            # another analysis of the airfoils; with linear airfoils, the difference is zero. (The profile drag and the
+            # moment stay those at the analyzed angle.) A NACA 0012 tail's elevator at Re 1.2e5 gets 0.61 of a converged
+            # `LiftingLine`'s moment instead of 0.20, but at Re 0.6e5 0.76 instead of 0.95.
+            # The linear load is that at Mach 0: at the airfoils' Mach number, it is larger by Prandtl and Glauert's
+            # 1 / beta, with beta as the 3D factor's formula takes it (`aerolib.CL_over_Cl`), which already has that in
+            # its downwash, relative to its value at Mach 0.
+            mach_of_airfoils = mach_normal * self.include_wave_drag
+            beta = (
+                np.softmax(1 - mach_of_airfoils**2, mach_of_airfoils**2 - 1, hardness=3.0) / np.softmax(1.0, -1.0, hardness=3.0)
+            ) ** 0.5
+            is_analyzed = analyze | analyze[mirrored_cases]
+            difference = (np.degrees(airfoil_aero["CL"] / (2 * np.pi)) - load_at(alpha)[0] / beta) * is_analyzed
+            equal_difference = (difference + on_other_side(difference)) / 2
+            downwash, unspread_equal_difference, unspread_opposite_difference = downwashes(
+                difference, equal_difference, influence(strips.wake.spread_equal, equal_difference), speed_in_plane
+            )
+            slope = kappa * np.cosd(2 * alpha) - 2 * lift_at_zero * np.sind(2 * alpha)
+            airfoil_aero["CL"] = airfoil_aero["CL"] - 2 * np.pi * slope * np.radians(downwash * is_analyzed)
+            unspread_equal = unspread_equal + unspread_equal_difference
+            unspread_opposite = unspread_opposite + unspread_opposite_difference
             # The lift coefficient of the circulation, Gamma = 0.5 V_in_plane c CL_airfoil, as a fraction of 0.5 V c,
             # with V the whole local velocity. The lift itself, and the effect of sweep in sideslip on it, follow from
             # the Kutta-Joukowski theorem below. The moment coefficient is of the dynamic pressure of the whole velocity.
@@ -2239,7 +2291,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             mirrored = on_other_side(circulation)
             return (circulation + mirrored) / (2 * AR_3D_factor) + (
                 circulation - mirrored
-            ) / (2 * AR_3D_factor_opposite)
+            ) / (2 * AR_3D_factor_opposite) * ~is_symmetric_case  # (Zero in symmetric flow, as in `downwashes()`)
 
         cross_wash_g = None
         if len(wings) > 1 and np.any(analyze_in_first_pass):
