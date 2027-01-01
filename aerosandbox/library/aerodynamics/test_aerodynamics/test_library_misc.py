@@ -70,6 +70,8 @@ def test_names_that_are_gone_say_what_to_write():
         from aerosandbox.library.power_solar import solar_flux_on_horizontal  # noqa: F401
     with pytest.raises(ImportError, match="solar_elevation_angle_deg"):  # An angle in degrees, renamed in 5.0
         from aerosandbox.library.power_solar import solar_elevation_angle  # noqa: F401
+    with pytest.raises(ImportError, match="mass_fuselage_simple"):  # Of 4.x, which always raised
+        from aerosandbox.library.weights.torenbeek_weights import mass_fuselage  # noqa: F401
     import aerosandbox.library.power_solar as power_solar
 
     with pytest.raises(AttributeError):

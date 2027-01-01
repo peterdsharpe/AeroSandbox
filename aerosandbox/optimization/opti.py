@@ -197,7 +197,7 @@ def _renamed(old: str, new: str, old_value: Any = True, new_value: Any = None) -
     from aerosandbox.common import _user_stacklevel
 
     warnings.warn(
-        f"{old} is now {new}. The old spelling still works, but may be removed in a later version." + guide_once(),
+        f"{old} is now {new}. The old spelling works until version 6." + guide_once(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -2679,8 +2679,9 @@ class Opti:
         from aerosandbox.common import _user_stacklevel
 
         warnings.warn(
-            "`opti.debug` will go: `opti.value(x)` is `opti.debug.value(x)`, and `opti.stats()`, `opti.explain()`, "
-            "`opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` are those of `opti.debug`."
+            "`opti.debug` is deprecated, and works until version 6: `opti.value(x)` is `opti.debug.value(x)`, and "
+            "`opti.stats()`, `opti.explain()`, `opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` "
+            "are those of `opti.debug`."
             + guide_once(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
