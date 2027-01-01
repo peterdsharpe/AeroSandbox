@@ -1,4 +1,5 @@
 import inspect
+import linecache
 import re
 import sys
 from typing import Any
@@ -76,17 +77,11 @@ def get_caller_source_location(
         else:
             frame = frame.f_back
 
-    ### Extract the frame info (an `inspect.Traceback` type) from the caller frame
-    frame_info: inspect.Traceback = inspect.getframeinfo(frame)
+    ### The line of the caller frame, as `inspect.getframeinfo()` gives it, but without its search of all modules (slow)
+    filename, lineno = frame.f_code.co_filename, frame.f_lineno
+    code_context = linecache.getline(filename, lineno, frame.f_globals)
 
-    filename = Path(frame_info.filename)
-    lineno = frame_info.lineno
-    if frame_info.code_context is not None:
-        code_context = "".join(frame_info.code_context)
-    else:
-        code_context = ""
-
-    return filename, lineno, code_context
+    return Path(filename), lineno, code_context
 
 
 def get_source_code_from_location(

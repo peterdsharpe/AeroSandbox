@@ -145,8 +145,8 @@ def _dispatch(function, path: str):
     return wrapper
 
 
-# These submodules are slow to load, so NumPy itself loads them only when they are used.
-LAZY_NAMES = {"f2py", "testing"} & set(_numpy.__all__)
+# NumPy loads these submodules only when they are used, as they are slow to load (such as `numpy.ma` and `numpy.random`)
+LAZY_NAMES = {name for name in _numpy.__all__ if name not in vars(_numpy)}
 
 
 def _namespace(module: types.ModuleType, path: str = "") -> Any:
@@ -157,6 +157,13 @@ def _namespace(module: types.ModuleType, path: str = "") -> Any:
         if callable(value) and not isinstance(value, type):
             value = _dispatch(value, path + name)
         setattr(result, name, value)
+
+    def __getattr__(name: str):  # The submodules that NumPy loads when they are used
+        if name in LAZY_NAMES:
+            return getattr(module, name)
+        raise AttributeError(f"module {module.__name__!r} has no attribute {name!r}")
+
+    result.__getattr__ = __getattr__
     return result
 
 

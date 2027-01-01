@@ -46,7 +46,8 @@ globals().update({k: getattr(_dispatch.numpy, k) for k in _dispatch.numpy.__all_
 
 def __getattr__(name: str):
     if name in _dispatch.LAZY_NAMES:
-        return getattr(_onp, name)
+        value = globals()[name] = getattr(_onp, name)  # Once
+        return value
     if (
         name == "__all__"
     ):  # Only for `from aerosandbox.numpy import *`, which brings these names, too
