@@ -321,6 +321,24 @@ def _characteristic_polynomial(
     return a3, a2, a1, a0
 
 
+def _size(a):
+    """The size of the eigenvalues of s^4 + a3 * s^3 + a2 * s^2 + a1 * s + a0, from its coefficients (a3, a2, a1, a0)."""
+    a3, a2, a1, a0 = a
+    return np.abs(a3) + np.abs(a2) ** 0.5 + np.abs(a1) ** (1 / 3) + np.abs(a0) ** 0.25
+
+
+def _divided(a, scale):
+    """
+    The coefficients of the polynomial whose eigenvalues are those of `a` divided by `scale`: exactly, for a power of 2.
+
+    The modes are computed from the polynomial so divided, whose eigenvalues are of size 1, so that what they are, and
+    where they are NaN, doesn't depend on the unit of time: with the fixed floors of 1e-30 in this module, which keep
+    square roots and quotients finite where they are zero, and the powers of up to 12 in the resolvent cubic, the modes
+    were NaN or misnamed at eigenvalues below 0.01 rad/s, and in single precision above 100 rad/s, too.
+    """
+    return tuple(np.divide(c, scale ** (i + 1)) for i, c in enumerate(a))
+
+
 def _sqrt(x, scale):  # A square root with bounded derivatives, accurate to sqrt(eps) * scale, eps the precision of x
     return np.sqrt(np.fmax(x, 0) + _precision(x, scale) * scale**2 + 1e-30)
 
@@ -381,10 +399,13 @@ def _factor_characteristic_polynomial(
     a: tuple[Vectorizable, Vectorizable, Vectorizable, Vectorizable],
     choice: Vectorizable,
     direction: tuple[Vectorizable, Vectorizable, Vectorizable] | None,
+    scale: Vectorizable,
 ) -> list[tuple[Vectorizable, Vectorizable]]:
     """
     Factor the polynomial s^4 + a3 * s^3 + a2 * s^2 + a1 * s + a0 into two real quadratics, in the way that `choice` and
-    `direction` give. `_decide_factors()` gives these.
+    `direction` give. `_decide_factors()` gives these, and `scale`, by which it divides the eigenvalues first, so that
+    the factors, and which of them are NaN, don't depend on the units of time (a number, held in an optimization).
+    `direction` is of the polynomial so divided.
 
     Works elementwise on arrays, and in an optimization, unlike `np.linalg.eigvals()`. For fixed `choice` and
     `direction`, the factors are smooth functions of the coefficients (C-infinity), through the points where a pair of
@@ -423,6 +444,7 @@ def _factor_characteristic_polynomial(
     list[tuple[Vectorizable, Vectorizable]]
         The coefficients (p, q) of the factors s^2 + p * s + q.
     """
+    a = _divided(a, scale)
     a3, a2, a1, a0 = a
     has_one, R, y_if_one, y_if_three = _resolvent_roots(a)
     y = np.where(
@@ -487,7 +509,7 @@ def _factor_characteristic_polynomial(
         )
 
     ##### Where the chosen pairing has no real factors, or Newton's method has not converged: NaN
-    scale = np.abs(a3) + np.abs(a2) ** 0.5 + np.abs(a1) ** (1 / 3) + np.abs(a0) ** 0.25
+    size = _size(a)
     residuals = (
         a3 - (p1 + p2),
         a2 - (q1 + q2 + p1 * p2),
@@ -497,7 +519,7 @@ def _factor_characteristic_polynomial(
     has_converged = functools.reduce(
         np.logical_and,
         [
-            np.abs(r) <= _precision(*a) ** 0.5 * scale ** (i + 1) + 1e-300
+            np.abs(r) <= _precision(*a) ** 0.5 * size ** (i + 1)
             for i, r in enumerate(residuals)
         ],
     )
@@ -523,7 +545,7 @@ def _factor_characteristic_polynomial(
         ],
     )
     return [
-        (np.where(is_valid, p, np.nan), np.where(is_valid, q, np.nan))
+        (np.where(is_valid, np.multiply(p, scale), np.nan), np.where(is_valid, np.multiply(q, scale**2), np.nan))
         for p, q in ((p1, q1), (p2, q2))
     ]
 
@@ -558,9 +580,15 @@ def _decide_factors(a, roll_damping=None):
     Returns
     -------
     tuple
-        The `choice` and the `direction` for `_factor_characteristic_polynomial()`, and, for the lateral modes, the
-        sign of the square root in the roll subsidence, -p / 2 + sign * sqrt(p^2 / 4 - q), of the other factor.
+        The `choice`, the `direction` and the `scale` for `_factor_characteristic_polynomial()`, and, for the lateral
+        modes, the sign of the square root in the roll subsidence, -p / 2 + sign * sqrt(p^2 / 4 - q), of the other
+        factor. It decides for the polynomial whose eigenvalues are divided by `scale`, the power of 2 nearest to their
+        size (`_divided()`).
     """
+    scale = np.exp2(np.rint(np.log2(_size(a))))
+    a = _divided(a, scale)
+    if roll_damping is not None:
+        roll_damping = roll_damping / scale
     has_one, R, _, y_if_three = _resolvent_roots(a)
     # Where the cubic has three real roots, the largest one in magnitude of those that give real factors: it pairs
     # complex conjugates, or else the two largest eigenvalues (by time scale). Where it has one, the root that would
@@ -572,7 +600,7 @@ def _decide_factors(a, roll_damping=None):
         np.where(sizes[1] >= sizes[2], 1, 2),
     )
     choice = np.where(has_one, np.where(R > 0, 0, 1), largest)
-    (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, choice, None)
+    (p1, q1), (p2, q2) = _factor_characteristic_polynomial(a, choice, None, 1.0)
     # For the lateral modes: where the complex pair lies between the two real eigenvalues, the smallest root, which
     # continues it wherever the pair stays between them, also where it turns real (the largest is NaN inside the
     # circle on them). Such a Dutch roll is held by the discriminants, which order the factors where the cubic has one
@@ -669,17 +697,17 @@ def _decide_factors(a, roll_damping=None):
     inner_first = np.sign(p2**2 / 4 - q2 - (p1**2 / 4 - q1))  # 1 where the first factor is the inner one
     by_discriminant = np.logical_or(choice == 1, np.logical_and(has_one, is_lateral))
     direction = (
-        np.where(by_discriminant, 0.0, sign * (p1 - p2) / (p1**2 + p2**2 + 1e-300)),
-        np.where(by_discriminant, 0.0, sign * (q1 - q2) / (q1**2 + q2**2 + 1e-300)),
+        np.where(by_discriminant, 0.0, sign * (p1 - p2) / (p1**2 + p2**2 + 1e-30)),
+        np.where(by_discriminant, 0.0, sign * (q1 - q2) / (q1**2 + q2**2 + 1e-30)),
         np.where(by_discriminant, sign * inner_first, 0.0),
     )
-    return choice, direction, roll_sign
+    return choice, direction, scale, roll_sign
 
 
 def _is_same_pairing(held, new, *values) -> bool:
     """Whether two choices of `_decide_factors()` give the same factors at these values (see `hold()`)."""
-    factors = [_factor_characteristic_polynomial(values[:4], *choice[:2]) for choice in (held, new)]
-    return bool(onp.allclose(*factors, equal_nan=True) and onp.array_equal(held[2], new[2]))
+    factors = [_factor_characteristic_polynomial(values[:4], *choice[:3]) for choice in (held, new)]
+    return bool(onp.allclose(*factors, equal_nan=True) and onp.array_equal(held[3], new[3]))
 
 
 def get_modes(
@@ -794,8 +822,11 @@ def get_modes(
     in a similar region, and once the optimizer has moved them past it, the names can be other
     ones than those that the eigenvalues carried along. No way of naming them can avoid that. The
     names are then those that the rules give at the solution, or the solve warns that they are
-    other ones: then build the problem again in a new `Opti`, with the solution as its initial
-    guess, and solve it again.
+    other ones, for the modes (longitudinal or lateral) that the objective or a constraint uses:
+    then build the problem again in a new `Opti`, with the solution as its initial guess, and solve
+    it again. Modes that the problem does not use change nothing that it solves: for them,
+    `sol(modes)` warns instead, where the names are other ones; compute them again from the
+    solution's numbers, `get_modes(sol(airplane), ...)`.
 
     If the optimizer moves two eigenvalues of different modes until they merge into a complex
     pair, these modes no longer exist as named, and all outputs of the two pairs (of the
@@ -805,7 +836,8 @@ def get_modes(
     splits between the short period and the phugoid. So start from an initial guess whose modes
     are of the same kind as at the solution, such as a statically stable one, or build the
     problem again from a solution (the names are decided when `get_modes()` runs). The solve warns
-    if the rules give other names at the solution.
+    if the rules give other names at the solution to modes that the problem uses (and `sol()` of
+    the others).
 
     Where two eigenvalues merge, they are not differentiable (their derivatives are infinite), however
     they are computed. For a constraint that must hold there too, such as on a spiral that an
@@ -821,20 +853,21 @@ def get_modes(
         a = _characteristic_polynomial(A)
         inputs = [*a] if roll_damping is None else [*a, roll_damping]
         modes = "the short period and the phugoid" if roll_damping is None else "the Dutch roll, roll subsidence and spiral"
-        choice, direction, roll_sign = hold(
+        choice, direction, scale, roll_sign = hold(
             lambda *values: _decide_factors(values[:4], *values[4:]),
             *inputs,
             message=f"which eigenvalues are {modes} (see `get_modes()`)",
             same=_is_same_pairing,
+            built_on_args=True,  # The factors of `a`: a choice that the problem does not use changes nothing it solves
         )
-        return _factor_characteristic_polynomial(a, choice, direction), roll_sign
+        return _factor_characteristic_polynomial(a, choice, direction, scale), roll_sign, scale
 
     def to_float(x):  # For scalar inputs, np.where() gives 0-dimensional arrays
         return onp.asarray(x)[()] if np.library_of(x) is None else x
 
-    def pair(p, q):
-        fast, slow = _roots(p, q)
-        less_stable = [np.where(fast[0] >= slow[0], f, s) for f, s in zip(fast, slow)]
+    def pair(p, q, scale):  # With the eigenvalues divided by `scale` for `_roots()`, as for the factors
+        fast, slow = _roots(np.divide(p, scale), np.divide(q, scale**2))
+        less_stable = [np.multiply(np.where(fast[0] >= slow[0], f, s), scale) for f, s in zip(fast, slow)]
         natural_frequency = q**0.5  # NaN if q < 0
         return {
             "eigenvalue_real": to_float(less_stable[0]),
@@ -846,16 +879,17 @@ def get_modes(
     modes = {}
 
     ##### Longitudinal modes
-    (short_period, phugoid), _ = factor(A_longitudinal)
-    modes["phugoid"] = pair(*phugoid)
-    modes["short_period"] = pair(*short_period)
+    (short_period, phugoid), _, scale = factor(A_longitudinal)
+    modes["phugoid"] = pair(*phugoid, scale)
+    modes["short_period"] = pair(*short_period, scale)
 
     ##### Lateral modes
-    (dutch_roll, (p, q)), sign = factor(A_lateral, roll_damping=A_lateral[1][1])
-    modes["dutch_roll"] = pair(*dutch_roll)
+    (dutch_roll, (p, q)), sign, scale = factor(A_lateral, roll_damping=A_lateral[1][1])
+    modes["dutch_roll"] = pair(*dutch_roll, scale)
 
     # The roll subsidence is -p / 2 + sign * sqrt(p^2 / 4 - q), and the spiral the other root. Each formula is the
-    # one without cancellation, of two that are the same.
+    # one without cancellation, of two that are the same. Of the eigenvalues divided by `scale`, as in `pair()`.
+    p, q = np.divide(p, scale), np.divide(q, scale**2)
     discriminant = p**2 / 4 - q
     is_oscillatory = discriminant < 0
     root = (np.abs(discriminant) + 1e-30) ** 0.5
@@ -867,8 +901,8 @@ def get_modes(
     for name, s in (("roll_subsidence", sign), ("spiral", -sign)):
         eigenvalue = (np.where(is_oscillatory, -p / 2, real_root(s)), imag)
         modes[name] = {
-            "eigenvalue_real": to_float(eigenvalue[0]),
-            "eigenvalue_imag": to_float(eigenvalue[1]),
+            "eigenvalue_real": to_float(np.multiply(eigenvalue[0], scale)),
+            "eigenvalue_imag": to_float(np.multiply(eigenvalue[1], scale)),
             "damping_ratio": -eigenvalue[0] / _magnitude(eigenvalue),
         }
 

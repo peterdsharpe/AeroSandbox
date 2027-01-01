@@ -2,6 +2,7 @@ import aerosandbox.numpy as np
 from aerosandbox.common import (
     _fits,
     _float_results,
+    _NoValue,
     _Results,
     _unexpected_arguments_error,
     _user_stacklevel,
@@ -249,7 +250,7 @@ class Airfoil(Polygon):
 
             warnings.warn(
                 "The arguments `generate_polars`, `CL_function`, `CD_function`, and `CM_function` of `Airfoil` are "
-                "deprecated, and go in AeroSandbox 6. For the aerodynamics, use `airfoil.get_aero_from_neuralfoil()`, "
+                "deprecated, and work until version 6. For the aerodynamics, use `airfoil.get_aero_from_neuralfoil()`, "
                 "which is faster and better for optimization; for polars from XFoil, `airfoil.generate_polars()`. For "
                 "polars of your own, write a function of your own, or define `CL_function()`, `CD_function()` and "
                 "`CM_function()` in a subclass of `Airfoil`.",
@@ -1299,10 +1300,10 @@ class Airfoil(Polygon):
         return self._known_coordinates()[:, 1]
 
     def _known_coordinates(self) -> Array:
-        """The coordinates; a `ValueError` that says why if there are none."""
+        """The coordinates; a `ValueError` that says why if there are none (also an `AttributeError`, for properties)."""
         coordinates = self.coordinates
         if coordinates is None:
-            raise ValueError(
+            raise _NoValue(
                 f"Airfoil '{self.name}' has no coordinates: its name is neither a 4-digit NACA airfoil nor in the "
                 "UIUC airfoil database. Pass its coordinates, or the path of its *.dat file, as `coordinates`."
             )

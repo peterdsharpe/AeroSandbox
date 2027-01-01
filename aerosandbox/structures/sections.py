@@ -452,14 +452,17 @@ class TubeSection(_Section):
     ):
         outer_radius = (self.diameter + self.wall_thickness) / 2
         moment_of_inertia = p["EI"] / self.material.elastic_modulus
-        moment = np.sqrt(
-            np.adopt(bending_moment) ** 2
-            + np.adopt(chordwise_bending_moment) ** 2
-            + 1e-12
+        # Bounded derivatives at zero moment: the floor is a strain of 2^-26 (the square root of the precision of float64:
+        # 1 kPa in aluminum), at any size and in either precision. The squares are of stresses, which stay normal in float32.
+        per_moment = outer_radius / moment_of_inertia
+        axial = np.sqrt(
+            (np.adopt(bending_moment) * per_moment) ** 2
+            + (np.adopt(chordwise_bending_moment) * per_moment) ** 2
+            + (2.0**-26 * self.material.elastic_modulus) ** 2
         )
         # Torsion and the vertical shear add at one side of the tube, and subtract at the other
         return {
-            "axial": [moment * outer_radius / moment_of_inertia],
+            "axial": [axial],
             "shear": _cases(
                 lambda T, V: (
                     T * outer_radius / (2 * moment_of_inertia) + 2 * V / p["area"]

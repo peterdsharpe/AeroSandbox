@@ -916,7 +916,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         _private_data = (  # What files hold; see `AeroSandboxObject`
             "_added_velocities", "_count", "_induced_turns", "_sectional_loads", "_sectional_circulations",
-            "_sectional_alphas_zero_lift_deg", "_sectional_analysis_confidences", "_sectional_D_induced",
+            "_sectional_alphas_zero_lift_deg", "_sectional_analysis_confidences", "_sectional_D_induced", "_D_induced",
         )  # fmt: skip
         # The lists of version 4, with an entry for each strip, which files and pickles of earlier versions hold: the
         # arrays instead, indexed as the lists were, would give a point of a batch. See `aerosandbox._renamed`.
@@ -952,6 +952,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         _sectional_alphas_zero_lift_deg: list = field(default_factory=list)
         # For wings, the zero-lift angle of attack of the airfoil of each strip [deg], in the same order
         D_wave: float | np.ndarray = 0.0  # The wave drag [N], which `D` includes
+        _D_induced: float | np.ndarray = 0.0
+        # For a fuselage with `include_induced_drag=True`, the induced drag [N] that `F_g` includes
         analysis_confidence: float | np.ndarray = 1.0
         # For wings, the lowest confidence of NeuralFoil in any of the airfoil analyses [-], as a smooth minimum over the
         # strips: never above the lowest strip's, and at most 0.01 below it. A lower limit on it in an optimization is one
@@ -2899,6 +2901,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             oswalds_efficiency=oswalds_efficiency,
             _sectional_loads=[(F_g, finish(drag_moment_arm))],
             D_wave=finish(drag_wave[:, 0]),
+            _D_induced=finish(D_induced[:, 0]) if include_induced_drag else 0.0,
             _added_velocities=added_velocities,
         )
 
