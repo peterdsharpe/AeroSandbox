@@ -1307,3 +1307,28 @@ def test_structure_sections_size_a_wing_whose_layers_end_where_they_want():
     assert max(float(onp.max(row["index"])) for row in solved.rows) <= 1 + 1e-6
     table = solved.sizing()
     assert "skin (upper)" in table and "shear web" in table
+
+
+def test_structure_sections_of_tensors_and_a_batch_of_vmap():
+    """PyTorch: tensors give the numbers' results (float32 to its precision, with derivatives); `vmap()` batches lead."""
+    torch = pytest.importorskip("torch")
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    strip = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    foil = asb.KulfanAirfoil("naca2412")
+
+    def EI(t_skin):
+        structure = mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(strip), mfg.Layer(strip, ends_at=0.6)]),
+                                             mfg.ShearWeb(balsa), mfg.Skin(balsa, chord=(0, 0.3), thickness=t_skin)])  # fmt: skip
+        return structure.sections(_wing(foil, sweep_deg=5, chords=(0.2, 0.12))).EI
+
+    thicknesses = [0.6e-3, 0.8e-3, 1.0e-3]
+    numbers = onp.stack([EI(t) for t in thicknesses])
+    t = torch.tensor(0.8e-3, dtype=torch.float32, requires_grad=True)
+    single = EI(t)
+    single.sum().backward()
+    assert single.dtype == torch.float32 and t.grad is not None
+    assert single.detach().numpy() == pytest.approx(numbers[1], rel=1e-5)
+    batch = torch.vmap(EI)(torch.tensor(thicknesses, dtype=torch.float64))
+    assert batch.numpy() == pytest.approx(numbers, rel=1e-12)

@@ -135,10 +135,22 @@ def _sides(side: str) -> tuple[str, ...]:
     return ("upper", "lower") if side == "both" else (side,)
 
 
+def _values(x) -> onp.ndarray:
+    """
+    The values of a number, of an unknown at its initial guess or of a tensor, for decisions (held): in a batch of
+    `vmap()`, the mean of its cases, so that all make the same.
+    """
+    if np.is_number(x):
+        return onp.asarray(x, dtype=float)
+    from aerosandbox.numpy._dispatch import read_batch
+
+    batch = read_batch(x)
+    return onp.asarray(np.get_value(x) if batch is None else onp.mean(batch, axis=0), dtype=float)
+
+
 def _value(x) -> float:
-    """The value of a number or an unknown at its initial guess (for decisions, held)."""
-    value = onp.asarray(np.get_value(x) if not np.is_number(x) else x, dtype=float)
-    return float(onp.mean(value))
+    """The mean value of `_values()`."""
+    return float(onp.mean(_values(x)))
 
 
 def _rotated(material, grain_deg: float) -> tuple[Any, Any]:
@@ -1011,7 +1023,7 @@ class _Section:
         def stress(m):
             return onp.pi**2 * thickness**2 / 12 * (Q11 * (m / a) ** 2 + 2 * Q3 / width**2 + Q22 * (a / m) ** 2 / width**4)
 
-        values = lambda x: onp.asarray(np.get_value(x) if not np.is_number(x) else x, dtype=float)  # noqa: E731
+        values = _values
 
         def least():  # At each station, of the values
             a_, w_ = onp.broadcast_arrays(values(a), values(width))
@@ -1045,7 +1057,7 @@ class _Section:
         flat = np.reshape(Z[..., pieces, :], (*np.shape(Z)[:-2], -1))
 
         def choose():
-            values = onp.asarray(np.get_value(flat) if not np.is_number(flat) else flat, dtype=float)
+            values = _values(flat)
             return int(onp.argmax(sign * onp.reshape(values, (-1, values.shape[-1])).mean(axis=0)))
 
         i = self._decide(choose)
@@ -1208,9 +1220,7 @@ def _held_order(values: list, message: str) -> tuple:
     """The groups of indices of `values` (numbers or unknowns) that are one place, in their order, decided and held."""
     unknown = [k for k, v in enumerate(values) if not np.is_number(v)]
 
-    def decide(*held):
-        given = dict(zip(unknown, held))
-        v = [float(onp.mean(onp.asarray(given[k] if k in given else values[k], dtype=float))) for k in range(len(values))]
+    def order(v: list) -> tuple:
         groups: list[list[int]] = []
         for k in sorted(range(len(v)), key=lambda k: v[k]):
             if groups and abs(v[k] - v[groups[-1][0]]) <= _TOUCH:
@@ -1218,6 +1228,20 @@ def _held_order(values: list, message: str) -> tuple:
             else:
                 groups.append([k])
         return tuple(tuple(g) for g in groups)
+
+    def decide(*held):
+        from aerosandbox.numpy._dispatch import read_batch
+
+        given = dict(zip(unknown, held))
+        x = [given[k] if k in given else values[k] for k in range(len(values))]
+        chosen = order([_value(v) for v in x])
+        batches = [None if np.is_number(v) else read_batch(v) for v in x]
+        n = max((len(b) for b in batches if b is not None), default=0)
+        for case in range(n):  # In a batch of `vmap()`, each case must have the same order
+            here = [float(onp.mean(b[case] if b is not None else _values(v))) for v, b in zip(x, batches)]
+            if order(here) != chosen:
+                raise ValueError(f"In some cases of this batch, {message} is another: run those apart.")
+        return chosen
 
     if not unknown:
         return decide()
@@ -1351,7 +1375,7 @@ class _Sections:
 
             def bays(*held):
                 given = dict(zip(unknown, held))
-                v = [float(onp.mean(onp.asarray(given[k] if k in given else e, dtype=float))) for k, e in enumerate(eta)]
+                v = [_value(given[k] if k in given else e) for k, e in enumerate(eta)]
                 return tuple(int(onp.clip(onp.searchsorted(stations, x, side="right") - 1, 0, len(stations) - 2)) for x in v)
 
             held = bays() if not unknown else hold(bays, *[eta[k] for k in unknown], message=f"the rib bays of the stations of the structure '{name}'")
