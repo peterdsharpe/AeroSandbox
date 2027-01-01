@@ -4,6 +4,7 @@ import functools
 import inspect
 import operator
 import sys
+import threading
 
 import numpy as np
 import torch
@@ -42,7 +43,7 @@ class Array(torch.Tensor):
         # PyTorch's rules.)
         if _compiling():
             name = _method_under_compile(func)
-            if name is not None:
+            if name is not None and not kwargs:  # (With keywords, a method of PyTorch, such as `x.add(y, alpha=2)`)
                 return getattr(cls, name)(*args)
         result = super().__torch_function__(func, types, args, kwargs or {})
         if type(result) is cls:
@@ -104,19 +105,26 @@ def _send_setitem_here() -> None:
     Make `torch.compile()` follow `Array` where it would skip it, without a word. It writes `x[...] = new` by PyTorch's
     rules, where NumPy's differ, as for `x[0, :, i]`: so this sends it to `Array.__torch_function__()`, as it sends
     `x[...]`, and as PyTorch does without compiling. And it computes a function of NumPy of an `Array`, such as
-    `numpy.expand_dims(x, 0)`, by NumPy's rules of precision, with an array of NumPy as result, not by
-    `Array.__array_function__()`: so the graph ends there, and the function runs without compiling. Both change private
-    classes of PyTorch 2.16 (`torch._dynamo`), once, and only for an `Array`. Before 2.16, `torch.compile()` stops its
-    graph at `x[...] = new` of an `Array`, which is right too. Any other way warns, once. PyTorch imports `torch._dynamo`
-    as it compiles for the first time, so this runs as AeroSandbox loads what it knows of PyTorch, if PyTorch has it,
-    and else while PyTorch compiles (`_dynamo_marked_constant` below).
+    `numpy.expand_dims(x, 0)` in `np.linspace()`, by NumPy's own rules, with an array of NumPy as result: so this sends
+    it to the function of AeroSandbox, as `Array.__array_function__()` does. Both change private classes of PyTorch 2.16
+    (`torch._dynamo`), once, and only for an `Array`; the replaced methods are the attributes `original` of the new
+    ones. Before 2.16, `torch.compile()` stops its graph at `x[...] = new` of an `Array`, which is right too. Any other
+    way warns, once. PyTorch imports `torch._dynamo` as it compiles for the first time, so this runs as AeroSandbox
+    loads what it knows of PyTorch, if PyTorch has it, and else while PyTorch compiles (`_dynamo_marked_constant`).
     """
-    if getattr(_send_setitem_here, "done", False):
-        return
-    _send_setitem_here.done = True  # ty: ignore[missing-attribute]
+    with _sending:
+        if not getattr(_send_setitem_here, "done", False):
+            _change_dynamo()
+            _send_setitem_here.done = True  # ty: ignore[missing-attribute]
+
+
+_sending = threading.Lock()
+
+
+def _change_dynamo() -> None:
     try:
-        from torch._dynamo import exc, symbolic_convert
-        from torch._dynamo.variables import ConstantVariable, misc
+        from torch._dynamo import symbolic_convert
+        from torch._dynamo.variables import ConstantVariable, VariableTracker, misc
         from torch._dynamo.variables.builder import SourcelessBuilder
         from torch._dynamo.variables.torch_function import TensorWithTFOverrideVariable as Variable
         from torch._dynamo.variables.torch_function import can_dispatch_torch_function, dispatch_torch_function
@@ -147,16 +155,21 @@ def _send_setitem_here() -> None:
         dispatch_torch_function(tx, SourcelessBuilder.create(tx, torch.Tensor.__setitem__), (self, key, value), {})
         return ConstantVariable.create(None)
 
-    def call_function(self, tx, args, kwargs):
-        if any(isinstance(x, Variable) and issubclass(x.class_type, Array) for x in [*args, *kwargs.values()]):
-            exc.unimplemented(
-                gb_type="A function of NumPy of an array of AeroSandbox",
-                context=str(self.value),
-                explanation="`Array.__array_function__()` gives its result, which `torch.compile()` does not trace.",
-                hints=["Use the function of `aerosandbox.numpy` of the same name."],
-            )
-        return numpy_function(self, tx, args, kwargs)
+    def has_array(x) -> bool:  # Also in a list, as for `numpy.stack([x, y])`
+        is_array = isinstance(x, Variable) and issubclass(x.class_type, Array)
+        return is_array or any(has_array(i) for i in getattr(x, "items", ()) if isinstance(i, VariableTracker))
 
+    def call_function(self, tx, args, kwargs):
+        if any(has_array(x) for x in [*args, *kwargs.values()]):
+            name = _name_of(self.value)
+            ours = name in _FUNCTIONS or self.value in COMPOSITES or isinstance(self.value, np.ufunc)
+            if ours and "out" not in kwargs and _function_at(name) is self.value:
+                name = ConstantVariable.create(name)
+                return SourcelessBuilder.create(tx, call).call_function(tx, [name, *args], kwargs)
+        return numpy_function(self, tx, args, kwargs)  # As `Array.__array_function__()`: NumPy's own
+
+    mp_ass_subscript_impl.original = original  # ty: ignore[missing-attribute]
+    call_function.original = numpy_function  # ty: ignore[missing-attribute]
     Variable.mp_ass_subscript_impl = mp_ass_subscript_impl
     misc.NumpyVariable.call_function = call_function
 
@@ -184,14 +197,29 @@ def _cannot_follow_writes() -> None:
 _send_setitem_here._dynamo_marked_constant = True  # ty: ignore[missing-attribute]
 
 
+def _masks_as_integers(function, args):
+    """PyTorch refuses a mask in a subtraction; NumPy takes it as integers there, as in `1 - np.max(mask)`, unless both are."""
+    is_subtraction = function is torch.Tensor.__sub__ or function is torch.Tensor.__rsub__ or function is torch.subtract
+    if not is_subtraction or len(args) != 2:  # (Not a set of them: `torch.compile()` cannot look functions up in it)
+        return args
+    is_mask = [isinstance(x, torch.Tensor) and x.dtype == torch.bool for x in args]
+    return args if is_mask[0] == is_mask[1] else [x.long() if m else x for x, m in zip(args, is_mask)]
+
+
 def _apply(function, args, kwargs=None):
     """Call a function of PyTorch. Results of integers and masks have NumPy's precision, such as `np.sum(x > 0) / 3`."""
     kwargs = kwargs or {}
-    result = function(*args, **kwargs)
     # `torch.compile` cannot trace a write to `__class__`: while it compiles, `_wrap()` makes the `Array`
     compiling = _compiling()
     if compiling:
         _send_setitem_here()
+        args = _masks_as_integers(function, args)  # (It cannot catch the error of PyTorch below)
+    try:
+        result = function(*args, **kwargs)
+    except RuntimeError:
+        if _masks_as_integers(function, args) is args:
+            raise
+        result = function(*_masks_as_integers(function, args), **kwargs)
     if type(result) is torch.Tensor and not kwargs and result.is_floating_point() and not compiling:
         # The common case, at once: the same as below, for floats from floats, as in `x * y`
         first = args[0]
@@ -221,7 +249,9 @@ _TENSORS_AND_NUMBERS = {Array, torch.Tensor, float, int, bool}
 
 for _name in _OPERATORS.split():
 
-    def _operator(self, other, _original=getattr(torch.Tensor, f"__{_name}__")):
+    def _operator(
+        self, other, _original=getattr(torch.Tensor, f"__{_name}__"), _is_matmul=_name == "matmul"
+    ):
         if type(other) not in _TENSORS_AND_NUMBERS and library_of(other) == "unsolved":
             return NotImplemented
         with torch._C.DisableTorchFunctionSubclass():
@@ -233,7 +263,7 @@ for _name in _OPERATORS.split():
                 # once PyTorch fixes https://github.com/pytorch/pytorch/issues/207479
                 other = torch.full((), other, dtype=self.dtype, device=self.device)
             # PyTorch multiplies matrices of one type only, not of integers and floats, or of single and double precision
-            if _original.__name__ == "__matmul__" and isinstance(other, torch.Tensor) and other.dtype != self.dtype:
+            if _is_matmul and isinstance(other, torch.Tensor) and other.dtype != self.dtype:
                 self, other = _promote([self, other])
             return _apply(_original, [self, other])
 
@@ -382,7 +412,8 @@ def _as_arrays(x: torch.Tensor, index) -> tuple[tuple, tuple[int, ...]]:
     axis, sizes, ranges = 0, [], []
     for i in parts:
         if isinstance(i, slice):
-            ranges.append(torch.arange(*i.indices(x.shape[axis]), device=x.device))
+            low, _, step = indices = i.indices(x.shape[axis])  # (`torch.arange()` of an empty range can be not empty)
+            ranges.append(low + step * torch.arange(len(range(*indices)), device=x.device))
         if not isinstance(i, torch.Tensor):
             sizes.append(len(ranges[-1]) if isinstance(i, slice) else 1)
         axis += i is not None and id(i) not in new_axes
@@ -488,7 +519,26 @@ _UNDER_COMPILE = {torch.Tensor.__getitem__: "__getitem__", torch.Tensor.__setite
 
 
 def _method_under_compile(func) -> str | None:
-    return _UNDER_COMPILE.get(func)
+    """
+    The name of the method of `Array` that `torch.compile()` skips, for the function of PyTorch that it sends to
+    `Array.__torch_function__()` in its place. It sends the same function for `x * y` as for `x.mul(y)`: only the
+    operator is a method of `Array` (NumPy's rules); the method of PyTorch does what PyTorch says, also in place
+    (`x.add_(y)`). So this looks at what sends it: an operator of Python (`_handle_insert_op_in_graph()` of
+    `torch._dynamo`), or anything else. It raises where it cannot tell.
+    """
+    name = _UNDER_COMPILE.get(func)
+    if name is None or name in ("__getitem__", "__setitem__"):
+        return name
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_code.co_name != "dispatch_torch_function":
+        frame = frame.f_back
+    if frame is None or frame.f_back is None:
+        raise RuntimeError(
+            f"AeroSandbox cannot tell whether `torch.compile()` of this version of PyTorch ({torch.__version__}) traces "
+            f"an operator or the method `{func.__name__}()` of an array: they follow different rules. PyTorch 2.16 is "
+            "checked. Use it, or `torch.compiler.disable()` for this function."
+        )
+    return name if frame.f_back.f_code.co_name == "_handle_insert_op_in_graph" else None
 
 
 # Called, not traced: `torch.compile()` does not find the functions of PyTorch in a dict of them as keys, and keeps a

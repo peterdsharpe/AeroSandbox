@@ -127,7 +127,14 @@ def test_indices_under_torch_compile():
     i = INDICES[0]
     got = torch.compile(lambda x: np.adopt(x)[0, :, i], backend="eager")(torch.tensor(X))
     assert onp.array_equal(got.numpy(), X[0, :, i.numpy()])
-    for f in [lambda x: np.adopt(x)[i], lambda x: np.adopt(x)[np.adopt(x) > 10]]:  # Also as one graph
+    # Also as one graph, and with slices that run backwards, empty ones too
+    _ = slice(None)
+    for index in [i, (slice(0, -1, -1),), (slice(-2, -1, -2), _, i), (0, -2, slice(3, -1, -2)), (slice(None, None, -1), [0, 1])]:
+        torch._dynamo.reset()
+        f = lambda x, index=index: np.adopt(x)[index]
+        got = torch.compile(f, backend="eager", fullgraph=True)(torch.tensor(X))
+        assert got.shape == X[index].shape and onp.array_equal(got.numpy(), X[index])
+    for f in [lambda x: np.adopt(x)[np.adopt(x) > 10]]:
         torch._dynamo.reset()
         assert torch.equal(torch.compile(f, backend="eager", fullgraph=True)(torch.tensor(X)), f(torch.tensor(X)))
     # Without compiling, a plain tensor indexed by an `Array` keeps PyTorch's rules
@@ -198,3 +205,40 @@ def test_mask():
 def test_needs_values():
     with pytest.raises(ValueError, match="torch.vmap"):
         torch.vmap(lambda n: np.repeat(np.adopt(torch.ones(2)), n))(torch.tensor([1, 2]))
+
+
+def test_methods_and_numpy_under_torch_compile():
+    """
+    Under `torch.compile()` too, the methods of PyTorch do what PyTorch says, with keywords, in place and with `out=`,
+    where the operators follow NumPy's rules, for each function of PyTorch that `torch.compile()` sends for an operator;
+    and a function of NumPy itself of an array is that of `aerosandbox.numpy`, as without compiling.
+    """
+    if not torch._dynamo.is_dynamo_supported():
+        pytest.skip("torch.compile() does not work with this Python")
+    from aerosandbox.numpy._torch import _UNDER_COMPILE
+
+    names = sorted({getattr(f, "__name__") for f in _UNDER_COMPILE} - {"__getitem__", "__setitem__"})
+
+    def methods(x, y, mask):
+        z = x
+        results = [getattr(x * 1, name)(y) for name in names if not name.startswith("_")]
+        results += [x.add(y, alpha=2), x.sub(y, alpha=3), x.div(y, rounding_mode="floor"), mask.mul(1.5)]
+        out = torch.empty(3, dtype=torch.float64)
+        torch.add(x, y, out=out)
+        x.add_(y)
+        x.mul_(2)
+        return *results, out, z, 1 - np.max(mask), mask * 1.5, onp.outer(x, y)
+
+    def arrays():
+        x, y = torch.tensor([1.0, -2.0, 3.0]), torch.tensor([4.0, 5.0, -7.0])
+        return np.adopt(x.double()), np.adopt(y.double()), np.adopt(x > 0)
+
+    want = methods(*arrays())
+    for fullgraph in (False, True):
+        torch._dynamo.reset()
+        for a, b in zip(torch.compile(methods, backend="eager", fullgraph=fullgraph)(*arrays()), want, strict=True):
+            assert torch.equal(torch.as_tensor(a), torch.as_tensor(b)) and a.dtype == b.dtype
+    assert want[-4][0] == 10 and want[-2].dtype == torch.float64  # In place, and NumPy's precision for a mask
+    torch._dynamo.reset()
+    x = np.adopt(torch.tensor([0.5, 1.5], dtype=torch.float32))
+    assert torch.compile(lambda x: np.linspace(x[0], x[1], 3), backend="eager")(x).dtype == torch.float32
