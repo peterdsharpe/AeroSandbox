@@ -1,3 +1,5 @@
+import re
+import warnings
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import casadi as cas
@@ -901,3 +903,140 @@ def test_each_airfoil_of_tensors_is_fitted_once_per_run(monkeypatch):
         calls.clear()
         assert float(analysis.run()["CL"]) == pytest.approx(expected, rel=1e-12)
         assert len(calls) == 2
+
+
+def _wing(chords, ys, zs=None, symmetric=True, airfoil=asb.Airfoil("naca0010"), name="w") -> asb.Wing:
+    return asb.Wing(name=name, symmetric=symmetric, xsecs=[
+        asb.WingXSec(xyz_le=[0.25 * (chords[0] - c), y, z], chord=c, airfoil=airfoil)
+        for c, y, z in zip(chords, ys, zs or [0] * len(ys))
+    ])
+
+
+@pytest.mark.parametrize("wing", [
+    _wing([0.3, 0.0], [0, 1]),  # A pointed tip
+    _wing([0.0, 0.3], [1, 0]),  # The same, drawn from its tip
+    _wing([0.0, 0.2, 0.1], [0, 0, 0], zs=[0, 0.1, 0.3], symmetric=False),  # A fin that starts at a point
+    _wing([0.2, 0.16, 0.06, 0.14], [0, 0.25, 0.5, 0.75]),  # Narrow inside, but wider than thick
+    _wing([0.2, 0.2, 0.01, 0.01], [0, 1, 1, 1.2]),  # A step down to a narrow outboard part
+    _wing([0.2, 0.0], [0, 1], airfoil=asb.KulfanAirfoil(upper_weights=np.zeros(8), lower_weights=np.zeros(8))),
+    _wing([0.0, 0.2, 0.1], [0.1, 0.4, 1]),  # The halves apart, a point at each root
+])
+def test_no_warning_of_the_sections_of_ordinary_wings(wing):
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=r"The sides of|The wing .* narrows")
+        asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
+
+
+@pytest.mark.parametrize("analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_analyses_warn_of_a_wing_that_narrows_to_nothing(analysis):
+    """As the V-tail of Feather's glider (2026), whose root of 0.6 mm joined sections 295 mm long, in one warning."""
+    tail = _wing([0.0006, 0.295, 0.2], [0, 0.2, 0.4], zs=[0, 0.17, 0.34], name="vtail")
+    with pytest.warns(UserWarning) as caught:
+        analysis(asb.Airplane(wings=[tail]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
+    [message] = [str(w.message) for w in caught if "neck" in str(w.message)]
+    assert message == (
+        "The wing 'vtail' narrows to a chord of 0.6 mm at xsecs[0], where it meets its mirror image, beside parts 30 mm "
+        "thick: a neck that can't carry the loads of the parts beside it. Make that chord well over 30 mm."
+    )
+    pinched = _wing([0.2, 0.001, 0.2, 0.2, 0.0, 0.2], [0, 0.5, 1, 1.5, 1.5, 2])  # Also at a step
+    with pytest.warns(UserWarning, match=r"a chord of 1 mm at xsecs\[1\], between parts 2[01] mm thick: .* well over 2[01] mm\. The "
+                      r"wing 'w' narrows to a chord of 0 mm at xsecs\[3\] and xsecs\[4\], between parts 2[01] mm thick"):
+        analysis(asb.Airplane(wings=[pinched]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
+
+
+def test_the_cure_of_a_neck_cures_it():
+    """
+    As the chord of a variable, with a lower bound at the number that the warning gives, and also at the thickness that
+    it gives, the bound active at the solution: no warning there. (A bound at the thickness rounded to nearest warned.)
+    """
+    def solve(lower: float) -> list[str]:
+        opti = asb.Opti()
+        root = opti.variable(init_guess=0.1, lower=lower)
+        tail = _wing([root, 0.303, 0.2], [0, 0.2, 0.4], zs=[0, 0.17, 0.34], name="vtail")
+        aero = asb.AeroBuildup(asb.Airplane(wings=[tail]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
+        opti.minimize(aero["D"] + 0.1 * root)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            sol = opti.solve(verbose=False)
+        assert sol(root) == pytest.approx(lower, abs=1e-6)  # On its bound
+        return [str(w.message) for w in caught if "neck" in str(w.message)]
+
+    [message] = solve(0.0)
+    assert message.startswith("At the solution: The wing 'vtail' narrows to a chord of ")
+    assert message.endswith("beside parts 31 mm thick: a neck that can't carry the loads of the parts beside it. Give that "
+                            "chord a lower bound well over 31 mm, such as 61 mm.")
+    assert solve(0.061) == solve(0.031) == []
+
+
+def test_analyses_say_where_the_sides_of_the_airfoils_of_a_wing_cross():
+    """
+    In one warning for an airfoil, with its cross-sections as a range, and the depth in a length where it is deepest; an
+    unnamed airfoil by its place, an unnamed wing by its index. With a wing of numbers, in an `Opti` too, where
+    `validity_report()` lists it.
+    """
+    good = asb.KulfanAirfoil("ag24")
+    crossed = asb.KulfanAirfoil(
+        "", upper_weights=good.upper_weights, lower_weights=good.lower_weights + np.array([0, 0, 0, 0.05, 0.3, 0.35, 0.3, 0.1]),
+        leading_edge_weight=good.leading_edge_weight,
+    )
+    wing = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, y, 0], chord=c, airfoil=crossed) for c, y in zip([0.2, 0.19, 0.16, 0.11], [0, 0.3, 0.6, 0.9])
+    ])
+    text = (
+        "The airfoil of the wing 'wings[0]' (xsecs[0] to xsecs[3]) has its lower side above its upper side from x/c = 0.53 to "
+        "1.00, by up to 2.6% of the chord (5.2 mm at xsecs[0]), deepest at x/c = 0.71. The analyses' numbers for such a "
+        "shape mean nothing. Check its weights."
+    )
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3)
+    with pytest.warns(UserWarning, match=re.escape(text)):
+        aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=10, alpha_deg=alpha)).run()
+    opti.subject_to(aero["CL"] == 0.3)
+    opti.minimize(aero["CD"])
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="At the solution")
+        sol = opti.solve(verbose=False)
+    assert text in sol.validity_report()["wrong"]
+
+
+def test_a_sweep_says_each_fault_of_a_wing_with_its_runs():
+    """
+    A sweep of [sound, crossing, neck, sound] over one wing said only the neck, for both runs. Each finding of the check
+    of a wing is said apart, with its own runs, and the `validity_report()` of each run lists its own.
+    """
+    good = asb.KulfanAirfoil("ag24")
+    delta = np.array([0, 0, 0, 0.05, 0.3, 0.35, 0.3, 0.1])
+    opti = asb.Opti()
+    p = opti.parameter(0.0)
+    lower = opti.variable(init_guess=good.lower_weights)
+    root = opti.variable(init_guess=0.2)
+    airfoil = asb.KulfanAirfoil(
+        "opt", upper_weights=good.upper_weights, lower_weights=lower, leading_edge_weight=good.leading_edge_weight
+    )
+    opti.subject_to([lower == good.lower_weights + delta * p * (2 - p), root == 0.2 - 0.1995 * p * (p - 1) / 2])
+    wing = asb.Wing(name="wing", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, y, 0], chord=c, airfoil=airfoil) for c, y in ((root, 0), (0.2, 0.5), (0.15, 1))
+    ])
+    opti.minimize(asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()["D"])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        sweep = opti.solve_sweep({p: np.array([0.0, 1.0, 2.0, 0.0])}, verbose=False)
+    messages = [str(w.message) for w in caught if "wing 'wing'" in str(w.message)]
+    assert len(messages) == 2
+    assert messages[0].startswith("At the solution of run 2 of 4: The airfoil 'opt' of the wing 'wing' (xsecs[0] to")
+    assert messages[1].startswith("At the solution of run 3 of 4: The wing 'wing' narrows to a chord of 0.5 mm at xsecs[0]")
+    assert [len(sweep[i].validity_report()["wrong"]) for i in range(4)] == [0, 1, 1, 0]
+
+
+def test_analyses_warn_where_coordinates_cross_that_their_fit_smooths_away():
+    """The lattices and AeroBuildup read the camber from the coordinates: a crossing of 0.3% of the chord there warns."""
+    spiked = asb.Airfoil("naca2412").coordinates.copy()
+    upper = asb.Airfoil("naca2412").upper_coordinates()[::-1]
+    near = (np.arange(len(spiked)) > len(spiked) // 2) & (spiked[:, 0] > 0.88) & (spiked[:, 0] < 0.92)
+    spiked[near, 1] = np.interp(spiked[near, 0], upper[:, 0], upper[:, 1]) + 0.003
+    airfoil = asb.Airfoil("spiked", coordinates=spiked)
+    text = r"The airfoil 'spiked' .*has its lower side above its upper side .*x/c = 0\.9\d, by (up to )?0\.3% of the chord.* Check its coordinates\."
+    with pytest.warns(UserWarning, match=text):
+        asb.AeroBuildup(asb.Airplane(wings=[_wing([0.3, 0.2], [0, 1], airfoil=airfoil)]), asb.OperatingPoint(velocity=10)).run()
+    with pytest.warns(UserWarning, match=text):
+        airfoil.get_aero_from_neuralfoil(alpha_deg=3, Re=1e5)

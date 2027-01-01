@@ -23,6 +23,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _check_sections,
     _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
@@ -31,6 +32,8 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
+    _get_single_reference_point,
+    _relative_to,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _get_numbers_of_field,
@@ -50,13 +53,13 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 )
 import copy
 
+import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy._unsolved import NoValueYet
-from aerosandbox.numpy.typing import Scalar
-import warnings
-from typing import Any, Callable, TYPE_CHECKING
+from aerosandbox.numpy.typing import PointLike, Scalar
+from typing import Any, Callable, Sequence, TYPE_CHECKING
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
 if TYPE_CHECKING:
@@ -142,7 +145,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: list[float] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
@@ -169,9 +172,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             An Airplane object that you want to analyze.
         op_point : OperatingPoint
             The OperatingPoint that you want to analyze the Airplane at.
-        xyz_ref : list[float] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
             the origin unless you set it.
+            For several loading states, a batch that broadcasts with the operating point: points of shape
+            (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
+            shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
         run_symmetric_if_possible : bool
             If this flag is True and the problem formulation is XZ-symmetric, the solver will
             attempt to exploit the symmetry. This results in roughly half the number of governing
@@ -328,6 +334,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             For a batch of operating points, each result has the shape of the batch. The analysis
             runs once for each of them.
         """
+        _check_sections(self.airplane.wings, self.op_point)
         # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
         # The arrays of `added_velocity` are within the function: they show in its values, after the mesh.
@@ -495,7 +502,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         )
         rotation_freestream_velocities = (
             self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(vortex_centers, -_as_row(np.array(self.xyz_ref)))
+                _relative_to(vortex_centers, self.xyz_ref)
             )
         )
 
@@ -677,7 +684,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             * _as_column(self.vortex_strengths)
         )
         moments_inviscid_geometry = np.cross(
-            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
+            _relative_to(vortex_centers, self.xyz_ref),
             forces_inviscid_geometry,
         )
 
@@ -743,7 +750,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         )
 
         moments_profile_geometry = np.cross(
-            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
+            _relative_to(vortex_centers, self.xyz_ref),
             forces_profile_geometry,
         )
         force_profile_geometry = np.sum(forces_profile_geometry, axis=0)
@@ -1020,7 +1027,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         """
         if self._initial_vortex_strengths is not None:
             return self._initial_vortex_strengths
-        inputs = (self.airplane, self.op_point, self.n_crit, self.xtr_upper, self.xtr_lower)
+        inputs = (self.airplane, self.op_point, self.n_crit, self.xtr_upper, self.xtr_lower, self.xyz_ref)
         added_velocity = _get_numbers_of_field(self.added_velocity)
         # Of what the `section_model` gives: as it is, with the derivatives by the sections' angles of attack that the steps
         # of `LiftingLine` take (here it holds no tensors, see `run()`)
@@ -1039,10 +1046,11 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         model = self.section_model
         section_model = None if model is None else lambda airfoil, **inputs: at_start(model(airfoil, **inputs))
         if has_numbers:
-            airplane, op_point, n_crit, xtr_upper, xtr_lower = _get_numbers(inputs)
+            airplane, op_point, n_crit, xtr_upper, xtr_lower, xyz_ref = _get_numbers(inputs)
             lifting_line = LiftingLine(
                 airplane=airplane,
                 op_point=op_point,
+                xyz_ref=xyz_ref,
                 model_size=self.model_size,
                 n_crit=n_crit,
                 xtr_upper=xtr_upper,
@@ -1055,8 +1063,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 section_model=section_model,
             )
             lifting_line._section_model_gives_numbers = True
-            with warnings.catch_warnings():  # It need not converge to be a good guess
-                warnings.simplefilter("ignore")
+            lifting_line._is_guess = True  # It need not converge to be a good guess, and this analysis warns of the rest
+            with onp.errstate(all="ignore"):
                 lifting_line._wing_aerodynamics()
             strengths = lifting_line.vortex_strengths
             # Not if an airfoil depends on unknowns, or on arrays that JAX traces, whose values are NaN
@@ -1146,7 +1154,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
 
         rotation_freestream_velocities = np.array(
             self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(points, -_as_row(np.array(self.xyz_ref)))
+                _relative_to(
+                    points,
+                    _get_single_reference_point(self.xyz_ref, "The velocity field of NonlinearLiftingLine"),
+                )
             )
         )
 

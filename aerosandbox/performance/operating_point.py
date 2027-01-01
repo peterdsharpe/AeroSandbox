@@ -349,13 +349,13 @@ class OperatingPoint(AeroSandboxObject):
                 + ". Batches follow NumPy's rule of broadcasting: for every pair of points, use shapes such as (4, 1) and (3,)."
             ) from None
 
-    def _map_inputs(self, f) -> "OperatingPoint":
-        """Return a copy, with `f(x)` for each input `x` that is an array. Scalars stay as they are."""
+    def _map_inputs(self, f, *, scalars: bool = False) -> "OperatingPoint":
+        """Return a copy, with `f(x)` for each input `x` that is an array. Scalars stay as they are, unless `scalars`."""
         op_point = self.copy()
         op_point.atmosphere = self.atmosphere.copy()
         for (obj, name), (new_obj, _) in zip(self._inputs(), op_point._inputs()):
             value = getattr(obj, name)
-            if np.ndim(value) > 0:
+            if scalars or np.ndim(value) > 0:
                 setattr(new_obj, name, f(value))
         return op_point
 
@@ -670,19 +670,23 @@ class OperatingPoint(AeroSandboxObject):
         Parameters
         ----------
         points
-            An Nx3 array of points.
+            An Nx3 array of points, or of shape (..., N, 3), whose batch axes broadcast with those of the operating
+            points, such as points relative to a center of rotation for each.
 
         Returns
         -------
         np.ndarray
-            The velocities that the points feel: the shape of the batch of operating points, then N x 3.
+            The velocities that the points feel: the shape of the batch, then N x 3.
         """
         # Signs convert from body axes to geometry axes
         a = [np.expand_dims(x, -1) for x in (-self.p, self.q, -self.r)]
         # A row of the points for a batch of rates: a vector would multiply a column of as many rates as an ambiguous pair,
         # which arrays of an optimization refuse
         ndim = max(np.ndim(x) for x in (self.p, self.q, self.r))
-        b = [np.reshape(points[:, i], (1,) * ndim + (-1,)) for i in range(3)]
+        b = [
+            points[..., i] if np.ndim(points) > 2 else np.reshape(points[:, i], (1,) * ndim + (-1,))
+            for i in range(3)
+        ]
 
         rotation_velocity_geometry_axes = np.stack(
             np.broadcast_arrays(

@@ -469,6 +469,32 @@ def test_output_types():
     assert polynomials["lateral"].shape == (5, 2)
     assert np.polyval(polynomials["lateral"], 0.1).shape == (2,)
 
+    # Speeds (3,) and masses (2, 1) broadcast, with the batch first (but the coefficients of a polynomial come first, as
+    # NumPy's functions of polynomials take them); a batch of one keeps its axis
+    speeds, masses = onp.array([10.0, 20, 30]), onp.array([[80.0], [120]])
+    inputs["op_point"] = asb.OperatingPoint(velocity=speeds)
+    inputs["mass_props"] = asb.MassProperties(mass=masses, Ixx=100, Iyy=100, Izz=190)
+    dynamics = asb.get_linearized_dynamics(**inputs)
+    modes = asb.get_modes(**inputs)
+    polynomials = asb.get_characteristic_polynomials(**inputs)
+    assert dynamics["A_lateral"].shape == (2, 3, 4, 4)
+    assert polynomials["longitudinal"].shape == (5, 2, 3)
+    for i, j in onp.ndindex(2, 3):
+        one: dict[str, Any] = inputs | dict(
+            op_point=asb.OperatingPoint(velocity=speeds[j]),
+            mass_props=asb.MassProperties(mass=masses[i, 0], Ixx=100, Iyy=100, Izz=190),
+        )
+        assert dynamics["A_lateral"][i, j] == pytest.approx(asb.get_linearized_dynamics(**one)["A_lateral"])
+        assert polynomials["longitudinal"][:, i, j] == pytest.approx(
+            asb.get_characteristic_polynomials(**one)["longitudinal"]
+        )
+        assert modes["dutch_roll"]["damping_ratio"][i, j] == pytest.approx(
+            asb.get_modes(**one)["dutch_roll"]["damping_ratio"]
+        )
+    inputs["op_point"] = asb.OperatingPoint(velocity=onp.array([20.0]))
+    inputs["mass_props"] = asb.MassProperties(mass=100, Ixx=100, Iyy=100, Izz=190)
+    assert asb.get_linearized_dynamics(**inputs)["A_longitudinal"].shape == (1, 4, 4)
+
 
 def test_characteristic_polynomials_give_the_modes():
     """
@@ -658,7 +684,7 @@ def test_modes_in_an_optimization_problem():
     sol = opti.solve(verbose=False)
 
     inputs["aero"]["Cma"] = sol(Cma)
-    A = asb.get_linearized_dynamics(**inputs)["A_longitudinal"]
+    A = asb.get_linearized_dynamics(**inputs)["A_longitudinal"][0]  # A batch of one keeps its axis
     fastest = max(onp.linalg.eigvals(A), key=abs)
     assert -fastest.real / abs(fastest) == pytest.approx(0.6)
 
