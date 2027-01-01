@@ -18,6 +18,7 @@ from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
 import warnings
+from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Array, Vectorizable, ArrayLike, Scalar, Vector
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
@@ -163,6 +164,18 @@ def _judge_neuralfoil(version: str) -> bool:
     if importlib.util.find_spec("neuralfoil._casadi_block") is None:
         raise ImportError(_OLD_NEURALFOIL)
     return True
+
+
+def _compute_neuralfoil(inputs: list, model_size: Any, include_boundary_layer: bool, **options) -> Any:
+    """NeuralFoil's outputs in one step, for `aerosandbox.numpy._unsolved.Unsolved.__neuralfoil__()`, where the steps run."""
+    if not _runs_block_steps():
+        return NotImplemented
+    from aerosandbox.geometry.airfoil._neuralfoil_block import evaluate_for_neuralfoil
+
+    return evaluate_for_neuralfoil(inputs, model_size, include_boundary_layer, **options)
+
+
+_unsolved.compute_neuralfoil = _compute_neuralfoil  # How unsolved arrays reach the block
 
 
 @functools.cache
