@@ -118,7 +118,7 @@ class Engine:
     Solves one `Problem`, as often as needed, for other parameters or from other initial guesses.
 
     The elements of the variables, and those of the constraints, count one after the other, each array in NumPy's order. If
-    an engine prints the number of an element, then `Opti.find_variable_declaration()` can say what it is.
+    an engine prints the number of an element, then `Opti._find_variable_declaration()` can say what it is.
     """
 
     def __init__(self, problem: Problem, **settings):

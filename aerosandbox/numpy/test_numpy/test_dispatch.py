@@ -119,6 +119,60 @@ def test_tensors_of_users_stay_as_they_are():
     assert x.is_leaf
 
 
+def test_tensors_pickle_as_plain_tensors(tmp_path):
+    """So that `torch.load()` reads a file without AeroSandbox, also with `weights_only=True`. Objects store them again."""
+    torch = pytest.importorskip("torch")
+    x = np.sin(torch.tensor([1.0, 2.0]))
+    assert type(x) is not torch.Tensor
+    assert b"aerosandbox" not in pickle.dumps(x)
+    torch.save({"x": x}, tmp_path / "x.pt")
+    loaded = torch.load(tmp_path / "x.pt", weights_only=True)["x"]
+    assert type(loaded) is torch.Tensor and torch.equal(loaded, x)
+    op_point = pickle.loads(pickle.dumps(asb.OperatingPoint(velocity=torch.tensor([10.0, 20.0]))))
+    assert type(op_point.velocity) is type(x)  # With NumPy's rules for indexing, as before
+    assert type(copy.copy(x)) is type(x) and torch.equal(copy.copy(x), x)
+    leaf = np.sin(torch.tensor([1.0, 2.0])).requires_grad_()
+    for copied in (copy.copy(leaf), copy.deepcopy(leaf)):  # A new leaf, as PyTorch copies one
+        assert type(copied) is type(x) and copied.is_leaf and copied.requires_grad
+    assert type(pickle.loads(pickle.dumps(torch.nn.Parameter(x)))) is torch.nn.Parameter
+
+
+def test_what_pytorch_computes_from_results_keeps_their_class():
+    """
+    Also PyTorch's own functions and modules: their results index as NumPy does, as the guide "Gradients with PyTorch and
+    JAX" says, and `as_subclass(torch.Tensor)` gives a plain tensor for code that relies on PyTorch's rules.
+    """
+    torch = pytest.importorskip("torch")
+    x, plain = np.sin(torch.ones(2, 3, 4)), torch.ones(2, 3, 4)
+    network = torch.nn.Linear(4, 2)
+    results = [x * plain, plain * x, x.sum(-1), x.to(torch.float64), np.stack([x, plain]), torch.stack([x, plain])]
+    assert all(type(y) is type(x) for y in [*results, torch.sin(x), network(x)])
+    assert tuple(network(x)[0, :, [0, 1]].shape) == (2, 3)  # As in NumPy
+    assert tuple(network(x.as_subclass(torch.Tensor))[0, :, [0, 1]].shape) == (3, 2)  # As in PyTorch
+
+
+def test_library_of_numbers_with_derivatives(monkeypatch):
+    """Inside `run_with_stability_derivatives()`, an analysis gets numbers with derivatives: none of them counts as plain."""
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, 0, 0], 1.0), asb.WingXSec([0, 2, 0], 1.0)])
+    analysis = asb.VortexLatticeMethod(
+        asb.Airplane(wings=[wing]),
+        asb.OperatingPoint(velocity=10, alpha_deg=3),
+        spanwise_resolution=2,
+        chordwise_resolution=2,
+    )
+    run, seen = asb.VortexLatticeMethod.run, []
+
+    def spy(self, *args, **kwargs):
+        seen.append(self.op_point.alpha_deg)
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(asb.VortexLatticeMethod, "run", spy)
+    analysis.run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
+    with_derivatives = [x for x in seen if not isinstance(x, (int, float, onp.ndarray, onp.number))]
+    assert with_derivatives
+    assert all(np.library_of(x) is not None and not np.is_number(x) for x in with_derivatives)
+
+
 def test_is_number():
     """Only then may a formula use the value to leave something out."""
     x = asb.Opti().variable(init_guess=0)
@@ -240,6 +294,12 @@ def test_unknowns_are_not_matrices_of_casadi():
 
     assert not isinstance(x, (cas.MX, onp.ndarray, cas.DM, cas.SX, float))
     assert cas.vertcat(x, x[0]).shape == (3, 1)
+    s = cas.MX.sym("s")  # A slope by CasADi, as scripts from before version 5 write it, in a constraint and with constants
+    slope = cas.Function("slope", [s], [cas.gradient(s**2, s)])
+    opti = asb.Opti()
+    y = opti.variable(init_guess=5)
+    opti.subject_to([slope(y) == 3, cas.vertcat(y, 2 * y) <= cas.MX([10, 20])])
+    assert opti.solve(verbose=False)(y) == pytest.approx(1.5)
     for y in (copy.copy(x), copy.deepcopy([x])[0], 2 * x):
         assert type(y) is type(x)
     with cas.global_pickle_context():

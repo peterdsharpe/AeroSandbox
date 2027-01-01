@@ -21,6 +21,8 @@ Keeping AeroSandbox easy to learn and use is a top priority. *Complexity is opti
 pip install "aerosandbox[full]"
 ```
 
+Coming from AeroSandbox 4? [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) says what changed and how to check your scripts. The package holds it, too, as `aerosandbox/MIGRATING_TO_V5.md`, for a coding agent.
+
 -----
 
 ### What can I do with AeroSandbox?
@@ -282,9 +284,7 @@ These are **not** safe with files from people that you do not trust, because the
 
 ### Versioning
 
-AeroSandbox loosely uses [semantic versioning](https://semver.org/), which should give you an idea of whether or not you can probably expect backward-compatibility and/or new features from any given update.
-
-For more details, see the [changelog](./CHANGELOG.md).
+Within version 5, an update only adds to what the [API reference](https://peterdsharpe.github.io/AeroSandbox/reference/) shows, except for the parts that it marks as experimental. A model's results can improve in any release, and the [changelog](./CHANGELOG.md) says which ones move and by how much. [What can an update change?](https://peterdsharpe.github.io/AeroSandbox/guides/faq.html#sec-api-reference-versioning) has the rules.
 
 ### Citation & Commercial Use
 

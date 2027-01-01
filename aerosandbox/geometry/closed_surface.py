@@ -1,4 +1,5 @@
 import warnings
+from aerosandbox._callers import _user_stacklevel
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -8,7 +9,7 @@ from scipy.spatial import KDTree
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.numpy._dispatch import scan
-from aerosandbox.geometry.common import square_root
+from aerosandbox.geometry._common import square_root
 from aerosandbox.numpy.typing import Array, ArrayLike
 
 if TYPE_CHECKING:
@@ -25,6 +26,8 @@ class ClosedSurface:
     unknowns of an `asb.Opti`, so are the points, with derivatives also at the seams.
 
     Make it with `Airplane.closed_surface()`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Attributes
     ----------
@@ -109,7 +112,7 @@ class ClosedSurface:
                 solids += manifold3d.Manifold(mesh).decompose()  # Overlapping halves
         if flat:
             message = f"These parts have no volume, so the surface leaves them out: {', '.join(flat)}."
-            warnings.warn(message, stacklevel=4)
+            warnings.warn(message, stacklevel=_user_stacklevel())
         if not solids:
             raise ValueError("The airplane has no wing or fuselage with a volume.")
         solid = manifold3d.Manifold.batch_boolean(solids, manifold3d.OpType.Add)
@@ -124,7 +127,7 @@ class ClosedSurface:
         if apart:
             message = f"The surface has {len(pieces)} pieces that don't touch. These parts are not in the largest one: "
             names = ", ".join(self.part_names[i] for i in sorted(apart))
-            warnings.warn(message + names, stacklevel=4)
+            warnings.warn(message + names, stacklevel=_user_stacklevel())
         mesh = solid.to_mesh64()
         points = np.asarray(mesh.vert_properties)[:, :3]
         self.faces = np.asarray(mesh.tri_verts, dtype=int)
@@ -227,7 +230,7 @@ class ClosedSurface:
         others = np.sum(self._weights[:, :, None] * x[self._triangles], axis=1)
         return np.concatenate([x[self._corner_sources], pierced, others])[self._order]
 
-    def area(self) -> np.ndarray:
+    def area(self) -> Array:
         """Return the area of the surface, i.e., the wetted area of the airplane [m^2]. Exact for the triangles."""
         return (
             np.sum(
@@ -236,13 +239,13 @@ class ClosedSurface:
             / 2
         )
 
-    def volume(self) -> np.ndarray:
+    def volume(self) -> Array:
         """Return the volume inside the surface [m^3]. Exact for the triangles."""
         corners = self.points[self.faces[:, 0]]
         return np.sum(corners * _get_normals(self.points, self.faces)) / 6
 
     def area_series(
-        self, mach: float, roll_angles_deg: ArrayLike, n_terms: int
+        self, mach: float, *, roll_angles_deg: ArrayLike, n_terms: int
     ) -> tuple[Array, Array, Array]:
         """
         Return the sine series of the area distribution of each equivalent body of the supersonic area rule.
@@ -402,7 +405,7 @@ class ClosedSurface:
             angles = -90 + (onp.arange(n_roll_angles) + 0.5) * 180 / n_roll_angles
         else:
             angles = -90 + (onp.arange(2 * n_roll_angles) + 0.5) * 180 / n_roll_angles
-        coefficients = self.area_series(mach, angles, n_terms)[0]
+        coefficients = self.area_series(mach, roll_angles_deg=angles, n_terms=n_terms)[0]
         return np.mean(wave_drag_area_from_series(coefficients))
 
     def export(self, filename: Path | str) -> None:

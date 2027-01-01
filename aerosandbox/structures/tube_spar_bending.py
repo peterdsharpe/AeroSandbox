@@ -10,24 +10,32 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
     """
 
     # Counts and indices, which fix the layout of the model
-    _decides_the_model = ("points_per_point_load",)
+    _decides_the_model = ("n_points",)
+    # The names of 4.6, which work until version 6; see `aerosandbox._renamed`
+    _old_names = {
+        "bending_point_forces": "point_forces",
+        "bending_distributed_force_function": "force_per_length",
+        "points_per_point_load": "n_points",
+    }
 
     @asb.ImplicitAnalysis.initialize
     def __init__(
         self,
         length: float,
+        *,
         diameter_function: float | Callable[[np.ndarray], np.ndarray] | None = None,
         wall_thickness_function: float
         | Callable[[np.ndarray], np.ndarray]
         | None = None,
-        bending_point_forces: dict[float, float] | None = None,
-        bending_distributed_force_function: float
+        point_forces: dict[float, float] | None = None,
+        force_per_length: float
         | Callable[[np.ndarray], np.ndarray] = 0.0,
-        points_per_point_load: int = 20,
+        n_points: int = 20,
         elastic_modulus_function: float
         | Callable[[np.ndarray], np.ndarray] = 175e9,  # Pa
         EI_guess: float | None = None,
         assume_thin_tube: bool = True,
+        opti: "asb.Opti | None" = None,
     ):
         """
         Initialize a structural model that simulates bending of a cantilever tube spar.
@@ -94,17 +102,17 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             * a function (or other callable) in the form f(y), where y is the coordinate along
               the length of the spar. This function should be vectorized (e.g., a vector input of
               y values produces a vector output).
-        bending_point_forces : dict[float, float] | None
+        point_forces : dict[float, float] | None
             Point loads on the spar, such as from a rotor boom, an engine, or a battery. This is a
             dictionary; syntax is {location: force}, with the location y in meters and the force in
-            Newtons. Forces have the same direction as `bending_distributed_force_function`: if that
+            Newtons. Forces have the same direction as `force_per_length`: if that
             is an upward lift, then a weight is a negative force. Both the locations and the forces
             can be optimization variables. If a location or the length of the spar is one, constrain
             the location to 0 to `length`: a load beyond the tip acts as if it were at the tip. For
             example, two weights:
 
-            >>> bending_point_forces={1.5: -20 * 9.81, 3: -5 * 9.81}
-        bending_distributed_force_function : float | Callable[[np.ndarray], np.ndarray]
+            >>> point_forces={1.5: -20 * 9.81, 3: -5 * 9.81}
+        force_per_length : float | Callable[[np.ndarray], np.ndarray]
             The (distributed) load per unit span applied to the spar, as a function of the
             distance along the spar y. Should be in units of force per unit length. In terms of
             data types, this can be one of:
@@ -122,7 +130,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
               If `length` is an optimization variable, this function needs a finite slope at the
               tip. An elliptical load doesn't have that, so add a small number under the root:
               `(1 - (y / length) ** 2 + 1e-6) ** 0.5`.
-        points_per_point_load : int
+        n_points : int
             Controls the discretization resolution of the beam: the number of nodes along the spar.
             Point loads don't add nodes, and don't need to be at a node.
         elastic_modulus_function : float | Callable[[np.ndarray], np.ndarray]
@@ -151,6 +159,11 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
                 (wall_thickness / diameter) ^ 2
 
             So, for t/d = 0.1, the relative error is roughly 1%.
+        opti : Opti | None
+            The optimization problem to add the spar's unknowns and equations to, by keyword. Found from
+            the variables in the other arguments, so needed only where they have none, as below. Then this
+            does not solve them: after `sol = opti.solve()`, use `sol(beam)`. Without one, it is solved at
+            once.
 
         Examples
         --------
@@ -164,11 +177,11 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         >>>     opti=opti,
         >>>     length=half_span,
         >>>     diameter_function=0.12,
-        >>>     points_per_point_load=100,
-        >>>     bending_distributed_force_function=lambda y: (lift / span) * (
+        >>>     n_points=100,
+        >>>     force_per_length=lambda y: (lift / span) * (
         >>>             4 / np.pi * (1 - (y / half_span) ** 2) ** 0.5
         >>>     ),  # Elliptical
-        >>>     # bending_distributed_force_function=lambda y: lift / span * np.ones_like(y) # Uniform
+        >>>     # force_per_length=lambda y: lift / span * np.ones_like(y) # Uniform
         >>> )
         >>> opti.subject_to([
         >>>     beam.stress_axial <= 500e6,  # Stress constraint, for upward loads
@@ -192,13 +205,13 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         self.diameter_function = diameter_function
         self.wall_thickness_function = wall_thickness_function
 
-        if bending_point_forces is None:
-            bending_point_forces = {}
+        if point_forces is None:
+            point_forces = {}
 
-        self.bending_point_forces = bending_point_forces
+        self.point_forces = point_forces
 
-        self.bending_distributed_force_function = bending_distributed_force_function
-        self.points_per_point_load = points_per_point_load
+        self.force_per_length = force_per_length
+        self.n_points = n_points
         self.elastic_modulus_function = elastic_modulus_function
 
         # Opti requires initial guesses and scales that are numbers, but inputs can be optimization variables.
@@ -211,7 +224,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         self.assume_thin_tube = assume_thin_tube
 
         ### Discretize
-        y = np.linspace(0, length, points_per_point_load)
+        y = np.linspace(0, length, n_points)
 
         N = np.length(y)
 
@@ -241,11 +254,11 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         else:
             wall_thickness = np.asarray(wall_thickness_function) * np.ones_like(y)
 
-        if isinstance(bending_distributed_force_function, Callable):
-            distributed_force = bending_distributed_force_function(y)
+        if isinstance(force_per_length, Callable):
+            distributed_force = force_per_length(y)
         else:
             distributed_force = np.asarray(
-                bending_distributed_force_function
+                force_per_length
             ) * np.ones_like(y)
 
         if isinstance(elastic_modulus_function, Callable):
@@ -268,7 +281,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         ### loads can be at any location, not only at a node.
         point_moment = np.zeros(N)
         point_shear = np.zeros(N)
-        for y_point, force in bending_point_forces.items():
+        for y_point, force in point_forces.items():
             if not np.is_symbolic([y_point, length]) and not 0 <= y_point <= length:
                 raise ValueError(
                     f"Got a point load at y = {y_point} m, which is not on the spar (0 to {length} m)."
@@ -284,7 +297,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
                     np.abs(distributed_force), x=y, method="trapezoidal"
                 )
             )
-            + sum(np.abs(force) for force in bending_point_forces.values())
+            + sum(np.abs(force) for force in point_forces.values())
         )
         if force_scale == 0:  # E.g., the default no-load case
             force_scale = 1.0
@@ -397,7 +410,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
                 x=self.y,
                 method="trapezoidal",
             )
-        ) + sum(self.bending_point_forces.values())
+        ) + sum(self.point_forces.values())
 
     def draw(self, show: bool = True) -> None:
         """
@@ -435,7 +448,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
                 # ".-"
             )
             if k == "Local Load [N/m]":
-                for y_point, force in self.bending_point_forces.items():
+                for y_point, force in self.point_forces.items():
                     plt.axvline(y_point, color="k", linestyle="--")
                     plt.annotate(
                         eng_string(force, unit="N"),
@@ -472,11 +485,11 @@ if __name__ == "__main__":
         length=half_span,
         diameter_function=3.5
         * u.inch,  # lambda y: (3.5 * u.inch) - (3.5 - 1.25) * u.inch * (y / half_span),
-        points_per_point_load=100,
-        bending_distributed_force_function=lambda y: (
+        n_points=100,
+        force_per_length=lambda y: (
             (lift / span) * (4 / np.pi * (1 - (y / half_span) ** 2) ** 0.5)
         ),  # Elliptical
-        # bending_distributed_force_function=lambda y: lift / span * np.ones_like(y) # Uniform,
+        # force_per_length=lambda y: lift / span * np.ones_like(y) # Uniform,
         elastic_modulus_function=228e9,
     )
     opti.subject_to(

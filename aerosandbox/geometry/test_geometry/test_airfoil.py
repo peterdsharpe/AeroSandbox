@@ -317,7 +317,7 @@ def test_add_control_surface_with_polar_functions():
     If the Airfoil has polar functions (deprecated constructor path), add_control_surface() should carry them
     over, with the changes in lift, drag, and moment due to the deflection.
     """
-    with pytest.warns(DeprecationWarning) as record:
+    with pytest.warns(DeprecationWarning, match="go in AeroSandbox 6.*subclass of `Airfoil`") as record:
         af = Airfoil(
             "naca0012",
             CL_function=lambda alpha, Re, mach=0, deflection=0: 0.1 * alpha,
@@ -907,12 +907,13 @@ def test_neuralfoil_results_have_the_shape_of_the_inputs(AirfoilClass):
         assert all(np.shape(value) == np.shape(alpha) for value in aero.values())
 
 
-def test_indexing_a_scalar_result_is_deprecated():
-    """Before version 4.3.0, such results were arrays of length 1."""
+def test_indexing_a_scalar_result_is_an_error():
+    """Before version 4.3.0, such results were arrays of length 1; 4.3 to 4.6 warned that indexing them would be an error."""
     CL = asb.Airfoil("naca4412").get_aero_from_neuralfoil(alpha_deg=5, Re=1e6)["CL"]
 
-    with pytest.warns(DeprecationWarning, match="needs no index"):
-        assert CL[0] == CL
+    assert type(CL) is np.float64
+    with pytest.raises(IndexError):
+        CL[0]
     assert not np.iterable(CL)
 
 
@@ -953,7 +954,7 @@ def test_draw(backend, AirfoilClass):
     else:
         outline, camber_line = [np.stack([t.x, t.y], axis=1) for t in figure.data]
     assert outline == pytest.approx(airfoil.coordinates)
-    assert np.max(camber_line[:, 1]) == pytest.approx(airfoil.max_camber(), rel=1e-3)
+    assert np.max(np.asarray(camber_line)[:, 1]) == pytest.approx(airfoil.max_camber(), rel=1e-3)
 
 
 def test_set_TE_thickness_to_a_variable():

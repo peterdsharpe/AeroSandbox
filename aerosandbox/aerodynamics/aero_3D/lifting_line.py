@@ -1,6 +1,8 @@
 from aerosandbox._optional_packages import optional_package
+from aerosandbox._callers import _user_stacklevel
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _Default, _runs_on_batches, find_in
+from aerosandbox._renamed import OldMember
+from aerosandbox.common import _Default, _runs_on_batches, _find_in
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox.numpy._dispatch import jacobian_of, scan
@@ -13,6 +15,8 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _check_section_model,
+    _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
@@ -50,14 +54,14 @@ if TYPE_CHECKING:
 
 ### Define some helper functions that take a vector and make it a Nx1 or 1xN, respectively.
 # Useful for broadcasting with matrices later.
-def tall(array):
+def _as_column(array):
     """
     Reshape an array into a tall (Nx1) column vector.
     """
     return np.reshape(array, (-1, 1))
 
 
-def wide(array):
+def _as_row(array):
     """
     Reshape an array into a wide (1xN) row vector.
     """
@@ -136,6 +140,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     >>> outputs = analysis.run()
     """
 
+    # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
+    wing_aerodynamics = OldMember("_wing_aerodynamics")
+    calculate_fuselage_influences = OldMember("_calculate_fuselage_influences")
+
     # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
     _results = (
         "_halves", "_joints", "_section_CL_slopes", "_strip_centers", "_strips", "_turned_over", "_wing_indices",
@@ -149,11 +157,15 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     # The moment reference point, if given; see `__init__()`
     xyz_ref = _Default(lambda self: self.airplane.xyz_ref)
 
+    # Whether the `section_model` is known to hold no arrays, as in the guess of `NonlinearLiftingLine`
+    _section_model_gives_numbers = False
+
     def __init__(
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: list[float] | None = None,
+        *,
         model_size: ModelSize = "small",
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
@@ -166,8 +178,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
-        *,
         added_velocity: Callable[[np.ndarray], np.ndarray] | None = None,
+        section_model: Callable[..., dict] | None = None,
     ):
         """
         Initialize and conduct a LiftingLine analysis.
@@ -236,6 +248,13 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             or JAX that the function contains; write it with the functions of `aerosandbox.numpy`, such as
             `np.add()` and `np.multiply()`, since arrays of NumPy and tensors don't mix in `+` and `*`. By default,
             there is none.
+        section_model : Callable[..., dict] | None
+            Your own aerodynamics of the sections, in place of NeuralFoil's: a function
+            `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)`, as in `AeroBuildup`. It can hold variables of an
+            `Opti`, but no tensors of PyTorch or JAX: hold NumPy arrays instead, or give the tensors in the airplane or
+            the operating point. By default, the sections' airfoils give their aerodynamics by
+            `get_aero_from_neuralfoil()`.
+            Experimental: may change in any 5.x release.
         """
         super().__init__()
 
@@ -248,6 +267,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.spanwise_resolution = spanwise_resolution
         self.spanwise_spacing_function = spanwise_spacing_function
         self.added_velocity = added_velocity
+        _check_section_model(section_model)
+        self.section_model = section_model
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
         self.n_crit = n_crit
@@ -363,7 +384,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             added_velocity=self.added_velocity,
         )
 
-        wing_aero = self.wing_aerodynamics()
+        wing_aero = self._wing_aerodynamics()
         wing_aero_components = [
             self.AeroComponentResults(
                 s_ref=self.airplane.s_ref,
@@ -381,7 +402,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         ]
 
         fuselage_aero_components = [
-            aerobuildup.fuselage_aerodynamics(
+            aerobuildup._fuselage_aerodynamics(
                 fuselage=fuse,
                 include_induced_drag=True,
             )
@@ -407,7 +428,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             fuselage_aero_components=fuselage_aero_components,
         )
 
-    def wing_aerodynamics(self) -> AeroComponentResults:
+    def _wing_aerodynamics(self) -> AeroComponentResults:
         """
         Compute the aerodynamic forces and moments on the wings, using the lifting-line model.
 
@@ -503,7 +524,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         diag2 = front_left_vertices - back_right_vertices
         cross = np.cross(diag1, diag2)
         cross_norm = np.linalg.norm(cross, axis=1)
-        normal_directions = cross / tall(cross_norm)
+        normal_directions = cross / _as_column(cross_norm)
         areas = cross_norm / 2
 
         # Compute the location of points of interest on each panel
@@ -587,7 +608,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         rotation_freestream_velocities = (
             op_point.compute_rotation_velocity_geometry_axes(
-                np.add(vortex_centers, -wide(np.array(self.xyz_ref)))
+                np.add(vortex_centers, -_as_row(np.array(self.xyz_ref)))
             )
         )
 
@@ -634,7 +655,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             1,
         )
 
-        airfoil_stack = _AirfoilStack(airfoils)
+        airfoil_stack = _AirfoilStack(airfoils, self.section_model, self._get_section_inputs())
         stacked_control_surfaces = _stack_control_surfaces(control_surfaces)
         section_cos_sweeps = cos_sweeps
         n_points = len(op_point)
@@ -686,9 +707,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         )
 
         AIC = (
-            u_centers_unit * tall(normal_directions[:, 0])
-            + v_centers_unit * tall(normal_directions[:, 1])
-            + w_centers_unit * tall(normal_directions[:, 2])
+            u_centers_unit * _as_column(normal_directions[:, 0])
+            + v_centers_unit * _as_column(normal_directions[:, 1])
+            + w_centers_unit * _as_column(normal_directions[:, 2])
         )
         # Influence of panel j's vortex strength [m^2/s] on panel i's normal-flow-velocity [m/s]
 
@@ -790,8 +811,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
         vortex_strengths = self._initial_vortex_strengths
         # The airfoils can contain variables or tensors, too
-        is_symbolic = bool(find_in(self, lambda x: np.is_symbolic(x) or None))
-        has_tensors = not is_symbolic and find_in(self, np.library_of) is not None
+        is_symbolic = bool(_find_in(self, lambda x: np.is_symbolic(x) or None))
+        has_tensors = not is_symbolic and _find_in(self, np.library_of) is not None
+        if self.section_model is not None and not (is_symbolic or has_tensors or self._section_model_gives_numbers):
+            # The arrays that the model holds, such as unknowns of an `Opti`, show only in its results: here at the
+            # sections' angles in the freestream
+            held = _refuse_held_tensors(self, get_section_aerodynamics(get_alphas(0 * V_normal)[0]))
+            is_symbolic = np.is_symbolic(held)
+            has_tensors = not is_symbolic and np.library_of(held) is not None
         if has_tensors:  # Take the steps with numbers
             numbers = self._get_numbers()
             numbers.verbose = False
@@ -897,7 +924,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                     f"LiftingLine did not converge{where}: the lift coefficient of a wing section is off by {CL_error:.2g}.\n"
                     "This happens past stall, where lifting-line theory may have several solutions, or none.\n"
                     "Treat these results as rough estimates.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
         ##### Calculate forces
@@ -931,7 +958,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             * np.expand_dims(self.vortex_strengths, -1)
         )
         moments_inviscid_geometry = np.cross(
-            np.add(vortex_centers, -wide(np.array(self.xyz_ref))),
+            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
             forces_inviscid_geometry,
         )
 
@@ -976,7 +1003,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         moments_pitching_geometry = (
             np.expand_dims(0.5 * at_points(density) * V_perpendicular**2, -1)
             * np.expand_dims(CMs, -1)
-            * tall(chords**2)
+            * _as_column(chords**2)
             * bound_leg_YZ
         )
         moment_pitching_geometry = np.sum(moments_pitching_geometry, axis=-2)
@@ -992,7 +1019,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             * velocities
             / np.expand_dims(velocity_magnitudes, -1)
             * np.expand_dims(CDs, -1)
-            * tall(areas)
+            * _as_column(areas)
         )
         # In rotation, the air does no work on a section's moment C (see the class's docstring), so its force has
         # omega . C / |u| along its flow u, that of the freestream and the rotation (none in still air).
@@ -1010,7 +1037,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         )
 
         moments_profile_geometry = np.cross(
-            np.add(vortex_centers, -wide(np.array(self.xyz_ref))),
+            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
             forces_profile_geometry,
         )
         force_profile_geometry = np.sum(forces_profile_geometry, axis=-2)
@@ -1072,17 +1099,17 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 )
 
         u_induced, v_induced, w_induced = calculate_induced_velocity_horseshoe(
-            x_field=tall(points[:, 0]),
-            y_field=tall(points[:, 1]),
-            z_field=tall(points[:, 2]),
-            x_left=wide(self.left_vortex_vertices[:, 0]),
-            y_left=wide(self.left_vortex_vertices[:, 1]),
-            z_left=wide(self.left_vortex_vertices[:, 2]),
-            x_right=wide(self.right_vortex_vertices[:, 0]),
-            y_right=wide(self.right_vortex_vertices[:, 1]),
-            z_right=wide(self.right_vortex_vertices[:, 2]),
+            x_field=_as_column(points[:, 0]),
+            y_field=_as_column(points[:, 1]),
+            z_field=_as_column(points[:, 2]),
+            x_left=_as_row(self.left_vortex_vertices[:, 0]),
+            y_left=_as_row(self.left_vortex_vertices[:, 1]),
+            z_left=_as_row(self.left_vortex_vertices[:, 2]),
+            x_right=_as_row(self.right_vortex_vertices[:, 0]),
+            y_right=_as_row(self.right_vortex_vertices[:, 1]),
+            z_right=_as_row(self.right_vortex_vertices[:, 2]),
             trailing_vortex_direction=self._wake_direction,
-            gamma=wide(vortex_strengths),
+            gamma=_as_row(vortex_strengths),
             vortex_core_radius=self.vortex_core_radius,
         )
         u_induced = np.sum(u_induced, axis=1)
@@ -1122,12 +1149,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         rotation_freestream_velocities = np.array(
             self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(points, -wide(np.array(self.xyz_ref)))
+                np.add(points, -_as_row(np.array(self.xyz_ref)))
             )
         )
 
         freestream_velocities = np.add(
-            wide(self.steady_freestream_velocity), rotation_freestream_velocities
+            _as_row(self.steady_freestream_velocity), rotation_freestream_velocities
         )
         if self.added_velocity is not None:
             freestream_velocities = freestream_velocities + self.added_velocity(points)
@@ -1135,14 +1162,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         V = V_induced + freestream_velocities
 
         # if self.airplane.fuselages:
-        #     V_induced_fuselage = self.calculate_fuselage_influences(
+        #     V_induced_fuselage = self._calculate_fuselage_influences(
         #         points=points
         #     )
         #     V = V + V_induced_fuselage
 
         return V
 
-    def calculate_fuselage_influences(self, points: np.ndarray) -> np.ndarray:
+    def _calculate_fuselage_influences(self, points: np.ndarray) -> np.ndarray:
         """
         Compute the velocity influence of the fuselages at a set of points in the flowfield.
 
@@ -1180,12 +1207,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         u_induced_fuse, v_induced_fuse, w_induced_fuse = (
             calculate_induced_velocity_point_source(
-                x_field=tall(points[:, 0]),
-                y_field=tall(points[:, 1]),
-                z_field=tall(points[:, 2]),
-                x_source=wide(centers[:, 0]),
-                y_source=wide(centers[:, 1]),
-                z_source=wide(centers[:, 2]),
+                x_field=_as_column(points[:, 0]),
+                y_field=_as_column(points[:, 1]),
+                z_field=_as_column(points[:, 2]),
+                x_source=_as_row(centers[:, 0]),
+                y_source=_as_row(centers[:, 1]),
+                z_source=_as_row(centers[:, 2]),
                 sigma=np.expand_dims(sigmas, -2),
                 viscous_radius=0.01,
             )
@@ -1277,7 +1304,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             V = self.get_velocity_at_points(streamlines[:, :, i - 1])
             streamlines[:, :, i] = streamlines[
                 :, :, i - 1
-            ] + length / n_steps * V / tall(np.linalg.norm(V, axis=1))
+            ] + length / n_steps * V / _as_column(np.linalg.norm(V, axis=1))
 
         self.streamlines = streamlines
 
@@ -1362,21 +1389,18 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             )
             N = len(self.front_left_vertices)
             range_N = np.arange(N)
-            faces = tall(range_N) + wide(np.array([0, 1, 2, 3]) * N)
+            faces = _as_column(range_N) + _as_row(np.array([0, 1, 2, 3]) * N)
 
             mesh = pv.PolyData(
                 *mesh_utils.convert_mesh_to_polydata_format(points, faces)
             )
-            scalar_bar_args = {}
-            if colorbar_label is not None:
-                scalar_bar_args["title"] = colorbar_label
             plotter.add_mesh(
                 mesh=mesh,
                 scalars=c,
                 show_edges=True,
                 show_scalar_bar=c is not None,
-                scalar_bar_args=scalar_bar_args,
-                cmap=cmap,
+                scalar_bar_args={"title": colorbar_label} if colorbar_label is not None else {},
+                cmap=cmap,  # ty: ignore[invalid-argument-type]  # pyvista takes any name of a colormap of matplotlib, not only those in its Literal
             )
 
             ### Draw the streamlines

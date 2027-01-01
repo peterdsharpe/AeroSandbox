@@ -90,7 +90,7 @@ jobs:
           uv run --python ${{ matrix.python-version }} $LOWEST --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}
 
   types:
-    # Fails on any diagnostic of ty that is not in ty-baseline.json, so that changes only remove them. See CONTRIBUTING.md
+    # Fails on any diagnostic of ty. See CONTRIBUTING.md
     name: Types (ty)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -100,7 +100,7 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - name: Install the locked dependencies, all extras, and PyTorch and JAX, as ty-baseline.json was made with them
+      - name: Install the locked dependencies, all extras, and PyTorch and JAX, which some types depend on
         env:
           UV_TORCH_BACKEND: cpu
         run: |
@@ -110,3 +110,14 @@ jobs:
         run: uvx ty@1.5.0 check --python .venv/bin/python
       - name: Find names defined twice, as when two merged branches each add a method of one name and the later one wins
         run: uvx ruff@0.17.8 check --select F811 aerosandbox
+      - name: Check the code of a user and the examples with ty and pyright, as they see the built package installed
+        run: |
+          uv build --wheel -o "$RUNNER_TEMP/dist"
+          unzip -l "$RUNNER_TEMP"/dist/*.whl | grep " aerosandbox/py.typed$"  # Type checkers read the types of a package with it
+          uv pip install --python .venv/bin/python --no-deps --reinstall "$RUNNER_TEMP"/dist/*.whl
+          mkdir "$RUNNER_TEMP/user"
+          cp aerosandbox/numpy/test_numpy/user_code_with_types.py aerosandbox/.agents/skills/aerosandbox/examples/*.py "$RUNNER_TEMP/user"
+          cd "$RUNNER_TEMP/user"
+          uvx ty@1.5.0 check --python "$GITHUB_WORKSPACE/.venv/bin/python" .
+          # Not choose_airfoil.py: pyright reads pandas, which has no types, from its source, and finds faults in it there
+          uvx --from pyright==1.1.414 pyright --pythonpath "$GITHUB_WORKSPACE/.venv/bin/python" $(ls *.py | grep -v choose_airfoil)

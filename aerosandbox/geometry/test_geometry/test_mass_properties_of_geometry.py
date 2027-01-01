@@ -459,8 +459,8 @@ def test_wings_match_CAD(name):
     """
     pytest.importorskip("cadquery")
     from cadquery import Shape
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
+    from OCP.BRepGProp import BRepGProp  # ty: ignore[missing-module-member]  # OCP's stub lacks it
+    from OCP.GProp import GProp_GProps  # ty: ignore[missing-module-member]  # OCP's stub lacks it
 
     expected = []
     for part in (
@@ -555,7 +555,8 @@ def test_material_densities():
     """
     from aerosandbox.library import mass_structural as ms
 
-    assert all(10 < density < 2000 for density in ms.material_densities.values())
+    assert all(10 < density < 8000 for density in ms.material_densities.values())
+    assert ms.material_densities["aluminum 6061"] == pytest.approx(2700, rel=0.01)  # Of the commonest metals, too
     assert all(0.01 < density < 0.1 for density in ms.material_areal_densities.values())
     wing = wings["glider"]
     mass_props = wing.mass_properties(

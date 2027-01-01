@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 An optimization gives a design: a span, chords, an airfoil, a mass. To build it, you need more: the parts at their exact sizes, files for a laser cutter and for CAD, jigs to hold the parts, and drawings that someone can review. `aerosandbox.manufacturing` makes all of these from the same airplane, so they agree with the design and with each other.
 
-This guide takes a small glider, with a built-up balsa wing and an aileron, from its design to its parts and drawings. It needs `pip install "aerosandbox[full]"`, which includes CadQuery, shapely, ezdxf, and manifold3d. Inputs are in SI units, as everywhere in AeroSandbox; files are in mm, and so is each drawing whose subject is 2 m or less at its longest (a larger one is in m).
+This guide takes a small glider, with a built-up balsa wing and an aileron, from its design to its parts and drawings. `aerosandbox.manufacturing` is experimental: its names, arguments and results may change in any 5.x release. It needs `pip install "aerosandbox[full]"`, which includes CadQuery, shapely, ezdxf, and manifold3d. Inputs are in SI units, as everywhere in AeroSandbox; files are in mm, and so is each drawing whose subject is 2 m or less at its longest (a larger one is in m).
 
 ## A structure in the wing {#sec-mfg-structure}
 
@@ -39,7 +39,7 @@ film = mfg.STOCKS["covering film 30 g/m^2 (light)"]
 stations = np.linspace(0, 1, 12)  # The ribs, as fractions of the half span
 structure = mfg.WingStructure(name="Wing structure", items=[
     mfg.Ribs(stations, stock=balsa,  # With tabs down to a flat building board
-             tabs=mfg.JigTabs(datum_z=-0.02, x_over_c=(0.4, 0.8))),
+             tabs=mfg.JigTabs(datum_z=-0.02, x_over_c=(0.4, 0.85))),  # Clear of the hinge
     mfg.SparCap(x_over_c=0.3, layers=[  # Each side: two strips to mid-span, one beyond
         mfg.Layer(carbon, ends_at=1.0), mfg.Layer(carbon, ends_at=0.5)]),
     mfg.ShearWeb(thin),  # Between the caps

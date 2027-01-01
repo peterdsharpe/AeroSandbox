@@ -1,5 +1,9 @@
 """Unknowns with any number of dimensions behave as NumPy's arrays: values, shapes, and first derivatives."""
 
+from typing import Any, Sequence
+
+import gc
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -184,6 +188,94 @@ def test_derivative_of_a_norm_of_zero(ord):
     assert slopes([0, 0, 0, 0, 0, 2])[0].full() == pytest.approx(onp.eye(6)[[1, 5]] * [[0], [1]])  # fmt: skip
 
 
+LARGE = onp.random.default_rng(0).normal(size=(40, 300))
+VECTOR = onp.random.default_rng(1).normal(size=3000)
+
+
+@pytest.mark.parametrize(
+    "shape, product",
+    [
+        ((3, 40), lambda x: x @ LARGE),
+        ((40,), lambda x: x @ LARGE),
+        ((2, 3, 40), lambda x: x @ LARGE),
+        ((3000,), lambda x: x @ VECTOR),
+        ((300,), lambda x: LARGE @ x),
+        ((300, 3), lambda x: LARGE @ x),
+        ((3000,), lambda x: VECTOR @ x),
+        ((3, 40), lambda x: np.sin(x @ LARGE) @ LARGE.T),
+    ],
+)
+def test_products_with_large_matrices_of_numbers(monkeypatch, shape, product):
+    """In an `Opti`, they are computed by NumPy, with the values and the first and second derivatives of CasADi's own."""
+    from aerosandbox.optimization import _casadi_engine
+
+    value = make_input(shape, seed=0)
+    weights = onp.linspace(-1, 1, onp.size(product(value)))
+
+    def steps(plain=False):
+        """The product, its Jacobian and a Hessian at the value, and whether NumPy computes the product."""
+        result = product(np.sin(asb.Opti().variable(init_guess=value, scale=1)))  # Keeps its products alive
+        y = to_casadi(result, flat=True)
+        if plain:  # As for `jit=True`
+            [y] = _casadi_engine._without_products([y])
+        [x] = cas.symvar(y)
+        f = cas.Function("f", [x], [y, cas.jacobian(y, x), cas.hessian(cas.dot(cas.DM(weights), y), x)[0]])
+        return [onp.array(r) for r in f(value.ravel())], _uses_numpy(f)
+
+    by_numpy, is_numpy = steps()
+    assert is_numpy
+    assert by_numpy[0].ravel() == pytest.approx(onp.ravel(product(onp.sin(value))), rel=1e-12)
+    compiled, is_numpy = steps(plain=True)
+    assert not is_numpy
+    monkeypatch.setattr(_casadi_engine, "PYTHON_CALL", onp.inf)
+    by_casadi, is_numpy = steps()
+    assert not is_numpy
+    for a, b, c in zip(by_numpy, compiled, by_casadi):
+        assert a == pytest.approx(c, rel=1e-12, abs=1e-12)
+        assert b == pytest.approx(c, rel=1e-12, abs=1e-12)
+
+
+def _uses_numpy(f: cas.Function) -> bool:
+    return any(g.name().startswith("product") for g in f.find_functions())
+
+
+def test_products_live_as_long_as_their_problem():
+    """Rebuilt problems leave no products behind. A solution outlives its `Opti`, and `opti.casadi()` gives CasADi's own."""
+    from aerosandbox.optimization import _casadi_engine
+
+    def solve(i):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=onp.zeros(40), scale=1)
+        y = np.sum(np.tanh(x @ (LARGE * (1 + i / 10)) - 1) ** 2)
+        opti.minimize(y + np.sum(x**2))
+        exported = opti.casadi(y)
+        return opti.solve(verbose=False), x, y, cas.Function("y", cas.symvar(exported), [exported])
+
+    live = []
+    for i in range(4):
+        solve(i)
+        gc.collect()
+        live.append(len(_casadi_engine._products))
+    assert live[1:] == live[:1] * 3
+    sol, x, y, function = solve(4)
+    gc.collect()
+    assert len(_casadi_engine._products) > live[0]
+    assert sol(y) == pytest.approx(float(function(sol(x))), rel=1e-12)
+    assert not _uses_numpy(function)
+
+
+def test_casadi_keeps_its_own_products_of_matrices_with_zeros_and_outside_of_an_opti():
+    """Zeros leave out what they multiply. Users can save such graphs and expand them to SX."""
+    with_zero = LARGE.copy()
+    with_zero[0, 0] = 0
+    for y in (
+        asb.Opti().variable(init_guess=onp.ones((3, 40))) @ with_zero,
+        from_casadi(cas.MX.sym("x", 120), onp.ones((3, 40))) @ LARGE,
+    ):
+        y = to_casadi(y)
+        assert not _uses_numpy(cas.Function("f", cas.symvar(y), [y]))
+
+
 def test_zeros_of_a_constant_leave_out_what_they_multiply():
     """As CasADi does with a single zero, and as `np.array([0, y, z])` did in 4.x: fewer nonzeros for the solver."""
     x = cas.MX.sym("x", 6)
@@ -217,8 +309,15 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     fuselage = asb.Fuselage(xsecs=xsecs)
     aero = asb.AeroBuildup(
         asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
-    ).fuselage_aerodynamics(fuselage)
+    )._fuselage_aerodynamics(fuselage)
     assert to_casadi(aero.F_g[1]).is_zero() and not to_casadi(aero.F_g[2]).is_constant()
+    # Without rotation, its forces do not depend on the reference point, also at an airspeed of the optimizer: the rates
+    # per unit of distance flown, zero over the airspeed, are known zeros.
+    speed, x_ref = opti.variable(init_guess=20.0), opti.variable(init_guess=0.5)
+    aero = asb.AeroBuildup(
+        asb.Airplane(fuselages=[fuselage]), asb.OperatingPoint(velocity=speed, alpha_deg=alpha), xyz_ref=np.array([x_ref, 0, 0])
+    )._fuselage_aerodynamics(fuselage)
+    assert to_casadi(aero.F_g[1]).is_zero() and not cas.depends_on(to_casadi(aero.F_g), cas.symvar(to_casadi(x_ref))[0])
 
 
 def test_known_zeros_over_unknowns():
@@ -232,6 +331,7 @@ def test_known_zeros_over_unknowns():
     f = cas.Function("f", [s], [to_casadi(zero / (v + 1), flat=True), to_casadi(zero / zero, flat=True)])
     over_v, over_zero = (onp.ravel(r.full()) for r in f([1, 2]))
     assert over_v.tolist() == [0, 0] and onp.isnan(over_zero).all()
+    assert to_casadi((onp.array([0.0, 2.0]) / from_casadi(s, onp.ones(2)))[0]).is_zero()  # Also the zeros of numbers
 
     opti = asb.Opti()
     x = opti.variable(init_guess=-1.0, lower=1)
@@ -252,6 +352,7 @@ def test_zeros_among_unknowns_give_the_numbers_of_numpy(name):
     a, b = from_casadi(x, onp.array([2.0, -3.0]))
     arrays = [np.array([a, 0, b, 0, 0, 1, 0]), np.array([b, 0, 0, a, 0, 0, 1])]
     zeros, special = arrays[0][[1, 3, 4]], SPECIAL[[0, 4, 6]]  # Known to be zero; 0, inf, NaN
+    cases: list[Sequence[Any]]
     if name == "where":
         cases = [(SPECIAL > 0, arrays[0], SPECIAL), (arrays[1] > 0, arrays[0], b), (special > 0, zeros, special),
                  (arrays[1] > 0, arrays[0], 0.0), (arrays[1] > 0, 0.0, arrays[0])]  # fmt: skip
@@ -297,10 +398,10 @@ def test_messages_name_elements_by_their_index():
     opti.subject_to(x[1] >= -5)
     opti.minimize(np.sum(np.log(x)))
     assert opti.x.shape == (24,)
-    assert "(index [1, 1, 2] of 24)" in opti.find_variable_declaration(
+    assert "(index [1, 1, 2] of 24)" in opti._find_variable_declaration(
         18, return_string=True
     )
-    assert "(index [1, 2] of 12)" in opti.find_constraint_declaration(
+    assert "(index [1, 2] of 12)" in opti._find_constraint_declaration(
         6, return_string=True
     )
     [message] = [p["message"] for p in opti.check()["problems"]]
@@ -325,7 +426,7 @@ def test_errors_say_what_to_write():
     y = opti.variable(init_guess=0.5)
     with pytest.raises(TypeError, match=r"write `opti.bounded\(0, x, 1\)`, or give the variable `lower=` and `upper=`"):
         opti.subject_to(0 <= y <= 1)
-    with pytest.raises(TypeError, match=r"use `sol\(x\)`\.$"):  # Without that advice, if no comparison
+    with pytest.raises(TypeError, match=r"(?m)use `sol\(x\)`\.$"):  # Without that advice, if no comparison
         bool(y + 1)
 
 

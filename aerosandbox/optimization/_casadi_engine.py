@@ -25,6 +25,7 @@ gives NaN instead of inf.
 import collections
 import ctypes
 import functools
+import hashlib
 import importlib
 import itertools
 import math
@@ -35,7 +36,6 @@ import re
 import sys
 import threading
 import time
-import traceback
 import warnings
 import weakref
 from typing import Any, Callable, Sequence
@@ -435,7 +435,7 @@ def _keeps_zeros(name, args) -> bool:
         return all(_all(np.isfinite(v)) for v in values)
     if name == "divide":  # The same for zero over zero or NaN
         x, y = args
-        return type(x) is u.Node and not (type(y) is u.Node and _is_sparse(_known_zeros(y))) and bool(np.all(np.abs(values[1]) > 0))
+        return not (type(y) is u.Node and _is_sparse(_known_zeros(y))) and bool(np.all(np.abs(values[1]) > 0))
     if name in ("power", "float_power"):  # 0 ** y is 0 only for y > 0. (CasADi gives an empty pattern for MX(2, 1) ** MX(2, 1).)
         return type(args[1]) is not u.Node and bool(np.all(np.asarray(args[1]) > 0))
     return True
@@ -595,8 +595,118 @@ def _move(fn, args, kwargs, sparse=False):
     return [read(i) for i in index] if isinstance(index, (list, tuple)) else read(index)
 
 
+# A call of a function of Python, as a `_Product`, takes about as long as CasADi's own loops take for a product of a vector
+# with a matrix of this many numbers (some 3 microseconds, 2026). By the matrix alone, so that whether a product is a
+# `_Product` does not depend on the number of points in an array, nor does the size of the graph.
+PYTHON_CALL = 3_000
+
+
+class _Product(cas.Callback):
+    """
+    K @ M, for a constant matrix K [r, n] and a dense M [n, p], computed by NumPy with the processor's own routines (BLAS),
+    several times as fast as CasADi's loops over the elements for large K. Its derivatives are such products, too: by K along
+    directions of M, which are more columns of M, and by K.T in reverse mode.
+    """
+
+    def __init__(self, KT: np.ndarray, p: int):
+        super().__init__()
+        self.KT, self.p = KT, p  # (CasADi stores a matrix column by column, so the memory of M holds M.T: K @ M is M.T @ K.T)
+        n, r = KT.shape
+        self._in, self._out = cas.Sparsity.dense(n, p), cas.Sparsity.dense(r, p)
+        self.kept: list[_Product] = []  # Its derivatives, which live as long as it does
+        self.construct(f"product_{r}x{n}x{p}", {"enable_fd": False})
+
+    has_eval_buffer = has_jac_sparsity = has_forward = has_reverse = lambda self, *_: True
+    get_n_in = get_n_out = lambda self: 1
+    get_sparsity_in = lambda self, i: self._in
+    get_sparsity_out = lambda self, i: self._out
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        return cas.kron(cas.Sparsity.diag(self.p), cas.Sparsity.dense(self._out.size1(), self._in.size1()))
+
+    def eval_buffer(self, arg, res):
+        n, r = self.KT.shape
+        np.matmul(np.frombuffer(arg[0]).reshape(self.p, n), self.KT, out=np.frombuffer(res[0]).reshape(self.p, r))
+        return 0
+
+    def _derivative(self, KT: np.ndarray, n_directions: int, name, inames, onames) -> cas.Function:
+        M, seeds = cas.MX.sym("M", self._in), cas.MX.sym("seeds", KT.shape[0], self.p * n_directions)
+        result = cas.MX.sym("result", cas.Sparsity(*self._out.shape))  # CasADi passes it, but it is not needed
+        self.kept.append(_get_product(KT, self.p * n_directions))
+        return cas.Function(name, [M, result, seeds], [self.kept[-1](seeds)], inames, onames)
+
+    def get_forward(self, nfwd, name, inames, onames, opts):
+        return self._derivative(self.KT, nfwd, name, inames, onames)
+
+    def get_reverse(self, nadj, name, inames, onames, opts):
+        if not hasattr(self, "KT_T"):
+            self.KT_T = np.ascontiguousarray(self.KT.T)
+        return self._derivative(self.KT_T, nadj, name, inames, onames)
+
+
+# The matrices K.T of `_Product`s by their numbers, and the products by their matrix and columns, while they live. CasADi
+# needs a product to stay alive while a graph calls it: each unknown factor keeps its products (`_users`), so they live as
+# long as what depends on it, such as its `Opti`, a solver or a solution. (A product's matrix stays as long as it does, so
+# that the id of the matrix in the key is not taken by another one.)
+_matrices: "weakref.WeakValueDictionary[tuple, np.ndarray]" = weakref.WeakValueDictionary()
+_products: "weakref.WeakValueDictionary[tuple[int, int], _Product]" = weakref.WeakValueDictionary()
+_users: "weakref.WeakKeyDictionary[u.Node, list[_Product]]" = weakref.WeakKeyDictionary()
+
+
+def _get_product(KT: np.ndarray, p: int) -> _Product:
+    product = _products.get((id(KT), p))  # (A reference, before the table may lose it)
+    return _products.setdefault((id(KT), p), _Product(KT, p)) if product is None else product
+
+
+def _by_blas(a, b):
+    """
+    Return a @ b as a `_Product` if one factor is a matrix of at least `PYTHON_CALL` numbers, none of which is 0 (which would
+    be zeros of CasADi's structure, see `_product()`), or infinite or NaN, so that the result is the same, and the other one
+    depends on variables of an `Opti`. Else None: other graphs of CasADi keep its own products, so that users can still save
+    them and expand them to SX, which CasADi cannot do with a `casadi.Callback` (as `_block.is_in_optimization()`).
+    """
+    if (type(a) is u.Node) is (type(b) is u.Node):
+        return None
+    K = np.asarray(b if type(a) is u.Node else a)
+    x = a if type(a) is u.Node else b
+    if not x.is_variable or K.dtype.kind not in "iuf" or K.ndim not in (1, 2) or (x is b and len(_shape(b)) > 2):
+        return None
+    n = _shape(x)[-1] if x is a else _shape(x)[0]
+    p = math.prod(_shape(x)) // n  # The columns of M
+    if K.size < PYTHON_CALL or not (np.isfinite(K).all() and K.all()):
+        return None
+    # K @ M for a constant b: (a @ b).T = b.T @ a.T, so K is b.T, of which NumPy's copy is b, and M is a.T. For a constant
+    # a: K is a, and M is b, whose rows CasADi stores one after the other, so that it is transposed, before and after.
+    K = np.reshape(K, (n, -1)) if x is a else np.reshape(K, (-1, n)).T
+    key = K.shape, hashlib.blake2b(np.ascontiguousarray(K, dtype=float).tobytes()).digest()
+    KT = _matrices.get(key)
+    KT = _matrices.setdefault(key, np.ascontiguousarray(K, dtype=float)) if KT is None else KT
+    product = _get_product(KT, p)
+    _users.setdefault(x, []).append(product)
+    column = _column(x)
+    M = cas.reshape(column, n, -1) if x is a or len(_shape(b)) == 1 else cas.reshape(column, -1, n).T
+    result = product(M)
+    return _vec(result if x is a or len(_shape(b)) == 1 else result.T)
+
+
+def _without_products(expressions: list[cas.MX]) -> list[cas.MX]:
+    """Return expressions with CasADi's own products for the `_Product`s, which CasADi cannot compile (`jit=True`)."""
+    products = {hash(product): product for product in _products.values()}
+    while True:  # (The products in those put in their place come next)
+        steps = cas.Function("steps", cas.symvar(cas.veccat(*expressions)), expressions)
+        calls = [steps.instruction_MX(k) for k in range(steps.n_instructions()) if steps.instruction_id(k) == cas.OP_CALL]
+        calls = [call for call in calls if hash(call.which_function()) in products]
+        if not calls:
+            return expressions
+        plain = [cas.mtimes(cas.DM(products[hash(call.which_function())].KT.T), call.dep(0)) for call in calls]
+        expressions = cas.graph_substitute(expressions, [call.get_output(0) for call in calls], plain)
+
+
 def _matmul(a, b, sparse=False):
     (*_, n), (m, *_) = _shape(a), _shape(b)
+    product = None if sparse else _by_blas(a, b)
+    if product is not None:
+        return product
 
     def transposed(b, a):
         # Return the transpose of the product, as CasADi stores columns. It is several times faster at products of large
@@ -894,6 +1004,8 @@ def _get_symbols(arrays: list[u.Unsolved]) -> cas.MX:
 def export(x):
     """Return an array as a matrix of CasADi for the user, with its blocks kept for good: CasADi takes no reference to them."""
     matrix = to_casadi(x)
+    if isinstance(matrix, cas.MX) and len(_products):  # So that users can generate code from it
+        [matrix] = _without_products([matrix])
     if isinstance(matrix, cas.MX):  # (Numbers stay as they are)
         _block.keep_blocks(matrix)
     return matrix
@@ -1049,7 +1161,9 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
         return _to_numpy(x).reshape(shape)[()]
     for operation, compare in COMPARISONS.items():  # A constraint stays one
         if x.is_op(operation):
-            return compare(adopt(x.dep(0)), adopt(x.dep(1)))
+            # A number, such as the 1 of `f(x) == 1` for a `casadi.Function` f, becomes one
+            left, right = [side if cas.symvar(side) else cas.evalf(side) for side in (x.dep(0), x.dep(1))]
+            return compare(adopt(left), adopt(right))
     symbols = cas.symvar(x)
     inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
     if all(node is None for node in inputs):  # Only symbols that the user made
@@ -1185,10 +1299,10 @@ def make_interpolant(
         return cas.interpolant("interpolant", "linear", grid, np.moveaxis(table, -1, 0).ravel("F"))
     from aerosandbox.numpy.interpolate import _get_spline
 
-    spline = _get_spline(axes, values, degree, outputs)
-    coefficients = spline.c if outputs == 1 else np.moveaxis(spline.c, -1, 0)
+    knots, coefficients = _get_spline(axes, values, degree, outputs)
+    coefficients = coefficients if outputs == 1 else np.moveaxis(coefficients, -1, 0)
     return cas.Function.bspline(
-        "interpolant", spline.t, coefficients.ravel("F"), [degree] * len(spline.t), outputs
+        "interpolant", knots, coefficients.ravel("F"), [degree] * len(knots), outputs
     )
 
 
@@ -1531,10 +1645,12 @@ _CPUINFO = Path("/proc/cpuinfo")
 
 
 def _can_load_smf(library: str) -> bool:
-    """The manylinux2014 x86-64 wheel of smf-solver 0.3.7 can raise SIGILL on loading or on first use.
+    """The manylinux2014 x86-64 wheel of smf-solver 0.3.8 can raise SIGILL on loading or on first use.
     This kills Python, so the trial solve below can't check this. The newer wheel dispatches at run time.
     """
     if sys.platform != "linux" or os.uname().machine != "x86_64":
+        return True
+    if _has_instructions():  # First, as `importlib.metadata` is slow to load
         return True
 
     from importlib.metadata import distribution
@@ -1551,8 +1667,12 @@ def _can_load_smf(library: str) -> bool:
         ):
             return True
     except (ImportError, OSError, RuntimeError, ValueError):
-        pass  # Unknown build: require the instructions too.
+        pass  # Unknown build: it needs the instructions.
+    return False
 
+
+def _has_instructions() -> bool:
+    """Whether all processors have the instructions that the manylinux2014 wheel of smf-solver needs."""
     # Linux calls LZCNT "abm". Check every processor: a thread can move between them.
     required = {"avx", "avx2", "bmi1", "bmi2", "fma", "f16c", "movbe", "abm"}
     try:
@@ -1730,11 +1850,13 @@ class CasadiEngine(Engine):
             all_options["ipopt.hessian_approximation"] = "limited-memory"
         if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             all_options["ipopt.warm_start_init_point"] = "yes"
+        if jit:
+            f, g = _without_products([f, g])
         if jit and _block.has_callbacks(cas.veccat(f, g)):
             warnings.warn(
                 "`jit=True` has no effect: the problem contains a function of Python, such as a black box or NeuralFoil, "
                 "which cannot be compiled.",
-                stacklevel=3,
+                stacklevel=_user_stacklevel(),
             )
         elif jit:
             all_options["jit"] = True
@@ -1814,6 +1936,8 @@ class CasadiEngine(Engine):
             _raise_if_interrupted(error)
             if not for_solver:
                 raise
+            import traceback  # Slow to load, so only when used
+
             traceback.print_exception(error)
             n = sum(self._parametric.numel_out(i) for i in range(self._parametric.n_out()))
             return np.concatenate([p, np.full(n, np.nan)])

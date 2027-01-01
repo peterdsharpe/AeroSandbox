@@ -19,7 +19,7 @@ import numpy as onp
 
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.common import AeroSandboxObject
-from aerosandbox.geometry.common import numbers_only
+from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
     import cadquery as cq
@@ -106,6 +106,8 @@ class Extrusion(AeroSandboxObject):
     Its mass properties are exact, in closed form from the polygons, with thickness^2 / 12 through the thickness. Its
     mesh is a constrained triangulation of the polygon (it needs shapely), and its B-rep a prism.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     outline : array-like | Polygon
@@ -124,6 +126,7 @@ class Extrusion(AeroSandboxObject):
         self,
         outline,
         thickness: float,
+        *,
         holes: Sequence = (),
         grain=(1.0, 0.0),
         marks: Sequence = (),
@@ -180,8 +183,7 @@ class Extrusion(AeroSandboxObject):
         return found[0].copy(), found[1].copy()
 
     def _mesh(self):
-        with optional_package():
-            import shapely
+        import shapely
 
         rings = [self.outline, *self.holes]
         plane = onp.concatenate(rings)
@@ -253,6 +255,8 @@ class Sweep(AeroSandboxObject):
     the side and the end's plane combined as for a square end: there it errs by up to about the slope of the cut times
     the distance.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     section : float | tuple[float, float]
@@ -274,7 +278,7 @@ class Sweep(AeroSandboxObject):
     start_normal = None  # Square ends, also for a `Sweep` saved before they could be cut
     end_normal = None
 
-    def __init__(self, section, path, up=None, inner_diameter: float = 0.0, start_normal=None, end_normal=None):
+    def __init__(self, section, path, *, up=None, inner_diameter: float = 0.0, start_normal=None, end_normal=None):
         what = "`asb.Sweep`"
         numbers_only([section, path, up, inner_diameter, start_normal, end_normal], what)
         path = onp.asarray(path, dtype=float)
@@ -526,6 +530,8 @@ class BRep(AeroSandboxObject):
     number to take derivatives by. `save()` writes it as OpenCASCADE's BREP text, exactly, and `asb.load()` reads it
     back.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     shape : cq.Shape | cq.Workplane
@@ -672,6 +678,8 @@ class FormedSheet(AeroSandboxObject):
     thickness; its centroid and inertia are the mid-surface's (a thin shell), and its mesh and B-rep are the mid-surface
     moved by thickness / 2 to each side.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     sections : array-like
@@ -699,7 +707,7 @@ class FormedSheet(AeroSandboxObject):
     faces = None  # From the sections, also for a `FormedSheet` saved before they could be given
 
     def __init__(
-        self, sections, thickness: float, overlap: float = 0.0, grain_deg: float = 0.0, normals=None, faces=None
+        self, sections, thickness: float, *, overlap: float = 0.0, grain_deg: float = 0.0, normals=None, faces=None
     ):
         what = "`asb.FormedSheet`"
         numbers_only([sections, thickness, overlap, grain_deg, normals, faces], what)
@@ -808,8 +816,7 @@ class FormedSheet(AeroSandboxObject):
         ring = onp.concatenate([flat[0, ::-1], flat[1:, 0], flat[-1, 1:], flat[-2:0:-1, -1]])
         overlap = self.overlap if overlap is None else overlap
         if overlap:
-            with optional_package():
-                import shapely
+            import shapely
 
             grown = shapely.Polygon(ring).buffer(overlap, join_style="mitre", mitre_limit=10.0)
             ring = onp.asarray(grown.exterior.coords)[:-1]

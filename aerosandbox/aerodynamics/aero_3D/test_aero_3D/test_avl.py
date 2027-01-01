@@ -1,5 +1,6 @@
 import shutil
 import sys
+from typing import Any
 from pathlib import Path, PureWindowsPath
 
 import aerosandbox as asb
@@ -567,7 +568,7 @@ def test_missing_airfoil_file_raises(tmp_path):
 
 def test_options_in_avl_file():
     """The keywords and the order of the numbers are those of AVL's documentation, `avl_doc.txt`."""
-    options = {
+    options: dict[type | str, dict[str, Any]] = {
         asb.AVL: dict(
             wing_level_spanwise_spacing=False,
             component=4,
@@ -577,7 +578,7 @@ def test_options_in_avl_file():
             drag_polar=dict(CL1=-0.5, CD1=0.02, CL2=0.1, CD2=0.01, CL3=1.2, CD3=0.03),
         )
     }
-    xsec_options = {
+    xsec_options: dict[type | str, dict[str, Any]] = {
         asb.AVL: dict(
             cl_alpha_factor=1.1, spanwise_resolution=7, spanwise_spacing="-sine"
         )
@@ -637,6 +638,14 @@ def test_options_in_avl_file():
     assert first_wing[first_wing.index(["CONTROL"]) + 1][1:3] == ["2", "-0.15"]
     assert lines.index(["YDUPLICATE"]) > lines.index(["SURFACE"], 7)  # Only the second
 
+    # The height of the ground goes with `ground_effect=True`, as in `VortexLatticeMethod`, and only with it
+    with pytest.raises(ValueError, match="give the z-location of the ground"):
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect=True)
+    with pytest.raises(ValueError, match="needs `ground_effect=True`"):
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect_height=-1.5)
+    with pytest.raises(ValueError, match="on or below the ground, which is at z = 0.3"):
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect=True, ground_effect_height=0.3).write_avl()
+
 
 def test_fuselage_file():
     """From the end along the top to the nose, and back along the bottom. A cross-section counts by its area."""
@@ -647,7 +656,7 @@ def test_fuselage_file():
             for x, z, width, height in [(1, 0.1, 0.4, 0.9), (3, 0.2, 0.2, 0.2)]
         ],
     )
-    name, *points = asb.AVL.write_avl_bfile(fuselage).split("\n")
+    name, *points = asb.AVL._write_avl_bfile(fuselage).split("\n")
     assert name == "Body"
     points = np.array([[float(x) for x in point.split()] for point in points])
     assert points == pytest.approx(np.array([[3, 0.3], [1, 0.4], [3, 0.1]]))
@@ -699,18 +708,24 @@ def test_parse_unformatted_data_output_at_end_of_string():
     before checking bounds.
     """
     # Value ends exactly at end-of-string (no trailing newline)
-    assert asb.AVL.parse_unformatted_data_output("CLtot =   1.01454") == {
+    assert asb.AVL._parse_unformatted_data_output("CLtot =   1.01454") == {
         "CLtot": 1.01454
     }
 
     # Multiline, with the last value at end-of-string
-    assert asb.AVL.parse_unformatted_data_output("CLtot = 1.0\nCDtot = 0.5") == {
+    assert asb.AVL._parse_unformatted_data_output("CLtot = 1.0\nCDtot = 0.5") == {
         "CLtot": 1.0,
         "CDtot": 0.5,
     }
 
+    # Its name in 4.6, which is not part of the API since 5.0
+    avl = asb.AVL(asb.Airplane(wings=[]), asb.OperatingPoint())
+    for owner in (avl, asb.AVL):
+        with pytest.warns(DeprecationWarning, match="`AVL.parse_unformatted_data_output` is now `AVL._parse_unformatted_data_output`"):
+            assert owner.parse_unformatted_data_output("CLtot = 1.0") == {"CLtot": 1.0}
+
     # Identifier followed only by blanks to end-of-string
-    result = asb.AVL.parse_unformatted_data_output("CLtot =    ")
+    result = asb.AVL._parse_unformatted_data_output("CLtot =    ")
     assert list(result.keys()) == ["CLtot"]
     assert np.isnan(result["CLtot"])
 
@@ -721,8 +736,8 @@ def test_parse_unformatted_data_output_at_end_of_string():
         "  CLtot =   1.01454\n"
         "  CDvis =   0.00000     CDind = 0.0291513\n"
     )
-    parsed_with_newline = asb.AVL.parse_unformatted_data_output(s)
-    parsed_without_newline = asb.AVL.parse_unformatted_data_output(s.rstrip("\n"))
+    parsed_with_newline = asb.AVL._parse_unformatted_data_output(s)
+    parsed_without_newline = asb.AVL._parse_unformatted_data_output(s.rstrip("\n"))
     assert parsed_with_newline == parsed_without_newline
     assert parsed_with_newline["CLtot"] == 1.01454
 
@@ -730,7 +745,7 @@ def test_parse_unformatted_data_output_at_end_of_string():
 def test_parse_a_key_that_appears_twice():
     """This is an error, unless the user says which one counts."""
     text = "CLtot = 1.0\nCDtot = 0.5\nCLtot = 2.0"
-    parse = asb.AVL.parse_unformatted_data_output
+    parse = asb.AVL._parse_unformatted_data_output
     with pytest.raises(ValueError, match="CLtot"):
         parse(text)
     assert parse(text, overwrite=False) == {"CLtot": 1, "CDtot": 0.5}
@@ -785,7 +800,7 @@ def test_axes_of_results():
         op_point=asb.OperatingPoint(velocity=20, alpha_deg=8, beta_deg=6),
     )
     res = analysis._convert_axes_of_results(
-        analysis.parse_unformatted_data_output(body_axis_results, data_identifier=" =")
+        analysis._parse_unformatted_data_output(body_axis_results, data_identifier=" =")
     )
 
     names = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]

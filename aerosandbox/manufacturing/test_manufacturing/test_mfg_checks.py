@@ -5,12 +5,11 @@ import importlib.util
 
 import numpy as onp
 import pytest
+import shapely
 
 import aerosandbox as asb
 import aerosandbox.manufacturing as mfg
 from aerosandbox.manufacturing.wing_structure import _rotation_frame
-
-shapely = pytest.importorskip("shapely")
 
 BALSA = mfg.STOCKS["balsa sheet 1/16 in, medium"]
 THIN = mfg.STOCKS["balsa sheet 1/32 in, medium"]
@@ -272,6 +271,7 @@ def test_check_inside_only_a_wing_s_parts():
 def _replaced(airplane, pick, make):
     """The airplane with the placed volumes that `pick` chooses made again by `make`."""
     volumes = list(airplane.volumes)
+    airplane = airplane._placed().copy()  # Without frames or children
     airplane.volumes = [make(v) if pick(v) else v for v in volumes]
     return airplane
 
@@ -440,7 +440,7 @@ def test_check_wrong_split():
     moving pieces' faces, leaning aft 30 degrees, lie parallel to where they should, 10 mm - tan(30 deg) x 1 mm apart
     along the chord, the other way, for both moves alike."""
     for hinge, amount in ((0.7, 10.0), (0.8, -10.0)):
-        airplane = _glider()
+        airplane = _glider()._placed().copy()  # A placed airplane: its structure, built already, stays
         wing = airplane.wings[0].copy()
         wing.xsecs[0].control_surfaces[0].hinge_point = hinge
         airplane.wings = [wing, airplane.wings[1]]
@@ -635,7 +635,7 @@ def test_check_faceted_brep_against_the_model(monkeypatch):
 
 def test_check_structure_built_for_a_replaced_wing():
     """The wing moved up 1 mm after the structure was placed: the largest difference is 1 mm, on its flat top."""
-    airplane = _glider()
+    airplane = _glider()._placed().copy()  # A placed airplane: its structure, built already, stays
     wing = airplane.wings[0].copy()
     for xsec in wing.xsecs:
         xsec.xyz_le = onp.asarray(xsec.xyz_le) + [0, 0, 1e-3]

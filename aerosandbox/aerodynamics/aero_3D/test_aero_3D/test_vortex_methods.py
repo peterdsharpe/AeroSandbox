@@ -1,5 +1,7 @@
 """Tests what `VortexLatticeMethod`, `LiftingLine` and `NonlinearLiftingLine` have in common."""
 
+from typing import Any
+
 import pytest
 
 import aerosandbox as asb
@@ -27,9 +29,10 @@ def analyze(AnalysisClass, airplane, spanwise_resolution=2, **kwargs):
         options["chordwise_resolution"] = 3
     if AnalysisClass is asb.LiftingLine:
         options["model_size"] = "medium"  # As in `NonlinearLiftingLine`
+    point: dict[str, Any] = {"velocity": 20, **kwargs}
     return AnalysisClass(
         airplane=airplane,
-        op_point=asb.OperatingPoint(**{"velocity": 20, **kwargs}),
+        op_point=asb.OperatingPoint(**point),
         spanwise_resolution=spanwise_resolution,
         **options,
     )
@@ -418,7 +421,7 @@ def test_flow_around_a_fuselage(AnalysisClass):
                 wings=make_single_wing().wings,
                 fuselages=[make_fuselage([0, 1, 2, 3], 0, radii)],
             ),
-        ).calculate_fuselage_influences(points)
+        )._calculate_fuselage_influences(points)
 
     flux = 20 * np.pi * 0.5**2
     assert get_velocities([0, 0.4, 0.5, 0.5]) == pytest.approx(
@@ -436,13 +439,13 @@ def test_flow_around_a_fuselage_for_a_batch(speeds):
     """
     points = np.array([[-80, 0, 0], [0, 60, 80]])
     airplane = asb.Airplane(wings=make_single_wing().wings, fuselages=[make_fuselage([0, 1, 2, 3], 0, [0, 0.4, 0.5, 0.5])])
-    batch = analyze(asb.LiftingLine, airplane, velocity=np.array(speeds, dtype=float)).calculate_fuselage_influences(points)
-    one_at_a_time = [analyze(asb.LiftingLine, airplane, velocity=v).calculate_fuselage_influences(points) for v in speeds]
+    batch = analyze(asb.LiftingLine, airplane, velocity=np.array(speeds, dtype=float))._calculate_fuselage_influences(points)
+    one_at_a_time = [analyze(asb.LiftingLine, airplane, velocity=v)._calculate_fuselage_influences(points) for v in speeds]
     assert np.shape(batch) == (len(speeds), 2, 3)
     assert batch == pytest.approx(np.stack(one_at_a_time), rel=1e-12, abs=1e-15)
     opti = asb.Opti()  # Where a column of the speeds and a vector of as many sources would be an ambiguous pair
     in_opti = analyze(asb.LiftingLine, airplane, velocity=opti.parameter(np.array(speeds, dtype=float)))
-    assert opti.value(in_opti.calculate_fuselage_influences(points)) == pytest.approx(batch, rel=1e-12, abs=1e-15)
+    assert opti.value(in_opti._calculate_fuselage_influences(points)) == pytest.approx(batch, rel=1e-12, abs=1e-15)
 
 
 def test_flow_around_two_fuselages():
@@ -453,7 +456,7 @@ def test_flow_around_two_fuselages():
         analyze(
             asb.LiftingLine,
             asb.Airplane(wings=make_single_wing().wings, fuselages=group),
-        ).calculate_fuselage_influences(points)
+        )._calculate_fuselage_influences(points)
         for group in (fuselages[:1], fuselages[1:], fuselages)
     ]
     assert both == pytest.approx(alone + other)
@@ -880,3 +883,50 @@ def test_vortex_passing_a_control_point_of_another_wing(AnalysisClass, monkeypat
         monkeypatch.setattr(module, "_get_solid_core_factor", get_rankine_factor)
     # To the last bits: at the edges of its own strip, a Rankine core gives 1 - 1e-16 for rounding
     assert get_Cm(3, tail_height=0.3) == pytest.approx(smooth, rel=1e-14)
+
+
+@pytest.mark.parametrize(
+    "Analysis, fourth",
+    [
+        (asb.AeroBuildup, "model_size"),
+        (asb.VortexLatticeMethod, "run_symmetric_if_possible"),
+        (asb.LiftingLine, "model_size"),
+        (asb.NonlinearLiftingLine, "run_symmetric_if_possible"),
+        (asb.AVL, "avl_command"),
+    ],
+)
+def test_options_are_given_by_name(Analysis, fourth):
+    """
+    The fourth argument was another option in each analysis, so all after `xyz_ref` are given by name only, with an
+    error that names them. So are those of `run_with_stability_derivatives()`.
+    """
+    airplane, op_point = make_airplane(), asb.OperatingPoint(velocity=20)
+    with pytest.raises(TypeError, match=f"give `{fourth}`, .* by name"):
+        Analysis(airplane, op_point, None, True)
+    if hasattr(Analysis, "run_with_stability_derivatives"):
+        analysis = Analysis(airplane, op_point, None)
+        with pytest.raises(TypeError, match="give `alpha`, `beta`, `p`, `q`, `r` by name"):
+            analysis.run_with_stability_derivatives(True, False)
+
+
+@pytest.mark.parametrize("Analysis", [asb.AeroBuildup, *ANALYSES])
+def test_reference_points_of_a_batch_are_a_list(Analysis):
+    """
+    An array of reference points, with xyz last, would be read as components first, so it raises an error, also as the
+    airplane's. A list of x, y and z, each in the shape of the batch, is the form that works (in `AeroBuildup`).
+    """
+    x = np.array([0.0, 0.05, 0.1])
+    points = np.stack([x, 0 * x, 0 * x], axis=-1)
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=np.array([1.0, 3.0, 5.0]))
+    with pytest.raises(ValueError, match=r"xyz_ref=\[x, 0, 0\]"):
+        Analysis(make_airplane(), op_point, xyz_ref=points).run()
+    airplane = make_airplane()
+    airplane.xyz_ref = points.T  # Components first, as `Airplane()` stores a list of three arrays
+    with pytest.raises(ValueError, match=r"of shape \(3, 3\)"):
+        Analysis(airplane, op_point).run()
+    if Analysis is asb.AeroBuildup:
+        Cm = Analysis(make_airplane(), op_point, xyz_ref=[x, 0, 0]).run()["Cm"]
+        for i in range(3):
+            assert Cm[i] == pytest.approx(
+                Analysis(make_airplane(), op_point[i], xyz_ref=[x[i], 0, 0]).run()["Cm"]
+            )

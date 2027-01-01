@@ -1,5 +1,7 @@
 """
 The bill of materials of an airplane's tree of parts, and the check of its masses against a sizing model's.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ class BillOfMaterials:
 
     It counts parts, not stock: the sheets and lengths to buy come from `mfg.nest()`, for every stock (`len()` of its
     result), which places the parts on them.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, rows: list[dict[str, Any]]):
@@ -87,6 +91,8 @@ def bill_of_materials(airplane: "Airplane") -> BillOfMaterials:
     The bill of materials of an airplane: each `Volume` of its tree as a row, with its mirror twins in its count. Its
     total mass is that of `airplane.mass_properties()` (whose wings and fuselages have no mass of their own).
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     airplane : Airplane
@@ -122,6 +128,8 @@ def bill_of_materials(airplane: "Airplane") -> BillOfMaterials:
 def compare_mass(airplane: "Airplane", model: dict, tolerance: float = 0.05) -> list[dict[str, Any]]:
     """
     Compare the masses of the parts, group by group, with those of a sizing model.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------

@@ -1,12 +1,12 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
-from aerosandbox.optimization.opti import get_opti
+from aerosandbox.optimization.opti import _get_opti
 from aerosandbox import _renamed
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.performance.operating_point import _Axes
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
+from typing import Any, Callable, Literal, ParamSpec, Sequence, TypeVar, TYPE_CHECKING
 from aerosandbox import (
     MassProperties,
     Opti,
@@ -15,9 +15,10 @@ from aerosandbox import (
     Airplane,
 )
 from aerosandbox.tools.string_formatting import trim_string
+import functools
 import inspect
 import copy
-from aerosandbox.numpy.typing import Vectorizable, Vector
+from aerosandbox.numpy.typing import PointLike, Vectorizable, Vector
 from aerosandbox.numpy.integrate_discrete import IntegrationMethod
 
 if TYPE_CHECKING:
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
 
 # The axes of the dynamics: those of `OperatingPoint.convert_axes()`, and the Earth's (NED)
 _DynamicsAxes = _Axes | Literal["earth"]
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 def _one_at_rest(speed_squared: Vectorizable) -> Vectorizable:
@@ -37,6 +41,79 @@ def _one_at_rest(speed_squared: Vectorizable) -> Vectorizable:
     """
     is_at_rest = np.where(speed_squared < 1e-28, 1.0, 0.0)
     return _unsolved.mark(is_at_rest, [speed_squared], "the guard at rest of the dynamics", is_known=True)
+
+
+def _components(
+    vector: PointLike, name: str, components: str
+) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
+    """
+    Return the x-, y- and z-components of a vector of shape `(..., 3)`, such as `aero["F_w"]`, or of a list of three
+    numbers. A list of arrays raises: it would be three points if it were an array, so its components go by name.
+    """
+    if hasattr(vector, "to_numpy"):  # A table or column of pandas
+        vector = vector.to_numpy()
+    if isinstance(vector, Sequence):
+        if len(vector) != 3 or any(np.ndim(x) != 0 for x in vector):
+            raise TypeError(
+                f"`{name}` is a vector of shape `(..., 3)`, or a list of three numbers. Give arrays of components "
+                f"by name, as {components}."
+            )
+        x, y, z = vector
+        return x, y, z
+    if np.shape(vector)[-1:] != (3,):
+        raise ValueError(f"`{name}` is a vector of shape `(..., 3)`, not of shape {np.shape(vector)}.")
+    return vector[..., 0], vector[..., 1], vector[..., 2]
+
+
+def _numbers_by_position(vector: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """
+    Make a method such as `add_force(Fx, Fy, Fz, *, force, axes)` take the components by position only as numbers.
+
+    Since AeroSandbox 5.0, the vectors of a batch, such as `aero["F_w"]`, have the shape `(..., 3)`, so `*aero["F_w"]`,
+    the idiom of version 4, passes the points of the batch, not the components. For a batch of three points, or of one,
+    that looks just like a valid call with arrays of components, and would compute something wrong without an error. So
+    an array by position raises a `TypeError` that shows the calls that work, filled in: the whole `vector` by name,
+    such as `aero["F_w"]` for `axes="wind"`, and arrays of components by name. So do `vector` given with components,
+    and `axes` by position, which version 4 took fourth.
+    """
+
+    def decorate(f: Callable[_P, _R]) -> Callable[_P, _R]:
+        parameters = inspect.signature(f).parameters
+        components = list(parameters)[1:4]  # Without `self`
+        name: str = getattr(f, "__name__", "")
+
+        @functools.wraps(f)
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            given: tuple[Any, ...] = args[1:4]
+            arrays = [np.shape(x) for x in given if np.ndim(x) != 0]
+            both = kwargs.get(vector) is not None and (given or kwargs.keys() & set(components))
+            if arrays or both or len(args) > 4:
+                owner = f"{type(args[0]).__name__}.{name}()"
+                if not arrays and not both:  # An option by position: 4.x took `axes` fourth
+                    raise _renamed.by_position_error(owner, ["axes"], components)
+                if not arrays:
+                    raise TypeError(
+                        f"{owner}: give either `{vector}` or its components, "
+                        f"{', '.join(f'`{c}`' for c in components)}, not both."
+                    )
+                axes = str(kwargs.get("axes", parameters["axes"].default))
+                letter = vector[0].upper()
+                example = f'aero["{letter}_{axes[0]}"]' if axes in ("geometry", "body", "wind") else letter
+                raise _renamed.with_guide(
+                    TypeError(
+                        f"{owner} takes the components of a {vector} by position only as numbers, and got arrays of "
+                        f"shapes {', '.join(str(s) for s in arrays)}. Give a vector of shape `(..., 3)` by name, as "
+                        f'`{name}({vector}={example}, axes="{axes}")`, or arrays of components by name, as '
+                        f'`{name}({", ".join(f"{c}=..." for c in components)}, axes="{axes}")`. Since '
+                        f"AeroSandbox 5.0, the vectors of a batch, such as `aero[\"{letter}_w\"]`, have the shape "
+                        f"`(..., 3)`, so `*aero[\"{letter}_w\"]` passes the points of the batch, not the components."
+                    )
+                )
+            return f(*args, **kwargs)
+
+        return wrapper
+
+    return decorate
 
 
 class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
@@ -75,7 +152,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
     def get_new_instance_with_state(
         self,
-        new_state: dict[str, float | np.ndarray] | Sequence | np.ndarray | None = None,
+        new_state: dict[str, Vectorizable] | Sequence | np.ndarray | None = None,
     ):
         """
         Create a new instance of this same Dynamics class from the given state.
@@ -85,7 +162,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Parameters
         ----------
-        new_state : dict[str, float | np.ndarray] | Sequence | np.ndarray | None
+        new_state : dict[str, Vectorizable] | Sequence | np.ndarray | None
             The new state to be used for the new instance. Ideally, this is represented as a Dict
             in identical format to the `state` of a Dynamics instance.
 
@@ -112,7 +189,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
     def _set_state(
         self,
-        new_state: dict[str, float | np.ndarray] | Sequence | np.ndarray | None = None,
+        new_state: dict[str, Vectorizable] | Sequence | np.ndarray | None = None,
     ):
         """
         Force-overwrite all state variables with a new set (either partial or complete) of them.
@@ -128,7 +205,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Parameters
         ----------
-        new_state : dict[str, float | np.ndarray] | Sequence | np.ndarray | None
+        new_state : dict[str, Vectorizable] | Sequence | np.ndarray | None
             The new state variables: either a dict-like mapping state variable names to values
             (partial or complete), or an iterable with the same number of entries as the state
             vector of the system.
@@ -137,7 +214,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         if new_state is None:
             new_state = {}
 
-        if not hasattr(new_state, "keys"):
+        if isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys"):
             # Assume it's an iterable that has been sorted, and pack it into a dict-like.
             new_state = self.pack_state(new_state)
 
@@ -368,7 +445,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             `aerosandbox.Opti.constraint_declaration()`.
         """
         if which == "all":
-            which = self.state.keys()
+            which = list(self.state)
 
         state_derivatives = self.state_derivatives()
 
@@ -405,6 +482,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         time: Vector,
         add_forces: Callable[..., Any],
         controls: dict[str, Vectorizable] | None = None,
+        *,
         method: IntegrationMethod = "trapezoidal",
     ) -> "_DynamicsPointMassBaseClass":
         """
@@ -553,14 +631,16 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     return np.interp(t, time, value)
                 return np.sum(weights * np.asarray(value)[indices[k]], axis=-1)
 
-            dyn = self.__class__(
+            # The arguments of the constructor of the subclass, which differ by subclass
+            arguments: dict[str, Any] = {
                 **self.pack_state(y),
                 **{name: interpolate(v) for name, v in inputs.items()},
-            )
+            }
+            dyn = self.__class__(**arguments)
             for name, v in angular_momenta.items():
                 setattr(dyn, name, interpolate(v))
             add_forces(dyn, **{name: interpolate(v) for name, v in controls.items()})
-            if get_opti(dyn.control_variables) is not None:
+            if _get_opti(dyn.control_variables) is not None:
                 raise TypeError(
                     "`add_forces` uses an optimization variable that is not one of its arguments. Make it an argument, "
                     "and give its value from `sol()` in `controls`."
@@ -656,7 +736,9 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         equivalent vector [x_to, y_to, z_to], as given in the `to_axes` frame.
 
         Identical to OperatingPoint.convert_axes(), but adds in "earth" as a valid axis frame. For
-        more documentation, see the docstring of OperatingPoint.convert_axes().
+        more documentation, see the docstring of OperatingPoint.convert_axes(). As there, write
+        `*np.unstack(v, axis=-1)` for a vector `v` of shape `(..., 3)`, not `*v`, which passes its
+        points.
 
         Both `from_axes` and `to_axes` should be a string, one of:
 
@@ -692,10 +774,17 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         Fx: Vectorizable = 0,
         Fy: Vectorizable = 0,
         Fz: Vectorizable = 0,
+        *,
+        force: PointLike | None = None,
         axes: _DynamicsAxes = "wind",
     ) -> None:
         """
         Add a force (in whichever axis system you choose) to this Dynamics instance.
+
+        Give a vector, such as a result of an analysis, as `add_force(force=aero["F_w"], axes="wind")`, or its
+        components by name, as `add_force(Fx=thrust, Fz=-lift, axes="wind")`. By position, components can only be
+        numbers, as in `add_force(1, 0, 2, axes="body")`; arrays raise a `TypeError`, since `*aero["F_w"]` of a batch
+        would pass its points, not its components.
 
         Parameters
         ----------
@@ -705,6 +794,8 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             Force in the y-direction in the axis system chosen. [N]
         Fz : Vectorizable
             Force in the z-direction in the axis system chosen. [N]
+        force : PointLike | None
+            The whole force, of shape `(..., 3)`, in place of its components. [N]
         axes : Literal["geometry", "body", "wind", "stability", "earth"]
             The axis system that the specified force is in. One of:
 
@@ -797,33 +888,34 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                 import pyvista as pv
             import aerosandbox.tools.pretty_plots as p
 
+            mesh: pv.DataSet | pv.MultiBlock
             if vehicle_model is None:
                 from aerosandbox import _asb_root
 
                 default_vehicle_stl = (
                     _asb_root / "dynamics/visualization/default_assets/talon.stl"
                 )
-                vehicle_model = pv.read(str(default_vehicle_stl))
+                mesh = pv.read(str(default_vehicle_stl))
             elif isinstance(vehicle_model, pv.PolyData):
-                pass
+                mesh = vehicle_model
             elif isinstance(vehicle_model, Airplane):
-                vehicle_model: pv.PolyData = vehicle_model.draw(
-                    backend="pyvista", show=False
-                )
-                vehicle_model.rotate_y(
+                mesh = vehicle_model.draw(backend="pyvista", show=False)
+                mesh.rotate_y(
                     180, inplace=True
                 )  # Rotate from geometry axes to body axes.
             elif isinstance(
                 vehicle_model, str
             ):  # Interpret the string as a filepath to a .stl or similar
                 try:
-                    vehicle_model = pv.read(filename=vehicle_model)
+                    mesh = pv.read(filename=vehicle_model)
                 except Exception:
                     raise ValueError("Could not parse `vehicle_model`!")
             else:
                 raise TypeError(
                     "`vehicle_model` should be an Airplane or PolyData object, or a str filepath to a mesh file."
                 )
+            if not isinstance(mesh, pv.DataSet):  # Such as a file with several meshes
+                raise ValueError("`vehicle_model` must be a single mesh.")
 
             x_e = np.array(self.x_e)
             y_e = np.array(self.y_e)
@@ -835,7 +927,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             if np.length(z_e) == 1:
                 z_e = z_e * np.ones(len(self))
 
-            vehicle_bounds = np.array(vehicle_model.bounds).reshape((3, 2))
+            vehicle_bounds = np.array(mesh.bounds).reshape((3, 2))
 
             # trajectory_size = np.max(np.diff(trajectory_bounds, axis=1))  # Max dimension
             # vehicle_size = np.max(np.diff(vehicle_bounds, axis=1))  # Max dimension
@@ -927,7 +1019,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     to_axes="body",
                 )
 
-                this_vehicle = copy.deepcopy(vehicle_model)
+                this_vehicle = copy.deepcopy(mesh)
                 this_vehicle.translate(
                     [
                         -np.mean(x_cg_b),

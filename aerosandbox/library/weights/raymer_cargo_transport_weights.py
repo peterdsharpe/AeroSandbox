@@ -251,7 +251,7 @@ def mass_fuselage(
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     L_over_D: float,
-    main_wing: asb.Wing,
+    main_wing: asb.Wing | None,
     n_cargo_doors: int = 1,
     has_aft_clamshell_door: bool = False,
     landing_gear_mounted_on_fuselage: bool = False,
@@ -271,12 +271,8 @@ def mass_fuselage(
         Ultimate load factor of the airplane.
     L_over_D : float
         The lift-to-drag ratio of the airplane in cruise.
-    main_wing : asb.Wing
-        The main wing object. Can be:
-
-        * An instance of an AeroSandbox wing object (`asb.Wing`)
-
-        * None, if the airplane has no main wing.
+    main_wing : asb.Wing | None
+        The main wing, or None if the airplane has no main wing.
     n_cargo_doors : int
         The number of cargo doors on the fuselage.
     has_aft_clamshell_door : bool

@@ -16,7 +16,7 @@ LAYERS = {
     # Numerics, and the tools beside all layers, which any of them may use
     "numpy": 0,
     "tools": 0,
-    "visualization": 0,
+    "_callers": 0,
     "_optional_packages": 0,
     "_renamed": 0,
     # Optimization, with the base classes of all objects, how to save them, and models for optimization
@@ -26,6 +26,7 @@ LAYERS = {
     "modeling": 1,
     # Geometry
     "geometry": 2,
+    "visualization": 2,
     # Physics. `import aerosandbox` itself brings all layers.
     **dict.fromkeys(
         "aerodynamics atmosphere dynamics library performance propulsion structures weights".split(),
@@ -104,12 +105,12 @@ def _imports(source: str, in_functions: bool):
 
 def _get_origins() -> dict[str, str]:
     """Return the module that each name of `aerosandbox/__init__.py` comes from."""
-    origins = {}
+    origins: dict[str, str] = {}
     for node in ast.parse((ROOT / "__init__.py").read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
-            "aerosandbox."
-        ):
-            origins |= {alias.asname or alias.name: node.module for alias in node.names}
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.startswith("aerosandbox."):
+                origins |= {alias.asname or alias.name: module for alias in node.names}
     return origins
 
 

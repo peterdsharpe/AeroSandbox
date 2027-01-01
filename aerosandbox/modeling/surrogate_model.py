@@ -1,6 +1,7 @@
 from aerosandbox.common import AeroSandboxObject
 from abc import abstractmethod
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Vectorizable
 
 
 def _as_arrays(x_data) -> np.ndarray | dict[str, np.ndarray]:
@@ -48,14 +49,14 @@ class SurrogateModel(AeroSandboxObject):
 
     @abstractmethod  # If you subclass SurrogateModel, you must overwrite __call__ so that it's a callable.
     def __call__(
-        self, x: int | float | np.ndarray | dict[str, np.ndarray]
-    ) -> float | np.ndarray:
+        self, x: Vectorizable | dict[str, Vectorizable]
+    ) -> Vectorizable:
         """
         Evaluate the surrogate model at some given input x.
 
         Parameters
         ----------
-        x : int | float | np.ndarray | dict[str, np.ndarray]
+        x : Vectorizable | dict[str, Vectorizable]
             The input to the model. The input `x` is of the type:
 
             * in the general N-dimensional case, a dictionary where keys are variable names and
@@ -64,7 +65,7 @@ class SurrogateModel(AeroSandboxObject):
 
         Returns
         -------
-        float | np.ndarray
+        Vectorizable
             The output of the model, evaluated at the given input x.
         """
         ### Perform basic type checking on x, if x_data exists as a reference.

@@ -4,12 +4,14 @@ from aerosandbox.common import (
     _solve_at_reference,
     _solve_later,
     ImplicitAnalysis,
-    are_known_to_be_equal,
-    find_in,
-    get_numbers,
+    _are_known_to_be_equal,
+    _find_in,
+    _get_numbers,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
+from aerosandbox._callers import _user_stacklevel
 from aerosandbox.numpy.typing import Scalar, Vectorizable
+from aerosandbox.optimization.opti import Opti
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
@@ -130,11 +132,13 @@ class BladeElementMomentum(ImplicitAnalysis):
         propeller: Propeller,
         op_point: OperatingPoint,
         rpm: Vectorizable,
+        *,
         radial_resolution: int | None = None,
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
         model_size: ModelSize = "small",
+        opti: Opti | None = None,
     ):
         """
         Set up a blade element momentum analysis.
@@ -263,7 +267,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             *[value for xsec in xsecs for value in xsec.airfoil.__dict__.values()],
         ]
         is_symbolic = np.is_symbolic(inputs)
-        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `get_numbers()`
+        # Not the arrays that JAX or `torch.vmap()` trace, which are symbolic, too: these go to `_get_numbers()`
         has_unknowns = np.library_of(inputs) == "unsolved"
         if has_unknowns and not self.opti_provided:
             raise ValueError(
@@ -341,7 +345,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         airfoils = []  # Pairs of an airfoil and its share at each station
         for i, xsec in enumerate(xsecs):
             for j, (airfoil, share) in enumerate(airfoils):
-                if are_known_to_be_equal(xsec.airfoil, airfoil):
+                if _are_known_to_be_equal(xsec.airfoil, airfoil):
                     airfoils[j] = (airfoil, share + interpolate[:, i])
                     break
             else:
@@ -486,7 +490,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             def get_residual(phi):
                 return get_flow(phi)["cross_product"]
 
-            library = find_in(self, np.library_of)
+            library = _find_in(self, np.library_of)
             is_captured = library == "torch" and _is_captured(self)  # In a CUDA graph
             # Traced by `jax.jit()` or `jax.vmap()`
             is_traced = is_captured or library == "jax" and is_symbolic
@@ -504,7 +508,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 elif is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
                     (root,) = _solve_later(self, solve, ((n_stations, n_points),))
                 else:
-                    (root,) = solve(get_numbers(self))
+                    (root,) = solve(_get_numbers(self))
                 phi = np.differentiate_root(get_residual, root)
             flow = get_flow(phi)
             if not is_traced and np.any(flow["dot_product"] < 0):
@@ -544,7 +548,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 warnings.warn(
                     "The propeller brakes so hard (at least at one operating point) that momentum "
                     "theory does not hold. Its drag is a rough estimate there.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
         def finalize(x):  # Results for the whole propeller

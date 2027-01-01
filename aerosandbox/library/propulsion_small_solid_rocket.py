@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox._renamed import module_getattr
 from aerosandbox.modeling.validity import declare_domain
 
 # import firefly_propulsion.propellant.oxamide_model as oxm
@@ -98,7 +99,7 @@ def c_star(oxamide_fraction):
     return coefs[0] + coefs[1] * oxamide_fraction + coefs[2] * oxamide_fraction**2
 
 
-def dubious_min_combustion_pressure(oxamide_fraction):
+def _dubious_min_combustion_pressure(oxamide_fraction):
     """
     Model the minimum pressure for stable combustion as a function of oxamide content.
 
@@ -118,6 +119,15 @@ def dubious_min_combustion_pressure(oxamide_fraction):
     p_min_MPa = coefs[0] * oxamide_fraction**2 + coefs[1] * oxamide_fraction + coefs[2]
     p_min = 1e6 * p_min_MPa
     return p_min  # Pa
+
+
+# A model of dubious accuracy, private since 5.0; the old name works until version 6, with a `DeprecationWarning`
+__getattr__ = module_getattr(
+    globals(),
+    hidden={
+        "dubious_min_combustion_pressure": "aerosandbox.library.propulsion_small_solid_rocket._dubious_min_combustion_pressure"
+    },
+)
 
 
 def gamma(oxamide_fraction):
@@ -173,7 +183,7 @@ def expansion_ratio_from_pressure(
         Expansion ratio, A_e / A_t [units: dimensionless].
     """
     chamber_pressure = np.fmax(
-        chamber_pressure, dubious_min_combustion_pressure(oxamide_fraction)
+        chamber_pressure, _dubious_min_combustion_pressure(oxamide_fraction)
     )
     chamber_pressure = np.fmax(chamber_pressure, exit_pressure * 1.5)
 
@@ -241,7 +251,7 @@ if __name__ == "__main__":
     oxamides = np.linspace(-0.3, 0.5, 200)
     burn_rate_coefficients = burn_rate_coefficient(oxamides)
     c_stars = c_star(oxamides)
-    min_combustion_pressures = dubious_min_combustion_pressure(oxamides)
+    min_combustion_pressures = _dubious_min_combustion_pressure(oxamides)
     gammas = gamma(oxamides)
     px.scatter(
         x=oxamides,

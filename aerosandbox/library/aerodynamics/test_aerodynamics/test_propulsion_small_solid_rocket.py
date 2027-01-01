@@ -3,7 +3,7 @@ import pytest
 from aerosandbox.library.propulsion_small_solid_rocket import (
     burn_rate_coefficient,
     c_star,
-    dubious_min_combustion_pressure,
+    _dubious_min_combustion_pressure,
     expansion_ratio_from_pressure,
     gamma,
     thrust_coefficient,
@@ -57,7 +57,7 @@ def test_nozzle_against_isentropic_flow():
         expansion_ratio_from_pressure(1.5e5, 1e5, g, 0.0)
     )
     assert expansion_ratio_from_pressure(1e5, 5e4, g, 0.1) == pytest.approx(
-        expansion_ratio_from_pressure(dubious_min_combustion_pressure(0.1), 5e4, g, 0.0)
+        expansion_ratio_from_pressure(_dubious_min_combustion_pressure(0.1), 5e4, g, 0.0)
     )
 
     # Thrust is the momentum flux at the exit, rho * V^2 * A = gamma * p * M^2 * A.
@@ -81,8 +81,11 @@ def test_propellant_properties():
     assert gamma(0.1) == pytest.approx(1.2561, abs=1e-4)
 
     # Values of version 4.3, in pascals
-    assert dubious_min_combustion_pressure(0.0) == pytest.approx(7.65e3, rel=1e-3)
-    assert dubious_min_combustion_pressure(0.1) == pytest.approx(121.05e3, rel=1e-4)
+    assert _dubious_min_combustion_pressure(0.0) == pytest.approx(7.65e3, rel=1e-3)
+    assert _dubious_min_combustion_pressure(0.1) == pytest.approx(121.05e3, rel=1e-4)
+    with pytest.warns(DeprecationWarning, match="_dubious_min_combustion_pressure"):  # Its name of before 5.0
+        from aerosandbox.library.propulsion_small_solid_rocket import dubious_min_combustion_pressure
+    assert dubious_min_combustion_pressure is _dubious_min_combustion_pressure
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import itertools
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
 from aerosandbox._renamed import renamed_arguments
-from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, cast
+from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, cast, overload
 import aerosandbox.numpy as np
 import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -25,8 +25,8 @@ from aerosandbox.geometry.parts import (
     _as_placed,
     _walk,
 )
-from aerosandbox.common import _between_user_and_aerosandbox, _make, _ReadOnlyList
-from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.common import _make, _NoValue, _ReadOnlyList, _user_stacklevel
+from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 import copy
 from pathlib import Path
 
@@ -58,6 +58,7 @@ class Airplane(AeroSandboxObject):
     s_ref: Scalar
     c_ref: Scalar
     b_ref: Scalar
+    xyz_ref: Array  # The moment reference point [x, y, z]; a list of numbers or of variables also works
 
     main_wing: str | None = None  # Objects from old files don't have it
 
@@ -71,7 +72,8 @@ class Airplane(AeroSandboxObject):
         s_ref: Scalar | None = None,
         c_ref: Scalar | None = None,
         b_ref: Scalar | None = None,
-        analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
+        *,
         main_wing: str | None = None,
         parts: Sequence | None = None,
     ):
@@ -105,7 +107,7 @@ class Airplane(AeroSandboxObject):
         b_ref : Scalar | None
             Reference span. If undefined, it is the span of the main wing, and follows the
             geometry.
-        analysis_specific_options : dict[type, dict[str, Any]] | None
+        analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
             geometry object.
@@ -188,13 +190,15 @@ class Airplane(AeroSandboxObject):
                 "b_ref": lambda: fuselage.area_projected() / fuselage.length(),
             }
         else:
-            raise ValueError(
+            raise _NoValue(
                 f"`{name}` was not provided, and the airplane has no wings or fuselages to compute it from. Set `{name}`."
             )
         return references[name]()
 
     # Files of AeroSandbox 4 have lists of these instead of `parts`; `aerosandbox.load()` puts them at the root
     _parts_of_old_files = ("wings", "fuselages", "propulsors")
+    # What AeroSandbox 4.6 stored for the reference values, which now follow the geometry where they are read
+    _derived_in_old_versions = ("_references_from_geometry", "_geometry_of_references")
 
     def __setstate__(self, state: dict) -> None:
         """Restore an airplane from a pickle or a copy, also one of AeroSandbox 4, whose parts were lists by kind."""
@@ -255,26 +259,31 @@ class Airplane(AeroSandboxObject):
         return _PlacedParts(_placed_parts(parts, kind))
 
     def _set_parts_of_kind(self, kind: type, parts) -> None:
-        """Replace the parts of a kind. If the airplane has frames or children, all its parts are placed first."""
-        others = self.parts if _is_flat(self.parts) else _placed_parts(self.parts)
+        """Replace the parts of a kind, on an airplane without frames or children (as all of AeroSandbox 4's)."""
+        if not _is_flat(self.parts):
+            name = f"{kind.__name__.lower()}s"
+            raise TypeError(
+                f"`airplane.{name} = [...]` replaces the {name} of an airplane without frames or children, but this "
+                "one has parts with frames or children, which would no longer follow their parents. Replace a part "
+                "with its children, `airplane = airplane.replace(name, part)`, or change the parts as given, in "
+                "`airplane.parts`."
+            )
         parts = list(parts)
 
         def goes(part) -> bool:
-            """Whether a placed part goes: one of this kind, or one whose volumes are of it. The parts that hung from a
-            wing, structures included, stay as they were placed."""
+            """Whether a part goes: one of this kind, or a placed structure whose volumes are of it."""
             return isinstance(part, kind) or _builds_volumes(part, kind)
 
-        self.parts = _editable([part for part in others if not goes(part)] + parts)
+        self.parts = _editable([part for part in self.parts if not goes(part)] + parts)
 
     @property
     def wings(self) -> tuple[Wing, ...]:
         """
         The wings, placed in airplane axes: a tuple of read-only copies. To change a wing, change it in `parts`.
 
-        To replace all wings, set this to a list (of wings in airplane axes). Then the airplane has no frames or
-        children any more: all of its parts are placed in airplane axes, and the parts that hung from a wing stay as they
-        were placed: a volume keeps its place, and a structure (`mfg.WingStructure`) is built for its wing as it was. To
-        change a wing together with its parts, change the wing in `parts`.
+        To replace all wings of an airplane without frames or children (as all of AeroSandbox 4's), set this to a list.
+        On an airplane with them, this raises an error: replace a wing with its children (`airplane.replace()`), or
+        change the parts as given, in `parts`.
         """
         return self._parts_of_kind(Wing)
 
@@ -367,18 +376,12 @@ class Airplane(AeroSandboxObject):
                     "Give each wing a name of its own, and the right one as `main_wing`"
                 )
             # Point to the user's line, also if AeroSandbox reads the airplane from a file
-            import sys
             import warnings
 
-            frame, stacklevel = sys._getframe(), 1
-            while frame.f_back and _between_user_and_aerosandbox(
-                frame.f_globals.get("__name__", "")
-            ):
-                frame, stacklevel = frame.f_back, stacklevel + 1
             warnings.warn(
                 f"The first wing, {names[0]!r}, gives the reference values ({', '.join(values)}), but {largest!r} is larger. "
                 f"{advice}. If the first one is right, write its name.",
-                stacklevel=stacklevel,
+                stacklevel=_user_stacklevel(),
             )
 
     def __repr__(self):
@@ -416,6 +419,8 @@ class Airplane(AeroSandboxObject):
         Its points are functions of the airplane's dimensions: if these are PyTorch tensors, JAX arrays, or unknowns of
         an `asb.Opti`, so are the points, with their derivatives. It includes the wings (with deflected control surfaces)
         and the fuselages, but not the propulsors. Needs the package `manifold3d`.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
 
         Parameters
         ----------
@@ -775,7 +780,7 @@ class Airplane(AeroSandboxObject):
         set_equal: bool = True,
         set_axis_visibility: bool | None = None,
         show: bool = True,
-    ) -> "matplotlib.axes.Axes":
+    ) -> "Axes3D":
         """
         Draw a wireframe of the airplane on a Matplotlib 3D axis.
 
@@ -797,7 +802,7 @@ class Airplane(AeroSandboxObject):
 
         Returns
         -------
-        "matplotlib.axes.Axes"
+        Axes3D
             The Matplotlib axis that was drawn on.
         """
         airplane = self._view()
@@ -1031,11 +1036,42 @@ class Airplane(AeroSandboxObject):
 
         return ax
 
+    @overload
+    def draw_three_view(
+        self,
+        axs: None = None,
+        style: Literal["2d"] = "2d",
+        show: bool = True,
+        *,
+        paper: "_Paper" = "letter",
+        drawing_style: "DrawingStyle | None" = None,
+    ) -> "Sheet": ...
+    @overload
+    def draw_three_view(
+        self,
+        axs=None,
+        *,
+        style: Literal["3d", "shaded", "wireframe"],
+        show: bool = True,
+        paper: "_Paper" = "letter",
+        drawing_style: "DrawingStyle | None" = None,
+    ) -> np.ndarray: ...
+    @overload
     def draw_three_view(
         self,
         axs=None,
         style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
+        *,
+        paper: "_Paper" = "letter",
+        drawing_style: "DrawingStyle | None" = None,
+    ) -> "Sheet | np.ndarray": ...
+    def draw_three_view(
+        self,
+        axs=None,
+        style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
+        show: bool = True,
+        *,
         paper: "_Paper" = "letter",
         drawing_style: "DrawingStyle | None" = None,
     ) -> "Sheet | np.ndarray":
@@ -1048,7 +1084,7 @@ class Airplane(AeroSandboxObject):
         incidence, length and height), outlines at zero control deflection, the wings and fuselages in light colors by
         kind. For its center of gravity and static margin, and to set its scale, use `mfg.ThreeView` itself.
 
-        With `style="3d"` (or `"shaded"`, the same), the four views of a 3D rendering: top, front, side and isometric,
+        With `style="3d"` (or `"shaded"`, the same), the four views of a 3D rendering: side, front, top and isometric,
         with control surfaces drawn deflected (except leading-edge devices); `"wireframe"` draws them as wireframes.
 
         Parameters
@@ -1064,22 +1100,26 @@ class Airplane(AeroSandboxObject):
             the user can modify the figure further before showing.
         paper : str
             For `style="2d"`: the paper, one of `mfg.PAPER_SIZES` ("letter", "tabloid", "a4", "a3"), in landscape.
+            Experimental: may change in any 5.x release.
         drawing_style : mfg.DrawingStyle | None
             For `style="2d"`: its units, colors, patterns and line widths (default: `mfg.DrawingStyle()`, its units
-            chosen by the airplane's size).
+            chosen by the airplane's size). Experimental: may change in any 5.x release.
 
         Returns
         -------
         Sheet | np.ndarray
             For `style="2d"`, the `mfg.Sheet` drawn: its figure `sheet.fig`, its axes `sheet.ax` (in mm on the paper),
             its dimensions as data `sheet.dimensions` (a list of `mfg.Dimension`), and `sheet.save("three_view.pdf")`.
+            Stable are that it draws the airplane, and `axs`, `style` and `show`; the looks of the drawing can change
+            in any 5.x release. The type that it returns for `style="2d"`, `mfg.Sheet`, is experimental, as all of
+            `aerosandbox.manufacturing`.
 
             For a 3D style, a 2D NumPy array of Matplotlib axes objects, with shape (2, 2). The axes are
             arranged as follows:
 
-            * axs[0, 0]: Top view
+            * axs[0, 0]: Side view (from the left)
             * axs[0, 1]: Front view
-            * axs[1, 0]: Side view
+            * axs[1, 0]: Top view
             * axs[1, 1]: Isometric view
         """
         import matplotlib.pyplot as plt
@@ -1294,10 +1334,11 @@ class Airplane(AeroSandboxObject):
             for d in (density, areal_density, linear_density)
         ):
             # Without densities, wings and fuselages have no mass: the airplane is its volumes, unless these have none
-            total = sum(volumes[1:], volumes[0])
+            total = functools.reduce(lambda a, b: a + b, volumes)
             if not components or not (isinstance(total.mass, (int, float)) and total.mass == 0):
                 return total
-        return sum(
+        return functools.reduce(
+            lambda a, b: a + b,
             [
                 component.mass_properties(
                     density=density,
@@ -1776,6 +1817,8 @@ class Airplane(AeroSandboxObject):
         If AeroSandbox cannot represent something in the file, one warning lists it with the names of the
         parts.
 
+        Experimental: its names, arguments and results may change in any 5.x release.
+
         Examples
         --------
         >>> airplane = asb.Airplane.from_OpenVSP("c130.vsp3", scale=0.3048)  # The model is in feet
@@ -1806,7 +1849,7 @@ class Airplane(AeroSandboxObject):
             * Control surfaces, hollow bodies such as nacelles, meshes, and parts made by scripts are left out,
               with a warning. Colors, masses, and the settings of OpenVSP's analyses are not read.
         """
-        from aerosandbox.geometry.openvsp_io.vsp3 import read_vsp3
+        from aerosandbox.geometry.openvsp_io._vsp3 import read_vsp3
 
         return read_vsp3(path, scale)
 
@@ -1842,6 +1885,7 @@ class Airplane(AeroSandboxObject):
             airplane = self.copy()
             airplane.fuselages = []
 
+        # No flight condition (`op_point=None`): only the geometry is written
         avl = AVL(airplane=airplane, op_point=None, xyz_ref=self.xyz_ref)
         avl.write_avl(filepath=filename, _for_export=True)
 
@@ -1864,9 +1908,9 @@ class Airplane(AeroSandboxObject):
             "\n"
             "Please update your code to use `Airplane.export_XFLR5_xml()` instead.\n"
             "\n"
-            "This function will be removed in a future version of AeroSandbox.",
+            "This function goes in AeroSandbox 6.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         return self.export_XFLR5_xml(*args, **kwargs)
 
@@ -1944,7 +1988,8 @@ class Airplane(AeroSandboxObject):
                 "No wings were specified (`mainwing`, `elevator`, `fin`). Automatically assigning the main wing (the "
                 "first one, unless `Airplane.main_wing` names another) to `mainwing`, and the others in their order to "
                 "`elevator` and `fin`. If this is not correct, manually specify these with (`mainwing`, `elevator`, "
-                "and `fin`) arguments."
+                "and `fin`) arguments.",
+                stacklevel=_user_stacklevel(),
             )
             if len(airplane.wings) > 3:
                 raise ValueError(
@@ -2025,7 +2070,7 @@ class Airplane(AeroSandboxObject):
                     f"XFLR5 mirrors every main wing and elevator, but the wing '{wing.name}' is not symmetric.\n"
                     "In XFLR5, it will have a second half. (To export a wing that is given from tip to tip,\n"
                     "give its right half instead, with `symmetric=True`.)",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
             # XFLR5 twists each cross-section about its quarter-chord point, so the untwisted wing that
@@ -2099,7 +2144,7 @@ class Airplane(AeroSandboxObject):
                     f"XFLR5 cannot twist the root of the wing '{wing.name}' about its span, as the wing has\n"
                     "dihedral there. In XFLR5, the first panel has the same incidence, but the chord line of the\n"
                     f"root also points {sideways:.1f} degrees sideways.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
             # The upper side of a single fin is on the right in XFLR5, and on the left here
@@ -2119,7 +2164,7 @@ class Airplane(AeroSandboxObject):
                     f"has these airfoils turned over: {', '.join(upside_down)}. XFLR5 needs their .dat files, next "
                     "to the .xml file. For each, write one with `turned = airfoil.scale(1, -1)`, "
                     f'`turned.name = "{upside_down[0]}"`, and `turned.write_dat("{upside_down[0]}.dat")`.',
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
             for i, xsec in enumerate(wing.xsecs):
@@ -2180,6 +2225,8 @@ class Airplane(AeroSandboxObject):
         Control surfaces and the lengths of propulsors are left out, with a warning. The masses of an airplane and
         the colors of its parts are not written.
 
+        Experimental: its names, arguments and results may change in any 5.x release.
+
         Parameters
         ----------
         filename : Path | str
@@ -2190,7 +2237,7 @@ class Airplane(AeroSandboxObject):
         None
             None (writes the file to disk).
         """
-        from aerosandbox.geometry.openvsp_io.vsp3 import write_vsp3
+        from aerosandbox.geometry.openvsp_io._vsp3 import write_vsp3
 
         write_vsp3(self, filename)
 
@@ -2205,6 +2252,8 @@ class Airplane(AeroSandboxObject):
         propeller disk, and also a cylinder if it has a length.
 
         To write a model that OpenVSP opens directly, use `Airplane.export_OpenVSP()`.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
 
         To import the `.vspscript` file into OpenVSP:
 
@@ -2334,6 +2383,31 @@ def _mesh_propulsor(propulsor: Propulsor) -> tuple[np.ndarray, np.ndarray]:
         faces = [f[::-1] for f in faces[: n // 2 - 1]] + faces[n // 2 - 1 :]
         faces += [[i, (i + 1) % n, n + (i + 1) % n, n + i] for i in range(n)]
     return points, np.array(faces)
+
+
+def _edges(points: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """The edges of a mesh of triangles between faces that are not in one plane, as lines with NaN between them."""
+    points = np.asarray(points, dtype=float)
+    a, b, c = (points[faces[:, k]] for k in range(3))
+    normals = np.cross(b - a, c - a)
+    normals = normals / np.maximum(
+        np.linalg.norm(normals, axis=1, keepdims=True), 1e-300
+    )
+    edges = {}
+    for f, face in enumerate(faces):
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            edges.setdefault(tuple(sorted((int(face[i]), int(face[j])))), []).append(f)
+    lines = [
+        [points[i], points[j], [np.nan] * 3]
+        for (i, j), sides in edges.items()
+        if len(sides) != 2 or normals[sides[0]] @ normals[sides[1]] < 1 - 1e-9
+    ]
+    return np.concatenate(lines, axis=0) if lines else np.zeros((0, 3))
+
+
+def _editable(parts) -> list:
+    """The parts as a list, with copies of those that are read-only (placed), so that the airplane can change them."""
+    return [part.copy() if _is_read_only(part) else part for part in parts]
 
 
 if __name__ == "__main__":
@@ -2471,28 +2545,3 @@ if __name__ == "__main__":
 
     airplane.draw_three_view()
     # airplane.export_XFLR5_xml("test.xml", mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1))
-
-
-def _edges(points: np.ndarray, faces: np.ndarray) -> np.ndarray:
-    """The edges of a mesh of triangles between faces that are not in one plane, as lines with NaN between them."""
-    points = np.asarray(points, dtype=float)
-    a, b, c = (points[faces[:, k]] for k in range(3))
-    normals = np.cross(b - a, c - a)
-    normals = normals / np.maximum(
-        np.linalg.norm(normals, axis=1, keepdims=True), 1e-300
-    )
-    edges = {}
-    for f, face in enumerate(faces):
-        for i, j in ((0, 1), (1, 2), (2, 0)):
-            edges.setdefault(tuple(sorted((int(face[i]), int(face[j])))), []).append(f)
-    lines = [
-        [points[i], points[j], [np.nan] * 3]
-        for (i, j), sides in edges.items()
-        if len(sides) != 2 or normals[sides[0]] @ normals[sides[1]] < 1 - 1e-9
-    ]
-    return np.concatenate(lines, axis=0) if lines else np.zeros((0, 3))
-
-
-def _editable(parts) -> list:
-    """The parts as a list, with copies of those that are read-only (placed), so that the airplane can change them."""
-    return [part.copy() if _is_read_only(part) else part for part in parts]

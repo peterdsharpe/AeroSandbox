@@ -5,6 +5,9 @@ from typing import Any, Literal, overload
 from aerosandbox.numpy._dispatch import adopt, numpy as _onp
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
 
+# What `aerosandbox.numpy` takes from here
+__all__ = ["length", "is_iterable", "assert_equal_shape", "centered_mod", "dot", "sort", "inner", "outer", "cross"]
+
 
 def length(a: ArrayLike | Scalar) -> int:
     """Return the number of elements of an array or a list along its first axis, or 1 for a number."""

@@ -1,6 +1,8 @@
+
+The tools for requirements, explanations, and records (`opti.require()`, `sol.requirements()`, `sol.explain()`, `sol.save()`, `asb.load_records()`, `opti.named()`, and `axes=`) are experimental: their names, arguments and results may change in any 5.x release.
 ---
 title: "Design studies: ask many questions of one model"
-description: "Sweeps, trades, configurations, local optima, requirements, and records of runs: the tools of AeroSandbox for a design study, each shown once on a small glider."
+description: "Sweeps, trades (a Pareto front, by sweeping a bound), configurations, local optima, requirements, and records of runs: the tools of AeroSandbox for a design study, each shown once on a small glider."
 execute:
   warning: false
 ---
@@ -153,12 +155,14 @@ _resolved = sum("resolved_from" in s.stats() for sweep in sweeps.values() for s 
 
 The *rate* is the trade rate, d(sink)/d(hours allowed): `sol.sensitivity()` of the parameter, from the dual variable of the bound, with no further solve. It is exact for a small change, and it is the slope of each curve in @fig-trade. Where a wing doesn't use all the hours that it may, as the foam wing from `{python} f"{hours_allowed[_fo_free][0]:.0f}"` h on, the bound is loose, and its rate is zero.
 
-A bound gives every point of the trade, also where the curve is not convex, and its rate is in the units of the question. A weighted sum, such as minimizing `sink + weight * hours`, gives neither: its points jump across a part of the curve that is not convex, and you have to find the weight that gives the hours you want.
+Each curve is a *Pareto front*: the best sink for each number of hours, where neither can improve without the other getting worse. A bound gives every point of it, also where the curve is not convex, and its rate is in the units of the question. A weighted sum, such as minimizing `sink + weight * hours`, gives neither: its points jump across a part of the curve that is not convex, and you have to find the weight that gives the hours you want.
 
 Two settings of the sweep help in studies:
 
-- **`warm_start=True`** starts each solve from the solution before it, with its dual variables, so a fine sweep takes few iterations.
-- **`check_neighbors=True`** catches a worse local optimum: after the sweep, it evaluates the designs of each point's neighbors with this point's parameters, and if one is feasible here and better, solves this point again from it. More hours allowed can never make the glider worse, since the design of fewer hours is still allowed, so a curve that rises is surely a local optimum. `{python} f"Here, it solved {_resolved} points again." if _resolved else "Here, no point had a better neighbor."`
+- **`warm_start=True`** starts each solve from the solution before it, with its dual variables, so a fine sweep takes few iterations. A point that fails, such as the first one from a poor initial guess, is solved again from a neighbor that converged.
+- **`check_neighbors=True`** catches a worse local optimum: after the sweep, it evaluates the designs of each point's neighbors with this point's parameters, and if one is feasible here and better, solves this point again from it. More hours allowed can never make the glider worse, since the design of fewer hours is still allowed, so a curve that rises is surely a local optimum.
+
+`{python} f"Here, {_resolved} of the {sum(s.size for s in sweeps.values())} points {'was' if _resolved == 1 else 'were'} solved again from a neighbor." if _resolved else "Here, no point was solved again from a neighbor."`
 
 ```{python}
 #| label: fig-trade
@@ -269,7 +273,7 @@ The large tail moves the neutral point aft, so the same center of gravity has mo
 
 ## Is it the best optimum? Start from other designs {#sec-studies-multistart}
 
-IPOPT finds an optimum near its start. The optima of other configurations, or of earlier runs, are good starts to try: they are real designs, and a start from a record also has the trim, the angle of attack and the elevator, that goes with them. Here, the foam wing at 8 hours starts from its initial guess (after the sweep, its last solution), from the records of the built-up wing at 10 hours and more, and from a generated start:
+IPOPT finds an optimum near its start. The optima of other configurations, or of earlier runs, are good starts to try: they are real designs, and a start from a record also has the trim, the angle of attack and the elevator, that goes with them. Here, the foam wing at 8 hours starts from its initial guess (as before the sweep), from the records of the built-up wing at 10 hours and more, and from a generated start:
 
 ```{python}
 foam.set_value(f["hours_allowed"], 8)
@@ -385,7 +389,7 @@ In a large study, most of the time goes into iterations, and a few solves that w
 
 ## Good to know
 
-- After a sweep with `warm_start=True`, the initial guesses are the last solution. The parameters have their values from before the sweep.
+- After a sweep, with `warm_start=True` too, the initial guesses and the parameters have their values from before the sweep, as after `solve(warm_start=sol)`.
 - `sol.save()` needs a solution of the problem as it is: save each one before you add constraints or variables.
 - A record from another configuration is a start: its variables are found by label, and else by name, as [above](#sec-studies-starts). If an edit of the script moved their lines, those without a `name` are found by their order, with a warning, if the problems have the same variables in the same order and of the same shapes.
 - For choices that change the problem, such as a construction or the number of trims, build each configuration once, and sweep its parameters. For thousands of runs, [use several processes](speed-up-a-solve.qmd#several-processes).

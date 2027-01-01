@@ -40,12 +40,12 @@ def add_spar(opti, diameter, span=34, point_forces=None):
         length=span / 2,  # m
         diameter_function=diameter,  # m, a number or a function of y
         wall_thickness_function=None,  # None: the optimizer chooses it at each point
-        bending_distributed_force_function=lambda y: (  # N/m, an elliptical lift
+        force_per_length=lambda y: (  # N/m, an elliptical lift
             lift / span * 4 / np.pi * (1 - (2 * y / span) ** 2) ** 0.5
         ),
-        bending_point_forces=point_forces,
+        point_forces=point_forces,
         elastic_modulus_function=96e9,  # Pa, a carbon laminate
-        points_per_point_load=50,  # number of points along the spar
+        n_points=50,  # number of points along the spar
     )
     opti.subject_to(beam.stress_axial <= 380e6, scale=380e6)  # Pa, the allowable stress
     opti.subject_to(beam.wall_thickness >= 0.2e-3)  # m, the thinnest wall you can make
@@ -208,7 +208,7 @@ So the wide, tapered tube meets the same limits with `{python} f"{tapered_mass /
 
 ## Batteries and engines on the wing {#sec-structures-point-loads}
 
-`bending_point_forces` takes forces at single points, as a dictionary with `{position in m: upward force in N}`. Suppose that 10 kg of batteries move from the fuselage to each half of the wing, 6 m from the root. The lift stays the same, but there the weight pulls the wing down:
+`point_forces` takes forces at single points, as a dictionary with `{position in m: upward force in N}`. Suppose that 10 kg of batteries move from the fuselage to each half of the wing, 6 m from the root. The lift stays the same, but there the weight pulls the wing down:
 
 ```{python}
 relieved_mass, relieved = size_spar(point_forces={6: -1.75 * 10 * 9.81})

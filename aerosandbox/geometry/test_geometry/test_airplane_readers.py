@@ -609,7 +609,7 @@ def run_AVL(folder: Path, name: str) -> dict[str, float]:
         stdout=subprocess.DEVNULL,
         timeout=120,
     )
-    return asb.AVL.parse_unformatted_data_output(
+    return asb.AVL._parse_unformatted_data_output(
         (folder / f"{name}.txt").read_text(), data_identifier=" =", overwrite=False
     )
 

@@ -8,77 +8,34 @@ these objects.
 
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
+from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
 from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold
-from aerosandbox.optimization.opti import Opti, OptiSol, get_opti
+from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
 import contextvars
 import copy
 import functools
 import inspect
-from typing import Any, Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Generic, Iterable, Iterator, NamedTuple, Self, TypeVar, overload
+from os import PathLike
 from pathlib import Path
 import platform
 import sys
 import warnings
 import weakref
 
-
-@functools.cache
-def _is_own_module(name: str) -> bool:
-    """Whether a module is one of AeroSandbox's own: in its package, and none of its tests."""
-    parts = name.split(".")
-    return parts[0] == "aerosandbox" and not any(p.startswith("test_") for p in parts)
-
-
-def _between_user_and_aerosandbox(name: str) -> bool:
-    """
-    Whether a frame of the module `name` lies between the user's code and AeroSandbox's: one of AeroSandbox's own, or of
-    Python's standard library, such as `contextlib`'s where a context manager decorates one of AeroSandbox's functions.
-    """
-    return _is_own_module(name) or name.split(".")[0] in sys.stdlib_module_names
-
-
-def _user_stacklevel() -> int:
-    """
-    Return the `stacklevel` for `warnings.warn()` in the function that calls this, which names the first frame outside
-    AeroSandbox's own modules and the standard library, however many of their frames lie between: the user's code, a
-    script, or a test.
-    """
-    frame, level = sys._getframe(1), 1
-    while frame.f_back is not None and _between_user_and_aerosandbox(
-        frame.f_globals.get("__name__", "")
-    ):
-        frame, level = frame.f_back, level + 1
-    return level
-
-
-class _FloatResult(np.float64):
-    """
-    A float that can still be indexed like an array of length 1, with a DeprecationWarning.
-
-    Before AeroSandbox 4.3.0, many aerodynamic results were arrays of length 1 for scalar inputs.
-    """
-
-    __iter__ = None  # Otherwise, `__getitem__` would make this look like a sequence
-
-    def __getitem__(self, index):
-        warnings.warn(
-            "This result is now a float, not an array of length 1, so it needs no index. "
-            "In a future version of AeroSandbox, indexing it will be an error.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return np.array([float(self)])[index]
+_T = TypeVar("_T")
+_AsbT = TypeVar("_AsbT", bound="AeroSandboxObject")
 
 
 def _float_results(results: dict[str, Any]) -> dict[str, Any]:
-    """Convert the scalars in a dictionary of results, and in its lists, to `_FloatResult`."""
+    """Convert the scalars in a dictionary of results, and in its lists, to floats (`np.float64`), which take no index."""
 
     def convert(x):
         if isinstance(x, (list, tuple)):
             return type(x)(convert(i) for i in x)
         if isinstance(x, (float, np.ndarray)) and np.ndim(x) == 0:
-            return _FloatResult(x)
+            return np.float64(x)
         return x
 
     return {k: convert(v) for k, v in results.items()}
@@ -98,9 +55,11 @@ class _Results(dict):
     results` and `results.get(key)`, so that code written for 4.x can't take another branch without notice.
     """
 
+    _old_keys: dict[str, str] = _RENAMED_RESULTS  # Keys of earlier versions, and what to write instead
+
     def _is_renamed(self, key) -> bool:
         return not dict.__contains__(self, key) and (
-            key in _RENAMED_RESULTS
+            key in self._old_keys
             or dict.__contains__(self, _renamed.RENAMED.get(key))
         )
 
@@ -115,18 +74,18 @@ class _Results(dict):
         return super().get(key, default)
 
     def __missing__(self, key):
-        if key in _RENAMED_RESULTS:
-            raise KeyError(
-                f"{key!r} is now {_RENAMED_RESULTS[key]}. See the guide 'Results of the analyses'."
+        if key in self._old_keys:
+            raise _renamed.with_guide(
+                KeyError(f"{key!r} is now {self._old_keys[key]}. See the guide 'Results of the analyses'.")
             )
         if _renamed.RENAMED.get(key) in self:
-            raise KeyError(
-                _renamed.message("results", key, _renamed.RENAMED[key], "key")
+            raise _renamed.with_guide(
+                KeyError(_renamed.message("results", key, _renamed.RENAMED[key], "key"))
             )
         raise KeyError(key)
 
 
-def map_tensors(f: Callable, x):
+def _map_tensors(f: Callable, x):
     """Return a copy of a data structure where `f` was applied to the arrays of PyTorch and JAX."""
     return _map_arrays(f, x, ("torch", "jax"))
 
@@ -145,7 +104,7 @@ def _map_arrays(f: Callable, x, libraries: tuple):
     return f(x) if np.library_of(x) in libraries else x
 
 
-def get_numbers(x):
+def _get_numbers(x):
     """
     Return a copy of a data structure with numbers, in double precision, in place of the arrays of PyTorch and JAX, and of
     numbers with derivatives (see `aerosandbox.numpy._dual`).
@@ -166,7 +125,7 @@ def get_numbers(x):
 
 def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
     """
-    Return `solve(get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
+    Return `solve(_get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
     `jax.vmap()` traces now: JAX calls `solve` with the numbers when the traced function runs. A solve that raises a
     ValueError or a RuntimeError, as for inputs that are not finite, gives NaN, since an error can't be raised there.
     """
@@ -175,7 +134,7 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
 
     def solve_with_numbers(*values):
         values = iter(values)
-        numbers = get_numbers(_map_arrays(lambda _: next(values), x, ("jax",)))
+        numbers = _get_numbers(_map_arrays(lambda _: next(values), x, ("jax",)))
         try:
             return solve(numbers)
         except (ValueError, RuntimeError):
@@ -186,12 +145,12 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
 
 def _is_captured(x) -> bool:
     """Whether a data structure has tensors of PyTorch with which a CUDA graph is captured: nobody can read their values."""
-    return bool(find_in(x, lambda i: np.library_of(i) == "torch" and _has_no_values("torch", i) or None))
+    return bool(_find_in(x, lambda i: np.library_of(i) == "torch" and _has_no_values("torch", i) or None))
 
 
 def _solve_at_reference(x, solve: Callable, name: str):
     """
-    Return `solve(get_numbers(x))` at the reference of `np.hold_at()`, for an analysis `x` (called `name`) that a CUDA graph
+    Return `solve(_get_numbers(x))` at the reference of `np.hold_at()`, for an analysis `x` (called `name`) that a CUDA graph
     is captured with: where a solver with a fixed number of steps starts (see `np.calculus._find_root_near()`).
     """
     arrays = []
@@ -199,24 +158,26 @@ def _solve_at_reference(x, solve: Callable, name: str):
 
     def solve_with_numbers(*values):
         values = (np.asarray(v, float)[()] for v in values)
-        return solve(get_numbers(_map_arrays(lambda _: next(values), x, ("torch",))))
+        return solve(_get_numbers(_map_arrays(lambda _: next(values), x, ("torch",))))
 
     with decides_by_values(name):
         return hold(solve_with_numbers, *arrays, message="where its solver starts")
 
 
-def find_in(x, f: Callable):
+def _find_in(x, f: Callable):
     """Return the first result of `f` for something in a data structure that is not None, if any."""
     if isinstance(x, AeroSandboxObject):
         x = x.__dict__
+    elif type(x) is functools.partial:  # Such as `analysis=functools.partial(asb.AeroBuildup, xtr_lower=x)`, as `sol()`
+        x = [*x.args, *x.keywords.values()]
     if isinstance(x, dict):
         x = x.values()
     elif not isinstance(x, (list, tuple)):
         return f(x)
-    return next((found for i in x if (found := find_in(i, f)) is not None), None)
+    return next((found for i in x if (found := _find_in(i, f)) is not None), None)
 
 
-def refuse_derivatives(program: str, *inputs) -> None:
+def _refuse_derivatives(program: str, *inputs) -> None:
     """Raise an error if somebody can ask for derivatives by an input of another program, which cannot compute any."""
 
     def get_reason(x):
@@ -226,7 +187,7 @@ def refuse_derivatives(program: str, *inputs) -> None:
                 "as `np.get_value(x)`. (It cannot run in `jax.jit()`.)"
             )
 
-    reason = find_in(inputs, get_reason)
+    reason = _find_in(inputs, get_reason)
     if reason:
         raise NotImplementedError(reason)
 
@@ -234,7 +195,7 @@ def refuse_derivatives(program: str, *inputs) -> None:
 _NUMBERS = (float, int, bool, np.float64)  # Plain numbers: no unknown, no array
 
 
-def are_known_to_be_equal(a, b) -> bool:
+def _are_known_to_be_equal(a, b) -> bool:
     """
     Return whether two objects are the same or have equal values, so that one can stand for both.
 
@@ -262,7 +223,7 @@ def _stack(trees: list):
             k: v
             if np.ndim(v) == 0
             and not isinstance(v, (list, tuple, dict))
-            and all(are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
+            and all(_are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
             else _stack([vars(tree)[k] for tree in trees])
             for k, v in vars(first).items()
         }
@@ -400,7 +361,7 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
             each = one_at_a_time(self) if callable(one_at_a_time) else one_at_a_time
             return 0 if each else 1
 
-        wrapped._batch_axes = batch_axes
+        setattr(wrapped, "_batch_axes", batch_axes)  # Read by `getattr()`, as for a method without it
         return _fits_once(wrapped)
 
     return decorate
@@ -420,27 +381,33 @@ def _get_argument_names(cls: type) -> tuple[list[str], bool]:
 
 @functools.cache
 def _get_renamed(cls: type) -> dict[str, str]:
-    """Return the old names of the angles in degrees of a class, among its arguments, methods, and properties."""
+    """
+    Return the old names of the attributes of a class, with the names that they are stored by: those of its angles in
+    degrees, among its arguments, methods, and properties, and those of its table `_old_names` (see `aerosandbox._renamed`).
+    """
     names = set(inspect.signature(cls.__init__).parameters)
-    return _renamed.renamed_in(names.union(*map(vars, cls.__mro__)))
+    table = {old: new if isinstance(new, str) else new[0] for old, new in _renamed.old_names(cls).items()}
+    return {**_renamed.renamed_in(names.union(*map(vars, cls.__mro__))), **table}
 
 
 def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeError:
     """Make an error for unexpected keyword arguments, which names those that `cls` takes, and the new names of old ones."""
     renamed = _get_renamed(cls)
     if any(name in renamed for name in unexpected):
-        return TypeError(
+        error = TypeError(
             " ".join(
                 _renamed.message(f"{cls.__name__}()", name, renamed[name])
                 for name in unexpected
                 if name in renamed
             )
         )
-    names, _ = _get_argument_names(cls)
-    return TypeError(
-        f"{cls.__name__}() got unexpected keyword argument(s): "
-        f"{', '.join(repr(name) for name in unexpected)}. Its arguments are: {', '.join(names)}."
-    )
+    else:
+        names, _ = _get_argument_names(cls)
+        error = TypeError(
+            f"{cls.__name__}() got unexpected keyword argument(s): "
+            f"{', '.join(repr(name) for name in unexpected)}. Its arguments are: {', '.join(names)}."
+        )
+    return _renamed.with_guide(error)
 
 
 ##### Objects as trees of numbers, for JAX and PyTorch, and for copies
@@ -478,6 +445,20 @@ def _get_derived_attributes(cls: type) -> frozenset[str]:
         name
         for c in cls.__mro__
         for name in vars(c).get("_derived_in_old_versions", ())
+    )
+
+
+@functools.cache
+def _get_private_data(cls: type) -> frozenset[str]:
+    """
+    Return the names of the attributes with an underscore that files hold: those of `_private_data`,
+    `_decides_the_model` and `_results` of each base.
+    """
+    return frozenset(
+        name
+        for c in cls.__mro__
+        for kind in ("_private_data", "_decides_the_model", "_results")
+        for name in vars(c).get(kind, ())
     )
 
 
@@ -619,7 +600,7 @@ class _ReadOnlyList(list):
     """A list in a read-only part (see `_read_only`), such as its cross-sections. Its copies are plain lists."""
 
     def _refuse(self, *args, **kwargs):
-        raise TypeError(f"Cannot change this list: {_READ_ONLY_MESSAGE}")
+        raise _renamed.with_guide(TypeError(f"Cannot change this list: {_READ_ONLY_MESSAGE}"))
 
     append = extend = insert = pop = remove = clear = sort = reverse = _refuse
     __setitem__ = __delitem__ = __iadd__ = __imul__ = _refuse
@@ -632,7 +613,7 @@ class _ReadOnlyDict(dict):
     """A dictionary in a read-only part (see `_read_only`), such as its options. Its copies are plain dictionaries."""
 
     def _refuse(self, *args, **kwargs):
-        raise TypeError(f"Cannot change this dictionary: {_READ_ONLY_MESSAGE}")
+        raise _renamed.with_guide(TypeError(f"Cannot change this dictionary: {_READ_ONLY_MESSAGE}"))
 
     __setitem__ = __delitem__ = __ior__ = clear = pop = popitem = setdefault = (
         update
@@ -677,9 +658,7 @@ def _from_tree(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
     return obj
 
 
-def _copy(
-    obj: "AeroSandboxObject", copies: dict, freeze: bool = False
-) -> "AeroSandboxObject":
+def _copy(obj: _AsbT, copies: dict, freeze: bool = False) -> _AsbT:
     """
     Return a copy of an object, which shares no array or object that can change with it; `copies` has those made so far,
     by `id()`. The parts that an airplane placed in airplane axes cannot change, so a copy of it shares them (but a copy
@@ -763,7 +742,7 @@ def _how_to_copy(kind: type) -> int:
 _HOW_TO_COPY: dict[type, int] = {}
 
 
-def _copy_by_tree(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
+def _copy_by_tree(obj: _AsbT, copies: dict) -> _AsbT:
     """`_copy()` of an object that keeps its layout as a tree, by that layout."""
 
     def copy_of(x):
@@ -776,22 +755,22 @@ def _copy_by_tree(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject"
                 return x
         return copies[id(x)]
 
-    numbers, (cls, attributes) = _to_tree(obj)
+    numbers, (_, attributes) = _to_tree(obj)
     # Made first, for an object that contains itself
-    new = copies[id(obj)] = _make(cls)
+    new = copies[id(obj)] = _make(type(obj))
     for name, value in _join(attributes, map(copy_of, numbers)).items():
         setattr(new, name, value)
     new.__dict__[_LAYOUT] = attributes
     return new
 
 
-def _register_with_jax(cls: type) -> None:
+def _register_with_jax(cls: type["AeroSandboxObject"]) -> None:
     import jax
 
     jax.tree_util.register_pytree_node(cls, _to_tree, _from_tree)
 
 
-def _register_with_torch(cls: type) -> None:
+def _register_with_torch(cls: type["AeroSandboxObject"]) -> None:
     import torch.utils._pytree  # PyTorch has no public module for this yet
 
     torch.utils._pytree.register_pytree_node(
@@ -807,7 +786,7 @@ _REGISTER = {"jax": _register_with_jax, "torch": _register_with_torch}
 _registered = {library: set() for library in _REGISTER}
 
 
-def _register(library: str, classes: Iterable[type]) -> None:
+def _register(library: str, classes: Iterable[type["AeroSandboxObject"]]) -> None:
     """Make objects of these classes trees of numbers for JAX or PyTorch, so that their functions take them."""
     try:
         for cls in classes:
@@ -816,11 +795,12 @@ def _register(library: str, classes: Iterable[type]) -> None:
                 _registered[library].add(cls)
     except Exception as e:  # Never stop an import
         warnings.warn(
-            f"The objects of AeroSandbox are no trees of {library}, so its functions cannot take them: {e!r}"
+            f"The objects of AeroSandbox are no trees of {library}, so its functions cannot take them: {e!r}",
+            stacklevel=_user_stacklevel(),
         )
 
 
-def _all_classes(cls: type) -> Iterator[type]:
+def _all_classes(cls: type[_T]) -> Iterator[type[_T]]:
     yield cls
     for subclass in cls.__subclasses__():
         yield from _all_classes(subclass)
@@ -829,7 +809,7 @@ def _all_classes(cls: type) -> Iterator[type]:
 _not_loaded = [library for library in _REGISTER if library not in sys.modules]
 
 
-def _make(cls: type):
+def _make(cls: type[_T]) -> _T:
     """
     Return a new object of a class, without calling `__init__()`. All objects are made here, also those that `load()` and
     `copy()` make: first, this registers all classes with JAX or PyTorch if it was imported since AeroSandbox.
@@ -851,29 +831,50 @@ def _register_libraries_loaded_since() -> None:
             _not_loaded.remove(library)
 
 
-class _Default:
+class _Default(Generic[_T]):
     """
     An input that, if not given (None), follows another value where it is read, such as an analysis's `xyz_ref`, which
     follows `airplane.xyz_ref`: `xyz_ref = _Default(lambda self: self.airplane.xyz_ref)` in the class.
 
     The object stores the input as given, None too, under its own name, so that only inputs are among its numbers (see
     `_to_tree()`), and an edit of the value that it follows shows. In a dataclass, the field's default is None.
+
+    `==` compares the value that is read, unless `compared_as_given`: then the input as given, as for a part's
+    `symmetric`, where None follows the parent part (which may be symmetric) and so differs from False.
+
+    Its type is that of the value read, for type checkers: `x: _Default[float] = _Default(...)`; without one, any.
     """
 
-    def __init__(self, default: Callable[[Any], Any]) -> None:
+    def __init__(self, default: Callable[[Any], Any], compared_as_given: bool = False) -> None:
         self.default = default
+        self.compared_as_given = compared_as_given
 
     def __set_name__(self, owner: type, name: str) -> None:
         self.name = name
 
-    def __get__(self, obj: Any, owner: type | None = None) -> Any:
+    @overload
+    def __get__(self, obj: None, owner: type | None = None) -> None: ...
+    @overload
+    def __get__(self, obj: object, owner: type | None = None) -> _T: ...
+    def __get__(self, obj: Any, owner: type | None = None) -> _T | None:
         if obj is None:  # On the class, as a dataclass reads the default
             return None
         value = obj.__dict__.get(self.name)
         return self.default(obj) if value is None else value
 
-    def __set__(self, obj: Any, value: Any) -> None:
+    def __set__(self, obj: Any, value: _T | None) -> None:
         obj.__dict__[self.name] = value
+
+
+class _NoValue(AttributeError, ValueError):
+    """
+    A property has no value, as the reference area of an airplane without wings: an `AttributeError`, so that `hasattr()`
+    is False and tools that look at all attributes work, and the `ValueError` it was.
+    """
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        if key != "name":  # Which Python sets, to add "Did you mean ...?" to the message: there is no such name here
+            super().__setattr__(key, value)
 
 
 class AeroSandboxFutureWarning(FutureWarning):
@@ -925,10 +926,21 @@ class AeroSandboxObject(ABC):
     # What methods keep on an object for later queries, which is not in its tree; see above. Those of the bases count, too.
     # `_asb_metadata` is what `save()` and `load()` keep, so that a loaded object has the tree of a fresh one.
     _results: tuple[str, ...] = ("_asb_metadata",)
+    # The attributes with an underscore that are data, as a placed wing's turned axes: what `save()` writes besides the
+    # public attributes and `_results`, and what `aerosandbox.load()` accepts. Those of the bases count, too. So a file
+    # with another one, such as one that a later version renamed, raises an error, not loads what nothing reads.
+    _private_data: tuple[str, ...] = ()
+    # Old names of arguments and attributes, and what they are now (see `aerosandbox._renamed`); with those of the bases
+    _old_names: dict[str, str | tuple[str, str]] = {}
 
     def __init_subclass__(cls, **kwargs):
-        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
+        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded, and let it take its old names."""
         super().__init_subclass__(**kwargs)
+        _renamed.check_old_members(cls)
+        if "_old_names" in vars(cls):
+            _renamed.OLD_NAMES.update(cls._old_names)
+        if "__init__" in vars(cls) and _renamed.old_names(cls):
+            setattr(cls, "__init__", _renamed.old_arguments(cls.__init__))  # Its own signature stays, for type checkers
         for name, method in vars(cls).items():
             base = next(
                 (vars(b)[name] for b in cls.__mro__[1:] if name in vars(b)), None
@@ -943,15 +955,29 @@ class AeroSandboxObject(ABC):
     def __new__(cls, *args, **kwargs):
         """Create an object, but first check the names of the keyword arguments, and those given by name only."""
         if args:
-            # Angles in degrees are given by name only; this error names them, which Python's does not
-            n_positional, by_name_only, _ = _renamed.get_rules(cls.__init__)
-            n_positional = None if n_positional is None else n_positional - 1  # `self`
-            _renamed.check_arguments(
-                f"{cls.__name__}()", (n_positional, by_name_only, {}), args, {}
-            )
+            # Angles in degrees and options are given by name only; this error names them, which Python's does not
+            by_position, by_name_only, _ = _renamed.get_rules(cls.__init__)
+            by_position = by_position and by_position[1:]  # Without `self`
+            _renamed.check_arguments(f"{cls.__name__}()", (by_position, by_name_only, {}), args, {})
+            first = args[0]
+            if (
+                by_position
+                and by_position[0] == "name"
+                and (isinstance(first, (list, AeroSandboxObject)) or hasattr(first, "shape") and np.size(first) > 1)
+            ):
+                # Else, `asb.Wing([xsec_1, xsec_2])` would be a wing without cross-sections, named by a list. What can be a
+                # name stays, as in 4.6: also a number, a tuple, or an array of one string.
+                then = f", such as `{by_position[1]}=...`" if len(by_position) > 1 else ""
+                raise TypeError(
+                    f"{cls.__name__}(): the first argument is `name`, a `str`, not of type `{type(args[0]).__name__}`. Give the "
+                    f"others by name{then}."
+                )
         if kwargs:
             names, takes_others = _get_argument_names(cls)
-            unexpected = [name for name in kwargs if name not in names]
+            # The old names of the table of a class go to its `__init__`
+            unexpected = [
+                name for name in kwargs if name not in names and name not in _renamed.old_names(cls)
+            ]
             if unexpected and (
                 not takes_others or not _get_renamed(cls).keys().isdisjoint(unexpected)
             ):
@@ -973,24 +999,27 @@ class AeroSandboxObject(ABC):
             value = {k: _to_store(type(self), k, v) for k, v in value.items()}
         else:
             if _is_read_only(self):
-                raise AttributeError(
-                    f"Cannot set `{name}` of this {type(self).__name__}: {_READ_ONLY_MESSAGE}"
+                raise _renamed.with_guide(
+                    AttributeError(f"Cannot set `{name}` of this {type(self).__name__}: {_READ_ONLY_MESSAGE}")
                 )
             if name == "airplane" and isinstance(
                 self, (ExplicitAnalysis, ImplicitAnalysis)
             ):
                 # The one rule for all analyses: they get the airplane with its parts in airplane axes, placed once
                 value = value._placed() if hasattr(type(value), "_placed") else value
-            if name in _renamed.RENAMED:
+            if name in _renamed.OLD_NAMES:
                 # Else, `xsec.twist = 3` would add an attribute that nothing reads
-                self._check_renamed(name)
+                name = self._new_name(name)
             value = np.adopt(_to_store(type(self), name, value))
         super().__setattr__(name, value)
 
+    def __dir__(self) -> list[str]:
+        return _renamed.without_old_members(self, super().__dir__())
+
     def __getattr__(self, name: str) -> Any:
-        """Name the new name of an angle in degrees; Python calls this only for attributes that it did not find."""
-        if name in _renamed.RENAMED:
-            self._check_renamed(name)
+        """Name the new name of an old name; Python calls this only for attributes that it did not find."""
+        if name in _renamed.OLD_NAMES and (new := self._new_name(name)) != name:
+            return getattr(self, new)
         # No property has a special name, and NumPy asks for many, such as `__array_interface__`
         if not (name.startswith("__") and name.endswith("__")):
             attribute = inspect.getattr_static(type(self), name, None)
@@ -1003,25 +1032,37 @@ class AeroSandboxObject(ABC):
             obj=self,
         )
 
+    def _new_name(self, name: str) -> str:
+        """
+        Return the name of the attribute that an old name in the table of this class stands for, with a warning, or
+        raise an error that names the new one; see `aerosandbox._renamed`. Other names stay.
+        """
+        new = _renamed.new_name(type(self), name)
+        if new is not None:
+            return new
+        if name in _renamed.RENAMED:
+            self._check_renamed(name)
+        return name
+
     def _check_renamed(self, name: str) -> None:
         """Raise an `AttributeError` if this is the old name of an angle in degrees of this object."""
         new = _renamed.RENAMED[name]
         if new in self.__dict__ or name in _get_renamed(type(self)):
-            raise AttributeError(
-                _renamed.message(type(self).__name__, name, new, "attribute"),
-                name=name,
-                obj=self,
+            raise _renamed.with_guide(
+                AttributeError(_renamed.message(type(self).__name__, name, new, "attribute"), name=name, obj=self)
             )
 
     def __setstate__(self, state: dict) -> None:
         """
         Restore an object from a pickle or a copy, also one of an earlier version: angles in degrees had other names in
-        AeroSandbox 4, and values that are now computed where they are used are dropped.
+        AeroSandbox 4, other attributes are in the table of the class (see `aerosandbox._renamed`), and values that are now
+        computed where they are used are dropped. Tensors are stored as `__setattr__()` stores them: a pickle has them as
+        plain tensors.
         """
         renamed = _get_renamed(type(self))
         derived = _get_derived_attributes(type(self))
         self.__dict__.update(
-            {renamed.get(k, k): v for k, v in state.items() if k not in derived}
+            {renamed.get(k, k): np.adopt(v) for k, v in state.items() if k not in derived}
         )
 
     def __eq__(self, other):
@@ -1064,24 +1105,28 @@ class AeroSandboxObject(ABC):
                 # with non-broadcastable shapes; such attributes are not equal.
                 return False
 
+        def follows_a_value(obj, k: str) -> bool:
+            default = inspect.getattr_static(type(obj), k, None)
+            return type(default) is _Default and not default.compared_as_given
+
         def get_attributes(obj) -> dict[str, Any]:
             # The metadata is about the file that an object was saved to, not about the object. An input that was not
-            # given counts as the value that it follows.
+            # given counts as the value that it follows (see `_Default`).
             return {
-                k: getattr(obj, k)
-                if type(inspect.getattr_static(type(obj), k, None)) is _Default
-                else v
+                k: getattr(obj, k) if follows_a_value(obj, k) else v
                 for k, v in obj.__dict__.items()
                 if k != "_asb_metadata"
             }
 
         return are_equal(get_attributes(self), get_attributes(other))
 
+    @_renamed.renamed_arguments  # Names `allow_pickle` in its error for a 4.x call that gives it by position
     def save(
         self,
         filename: str | Path | None = None,
         verbose: bool = True,
         automatically_add_extension: bool = True,
+        *,
         allow_pickle: bool = False,
     ) -> None:
         """Save the object to a ``.asb`` file, which ``aerosandbox.load()`` can read.
@@ -1118,8 +1163,9 @@ class AeroSandboxObject(ABC):
             a function. If False (the default), raise an error. If True, save the
             object with the ``dill`` library instead. Loading such a file can run
             any code that its author put into it, so ``aerosandbox.load()`` also
-            needs ``allow_pickle=True`` to read it. It may not load in another
-            version of Python or AeroSandbox.
+            needs ``allow_pickle=True`` to read it. In another version of Python or
+            AeroSandbox, it may not load, or load wrongly without an error (as an
+            object whose internal attributes that version names otherwise).
 
         Returns
         -------
@@ -1186,7 +1232,7 @@ class AeroSandboxObject(ABC):
 
         filename.write_bytes(contents)
 
-    def copy(self):
+    def copy(self) -> Self:
         """
         Return a copy of the object, which shares nothing that can change with it.
 
@@ -1202,16 +1248,16 @@ class AeroSandboxObject(ABC):
         )  # Registers the classes with JAX and PyTorch if they were imported since
         return _copy(self, {})
 
-    def deepcopy(self):
+    def deepcopy(self) -> Self:
         """Do the same as ``copy()``, which now copies all parts that can change.
 
         .. deprecated::
             Use ``copy()``.
         """
         warnings.warn(
-            "`x.deepcopy()` is now the same as `x.copy()`, and will go. Use `x.copy()`.",
+            "`x.deepcopy()` is now the same as `x.copy()`, and goes in AeroSandbox 6. Use `x.copy()`." + _renamed.guide_once(),
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         return self.copy()
 
@@ -1235,9 +1281,9 @@ class AeroSandboxObject(ABC):
         import warnings
 
         warnings.warn(
-            "`x.substitute_solution(sol)` is deprecated and will go. Use `x = sol(x)`.",
+            "`x.substitute_solution(sol)` is deprecated, and goes in AeroSandbox 6. Use `x = sol(x)`." + _renamed.guide_once(),
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         solved = sol(self)
         if not inplace:
@@ -1245,9 +1291,11 @@ class AeroSandboxObject(ABC):
         self.__dict__ = solved.__dict__
 
 
+@_renamed.renamed_arguments  # Names `allow_pickle` in its error for a 4.x call that gives it by position
 def load(
     filename: str | Path,
     verbose: bool = True,
+    *,
     allow_pickle: bool = False,
 ) -> AeroSandboxObject:
     """Load an AeroSandbox object from a ``.asb`` file.
@@ -1327,27 +1375,28 @@ def load(
             ValueError,
         ) as e:
             reason = e if isinstance(e, ValueError) else f"it is damaged ({e!r})"
-            raise ValueError(f"Cannot load '{filename}': {reason}.") from e
+            raise _renamed.with_guide(ValueError(f"Cannot load '{filename}': {reason}.")) from e
         obj._asb_metadata = metadata
     elif allow_pickle:
         import dill  # Slow to load, so only when used
 
         obj = dill.loads(contents)
     else:
-        raise ValueError(
+        error = ValueError(
             f"'{filename}' was saved with AeroSandbox 4.2 or earlier, or with `save(allow_pickle=True)`, or it is "
             f"not an AeroSandbox file.\n"
             f"Loading such a file can run any code that its author put into it. If you made it yourself, or trust "
             f"the person who did, use `asb.load(filename, allow_pickle=True)`.\n"
             f"To convert it to the safe format, `save()` the loaded object again."
         )
+        raise _renamed.with_guide(error)
 
     # At this point, the object is loaded
     metadata = getattr(obj, "_asb_metadata", None)
     if metadata is None:
         warnings.warn(
             "This object was saved without metadata. This may cause compatibility issues.",
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         return obj
 
@@ -1364,13 +1413,13 @@ def load(
                 warnings.warn(
                     f"This object was saved with Python {saved_python_version}, but you are currently using Python {current_python_version}.\n"
                     f"This may cause compatibility issues.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
         except KeyError:
             warnings.warn(
                 "This object was saved without Python version info metadata. This may cause compatibility issues.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
 
     # Check if the AeroSandbox version is different
@@ -1381,13 +1430,13 @@ def load(
             warnings.warn(
                 f"This object was saved with AeroSandbox {saved_asb_version}, but you are currently using AeroSandbox {asb.__version__}.\n"
                 f"This may cause compatibility issues.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
 
     except KeyError:
         warnings.warn(
             "This object was saved without AeroSandbox version info metadata. This may cause compatibility issues.",
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
 
     if verbose:
@@ -1400,15 +1449,18 @@ def load(
 def _get_defaults_and_own_options(
     analysis: AeroSandboxObject, geometry_object: AeroSandboxObject
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return the options that an analysis knows for an object, and those that the object has for the analysis."""
+    """
+    Return the options that an analysis knows for an object, and those that the object has for the analysis: for its
+    class, or else for the nearest of its bases, so that a subclass of `AeroBuildup` gets the options for `AeroBuildup`.
+    """
     table = getattr(analysis, "default_analysis_specific_options", {})
     classes = type(geometry_object).__mro__
     defaults = next((table[cls] for cls in classes if cls in table), {})
     own = getattr(geometry_object, "analysis_specific_options", None) or {}
-    return defaults, own.get(type(analysis), {})
+    return defaults, next((own[cls] for cls in type(analysis).__mro__ if cls in own), {})
 
 
-def check_options(
+def _check_options(
     analysis: AeroSandboxObject, geometry_object: AeroSandboxObject
 ) -> None:
     """Raise an error if an object has options for an analysis that the analysis does not know."""
@@ -1430,6 +1482,16 @@ class ExplicitAnalysis(AeroSandboxObject):
     An explicit analysis is one that can be computed directly from its inputs
     without requiring iteration or solving a system of equations. Examples
     include simple aerodynamic panel methods or lookup-table-based models.
+
+    Using an analysis made from this class, such as ``AeroBuildup``, is stable.
+    Subclassing it is experimental: its names, arguments and results may change in any 5.x release.
+
+    A subclass can rely on what every ``AeroSandboxObject`` does (copies, ``save()``
+    and ``load()``, ``sol(analysis)`` after an optimization, and trees of numbers for
+    JAX and PyTorch), on errors that name the arguments of its ``__init__()`` for
+    unknown or old ones, and on ``get_options()`` with
+    ``default_analysis_specific_options``. The decorators with which AeroSandbox's own
+    analyses take batches of operating points are private.
 
     This class provides the "analysis-specific options" feature, which allows
     geometry objects to be tagged with flags that change how different analyses
@@ -1493,7 +1555,7 @@ class ExplicitAnalysis(AeroSandboxObject):
             is not in this analysis's defaults, unless it has no defaults at all.
         """
         if self.default_analysis_specific_options:
-            check_options(self, geometry_object)
+            _check_options(self, geometry_object)
         defaults, own = _get_defaults_and_own_options(self, geometry_object)
         return {**copy.deepcopy(defaults), **own}
 
@@ -1509,6 +1571,19 @@ class ImplicitAnalysis(AeroSandboxObject):
     optimization environment. Subclasses should use the ``@ImplicitAnalysis.initialize``
     decorator on their ``__init__`` methods.
 
+    Using an analysis made from this class, such as ``NonlinearLiftingLine``, is stable.
+    Subclassing it is experimental: its names, arguments and results may change in any 5.x release.
+
+    A subclass can rely on what every ``AeroSandboxObject`` does, as ``ExplicitAnalysis``
+    lists, and on
+    ``@ImplicitAnalysis.initialize``: it takes the argument ``opti`` of ``__init__()`` (declare
+    it by keyword, ``opti: Opti | None = None``, so that type checkers know it; ``__init__()``
+    itself gets None) and sets ``self.opti`` and ``self.opti_provided`` before ``__init__()`` runs. Without
+    an ``Opti``, given or found among the arguments, it makes one, and after
+    ``__init__()``, if that has variables, solves it and puts the solution into the
+    attributes. With one, it only adds the equations to it. ``save()`` leaves out the
+    ``Opti``. AeroSandbox's own analyses may solve in other ways, such as in ``run()``.
+
     Notes
     -----
     The key difference from ``ExplicitAnalysis`` is that implicit analyses
@@ -1518,12 +1593,16 @@ class ImplicitAnalysis(AeroSandboxObject):
     analysis is added to it but not solved (allowing multi-disciplinary coupling).
     """
 
+    _private_data = ("_opti", "_opti_provided")  # `save()` writes no `Opti`, but None
+
     @staticmethod
     def initialize(init_method):
         """Decorate the ``__init__`` method of ImplicitAnalysis subclasses.
 
         This decorator ensures that every ImplicitAnalysis has an ``opti``
         property pointing to an optimization environment (``asb.Opti``).
+
+        Experimental: its names, arguments and results may change in any 5.x release.
 
         Parameters
         ----------
@@ -1562,7 +1641,7 @@ class ImplicitAnalysis(AeroSandboxObject):
         @functools.wraps(init_method)
         def init_wrapped(self, *args, opti=None, **kwargs):
             if opti is None:
-                opti = find_in([args, kwargs], get_opti)
+                opti = _find_in([args, kwargs], _get_opti)
             if opti is None:
                 self.opti = Opti()
                 self.opti_provided = False
@@ -1595,6 +1674,8 @@ class ImplicitAnalysis(AeroSandboxObject):
 
         This error occurs when an ImplicitAnalysis subclass's ``__init__`` method
         was not decorated with ``@ImplicitAnalysis.initialize``.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
         """
 
         def __init__(
@@ -1639,6 +1720,8 @@ class ImplicitAnalysis(AeroSandboxObject):
     @property
     def opti_provided(self):
         """Return whether an ``Opti`` environment was provided by the user.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
 
         Returns
         -------

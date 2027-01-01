@@ -32,6 +32,7 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Physics",
     "Programming Language :: Python :: 3",
+    "Typing :: Typed",
 ]
 
 # The oldest versions that pass the tests; `test-newest-dependencies.yml` runs them with these, too
@@ -43,18 +44,22 @@ dependencies = [
     # which 5.0's block runs; 0.4.8 has a confidence that leads an optimizer
     # out of airfoils whose sides cross, also near the leading edge; 0.4.9
     # runs the steps faster, with the same results, and 0.4.10 encodes and
-    # decodes 1.2x faster, so that 5.0 is as fast as 4.5.0. (At run time 5.0
-    # accepts 0.4.9, whose results are the same.) No upper limit:
+    # decodes 1.2x faster, so that 5.0 is as fast as 4.5.0. 0.4.11 computes
+    # CasADi's matrices itself: older ones compute them with aerosandbox.numpy,
+    # which 5.0 changed, and give wrong numbers then (also at run time, 5.0
+    # refuses these). 0.4.11 also asks 5.0's unknowns for its outputs in one
+    # block (`__neuralfoil__()`). No upper limit:
     # NeuralFoil keeps the steps' protocol through 0.4.x, and from 0.5 on,
     # 5.0 finds this at run time and uses NeuralFoil's own functions instead.
-    "neuralfoil>=0.4.10",
+    "neuralfoil>=0.4.12",
     "numpy>=2.2.0",  # 2.0 and 2.1 lack np.unstack() or the __module__ of ufuncs, which 5.0 uses
     "pandas>=2.2.2",
     "scipy>=1.15.0",
     "seaborn>=0.12.2",
+    "shapely>=2.1",  # For the views of `draw_three_view()`, polygons with holes, and `constrained_delaunay_triangles()`
     # IPOPT's linear solver in Opti. These markers select systems and processors, not libc or OS versions.
     # Pin the version: another can change IPOPT's path and the result. See _can_load_smf before updating.
-    "smf-solver==0.3.7; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
+    "smf-solver==0.3.8; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
     "tqdm>=4.60.0",
 ]
 
@@ -73,7 +78,6 @@ cad = [
     "numba>=0.63.0",
     "ezdxf>=1.4.0",
     "manifold3d>=3.1.0",
-    "shapely>=2.1",  # For `constrained_delaunay_triangles()`
     "trimesh>=4.4.1",
 ]
 test = [
@@ -83,7 +87,6 @@ test = [
     "pytest-xdist[psutil]>=3.8.0",
     "ezdxf>=1.4.0",
     "pyyaml>=6.0.2",
-    "shapely>=2.1.2",
     "array-api-compat>=1.16.0",
 ]
 
@@ -117,7 +120,6 @@ dev = [
     "pytest-cov>=7.0.0",
     "pytest-xdist[psutil]>=3.8.0",
     "pyvista>=0.46.4",
-    "shapely>=2.1.2",
     "sympy>=1.14.0",
     "trimesh>=4.9.0",
 ]
@@ -142,10 +144,6 @@ addopts = "-n auto --dist worksteal"  # In parallel, on all cores. See `aerosand
 "**/__init__.py" = ["F401"]
 # Allow imports not at top in studies (may need setup before imports)
 "studies/**/*.py" = ["E402"]
-
-[tool.ty]
-# The diagnostics that are left, which no change may add to. See CONTRIBUTING.md
-baseline = "ty-baseline.json"
 
 [tool.ty.src]
 include = ["aerosandbox"]  # With its tests, and the examples of its skill in .agents/

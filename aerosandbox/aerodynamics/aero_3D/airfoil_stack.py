@@ -1,9 +1,13 @@
 import copy
+from aerosandbox._callers import _user_stacklevel
+import inspect
 import warnings
+from collections.abc import Callable
 from itertools import pairwise
+from typing import Any
 
 import aerosandbox.numpy as np
-from aerosandbox.common import are_known_to_be_equal
+from aerosandbox.common import _are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, WingXSec
 from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
 
@@ -22,6 +26,36 @@ def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
         Airfoil.get_aero_from_neuralfoil,
         KulfanAirfoil.get_aero_from_neuralfoil,
     )
+
+
+def _check_section_model(section_model: Callable | None) -> None:
+    """Raise an error if `section_model`, the argument of the analyses, can't take the inputs of later versions."""
+    if section_model is None:
+        return
+    if not callable(section_model) or not any(
+        p.kind is inspect.Parameter.VAR_KEYWORD
+        for p in inspect.signature(section_model).parameters.values()
+    ):
+        raise TypeError(
+            "`section_model` must be a function `section_model(airfoil, *, alpha_deg, Re, mach, **inputs)` that takes "
+            "`**inputs`, since later versions of AeroSandbox can give it more inputs."
+        )
+
+
+def _refuse_held_tensors(analysis, aero: dict) -> dict:
+    """
+    Return `aero`, the results of the `section_model` of a lifting-line analysis for its sections, whose inputs are
+    numbers: the arrays that the function holds, such as unknowns of an `Opti`, show in them, as they do nowhere else.
+    The solvers work with numbers, so tensors of PyTorch or JAX there raise an error.
+    """
+    library = np.library_of(aero)
+    if library in ("torch", "jax"):
+        raise TypeError(
+            f"The `section_model` of this {type(analysis).__name__} holds tensors of {library}, such as the weights of a "
+            "network, but its solver works with numbers. Hold NumPy arrays there instead, give the tensors in the "
+            "airplane or the operating point, or use `AeroBuildup`, which takes them."
+        )
+    return aero
 
 
 _NEURALFOIL_DEFAULTS = {"n_crit": 9, "xtr_upper": 1, "xtr_lower": 1}
@@ -56,7 +90,7 @@ def _get_airfoil_between(
     parameters, which NeuralFoil takes. So, numbers and optimization variables give the same results.
     """
     a, b = xsec_a.airfoil, xsec_b.airfoil
-    if are_known_to_be_equal(a, b):
+    if _are_known_to_be_equal(a, b):
         return a
     weight_a = (1 - span_fraction) * xsec_a.chord
     weight_b = span_fraction * xsec_b.chord
@@ -68,7 +102,7 @@ def _get_airfoil_between(
             "The `get_aero_from_neuralfoil()` that you wrote for an airfoil is ignored between two "
             "cross-sections with different airfoils, since the blend of the two does not have it. Use "
             "the same airfoil object, or a subclass of `Airfoil`, for both.",
-            stacklevel=3,
+            stacklevel=_user_stacklevel(),
         )
     return airfoil
 
@@ -94,17 +128,13 @@ class _KulfanAirfoilStack(KulfanAirfoil):
     _only_forces = True
 
     def __init__(self, airfoils: list[KulfanAirfoil]):
-        super().__init__(
-            name="Airfoil stack",
-            lower_weights=[
-                np.array([af.lower_weights[i] for af in airfoils]) for i in range(8)
-            ],
-            upper_weights=[
-                np.array([af.upper_weights[i] for af in airfoils]) for i in range(8)
-            ],
-            leading_edge_weight=np.array([af.leading_edge_weight for af in airfoils]),
-            TE_thickness=np.array([af.TE_thickness for af in airfoils]),
-        )
+        # Not `KulfanAirfoil.__init__()`, which takes the weights of one airfoil: here, each weight is a row of all
+        self.name = "Airfoil stack"
+        self.lower_weights = [np.array([af.lower_weights[i] for af in airfoils]) for i in range(8)]
+        self.upper_weights = [np.array([af.upper_weights[i] for af in airfoils]) for i in range(8)]
+        self.leading_edge_weight = np.array([af.leading_edge_weight for af in airfoils])
+        self.TE_thickness = np.array([af.TE_thickness for af in airfoils])
+        self.N1, self.N2 = 0.5, 1.0
         if any(af._blend is not None for af in airfoils):
             blends = [
                 af._blend
@@ -130,10 +160,11 @@ class _KulfanAirfoilStack(KulfanAirfoil):
         max_thicknesses = {k: af.max_thickness() for k, af in distinct_airfoils.items()}
         self._max_thickness = np.array([max_thicknesses[id(af)] for af in airfoils])
 
-    def to_kulfan_airfoil(self, **kwargs) -> "_KulfanAirfoilStack":
+    def to_kulfan_airfoil(self, *args, **kwargs) -> "_KulfanAirfoilStack":
         return self
 
-    def max_thickness(self) -> np.ndarray:
+    def max_thickness(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> np.ndarray:
+        """The maximum thickness of each airfoil, computed in `__init__()` at the default samples."""
         return self._max_thickness
 
     def take(self, indices: np.ndarray) -> "_KulfanAirfoilStack":
@@ -168,7 +199,12 @@ class _AirfoilStack(Airfoil):
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("_indices",)
 
-    def __init__(self, airfoils: list[Airfoil]):
+    def __init__(
+        self,
+        airfoils: list[Airfoil],
+        section_model: Callable | None = None,
+        section_inputs: dict[str, Any] | None = None,
+    ):
         """
         Stack airfoils.
 
@@ -176,7 +212,13 @@ class _AirfoilStack(Airfoil):
         ----------
         airfoils : list[Airfoil]
             The N airfoils.
+        section_model : Callable | None
+            The `section_model` of the analysis, which then gives the results of `get_aero_from_neuralfoil()`.
+        section_inputs : dict[str, Any] | None
+            Inputs of the `section_model` with a value for each airfoil, such as "wing_name" and "chord".
         """
+        self._section_model = section_model
+        self._section_inputs = section_inputs or {}
         self._indices = np.arange(len(airfoils))  # In this list, see `take()`
         self._airfoils = airfoils  # For the names in `OptiSol.validity_report()`
         self._own_aerodynamics = {
@@ -202,7 +244,7 @@ class _AirfoilStack(Airfoil):
             return np.array([n[key] for n in normalizations])
 
         self.name = "Airfoil stack"
-        self._normalization = {
+        self._normalization: dict[str, Any] = {  # As `Airfoil._normalize_to_kulfan_airfoil()`
             "airfoil": _KulfanAirfoilStack([n["airfoil"] for n in normalizations]),
             "x_translation": stack("x_translation"),
             "y_translation": stack("y_translation"),
@@ -224,7 +266,7 @@ class _AirfoilStack(Airfoil):
                 "N1 = 0.5 and N2 = 1.0."
             )
 
-    def _normalize_to_kulfan_airfoil(self) -> dict:
+    def _normalize_to_kulfan_airfoil(self) -> dict[str, Any]:
         return self._normalization
 
     def take(self, indices: np.ndarray) -> "_AirfoilStack":
@@ -243,7 +285,7 @@ class _AirfoilStack(Airfoil):
         `order` (1 to 3, in `kwargs`; 2 by default), from one run (see `KulfanAirfoil._get_lift_with_derivatives()`). None if some airfoils have their own
         method.
         """
-        if self._own_aerodynamics:
+        if self._own_aerodynamics or self._section_model is not None:
             return None
         n = self._normalization
         return n["airfoil"]._get_lift_with_derivatives(
@@ -258,7 +300,40 @@ class _AirfoilStack(Airfoil):
 
         An array has a value for each airfoil. The arguments in `kwargs` are the same for all of them.
         If some airfoils have their own method, this returns only the results that all of them have.
+        With a `section_model`, these are its results, with "CD_wave" 0 and "analysis_confidence" 1 if it has none.
         """
+        for key in ("wing_name", "chord"):  # Inputs of the `section_model`, which it may pass on
+            kwargs.pop(key, None)
+        if self._section_model is not None:
+            plain = copy.copy(self)  # Whose `get_aero_from_neuralfoil()` the model can call
+            plain._section_model = None
+            n = len(self._indices)
+            aero: dict[str, Any] = self._section_model(
+                plain,
+                alpha_deg=alpha_deg,
+                Re=Re,
+                mach=mach,
+                control_surfaces=control_surfaces,
+                **{key: value[self._indices] for key, value in self._section_inputs.items()},
+                **kwargs,
+            )
+            for key in ("CL", "CD", "CM"):
+                if key not in aero:
+                    raise ValueError(f"The `section_model` must return {key!r}.")
+            aero = {"CD_wave": 0.0, "analysis_confidence": 1.0, **aero}
+            sectional = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
+            for key in sectional:
+                if np.shape(aero[key]) not in ((), (1,), (n,)):
+                    raise ValueError(
+                        f"The `section_model` returned {key!r} of shape {np.shape(aero[key])} for {n} sections: it "
+                        f"must be a number or an array of shape (1,) or ({n},)."
+                    )
+            return aero | {  # Other results as they are
+                key: np.multiply(aero[key], np.ones(n))
+                for key in sectional
+                if np.shape(aero[key]) != (n,)
+            }
+
         aero = super().get_aero_from_neuralfoil(
             alpha_deg=alpha_deg,
             Re=Re,
@@ -299,20 +374,17 @@ class _AirfoilStack(Airfoil):
                     if not np.is_number(surf.deflection_deg)
                     or np.any(surf.deflection_deg != 0)
                 ],
-                **_without_default_transition(kwargs),
+                **_without_default_transition(
+                    {k: take(v) if k in _NEURALFOIL_DEFAULTS else v for k, v in kwargs.items()}
+                ),
             )
 
-        n = len(self._indices)
-        own_results = []
-        for i, airfoil in self._own_aerodynamics.items():
-            cases = np.flatnonzero(self._indices == i)
-            if len(cases) == 0:
-                continue
-
+        def evaluate_checked(airfoil, cases, one_at_a_time=True):
+            """`evaluate()`, whose results are checked."""
             try:
                 own_aero = evaluate(airfoil, cases)
             except (TypeError, ValueError):
-                if len(cases) == 1 or np.is_symbolic([alpha_deg, Re, mach]):
+                if len(cases) == 1 or not one_at_a_time or np.is_symbolic([alpha_deg, Re, mach]):
                     raise
                 # The method may take only numbers, as in `if alpha_deg > 10`. Then call it for one case at a time.
                 results = [evaluate(airfoil, cases[[k]]) for k in range(len(cases))]
@@ -333,9 +405,25 @@ class _AirfoilStack(Airfoil):
                         f"{np.length(value)} values of {key!r} for {len(cases)} operating point(s). For several "
                         f"values, give as many operating points, such as `alpha_deg=np.full({np.length(value)}, 3.0)`."
                     )
-            own_results.append(
-                (cases, {"CD_wave": 0.0, "analysis_confidence": 1.0, **own_aero})
-            )
+            return {"CD_wave": 0.0, "analysis_confidence": 1.0, **own_aero}
+
+        n = len(self._indices)
+        own_results = []
+        sections_of = {}  # Of each airfoil object with its own method: first one call for all of them, with arrays
+        for i, airfoil in self._own_aerodynamics.items():
+            sections_of.setdefault(id(airfoil), (airfoil, []))[1].append(i)
+        for airfoil, sections in sections_of.values():
+            cases = np.flatnonzero(np.isin(self._indices, sections))
+            if len(sections) > 1 and len(cases) > 0:
+                try:
+                    own_results.append((cases, evaluate_checked(airfoil, cases, one_at_a_time=False)))
+                    continue
+                except (TypeError, ValueError):  # Such as with a value of its own for each operating point
+                    pass
+            for i in sections:  # Else one call for each section, as before AeroSandbox 5.0
+                cases = np.flatnonzero(self._indices == i)
+                if len(cases) > 0:
+                    own_results.append((cases, evaluate_checked(airfoil, cases)))
 
         ### Put these in the place of the others
         index = np.arange(n)

@@ -1,4 +1,5 @@
 import matplotlib.pyplot as plt
+from aerosandbox._callers import _user_stacklevel
 import matplotlib as mpl
 import matplotlib.ticker
 import matplotlib.tri
@@ -325,7 +326,8 @@ def contour(
                 import warnings
 
                 warnings.warn(
-                    "Somehow the colorbar has both x and y ticks, which should not occur. Attempting to reformat y-ticks..."
+                    "Somehow the colorbar has both x and y ticks, which should not occur. Attempting to reformat y-ticks...",
+                    stacklevel=_user_stacklevel(),
                 )
                 cbar_is_horizontal = False
 

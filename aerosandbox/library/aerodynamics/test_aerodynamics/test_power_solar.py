@@ -169,32 +169,31 @@ def test_solar_flux_on_tilted_panels():
     Tilting over the zenith by more than 180 degrees is the same as tilting less in the opposite
     direction. A panel that faces down only gets the light that the ground reflects.
     """
-    kwargs = {"latitude_deg": 40, "day_of_year": 100, "time": 3000}
+    def flux_on(**panel):
+        return solar_flux(latitude_deg=40, day_of_year=100, time=3000, **panel)
+
     for tilt, azimuth in [(30, 200), (90, 0), (150, 90)]:
-        flux = solar_flux(
-            **kwargs, panel_tilt_angle_deg=tilt, panel_azimuth_angle_deg=azimuth
-        )
+        flux = flux_on(panel_tilt_angle_deg=tilt, panel_azimuth_angle_deg=azimuth)
         for same_tilt, same_azimuth in [
             (360 - tilt, azimuth + 180),
             (-tilt, azimuth + 180),
             (tilt + 360, azimuth),
         ]:
-            assert solar_flux(
-                **kwargs,
+            assert flux_on(
                 panel_tilt_angle_deg=same_tilt,
                 panel_azimuth_angle_deg=same_azimuth,
             ) == pytest.approx(flux)
 
     facing_down = {
-        albedo: solar_flux(**kwargs, panel_tilt_angle_deg=180, albedo=albedo)
+        albedo: flux_on(panel_tilt_angle_deg=180, albedo=albedo)
         for albedo in [0, 0.2, 0.8]
     }
     assert facing_down[0] == pytest.approx(0, abs=1e-9)
     assert facing_down[0.8] == pytest.approx(4 * facing_down[0.2])
-    assert solar_flux(**kwargs, albedo=0.8) == pytest.approx(solar_flux(**kwargs))
+    assert flux_on(albedo=0.8) == pytest.approx(flux_on())
 
     with pytest.raises(ValueError, match="air_quality"):
-        solar_flux(**kwargs, air_quality="foggy")
+        flux_on(air_quality="foggy")
 
 
 def test_solar_flux_diffuse_light_on_tilted_panels():
@@ -403,6 +402,28 @@ def test_solar_energy_per_day_is_the_integral_of_the_flux(place):
     time = np.linspace(-43200, 43200, 200_001)
     sampled = np.trapezoid(solar_flux(time=time, **place), time)
     assert solar_energy_per_day(**place) == pytest.approx(sampled, rel=1e-6)
+
+
+def test_solar_energy_per_day_of_numbers_is_that_of_all_pieces():
+    """With numbers, the flux is evaluated only on the pieces of nonzero width: the energy is that of all of them."""
+    rng = onp.random.default_rng(0)
+    n = 200
+    latitude, day, altitude = rng.uniform(-89, 89, n), rng.uniform(0, 365, n), rng.uniform(0, 25e3, n)
+    latitude[:2], day[:2] = 85, [355, 172]  # The polar night and day
+    tilt, azimuth = rng.uniform(0, 180, n), rng.uniform(0, 360, n)
+
+    def energy(f):
+        return solar_energy_per_day(
+            latitude_deg=f(latitude),
+            day_of_year=f(day),
+            altitude=f(altitude),
+            panel_tilt_angle_deg=f(tilt),
+            panel_azimuth_angle_deg=f(azimuth),
+        )
+
+    opti = asb.Opti()  # Which evaluates all pieces
+    assert energy(lambda x: x) == pytest.approx(opti.value(energy(opti.parameter)), rel=1e-12, abs=1e-6)
+    assert solar_energy_per_day(latitude_deg=85, day_of_year=355) == 0  # Each piece is empty
 
 
 @pytest.mark.parametrize("library", ["opti", "torch", "jax"])

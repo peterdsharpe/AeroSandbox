@@ -15,6 +15,7 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as anp
 from aerosandbox.geometry.airfoil import _neuralfoil_block, kulfan_airfoil
+from aerosandbox.numpy._unsolved import Unsolved
 from aerosandbox.optimization import _block, _casadi_engine
 
 FORCES = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
@@ -162,6 +163,24 @@ def slope_along_a_shape(opti, x):
     direction = np.random.default_rng(2).normal(size=11)
     return {key: cas.jtimes(aero[key], x, direction) for key in ("CL", "CM")}
 
+
+def asked_by_neuralfoil(opti, x):
+    """
+    NeuralFoil's own inputs and outputs, with its boundary layer, at two points, all inputs variables, beyond the Mach
+    numbers of its training: what NeuralFoil's public functions ask of unknowns of an optimization (`__neuralfoil__()`).
+    """
+    x = anp.adopt(x)
+    inputs = [*(x[i] for i in range(18)), x[18] + np.array([0.0, 4.0]), 1e6 * x[19], *(x[i] for i in range(20, 24))]
+    return {"outputs": x.__neuralfoil__(inputs, "xsmall", True)}
+
+
+def asked_by_neuralfoil_without_boundary_layer(opti, x):
+    """The same without the boundary layer, at one point, with some inputs numbers, for another size."""
+    x = anp.adopt(x)
+    inputs = [*(x[i] for i in range(8)), *naca2412.lower_weights, 0.1, 0.0, x[8], 1e6, 0.2, x[9], 1.0, 1.0]
+    return {"outputs": x.__neuralfoil__(inputs, "medium", False)}
+
+
 CASES = {
     operating_points: np.concatenate(
         [
@@ -185,6 +204,10 @@ CASES = {
     derivatives_in_the_model: np.array([3.0, 0.5]),
     blended_airfoils: np.array([3.0, 0.8, 0.5]),
     slope_along_a_shape: np.r_[naca2412.upper_weights, 0.1, 2.0, 0.5],
+    asked_by_neuralfoil: np.r_[
+        naca2412.upper_weights, naca2412.lower_weights, 0.1, 0.002, 3.0, 0.5, 0.75, 7.0, 0.6, 0.9
+    ],
+    asked_by_neuralfoil_without_boundary_layer: np.r_[naca2412.upper_weights, 5.0, 8.0],
 }
 
 
@@ -473,7 +496,7 @@ def derivatives_at_guess(opti: asb.Opti) -> list[np.ndarray]:
     assert isinstance(engine, _casadi_engine.CasadiEngine)
     f, z, p = (engine._nlp[key] for key in "fxp")
     function = cas.Function("d", [z, p], [cas.gradient(f, z), cas.hessian(f, z)[0]])
-    z_value = _casadi_engine._to_vector(opti._problem.variables, opti.initial().values)
+    z_value = _casadi_engine._to_vector(opti._problem.variables, opti.initial()._values)
     return [np.array(d) for d in function(z_value, [])]
 
 
@@ -660,16 +683,20 @@ def judge_again():
     kulfan_airfoil._judge_neuralfoil.cache_clear()
 
 
-def test_needs_neuralfoil_with_its_steps(monkeypatch, judge_again):
-    """The block runs NeuralFoil's own steps, which came with NeuralFoil 0.4.5 (AeroSandbox needs 0.4.9): an older one
-    fails clearly."""
-    monkeypatch.setitem(sys.modules, "neuralfoil._casadi_block", None)
+@pytest.mark.parametrize("module", ["_casadi_block", "_casadi_arrays"])
+def test_needs_neuralfoil_with_its_steps(monkeypatch, judge_again, module):
+    """
+    The block runs NeuralFoil's own steps, which came with NeuralFoil 0.4.5, and AeroSandbox needs 0.4.11, which computes
+    the matrices of CasADi with operations of its own: an older one fails clearly.
+    """
+    monkeypatch.setitem(sys.modules, f"neuralfoil.{module}", None)
     monkeypatch.delitem(sys.modules, _neuralfoil_block.__name__)
-    with pytest.raises(ImportError, match="NeuralFoil 0.4.9"):
-        importlib.import_module(_neuralfoil_block.__name__)
-    with pytest.raises(ImportError, match="NeuralFoil 0.4.9"):  # Analyses, too
+    if module == "_casadi_block":
+        with pytest.raises(ImportError, match="NeuralFoil 0.4.11"):
+            importlib.import_module(_neuralfoil_block.__name__)
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.11.*wrong numbers"):  # Analyses, too
         asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)
-    with pytest.raises(ImportError, match="NeuralFoil 0.4.9"):  # A copy without its version: by its steps
+    with pytest.raises(ImportError, match="NeuralFoil 0.4.11"):  # A copy without its version: by what it has
         kulfan_airfoil._judge_neuralfoil("unknown")
 
 
@@ -825,6 +852,55 @@ def test_neuralfoil_itself_takes_variables():
     )
     expected = neuralfoil.get_aero_from_kulfan_parameters(k, alpha=5, Re=1e6)
     assert asb.numpy.get_value(aero["CL"]) == pytest.approx(expected["CL"], rel=1e-12)
+
+
+@pytest.mark.parametrize("include_boundary_layer", [False, True])
+def test_neuralfoil_asks_for_the_block(monkeypatch, include_boundary_layer):
+    """
+    NeuralFoil's public function, with unknowns of an `Opti` among its inputs, asks them for its outputs as one block: the
+    same results, keys and shapes as from its own steps, for variables of the shape, the angle and `n_crit`.
+    """
+    calls = []
+    ask = Unsolved.__neuralfoil__
+    monkeypatch.setattr(Unsolved, "__neuralfoil__", lambda *args: calls.append(1) or ask(*args))
+    opti = asb.Opti()
+    k = naca2412.kulfan_parameters
+    shape = dict(k, upper_weights=opti.variable(init_guess=k["upper_weights"]))
+    alpha, n_crit = opti.variable(init_guess=np.array([2.0, 5.0])), opti.variable(init_guess=7.0)
+
+    def evaluate():
+        return neuralfoil.get_aero_from_kulfan_parameters(
+            shape, alpha, 1e6, n_crit=n_crit, model_size="xsmall", include_boundary_layer=include_boundary_layer
+        )
+
+    aero = evaluate()
+    if not calls:
+        pytest.skip("This NeuralFoil computes in its own steps")
+    assert _neuralfoil_block.is_in_graph(cas.veccat(aero["CL"]))
+    monkeypatch.undo()
+    monkeypatch.delattr(Unsolved, "__neuralfoil__")
+    expected = evaluate()
+
+    def leaves(tree, path=()):
+        for key, value in tree.items():
+            yield from leaves(value, (*path, key)) if isinstance(value, dict) else [((*path, key), value)]
+
+    assert [path for path, _ in leaves(aero)] == [path for path, _ in leaves(expected)]
+    for (_, value), (_, expected_value) in zip(leaves(aero), leaves(expected)):
+        assert np.shape(value) == np.shape(expected_value)
+        np.testing.assert_allclose(anp.get_value(value), anp.get_value(expected_value), rtol=1e-12, atol=1e-15)
+
+
+def test_block_of_neuralfoil_declines_what_it_does_not_know():
+    """
+    The block takes NeuralFoil's inputs and outputs as NeuralFoil specifies them for 0.4.x, and declines an option of a
+    later NeuralFoil, so that NeuralFoil computes in its own steps.
+    """
+    assert _neuralfoil_block.HAS_OWN_LAYOUT
+    x = asb.Opti().variable(init_guess=3.0)
+    inputs = [*naca2412.upper_weights, *naca2412.lower_weights, 0.1, 0.0, x, 1e6, 0.0, 9.0, 1.0, 1.0]
+    assert np.shape(x.__neuralfoil__(inputs, "xsmall", False)) == (6,)
+    assert x.__neuralfoil__(inputs, "xsmall", False, a_later_option=True) is NotImplemented
 
 
 def test_functions_of_users():

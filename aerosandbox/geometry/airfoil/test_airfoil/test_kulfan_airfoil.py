@@ -1,5 +1,6 @@
 """Tests of `asb.KulfanAirfoil`, mostly against `asb.Airfoil` with many points on the same shape."""
 
+import re
 import warnings
 from typing import Any, Callable, Literal
 
@@ -79,7 +80,8 @@ def test_maximum_of_two_equal_crests_holds_its_crest_in_an_optimization():
     """
     Where the samples of two crests of the thickness are equally high (here, at 15% and 76% of the chord, where w added to
     the seventh weight is 0.13906769), the maximum of numbers jumps from one to the other, by 2.1e-7 of the chord. In an optimization, the crest of the
-    initial guess is held: the maximum is smooth there, and the `Opti` warns if the other one is higher at the solution.
+    initial guess is held: the maximum is smooth there, and the `Opti` warns if the other one is higher at the solution,
+    where the problem uses the maximum (it warned also where the problem did not).
     """
     upper = np.array([0.05, 0.08, 0.02, 0, 0, 0.02, 0.08, 0.03])
 
@@ -104,9 +106,27 @@ def test_maximum_of_two_equal_crests_holds_its_crest_in_an_optimization():
     w = opti.variable(init_guess=w0)
     opti.subject_to(w == w0 + 1e-3)
     held = max_thickness(w)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # The problem does not use the maximum: its crest changes nothing that it solves
+        sol = opti.solve(verbose=False)
+    assert sol(held) < max_thickness(w0 + 1e-3) - 1e-5
+    opti.minimize(held)  # Now it does
     with pytest.warns(UserWarning, match="which crest of a Kulfan airfoil is the highest"):
         sol = opti.solve(verbose=False)
     assert sol(held) < max_thickness(w0 + 1e-3) - 1e-5
+
+    # Also where it uses the maximum only through a derivative, whose graph has only inputs: made while it is taken, or
+    # before. (The solve said nothing.)
+    for inside in (True, False):
+        opti = asb.Opti()
+        w = opti.variable(init_guess=w0)
+        opti.subject_to(w == w0 + 1e-3)
+        t = None if inside else max_thickness(w)
+        used = np.gradient_of(lambda v: v * (max_thickness(w) if inside else t), 1.0)  # The thickness
+        opti.minimize((used - 0.2) ** 2)
+        with pytest.warns(UserWarning, match="which crest of a Kulfan airfoil is the highest"):
+            sol = opti.solve(verbose=False)
+        assert sol(used) < max_thickness(w0 + 1e-3) - 1e-5
 
 
 @pytest.mark.parametrize("exponent", ["N1", "N2"])
@@ -179,7 +199,7 @@ def test_what_a_KulfanAirfoil_cannot_do():
     with pytest.raises(TypeError, match="Kulfan parameters"):
         kulfan.coordinates = np.zeros((10, 2))
     with pytest.raises(TypeError, match="should be either"):
-        kulfan.blend_with_another_airfoil("naca0012")
+        kulfan.blend_with_another_airfoil("naca0012")  # ty: ignore[invalid-argument-type]  # A name, not an Airfoil, on purpose
     with pytest.raises(ValueError, match="lower_weights"):
         asb.KulfanAirfoil("not an airfoil")
     # One side of weights alone, with or without a name to look up, fails at once rather than at the first use
@@ -193,6 +213,10 @@ def test_what_a_KulfanAirfoil_cannot_do():
     )
     with pytest.raises(NotImplementedError, match="8 CST coefficients"):
         five_weights.get_aero_from_neuralfoil(alpha_deg=0, Re=1e6)
+    # A batch of airfoils, (n, 8), would be read as 8 weights of n airfoils each: one airfoil at a time, by `vmap()`
+    for shape in ((8, 8), (3, 8)):
+        with pytest.raises(ValueError, match=rf"`lower_weights` must be one vector.*{re.escape(str(shape))}.*vmap"):
+            asb.KulfanAirfoil(lower_weights=-0.1 * np.ones(shape), upper_weights=0.2 * np.ones(8))
 
 
 def test_sides_apart_keeps_an_optimizer_from_crossing_them_at_the_edges():

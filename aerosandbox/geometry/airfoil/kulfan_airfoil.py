@@ -1,8 +1,9 @@
 import functools
+from aerosandbox._callers import _user_stacklevel
 
 import numpy as onp
 import aerosandbox.numpy as np
-from aerosandbox._renamed import renamed_arguments
+from aerosandbox._renamed import renamed_arguments, with_guide
 from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry.airfoil.airfoil import (
     Airfoil,
@@ -17,6 +18,7 @@ from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
 import warnings
+from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Array, Vectorizable, ArrayLike, Scalar, Vector
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
@@ -133,7 +135,9 @@ def _get_Cp_at_crest(
 
 
 _OLD_NEURALFOIL = (
-    'AeroSandbox needs NeuralFoil 0.4.9 or newer: `pip install --upgrade "neuralfoil>=0.4.9"`'
+    "AeroSandbox needs NeuralFoil 0.4.11 or newer: older ones compute the matrices of CasADi with `aerosandbox.numpy`, "
+    "which AeroSandbox 5 changed, and then give wrong numbers without an error. "
+    '`pip install --upgrade "neuralfoil>=0.4.11"`'
 )
 
 
@@ -142,7 +146,8 @@ def _runs_block_steps() -> bool:
     Return whether optimizations run NeuralFoil's block steps (`neuralfoil._casadi_block`), whose protocol NeuralFoil
     keeps through 0.4.x. From 0.5 on, they use NeuralFoil's own functions, which are exact, but slower.
 
-    Raise an `ImportError` for NeuralFoil before 0.4.5, which has no such steps, so that analyses agree with optimizations.
+    Raise an `ImportError` for NeuralFoil before 0.4.11, which has no such steps (before 0.4.5), or gives wrong numbers for
+    the matrices of CasADi, see `_OLD_NEURALFOIL`; also for analyses, so that they agree with optimizations.
     """
     import neuralfoil
 
@@ -151,17 +156,29 @@ def _runs_block_steps() -> bool:
 
 @functools.cache
 def _judge_neuralfoil(version: str) -> bool:
-    """See `_runs_block_steps()`. A version that is no number, as "unknown", is judged by the steps that are there; so is a
-    copy on `sys.path`, which has the version of the installed one."""
+    """See `_runs_block_steps()`. A 0.4.x is judged by what it has, its steps and its own operations of CasADi; so is a version
+    that is no number, as "unknown", and a copy on `sys.path`, which has the version of the installed one."""
     import importlib.util
     import re
 
     number = re.match(r"(\d+)\.(\d+)", version)
     if number and (int(number[1]), int(number[2])) >= (0, 5):
         return False
-    if importlib.util.find_spec("neuralfoil._casadi_block") is None:
+    if any(importlib.util.find_spec(f"neuralfoil.{name}") is None for name in ("_casadi_block", "_casadi_arrays")):
         raise ImportError(_OLD_NEURALFOIL)
     return True
+
+
+def _compute_neuralfoil(inputs: list, model_size: Any, include_boundary_layer: bool, **options) -> Any:
+    """NeuralFoil's outputs in one step, for `aerosandbox.numpy._unsolved.Unsolved.__neuralfoil__()`, where the steps run."""
+    if not _runs_block_steps():
+        return NotImplemented
+    from aerosandbox.geometry.airfoil._neuralfoil_block import evaluate_for_neuralfoil
+
+    return evaluate_for_neuralfoil(inputs, model_size, include_boundary_layer, **options)
+
+
+_unsolved.compute_neuralfoil = _compute_neuralfoil  # How unsolved arrays reach the block
 
 
 @functools.cache
@@ -172,7 +189,7 @@ def _warn_of_neuralfoil_without_block() -> None:
     warnings.warn(
         f"NeuralFoil {neuralfoil.__version__} is newer than this AeroSandbox, which runs NeuralFoil's block steps of 0.4.x "
         "only. So optimizations use NeuralFoil's own formulas: exact, but slower. A newer AeroSandbox runs them again.",
-        stacklevel=4,
+        stacklevel=_user_stacklevel(),
     )
 
 
@@ -282,8 +299,8 @@ def _exponents(orders: tuple, N1, N2) -> tuple:
 def _powers(x: tuple, orders: tuple, N1: float, N2: float) -> tuple:
     """`_exponents()`, and the matrix of x^a * (1 - x)^b at these x/c."""
     a, b = _exponents(orders, N1, N2)
-    x = np.reshape(np.array(x), (-1, 1))
-    return a, b, x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
+    column = np.reshape(np.array(x), (-1, 1))
+    return a, b, column ** np.reshape(a, (1, -1)) * (1 - column) ** np.reshape(b, (1, -1))
 
 
 def _relative_derivatives(x: Vectorizable, a: Vectorizable, b: Vectorizable) -> tuple:
@@ -573,6 +590,15 @@ class KulfanAirfoil(Airfoil):
                 TE_thickness = parameters["TE_thickness"]
 
         ### Handle the Kulfan parameters
+        for side, weights in (("lower_weights", lower_weights), ("upper_weights", upper_weights)):
+            # A batch, (n, 8), would be read as 8 weights of n airfoils each
+            shape = None if weights is None else np.shape(weights)
+            if shape is None or len(shape) != 1:
+                error = ValueError(
+                    f"`{side}` must be one vector of weights, such as 8 numbers, not of the shape {shape}. "
+                    "For a batch of airfoils, run a function of one airfoil with `torch.vmap()` or `jax.vmap()`."
+                )
+                raise with_guide(error)  # As an array (8, n) of n airfoils in version 4
         self.lower_weights = lower_weights
         self.upper_weights = upper_weights
         self.leading_edge_weight = leading_edge_weight
@@ -902,8 +928,9 @@ class KulfanAirfoil(Airfoil):
             "xlarge". Larger models are slower and more accurate: the mean difference in drag from
             XFoil is 3.9%, 2.3%, 1.6%, 1.1% and 0.9%, at angles of attack from -4 to 12 degrees.
             If an optimization at Reynolds numbers below about 200,000 takes many steps, or ends in
-            different designs from different initial guesses, solve it with "xsmall" first, and start
-            the larger model from that solution.
+            different designs from different initial guesses, solve it with a smaller model first, and
+            start the larger one from that solution. Below a Reynolds number of about 50,000, take
+            "small" for that: the lift slopes of "xsmall" are far off there (12% at 30,000).
         control_surfaces : list["ControlSurface"] | None
             Control surfaces to apply to the airfoil before analysis. They bend the camber line of
             the airfoil at the hinge, without a gap. All coefficients still refer to the chord
@@ -920,6 +947,12 @@ class KulfanAirfoil(Airfoil):
             "mach_crit" is the Mach number where the flow first becomes sonic, and "mach_dd" is the
             one where drag diverges (dCD/dM = 0.1). At lift coefficients above about 0.5, "mach_dd"
             can be too high by almost 0.1 (measured on the SC1095 airfoil).
+            The boundary layer comes as flat keys `f"{side}_bl_{quantity}_{i}"`, for the sides "upper" and "lower",
+            the quantities "theta", "H" and "ue/vinf", and the 32 stations i = 0 to 31 along the chord at
+            `neuralfoil.bl_x_points`, such as "upper_bl_ue/vinf_7". These keys stay in all 5.x releases, and more keys
+            may appear. An override of this method in a subclass, which the 3D analyses call for its sections, must
+            return at least "CL", "CD" and "CM", and may return "CD_wave" (else 0) and "analysis_confidence" (else 1):
+            each a number, or an array with a value for each operating point.
         """
         ### Validate inputs
         if (np.length(self.lower_weights) != 8) or (np.length(self.upper_weights) != 8):
@@ -1619,7 +1652,8 @@ class KulfanAirfoil(Airfoil):
         numbers, the samples choose the crest, so that it jumps there instead, by the error of the samples: 1.4e-5 of the
         chord for crests at 6% and 77% of the chord, of an airfoil 3.4% thick. In an optimization, the crest that is the
         highest at the initial guess is held, so that the maximum is smooth, and the `Opti` warns if the samples of
-        another one are higher at the solution. (Arrays that JAX traces have no values: for them, the samples choose.)
+        another one are higher at the solution, where the objective or a constraint uses the maximum; else `sol()` of the
+        maximum warns. (Arrays that JAX traces have no values: for them, the samples choose.)
 
         Parameters
         ----------
@@ -1678,6 +1712,7 @@ class KulfanAirfoil(Airfoil):
             values,
             message="which crest of a Kulfan airfoil is the highest",
             same=lambda held, new, values: held[0] <= int(onp.argmax(values)) <= held[1],
+            built_on_args=True,  # The maximum is of these samples
         )
         x, values = x[first : last + 1], values[first : last + 1]
         largest = np.max(values)
@@ -1934,6 +1969,8 @@ class _VariableBlend(KulfanAirfoil):
     Coordinates can't be variables, so this is a KulfanAirfoil. For analyses, it also keeps what the Kulfan parameters
     of the two airfoils leave out: the exact camber and thickness, and the angle of the chord line.
     """
+
+    _private_data = ("_airfoils", "_blend_fraction", "_blend")
 
     def __init__(self, a: Airfoil, b: Airfoil, blend_fraction: Scalar):
         self._airfoils = (a, b)

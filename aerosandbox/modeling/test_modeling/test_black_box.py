@@ -350,6 +350,7 @@ def test_black_box_of_a_pytorch_network():
     np.testing.assert_allclose(wrapped(np.array([1.0, 2.0]), 1.0, 2.0), 4.0)
     tensor = torch.tensor([[1.0, 2.0]], requires_grad=True)
     wrapped(tensor, 1.0, 2.0).sum().backward()
+    assert tensor.grad is not None
     np.testing.assert_allclose(tensor.grad, [[0.0, 8.0]])
 
 
@@ -362,7 +363,7 @@ def test_black_box_of_pytorch_errors_and_memory():
     from aerosandbox.optimization import _block
 
     with pytest.raises(ValueError, match='"torch", "jax"'):
-        black_box(lambda x: x, library="pytorch")
+        black_box(lambda x: x, library="pytorch")  # ty: ignore[invalid-argument-type]  # Misspelled, on purpose
     wrapped = black_box(lambda x: x if x > 0 else -x, library="torch")
     with pytest.raises(Exception) as error:
         wrapped(np.ones(3))
@@ -371,7 +372,8 @@ def test_black_box_of_pytorch_errors_and_memory():
     network = torch.nn.Linear(2, 1)
     opti = asb.Opti()
     x = opti.variable(init_guess=np.zeros((3, 2)))
-    opti.minimize(np.sum(black_box(network, n_in=[2], library="torch")(x) ** 2))
+    # With the last term, one minimum: without it, the minima form a plane, and IPOPT's path to one varied
+    opti.minimize(np.sum(black_box(network, n_in=[2], library="torch")(x) ** 2) + 1e-3 * np.sum(x**2))
     opti.solve(verbose=False)
     network = weakref.ref(network)
     del opti, x
@@ -788,3 +790,16 @@ def test_black_box_complex_step_where_it_cannot_be_checked():
             if function is not h:
                 assert sum("could not be checked for the inputs x[0]," in str(w.message) for w in caught) == n_warnings
         np.testing.assert_allclose(results[1], results[0], atol=1e-8)
+
+
+def test_a_failed_solve_with_differenced_second_derivatives_says_what_to_try():
+    """Second derivatives by finite differences are wrong at a kink, so a failed solve suggests `exact_hessian=False`."""
+    kinked = black_box(lambda x: abs(x - 1) + x**2)
+    exact = black_box(lambda x: x**2, jacobian=lambda x: 2 * x, hessian=lambda x: 2.0)
+    for function, exact_hessian, says_so in [(kinked, True, True), (kinked, False, False), (exact, True, False)]:
+        opti = asb.Opti()
+        x = opti.variable(init_guess=3)
+        opti.subject_to(function(x) <= -1)  # Infeasible: the solve fails
+        with pytest.raises(asb.Opti.SolveError) as error:
+            opti.solve(max_iter=20, exact_hessian=exact_hessian, verbose=False)
+        assert ("exact_hessian=False" in " ".join(error.value.__notes__)) == says_so

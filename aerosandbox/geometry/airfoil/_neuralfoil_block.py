@@ -9,7 +9,10 @@ NeuralFoil's steps (`neuralfoil._casadi_block`) compute its outputs and their de
 the inputs of a blend, and the pressures.
 """
 
+import contextvars
 import functools
+import math
+import operator
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -25,6 +28,7 @@ from aerosandbox.optimization import _block
 try:
     from neuralfoil._casadi_block import (
         INPUT_NAMES,
+        OUTPUT_FIELDS,
         decode_outputs,
         encode_inputs,
         network,
@@ -50,6 +54,20 @@ OUTPUTS = [
     "Cp_crest",
 ]
 N_OUTPUTS = len(OUTPUTS)
+# Or the block has NeuralFoil's own inputs and outputs, as its `__neuralfoil__()` specifies them for 0.4.x: see
+# `evaluate_for_neuralfoil()`. The block computes these from NeuralFoil's steps, and only if NeuralFoil has them.
+OWN_INPUT_NAMES = (
+    *(f"upper_weights_{i}" for i in range(8)),
+    *(f"lower_weights_{i}" for i in range(8)),
+    *("leading_edge_weight", "TE_thickness", "alpha", "Re", "mach", "n_crit", "xtr_upper", "xtr_lower"),
+)
+OWN_OUTPUTS = (  # The key of each, and its shape
+    *(((key,), ()) for key in ("analysis_confidence", "CL", "CD", "CM")),
+    *((("transition", side), ()) for side in ("upper", "lower")),
+    *((("boundary_layer", side, key), (32,)) for side in ("upper", "lower") for key in ("theta", "H", "ue_over_vinf")),
+)
+N_OWN_INPUTS = len(OWN_INPUT_NAMES)
+HAS_OWN_LAYOUT = INPUT_NAMES == OWN_INPUT_NAMES and tuple((f.key_path, f.shape) for f in OUTPUT_FIELDS) == OWN_OUTPUTS
 # The most points in one block. With more, arrays can exceed 32 MB. Then, Linux provides new memory for each of them, which
 # takes longer than the computation.
 N_POINTS = 300
@@ -234,19 +252,19 @@ class _Sweep:
         return H
 
     def _hessian(self, g: np.ndarray) -> np.ndarray:
-        sensitivities = [0.0] * (len(self.steps) - 1) + [g]
-        H = 0.0
+        sensitivities: list[np.ndarray | float] = [0.0] * (len(self.steps) - 1) + [g]
+        H: np.ndarray | float = 0.0
         for pull_back, curvatures in reversed(self.steps):
-            g = sensitivities.pop()
-            for i, g_i in pull_back(self, g):
+            g_step = sensitivities.pop()
+            for i, g_i in pull_back(self, g_step):
                 sensitivities[i] = sensitivities[i] + g_i
             for c, dx, dy in curvatures:
-                w = self._times(g, c)
+                w = self._times(g_step, c)
                 if self.zero_rule:
                     is_used = (w != 0)[:, None]  # A zero times anything is 0
                     dx, dy = np.where(is_used, dx, 0.0), np.where(is_used, dy, 0.0)
                 H = H + _outer_products(w[:, None] * dx, dy)
-        return H
+        return np.asarray(H)  # An array, since NeuralFoil has curvatures
 
 
 class _Value(NamedTuple):
@@ -489,7 +507,7 @@ class _PartedSweep:
     def __init__(
         self, X: bytes, n: int, model_size: ModelSize, active: tuple, directions: np.ndarray, size: int, pressures: bool
     ):
-        columns = np.frombuffer(X).reshape(N_COLUMNS, n)
+        columns = np.frombuffer(X).reshape(-1, n)
         self.parts = [slice(i, min(i + size, n)) for i in range(0, n, size)]
         self.inputs = [np.ascontiguousarray(columns[:, part]).tobytes() for part in self.parts]
         self.model_size, self.active, self.directions, self.pressures = model_size, active, directions, pressures
@@ -525,13 +543,17 @@ JETS_BYTES = 2**28
 
 
 @functools.cache
-def _slope_bytes(model_size: ModelSize, pressures: bool) -> int:
-    """The memory of the slopes that a `_Sweep` keeps, for one point and one active input: from a run of one point."""
-    X = np.zeros((N_COLUMNS, 1))
-    X[16:23, 0] = [0.1, 0.002, 3.0, 1e6, 9.0, 1.0, 1.0]  # (A leading-edge weight, ..., the Reynolds number, ...)
+def _one_point(model_size: ModelSize, pressures: bool, own: bool = False) -> tuple[int, int]:
+    """
+    The memory of the slopes that a `_Sweep` keeps, for one point and one active input, and the number of outputs: from a
+    run of one point, of the input columns of a blend or of NeuralFoil's own (`own`).
+    """
+    X = np.zeros((N_OWN_INPUTS if own else N_COLUMNS, 1))
+    usual = [0.1, 0.002, 3.0, 1e6, *([0.0] if own else []), 9.0, 1.0, 1.0]  # (A leading-edge weight, ..., Re, ...)
+    X[16 : 16 + len(usual), 0] = usual
     with np.errstate(all="ignore"):
-        _, sweep = _run(X.tobytes(), 1, model_size, (18,), pressures=pressures)
-    return sweep.nbytes
+        outputs, sweep = _run(X.tobytes(), 1, model_size, (18,), pressures=pressures)
+    return sweep.nbytes, outputs.value.shape[1]
 
 
 class _JetVariable(NamedTuple):
@@ -576,13 +598,26 @@ def _combinations(a: int) -> SimpleNamespace:
     return c
 
 
-class _Jet(_Sweep):
+class _Jet:
     """
     The computation of `_Sweep`, but with all derivatives up to the third order along the active inputs, which CasADi needs
     for problems that constrain a derivative, such as a stability derivative. Each variable carries them, see `_JetVariable`.
     """
 
     has_third_derivatives = True
+    # The steps that `_Sweep` makes of the others
+    exp, square, squareplus, log_sum_exp = _Sweep.exp, _Sweep.square, _Sweep.squareplus, _Sweep.log_sum_exp
+
+    def __init__(self, zero_rule=False):
+        self.zero_rule = zero_rule  # As in `_Sweep`
+
+    def _times(self, a, b):
+        return _times(a, b) if self.zero_rule else a * b
+
+    def _multiply(self, x: np.ndarray, W: np.ndarray) -> np.ndarray:
+        if self.zero_rule and not np.isfinite(x).all():
+            return _multiply_nonfinite(x, W)
+        return _multiply(x, W)
 
     def _left_multiply(self, M: np.ndarray, x: np.ndarray) -> np.ndarray:
         """M @ x, see `_Sweep._multiply()`."""
@@ -764,6 +799,9 @@ def _run(
     `recorder=_Jet`, the result has all derivatives up to the third order along these; with `_Taylor`, those up to its order
     (1 to 3) along one; with `_DualSweep`, the changes of the slopes along its directions. Without `pressures`, "Cpmin" and "Cp_crest" are zero, which saves time. Where a result has inf or NaN,
     this runs again with the rule that a zero times anything is 0 (see `_Sweep`).
+
+    With NeuralFoil's own input columns (`N_OWN_INPUTS`), the outputs are NeuralFoil's own, and `pressures` adds its
+    boundary layer: see `evaluate_for_neuralfoil()`.
     """
     recorder = recorder or (_Sweep if active else functools.partial(_Tape, X, n))
     outputs, s = _record(X, n, model_size, active, recorder(), pressures)
@@ -779,7 +817,9 @@ def _selected(active: tuple) -> np.ndarray:
 
 
 def _input_slopes(data: bytes, n: int, active: tuple, s) -> np.ndarray:
-    """The slopes [point, active input column, input] of NeuralFoil's inputs, of a blend, see `N_COLUMNS`."""
+    """The slopes [point, active input column, input] of NeuralFoil's inputs, of a blend, see `N_COLUMNS`, or its own."""
+    if len(data) == 8 * N_OWN_INPUTS * n:
+        return np.broadcast_to(np.eye(N_OWN_INPUTS)[list(active)], (n, len(active), N_OWN_INPUTS))
     selected = _selected(active)
     slopes = np.empty((n, *selected.shape))
     slopes[:] = selected  # Faster than np.repeat() for few points
@@ -790,8 +830,12 @@ def _input_slopes(data: bytes, n: int, active: tuple, s) -> np.ndarray:
 
 
 def _record(data: bytes, n: int, model_size: ModelSize, active: tuple, s, pressures: bool = True):
+    X = np.frombuffer(data).reshape(-1, n).T
+    if X.shape[1] == N_OWN_INPUTS:  # NeuralFoil's own steps alone, see `_run()`
+        inputs = s.input(X, _input_slopes(data, n, active, s))
+        latent = network(s, encode_inputs(s, inputs), model_size, include_boundary_layer=pressures)
+        return decode_outputs(s, latent, inputs, model_size).outputs, s
     m = _load_matrices()
-    X = np.frombuffer(data).reshape(N_COLUMNS, n).T
     D = X[:, N_INPUTS + 1 :]
 
     ### NeuralFoil's own steps, after the inputs of the blend
@@ -835,13 +879,23 @@ class _NeuralFoil(NamedTuple):
     model_size: ModelSize
     # Whether "Cpmin" and "Cp_crest" are computed (else they are 0): only the transonic model reads them
     pressures: bool = True
+    # Whether it has NeuralFoil's own inputs and outputs (`N_OWN_INPUTS`, see `evaluate_for_neuralfoil()`); then
+    # `pressures` adds its boundary layer
+    own: bool = False
     name = "neuralfoil"
-    n_inputs, n_outputs = N_COLUMNS, N_OUTPUTS
     # With more active inputs, its tensors of third derivatives grow large, and NeuralFoil's own graph does better. The
     # jets (`jets()`) take less time than both, except for few active inputs and many directions: see
     # `aerosandbox.optimization._block._uses_jets()`.
     max_active = 6
     values_alone = True  # See `_Tape`
+
+    @property
+    def n_inputs(self) -> int:
+        return N_OWN_INPUTS if self.own else N_COLUMNS
+
+    @property
+    def n_outputs(self) -> int:
+        return _one_point(self.model_size, self.pressures, own=True)[1] if self.own else N_OUTPUTS
 
     @property
     def max_points(self):
@@ -852,6 +906,8 @@ class _NeuralFoil(NamedTuple):
         return _run(X, n, self.model_size, active, pressures=self.pressures)
 
     def formulas(self, columns: list) -> cas.MX:
+        if self.own:
+            return _get_own_formulas(columns, self.model_size, self.pressures)
         return _get_formulas(columns, self.model_size, self.pressures)
 
     def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
@@ -866,7 +922,7 @@ class _NeuralFoil(NamedTuple):
         The outputs [point, output], their slopes [point, input, output] and the changes of these along the `directions`
         [direction, point, active input], [direction, point, input, output], with the sweep for `hessians()`.
         """
-        size = JETS_BYTES // ((len(directions) + 1) * len(active) * _slope_bytes(self.model_size, self.pressures))
+        size = JETS_BYTES // ((len(directions) + 1) * len(active) * _one_point(self.model_size, self.pressures, self.own)[0])
         if size < n:
             sweep = _PartedSweep(X, n, self.model_size, active, directions, max(size, 1), self.pressures)
             return sweep.outputs, sweep
@@ -931,15 +987,16 @@ def _forward(inputs: list, model_size: ModelSize, pressures: bool = True):
         [np.broadcast_to(inputs[i].tangent.reshape(k, -1), (k, n)) for i in active],
         axis=1,
     )  # [direction, active input, point]
-    Y, dY = np.empty((n, N_OUTPUTS)), np.empty((k, n, N_OUTPUTS))
+    Y, dY = [], []
     for i in range(0, n, N_POINTS):  # In parts, as in an optimization, for less memory
         part = slice(i, i + N_POINTS)
         X_part = np.ascontiguousarray(X[:, part])
-        (Y[part], J, *_), _ = _run(
+        (Y_part, J, *_), _ = _run(
             X_part.tobytes(), X_part.shape[1], model_size, active, pressures=pressures
         )
-        dY[:, part] = np.einsum("pao,kap->kpo", J, T[:, :, part])
-    return Dual(Y, dY)
+        Y.append(Y_part)
+        dY.append(np.einsum("pao,kap->kpo", J, T[:, :, part]))
+    return Dual(np.concatenate(Y), np.concatenate(dY, axis=1))
 
 
 _neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph, _to_formula, _forward)
@@ -959,3 +1016,69 @@ def evaluate_neuralfoil_fast(
     Y = _neuralfoil(inputs, model_size, pressures)
     is_scalar = all(np.ndim(x) == 0 for x in inputs)
     return {key: Y[0, i] if is_scalar else Y[:, i] for i, key in enumerate(OUTPUTS)}
+
+
+def _get_own_formulas(inputs: list, model_size: ModelSize, boundary_layer: bool) -> cas.MX:
+    """The outputs [point, output] of `evaluate_for_neuralfoil()` as a graph of NeuralFoil's own formulas."""
+    return cas.horzcat(_own_to_formula([anp.adopt(x) for x in inputs], model_size, boundary_layer))
+
+
+def _own_to_graph(inputs: list, model_size: ModelSize, boundary_layer: bool) -> cas.MX:
+    if not is_in_optimization(inputs):
+        return _get_own_formulas(inputs, model_size, boundary_layer)
+    return _block.apply(_NeuralFoil(model_size, boundary_layer, own=True), inputs)
+
+
+def _own_to_formula(inputs: list, model_size: ModelSize, boundary_layer: bool):
+    """
+    The outputs [point, output] of `evaluate_for_neuralfoil()` from NeuralFoil's public function, which then computes them
+    in its own steps: for PyTorch and JAX, and for the graph of its formulas.
+    """
+    import neuralfoil as nf
+
+    computes_itself = _neuralfoil_computes.set(True)
+    try:
+        aero = nf.get_aero_from_kulfan_parameters(
+            dict(
+                upper_weights=inputs[:8],
+                lower_weights=inputs[8:16],
+                leading_edge_weight=inputs[16],
+                TE_thickness=inputs[17],
+            ),
+            *inputs[18:20],
+            **dict(zip(("mach", "n_crit", "xtr_upper", "xtr_lower"), inputs[20:])),
+            model_size=model_size,
+            include_boundary_layer=boundary_layer,
+        )
+    finally:
+        _neuralfoil_computes.reset(computes_itself)
+    columns = []
+    for field in OUTPUT_FIELDS:
+        try:
+            leaf: Any = functools.reduce(operator.getitem, field.key_path, aero)
+        except KeyError:  # The boundary layer, which it leaves out
+            continue
+        columns.append(anp.reshape(leaf, (-1, math.prod(field.shape))))
+    return anp.concatenate(columns, axis=1)
+
+
+# Whether NeuralFoil's public functions compute in their own steps here, see `_own_to_formula()`
+_neuralfoil_computes = contextvars.ContextVar("neuralfoil_computes", default=False)
+# Its inputs are NeuralFoil's own, and its outputs, too: `_to_numbers()` and `_forward()` find that from their number
+_own_neuralfoil = Operation("neuralfoil", _to_numbers, _own_to_graph, _own_to_formula, _forward)
+
+
+def evaluate_for_neuralfoil(inputs: list, model_size: ModelSize, include_boundary_layer: bool, **options) -> Any:
+    """
+    NeuralFoil's outputs [..., output] in the order of `OUTPUT_FIELDS`, for its inputs in the order of `INPUT_NAMES`: one
+    step of an optimization, which is a block there, with exact derivatives. NeuralFoil's public functions ask for this
+    through `aerosandbox.numpy._unsolved.Unsolved.__neuralfoil__()`, instead of computing in many steps. For inputs of
+    more than one axis, which NeuralFoil refuses, this returns NotImplemented, and NeuralFoil raises its error; so it does
+    where NeuralFoil's own formulas are wanted (see `_own_to_formula()`), for `options` of a later NeuralFoil, and for a
+    NeuralFoil whose inputs or outputs differ from those this was written for (`HAS_OWN_LAYOUT`).
+    """
+    declines = options or not HAS_OWN_LAYOUT or _neuralfoil_computes.get() or len(inputs) != N_OWN_INPUTS
+    if declines or any(np.ndim(x) > 1 for x in inputs):
+        return NotImplemented
+    Y = _own_neuralfoil(list(inputs), model_size, include_boundary_layer)
+    return Y[0] if all(np.ndim(x) == 0 for x in inputs) else Y

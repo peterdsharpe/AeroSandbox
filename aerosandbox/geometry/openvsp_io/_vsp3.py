@@ -14,6 +14,7 @@ from the shapes that OpenVSP makes of them. A model is an XML file with a list o
 
 import itertools
 import warnings
+from aerosandbox._callers import _user_stacklevel
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
@@ -22,7 +23,7 @@ from scipy.interpolate import BPoly
 from scipy.spatial.transform import Rotation
 
 import aerosandbox.numpy as np
-from aerosandbox.common import get_numbers, refuse_derivatives
+from aerosandbox.common import _get_numbers, _refuse_derivatives
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.geometry.fuselage import (
@@ -70,7 +71,7 @@ class _LostByPart(dict):
                     f"  - {', '.join(names)}: {message}."
                     for message, names in self.items()
                 ),
-                stacklevel=4,  # Point to the user's call of the method of Airplane
+                stacklevel=_user_stacklevel(),
             )
 
 
@@ -130,7 +131,10 @@ def _camber_6_series(x, cl, a):
 
 
 def _read_numbers(curve: ET.Element, tag: str) -> np.ndarray:
-    return np.array(curve.findtext(f".//{tag}").replace(",", " ").split(), dtype=float)
+    text = curve.findtext(f".//{tag}")
+    if text is None:
+        raise ValueError(f"An airfoil of the file has no `{tag}`.")
+    return np.array(text.replace(",", " ").split(), dtype=float)
 
 
 def _read_airfoil(xml: ET.Element, curve: dict, kind: int, note: Callable) -> Airfoil:
@@ -349,7 +353,7 @@ def _read_wing(geom: dict, sections: list, note: Callable) -> tuple[np.ndarray, 
         x_twist = np.array([section["Twist_Location"], 0, 0])
         shift = np.array([curve.get("DeltaX", 0), 0, curve.get("DeltaY", 0)]) - x_twist
         corners = np.array([[0, 0, 0], [1, 0, 0], [0, 0, 0.1]]) * curve.get("Scale", 1)
-        points.append(xyz_le + chord * (x_twist + rotation.apply(corners + shift)))
+        points.append(xyz_le + chord * (x_twist + rotation.apply(corners + shift)))  # ty: ignore[missing-union-attribute]  # SciPy's stub gives `Rotation * Rotation` the NotImplemented of other types
         airfoils.append(_read_airfoil(xml, curve, kind, note))
     return np.array(points), airfoils
 
@@ -763,8 +767,8 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
     """
     Write an OpenVSP `.vsp3` file. See `asb.Airplane.export_OpenVSP()`.
     """
-    refuse_derivatives("OpenVSP", airplane)
-    airplane = get_numbers(airplane)
+    _refuse_derivatives("OpenVSP", airplane)
+    airplane = _get_numbers(airplane)
     notes, writer = _LostByPart(), _Writer()
     flat_ends = dict(CapUMinOption=1, CapUMaxOption=1)
 

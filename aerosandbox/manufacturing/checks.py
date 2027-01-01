@@ -28,7 +28,8 @@ The checks, each a `Finding.check`:
 - "can't be cut": each part cut from a sheet is no narrower than the sheet is thick (its outline's widest inscribed
   circle, against its stock's thickness); change the design where it is.
 - "structure's wing": a structure placed for a wing (`mfg.WingStructure`) keeps building for that wing as it was
-  placed, also after `airplane.wings = [...]`; where the airplane's wing at its place differs, by how much.
+  placed, also where its wing was replaced on a placed airplane; where the airplane's wing at its place differs, by
+  how much.
 - "film bridges": where a `mfg.Film` covers a hollow (concave) stretch of a side, at each rib (at each cross-section
   of the wing, if the structure has no ribs), the film bridges it, so that the wing flies a shape other than the
   design's: each such stretch, from where the film leaves the surface to where it meets it again, with the depth of
@@ -37,6 +38,8 @@ The checks, each a `Finding.check`:
 
 Sizes in the messages and in `Finding.amount` are in mm (areas in mm^2, volumes in mm^3); the design is in m. A check
 never changes the design.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -50,7 +53,6 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as onp
 
-from aerosandbox._optional_packages import optional_package
 
 if TYPE_CHECKING:
     from aerosandbox.geometry._cad import _Surface
@@ -80,6 +82,8 @@ class Finding:
     """
     Where a part does not fit the design's own model, and by how much.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Attributes
     ----------
     part : str
@@ -107,6 +111,8 @@ class Finding:
 class Findings(list[Finding]):
     """
     The findings of `mfg.check()`, a list of `Finding`s.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Attributes
     ----------
@@ -136,8 +142,10 @@ def check(
     """
     Check that the parts of an airplane fit its own model, and say where they don't, by how much (see the module).
 
-    It needs shapely (`pip install "aerosandbox[cad]"`). The checks of B-reps need CadQuery, and those of overlaps
-    manifold3d; without them, they are listed in `Findings.skipped`.
+    The checks of B-reps need CadQuery, and those of overlaps manifold3d (`pip install "aerosandbox[cad]"`); without them,
+    they are listed in `Findings.skipped`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------
@@ -162,9 +170,7 @@ def check(
     """
     from aerosandbox.manufacturing.outputs.cad import _check, _names
 
-    volumes = list(_check(airplane, "`mfg.check()`"))  # Before the import: the error needs no shapely
-    with optional_package("cad"):
-        import shapely  # noqa: F401
+    volumes = list(_check(airplane, "`mfg.check()`"))
     if surface not in ("faceted", "spline"):
         raise ValueError(f'`surface` must be "faceted" or "spline", not {surface!r}.')
     placed = airplane._placed()
@@ -782,7 +788,7 @@ def _sections_and_volumes(wings: list, out: list) -> None:
             out.append(Finding(name, "sizing model",
                                f"its faceted B-rep's volume is {1e9 * built:.1f} mm^3, where `wing.volume()` is "
                                f"{1e9 * given:.1f} mm^3", 1e9 * (built - given), "mm^3"))  # fmt: skip
-        spans = onp.asarray(wing.span(_sectional=True), dtype=float).ravel()
+        spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
         fractions = onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])
         sections = []
         for f in fractions:

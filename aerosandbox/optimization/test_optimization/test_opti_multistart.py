@@ -1,4 +1,5 @@
 import sys
+import warnings
 
 import numpy as onp
 import pytest
@@ -128,14 +129,36 @@ def test_multistart_raises_if_all_solves_fail():
     opti.subject_to([x >= 2, x <= 1])
     with pytest.raises(RuntimeError, match="failed from each of the 3"):
         opti.solve_multistart(n_starts=3)
-    with (
-        pytest.warns(UserWarning),
-        pytest.raises(RuntimeError, match="failed from each of the 3"),
-    ):
-        opti.solve_multistart(
-            n_starts=3, on_failure="last"
-        )
+    with pytest.raises(RuntimeError, match="failed from each of the 3"):
+        opti.solve_multistart(n_starts=3, on_failure="last")  # Where they ended is infeasible: nothing to return
     assert opti.value(x, opti.initial()) == 1
+
+
+def test_multistart_returns_feasible_points_if_no_solve_converged():
+    """
+    With `on_failure="best"`, solves that all stop short, as Feather's L-BFGS runs, still give where they ended, flagged
+    as no optimum, as `solve()` and `solve_sweep()` do, with one warning in all. It raised, though each had a point.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=-1.2)
+    y = opti.variable(init_guess=1.0)
+    opti.subject_to(x**2 + y**2 <= 10)  # Loose
+    opti.minimize((1 - x) ** 2 + 100 * (y - x**2) ** 2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        sols = opti.solve_multistart(n_starts=3, max_iter=3, on_failure="best", verbose=False)
+    messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+    assert len(messages) == 1 and messages[0].startswith("The solve failed from each of the 3 initial guesses")
+    assert [run["status"] for run in sols.runs] == ["iteration_limit"] * 3
+    assert sols and not any(sol.success for sol in sols)
+    assert all(run["violation"] <= 1e-4 for run in sols.runs)
+    objectives = [sol.objective for sol in sols]
+    assert objectives == sorted(objectives) and objectives[0] == min(run["objective"] for run in sols.runs)
+    assert opti.value(x) == sols[0](x) and sols(x).shape == (len(sols),)
+    assert str(sols).startswith("None of 3 solves converged.")
+
+    with pytest.raises(RuntimeError, match="failed from each of the 3"):  # As by default
+        opti.solve_multistart(n_starts=3, max_iter=3, verbose=False)
 
 
 def test_multistart_prints_nothing(capfd):
@@ -173,14 +196,14 @@ def test_multistart_from_given_starts(tmp_path):
     assert result.counts == [2, 2]
     assert [run["start"] for run in result.runs] == ["given 1", "given 2", "given 3", "given 4"]
     assert [run["optimum"] for run in result.runs] == [1, 0, 0, 1]
-    assert all(run["status"] == "Solve_Succeeded" and run["success"] for run in result.runs)
+    assert all(run["status"] == "converged" and run["success"] and run["error"] is None for run in result.runs)
     assert [run["objective"] for run in result.runs] == pytest.approx([result[i](opti.f) for i in (1, 0, 0, 1)])
     assert result.runs[0]["iterations"] == 0  # It starts at that optimum
     assert all(run["violation"] == 0 for run in result.runs)
     text = str(result)
     assert "4 of 4 solves converged, to 2 local optima" in text
     assert f"best {result[0](opti.f):.6g}, median " in text and f"worst {result[1](opti.f):.6g}." in text
-    assert "given 2  Solve_Succeeded" in text
+    assert "given 2  converged" in text
     assert opti.initial()(x) == 1
 
     # The generated ones come after the initial guess and the given ones
@@ -330,6 +353,6 @@ def test_multistart_reports_a_start_where_the_model_is_nan():
     result = opti.solve_multistart(n_starts=1, starts=[{x: -1}], verbose=False)
     good, bad = result.runs
     assert good["success"] and good["optimum"] == 0 and good["violation"] == 0
-    assert bad["status"] == "Invalid_Number_Detected" and not bad["success"] and bad["optimum"] is None
+    assert (bad["status"], bad["return_status"]) == ("failed", "Invalid_Number_Detected") and not bad["success"] and bad["optimum"] is None
     assert bad["objective"] == pytest.approx(9) and bad["violation"] == np.inf
-    assert "Invalid_Number_Detected" in str(result)
+    assert "failed" in str(result)

@@ -35,7 +35,7 @@ def test_sheet_metal_joints():
         assert CDA == pytest.approx(CD * 2.0 * 0.001), kind
 
     with pytest.raises(ValueError, match="kind"):
-        CDA_perpendicular_sheet_metal_joint(1.0, 0.001, kind="not_a_joint")
+        CDA_perpendicular_sheet_metal_joint(1.0, 0.001, kind="not_a_joint")  # ty: ignore[invalid-argument-type]  # Not a kind, on purpose
 
 
 @pytest.mark.parametrize(
@@ -116,4 +116,4 @@ def test_CDA_protruding_bolt_or_rivet():
     }.items():
         assert CDA_protruding_bolt_or_rivet(0.01, kind) == pytest.approx(CD * area)
     with pytest.raises(ValueError):
-        CDA_protruding_bolt_or_rivet(0.01, "nail")
+        CDA_protruding_bolt_or_rivet(0.01, "nail")  # ty: ignore[invalid-argument-type]  # Not a kind, on purpose

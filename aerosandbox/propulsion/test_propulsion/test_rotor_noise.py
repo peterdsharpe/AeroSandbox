@@ -791,8 +791,8 @@ def test_many_operating_points_at_once():
         observer_positions=observers,
         n_harmonics=4,
     ).run()
-    assert both["tone_SPL"].shape == (3, 4, 2)
-    assert both["tonal_OASPL"].shape == (3, 2)
+    assert both["tone_SPL"].shape == (2, 3, 4)
+    assert both["tonal_OASPL"].shape == (2, 3)
     for i in range(2):
         one = asb.RotorNoise(
             analysis=asb.BladeElementMomentum(
@@ -803,7 +803,7 @@ def test_many_operating_points_at_once():
         ).run()
         for key, value in one.items():
             if key != "band_frequency":
-                assert both[key][..., i] == pytest.approx(value, rel=1e-9)
+                assert both[key][i] == pytest.approx(value, rel=1e-9)
 
 
 # The derivatives by the rpm and by the chord, through `BladeElementMomentum`, with PyTorch: see the case "rotor_noise" of
@@ -922,7 +922,7 @@ def test_against_zawodny_2016():
         n_harmonics=1,
         broadband=False,
     ).run()
-    error = noise["tone_SPL"][:, 0, :].T - measured
+    error = noise["tone_SPL"][:, :, 0] - measured
     assert np.mean(error) == pytest.approx(-1.2, abs=0.1)
     assert np.min(error) == pytest.approx(-3.5, abs=0.1)
     assert np.max(error) == pytest.approx(0.2, abs=0.1)
@@ -958,7 +958,7 @@ def test_broadband_against_zawodny_2016():
             observer_positions=observers[-1:],
             analysis_results=aero,
             band_frequencies=aeroacoustics.third_octave_band_centers(630, 31500),
-        ).run()["broadband_SPL"][0]
+        ).run()["broadband_SPL"][:, 0].T
     error = spectrum - measured_spectrum
     assert np.mean(error) == pytest.approx(-9.3, abs=0.1)
     assert np.sqrt(np.mean(error**2)) == pytest.approx(14.2, abs=0.1)
@@ -966,5 +966,5 @@ def test_broadband_against_zawodny_2016():
         noise = asb.RotorNoise(
             analysis, observer_positions=observers, analysis_results=aero
         ).run()
-    assert np.mean(noise["OASPL"] - measured_OASPL) == pytest.approx(-2.4, abs=0.1)
-    assert np.mean(noise["dBA"] - measured_dBA) == pytest.approx(-3.1, abs=0.1)
+    assert np.mean(noise["OASPL"].T - measured_OASPL) == pytest.approx(-2.4, abs=0.1)
+    assert np.mean(noise["dBA"].T - measured_dBA) == pytest.approx(-3.1, abs=0.1)

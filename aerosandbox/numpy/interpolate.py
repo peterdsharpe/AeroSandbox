@@ -23,12 +23,24 @@ from aerosandbox.numpy.typing import (
 )
 
 _DEGREES = {"linear": 1, "bspline": 3}
+_Spline = tuple[tuple[_onp.ndarray, ...], _onp.ndarray]  # The knots along each axis, and the coefficients
+_FITS: dict[tuple[tuple[bytes, ...], bytes, int], _Spline] = {}  # Splines that SciPy fitted once: see `_store_fit()`
+
+
+def _store_fit(axis: ConcreteVector, values: ConcreteVector, coefficients: ConcreteVector) -> None:
+    """Keep the coefficients of the cubic spline through a table of one axis, as `_get_spline()` fits them, so that
+    interpolating in that table needs no SciPy, which is slow to load: for the tables of AeroSandbox's own models."""
+    axis, values = _onp.asarray(axis, dtype=float), _onp.asarray(values, dtype=float)
+    knots = _onp.concatenate([axis[:1].repeat(4), axis[2:-2], axis[-1:].repeat(4)])  # "Not-a-knot", as SciPy's
+    _FITS[(axis.tobytes(),), values.tobytes(order="F"), 3] = ((knots,), _onp.asarray(coefficients, dtype=float))
 
 
 @_lru_cache(maxsize=16)
-def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int, outputs: int = 1):
-    """Return SciPy's spline through a table in Fortran's order, with `outputs` values at each point (along a last axis, if
-    more than one)."""
+def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int, outputs: int = 1) -> _Spline:
+    """Return the knots and coefficients of SciPy's spline through a table in Fortran's order, with `outputs` values at each
+    point (along a last axis, if more than one)."""
+    if outputs == 1 and (axes, values, degree) in _FITS:
+        return _FITS[axes, values, degree]
     import scipy as _scipy  # Slow to load, so only when used
     grid = [_onp.frombuffer(axis) for axis in axes]
     coefficients = _onp.frombuffer(values).reshape(
@@ -43,18 +55,45 @@ def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int, outputs: in
         )
         knots.append(spline.t)
         coefficients = _onp.moveaxis(spline.c, 0, i)
-    return _scipy.interpolate.NdBSpline(tuple(knots), coefficients, degree)
+    return tuple(knots), coefficients
+
+
+@_lru_cache(maxsize=16)
+def _get_nd_spline(*table):
+    """Return SciPy's spline through a table of several axes."""
+    import scipy as _scipy  # Slow to load, so only when used
+
+    return _scipy.interpolate.NdBSpline(*_get_spline(*table), table[2])
 
 
 def _evaluate(xi, *table):
-    return _get_spline(*table)(xi)
+    (knots, *others), coefficients = _get_spline(*table)
+    if others:
+        return _get_nd_spline(*table)(xi)
+    # One axis, with the operations of SciPy's `NdBSpline` in its order (de Boor's recursion for the bases that are not zero,
+    # then their sum), so the same numbers: without SciPy
+    x, degree = _onp.asarray(xi[:, 0], dtype=float), table[2]
+    n = len(knots) - degree - 1
+    i = _onp.clip(_onp.searchsorted(knots, x, side="right") - 1, degree, n - 1)
+    bases = [_onp.ones_like(x)]
+    for j in range(1, degree + 1):
+        before, bases = bases, [_onp.zeros_like(x)] + [_onp.zeros(0)] * j
+        for m in range(1, j + 1):
+            right, left = knots[i + m], knots[i + m - j]
+            same = right == left
+            w = before[m - 1] / _onp.where(same, 1.0, right - left)
+            bases[m - 1] = _onp.where(same, bases[m - 1], bases[m - 1] + w * (right - x))
+            bases[m] = _onp.where(same, 0.0, w * (x - left))
+    result = _onp.zeros((len(x),) + coefficients.shape[1:])
+    for m, basis in enumerate(bases):
+        result = result + coefficients[i - degree + m] * _onp.reshape(basis, (-1,) + (1,) * (coefficients.ndim - 1))
+    return result
 
 
 def _evaluate_formula(xi, *table):
     """Do the same with NumPy's functions only, and so for arrays of any library: one axis at a time, with polynomials."""
     import scipy as _scipy  # Slow to load, so only when used
-    spline = _get_spline(*table)
-    knots, result = spline.t, spline.c
+    knots, result = _get_spline(*table)
     degree = table[2]
     if result.ndim > len(knots):  # Several values at each point: their axis first, so that it follows that of the points
         result = _onp.moveaxis(result, -1, 0)
@@ -252,7 +291,6 @@ def interpn(
     --------
     scipy.interpolate.interpn : https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.interpn.html
     """
-    import scipy as _scipy  # Slow to load, so only when used
     if library_of([points, values]):
         raise TypeError(
             "The underlying dataset (points, values) must consist of NumPy arrays."
@@ -290,6 +328,8 @@ def interpn(
             raise TypeError(
                 "The 'nearest' method is not differentiable. Use 'bspline' or 'linear' instead."
             )
+        import scipy as _scipy  # Slow to load, so only when used
+
         result = _scipy.interpolate.interpn(
             points, values, xi, method, bounds_error, fill_value
         )

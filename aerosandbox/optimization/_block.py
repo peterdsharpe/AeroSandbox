@@ -34,6 +34,7 @@ import math
 import re
 import threading
 import weakref
+from typing import cast
 
 import casadi as cas
 import numpy as np
@@ -715,6 +716,7 @@ def _uses_jets(block: _Block) -> bool:
     where C(a + 3, 3) > 6 (k + 1), and the tensors elsewhere. Larger models favor the jets more (on "medium", the jets
     were up to 1.5 times as fast where this picks the tensors), so the rule never picks the slower of the two by more
     than that, and the tensors are the path from before the jets.
+    Not measured on "small", the default of the 3D analyses.
     """
     _, model, active = block.key
     if not hasattr(model, "jets"):
@@ -747,7 +749,7 @@ def _against(w: np.ndarray, D: np.ndarray) -> np.ndarray:
 
 def _get_tensor(order: int, n: int, model, active: tuple) -> "_Tensor":
     """Return a `_Tensor`, a new one if necessary. Like the blocks, they stay alive."""
-    return _get_block(f"{model.name}_d{order}", order, -1, n, model, active, kind=_Tensor)
+    return cast("_Tensor", _get_block(f"{model.name}_d{order}", order, -1, n, model, active, kind=_Tensor))
 
 
 FOURTH_DERIVATIVES = (

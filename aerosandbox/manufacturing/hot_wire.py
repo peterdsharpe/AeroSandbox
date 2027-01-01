@@ -11,6 +11,8 @@ length, which would depart from AeroSandbox's surface where the two outlines are
 
 Inputs are in SI units (m, m/s); the files are in mm, whatever the units of the drawings (`mfg.DrawingStyle`): they are
 machine files, and machines and their software take mm.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from typing import TYPE_CHECKING, Literal, Sequence
 
 import numpy as onp
 
-from aerosandbox.geometry.common import numbers_only
+from aerosandbox.geometry._common import numbers_only
 from aerosandbox.geometry.polygon import Polygon
 
 if TYPE_CHECKING:
@@ -106,6 +108,8 @@ class HotWireMachine:
     """
     A four-axis hot-wire foam cutter: two towers, each moving one end of the wire in its own plane (X along the chord,
     Y up), `tower_span` apart.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, tower_span: float, feed_max: float, axes: str = "XYUV"):
@@ -142,6 +146,8 @@ class HotWireTemplate:
     runs along the block's length (the machine's X) and `axes[1]` up (its Y), both in the end's plane, and the origin
     is where the block's datum line (its lower forward edge, along the wire) meets that plane. On an end square to the
     wire, (u, v) are the machine's (X, Y).
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     end: Literal["root", "tip"]
@@ -188,6 +194,8 @@ class HotWireCut:
     tip (the right tower), the mean of the two ends' normals; Y = X × S, up. Coordinates are from the block's datum,
     its lower forward edge at the root face; the panel is centered between the towers.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Attributes
     ----------
     ruled_error : float
@@ -209,6 +217,7 @@ class HotWireCut:
         self,
         wing: "Wing",
         panel: tuple[int, int] | None = None,
+        *,
         kerf: float = 0.0,
         machine: HotWireMachine | None = None,
         margins: float | Sequence[float] = 10e-3,
@@ -239,7 +248,7 @@ class HotWireCut:
             i, j = panel
             if not 0 <= i < j < len(wing.xsecs):
                 raise ValueError(f"`panel` must be two indices i < j of the {len(wing.xsecs)} cross-sections, not {panel}.")
-            starts = onp.concatenate([[0.0], onp.cumsum(onp.asarray(wing.span(_sectional=True), dtype=float))])
+            starts = onp.concatenate([[0.0], onp.cumsum(onp.asarray(wing.span(per_section=True), dtype=float))])
             span_fractions = (float(starts[i] / starts[-1]), float(starts[j] / starts[-1]))
         assert span_fractions is not None
         if not kerf >= 0:

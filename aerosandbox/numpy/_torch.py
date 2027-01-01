@@ -36,7 +36,11 @@ if torch.__version__ < "2.15":  # (PyTorch compares its version by its numbers)
 class Array(torch.Tensor):
     """A tensor that also works together with NumPy arrays: they become tensors of its device and precision.
 
-    A plain tensor raises an error for `ndarray * tensor`. Everything else stays as in `torch.Tensor`.
+    A plain tensor raises an error for `ndarray * tensor`. Indexing follows NumPy's rules, also where PyTorch's differ, as
+    for `x[0, :, [1, 2]]` or `x[::-1]`. Everything else stays as in `torch.Tensor`. This is what AeroSandbox gives back for
+    tensors (the guide "Gradients with PyTorch and JAX" promises that), but the name of the class is not public:
+    `x.as_subclass(torch.Tensor)` gives a plain tensor. It pickles as a plain tensor, so that `torch.load()` reads a
+    file without AeroSandbox, also with `weights_only=True`.
     """
 
     # For masks and indices: the type of the floats that they were made from
@@ -121,8 +125,9 @@ _CPU = torch.device("cpu")
 def _constant(x: np.ndarray, device: torch.device, dtype: torch.dtype | None = None) -> torch.Tensor:
     """Return an array of NumPy as a tensor on a device, which others may use, too: nobody may write to it."""
     # (The first comparison takes a sixth of the time of `device.type`, which makes a string.)
-    if device == _CPU or device.type != "cuda" or _compiling() or _makes_fake_tensors():
-        # (PyTorch can't take all of NumPy's arrays, such as reversed ones, so this copies them.)
+    if device == _CPU or device.type != "cuda" or _compiling() or type(torch.empty(0)) is not torch.Tensor:
+        # (PyTorch can't take all of NumPy's arrays, such as reversed ones, so this copies them. Where `torch.empty()`
+        # gives another type, PyTorch traces without any numbers, as for an export: no such tensor may stay as a constant.)
         return torch.as_tensor(x.copy(), dtype=dtype, device=device)
     is_captured = torch.cuda.is_current_stream_capturing()
     key = (x.tobytes(), x.shape, x.dtype, dtype, device) if x.nbytes <= _MAX_BYTES_OF_A_CONSTANT else None
@@ -131,9 +136,8 @@ def _constant(x: np.ndarray, device: torch.device, dtype: torch.dtype | None = N
         # Not in a transform of `torch.func`, nor in inference mode, since others use it outside of these
         with torch._C._DisableFuncTorch(), torch.inference_mode(False):
             result = torch.from_numpy(x.copy()).to(dtype=dtype)
-            if is_captured:  # Nothing may wait for the card, so the graph copies it at each replay
-                _keep_for_graph(result := result.pin_memory())
-                return result.to(device, non_blocking=True)
+            if is_captured:  # Nothing may wait for the card, so the graph copies it at each replay, from memory that it keeps
+                return result.pin_memory().to(device, non_blocking=True)
             result = result.to(device)
         if key is not None:
             _constants[key] = result
@@ -142,11 +146,6 @@ def _constant(x: np.ndarray, device: torch.device, dtype: torch.dtype | None = N
     if is_captured:
         _keep_for_graph(result)
     return result
-
-
-def _makes_fake_tensors() -> bool:
-    """Whether PyTorch runs this without numbers, as while it exports a function: no such tensor may stay as a constant."""
-    return torch._C._get_dispatch_mode(torch._C._TorchDispatchModeKey.FAKE) is not None
 
 
 def _keep_for_graph(x: torch.Tensor) -> None:
@@ -203,14 +202,14 @@ for _name in _OPERATORS.split():
         with torch._C.DisableTorchFunctionSubclass():
             if isinstance(other, (np.ndarray, np.generic)):
                 other = _tensor(other, self)
-                # PyTorch does not multiply matrices of integers and floats
-                if _original.__name__ == "__matmul__":
-                    self, other = _promote([self, other])
             elif type(other) is float and self.ndim == 0 and self.dtype != torch.float64 and self.is_floating_point():
                 # Under `torch.func.jacfwd()`, PyTorch takes a float as a tensor of double precision in the derivatives of
                 # a number (a tensor of no axes), which then become double: so it gets the precision of `self`. Remove this
                 # once PyTorch fixes https://github.com/pytorch/pytorch/issues/207479
                 other = torch.full((), other, dtype=self.dtype, device=self.device)
+            # PyTorch multiplies matrices of one type only, not of integers and floats, or of single and double precision
+            if _original.__name__ == "__matmul__" and isinstance(other, torch.Tensor) and other.dtype != self.dtype:
+                self, other = _promote([self, other])
             return _apply(_original, [self, other])
 
     setattr(Array, f"__{_name}__", _operator)
@@ -236,8 +235,32 @@ for _name, _what in _READS.items():
 
     setattr(Array, _name, _read)
 
-# PyTorch refuses to copy the result of a calculation
-Array.__deepcopy__ = lambda self, memo: self.clone()
+
+def _copy(self, deep: bool) -> Array:
+    """
+    A copy, as PyTorch makes it of a leaf: a new leaf (of the same memory for `copy.copy()`). PyTorch refuses to copy the
+    result of a calculation, which this clones, with its derivatives.
+    """
+    if not self.is_leaf:
+        return self.clone()
+    new = self.detach().clone() if deep else self.detach()
+    return new.requires_grad_(self.requires_grad)
+
+
+def _reduce_ex(self, protocol):
+    """
+    As a plain tensor, or a plain `torch.nn.Parameter` (an `Array` with `_is_param`): else a file names this module, and
+    `torch.load()` refuses it without `weights_only=False`, and fails without AeroSandbox.
+    """
+    plain = self.as_subclass(torch.Tensor)
+    if getattr(self, "_is_param", False):
+        plain = torch.nn.Parameter(plain.detach(), self.requires_grad)
+    return plain.__reduce_ex__(protocol)
+
+
+Array.__deepcopy__ = lambda self, memo: _copy(self, deep=True)
+Array.__copy__ = lambda self: _copy(self, deep=False)  # ty: ignore[missing-attribute]
+Array.__reduce_ex__ = _reduce_ex  # ty: ignore[invalid-assignment]
 # In PyTorch, this is the same tensor, so that `y = +x; y[0] = 5` changes `x`, too
 Array.__pos__ = lambda self: self.clone()
 # PyTorch formats only its own class, as in `f"{x:.3f}"`

@@ -1,6 +1,7 @@
 from aerosandbox import AeroSandboxObject
+from aerosandbox.common import _Default
 from aerosandbox.geometry.fuselage import _compute_frame_from_normal
-from aerosandbox.geometry.common import _as_points, square_root
+from aerosandbox.geometry._common import _as_points, square_root
 from aerosandbox.numpy.typing import ArrayLike, Vectorizable
 from typing import Any, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
@@ -21,8 +22,9 @@ class Propulsor(AeroSandboxObject):
         xyz_normal: np.ndarray | Sequence[float] | None = None,
         radius: float = 1.0,
         length: float = 0.0,
-        color: (str | tuple[float]) | None = None,
-        analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        color: str | tuple[float, float, float] | tuple[float, float, float, float] | None = None,
+        analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
+        *,
         frame: "Frame | None" = None,
         parts: Sequence | None = None,
         symmetric: bool | None = None,
@@ -53,7 +55,7 @@ class Propulsor(AeroSandboxObject):
             the propulsor is treated as an infinitely-thin disk (e.g., an actuator disk
             representing a propeller or rotor); if positive, it is treated as a cylinder
             (e.g., roughly representing a jet engine or ducted fan).
-        color : (str | tuple[float]) | None
+        color : str | tuple[float, float, float] | tuple[float, float, float, float] | None
             Determines what color to use for this component when drawing the airplane.
             Optional, and for visualization purposes only. If left as None, a default color
             will be chosen at the time of drawing (usually, black). Can be any color format
@@ -70,7 +72,7 @@ class Propulsor(AeroSandboxObject):
               'r' -> red
 
             See also: https://matplotlib.org/stable/tutorials/colors/colors.html
-        analysis_specific_options : dict[type, dict[str, Any]] | None
+        analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
             geometry object.
@@ -118,7 +120,7 @@ class Propulsor(AeroSandboxObject):
     # Objects from old files don't have these
     frame = None
     parts = ()
-    symmetric = None
+    symmetric = _Default(lambda self: False, compared_as_given=True)  # Not given (None): as its parent part; see `Wing.symmetric`
 
     def _placed(self, pose, mirror: bool, parent) -> list["Propulsor"]:
         """A copy of the propulsor in airplane axes (see `aerosandbox.geometry.parts`), and its mirror image if `mirror`."""
@@ -178,7 +180,7 @@ class Propulsor(AeroSandboxObject):
         return self.xsec_area() * self.length
 
     def signed_distance(
-        self, points: ArrayLike, split_ends: bool = False
+        self, points: ArrayLike, *, split_ends: bool = False
     ) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the propulsor, and negative inside.

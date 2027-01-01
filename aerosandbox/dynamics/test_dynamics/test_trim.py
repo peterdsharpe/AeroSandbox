@@ -148,10 +148,39 @@ def test_level_flight_at_many_speeds():
     )
 
 
+def test_trim_with_a_section_model():
+    """`Trim` takes an analysis with a `section_model`: the trim is that of its drag and moments."""
+
+    def more_drag(airfoil, **inputs):
+        aero = airfoil.get_aero_from_neuralfoil(**inputs)
+        return aero | {"CD": 1.1 * aero["CD"]}
+
+    op_point = asb.OperatingPoint(velocity=np.array([14.0, 25.0]))
+    trims = {
+        model: asb.Trim(
+            make_airplane(),
+            op_point,
+            mass_props,
+            ["Elevator"],
+            analysis=functools.partial(asb.AeroBuildup, section_model=model),
+        )
+        for model in (None, more_drag)
+    }
+    trim = trims[more_drag]
+    aero = asb.AeroBuildup(
+        trim.airplane, trim.op_point, xyz_ref=mass_props.xyz_cg, section_model=more_drag
+    ).run()
+    assert aero["L"] == pytest.approx(weight, rel=1e-4)
+    assert aero["Cm"] == pytest.approx(0, abs=1e-5)
+    assert trim.thrust == pytest.approx(aero["D"])
+    assert np.all(trim.thrust > 1.03 * trims[None].thrust)
+
+
 def test_trim_is_at_the_root_of_its_equations():
     """
     The solver stops on the size of the errors, which leaves a weak control (this elevator, at a low Reynolds number)
-    up to 3e-6 degrees from the trim; its last Newton step leaves about 2e-8.
+    away from the trim; its last Newton step leaves up to 6e-7 degrees with AeroBuildup's default network, "small"
+    (1e-9 to 4e-9 with "xsmall", "medium" and "large").
     """
     from aerosandbox.dynamics.flight_dynamics.trim import _get_jacobian_of_points
 
@@ -170,7 +199,7 @@ def test_trim_is_at_the_root_of_its_equations():
     for _ in range(3):
         jacobian = _get_jacobian_of_points(get_errors, root)
         root -= onp.linalg.solve(jacobian, get_errors(root)[:, :, None])[:, :, 0]
-    assert unknowns == pytest.approx(root, rel=0, abs=1e-7)
+    assert unknowns == pytest.approx(root, rel=0, abs=1e-6)
 
 
 def test_modes_of_an_array_of_trimmed_speeds():
@@ -326,7 +355,7 @@ def test_analysis_that_does_not_take_arrays():
         mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
         **kwargs,
     )
-    assert trim.static_margin.shape == (2,)
+    assert np.shape(trim.static_margin) == (2,)
     assert np.shape(trim.aero["F_g"]) == (2, 3)
     for i in range(2):
         scalar_trim = asb.Trim(

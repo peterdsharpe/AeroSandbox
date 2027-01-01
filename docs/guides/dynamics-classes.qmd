@@ -230,11 +230,11 @@ With `dyn.op_point`, you get the flight condition of the vehicle for a model of 
 
 ```python
 aero = asb.AeroBuildup(airplane=airplane, op_point=dyn.op_point).run()
-dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")
-dyn.add_moment(*np.unstack(aero["M_b"], axis=-1), axes="body")  # Only for rigid bodies
+dyn.add_force(force=aero["F_w"], axes="wind")
+dyn.add_moment(moment=aero["M_b"], axes="body")  # Only for rigid bodies
 ```
 
-The moments are about `airplane.xyz_ref`, so set this to the center of gravity, or pass `xyz_ref=` to `AeroBuildup`. See the [engine-out glide](../examples/engine-out-glide.qmd) for a complete example.
+On a trajectory, `aero["F_w"]` has the shape `(N, 3)`: one force vector at each of the N points. So one component at all points is `aero["F_w"][..., 2]`, as in a limit on the load factor, `opti.subject_to(-aero["F_w"][..., 2] / (mass * 9.81) <= 6)`; `aero["F_w"][2]` is the whole vector at the third point, with no error. For the same reason, `add_force()` takes a vector by name, `force=`, and components by position only as numbers: `*aero["F_w"]` would pass the points, not the components, and raises an error. Give arrays of components by name, as in `add_force(Fx=-drag, Fz=-lift, axes="wind")`. The moments are about `airplane.xyz_ref`, so set this to the center of gravity, or pass `xyz_ref=` to `AeroBuildup`. See the [engine-out glide](../examples/engine-out-glide.qmd) for a complete example.
 
 ## What an object can do
 
@@ -244,7 +244,7 @@ The moments are about `airplane.xyz_ref`, so set this to the center of gravity, 
 |:--|:--|
 | `dyn.altitude`, `dyn.speed` | Altitude [m] and speed [m/s] of every class |
 | `dyn.op_point` | An `asb.OperatingPoint` with the [atmosphere](atmosphere-and-flight-conditions.qmd) at this altitude. For a point mass, its rotation rates are zero |
-| `dyn.convert_axes(x, y, z, from_axes="body", to_axes="earth")` | A vector in other axes |
+| `dyn.convert_axes(x, y, z, from_axes="body", to_axes="earth")` | A vector in other axes, as its components. For a vector `v` of shape `(N, 3)`, write `*np.unstack(v, axis=-1)`: `*v` would pass its points |
 | `dyn.kinetic_energy`, `dyn.potential_energy` | Energies [J] |
 | `dyn.state`, `dyn.state_derivatives()` | The states and their rates of change, by name |
 | `dyn.simulate(time, add_forces, controls)` | Applies the controls to the exact equations, to [check an optimized trajectory](optimal-control.qmd#sec-optimal-control-simulate) |

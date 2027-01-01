@@ -24,7 +24,7 @@ If you're developing, install AeroSandbox in editable mode. In other words:
 3. From here, you can make your changes. After you are finished:
 	1. Make sure that your branch passes tests by running [pytest](https://docs.pytest.org/) from terminal (`pytest`).
 	2. Verify that your code (at least loosely) follows the coding standards in this document.
-	3. Check the types with [ty](https://docs.astral.sh/ty/), in the environment of the job "Types (ty)" in `.github/workflows/run-pytest.yml`: `uv sync --frozen --python 3.14 --extra test --extra full`, then `UV_TORCH_BACKEND=cpu uv pip install torch==2.16.0 jax==0.12.2 jaxlib==0.12.2 ml-dtypes==0.7.0`, then `uvx ty@1.5.0 check --python .venv/bin/python`. It fails only on diagnostics that are not in `ty-baseline.json`, the ones left from before; some depend on the installed packages, hence this environment. When you have fixed some of those, run it with `--update-baseline` and commit the file. After changing the imports of `aerosandbox/numpy/__init__.py`, run `python -m aerosandbox.numpy._make_stub` there, too.
+	3. Check the types with [ty](https://docs.astral.sh/ty/), in the environment of the job "Types (ty)" in `.github/workflows/run-pytest.yml`: `uv sync --frozen --python 3.14 --extra test --extra full`, then `UV_TORCH_BACKEND=cpu uv pip install torch==2.16.0 jax==0.12.2 jaxlib==0.12.2 ml-dtypes==0.7.0`, then `uvx ty@1.5.0 check --python .venv/bin/python`. It must find no diagnostic. Some depend on the installed packages, hence this environment. The job then checks the examples of the skill (`aerosandbox/.agents/skills/aerosandbox/examples/`) and `aerosandbox/numpy/test_numpy/user_code_with_types.py` with ty and with pyright, as a user who installed the built package sees them: neither may find anything. An ignore (`# ty: ignore[rule]`) is only for a stub of another package that is wrong, or a test that passes a wrong value on purpose, with the reason beside it. After changing the imports of `aerosandbox/numpy/__init__.py`, run `python -m aerosandbox.numpy._make_stub` there, too.
 	4. Make sure your work is committed and pushed.
 	5. Create a pull request on GitHub. All tests run there, and a core developer reviews it.
 
@@ -71,6 +71,26 @@ The code on the pages runs with the latest AeroSandbox from PyPI, since that is 
 * All new classes should extend one of the classes in the top-level file `common.py`. In particular, all explicit analyses (e.g. workbook-style aero buildups) should extend `ExplicitAnalysis` and all implicit analyses (i.e. analyses that involve iteratively solving nonlinear systems of equations) should extend `ImplicitAnalysis`. All other classes should extend `AeroSandboxObject`. Also, all user-facing classes should contain a `__repr__` method.
 
 * Write unit tests for all new functionality using `pytest`. Make sure the tests pass before submitting a pull request.
+
+## On the Public Interface
+
+Within version 5, users rely on [these rules](https://peterdsharpe.github.io/AeroSandbox/guides/faq.html#sec-api-reference-versioning). For the code, they mean:
+
+* **Public is what `docs/great-docs.yml` shows.** Give everything else a leading underscore. `docs/test_reference.py` fails if a public name is missing from the reference, or if the reference shows a name that does not exist.
+
+* **Keep what is stable until version 6:** each public name, argument, position, default, shape of a result, and type of a result. Add instead: a function, a class, a method, a key of results, or an argument with a default.
+
+* **What defines the problem may be given by position, and options only by name.** Put a bare `*` before the options of a new function or class, and add new options after it. An argument that 4.6 took by position keeps its position until version 6. Angles in degrees are given by name, such as `alpha_deg=`; the exceptions are functions of an angle, such as `np.sind()`, and those that 4.6 took by position (`XFoil.alpha()`, `field_length_analysis(approach_angle_deg=...)`). The functions of `aerosandbox.numpy` use the names of NumPy's arguments, and their docstrings say where they take others; 5.x need not follow later changes of NumPy. Some experimental parts of `aerosandbox.manufacturing` take angles in degrees by position, too.
+
+* **A default that only sets how accurately a number is computed belongs to the model,** such as `model_size`, `n_crit`, a resolution or a core radius: it may change in a 5.x release, with a line in `CHANGELOG.md` that says by how much results move. Keep every other default.
+
+* **A renamed argument or function** keeps its old name until version 6, with a `DeprecationWarning` that names the new one. Where the old name would now mean something else, it raises an error that names the new one instead, as `aerosandbox/_renamed.py` does for angles in degrees.
+
+* **A model may get more accurate in any 5.x release.** Say in `CHANGELOG.md` which results move, and by how much.
+
+* **A part whose design may still change is experimental.** The last line of the summary of its docstring is `Experimental: its names, arguments and results may change in any 5.x release.`, and the text of its section in `docs/great-docs.yml` marks it (`docs/test_reference.py` says how, and checks both). An experimental argument of a stable function says `Experimental: may change in any 5.x release.` in its entry. A stable part can't become experimental before version 6.
+
+* **What belongs to the solver is outside these rules:** `options=` of `Opti.solve()`, the keys of `stats()`, `Opti.casadi()`, and `opti.x`, `opti.g`, and the like. Their docstrings say so. What users need for their work gets an argument or a result of its own.
 
 ## On Code Style for Scientific Computing
 

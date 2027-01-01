@@ -1,16 +1,19 @@
 import itertools
+from aerosandbox._callers import _user_stacklevel
 import re
 import subprocess
 import tempfile
 import warnings
 from pathlib import Path
+from typing import Any, Literal, overload
 
 import aerosandbox.numpy as np
+from aerosandbox._renamed import OldMember, with_guide
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
 )
-from aerosandbox.common import ExplicitAnalysis, _Default, _Results, refuse_derivatives
+from aerosandbox.common import ExplicitAnalysis, _Default, _Results, _refuse_derivatives
 from aerosandbox.geometry import Airplane, ControlSurface, Fuselage, Wing, WingXSec
 from aerosandbox.performance import OperatingPoint
 
@@ -90,7 +93,12 @@ class AVL(ExplicitAnalysis):
         Fuselage: dict(panel_resolution=24, panel_spacing="cosine"),
     }
 
-    AVL_spacing_parameters = {
+    # Members of version 4 that are private since 5.0: the old names work until version 6, with a `DeprecationWarning`
+    AVL_spacing_parameters = OldMember("_AVL_spacing_parameters")
+    parse_unformatted_data_output = OldMember("_parse_unformatted_data_output")
+    write_avl_bfile = OldMember("_write_avl_bfile")
+
+    _AVL_spacing_parameters = {
         "uniform": 0,
         "cosine": 1,
         "sine": 2,
@@ -104,14 +112,15 @@ class AVL(ExplicitAnalysis):
     def __init__(
         self,
         airplane: Airplane,
-        op_point: OperatingPoint,
+        op_point: OperatingPoint | None,
         xyz_ref: list[float] | None = None,
+        *,
         avl_command: str = "avl",
         verbose: bool = False,
         timeout: float | int | None = 5,
         working_directory: Path | str | None = None,
         ground_effect: bool = False,
-        ground_effect_height: float = 0,
+        ground_effect_height: float | None = None,
     ):
         """
         Initialize an interface to AVL.
@@ -120,8 +129,8 @@ class AVL(ExplicitAnalysis):
         ----------
         airplane : Airplane
             The airplane object you wish to analyze.
-        op_point : OperatingPoint
-            The operating point you wish to analyze at.
+        op_point : OperatingPoint | None
+            The operating point you wish to analyze at. None: no flight condition, for `write_avl()` only.
         xyz_ref : list[float] | None
             The moment reference point, given as a [x, y, z] location in geometry axes. If left
             as None (default), this is the `xyz_ref` of the airplane object, which is the origin
@@ -157,10 +166,12 @@ class AVL(ExplicitAnalysis):
             you can set it to somewhere local for debugging purposes.
         ground_effect : bool
             If True, models ground effect by mirroring the airplane about a ground plane (using
-            AVL's Z-symmetry), located at a z-location given by `ground_effect_height`.
-        ground_effect_height : float
-            The z-location of the ground plane, in geometry axes. Only used if `ground_effect`
-            is True.
+            AVL's Z-symmetry), located at a z-location given by `ground_effect_height`, as in
+            `VortexLatticeMethod`.
+        ground_effect_height : float | None
+            The z-location of the ground plane, in geometry axes [m]. For example, use -3 if the origin of
+            the airplane's geometry is 3 meters above the ground. Needed if `ground_effect` is True, and
+            only then.
         """
         super().__init__()
 
@@ -174,6 +185,15 @@ class AVL(ExplicitAnalysis):
         self.working_directory = working_directory
         self.ground_effect = ground_effect
         self.ground_effect_height = ground_effect_height
+
+        if ground_effect_height is not None and not ground_effect:
+            raise with_guide(ValueError("`ground_effect_height` needs `ground_effect=True`."))
+        if ground_effect and ground_effect_height is None:  # Version 4 put the ground at z = 0
+            error = ValueError(
+                "With `ground_effect=True`, give the z-location of the ground, in geometry axes, as "
+                "`ground_effect_height`."
+            )
+            raise with_guide(error)
 
     def __repr__(self):
         return (
@@ -237,7 +257,7 @@ class AVL(ExplicitAnalysis):
     def run(
         self,
         run_command: str | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """
         Run AVL on the airplane and operating point that this analysis was constructed with.
 
@@ -273,7 +293,7 @@ class AVL(ExplicitAnalysis):
             AVL's own results in other axes are "CX", "CY_b" and "CZ" (forces in body axes), and
             "Cl'" and "Cn'" (moments in stability axes).
         """
-        refuse_derivatives("AVL", self)
+        _refuse_derivatives("AVL", self)
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
 
@@ -338,7 +358,7 @@ class AVL(ExplicitAnalysis):
                     "AVL run timed out!\n"
                     "If this was not expected, try increasing the `timeout` parameter\n"
                     "when you create this AeroSandbox AVL instance.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
             if self.verbose:
@@ -374,7 +394,7 @@ class AVL(ExplicitAnalysis):
                     "\t - On Windows, use `avl.open_interactive()` to run AVL interactively in a new window.\n"
                 )
 
-            res = self.parse_unformatted_data_output(
+            res: dict[str, Any] = self._parse_unformatted_data_output(
                 output_data, data_identifier=" =", overwrite=False
             )
 
@@ -401,7 +421,7 @@ class AVL(ExplicitAnalysis):
             res["CY_b"] = res["CY"]
             res.update(
                 self._convert_axes_of_results(
-                    self.parse_unformatted_data_output(
+                    self._parse_unformatted_data_output(
                         body_axis_derivatives_data,
                         data_identifier=" =",
                         overwrite=False,
@@ -410,14 +430,14 @@ class AVL(ExplicitAnalysis):
             )
 
             ##### Add in missing useful results
-            q = self.op_point.dynamic_pressure()
+            q = self._known_op_point().dynamic_pressure()
             S = self.airplane.s_ref
             b = self.airplane.b_ref
             c = self.airplane.c_ref
 
-            res["p"] = res["pb/2V"] * (2 * self.op_point.velocity / b)
-            res["q"] = res["qc/2V"] * (2 * self.op_point.velocity / c)
-            res["r"] = res["rb/2V"] * (2 * self.op_point.velocity / b)
+            res["p"] = res["pb/2V"] * (2 * self._known_op_point().velocity / b)
+            res["q"] = res["qc/2V"] * (2 * self._known_op_point().velocity / c)
+            res["r"] = res["rb/2V"] * (2 * self._known_op_point().velocity / b)
             res["L"] = q * S * res["CL"]
             res["Y"] = q * S * res["CY"]
             res["D"] = q * S * res["CD"]
@@ -426,14 +446,14 @@ class AVL(ExplicitAnalysis):
             res["n_b"] = q * S * b * res["Cn"]
 
             res["F_w"] = [-res["D"], res["Y"], -res["L"]]
-            res["F_b"] = self.op_point.convert_axes(
+            res["F_b"] = self._known_op_point().convert_axes(
                 res["F_w"][0],
                 res["F_w"][1],
                 res["F_w"][2],
                 from_axes="wind",
                 to_axes="body",
             )
-            res["F_g"] = self.op_point.convert_axes(
+            res["F_g"] = self._known_op_point().convert_axes(
                 res["F_b"][0],
                 res["F_b"][1],
                 res["F_b"][2],
@@ -441,14 +461,14 @@ class AVL(ExplicitAnalysis):
                 to_axes="geometry",
             )
             res["M_b"] = [res["l_b"], res["m_b"], res["n_b"]]
-            res["M_g"] = self.op_point.convert_axes(
+            res["M_g"] = self._known_op_point().convert_axes(
                 res["M_b"][0],
                 res["M_b"][1],
                 res["M_b"][2],
                 from_axes="body",
                 to_axes="geometry",
             )
-            res["M_w"] = self.op_point.convert_axes(
+            res["M_w"] = self._known_op_point().convert_axes(
                 res["M_b"][0],
                 res["M_b"][1],
                 res["M_b"][2],
@@ -479,11 +499,11 @@ class AVL(ExplicitAnalysis):
             "CL", "CD" and "CY" in wind axes, and the derivatives of these and of "Cl", "Cm" and
             "Cn" (body axes) with respect to alpha, beta, the rates and the control variables.
         """
-        sa, ca = np.sind(self.op_point.alpha_deg), np.cosd(self.op_point.alpha_deg)
-        sb, cb = np.sind(self.op_point.beta_deg), np.cosd(self.op_point.beta_deg)
+        sa, ca = np.sind(self._known_op_point().alpha_deg), np.cosd(self._known_op_point().alpha_deg)
+        sb, cb = np.sind(self._known_op_point().beta_deg), np.cosd(self._known_op_point().beta_deg)
 
         def to_wind_axes(CX, CY, CZ):
-            x, y, z = self.op_point.convert_axes(
+            x, y, z = self._known_op_point().convert_axes(
                 CX, CY, CZ, from_axes="body", to_axes="wind"
             )
             return {"CL": -z, "CD": -x, "CY": y}
@@ -523,6 +543,12 @@ class AVL(ExplicitAnalysis):
 
         return res
 
+    def _known_op_point(self) -> OperatingPoint:
+        """The operating point; a `ValueError` if there is none, as for an AVL made to write the geometry only."""
+        if self.op_point is None:
+            raise ValueError("This AVL has no operating point (`op_point=None`): it can only write files.")
+        return self.op_point
+
     def _default_keystroke_file_contents(self) -> list[str]:
         run_file_contents = []
 
@@ -548,21 +574,21 @@ class AVL(ExplicitAnalysis):
         # Set parameters
         run_file_contents += [
             "m",
-            f"mn {float(self.op_point.mach())}",
-            f"v {float(self.op_point.velocity)}",
-            f"d {float(self.op_point.atmosphere.density())}",
+            f"mn {float(self._known_op_point().mach())}",
+            f"v {float(self._known_op_point().velocity)}",
+            f"d {float(self._known_op_point().atmosphere.density())}",
             "g 9.81",
             "",
         ]
 
         # Set analysis state
-        p_bar = self.op_point.p * self.airplane.b_ref / (2 * self.op_point.velocity)
-        q_bar = self.op_point.q * self.airplane.c_ref / (2 * self.op_point.velocity)
-        r_bar = self.op_point.r * self.airplane.b_ref / (2 * self.op_point.velocity)
+        p_bar = self._known_op_point().p * self.airplane.b_ref / (2 * self._known_op_point().velocity)
+        q_bar = self._known_op_point().q * self.airplane.c_ref / (2 * self._known_op_point().velocity)
+        r_bar = self._known_op_point().r * self.airplane.b_ref / (2 * self._known_op_point().velocity)
 
         run_file_contents += [
-            f"a a {float(self.op_point.alpha_deg)}",
-            f"b b {float(self.op_point.beta_deg)}",
+            f"a a {float(self._known_op_point().alpha_deg)}",
+            f"b b {float(self._known_op_point().beta_deg)}",
             f"r r {float(p_bar)}",
             f"p p {float(q_bar)}",
             f"y y {float(r_bar)}",
@@ -703,10 +729,23 @@ class AVL(ExplicitAnalysis):
             Return AVL's number for a spacing. (Files from AVL may have numbers without a name.)
             """
             return (
-                name if isinstance(name, float) else self.AVL_spacing_parameters[name]
+                self._AVL_spacing_parameters[name] if isinstance(name, str) else name
             )
 
         airplane = self.airplane
+        if self.ground_effect:  # As in `VortexLatticeMethod`: all of each wing is above the ground
+            z = [
+                point[2]
+                for wing in airplane.wings
+                if any(wing._section_has_span(i) for i in range(len(wing.xsecs) - 1))  # Else, no panels
+                for x_nondim in (0, 1)
+                for point in wing.mesh_line(x_nondim=x_nondim, add_camber=False)
+            ]
+            if np.any(np.array(z) <= self.ground_effect_height):
+                raise ValueError(
+                    f"Part of a wing is on or below the ground, which is at z = {self.ground_effect_height}. Set "
+                    "`ground_effect_height` to the z-location of the ground, in geometry axes."
+                )
 
         avl_file = ""
 
@@ -718,7 +757,7 @@ class AVL(ExplicitAnalysis):
         #Mach
         0        ! AeroSandbox note: This is overwritten later to match the current OperatingPoint Mach during the AVL run.
         #IYsym   IZsym   Zsym
-         0       {1 if self.ground_effect else 0}   {self.ground_effect_height}
+         0       {1 if self.ground_effect else 0}   {self.ground_effect_height if self.ground_effect else 0}
         #Sref    Cref    Bref
         {airplane.s_ref} {airplane.c_ref} {airplane.b_ref}
         #Xref    Yref    Zref
@@ -865,7 +904,7 @@ class AVL(ExplicitAnalysis):
                 airfoil_counter += 1
                 if filepath is not None:
                     airfoil = xsec.airfoil
-                    if len(airfoil.coordinates) > 300:  # AVL has no room for more
+                    if len(airfoil._known_coordinates()) > 300:  # AVL has no room for more
                         airfoil = airfoil.repanel(100)
                     airfoil.write_dat(filepath=af_filepath, include_name=True)
 
@@ -901,7 +940,7 @@ class AVL(ExplicitAnalysis):
         for i, fuse in enumerate(airplane.fuselages):
             fuse_filepath = Path(str(filepath) + f".fuse{i}")
             if filepath is not None:
-                self.write_avl_bfile(fuselage=fuse, filepath=fuse_filepath)
+                self._write_avl_bfile(fuselage=fuse, filepath=fuse_filepath)
             fuse_options = self.get_options(fuse)
 
             avl_file += clean(
@@ -927,7 +966,7 @@ class AVL(ExplicitAnalysis):
         return avl_file
 
     @staticmethod
-    def write_avl_bfile(
+    def _write_avl_bfile(
         fuselage,
         filepath: Path | str | None = None,
         include_name: bool = True,
@@ -989,13 +1028,41 @@ class AVL(ExplicitAnalysis):
 
         return string
 
+    @overload
     @staticmethod
-    def parse_unformatted_data_output(
+    def _parse_unformatted_data_output(
+        s: str,
+        data_identifier: str = ...,
+        cast_outputs_to_float: Literal[True] = ...,
+        overwrite: bool | None = ...,
+    ) -> dict[str, float]: ...
+
+    @overload
+    @staticmethod
+    def _parse_unformatted_data_output(
+        s: str,
+        data_identifier: str,
+        cast_outputs_to_float: Literal[False],
+        overwrite: bool | None = ...,
+    ) -> dict[str, str]: ...
+
+    @overload
+    @staticmethod
+    def _parse_unformatted_data_output(
+        s: str,
+        data_identifier: str = ...,
+        *,
+        cast_outputs_to_float: Literal[False],
+        overwrite: bool | None = ...,
+    ) -> dict[str, str]: ...
+
+    @staticmethod
+    def _parse_unformatted_data_output(
         s: str,
         data_identifier: str = " = ",
         cast_outputs_to_float: bool = True,
         overwrite: bool | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, float] | dict[str, str]:
         """
         Parse a (multiline) string of unformatted data into a nice and tidy dictionary.
 
@@ -1073,7 +1140,7 @@ class AVL(ExplicitAnalysis):
             also strings.
         """
 
-        items = {}
+        items: dict[str, Any] = {}  # Of floats or of strings, as `cast_outputs_to_float` says
 
         index = s.find(data_identifier)
 
@@ -1145,7 +1212,7 @@ if __name__ == "__main__":
     )
 
     vanilla.analysis_specific_options[AVL] = dict(profile_drag_coefficient=0.1)
-    vanilla.wings[0].xsecs[0].control_surfaces.append(
+    vanilla.parts[0].xsecs[0].control_surfaces.append(
         ControlSurface(
             name="Flap",
             trailing_edge=True,

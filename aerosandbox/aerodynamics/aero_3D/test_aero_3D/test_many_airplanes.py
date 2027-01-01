@@ -401,9 +401,10 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
     """
     The inputs of an operating point broadcast as in NumPy, to the shape of the batch, which each result has, too, also
     those of each wing and fuselage, whose vectors have the shape (..., 3). Their reference values stay numbers. A batch
-    of one keeps its axis, and runs on the analysis itself, so that its spanwise loads have that axis last.
+    of one keeps its axis, and runs on the analysis itself. Spanwise loads have the batch's axes first, too, for batches of
+    any shape.
 
-    Spanwise loads of larger batches, and analyses that can't take arrays in the airplane, say so.
+    Analyses that can't take arrays in the airplane say so.
     """
     airplane = make_airplane(P[0])
     alpha, velocity = onp.array([[1.0], [4.0]]), onp.array([10.0, 20, 30])
@@ -444,13 +445,20 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
             for a in (alpha[0, 0], alpha[:1, 0], alpha)  # The last: of shape (2, 1)
         ]
         loads[1].run()
-        expected, of_one = (analysis.get_spanwise_loads() for analysis in loads[:2])
-        assert of_one["y"] == pytest.approx(expected["y"])
-        for key in ("CL", "shear", "root_bending_moment"):
-            assert np.shape(of_one[key]) == np.shape(expected[key]) + (1,)
-            assert of_one[key][..., 0] == pytest.approx(expected[key]), key
-        with pytest.raises(ValueError, match="one point at a time"):
-            loads[2].get_spanwise_loads()
+        expected, of_one, of_two = (analysis.get_spanwise_loads() for analysis in loads)
+        assert of_one["y"] == pytest.approx(expected["y"]) == of_two["y"]
+        for key in ("CL", "shear", "internal_F_g", "root_bending_moment", "root_M_g"):
+            assert np.shape(of_one[key]) == (1,) + np.shape(expected[key])
+            assert np.shape(of_two[key]) == (2, 1) + np.shape(expected[key])
+            assert of_one[key][0] == pytest.approx(expected[key]), key
+            assert of_two[key][0, 0] == pytest.approx(expected[key], rel=1e-10), key
+        second = Analysis(
+            airplane,
+            asb.OperatingPoint(beta_deg=1.0, alpha_deg=alpha[1, 0], velocity=velocity[0]),
+        )
+        assert of_two["root_M_g"][1, 0] == pytest.approx(
+            second.get_spanwise_loads()["root_M_g"], rel=1e-10
+        )
 
     batch = run(alpha_deg=alpha, velocity=velocity)
     assert np.shape(batch["CL"]) == (2, 3)

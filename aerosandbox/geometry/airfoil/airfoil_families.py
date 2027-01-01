@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox._callers import _user_stacklevel
 import re
 import os
 from typing import TYPE_CHECKING, Literal
@@ -151,6 +152,7 @@ def get_kulfan_coordinates(
     n_points_per_side: int = _default_n_points_per_side,
     N1: float = 0.5,
     N2: float = 1.0,
+    *,
     enforce_continuous_LE_radius: bool = False,
 ) -> np.ndarray:
     """
@@ -252,9 +254,10 @@ def get_kulfan_coordinates(
         import warnings
 
         warnings.warn(
-            "`enforce_continuous_LE_radius` is deprecated and will be removed in a future version.",
+            "`enforce_continuous_LE_radius` is deprecated, and goes in AeroSandbox 6. Leave it out, or set the first "
+            "lower weight to minus the first upper one yourself.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         # Copy, so we don't mutate the caller's array or the shared default array.
         lower_weights = np.array(lower_weights)

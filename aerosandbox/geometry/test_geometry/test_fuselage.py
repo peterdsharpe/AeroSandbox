@@ -29,7 +29,7 @@ def test_elliptic_fuselage():
     )
     for method in (fuselage.area_projected, xsecs[0].equivalent_radius):
         with pytest.raises(ValueError, match="Bad value"):
-            method("other")
+            method("other")  # ty: ignore[invalid-argument-type]  # Not an option, on purpose
     assert "Pod" in repr(fuselage)
 
 
@@ -111,9 +111,13 @@ def test_points_on_the_surface():
 
 
 def test_size_of_a_cross_section_is_given_once():
-    for kwargs in [dict(), dict(width=1), dict(radius=1, height=2)]:
+    for make in [
+        lambda: asb.FuselageXSec(),
+        lambda: asb.FuselageXSec(width=1),
+        lambda: asb.FuselageXSec(radius=1, height=2),
+    ]:
         with pytest.raises(ValueError, match="radius"):
-            asb.FuselageXSec(**kwargs)
+            make()
 
 
 def test_propulsor():
@@ -156,7 +160,7 @@ def test_pending_deprecation_xyz_le_kwarg():
     The pending-deprecation `xyz_le` argument (captured via **kwargs) should
     warn and translate the cross-sections, not be silently ignored.
     """
-    with pytest.warns(match="xyz_le"):
+    with pytest.warns(DeprecationWarning, match="xyz_le.*AeroSandbox 6"):
         fuselage = asb.Fuselage(
             xsecs=[asb.FuselageXSec(xyz_c=[0, 0, 0], radius=1)],
             xyz_le=[1, 2, 3],
@@ -205,7 +209,7 @@ def test_fineness_ratio():
     )
 
     with pytest.raises(ValueError):
-        fuselage.fineness_ratio(assumed_shape="not-a-shape")
+        fuselage.fineness_ratio(assumed_shape="not-a-shape")  # ty: ignore[invalid-argument-type]  # Not a shape, on purpose
 
 
 def test_frames_are_orthonormal_in_every_direction():
@@ -320,7 +324,7 @@ def test_volume_with_changing_aspect_ratio():
     volume = np.pi / 4 * 4 / 6 * (1.2 * 1.2 + 4 * 0.61 * 1.1 + 0.02 * 1.0)
     assert fuselage.volume() == pytest.approx(volume)
     assert fuselage.subdivide_sections(10).volume() == pytest.approx(volume)
-    assert sum(fuselage.volume(_sectional=True)) == pytest.approx(volume)
+    assert sum(fuselage.volume(per_section=True)) == pytest.approx(volume)
 
     ### The order of the cross-sections and the sign of their normal vectors do not matter
     backward = asb.Fuselage(xsecs=fuselage.xsecs[::-1])

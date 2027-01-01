@@ -2,7 +2,7 @@ import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.optimization.opti import Opti
-from typing import Callable, Literal, Sequence
+from typing import Callable, Literal, Mapping, Sequence
 from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
 from aerosandbox.modeling.validity import _called_by_user, declare_domain
 import copy
@@ -58,12 +58,12 @@ class FittedModel(SurrogateModel):
     def __init__(
         self,
         model: Callable[
-            [np.ndarray | dict[str, np.ndarray], dict[str, float]], np.ndarray
+            [np.ndarray | dict[str, np.ndarray], Mapping[str, Vectorizable]], np.ndarray
         ],
         x_data: np.ndarray | dict[str, np.ndarray],
         y_data: np.ndarray,
         parameter_guesses: dict[str, float],
-        parameter_bounds: dict[str, Sequence[float]] | None = None,
+        parameter_bounds: dict[str, Sequence[float | None]] | None = None,
         residual_norm_type: Literal["L1", "L2", "Linf"] = "L2",
         fit_type: Literal["best", "upper bound", "lower bound"] = "best",
         weights: np.ndarray | None = None,
@@ -76,7 +76,7 @@ class FittedModel(SurrogateModel):
 
         Parameters
         ----------
-        model : Callable[[np.ndarray | dict[str, np.ndarray], dict[str, float]], np.ndarray]
+        model : Callable[[np.ndarray | dict[str, np.ndarray], Mapping[str, Vectorizable]], np.ndarray]
             The model that you want to fit your dataset to. This is a callable with syntax
             f(x, p) where:
 
@@ -122,7 +122,7 @@ class FittedModel(SurrogateModel):
               initial guess.
 
             * param_initial_guess is a float; note that only scalar parameters are allowed.
-        parameter_bounds : dict[str, Sequence[float]] | None, optional
+        parameter_bounds : dict[str, Sequence[float | None]] | None, optional
             A dict of bounds on fit parameters. Syntax is {"param_name":(min, max)}.
 
             * May contain only a subset of param_guesses if desired.
@@ -231,10 +231,10 @@ class FittedModel(SurrogateModel):
             "y_data": y_data,
             "weights": weights,
         }
-        try:
+        if isinstance(x_data, dict):
             relevant_inputs.update(x_data)
-        except TypeError:
-            relevant_inputs.update({"x_data": x_data})
+        else:
+            relevant_inputs["x_data"] = x_data
 
         for key, value in relevant_inputs.items():
             # Check that the length of the inputs are consistent

@@ -43,7 +43,7 @@ def test_at_cross_sections_are_the_points_of_mesh_body(monkeypatch):
     for (polygon, frame), j in zip(polygons, (0, 2)):
         assert in_space(polygon, frame) == pytest.approx(mesh_points[:, j], abs=1e-12)
         assert polygon.coordinates[onp.argmin(wing._outline_coordinates()[j][:, 0])] == pytest.approx([0, 0], abs=1e-15)
-    spans = onp.asarray(wing.span(_sectional=True))
+    spans = onp.asarray(wing.span(per_section=True))
     polygon, frame = wing.section_at(spans[0] / onp.sum(spans))
     assert in_space(polygon, frame) == pytest.approx(mesh_points[:, 1], abs=1e-12)
 
@@ -129,9 +129,9 @@ def test_numbers_only():
     with pytest.raises(TypeError, match="index one airplane of the batch"):
         wing.section_at(0.5)
     wing = make_wing()
-    airfoil = asb.KulfanAirfoil("naca2412")
-    wing.xsecs[1].airfoil = asb.KulfanAirfoil(
-        upper_weights=np.stack([airfoil.upper_weights] * 2), lower_weights=np.stack([airfoil.lower_weights] * 2)
-    )
+    airfoil = asb.KulfanAirfoil("naca2412")  # A batch of weights, set after the constructor (which refuses them)
+    airfoil.upper_weights = np.stack([airfoil.upper_weights] * 2)
+    airfoil.lower_weights = np.stack([airfoil.lower_weights] * 2)
+    wing.xsecs[1].airfoil = airfoil
     with pytest.raises(TypeError, match="index one airplane of the batch"):
         wing.section_at(0.5)

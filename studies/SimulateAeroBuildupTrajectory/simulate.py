@@ -6,7 +6,7 @@ from lh2_airplane import airplane, mass_props_TOGW
 from scipy import integrate
 
 airplane = airplane.with_control_deflections(
-    control_surface_deflection_mappings={
+    deflections_deg={
         "Elevator": -10,
     }
 )
@@ -48,8 +48,8 @@ if integrator == "scipy":
             return np.nan * np.array(dyn.unpack_state(dyn.state))
 
         dyn.add_gravity_force()
-        dyn.add_force(*np.unstack(aero["F_b"], axis=-1), axes="body")
-        dyn.add_moment(*np.unstack(aero["M_b"], axis=-1), axes="body")
+        dyn.add_force(force=aero["F_b"], axes="body")
+        dyn.add_moment(moment=aero["M_b"], axes="body")
 
         derivatives = dyn.unpack_state(dyn.state_derivatives())
 
@@ -121,8 +121,8 @@ elif integrator == "aerosandbox":
     ).run_with_stability_derivatives()
 
     dyn.add_gravity_force()
-    dyn.add_force(*np.unstack(aero["F_b"], axis=-1), axes="body")
-    dyn.add_moment(*np.unstack(aero["M_b"], axis=-1), axes="body")
+    dyn.add_force(force=aero["F_b"], axes="body")
+    dyn.add_moment(moment=aero["M_b"], axes="body")
 
     dyn.constrain_derivatives(
         opti=opti,
@@ -152,8 +152,8 @@ import aerosandbox.tools.pretty_plots as p
 
 vars_to_plot = {
     **dyn.state,
-    "alpha": dyn.alpha,
-    "beta": dyn.beta,
+    "alpha_deg": dyn.alpha_deg,
+    "beta_deg": dyn.beta_deg,
     "speed": dyn.speed,
     "altitude": dyn.altitude,
     "CL": aero["CL"],

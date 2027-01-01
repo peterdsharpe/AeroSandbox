@@ -19,14 +19,15 @@ from aerosandbox.common import (
     _is_captured,
     _solve_at_reference,
     _solve_later,
-    find_in,
-    get_numbers,
-    map_tensors,
+    _find_in,
+    _get_numbers,
+    _map_tensors,
     _Results,
 )
 from aerosandbox.geometry import Airplane, Wing
-from aerosandbox.geometry.common import stack_attribute
+from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.optimization.opti import Opti
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
 
@@ -200,12 +201,15 @@ class AeroelasticAnalysis(ImplicitAnalysis):
 
     # Counts and indices, which fix the layout of the model
     _decides_the_model = (
-        "spanwise_resolution",
+        "min_strips_per_wing",
         "chordwise_resolution",
         "wing",
     )
 
     _derived_in_old_versions = ("_beam", "_undeformed_vlm", "_rotations")
+    # The name of 4.6, which works until version 6 (see `aerosandbox._renamed`); in the other analyses,
+    # `spanwise_resolution` is that of each section
+    _old_names = {"spanwise_resolution": "min_strips_per_wing"}
 
     # For analyses that were saved before AeroSandbox 5.0, which do not have these
     n_crit = 9.0
@@ -223,6 +227,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         EI: ArrayLike,
         GJ: ArrayLike,
         axis_x_over_c: Scalar,
+        *,
         EI_chordwise: ArrayLike | None = None,
         mass_per_length: ArrayLike = 0.0,
         mass_x_over_c: Scalar | None = None,
@@ -231,13 +236,14 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         load_factor: Scalar = 1.0,
         wing: int = 0,
         xyz_ref: list[float] | None = None,
-        spanwise_resolution: int = 16,
+        min_strips_per_wing: int = 16,
         chordwise_resolution: int = 8,
         include_profile_drag: bool = False,
         g: float = 9.81,
         n_crit: Scalar = 9.0,
         xtr_upper: Scalar = 1.0,
         xtr_lower: Scalar = 1.0,
+        opti: Opti | None = None,
     ):
         """
         Initialize an AeroelasticAnalysis.
@@ -288,7 +294,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             Which of `airplane.wings` is flexible: its index. The other wings are rigid.
         xyz_ref : list[float] | None
             The moment reference point, in geometry axes [m]. Defaults to `airplane.xyz_ref`.
-        spanwise_resolution : int
+        min_strips_per_wing : int
             The least number of strips along each wing (or half of it, if it is symmetric). Each
             section is divided evenly to reach it.
         chordwise_resolution : int
@@ -333,7 +339,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.load_factor = load_factor
         self.wing = range(len(airplane.wings))[wing]  # Checks the range
         self.xyz_ref = xyz_ref
-        self.spanwise_resolution = spanwise_resolution
+        self.min_strips_per_wing = min_strips_per_wing
         self.chordwise_resolution = chordwise_resolution
         self.include_profile_drag = include_profile_drag
         self.g = g
@@ -356,7 +362,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 wing, is_reversed = wing._reversed(), True
             # A smooth wing (as placed, its straight pieces) is divided along its curve, by its own cross-sections
             n_sections = len((wing if wing._curve is None else wing._curve).xsecs) - 1
-            ratio = -(-self.spanwise_resolution // n_sections)  # Rounded up
+            ratio = -(-self.min_strips_per_wing // n_sections)  # Rounded up
             if ratio > 1:
                 wing = wing.subdivide_sections(ratio)
             wings.append(wing)
@@ -529,7 +535,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         if shape is not None:
             displacements = [b - a for a, b in zip(beam.points, shape.points)]
             wings[self.wing] = wings[self.wing].deform(
-                [np.array([d[i] for d in displacements]) for i in range(3)],
+                xyz_displacements=np.stack([np.array([d[i] for d in displacements]) for i in range(3)], axis=-1),
                 twist_deg=shape.twist_deg,
                 axis_x_over_c=self.axis_x_over_c,
             )
@@ -638,7 +644,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             )
         )
         n = beam.n
-        normal_velocities = np.zeros((len(AIC), n))
+        normal_velocities = np.zeros((len(vlm.collocation_points), n))  # A row for each panel, as in AIC
         for (wing, _), (start, stop) in vlm._strips.items():
             if wing == self.wing:
                 normal_velocities[
@@ -809,7 +815,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             self.opti.subject_to(
                 (self._compute_rotations(beam, shape, moments) - rotations) * beam.n == 0
             )
-        elif (library := find_in(self, np.library_of)) in ("torch", "jax", "dual"):
+        elif (library := _find_in(self, np.library_of)) in ("torch", "jax", "dual"):
             # Solve with numbers, and then differentiate the equations, with their exact Jacobian
             def solve(numbers):
                 numbers_beam = numbers._make_beam()
@@ -819,12 +825,12 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 )
                 return root, jacobian
 
-            if library == "jax" and find_in(self, lambda x: np.is_symbolic(x) or None):
+            if library == "jax" and _find_in(self, lambda x: np.is_symbolic(x) or None):
                 # In `jax.jit()`: NaN without a solution
                 n = beam.n * len(beam.flexibilities)
                 root, jacobian = _solve_later(self, solve, ((n,), (n, n)))
             elif _is_captured(self):  # In a CUDA graph
-                held = map_tensors(np.stop_derivatives, self)  # The derivatives follow from the equations, below
+                held = _map_tensors(np.stop_derivatives, self)  # The derivatives follow from the equations, below
                 held_beam = held._make_beam()
 
                 def get_residuals(rotations):
@@ -834,9 +840,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 root = _find_root_near(get_residuals, start, np.linalg.inv(jacobian), scale=1)  # [rad]
                 jacobian = jacobian_of(get_residuals, root)
             else:
-                root, jacobian = solve(get_numbers(self))
+                root, jacobian = solve(_get_numbers(self))
             rotations = np.differentiate_root(
-                lambda r: self._compute_residuals(beam, r), root, jacobian
+                lambda r: self._compute_residuals(beam, r), root, jacobian=jacobian
             )
             shape, vlm, aero, forces, moments = self._compute(beam, rotations)
         else:
@@ -968,7 +974,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             raise RuntimeError(
                 f"The wing seems to flutter even at {start:.3g} m/s, the lowest airspeed tried. This is "
                 "probably an error of the model. Check the masses and stiffnesses, and try another "
-                "`spanwise_resolution`."
+                "`min_strips_per_wing`."
             )
         speeds = np.geomspace(start, limit, 2 + int(np.log(limit / start) / 0.04))
         upper = next((speed for speed in speeds if flutters(speed)), np.inf)

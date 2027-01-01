@@ -21,7 +21,7 @@ ms = asb.MSES(
     verbosity=1,
 )
 mses = ms.run(
-    alpha=alpha,
+    alpha_deg=alpha,
     Re=Re,
     mach=machs,
 )

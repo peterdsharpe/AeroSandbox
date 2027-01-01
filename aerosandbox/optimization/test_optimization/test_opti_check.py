@@ -55,7 +55,9 @@ def make_brachistochrone(cartesian: bool) -> asb.Opti:
     return opti
 
 
-def test_check_zero_speed():
+def test_check_zero_speed(monkeypatch):
+    solve = asb.Opti.solve  # Someone may wrap it, as `compare.py` of the guide to version 5 does
+    monkeypatch.setattr(asb.Opti, "solve", lambda opti, *args, **kwargs: solve(opti, *args, **kwargs))
     ((kind, message),) = get_problems(make_brachistochrone(cartesian=False))
     assert kind == "not finite"
     assert "`dyn.constrain_derivatives(opti, time)` (element 0 of 99, " in message
@@ -308,7 +310,7 @@ def test_check_builds_nothing_again(monkeypatch, make, settings):
     if own is not None:
         for a, b in zip(kept[:2], own[:2]):
             onp.testing.assert_array_equal(a, b)
-        for a, b in zip(kept[2](opti.initial().values), own[2](opti.initial().values)):
+        for a, b in zip(kept[2](opti.initial()._values), own[2](opti.initial()._values)):
             onp.testing.assert_array_equal(a, b)
     assert opti.check() == first and str(opti.check()) == str(first) and len(built) == 1
 
@@ -378,7 +380,7 @@ def test_check_passes_a_smooth_where():
 
 
 def test_check_lists_known_kinks_of_the_library_apart():
-    from aerosandbox.geometry.common import fraction_between
+    from aerosandbox.geometry._common import fraction_between
 
     opti = asb.Opti()
     x = opti.variable(init_guess=0.3)

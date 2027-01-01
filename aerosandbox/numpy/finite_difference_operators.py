@@ -8,6 +8,8 @@ from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.array import length
 from aerosandbox.numpy.typing import ArrayLike, Array
 
+__all__ = ["finite_difference_coefficients"]  # What `aerosandbox.numpy` takes from here
+
 array, asarray = _onp.array, _onp.asarray
 
 

@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from aerosandbox.common import are_known_to_be_equal
+from aerosandbox.common import _are_known_to_be_equal
 
 
 def softmax_scalefree(x: np.ndarray, counts: list | None = None) -> float:
@@ -34,7 +34,7 @@ def softmax_scalefree(x: np.ndarray, counts: list | None = None) -> float:
     """
     if len(x) == 1:
         return x[0]
-    weighted = counts is not None and not all(are_known_to_be_equal(c, 1.0) for c in counts)
+    weighted = counts is not None and not all(_are_known_to_be_equal(c, 1.0) for c in counts)
     x = np.concatenate([np.ones_like(x[:1]) * 1e-6, x])
     # The largest element cancels out, also in the derivatives. It only keeps the powers in the range of floats.
     largest = np.max(x)

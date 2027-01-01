@@ -39,12 +39,22 @@ def test_report_finds_a_model_pushed_outside():
     assert worst["distance"] == pytest.approx((150 - 120) / (120 - 3), rel=1e-6)
     assert worst["location"].startswith("test_validity.py:")
     assert "MultiBoomSparMass_v2" in worst["source"]
-    assert inside["input"] == "mass_supported"
-    assert inside["distance"] == pytest.approx(-(100 - 5) / (3000 - 5))
+    assert inside["input"] == "mass_supported * ultimate_load_factor"
+    assert inside["distance"] == pytest.approx(-(175 - 5) / (3000 - 5))
     text = str(report)
     assert "Models used outside of their ranges" in text
     assert "25.6% above" in text
-    assert text.index("span = 150") < text.index("mass_supported = 100")
+    assert text.index("span = 150") < text.index("mass_supported * ultimate_load_factor = 175")
+
+
+def test_a_heavy_airplane_is_outside_of_the_spar_fit():
+    """Its data are of solar and human-powered airplanes, with 5 to 3000 kg of mass supported times load factor."""
+    opti = asb.Opti()
+    span = opti.variable(init_guess=11.66)  # A twin of 2600 kg, at the default load factor of 1.75
+    opti.minimize(mass_wing_spar(span=span, mass_supported=2600))
+    [outside] = [row for row in opti.initial().validity_report()["domains"] if row["distance"] > 0]
+    assert outside["input"] == "mass_supported * ultimate_load_factor"
+    assert outside["value"] == pytest.approx(4550)
 
 
 def test_ranking_and_merging():
@@ -62,7 +72,7 @@ def test_ranking_and_merging():
 
     rows = [(r["model"], r["input"]) for r in report["domains"]]
     assert rows == [
-        ("mass_wing_spar", "mass_supported"),  # NaN is the worst
+        ("mass_wing_spar", "mass_supported * ultimate_load_factor"),  # NaN is the worst
         ("power_human", "duration"),
         ("mass_wing_spar", "span"),
         ("Atmosphere", "altitude"),

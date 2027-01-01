@@ -270,6 +270,25 @@ class LiftingLineWithoutWakeCore(asb.LiftingLine):
         return dict(vortex_core_radius=self.vortex_core_radius)
 
 
+def test_old_names_of_private_methods():
+    """
+    The methods of version 4 that are private since 5.0 work by their old names, from the class too, with a warning. A
+    subclass that defines one raises an error, since `run()` calls the new name.
+    """
+    with pytest.warns(DeprecationWarning, match="`LiftingLine.wing_aerodynamics` is now `LiftingLine._wing_aerodynamics`"):
+        assert asb.LiftingLine.wing_aerodynamics is asb.LiftingLine._wing_aerodynamics
+    # Tools that look at all attributes of an object, such as completions, don't meet them (they warned, or raised)
+    analysis = asb.LiftingLine(make_rectangular_wing_airplane(), make_op_point())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert "_wing_aerodynamics" in dir(analysis) and "wing_aerodynamics" not in dir(analysis)
+    with pytest.raises(TypeError, match="Define `_wing_aerodynamics` instead"):
+
+        class MyLiftingLine(asb.LiftingLine):
+            def wing_aerodynamics(self):
+                pass
+
+
 def test_forces_of_wings_and_fuselage_add_up():
     """
     The wings do not feel the fuselage, which has about the loads that it has alone in `AeroBuildup`. The results of the
@@ -685,7 +704,7 @@ def test_sweep_that_the_strips_feel():
     analysis = asb.LiftingLine(
         airplane=airplane, op_point=make_op_point(), spanwise_resolution=20
     )
-    analysis.wing_aerodynamics()
+    analysis._wing_aerodynamics()
 
     x, y, _ = analysis.local_forward_direction.T
     tan_sweeps = y / -x
@@ -777,7 +796,7 @@ def test_lifting_line_without_airspeed():
     wing_aero = asb.LiftingLine(
         airplane=make_wing_and_tail_airplane(),
         op_point=asb.OperatingPoint(velocity=0, alpha_deg=3),
-    ).wing_aerodynamics()
+    )._wing_aerodynamics()
     assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
 
 
@@ -1364,7 +1383,7 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     for _ in range(2):  # The analysis keeps its batch
         assert np.shape(analysis.run()["CL"]) == (1,)
     loads_of_one = analysis.get_spanwise_loads()
-    assert loads_of_one["CL"][:, 0] == pytest.approx(loads["CL"])
+    assert loads_of_one["CL"][0] == pytest.approx(loads["CL"])
     assert np.shape(loads_of_one["root_shear"]) == (1,)
     one = analysis.run_with_stability_derivatives(p=False)
     assert np.shape(one["Cma"]) == (1,) and one["Cma"][0] == pytest.approx(aero["Cma"])
@@ -1655,24 +1674,12 @@ def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():
 
 
 @pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine])
-@pytest.mark.parametrize(
-    "trailing_edge",
-    [
-        True,
-        pytest.param(
-            False,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="LiftingLine's CL is 0.550, AeroBuildup's 0.496, 10.7% apart, and as far apart without the "
-                "surface (0.549 against 0.491): not the surface's. AeroBuildup's lift slope of the loads equal on both "
-                "sides comes from the wake's lifting line now, which moved this CL from 0.533 to 0.491, within 0.5% of "
-                "VortexLatticeMethod's 0.494. The pin compares two methods and is no qualified reference",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("trailing_edge", [True, False])
 def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
-    """A surface at the leading edge lowers the lift. AeroBuildup finds the lift in another way."""
+    """
+    AeroBuildup finds the lift in another way: 5% below the converged lifting lines with a surface at the leading edge,
+    and 3% to 4% below with one at the trailing edge. With 2 panels per section, the lifting lines were 4% higher.
+    """
     surface = asb.ControlSurface(
         deflection_deg=10, hinge_point=0.15, trailing_edge=trailing_edge
     )
@@ -1690,7 +1697,7 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
     )
     airplane = asb.Airplane(wings=[wing])
     op_point = asb.OperatingPoint(velocity=20, alpha_deg=4)
-    CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
+    CL = analysis(airplane, op_point, spanwise_resolution=8).run()["CL"]
     expected = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
     assert CL == pytest.approx(expected, rel=0.1)
 
@@ -1825,8 +1832,8 @@ def test_batch_of_operating_points(monkeypatch):
     assert np.shape(aero["wing_aero_components"][1].F_g) == (4, 3)
     loads = batch.get_spanwise_loads(0)
     for key in ("CL", "bending_moment"):
-        assert np.shape(loads[key]) == (len(loads["y"]), 4)
-        expected = onp.stack([l[key] for _, l in singles], axis=1)
+        assert np.shape(loads[key]) == (4, len(loads["y"]))
+        expected = onp.stack([l[key] for _, l in singles])
         assert loads[key] == pytest.approx(expected, rel=1e-10, abs=1e-12)
 
     # A grid of angles of attack and of sideslip

@@ -1,3 +1,6 @@
+import itertools
+from typing import Literal, TypedDict
+
 import pytest
 
 import aerosandbox as asb
@@ -12,6 +15,16 @@ from aerosandbox.structures import (
     laminate,
 )
 from aerosandbox.structures.buckling import plate_buckling_critical_load
+
+
+class CapsAndWebs(TypedDict):
+    """The dimensions and the material of a box or an I-beam."""
+
+    width: float
+    height: float
+    cap_thickness: float
+    web_thickness: float
+    cap_material: Material
 
 
 def get_worst_cases(section, **loads):
@@ -56,7 +69,7 @@ def test_box_and_I_beam():
     I-beam is V Q / (I t) (Hibbeler, "Mechanics of Materials", Section 7.2).
     """
     b, h, t = 0.1, 0.05, 1e-3
-    dimensions = dict(
+    dimensions = CapsAndWebs(
         width=b, height=h, cap_thickness=t, web_thickness=t, cap_material=aluminum
     )
     box = BoxSection(**dimensions)
@@ -88,7 +101,8 @@ def test_box_and_I_beam():
     assert beam.GJ < box.GJ / 100
 
     # In torsion, the thickest wall of an open section has the largest shear stress, T t / J (Section 5.6)
-    beam = IBeamSection(**dimensions | dict(web_thickness=3 * t))
+    thick_web: CapsAndWebs = {**dimensions, "web_thickness": 3 * t}
+    beam = IBeamSection(**thick_web)
     J = (2 * b * t**3 + (h - 2 * t) * (3 * t) ** 3) / 3
     assert beam.GJ == pytest.approx(27e9 * J)
     stresses = beam.get_stresses(torque=1)
@@ -221,10 +235,11 @@ def test_plate_buckling(fractions):
         assert stresses[load] == pytest.approx(ritz, rel=tolerance)
 
     if fractions is None:
-        for key, sides in [
+        cases: list[tuple[str, Literal["pin-pin", "pin-free"]]] = [
             ("compression", "pin-pin"),
             ("compression_with_free_side", "pin-free"),
-        ]:
+        ]
+        for key, sides in cases:
             load = plate_buckling_critical_load(
                 1.0, width, t, 70e9, 0.3, side_boundary_condition_type=sides
             )
@@ -369,6 +384,45 @@ def test_known_loads_give_one_case():
     assert count(torque=variables["torque"], shear=200) == 2 * 1
     torch = pytest.importorskip("torch")
     assert count(torque=torch.tensor(-50.0), shear=torch.tensor(200.0)) == 2 * 2
+
+
+def test_no_case_comes_twice():
+    """
+    No two cases of an index are the same function: a load that is a plain zero leaves out the cases that differ only in
+    what it multiplies, and, in a square of the shear, the second sign of a shear that adds to it. Two equal rows made
+    the spar of the guide "Laminates and load factors" take 84 iterations instead of 31.
+    """
+    sections = [
+        TubeSection(0.1, 2e-3, aluminum),
+        BoxSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+        IBeamSection(0.1, 0.05, 2e-3, 1e-3, aluminum),
+        SkinSection(asb.Airfoil("naca2412"), 0.5, 1e-3, aluminum, 0.1, 0.4, 2e-3),
+    ]
+    points = [300.0, 200, 50, 100], [-170.0, 130, -20, 60]
+    names = ("bending_moment", "shear", "torque", "chordwise_bending_moment")
+    opti = asb.Opti()
+    variables = {k: opti.variable(init_guess=0.0) for k in names}
+
+    def at(point, x):
+        for k, v in zip(names, point):
+            opti.set_initial(variables[k], v)
+        return np.atleast_1d(opti.initial()(x))
+
+    for section in sections:
+        for is_variable in itertools.product([False, True], repeat=4):
+            loads = {k: variables[k] if b else 0.0 for k, b in zip(names, is_variable)}
+            indices = section.get_failure_indices(**loads)
+            for name in indices:
+                values = np.stack([at(point, indices[name]) for point in points])
+                for i, j in itertools.combinations(range(values.shape[1]), 2):
+                    assert not np.allclose(values[:, i], values[:, j], rtol=1e-12, atol=0), (section, name, loads, i, j)
+
+    # The spar of that guide: the bending moment and the shear vary, without torsion
+    box = sections[1]
+    M, V, T = (variables[k] for k in names[:3])
+    assert np.shape(box.get_failure_indices(M, V)["web_buckling"])[-1] == 1
+    assert np.shape(box.get_failure_indices(M, V, T)["web_buckling"])[-1] == 2
+    assert np.shape(box.get_failure_indices(M, V, torque=np.zeros(3))["web_buckling"])[-1] == 1
 
 
 def test_tensor_loads_with_dimensions_of_numpy():

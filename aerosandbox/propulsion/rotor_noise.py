@@ -1,4 +1,8 @@
-"""Noise of propellers and rotors, tonal and broadband, from a blade element momentum analysis."""
+"""
+Noise of propellers and rotors, tonal and broadband, from a blade element momentum analysis.
+
+Experimental: its names, arguments and results may change in any 5.x release.
+"""
 
 import math
 from typing import Any
@@ -6,7 +10,7 @@ from typing import Any
 import numpy as onp
 
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
-from aerosandbox.common import ExplicitAnalysis, are_known_to_be_equal
+from aerosandbox.common import ExplicitAnalysis, _are_known_to_be_equal
 from aerosandbox.library.aeroacoustics import (
     _airfoil_self_noise,
     _blended_sin_phi_squared,
@@ -110,6 +114,8 @@ class RotorNoise(ExplicitAnalysis):
     The noise of a propeller or a rotor at observers in the far field: the tones at the blade passing frequency and its
     harmonics, from the steady loads and the thickness of its blades, and the broadband noise of their boundary layers
     and tips, in 1/3-octave bands, with overall and A-weighted levels.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Tones
     -----
@@ -301,7 +307,7 @@ class RotorNoise(ExplicitAnalysis):
         ----------
         analysis : BladeElementMomentum
             The analysis of the propeller, which gives its geometry, operating point and loads. With arrays of operating
-            points or rpm, each result gets a last axis with one element per point. Its airfoils must give a pitching
+            points or rpm, the axes of that batch come first in each result, as in the results of the analysis. Its airfoils must give a pitching
             moment ("CM"), as NeuralFoil does; otherwise, the results are NaN.
         observer_positions : ArrayLike
             Positions of the observers (microphones), an array of shape (n, 3) [m]. In the same axes as the propeller's
@@ -359,7 +365,8 @@ class RotorNoise(ExplicitAnalysis):
         Returns
         -------
         dict[str, Any]
-            A dictionary. Each result has a last axis with one element per operating point if the analysis has several:
+            A dictionary. Where the analysis has a batch of operating points, the axes of that batch come first in each
+            result but "band_frequency", as in the results of the analysis, such as (n_points, n_observers, n_harmonics):
 
             - "tone_frequency" : frequency of each harmonic, m B rpm / 60 [Hz]. Shape (n_harmonics,).
             - "tone_mean_square" : mean square pressure of each tone, its rms pressure squared [Pa^2]. Shape
@@ -390,7 +397,7 @@ class RotorNoise(ExplicitAnalysis):
         ##### Stations along the blade, with one column per operating point
         interpolate, difference = analysis._station_matrices()
         n_stations = len(interpolate)
-        has_scalar_inputs = np.ndim(results["thrust"]) == 0
+        batch_shape = np.shape(results["thrust"])
 
         def results_at_stations(key):  # One row per station, one column per point
             return np.transpose(np.reshape(results[key], (-1, n_stations)))
@@ -547,8 +554,8 @@ class RotorNoise(ExplicitAnalysis):
             / (2 * np.pi)
         )
 
-        def finalize(x):  # Without the axis of the points, if there is a single one
-            return x[..., 0] if has_scalar_inputs else x
+        def finalize(x):  # The axes of the points first, in the shape of the batch of the analysis (none for one point)
+            return np.reshape(np.moveaxis(x, -1, 0), (*batch_shape, *np.shape(x)[:-1]))
 
         def level(x):
             return finalize(10 * np.log10(x / _REFERENCE_PRESSURE**2))
@@ -721,7 +728,7 @@ class RotorNoise(ExplicitAnalysis):
         airfoils = []  # Pairs of an airfoil and its share at each station
         for i, xsec in enumerate(propeller.xsecs):
             for j, (airfoil, share) in enumerate(airfoils):
-                if are_known_to_be_equal(xsec.airfoil, airfoil):
+                if _are_known_to_be_equal(xsec.airfoil, airfoil):
                     airfoils[j] = (airfoil, share + interpolate[:, i])
                     break
             else:

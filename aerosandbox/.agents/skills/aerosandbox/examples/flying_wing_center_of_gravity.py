@@ -9,7 +9,7 @@ because it includes bodies, the stall, and the friction on the airfoil. A vortex
 lattice includes none of these. The neutral point is an average over the useful range
 of lift. At a single speed it can be 5% of the mean chord or more away from there, so
 look at the static margin at each speed too. The elevon deflection is a rough estimate:
-on the example wing at cruise, `asb.LiftingLine` differs by 1.6 degrees. Below a
+on the example wing at cruise, `asb.LiftingLine` differs by 1.0 degree. Below a
 Reynolds number of about 150,000 (chord times speed below about 2 m^2/s), or near the
 stall, it can be wrong by 10 degrees or more. Winglets and the propeller are left out,
 and so is the effect of a body on the flow over the wing.
@@ -67,7 +67,8 @@ chord = airplane.c_ref  # mean aerodynamic chord
 ### Neutral point: where a change in lift acts, so it does not depend on the center of
 ### gravity. Friction makes it wander by a few percent of the chord from one angle of
 ### attack to the next, so fit one straight line to the whole range of useful lift.
-# Small wings need a larger neural network for the airfoils than AeroBuildup's default.
+# A larger neural network for the airfoils than AeroBuildup's default, "small": its
+# pitching moments are closer to XFoil's, which a flying wing needs.
 analysis = partial(asb.AeroBuildup, model_size="medium")
 op_points = asb.OperatingPoint(velocity=velocity, alpha_deg=np.linspace(-5, 20, 51))
 

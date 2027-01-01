@@ -3,9 +3,9 @@ from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere import Atmosphere
-from aerosandbox.common import AeroSandboxObject, map_tensors
+from aerosandbox.common import AeroSandboxObject, _map_tensors
 from aerosandbox.numpy._dispatch import _precision
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance.operating_point import OperatingPoint
 
 _g = 9.81  # m/s^2
@@ -99,11 +99,11 @@ class Mission(AeroSandboxObject):
 
     def __init__(
         self,
-        drag: Callable[[OperatingPoint, np.ndarray], np.ndarray],
-        fuel_flow: Callable[[OperatingPoint, np.ndarray], np.ndarray] | None = None,
-        electric_power: Callable[[OperatingPoint, np.ndarray], np.ndarray]
+        drag: Callable[[OperatingPoint, Array], Vectorizable],
+        fuel_flow: Callable[[OperatingPoint, Array], Vectorizable] | None = None,
+        electric_power: Callable[[OperatingPoint, Array], Vectorizable]
         | None = None,
-        thrust_available: Callable[[OperatingPoint], np.ndarray] | None = None,
+        thrust_available: Callable[[OperatingPoint], Vectorizable] | None = None,
         altitude: float = 0.0,
     ):
         """
@@ -166,7 +166,7 @@ class Mission(AeroSandboxObject):
             )
 
     def _add_segment(self, segment: dict[str, Any]) -> None:
-        self.segments.append(map_tensors(np.adopt, segment))
+        self.segments.append(_map_tensors(np.adopt, segment))
 
     def climb(
         self,
@@ -240,7 +240,8 @@ class Mission(AeroSandboxObject):
         """
         if descent_rate is not None:
             if isinstance(descent_rate, (tuple, list)):
-                descent_rate = tuple(-rate for rate in descent_rate)
+                start, end = descent_rate
+                descent_rate = (-start, -end)
             else:
                 descent_rate = -descent_rate
 
@@ -779,15 +780,18 @@ class Mission(AeroSandboxObject):
 
         ### Fly it
         if _is_open(segment) and self.fuel_flow is not None:
+            assert mass_start is not None and mass_end is not None  # Given for an open segment
             # Equal steps in the logarithm of the mass
             log_mass_change = np.log(mass_end / mass_start)
             state = fly(mass_start * np.exp(log_mass_change * s))
             duration = -log_mass_change * state["mass"] / state["fuel_flow"]
         elif _is_open(segment):
+            assert mass_start is not None and energy is not None  # Given for an open segment without fuel
             state = fly(mass_start * np.ones(n_points))
             duration = energy / state["electric_power"]
         else:
             mass_known = mass_start if mass_start is not None else mass_end
+            assert mass_known is not None  # One of the two is given
             log_mass = np.zeros(n_points)  # Relative to `mass_known`
             for iteration in range(100):
                 state = fly(mass_known * np.exp(log_mass))

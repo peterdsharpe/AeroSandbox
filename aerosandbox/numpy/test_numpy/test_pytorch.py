@@ -555,7 +555,7 @@ def quaternion_from_and_to_euler_angles(x):
 def simulate(x):
     def add_forces(dyn):
         dyn.add_gravity_force()
-        dyn.add_force(-0.01 * dyn.speed**2, 0, axes="wind")
+        dyn.add_force(Fx=-0.01 * dyn.speed**2, axes="wind")
 
     dyn = asb.DynamicsPointMass2DSpeedGamma(
         asb.MassProperties(1), speed=x[0], gamma=x[1]
@@ -699,7 +699,7 @@ case([0.1, 1e-3, 10], "TubeSparBendingStructure")(
         length=10,
         diameter_function=x[0],
         wall_thickness_function=x[1],
-        bending_distributed_force_function=x[2],
+        force_per_length=x[2],
     ).u[-1]
 )
 add_function(buckling.column_buckling_critical_load, [70e9, 1e-7, 2])
@@ -1219,6 +1219,61 @@ def test_second_derivatives_of_solve_and_products(as_captured):
         assert as_captured(second, x).numpy() == pytest.approx(expected, rel=1e-9, abs=1e-12)
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "blade_element_momentum",
+        "motor_propeller_battery",
+        "Trim",
+        "NonlinearLiftingLine, operating point",
+        "aeroelastic_analysis",
+    ],
+)
+@pytest.mark.filterwarnings("ignore")
+def test_solvers_in_a_graph_away_from_their_reference(name, as_captured):
+    """They start at the solution at the reference. Where their steps are not enough, they give NaN, not a wrong number."""
+    function, x0 = CASES[name]
+
+    def get_results_and_gradient(x):
+        x = x.detach().clone().requires_grad_()
+        results = torch.cat([torch.as_tensor(array).reshape(-1) for array in get_arrays(function(list(x)))])
+        return results.detach(), torch.autograd.grad((results / (results.detach().abs() + 1)).sum(), x)[0]
+
+    in_graph = np.hold_at(get_results_and_gradient, onp.array(x0, dtype=float))
+    signs = onp.array([1, -1] * len(x0))[: len(x0)]
+    for change, may_fail in [(0.1, False), (0.5, True), (0.8, True)]:
+        x = torch.tensor(onp.array(x0) * (1 + change * signs), dtype=torch.float64)
+        results, gradient = as_captured(in_graph, x)
+        if may_fail and torch.isnan(results).any():
+            continue
+        for actual, expected in zip((results, gradient), get_results_and_gradient(x)):
+            scale = expected.abs().max().item()
+            assert actual.numpy() == pytest.approx(expected.numpy(), rel=1e-6, abs=1e-7 * scale)
+
+
+def test_solve_ivp_in_a_graph_raises(as_captured):
+    """Also where only the rates depend on a tensor: with steps of NaN, SciPy never stopped."""
+    k = np.adopt(torch.tensor(2.0, dtype=torch.float64))
+    with pytest.raises(NotImplementedError, match="CUDA graph"):
+        as_captured(lambda: np.solve_ivp(lambda t, y: -k * y, (0.0, 1.0), [1.0]))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")
+def test_constants_on_a_gpu():
+    """Arrays of NumPy in formulas are copied to the card once, so nobody may get these copies to write to, or fake ones."""
+    from torch._subclasses import FakeTensorMode
+
+    c, x = onp.array([1.25, 2.5]), np.adopt(torch.tensor([3.0, 4.0], device="cuda"))
+    for function in (np.atleast_1d, np.atleast_2d, np.broadcast_arrays):
+        function(c, x)[0][...] = 7
+        assert (x * c).tolist() == [3.75, 10]
+    with FakeTensorMode(allow_non_fake_inputs=True):
+        x * c, x * (c + 1)
+    assert (x * c).tolist() == [3.75, 10] and (x * (c + 1)).tolist() == [6.75, 14]
+    with pytest.raises(IndexError):
+        x[onp.array([True, False, True])]
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")
 @pytest.mark.parametrize(
     "name",
@@ -1250,6 +1305,30 @@ def test_cuda_graphs(name):
     for output, expected in zip(outputs, get_results_and_gradient(x)):
         scale = expected.abs().max().item()
         assert output.cpu().numpy() == pytest.approx(expected.cpu().numpy(), rel=1e-3, abs=1e-4 * scale)
+
+
+def test_single_and_double_precision_together():
+    """
+    They give double precision, as in NumPy: a wing of single precision with an airfoil of double precision (the default
+    dtype) gave an error in a product of matrices.
+    """
+    naca2412 = asb.KulfanAirfoil("naca2412")
+    upper, lower = (torch.as_tensor(w, dtype=torch.float64) for w in (naca2412.upper_weights, naca2412.lower_weights))
+
+    def CD(dtype):
+        span = torch.tensor(10.0, dtype=dtype)
+        airfoil = asb.KulfanAirfoil(upper_weights=upper, lower_weights=lower, leading_edge_weight=0, TE_thickness=0)
+        wing = asb.Wing(symmetric=True, xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0.1, span / 2, 0], chord=0.6, airfoil=airfoil),
+        ])  # fmt: skip
+        return asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=30, alpha_deg=4)).run()["CD"]
+
+    mixed = CD(torch.float32)
+    assert mixed.dtype == torch.float64
+    assert mixed.item() == pytest.approx(CD(torch.float64).item(), rel=1e-5)
+    a, b = np.reshape(torch.ones(6, dtype=torch.float32), (2, 3)), np.reshape(torch.ones(3, dtype=torch.float64), (3, 1))
+    assert (a @ b).dtype == (b.T @ a.T).dtype == torch.float64
 
 
 @pytest.mark.parametrize("i", range(4))

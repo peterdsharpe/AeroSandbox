@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn
 
 import numpy as np
 
+from aerosandbox._renamed import with_guide
 from aerosandbox.numpy import _dispatch
 from aerosandbox.numpy._dispatch import _libraries, library_of
 
@@ -108,6 +109,13 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
 
         return aerosandbox.numpy
 
+    def __neuralfoil__(self, inputs: list, model_size: str, include_boundary_layer: bool, **options):
+        """
+        NeuralFoil's outputs as one step, for its public functions with unsolved inputs: see `compute_neuralfoil`. Else
+        NotImplemented, and NeuralFoil computes them in its own steps.
+        """
+        return compute_neuralfoil(inputs, model_size, include_boundary_layer, **options)
+
     def __reduce__(self):
         # By default, `pickle` refuses an object whose `__class__` is not its type
         return Unsolved, (self.node,)
@@ -134,11 +142,12 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         return record(func, *args, **kwargs)
 
     def _no_value(self, *_, hint: str = "", **__) -> NoReturn:
-        raise NoValueYet(
+        error = NoValueYet(
             f"This needs a number, but {self!r} is known only after `opti.solve()`.\n"
             "In formulas, use `np.where()` instead of `if`, `np.maximum()` instead of `max()`, and `np.sin()` instead of "
             "`math.sin()`; join arrays with `np.stack()`. To see a value of the solution, use `sol(x)`." + hint
         )
+        raise with_guide(error)  # As `if np.any(x < 0):`, which version 4 skipped
 
     def __bool__(self) -> NoReturn:
         hint = ""
@@ -151,11 +160,12 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     __hash__ = object.__hash__
 
     def __array__(self, *_, **__):
-        raise NoValueYet(
+        error = NoValueYet(
             f"NumPy cannot put {self!r} into one of its arrays. To join variables, write `np.stack([x, y])`, or use "
             "`import aerosandbox.numpy as np`, where `np.array([x, y])` works, too. To see a value of the solution, use "
             "`sol(x)`."
         )
+        raise with_guide(error)  # As a function of plain NumPy, which took matrices of CasADi in version 4
 
     __float__ = __int__ = __index__ = __complex__ = __dlpack__ = item = tolist = _no_value
     device = "cpu"  # As the array API standard asks, and as array-api-compat says for NumPy's arrays
@@ -186,7 +196,11 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
                     "Which elements this selects is known only after `opti.solve()`. Use `np.where()`."
                 )
             return lookup(self, i)
-        return record(operator.getitem, self, i)
+        try:
+            return record(operator.getitem, self, i)
+        except IndexError as error:  # As `x[:, 0]` of a vector, which version 4 made a column
+            with_guide(error)
+            raise
 
     def __setitem__(self, i, new):
         if is_unsolved(i):
@@ -217,6 +231,13 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
 
     def __iter__(self) -> Iterator["Unsolved"]:
         return (self[i] for i in range(len(self)))
+
+    if not TYPE_CHECKING:  # Type checkers should still find a wrong name
+
+        def __getattr__(self, name: str) -> NoReturn:
+            """Python calls this only for names that it did not find, such as `x.numel()` of CasADi before version 5."""
+            error = AttributeError(f"'Unsolved' object has no attribute {name!r}", name=name, obj=self)
+            raise error if name.startswith("_") else with_guide(error)
 
     def __repr__(self) -> str:
         kind = self.node.name or (self.node.fn.__name__ if self.node.fn else "input")
@@ -426,11 +447,12 @@ def _check_shapes(values):
     for column in shapes:
         if len(column) == 2 and column[1] == 1 < column[0] and column[:1] in shapes:
             n = column[0]
-            raise ValueError(
+            error = ValueError(
                 f"An array of shape ({n}, 1) and one of shape ({n},) give one of shape ({n}, {n}) in NumPy, with all pairs "
                 "of their elements. To go element by element, make the first one a vector, too: `x[:, 0]`. For all "
                 "pairs, say so: `x[:, None] - y[None, :]`."
             )
+            raise with_guide(error)
 
 
 # All steps that something still refers to, by their function and arguments. Physics asks for the same things many times,
@@ -575,10 +597,12 @@ def _record_new(fn, args, kwargs):
     values, args = _values_and_nodes(args, inputs)
     kwvalues, kwargs = _values_and_nodes(kwargs, inputs) if kwargs else ({}, {})
     if fn is np.concatenate and any(np.ndim(x) == 0 for x in values[0]):
-        raise ValueError(
+        error = ValueError(
             "`np.concatenate()` joins arrays, but got a single number. Put it into a list: `np.concatenate([[s], x])`."
         )
-    if fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul):
+        raise with_guide(error)
+    elementwise = fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul)
+    if elementwise:
         _check_shapes(values)
     # (Steps that compute no numbers have no floating-point errors to hide, but a cast's, as in NumPy: most are moves.)
     with _QUIET if fn.__name__ in NO_ARITHMETIC else np.errstate(all="ignore"):
@@ -588,6 +612,10 @@ def _record_new(fn, args, kwargs):
             matrix, *others = values
             regular = np.broadcast_to(np.eye(*np.shape(matrix)[-2:]), np.shape(matrix))
             value = fn(regular, *others) * np.nan
+        except ValueError as error:
+            if elementwise:  # Shapes that don't broadcast, as a matrix and a vector with an element for each row
+                with_guide(error)
+            raise
     if fn in ONLY_SHAPE:
         return value
     return Node(value, fn, args, kwargs, inputs=inputs)
@@ -941,6 +969,8 @@ def _average(a, axis=None, weights=None, *, keepdims=False):
     if weights is None:
         return _mean(a, axis, keepdims=keepdims)
     if np.shape(weights) != np.shape(a):
+        if axis is None:  # As NumPy
+            raise TypeError("Axis must be specified when shapes of a and weights differ.")
         weights = np.reshape(weights, [-1 if i == axis % np.ndim(a) else 1 for i in range(np.ndim(a))])  # fmt: skip
     total = np.sum(weights * np.ones(np.shape(a)), axis=axis, keepdims=keepdims)
     return np.sum(a * weights, axis=axis, keepdims=keepdims) / total
@@ -1266,8 +1296,11 @@ def nodes_of(x) -> list[Node]:
     return [node for i in x for node in nodes_of(i)]
 
 
-def in_order(outputs, is_done=lambda node: False) -> list:
-    """Return all nodes that `outputs` depend on, each one after those that it needs itself."""
+def in_order(outputs, is_done=lambda node: False, origins: bool = False) -> list:
+    """
+    Return all nodes that `outputs` depend on, each one after those that it needs itself. With `origins`, also the steps
+    that derivatives were taken of (`taken_of`), as for what a result was built on.
+    """
     order, seen = [], set()
     stack: list[Any] = nodes_of(outputs)  # Nodes to visit, and below each `_READY` the node whose inputs are above it
     while stack:
@@ -1278,7 +1311,36 @@ def in_order(outputs, is_done=lambda node: False) -> list:
             seen.add(node)
             stack += (node, _READY)
             stack += node.inputs
+            if origins and node in taken_of:
+                stack += taken_of[node]
     return order
+
+
+# What a derivative was taken of, by its node: the engine's derivative has only inputs in its graph, so these are the steps
+# outside of it that the differentiated result was computed from. Walks that look for what a result was built on, such as
+# `Opti`'s for the held choices that a problem uses (`built_on_args` of `hold()`), follow them (`in_order(origins=True)`).
+taken_of: "weakref.WeakKeyDictionary[Node, tuple[Node, ...]]" = weakref.WeakKeyDictionary()
+
+
+def name_origins(derivatives, y, by: list) -> Any:
+    """
+    Return the arrays `derivatives`, of `y` by the inputs `by`, with what they were taken of in `taken_of`: the steps of
+    `y` that don't depend on `by` and that its steps that do depend on.
+    """
+    arrays = [d for d in (derivatives if isinstance(derivatives, list) else [derivatives]) if type(d) is Unsolved]
+    if not arrays:
+        return derivatives
+    inside = set(nodes_of(by))
+    found: dict = {}
+    for node in in_order(y, origins=True):
+        sources = node.inputs + taken_of.get(node, ())
+        if node in inside or any(s in inside for s in sources):
+            inside.add(node)
+            found.update((s, None) for s in sources if s not in inside)  # (Each comes before its users: outside for good)
+    if found:
+        for d in arrays:
+            taken_of[d.node] = tuple(found)
+    return derivatives
 
 
 _READY = object()  # Of `in_order()`
@@ -1330,7 +1392,7 @@ def gradient(f, x):
     )
     numbers = np.full(np.size(x), len(places))  # The others are zero
     numbers[places] = np.arange(len(places))
-    return np.append(entries, 0)[np.reshape(numbers, np.shape(x))]
+    return name_origins(np.append(entries, 0)[np.reshape(numbers, np.shape(x))], y, [symbol])
 
 
 _differentiating = []  # The inputs by which the calls of `gradient()` and `jacobian()` that are running differentiate
@@ -1391,7 +1453,7 @@ def jacobian(f, x, has_aux: bool = False):
     entries = _at_x(entries, x, is_number, symbol)
     numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
-    result = np.append(entries, 0)[np.reshape(numbers, shape)]
+    result = name_origins(np.append(entries, 0)[np.reshape(numbers, shape)], y, [symbol])
     return (result, aux) if has_aux else result
 
 
@@ -1416,6 +1478,7 @@ def jacobian_columns(f, x, has_aux: bool = False) -> list | tuple[list, Any]:
         places = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
         places[rows, numbers] = np.arange(len(rows))
         columns = [np.reshape(np.append(entries, 0)[places[:, i]], np.shape(y)) for i in range(np.size(x))]
+    columns = name_origins(columns, y, [symbol])
     return (columns, aux) if has_aux else columns
 
 
@@ -1430,7 +1493,7 @@ def jacobian_formula(y, x) -> "Unsolved | np.ndarray":
     rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [x])
     numbers = np.full((np.size(y), x.size), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
-    return np.append(entries, 0)[numbers]
+    return name_origins(np.append(entries, 0)[numbers], y, [x])
 
 
 def _get_function(fn):
@@ -1528,7 +1591,7 @@ def known_value(x):
     return load_engine().known_value(as_array(x))
 
 
-def _hold_nowhere(decide, args, decision, message: str, same) -> None:
+def _hold_nowhere(decide, args, decision, message: str, same, built_on_args: bool) -> None:
     """
     Note a choice of `_dispatch.hold()`, to check after each solve of the `Opti` that `args` belong to. The optimization
     layer puts its own function here, as for `load_engine`.
@@ -1536,6 +1599,26 @@ def _hold_nowhere(decide, args, decision, message: str, same) -> None:
 
 
 hold: Callable[..., None] = _hold_nowhere
+
+
+def _no_neuralfoil(inputs: list, model_size: str, include_boundary_layer: bool, **options) -> Any:
+    """
+    Return NeuralFoil's outputs for its inputs, in one step, for `Unsolved.__neuralfoil__()`, or NotImplemented. The geometry
+    layer puts its own function here, as the optimization layer does for `hold`: see
+    `aerosandbox.geometry.airfoil._neuralfoil_block.evaluate_for_neuralfoil()`.
+    """
+    return NotImplemented
+
+
+compute_neuralfoil: Callable[..., Any] = _no_neuralfoil
+
+
+def _check_nowhere(problem, args) -> None:
+    """Note a check of `_dispatch.check_at_solution()`, to make at each solution of the `Opti` that `args` belong to. The
+    optimization layer puts its own function here, as for `hold`."""
+
+
+check: Callable[..., None] = _check_nowhere
 
 
 def _no_start_values(args) -> list | None:

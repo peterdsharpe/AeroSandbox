@@ -142,14 +142,15 @@ def test_ring_of_two_horseshoes():
     Example 5.5, gives that of each side). Far away, it falls with the third power of the distance.
     """
     a, z = 0.5, np.array([0, 0.3, 1, 100])  # Half of a side, and distances
-    velocity = sum(
+    back, front = [
         np.array(
             calculate_induced_velocity_horseshoe(
                 *(0 * z, 0 * z, z), x, -a, 0, x, a, 0, gamma=strength
             )
         )
         for x, strength in ((-a, 1), (a, -1))
-    )
+    ]
+    velocity = back + front
     expected = -2 * a**2 / np.pi / ((a**2 + z**2) * np.sqrt(2 * a**2 + z**2))
     assert velocity[2] == pytest.approx(expected, rel=1e-6)
     assert velocity[2][-1] == pytest.approx(

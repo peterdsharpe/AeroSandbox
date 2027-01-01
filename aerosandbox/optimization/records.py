@@ -22,7 +22,7 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
 
     * "run": "path" (of the file), "time", "aerosandbox", "aerosandbox_commit", "commit", "uncommitted_changes";
     * "inputs": the `inputs` of `sol.save()`, with those of a dictionary in it named as in `"settings.climb_rate"`;
-    * "stats": "status", "success", "iterations", "best_iteration", "wall_time", "cpu_time", "objective",
+    * "stats": "status", "return_status", "success", "iterations", "best_iteration", "wall_time", "cpu_time", "objective",
       "violation", "violated_constraint";
     * "outputs": the `outputs` of `sol.save()`, by their names;
     * "variables": the variables, by their labels, such as `"span (design.py:12)"`, as in checkpoints.
@@ -31,6 +31,8 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     cell is missing (NaN or None, as pandas has it: `isna()` finds it). A row is a start, by its variables:
     `opti.set_initial(table.loc[i])`, or with the duals too, from its file:
     `opti.set_initial(table.loc[i, ("run", "path")], initialize_duals=True)`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------

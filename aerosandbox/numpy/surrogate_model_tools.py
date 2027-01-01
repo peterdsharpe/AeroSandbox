@@ -11,6 +11,9 @@ from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
 from aerosandbox.numpy._unsolved import mark as _mark
 from aerosandbox.numpy.typing import Vectorizable
 
+# What `aerosandbox.numpy` takes from here
+__all__ = ["softmax", "softmin", "softmax_scalefree", "softmin_scalefree", "softplus", "sigmoid", "swish", "blend"]
+
 
 def softmax(
     *args: Vectorizable,
@@ -264,7 +267,7 @@ def softmin_scalefree(
 
 
 def softplus(
-    x: float | _np.ndarray,
+    x: Vectorizable,
     beta=1,
     threshold=40,
 ):
@@ -278,7 +281,7 @@ def softplus(
 
     Parameters
     ----------
-    x : float | ndarray
+    x : Vectorizable
         The input value(s).
     beta : float, optional
         Controls the "softness" of the function. Higher values make the
@@ -398,7 +401,7 @@ def swish(
 
 
 def blend(
-    switch: float,
+    switch: Vectorizable,
     value_switch_high,
     value_switch_low,
 ):
@@ -414,7 +417,7 @@ def blend(
 
     Parameters
     ----------
-    switch : float
+    switch : Vectorizable
         A value that acts as a "switch" between the two values.
 
         - If switch is -Inf, value_switch_low is returned.

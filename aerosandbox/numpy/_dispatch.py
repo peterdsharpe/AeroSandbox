@@ -10,6 +10,7 @@ So AeroSandbox writes each formula once, with the functions from here, and it do
 """
 
 import contextlib
+from aerosandbox._callers import _user_stacklevel
 import contextvars
 import functools
 import importlib
@@ -20,7 +21,8 @@ from typing import Any, Callable, Literal
 
 import numpy as _numpy
 
-# What `library_of()` gives for the arrays of a library
+# What `library_of()` gives for the arrays of a library, inside AeroSandbox. The public promise is narrower and open: see
+# there.
 _Library = Literal["torch", "jax", "unsolved", "dual"]
 
 
@@ -49,14 +51,17 @@ _libraries = _Libraries()
 _plain: set[type] = set()
 
 
-def library_of(x) -> _Library | None:
+def library_of(x) -> str | None:
     """
-    Return "torch" or "jax" if `x` is, or contains, an array of that library, "unsolved" for unknowns of an `Opti`, and "dual"
-    for numbers that carry their derivatives, inside AeroSandbox (see `_dual.py`).
+    Return "torch" or "jax" if `x` is, or contains, an array of that library, and "unsolved" for unknowns of an `Opti`.
 
     If there are both, this is "unsolved": the problem then also records what is done to the other arrays.
 
     For anything else, such as NumPy's arrays and plain numbers, this returns None.
+
+    Other values may appear: today inside AeroSandbox's own derivatives by forward mode, as in
+    `run_with_stability_derivatives()`, and for more libraries in a later 5.x release. Code that branches on this must take
+    an unknown value for an array that the functions of `aerosandbox.numpy` handle, never for a plain number.
     """
     if type(x) in _plain:
         return None
@@ -76,10 +81,10 @@ def library_of(x) -> _Library | None:
     return found
 
 
-_modules: dict[_Library | None, types.ModuleType] = {}
+_modules: dict[str | None, types.ModuleType] = {}
 
 
-def _module(library: _Library | None) -> types.ModuleType:
+def _module(library: str | None) -> types.ModuleType:
     """Return what AeroSandbox knows about a library. The modules have the same functions, but `_unsolved` lacks a few."""
     # A plain dict, not `functools.cache`: `torch.compile` reads a dict, but it cannot trace `import_module()`. (Typed as
     # `library_of()` returns: callers pass what it gives for an array of a library, which is never None.)
@@ -140,8 +145,8 @@ def _dispatch(function, path: str):
     return wrapper
 
 
-# These submodules are slow to load, so NumPy itself loads them only when they are used.
-LAZY_NAMES = {"f2py", "testing"} & set(_numpy.__all__)
+# NumPy loads these submodules only when they are used, as they are slow to load (such as `numpy.ma` and `numpy.random`)
+LAZY_NAMES = {name for name in _numpy.__all__ if name not in vars(_numpy)}
 
 
 def _namespace(module: types.ModuleType, path: str = "") -> Any:
@@ -152,6 +157,13 @@ def _namespace(module: types.ModuleType, path: str = "") -> Any:
         if callable(value) and not isinstance(value, type):
             value = _dispatch(value, path + name)
         setattr(result, name, value)
+
+    def __getattr__(name: str):  # The submodules that NumPy loads when they are used
+        if name in LAZY_NAMES:
+            return getattr(module, name)
+        raise AttributeError(f"module {module.__name__!r} has no attribute {name!r}")
+
+    result.__getattr__ = __getattr__
     return result
 
 
@@ -234,10 +246,12 @@ def is_casadi_type(x, recursive: bool = True) -> bool:
     """Return whether `x` is, or contains, an unknown of an `Opti`. In new code, use `is_symbolic()`."""
     import warnings
 
+    from aerosandbox._renamed import guide_once
+
     warnings.warn(
-        "`np.is_casadi_type()` is now `np.is_symbolic()`, and this name will go.",
+        "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide_once(),
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=_user_stacklevel(),
     )
     return library_of(x) == "unsolved" and (
         recursive or _libraries[type(x)] is not None
@@ -282,7 +296,7 @@ def varies_in_batch(x) -> bool:
     return cases is not None and differ(cases)
 
 
-def hold(decide, *args, message: str, same=None):
+def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     """
     Return `decide(*values)`, with the values of the arrays `args`: a discrete choice that depends on them, such
     as which way a wing runs, made once and held while an optimizer moves them, so that what it chooses has no jump (Peter
@@ -295,6 +309,13 @@ def hold(decide, *args, message: str, same=None):
     unless `hold_at()` gives a reference; within `decides_by_values()`, as in `AeroBuildup`, `hold()` raises a `ValueError`
     instead. In a batch of `vmap()` whose cases differ, `decide()` gets the arrays, too, but nothing raises. Where all cases
     have the same values, it gets those.
+
+    With `built_on_args=True`, all that is built with the choice is computed from `args` too, as the factors of
+    `get_modes()` from the coefficients that decide them. Then the solve warns of the choice only if its objective or a
+    constraint depends on `args`: else the choice changes nothing that it solves. Where such a choice would be made
+    otherwise at a solution, reading from that solution what depends on `args`, as by `sol(x)`, warns instead, once.
+    A derivative, as of `np.gradient_of()`, depends on what it was taken of (`_unsolved.taken_of`); a choice made while one
+    is taken is checked at the solve in any case.
     """
     library = library_of(args)
     is_unsolved = library == "unsolved"
@@ -319,8 +340,33 @@ def hold(decide, *args, message: str, same=None):
         return decide(*args)  # No values, or a bare symbol of CasADi: the formula
     decision = decide(*values)
     if is_unsolved:
-        _module("unsolved").hold(decide, args, decision, message, same)
+        _module("unsolved").hold(decide, args, decision, message, same, built_on_args)
     return decision
+
+
+def check_at_solution(problem: Callable[..., str | None], *args) -> None:
+    """
+    Check a result where it has values: `problem(*values)`, with the values of the arrays `args`, says what is wrong with it
+    (a warning's text), or None. With numbers, tensors and arrays of JAX that have values, it warns at once. For unknowns of
+    an `Opti`, the `Opti` keeps it with its held choices (`hold()`), and checks it at each solution that converged, once
+    for a sweep or multistart, and in `validity_report()`. Where JAX or PyTorch trace the arrays, and for tensors on a GPU,
+    it does nothing. Nothing of it enters what a solver or a trace computes.
+    """
+    library = library_of(args)
+    if library == "unsolved":
+        _module(library).check(problem, args)
+        return
+    if is_symbolic(args) or (library == "torch" and _module(library)._compiling()):
+        return
+    if any(getattr(getattr(x, "device", None), "type", "cpu") != "cpu" for x in args):
+        return  # (Tensors on a GPU: their values would make each run wait for it)
+    message = problem(*[get_value(x) for x in args])
+    if message:
+        import warnings
+
+        from aerosandbox._callers import _user_stacklevel
+
+        warnings.warn(message, stacklevel=_user_stacklevel())
 
 
 _FORMULA = object()  # A choice that `hold()` made without values, as a formula
@@ -382,6 +428,7 @@ def hold_at(f: Callable, *reference: Any) -> Callable:
     does. There, without a reference these choices are formulas, or every case of a structure, as of a wing's
     halves: exact, but slower. `AeroBuildup` raises an error then (`decides_by_values()`). Called with values, `f`
     decides by them, as without `hold_at()`.
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     `reference` are arguments like those of the calls (the same trees of arrays, which take their types). `f` runs once
     at them as JAX traces it, or in the first call with tensors on a GPU, so that the run takes the same path; so `f` must
@@ -497,17 +544,23 @@ def differ(cases) -> bool:
 
 
 def stop_derivatives(x):
-    """Return the same values, but with zero derivatives."""
+    """
+    Return the same values, but with zero derivatives.
+    Experimental: its names, arguments and results may change in any 5.x release.
+    """
     library = library_of(x)
     return x if library is None else _module(library).stop_derivatives(x)
 
 
 def needs_derivatives(x) -> bool:
-    """Return whether somebody can ask for the derivatives of what is computed from this array of PyTorch or JAX."""
+    """
+    Return whether somebody can ask for the derivatives of what is computed from this array of PyTorch or JAX.
+    Experimental: its names, arguments and results may change in any 5.x release.
+    """
     return _module(library_of(x)).needs_derivatives(x)
 
 
-def gradient_of(f, x, like=None):
+def gradient_of(f, x, *, like=None):
     """
     Return the derivatives of the number `f(x)` by `x`, in the shape of `x`. They have derivatives, too.
 
@@ -569,7 +622,10 @@ def vectorize(f, like):
 
 
 def change_precision(x, dtype=None):
-    """Return an array of PyTorch or JAX with floats of this type, by default of double precision, if JAX allows them."""
+    """
+    Return an array of PyTorch or JAX with floats of this type, by default of double precision, if JAX allows them.
+    Experimental: its names, arguments and results may change in any 5.x release.
+    """
     return _module(library_of(x)).change_precision(x, dtype)
 
 
@@ -611,8 +667,10 @@ def factorize(rows, columns, entries):
 def adopt(x):
     """
     Return an array of a library as one that works together with NumPy's arrays in formulas. Anything else stays.
+    Experimental: its names, arguments and results may change in any 5.x release.
 
-    `AeroSandboxObject` does this with its attributes. PyTorch refuses `ndarray * tensor`, and CasADi has its own shapes.
+    A tensor becomes one whose indexing follows NumPy's rules, as the results of `aerosandbox.numpy` are (see the guide
+    "Gradients with PyTorch and JAX"). `AeroSandboxObject` does this with its attributes. PyTorch refuses `ndarray * tensor`, and CasADi has its own shapes.
     """
     library = _libraries[type(x)]
     return x if library is None else _module(library).adopt(x)

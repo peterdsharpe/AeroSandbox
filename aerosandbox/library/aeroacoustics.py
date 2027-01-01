@@ -35,6 +35,7 @@ References
 """
 
 import warnings
+from aerosandbox._callers import _user_stacklevel
 from typing import Any
 
 import numpy as onp
@@ -500,8 +501,8 @@ def airfoil_self_noise(
     velocity: ArrayLike,
     chord: ArrayLike,
     span: ArrayLike,
-    alpha_deg: ArrayLike,
     *,
+    alpha_deg: ArrayLike,
     displacement_thickness_pressure: ArrayLike,
     displacement_thickness_suction: ArrayLike,
     boundary_layer_thickness_pressure: ArrayLike,
@@ -774,7 +775,7 @@ def _airfoil_self_noise(
         warnings.warn(
             "The angle of attack is within 0.5 degree of BPM's stall angle alpha*_0, or past it: the noise is "
             "blended into, or is, that of BPM's model of stalled flow.",
-            stacklevel=3,
+            stacklevel=_user_stacklevel(),
         )
     directivity_high, directivity_low = directivities
     # The dimensionless scaling of eqs. 25 to 30, without the thickness
@@ -960,8 +961,8 @@ def _airfoil_self_noise(
 
 def naca0012_boundary_layer_thicknesses(
     reynolds_number: ArrayLike,
-    alpha_deg: ArrayLike,
     *,
+    alpha_deg: ArrayLike,
     chord: ArrayLike,
     tripped: bool,
 ) -> dict[str, Vectorizable]:

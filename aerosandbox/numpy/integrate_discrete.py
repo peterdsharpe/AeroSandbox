@@ -5,6 +5,7 @@ functions.
 """
 
 import warnings
+from aerosandbox._callers import _user_stacklevel
 from typing import Literal, cast
 from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.array import length
@@ -179,9 +180,10 @@ def integrate_discrete_intervals(
     elif method in ["trapezoidal", "trapezoid", "trapz", "midpoint"]:
         if method == "midpoint":
             warnings.warn(
-                "The 'midpoint' method will be deprecated at a future point, since 'trapezoidal' is the more accurate term here.",
-                PendingDeprecationWarning,
-                stacklevel=2,
+                'The method "midpoint" is the trapezoidal rule: write `method="trapezoidal"`. The old name works until '
+                "version 6.",
+                DeprecationWarning,
+                stacklevel=_user_stacklevel(),
             )
 
         avg_f = (f[1:] + f[:-1]) / 2

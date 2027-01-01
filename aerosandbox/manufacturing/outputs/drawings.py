@@ -12,6 +12,8 @@ choices: units, colors, patterns and line widths.
 The three-view follows third-angle projection (ASME Y14.3): the front view (the airplane seen from ahead, its right
 wing on the sheet's left) is the principal view; the top view (seen from above) is above it, nose down; the right-side
 view (seen from the right of the front view, which is the airplane's left side) is to its right, nose left.
+
+Experimental: its names, arguments and results may change in any 5.x release.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Mapping, Protocol, Seq
 
 import numpy as onp
 
-from aerosandbox.geometry.common import numbers_only
+from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -135,6 +137,8 @@ class DrawingStyle:
     dashed lines (ASME Y14.2), such as a wing's carry-through inside a fuselage; `hidden_lines=False` draws only what is
     seen. A `fill_opacity` below 1 draws the parts as translucent solids, each area in the one color of the parts there
     composited in depth order, so that what lies inside or behind shows through.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------
@@ -358,6 +362,8 @@ class Dimension:
 
     `value` is in `unit` ("mm", "deg" or "% MAC"), as written on the sheet (to its rounding); `measures` names the
     geometry it measures; `view` is where it is drawn ("top", "front", "side", or "table" for the data table).
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     name: str
@@ -372,6 +378,8 @@ class TitleBlock:
     """
     The fields of a sheet's title block. `design_id` is by default the git hash of the folder the script runs in (see
     `_git_hash()`), shown only when that folder is in a git repository.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     name: str = "Airplane"
@@ -408,6 +416,8 @@ class View:
     A projection of airplane axes [m] onto a sheet [mm] at the drafting scale 1:`scale`: a point p goes to
     `origin + 1000 / scale * (right @ p, up @ p)`. `toward` points from the airplane to the viewer, so that larger
     `toward @ p` is nearer.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(
@@ -445,6 +455,8 @@ class Sheet:
     `design_id` is the title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
     only when that folder is in a git repository. `style` (a `DrawingStyle`) gives its units, line widths, colors and
     patterns: a package's sheets take the package's.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(
@@ -771,6 +783,8 @@ class DrawingPackage:
     >>> pkg = mfg.DrawingPackage(airplane, name="Feather", paper="tabloid")
     >>> pkg.add(mfg.ThreeView())
     >>> pkg.save("drawings/feather.pdf")
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(
@@ -1072,8 +1086,8 @@ def _drawn(dihedral_deg: float) -> bool:
 
 def _mac(wing: "Wing") -> tuple[float, onp.ndarray]:
     """The mean aerodynamic chord of a wing [m] and the point of its leading edge on the right half [m]."""
-    areas = onp.asarray(wing.area(_sectional=True), dtype=float)
-    leading_edges = onp.asarray(wing.aerodynamic_center(chord_fraction=0, _sectional=True), dtype=float)
+    areas = onp.asarray(wing.area(per_section=True), dtype=float)
+    leading_edges = onp.asarray(wing.aerodynamic_center(chord_fraction=0, per_section=True), dtype=float)
     return float(wing.mean_aerodynamic_chord()), areas @ leading_edges / onp.sum(areas)
 
 
@@ -1098,6 +1112,8 @@ class ThreeView:
     `design_id` is the title block's DESIGN field; by default, the git hash of the folder the script runs in, shown
     only when that folder is in a git repository (a `DrawingPackage` sets its own). `style` (a `DrawingStyle`) is for
     a three-view drawn alone (`draw()`); in a package, the package's style.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(
@@ -1550,7 +1566,7 @@ def _airfoil_at(wing: "Wing", fractions: onp.ndarray, span_fraction: float) -> s
 
 def _xsec_fractions(wing: "Wing") -> onp.ndarray:
     """The span fractions of the wing's cross-sections (see `Wing.section_at()`)."""
-    spans = onp.asarray(wing.span(_sectional=True), dtype=float).ravel()
+    spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
     return onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])
 
 
@@ -1823,6 +1839,8 @@ class WingPlan:
     and each rib's station (its leading edge's y from the root, from `Wing.section_at()`), also in a table with each
     station's span fraction and chord. Dimensions are kept as data in `dimensions`.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     wing : str | Wing
@@ -2001,6 +2019,8 @@ class PartsAtScale:
     the paper is tiled, with registration marks. Each part as drawn is kept in `drawn`: (the index of its sheet in this
     source's sheets, its name, its outline on that sheet [mm], and the window (x0, x1, y0, y1) [mm] that shows it, in
     part); its size in `dimensions`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------
@@ -2227,6 +2247,8 @@ class SectionView:
     thickness of the section, and in a table each layer's stock and thickness (a spar cap's stack from
     `SparCap.thickness_at()`), from the layout's own numbers.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     wing : str | Wing
@@ -2373,6 +2395,8 @@ class SparSchedule:
     as a table; and as a plan strip, each layer a bar along the span, with the ribs' stations. Dimensions are kept as
     data in `dimensions`.
 
+    Experimental: its names, arguments and results may change in any 5.x release.
+
     Parameters
     ----------
     wing : str | Wing
@@ -2461,6 +2485,8 @@ class BillOfMaterialsSheet:
     """
     The bill of materials of an airplane (`mfg.bill_of_materials()`) as a table on as many sheets as it takes: each part
     with its group, stock, count, size and masses in g, and the total. Its total is kept in `dimensions`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, airplane: "Airplane | None" = None, paper: _Paper | None = None):
@@ -2503,6 +2529,8 @@ class MassTable:
     The masses of an airplane's parts by group and its center of gravity (`airplane.mass_properties()`), and with a
     sizing model's masses by group (`model`), their comparison by `mfg.compare_mass()`, with its notes (such as a double
     count). Its numbers are kept in `dimensions` (masses in g, the center of gravity in the drawing's unit) and `rows`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, model: dict | None = None, tolerance: float = 0.05, airplane: "Airplane | None" = None,
@@ -2575,6 +2603,8 @@ class Notes:
     the kind of part, such as "rib tail" for the parts "rib 1 tail", "rib 2 tail (mirror)", ..., how many, and the worst
     amount and where), then each finding in a table under its group (part, amount, what failed); and the checks that
     did not run, on as many sheets as they take. The groups are kept as data in `groups`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------
@@ -2669,6 +2699,8 @@ class BoardPlan:
     are off, each with its station y; and with `wing`, its outline (gray, dashed) and its ribs' stations, with their
     numbers. Tiled across sheets, with registration marks, where the board is larger than the paper. Each rail's outline
     as drawn is kept in `drawn` (as for `PartsAtScale`), its length in `dimensions`.
+
+    Experimental: its names, arguments and results may change in any 5.x release.
 
     Parameters
     ----------

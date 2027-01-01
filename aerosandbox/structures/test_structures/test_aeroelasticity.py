@@ -4,6 +4,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 import aerosandbox as asb
+from aerosandbox import _data_format
 import aerosandbox.numpy as np
 from aerosandbox.conftest import jax_in_double_precision
 from aerosandbox.structures import CantileverBeam
@@ -62,7 +63,7 @@ def test_large_deflection(load, sideways, shortening, bends_up):
         point_masses=[asb.MassProperties(mass=load, y_cg=1)],
         load_factor=-1 if bends_up else 1,  # So that the first weight pulls up
         g=1,
-        spanwise_resolution=24,
+        min_strips_per_wing=24,
         chordwise_resolution=1,
     ).run()
     tip = aero["deformed_airplane"].wings[0].xsecs[-1].xyz_le
@@ -218,7 +219,7 @@ def test_smooth_wing_gets_the_strips_it_asks_for():
             axis_x_over_c=0.4,
             mass_per_length=8.0,
             pitch_inertia_per_length=0.5,
-            spanwise_resolution=resolution,
+            min_strips_per_wing=resolution,
         )
 
     for resolution, strips in ((16, 16), (2, 8)):
@@ -226,6 +227,25 @@ def test_smooth_wing_gets_the_strips_it_asks_for():
         assert beam.n == strips and beam.xsecs == [0, strips // 2, strips]
     smooth, straight = (analysis(loft, 16)._make_flutter_model()[1] for loft in ("smooth", "straight"))
     assert smooth[:3] == pytest.approx(straight[:3], rel=1e-9)
+
+    # The options after `axis_x_over_c` are given by name only, with an error that names them
+    airplane, op_point = asb.Airplane(wings=[make_wing(5, 1)]), asb.OperatingPoint(velocity=20)
+    with pytest.raises(TypeError, match="give `EI_chordwise`, `mass_per_length`, .* by name"):
+        asb.AeroelasticAnalysis(airplane, op_point, 1e5, 4e4, 0.4, None, 8.0)
+    # The name of `min_strips_per_wing` until version 5, which means another thing in the other analyses
+    kwargs = dict(EI=1e5, GJ=4e4, axis_x_over_c=0.4)
+    with pytest.warns(DeprecationWarning, match="is now `min_strips_per_wing`"):
+        old = asb.AeroelasticAnalysis(airplane, op_point, spanwise_resolution=2, **kwargs)
+    assert old.min_strips_per_wing == 2
+    assert old._make_beam().n == asb.AeroelasticAnalysis(airplane, op_point, min_strips_per_wing=2, **kwargs)._make_beam().n
+    # Files and pickles of 4.6 store it by its old name
+    text = _data_format.dumps(old, {}).replace('"min_strips_per_wing"', '"spanwise_resolution"')
+    assert '"spanwise_resolution"' in text
+    loaded, _ = _data_format.loads(text)
+    assert loaded.min_strips_per_wing == 2 and "spanwise_resolution" not in vars(loaded)
+    copy = type(old).__new__(type(old))
+    copy.__setstate__({"spanwise_resolution" if k == "min_strips_per_wing" else k: v for k, v in vars(old).items()})
+    assert copy.min_strips_per_wing == 2
 
 
 @pytest.mark.parametrize("sweep", [0, 40])
@@ -304,9 +324,9 @@ def test_flutter_of_goland_wing():
     assert diverges(1.01 * V_D)
 
     # In 3D, our result is 7% low, on the safe side. The number of strips hardly matters.
-    speed = analyze(spanwise_resolution=16).get_flutter_speed()
+    speed = analyze(min_strips_per_wing=16).get_flutter_speed()
     assert speed == pytest.approx(0.93 * 164.5, rel=0.01)
-    analyze = functools.partial(analyze, spanwise_resolution=4)
+    analyze = functools.partial(analyze, min_strips_per_wing=4)
     assert analyze().get_flutter_speed() == pytest.approx(speed, rel=0.04)
 
     # A small inertia in pitch raises it, but not without limit
@@ -368,7 +388,7 @@ def test_fast_vibrations_do_not_grow():
         mass_per_length=25.55,
         mass_x_over_c=0.363,
         pitch_inertia_per_length=2.171,
-        spanwise_resolution=8,
+        min_strips_per_wing=8,
         chordwise_resolution=2,
     ).get_flutter_speed()
     assert speed == pytest.approx(41, rel=0.03)
@@ -423,7 +443,7 @@ def test_flutter_with_point_masses():
             mass_x_over_c=0.532,
             pitch_inertia_per_length=2.53e-5,
             point_masses=pods,
-            spanwise_resolution=n,
+            min_strips_per_wing=n,
             chordwise_resolution=1,
         ).get_flutter_speed()
         for n in (8, 9)
@@ -478,7 +498,7 @@ def test_flutter_needs_masses():
         EI=1e5,
         GJ=5e4,
         axis_x_over_c=0.4,
-        spanwise_resolution=4,
+        min_strips_per_wing=4,
         chordwise_resolution=1,
     )
     for kwargs in [
@@ -528,7 +548,7 @@ def test_small_deflections_agree_with_beam():
         y=y,
         EI=EI,
         GJ=GJ,
-        force_per_length=np.interp(y, loads["y"], loads["force_per_span"][2]),
+        force_per_length=np.interp(y, loads["y"], loads["F_g_per_span"][:, 2]),
         torque_per_length=np.interp(y, loads["y"], loads["torque_per_span"])
         + 2 * 9.81 * 3 * 0.1 * 0.5,
         point_torques={2: -2 * 9.81 * 5 * 0.3},
@@ -552,7 +572,7 @@ def test_small_deflections_agree_with_beam():
     assert aero["shear"][-1] == pytest.approx(0, abs=1e-6)
 
     # Fore and aft, there is the drag, and a part of the weight, which is not normal to the chord
-    aft = np.trapezoid(np.interp(y, loads["y"], loads["force_per_span"][0]) * y, y)
+    aft = np.trapezoid(np.interp(y, loads["y"], loads["F_g_per_span"][:, 0]) * y, y)
     aft += weight * np.sind(4) * (3 * 4 * 2 + 5 * 2)
     assert aero["chordwise_bending_moment"][0] == pytest.approx(aft, rel=2e-2)
 
@@ -574,7 +594,7 @@ def test_sweep():
             EI=3e4,
             GJ=3e4,
             axis_x_over_c=0.4,
-            spanwise_resolution=8,
+            min_strips_per_wing=8,
             chordwise_resolution=2,
         )
 
@@ -663,7 +683,7 @@ def test_fin():
                 )
             ],
             g=0,
-            spanwise_resolution=6,
+            min_strips_per_wing=6,
             chordwise_resolution=1,
         )
         aero = analysis.run()
@@ -696,7 +716,7 @@ def test_in_optimization():
             GJ=stiffness * np.array([1.0, 0.5]) * 1e4,
             axis_x_over_c=0.4,
             mass_per_length=stiffness,
-            spanwise_resolution=3,
+            min_strips_per_wing=3,
             chordwise_resolution=2,
         )
 
@@ -783,7 +803,7 @@ def test_with_trim():
             GJ=1e4,
             axis_x_over_c=0.4,
             mass_per_length=2,
-            spanwise_resolution=6,
+            min_strips_per_wing=6,
             chordwise_resolution=2,
         ),
     )
@@ -801,7 +821,7 @@ def test_save(tmp_path):
         airplane=asb.Airplane(wings=[make_wing(5, 1)]),
         op_point=asb.OperatingPoint(velocity=30, alpha_deg=3),
         **dict(EI=3e4, GJ=3e4, axis_x_over_c=0.4),
-        **dict(spanwise_resolution=3, chordwise_resolution=1),
+        **dict(min_strips_per_wing=3, chordwise_resolution=1),
     )
     CL = analysis.run()["CL"]
     analysis.save(tmp_path / "analysis.asb", verbose=False)
@@ -818,7 +838,7 @@ def test_bad_input():
         axis_x_over_c=0.4,
         EI=1e4,
         GJ=1e4,
-        spanwise_resolution=6,
+        min_strips_per_wing=6,
         chordwise_resolution=1,
     )
     with pytest.raises(ValueError, match="`EI` must be"):
@@ -847,7 +867,7 @@ def test_left_wing_is_the_mirror_image_of_the_right_one():
             EI=200.0,
             GJ=50.0,
             axis_x_over_c=0.3,
-            spanwise_resolution=4,
+            min_strips_per_wing=4,
             chordwise_resolution=2,
         ).run()
         assert aero["bending_moment"][0] > 0 and aero["shear"][0] > 0  # Up
@@ -880,7 +900,7 @@ def test_symmetric_wing_given_from_the_tip():
             EI=np.array([300.0, 200.0, 100.0])[::order],  # For each cross-section, as given
             GJ=50.0,
             axis_x_over_c=0.3,
-            spanwise_resolution=4,
+            min_strips_per_wing=4,
             chordwise_resolution=2,
         ).run()
         return np.concatenate(
@@ -904,7 +924,7 @@ def test_a_batch_of_operating_points():
         GJ=1e4,
         axis_x_over_c=0.4,
         mass_per_length=2,
-        spanwise_resolution=3,
+        min_strips_per_wing=3,
         chordwise_resolution=2,
     )
     alpha, velocity = np.array([[2.0], [4.0]]), np.array([20.0, 30.0])
@@ -962,7 +982,7 @@ def test_a_batch_of_one_keeps_its_axis():
         EI=2e4,
         GJ=1e4,
         axis_x_over_c=0.4,
-        spanwise_resolution=3,
+        min_strips_per_wing=3,
         chordwise_resolution=2,
     )
 

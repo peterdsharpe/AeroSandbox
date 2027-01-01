@@ -66,6 +66,12 @@ class OperatingPoint(AeroSandboxObject):
         """
         if atmosphere is None:
             atmosphere = Atmosphere(altitude=0)
+        elif not isinstance(atmosphere, Atmosphere):
+            # Else, `asb.OperatingPoint(30)` would fly at 1 m/s in an atmosphere of 30
+            raise TypeError(
+                f"OperatingPoint(): the first argument is `atmosphere`, an `asb.Atmosphere`, not of type "
+                f"`{type(atmosphere).__name__}`. For an airspeed, write `velocity={atmosphere if isinstance(atmosphere, (int, float)) else '...'}`."
+            )
 
         self.atmosphere = atmosphere
         self.velocity = velocity
@@ -82,6 +88,9 @@ class OperatingPoint(AeroSandboxObject):
 
         Keys are strings that give the name of the variables.
         Values are the variables themselves.
+
+        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
+        give them by name, not by position.
         """
         return _Results(
             {
@@ -97,14 +106,14 @@ class OperatingPoint(AeroSandboxObject):
 
     def get_new_instance_with_state(
         self,
-        new_state: dict[str, float | np.ndarray] | Sequence | np.ndarray | None = None,
+        new_state: dict[str, Vectorizable] | Sequence | np.ndarray | None = None,
     ):
         """
         Create a new instance of the OperatingPoint class from the given state.
 
         Parameters
         ----------
-        new_state : dict[str, float | np.ndarray] | Sequence | np.ndarray | None
+        new_state : dict[str, Vectorizable] | Sequence | np.ndarray | None
             The new state to be used for the new instance. Ideally, this is represented as a
             Dict in identical format to the `state` of a OperatingPoint instance.
 
@@ -131,7 +140,7 @@ class OperatingPoint(AeroSandboxObject):
 
     def _set_state(
         self,
-        new_state: dict[str, float | np.ndarray] | Sequence | np.ndarray | None = None,
+        new_state: dict[str, Vectorizable] | Sequence | np.ndarray | None = None,
     ):
         """
         Force-overwrite all state variables with a new set (partial or complete) of state variables.
@@ -153,11 +162,13 @@ class OperatingPoint(AeroSandboxObject):
         if new_state is None:
             new_state = {}
 
-        if not hasattr(new_state, "keys"):
+        if isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys"):
             # Assume it's an iterable that has been sorted, and pack it into a dict-like.
-            new_state = self.pack_state(new_state)
+            state = self.pack_state(new_state)
+        else:
+            state = new_state
 
-        for key in new_state.keys():  # Overwrite each of the specified state variables
+        for key in state.keys():  # Overwrite each of the specified state variables
             if key not in self.__dict__:
                 if key in _renamed.RENAMED:
                     # An old name raises an error that names the new one
@@ -165,13 +176,16 @@ class OperatingPoint(AeroSandboxObject):
                 raise ValueError(
                     f"`{self.__class__.__name__}` has no state variable '{key}'; it has: {list(self.state)}."
                 )
-            setattr(self, key, new_state[key])
+            setattr(self, key, state[key])
 
     def unpack_state(
         self, dict_like_state: dict[str, Atmosphere | Vectorizable] | None = None
     ) -> tuple[Atmosphere | Vectorizable, ...]:
         """
         'Unpack' a Dict-like state into an array-like that represents the OperatingPoint state.
+
+        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
+        give them by name, not by position.
 
         Parameters
         ----------
@@ -192,6 +206,9 @@ class OperatingPoint(AeroSandboxObject):
     ) -> dict[str, Atmosphere | Vectorizable]:
         """
         'Pack' an array into a Dict that represents the state of the OperatingPoint.
+
+        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
+        give them by name, not by position.
 
         Parameters
         ----------
@@ -453,7 +470,11 @@ class OperatingPoint(AeroSandboxObject):
         * "stability"
 
         This whole function is vectorized, both over the vector and the OperatingPoint (e.g.,
-        a vector of `OperatingPoint.alpha_deg` values).
+        a vector of `OperatingPoint.alpha_deg` values). It takes and returns components. For a
+        vector `v` of shape `(..., 3)`, such as `aero["F_g"]` of a batch, write
+        `convert_axes(*np.unstack(v, axis=-1), ...)`: `*v` passes its points, which for a batch of
+        exactly three looks like a valid call, and gives wrong results without an error. (The
+        analyses give each vector in geometry, body, and wind axes already.)
 
         Wind axes rotations are taken from Eq. 6.7 in Sect. 6.2.2 of Drela's Flight Vehicle
         Aerodynamics textbook, with axes corrections to go from [D, Y, L] to true wind axes

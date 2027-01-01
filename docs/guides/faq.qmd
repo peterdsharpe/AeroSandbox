@@ -38,7 +38,7 @@ On a graphics card (GPU), tensors work, too, but a single analysis is slower the
 
 You can also call a PyTorch or JAX model in an `asb.Opti` problem, through [`asb.black_box`](black-box-functions.qmd). Switch the model to double precision first (`model.double()` in PyTorch, `jax_enable_x64` in JAX), and pass its gradient as `jacobian=`. In single precision, the default of both, a solve can report success at a wrong point.
 
-### Which version do I have, and can an update break my code? {#sec-api-reference-versioning}
+### Which version do I have, and what can an update change? {#sec-api-reference-versioning}
 
 ```{python}
 import aerosandbox as asb
@@ -46,13 +46,29 @@ import aerosandbox as asb
 print(asb.__version__)
 ```
 
-`pip install --upgrade aerosandbox` installs the newest version. AeroSandbox tries to follow [semantic versioning](https://semver.org/), and the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) lists all changes that matter to users.
+`pip install --upgrade aerosandbox` installs the newest version. The [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) lists all changes that matter to users. Within version 5, these rules say what an update can change:
 
-- **Large breaking changes come only with a new major version**, such as 4 to 5. A very small one can come with a minor version, such as 4.3 to 4.4. Patch releases should have none.
-- **From version 4 to 5,** most scripts need no change. [This guide](move-to-version-5.qmd) shows how to check yours.
-- **You get a warning first,** most of the time. For at least one version before a breaking change, the old way still works and tells you what to use instead.
-- **Use keyword arguments**, as in `my_function(a=1, b=2)`. New or reordered keyword arguments do not count as breaking changes, so `my_function(1, 2)` can break.
-- **If your work depends on AeroSandbox**, pin its version, write a few tests of the results that matter to you, and run them after each upgrade. If something breaks without a warning, and the changelog does not say so, that is a bug: please [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues).
+- **Public is what the [API reference](../reference/index.html) shows.** A name that starts with an underscore, or that the reference leaves out, can change or go in any release.
+- **What is public is stable,** unless the reference marks it as experimental. Its names, arguments, defaults, shapes, and types of results stay as they are until version 6. A 5.x release only adds to them: new functions, classes, methods, and arguments with defaults, and new keys in the dictionaries of results.
+- **Arguments by position stay in their positions.** What defines the problem, such as the airplane and the operating point of an analysis, can be given by position. An argument that can be given by position keeps its position until version 6. Options that are new in version 5 or later can only be given by name, so their order never matters. The functions of `aerosandbox.numpy` use the names of NumPy's arguments; their reference says where they take others. Angles in degrees are given by name, such as `alpha_deg=5`, except in functions of an angle in degrees, such as `np.sind()`, and where version 4 took them by position: `XFoil.alpha()`, and `approach_angle_deg` of `library.field_lengths.field_length_analysis()` and `field_length_analysis_torenbeek()`. Experimental parts of `aerosandbox.manufacturing` take some by position, too, such as `ShearWeb(grain_deg)` and `export_stl(angular_tolerance_deg)`.
+- **A default that only sets how accurately a number is computed belongs to the model,** such as `model_size`, `n_crit`, a resolution, or the radius of a vortex core: it can change in a 5.x release, and the changelog then says how much the results move. Every other default stays.
+- **Results can become more accurate.** A model can give other numbers in any 5.x release, when it gets better, and an optimization can end at another point when the solver takes other steps. The changelog says which results move, and by how much. A new release of NeuralFoil can move the numbers of airfoils, too, without a release of AeroSandbox: pin both if you need the same numbers.
+- **The looks of plots and drawings can change** in any 5.x release: their colors, layout, and labels. What they show, and their arguments, stay.
+- **Experimental parts can change in any 5.x release,** also in a way that breaks your code. Each one says so in its docstring, with the line "Experimental: its names, arguments and results may change in any 5.x release.", and the reference marks them in the text of their sections. The support of JAX arrays is experimental, too.
+- **A deprecated name works until version 6,** with a `DeprecationWarning` that names what to use instead. A name that would now mean something else, such as `alpha` for an angle in degrees, raises an error that names the new one instead.
+- **What belongs to the solver can change with it,** with a new version of CasADi or IPOPT, or with another solver: `options=` of `opti.solve()`, which goes to CasADi and IPOPT unchanged, the keys of `sol.stats()`, `opti.casadi()`, and the problem as CasADi sees it, such as `opti.x`, `opti.g`, and `opti.lam_g`. The other arguments of `opti.solve()`, such as `tolerance=` and `max_iter=`, and the attributes of a solution, `sol.success`, `sol.status`, `sol.iterations`, `sol.objective`, and `sol.violation`, are stable. A later release can add a word to `sol.status`, for an outcome that none of its words describes: for a word that your code does not know, use `sol.success`.
+- **Writing your own analysis** by subclassing `asb.ExplicitAnalysis` or `asb.ImplicitAnalysis` is experimental. The analyses built on them, such as `asb.AeroBuildup`, are stable.
+- **A 5.x release can need newer versions** of Python, NumPy, CasADi, and the other libraries that it uses, and it can drop a version of Python whose life has ended. The changelog says so.
+
+What else stays, in short:
+
+- **Errors:** the classes of errors that the reference names, such as `Opti.SolveError` and `Trim.TrimError`, stay. The texts of messages, and the classes of other errors, can change.
+- **Types of results:** for numbers and NumPy arrays, NumPy arrays or numbers; for tensors of PyTorch, tensors (of a subclass of `torch.Tensor` whose indexing follows NumPy). Whether a number is one of NumPy or a Python `float` can change.
+- **Attributes:** what the reference shows stays. So does an attribute that an AeroSandbox object keeps by the name of an argument of its constructor, such as `wing.xsecs` or `analysis.op_point`; not every argument is kept so. Names with an underscore can change.
+- **Subclasses:** you can subclass a class where its page says so. Otherwise, what a subclass can rely on may change.
+- **Files:** an `.asb` file saved by a 5.x release loads in each later 5.x. A pickle, of `pickle` or of `save(allow_pickle=True)`, loads only in the same version.
+
+From version 4 to 5, most scripts need no change: [this guide](move-to-version-5.qmd) shows how to check yours. If your work depends on AeroSandbox, pin its version, write a few tests of the results that matter to you, and run them after each upgrade. If a stable part breaks, or a result changes and the changelog does not say so, that is a bug: please [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues).
 
 ## Optimization
 

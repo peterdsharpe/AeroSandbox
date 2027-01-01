@@ -2,8 +2,8 @@ import pytest
 
 from aerosandbox.tools.string_formatting import (
     eng_string,
-    has_balanced_parentheses,
-    hash_string,
+    _has_balanced_parentheses,
+    _hash_string,
     latex_sci_notation_string,
     trim_string,
     wrap_text_ignoring_mathtext,
@@ -69,15 +69,15 @@ def test_trim_string():
 
 def test_hash_string():
     """The last 32 bits of the MD5 checksum, here from the examples of RFC 1321"""
-    assert hash_string("") == 0xECF8427E
-    assert hash_string("abc") == 0x28E17F72
+    assert _hash_string("") == 0xECF8427E
+    assert _hash_string("abc") == 0x28E17F72
 
 
 def test_has_balanced_parentheses():
-    assert has_balanced_parentheses("f(a, (b))[")
-    assert not has_balanced_parentheses("f(a, (b)")
-    assert not has_balanced_parentheses("f[a", left="[", right="]")
-    assert not has_balanced_parentheses(")(")
+    assert _has_balanced_parentheses("f(a, (b))[")
+    assert not _has_balanced_parentheses("f(a, (b)")
+    assert not _has_balanced_parentheses("f[a", left="[", right="]")
+    assert not _has_balanced_parentheses(")(")
 
 
 @pytest.mark.parametrize(

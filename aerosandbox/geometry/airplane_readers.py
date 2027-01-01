@@ -9,6 +9,7 @@ error, or is listed (with its line number) in one warning per file.
 """
 
 import functools
+from aerosandbox._callers import _user_stacklevel
 import re
 import warnings
 from pathlib import Path
@@ -27,7 +28,7 @@ from aerosandbox.geometry.airfoil.airfoil_families import (
 )
 from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.geometry.fuselage import Fuselage, FuselageXSec
-from aerosandbox.geometry.common import stack_attribute
+from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.geometry.wing import ControlSurface, Wing, WingXSec
 
 if TYPE_CHECKING:
@@ -62,7 +63,7 @@ class _Notes:
                     f"{', '.join(str(line) for line in lines)}: {note}"
                     for note, lines in self.lines_of_note.items()
                 ),
-                stacklevel=4,  # Point to the user's call of the class method
+                stacklevel=_user_stacklevel(),
             )
 
 
@@ -929,7 +930,7 @@ class _Element:
         """Return the text of the last child with this tag."""
         return ([default] + [child.text.strip() for child in self.find_all(tag)])[-1]
 
-    def get_numbers(self, tag: str, default: list[float], notes: _Notes) -> np.ndarray:
+    def _get_numbers(self, tag: str, default: list[float], notes: _Notes) -> np.ndarray:
         """Return the numbers in the last child with this tag."""
         elements = self.find_all(tag)
         if not elements:
@@ -1029,8 +1030,8 @@ def read_XFLR5(
 
     unit = mass_unit = 1.0  # [m], [kg]
     for units in explane.find_all("units"):
-        unit = units.get_numbers("length_unit_to_meter", [1.0], notes)[0]
-        mass_unit = units.get_numbers("mass_unit_to_kg", [1.0], notes)[0]
+        unit = units._get_numbers("length_unit_to_meter", [1.0], notes)[0]
+        mass_unit = units._get_numbers("mass_unit_to_kg", [1.0], notes)[0]
 
     masses, points = [], []  # Everything that has a mass, as point masses
 
@@ -1039,13 +1040,13 @@ def read_XFLR5(
     ) -> None:
         for inertia in part.find_all("inertia"):
             for element in inertia.find_all("point_mass"):
-                masses.append(element.get_numbers("mass", [0.0], notes)[0] * mass_unit)
+                masses.append(element._get_numbers("mass", [0.0], notes)[0] * mass_unit)
                 points.append(
                     position
-                    + element.get_numbers("coordinates", [0.0, 0.0, 0.0], notes) * unit
+                    + element._get_numbers("coordinates", [0.0, 0.0, 0.0], notes) * unit
                 )
             # XFLR5 always gives this one in kg
-            mass = inertia.get_numbers("volume_mass", [0.0], notes)[0]
+            mass = inertia._get_numbers("volume_mass", [0.0], notes)[0]
             if mass > 0 and distribution is not None:
                 weights, locations = distribution
                 masses.extend(mass * weights / np.sum(weights))
@@ -1082,7 +1083,7 @@ def read_XFLR5(
     ### Build the wings
     wings = []
     for element in plane.find_all("wing"):
-        position = element.get_numbers("position", [0.0, 0.0, 0.0], notes) * unit
+        position = element._get_numbers("position", [0.0, 0.0, 0.0], notes) * unit
         new_wings = _build_XFLR5_wing(element, position, unit, found, notes)
         distributions = [_distribute_mass_of_wing(wing) for wing in new_wings]
         add_masses(
@@ -1099,7 +1100,7 @@ def read_XFLR5(
     ### Build the fuselages
     fuselages = []
     for element in plane.find_all("body"):
-        position = element.get_numbers("position", [0.0, 0.0, 0.0], notes) * unit
+        position = element._get_numbers("position", [0.0, 0.0, 0.0], notes) * unit
         position[1] = 0  # As in XFLR5
         fuselage = _build_XFLR5_body(element, position, unit, notes)
         fuselages.append(fuselage)
@@ -1152,7 +1153,7 @@ def _build_XFLR5_wing(
         raise notes.error(element.line, f"the wing '{name}' has fewer than 2 sections.")
 
     def get(tag: str, default: float = 0.0) -> np.ndarray:
-        return np.concatenate([s.get_numbers(tag, [default], notes) for s in sections])
+        return np.concatenate([s._get_numbers(tag, [default], notes) for s in sections])
 
     ### Leave out the sections that XFLR5 does not use, as it skips panels that are shorter than 0.1 mm. If the
     ### sections on both sides of such a panel differ, the wing has a step there.
@@ -1212,7 +1213,7 @@ def _build_XFLR5_wing(
     )
 
     ### Put it into its place
-    tilt = np.radians(element.get_numbers("tilt_angle", [0.0], notes)[0])
+    tilt = np.radians(element._get_numbers("tilt_angle", [0.0], notes)[0])
     about_y = np.rotation_matrix_3D(tilt, "y")
     about_z = np.rotation_matrix_3D(tilt, "z")
     # Each entry has the name, the rotation or reflection, and whether it is XFLR5's left half
@@ -1307,7 +1308,7 @@ def _build_XFLR5_body(
     """
     xsecs = []
     for frame in element.find_all("frame"):
-        x = frame.get_numbers("position", [0.0, 0.0, 0.0], notes)[0] * unit
+        x = frame._get_numbers("position", [0.0, 0.0, 0.0], notes)[0] * unit
         points = np.array(
             [_read_numbers(p.text, 3) for p in frame.find_all("point")]
         ).reshape(-1, 3)

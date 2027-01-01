@@ -114,7 +114,7 @@ Each point of the figure is an optimum of its own, with its own airspeed. For th
 
 ## Warm starts: begin at the last solution
 
-By default, every solve of a sweep starts from your initial guesses. With `warm_start=True`, each one starts from the solution before it, from its variables and its dual variables ([the prices of the constraints](sensitivities.qmd)). If such a solve fails, as it can after a large step, it is solved again from the variables alone. Each element of the result is a solution, or `None` where a solve failed. You need these for `sol.iterations`, as here, or for sensitivities:
+By default, every solve of a sweep starts from your initial guesses. With `warm_start=True`, each one starts from the solution before it, from its variables and its dual variables ([the prices of the constraints](sensitivities.qmd)). If such a solve fails, as it can after a large step, it is solved again from the variables alone. A run that still fails, as the first one can from a poor initial guess, is solved again after the sweep from a neighbor that converged. Afterwards, also after an error or Ctrl-C, your initial guesses are as before the sweep, so in a loop of sweeps, such as one per latitude, each one starts from them. Each element of the result is a solution, or `None` where a solve failed. You need these for `sol.iterations`, as here, or for sensitivities:
 
 ```{python}
 def count_iterations(solutions):
@@ -217,7 +217,7 @@ The elements of a vector variable move together, so the initial guess of a traje
 ## Good to know
 
 - After a sweep with warm starts, the initial guesses have moved, too. Set them back with `opti.set_initial(sol)`, or make the problem in a function and call it again.
-- `nan` or `None` means that the solver failed, and the reason can be the solver. At the edge of a sweep, there is often no solution. A gap in the middle is suspicious: try another initial guess there. `solve_sweep()` also stops each solve after 200 iterations. For a slow problem, pass `max_iter=1000`.
+- `nan` or `None` means that the solver failed, and the reason can be the solver. `sweep.status` says why for each run, in the words of `sol.status`, such as `"infeasible"` or `"iteration_limit"`, and the printed lines say it, too. At the edge of a sweep, there is often no solution. A gap in the middle is suspicious: try another initial guess there. `solve_sweep()` also stops each solve after 200 iterations. For a slow problem, pass `max_iter=1000`.
 - Look at the variables, too. Without `log_transform=True` or a lower bound, some solves of such a sweep can end at a negative airspeed, where the equations also hold.
 - By default, `solve_sweep()` prints a line for each solve, which helps in long sweeps. `verbose=False` turns that off.
 

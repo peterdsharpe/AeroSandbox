@@ -5,8 +5,6 @@ import pytest
 
 import aerosandbox as asb
 
-pytest.importorskip("shapely")
-
 # An L-shaped plate with a square hole, in its own (u, v) plane [m]
 OUTLINE = onp.array([[0, 0], [0.1, 0], [0.1, 0.02], [0.03, 0.02], [0.03, 0.06], [0, 0.06]])
 HOLE = onp.array([[0.01, 0.01], [0.01, 0.02], [0.02, 0.02], [0.02, 0.01]])  # Clockwise, unlike the outline
