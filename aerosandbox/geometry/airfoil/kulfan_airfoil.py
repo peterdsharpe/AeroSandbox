@@ -18,6 +18,7 @@ from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
 import warnings
+from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Array, Vectorizable, ArrayLike, Scalar, Vector
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
@@ -134,7 +135,9 @@ def _get_Cp_at_crest(
 
 
 _OLD_NEURALFOIL = (
-    'AeroSandbox needs NeuralFoil 0.4.9 or newer: `pip install --upgrade "neuralfoil>=0.4.9"`'
+    "AeroSandbox needs NeuralFoil 0.4.11 or newer: older ones compute the matrices of CasADi with `aerosandbox.numpy`, "
+    "which AeroSandbox 5 changed, and then give wrong numbers without an error. "
+    '`pip install --upgrade "neuralfoil>=0.4.11"`'
 )
 
 
@@ -143,7 +146,8 @@ def _runs_block_steps() -> bool:
     Return whether optimizations run NeuralFoil's block steps (`neuralfoil._casadi_block`), whose protocol NeuralFoil
     keeps through 0.4.x. From 0.5 on, they use NeuralFoil's own functions, which are exact, but slower.
 
-    Raise an `ImportError` for NeuralFoil before 0.4.5, which has no such steps, so that analyses agree with optimizations.
+    Raise an `ImportError` for NeuralFoil before 0.4.11, which has no such steps (before 0.4.5), or gives wrong numbers for
+    the matrices of CasADi, see `_OLD_NEURALFOIL`; also for analyses, so that they agree with optimizations.
     """
     import neuralfoil
 
@@ -152,17 +156,29 @@ def _runs_block_steps() -> bool:
 
 @functools.cache
 def _judge_neuralfoil(version: str) -> bool:
-    """See `_runs_block_steps()`. A version that is no number, as "unknown", is judged by the steps that are there; so is a
-    copy on `sys.path`, which has the version of the installed one."""
+    """See `_runs_block_steps()`. A 0.4.x is judged by what it has, its steps and its own operations of CasADi; so is a version
+    that is no number, as "unknown", and a copy on `sys.path`, which has the version of the installed one."""
     import importlib.util
     import re
 
     number = re.match(r"(\d+)\.(\d+)", version)
     if number and (int(number[1]), int(number[2])) >= (0, 5):
         return False
-    if importlib.util.find_spec("neuralfoil._casadi_block") is None:
+    if any(importlib.util.find_spec(f"neuralfoil.{name}") is None for name in ("_casadi_block", "_casadi_arrays")):
         raise ImportError(_OLD_NEURALFOIL)
     return True
+
+
+def _compute_neuralfoil(inputs: list, model_size: Any, include_boundary_layer: bool, **options) -> Any:
+    """NeuralFoil's outputs in one step, for `aerosandbox.numpy._unsolved.Unsolved.__neuralfoil__()`, where the steps run."""
+    if not _runs_block_steps():
+        return NotImplemented
+    from aerosandbox.geometry.airfoil._neuralfoil_block import evaluate_for_neuralfoil
+
+    return evaluate_for_neuralfoil(inputs, model_size, include_boundary_layer, **options)
+
+
+_unsolved.compute_neuralfoil = _compute_neuralfoil  # How unsolved arrays reach the block
 
 
 @functools.cache
