@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar, overload
+from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar, cast, overload
 import copy
 import functools
 import inspect
@@ -75,14 +75,11 @@ def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
 
     @functools.wraps(method)
     def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        if len(args) == 1:  # Only `self`, as the methods take the rest by name: without the time of `bind()`
-            values = {name: kwargs.get(name, defaults[name]) for name in names}
-            surfaces = kwargs.get("control_surfaces") or []
-        else:
-            inputs = signature.bind(*args, **kwargs)
-            inputs.apply_defaults()
-            values = {name: inputs.arguments[name] for name in names}
-            surfaces = inputs.arguments.get("control_surfaces") or []
+        arguments = cast(dict[str, Any], kwargs)
+        if len(args) > 1:  # Else only `self`, as the methods take the rest by name: without the time of `bind()`
+            arguments = signature.bind(*args, **kwargs).arguments
+        values = {name: arguments.get(name, defaults[name]) for name in names}
+        surfaces = arguments.get("control_surfaces") or []
         numbers = [(surface, a) for surface in surfaces for a in ("deflection_deg", "hinge_point")]
         shape = np.broadcast_shapes(
             *map(np.shape, values.values()), *(np.shape(getattr(s, a)) for s, a in numbers)
