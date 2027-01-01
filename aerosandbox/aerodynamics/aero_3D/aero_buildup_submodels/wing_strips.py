@@ -1341,8 +1341,12 @@ def _get_widths(y, spans, has_span) -> np.ndarray:
 
 
 def _is_zero(x) -> bool:
-    """Return whether a number, or all of an array, is zero. For anything but plain numbers, this is False."""
-    return np.is_number(x) and bool(np.all(x == 0))
+    """
+    Return whether a number, or all of an array, is known to be zero (`np.known_value()`): also a part of an array of
+    unknowns, such as the y of a fin that `translate()` placed at an unknown x.
+    """
+    value = np.known_value(x)
+    return value is not None and bool(np.all(value == 0))
 
 
 def _is_uncambered(airfoil: Airfoil, control_surfaces: list[ControlSurface]) -> bool:
