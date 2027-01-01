@@ -1153,3 +1153,33 @@ def test_smooth_left_wings_in_both_orders():
         pieces = left.subdivide_sections(16).signed_distance(points * [1, -1, 1])
         assert onp.abs(pieces - d).max() < 1e-3
         assert onp.all(onp.sign(pieces) == onp.sign(d))
+
+
+@pytest.mark.parametrize(
+    "loft",
+    [
+        "straight",
+        pytest.param("smooth", marks=pytest.mark.xfail(strict=True, reason=(
+            "A known fault, also of Kulfan airfoils before 5.0's one surface: where a smooth loft's airfoils differ, points "
+            "under the trailing edge, whose closest point is its corner, get the sign of the inside in the curved patches"
+        ))),
+    ],
+)
+@pytest.mark.parametrize("kulfan", [False, True])
+def test_beyond_the_trailing_edge_is_outside(loft, kulfan):
+    """
+    Below, above and behind the trailing edge, points are outside, also where the closest point is the trailing edge's
+    corner, where the curve's parameter (the angle of `_chart`) has no speed: the tangent there is its second
+    derivative, backward at the end of its range. (It was forward, so points under a trailing edge were inside.)
+    """
+    airfoils = [asb.Airfoil(name) for name in ("sd7037", "e423", "naca0012")]
+    if kulfan:
+        airfoils = [a.to_kulfan_airfoil() for a in airfoils]
+    wing = asb.Wing(loft=loft, xsecs=[
+        asb.WingXSec([0.05 * i, i, 0.03 * i * i], 1 - 0.2 * i, airfoil=a) for i, a in enumerate(airfoils)
+    ])
+    x = onp.array([0.99, 0.995, 0.999, 1.0, 1.01])
+    z = onp.array([-0.1, -0.05, -0.02, 0.05, 0.1])
+    X, Z = onp.meshgrid(x, z)
+    points = onp.stack([0.05 * 0.5 + X.ravel() * 0.9, 0.5 + 0 * X.ravel(), 0.03 * 0.25 + Z.ravel()], axis=1)
+    assert onp.all(wing.signed_distance(points) > 0)

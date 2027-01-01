@@ -104,9 +104,12 @@ def wing_surface(
     wing : Wing
         The wing, numbers of one airplane.
     surface : Literal["faceted", "spline"]
-        "faceted": ruled lofts of the polygons of the airfoils' points on the skin (see `Wing._skin_outlines()`),
-        AeroSandbox's straight loft exactly. "spline": ruled lofts of splines through the airfoils' points, as
-        `Airplane.generate_cadquery_geometry()` builds them. These differ from AeroSandbox's surface in three ways,
+        "faceted": ruled lofts of the polygons of the airfoils' points on the skin (see `Wing._skin_outlines()`): their
+        corners lie on AeroSandbox's surface exactly, the airfoils' curves joined at the same x/c, and between them the
+        facets cut the curves by their chord error. "spline": ruled lofts of splines through those points (at the same x/c
+        of all airfoils), as `Airplane.generate_cadquery_geometry()` builds them; the CAD program joins two splines by
+        its own parameter (about the fraction of their length), not exactly at the same x/c between the points: on a
+        straight wing from sd7037 to naca0012, 0.4% less volume than `volume()`. These differ from AeroSandbox's surface in three ways,
         which `tolerance_mm` measures together: the splines bulge between the points (about 0.01 mm on a chord of
         1 m with 200 points); a thickened trailing edge; and the splines lie in the planes of the cross-sections as
         given, where the skin of a symmetric wing whose root is on y = 0 is cut by that plane (see

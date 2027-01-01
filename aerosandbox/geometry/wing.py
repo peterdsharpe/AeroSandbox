@@ -191,11 +191,22 @@ class Wing(AeroSandboxObject):
               curve as theirs; in a straight interval (next to a crease), for the ruled surface of `loft="straight"`,
               which its pieces do not approach where the twist or the chord changes along it (by up to about 1e-3
               of the chord). Where the airfoils differ, its cross-sections blend their curves with the shares of the
-              pieces' airfoils (each airfoil's weight in the curve times its chord), at the same parameter: for
-              Kulfan airfoils, the same x/c; for airfoils of coordinates, the same fraction of the length of each side,
-              as `mesh_body()` joins them, and as in a straight loft (where `volume()` joins them at the same x/c
-              instead, see there). Where the surface crosses itself (a bend
+              pieces' airfoils (each airfoil's weight in the curve times its chord), at the same x/c of each side, as
+              everything joins airfoils (see "Between two airfoils" below). Where the surface crosses itself (a bend
               tighter than the airfoil's half thickness), inside and outside are not defined, nor is the sign there.
+
+        Between two airfoils, the surface joins the same x/c of each side (upper and lower, from that side's own
+        leading edge, the point of the least x, to its own trailing edge): 30% of the chord of one runs straight (or
+        along the curve of a smooth loft) to 30% of the chord of the next, as AVL and XFLR5 interpolate, as spars, hinge
+        lines and ribs are drawn, and as Kulfan airfoils and the analyses blend. Each side of an airfoil of coordinates
+        is the cubic spline through its points in the angle a with x/c = sin^2(a / 2), limited where its points run
+        monotonically so that it never leaves two of them there (a flat plate's or a diamond's side is straight between
+        its points); of a Kulfan airfoil, its formula. `volume()`, `mass_properties()`, `section_at()`, the parts of
+        `aerosandbox.manufacturing`, `signed_distance()`, `mesh_body()`, `closed_surface()`, the CAD and OpenVSP exports
+        and `subdivide_sections()` all have this one surface (see `aerosandbox.geometry._chart`). A side that turns back
+        in x, such as a hooked nose or a vertical step, has no x/c: such an airfoil can be lofted with itself (scaled,
+        twisted, deflected alike), as the polygon of its points, but joining it to a different airfoil raises a
+        `ValueError` that says so; fit it as a Kulfan airfoil (`to_kulfan_airfoil()`).
         """
         ### Set defaults
         if name is None:
@@ -1034,13 +1045,13 @@ class Wing(AeroSandboxObject):
         Returns
         -------
         Vectorizable
-            The computed volume, as `mass_properties(density=1).mass`: of a straight loft, exactly that of the loft of
-            the airfoils' own points, with straight lines between them (joined at the union of their x/c, see
-            `_outline_coordinates()`). `mesh_body()` and `closed_surface()` draw the airfoils at their own resolution
-            (`chordwise_resolution`, `size`), and `signed_distance()` follows the splines through their points: the
-            volume of `mesh_body()`'s mesh at its defaults is 1.3e-3 less on a wing of naca2412 airfoils. Of a smooth loft, where it curves, that of its curved
-            surface, which `signed_distance()` describes (to rounding; see `_moments_of_curve()`), not that of the 4
-            straight pieces per section that `mesh_body()` draws (6e-4 less on a winglet of 4 cross-sections).
+            The computed volume, as `mass_properties(density=1).mass`: exactly (to rounding) that of the surface that
+            `signed_distance()` describes, the airfoils' curves joined at the same x/c (see "Between two airfoils" in
+            `Wing`), by straight lines for a straight loft, and along the curve of a smooth one (see
+            `_moments_of_curve()`). `mesh_body()` and `closed_surface()` draw that surface at their own resolution
+            (`chordwise_resolution`, `size`), and converge to it: their volumes are 1e-3 to 1e-4 less at their defaults.
+            The 4 straight pieces per section of a smooth loft that `mesh_body()` draws have 6e-4 less on a winglet of 4
+            cross-sections.
         """
         if self.loft == "smooth":  # On its pieces
             self._check_folds("its volume would be wrong")
@@ -1313,16 +1324,15 @@ class Wing(AeroSandboxObject):
         Return the exact cross-section of the wing's surface at a station along its span: for a rib, a template or a
         check of a CAD model.
 
-        The surface is the polygon loft of `volume()` and of the parts of `aerosandbox.manufacturing` (its ribs, skins
-        and jigs): the airfoils' own points (joined at the union of their x/c, see `_outline_coordinates()`), with
-        straight lines between them, on straight rulings between the cross-sections for `loft="straight"`, and on the
-        smooth loft's curves for `loft="smooth"` (see `aerosandbox.geometry._loft`), cut at the root of a symmetric
-        wing by its plane of symmetry. `signed_distance()` follows the splines through the airfoils' points instead
-        (and `mesh_body()` draws the airfoils at its own resolution): the two surfaces meet at the airfoils' points and
-        differ between them by at most the airfoil's chord error there, the distance of its spline from the straight
-        line between two neighboring points (0.11 mm at the nose of sd7037, of 61 points, at a 0.15 m chord). Each point of the section lies on the ruling (or the
-        curve) of one point of the airfoils, so the section has their points, in their order (from the trailing edge
-        over the upper side), and is exact to rounding. It is the shape without control deflections: across a control
+        The surface is that of `volume()`, `signed_distance()` and the parts of `aerosandbox.manufacturing` (its ribs,
+        skins and jigs): the airfoils' curves joined at the same x/c (see "Between two airfoils" in `Wing`), on straight
+        rulings between the cross-sections for `loft="straight"`, and on the smooth loft's curves for `loft="smooth"`
+        (see `aerosandbox.geometry._loft`), cut at the root of a symmetric wing by its plane of symmetry. The section is
+        the polygon of its points at the airfoils' own points (of different airfoils, at the union of their x/c, where
+        each airfoil keeps its own points): each lies on the ruling (or the curve) of one x/c of the airfoils, in their
+        order (from the trailing edge over the upper side), exactly to rounding. Between them, the surface curves away
+        from the polygon by the airfoil's chord error (0.11 mm at the nose of sd7037, of 61 points, at a 0.15 m chord).
+        It is the shape without control deflections: across a control
         surface, the section is that of the undeflected wing, which has no hinge line.
 
         Parameters
@@ -1721,7 +1731,10 @@ class Wing(AeroSandboxObject):
             A function that determines how to space points in the chordwise direction along the
             top and bottom surfaces. Common values would be `np.linspace` or `np.cosspace`, but
             it can be any function with the call signature `f(a, b, n)` that returns a spaced
-            array of `n` points between `a` and `b`. [function]
+            array of `n` points between `a` and `b`. [function] It spaces the x/c of each side (from its own leading
+            edge to its own trailing edge), the same on every airfoil, so that the points of neighbouring cross-sections
+            join at the same x/c (np.cosspace: evenly in the angle a of x/c = sin^2(a / 2), dense at the nose). (Before
+            5.0, it spaced the length along each side.)
         mesh_surface : bool
             If True, includes the actual wing surface in the mesh.
         mesh_tips : bool
@@ -2543,10 +2556,11 @@ class Wing(AeroSandboxObject):
 
         from aerosandbox.geometry._chart import chart_of, outline, spaced_angles
 
-        # At the same x/c of each airfoil, evenly in the angle of their charts, which is dense at the nose (the line of
-        # a nose of two points, a thousandth of the chord, is left out, so that both sides have the same rows)
+        # At the same x/c of each airfoil, sine-spaced: as dense at the nose as evenly in the angle of their charts, and
+        # about even at the trailing edge (the line of a nose of two points, a thousandth of the chord, is left out, so
+        # that both sides have the same rows)
         self._charts()  # (Its check of the joins)
-        upper = lower = spaced_angles(n_per_side, np.cosspace)
+        upper = lower = spaced_angles(n_per_side, np.sinspace)
         angles_key = (upper.tobytes(),)
 
         def repanel(airfoil: Airfoil) -> np.ndarray:  # Kept while they are numbers (see `_cached()`)

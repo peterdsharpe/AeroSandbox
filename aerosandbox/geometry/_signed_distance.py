@@ -277,6 +277,15 @@ class _Airfoils:
         return onp.zeros(first.shape[:2]), onp.full(first.shape[:2], onp.pi)
 
     def evaluate(self, data, other, end, angle):
+        values = self._evaluate(data, angle)
+        if isinstance(data, onp.ndarray) and not np.is_symbolic(angle):
+            ### In the search: at the trailing edge, the speed in the angle is zero (to rounding, whose direction would be
+            ### noise), so the tangent there is the second derivative's (see `_straight_candidates()`)
+            still = onp.asarray(angle) >= onp.pi
+            values = tuple(onp.where(still, 0.0, v) if i in (1, 4) else v for i, v in enumerate(values))
+        return values
+
+    def _evaluate(self, data, angle):
         k, m = np.shape(self.exponents)[1], self.intervals
         x, dx, ddx = _monomials(data[..., :k], self.exponents, angle)
         y, dy, ddy = _monomials(data[..., k : 2 * k], self.exponents, angle)
@@ -692,10 +701,14 @@ def _straight_candidates(
     h_tt = onp.sum(along**2, -1)
     curvature = h_pp - onp.where((t > 0) & (t < 1), h_pt**2 / nonzero(h_tt), 0)
     moves &= curvature > onp.sqrt(eps[0]) * onp.sum(tangent**2, -1)
-    ### Where the parameter's speed is zero (as at the leading edge of a plate), the tangent goes as the second
-    ### derivative; at a cross-section of zero size, as at its side
+    ### Where the parameter's speed is zero (as at the leading edge of a plate, or at the trailing edge in the angle of
+    ### the airfoils' charts), the tangent goes as the second derivative, backward at the end of the parameter's range;
+    ### at a cross-section of zero size, as at its side
+    at_end = param >= samples[i_section, i_piece, _SAMPLES - 1]
     tangent = onp.where(
-        onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, dda + w * (ddb - dda)
+        onp.sum(tangent**2, -1, keepdims=True) > 0,
+        tangent,
+        onp.where(at_end[:, None], -1.0, 1.0) * (dda + w * (ddb - dda)),
     )
     tangent = onp.where(onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, da + db)
     ### The normal's orientation, from which way the patch runs here through the planes of its cross-sections, not from
@@ -1420,8 +1433,7 @@ class _Curve:
 
     with O the origin and U, V the axes of the cross-section, and (A, B) its curve at the parameter p: of a wing, the
     blend of the sections' airfoils, each in proportion to its weight times its chord, as `subdivide_sections()`
-    blends them (at the same parameter: for airfoils of coordinates, the same fraction of the length of each side, as
-    `Airfoil.blend_with_another_airfoil()` joins them); of a fuselage, the superellipse of the shape along the loft (`_loft.step_weights()`), as `Fuselage.subdivide_sections()` and `volume()` do (`_superellipse_on_curve()`). (Blending the sections' curves point by point would be a different surface wherever the frames turn,
+    blends them (at the same parameter, the same x/c of each side, see `aerosandbox.geometry._chart`); of a fuselage, the superellipse of the shape along the loft (`_loft.step_weights()`), as `Fuselage.subdivide_sections()` and `volume()` do (`_superellipse_on_curve()`). (Blending the sections' curves point by point would be a different surface wherever the frames turn,
     thinner by about 8% in the bend of a winglet.) Their derivatives by t are in closed form, from those of the
     curve's weights, and of unit vectors: for a = sum of w_j a_j, d(a / |a|) = (a' - â (â . a')) / |a|.
 
@@ -2060,7 +2072,8 @@ def _curved_candidates(
     curvature = h_pp - onp.where(free_t, h_pt**2 / nonzero(h_tt), 0)
     moves = (onp.sum(Pp**2, -1) > 0) & (curvature > onp.sqrt(eps[0]) * onp.sum(Pp**2, -1))
     tangent = Pp
-    for other in (Ppp, Ppt):  # Where the parameter's speed is zero; at a cross-section of zero size
+    at_end = (param >= samples[rows, i_piece, _SAMPLES - 1])[:, None]  # (Backward there, as in `_straight_candidates()`)
+    for other in (onp.where(at_end, -Ppp, Ppp), Ppt):  # Where the parameter's speed is zero; at a cross-section of zero size
         tangent = onp.where(onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, other)
     ### Oriented once for each patch, by which way its section runs through the planes of its cross-sections
     ### (`_orientations()`): the normal of a smooth surface turns continuously, so where its inner skin runs backward
