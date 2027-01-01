@@ -151,6 +151,48 @@ def test_outline_with_a_gap():
         Airfoil(coordinates=coordinates[~is_missing]).to_kulfan_airfoil()
 
 
+def on_edges(outline: np.ndarray, n_points: int = 400) -> np.ndarray:
+    """The same outline, given by about `n_points` points on its straight edges."""
+    lengths = np.linalg.norm(np.diff(outline, axis=0), axis=1)
+    counts = np.maximum(n_points * lengths / np.sum(lengths), 1).astype(int)
+    edges = [a + np.arange(n)[:, None] / n * (b - a) for a, b, n in zip(outline[:-1], outline[1:], counts)]
+    return np.concatenate([*edges, outline[-1:]])
+
+
+@pytest.mark.parametrize(
+    "outline",
+    [
+        [[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01], [1, 0.01]],
+        [[1, 0.025], [0, 0.025], [0, -0.025], [1, -0.025]],
+        [[1, 0], [0.5, 0.05], [0, 0], [0.5, -0.05], [1, 0]],
+        [[1, 0.025], [0, 0], [1, -0.025]],
+        [[1, 0.01], [0.5, 0.06], [0, 0.01], [0, -0.01], [0.5, 0.04], [1, -0.01], [1, 0.01]],
+        np.concatenate([get_NACA_coordinates("naca2412", 100)[:100], [[1, 0.0028]]]),
+    ],
+    ids=["plate 2%, closed", "plate 5%", "diamond", "wedge", "cambered plate", "flat bottom"],
+)
+def test_fit_of_the_edges_between_few_points(outline):
+    """
+    The fit took the points alone, and the weights were free between them: a flat plate 2% thick, given by its corners, got
+    a thickness of 231% of its chord. It should be the fit of the same outline given by many points. A closed outline with
+    a square trailing edge, the first of these, had its trailing edge at a corner.
+    """
+    outline = np.array(outline, dtype=float)
+    fit, reference = (Airfoil(coordinates=c).to_kulfan_airfoil() for c in (outline, on_edges(outline)))
+    x = np.linspace(0, 1, 101)
+    for side in ("upper_coordinates", "lower_coordinates"):
+        assert getattr(fit, side)(x) == pytest.approx(getattr(reference, side)(x), abs=0.005)
+
+
+def test_polar_of_a_flat_plate():
+    """
+    A flat plate 2% thick, given by its corners, had a lift coefficient of 3.88 at 4 degrees, not near 2 pi alpha. (It is
+    0.51: the chord of a square nose ends at a corner, at 0.6 degrees to the plate, and NeuralFoil's lift slope is steep.)
+    """
+    plate = Airfoil(coordinates=[[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01], [1, 0.01]])
+    assert plate.get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"] == pytest.approx(2 * np.pi * np.radians(4), rel=0.2)
+
+
 def test_get_kulfan_parameters_without_normalization():
     """
     The spline of `repanel()` can move the leading edge to an x of about -1e-5, whose square root is NaN. This gave the
