@@ -54,8 +54,20 @@ OUTPUTS = [
     "Cp_crest",
 ]
 N_OUTPUTS = len(OUTPUTS)
-# Or the block has NeuralFoil's own inputs, in the order of `INPUT_NAMES`, and its own outputs: see `evaluate_for_neuralfoil()`
-N_OWN_INPUTS = len(INPUT_NAMES)
+# Or the block has NeuralFoil's own inputs and outputs, as its `__neuralfoil__()` specifies them for 0.4.x: see
+# `evaluate_for_neuralfoil()`. The block computes these from NeuralFoil's steps, and only if NeuralFoil has them.
+OWN_INPUT_NAMES = (
+    *(f"upper_weights_{i}" for i in range(8)),
+    *(f"lower_weights_{i}" for i in range(8)),
+    *("leading_edge_weight", "TE_thickness", "alpha", "Re", "mach", "n_crit", "xtr_upper", "xtr_lower"),
+)
+OWN_OUTPUTS = (  # The key of each, and its shape
+    *(((key,), ()) for key in ("analysis_confidence", "CL", "CD", "CM")),
+    *((("transition", side), ()) for side in ("upper", "lower")),
+    *((("boundary_layer", side, key), (32,)) for side in ("upper", "lower") for key in ("theta", "H", "ue_over_vinf")),
+)
+N_OWN_INPUTS = len(OWN_INPUT_NAMES)
+HAS_OWN_LAYOUT = INPUT_NAMES == OWN_INPUT_NAMES and tuple((f.key_path, f.shape) for f in OUTPUT_FIELDS) == OWN_OUTPUTS
 # The most points in one block. With more, arrays can exceed 32 MB. Then, Linux provides new memory for each of them, which
 # takes longer than the computation.
 N_POINTS = 300
@@ -1056,15 +1068,17 @@ _neuralfoil_computes = contextvars.ContextVar("neuralfoil_computes", default=Fal
 _own_neuralfoil = Operation("neuralfoil", _to_numbers, _own_to_graph, _own_to_formula, _forward)
 
 
-def evaluate_for_neuralfoil(inputs: list, model_size: ModelSize, include_boundary_layer: bool) -> Any:
+def evaluate_for_neuralfoil(inputs: list, model_size: ModelSize, include_boundary_layer: bool, **options) -> Any:
     """
     NeuralFoil's outputs [..., output] in the order of `OUTPUT_FIELDS`, for its inputs in the order of `INPUT_NAMES`: one
     step of an optimization, which is a block there, with exact derivatives. NeuralFoil's public functions ask for this
     through `aerosandbox.numpy._unsolved.Unsolved.__neuralfoil__()`, instead of computing in many steps. For inputs of
     more than one axis, which NeuralFoil refuses, this returns NotImplemented, and NeuralFoil raises its error; so it does
-    where NeuralFoil's own formulas are wanted, see `_own_to_formula()`.
+    where NeuralFoil's own formulas are wanted (see `_own_to_formula()`), for `options` of a later NeuralFoil, and for a
+    NeuralFoil whose inputs or outputs differ from those this was written for (`HAS_OWN_LAYOUT`).
     """
-    if _neuralfoil_computes.get() or len(inputs) != N_OWN_INPUTS or any(np.ndim(x) > 1 for x in inputs):
+    declines = options or not HAS_OWN_LAYOUT or _neuralfoil_computes.get() or len(inputs) != N_OWN_INPUTS
+    if declines or any(np.ndim(x) > 1 for x in inputs):
         return NotImplemented
     Y = _own_neuralfoil(list(inputs), model_size, include_boundary_layer)
     return Y[0] if all(np.ndim(x) == 0 for x in inputs) else Y

@@ -180,6 +180,7 @@ def asked_by_neuralfoil_without_boundary_layer(opti, x):
     inputs = [*(x[i] for i in range(8)), *naca2412.lower_weights, 0.1, 0.0, x[8], 1e6, 0.2, x[9], 1.0, 1.0]
     return {"outputs": x.__neuralfoil__(inputs, "medium", False)}
 
+
 CASES = {
     operating_points: np.concatenate(
         [
@@ -849,7 +850,6 @@ def test_neuralfoil_itself_takes_variables():
     assert asb.numpy.get_value(aero["CL"]) == pytest.approx(expected["CL"], rel=1e-12)
 
 
-
 @pytest.mark.parametrize("include_boundary_layer", [False, True])
 def test_neuralfoil_asks_for_the_block(monkeypatch, include_boundary_layer):
     """
@@ -885,6 +885,19 @@ def test_neuralfoil_asks_for_the_block(monkeypatch, include_boundary_layer):
     for (_, value), (_, expected_value) in zip(leaves(aero), leaves(expected)):
         assert np.shape(value) == np.shape(expected_value)
         np.testing.assert_allclose(anp.get_value(value), anp.get_value(expected_value), rtol=1e-12, atol=1e-15)
+
+
+def test_block_of_neuralfoil_declines_what_it_does_not_know():
+    """
+    The block takes NeuralFoil's inputs and outputs as NeuralFoil specifies them for 0.4.x, and declines an option of a
+    later NeuralFoil, so that NeuralFoil computes in its own steps.
+    """
+    assert _neuralfoil_block.HAS_OWN_LAYOUT
+    x = asb.Opti().variable(init_guess=3.0)
+    inputs = [*naca2412.upper_weights, *naca2412.lower_weights, 0.1, 0.0, x, 1e6, 0.0, 9.0, 1.0, 1.0]
+    assert np.shape(x.__neuralfoil__(inputs, "xsmall", False)) == (6,)
+    assert x.__neuralfoil__(inputs, "xsmall", False, a_later_option=True) is NotImplemented
+
 
 def test_functions_of_users():
     """Outside of an optimization, graphs stay graphs, so CasADi can save them and expand them to SX."""
