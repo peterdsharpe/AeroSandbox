@@ -463,7 +463,7 @@ class _Section:
             E, G = _rotated(cover.material, cover.grain_deg) if cover.material is not None else (None, None)
             add(E, np.asarray(cover.density)[..., None, None], t * ds * self.cut, X, Z, axes=(-2, -1), name=cover.name)
             self._layers.append((X, Z, ds, t, E, G))
-        self._caps = {}  # (cap, side): X, Z, area, E, inner face's height, node
+        self._caps: dict[Any, dict[str, Any]] = {}  # (cap, side): X, Z, area, E, inner face's height, node
         for cap in self.caps:
             for side in _sides(cap.side):
                 s = 1.0 if side == "upper" else -1.0
@@ -481,9 +481,9 @@ class _Section:
                 add(E, cap.density, A, X, Z, own * cos2 + own_chordwise * sin2, own_chordwise * cos2 + own * sin2, name=cap.name)
                 self._caps[id(cap), side] = dict(X=X, Z=Z, A=A, E=E, inner=Z - s * h / 2 * np.sqrt(cos2), h=h, w=w, own=own)
         self._web_of_cap: dict = {}  # (cap, side): the web that ends at it, of `_webs`
-        self._webs = []
+        self._webs: list[dict[str, Any]] = []
         for web in self.webs:
-            ends = []
+            ends: list[Any] = []
             for side in ("upper", "lower"):
                 key = next((key for key in self._caps if key[1] == side and self._same_x(key[0], web)), None)
                 if key is not None:
@@ -512,7 +512,7 @@ class _Section:
             E = None if item.material is None else item.material.elastic_modulus
             add(E, item.density, A, X, Z, A * t**2 / 12, A * w**2 / 12, name=item.name)
             self._stock.append(dict(item=item, X=X, Z=Z, A=A, E=E))
-        self._tubes = []
+        self._tubes: list[dict[str, Any]] = []
         for tube in self.tubes:
             zu = self._point("upper", tube.x_over_c, self._inside_at("upper", tube.x_over_c))[1]
             zl = self._point("lower", tube.x_over_c, self._inside_at("lower", tube.x_over_c))[1]

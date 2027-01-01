@@ -39,6 +39,7 @@ from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.wing import Wing
+    from aerosandbox.numpy.typing import Vectorizable
     from aerosandbox.manufacturing.materials import Stock
     from aerosandbox.structures._built_up import _Sections
 
@@ -102,7 +103,7 @@ class Layer(AeroSandboxObject):
         be an unknown of an `Opti` for `WingStructure.sections()`, whose stations move with it.
     """
 
-    def __init__(self, stock: "Stock", ends_at: float = 1.0):
+    def __init__(self, stock: "Stock", ends_at: "Vectorizable" = 1.0):
         self.stock = stock
         self.ends_at = ends_at
 
@@ -206,7 +207,7 @@ class SparCap(AeroSandboxObject):
     """
 
     def __init__(
-        self, x_over_c: float, layers: Sequence[Layer], *, side: _Sides = "both", width: float | None = None
+        self, x_over_c: "Vectorizable", layers: Sequence[Layer], *, side: _Sides = "both", width: float | None = None
     ):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
@@ -299,7 +300,7 @@ class ShearWeb(AeroSandboxObject):
     thickness = None  # Also for a `ShearWeb` saved before it could be given
 
     def __init__(
-        self, stock: "Stock", between: Literal["caps"] = "caps", grain_deg: float = 90.0, *, thickness: float | None = None
+        self, stock: "Stock", between: Literal["caps"] = "caps", grain_deg: float = 90.0, *, thickness: "Vectorizable | None" = None
     ):
         if between != "caps":
             raise ValueError('A `ShearWeb` lies between the caps: `between="caps"`.')
@@ -347,7 +348,7 @@ class Skin(AeroSandboxObject):
 
     def __init__(
         self, stock: "Stock", *, chord: tuple[float, float] = (0.0, 1.0), side: _Sides = "both", grain_deg: float = 0.0,
-        thickness: float | None = None,
+        thickness: "Vectorizable | None" = None,
     ):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
