@@ -1,5 +1,4 @@
 import functools
-import operator
 from typing import TYPE_CHECKING, NamedTuple
 
 import aerosandbox.numpy as np
