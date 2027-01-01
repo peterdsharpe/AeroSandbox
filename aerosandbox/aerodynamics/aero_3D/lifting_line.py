@@ -4,7 +4,7 @@ from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _find_in
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Scalar
+from aerosandbox.numpy.typing import PointLike, Scalar
 from aerosandbox.numpy._dispatch import jacobian_of, scan
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
@@ -25,7 +25,9 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
     _get_single_operating_point,
+    _get_single_reference_point,
     _is_vectorized,
+    _relative_to,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D._results import _ComponentLoads, get_loads
@@ -44,7 +46,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
 import warnings
-from typing import Callable, Literal, TYPE_CHECKING
+from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
 from dataclasses import dataclass
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -171,7 +173,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: list[float] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         model_size: ModelSize = "small",
         run_symmetric_if_possible: bool = False,
@@ -197,9 +199,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             An Airplane object that you want to analyze.
         op_point : OperatingPoint
             The OperatingPoint that you want to analyze the Airplane at.
-        xyz_ref : list[float] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
             the origin unless you set it.
+            For several loading states, a batch that broadcasts with the operating point: points of shape
+            (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
+            shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics. One of
             "xsmall", "small", "medium", "large", or "xlarge".
@@ -636,7 +641,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         rotation_freestream_velocities = (
             op_point.compute_rotation_velocity_geometry_axes(
-                np.add(vortex_centers, -_as_row(np.array(self.xyz_ref)))
+                _relative_to(vortex_centers, self.xyz_ref)
             )
         )
 
@@ -992,7 +997,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             * np.expand_dims(self.vortex_strengths, -1)
         )
         moments_inviscid_geometry = np.cross(
-            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
+            _relative_to(vortex_centers, self.xyz_ref),
             forces_inviscid_geometry,
         )
 
@@ -1071,7 +1076,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         )
 
         moments_profile_geometry = np.cross(
-            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
+            _relative_to(vortex_centers, self.xyz_ref),
             forces_profile_geometry,
         )
         force_profile_geometry = np.sum(forces_profile_geometry, axis=-2)
@@ -1184,7 +1189,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         rotation_freestream_velocities = np.array(
             self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(points, -_as_row(np.array(self.xyz_ref)))
+                _relative_to(
+                    points,
+                    _get_single_reference_point(self.xyz_ref, "The velocity field of LiftingLine"),
+                )
             )
         )
 
