@@ -1,4 +1,5 @@
 from aerosandbox._optional_packages import optional_package
+from aerosandbox._callers import _user_stacklevel
 from aerosandbox.tools import _inspect_tools as inspect_tools
 import aerosandbox.numpy as np
 import re
@@ -92,17 +93,17 @@ def qp(
             else:
                 warnings.warn(
                     f"Couldn't parse QuickPlot call signature (dimension mismatch):\n\n{caller_source_code}",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
         except ValueError:
             warnings.warn(
                 f"Couldn't parse QuickPlot call signature (invalid source code):\n\n{caller_source_code}",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
     except FileNotFoundError:
         warnings.warn(
             "Couldn't parse QuickPlot call signature (missing filepath).",
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
 
     ##### Do the plotting:

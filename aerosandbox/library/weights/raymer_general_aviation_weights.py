@@ -1,4 +1,5 @@
 import warnings
+from aerosandbox._callers import _user_stacklevel
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -557,7 +558,7 @@ def mass_hydraulics(
         warnings.warn(
             "Without `design_mass_TOGW`, `mass_hydraulics()` returns a mass near zero. Give the takeoff "
             "mass for a realistic result.",
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
         W = fuselage_width / u.foot
     else:

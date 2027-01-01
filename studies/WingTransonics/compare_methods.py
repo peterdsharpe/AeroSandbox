@@ -44,7 +44,7 @@ def find_mach_dd(machs, CDs):
 
 machs = np.linspace(0, 1.3, 500)
 af = asb.Airfoil("rae2822")
-ab_aero = af.get_aero_from_neuralfoil(1, Re=6.5e6, mach=machs, model_size="large")
+ab_aero = af.get_aero_from_neuralfoil(alpha_deg=1, Re=6.5e6, mach=machs, model_size="large")
 ab_aero["mach"] = machs
 
 datas = {

@@ -1,4 +1,5 @@
 import copy
+from aerosandbox._callers import _user_stacklevel
 import functools
 import inspect
 import re
@@ -47,7 +48,7 @@ def _get_own_airfoil_method(error: Exception) -> str | None:
 
 
 def _warn_of_differences(
-    error: NoValueYet, what: str, stacklevel: int, black_box: str | None = None
+    error: NoValueYet, what: str, black_box: str | None = None
 ) -> None:
     """
     Warn that `what` comes from finite differences, if `error` came from an airfoil's own method that needs numbers, or
@@ -59,7 +60,7 @@ def _warn_of_differences(
         raise error
     warnings.warn(
         f"{method} needs numbers, so finite differences give its {what}; write it with np.where() for exact ones.",
-        stacklevel=stacklevel,
+        stacklevel=_user_stacklevel(),
     )
 
 
@@ -266,7 +267,7 @@ class _StabilityDerivatives:
             try:
                 exact = self._run_with_derivatives(coefficients, radians)
             except NoValueYet as error:
-                _warn_of_differences(error, "stability derivatives", stacklevel=5)
+                _warn_of_differences(error, "stability derivatives")
         results, derivatives = (
             exact
             if exact is not None

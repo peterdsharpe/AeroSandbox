@@ -1,4 +1,5 @@
 import warnings
+from aerosandbox._callers import _user_stacklevel
 
 import aerosandbox.numpy as np
 from typing import Any, Literal
@@ -368,7 +369,7 @@ def motor_propeller_battery_performance(
             warnings.warn(
                 "The wanted thrust needs a throttle of more than 1 (at least at one operating point), "
                 "so the battery's voltage, or the motor's kv, is too low.",
-                stacklevel=2,
+                stacklevel=_user_stacklevel(),
             )
 
     battery_current = throttle * motor_current / esc_efficiency
@@ -779,7 +780,7 @@ def mass_motor_electric(
         warnings.warn(
             f"`mass_motor_electric(method={method!r})` ignores `kv_rpm_volt` and `voltage`; it only "
             "uses `max_power`. To size a motor by its torque, use `method='ndarc'`.",
-            stacklevel=2,
+            stacklevel=_user_stacklevel(),
         )
 
     if method == "burton":

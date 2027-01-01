@@ -1,4 +1,5 @@
 import warnings
+from aerosandbox._callers import _user_stacklevel
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -111,7 +112,7 @@ class ClosedSurface:
                 solids += manifold3d.Manifold(mesh).decompose()  # Overlapping halves
         if flat:
             message = f"These parts have no volume, so the surface leaves them out: {', '.join(flat)}."
-            warnings.warn(message, stacklevel=4)
+            warnings.warn(message, stacklevel=_user_stacklevel())
         if not solids:
             raise ValueError("The airplane has no wing or fuselage with a volume.")
         solid = manifold3d.Manifold.batch_boolean(solids, manifold3d.OpType.Add)
@@ -126,7 +127,7 @@ class ClosedSurface:
         if apart:
             message = f"The surface has {len(pieces)} pieces that don't touch. These parts are not in the largest one: "
             names = ", ".join(self.part_names[i] for i in sorted(apart))
-            warnings.warn(message + names, stacklevel=4)
+            warnings.warn(message + names, stacklevel=_user_stacklevel())
         mesh = solid.to_mesh64()
         points = np.asarray(mesh.vert_properties)[:, :3]
         self.faces = np.asarray(mesh.tri_verts, dtype=int)

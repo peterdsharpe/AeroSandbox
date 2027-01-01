@@ -1,4 +1,5 @@
 from aerosandbox._renamed import renamed_arguments
+from aerosandbox._callers import _user_stacklevel
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Literal
@@ -208,7 +209,7 @@ def Cl_flat_plate(*, alpha_deg, Re_c=None):
         warnings.warn(
             "`Re_c` of `Cl_flat_plate()` has no effect, and works until version 6: leave it out.",
             DeprecationWarning,
-            stacklevel=3,  # Past `renamed_arguments`
+            stacklevel=_user_stacklevel(),
         )
 
     alpha_rad = alpha_deg * np.pi / 180
@@ -257,7 +258,7 @@ def Cl_2412(*, alpha_deg, Re_c):
         "`Cl_2412()` is deprecated and works until version 6. Use "
         "`asb.Airfoil(\"naca2412\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=3,  # Past `renamed_arguments`
+        stacklevel=_user_stacklevel(),
     )
     return 0.2568 + 0.1206 * alpha_deg - 0.002018 * alpha_deg**2
 
@@ -283,7 +284,7 @@ def Cd_profile_2412(*, alpha_deg, Re_c):
         "`Cd_profile_2412()` is deprecated and works until version 6. Use "
         "`asb.Airfoil(\"naca2412\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=3,  # Past `renamed_arguments`
+        stacklevel=_user_stacklevel(),
     )
     Re_c = np.maximum(Re_c, 1)
     log_Re = np.log(Re_c)
@@ -331,7 +332,7 @@ def Cl_e216(*, alpha_deg, Re_c):
         "`Cl_e216()` is deprecated and works until version 6. Use "
         "`asb.Airfoil(\"e216\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=3,  # Past `renamed_arguments`
+        stacklevel=_user_stacklevel(),
     )
     Re_c = np.fmax(Re_c, 1)
     log10_Re = np.log10(Re_c)
@@ -385,7 +386,7 @@ def Cd_profile_e216(*, alpha_deg, Re_c):
         "`Cd_profile_e216()` is deprecated and works until version 6. Use "
         "`asb.Airfoil(\"e216\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=3,  # Past `renamed_arguments`
+        stacklevel=_user_stacklevel(),
     )
     Re_c = np.fmax(Re_c, 1)
     log10_Re = np.log10(Re_c)
@@ -443,7 +444,7 @@ def Cd_wave_e216(Cl, mach, *, sweep_deg=0.0):
         "`Cd_wave_e216()` is deprecated and works until version 6. Use "
         "`asb.Airfoil(\"e216\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=3,  # Past `renamed_arguments`
+        stacklevel=_user_stacklevel(),
     )
     mach = np.fmax(mach, 0)
     mach_perpendicular = mach * np.cosd(sweep_deg)  # Relation from FVA Eq. 8.176
@@ -489,7 +490,7 @@ def Cl_rae2822(*, alpha_deg, Re_c):
         "`Cl_rae2822()` is deprecated and works until version 6. Use "
         "`asb.Airfoil(\"rae2822\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=3,  # Past `renamed_arguments`
+        stacklevel=_user_stacklevel(),
     )
     Re_c = np.fmax(Re_c, 1)
     log10_Re = np.log10(Re_c)
@@ -541,7 +542,7 @@ def Cd_profile_rae2822(*, alpha_deg, Re_c):
         "`Cd_profile_rae2822()` is deprecated and works until version 6. Use "
         "`asb.Airfoil(\"rae2822\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=3,  # Past `renamed_arguments`
+        stacklevel=_user_stacklevel(),
     )
     Re_c = np.fmax(Re_c, 1)
     log10_Re = np.log10(Re_c)
@@ -599,7 +600,7 @@ def Cd_wave_rae2822(Cl, mach, *, sweep_deg=0.0):
         "`Cd_wave_rae2822()` is deprecated and works until version 6. Use "
         "`asb.Airfoil(\"rae2822\").get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=3,  # Past `renamed_arguments`
+        stacklevel=_user_stacklevel(),
     )
     mach = np.fmax(mach, 0)
     mach_perpendicular = mach * np.cosd(sweep_deg)  # Relation from FVA Eq. 8.176

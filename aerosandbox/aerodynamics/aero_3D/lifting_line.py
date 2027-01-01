@@ -1,4 +1,5 @@
 from aerosandbox._optional_packages import optional_package
+from aerosandbox._callers import _user_stacklevel
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _find_in
@@ -923,7 +924,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                     f"LiftingLine did not converge{where}: the lift coefficient of a wing section is off by {CL_error:.2g}.\n"
                     "This happens past stall, where lifting-line theory may have several solutions, or none.\n"
                     "Treat these results as rough estimates.",
-                    stacklevel=2,
+                    stacklevel=_user_stacklevel(),
                 )
 
         ##### Calculate forces

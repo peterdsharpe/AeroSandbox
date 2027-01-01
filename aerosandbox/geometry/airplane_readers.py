@@ -9,6 +9,7 @@ error, or is listed (with its line number) in one warning per file.
 """
 
 import functools
+from aerosandbox._callers import _user_stacklevel
 import re
 import warnings
 from pathlib import Path
@@ -62,7 +63,7 @@ class _Notes:
                     f"{', '.join(str(line) for line in lines)}: {note}"
                     for note, lines in self.lines_of_note.items()
                 ),
-                stacklevel=4,  # Point to the user's call of the class method
+                stacklevel=_user_stacklevel(),
             )
 
 

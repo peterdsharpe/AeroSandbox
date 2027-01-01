@@ -10,6 +10,7 @@ So AeroSandbox writes each formula once, with the functions from here, and it do
 """
 
 import contextlib
+from aerosandbox._callers import _user_stacklevel
 import contextvars
 import functools
 import importlib
@@ -242,7 +243,7 @@ def is_casadi_type(x, recursive: bool = True) -> bool:
     warnings.warn(
         "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide_once(),
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=_user_stacklevel(),
     )
     return library_of(x) == "unsolved" and (
         recursive or _libraries[type(x)] is not None

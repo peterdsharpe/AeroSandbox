@@ -1,4 +1,5 @@
 import warnings
+from aerosandbox._callers import _user_stacklevel
 
 import numpy as onp
 
@@ -574,7 +575,7 @@ def solar_flux(
             f"solar_flux() received deprecated keyword argument(s) "
             f"{', '.join(repr(key) for key in deprecated_kwargs)}, which are ignored, and work until version 6: leave them out.",
             DeprecationWarning,
-            stacklevel=3,  # Past `renamed_arguments`
+            stacklevel=_user_stacklevel(),
         )
 
     direct_normal_irradiance, cosine_of_angle_between_panel_normal_and_sun, diffuse_irradiance = _flux_parts(
@@ -898,7 +899,7 @@ def peak_sun_hours_per_day_on_horizontal(
         "`peak_sun_hours_per_day_on_horizontal()` is deprecated and works until version 6. Integrate `solar_flux()` "
         "over the day instead, which allows far greater granularity.",
         DeprecationWarning,
-        stacklevel=3,  # Past `renamed_arguments`
+        stacklevel=_user_stacklevel(),
     )
     time = np.linspace(0, 86400, 1000)
     fluxes = solar_flux(latitude_deg=latitude_deg, day_of_year=day_of_year, time=time)

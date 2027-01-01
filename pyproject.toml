@@ -56,7 +56,7 @@ dependencies = [
     "shapely>=2.1",  # For the views of `draw_three_view()`, polygons with holes, and `constrained_delaunay_triangles()`
     # IPOPT's linear solver in Opti. These markers select systems and processors, not libc or OS versions.
     # Pin the version: another can change IPOPT's path and the result. See _can_load_smf before updating.
-    "smf-solver==0.3.7; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
+    "smf-solver==0.3.8; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
     "tqdm>=4.60.0",
 ]
 

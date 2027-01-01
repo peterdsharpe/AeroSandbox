@@ -63,7 +63,7 @@ Note that the nose of the airplane is slightly below (-z) the centerline of the 
 
 fuselage_cabin_diameter = opti.variable(
     init_guess=20.4 * u.foot,
-    lower_bound=1e-3,
+    lower=1e-3,
     freeze=True,
 )
 fuselage_cabin_radius = fuselage_cabin_diameter / 2
@@ -72,12 +72,12 @@ fuselage_cabin_xsec_area = np.pi * fuselage_cabin_radius**2
 fuselage_cabin_length = opti.variable(
     init_guess=123.2 * u.foot,
     # init_guess=123.2 * u.foot,
-    lower_bound=1e-3,
+    lower=1e-3,
     freeze=True,
 )
 fwd_fuel_tank_length = opti.variable(
     init_guess=3,
-    # lower_bound=1e-3,
+    # lower=1e-3,
     log_transform=True,
     freeze=True,
 )
@@ -295,18 +295,18 @@ fuse = asb.Fuselage(
 ### Wing
 wing_airfoil = asb.Airfoil("b737b")
 
-wing_span = opti.variable(init_guess=214 * u.foot, lower_bound=0, freeze=True)
+wing_span = opti.variable(init_guess=214 * u.foot, lower=0, freeze=True)
 wing_half_span = wing_span / 2
 
 wing_root_chord = opti.variable(
     init_guess=51.5 * u.foot,
-    lower_bound=0,
+    lower=0,
     freeze=True,
 )
 
 wing_LE_sweep_deg = opti.variable(
     init_guess=34,
-    lower_bound=0,
+    lower=0,
     freeze=True,
 )
 
@@ -361,16 +361,16 @@ wing = (
 ### Horizontal Stabilizer
 hstab_airfoil = asb.Airfoil("naca0012")
 
-hstab_span = opti.variable(init_guess=70.8 * u.foot, lower_bound=0, freeze=True)
+hstab_span = opti.variable(init_guess=70.8 * u.foot, lower=0, freeze=True)
 hstab_half_span = hstab_span / 2
 
-hstab_root_chord = opti.variable(init_guess=23 * u.foot, lower_bound=0, freeze=True)
+hstab_root_chord = opti.variable(init_guess=23 * u.foot, lower=0, freeze=True)
 
-hstab_LE_sweep_deg = opti.variable(init_guess=35, lower_bound=0, freeze=True)
+hstab_LE_sweep_deg = opti.variable(init_guess=35, lower=0, freeze=True)
 
 elevator = asb.ControlSurface(
     name="Elevator",
-    deflection=opti.variable(init_guess=-5, freeze=True),
+    deflection_deg=opti.variable(init_guess=-5, freeze=True),
     hinge_point=0.75,
 )
 
@@ -401,11 +401,11 @@ hstab = (
 ### Vertical Stabilizer
 vstab_airfoil = asb.Airfoil("naca0008")
 
-vstab_span = opti.variable(init_guess=33 * u.foot, lower_bound=0, freeze=True)
+vstab_span = opti.variable(init_guess=33 * u.foot, lower=0, freeze=True)
 
-vstab_root_chord = opti.variable(init_guess=25 * u.foot, lower_bound=0, freeze=True)
+vstab_root_chord = opti.variable(init_guess=25 * u.foot, lower=0, freeze=True)
 
-vstab_LE_sweep_deg = opti.variable(init_guess=35, lower_bound=0, freeze=True)
+vstab_LE_sweep_deg = opti.variable(init_guess=35, lower=0, freeze=True)
 
 vstab_root = asb.WingXSec(
     xyz_le=[0, 0, 0], chord=vstab_root_chord, airfoil=vstab_airfoil
@@ -477,15 +477,15 @@ design_max_thrust_engine = (
 mach_cruise = opti.variable(
     init_guess=0.82,
     scale=0.1,
-    lower_bound=0,
-    upper_bound=1,
+    lower=0,
+    upper=1,
     freeze=True,
 )
 altitude_cruise = opti.variable(
     init_guess=35e3 * u.foot,
     scale=10e3 * u.foot,
-    lower_bound=10e3 * u.foot,  # Speed regulations
-    upper_bound=400e3 * u.foot,
+    lower=10e3 * u.foot,  # Speed regulations
+    upper=400e3 * u.foot,
     freeze=True,
 )
 atmo = asb.Atmosphere(altitude=altitude_cruise)
@@ -566,7 +566,7 @@ mass_props["wing"] = asb.mass_properties_from_radius_of_gyration(
         * wing.aspect_ratio() ** 0.5
         * wing_airfoil.max_thickness() ** -0.4
         * (1 + wing.taper_ratio()) ** 0.1
-        * np.cosd(wing.mean_sweep_angle()) ** -1
+        * np.cosd(wing.mean_sweep_angle_deg()) ** -1
         * (wing.area() / u.foot**2 * 0.1) ** 0.1
     )
     * u.lbm,
@@ -589,7 +589,7 @@ mass_props["hstab"] = asb.mass_properties_from_radius_of_gyration(
         * (hstab.area() / u.foot**2) ** 0.75
         * (wing_to_hstab_distance / u.foot) ** -1
         * (0.3 * wing_to_hstab_distance / u.foot) ** 0.704
-        * np.cosd(hstab.mean_sweep_angle()) ** -1
+        * np.cosd(hstab.mean_sweep_angle_deg()) ** -1
         * hstab.aspect_ratio() ** 0.166
         * (1 + 0.1) ** 0.1
     )
@@ -609,7 +609,7 @@ mass_props["vstab"] = asb.mass_properties_from_radius_of_gyration(
         * (wing_to_vstab_distance / u.foot) ** -0.5
         * (vstab.area() / u.foot**2) ** 0.5
         * (wing_to_vstab_distance / u.foot) ** 0.875
-        * np.cosd(vstab.mean_sweep_angle()) ** -1
+        * np.cosd(vstab.mean_sweep_angle_deg()) ** -1
         * vstab.aspect_ratio() ** 0.35
         * vstab_airfoil.max_thickness() ** -0.5
     )
@@ -622,7 +622,7 @@ fuselage_structural_length = x_aft_tank_to_tail - x_nose
 K_ws = (
     0.75
     * ((1 + 2 * wing.taper_ratio()) / (1 + wing.taper_ratio()))
-    * (wing_span / fuselage_structural_length * np.tand(wing.mean_sweep_angle()))
+    * (wing_span / fuselage_structural_length * np.tand(wing.mean_sweep_angle_deg()))
 )  # weight constant from Raymer
 
 mass_props["fuselage"] = asb.mass_properties_from_radius_of_gyration(

@@ -1,4 +1,5 @@
 import warnings
+from aerosandbox._callers import _user_stacklevel
 from collections.abc import Iterable
 from math import atan2, degrees
 
@@ -105,6 +106,7 @@ def _labelLine(
             )
             % line,
             UserWarning,
+            stacklevel=_user_stacklevel(),
         )
         return
 
@@ -282,6 +284,7 @@ def labelLines(
                 )
                 % (i, min(xdata), max(xdata), xv),
                 UserWarning,
+                stacklevel=_user_stacklevel(),
             )
             new_xv = min(xdata) + (max(xdata) - min(xdata)) * 0.9
             xvals[i] = new_xv

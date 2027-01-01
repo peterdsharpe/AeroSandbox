@@ -278,7 +278,7 @@ class Airfoil(Polygon):
                                 "\tb) Call Airfoil.generate_polars() to auto-generate these polar functions with XFoil.",
                             ]
                         ),
-                        stacklevel=3,
+                        stacklevel=_user_stacklevel(),
                     )
 
                 def default_CL_function(alpha, Re, mach=0, deflection=0):
