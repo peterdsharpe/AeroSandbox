@@ -100,6 +100,29 @@ def test_propeller_in_airplane():
     airplane.draw_three_view(show=False)
 
 
+@pytest.mark.parametrize("rotation", ["right", "left"])
+def test_propeller_blades(rotation):
+    """Its blades are lofted as wings are: the first along the disk's z-axis, the leading edges ahead in the sense of
+    rotation, the trailing edges downstream (pitched by `twist_deg`), the upper sides toward the thrust."""
+    propeller = asb.Propeller.from_diameter_and_pitch(0.25, 0.12, n_blades=3, rotation=rotation, xyz_c=[-0.1, 0, 0])
+    points, faces = propeller.mesh_body()
+    assert faces.shape[1] == 4
+    blade = points[: len(points) // 3]
+    tip = propeller.xsecs[-1]
+    assert blade[:, 2].max() == pytest.approx(tip.radius, rel=1e-3) and np.abs(blade[:, 1]).max() < max(x.chord for x in propeller.xsecs)
+    # Seen from behind (looking along the thrust, -x), "right" turns clockwise: the top blade moves toward +y
+    moves = 1 if rotation == "right" else -1
+    section = blade.reshape(-1, len(propeller.xsecs), 3)[:, -1]  # (point, xsec, xyz): the tip's
+    nose, tail = section[np.argmax(moves * section[:, 1])], section[np.argmin(moves * section[:, 1])]
+    assert tail[0] - nose[0] == pytest.approx(tip.chord * np.sind(tip.twist_deg), rel=0.02)  # Downstream, +x
+    assert moves * (nose[1] - tail[1]) == pytest.approx(tip.chord * np.cosd(tip.twist_deg), rel=0.02)
+    # The other blades are the first turned by 120 and 240 degrees about the axis
+    np.testing.assert_allclose(np.linalg.norm(points[:, 1:], axis=1).reshape(3, -1), np.linalg.norm(blade[:, 1:], axis=1)[None].repeat(3, 0), atol=1e-12)
+    # draw() and the three-view show the blades; a plain propulsor stays a disk
+    airplane = asb.Airplane(propulsors=[propeller, asb.Propulsor(xyz_c=[1, 0, 0], radius=0.1)])
+    assert airplane.draw(show=False).n_cells == len(faces) + 29
+
+
 def test_propeller_needs_xsecs():
     with pytest.raises(ValueError, match="from_diameter_and_pitch"):
         asb.Propeller()

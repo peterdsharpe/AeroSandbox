@@ -86,7 +86,8 @@ def test_spline_reports_its_tolerance_and_thickening():
 
 
 def test_generate_cadquery_geometry_unchanged():
-    """The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a)."""
+    """The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a), but the fuselage's: its pointed
+    ends are vertices since 2027-01-01, where they were ellipses 0.1 mm across (31422 mm^3 more)."""
     assembly = make_airplane().generate_cadquery_geometry()
     volumes = {}
     for child in assembly.children:
@@ -97,7 +98,7 @@ def test_generate_cadquery_geometry_unchanged():
             "Main": 126991157.88082287,
             "Main_1": 126991157.88082287,
             "Fin": 11189694.528070532,
-            "fuselage": 754013656.740499,
+            "fuselage": 753982234.2690854,
         },
         rel=1e-9,
     )

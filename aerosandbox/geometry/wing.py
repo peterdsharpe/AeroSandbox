@@ -1450,6 +1450,9 @@ class Wing(AeroSandboxObject):
                 left = 0.0 if left <= 0 else 1.0 if left >= 1 else brentq(lambda t: span_to(t) - left * spans[i], 0, 1)
             station = onp.array([min(max(left, 0.0), 1.0)])
             cut, u_axis, v_axis = at(i, station)
+            if not onp.any(u_axis[0]):  # At a cross-section of no chord (a pointed tip): its own plane
+                k = i + int(station[0] > 0.5)
+                u_axis, v_axis = skin[1][k : k + 1], skin[3][k : k + 1]
             normal = onp.cross(v_axis[0], u_axis[0])
             normal = normal / onp.linalg.norm(normal)
             if not curved[i]:  # Where each ruling meets that plane: at the station, if the airfoils are the same
@@ -1744,15 +1747,14 @@ class Wing(AeroSandboxObject):
         if method not in ("quad", "tri"):
             raise ValueError(f'`method` must be "quad" or "tri", not {method!r}.')
 
-        airfoil_nondim_coordinates = np.array(
-            [
-                xsec.airfoil.repanel(
+        repaneled: dict[int, Any] = {}  # Once for each airfoil, which cross-sections often share
+        for xsec in self.xsecs:
+            if id(xsec.airfoil) not in repaneled:
+                repaneled[id(xsec.airfoil)] = xsec.airfoil.repanel(
                     n_points_per_side=chordwise_resolution + 1,
                     spacing_function_per_side=chordwise_spacing_function_per_side,
                 ).coordinates
-                for xsec in self.xsecs
-            ]
-        )
+        airfoil_nondim_coordinates = np.array([repaneled[id(xsec.airfoil)] for xsec in self.xsecs])
 
         directions = self._get_span_directions()
         frames = self._skin_frames(span_directions=directions)

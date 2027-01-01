@@ -5,7 +5,9 @@ how much, so that its CAD and drawings are exact (see the definition of "exact" 
 The checks, each a `Finding.check`:
 
 - "valid geometry": the outlines of flat parts and flat patterns are valid polygons, not self-crossing; sizes and
-  volumes are positive; and where CadQuery is installed, each part's B-rep is a valid solid of positive volume.
+  volumes are positive; and where CadQuery is installed, each part's B-rep is a valid solid of positive volume. A
+  wing's airfoils have sides that don't cross (where the lower side lies above the upper one, a wing has no inside),
+  and where a wing has no thickness (a flat plate), it has no solid: its CAD is a sheet there.
 - "tolerance": the wings' outer surfaces against AeroSandbox's own (the polygon loft): a spline surface's measured
   distance, a smooth loft's straight pieces' distance from its curves, against the limit; and each trailing edge that a
   spline surface thickens, with its size, place and change of volume.
@@ -118,11 +120,15 @@ class Findings(list[Finding]):
     ----------
     skipped : list[str]
         The checks that did not run, and why (an optional package that is not installed).
+    notes : list[str]
+        What is no fault, but matters for building: a control surface's hinge line that bends, where the surface is
+        built in pieces.
     """
 
-    def __init__(self, findings: Iterable[Finding] = (), skipped: Iterable[str] = ()):
+    def __init__(self, findings: Iterable[Finding] = (), skipped: Iterable[str] = (), notes: Iterable[str] = ()):
         super().__init__(findings)
         self.skipped: list[str] = list(skipped)
+        self.notes: list[str] = list(notes)
 
     def raise_if_any(self) -> None:
         """Raise a `ValueError` that lists the findings, if there are any."""
@@ -131,7 +137,7 @@ class Findings(list[Finding]):
             raise ValueError(f"`mfg.check()` found {len(self)} problem{'s' if len(self) > 1 else ''}:\n{lines}")
 
     def __repr__(self) -> str:
-        return f"Findings({list.__repr__(self)}, skipped={self.skipped!r})"
+        return f"Findings({list.__repr__(self)}, skipped={self.skipped!r}, notes={self.notes!r})"
 
 
 def check(
@@ -162,7 +168,8 @@ def check(
     -------
     Findings
         A list of `Finding`s, empty if all is well; `raise_if_any()` raises an error that lists them. A film over a
-        hollow deeper than `tolerance_mm` is a finding: the wing would fly another shape than the design's.
+        hollow deeper than `tolerance_mm` is a finding: the wing would fly another shape than the design's. Its `notes`
+        say what is no fault but matters for building.
 
     Examples
     --------
@@ -186,6 +193,9 @@ def check(
         skipped.append('the volumes of overlaps: needs manifold3d, pip install "aerosandbox[cad]"')
 
     out: list[Finding] = []
+    notes: list[str] = []
+    _wing_sections(wings, out)
+    _hinge_lines(wings, notes)
     invalid = _valid_geometry(volumes, names, has_cad, out)
     _tolerances(wings, surface, tolerance_mm, has_cad, out)
     good = [(v, n) for i, (v, n) in enumerate(zip(volumes, names)) if i not in invalid]
@@ -215,7 +225,7 @@ def check(
     if has_cad:
         _sections_and_volumes(wings, out)
     out += sorted(bridges, key=lambda finding: -finding.amount)
-    return Findings(out, skipped)
+    return Findings(out, skipped, notes)
 
 
 ##### Valid geometry
@@ -291,6 +301,99 @@ def _valid_geometry(volumes, names, has_cad: bool, out: list) -> set[int]:
     return broken
 
 
+def _brep(wing: "Wing", surface: _Surface, out: list, measure: bool) -> Any:
+    """The wing's outer surface (`_cad.wing_surface()`), or None where OpenCASCADE can't build it, which is a finding."""
+    from OCP.Standard import Standard_Failure  # ty: ignore[missing-module-member]
+
+    from aerosandbox.geometry import _cad
+
+    try:
+        return _cad.wing_surface(wing, surface, measure=measure)
+    except Standard_Failure as error:
+        out.append(Finding(wing.name or "wing", "valid geometry",
+                           f"OpenCASCADE can't build its {surface} B-rep ({type(error).__name__}: {error})", 0.0, "mm"))  # fmt: skip
+        return None
+
+
+def _sides_cross(airfoil) -> tuple[float, float, float, float] | None:
+    """
+    Where an airfoil's sides cross: (how far the lower side lies above the upper one at most, as a fraction of the
+    chord; at x/c; from x/c; to x/c), or None if its outline, its points joined straight as the CAD and
+    `Wing.section_at()` have it, is a valid polygon. (The one place for the rule of when a crossing counts.)
+    """
+    import shapely
+
+    x, y, nose = onp.asarray(airfoil.x(), dtype=float), onp.asarray(airfoil.y(), dtype=float), int(airfoil.LE_index())
+    if shapely.Polygon(onp.column_stack([x, y])).is_valid:
+        return None
+    at = onp.unique(x)
+    apart = onp.interp(at, x[: nose + 1][::-1], y[: nose + 1][::-1]) - onp.interp(at, x[nose:], y[nose:])
+    crossed = at[apart < 0]
+    if len(crossed) == 0:  # Crossed otherwise (a side that turns back): where it is, it can't say
+        return 0.0, float(x[nose]), float(x[nose]), float(x[nose])
+    return float(-onp.min(apart)), float(at[onp.argmin(apart)]), float(crossed[0]), float(crossed[-1])
+
+
+def _wing_sections(wings: list, out: list) -> None:
+    """Each wing's cross-sections whose airfoil's sides cross (the deepest crossing, one finding for a wing), and where a
+    wing has no thickness, so no solid."""
+    from aerosandbox.geometry import _cad
+
+    for wing in wings:
+        name = wing.name or "wing"
+        crossings = [(cross, j) for j, xsec in enumerate(wing.xsecs) if (cross := _sides_cross(xsec.airfoil)) is not None]
+        crossings = [(c, j) for c, j in crossings if c[0] * abs(float(wing.xsecs[j].chord)) > _SAME]
+        if crossings:
+            (depth, at, start, end), j = max(crossings, key=lambda c: c[0][0] * abs(float(wing.xsecs[c[1]].chord)))
+            mm = 1e3 * depth * abs(float(wing.xsecs[j].chord))
+            where = ", ".join(str(k) for _, k in crossings)
+            out.append(Finding(name, "valid geometry",
+                               f"the sides of its airfoil '{wing.xsecs[j].airfoil.name}' cross (at cross-section"
+                               f"{'s' if len(crossings) > 1 else ''} {where}): the lower side lies above the upper one "
+                               f"from x/c {start:.2f} to {end:.2f}, by up to {100 * depth:.2f}% of the chord, {mm:.3f} mm at "
+                               f"cross-section {j}, x/c {at:.2f}, so the wing has no inside there. Change the airfoil (for "
+                               f"a `KulfanAirfoil` in an optimization, keep `sides_apart() > 0`)", mm, "mm"))  # fmt: skip
+        runs = _cad.flat_runs(wing)
+        if runs:
+            out.append(Finding(name, "valid geometry", _cad.flat_text(runs), 0.0, "mm"))
+
+
+def _hinge_lines(wings: list, notes: list) -> None:
+    """
+    Where a trailing-edge control surface's hinge line bends or steps from one panel to the next: no fault, since a
+    surface is usually split at the break, but a rigid surface can't turn about a bent line, so it is built in pieces.
+    A bend counts where the hinge point there lies more than 0.001 mm off the straight line between its neighbors.
+    """
+    for wing in wings:
+        name = wing.name or "wing"
+        n = len(wing.xsecs)
+        hinges = [{cs.name: float(cs.hinge_point) for cs in x.control_surfaces if cs.trailing_edge} for x in wing.xsecs]
+        points: dict[float, onp.ndarray] = {}
+
+        def at(h: float) -> onp.ndarray:  # The points at x/c h on the chord line of each cross-section
+            if h not in points:
+                points[h] = onp.asarray(wing._compute_points(h, 0), dtype=float)
+            return points[h]
+
+        for j in range(1, n - 1):
+            for surface in hinges[j - 1].keys() & hinges[j].keys():
+                h_in, h_out = hinges[j - 1][surface], hinges[j][surface]
+                if not (wing._section_has_span(j - 1) and wing._section_has_span(j)):
+                    continue
+                a, b, c, d = at(h_in)[j - 1], at(h_in)[j], at(h_out)[j], at(h_out)[j + 1]
+                u, v = b - a, d - c
+                line = (d - a) / onp.linalg.norm(d - a)
+                off = max(onp.linalg.norm((p - a) - ((p - a) @ line) * line) for p in (b, c))
+                if off <= _SAME:
+                    continue
+                angle = float(onp.degrees(onp.arccos(onp.clip(u @ v / onp.linalg.norm(u) / onp.linalg.norm(v), -1, 1))))
+                step = 1e3 * float(onp.linalg.norm(c - b))
+                how = f"bends by {angle:.1f} deg" + (f" and steps by {step:.1f} mm" if step > 1e3 * _SAME else "")
+                notes.append(f"{name}: the hinge line of '{surface}' {how} at cross-section {j} (y {1e3 * b[1]:.0f} mm): a "
+                             f"rigid surface can't turn about a bent line, so build it in two pieces, split there, each "
+                             f"on its own straight hinge (or hinge it on a film, which bends).")  # fmt: skip
+
+
 ##### Tolerances of "exact"
 
 
@@ -310,7 +413,9 @@ def _tolerances(wings: list, surface: _Surface, tolerance_mm: float, has_cad: bo
             continue
         from aerosandbox.geometry import _cad
 
-        result = _cad.wing_surface(wing, "spline", measure=True)
+        result = _brep(wing, "spline", out, measure=True)
+        if result is None:
+            continue
         if result.tolerance_mm is not None and result.tolerance_mm > tolerance_mm:
             out.append(Finding(name, "tolerance",
                                f"its spline surface lies up to {result.tolerance_mm:.3f} mm from its polygon loft (limit "
@@ -781,9 +886,11 @@ def _sections_and_volumes(wings: list, out: list) -> None:
         if wing._curve is not None:  # A smooth loft: its pieces against its curves are a tolerance (see above)
             continue
         name = wing.name or "wing"
-        surface = _cad.wing_surface(wing, "faceted", measure=False)
+        surface = _brep(wing, "faceted", out, measure=False)
+        if surface is None:
+            continue
         given = float(wing.volume())
-        built = sum(_cad.adaptive_volume(solid, 1e-8) for solid in surface.solids) / 1e9
+        built = sum(_cad.adaptive_volume(solid, 1e-8) for part in surface.solids for solid in part.Solids()) / 1e9
         if abs(built - given) > _SAME_VOLUME * abs(given):
             out.append(Finding(name, "sizing model",
                                f"its faceted B-rep's volume is {1e9 * built:.1f} mm^3, where `wing.volume()` is "
@@ -791,8 +898,13 @@ def _sections_and_volumes(wings: list, out: list) -> None:
         spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
         fractions = onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])
         sections = []
-        for f in fractions:
-            polygon, frame = wing.section_at(float(f))
+        for j, f in enumerate(fractions):
+            if 0 < j < len(fractions) - 1 and fractions[j + 1] == f:  # The inner side of a step: section_at() gives the outer
+                inner = wing.copy()
+                inner.xsecs = wing.xsecs[: j + 1]
+                polygon, frame = inner.section_at(1.0)
+            else:
+                polygon, frame = wing.section_at(float(f))
             origin, axes = _pose_axes(frame)
             uv = onp.asarray(polygon.coordinates, dtype=float)
             sections.append(origin + uv[:, :1] * axes[:, 0] + uv[:, 1:] * axes[:, 2])

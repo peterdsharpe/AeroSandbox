@@ -3,7 +3,7 @@ import itertools
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
 from aerosandbox._renamed import renamed_arguments
-from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, cast, overload
+from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, TypeGuard, cast, overload
 import aerosandbox.numpy as np
 import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -33,6 +33,7 @@ from pathlib import Path
 if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
     from aerosandbox.geometry.closed_surface import ClosedSurface
+    from aerosandbox.propulsion.propeller import Propeller
     import matplotlib.axes
     from cadquery import Assembly
     from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -616,7 +617,20 @@ class Airplane(AeroSandboxObject):
                     ),
                 )
 
-            for prop in airplane.propulsors:
+            for prop, (prop_points, prop_faces) in zip(airplane.propulsors, propulsor_meshes):
+                if _has_blades(prop):  # Its blades, as the wings
+                    ax.add_collection(
+                        Poly3DCollection(
+                            prop_points[prop_faces],
+                            facecolors=get_color(prop, default="darkgray"),
+                            edgecolors=(0, 0, 0, 0.1),
+                            linewidths=0.5,
+                            alpha=0.8,
+                            shade=True,
+                            zorder=4,
+                        )
+                    )
+                    continue
                 ### End faces, and the sides in between (if any)
                 theta = np.linspace(0, 2 * np.pi, 60 + 1)
                 ends = [
@@ -1643,13 +1657,17 @@ class Airplane(AeroSandboxObject):
                 unique_name = f"{name}_{i}"
             assembly.add(part, name=unique_name)
 
-        from aerosandbox.geometry._cad import fuselage_surface, wing_surface
+        from aerosandbox.geometry._cad import flat_text, fuselage_surface, wing_surface
 
         # Default STEP units are mm, and OpenCASCADE's tolerances are absolute (1e-7), so the solids are built in mm.
         for wing in self._with_deflected_shape().wings:
             # DRY cleanup: set Wing.DEFAULT_NAME to "Untitled"
             name = "wing" if wing.name == "Untitled" else wing.name
             surface = wing_surface(wing, "spline", minimum_airfoil_TE_thickness, split_leading_edge, measure=False)
+            if surface.flat:  # Its sheet is in the assembly
+                import warnings
+
+                warnings.warn(f"Wing '{name}': {flat_text(surface.flat)}.", stacklevel=_user_stacklevel())
             for part in surface.solids:
                 add_to_assembly(part, name)
 
@@ -1660,6 +1678,12 @@ class Airplane(AeroSandboxObject):
             )
 
         for prop in airplane.propulsors:
+            if _has_blades(prop):  # Its blades, lofted as wings are, together one part
+                (blade,) = wing_surface(prop._blade(), "spline", minimum_airfoil_TE_thickness, split_leading_edge, measure=False).solids
+                axis = [cq.Vector(*(1000 * float(x) for x in prop.xyz_c + k * prop.compute_frame()[0])) for k in (0, 1)]
+                blades = [blade.rotate(*axis, angle) for angle in prop._turns()]
+                add_to_assembly(cq.Compound.makeCompound(blades), "propeller" if prop.name == "Untitled" else prop.name)
+                continue
             center = cq.Vector(*(1000 * float(x) for x in prop.xyz_c))
             normal = cq.Vector(*(float(x) for x in prop.compute_frame()[0]))
             radius = 1000 * float(prop.radius)
@@ -2360,12 +2384,22 @@ def _divide_outlines(
     return edges
 
 
+def _has_blades(propulsor: Propulsor) -> "TypeGuard[Propeller]":
+    """Whether a propulsor is drawn by its blades: an `asb.Propeller`."""
+    from aerosandbox.propulsion.propeller import Propeller
+
+    return isinstance(propulsor, Propeller)
+
+
 def _mesh_propulsor(propulsor: Propulsor) -> tuple[np.ndarray, np.ndarray]:
     """
-    Mesh a propulsor with quadrilaterals, as a flat disk, or as a closed cylinder if it has a length.
+    Mesh a propulsor with quadrilaterals: a propeller by its blades (`Propeller.mesh_body()`); else as a flat disk, or
+    as a closed cylinder if it has a length.
 
     Returns a (points, faces) tuple in standard mesh format; see `mesh_utilities`.
     """
+    if _has_blades(propulsor):
+        return propulsor.mesh_body()
     n = 60
     theta = np.linspace(0, 2 * np.pi, n + 1)[:-1]
     ends = [0] if propulsor.length == 0 else [0, 1]

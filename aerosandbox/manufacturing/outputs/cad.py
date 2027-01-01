@@ -11,6 +11,7 @@ Experimental: its names, arguments and results may change in any 5.x release.
 from __future__ import annotations
 
 import re
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -172,10 +173,11 @@ def export_step(
     with optional_package("cad"):
         import cadquery as cq
 
-    from aerosandbox.geometry._cad import fuselage_surface, wing_surface
+    from aerosandbox._callers import _user_stacklevel
+    from aerosandbox.geometry._cad import flat_text, fuselage_surface, wing_surface
 
     assembly = cq.Assembly(name=airplane.name or "airplane")
-    names: set[str] = set()
+    names: set[str] = {assembly.name}  # (A part may not have the assembly's name)
 
     def add(solid, name: str, color) -> None:
         unique, i = name, 1
@@ -186,8 +188,10 @@ def export_step(
 
     for wing in airplane.wings:
         name = wing.name or "wing"
-        solids = wing_surface(wing, surface, measure=False).solids
-        for i, solid in enumerate(solids):
+        result = wing_surface(wing, surface, measure=False)
+        if result.flat:  # Its sheet is in the file
+            warnings.warn(f"Wing '{name}': {flat_text(result.flat)}.", stacklevel=_user_stacklevel())
+        for i, solid in enumerate(result.solids):
             add(solid, name if i == 0 else f"{name} (mirror)", getattr(wing, "color", None))
     for fuselage in airplane.fuselages:
         add(fuselage_surface(fuselage).solids[0], fuselage.name or "fuselage", getattr(fuselage, "color", None))

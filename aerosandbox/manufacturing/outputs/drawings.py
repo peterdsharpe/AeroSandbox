@@ -1161,7 +1161,14 @@ class ThreeView:
         self._style = style
         wings = self._wings = list(airplane.wings)
         lofts = [_wing_skins(wing) for wing in wings] + [[(_fuselage_skin(f), (True, True))] for f in airplane.fuselages]
-        skins = [skin for body in lofts for skin in body]
+        from aerosandbox.geometry.airplane import _has_blades
+
+        blades = []  # A propeller's blades, drawn only: the first one's skin, turned
+        for p in airplane.propulsors:
+            if _has_blades(p):
+                skin = _wing_skins(p._blade())
+                blades += [(p, [(p._turned(points, angle), ends) for points, ends in skin]) for angle in p._turns()]
+        skins = [skin for body in lofts for skin in body] + [skin for _, body in blades for skin in body]
         if not skins:
             sheet.close()
             raise ValueError("The airplane has no wings or fuselages to draw.")
@@ -1224,6 +1231,8 @@ class ThreeView:
             solids.append(Solid.of_lofts(body, k, style.color("wing", wing.name), own + mirrored, wing.name or ""))
         for body, fuselage in zip(lofts[len(wings):], airplane.fuselages):
             solids.append(Solid.of_lofts(body, k, style.color("fuselage", fuselage.name), (), fuselage.name or ""))
+        for propeller, body in blades:
+            solids.append(Solid.of_lofts(body, k, style.color("propeller", propeller.name), (), propeller.name or ""))
         self._scenes = {name: Scene(view, solids, see_through=style.fill_opacity < 1) for name, view in self.views.items()}
         self._outlines = {name: _draw_scene(sheet, scene, zones=name == "top") for name, scene in self._scenes.items()}
         self._captions: list[tuple[float, float, float, float]] = []

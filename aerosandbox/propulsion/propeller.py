@@ -2,8 +2,11 @@ from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.propulsor import Propulsor
 from aerosandbox.numpy.typing import Scalar
-from typing import Any, Literal, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Sequence
 import aerosandbox.numpy as np
+
+if TYPE_CHECKING:
+    from aerosandbox.geometry.wing import Wing
 
 # Blade shape of a typical small propeller: medians over the 79 propellers with a measured geometry in
 # Volume 1 of the UIUC Propeller Database, which have diameters of 9 to 19 inches.
@@ -133,6 +136,75 @@ class Propeller(Propulsor):
         for image in copies[1:]:
             _put(image, "rotation", "left" if self.rotation == "right" else "right")
         return copies
+
+    def _blade(self) -> "Wing":
+        """
+        The first blade, a wing in geometry axes, lofted as a wing is (straight between its cross-sections): from the
+        hub to the tip along the z-axis of `compute_frame()`, its quarter chord on that radius, its chord at
+        `twist_deg` to the disk, its leading edge ahead in the sense of `rotation` and its upper side toward the thrust
+        (`xyz_normal`). The others are this one turned about the axis (`_turns()`).
+        """
+        from aerosandbox.geometry.parts import _Pose, _placed_parts
+        from aerosandbox.geometry.wing import Wing, WingXSec
+
+        sense = 1.0 if self.rotation == "right" else -1.0  # A left-turning propeller's blade is a right one's mirror
+        thrust, _, radial = (np.array(v) for v in self.compute_frame())
+        blade = Wing(
+            name=self.name,
+            xsecs=[
+                WingXSec(
+                    xyz_le=[-0.25 * xsec.chord * np.cosd(xsec.twist_deg), sense * xsec.radius, 0.25 * xsec.chord * np.sind(xsec.twist_deg)],
+                    chord=xsec.chord,
+                    twist_deg=xsec.twist_deg,
+                    airfoil=xsec.airfoil,
+                )
+                for xsec in self.xsecs
+            ],
+            color=self.color,
+        )
+        # The blade's x (its chord, aft) is behind the way it moves; its y along its radius; its z the thrust
+        axes = np.stack([sense * np.cross(radial, thrust), sense * radial, thrust], axis=1)
+        (placed,) = _placed_parts([blade], Wing, _Pose(np.array(self.xyz_c), axes))
+        return placed
+
+    def _turns(self) -> list[float]:
+        """The angles [deg] by which each blade is the first one (`_blade()`) turned about the axis through `xyz_c`
+        along `xyz_normal`, by the right-hand rule."""
+        return [360.0 * k / self.n_blades for k in range(self.n_blades)]
+
+    def mesh_body(self, method: Literal["quad", "tri"] = "quad", chordwise_resolution: int = 12) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Mesh the surfaces of the blades, each lofted as a wing is (see `Wing.mesh_body()`): from the hub to the tip,
+        their quarter chords on the radii, their chords at `twist_deg` to the disk, their leading edges ahead in the
+        sense of `rotation` and their upper sides toward the thrust. The first blade points along the z-axis of
+        `compute_frame()`, the others follow evenly around the disk.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
+
+        Parameters
+        ----------
+        method : Literal["quad", "tri"]
+            Quadrilaterals or triangles, as `Wing.mesh_body()`.
+        chordwise_resolution : int
+            The number of points along each side of each airfoil, as `Wing.mesh_body()`.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            (points, faces) in the standard mesh format (see `aerosandbox.geometry.mesh_utilities`), in geometry axes.
+        """
+        from aerosandbox.geometry import mesh_utilities
+
+        points, faces = self._blade().mesh_body(method=method, chordwise_resolution=chordwise_resolution)
+        return mesh_utilities.stack_meshes(*((self._turned(points, angle), faces) for angle in self._turns()))
+
+    def _turned(self, points: np.ndarray, angle_deg: float) -> np.ndarray:
+        """Points (..., 3) turned by an angle [deg] about the propeller's axis, by the right-hand rule (Rodrigues)."""
+        axis = np.array(self.compute_frame()[0])
+        c, s = np.cosd(angle_deg), np.sind(angle_deg)
+        r = points - np.array(self.xyz_c)
+        along = np.sum(r * axis, axis=-1, keepdims=True) * axis
+        return np.array(self.xyz_c) + c * r + s * np.cross(axis + 0 * r, r) + (1 - c) * along
 
     def __repr__(self) -> str:
         return (

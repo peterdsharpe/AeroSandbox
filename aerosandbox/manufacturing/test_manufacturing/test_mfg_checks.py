@@ -687,6 +687,45 @@ def test_check_raise_if_any_and_numbers_only():
         mfg.check(airplane)
 
 
+def test_check_describes_what_has_no_solid(tmp_path):
+    """Pointed tips, a fin from a point and a step are ordinary solids; a flat plate has none and crossed sides no
+    inside, which are findings that name the part, and `export_step()` goes on past them. A hinge line that bends
+    is a note."""
+    plate = asb.KulfanAirfoil("plate", upper_weights=onp.zeros(8), lower_weights=onp.zeros(8), leading_edge_weight=0,
+                              TE_thickness=0)  # fmt: skip
+    k = asb.Airfoil("naca0012").to_kulfan_airfoil().kulfan_parameters
+    crossed = asb.KulfanAirfoil("crossed", **{**k, "lower_weights": k["lower_weights"] + onp.array([0, 0, 0, 0, .5, .5, .5, 0])})
+    naca = asb.Airfoil("naca0010")
+
+    def wing(name, sections, airfoil=naca, symmetric=True, hinge=None):  # (x, y, z, chord)
+        surfaces = [] if hinge is None else [asb.ControlSurface("Elevon", hinge_point=hinge)]
+        return asb.Wing(name=name, symmetric=symmetric, xsecs=[
+            asb.WingXSec(xyz_le=s[:3], chord=s[3], airfoil=airfoil, control_surfaces=surfaces if i < len(sections) - 1 else [])
+            for i, s in enumerate(sections)])  # fmt: skip
+
+    airplane = asb.Airplane(name="Delta", parts=[  # Named as its wing
+        wing("Delta", [(0, 0, 0, 0.5), (0.2, 0.25, 0, 0.3), (0.5, 0.4, 0.05, 0)], hinge=0.8),
+        wing("Fin", [(0.3, 0, 0, 0), (0.35, 0, 0.1, 0.1)], symmetric=False),
+        wing("Step", [(0, 0, -0.1, 0.2), (0, 0.1, -0.1, 0.2), (0, 0.1, -0.1, 0.15), (0, 0.2, -0.1, 0.15)]),
+        wing("Tail", [(0.6, 0, 0, 0.1), (0.62, 0.15, 0, 0.0)], plate),
+        wing("Canard", [(-0.3, 0, 0, 0.1), (-0.3, 0.1, 0, 0.1)], crossed),
+    ])  # fmt: skip
+    findings = mfg.check(airplane)
+    assert [(f.part, f.check) for f in findings] == [("Tail", "valid geometry"), ("Canard", "valid geometry")]
+    assert "no thickness from cross-section 0 to 1" in findings[0].what and "sheet" in findings[0].what
+    assert "sides of its airfoil 'crossed' cross" in findings[1].what and "Change the airfoil" in findings[1].what
+    assert findings[1].amount == pytest.approx(1e3 * 0.1 * -onp.min(crossed.local_thickness(onp.linspace(0, 1, 1001))), rel=0.05)
+    assert len(findings.notes) == 1 and "'Elevon' bends by" in findings.notes[0] and "two pieces" in findings.notes[0]
+    if importlib.util.find_spec("cadquery") is not None:
+        from aerosandbox.geometry._cad import adaptive_volume, wing_surface
+
+        (delta, _) = wing_surface(airplane.wings[0]).solids  # A cap of no area at the tip: its exact volume
+        assert delta.isValid() and adaptive_volume(delta) * 2e-9 == pytest.approx(airplane.wings[0].volume(), rel=1e-6)
+        with pytest.warns(UserWarning, match="Wing 'Tail': it has no thickness"):
+            assembly = mfg.export_step(airplane, tmp_path / "delta.step")
+        assert len(assembly.children) == 9
+
+
 @pytest.mark.parametrize("sweep_deg", [0.0, 30.0])
 def test_check_rib_outlines_have_no_repeated_points(sweep_deg):
     """The ribs' cuts (unions of the stock's hulls) left points on points, edges of no length, so manifold3d refused a
