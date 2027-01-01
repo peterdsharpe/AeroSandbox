@@ -2186,6 +2186,7 @@ class Wing(AeroSandboxObject):
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             has_span = self._section_has_span(i)
             has_one_airfoil = _are_known_to_be_equal(xsec_a.airfoil, xsec_b.airfoil)
+            same_points = None if has_one_airfoil else _have_the_same_points([xsec_a.airfoil, xsec_b.airfoil])
 
             for s in span_fractions_along_section:
                 if s == 0:
@@ -2216,7 +2217,7 @@ class Wing(AeroSandboxObject):
                     airfoil = (
                         xsec_a.airfoil
                         if has_one_airfoil
-                        else _get_airfoil_of_loft(xsec_a, xsec_b, s)
+                        else _get_airfoil_of_loft(xsec_a, xsec_b, s, same_points)
                     )
 
                 new_xsecs.append(
@@ -4039,24 +4040,26 @@ def _twist_axes(
 
 
 def _get_airfoil_of_loft(
-    xsec_a: "WingXSec", xsec_b: "WingXSec", span_fraction: float
+    xsec_a: "WingXSec", xsec_b: "WingXSec", span_fraction: float, same_points: bool | None = None
 ) -> Airfoil:
     """
     Return the airfoil of the surface between two cross-sections, at a fraction of the span between them.
 
     The surface is ruled: its points vary linearly along the span. Airfoils are these points divided by the chord,
-    so each of the two counts in proportion to its chord.
+    so each of the two counts in proportion to its chord. `same_points`: `_have_the_same_points()` of the two, where the
+    caller knows that they differ (as `subdivide_sections()`, once for each section, not for each piece: comparing
+    airfoils takes most of its time).
     """
     airfoil_a, airfoil_b = xsec_a.airfoil, xsec_b.airfoil
-    if _are_known_to_be_equal(airfoil_a, airfoil_b):
+    if same_points is None and _are_known_to_be_equal(airfoil_a, airfoil_b):
         return airfoil_a
+    if same_points is None:
+        same_points = _have_the_same_points([airfoil_a, airfoil_b])
 
     weight_a = (1 - span_fraction) * xsec_a.chord
     weight_b = span_fraction * xsec_b.chord
     fraction = share(weight_b, weight_a + weight_b, span_fraction)  # (Two chords of zero: as if equal)
-    return _blend_of_loft(
-        airfoil_a, airfoil_b, fraction, _have_the_same_points([airfoil_a, airfoil_b])
-    )
+    return _blend_of_loft(airfoil_a, airfoil_b, fraction, same_points)
 
 
 def _get_airfoil_of_curve(

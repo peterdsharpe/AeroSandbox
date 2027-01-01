@@ -470,7 +470,7 @@ def test_wings_match_CAD(name):
     ):
         assert isinstance(part.obj, Shape)  # Each part is a solid
         properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(part.obj.wrapped, properties)
+        BRepGProp.VolumeProperties_s(part.obj.wrapped, properties, 1e-9)  # Adaptive
         center = properties.CentreOfMass()
         inertia = properties.MatrixOfInertia()  # Lengths are in millimeters
         expected.append(
