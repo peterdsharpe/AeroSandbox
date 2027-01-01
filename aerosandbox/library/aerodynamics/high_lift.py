@@ -1409,6 +1409,8 @@ def Cl_max_airfoil(
     # Computed for the n elements of the batch in a row, as its shape (`np.broadcast_shapes()` of the inputs')
     shape = onp.broadcast_shapes(np.shape(Re), np.shape(mach))
     n = int(onp.prod(shape))
+    if n == 0:  # An empty batch
+        return onp.zeros(shape)
     Re, mach = (np.reshape(np.asarray(x) * onp.ones(shape), -1) if shape else np.asarray(x) for x in (Re, mach))
     alphas = _ALPHAS_FOR_CL_MAX
     k = len(alphas)

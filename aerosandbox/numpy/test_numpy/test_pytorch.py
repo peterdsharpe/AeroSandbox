@@ -661,7 +661,7 @@ def rotor_noise(x):
     analysis = asb.BladeElementMomentum(propeller, op_point, rpm, model_size="xsmall")
     noise = asb.RotorNoise(
         analysis,
-        observer_positions=[[1, 0, 1], [-0.5, 0, 1.5]],
+        observer_positions=onp.array([[1, 0, 1], [-0.5, 0, 1.5]]),
         n_harmonics=3,
         azimuth_resolution=8,
     ).run()

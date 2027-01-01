@@ -122,5 +122,5 @@ def finite_difference_coefficients(
     if isinstance(x0, (int, float)) or _onp.ndim(x0) == 0:  # The same as before, at once
         return asarray([*coefficients])
     # One coefficient for each grid point, along the last axis: for an array of `x0`, a batch first
-    zero = 0 * x0
+    zero = 0 * asarray(x0)  # Of a list, too, which `0 *` would empty
     return stack([c + zero for c in coefficients], axis=-1)

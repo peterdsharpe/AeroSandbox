@@ -10,7 +10,7 @@ from typing import Any
 import numpy as onp
 
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
-from aerosandbox.common import ExplicitAnalysis, _are_known_to_be_equal
+from aerosandbox.common import ExplicitAnalysis, _are_known_to_be_equal, _as_vector_array, _shape_of_vectors
 from aerosandbox.library.aeroacoustics import (
     _airfoil_self_noise,
     _blended_sin_phi_squared,
@@ -264,7 +264,7 @@ class RotorNoise(ExplicitAnalysis):
     ... )
     >>> noise = asb.RotorNoise(
     ...     analysis=analysis,
-    ...     observer_positions=[[1, 0, -2], [2, 0, 0]],
+    ...     observer_positions=np.array([[1, 0, -2], [2, 0, 0]]),
     ... ).run()
     >>> noise["tone_frequency"]  # 160, 320, 480 Hz...
     >>> noise["tone_SPL"]  # One row per observer, one column per harmonic [dB]
@@ -278,7 +278,7 @@ class RotorNoise(ExplicitAnalysis):
     ...     propeller=rotor, op_point=asb.OperatingPoint(velocity=0), rpm=rpm, opti=opti
     ... )
     >>> aero = analysis.run()
-    >>> noise = asb.RotorNoise(analysis=analysis, analysis_results=aero, observer_positions=[[2, 0, -1]]).run()
+    >>> noise = asb.RotorNoise(analysis=analysis, analysis_results=aero, observer_positions=np.array([[2, 0, -1]])).run()
     >>> opti.subject_to(aero["thrust"] >= 3)
     >>> opti.minimize(noise["tonal_OASPL"][0])
     >>> sol = opti.solve()
@@ -431,11 +431,8 @@ class RotorNoise(ExplicitAnalysis):
         Mx = Vx / speed_of_sound
 
         ##### Where the sound that reaches each observer was emitted, relative to the propeller's hub
-        if np.shape(self.observer_positions)[-1:] != (3,):
-            raise ValueError(
-                f"`observer_positions` must have x, y and z along its last axis, of shape (..., 3), not {np.shape(self.observer_positions)}."
-            )
-        positions = np.reshape(np.array(self.observer_positions), (-1, 3)) - np.reshape(
+        observers = _as_vector_array(self.observer_positions, "observer_positions", rows_in_version_4=False)
+        positions = np.reshape(observers, (-1, 3)) - np.reshape(
             np.array(propeller.xyz_c), (1, 3)
         )
         normal = propeller.xyz_normal / np.linalg.norm(propeller.xyz_normal)
@@ -562,7 +559,7 @@ class RotorNoise(ExplicitAnalysis):
 
         # The axes of the points first, in the shape of the batch of the analysis (none for one point), and then those of
         # the observers, in the shape of `observer_positions` without its last axis (none for one observer)
-        observer_shape = np.shape(self.observer_positions)[:-1]
+        observer_shape = _shape_of_vectors(self.observer_positions)
 
         def finalize(x, observers=True):
             x = np.moveaxis(x, -1, 0)

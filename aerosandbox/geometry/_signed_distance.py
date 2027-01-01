@@ -1065,6 +1065,8 @@ def signed_distance_to_loft(points, loft, split_ends=False):
     arrays = [loft.origins, loft.u_axes, loft.v_axes, loft.normals, first, second]
     shape = np.shape(points)[:-1]
     flat = np.reshape(points, (-1, 3))
+    if 0 in shape:  # No points: no distances
+        return np.zeros(shape + ((3,) if split_ends else ()))
 
     curve = loft.curve
     curve_arrays = () if curve is None else (curve.coefficients, curve.values)

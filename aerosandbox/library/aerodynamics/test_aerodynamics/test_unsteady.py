@@ -261,12 +261,16 @@ def test_airplane_response_to_gust_satisfies_equation_of_motion(gust_gradient_di
 @pytest.mark.parametrize(
     "name", ["mass", "velocity", "gust_velocity", "gust_gradient_distance", "density"]
 )
-def test_airplane_response_to_gust_rejects_arrays(name):
-    for n in (1, 301):  # 301 is the number of time steps inside
-        inputs = {**gust_test_airplane, "gust_velocity": 15}
-        inputs[name] = np.linspace(9, 107, n)
-        with pytest.raises(ValueError, match=f"`{name}` must be a single number"):
-            airplane_response_to_gust(**inputs)  # An array, on purpose
+def test_airplane_response_to_gust_of_a_batch(name):
+    """A batch, also of one and of as many as the 301 steps of time, gives the calls of its cases, with time last."""
+    inputs = {**gust_test_airplane, "gust_velocity": 15, "gust_gradient_distance": 20, "density": 1.1}
+    for n in (1, 3, 301) if name == "mass" else (1, 3):
+        values = np.linspace(0.8, 1.2, n) * inputs[name]
+        batch = airplane_response_to_gust(**{**inputs, name: values[:, None]})  # (n, 1), as a batch of two axes
+        for key, result in batch.items():
+            assert result.shape == (n, 1, 301)
+            for i in (0, n - 1):
+                assert result[i, 0] == pytest.approx(airplane_response_to_gust(**{**inputs, name: values[i]})[key])
 
 
 def test_airplane_response_to_gust_gradient_matches_finite_differences():
@@ -427,4 +431,8 @@ def test_lift_after_step_in_pitch():
         reduced_time, angle_of_attack_deg=5.0
     ) == pytest.approx(
         2 * np.pi * np.radians(5) * wagners_function(reduced_time), rel=1e-6
+    )
+    angles = np.array([[5.0], [-2.0]])  # A batch of constant angles: the time history last
+    assert calculate_lift_due_to_pitching_profile(reduced_time, angle_of_attack_deg=angles) == pytest.approx(
+        2 * np.pi * np.radians(angles[..., None]) * wagners_function(reduced_time), rel=1e-6
     )

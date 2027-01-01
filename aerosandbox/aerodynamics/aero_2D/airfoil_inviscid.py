@@ -2,7 +2,7 @@ import itertools
 import warnings
 from typing import TYPE_CHECKING
 
-from aerosandbox.common import ImplicitAnalysis, _user_stacklevel
+from aerosandbox.common import ImplicitAnalysis, _has_pandas, _user_stacklevel, _without_pandas
 from aerosandbox.geometry import Airfoil
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_2D.singularities import (
@@ -31,6 +31,8 @@ class AirfoilInviscid(ImplicitAnalysis):
       chord.
     """
 
+    _private_data = ("_basis",)  # For a batch, the two flows that it is made of; see `AeroSandboxObject`
+
     @ImplicitAnalysis.initialize
     def __init__(
         self,
@@ -48,7 +50,8 @@ class AirfoilInviscid(ImplicitAnalysis):
         airfoil : Airfoil | list[Airfoil]
             The airfoil(s) to analyze. They must not overlap.
         op_point : OperatingPoint
-            The operating point (e.g., velocity and angle of attack) to analyze at.
+            The operating point (e.g., velocity and angle of attack) to analyze at, or a batch of them: then the results,
+            such as `Cl` and `calculate_velocity()`, have the shape of the batch first.
         ground_effect : bool
             Whether to model ground effect by adding a mirror image of the singularity
             elements, mirrored about the y=0 line. The air must flow along the ground, so use
@@ -58,12 +61,6 @@ class AirfoilInviscid(ImplicitAnalysis):
             variables in the other arguments, so needed only where they have none. Then this does not solve
             them: after `sol = opti.solve()`, use `sol(analysis)`. Without one, it is solved at once.
         """
-        shape = op_point._batch_shape()
-        if shape != ():
-            raise ValueError(
-                f"AirfoilInviscid takes a single operating point, but here is a batch of shape {shape}. Make a loop, "
-                f"such as `[asb.AirfoilInviscid(airfoil, op_point[i]) for i in np.ndindex{shape}]`."
-            )
         if (
             ground_effect
             and not np.is_symbolic(op_point.alpha_deg)
@@ -81,13 +78,29 @@ class AirfoilInviscid(ImplicitAnalysis):
         # Copies, since this analysis stores its unknowns and results on the airfoils
         self.airfoils = [a.copy() for a in airfoil]
 
-        self.op_point = op_point
+        self.op_point = op_point._map_inputs(_without_pandas) if _has_pandas(op_point) else op_point
 
         self.ground_effect = ground_effect
 
-        self._check_for_overlap()
-        self._setup_unknowns()
-        self._enforce_governing_equations()
+        # A batch of operating points: the flow is linear in the freestream, so it is that of two, along x and along y,
+        # in their proportions: the same equations with two right-hand sides, solved in one problem.
+        self._basis = None
+        if op_point._batch_shape() != ():
+            with warnings.catch_warnings():  # (The one along y flows through the ground, but only as a part)
+                warnings.filterwarnings("ignore", "With an angle of attack")
+                self._basis = tuple(
+                    AirfoilInviscid(airfoil, OperatingPoint(velocity=1.0, alpha_deg=angle), ground_effect, opti=self.opti)
+                    for angle in (0.0, 90.0)
+                )
+            V, cos, sin = self._freestream(axis=True)  # The points of each airfoil along an axis of their own, last
+            for i, a in enumerate(self.airfoils):
+                gamma_x, gamma_y = (basis.airfoils[i].gamma for basis in self._basis)
+                a.gamma = V * (cos * gamma_x + sin * gamma_y)
+                a.sigma = np.zeros(a.n_points())
+        else:
+            self._check_for_overlap()
+            self._setup_unknowns()
+            self._enforce_governing_equations()
         self._calculate_forces()
 
     def __repr__(self):
@@ -188,8 +201,24 @@ class AirfoilInviscid(ImplicitAnalysis):
         """
         return self._calculate_velocity(x_field, y_field)
 
-    def _calculate_velocity(self, x_field, y_field, without: Airfoil | None = None):
-        """Like `calculate_velocity()`, but if desired, without the influence of one of the airfoils on itself."""
+    def _freestream(self, axis: bool = False) -> tuple:
+        """The speed, and the cosine and sine of the angle of attack: with an axis more at the end, if `axis`."""
+        values = self.op_point.velocity, np.cosd(self.op_point.alpha_deg), np.sind(self.op_point.alpha_deg)
+        return tuple(np.reshape(x, np.shape(x) + (1,)) for x in values) if axis else values
+
+    def _calculate_velocity(self, x_field, y_field, without: Airfoil | None = None, axis: bool = False):
+        """
+        Like `calculate_velocity()`, but if desired, without the influence of one of the airfoils on itself. For a batch,
+        with `axis`, the field points are along an axis of their own, after those of the batch.
+        """
+        if self._basis is not None:  # A batch: the flows of the freestream along x and along y, in their proportions
+            i = next((i for i, a in enumerate(self.airfoils) if a is without), None)
+            (u_x, v_x), (u_y, v_y) = (
+                basis._calculate_velocity(x_field, y_field, None if i is None else basis.airfoils[i])
+                for basis in self._basis
+            )
+            V, cos, sin = self._freestream(axis)
+            return V * (cos * u_x + sin * u_y), V * (cos * v_x + sin * v_y)
         u_field = self.op_point.velocity * np.cosd(self.op_point.alpha_deg)
         v_field = self.op_point.velocity * np.sind(self.op_point.alpha_deg)
 
@@ -271,18 +300,20 @@ class AirfoilInviscid(ImplicitAnalysis):
         Compute the lift by the Kutta-Joukowski theorem, for each panel in the flow that its airfoil does not cause
         itself: the freestream, and the influence of the other airfoils and of the ground.
         """
-        alpha, chords = self.op_point.alpha_deg, []
+        batch, chords = self._basis is not None, []
+        _, cos, sin = self._freestream(axis=batch)  # For a batch, the panels along an axis of their own, last
         for airfoil in self.airfoils:
             x, y = airfoil.x(), airfoil.y()
             length = (np.diff(x) ** 2 + np.diff(y) ** 2) ** 0.5
-            circulation = (airfoil.gamma[1:] + airfoil.gamma[:-1]) / 2 * length
+            circulation = (airfoil.gamma[..., 1:] + airfoil.gamma[..., :-1]) / 2 * length
             u, v = self._calculate_velocity(
                 x_field=(x[1:] + x[:-1]) / 2,
                 y_field=(y[1:] + y[:-1]) / 2,
                 without=airfoil,
+                axis=batch,
             )
-            airfoil.vorticity = np.sum(circulation)
-            lift = np.sum(circulation * (u * np.cosd(alpha) + v * np.sind(alpha)))
+            airfoil.vorticity = np.sum(circulation, axis=-1)
+            lift = np.sum(circulation * (u * cos + v * sin), axis=-1)
             chords.append(self._get_chord(airfoil))
             airfoil.Cl = 2 * lift / (self.op_point.velocity**2 * chords[-1])
 

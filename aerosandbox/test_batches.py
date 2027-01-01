@@ -10,8 +10,13 @@ shape of the batch followed by that of the single call, and equal the single cal
 `errors` expects, for a batch of those arguments, an error that says why it can't be one. A public callable without a
 row needs a reason in `NO_ROW`, so that new functions keep the rule.
 
-Run as a script, `python -m aerosandbox.test_batches [names...]`, it checks the rows in numbers, in an `Opti`, with
-PyTorch (in double and single precision) and with JAX, and prints a table.
+A batch given as a pandas Series must work as an array does. A list is one vector [x, y, z] (see
+`aerosandbox.common._check_vectors()`), so a batch given as a list may raise an error instead, as in version 4, but never
+give a wrong or an empty result (as `0 * [0.5]` is `[]`).
+
+The test checks every row in numbers, lists and pandas, and the rows of `IN_SUITE` also in an `Opti` and with PyTorch.
+Run as a script, `python -m aerosandbox.test_batches [names...]`, it checks all rows in numbers, in an `Opti`, with
+PyTorch (in double and single precision), with JAX, as lists and as pandas, and prints a table.
 """
 
 import functools
@@ -31,6 +36,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 
 LIBRARIES = ("numpy", "Opti", "torch", "torch32", "jax")
+KINDS = ("list", "pandas")  # Batches of numbers in other containers: of the rows that take numbers
 
 
 @dataclass
@@ -207,14 +213,13 @@ ROWS: list[Row] = [
     row("library.aerodynamics.components.CDA_perpendicular_sheet_metal_joint", joint_width=1.0,
         sheet_metal_thickness=0.001),
     row(f"{U}airplane_response_to_gust", mass=1000.0, wing_area=15.0, mean_geometric_chord=1.5, CLa=5.0,
-        velocity=50.0, gust_velocity=10.0, errors=dict.fromkeys(["mass", "wing_area", "mean_geometric_chord", "CLa", "velocity", "gust_velocity"], "must be a single number")),
+        velocity=50.0, gust_velocity=10.0, tolerance=1e-7),
     row(f"{U}calculate_lift_due_to_transverse_gust", lambda plate_velocity, chord: get_object(
         f"{U}calculate_lift_due_to_transverse_gust")(onp.linspace(0, 10, 11), get_object(f"{U}top_hat_gust"),
         plate_velocity, chord=chord), plate_velocity=20.0, chord=1.0),
     row(f"{U}calculate_lift_due_to_pitching_profile", lambda angle_of_attack_deg: get_object(
         f"{U}calculate_lift_due_to_pitching_profile")(onp.linspace(0, 10, 11),
-        angle_of_attack_deg=angle_of_attack_deg), angle_of_attack_deg=5.0,
-        errors={"angle_of_attack_deg": "one number or a function"}),
+        angle_of_attack_deg=angle_of_attack_deg), angle_of_attack_deg=5.0),
     row(f"{U}pitching_through_transverse_gust", lambda plate_velocity, chord: get_object(
         f"{U}pitching_through_transverse_gust")(onp.linspace(0, 10, 11), get_object(f"{U}sine_squared_gust"),
         plate_velocity, angle_of_attack_deg=get_object(f"{U}gaussian_pitch_deg"), chord=chord),
@@ -572,7 +577,7 @@ ROWS: list[Row] = [
     row("numpy.is_valid_rotation_matrix", lambda angle: np.is_valid_rotation_matrix(np.rotation_matrix_2D(angle), 1e-6),
         angle=0.3, libraries=("numpy", "torch", "torch32", "jax")),  # A check of numbers
     row("numpy.gradient_of", lambda x: np.gradient_of(lambda x: x**3, x), x=2.0,
-        errors=dict.fromkeys(["x (3,)", "x (3, 1)", "x (2, 1)"], "must be one number")),
+        errors=dict.fromkeys(["x (3,)", "x (3, 1)", "x (2, 1)", "x (0,)"], "must be one number")),
     row("numpy.quad", lambda b: np.quad(lambda x: x**2, 0.0, b)[0], b=2.0),
     row("numpy.solve_ivp", lambda y0: np.solve_ivp(lambda t, y: -y, (0.0, 1.0), y0, t_eval=onp.linspace(0, 1, 3)).y,
         y0=onp.array([1.0]), tolerance=1e-3, errors={"y0": "1-dimensional"}),
@@ -700,7 +705,7 @@ ROWS += [
       for name in ("Airfoil", "KulfanAirfoil")],
     row("AirfoilInviscid", lambda x_field, alpha_deg: asb.AirfoilInviscid(asb.Airfoil("naca0012").repanel(30),
         asb.OperatingPoint(velocity=1.0, alpha_deg=alpha_deg)).calculate_velocity(x_field, 0.2), x_field=0.4,
-        alpha_deg=4.0, libraries=("numpy", "torch"), errors={"alpha_deg": "takes a single operating point"}),
+        alpha_deg=4.0, libraries=("numpy", "torch")),
     *[row(name, lambda velocity, mass, name=name: get_object(name)(tailed(), op(velocity, alpha_deg=3.0), mass_of(mass),
         asb.AeroBuildup(tailed(), op(velocity, alpha_deg=3.0)).run_with_stability_derivatives()),
         velocity=30.0, mass=50.0, tolerance=1e-7) for name in ("get_modes", "get_linearized_dynamics")],
@@ -763,9 +768,15 @@ NO_ROW_PREFIXES = {
 }
 
 
-def to_library(value: Any, library: str, opti: Any) -> Any:
-    """A value, as an array of the library."""
+def to_library(value: Any, library: str, opti: Any, batched: bool = False) -> Any:
+    """A value, as an array of the library; a batch of numbers, as a list or a pandas Series for those kinds."""
     value = onp.asarray(value, float)
+    if library == "list" and batched:
+        return value.tolist()
+    if library == "pandas" and batched:
+        import pandas as pd
+
+        return pd.Series(value)
     if library == "Opti":
         return opti.parameter(value)
     if library.startswith("torch"):
@@ -779,14 +790,19 @@ def to_library(value: Any, library: str, opti: Any) -> Any:
     return float(value) if value.ndim == 0 else value
 
 
-def get_leaves(x: Any, path: str = "") -> dict[str, onp.ndarray]:
-    """The arrays in a result, by where they are, such as `["CL"]` or `[0].F_g`."""
+def get_leaves(x: Any, path: str = "", lists: bool = False) -> dict[str, onp.ndarray]:
+    """
+    The arrays in a result, by where they are, such as `["CL"]` or `[0].F_g`. With `lists`, a list of numbers is an
+    array: a batch given as a list, which an object keeps as it is.
+    """
     if isinstance(x, dict):
-        return {k: v for key, value in x.items() for k, v in get_leaves(value, f"{path}[{key!r}]").items()}
+        return {k: v for key, value in x.items() for k, v in get_leaves(value, f"{path}[{key!r}]", lists).items()}
+    if lists and isinstance(x, list) and x and all(type(v) in (int, float) for v in x):
+        return {path: onp.asarray(x, float)}
     if isinstance(x, (list, tuple)):
-        return {k: v for i, value in enumerate(x) for k, v in get_leaves(value, f"{path}[{i}]").items()}
+        return {k: v for i, value in enumerate(x) for k, v in get_leaves(value, f"{path}[{i}]", lists).items()}
     if isinstance(x, asb.AeroSandboxObject):
-        return get_leaves({k: v for k, v in vars(x).items() if not k.startswith("_")}, path)
+        return get_leaves({k: v for k, v in vars(x).items() if not k.startswith("_")}, path, lists)
     if x is None or isinstance(x, (str, type)) or callable(x) and not hasattr(x, "shape"):
         return {}
     if hasattr(x, "detach"):
@@ -795,25 +811,32 @@ def get_leaves(x: Any, path: str = "") -> dict[str, onp.ndarray]:
     return {} if x.dtype.kind in "OUS" and x.ndim == 0 else {path: x}
 
 
-def run(row_: Row, library: str, arguments: dict[str, Any]) -> dict[str, onp.ndarray]:
+def run(row_: Row, library: str, arguments: dict[str, Any], batched=()) -> dict[str, onp.ndarray]:
     """The results of a call, as NumPy arrays by where they are: each argument an array of the library, or a value."""
     opti = asb.Opti() if library == "Opti" else None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        result = row_.call(**{k: to_library(v, library, opti) for k, v in arguments.items()})
+        result = row_.call(**{k: to_library(v, library, opti, k in batched) for k, v in arguments.items()})
         if opti is not None:  # Solved if the call added unknowns, as an implicit analysis does
             result = opti.solve(verbose=False)(result) if opti.nx > 0 else opti.value(result)
-    return get_leaves(result)
+    return get_leaves(result, lists=library == "list")
 
 
-def get_cases(names: list[str], quick: bool = False) -> list[tuple[str, dict[str, onp.ndarray]]]:
+def get_cases(names: list[str], quick: bool = False, kinds: bool = False) -> list[tuple[str, dict[str, onp.ndarray]]]:
     """
     The batches to try, by name: for each batched argument, the indices of its values, of the shape of its batch. Quick:
-    a batch of one, and two axes, of the first two arguments across (the test; the script tries all).
+    a batch of one, and two axes, of the first two arguments across (the test; the script tries all). For lists and
+    pandas (`kinds`), batches of one axis: of one, of each argument alone (not quick), and of all.
     """
+    if not names:
+        return []
     first = names[0]
+    if kinds:
+        every = [("all (3,)" if len(names) > 1 else f"{first} (3,)", {n: onp.arange(3) for n in names})]
+        alone = [] if quick or len(names) == 1 else [(f"{n} (3,)", {n: onp.arange(3)}) for n in names]
+        return [(f"{first} (1,)", {first: onp.arange(1)}), *alone, *every]
     if quick:
-        two = {first: onp.arange(2)[:, None]} | ({names[1]: onp.arange(2)} if len(names) > 1 else {})
+        two = {first: onp.arange(2)[:, None]} | ({names[1]: onp.arange(3)} if len(names) > 1 else {})
         return [(f"{first} (1,)", {first: onp.arange(1)}), (" and ".join(f"{n} {i.shape}" for n, i in two.items()), two)]
     cases = [("()", {})]
     cases += [(f"{n} (3,)", {n: onp.arange(3)}) for n in names]
@@ -821,35 +844,44 @@ def get_cases(names: list[str], quick: bool = False) -> list[tuple[str, dict[str
     if len(names) > 1:
         cases += [(f"{first} (3, 1), {names[1]} (2,)", {first: onp.arange(3)[:, None], names[1]: onp.arange(2)})]
         cases += [("all (3,)", {n: onp.arange(3) for n in names})]
-    return cases
+    return cases + [(f"{first} (0,)", {first: onp.zeros(0, int)})]  # Empty: an empty result, or an error that says so
+
+
+SINGLES: dict[tuple, dict[str, onp.ndarray]] = {}  # The results of single calls, by row and indices of the values
 
 
 def check(row_: Row, library: str, quick: bool = False) -> list[tuple[str, str, str]]:
-    """Each case of a row in a library: (the case, "ok" or "error" or "wrong", what happened)."""
+    """
+    Each case of a row in a library: (the case, "ok" or "error" or "wrong", or "raises" for a list, what happened).
+    """
     names = list(row_.batch)
-    singles: dict[tuple, dict[str, onp.ndarray]] = {}
 
     def single(indices: tuple) -> dict[str, onp.ndarray]:
-        if indices not in singles:
-            singles[indices] = run(row_, "numpy", {n: row_.batch[n][i] for n, i in zip(names, indices)})
-        return singles[indices]
+        key = (id(row_), indices)
+        if key not in SINGLES:
+            SINGLES[key] = run(row_, "numpy", {n: row_.batch[n][i] for n, i in zip(names, indices)})
+        return SINGLES[key]
 
     reference = single((0,) * len(names))
     rtol = 1e-3 if library == "torch32" else row_.tolerance
     results = []
-    for case, indices in get_cases(names, quick):
+    kinds = library in KINDS
+    numbers = [n for n in names if onp.ndim(row_.batch[n][0]) == 0] if kinds else names
+    for case, indices in get_cases(numbers, quick, kinds):
         shape = onp.broadcast_shapes(*[i.shape for i in indices.values()]) if indices else ()
         arguments = {
-            n: onp.stack([row_.batch[n][i] for i in indices[n].ravel()]).reshape(indices[n].shape + onp.shape(row_.batch[n][0]))
+            n: onp.reshape([row_.batch[n][i] for i in indices[n].ravel()], indices[n].shape + onp.shape(row_.batch[n][0]))
             if n in indices else row_.batch[n][0]
             for n in names
         }
         expected_error = [t for k, t in row_.errors.items() if k in indices or k in case]
         try:
-            got = run(row_, library, arguments)
+            got = run(row_, library, arguments, batched=indices)
         except Exception as e:
             message = f"{type(e).__name__}: {' '.join(str(e).split())}"
             status = "ok" if expected_error and any(t in str(e) for t in expected_error) else "error"
+            status = "ok" if 0 in shape and "empty" in str(e) else status
+            status = "raises" if library == "list" and status == "error" else status
             results.append((case, status, message))
             continue
         problems = []
@@ -923,7 +955,11 @@ def is_excused(name: str) -> bool:
 def test_every_public_callable_has_a_row():
     rows, shown = {r.name for r in ROWS}, set(get_reference_names())
     missing = [n for n in sorted(shown) if n not in rows and not is_excused(n)]
-    assert not missing, "These need a row in ROWS, or a reason in NO_ROW: " + ", ".join(missing)
+    assert not missing, (
+        f"In {Path(__file__).relative_to(Path(__file__).parent.parent)}, give each of these public callables a row in "
+        'ROWS, such as `row("<name>", <argument>=<a sample value>)` (the docstring says how), or a reason in NO_ROW why '
+        "it takes no batch: " + ", ".join(missing)
+    )
     unknown = [n for n in rows | set(NO_ROW) if n not in shown]
     assert not unknown, unknown
 
@@ -932,7 +968,23 @@ def test_every_public_callable_has_a_row():
 def test_batches_equal_single_calls(row_):
     if "numpy" not in row_.libraries or row_.slow:
         pytest.skip()
-    failed = [c for c in check(row_, "numpy", quick=True) if c[1] != "ok"]
+    failed = [(library, *c) for library in ("numpy", *KINDS) for c in check(row_, library, quick=True)
+              if c[1] not in ("ok", "raises")]
+    assert not failed, failed
+
+
+IN_SUITE = (  # Rows that the test also checks in an `Opti` and with PyTorch, one of each kind of repair
+    "Atmosphere", "OperatingPoint", "AeroBuildup", "library.aerodynamics.high_lift.Cl_max_airfoil",
+    f"{U}calculate_lift_due_to_transverse_gust", "KulfanAirfoil", "geometry.airfoil.airfoil_families.get_NACA_coordinates",
+    "mass_properties_of_rod", "DynamicsRigidBody3DBodyEuler", "numpy.integrate_discrete_intervals",
+    "numpy.finite_difference_coefficients", "numpy.interpolate_cubic",
+)
+
+
+@pytest.mark.parametrize("library", ["Opti", "torch"])
+@pytest.mark.parametrize("row_", [r for r in ROWS if r.name in IN_SUITE], ids=lambda r: r.name)
+def test_batches_in_other_libraries(row_, library):
+    failed = [c for c in check(row_, library, quick=True) if c[1] != "ok"]
     assert not failed, failed
 
 
@@ -942,7 +994,7 @@ def table(names: list[str], libraries: tuple[str, ...] = LIBRARIES) -> str:
         if names and not any(row_.name.startswith(n) for n in names):
             continue
         for library in libraries:
-            if library not in row_.libraries:
+            if library not in row_.libraries and not (library in KINDS and "numpy" in row_.libraries):
                 continue
             start = time.perf_counter()
             try:
@@ -950,7 +1002,7 @@ def table(names: list[str], libraries: tuple[str, ...] = LIBRARIES) -> str:
             except Exception as e:
                 results = [("sample call", "error", f"{type(e).__name__}: {' '.join(str(e).split())[:300]}")]
             bad = [r for r in results if r[1] != "ok"]
-            status = "wrong" if any(r[1] == "wrong" for r in bad) else "error" if bad else "works"
+            status = next((s for s in ("wrong", "error", "raises") if any(r[1] == s for r in bad)), "works")
             detail = "; ".join(f"{c}: {m}" for c, _, m in bad)[:600].replace("|", "/")
             lines.append(f"| {row_.name} | {library} | {status} | {detail} ({time.perf_counter() - start:.1f} s) |")
             print(lines[-1], flush=True)
@@ -962,7 +1014,7 @@ if __name__ == "__main__":
 
     jax.config.update("jax_enable_x64", True)
     arguments = sys.argv[1:]
-    output, libraries = None, LIBRARIES
+    output, libraries = None, LIBRARIES + KINDS
     while arguments and arguments[0].startswith("--"):
         key, _, value = arguments.pop(0).partition("=")
         if key == "--out":

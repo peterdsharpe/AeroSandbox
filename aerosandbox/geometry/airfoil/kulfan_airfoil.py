@@ -12,6 +12,7 @@ from aerosandbox.geometry.airfoil.airfoil import (
     _as_vectors,
     _blend_name,
     _coordinates_of_name,
+    _one_shape,
     _takes_batches,
 )
 from aerosandbox.geometry.airfoil.airfoil_families import _add_leading_edge, get_kulfan_parameters
@@ -781,12 +782,7 @@ class KulfanAirfoil(Airfoil):
                     "For a batch of airfoils, run a function of one airfoil with `torch.vmap()` or `jax.vmap()`."
                 )
                 raise with_guide(error)  # As an array (8, n) of n airfoils in version 4
-        for name, value in (("leading_edge_weight", leading_edge_weight), ("TE_thickness", TE_thickness)):
-            if np.ndim(value) != 0:
-                raise ValueError(
-                    f"An airfoil is one shape: `{name}` must be a number, not an array of shape {np.shape(value)}. For a "
-                    "batch of airfoils, run a function of one airfoil with `torch.vmap()` or `jax.vmap()`."
-                )
+        _one_shape(leading_edge_weight=leading_edge_weight, TE_thickness=TE_thickness)
         self.lower_weights = lower_weights
         self.upper_weights = upper_weights
         self.leading_edge_weight = leading_edge_weight
@@ -1018,7 +1014,7 @@ class KulfanAirfoil(Airfoil):
         n = alpha.size
         Re = onp.broadcast_to(Re * chord, (n,)).astype(float)
         mach = onp.broadcast_to(mach, (n,)).astype(float)
-        include_pressures = not onp.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
+        include_pressures = not onp.max(mach, initial=0.0) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
         columns = [
             *onp.asarray(self.upper_weights, float),
             *onp.asarray(self.lower_weights, float),
@@ -2016,6 +2012,7 @@ class KulfanAirfoil(Airfoil):
         KulfanAirfoil
             A copy of the KulfanAirfoil with appropriate scaling applied.
         """
+        _one_shape(scale_x=scale_x, scale_y=scale_y)
         if scale_x != 1:
             raise ValueError(
                 "\n".join(
@@ -2066,6 +2063,7 @@ class KulfanAirfoil(Airfoil):
         """
         if np.library_of(blend_fraction) == "unsolved":
             return _VariableBlend(self, airfoil, blend_fraction)
+        _one_shape(blend_fraction=blend_fraction)
 
         if not isinstance(airfoil, KulfanAirfoil):
             try:

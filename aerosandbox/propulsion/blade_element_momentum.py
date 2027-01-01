@@ -16,6 +16,7 @@ from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
 from aerosandbox.numpy.calculus import _find_root_near
+from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 
 
@@ -280,9 +281,8 @@ class BladeElementMomentum(ImplicitAnalysis):
         interpolate, difference = self._station_matrices()
         n_stations = len(interpolate)
 
-        radii = np.reshape(np.array([xsec.radius for xsec in xsecs]), (-1, 1))
-        chords = np.reshape(np.array([xsec.chord for xsec in xsecs]), (-1, 1))
-        twists = np.reshape(np.array([xsec.twist_deg for xsec in xsecs]), (-1, 1))
+        # (A number each: a propeller is one thing, see `stack_attribute()`)
+        radii, chords, twists = (np.reshape(stack_attribute(xsecs, k), (-1, 1)) for k in ("radius", "chord", "twist_deg"))
 
         r = interpolate @ radii
         dr = difference @ radii
@@ -641,7 +641,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             [[-90, -45, -20, -10], np.arange(0, 46, 5), [60, 75, 90]]
         )  # Fine where solutions usually are
         # NeuralFoil is much faster if it gets many angles at once, but takes 10 kB of memory for each.
-        n_calls = min(np.ceil(len(grid) * twist.size / 1e4), len(grid))
+        n_calls = max(min(np.ceil(len(grid) * twist.size / 1e4), len(grid)), 1)
         is_positive = np.concatenate(
             [
                 get_residual(phis.reshape(-1, 1, 1) * np.ones(twist.shape)) >= 0

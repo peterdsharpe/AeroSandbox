@@ -292,8 +292,8 @@ def calculate_lift_due_to_pitching_profile(
     reduced_time : np.ndarray
         Reduced time, equal to the number of semichords travelled. See function reduced_time.
     angle_of_attack_deg : Callable[[float], float] | float
-        The angle of attack as a function of reduced time of the flat plate [deg]. Must be a
-        Callable that takes reduced time and returns angle of attack.
+        The angle of attack as a function of reduced time of the flat plate [deg], or a constant one: a number, or an
+        array of them for a batch.
 
         Note: this is the angle of attack at the three-quarter chord. If the plate pitches about
         its midchord by an angle theta(s), the rotation adds to it there: use theta + theta' / 2,
@@ -302,15 +302,17 @@ def calculate_lift_due_to_pitching_profile(
     Returns
     -------
     lift_coefficient : np.ndarray
-        The lift coefficient history of the flat plate.
+        The lift coefficient history of the flat plate, along the last axis: a batch of constant angles comes first.
     """
 
     _check_history(reduced_time, "calculate_lift_due_to_pitching_profile")
-    if not callable(angle_of_attack_deg) and np.ndim(angle_of_attack_deg) != 0:
-        raise ValueError(
-            "`angle_of_attack_deg` must be one number or a function of the reduced time, not an array of shape "
-            f"{np.shape(angle_of_attack_deg)}. For several, call it for each."
-        )
+    if not callable(angle_of_attack_deg) and np.ndim(angle_of_attack_deg) != 0:  # A batch of constant angles
+        shape = np.shape(angle_of_attack_deg)
+        each = [
+            calculate_lift_due_to_pitching_profile(reduced_time, angle_of_attack_deg=angle)
+            for angle in np.reshape(angle_of_attack_deg, -1)
+        ]
+        return np.reshape(np.stack(each) if each else np.zeros((0, len(reduced_time))), shape + (len(reduced_time),))
     if not (reduced_time >= 0).all():
         raise ValueError("Please use positive time. Negative time not supported")
 
@@ -481,8 +483,8 @@ def airplane_response_to_gust(
     Wing bending and pitching are not modeled. They can raise or lower the loads, so this does
     not replace the dynamic analysis that 14 CFR 25.341 requires for transports.
 
-    Each input is a single number, or a variable of an optimization. To compare several gusts or
-    airplanes, call this function for each, as in the example.
+    Each input is a number, or a variable of an optimization, or an array of them for a batch of gusts or airplanes,
+    which broadcast together: each case has its own grid of time, and the results have the batch first, (..., 301).
 
     Parameters
     ----------
@@ -538,21 +540,24 @@ def airplane_response_to_gust(
     if gust_gradient_distance is None:
         gust_gradient_distance = 12.5 * mean_geometric_chord
 
-    for name, value in {
-        "mass": mass,
-        "wing_area": wing_area,
-        "mean_geometric_chord": mean_geometric_chord,
-        "CLa": CLa,
-        "velocity": velocity,
-        "gust_velocity": gust_velocity,
-        "gust_gradient_distance": gust_gradient_distance,
-        "density": density,
-    }.items():
-        if np.shape(value) != ():
-            raise ValueError(
-                f"`{name}` must be a single number, but has a shape of {np.shape(value)}. "
-                f"To compare several values, call this function for each."
-            )
+    inputs = dict(
+        mass=mass,
+        wing_area=wing_area,
+        mean_geometric_chord=mean_geometric_chord,
+        CLa=CLa,
+        velocity=velocity,
+        gust_velocity=gust_velocity,
+        gust_gradient_distance=gust_gradient_distance,
+        density=density,
+    )
+    shape = np.broadcast_shapes(*map(np.shape, inputs.values()))
+    if shape:  # A batch: each case on its own grid of time, with the results in the shape of the batch
+        from aerosandbox.common import _stack, _unflatten
+
+        n = int(np.prod(shape))
+        flat = {k: np.reshape(np.broadcast_to(v, shape), n) for k, v in inputs.items()}
+        each = [airplane_response_to_gust(**{k: v[i] for k, v in flat.items()}) for i in range(n)]
+        return _unflatten(_stack(each), n, shape)
 
     mass_ratio = 2 * mass / (density * mean_geometric_chord * CLa * wing_area)
     H = (

@@ -744,6 +744,8 @@ def black_box(
         if n_out != 1 or any(length != 1 for length in lengths):
             return call(inputs)
         batch = _numpy.broadcast_shapes(*(np.shape(x) for x in inputs))
+        if 0 in batch:  # An empty batch: no calls
+            return _numpy.zeros(batch)
         if len(batch) <= 1 and batch != (1,):
             return call(inputs)
         flat = [np.reshape(np.broadcast_to(x, batch), -1) for x in inputs]

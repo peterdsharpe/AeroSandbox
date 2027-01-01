@@ -183,6 +183,7 @@ def interpolate_cubic(
     ArrayLike
         The interpolated values, one row for each ``x``: of shape ``x.shape + fp.shape[1:]``.
     """
+    x, xp, fp = _onp.asarray(x), _onp.asarray(xp), _onp.asarray(fp)  # Also of lists and pandas
     h = _onp.diff(xp)
     slopes = _onp.diff(fp, axis=0) / h[:, None]
 

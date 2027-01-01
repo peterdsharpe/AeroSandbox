@@ -8,17 +8,16 @@ def reflect_over_XZ_plane(input_vector):
     Parameters
     ----------
     input_vector
-        A vector, or an array of vectors of shape (..., 3), such as (N, 3), to flip.
+        A vector [x, y, z], whose items may be arrays of a batch, or an array of vectors of shape (..., 3), such as
+        (N, 3), to flip.
 
     Returns
     -------
     Array
         Vector with flipped sign on y-coordinate.
     """
-    input_vector = np.asarray(input_vector)
-    if input_vector.shape[-1:] != (3,):
-        raise ValueError(
-            f"`input_vector` must be a vector of x, y and z, or an array of them of shape (..., 3), not of shape "
-            f"{input_vector.shape}."
-        )
-    return input_vector * np.array([1, -1, 1])
+    from aerosandbox.common import _as_vector_array
+
+    if not isinstance(input_vector, (list, tuple)):  # (Also of CasADi, whose matrices are columns)
+        input_vector = np.asarray(input_vector)
+    return _as_vector_array(input_vector, "input_vector", rows_in_version_4=False) * np.array([1, -1, 1])

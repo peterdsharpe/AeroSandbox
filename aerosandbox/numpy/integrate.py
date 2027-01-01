@@ -487,6 +487,8 @@ def quad(
         n = int(_onp.prod(shape))
         a, b = (_onp.reshape(x * _onp.ones(shape), -1) for x in (a, b))
         each = [quad(func, a[i], b[i], args, **dict(kwargs)) for i in range(n)]
+        if not each:  # An empty batch
+            return _onp.zeros(shape), _onp.zeros(shape)
         return (
             _onp.reshape(_onp.stack([integral for integral, _ in each]), shape),
             _onp.reshape(_onp.array([float(error) for _, error in each]), shape),

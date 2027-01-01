@@ -8,7 +8,8 @@ import functools
 import warnings
 from aerosandbox._callers import _user_stacklevel
 from typing import Callable, Literal, ParamSpec, TypeVar, cast
-from aerosandbox.numpy._dispatch import numpy as _onp
+import numpy as _numpy
+from aerosandbox.numpy._dispatch import known_value, numpy as _onp
 from aerosandbox.numpy.array import length
 from aerosandbox.numpy.typing import Array, ArrayLike
 
@@ -17,6 +18,30 @@ asarray, concatenate = _onp.asarray, _onp.concatenate
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+
+
+def _points_last(f, x) -> tuple[int, tuple[int, ...]]:
+    """
+    For samples `f` of shape `(..., N)` at the points `x`, of shape `(N,)` or one that broadcasts with `f`: the number of
+    points `N`, and the shape of the batch. What AeroSandbox 4 laid out as columns, with the points first, raises an error
+    here, rather than give an empty or a constant result.
+    """
+    n = _onp.shape(f)[-1] if _onp.ndim(f) else _onp.shape(x)[-1]
+    columns = "For the columns of an array `f` of shape (N, B), as AeroSandbox 4 took them, pass `f.T` (and `x.T`)."
+    if x is not None and _onp.shape(x)[-1:] != (n,):
+        raise ValueError(
+            f"`x` must have the {n} points of `f` along its last axis, but has the shape {_onp.shape(x)}. The points go "
+            f"along the last axis, and a batch first. {columns}"
+        )
+    if n < 2:
+        raise ValueError(
+            f"`f` has {n} point{'' if n == 1 else 's'} along its last axis, where the points go (a batch goes first), so "
+            f"it has no interval. {columns}"
+        )
+    known = None if x is None else known_value(x)
+    if known is not None and not _numpy.all(_numpy.diff(known, axis=-1) > 0):
+        raise ValueError(f"`x` must increase along its last axis, where the points go (a batch goes first). {columns}")
+    return n, _onp.broadcast_shapes(_onp.shape(f)[:-1], _onp.shape(x)[:-1] if x is not None else ())
 
 
 def _along_last_axis(integrate: Callable[_P, _R]) -> Callable[_P, _R]:
@@ -32,15 +57,13 @@ def _along_last_axis(integrate: Callable[_P, _R]) -> Callable[_P, _R]:
     def wrapped(f, x=None, *args, **kwargs):
         if _onp.ndim(f) <= 1 and _onp.ndim(x) <= 1:
             return call(f, x, *args, **kwargs)
-        n = _onp.shape(f)[-1] if _onp.ndim(f) else _onp.shape(x)[-1]
-        if x is not None and _onp.shape(x)[-1:] != (n,):
-            raise ValueError(
-                f"`x` must have the {n} points of `f` along its last axis, but has the shape {_onp.shape(x)}. The points go "
-                "along the last axis, and a batch first: for the columns of an array `f` of shape (N, B), pass `f.T`."
-            )
-        batch = _onp.broadcast_shapes(_onp.shape(f)[:-1], _onp.shape(x)[:-1] if x is not None else ())
+        f, x = asarray(f), None if x is None else asarray(x)
+        n, batch = _points_last(f, x)
         rows = _onp.reshape(f * _onp.ones(batch + (n,)), (-1, n))
         xs = None if x is None else _onp.reshape(x * _onp.ones(batch + (n,)), (-1, n))
+        if len(rows) == 0:  # An empty batch: the shape of one result, from a row of zeros
+            one = call(_onp.zeros(n), None if xs is None else _onp.arange(n), *args, **kwargs)
+            return _onp.zeros(batch + _onp.shape(one))
         results = [call(rows[i], None if xs is None else xs[i], *args, **kwargs) for i in range(len(rows))]
         stacked = _onp.stack(results)
         return _onp.reshape(stacked, batch + _onp.shape(stacked)[1:])
@@ -177,13 +200,8 @@ def integrate_discrete_intervals(
     if _onp.ndim(f) <= 1 and _onp.ndim(x) <= 1:
         return _integrate_intervals(f, x, multiply_by_dx, method, method_endpoints)
     # A batch: the points along the last axis, where the computation below takes them first, with the batch after
-    n = _onp.shape(f)[-1]
-    if x is not None and _onp.shape(x)[-1:] != (n,):
-        raise ValueError(
-            f"`x` must have the {n} points of `f` along its last axis, but has the shape {_onp.shape(x)}. The points go "
-            "along the last axis, and a batch first: for the columns of an array `f` of shape (N, B), pass `f.T`."
-        )
-    batch = _onp.broadcast_shapes(_onp.shape(f)[:-1], _onp.shape(x)[:-1] if x is not None else ())
+    x = None if x is None else asarray(x)
+    n, batch = _points_last(f, x)
     f = _onp.moveaxis(f * _onp.ones(batch + (n,)), -1, 0)
     if x is not None:
         x = _onp.reshape(x, (n,) + (1,) * len(batch)) if _onp.ndim(x) == 1 else _onp.moveaxis(x * _onp.ones(batch + (n,)), -1, 0)
@@ -204,7 +222,7 @@ def _integrate_intervals(
     # Determine if an x-array was specified, and calculate dx.
     x_is_specified = x is not None
     if not x_is_specified:
-        x = _onp.arange(length(f))
+        x = _onp.reshape(_onp.arange(length(f)), (-1,) + (1,) * (_onp.ndim(f) - 1))  # Along the first axis, as `f`
     else:
         x = asarray(x)
 
@@ -437,8 +455,8 @@ def _integrate_intervals(
             dx = dx[: -remaining_endpoint_intervals[1]]
 
     elif method_endpoints == "periodic":
-        if isinstance(f, _onp.ndarray) and not _onp.isclose(
-            f[0], f[-1], rtol=0, atol=1e-6 * _onp.max(_onp.abs(f))
+        if isinstance(f, _onp.ndarray) and not _onp.all(  # Of each row of a batch
+            _onp.isclose(f[0], f[-1], rtol=0, atol=1e-6 * _onp.max(_onp.abs(f)))
         ):
             raise ValueError(
                 "With `method_endpoints='periodic'`, the last point must be the first point of the next period, so "

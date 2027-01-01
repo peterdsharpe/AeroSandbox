@@ -216,15 +216,19 @@ def _are_known_to_be_equal(a, b) -> bool:
 def _stack(trees: list, join: Callable[[list], Any] = np.stack):
     """
     Stack the results of a loop along a new first axis: their arrays, also within lists, dictionaries and objects. An
-    attribute of an object that is the same number in all, such as the reference area of a wing's results, stays.
-    `join` puts the arrays together, in place of `np.stack()`.
+    attribute of an object that is the same number in two or more, such as the reference area of a wing's results, stays.
+    (Of one, it has the axis of a batch of one, as the operating point of the results of a wing.) `join` puts the arrays
+    together, in place of `np.stack()`.
     """
+    if not trees:
+        raise ValueError("The batch is empty: give at least one case, such as an array of shape (1,).")
     first = trees[0]
     if isinstance(first, AeroSandboxObject):
         result = copy.copy(first)
         result.__dict__ = {
             k: v
-            if np.ndim(v) == 0
+            if len(trees) > 1
+            and np.ndim(v) == 0
             and not isinstance(v, (list, tuple, dict))
             and all(_are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
             else _stack([vars(tree)[k] for tree in trees], join)
@@ -308,6 +312,11 @@ def _without_pandas(xyz):
     return xyz.to_numpy() if hasattr(xyz, "to_numpy") else xyz
 
 
+def _has_pandas(op_point) -> bool:
+    """Whether the inputs of an operating point include columns of pandas, which the analyses would index by label."""
+    return op_point is not None and any(hasattr(getattr(o, k), "to_numpy") for o, k in op_point._inputs())
+
+
 def _vector_components(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True) -> list:
     """The x, y and z of vectors (see `_check_vectors()`): numbers or arrays that broadcast."""
     xyz = _without_pandas(xyz)
@@ -366,6 +375,7 @@ class _Batch:
         self.analysis = analysis
         op_point = analysis.op_point  # None for an AVL that only writes files
         self.shape_of_op_point = () if op_point is None else op_point._batch_shape()
+        self.of_pandas = _has_pandas(op_point)  # Then through the flat batch, as arrays
         self.xyz_ref = getattr(analysis, "xyz_ref", None)
         if self.xyz_ref is not None:
             _check_vectors(self.xyz_ref)
@@ -396,6 +406,7 @@ class _Batch:
         return (
             self.shape == self.shape_of_op_point
             and len(self.shape) <= batch_axes
+            and not self.of_pandas
             and (not self.deflections or getattr(self.analysis, "_takes_batches_of_geometry", False))
         )
 
@@ -505,6 +516,11 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
         def wrapped(self, *args, **kwargs):
             batch = _Batch(self)
             shape, n = batch.shape, batch.n
+            if n == 0:
+                raise ValueError(
+                    f"{type(self).__name__} got an empty batch, of shape {shape}: it needs at least one operating point, "
+                    "as its results have the shapes that a run gives."
+                )
             _check_arrays_in_airplane(self, shape)
             if batch.is_as_given(batch_axes(self)):
                 return method(self, *args, **kwargs)

@@ -140,6 +140,32 @@ def test_periodic_endpoints_need_periodic_data():
         )
 
 
+def test_batches_and_the_columns_of_version_4():
+    """
+    A batch has its points along the last axis; what AeroSandbox 4 laid out as columns, with the points first, raises an
+    error that says to pass `f.T`, where it would give an empty or constant result.
+    """
+    f = np.cos(X)[:, None] * np.array([1.0, 2.0, 3.0])  # Columns, (8, 3)
+    x = X[:, None] * np.ones(3)
+    for f_4, x_4 in [(f[:, :1], X[:, None]), (f, x), (f, X[::-1])]:
+        for method in ("trapezoidal", "cubic", "simpson"):
+            with pytest.raises(ValueError, match=r"pass `f\.T`"):
+                integrate_discrete_intervals(f_4, x_4, method=method)
+    for method in ("trapezoidal", "cubic", "simpson", "backward_simpson"):
+        rows = [integrate_discrete_intervals(row, X, method=method) for row in f.T]
+        assert integrate_discrete_intervals(f.T, x.T, method=method) == pytest.approx(np.stack(rows))
+        # Without `x`, the indices, for each row
+        assert integrate_discrete_intervals(f.T, method=method) == pytest.approx(
+            np.stack([integrate_discrete_intervals(row, method=method) for row in f.T])
+        )
+    periodic = np.sin(X / X[-1] * 2 * np.pi)[None, :] * np.array([[1.0], [2.0]])
+    assert integrate_discrete_intervals(periodic, X, method="cubic", method_endpoints="periodic") == pytest.approx(
+        np.stack([integrate_discrete_intervals(row, X, method="cubic", method_endpoints="periodic") for row in periodic])
+    )
+    assert np.shape(integrate_discrete_intervals(np.zeros((0, 8)), X)) == (0, 7)  # An empty batch
+    assert np.shape(integrate_discrete_squared_curvature(np.zeros((0, 8)), X)) == (0, 7)
+
+
 def test_midpoint_deprecation_warning():
     """The old alias 'midpoint' warns with a `DeprecationWarning` that says what to write, and computes the
     trapezoidal result (regression test: it used to raise the warning class as an exception)."""

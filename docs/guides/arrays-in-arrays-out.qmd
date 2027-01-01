@@ -14,7 +14,7 @@ Most functions and classes of AeroSandbox take an array wherever they take a num
 4. **A batch of one stays a batch:** an input of shape `(1,)` gives results of shape `(1,)`.
 5. **What can't be a batch says so,** in an error that names the argument and what to do instead.
 
-This holds with numbers, with the variables of an [optimization](optimization-basics.qmd), and with the arrays of [PyTorch and JAX](gradients-pytorch-jax.qmd). A test of AeroSandbox checks every public function against single calls, element by element.
+This holds with numbers, with the variables of an [optimization](optimization-basics.qmd), and with the arrays of [PyTorch and JAX](gradients-pytorch-jax.qmd). A test of AeroSandbox checks every public function against single calls, element by element: in its suite with numbers, lists and pandas, and a dozen of them also in an optimization and with PyTorch; as a script, all of them in all of these.
 
 ## A grid of speeds and masses {#sec-arrays-grid}
 
@@ -66,7 +66,7 @@ print(reflect_over_XZ_plane(points))
 print(np.rotation_matrix_3D(np.radians([10.0, 20.0]), "z").shape)  # (2, 3, 3): a rotation for each angle
 ```
 
-A list or a tuple is one vector `[x, y, z]`, as in version 4 and as `mass_props.xyz_cg` gives it: its x, y and z are numbers, or arrays of a batch that broadcast, as in `xyz_ref=[x_cg, 0, 0]` with `x_cg` of shape `(3,)`. Where version 4 read an array of shape `(3, n)` as the rows x, y and z (the `xyz_ref` of an analysis or an airplane), an array of shape `(3, 3)`, or a list of lists of three, raises an error that asks which is meant, as its meaning would otherwise change without a word.
+A list or a tuple is one vector `[x, y, z]`, as in version 4 and as `mass_props.xyz_cg` gives it: its x, y and z are numbers, or arrays of a batch that broadcast, as in `xyz_ref=[x_cg, 0, 0]` with `x_cg` of shape `(3,)`. A list of points, such as `[[1, 2, 0.5], [0.5, -1, 0]]`, raises an error everywhere: give `np.array(points)`, of shape `(..., 3)`. Where version 4 read an array of shape `(3, n)` as the rows x, y and z (the `xyz_ref` of an analysis or an airplane), an array of shape `(3, 3)` raises an error that asks which is meant, as its meaning would otherwise change without a word.
 
 ## What is one thing, and why {#sec-arrays-one-thing}
 
@@ -77,4 +77,19 @@ There are two ways to many designs:
 - **A loop,** for a few of them, or in an optimization, where each design has its own variables.
 - **`torch.vmap()` or `jax.vmap()`** of a function of one design, for thousands: it runs each step once for all of them, as arrays with one more axis. See [Thousands of different airplanes at once](many-airplanes.qmd).
 
-What varies between the flights of one airplane (speeds, angles, masses, centers of gravity) is a batch of numbers, as above. A few functions that integrate over their own grid in time, such as `airplane_response_to_gust()`, take one case per call, and say so.
+What varies between the flights of one airplane (speeds, angles, masses, centers of gravity) is a batch of numbers, as above. A few things are one case each, and say so: a time history in `aerosandbox.library.aerodynamics.unsteady` (its batch is of speeds and angles), a maneuver of `TransverseGustPitchControl`, which solves an optimization of its own, the cut of `Wing.section_at()`, and the initial state of `np.solve_ivp()`.
+
+## Lists, pandas, and empty batches {#sec-arrays-containers}
+
+A column of pandas, a `pandas.Series`, is a batch as an array is: `asb.Atmosphere(altitude=table["altitude"])` works. A list is one vector `[x, y, z]`, as above, so a list of speeds is not a batch: many functions raise NumPy's error, such as `unsupported operand type(s) for /: 'float' and 'list'`. Give `np.array(speeds)` instead. Functions that take a list of their own, such as `np.array()`, the cross-sections of a wing, or the stations of a beam, take it as before.
+
+An empty batch, of shape `(0,)`, gives empty results. Where a function needs at least one case to know the shapes of its results (the analyses of an airplane, NeuralFoil, `high_lift_wing()`, `Mission.run()`), it raises an error that says that the batch is empty.
+
+## Exceptions to the rule {#sec-arrays-exceptions}
+
+These keep the meaning that NumPy or version 4 gave them:
+
+- `np.cosspace()` and `np.sinspace()` put their points along a new first axis, as `np.linspace()` does.
+- `np.dot()`, `np.inner()` and `np.outer()` have NumPy's meaning for arrays of more than one axis. For a dot product of each pair of vectors, write `np.sum(a * b, axis=-1)`.
+- `get_characteristic_polynomials()` puts its coefficients first, `(5, ...)`, as `np.polyval()` takes them.
+- `KulfanAirfoil.upper_coordinates(0.3)` and `lower_coordinates(0.3)` of a number give one point as an array of shape `(1, 2)`, not `(2,)`, as in version 4; an array of x/c gives `(..., 2)`.
