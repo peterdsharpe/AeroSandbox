@@ -810,6 +810,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                         lambda x: np.sum(get_section_CLs(x)), alphas, like=CLs
                     )
                 )
+            elif np.is_symbolic(CLs):
+                # From the same run of the sections: the derivatives that the optimizer takes of them anyway. The steps
+                # themselves have no derivatives (see below).
+                CLas = np.stop_derivatives(
+                    np.gradient_of(lambda x: np.sum(get_section_CLs(x)), np.stop_derivatives(alphas))
+                )
             else:
                 CLas = None
                 if np.is_number(CLs) and has_exact_slopes[0]:
@@ -821,8 +827,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                             raise
                         has_exact_slopes[0] = False
                 if CLas is None:
-                    # Only for the steps, which converge with any slope close to this: with variables, with numbers
-                    # that carry derivatives already, or with an airfoil's own method that needs numbers
+                    # Only for the steps, which converge with any slope close to this: with numbers that carry
+                    # derivatives already, or with an airfoil's own method that needs numbers
                     CLas = (get_section_CLs(alphas + 1e-5) - CLs) / 1e-5
             return (
                 CL_per_vortex_strength * vortex_strengths - CLs,
