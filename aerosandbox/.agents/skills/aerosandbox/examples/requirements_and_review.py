@@ -10,6 +10,8 @@ flight path. Not covered: the structure, the motor and propeller, turns, and gus
 """
 
 import functools
+import tempfile
+from pathlib import Path
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -87,15 +89,16 @@ def design(held_speeds, start=None):
 
 
 ##### Solve; where a requirement is missed between the speeds held, hold it there too, and solve again
+runs = Path(tempfile.mkdtemp())  # The records of the runs: or a folder of your own, such as "runs"
 held_speeds = [6.0, 9.0, 13.0]
 sol, d = design(held_speeds)
-sol.save("glider_first.npz", inputs={"held speeds": held_speeds})
+sol.save(runs / "first.npz", inputs={"held speeds": held_speeds})
 requirements = sol.requirements()  # Each requirement, met or missed over the speeds checked
 missed = [row["worst_point"]["velocity"] for row in requirements.rows if not row["met"]]
 if missed:  # A speed added often moves the dip elsewhere: hold them at every speed checked
     print(f"Held at {held_speeds} m/s, missed at {missed} m/s: held at all speeds checked")
     held_speeds = checked.velocity
-    sol, d = design(held_speeds, start="glider_first.npz")
+    sol, d = design(held_speeds, start=runs / "first.npz")
     requirements = sol.requirements()
 
 ##### Before anyone sees it: the reports, then a record of the run
@@ -105,8 +108,8 @@ print(sol.validity_report())  # Models used outside of their data, and NeuralFoi
 review = asb.review(sol(d["glide"].airplane), sol(d["glide"].op_point), sol(d["light"]))  # Trimmed, as flown
 print(review)  # Worth a look, three analyses at the same lift, modes, and sizes in mm
 sink_rate, tail_chord, x_cg = d["sink_rate"], d["tail_chord"], d["x_cg"]
-sol.save("glider.npz", inputs={"held speeds": held_speeds}, outputs={"sink rate": sink_rate, "tail chord": tail_chord},
-         reports=True)  # With the reports, as they printed
+sol.save(runs / "final.npz", inputs={"held speeds": held_speeds}, reports=True,  # With the reports, as printed
+         outputs={"sink rate": sink_rate, "tail chord": tail_chord})
 
 ##### The climb under power: its modes from the equations of a climb, not of level flight
 climb = asb.Trim(sol(d["airplane"]), asb.OperatingPoint(velocity=9.0), sol(d["light"]), controls=["Elevator"],
