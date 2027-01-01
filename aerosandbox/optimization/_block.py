@@ -716,6 +716,7 @@ def _uses_jets(block: _Block) -> bool:
     where C(a + 3, 3) > 6 (k + 1), and the tensors elsewhere. Larger models favor the jets more (on "medium", the jets
     were up to 1.5 times as fast where this picks the tensors), so the rule never picks the slower of the two by more
     than that, and the tensors are the path from before the jets.
+    Not measured on "small", the default of the 3D analyses.
     """
     _, model, active = block.key
     if not hasattr(model, "jets"):

@@ -67,7 +67,8 @@ chord = airplane.c_ref  # mean aerodynamic chord
 ### Neutral point: where a change in lift acts, so it does not depend on the center of
 ### gravity. Friction makes it wander by a few percent of the chord from one angle of
 ### attack to the next, so fit one straight line to the whole range of useful lift.
-# Small wings need a larger neural network for the airfoils than AeroBuildup's default.
+# A larger neural network for the airfoils than AeroBuildup's default, "small": its
+# pitching moments are closer to XFoil's, which a flying wing needs.
 analysis = partial(asb.AeroBuildup, model_size="medium")
 op_points = asb.OperatingPoint(velocity=velocity, alpha_deg=np.linspace(-5, 20, 51))
 

@@ -205,7 +205,7 @@ _common.card(top, (3.4, 37, "40 m/s", "C0"), (3.5, 18, "10 m/s", "C0"))
 For your own airplane, this means:
 
 - **Check the whole range** of speeds and angles that you fly, and plan with the smallest margin. Here, it is `{python} f"{np.min(margin_slow):.0%}"`, at 10 m/s and small angles of attack.
-- **Use `model_size="medium"`** for small or slow airplanes. The default, `"xsmall"`, is less accurate at Reynolds numbers below about 200,000.
+- **Keep `model_size` at its default, `"small"`, or larger** for small or slow airplanes. On a glider at a Reynolds number of 50,000, its neutral point was within 0.1% of the chord of that with the largest network; with `"xsmall"`, the default of version 4, 4.8% off. `"medium"`, as on this page, gives drag closer to XFoil's.
 - **If two methods disagree,** find out why. If you can't, plan with the worse answer.
 
 ## Let the optimizer size the tail

@@ -299,7 +299,7 @@ A solve evaluates the model and its first and second derivatives in each iterati
 
 - **Take the simplest method that answers the question.** In an optimization, `asb.AeroBuildup` is much faster than `asb.LiftingLine`. [Which aerodynamic method?](../accuracy/which-aerodynamic-method.qmd) compares them.
 - **Give a vortex lattice few panels.** Inside an optimization, `spanwise_resolution=4, chordwise_resolution=4` was more than ten times faster than the default of 10 by 10 for a small glider, with nearly the same drag. Its pitching moment changed more, so check the result with more panels.
-- **Take the smallest neural network that is good enough.** `AeroBuildup` uses `model_size="xsmall"` by default. That is right for whole airplanes with given airfoils above a Reynolds number of 200,000. Use `"medium"` below that, and always if the shape of the airfoil is a variable. `"xlarge"` takes several times as long.
+- **Take the smallest neural network that is good enough.** `AeroBuildup` uses `model_size="small"` by default, as the other analyses of whole airplanes do. `"xsmall"` is a little faster, but its lift slopes are far off below a Reynolds number of about 50,000. Use `"medium"` where drag must be right to a few percent, and always if the shape of the airfoil is a variable. `"xlarge"` takes several times as long.
 - **Avoid finite differences.** `asb.black_box` runs your function many times for each derivative. [Give it your own derivatives](black-box-functions.qmd#sec-16-surrogate-modeling-black-box-jacobian), or fit [a smooth function](fit-models-to-data.qmd) to its results.
 
 ## Good to know
