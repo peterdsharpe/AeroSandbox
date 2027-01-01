@@ -85,6 +85,7 @@ It no longer installs `sortedcontainers`, which nothing in AeroSandbox used, and
 - `Airplane(main_wing="Main Wing")` names the wing that the reference area, chord, and span come from. If you name none, and the first wing is smaller than another, you get a warning.
 - `opti.explain_infeasibility()` and `opti.check()` take a `parameter_mapping`, to look into a solve that failed with one.
 - Ctrl-C stops `opti.solve_sweep()` and `opti.solve_multistart()`. They went on with the next run.
+- **`show_plot()` keeps the ticks and tick labels that a script set,** as with `plt.xticks(days, months)`, `ax.set_xticklabels()` or `set_ticks()`: it replaced them with its own, so that a map of the year showed only "Jan. 1" (4.6 too), and the figures of `Airfoil.plot_polars()` lost the spacing that they set. Other axes, also colorbars, look as before.
 - **`opti.solve_sweep(warm_start=True)` solves a failed run again from each neighbor that converged,** after the sweep, until no run changes, as the runs after a converged one start from it: a first run that fails from a poor initial guess no longer stays lost. The glider of the guide "Design studies" lost 1 to 2 of its 18 runs, by the CPU, and now none; where no run fails, nothing changes. Only failed runs cost more: 21% more iterations on a small map of DawnDesignTool, where 22 of its 40 runs find no airplane (23 before).
 - `opti.set_initial()` works for variables with `log_transform=True`.
 - Messages name an element of an array with several dimensions by its index, such as `[1, 2, 0]`.
