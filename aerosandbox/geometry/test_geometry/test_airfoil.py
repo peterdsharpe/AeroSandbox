@@ -949,7 +949,7 @@ def test_neuralfoil_with_numbers_takes_few_steps_through_the_array_layer():
         airfoil.get_aero_from_neuralfoil(**kwargs)
     finally:
         sys.setprofile(None)
-    assert 100 < len(calls) < 300  # 234 today; 672 before
+    assert 100 < len(calls) < 300  # 215 today; 653 before
 
 
 def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):

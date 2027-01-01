@@ -141,7 +141,7 @@ def _get_Cp_at_crest(
     # finite, adds no kink
     weights = np.exp(scaled - np.max(scaled, axis=-1, keepdims=True))
     Cp_crest = 1 - np.sum(weights * ue_squared, axis=-1) / np.sum(weights, axis=-1)
-    Cp_crest = _unsolved.mark(Cp_crest, [scaled, ue_squared], "a mean weighted as in np.softmax()")
+    Cp_crest = _unsolved.mark(Cp_crest, [scaled, ue_squared], "np.softmax")
     return Cp_crest[0] if is_scalar else Cp_crest
 
 
