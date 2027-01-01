@@ -712,7 +712,8 @@ def test_check_describes_what_has_no_solid(tmp_path):
     ])  # fmt: skip
     findings = mfg.check(airplane)
     assert [(f.part, f.check) for f in findings] == [("Tail", "valid geometry"), ("Canard", "valid geometry"), ("Bowtie", "valid geometry")]
-    assert "narrows to a chord of 5 mm at its cross-section 1" in findings[2].what and findings[2].amount == pytest.approx(5)
+    assert "narrows to a chord of 5.000 mm at cross-section 1, between parts of it" in findings[2].what
+    assert findings[2].amount == pytest.approx(5)
     assert "no thickness from cross-section 0 to 1" in findings[0].what and "sheet" in findings[0].what
     assert "sides of its airfoil 'crossed' cross" in findings[1].what and "Change the airfoil" in findings[1].what
     assert findings[1].amount == pytest.approx(1e3 * 0.1 * -onp.min(crossed.local_thickness(onp.linspace(0, 1, 1001))), rel=0.05)

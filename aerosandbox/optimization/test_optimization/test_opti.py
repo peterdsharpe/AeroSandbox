@@ -1007,6 +1007,49 @@ def test_held_choices_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     assert f"at the solutions from {len(starts)} of the 20 starts ({', '.join(starts)}; optimum 0 of the result)" in message
 
 
+def test_checks_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
+    """
+    A check of the results (`np._dispatch.check_at_solution()`) warned once for each run of a sweep where it found
+    something, as its text had that run's numbers. Now once for the check, with its runs and the numbers of the last. A
+    check of numbers warns at once; in a problem (`along`), not again at the solution, and `validity_report()` lists it.
+    """
+    from aerosandbox.numpy._dispatch import check_at_solution
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    p = opti.parameter(1.0)
+    check_at_solution(lambda x: f"x is {float(x):.1f}" if x > 1.5 else None, x)
+    opti.minimize((x - p) ** 2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        opti.solve_sweep({p: np.array([1.0, 2.0, 3.0, 4.0])}, verbose=False)
+    assert [str(w.message) for w in caught if "x is" in str(w.message)] == [
+        "At the solutions of runs 2, 3, 4 of 4, with the numbers of the last: x is 4.0"
+    ]
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    check_at_solution(lambda x: "x is negative" if x < 0 else None, x)
+    opti.minimize((x**2 - 4) ** 2 + x)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        optima = opti.solve_multistart(spread=3, verbose=False)
+    starts = [run["start"] for run in optima.runs if run["optimum"] == 0]
+    assert [str(w.message) for w in caught if "x is" in str(w.message)] == [
+        f"At the solutions from {len(starts)} of the 20 starts ({', '.join(starts)}): x is negative"
+    ]
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    with pytest.warns(UserWarning, match="^the part of numbers is wrong$"):
+        check_at_solution(lambda a: "the part of numbers is wrong", np.array(2.0), along=[x])
+    opti.minimize(x**2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol = opti.solve(verbose=False)
+    assert sol.validity_report()["wrong"] == ["the part of numbers is wrong"]
+
+
 def test_a_failed_solve_raises_a_solve_error():
     """It printed as `aerosandbox.optimization.opti._SolveFailed`, a private name. It pickles, for other processes."""
     import pickle

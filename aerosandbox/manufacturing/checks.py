@@ -321,20 +321,20 @@ def _brep(wing: "Wing", surface: _Surface, out: list, measure: bool) -> Any:
 
 
 def _wing_sections(wings: list, out: list) -> None:
-    """Each wing's cross-sections whose airfoil's sides cross (the deepest crossing, one finding for a wing), and where a
-    wing has no thickness, so no solid. The sides are judged as drawn (`_as_drawn()`), by the rule of `_sides_cross()` for
-    coordinates; where a wing narrows to a neck, by the analyses' rule.
-    """
+    """Each wing's cross-sections whose airfoil's sides cross in the shape as drawn (`_drawn_crossing()`) by more than
+    `_SAME` (the deepest crossing, one finding for a wing); where a wing has no thickness, so no solid; and where it
+    narrows to a neck, by the analyses' rule (`airfoil_stack._necks()`)."""
     from aerosandbox.geometry import _cad
-    from aerosandbox.geometry.airfoil.kulfan_airfoil import _crossing_text, _sides_cross
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _crossing_text
 
     for wing in wings:
         name = wing.name or "wing"
-        drawn: dict[int, Any] = {}  # Each airfoil as the CAD draws it, once
+        drawn: dict[int, Any] = {}  # Of each airfoil, once
         for xsec in wing.xsecs:
             if id(xsec.airfoil) not in drawn:
-                drawn[id(xsec.airfoil)] = _sides_cross(_as_drawn(xsec.airfoil))
-        crossings = [(cross, j) for j, xsec in enumerate(wing.xsecs) if (cross := drawn[id(xsec.airfoil)]) is not None]
+                drawn[id(xsec.airfoil)] = _drawn_crossing(xsec.airfoil)
+        crossings = [(cross, j) for j, xsec in enumerate(wing.xsecs)
+                     if (cross := drawn[id(xsec.airfoil)]) is not None and cross.depth * abs(float(xsec.chord)) > _SAME]  # fmt: skip
         if crossings:  # The deepest, in mm
             cross, j = max(crossings, key=lambda c: c[0].depth * abs(float(wing.xsecs[c[1]].chord)))
             mm = 1e3 * cross.depth * abs(float(wing.xsecs[j].chord))
@@ -350,34 +350,54 @@ def _wing_sections(wings: list, out: list) -> None:
             out.append(Finding(name, "valid geometry", _cad.flat_text(runs), 0.0, "mm"))
         necks = _necks(wing)
         if necks:
-            out.append(Finding(name, "valid geometry", f"it narrows to {'; and to '.join(text for _, text in necks)}: a neck, "
-                                                      "not a wing, which can't carry the loads of the parts beside it",
-                               1e3 * min(chord for chord, _ in necks), "mm"))  # fmt: skip
+            texts = []
+            for neck in necks:
+                where = f"cross-section{'s' * (len(neck.station) > 1)} {', '.join(map(str, neck.station))}"
+                beside = (f"where it meets its mirror image, beside parts of it {1e3 * neck.before:.1f} mm thick" if neck.at_root
+                          else f"between parts of it {1e3 * neck.before:.1f} and {1e3 * neck.after:.1f} mm thick")  # fmt: skip
+                texts.append(f"a chord of {1e3 * neck.chord:.3f} mm at {where}, {beside}")
+            out.append(Finding(name, "valid geometry", f"it narrows to {'; and to '.join(texts)}: a neck, not a wing, "
+                                                      "which can't carry the loads of the parts beside it. Give it a chord of "
+                                                      "at least the thickness beside it",
+                               1e3 * min(neck.chord for neck in necks), "mm"))  # fmt: skip
 
 
-def _as_drawn(airfoil):
+def _drawn_crossing(airfoil) -> Any:
     """
-    An airfoil as the CAD draws it: a `KulfanAirfoil` by its coordinates, of float64, so that any crossing of what gets
-    built counts (0.05% of a 5 m root is 2.5 mm), not only one beyond the 0.1% of the chord by which the analyses let
-    its shape cross, as fits of real airfoils do by their error. Sides that lie on each other, as of a sail or a flat
-    plate, don't cross.
+    Where the sides of an airfoil cross in the shape as drawn, which the CAD builds (a `kulfan_airfoil._Crossing`), or
+    None: of a `KulfanAirfoil`, its own shape, exactly (`kulfan_airfoil._thickness_of_values()`); of coordinates, as
+    given, their thickness at their own points along the chord, the other side joined straight. Any crossing beyond
+    rounding (1e-9 of the chord): what gets built needs no tolerance of a fit, as the analyses' 0.1% of the chord is
+    (0.05% of a 5 m root is 2.5 mm), so `_wing_sections()` reports those deeper than `_SAME`. Sides that lie on each
+    other, as of a sail or a flat plate, don't cross.
     """
-    from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+    import aerosandbox.numpy as np
+    from aerosandbox.geometry.airfoil import KulfanAirfoil
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _crossing, _thickness_of_values
 
     if isinstance(airfoil, KulfanAirfoil):
-        return Airfoil(airfoil.name, coordinates=onp.asarray(airfoil.coordinates, dtype=float))
-    return airfoil
+        parameters = [np.get_value(x) for x in airfoil._shape_arrays()]
+        return _crossing(*_thickness_of_values(*parameters, airfoil.N1, airfoil.N2), 1e-9)
+    coordinates = getattr(airfoil, "coordinates", None)
+    if coordinates is None:
+        return None
+    x = onp.unique(onp.asarray(coordinates, dtype=float)[:, 0])
+    x = x[(x > x.min()) & (x < x.max())]
+    if len(x) == 0:
+        return None
+    return _crossing(x, onp.asarray(airfoil.local_thickness(x), dtype=float), 1e-9)
 
 
-def _necks(wing: "Wing") -> list[tuple[float, str]]:
-    """Where a wing narrows to a neck, by the analyses' rule (`airfoil_stack._necks()`): the chord [m] of each, and where."""
-    from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _kulfan_shape, _necks as necks_of
-    from aerosandbox.geometry.airfoil.kulfan_airfoil import _thickness_of_values
+def _necks(wing: "Wing") -> list:
+    """Where a wing narrows to a neck, by the analyses' rule (`airfoil_stack._necks()`, with the largest thickness of
+    each airfoil's Kulfan shape, as the analyses take it)."""
+    from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _necks as necks_of
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _kulfan_shape, _thickness_of_values
 
     n = len(wing.xsecs)
     if n < 2:
         return []
-    largest: dict[int, float] = {}  # Of each airfoil, its largest thickness / chord, as the analyses take it
+    largest: dict[int, float] = {}
     for xsec in wing.xsecs:
         if id(xsec.airfoil) not in largest:
             kulfan = _kulfan_shape(xsec.airfoil)
@@ -386,7 +406,7 @@ def _necks(wing: "Wing") -> list[tuple[float, str]]:
     chords = onp.array([float(xsec.chord) for xsec in wing.xsecs])
     ys = onp.array([float(xsec.xyz_le[1]) for xsec in wing.xsecs])
     thickness = chords * onp.array([largest[id(xsec.airfoil)] for xsec in wing.xsecs])
-    return necks_of(bool(wing.symmetric), [wing._section_has_span(i) for i in range(n - 1)], chords, ys, thickness)
+    return necks_of(chords, ys, thickness, [bool(wing._section_has_span(i)) for i in range(n - 1)], bool(wing.symmetric))
 
 
 ##### Tolerances of "exact"
