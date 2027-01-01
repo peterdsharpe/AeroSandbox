@@ -66,7 +66,7 @@ print(reflect_over_XZ_plane(points))
 print(np.rotation_matrix_3D(np.radians([10.0, 20.0]), "z").shape)  # (2, 3, 3): a rotation for each angle
 ```
 
-A list of three numbers is one point, too. A list of three arrays is not: an array of that shape would be three points, so such a list raises an error that says to stack the components, `np.stack([x, y, z], axis=-1)`.
+A list or a tuple is one vector `[x, y, z]`, as in version 4 and as `mass_props.xyz_cg` gives it: its x, y and z are numbers, or arrays of a batch that broadcast, as in `xyz_ref=[x_cg, 0, 0]` with `x_cg` of shape `(3,)`. Where version 4 read an array of shape `(3, n)` as the rows x, y and z (the `xyz_ref` of an analysis or an airplane), an array of shape `(3, 3)`, or a list of lists of three, raises an error that asks which is meant, as its meaning would otherwise change without a word.
 
 ## What is one thing, and why {#sec-arrays-one-thing}
 

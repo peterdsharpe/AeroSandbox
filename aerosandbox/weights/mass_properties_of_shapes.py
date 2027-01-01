@@ -3,7 +3,7 @@
 from typing import Any, Callable, Sequence
 
 import aerosandbox.numpy as np
-from aerosandbox.common import _components
+from aerosandbox.common import _vector_components
 from aerosandbox.numpy.typing import PointLike, Scalar, Vectorizable
 from aerosandbox.weights.mass_properties import MassProperties
 
@@ -211,8 +211,8 @@ def mass_properties_of_rod(
     mass : Vectorizable
         Mass [kg].
     start : PointLike
-        One end of the rod, [x, y, z] [m]: a list of three numbers, or an array of shape `(..., 3)`, whose
-        leading axes are a batch of rods.
+        One end of the rod [m]: a list [x, y, z], whose x, y and z are numbers or arrays of a batch, or an array of
+        shape `(..., 3)`, whose leading axes are a batch of rods.
     end : PointLike
         The other end of the rod, in the same way [m].
 
@@ -221,7 +221,7 @@ def mass_properties_of_rod(
     MassProperties
         MassProperties object.
     """
-    start, end = _components(start, "start"), _components(end, "end")
+    start, end = (_vector_components(p, name, rows_in_version_4=False) for p, name in ((start, "start"), (end, "end")))
     d = [end[i] - start[i] for i in range(3)]
     length_squared = d[0] ** 2 + d[1] ** 2 + d[2] ** 2
 

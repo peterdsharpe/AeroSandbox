@@ -240,30 +240,6 @@ def _stack(trees: list, join: Callable[[list], Any] = np.stack):
     return first  # Such as a string, which is the same for all
 
 
-def _components(
-    vector: PointLike, name: str, components: str = ""
-) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
-    """
-    Return the x-, y- and z-components of a vector of shape `(..., 3)`, such as `aero["F_w"]`, or of a list of three
-    numbers. A list of arrays raises: it would be three points if it were an array, so its components go by name, as
-    `components` says, or else stacked with xyz last.
-    """
-    if hasattr(vector, "to_numpy"):  # A table or column of pandas
-        vector = vector.to_numpy()
-    if isinstance(vector, Sequence):
-        if len(vector) != 3 or any(np.ndim(x) != 0 for x in vector):
-            raise TypeError(
-                f"`{name}` is a vector of shape `(..., 3)`, or a list of three numbers. "
-                + (f"Give arrays of components by name, as {components}." if components else
-                   "Stack arrays of components with xyz last: `np.stack([x, y, z], axis=-1)`.")
-            )
-        x, y, z = vector
-        return x, y, z
-    if np.shape(vector)[-1:] != (3,):
-        raise ValueError(f"`{name}` is a vector of shape `(..., 3)`, not of shape {np.shape(vector)}.")
-    return vector[..., 0], vector[..., 1], vector[..., 2]
-
-
 def _is_array(x) -> bool:
     return isinstance(x, (int, float, np.ndarray, np.generic)) or (
         np.library_of(x) is not None and not isinstance(x, (list, tuple, dict))
@@ -285,27 +261,28 @@ def _unflatten(tree, n: int, shape: tuple):
     return tree
 
 
-def _check_reference_points(xyz, name: str = "xyz_ref") -> None:
+def _check_vectors(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True) -> None:
     """
-    Check reference points, such as an analysis's `xyz_ref`, by the rule of AeroSandbox 5 for vectors.
+    Check vectors, such as reference points, forces, and the ends of a rod, by the rule of AeroSandbox 5 for all of them.
 
-    An array (of NumPy, PyTorch, JAX, or an `Opti`) is points, of shape (..., 3), with x, y and z last. A list or tuple is
-    one point [x, y, z], whose x, y and z are numbers or arrays that broadcast, for a batch, as `MassProperties.xyz_cg`
-    and AeroSandbox 4 give them. What AeroSandbox 4 read otherwise raises an error, never a silent change: an array whose
-    last axis is not 3 (it read an array of shape (3, n) as the rows x, y and z), one of shape (3, 3), which both versions
-    read, each in its own way, and a list that holds lists or tuples of three, which could be points or rows.
+    An array (of NumPy, PyTorch, JAX, or an `Opti`) is vectors, of shape (..., 3), with x, y and z last. A list or tuple is
+    one vector [x, y, z], whose x, y and z are numbers or arrays that broadcast, for a batch, as `MassProperties.xyz_cg`
+    and AeroSandbox 4 give them. An array whose last axis is not 3 raises an error. Where AeroSandbox 4 read an array of
+    shape (3, n) as the rows x, y and z (`rows_in_version_4`: an analysis's `xyz_ref`, and the airplane's), what it read
+    otherwise raises, never a silent change: an array of shape (3, 3), which both versions read, each in its own way, and
+    a list that holds lists or tuples of three, which could be points or rows.
     """
     if isinstance(xyz, (list, tuple)):
-        if len(xyz) != 3 or any(isinstance(x, (list, tuple)) and len(x) == 3 for x in xyz):
+        if len(xyz) != 3 or rows_in_version_4 and any(isinstance(x, (list, tuple)) and len(x) == 3 for x in xyz):
             error = ValueError(
                 f"`{name}` is a list of {'lists of three' if len(xyz) == 3 else f'{len(xyz)} items'}, but a list is one "
-                f"point [x, y, z], whose x, y and z may be arrays of a batch. Give points as an array of shape (..., 3), "
+                f"vector [x, y, z], whose x, y and z may be arrays of a batch. Give vectors as an array of shape (..., 3), "
                 f"such as `{name}=np.array(points)`, or a batch as a list of arrays, such as `{name}=[np.array(x), 0, 0]`."
             )
             raise _renamed.with_guide(error)
         return
     shape = np.shape(xyz)
-    if shape == (3, 3):
+    if shape == (3, 3) and rows_in_version_4:
         error = ValueError(
             f"`{name}` is an array of shape (3, 3). AeroSandbox 5 reads an array as points, one in each row, with x, y and "
             "z last, but AeroSandbox 4 read it as the rows x, y and z. Say which by a list [x, y, z]: "
@@ -314,34 +291,45 @@ def _check_reference_points(xyz, name: str = "xyz_ref") -> None:
         raise _renamed.with_guide(error)
     if shape[-1:] != (3,):
         error = ValueError(
-            f"`{name}` is an array of shape {shape}, but points are arrays of shape (..., 3), with x, y and z last, or a "
-            f"list [x, y, z]. (AeroSandbox 4 read an array of shape (3, n) as the rows x, y and z: give `list(xyz)` for "
-            "these.)"
+            f"`{name}` is an array of shape {shape}, but vectors are arrays of shape (..., 3), with x, y and z last, or a "
+            "list [x, y, z]."
+            + (
+                " (AeroSandbox 4 read an array of shape (3, n) as the rows x, y and z: give `list(xyz)` for these.)"
+                if rows_in_version_4
+                else ""
+            )
         )
         raise _renamed.with_guide(error)
 
 
-def _reference_components(xyz, name: str = "xyz_ref") -> list:
-    """The x, y and z of reference points (see `_check_reference_points()`): numbers or arrays that broadcast."""
-    _check_reference_points(xyz, name)
+def _without_pandas(xyz):
+    """A table or column of pandas, as an array."""
+    return xyz.to_numpy() if hasattr(xyz, "to_numpy") else xyz
+
+
+def _vector_components(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True) -> list:
+    """The x, y and z of vectors (see `_check_vectors()`): numbers or arrays that broadcast."""
+    xyz = _without_pandas(xyz)
+    _check_vectors(xyz, name, rows_in_version_4=rows_in_version_4)
     return list(xyz) if isinstance(xyz, (list, tuple)) else [xyz[..., i] for i in range(3)]
 
 
-def _reference_points(xyz, name: str = "xyz_ref"):
-    """Reference points (see `_check_reference_points()`) as an array of shape (..., 3)."""
-    _check_reference_points(xyz, name)
+def _as_vectors(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True):
+    """Vectors (see `_check_vectors()`) as an array of shape (..., 3)."""
+    xyz = _without_pandas(xyz)
+    _check_vectors(xyz, name, rows_in_version_4=rows_in_version_4)
     if not isinstance(xyz, (list, tuple)):
         return xyz
-    if all(np.ndim(x) == 0 for x in xyz):  # One point
+    if all(np.ndim(x) == 0 for x in xyz):  # One vector
         return np.array(list(xyz))
     return np.stack(np.broadcast_arrays(*xyz), axis=-1)
 
 
-def _shape_of_points(xyz) -> tuple[int, ...]:
-    """The shape of the batch of reference points (see `_check_reference_points()`)."""
+def _shape_of_vectors(xyz) -> tuple[int, ...]:
+    """The shape of the batch of vectors (see `_check_vectors()`)."""
     if isinstance(xyz, (list, tuple)):
         return np.broadcast_shapes(*[np.shape(x) for x in xyz])
-    return np.shape(xyz)[:-1]
+    return np.shape(_without_pandas(xyz))[:-1]
 
 
 def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
@@ -379,7 +367,7 @@ class _Batch:
         self.shape_of_op_point = () if op_point is None else op_point._batch_shape()
         self.xyz_ref = getattr(analysis, "xyz_ref", None)
         if self.xyz_ref is not None:
-            _check_reference_points(self.xyz_ref)
+            _check_vectors(self.xyz_ref)
         airplane = getattr(analysis, "airplane", None)
         surfaces = airplane._control_surfaces() if hasattr(airplane, "_control_surfaces") else []
         # Those that are arrays, by the index of their surface in `Airplane._control_surfaces()`
@@ -388,7 +376,7 @@ class _Batch:
         }
         shapes = {
             "the operating point": self.shape_of_op_point,
-            **({} if self.xyz_ref is None else {"`xyz_ref`": _shape_of_points(self.xyz_ref)}),
+            **({} if self.xyz_ref is None else {"`xyz_ref`": _shape_of_vectors(self.xyz_ref)}),
             **{f"the deflection of {surfaces[i].name!r}": np.shape(v) for i, v in self.deflections.items()},
         }
         try:
@@ -422,7 +410,7 @@ class _Batch:
         points = (
             None
             if self.xyz_ref is None
-            else np.reshape(np.broadcast_to(_reference_points(self.xyz_ref), shape + (3,)), (n, 3))
+            else np.reshape(np.broadcast_to(_as_vectors(self.xyz_ref), shape + (3,)), (n, 3))
         )
         return (
             None if op_point is None else op_point._map_inputs(flat, scalars=True),
@@ -486,7 +474,7 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
     Let a method of an analysis, such as `run()`, take a batch of any shape.
 
     The rule: the inputs of `op_point`, the moment reference point `xyz_ref` (points of shape (..., 3), see
-    `_check_reference_points()`) and the deflections of the control surfaces broadcast as in NumPy, to the shape of the
+    `_check_vectors()`) and the deflections of the control surfaces broadcast as in NumPy, to the shape of the
     batch (see `_Batch`). Each result has the shape of the batch, followed by its own axes: a force has the shape
     `(..., 3)`. A single operating point (only scalars) gives results without batch axes, and a batch of one keeps its
     axis.

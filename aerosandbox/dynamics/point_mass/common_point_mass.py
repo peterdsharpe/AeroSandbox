@@ -3,7 +3,7 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
 from aerosandbox.optimization.opti import _get_opti
 from aerosandbox import _renamed
-from aerosandbox.common import AeroSandboxObject, _components
+from aerosandbox.common import AeroSandboxObject, _vector_components
 from aerosandbox.performance.operating_point import _Axes
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Literal, ParamSpec, Sequence, TypeVar, TYPE_CHECKING

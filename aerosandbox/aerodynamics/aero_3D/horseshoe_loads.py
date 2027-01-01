@@ -5,7 +5,7 @@ import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _get_solid_core_factor,
 )
-from aerosandbox.common import _reference_points
+from aerosandbox.common import _as_vectors
 from aerosandbox.performance import OperatingPoint
 
 # The backends of the draw() of the horseshoe analyses (VortexLatticeMethod, LiftingLine, NonlinearLiftingLine)
@@ -61,9 +61,9 @@ def _arms(points: np.ndarray, xyz_ref) -> list[np.ndarray]:
     """
     Get N points (Nx3) relative to the moment reference point, which is also the center of rotation, as components: each
     N x 1 for one reference point, or N x K for K of them, one for each operating point of a vector (see
-    `aerosandbox.common._check_reference_points()`).
+    `aerosandbox.common._check_vectors()`).
     """
-    reference = _reference_points(xyz_ref)
+    reference = _as_vectors(xyz_ref)
     if np.ndim(reference) == 1:  # As a row
         return _components(np.add(points, -np.reshape(reference, (1, 3))))
     return [
@@ -76,9 +76,9 @@ def _relative_to(points: np.ndarray, xyz_ref) -> np.ndarray:
     """
     Get N points (Nx3) relative to the moment reference point, which is also the center of rotation: Nx3 for one
     reference point, or K x N x 3 for K of them, one for each operating point of a vector (see
-    `aerosandbox.common._check_reference_points()`).
+    `aerosandbox.common._check_vectors()`).
     """
-    return np.add(points, -np.expand_dims(_reference_points(xyz_ref), -2))
+    return np.add(points, -np.expand_dims(_as_vectors(xyz_ref), -2))
 
 
 def _get_single_reference_point(xyz_ref, subject: str) -> np.ndarray:
@@ -86,7 +86,7 @@ def _get_single_reference_point(xyz_ref, subject: str) -> np.ndarray:
     Get the moment reference point as a single point, of shape (3,). A batch of one becomes it, and larger ones raise an
     error. `subject` says what can't handle these.
     """
-    point = _reference_points(xyz_ref)
+    point = _as_vectors(xyz_ref)
     if np.ndim(point) > 1 and np.size(point) > 3:
         raise ValueError(
             f"{subject} needs a single reference point `xyz_ref`, but here is a batch of shape {np.shape(point)[:-1]}. Make "

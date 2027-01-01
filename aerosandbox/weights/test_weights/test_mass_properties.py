@@ -287,6 +287,12 @@ def test_shapes():
     points = [asb.MassProperties(2 / n, *(start + (i + 0.5) / n * d)) for i in range(n)]
     points = sum(points[1:], points[0])
     assert rod.allclose(points, rtol=1e-5)
+    ### Three rods: ends of shape (3, 3), points with x, y and z last, or lists [x, y, z] of arrays, as in 4.x
+    starts, ends = onp.stack([start, start + 1, start - 1]), onp.stack([end, end, end + 2])
+    for batch in (asb.mass_properties_of_rod(mass=2, start=starts, end=ends),
+                  asb.mass_properties_of_rod(mass=2, start=list(starts.T), end=list(ends.T))):
+        for i in range(3):
+            assert batch[i].allclose(asb.mass_properties_of_rod(mass=2, start=starts[i], end=ends[i]))
     assert body.inertia_tensor == pytest.approx(onp.diag([32, 50, 72]))
 
 
