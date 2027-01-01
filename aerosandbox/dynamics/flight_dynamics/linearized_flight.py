@@ -110,6 +110,7 @@ class LinearizedFlight(AeroSandboxObject):
         be above sigma, such as the spiral's, p(sigma) >= 0 says that none is. For a spiral that doubles in no less
         than 20 s, in a climb:
 
+        >>> trim = asb.Trim(airplane, asb.OperatingPoint(velocity=15), mass_props, ["Elevator"], flight_path_angle_deg=6)
         >>> p = trim.linearize().characteristic_polynomial()
         >>> spiral_is_slow = np.polyval(p, np.log(2) / 20) >= 0
 
@@ -142,7 +143,7 @@ def _matrix(rows: list[list]) -> Array:
     return np.reshape(np.stack(entries, axis=-1), (*np.shape(entries[0]), len(rows), len(rows[0])))
 
 
-def _split_characteristic_polynomial(A, steps: int = 8) -> tuple[list, list]:
+def _split_characteristic_polynomial(A, steps: int = 8) -> tuple[tuple, tuple]:
     """
     Split the characteristic polynomial of A (..., 8, 8) into two of the fourth degree, of the longitudinal modes and
     of the lateral ones: those that continue the polynomials of the longitudinal and the lateral states alone, by Newton's
@@ -184,4 +185,5 @@ def _split_characteristic_polynomial(A, steps: int = 8) -> tuple[list, list]:
     residuals, sizes = residuals_and_sizes(a, b)
     tolerance = _precision(A) ** 0.5
     has_converged = functools.reduce(np.logical_and, [np.abs(r) <= tolerance * s for r, s in zip(residuals, sizes)])
-    return [[np.where(has_converged, x, np.nan) for x in coefficients] for coefficients in (a, b)]
+    longitudinal, lateral = [tuple(np.where(has_converged, x, np.nan) for x in coefficients) for coefficients in (a, b)]
+    return longitudinal, lateral

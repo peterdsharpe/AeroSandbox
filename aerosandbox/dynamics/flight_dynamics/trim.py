@@ -1011,12 +1011,12 @@ class Trim(ImplicitAnalysis):
 
         Examples
         --------
-        >>> trim = asb.Trim(airplane, asb.OperatingPoint(velocity=35), mass_props, ["Elevator"], flight_path_angle_deg=6)
+        >>> trim = asb.Trim(airplane, asb.OperatingPoint(velocity=15), mass_props, ["Elevator"], flight_path_angle_deg=6)
         >>> lin = trim.linearize()
-        >>> lin.modes()["spiral"]["eigenvalue_real"]  # Positive: it diverges
+        >>> lin.modes()["spiral"]["eigenvalue_real"]  # Positive if it diverges
 
         What `simulate()` flies, whose derivatives these are (without `propulsors`, so with the thrust along the trim's
-        flight path), from the trim's states `lin.states` (see `LinearizedFlight`) plus a change:
+        flight path), from the trim with a gust of 0.5 m/s from below:
 
         >>> thrust_line = np.array(trim.op_point.convert_axes(1, 0, 0, from_axes="wind", to_axes="body"))
         >>> def add_forces(dyn):
@@ -1026,8 +1026,10 @@ class Trim(ImplicitAnalysis):
         >>>     dyn.add_force(*(trim.thrust * thrust_line), axes="body")
         >>>     dyn.add_gravity_force()
         >>> added = asb.added_mass(trim.airplane, density=trim.op_point.atmosphere.density(), xyz_ref=mass_props.xyz_cg)
-        >>> dyn = asb.DynamicsRigidBody3DBodyEuler(mass_props, u_b=..., theta=..., added_mass=added)
-        >>> flown = dyn.simulate(np.linspace(0, 10, 101), add_forces)
+        >>> u, v, w = trim.op_point.convert_axes(trim.op_point.velocity, 0, 0, from_axes="wind", to_axes="body")
+        >>> pitch = np.radians(trim.op_point.alpha_deg + trim.flight_path_angle_deg)
+        >>> dyn = asb.DynamicsRigidBody3DBodyEuler(mass_props, u_b=u, v_b=v, w_b=w + 0.5, theta=pitch, added_mass=added)
+        >>> flown = dyn.simulate(np.linspace(0, 2, 11), add_forces)
         """
         from aerosandbox.dynamics.flight_dynamics.added_mass import added_mass
         from aerosandbox.dynamics.flight_dynamics.linearized_flight import LinearizedFlight

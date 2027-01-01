@@ -77,6 +77,8 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         release.
     """
 
+    added_mass: Array | None = None  # Also for the 2D subclass, which has none, and for objects saved before it
+
     def __init__(
         self,
         mass_props: MassProperties | None = None,

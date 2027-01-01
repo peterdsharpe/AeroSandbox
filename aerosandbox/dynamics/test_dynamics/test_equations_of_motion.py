@@ -1,4 +1,5 @@
 import itertools
+from typing import Any
 
 import casadi as cas
 import numpy as onp
@@ -734,7 +735,7 @@ def test_added_mass(dynamics_class):
     root = rng.normal(size=(6, 6))
     added = root @ root.T / 6 + onp.eye(6)
     mass_props = asb.MassProperties(mass=2.0, Ixx=0.5, Iyy=0.8, Izz=1.1, Ixz=0.05, Ixy=0.02)
-    state = dict(u_b=np.array([10.0, 12.0]), v_b=1.0, w_b=0.5, p=0.3, q=-0.2, r=0.1)
+    state: dict[str, Any] = dict(u_b=np.array([10.0, 12.0]), v_b=1.0, w_b=0.5, p=0.3, q=-0.2, r=0.1)
 
     def accelerations(**kwargs):
         dyn = from_euler_angles(dynamics_class)(mass_props=mass_props, theta=0.2, **state, **kwargs)

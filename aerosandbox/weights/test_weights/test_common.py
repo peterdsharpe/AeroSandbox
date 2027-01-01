@@ -742,6 +742,12 @@ _EXAMPLES = {
         reduced_time=np.linspace(0, 10, 20), gust_profile=np.ones(20), velocity=1
     ),
     "Trim": _trim,
+    "LinearizedFlight": lambda: asb.Trim(
+        _make_airplane(),
+        asb.OperatingPoint(velocity=12),
+        asb.MassProperties(mass=1, x_cg=0.06, Ixx=0.02, Iyy=0.03, Izz=0.05),
+        controls=["Elevator"],
+    ).linearize(),
     "TubeSection": lambda: asb.structures.TubeSection(
         diameter=0.1, wall_thickness=1e-3, material=_material()
     ),
