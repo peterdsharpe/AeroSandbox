@@ -347,7 +347,7 @@ class Trim(ImplicitAnalysis):
                 }
                 self._set_state(airplane, op_point, solution)
                 self.opti.subject_to([error == 0 for error in self._get_errors()])
-                self._check_what_is_left_over(1e-6)
+                self._check_what_is_left_over()
 
         inputs = (
             airplane,
@@ -595,7 +595,7 @@ class Trim(ImplicitAnalysis):
             error = Trim.TrimError(message)
             error.trim = self
             raise error
-        self._check_what_is_left_over(tolerance)
+        self._check_what_is_left_over()
 
     class TrimError(RuntimeError):
         """
@@ -729,11 +729,11 @@ class Trim(ImplicitAnalysis):
         if self.propulsors is not None:  # Its part along the flight path balances these
             self.thrust = self.thrust / self._get_thrust_line()[0][0]
 
-    def _check_what_is_left_over(self, tolerance: float) -> None:
+    def _check_what_is_left_over(self) -> None:
         """
-        Warn of what no equation of the trim balances, beyond its `tolerance` (as a coefficient): with fewer than three
-        controls, the side force, and with fewer than two, the moments of the thrust of `propulsors` (those of the air
-        are in `aero`). With numbers at once, in an `Opti` at its solution.
+        Warn of what no equation of the trim balances, from 0.1% of the weight on: with fewer than three controls, the side
+        force, and with fewer than two, the moments of the thrust of `propulsors` (those of the air are in `aero`). With
+        numbers at once, in an `Opti` at its solution.
         """
         left = {}  # What is left over, as coefficients, by name
         if len(self.controls) < 3:
@@ -747,9 +747,7 @@ class Trim(ImplicitAnalysis):
                 left[f"{name} moment of the thrust"] = self.thrust * moments[i] / (qS * lengths[i])
         if left:
             per_weight = self.op_point.dynamic_pressure() * self.airplane.s_ref / (self.mass_props.mass * self.g)
-            check_at_solution(
-                functools.partial(_what_is_left_over, list(left), tolerance), *left.values(), per_weight
-            )
+            check_at_solution(functools.partial(_what_is_left_over, list(left)), *left.values(), per_weight)
 
     @staticmethod
     def _check_propulsors(airplane: Airplane, propulsors: Any) -> None:
@@ -994,15 +992,15 @@ def _are_mirror_images(a, b) -> bool:
     return all(_onp.allclose(_onp.asarray(np.get_value(x)), mirror * _onp.asarray(np.get_value(y))) for x, y in places)
 
 
-def _what_is_left_over(names: list[str], tolerance: float, *values) -> str | None:
+def _what_is_left_over(names: list[str], *values) -> str | None:
     """The warning of `Trim._check_what_is_left_over()`, from the values of what is left over and qS / W; None if none."""
     *coefficients, per_weight = (_onp.asarray(v, float) for v in values)
     found = []
     for name, coefficient in zip(names, coefficients):
         largest = _onp.nanmax(_onp.abs(coefficient), initial=0)
-        if largest > tolerance:
+        size = _onp.nanmax(_onp.abs(coefficient * per_weight), initial=0)  # (Of a moment: of the weight times the length)
+        if size > 1e-3:  # (0.06 degrees of bank hold as much; the rounding of the analyses leaves 1e-5)
             if name == "side force":
-                size = _onp.nanmax(_onp.abs(coefficient * per_weight), initial=0)
                 found.append(f"a side force of up to {size:.3g} of the weight (CY {largest:.3g})")
             else:
                 found.append(f"a {name} about the center of gravity, as a coefficient up to {largest:.3g}")
