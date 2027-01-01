@@ -2,10 +2,10 @@ from aerosandbox._optional_packages import optional_package
 from aerosandbox._callers import _user_stacklevel
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox._renamed import OldMember
-from aerosandbox.common import _Default, _runs_on_batches, _find_in
+from aerosandbox.common import _Default, _runs_on_batches, _find_in, _solve_later
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
-from aerosandbox.numpy._dispatch import jacobian_of, scan
+from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
@@ -27,7 +27,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _get_single_operating_point,
     _is_vectorized,
 )
-from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads, _get_numbers_of_field
 from aerosandbox.aerodynamics.aero_3D._results import _ComponentLoads, get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _get_own_airfoil_method,
@@ -43,6 +43,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
 import warnings
+import numpy as onp
 from typing import Callable, Literal, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
 from dataclasses import dataclass
@@ -825,7 +826,19 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             held = _refuse_held_tensors(self, get_section_aerodynamics(get_alphas(0 * V_normal)[0]))
             is_symbolic = np.is_symbolic(held)
             has_tensors = not is_symbolic and np.library_of(held) is not None
-        if has_tensors:  # Take the steps with numbers
+        if is_symbolic:
+            # The strengths from a run with numbers, at each point where the optimizer evaluates the problem (see
+            # `np.call_later()`). The Newton steps below give them their exact derivatives.
+            def solve(numbers):
+                numbers.verbose = False
+                numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
+                with warnings.catch_warnings():  # (A run that does not converge warns at the solution, below)
+                    warnings.simplefilter("ignore")
+                    numbers.run()
+                return (onp.asarray(numbers.vortex_strengths, float),)
+
+            (vortex_strengths,) = _solve_later(self, solve, (np.shape(V_normal),))
+        elif has_tensors:  # Take the steps with numbers
             numbers = self._get_numbers()
             numbers.verbose = False
             numbers.run()
@@ -834,21 +847,6 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             residuals, _, alpha_influences = get_residuals(0 * V_normal)
             vortex_strengths = -_solve(
                 get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
-            )
-        if is_symbolic:
-            # 12 steps, through `scan()`, so that JAX traces one step and not 12. For an `Opti`, this is the same loop
-            # in Python. Each step is the large-residual step below.
-            def take_step(carry, _):
-                residuals, CLas, alpha_influences = get_residuals(carry[0])
-                CLas = np.maximum(CLas, 0.15 * thin_airfoil_CLas)
-                change = _solve(get_jacobian(CLas, alpha_influences), residuals)
-                return (carry[0] - change, CLas), None
-
-            slopes = thin_airfoil_CLas  # Of the shape of the steps' slopes, as `scan()` needs
-            if is_batch:
-                slopes = np.broadcast_to(slopes, np.shape(vortex_strengths))
-            (vortex_strengths, CLas), _ = scan(
-                take_step, (vortex_strengths, slopes), length=12
             )
         for step in range(0 if has_tensors or is_symbolic else 80):
             # Each operating point takes its own steps, as in a run of its own, until it is solved
@@ -873,7 +871,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 vortex_strengths - (change if step < 50 else change / 2),
             )
         # The slopes at the solution: exact with numbers, unless an airfoil's own method needs them
-        self._section_CL_slopes = None if has_tensors else CLas
+        self._section_CL_slopes = None if has_tensors or is_symbolic else CLas
 
         if has_tensors or is_symbolic:
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
