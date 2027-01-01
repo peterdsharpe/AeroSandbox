@@ -419,17 +419,20 @@ def test_solves_everywhere():
         assert np.all(aero["torque_per_length"] * swirl >= -1e-9)
 
 
-def test_takes_the_attached_solution():
+@pytest.mark.parametrize("model_size, alpha_deg", [("small", 13.906), ("large", 13.676)])
+def test_takes_the_attached_solution(model_size, alpha_deg):
     """
     Near stall, a station can have three solutions within 5 degrees; numbers give the one nearest to zero angle of
-    attack, at 13.9 degrees here, not the stalled one at 19.0 degrees, which a coarse search finds.
+    attack, at 13.9 degrees here, not the stalled one at 19.0 degrees, which a coarse search finds. With "large",
+    the solution of that size next to it.
     """
     aero = asb.BladeElementMomentum(
         asb.Propeller.from_diameter_and_pitch(0.4063, 0.3420),
         asb.OperatingPoint(asb.Atmosphere(altitude=753.8), velocity=8.628),
         rpm=9827.6,
+        model_size=model_size,
     ).run()
-    assert aero["alpha_deg"][1] == pytest.approx(13.9, abs=0.1)
+    assert aero["alpha_deg"][1] == pytest.approx(alpha_deg, abs=0.01)
 
 
 def test_warns_in_hard_braking():
