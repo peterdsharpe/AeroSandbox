@@ -52,7 +52,8 @@ class TransverseGustPitchControl(ImplicitAnalysis):
         self._enforce_governing_equations()
 
     def _setup_unknowns(self):
-        self.angles_of_attack = self.opti.variable(init_guess=0, shape=self.timesteps)
+        with self.opti._adding_design():  # Controls, which the objective chooses and no equation determines
+            self.angles_of_attack = self.opti.variable(init_guess=0, shape=self.timesteps)
 
     def _enforce_governing_equations(self):
         s = self.reduced_time
@@ -89,7 +90,8 @@ class TransverseGustPitchControl(ImplicitAnalysis):
         lift_squared_integral = np.sum(self.lift_coefficients**2)
 
         # Constraints and objective to minimize
-        self.opti.subject_to(self.angles_of_attack[0] == 0)
+        with self.opti._adding_design():
+            self.opti.subject_to(self.angles_of_attack[0] == 0)
         self.opti.minimize(lift_squared_integral)
 
     def calculate_transients(self):

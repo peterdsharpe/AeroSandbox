@@ -5,12 +5,12 @@ fit the design's own model) and `asb.review()` (what a colleague would point at)
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
 # The checks of `mfg.check()` (its `CHECKS`)
 _MfgCheck = Literal["valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut",
-                    "structure's wing", "film bridges"]  # fmt: skip
+                    "too thin", "structure's wing", "film bridges"]  # fmt: skip
 # What `asb.review()` finds (see there)
 _ReviewCheck = Literal["sides cross", "almost no chord", "chord beyond the span", "chord grows outboard", "hinge bends",
                        "sharp nose", "wavy side", "outside the skin", "references", "unstable", "analyses disagree"]  # fmt: skip
@@ -35,11 +35,14 @@ class Finding:
         By how much, in `unit`.
     unit : str
         "mm", "mm^2" or "mm^3", or for `asb.review()` also "deg", or "" for a number without a unit.
-    place : str
-        Where, for `asb.review()`: a place along a wing, such as "633 mm from the root (section 4)", or a state of
-        flight, such as "14 m/s, 0.8 kg"; "" where there is none.
     size : float
         The amount relative to the part's own size, by which `asb.review()` ranks what is not surely wrong; 0 if none.
+    data : dict[str, Any]
+        What a program needs to act on it without reading `what`, in SI units, for `asb.review()`: where (the index of
+        the wing in `airplane.wings`, "wing"; the "path" of the part in `airplane.parts`, such as (2,) for
+        `airplane.parts[2]`, which a program can change; a list of its cross-sections, "xsecs"; a list of states of the
+        batch, "states", as tuples), and the numbers it compares, such as "chords" [m] (see `asb.review()`). Empty for
+        `mfg.check()`.
     """
 
     part: str
@@ -47,8 +50,8 @@ class Finding:
     what: str
     amount: float
     unit: Literal["mm", "mm^2", "mm^3", "deg", ""]
-    place: str = ""
     size: float = 0.0
+    data: dict[str, Any] = field(default_factory=dict)
 
     def __str__(self) -> str:
         return f"{self.part}: {self.what} ({self.check})"
