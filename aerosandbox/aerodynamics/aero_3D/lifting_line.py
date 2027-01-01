@@ -2,10 +2,11 @@ from aerosandbox._optional_packages import optional_package
 from aerosandbox._callers import _user_stacklevel
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox._renamed import OldMember
-from aerosandbox.common import _Default, _runs_on_batches, _find_in, _solve_later
+from aerosandbox.common import _Default, _runs_on_batches, _find_in, _is_captured, _solve_at_reference, _solve_later
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox.numpy._dispatch import call_later, jacobian_of
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
@@ -903,6 +904,32 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
             # (Of a copy, which keeps the attributes that it has now: the arrays set below are no inputs)
             (vortex_strengths,) = _solve_later(copy.copy(self), solve, (np.shape(V_normal),))
+        elif is_symbolic and _find_in(self, lambda x: np.library_of(x) == "torch" or None):
+            # Traced by `torch.vmap()`, or a CUDA graph is captured: always the same steps (see `_find_root_near()`), from
+            # the solution at the reference of `np.hold_at()` if there is one, else from that of thin airfoils, and NaN
+            # where they do not converge. Their unknowns are the lift coefficients, whose size is 1.
+            if _is_captured(self):
+
+                def solve(numbers):
+                    numbers.verbose = False
+                    numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
+                    with warnings.catch_warnings():  # (A run that does not converge gives NaN below)
+                        warnings.simplefilter("ignore")
+                        numbers.run()
+                    return (np.asarray(numbers.vortex_strengths, float),)
+
+                (start,) = _solve_at_reference(self, solve, "LiftingLine")
+            else:
+                residuals, _, alpha_influences = get_residuals(0 * V_normal)
+                start = -_solve(get_jacobian(thin_airfoil_CLas, alpha_influences), residuals)
+            _, CLas, alpha_influences = get_residuals(start)
+            lift = _find_root_near(
+                lambda CLs: CLs - get_section_CLs(get_alphas(CLs / CL_per_vortex_strength)[0]),
+                CL_per_vortex_strength * start,
+                np.expand_dims(CL_per_vortex_strength, -1) * np.linalg.inv(get_jacobian(CLas, alpha_influences)),
+                scale=1,
+            )
+            vortex_strengths = lift / CL_per_vortex_strength
         elif is_symbolic:
             # The strengths from the steps with numbers, at each point where the optimizer evaluates the problem (see
             # `np.call_later()`), on one function of the engine, made once: of the residuals, slopes and influences at

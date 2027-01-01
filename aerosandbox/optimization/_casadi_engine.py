@@ -1241,8 +1241,6 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
             left, right = [side if cas.symvar(side) else cas.evalf(side) for side in (x.dep(0), x.dep(1))]
             return compare(adopt(left), adopt(right))
     symbols = cas.symvar(x)
-    if not symbols:  # A constant, such as the derivatives of a step: numbers
-        return adopt(cas.evalf(x))
     inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
     if all(node is None for node in inputs):  # Only symbols that the user made
         return from_casadi(x, np.full(shape, np.nan), name="expression of CasADi")

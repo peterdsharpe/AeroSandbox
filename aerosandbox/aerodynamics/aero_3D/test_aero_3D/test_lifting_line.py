@@ -589,11 +589,14 @@ def test_lifting_line_near_stall_against_a_wind_tunnel():
 
 
 def test_lifting_line_warns_if_it_did_not_converge(monkeypatch):
-    """With an airfoil whose lift jumps from 0 to 1 at 4 degrees, there is no solution."""
+    """
+    With an airfoil whose lift jumps from 0 to 1 at 4 degrees, there is no solution. (A tiny curve beside it gives the lift a
+    slope that is not constant, as the slopes of real airfoils are.)
+    """
 
     def get_aerodynamics(airfoil_stack, alphas, **kwargs):
         zeros = np.zeros(len(alphas))
-        return {"CL": np.where(alphas > 4, 1, 0), "CD": zeros, "CM": zeros}
+        return {"CL": np.where(alphas > 4, 1, 0) + 1e-6 * alphas**2, "CD": zeros, "CM": zeros}
 
     monkeypatch.setattr(
         lifting_line, "_get_swept_section_aerodynamics", get_aerodynamics
