@@ -824,7 +824,7 @@ def test_neuralfoil_takes_lists_and_grids(AirfoilClass):
             alpha_deg=[0, 5][i], Re=1e6, mach=[0, 0.3, 0.5][j]
         )
         assert grid["CL"][i, j] == pytest.approx(point["CL"], rel=1e-12)
-    with pytest.raises(ValueError, match="scalar"):
+    with pytest.raises(ValueError, match="empty batch"):
         airfoil.get_aero_from_neuralfoil(alpha_deg=[], Re=1e6)
 
 

@@ -8,16 +8,16 @@ def reflect_over_XZ_plane(input_vector):
     Parameters
     ----------
     input_vector
-        A vector or list of vectors to flip.
+        A vector [x, y, z], whose items may be arrays of a batch, or an array of vectors of shape (..., 3), such as
+        (N, 3), to flip.
 
     Returns
     -------
     Array
         Vector with flipped sign on y-coordinate.
     """
-    input_vector = np.asarray(input_vector)
-    if input_vector.ndim not in (1, 2) or input_vector.shape[-1] != 3:
-        raise ValueError(
-            "The function expected either a 3-element vector or a Nx3 array!"
-        )
-    return input_vector * np.array([1, -1, 1])
+    from aerosandbox.common import _as_vector_array
+
+    if not isinstance(input_vector, (list, tuple)):  # (Also of CasADi, whose matrices are columns)
+        input_vector = np.asarray(input_vector)
+    return _as_vector_array(input_vector, "input_vector", rows_in_version_4=False) * np.array([1, -1, 1])

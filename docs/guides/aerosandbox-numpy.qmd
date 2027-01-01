@@ -13,7 +13,7 @@ import _common  # The look of the figures
 
 []{#sec-optimization-basics-numpy}
 
-The variables of an optimization behave like NumPy arrays: they have the same shapes, indices, and functions. So you write each model once, and use it for a quick check, for a plot, and in an optimization. `aerosandbox.numpy` is NumPy, with a few additions for this purpose. In all code that may handle a variable, write `import aerosandbox.numpy as np` instead of `import numpy as np`.
+The variables of an optimization behave like NumPy arrays: they have the same shapes, indices, and functions. So you write each model once, and use it for a quick check, for a plot, and in an optimization. `aerosandbox.numpy` is NumPy, with a few additions for this purpose. In all code that may handle a variable, write `import aerosandbox.numpy as np` instead of `import numpy as np`. Arrays of any shape work, too, by one rule for all of AeroSandbox: [Arrays in, arrays out](arrays-in-arrays-out.qmd).
 
 ## One model for numbers, arrays, and variables
 

@@ -6548,7 +6548,7 @@ class Opti:
             # Both are the same at all points, so one constraint says it all.
             return own(self.subject_to(derivative / _scale == 0, _stacklevel=_stacklevel + 1))
 
-        ### Put the axis first, where `integrate_discrete_intervals()` needs it
+        ### Put the axis first, where `_integrate_intervals()` takes it
         n = np.length(with_respect_to)
         shapes = [np.shape(x) for x in (variable, derivative) if np.size(x) > 1]
         shape = shapes[0] if shapes else (n,)
@@ -6557,10 +6557,10 @@ class Opti:
 
         # TODO scale constraints by variable scale?
         # TODO make
-        from aerosandbox.numpy.integrate_discrete import integrate_discrete_intervals
+        from aerosandbox.numpy.integrate_discrete import _integrate_intervals
 
-        integrals = integrate_discrete_intervals(
-            f=derivative, x=x, multiply_by_dx=True, method=method
+        integrals = _integrate_intervals(
+            f=derivative, x=x, multiply_by_dx=True, method=method, method_endpoints="lower_order"
         )
         integrals = np.moveaxis(integrals, 0, axis)
         change = np.diff(variable, axis=axis) if np.size(variable) > 1 else 0
