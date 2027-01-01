@@ -278,21 +278,21 @@ print(x.grad)
 ```
 
 ```{.text}
-tensor([0.2254, 3.7009, 0.0043], device='cuda:0')
+tensor([0.2261, 3.4025, 0.0030], device='cuda:0')
 ```
 
 | One airplane, with its gradient | Processor (one core) | Graphics card | With a CUDA graph |
 |---|---:|---:|---:|
-| `AeroBuildup` | 0.11 s | 0.32 s | 0.025 s |
-| `VortexLatticeMethod` | 0.29 s | 0.51 s | 0.022 s |
-| `Trim`, with `AeroBuildup` | 0.58 s | 1.5 s | 0.24 s |
+| `AeroBuildup` | 0.12 s | 0.34 s | 0.026 s |
+| `VortexLatticeMethod` | 0.31 s | 0.50 s | 0.022 s |
+| `Trim`, with `AeroBuildup` | 0.66 s | 1.5 s | 0.27 s |
 
-(This cell does not run when we build this page. We measured these times in single precision with PyTorch 2.16 on an NVIDIA GB300, and on the processor of the same computer. To record a graph took 5 to 50 seconds. Analyses with NeuralFoil, such as `AeroBuildup`, need NeuralFoil 0.4.11 or newer for this.)
+(This cell does not run when we build this page. We measured these times in single precision with PyTorch 2.16 on an NVIDIA GB300, and on the processor of the same computer. Recording took 2 to 16 seconds, and longer the first time in a session.)
 
 The recorded operations are the same for all inputs, which has consequences:
 
 - **The structure is that of `x0`** for every later input, without a warning, as [under `jax.jit()`](#sec-gradients-limits). For a design whose structure differs, record another graph, with `np.hold_at(get_drag, x1)` at a design `x1` like it.
-- **Analyses that solve equations** (`Trim`, `NonlinearLiftingLine`, `BladeElementMomentum`, `AeroelasticAnalysis`) take 8 steps from their solution at `x0`. In our test, a graph of `Trim` recorded at `x0` still gave the right result for an airplane 50% larger. Where 8 steps are not enough, the result is `nan`, without an error: check with `torch.isnan()`, and record a new graph nearer to that design.
+- **Analyses that solve equations** (`Trim`, `NonlinearLiftingLine`, `BladeElementMomentum`, `AeroelasticAnalysis`) take a fixed number of steps from their solution at `x0`. In our test, a graph of `Trim` recorded at `x0` still gave the right result for an airplane 50% larger. Where these steps are not enough, the result is `nan`, without an error: check with `torch.isnan()`, and record a new graph nearer to that design.
 - **Nothing can read a value** while PyTorch records: no Python `if` on a tensor, no `print()`, no `.item()`. Within AeroSandbox, this raises an error that says so. In your own code, PyTorch raises one such as `operation not permitted when stream is capturing`.
 - **Each call writes its results to the same memory,** also the gradients that it gives to `backward()`. To keep one, use `.clone()`.
 - **Later inputs need the shape, precision, device, and `requires_grad` of `x0`.**

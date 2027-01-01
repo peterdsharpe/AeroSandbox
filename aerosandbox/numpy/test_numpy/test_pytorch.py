@@ -12,6 +12,8 @@ The physics itself is tested with NumPy elsewhere. To cover a new function, add 
 """
 
 import inspect
+import subprocess
+import sys
 from typing import Any, Literal
 import numpy as onp
 import pytest
@@ -1267,11 +1269,28 @@ def test_constants_on_a_gpu():
     for function in (np.atleast_1d, np.atleast_2d, np.broadcast_arrays):
         function(c, x)[0][...] = 7
         assert (x * c).tolist() == [3.75, 10]
-    with FakeTensorMode(allow_non_fake_inputs=True):
-        x * c, x * (c + 1)
+    with FakeTensorMode():
+        for constant in (c, c + 1):  # One that is on the card already, and a new one
+            np.multiply(torch.empty(2, device="cuda"), constant)
     assert (x * c).tolist() == [3.75, 10] and (x * (c + 1)).tolist() == [6.75, 14]
     with pytest.raises(IndexError):
         x[onp.array([True, False, True])]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")
+def test_python_ends_well_after_the_gradient_of_a_solution_on_a_gpu():
+    """SciPy's factors belong to the thread that made them: from `backward()`'s, they leaked, and the exit code was 120."""
+    code = """
+import torch, aerosandbox as asb
+p = torch.tensor(3.0, device="cuda", requires_grad=True)
+opti = asb.Opti()
+x = opti.variable(init_guess=0.0)
+opti.minimize((x - p) ** 2)
+opti.solve(verbose=False)(x).backward()
+assert abs(p.grad.item() - 1) < 1e-5
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")

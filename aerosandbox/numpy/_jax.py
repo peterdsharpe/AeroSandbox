@@ -44,7 +44,7 @@ def value_to_hold(x) -> np.ndarray:
     x = _without_derivatives(x)
     if not isinstance(x, jax.core.Tracer):
         return np.asarray(x)
-    cases = _read_cases(x)
+    cases = read_cases(x)
     return np.full(np.shape(x), np.nan) if cases is None or differ(cases) else cases[0]
 
 
@@ -58,13 +58,13 @@ def get_value(x) -> np.ndarray:
 
 def get_cases(x) -> np.ndarray | None:
     """Return the values of all cases of the batches of `jax.vmap()`, along the first axis. `jax.jit()` knows none."""
-    return None if is_at_reference() else _read_cases(x)
+    return None if is_at_reference() else read_cases(x)
 
 
-def _read_cases(x) -> np.ndarray | None:
+def read_cases(x) -> np.ndarray | None:
     x = _without_derivatives(x)
     if hasattr(x, "batch_dim"):
-        cases = _read_cases(x.val)
+        cases = read_cases(x.val)
         if cases is None or x.batch_dim is None:
             return cases
         return np.moveaxis(cases, x.batch_dim + 1, 1).reshape(-1, *x.shape)

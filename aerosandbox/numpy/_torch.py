@@ -1,5 +1,6 @@
 """PyTorch's functions with NumPy's names and arguments."""
 
+import contextlib
 import functools
 import inspect
 import operator
@@ -487,7 +488,7 @@ def value_to_hold(x) -> np.ndarray:
     """
     if not (_is_captured(x) or _in_vmap(x)):
         return _read_value(x)
-    cases = _read_cases(x)
+    cases = read_cases(x)
     return np.full(x.shape, np.nan) if cases is None or differ(cases) else cases[0]
 
 
@@ -496,17 +497,17 @@ def get_cases(x) -> np.ndarray | None:
     Return the values of all cases of the batches of `torch.vmap()`, along the first axis. None while a CUDA graph is
     captured, which knows none.
     """
-    return None if is_at_reference() else _read_cases(x)
+    return None if is_at_reference() else read_cases(x)
 
 
-def _read_cases(x) -> np.ndarray | None:
+def read_cases(x) -> np.ndarray | None:
     x = _without_derivatives(x)
     if _is_captured(x):
         return None
     if not _in_vmap(x):
         return _read_value(x)[None]
     axis = torch._C._functorch.maybe_get_bdim(x)
-    cases = _read_cases(torch._C._functorch.get_unwrapped(x))
+    cases = read_cases(torch._C._functorch.get_unwrapped(x))
     return None if cases is None else np.moveaxis(cases, axis + 1, 1).reshape(-1, *x.shape)
 
 
@@ -651,6 +652,11 @@ class _Solve(torch.autograd.Function):
 
 def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
     get_factors = functools.cache(lambda: factorize(rows, columns, entries))
+    if b.device.type != "cpu" and needs_derivatives(b):
+        # `backward()` runs in a thread of PyTorch's own there. SciPy never frees factors that another thread made than the
+        # one that drops them, and Python then ends with exit code 120 (https://github.com/scipy/scipy/issues/15921)
+        with contextlib.suppress(ValueError):  # Who needs the derivatives gets this error
+            get_factors()
     return adopt(_Solve.apply(b, get_factors, "N"))
 
 

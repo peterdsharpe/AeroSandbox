@@ -290,9 +290,10 @@ def known_value(x):
 
 def varies_in_batch(x) -> bool:
     """Return whether the cases of a batch of `torch.vmap()` or `jax.vmap()` have different values of `x`."""
-    if library_of(x) not in ("torch", "jax") or not is_symbolic(x):
+    library = library_of(x)
+    if library not in ("torch", "jax") or not is_symbolic(x):
         return False
-    cases = _get_cases(x)
+    cases = _module(library).read_cases(x)  # Also at the reference of `hold_at()`
     return cases is not None and differ(cases)
 
 
@@ -385,10 +386,14 @@ class _Choices:
             has_values = not any(_numpy.any(_numpy.isnan(v)) for v in values)  # Not traced within, as by `scan()`
             token = _reference.set(None)  # Within `decide()`, all arrays have their values
             try:
-                self.made.append((message, decide(*values) if has_values else _FORMULA))
+                decision = decide(*(values if has_values else args))
             finally:
                 _reference.reset(token)
-            return decide(*args) if not has_values else self.made[-1][1]
+            # In a batch whose cases differ, a decision without arrays is one for all cases, which `decide()` can have made
+            # from their values (`_get_cases()`)
+            is_formula = not has_values and library_of(decision) is not None
+            self.made.append((message, _FORMULA if is_formula else decision))
+            return decide(*args) if is_formula else decision
         if self.next == len(self.made) or self.made[self.next][0] != message:
             raise RuntimeError(f"`hold_at()`: the function chose {message!r}, which it did not choose at the reference.")
         decision = self.made[self.next][1]

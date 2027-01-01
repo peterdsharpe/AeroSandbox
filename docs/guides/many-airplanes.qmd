@@ -206,14 +206,18 @@ Measure the memory of a small batch, with `torch.cuda.max_memory_allocated()`, a
 
 Use single precision on a graphics card. Many cards compute much slower in double precision.
 
-For many batches of the same size, such as in the training of a network, record the work once in a [CUDA graph](gradients-pytorch-jax.qmd#sec-gradients-cuda), which then runs without Python:
+For many batches of the same size, precision and layout, such as in the training of a network, record the work once in a [CUDA graph](gradients-pytorch-jax.qmd#sec-gradients-cuda), which then runs without Python, also for the gradients:
 
 ```python
-p = p.to("cuda")
-analyze_fast = torch.cuda.make_graphed_callables(np.hold_at(torch.vmap(analyze), p), (p,))
+p_gpu = p.to("cuda").requires_grad_()
+analyze_batch = np.hold_at(torch.vmap(analyze), p_gpu)  # With the layout of this batch
+analyze_fast = torch.cuda.make_graphed_callables(analyze_batch, (p_gpu,))
+
+points, CL, CD = analyze_fast(p_gpu)
+CD.sum().backward()  # Gradients of each airplane's drag, in `p_gpu.grad`
 ```
 
-On an NVIDIA GB300, the drag of 1,000 airplanes like that of the other guide, with its gradients, then takes 0.04 seconds with `AeroBuildup`, instead of 0.4 without the graph. One such airplane takes 0.1 seconds on one core of the processor.
+On an NVIDIA GB300, a batch of 1,000 airplanes took 0.05 seconds like this, with the gradients of the drag, and 0.5 seconds without the graph. One core of its processor took 0.5 seconds for 200 of them, also with `torch.vmap()`. Each call overwrites the results of the one before, so copy what you want to keep, with `.clone()`.
 
 ## What does not run in a batch {#sec-many-processes}
 

@@ -1,14 +1,14 @@
 import copy
 import warnings
 from collections.abc import Callable, Sequence
-from itertools import accumulate, pairwise
+from itertools import accumulate, combinations, pairwise, product
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import hold, varies_in_batch
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
@@ -302,6 +302,21 @@ def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
     return tuple(halves)
 
 
+def _check_halves_in_batch(wings: Sequence[Wing]) -> None:
+    """
+    Raise an error for a batch of `vmap()` in which two wings are the halves of one (`_find_halves()`) in some airplanes, but
+    not in others: a lifting line that runs on through the joint is one of another layout than two that end there.
+    """
+    for one, other in combinations([wing for wing in wings if not wing.symmetric], 2):
+        for (a, further_a), (b, further_b) in product(_get_ends(one), _get_ends(other)):
+            gap = sum([np.sum((p - q) ** 2) for p, q in zip(a, b)]) + a[1] ** 2
+            if varies_in_batch((gap <= 1e-16) & (further_a[1] * further_b[1] < 0)):
+                raise NotImplementedError(
+                    f"The wings '{one.name}' and '{other.name}' are the two halves of one wing in some airplanes of this "
+                    "batch, but not in others. Analyze these in separate batches, or in a loop."
+                )
+
+
 def _compute_strip_centers(
     widths: np.ndarray, joints: tuple[Vectorizable, Vectorizable]
 ) -> np.ndarray:
@@ -574,6 +589,7 @@ class _SpanwiseLoads:
         wings = np.concatenate(
             [np.full(stop - start, i) for (i, _), (start, stop) in self._strips.items()]
         )
+        _check_halves_in_batch(self.airplane.wings)
         halves = getattr(self, "_halves", None)  # None in analyses saved before it
         lines = wings if halves is None else np.array(halves, dtype=int)[wings]
         positions = _get_positions_along_wings(

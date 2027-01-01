@@ -106,6 +106,41 @@ def test_torch_vmap_against_a_loop(name, precision):
     assert batch.numpy() == pytest.approx(expected, rel=tolerance, abs=tolerance)
 
 
+def make_wings(layout, h):
+    """Wings that join or lie in a special place at h = 0, and not at other h."""
+
+    def section(x, y, z, chord):
+        return asb.WingXSec([x, y, z], chord, airfoil=FOIL)
+
+    main = asb.Wing(name="Main", symmetric=True, xsecs=[section(0, 0, 0, 0.3), section(0.05, 1.2, 0, 0.3)])
+    tail = asb.Wing(name="Tail", symmetric=True, xsecs=[section(2, 0, 0.5 + h, 0.2), section(2, 0.5, 0.5 + h, 0.2)])
+    fin = asb.Wing(name="Fin", xsecs=[section(2, 0, 0, 0.25), section(2, 0, 0.5, 0.25)])
+    side = asb.Wing(name="Side", symmetric=True, xsecs=[section(0.05, 1.2, 0, 0.3), section(0.05, 1.2, 0.5, 0.3)])
+    upper = asb.Wing(name="Upper", symmetric=True, xsecs=[section(0, 0, 0.5 + h, 0.3), section(0.05, 1.2, 0.5 + h, 0.3)])
+    halves = [asb.Wing(name=str(s), xsecs=[section(0, s * h, 0, 0.3), section(0.05, s * (1.2 + h), 0, 0.2)][::s]) for s in (1, -1)]
+    return {"T-tail": [main, fin, tail], "box of three wings": [main, upper, side], "wing of two halves": halves}[layout]
+
+
+@pytest.mark.parametrize("layout", ["T-tail", "box of three wings", "wing of two halves"])
+def test_batches_of_which_some_airplanes_join_their_wings(layout):
+    """The gradients of a T-tail were wrong without an error, those of two halves NaN, and a box's drag was negative."""
+    torch = pytest.importorskip("torch")
+
+    def get_loads(h):
+        return get_coefficients(asb.AeroBuildup(asb.Airplane(wings=make_wings(layout, h)), get_op_point(P[0])).run())
+
+    h = torch.tensor([0.0, 0.3, 0.0, 0.6], dtype=torch.float64)
+    for batch in (h, h[::2]):
+        loop = [(get_loads(x), torch.func.jacrev(get_loads)(x)) for x in batch[:2]]
+        loads, slopes = torch.vmap(get_loads)(batch), torch.vmap(torch.func.jacrev(get_loads))(batch)
+        for i, (expected, slope) in enumerate(loop):
+            assert loads[i].numpy() == pytest.approx(expected.numpy(), rel=1e-9, abs=1e-11)
+            assert slopes[i].numpy() == pytest.approx(slope.numpy(), rel=1e-7, abs=1e-9)
+    if layout == "wing of two halves":  # One lifting line, or two
+        with pytest.raises(NotImplementedError, match="two halves of one wing in some airplanes"):
+            torch.vmap(lambda h: asb.LiftingLine(asb.Airplane(wings=make_wings(layout, h)), get_op_point(P[0])).run()["CL"])(h)
+
+
 @pytest.mark.parametrize("has_tail", [False, True])
 def test_torch_gradients_of_many_airplanes(has_tail):
     """
