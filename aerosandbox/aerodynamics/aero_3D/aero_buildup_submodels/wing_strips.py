@@ -32,7 +32,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 from aerosandbox.common import _are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry._common import nonzero, square_root, stack_attribute
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import _get_cases, hold
 from aerosandbox.numpy.typing import Array, Scalar
 from aerosandbox.library.aerodynamics.inviscid import (
     _inviscid_span_efficiency,
@@ -478,12 +478,15 @@ class WingStrips:
         # the values, held: where `_touching`'s weight of j's tip on i's tip can be above 0 (within 2% of j's tip chord in
         # the y-z plane, and 1.1 times the mean of both tip chords along x). Without them, each was a group of its own, and
         # their coupling's loop gain passed 1 (multi32): a pole, CD 4.2 at a height of 0.28 of the chord.
-        def tips_may_meet(a, b, c_a, c_b):
-            if np.library_of(a) is not None:  # (Without values, `jax.jit()`: no such chain, as before)
+        def tips_may_meet(*values):  # In any case of a batch: the weights of the others are 0
+            if np.library_of(values) == "unsolved":  # (Without values, as a bare symbol of CasADi: no such chain)
                 return False
-            d = onp.asarray(b, dtype=float) - onp.asarray(a, dtype=float)
-            c_a, c_b = float(c_a), float(c_b)
-            return bool(d[1] ** 2 + d[2] ** 2 < 4 * (0.01 * c_b) ** 2 and d[0] ** 2 < 1.21 * (0.5 * (c_a + c_b)) ** 2)
+            cases = [onp.asarray(v, dtype=float)[None] if np.library_of(v) is None else _get_cases(v) for v in values]
+            if any(c is None for c in cases):  # (`jax.jit()`)
+                return False
+            a, b, c_a, c_b = cases
+            x, y, z = (b - a).T
+            return bool(onp.any((y**2 + z**2 < 4 * (0.01 * c_b) ** 2) & (x**2 < 1.21 * (0.5 * (c_a + c_b)) ** 2)))
 
         tips_meet = [
             (i, j)
@@ -705,6 +708,8 @@ class WingStrips:
                     w = w * (1 - w_root)
                 if _is_zero_here(w):
                     continue
+            links.append((i, j, w, reverse, fold))
+        for i, j, w, reverse in self._add_chains(links, wing_properties, total, count_loss, mixed, entries):
             key = (min(i, j), max(i, j))
             pair_weight[key] = pair_weight.get(key, 0.0) + w
             chains.append((i, j, w, reverse))
@@ -713,8 +718,6 @@ class WingStrips:
             # `trefftz_wake._joined_plain`. (Tip to tip, j's root is the end of the wing of all only as far as it has a gap
             # at the plane: on the plane it is a root, spaced as one, and the loop closes there, `trefftz_wake._Wake`.)
             chained[j] = chained[j] + (w * (0.0 if _is_zero_here(root_gaps[j]) else root_gaps[j]) if reverse else w)
-            links.append((i, j, w, reverse, fold))
-        self._add_chains(links, wing_properties, total, count_loss, mixed, entries)
         # The states (`_states`): of each pair, off or each way on; of several pairs, every combination
         choices = []
         for ways in [*partial.values(), *orientations.values()]:  # (Of a pair tip to tip: neither way, or one)
@@ -768,13 +771,18 @@ class WingStrips:
         return halves, lambda: self._pair_wake(n, sizes), pair_weight, (chains, chained, entries)
 
     @staticmethod
-    def _add_chains(links: list, wing_properties: list, total: list, count_loss: list, mixed: dict, entries: list) -> None:
+    def _add_chains(links: list, wing_properties: list, total: list, count_loss: list, mixed: dict, entries: list) -> list[tuple]:
         """
         The wings of chains (`_pair_halves`: symmetric wings, each with its root, or for `reverse` its tip, on the tip of the
         one before) act as one wing: every run of consecutive links (a segment) is a wing of its own, by the weight W of
         its links all joining and those at its ends not, W = prod(w inside) prod(1 - w at its ends). So the weights of
         the segments that hold a wing and of that wing alone add up to 1, and a wing whose links are 0 is alone. A wing
         given from its tip ends its segments.
+
+        Returns the links that the wake takes, (i, j, w, reverse), each by the weight of the segments that hold it. Where
+        no segment holds two links that meet (a box's fin, joined at both ends; two winglets on one tip), this is less than
+        w: by w, such links beside another chain, or in some airplanes of a batch of `vmap()`, were in no chain with the
+        weight 1 (CD -0.024 instead of 0.039 for a box of three wings).
         """
         n = len(wing_properties)
         into = [[x for x, link in enumerate(links) if link[1] == m] for m in range(n)]
@@ -791,6 +799,7 @@ class WingStrips:
 
         for x in range(len(links)):
             extend([x])
+        of_segments = [0.0] * len(links)
         for path in segments:
             members = [links[path[0]][0]] + [links[x][1] for x in path]
             weight = 1.0
@@ -801,6 +810,8 @@ class WingStrips:
                 for x in into[m] + out_of[m]:
                     if x not in on_path:
                         weight = weight * (1 - links[x][2])
+            for x in path:
+                of_segments[x] = of_segments[x] + weight
             joint = {key: wing_properties[members[0]][key] for key in ("quarter_chords", "leading_edges", "chords", "sectional_areas", "sectional_MACs", "has_span")}
             for x in path:
                 p, reverse = wing_properties[links[x][1]], links[x][3]
@@ -819,6 +830,7 @@ class WingStrips:
                     mixed[key][m] = mixed[key][m] + np.where(weight > 0, weight * (both[key] - wing_properties[m][key]), 0.0)
             flipped = frozenset(links[x][1] for x in path if links[x][3])
             entries.append((tuple(members), weight, flipped, [links[x][4] for x in path]))
+        return [(i, j, w, reverse) for (i, j, _, reverse, _), w in zip(links, of_segments) if not _is_zero_here(w)]
 
     def _pair_wake(self, n: int, sizes: list) -> None:
         """The wake's part of `_pair_halves`: the spread over the wing of all members of each pair or chain

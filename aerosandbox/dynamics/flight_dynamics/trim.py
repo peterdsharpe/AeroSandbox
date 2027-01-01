@@ -1,13 +1,23 @@
 import copy
 import functools
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
-from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers, _solve_later
+from aerosandbox.common import (
+    ImplicitAnalysis,
+    _find_in,
+    _get_numbers,
+    _is_captured,
+    _solve_at_reference,
+    _solve_later,
+    _unflatten,
+)
+from aerosandbox.numpy._dispatch import check_at_solution, jacobian_of
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.geometry import Airplane
@@ -40,6 +50,11 @@ class Trim(ImplicitAnalysis):
     turn, and with a flight path angle, a steady climb or descent (or both: a spiral). With a
     given thrust instead (0 for a glide), the flight path angle is found.
 
+    With `turning=False`, a bank angle is a straight flight instead: the side force balances the part of the weight along
+    the wings, with three controls (elevator, aileron, rudder) and the sideslip angle found, as with one engine out. With
+    `bank_angle_deg=None` as well, the bank angle is found instead of the sideslip angle, which `op_point` gives: 0 for
+    flight without sideslip, or that of a slip to land in a crosswind.
+
     The control surfaces that you name in `controls` determine which equations are solved. In all
     cases, the lift carries the weight, and the thrust balances the drag. The angle of attack and
     the thrust (or the flight path angle) are found from this. Then:
@@ -47,7 +62,7 @@ class Trim(ImplicitAnalysis):
     * With one control (e.g., "Elevator"), the pitching moment about the center of gravity is
       zero.
     * With two controls (e.g., "Elevator" and "Aileron"), the rolling and yawing moments are zero
-      too, and the sideslip angle is an additional unknown. A small side force can remain.
+      too, and the sideslip angle is an additional unknown. A small side force can remain: `Trim` warns of it.
     * With three controls (e.g., "Elevator", "Aileron", and "Rudder"), the side force is zero too.
       If little but the fin makes a side force, many sideslip angles come close to this. The one
       that is found can then be large, or jump between similar speeds. Two controls avoid this.
@@ -55,10 +70,13 @@ class Trim(ImplicitAnalysis):
       for a given weight.
 
     So, for a symmetric airplane in straight flight, one control is enough. Moments that are not
-    in the equations are simply left over; see `aero`.
+    in the equations are simply left over; see `aero`, which holds those of the air only. `Trim` warns of a side force
+    that is left over, and where the thrust of `propulsors` has a moment that no control balances, such as with one
+    engine out and one control: with numbers at once, in an optimization at its solution.
 
-    The thrust acts along the flight path, through the center of gravity. In a turn, the moments
-    are not exactly zero, but balance the gyroscopic moments from the inertia in `mass_props`.
+    The thrust acts along the flight path, through the center of gravity, or with `propulsors`, along their axes
+    through their centers, as from an engine above the wing or with one engine out. In a turn, the moments are not
+    exactly zero, but balance the gyroscopic moments from the inertia in `mass_props`.
 
     Attributes
     ----------
@@ -71,8 +89,11 @@ class Trim(ImplicitAnalysis):
         The thrust [N]. Negative if the airplane needs a brake to hold this flight path.
     flight_path_angle_deg : float | np.ndarray
         The flight path angle [deg]: as given, or as found from the given `thrust`.
+    bank_angle_deg : float | np.ndarray
+        The bank angle [deg]: as given, or as found with `bank_angle_deg=None`.
     aero : dict[str, Any]
-        The results of the aerodynamics analysis in trim, such as "CL", "CD", and "L".
+        The results of the aerodynamics analysis in trim, such as "CL", "CD", and "L". They are those of the
+        air only, without the thrust.
     airplane : Airplane
         The airplane in trim: with the control deflections, and with the center of gravity as
         its `xyz_ref`.
@@ -117,6 +138,8 @@ class Trim(ImplicitAnalysis):
     """
 
     _private_data = ("_required_thrust", "_unknowns")  # What files hold of these; see `AeroSandboxObject`
+    propulsors: dict[str, Vectorizable] | None = None  # Also for trims saved before it was an argument
+    turning: bool = True  # The same
 
     @ImplicitAnalysis.initialize
     def __init__(
@@ -126,11 +149,13 @@ class Trim(ImplicitAnalysis):
         mass_props: MassProperties,
         controls: Sequence[str],
         *,
-        bank_angle_deg: Vectorizable = 0.0,
+        bank_angle_deg: Vectorizable | None = 0.0,
+        turning: bool = True,
         flight_path_angle_deg: Vectorizable | None = None,
         thrust: Vectorizable | None = None,
         analysis: Callable[..., Any] = AeroBuildup,
         g: float = 9.81,
+        propulsors: dict[str, Vectorizable] | None = None,
         opti: Opti | None = None,
     ):
         """
@@ -166,9 +191,17 @@ class Trim(ImplicitAnalysis):
             The names of up to three control surfaces of the airplane that trim it. Their
             deflections in `airplane` are replaced; those of other control surfaces (e.g., flaps)
             are kept.
-        bank_angle_deg : Vectorizable
+        bank_angle_deg : Vectorizable | None
             The bank angle: that of the lift vector, about the flight path. Positive is a turn to
-            the right. [degrees]
+            the right, or with `turning=False`, the right wing down. None: found, with
+            `turning=False` and three `controls`, at the sideslip angle of `op_point` (0 by
+            default, or that of a slip). [degrees]
+        turning : bool
+            If True (the default), the flight with a bank angle is a steady coordinated turn. If
+            False, it is straight: no turn rate, and the side force (of the air, and of the thrust)
+            balances the part of the weight along the wings, as with one engine out, or in a
+            sideslip to land in a crosswind. Then give three `controls`, so that the side force is
+            in the equations, unless the wings are level.
         flight_path_angle_deg : Vectorizable | None
             The angle between the flight path and the horizon. Positive is a climb. 0 if neither
             this nor `thrust` is given. [degrees]
@@ -192,6 +225,14 @@ class Trim(ImplicitAnalysis):
             are slow here: a trim can take minutes.
         g : float
             Gravitational acceleration. [m/s^2]
+        propulsors : dict[str, Vectorizable] | None
+            The propulsors of the airplane that give the thrust, by name, each with its share of it: such as
+            `{"Left": 0.5, "Right": 0.5}`, or `{"Left": 1.0}` with the right engine out. The shares are weights, which
+            are divided by their sum. The thrust of each acts at its `xyz_c`, along its `xyz_normal` (towards the nose
+            by default), so that its moment about the center of gravity is in the balance, and its part across the
+            flight path carries some of the weight (or the side force). A symmetric propulsor and its mirror image
+            share one name, and its share; two other propulsors of one name raise an error. If None (the default), the thrust acts along the flight path, through the
+            center of gravity. `trim.thrust` is the sum of the thrusts.
         opti : Opti | None
             The optimization problem to add the unknowns and the equations to, by keyword. Found from
             the variables in the other arguments, so needed only where they have none. Then this does
@@ -227,10 +268,30 @@ class Trim(ImplicitAnalysis):
                 f"pitch, roll, and yaw. Got: {list(controls)}."
             )
 
+        if propulsors is not None:
+            self._check_propulsors(airplane, propulsors)
+
         if flight_path_angle_deg is not None and thrust is not None:
             raise ValueError(
                 "Give `flight_path_angle_deg` or `thrust`, not both: from the thrust, the flight path angle is found."
             )
+        if bank_angle_deg is None and (turning or len(controls) != 3):
+            raise ValueError(
+                "To find the bank angle (`bank_angle_deg=None`), give `turning=False` and three `controls`: in a turn, "
+                "the bank sets the turn rate, and the side force must be among the equations."
+            )
+        if not turning and bank_angle_deg is not None and len(controls) < 3:
+            is_level = not np.is_symbolic(bank_angle_deg) and _onp.all(_onp.asarray(np.get_value(bank_angle_deg)) == 0)
+            if not is_level:
+                raise ValueError(
+                    "A straight flight with a bank (`turning=False`) needs three `controls`, such as an elevator, an "
+                    "aileron and a rudder: its side force balances the part of the weight along the wings, and with "
+                    f"fewer, that equation is left out. Got {list(controls)}. Name three, or level the wings "
+                    "(`bank_angle_deg=0`)."
+                )
+        given_bank_deg = bank_angle_deg
+        if bank_angle_deg is None:
+            bank_angle_deg = 0.0  # The initial guess
         given_angle_deg = flight_path_angle_deg
         if flight_path_angle_deg is None:
             flight_path_angle_deg = 0.0  # The initial guess, if the thrust is given
@@ -247,8 +308,10 @@ class Trim(ImplicitAnalysis):
         self.mass_props = mass_props
         self.controls = list(controls)
         self.bank_angle_deg = bank_angle_deg
+        self.turning = turning
         self.flight_path_angle_deg = flight_path_angle_deg
         self._required_thrust = thrust
+        self.propulsors = None if propulsors is None else dict(propulsors)
         self.analysis = analysis
         self.g = g
 
@@ -257,14 +320,15 @@ class Trim(ImplicitAnalysis):
         n = int(_onp.prod(shape))
         unknowns = (
             ["alpha_deg", *self.controls]
-            + (["beta_deg"] if len(controls) >= 2 else [])
+            + (["beta_deg"] if len(controls) >= 2 and given_bank_deg is not None else [])
+            + ([] if given_bank_deg is not None else ["bank_angle_deg"])
             + ([] if thrust is None else ["flight_path_angle_deg"])
         )
         self._unknowns = unknowns
 
         init_guess = 0.0 if shape == () else _onp.zeros(shape)
         upper_bound = {
-            name: 89 if name == "flight_path_angle_deg" else 30 for name in unknowns
+            name: 89 if name in ("flight_path_angle_deg", "bank_angle_deg") else 30 for name in unknowns
         }
         lower_bound = {
             name: -20 if name == "alpha_deg" else -x for name, x in upper_bound.items()
@@ -285,15 +349,17 @@ class Trim(ImplicitAnalysis):
                 }
                 self._set_state(airplane, op_point, solution)
                 self.opti.subject_to([error == 0 for error in self._get_errors()])
+                self._check_what_is_left_over()
 
         inputs = (
             airplane,
             op_point,
             mass_props,
-            bank_angle_deg,
+            given_bank_deg,
             given_angle_deg,
             thrust,
             g,
+            propulsors,
         )
         library = _find_in(inputs, np.library_of)
         is_traced = library == "jax" and _find_in(
@@ -349,21 +415,24 @@ class Trim(ImplicitAnalysis):
             # Solve with numbers, and then differentiate the equations. (Unknowns here are of an outer problem, such as of
             # `np.gradient_of()`: they have no `Opti` of their own. Their numbers are known where it evaluates them.)
             def solve(numbers):
-                *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g = numbers
+                *inputs, mass_props, given_bank_deg, given_angle_deg, thrust, g, propulsors = numbers
                 trim = Trim(
                     *inputs,
                     mass_props,
                     self.controls,
-                    bank_angle_deg=bank_angle_deg,
+                    bank_angle_deg=given_bank_deg,
+                    turning=turning,
                     flight_path_angle_deg=given_angle_deg,
                     thrust=thrust,
                     analysis=analysis,
                     g=g,
+                    propulsors=propulsors,
                 )
                 solution = {
                     "alpha_deg": trim.op_point.alpha_deg,
                     "beta_deg": trim.op_point.beta_deg,
                     "flight_path_angle_deg": trim.flight_path_angle_deg,
+                    "bank_angle_deg": trim.bank_angle_deg,
                     **trim.deflections_deg,
                 }
                 x = _onp.stack(
@@ -384,11 +453,17 @@ class Trim(ImplicitAnalysis):
                     jacobian = _onp.stack(differences, axis=2) / (2 * step)
                 return x, jacobian
 
-            m = len(unknowns)
-            if library == "unsolved":
+            if _is_captured(inputs):  # In a CUDA graph: from the trim at the reference, in a fixed number of steps
+                start, jacobian = _solve_at_reference(inputs, solve, "Trim")
+                x = _find_root_near(get_errors, start, _onp.linalg.inv(jacobian), scale=180 / _onp.pi)  # [deg]
+                # One change of each unknown for all points, which do not depend on one another
+                jacobian = jacobian_of(lambda change: get_errors(x + change), _onp.zeros(len(unknowns)), like=x)
+            elif library == "unsolved":
+                m = len(unknowns)
                 x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
             else:
                 x, jacobian = solve(_get_numbers(inputs))
+
             # On a copy, since derivatives may run it again later (see `np.differentiate_root()`). Then the state of the root
             def get_errors_of_copy(x):
                 return copy.copy(self)._get_errors_at(airplane, op_point, x)
@@ -531,6 +606,7 @@ class Trim(ImplicitAnalysis):
             error = Trim.TrimError(message)
             error.trim = self
             raise error
+        self._check_what_is_left_over()
 
     class TrimError(RuntimeError):
         """
@@ -570,6 +646,8 @@ class Trim(ImplicitAnalysis):
         )
         if self._required_thrust is not None:
             self.flight_path_angle_deg = mask(self.flight_path_angle_deg)
+        if "bank_angle_deg" in self._unknowns:
+            self.bank_angle_deg = mask(self.bank_angle_deg)
         self.thrust = mask(self.thrust)
         self.aero = {k: mask(v) for k, v in self.aero.items()}
 
@@ -592,7 +670,7 @@ class Trim(ImplicitAnalysis):
     def _get_batch_shape(self, op_point: OperatingPoint) -> tuple[int, ...]:
         """
         Return the shape of the batch of operating points: those of `op_point`, of the mass properties, and of the bank
-        angle, the flight path angle, and the thrust that are given, broadcast together.
+        angle, the flight path angle, the thrust, and the shares of `propulsors` that are given, broadcast together.
         """
         mass = self.mass_props
         return np.broadcast_shapes(
@@ -611,6 +689,7 @@ class Trim(ImplicitAnalysis):
                     self.bank_angle_deg,
                     self.flight_path_angle_deg,
                     self._required_thrust,
+                    *(self.propulsors or {}).values(),
                 )
                 if x is not None
             ],
@@ -637,9 +716,12 @@ class Trim(ImplicitAnalysis):
         self.flight_path_angle_deg = solution.get(
             "flight_path_angle_deg", self.flight_path_angle_deg
         )
+        self.bank_angle_deg = solution.get("bank_angle_deg", self.bank_angle_deg)
 
         # In a steady turn, the airplane rotates about the vertical, which is in wind axes:
         turn_rate = self.g * np.tand(self.bank_angle_deg) / op_point.velocity  # [rad/s]
+        if not self.turning:  # Straight
+            turn_rate = 0 * turn_rate
         down = (
             -np.sind(self.flight_path_angle_deg),
             np.cosd(self.flight_path_angle_deg) * np.sind(self.bank_angle_deg),
@@ -655,15 +737,104 @@ class Trim(ImplicitAnalysis):
         self.thrust = self.aero["D"] + self.mass_props.mass * self.g * np.sind(
             self.flight_path_angle_deg
         )
+        if self.propulsors is not None:  # Its part along the flight path balances these
+            self.thrust = self.thrust / self._get_thrust_line()[0][0]
+
+    def _check_what_is_left_over(self) -> None:
+        """
+        Warn of what no equation of the trim balances, from 0.1% of the weight on: with fewer than three controls, the side
+        force, and with fewer than two, the moments of the thrust of `propulsors` (those of the air are in `aero`). With
+        numbers at once, in an `Opti` at its solution.
+        """
+        left = {}  # What is left over, as coefficients, by name
+        if len(self.controls) < 3:
+            left["side force"] = self._get_balance()[4]
+        if self.propulsors is not None and len(self.controls) < 2:
+            moments = self._get_thrust_line()[1]
+            qS = self.op_point.dynamic_pressure() * self.airplane.s_ref
+            lengths = [self.airplane.b_ref, self.airplane.c_ref, self.airplane.b_ref]
+            for i in [0, 2] if self.controls else [0, 1, 2]:
+                name = ["rolling", "pitching", "yawing"][i]
+                left[f"{name} moment of the thrust"] = self.thrust * moments[i] / (qS * lengths[i])
+        if left:
+            per_weight = self.op_point.dynamic_pressure() * self.airplane.s_ref / (self.mass_props.mass * self.g)
+            check_at_solution(functools.partial(_what_is_left_over, list(left)), *left.values(), per_weight)
+
+    @staticmethod
+    def _check_propulsors(airplane: Airplane, propulsors: Any) -> None:
+        """Raise an error unless `propulsors` gives shares of the thrust to propulsors of the airplane, one of each name."""
+        if not isinstance(propulsors, Mapping):
+            raise TypeError(
+                "`propulsors` takes the share of the thrust of each propulsor, by name, as in `{\"Left\": 0.5, \"Right\": 0.5}`, "
+                f"not a {type(propulsors).__name__}."
+            )
+        placed = airplane.propulsors
+        names = {propulsor.name for propulsor in placed}
+        for name in propulsors:
+            if name not in names:
+                raise ValueError(
+                    f"The airplane has no propulsor named '{name}'. Its propulsors are: {sorted(map(str, names))}."
+                )
+            same = [p for p in placed if p.name == name]
+            if len(same) > 2 or (len(same) == 2 and not _are_mirror_images(*same)):
+                raise ValueError(
+                    f"The airplane has {len(same)} propulsors named '{name}', so `propulsors` can't tell them apart: give "
+                    "each its own name. (A symmetric propulsor and its mirror image share one name, and its share.)"
+                )
+        total = sum(propulsors.values())
+        if not np.is_symbolic(total) and _onp.any(_onp.asarray(np.get_value(total)) == 0):
+            raise ValueError(
+                f"The shares of the thrust in `propulsors` add up to 0: {propulsors}. They are divided by their sum, so give "
+                "at least one that is not 0, such as `{\"Left\": 1.0}` with the right engine out."
+            )
+
+    def _get_thrust_line(self) -> tuple[list, list]:
+        """
+        For a thrust of 1 N from `propulsors`: its force in wind axes [N], and its moment about the center of gravity in
+        body axes [N m], each a list of x, y, z.
+        """
+        assert self.propulsors is not None
+        placed = [p for p in self.airplane.propulsors if p.name in self.propulsors]
+        total = sum(self.propulsors.values())
+        force, moment = [0.0] * 3, [0.0] * 3
+        for propulsor in placed:
+            copies = sum(p.name == propulsor.name for p in placed)  # A symmetric one and its image share its share
+            normal = np.array(propulsor.xyz_normal)
+            share = self.propulsors[str(propulsor.name)] / (total * copies) / np.linalg.norm(normal)
+            f = [share * normal[i] for i in range(3)]
+            arm = [propulsor.xyz_c[i] - self.mass_props.xyz_cg[i] for i in range(3)]
+            force = [force[i] + f[i] for i in range(3)]
+            moment = [m + a for m, a in zip(moment, np.cross(arm, f, manual=True))]
+        return (
+            list(self.op_point.convert_axes(*force, from_axes="geometry", to_axes="wind")),
+            list(self.op_point.convert_axes(*moment, from_axes="geometry", to_axes="body")),
+        )
 
     def _get_errors(self) -> list[Vectorizable]:
         """
         Get the errors of the equations, as coefficients (e.g., of `CL`), which are zero in trim.
         """
+        errors = self._get_balance()
+        n_errors = {0: 1, 1: 2, 2: 4, 3: 5}[len(self.controls)]
+        if self._required_thrust is None:
+            return errors[:n_errors]
+        # In degrees of the flight path angle, so that it is as exact as the other unknowns
+        weight = self.mass_props.mass * self.g
+        return errors[:n_errors] + [
+            (self.thrust - self._required_thrust) / (weight * np.pi / 180)
+        ]
+
+    def _get_balance(self) -> list[Vectorizable]:
+        """
+        Get what is left over of lift, pitching, rolling and yawing moment, and side force, as coefficients, of which
+        `controls` decides how many are equations of the trim.
+        """
         weight = self.mass_props.mass * self.g
         lift = (
             weight * np.cosd(self.flight_path_angle_deg) / np.cosd(self.bank_angle_deg)
         )
+        if not self.turning:  # Straight: the lift carries the weight's part across the wings, the side force the rest
+            lift = weight * np.cosd(self.flight_path_angle_deg) * np.cosd(self.bank_angle_deg)
 
         ### Gyroscopic moments, in body axes. (The mass properties are in geometry axes.)
         p, q, r = self.op_point.p, self.op_point.q, self.op_point.r
@@ -676,20 +847,21 @@ class Trim(ImplicitAnalysis):
         b = self.airplane.b_ref
         c = self.airplane.c_ref
 
+        L, Y, l_b, m_b, n_b = (self.aero[k] for k in ("L", "Y", "l_b", "m_b", "n_b"))
+        if self.propulsors is not None:  # The thrust's parts across the flight path, and its moments
+            (_, F_y, F_z), (M_x, M_y, M_z) = self._get_thrust_line()
+            L, Y = L - self.thrust * F_z, Y + self.thrust * F_y
+            l_b, m_b, n_b = l_b + self.thrust * M_x, m_b + self.thrust * M_y, n_b + self.thrust * M_z
+        if not self.turning:  # With the part of the weight along the wings
+            Y = Y + weight * np.cosd(self.flight_path_angle_deg) * np.sind(self.bank_angle_deg)
         errors = [
-            (self.aero["L"] - lift) / qS,
-            (self.aero["m_b"] - (r * H_x - p * H_z)) / (qS * c),
-            (self.aero["l_b"] - (q * H_z - r * H_y)) / (qS * b),
-            (self.aero["n_b"] - (p * H_y - q * H_x)) / (qS * b),
-            self.aero["Y"] / qS,
+            (L - lift) / qS,
+            (m_b - (r * H_x - p * H_z)) / (qS * c),
+            (l_b - (q * H_z - r * H_y)) / (qS * b),
+            (n_b - (p * H_y - q * H_x)) / (qS * b),
+            Y / qS,
         ]
-        n_errors = {0: 1, 1: 2, 2: 4, 3: 5}[len(self.controls)]
-        if self._required_thrust is None:
-            return errors[:n_errors]
-        # In degrees of the flight path angle, so that it is as exact as the other unknowns
-        return errors[:n_errors] + [
-            (self.thrust - self._required_thrust) / (weight * np.pi / 180)
-        ]
+        return errors
 
     def _run_analysis(
         self,
@@ -820,3 +992,33 @@ class Trim(ImplicitAnalysis):
 
         aero = self.aero if "Cma" in self.aero else self._run_analysis(run)
         return -aero["Cma"] / aero["CLa"]
+
+
+def _are_mirror_images(a, b) -> bool:
+    """Whether two placed propulsors are mirror images of each other about the XZ plane; True if that is known only later."""
+    places = [np.array(p.xyz_c) for p in (a, b)], [np.array(p.xyz_normal) for p in (a, b)]
+    if np.is_symbolic(places):
+        return True
+    mirror = _onp.array([1.0, -1.0, 1.0])
+    return all(_onp.allclose(_onp.asarray(np.get_value(x)), mirror * _onp.asarray(np.get_value(y))) for x, y in places)
+
+
+def _what_is_left_over(names: list[str], *values) -> str | None:
+    """The warning of `Trim._check_what_is_left_over()`, from the values of what is left over and qS / W; None if none."""
+    *coefficients, per_weight = (_onp.asarray(v, float) for v in values)
+    found = []
+    for name, coefficient in zip(names, coefficients):
+        largest = _onp.nanmax(_onp.abs(coefficient), initial=0)
+        size = _onp.nanmax(_onp.abs(coefficient * per_weight), initial=0)  # (Of a moment: of the weight times the length)
+        if size > 1e-3:  # (0.06 degrees of bank hold as much; the rounding of the analyses leaves 1e-5)
+            if name == "side force":
+                found.append(f"a side force of up to {size:.3g} of the weight (CY {largest:.3g})")
+            else:
+                found.append(f"a {name} about the center of gravity, as a coefficient up to {largest:.3g}")
+    if not found:
+        return None
+    return (
+        f"The trim leaves {' and '.join(found)} unbalanced: no equation holds it, since `controls` names too few "
+        "controls, so this is no steady flight in that direction. (`trim.aero` holds the loads of the air alone.) "
+        "Name more controls, such as an aileron and a rudder: three balance the side force, too."
+    )

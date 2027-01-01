@@ -2,6 +2,8 @@
 
 from typing import Any, Sequence
 
+import numpy as onp
+
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
 
@@ -46,6 +48,15 @@ def square_root(x):
     return np.where(x == 0, 0, nonzero(x) ** 0.5)
 
 
+def share(part, total, limit):
+    """
+    Return `part / total`, and `limit` where `total` is zero: for sizes that all vanish, as two chords of zero, the limit
+    where they are equal. (A floor such as 1e-100 added to `total` is zero in single precision, which gave 0 / 0.)
+    """
+    result = np.where(total == 0, limit, part / nonzero(total))
+    return onp.asarray(result)[()] if np.library_of(result) is None else result  # A number for numbers
+
+
 def fraction_between(x, a, b):
     """
     Return how far `x` is on the way from `a` to `b`: 0 up to `a`, and 1 from `b` on. If they are equal, it jumps.
@@ -71,6 +82,31 @@ def _as_points(points):
             f"Points must have the shape (..., 3), with x, y, and z last, not {np.shape(points)}."
         )
     return points
+
+
+def _check_kind(items: Any, argument: str, kind: type) -> None:
+    """
+    Refuse an object of AeroSandbox of another class in a list such as `wings=`, as a fuselage there, or one object
+    instead of a list. Anything else passes (a subclass, a user's own stand-in), to work or fail where it is used.
+    """
+    from aerosandbox.common import AeroSandboxObject
+
+    wanted = f"a list of `{kind.__name__}` objects"
+    if isinstance(items, AeroSandboxObject):
+        raise TypeError(
+            f"`{argument}` takes {wanted}, but got one object, of class `{type(items).__name__}`: put it in a list, `[...]`."
+        )
+    if iter(items) is items:  # An iterator, such as a generator: left to its use, which iterates it once
+        return
+    for i, item in enumerate(items):
+        if isinstance(item, AeroSandboxObject) and not isinstance(item, kind):
+            name = getattr(item, "name", None)
+            raise TypeError(
+                f"`{argument}` takes {wanted}, but item {i}"
+                + (f" ('{name}')" if isinstance(name, str) else "")
+                + f" is of class `{type(item).__name__}`."
+                + (" A group goes in `parts`." if type(item).__name__ == "Group" else "")
+            )
 
 
 def numbers_only(x: Any, what: str, batch_shape: tuple = ()) -> None:

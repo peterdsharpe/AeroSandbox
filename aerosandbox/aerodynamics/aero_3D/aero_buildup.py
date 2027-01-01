@@ -21,7 +21,7 @@ from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import check_at_solution, decides_by_values, hold
-from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
+from aerosandbox.numpy.typing import Array, ArrayLike, PointLike, Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
     jorgensen_eta,
@@ -771,7 +771,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: np.ndarray | list[float] | None = None,
+        xyz_ref: PointLike | None = None,
         *,
         model_size: ModelSize = "small",
         include_wave_drag: bool = True,
@@ -795,7 +795,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             The operating point to analyze at. Note that this can be vectorized (i.e., attributes
             of the OperatingPoint object can be arrays, in which case AeroBuildup analysis will be
             vectorized).
-        xyz_ref : np.ndarray | list[float] | None
+        xyz_ref : PointLike | None
             The reference point for the aerodynamic forces and moments. This is the point about
             which the moments are taken, and the point at which the forces are applied. Defaults
             to `airplane.xyz_ref`, which is the origin unless you set it.
@@ -916,7 +916,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         _private_data = (  # What files hold; see `AeroSandboxObject`
             "_added_velocities", "_count", "_induced_turns", "_sectional_loads", "_sectional_circulations",
-            "_sectional_alphas_zero_lift_deg", "_sectional_analysis_confidences", "_sectional_D_induced",
+            "_sectional_alphas_zero_lift_deg", "_sectional_analysis_confidences", "_sectional_D_induced", "_D_induced",
         )  # fmt: skip
         # The lists of version 4, with an entry for each strip, which files and pickles of earlier versions hold: the
         # arrays instead, indexed as the lists were, would give a point of a batch. See `aerosandbox._renamed`.
@@ -952,6 +952,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         _sectional_alphas_zero_lift_deg: list = field(default_factory=list)
         # For wings, the zero-lift angle of attack of the airfoil of each strip [deg], in the same order
         D_wave: float | np.ndarray = 0.0  # The wave drag [N], which `D` includes
+        _D_induced: float | np.ndarray = 0.0
+        # For a fuselage with `include_induced_drag=True`, the induced drag [N] that `F_g` includes
         analysis_confidence: float | np.ndarray = 1.0
         # For wings, the lowest confidence of NeuralFoil in any of the airfoil analyses [-], as a smooth minimum over the
         # strips: never above the lowest strip's, and at most 0.01 below it. A lower limit on it in an optimization is one
@@ -2899,6 +2901,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             oswalds_efficiency=oswalds_efficiency,
             _sectional_loads=[(F_g, finish(drag_moment_arm))],
             D_wave=finish(drag_wave[:, 0]),
+            _D_induced=finish(D_induced[:, 0]) if include_induced_drag else 0.0,
             _added_velocities=added_velocities,
         )
 

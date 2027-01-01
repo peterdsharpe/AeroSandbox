@@ -98,7 +98,7 @@ def centered_mod(x1: Vectorizable, x2: Vectorizable) -> Array:
     return _onp.where(result > x2 / 2, result - x2, result)
 
 
-def dot(a, b, *, manual: bool = False, **kwargs) -> Array:
+def dot(a: ArrayLike, b: ArrayLike, *, manual: bool = False, **kwargs: Any) -> Array:
     """
     Return `numpy.dot(a, b)`.
 

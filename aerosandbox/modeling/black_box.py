@@ -34,11 +34,11 @@ def black_box(
     fd_method: Literal["forward", "backward", "central", "smoothing", "complex"] = "central",
     fd_step: float | None = None,
     fd_step_iter: bool | None = None,
-    jacobian: Callable | None = None,
+    jacobian: Callable[..., Any] | None = None,
     *,
     library: Literal["torch", "jax"] | None = None,
     sparsity: ArrayLike | Literal["nan"] | None = None,
-    hessian: Callable | None = None,
+    hessian: Callable[..., Any] | None = None,
 ) -> _BlackBox:
     """
     Wrap an outside function, allowing it to be used in AeroSandbox / CasADi optimization

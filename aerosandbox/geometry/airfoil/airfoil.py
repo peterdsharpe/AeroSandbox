@@ -2,11 +2,13 @@ import aerosandbox.numpy as np
 from aerosandbox.common import (
     _fits,
     _float_results,
+    _NoValue,
     _Results,
     _unexpected_arguments_error,
     _user_stacklevel,
 )
 from aerosandbox._renamed import renamed_arguments
+from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.modeling.validity import _given
@@ -249,7 +251,7 @@ class Airfoil(Polygon):
 
             warnings.warn(
                 "The arguments `generate_polars`, `CL_function`, `CD_function`, and `CM_function` of `Airfoil` are "
-                "deprecated, and go in AeroSandbox 6. For the aerodynamics, use `airfoil.get_aero_from_neuralfoil()`, "
+                "deprecated, and work until version 6. For the aerodynamics, use `airfoil.get_aero_from_neuralfoil()`, "
                 "which is faster and better for optimization; for polars from XFoil, `airfoil.generate_polars()`. For "
                 "polars of your own, write a function of your own, or define `CL_function()`, `CD_function()` and "
                 "`CM_function()` in a subclass of `Airfoil`.",
@@ -1299,10 +1301,10 @@ class Airfoil(Polygon):
         return self._known_coordinates()[:, 1]
 
     def _known_coordinates(self) -> Array:
-        """The coordinates; a `ValueError` that says why if there are none."""
+        """The coordinates; a `ValueError` that says why if there are none (also an `AttributeError`, for properties)."""
         coordinates = self.coordinates
         if coordinates is None:
-            raise ValueError(
+            raise _NoValue(
                 f"Airfoil '{self.name}' has no coordinates: its name is neither a 4-digit NACA airfoil nor in the "
                 "UIUC airfoil database. Pass its coordinates, or the path of its *.dat file, as `coordinates`."
             )
@@ -1312,15 +1314,23 @@ class Airfoil(Polygon):
         """
         Return the index of the leading edge point in the airfoil coordinates.
         """
-        index = np.known_value(np.argmin(self.x()))
-        if index is None:  # In a batch of `vmap()`, or traced by `jax.jit()`
-            raise NotImplementedError(
-                f"The leading edge of the airfoil '{self.name}' is not known: its x coordinates are traced by "
-                "`jax.jit()`, or the airfoils of a batch have their leading edges at different points. So it cannot be "
-                "repaneled, nor blended with another airfoil (as by `Wing.subdivide_sections()`). In a batch, give them "
-                "the same x coordinates, such as with `KulfanAirfoil.to_airfoil()`; or use a loop."
-            )
-        return int(index)
+        x = self.x()
+        index = np.known_value(np.argmin(x))
+        if index is not None:
+            return int(index)
+
+        def decide(x) -> int:
+            if not np.is_number(x):  # In a batch of `vmap()`, or without values, as in `jax.jit()`
+                raise NotImplementedError(
+                    f"The leading edge of the airfoil '{self.name}' is not known: its x coordinates have no values, as in "
+                    "`jax.jit()` or while a CUDA graph is captured, or the airfoils of a batch have their leading edges at "
+                    "different points. So it cannot be repaneled, nor blended with another airfoil (as by "
+                    "`Wing.subdivide_sections()`). Decide it at one design, with `np.hold_at(f, *reference)`. In a batch, "
+                    "give them the same x coordinates, such as with `KulfanAirfoil.to_airfoil()`; or use a loop."
+                )
+            return int(np.argmin(x))
+
+        return hold(decide, x, message=f"which point of the airfoil '{self.name}' is its leading edge")
 
     def lower_coordinates(self) -> np.ndarray:
         """
@@ -1467,9 +1477,8 @@ class Airfoil(Polygon):
             ([0], np.cumsum(lower_distances_between_points))
         )
 
-        if np.any(np.diff(upper_distances_from_TE) <= 0) or np.any(
-            np.diff(lower_distances_from_LE) <= 0
-        ):
+        gaps = np.concatenate([np.diff(upper_distances_from_TE), np.diff(lower_distances_from_LE)])
+        if not np.is_symbolic(gaps) and np.any(gaps <= 0):
             raise ValueError(
                 "It looks like your Airfoil has a duplicate point. Try removing the duplicate point and "
                 "re-running Airfoil.repanel()."
@@ -1492,7 +1501,14 @@ class Airfoil(Polygon):
             # At corners between few points, splines overshoot far. This limit has a wide margin: the
             # airfoils in the database stay below 0.6%, and a plate or a diamond airfoil is above 6%.
             overshoot = np.max(np.linalg.norm(on_spline - on_lines, axis=1))
-            is_polygon = bool(overshoot > 0.01 * distances[-1])
+            is_polygon = bool(
+                hold(
+                    lambda overshoot, length: overshoot > 0.01 * length,
+                    overshoot,
+                    distances[-1],
+                    message=f"whether the points of the airfoil '{self.name}' are the corners of a polygon",
+                )
+            )
             return (on_lines if is_polygon else on_spline), is_polygon
 
         new_upper = resample(
@@ -1836,17 +1852,13 @@ class Airfoil(Polygon):
         x_gap = coordinates[0, 0] - coordinates[-1, 0]
         y_gap = coordinates[0, 1] - coordinates[-1, 1]
 
-        s_gap = (x_gap**2 + y_gap**2) ** 0.5
-
         s_adjustment = (thickness - self.TE_thickness) / 2
 
-        ### Determine how much the trailing edge should move by in X and Y.
-        if s_gap != 0:
-            x_adjustment = s_adjustment * x_gap / s_gap
-            y_adjustment = s_adjustment * y_gap / s_gap
-        else:
-            x_adjustment = 0
-            y_adjustment = s_adjustment
+        ### Determine how much the trailing edge should move by in X and Y: along its gap, or if it has none, in Y.
+        is_open = (x_gap != 0) | (y_gap != 0)
+        s_gap = np.where(is_open, x_gap**2 + y_gap**2, 1) ** 0.5
+        x_adjustment = np.where(is_open, s_adjustment * x_gap / s_gap, 0)
+        y_adjustment = np.where(is_open, s_adjustment * y_gap / s_gap, s_adjustment)
 
         ### Decompose the existing airfoil coordinates to upper and lower sides, and x and y.
         upper = self.upper_coordinates()
@@ -1913,7 +1925,7 @@ class Airfoil(Polygon):
         coordinates = np.stack([self.x(), self.y()], axis=1)
 
         if not (np.is_number(scale_x) and scale_x >= 0):
-            i = np.argmin(self.x())  # The leading edge becomes the trailing edge
+            i = self.LE_index()  # The leading edge becomes the trailing edge
             # If the old trailing edge was closed, its two points are one at the new leading edge. (If the sign of the scale is
             # not known yet, the number of points cannot depend on it.)
             is_unknown = np.is_symbolic(scale_x)

@@ -1,5 +1,7 @@
 from aerosandbox.common import (
+    _is_captured,
     _Results,
+    _solve_at_reference,
     _solve_later,
     ImplicitAnalysis,
     _are_known_to_be_equal,
@@ -13,6 +15,7 @@ from aerosandbox.optimization.opti import Opti
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 
 
@@ -484,8 +487,9 @@ class BladeElementMomentum(ImplicitAnalysis):
                 return get_flow(phi)["cross_product"]
 
             library = _find_in(self, np.library_of)
+            is_captured = library == "torch" and _is_captured(self)  # In a CUDA graph
             # Traced by `jax.jit()` or `jax.vmap()`, or unknowns of an outer problem
-            is_traced = (library == "jax" and is_symbolic) or library == "unsolved"
+            is_traced = is_captured or (library == "jax" and is_symbolic) or library == "unsolved"
             if library is None:
                 phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist))
             else:
@@ -493,7 +497,11 @@ class BladeElementMomentum(ImplicitAnalysis):
                 def solve(numbers):
                     return (_from_batch_first(numbers.run()["phi_deg"], n_stations),)
 
-                if is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
+                if is_captured:
+                    (start,) = _solve_at_reference(self, solve, "BladeElementMomentum")
+                    root = _find_root_near(get_residual, start, None, scale=180 / np.pi)  # [deg]
+                    root = np.where(get_flow(root)["dot_product"] < 0, np.nan, root)  # No solution, see below
+                elif is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
                     (root,) = _solve_later(self, solve, ((n_stations, n_points),))
                 else:
                     (root,) = solve(_get_numbers(self))

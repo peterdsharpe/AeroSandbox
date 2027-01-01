@@ -9,7 +9,7 @@ these objects.
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
-from aerosandbox.numpy._dispatch import call_later
+from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
 import contextvars
@@ -148,6 +148,27 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
             return tuple(np.full(shape, np.nan) for shape in shapes)
 
     return call_later(solve_with_numbers, shapes, arrays)
+
+
+def _is_captured(x) -> bool:
+    """Whether a data structure has tensors of PyTorch with which a CUDA graph is captured: nobody can read their values."""
+    return bool(_find_in(x, lambda i: np.library_of(i) == "torch" and _has_no_values("torch", i) or None))
+
+
+def _solve_at_reference(x, solve: Callable, name: str):
+    """
+    Return `solve(_get_numbers(x))` at the reference of `np.hold_at()`, for an analysis `x` (called `name`) that a CUDA graph
+    is captured with: where a solver with a fixed number of steps starts (see `np.calculus._find_root_near()`).
+    """
+    arrays = []
+    _map_arrays(lambda a: arrays.append(a) or a, x, ("torch",))
+
+    def solve_with_numbers(*values):
+        values = (np.asarray(v, float)[()] for v in values)
+        return solve(_get_numbers(_map_arrays(lambda _: next(values), x, ("torch",))))
+
+    with decides_by_values(name):
+        return hold(solve_with_numbers, *arrays, message="where its solver starts")
 
 
 def _find_in(x, f: Callable):
@@ -873,6 +894,17 @@ class _Default(Generic[_T]):
         obj.__dict__[self.name] = value
 
 
+class _NoValue(AttributeError, ValueError):
+    """
+    A property has no value, as the reference area of an airplane without wings: an `AttributeError`, so that `hasattr()`
+    is False and tools that look at all attributes work, and the `ValueError` it was.
+    """
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        if key != "name":  # Which Python sets, to add "Did you mean ...?" to the message: there is no such name here
+            super().__setattr__(key, value)
+
+
 class AeroSandboxFutureWarning(FutureWarning):
     """
     A warning about a change in a later version of AeroSandbox, so that it can be filtered alone.
@@ -1008,6 +1040,9 @@ class AeroSandboxObject(ABC):
                 name = self._new_name(name)
             value = np.adopt(_to_store(type(self), name, value))
         super().__setattr__(name, value)
+
+    def __dir__(self) -> list[str]:
+        return _renamed.without_old_members(self, super().__dir__())
 
     def __getattr__(self, name: str) -> Any:
         """Name the new name of an old name; Python calls this only for attributes that it did not find."""
@@ -1248,7 +1283,7 @@ class AeroSandboxObject(ABC):
             Use ``copy()``.
         """
         warnings.warn(
-            "`x.deepcopy()` is now the same as `x.copy()`, and goes in AeroSandbox 6. Use `x.copy()`." + _renamed.guide_once(),
+            "`x.deepcopy()` is now the same as `x.copy()`, and works until version 6. Use `x.copy()`." + _renamed.guide_once(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -1274,7 +1309,7 @@ class AeroSandboxObject(ABC):
         import warnings
 
         warnings.warn(
-            "`x.substitute_solution(sol)` is deprecated, and goes in AeroSandbox 6. Use `x = sol(x)`." + _renamed.guide_once(),
+            "`x.substitute_solution(sol)` is deprecated, and works until version 6. Use `x = sol(x)`." + _renamed.guide_once(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
