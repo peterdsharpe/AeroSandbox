@@ -53,6 +53,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import in
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _check_sections,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D._results import (
@@ -1129,6 +1130,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         analysis = copy.copy(self)
         analysis.op_point = copy.copy(self.op_point)
         analysis.op_point.atmosphere = _evaluate_once(self.op_point.atmosphere)
+        _check_sections(self.airplane.wings, self.op_point)  # As given: its cross-sections in their order
         analysis.airplane = _in_frame_order(self.airplane)
         wakes: list = []
         token = _wakes_of_run.set(wakes)

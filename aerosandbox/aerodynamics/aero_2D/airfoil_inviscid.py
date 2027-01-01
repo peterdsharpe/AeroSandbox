@@ -62,7 +62,7 @@ class AirfoilInviscid(ImplicitAnalysis):
         if shape != ():
             raise ValueError(
                 f"AirfoilInviscid takes a single operating point, but here is a batch of shape {shape}. Make a loop, "
-                "such as `[asb.AirfoilInviscid(airfoil, op_point[i]) for i in range(len(op_point))]`."
+                f"such as `[asb.AirfoilInviscid(airfoil, op_point[i]) for i in np.ndindex{shape}]`."
             )
         if (
             ground_effect

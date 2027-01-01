@@ -978,7 +978,42 @@ def test_reference_points_of_a_batch(Analysis):
         Analysis(make_airplane(), op_point, xyz_ref=np.zeros((3, 2))).run()
     with pytest.raises(ValueError, match="a list of lists of three"):
         Analysis(make_airplane(), op_point, xyz_ref=three.tolist()).run()
+    with pytest.raises(ValueError, match="a list of one item"):
+        Analysis(make_airplane(), op_point, xyz_ref=[three[0]]).run()
     # Three points as a list [x, y, z] of arrays
     Cm = Analysis(make_airplane(), op_point, xyz_ref=list(three.T)).run()["Cm"]
     for j in range(3):
         assert Cm[j] == pytest.approx(Analysis(make_airplane(), op_point[j], xyz_ref=three[j]).run()["Cm"])
+
+
+@pytest.mark.parametrize("Analysis", [asb.AeroBuildup, *ANALYSES])
+def test_a_batch_of_one_runs_on_a_copy(Analysis, monkeypatch):
+    """
+    A batch of one runs at its single point on a copy of the analysis, which stays as given while it runs, as it must
+    when it runs in several threads at once. What the run sets is left on the analysis, as by a run at a single point.
+    """
+    airplane = make_airplane()
+    airplane.parts[0].xsecs[0].control_surfaces[0].deflection_deg = np.array([6.0])  # The aileron, as a batch of one
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, p=0.3)
+    analysis = Analysis(airplane, op_point, xyz_ref=np.array([[0.1, 0, 0.02]]))
+    given = dict(vars(analysis))
+    is_as_given = []
+    convert_axes = asb.OperatingPoint.convert_axes
+
+    def watched(self, *args, **kwargs):
+        is_as_given.append(all(vars(analysis)[k] is given[k] for k in ("op_point", "xyz_ref", "airplane")))
+        return convert_axes(self, *args, **kwargs)
+
+    monkeypatch.setattr(asb.OperatingPoint, "convert_axes", watched)
+    results = analysis.run()
+    single = Analysis(make_airplane(), op_point, xyz_ref=[0.1, 0, 0.02])
+    expected = single.run()
+    for key in ("CL", "Cl", "Cm"):
+        assert np.shape(results[key]) == (1,)
+        assert results[key][0] == pytest.approx(expected[key], rel=1e-12)
+    if hasattr(analysis, "get_spanwise_loads"):
+        loads, expected_loads = analysis.get_spanwise_loads(), single.get_spanwise_loads()
+        assert loads["CL"][0] == pytest.approx(expected_loads["CL"], rel=1e-12)
+    assert is_as_given and all(is_as_given)
+    assert set(vars(analysis)) == set(vars(single))  # What the runs set
+    assert all(vars(analysis)[k] is given[k] for k in ("op_point", "xyz_ref", "airplane"))

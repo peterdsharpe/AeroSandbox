@@ -536,6 +536,10 @@ class _SpanwiseLoads:
     It also has what these analyses share to place their vortices.
     """
 
+    # Whether it is only the guess of `NonlinearLiftingLine`, which warns of the same geometry itself, and which need not
+    # converge: then no warning of either
+    _is_guess = False
+
     # What the analysis has
     airplane: "Airplane"
     op_point: "OperatingPoint"
@@ -652,6 +656,8 @@ class _SpanwiseLoads:
         its chord, so a root less than 3.5% of its chord from the plane of symmetry), a gap of more than 0.1% of its
         chord is a gap. A root further from the plane, as for a wing on each side of a fuselage, gets no warning.
         """
+        if self._is_guess:
+            return
         for i, (wing, joints) in enumerate(zip(wings, self._joints)):
             sections = _get_sections(wing, (-1,)) if wing.symmetric else []
             for end, _, joined in joints:
@@ -1077,17 +1083,14 @@ class _SpanwiseLoads:
                 )
 
             if n == 1:
-                names = ("op_point", "xyz_ref", "airplane")
-                given = {k: self.__dict__[k] for k in names if k in self.__dict__}
-                self.__dict__.update({k: v for k, v in vars(batch.part(0)).items() if k in names})
-                try:
-                    of_points = [
-                        (0, self.get_spanwise_loads(wing, side, axis_x_over_c, include_stall_margin))
-                    ]
-                finally:
-                    for k in names:
-                        self.__dict__.pop(k, None)
-                    self.__dict__.update(given)
+                of_points = [
+                    (
+                        0,
+                        batch.run_at_its_point(
+                            lambda a: a.get_spanwise_loads(wing, side, axis_x_over_c, include_stall_margin)
+                        ),
+                    )
+                ]
             elif batch_axes == 0:
                 of_points = [(i, get_loads(batch.part(i))) for i in range(n)]
             else:

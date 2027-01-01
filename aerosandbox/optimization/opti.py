@@ -312,16 +312,20 @@ def _start_values(args) -> list | None:
 
 
 _CHECK = object()  # In the place of the choice of an entry of `Opti._held`: a check (`_check()`), not a choice
+_WARNED = object()  # In the key of a check that warned when it was made, of numbers: `validity_report()` lists it
 
 
-def _check(problem, args) -> None:
+def _check(problem, args, along=None) -> None:
     """
     Note a check of `np._dispatch.check_at_solution()` with the `Opti` that it depends on, kept with its held choices, which
     makes it at each solution that converged. The same check of the same arrays, made again, replaces the one before.
+    With `along`, the other inputs of its result, it is a check of numbers that warned at once, and that
+    `validity_report()` lists.
     """
-    opti = _get_opti(args)
+    opti = _get_opti(args if along is None else along)
     if opti is not None:
-        opti._held[(_CHECK, _unsolved._key(args))] = [problem, args, _CHECK, None, opti._changes_of_start, False]
+        key = (_CHECK if along is None else _WARNED, _unsolved._key(args))
+        opti._held[key] = [problem, args, _CHECK, None, opti._changes_of_start, False]
 
 
 _unsolved.hold = _hold
@@ -976,19 +980,18 @@ def _in_order(opti: "Opti", values: Values) -> list:
 
 def _solve_from(opti: "Opti", point: _onp.ndarray, solve_kwargs: dict) -> tuple["OptiSol | None", BaseException | None]:
     """Solve from this value of `opti.x`: the solution, also of a failed solve, and the error, if any."""
-    import warnings
-
     opti.set_initial(cast(Unsolved, opti.x), point)
+    opti._failures_quiet = True  # Of `on_failure="best"` or "last": its result says how each solve ended
     try:
-        with warnings.catch_warnings():  # Of `on_failure="best"` or "last": its result says how each solve ended
-            warnings.filterwarnings("ignore", "Optimization failed", UserWarning)
-            return opti.solve(**solve_kwargs), None
+        return opti.solve(**solve_kwargs), None
     except _ViolatedParametricConstraint:
         raise  # This does not depend on the initial guess.
     except Opti.SolveError as error:
         return OptiSol(opti, _values=opti._newest_values, _stats=opti._newest_stats), error
     except RuntimeError as error:
         return None, error
+    finally:
+        opti._failures_quiet = False
 
 
 def _solve_in_process(point: _onp.ndarray) -> tuple[list | None, dict | None, str | None]:
@@ -1109,6 +1112,17 @@ def _name_in_list(name: str, list_index: int | None) -> str:
 
 def _count(n: int, noun: str, plural: str | None = None) -> str:
     return f"{n} {noun if n == 1 else plural or noun + 's'}"
+
+
+def _ranges(numbers: list[int]) -> str:
+    """Numbers in order, with three or more in a row as a range: "1 to 5, 7, 8"."""
+    groups: list[list[int]] = []
+    for i in numbers:
+        if groups and i == groups[-1][-1] + 1:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    return ", ".join(f"{g[0]} to {g[-1]}" if len(g) > 2 else ", ".join(map(str, g)) for g in groups)
 
 
 def _get_index(element: int, shape: tuple) -> int | list[int]:
@@ -1324,6 +1338,7 @@ class Opti:
         self._held: dict[tuple, list] = {}
         self._changes_of_start = 0  # How often the initial guess or a parameter changed
         self._held_quiet = False  # In `solve_sweep()` and `solve_multistart()`: one warning of held choices, after the runs
+        self._failures_quiet = False  # In `solve_multistart()`: no warning of a failed solve, which its result reports
         self._start_steps: tuple[int, dict] = (-1, {})  # For `_start_values()`: (`_changes_of_start`, values by step)
 
     ### Primary Methods
@@ -3500,10 +3515,11 @@ class Opti:
                     if "best_iteration" in stats
                     else "Returning last solution, as no other iterate was feasible and better"
                 )
-            warnings.warn(
-                f"Optimization failed. {returned} ({stats['return_status']}; `opti.status`: \"{sol.status}\"). {advice}",
-                stacklevel=_user_stacklevel(),
-            )
+            if not self._failures_quiet:
+                warnings.warn(
+                    f"Optimization failed. {returned} ({stats['return_status']}; `opti.status`: \"{sol.status}\"). {advice}",
+                    stacklevel=_user_stacklevel(),
+                )
 
         else:
             self._check_held(sol)
@@ -3519,11 +3535,11 @@ class Opti:
         nodes = _unsolved.in_order([c.g for c in self._constraints] + [self._objective])
         return any(isinstance(node.fn, _unsolved.Operation) and node.fn in _DIFFERENCED for node in nodes)
 
-    def _changed_held(self, held: list, sol: "OptiSol") -> tuple[list[str], list[str], list[list]]:
+    def _changed_held(self, held: list, sol: "OptiSol") -> tuple[list[str], dict[tuple, str], list[list]]:
         """
         Say which of these choices that the model holds are other ones at this point, and what its checks
-        (`np._dispatch.check_at_solution()`) find wrong here; and of those that are other ones, those that the problem does
-        not use (`built_on_args`), for `_keep_unread()`.
+        (`np._dispatch.check_at_solution()`) find wrong here, by the key of each check; and of those that are other ones,
+        those that the problem does not use (`built_on_args`), for `_keep_unread()`.
         """
         point = OptiSol(self, _values=sol._values)
         point._evaluators = self._evaluators  # A function for them, which each solve needs again, until the problem changes
@@ -3541,7 +3557,7 @@ class Opti:
             }
         changed: list[str] = []
         read_later: list[list] = []  # Of those that are other ones here: the choice, the nodes of its arrays, whether warned
-        wrong: list[str] = []
+        wrong: dict[tuple, str] = {}
         for is_check in (False, True):
             of_kind = [item for item in held if (item[1][2] is _CHECK) is is_check]
             if not of_kind:
@@ -3553,7 +3569,10 @@ class Opti:
             for (key, (decide, args, choice, same, *_)), v in zip(of_kind, values):
                 message = key[0]
                 if is_check:  # (Which says what NaN means)
-                    wrong += [found] if (found := decide(*v)) else []
+                    found = decide(*v)
+                    for kind, text in found.items() if isinstance(found, dict) else [(None, found)]:
+                        if text:  # Each finding of a check apart, by its kind
+                            wrong[(*key, kind)] = text
                 elif any(_onp.any(_onp.isnan(x)) for x in v):  # Traced by JAX: no values, as in `hold()`
                     continue
                 elif not (same or _are_equal)(choice, decide(*v), *v):
@@ -3561,7 +3580,7 @@ class Opti:
                         read_later.append([message, set(_unsolved.nodes_of(list(args))), False])
                     else:
                         changed.append(message)
-        return changed, list(dict.fromkeys(wrong)), read_later
+        return changed, wrong, read_later
 
     def _keep_unread(self, sol: "OptiSol", read_later: list[list]) -> None:
         """
@@ -3616,12 +3635,15 @@ class Opti:
         self._keep_unread(sol, read_later)
         if changed:
             self._warn_held(changed, "the solution")
-        self._warn_wrong({message: [] for message in wrong}, lambda labels: "the solution")
+        self._warn_wrong({key: ([], [message]) for key, message in wrong.items()}, lambda labels: "the solution")
 
-    def _check_held_of_runs(self, sols: dict[str, "OptiSol | None"]) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    def _check_held_of_runs(
+        self, sols: dict[str, "OptiSol | None"]
+    ) -> tuple[list[str], list[str], dict[tuple, tuple[list[str], list[str]]]]:
         """
         For `solve_sweep()` and `solve_multistart()`: of these solutions by label, those that converged and where choices
-        that the model holds are other ones, and those choices; and what its checks find wrong, with the labels of each.
+        that the model holds are other ones, and those choices; and by check, the labels of the runs where it finds
+        something wrong, and what.
         """
         flagged, changed, wrong = [], {}, {}
         for label, sol in sols.items():
@@ -3632,19 +3654,29 @@ class Opti:
             if found:
                 flagged.append(label)
                 changed.update(dict.fromkeys(found))
-            for message in failed:
-                wrong.setdefault(message, []).append(label)
+            for key, message in failed.items():
+                labels, messages = wrong.setdefault(key, ([], []))
+                labels.append(label)
+                messages.append(message)
         return flagged, list(changed), wrong
 
     @staticmethod
-    def _warn_wrong(wrong: dict[str, list[str]], where: Callable[[list[str]], str]) -> None:
-        """Warn of each thing that checks of the model (`np._dispatch.check_at_solution()`) found wrong, at `where(labels)`."""
+    def _warn_wrong(wrong: dict[tuple, tuple[list[str], list[str]]], where: Callable[[list[str]], str]) -> None:
+        """
+        Warn of what each check of the model (`np._dispatch.check_at_solution()`) found wrong, once, at `where(labels)` of
+        the runs where it did: what it found in the last of them. Not of checks that warned when they were made.
+        """
         import warnings
 
         from aerosandbox.common import _user_stacklevel
 
-        for message, labels in wrong.items():
-            warnings.warn(f"At {where(labels)}: {message}", stacklevel=_user_stacklevel())
+        texts = [
+            f"At {where(labels)}{', with the numbers of the last' if len(set(messages)) > 1 else ''}: {messages[-1]}"
+            for key, (labels, messages) in wrong.items()
+            if key[0] is not _WARNED
+        ]
+        for text in dict.fromkeys(texts):
+            warnings.warn(text, stacklevel=_user_stacklevel())
 
     @staticmethod
     def _warn_held(changed: list[str], where: str) -> None:
@@ -3959,7 +3991,7 @@ class Opti:
                     + "."
                 )
         flagged, changed, wrong = self._check_held_of_runs({str(numbers[i]): sols[i] for i in indices})
-        of_runs = lambda labels: f"the solution{'s of runs' if len(labels) > 1 else ' of run'} {', '.join(labels)} of {n_runs}"
+        of_runs = lambda labels: f"the solution{'s of runs' if len(labels) > 1 else ' of run'} {_ranges(list(map(int, labels)))} of {n_runs}"
         if flagged:
             self._warn_held(changed, of_runs(flagged))
         self._warn_wrong(wrong, of_runs)

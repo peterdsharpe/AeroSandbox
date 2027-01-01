@@ -2437,6 +2437,17 @@ def _editable(parts) -> list:
     return [part.copy() if _is_read_only(part) else part for part in parts]
 
 
+def _control_surfaces_of(parts) -> list:
+    """The control surfaces of the wings among these parts and their children, in the order of the tree of parts."""
+    return [
+        surface
+        for part in _walk(parts)
+        if isinstance(part, Wing)
+        for xsec in part.xsecs
+        for surface in xsec.control_surfaces
+    ]
+
+
 if __name__ == "__main__":
     import aerosandbox as asb
 
@@ -2572,14 +2583,3 @@ if __name__ == "__main__":
 
     airplane.draw_three_view()
     # airplane.export_XFLR5_xml("test.xml", mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1))
-
-
-def _control_surfaces_of(parts) -> list:
-    """The control surfaces of the wings among these parts and their children, in the order of the tree of parts."""
-    return [
-        surface
-        for part in _walk(parts)
-        if isinstance(part, Wing)
-        for xsec in part.xsecs
-        for surface in xsec.control_surfaces
-    ]
