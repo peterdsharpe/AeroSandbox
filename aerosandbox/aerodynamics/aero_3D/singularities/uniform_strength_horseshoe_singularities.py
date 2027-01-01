@@ -6,7 +6,7 @@ import aerosandbox.numpy as np
 import numpy as onp
 from aerosandbox.numpy._dispatch import _precision
 from aerosandbox.numpy._unsolved import Operation
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Vector, Vectorizable
 
 if TYPE_CHECKING:
     import casadi as cas
@@ -377,7 +377,7 @@ def calculate_induced_velocity_horseshoe(
     y_right: Vectorizable,
     z_right: Vectorizable,
     gamma: Vectorizable = 1,
-    trailing_vortex_direction: np.ndarray | None = None,
+    trailing_vortex_direction: Vector | None = None,
     vortex_core_radius: float = 0,
     trailing_vortex_core_radius: Vectorizable | None = None,
     solid_core_radius: Vectorizable | tuple[Vectorizable, ...] | None = None,
@@ -428,7 +428,7 @@ def calculate_induced_velocity_horseshoe(
         z-coordinate of the right vertex of the bound vortex.
     gamma : Vectorizable
         The strength of the horseshoe vortex filament.
-    trailing_vortex_direction : np.ndarray | None
+    trailing_vortex_direction : Vector | None
         The direction that the trailing legs of the horseshoe vortex extend. Given as a single
         3-element vector, shared by all horseshoe vortices. Usually, this is modeled as the
         direction of the freestream. Only its direction counts: it is scaled to unit length. A
