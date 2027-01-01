@@ -52,6 +52,8 @@ load_engine: Callable[[], types.ModuleType] = _no_engine
 class NoValueYet(TypeError, RuntimeError):
     """Something needs the value of an unsolved array. (CasADi raised a `RuntimeError` in this case.)"""
 
+    black_box: str | None = None  # The name of the `asb.black_box()` without derivatives of its own that raised it
+
 
 NO_VALUE_HERE = (
     "This depends on a {}, which has no value here. Either there is no solution yet, or this belongs to another `Opti`, or "

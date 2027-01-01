@@ -57,7 +57,7 @@ def _warn_of_differences(
     raise it. Derivatives are exact, by the rule of AeroSandbox, except for black boxes: such as an airfoil's own method
     that needs numbers, and may run another program.
     """
-    box = getattr(error, "black_box", None)  # Set by `asb.black_box()`
+    box = error.black_box  # Set by `asb.black_box()`
     if box is not None:
         warnings.warn(
             f"{box} has no derivatives of its own, so finite differences give the {what}; give it `jacobian=` or "

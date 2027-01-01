@@ -673,7 +673,7 @@ def black_box(
     def refuse_tensors(*inputs):
         if _dispatch.library_of(inputs) == "dual":  # Of exact derivatives, such as `Trim`'s, which then take differences
             error = _unsolved.NoValueYet("A black box without derivatives of its own needs numbers.")
-            error.black_box = f"The black box of `{getattr(function, '__name__', 'function')}`"  # type: ignore[attr-defined]
+            error.black_box = f"The black box of `{getattr(function, '__name__', 'function')}`"
             raise error
         raise TypeError(
             "A black box takes no tensors of PyTorch or arrays of JAX, since their derivatives do not go through it. Call the "
