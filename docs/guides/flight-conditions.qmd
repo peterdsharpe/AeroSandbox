@@ -140,8 +140,9 @@ from pathlib import Path
 saved = Path(tempfile.mkdtemp()) / "glider.npz"  # Or a folder of your own
 sol.save(saved)
 opti, glider, glide = build(at=RATIOS)  # Held at every point checked
-print(opti.analyze(saved).requirements())
 ```
+
+Here, `print(opti.analyze(saved).requirements())` shows the saved design's margin missed at 1.25, by as much as the warning said, with multipliers of zero: nothing is enforced. It takes a few seconds, the trims and twists of four glides solved with the design held, and the check.
 
 If an analysis has no solution at the design, such as a trim that needs more elevator than it has, the error of `analyze()` names the scope and the line of its equations; and if an unknown of an analysis were held, or an equation of one missed, it would raise too, rather than report an unsolved analysis. `opti.check()` names `analyze()` when the start is far from trimmed.
 
