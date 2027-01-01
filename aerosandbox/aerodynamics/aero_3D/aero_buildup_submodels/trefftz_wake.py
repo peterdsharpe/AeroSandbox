@@ -989,7 +989,7 @@ def _trailing_velocity(
     norm = (r[0] ** 2 + d2) ** 0.5
     # (|r| + x cancels ahead of the start, where the field is of the order of d / x^2: an error of rounding of that of a 2D
     # vortex, eps / d, as close as it is)
-    term = (norm + r[0]) / (np.where(norm > 0, norm, 1.0) * (d2 + core**2)) / (4 * np.pi)  # (0 at the start itself)
+    term = (norm + r[0]) / (norm * (d2 + core**2) + core**3) / (4 * np.pi)  # (The core also for |r|: 0 at the start itself)
     return (r[1] * tall(normals[:, 2]) - r[2] * tall(normals[:, 1])) * term  # (x_hat cross r) . normal
 
 
@@ -4031,10 +4031,11 @@ class _Wake:
                     # whose load alone is of order h^2: the ratio went as 1 / h, with the sign of the dihedral, and a short
                     # fin's 3D factor below 0 (NaN).
                     if not all(_are_known_to_be_equal(tee[i][j], 0.0) for j in members if j != i):
-                        stands_on = [
-                            0.0 if b == a else tee[i][j] * (1 - tee[j][i]) * (1.0 if lying is None else np.prod(1 - lying[offsets[a] : offsets[a + 1], offsets[b] : offsets[b + 1]]))
-                            for b, j in enumerate(members)
-                        ]
+                        stands_on = []
+                        for b, j in enumerate(members):
+                            block = None if lying is None else lying[offsets[a] : offsets[a + 1], offsets[b] : offsets[b + 1]]
+                            not_on_each_other = 1.0 if block is None or _is_zero_here(block) else np.prod(1 - block)
+                            stands_on.append(0.0 if b == a else tee[i][j] * (1 - tee[j][i]) * not_on_each_other)
                         v = v * np.concatenate([(1 - w) * np.ones(len(strips_list[j]["side"])) for w, j in zip(stands_on, members)])
                     P_a = (columns_of == a) * width * (normal[:, 1] * panel_side * mean_y + normal[:, 2] * mean_z)
                     ratio = np.sum(P_a * (G @ v)) / np.sum(P_a * (G_alone @ v))
