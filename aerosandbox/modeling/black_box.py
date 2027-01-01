@@ -671,12 +671,38 @@ def black_box(
         return _WithFixedStep("BlackBox", box, pattern is not None)
 
     def refuse_tensors(*inputs):
-        if _dispatch.library_of(inputs) == "dual":  # Of an exact Jacobian, such as `Trim`'s, which then takes differences
-            raise _unsolved.NoValueYet("A black box needs numbers, since derivatives do not go through it.")
+        if _dispatch.library_of(inputs) == "dual":  # Of exact derivatives, such as `Trim`'s, which then take differences
+            error = _unsolved.NoValueYet("A black box without derivatives of its own needs numbers.")
+            error.black_box = f"The black box of `{getattr(function, '__name__', 'function')}`"  # type: ignore[attr-defined]
+            raise error
         raise TypeError(
             "A black box takes no tensors of PyTorch or arrays of JAX, since their derivatives do not go through it. Call the "
             "function itself, or pass NumPy arrays."
         )
+
+    forwards = {}  # Of CasADi, for the number of directions and the shapes of the inputs
+
+    def forward(box: cas.Function, *inputs):
+        """For numbers with derivatives (`_dual.Dual`): the value, and its derivatives from those of the box itself."""
+        from aerosandbox.numpy._dual import Dual
+
+        values = [x.value if isinstance(x, Dual) else _numpy.asarray(x, float) for x in inputs]
+        k = next(x.tangent.shape[0] for x in inputs if isinstance(x, Dual))
+        arguments = [cas.DM(v) for v in values]
+        key = (k, *[a.shape for a in arguments])
+        if key not in forwards:
+            symbols = [cas.MX.sym(f"x{i}", *a.shape) for i, a in enumerate(arguments)]
+            forwards[key] = cas.Function("black_box", symbols, [box(*symbols)]).forward(k)
+        output = box(*arguments)
+        seeds = [
+            cas.horzcat(*[cas.DM(_numpy.broadcast_to(x.tangent[i], _numpy.shape(v))) for i in range(k)])
+            if isinstance(x, Dual) else cas.DM.zeros(a.shape[0], a.shape[1] * k)
+            for x, v, a in zip(inputs, values, arguments)
+        ]
+        derivatives = forwards[key](*arguments, output, *seeds)
+        columns = output.shape[1]
+        tangent = [np.adopt(derivatives[:, i * columns : (i + 1) * columns]) for i in range(k)]
+        return Dual(np.adopt(output), _numpy.stack([_numpy.asarray(t, float) for t in tangent]))
 
     def make_operation(box: cas.Function) -> _Operation:
         operation = _Operation(
@@ -684,6 +710,7 @@ def black_box(
             lambda *inputs: np.adopt(box(*map(cas.DM, inputs))),
             lambda *inputs: box(*inputs),
             refuse_tensors,
+            functools.partial(forward, box) if has_jacobian else None,  # Else, the Jacobians that need it take differences
         )
         if not is_hessian_exact:
             _DIFFERENCED.add(operation)
@@ -893,7 +920,20 @@ def _differentiable_operation(function, lengths, n_out, library) -> _Operation:
         item = functools.partial(model.item, function)
         return _dispatch._module(library).vectorize(item)(np.concatenate(inputs, axis=1))
 
-    return _Operation("black_box", compute, to_casadi, formula)
+    def forward(*inputs):
+        """For numbers with derivatives (`_dual.Dual`), rows [point, input]: the library's derivatives at each point."""
+        from aerosandbox.numpy._dual import Dual
+
+        values = [x.value if isinstance(x, Dual) else _numpy.asarray(x, float) for x in inputs]
+        k = next(x.tangent.shape[0] for x in inputs if isinstance(x, Dual))
+        run = _Run(model, _numpy.concatenate(values, axis=1, dtype=float), list(range(model.n_inputs)))
+        tangent = _numpy.concatenate(  # [direction, point, input]
+            [x.tangent if isinstance(x, Dual) else _numpy.zeros((k, *_numpy.shape(v))) for x, v in zip(inputs, values)],
+            axis=2,
+        )
+        return Dual(run.Y, _numpy.einsum("kpi,pio->kpo", tangent, run.J))
+
+    return _Operation("black_box", compute, to_casadi, formula, forward)
 
 
 class _Model:

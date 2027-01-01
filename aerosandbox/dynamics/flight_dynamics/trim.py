@@ -1059,11 +1059,13 @@ class Trim(ImplicitAnalysis):
         >>> flown = dyn.simulate(np.linspace(0, 2, 11), add_forces)
 
         A thrust that falls with the speed, as a propeller's at constant power, T = P / V: the speed changes with u, v and
-        w along the flight path.
+        w along the flight path. (This works for a batch of trims, too.)
 
-        >>> speed_by_state = np.array([*trim.op_point.convert_axes(1, 0, 0, from_axes="wind", to_axes="body"), 0, 0, 0, 0, 0])
+        >>> direction = trim.op_point.convert_axes(1, 0, 0, from_axes="wind", to_axes="body")  # dV/d(u, v, w)
         >>> thrust_by_speed = -trim.thrust / trim.op_point.velocity  # dT/dV at constant power [N s/m]
-        >>> powered = asb.LinearizedFlight(trim, lin.A + np.outer(lin.B[:, -1], thrust_by_speed * speed_by_state), lin.B)
+        >>> changes = [thrust_by_speed * d for d in direction]  # dT/d(u, v, w)
+        >>> thrust_by_state = np.stack(np.broadcast_arrays(*changes, 0, 0, 0, 0, 0), axis=-1)  # dT/dx, of all 8 states
+        >>> powered = asb.LinearizedFlight(trim, lin.A + lin.B[..., -1:] * thrust_by_state[..., None, :], lin.B)
         >>> powered.modes()["phugoid"]["eigenvalue_real"]
         """
         from aerosandbox.dynamics.flight_dynamics.added_mass import added_mass
