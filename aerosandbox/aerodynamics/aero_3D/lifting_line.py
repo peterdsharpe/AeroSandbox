@@ -42,6 +42,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
+import copy
 import warnings
 import numpy as onp
 from typing import Callable, Literal, TYPE_CHECKING
@@ -837,7 +838,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                     numbers.run()
                 return (onp.asarray(numbers.vortex_strengths, float),)
 
-            (vortex_strengths,) = _solve_later(self, solve, (np.shape(V_normal),))
+            # (Of a copy, which keeps the attributes that it has now: the arrays set below are no inputs)
+            (vortex_strengths,) = _solve_later(copy.copy(self), solve, (np.shape(V_normal),))
         elif has_tensors:  # Take the steps with numbers
             numbers = self._get_numbers()
             numbers.verbose = False
