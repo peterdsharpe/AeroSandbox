@@ -1010,8 +1010,9 @@ def test_held_choices_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
 def test_checks_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     """
     A check of the results (`np._dispatch.check_at_solution()`) warned once for each run of a sweep where it found
-    something, as its text had that run's numbers. Now once for the check, with its runs and the numbers of the last. A
-    check of numbers warns at once; in a problem (`along`), not again at the solution, and `validity_report()` lists it.
+    something, as its text had that run's numbers. Now once for each finding of the check, with its runs and the numbers
+    of the last. A check of numbers warns at once; in a problem (`along`), not again at the solution, and
+    `validity_report()` lists it.
     """
     from aerosandbox.numpy._dispatch import check_at_solution
 
@@ -1024,8 +1025,22 @@ def test_checks_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
         warnings.simplefilter("always")
         opti.solve_sweep({p: np.array([1.0, 2.0, 3.0, 4.0])}, verbose=False)
     assert [str(w.message) for w in caught if "x is" in str(w.message)] == [
-        "At the solutions of runs 2, 3, 4 of 4, with the numbers of the last: x is 4.0"
+        "At the solutions of runs 2 to 4 of 4, with the numbers of the last: x is 4.0"
     ]
+
+    # Two findings of one check, in other runs: each with its own runs, as in the crossing and the neck of a wing
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0)
+    p = opti.parameter(0.0)
+    check_at_solution(lambda x: {"high": "x is high" if x > 1.5 else None, "low": "x is low" if x < -0.5 else None}, x)
+    opti.minimize((x - p) ** 2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        sweep = opti.solve_sweep({p: np.array([0.0, 2.0, -1.0, 0.0])}, verbose=False)
+    assert [str(w.message) for w in caught if "x is" in str(w.message)] == [
+        "At the solution of run 2 of 4: x is high", "At the solution of run 3 of 4: x is low"
+    ]
+    assert sweep[1].validity_report()["wrong"] == ["x is high"]
 
     opti = asb.Opti()
     x = opti.variable(init_guess=1.0)

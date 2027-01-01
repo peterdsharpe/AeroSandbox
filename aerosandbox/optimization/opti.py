@@ -987,6 +987,17 @@ def _count(n: int, noun: str, plural: str | None = None) -> str:
     return f"{n} {noun if n == 1 else plural or noun + 's'}"
 
 
+def _ranges(numbers: list[int]) -> str:
+    """Numbers in order, with three or more in a row as a range: "1 to 5, 7, 8"."""
+    groups: list[list[int]] = []
+    for i in numbers:
+        if groups and i == groups[-1][-1] + 1:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    return ", ".join(f"{g[0]} to {g[-1]}" if len(g) > 2 else ", ".join(map(str, g)) for g in groups)
+
+
 def _get_index(element: int, shape: tuple) -> int | list[int]:
     """Return the index of an element of an array, such as 5, or [1, 2, 0] if there are several dimensions."""
     index = np.unravel_index(element, shape)
@@ -3371,8 +3382,10 @@ class Opti:
             for (key, (decide, args, choice, same, *_)), v in zip(of_kind, values):
                 message = key[0]
                 if is_check:  # (Which says what NaN means)
-                    if found := decide(*v):
-                        wrong[key] = found
+                    found = decide(*v)
+                    for kind, text in found.items() if isinstance(found, dict) else [(None, found)]:
+                        if text:  # Each finding of a check apart, by its kind
+                            wrong[(*key, kind)] = text
                 elif any(_onp.any(_onp.isnan(x)) for x in v):  # Traced by JAX: no values, as in `hold()`
                     continue
                 elif not (same or _are_equal)(choice, decide(*v), *v):
@@ -3791,7 +3804,7 @@ class Opti:
                     + "."
                 )
         flagged, changed, wrong = self._check_held_of_runs({str(numbers[i]): sols[i] for i in indices})
-        of_runs = lambda labels: f"the solution{'s of runs' if len(labels) > 1 else ' of run'} {', '.join(labels)} of {n_runs}"
+        of_runs = lambda labels: f"the solution{'s of runs' if len(labels) > 1 else ' of run'} {_ranges(list(map(int, labels)))} of {n_runs}"
         if flagged:
             self._warn_held(changed, of_runs(flagged))
         self._warn_wrong(wrong, of_runs)
