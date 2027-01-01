@@ -992,8 +992,11 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             jacobian = jacobian_of(lambda s: get_residuals(held, s), strengths)
         else:
             numbers, strengths, jacobian = solve(_get_numbers(self))
+        # Of a copy, as it is now: this one stores the results, which would keep it alive through PyTorch's graph (see
+        # `np.differentiate_root()`)
+        given = copy.copy(self)
         self._given_vortex_strengths = np.differentiate_root(
-            lambda s: get_residuals(self, s), strengths, jacobian=jacobian
+            lambda s: get_residuals(given, s), strengths, jacobian=jacobian
         )
         try:
             results = self.run()

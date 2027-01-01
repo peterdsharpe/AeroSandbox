@@ -709,6 +709,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         def unflat(x):
             return np.reshape(x, (n_points, -1)) if is_batch else x
 
+        # Not `self` in the functions of the residual: it stores the root, which would keep it alive through PyTorch's graph
+        # (see `np.differentiate_root()`)
+        settings = dict(model_size=self.model_size, n_crit=self.n_crit, xtr_upper=self.xtr_upper, xtr_lower=self.xtr_lower)
+
         def get_section_aerodynamics(alphas):
             aero = _get_swept_section_aerodynamics(
                 airfoil_stack,
@@ -717,10 +721,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                 Re=flat(Res),
                 mach=flat(machs),
                 control_surfaces=stacked_control_surfaces,
-                model_size=self.model_size,
-                n_crit=self.n_crit,
-                xtr_upper=self.xtr_upper,
-                xtr_lower=self.xtr_lower,
+                **settings,
             )
             return {key: unflat(value) for key, value in aero.items()}
 

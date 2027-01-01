@@ -3871,7 +3871,7 @@ class Opti:
             if _unsolved.failures.count > failures:  # The reason of the last
                 advice = (
                     f"A solve inside the model failed at {_unsolved.failures.count - failures} of the points where the "
-                    f"solver evaluated it, which so had no values there (NaN). The last: {_unsolved.failures.errors[-1]!r}. "
+                    f"solver evaluated it, which so had no values there (NaN). The last: {_unsolved.failures.errors[-1]}. "
                     + advice
                 )
             if on_failure == "raise":
@@ -7439,6 +7439,10 @@ class OptiSol:
         The values stay those of the solver.
         """
         problem = self._problem
+        # The solution stores the results, so the functions below, which its derivatives and steps call again later, refer
+        # to its values only: else a result would keep the solution alive through PyTorch's graph or a `casadi.Callback`,
+        # which Python's collector does not see (see `np.differentiate_root()`)
+        own_values = self._values
         # The user can change the tensors in place later
         tensors = {
             p.node: np.array(p.node.args[0])
@@ -7484,12 +7488,12 @@ class OptiSol:
 
             # For unknowns of an outer problem, each solve starts from the one before within an outer solve, and from where
             # this problem started at the first of each outer solve, so that the same outer problem gives the same results
-            warm: dict[str, Any] = {"solve": None, "values": self._values}
+            warm: dict[str, Any] = {"solve": None, "values": own_values}
 
             def solve(*values):
                 outermost = _solves.running[0] if _solves.running else None
                 if outer and (warm["solve"] != outermost or outermost is None):
-                    warm["solve"], warm["values"] = outermost, {**self._values, **getattr(run_later, "start")}
+                    warm["solve"], warm["values"] = outermost, {**own_values, **getattr(run_later, "start")}
                 sol = run_later({**warm["values"], **dict(zip(traced, values))})
                 if outer:
                     warm["values"] = {**warm["values"], **sol._values}
@@ -7508,7 +7512,7 @@ class OptiSol:
             }
 
         def get_residuals(solution):
-            values = {**self._values, **tensors, **traced, **split(unknowns, solution)}
+            values = {**own_values, **tensors, **traced, **split(unknowns, solution)}
             residuals = _unsolved.evaluate(conditions, values)
             if not is_optimum:
                 return residuals

@@ -464,9 +464,12 @@ class Trim(ImplicitAnalysis):
             else:
                 x, jacobian = solve(_get_numbers(inputs))
 
-            # On a copy, since derivatives may run it again later (see `np.differentiate_root()`). Then the state of the root
+            # On a copy, since derivatives may run it again later (see `np.differentiate_root()`), of a copy of the trim as it
+            # is now, which stores no results: they would keep it alive through PyTorch's graph. Then the state of the root
+            given = copy.copy(self)
+
             def get_errors_of_copy(x):
-                return copy.copy(self)._get_errors_at(airplane, op_point, x)
+                return copy.copy(given)._get_errors_at(airplane, op_point, x)
 
             get_errors(np.differentiate_root(get_errors_of_copy, x, jacobian=jacobian))
             return
