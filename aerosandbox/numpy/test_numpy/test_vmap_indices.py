@@ -249,6 +249,7 @@ def test_operators_of_all_operands_under_torch_compile():
     Each operator and in-place operator, with a plain tensor, an array (of double and of single precision), a mask, a
     number and an array of NumPy on either side, gives under `torch.compile()` what it gives without, as one graph: the
     values, their types and precision, and the same changes of its operands, as `t += x` of a plain tensor `t` in place.
+    Only `y += x` of an array `y` of NumPy raises an error, where NumPy fills `y` with NaN without compiling.
     """
     if not torch._dynamo.is_dynamo_supported():
         pytest.skip("torch.compile() does not work with this Python")
@@ -262,6 +263,7 @@ def test_operators_of_all_operands_under_torch_compile():
         "number": lambda t: 1.5,
         "int": lambda t: 2,
         "numpy": lambda t: onp.broadcast_to(1.5, (3,)),
+        "writable numpy": lambda t: onp.full(3, 1.5),
     }
     names = "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and_ or_ iadd isub imul itruediv ipow"
 
@@ -274,16 +276,20 @@ def test_operators_of_all_operands_under_torch_compile():
         return results
 
     t = torch.tensor([1.0, -2.0, 3.0], dtype=torch.float64)
-    cases, want = [], []
+    cases, want, refused = [], [], []
     for name in names.split():
         for left in kinds:
             for right in kinds:
                 if {left, right} & {"array", "array32", "mask"}:
                     try:
-                        want += run(t, [(name, left, right)])
+                        results = run(t, [(name, left, right)])
                     except Exception:  # As PyTorch or NumPy, without compiling
                         continue
-                    cases.append((name, left, right))
+                    if name.startswith("i") and "numpy" in left:  # `y += x` of an array `y` of NumPy
+                        refused.append((name, left, right))
+                    else:
+                        cases.append((name, left, right))
+                        want += results
     torch._dynamo.reset()
     got = torch.compile(run, backend="eager", fullgraph=True)(t, cases)
     for case, results, wanted in zip(cases, got, want, strict=True):
@@ -293,3 +299,8 @@ def test_operators_of_all_operands_under_torch_compile():
                 torch.testing.assert_close(a, b, equal_nan=True, msg=f"{case}: {a!r} {b!r}")  # To rounding: `ndarray / x`
             else:
                 assert onp.array_equal(a, b), (case, a, b)
+    assert len(refused) == 15
+    for case in refused:
+        torch._dynamo.reset()
+        with pytest.raises(Exception, match="y = y \\+ x"):  # (A TypeError, in an error of `torch._dynamo`)
+            torch.compile(run, backend="eager", fullgraph=True)(t, [case])

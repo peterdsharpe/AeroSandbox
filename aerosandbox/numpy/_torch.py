@@ -209,7 +209,8 @@ def _send_setitem_here() -> None:
     rules, where NumPy's differ, as for `x[0, :, i]`: so this sends it to `Array.__torch_function__()`, as it sends
     `x[...]`, and as PyTorch does without compiling. And it computes a function of NumPy of an `Array`, such as
     `numpy.expand_dims(x, 0)` in `np.linspace()`, by NumPy's own rules, with an array of NumPy as result: so this sends
-    it to the function of AeroSandbox, as `Array.__array_function__()` does. Both change private classes of PyTorch
+    it to the function of AeroSandbox, as `Array.__array_function__()` does. It would leave `y` as it was in `y += x`
+    of an array `y` of NumPy, where NumPy fills it with NaN: so that raises an error. All change private classes of PyTorch
     2.16 (`torch._dynamo`), once, and only for an `Array`; the replaced methods are the attributes `original` of the new
     ones. A version where these differ warns, once. PyTorch imports `torch._dynamo` as it compiles for the first time
     (which takes seconds, so not before), so this runs as AeroSandbox loads what it knows of PyTorch, if PyTorch has it,
@@ -232,6 +233,7 @@ def _change_dynamo() -> None:
         from torch._dynamo.variables.builder import SourcelessBuilder
         from torch._dynamo.variables.builtin import BuiltinVariable
         from torch._dynamo.variables.lists import BaseListVariable
+        from torch._dynamo.variables.tensor import NumpyNdarrayVariable
         from torch._dynamo.variables.torch_function import TensorWithTFOverrideVariable as Variable
         from torch._dynamo.variables.torch_function import can_dispatch_torch_function, dispatch_torch_function
     except ImportError:
@@ -246,6 +248,7 @@ def _change_dynamo() -> None:
     numpy_function = getattr(getattr(misc, "NumpyVariable", None), "call_function", None)
     if (
         original is None
+        or list(inspect.signature(operators).parameters) != ["self", "tx", "args", "kwargs"]
         or numpy_function is None
         or "generic_setitem" not in store
         or setitem is None
@@ -268,6 +271,18 @@ def _change_dynamo() -> None:
             return any(has_array(i) for i in x.items)
         return isinstance(x, Variable) and issubclass(x.class_type, Array)
 
+    in_place = {getattr(operator, f"i{name}") for name in "add sub mul truediv floordiv mod pow matmul and or xor".split()}
+
+    def insert_op_in_graph(self, tx, args, kwargs):
+        # For `y += x` of an array `y` of NumPy, it would call `x.__iadd__(y)`
+        if self.fn in in_place and isinstance(args[0], NumpyNdarrayVariable) and any(map(has_array, args[1:])):
+            raise TypeError(
+                "`y += x`, of an array `y` of NumPy and an array `x` of AeroSandbox, would leave `y` as it was under "
+                "`torch.compile()`; without it, NumPy fills `y` with NaN, since it can't hold the derivatives of `x`. "
+                "Write `y = y + x`."
+            )
+        return operators(self, tx, args, kwargs)
+
     def call_function(self, tx, args, kwargs):
         if any(has_array(x) for x in [*args, *kwargs.values()]):
             name = _name_of(self.value)
@@ -281,6 +296,8 @@ def _change_dynamo() -> None:
     call_function.original = numpy_function  # ty: ignore[missing-attribute]
     Variable.mp_ass_subscript_impl = mp_ass_subscript_impl
     misc.NumpyVariable.call_function = call_function
+    insert_op_in_graph.original = operators  # ty: ignore[missing-attribute]
+    BuiltinVariable._handle_insert_op_in_graph = insert_op_in_graph
 
 
 def _names_in(function) -> set[str]:
