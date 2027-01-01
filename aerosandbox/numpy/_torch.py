@@ -194,7 +194,8 @@ def _send_setitem_here() -> None:
     it to the function of AeroSandbox, as `Array.__array_function__()` does. It would leave `y` as it was in `y += x`
     of an array `y` of NumPy, where NumPy fills it with NaN: so that raises an error. All change private classes of PyTorch
     2.16 (`torch._dynamo`), once, and only for an `Array`; the replaced methods are the attributes `original` of the new
-    ones. A version where these differ warns, once. Importing `torch._dynamo` takes seconds, which
+    ones. (Reported for `x[...] = new`: https://github.com/pytorch/pytorch/issues/212295; once that is repaired in the
+    oldest PyTorch allowed, that part can go.) A version where these differ warns, once. Importing `torch._dynamo` takes seconds, which
     `torch.compile()` does as it is called: so this runs then (`_prepare_arrays_first()`), or as AeroSandbox loads what it knows of
     PyTorch, if `torch._dynamo` is loaded already; so before anything is traced. Else, for a way to `torch._dynamo` other
     than `torch.compile()`, at the first operation of an `Array` that it traces (`_dynamo_marked_constant`).
