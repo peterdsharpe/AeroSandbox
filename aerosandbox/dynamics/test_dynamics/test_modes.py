@@ -1116,10 +1116,10 @@ def test_equations_of_straight_flight_warn_in_a_turn():
         asb.get_modes(**inputs)
 
 
-def test_added_mass_of_elliptic_and_rectangular_wings_and_of_a_slender_body():
+def test_added_mass_of_elliptic_and_rectangular_wings_and_of_spheroids():
     """
     An elliptic wing has Lamb's added masses in heave, roll and pitch; a rectangular one, in heave, those of DNV-RP-C205
-    to 4%; a cylinder, the mass of the air it displaces across it, and nothing in roll or along it.
+    to 4%; a prolate spheroid, Lamb's, from a sphere to a fineness ratio of 10.
     """
     from scipy.special import elliprd
 
@@ -1144,10 +1144,27 @@ def test_added_mass_of_elliptic_and_rectangular_wings_and_of_a_slender_body():
         heave = asb.added_mass(asb.Airplane(wings=[wing]), density=density)[2, 2]
         assert heave / (exact * density * onp.pi * chord**2 / 4 * 2) == pytest.approx(1, abs=0.04)
 
-    radius, length = 0.1, 2.0
-    body = asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0.3], radius=radius) for x in (0, length)])
-    added = asb.added_mass(asb.Airplane(fuselages=[body]), density=density, xyz_ref=onp.array([[1.0, 0, 0.3], [0.0, 0, 0.3]]))
-    assert added.shape == (2, 6, 6)
-    displaced = density * onp.pi * radius**2 * length
-    assert onp.diag(added[0]) == pytest.approx([0, displaced, displaced, 0, displaced * length**2 / 12, displaced * length**2 / 12], abs=1e-12)
-    assert added[1, 4, 4] == pytest.approx(displaced * length**2 / 3)
+    for fineness in (1.0, 4.0, 6.0, 10.0):  # Prolate spheroids: Lamb's added masses, across, along, and in pitch
+        a, b = 1.0, 1.0 / fineness  # Semi-axes
+        stations = -a * onp.cos(onp.linspace(0, onp.pi, 301))
+        body = asb.Fuselage(xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, 0.3], radius=b * onp.sqrt(max(1 - (x / a) ** 2, 0))) for x in stations
+        ])  # fmt: skip
+        xyz_ref = onp.array([[0.0, 0, 0.3], [-1.0, 0, 0.3]])  # At the center, and 1 m ahead of it
+        added = asb.added_mass(asb.Airplane(fuselages=[body]), density=density, xyz_ref=xyz_ref)
+        assert added.shape == (2, 6, 6)
+        displaced = density * 4 / 3 * onp.pi * a * b**2
+        if fineness == 1.0:  # A sphere
+            k1, k2, k_rotation = 0.5, 0.5, 0.0
+        else:
+            e = onp.sqrt(1 - (b / a) ** 2)
+            log = onp.log((1 + e) / (1 - e))
+            alpha_0, beta_0 = 2 * (1 - e**2) / e**3 * (log / 2 - e), 1 / e**2 - (1 - e**2) / (2 * e**3) * log
+            k1, k2 = alpha_0 / (2 - alpha_0), beta_0 / (2 - beta_0)
+            k_rotation = e**4 * (beta_0 - alpha_0) / ((2 - e**2) * (2 * e**2 - (2 - e**2) * (beta_0 - alpha_0)))
+        pitch = k_rotation * displaced * (a**2 + b**2) / 5
+        tolerance = 0.015 if fineness == 1.0 else 1e-3  # (The factors take a fineness ratio of at least 1.01)
+        assert onp.diag(added[0]) == pytest.approx(
+            [k1 * displaced, k2 * displaced, k2 * displaced, 0, pitch, pitch], rel=tolerance, abs=1e-4 * displaced * a**2
+        )
+        assert added[1, 4, 4] == pytest.approx(pitch + k2 * displaced * 1.0**2, rel=tolerance)  # About a point 1 m ahead

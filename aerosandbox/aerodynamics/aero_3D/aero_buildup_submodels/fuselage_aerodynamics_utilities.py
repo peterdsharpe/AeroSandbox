@@ -187,8 +187,18 @@ def munk_apparent_mass_factor(fineness_ratio: Vectorizable) -> Vectorizable:
     Vectorizable
         The factor [-], from 0 for a sphere to 1 for an infinitely slender body.
     """
+    _, alpha_0, beta_0 = _spheroid_coefficients(fineness_ratio)
+    return beta_0 / (2 - beta_0) - alpha_0 / (2 - alpha_0)
+
+
+def _spheroid_coefficients(fineness_ratio: Vectorizable) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
+    """
+    The eccentricity e of a prolate spheroid of this fineness ratio (clipped as in `munk_apparent_mass_factor()`), and
+    Lamb's alpha_0 and beta_0 (Art. 114), from which its added masses follow: k1 = alpha_0 / (2 - alpha_0) along its axis,
+    k2 = beta_0 / (2 - beta_0) across it (Art. 373).
+    """
     e = (1 - 1 / np.clip(fineness_ratio, 1.01, 1000) ** 2) ** 0.5  # Eccentricity
     log_term = np.log((1 + e) / (1 - e))
     alpha_0 = 2 * (1 - e**2) / e**3 * (log_term / 2 - e)
     beta_0 = 1 / e**2 - (1 - e**2) / (2 * e**3) * log_term
-    return beta_0 / (2 - beta_0) - alpha_0 / (2 - alpha_0)
+    return e, alpha_0, beta_0

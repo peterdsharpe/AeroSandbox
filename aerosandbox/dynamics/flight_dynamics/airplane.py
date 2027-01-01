@@ -26,12 +26,12 @@ def _linearized_dynamics(
     points) or a variable of an optimization.
     """
     mass_props._check_that_it_has_inertia()
-    check_at_solution(_turns, op_point.p, op_point.q, op_point.r)
 
     S = airplane.s_ref
     c = airplane.c_ref
     b = airplane.b_ref
     V = op_point.velocity
+    check_at_solution(_turns, op_point.p, op_point.q, op_point.r, V, b)
     QS = op_point.dynamic_pressure() * S
     m = mass_props.mass
 
@@ -115,19 +115,76 @@ def _linearized_dynamics(
         [0, 1, 0, 0],
     ]
 
+    # The op_point of a `Trim` knows its flight path angle: there, warn where the terms of its climb, theta_0 in stability
+    # axes (Etkin and Reid, "Dynamics of Flight", 3rd ed., 1996, eqs. 4.9,18 and 4.9,19), give the spiral or a longitudinal
+    # mode another sign
+    angle = op_point._get_flight_path_angle_deg()
+    if angle is not None and (np.library_of(angle) is not None or onp.any(angle)):
+        cos, sin = np.cosd(angle), np.sind(angle)
+        w_dot_theta = -g * sin / (1 - Z_wdot)
+        climb_longitudinal = [
+            [X_u, X_w, X_q, -g * cos],
+            [*w_dot, w_dot_theta],
+            [*q_dot, M_wdot * w_dot_theta],
+            [0, 0, 1, 0],
+        ]
+        climb_lateral = [[*A_lateral[0][:3], g * cos], A_lateral[1], A_lateral[2], [0, 1, np.tand(angle), 0]]
+        check_at_solution(
+            _climbs,
+            angle,
+            *[_characteristic_polynomial(A)[-1] for A in (A_longitudinal, climb_longitudinal, A_lateral, climb_lateral)],
+        )
+
     return A_longitudinal, A_lateral
 
 
-def _turns(p, q, r) -> str | None:
-    """The warning of the equations for straight flight where the operating point turns; None if it does not."""
-    rates = onp.abs(onp.stack(onp.broadcast_arrays(*[onp.asarray(x, float) for x in (p, q, r)])))
-    rate = float(onp.max(rates[onp.isfinite(rates)], initial=0.0))
-    if rate == 0:
+def _turns(p, q, r, velocity, span) -> str | None:
+    """
+    The warning of the equations for straight flight where the operating point turns, faster than its rounding: where the
+    largest of the rates p, q, r, times b / (2 V), is above sqrt(eps). None if it does not.
+    """
+    values = [onp.asarray(x, float) for x in (p, q, r)]
+    rates = onp.max(onp.abs(onp.stack(onp.broadcast_arrays(*values))), axis=0)
+    with onp.errstate(divide="ignore", invalid="ignore"):
+        turns = rates * onp.asarray(span, float) / (2 * onp.asarray(velocity, float)) > _precision(p, q, r) ** 0.5
+    if not onp.any(turns):
         return None
+    rate = float(onp.max(onp.broadcast_to(rates, onp.shape(turns))[turns]))
     return (
         f"The op_point turns: its rates p, q, r reach {rate:.3g} rad/s. `get_modes()`, `get_linearized_dynamics()` and "
         "`get_characteristic_polynomials()` are for straight and level flight, so their modes are wrong here. For a "
         "`Trim`, use `trim.linearize().modes()`, which holds in turns and climbs."
+    )
+
+
+def _climbs(angle_deg, *a0) -> str | None:
+    """
+    The warning of the equations for level flight where those of the op_point's `Trim`, which climbs or descends at
+    `angle_deg`, give the last coefficient of a characteristic polynomial another sign: `a0` are those of the longitudinal
+    polynomial of level flight and of the climb, then those of the lateral one. (Below zero, an odd number of real
+    eigenvalues grow, such as the spiral's.) None where their signs are the same.
+    """
+    angle, *a0 = onp.broadcast_arrays(*[onp.asarray(x, float) for x in (angle_deg, *a0)])
+    longitudinal, lateral = (a0[0] < 0) != (a0[1] < 0), (a0[2] < 0) != (a0[3] < 0)
+    wrong = longitudinal | lateral
+    if not onp.any(wrong):
+        return None
+    i = tuple(onp.argwhere(wrong)[0])
+    if lateral[i]:
+        what = "the spiral " + (
+            "diverges, where they say that it dies out" if a0[3][i] < 0 else "dies out, where they say that it diverges"
+        )
+    elif a0[1][i] < 0:
+        what = "a longitudinal mode diverges without oscillating, where they say that none does"
+    else:
+        what = "no longitudinal mode diverges without oscillating, where they say that one does"
+    where = "" if wrong.size == 1 else f" (at {onp.sum(wrong)} of its {wrong.size} points; the first)"
+    climbs = angle[i] > 0
+    return (
+        f"The op_point is that of a `Trim`{where} that {'climbs' if climbs else 'descends'} at {abs(angle[i]):.3g}°, and "
+        "`get_modes()`, `get_linearized_dynamics()` and `get_characteristic_polynomials()` have the equations of level "
+        f"flight: with those of the {'climb' if climbs else 'descent'}, {what}. Use `trim.linearize().modes()`, which "
+        "holds in climbs and descents."
     )
 
 
@@ -158,7 +215,8 @@ def get_linearized_dynamics(
 
     The mass of the air that moves with the airplane, its added mass (`asb.added_mass()`), is left
     out (derivatives from measurements can hold it already). It slows the roll subsidence: by 11% for a light airplane
-    of 635 kg, and nearly threefold for a glider of 67 g. `trim.linearize()` counts it.
+    of 635 kg, and nearly threefold for a glider of 67 g; and the light airplane's short period oscillates 13% more
+    slowly. `trim.linearize()` counts it.
 
     Parameters
     ----------

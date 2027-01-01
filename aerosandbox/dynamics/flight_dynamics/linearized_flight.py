@@ -20,14 +20,16 @@ _LONGITUDINAL, _LATERAL = (0, 2, 4, 7), (1, 3, 5, 6)  # Of the states u, v, w, p
 class LinearizedFlight(AeroSandboxObject):
     """
     The linear dynamics of an airplane about a trim: d(x)/dt = A @ x + B @ u, for small changes x of its state and u of
-    its inputs from those of the trim. `Trim.linearize()` makes it.
+    its inputs from those of the trim. `Trim.linearize()` makes it; `asb.LinearizedFlight(trim, A, B)` takes matrices of
+    your own, such as with a thrust that changes with the speed (see `Trim.linearize()`).
     Experimental: its names, arguments and results may change in any 5.x release.
 
     Attributes
     ----------
     A : Array
         The derivatives of the rates of the states by the states, of shape (..., 8, 8), with the axes of the trim's batch
-        first.
+        first. The thrust stays the same when the speed changes: a propeller's falls as the speed grows, which damps
+        the phugoid; `Trim.linearize()` shows how to put that in.
     B : Array
         The derivatives of the rates of the states by the inputs, of shape (..., 8, len(inputs)).
     states : tuple[str, ...]
@@ -62,7 +64,7 @@ class LinearizedFlight(AeroSandboxObject):
         So they hold in climbs and descents, turns, and with a thrust line off the center of gravity, where
         `get_modes()`, whose equations are those of straight and level flight, can be wrong: in a climb, it can give
         the spiral's sign wrong. They also count the added mass of the air, which `get_modes()` leaves out: with it, the
-        roll mode of a light airplane is 11% slower.
+        roll mode of a light airplane is 11% slower, and its short period oscillates 13% more slowly.
 
         In straight flight without sideslip, the longitudinal states (u, w, q, theta) and the lateral ones (v, p, r,
         phi) do not act on each other, so each has a characteristic polynomial of its own, whose roots are named by
@@ -82,8 +84,9 @@ class LinearizedFlight(AeroSandboxObject):
         longitudinal, lateral = _split_characteristic_polynomial(self.A)
         modes = _modes(longitudinal, lateral, roll_damping=self.A[..., 3, 3])
         trim = self.trim
-        modes["phugoid"]["eigenvalue_imag_approx"] = 2**0.5 * trim.g / trim.op_point.velocity
-        modes["phugoid"]["damping_ratio_approx"] = 2**-0.5 * trim.aero["CD"] / trim.aero["CL"]
+        shape = np.shape(self.A)[:-2]  # Of the trim's batch
+        modes["phugoid"]["eigenvalue_imag_approx"] = np.broadcast_to(2**0.5 * trim.g / trim.op_point.velocity, shape)
+        modes["phugoid"]["damping_ratio_approx"] = np.broadcast_to(2**-0.5 * trim.aero["CD"] / trim.aero["CL"], shape)
         return modes
 
     def characteristic_polynomial(self) -> Array:

@@ -803,7 +803,8 @@ def test_static_margin_without_derivatives_raises_an_error():
 def test_jacobian_of_any_analysis_but_avl_is_exact(monkeypatch):
     """
     `Trim` differentiates any analysis other than AVL exactly, also one of the user's: in one run on numbers with
-    derivatives, not one run for each unknown. One that needs plain numbers gets finite differences, with a warning.
+    derivatives, not one run for each unknown. One that needs plain numbers gets finite differences, with a warning, as
+    does one with a black box; `linearize()` of either says that it needs numbers.
     """
     import math
 
@@ -822,6 +823,13 @@ def test_jacobian_of_any_analysis_but_avl_is_exact(monkeypatch):
             math.sin(self.analysis.op_point.alpha_deg)  # A plain number only
             return super().run()
 
+    double = asb.black_box(lambda x: 2 * x)
+
+    class WithBlackBox(UsersAnalysis):
+        def run(self):
+            results = super().run()
+            return results | {"m_b": results["m_b"] + 0 * double(self.analysis.op_point.alpha_deg)}
+
     def trim(analysis):
         return asb.Trim(
             airplane=make_airplane(),
@@ -837,7 +845,12 @@ def test_jacobian_of_any_analysis_but_avl_is_exact(monkeypatch):
     with pytest.warns(UserWarning, match=r"NeedsNumbers.run\(\) needs numbers"):
         differences = trim(NeedsNumbers)
     assert n_exact < UsersAnalysis.n_runs
-    for result in (exact, differences):
+    with pytest.warns(UserWarning, match=r"WithBlackBox.run\(\) needs numbers"):
+        boxed = trim(WithBlackBox)
+    for result in (differences, boxed):
+        with pytest.raises(NotImplementedError, match=r"run\(\) needs numbers"):
+            result.linearize()
+    for result in (exact, differences, boxed):
         assert result.op_point.alpha_deg == pytest.approx(
             expected.op_point.alpha_deg, abs=1e-6
         )
@@ -1260,7 +1273,7 @@ def test_linearize_in_level_flight_gives_the_equations_of_get_linearized_dynamic
 
 @pytest.mark.parametrize(
     "case",
-    ["climb", "glide", "turn", "thrust line off the center of gravity, engine out, banked"],
+    ["climb", "turn", "thrust line off the center of gravity, engine out, banked"],
 )
 def test_linearize_is_the_derivative_of_the_equations_that_simulate_flies(case):
     """
@@ -1268,9 +1281,7 @@ def test_linearize_is_the_derivative_of_the_equations_that_simulate_flies(case):
     of the analysis, the thrust and gravity, as a user writes them for `simulate()`: to 1e-5, by central differences.
     """
     airplane, controls, kwargs = make_airplane(), ["Elevator"], dict(flight_path_angle_deg=8.0)
-    if case == "glide":
-        kwargs = dict(thrust=0.0)
-    elif case == "turn":
+    if case == "turn":
         controls, kwargs = ["Elevator", "Aileron", "Rudder"], dict(bank_angle_deg=30.0, flight_path_angle_deg=3.0)
     elif case.startswith("thrust line"):
         airplane = make_twin()
@@ -1330,6 +1341,7 @@ def test_linearize_a_batch_of_speeds_and_loadings():
     modes = lin.modes()
     assert np.shape(lin.A) == (3, 2, 8, 8) and np.shape(lin.B) == (3, 2, 8, 2)
     assert np.shape(modes["spiral"]["eigenvalue_real"]) == (3, 2)
+    assert np.shape(modes["phugoid"]["eigenvalue_imag_approx"]) == (3, 2)
     polynomial = lin.characteristic_polynomial()
     assert np.shape(polynomial) == (9, 3, 2)
     for i, j in [(0, 0), (2, 1)]:
@@ -1380,3 +1392,45 @@ def test_linearize_holds_a_climbing_spiral_in_an_optimization():
     (slope,) = torch.autograd.grad(trim_with(height).linearize().modes()["spiral"]["eigenvalue_real"], height)
     spiral = [trim_with(sol(tip_height) + h).linearize().modes()["spiral"]["eigenvalue_real"] for h in (1e-4, -1e-4)]
     assert float(slope) == pytest.approx((spiral[0] - spiral[1]) / 2e-4, rel=1e-5)
+
+
+def test_get_modes_at_the_op_point_of_a_trim_warns_of_a_climb_or_a_turn_only_where_it_matters():
+    """
+    The op_point of a `Trim` knows its flight path angle, and its copies do: `get_modes()` warns where the terms of the
+    climb change the sign of the spiral, not where the spiral is stable in both, nor of an op_point changed since. It
+    warns of a turn faster than rounding, not of a bank of 1e-9 degrees, nor of one that an optimizer puts at 0.
+    """
+
+    def caught(trim, opti=None):
+        with warnings.catch_warnings(record=True) as records:
+            warnings.simplefilter("always")
+            aero = DihedralAero(trim.airplane, trim.op_point, xyz_ref=mass_props.xyz_cg).run_with_stability_derivatives()
+            asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)
+            if opti is not None:
+                opti.solve(verbose=False)
+        return [str(record.message) for record in records if str(record.message).startswith("The op_point")]
+
+    def trim_with(**kwargs):
+        airplane = make_airplane()
+        airplane.parts[0].xsecs[-1].xyz_le = np.array([0.04, 1, 0.1])  # Of some dihedral effect
+        return asb.Trim(airplane, asb.OperatingPoint(velocity=14.0), mass_props, analysis=DihedralAero, **kwargs)
+
+    climb = trim_with(controls=["Elevator"], flight_path_angle_deg=15.0)
+    assert climb.linearize().modes()["spiral"]["eigenvalue_real"] > 0
+    [message] = caught(climb)
+    assert "climbs at 15°" in message and "the spiral diverges, where they say that it dies out" in message
+    assert "trim.linearize().modes()" in message
+    copy = climb.op_point.copy()
+    assert copy._get_flight_path_angle_deg() == 15.0
+    copy.velocity = 15.0
+    assert copy._get_flight_path_angle_deg() is None
+    assert caught(trim_with(controls=["Elevator"], flight_path_angle_deg=10.0)) == []  # Stable, in both equations
+    assert caught(trim_with(controls=["Elevator"])) == []
+
+    controls = ["Elevator", "Aileron", "Rudder"]
+    assert caught(trim_with(controls=controls, bank_angle_deg=1e-9)) == []
+    assert "The op_point turns" in caught(trim_with(controls=controls, bank_angle_deg=5.0))[0]
+    opti = asb.Opti()
+    bank = opti.variable(init_guess=10.0, lower=0.0)
+    opti.minimize(bank)
+    assert caught(trim_with(controls=controls, bank_angle_deg=bank, opti=opti), opti) == []

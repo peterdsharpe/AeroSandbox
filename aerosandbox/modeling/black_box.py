@@ -670,7 +670,9 @@ def black_box(
             return box
         return _WithFixedStep("BlackBox", box, pattern is not None)
 
-    def refuse_tensors(*_):
+    def refuse_tensors(*inputs):
+        if _dispatch.library_of(inputs) == "dual":  # Of an exact Jacobian, such as `Trim`'s, which then takes differences
+            raise _unsolved.NoValueYet("A black box needs numbers, since derivatives do not go through it.")
         raise TypeError(
             "A black box takes no tensors of PyTorch or arrays of JAX, since their derivatives do not go through it. Call the "
             "function itself, or pass NumPy arrays."

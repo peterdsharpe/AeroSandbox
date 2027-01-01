@@ -1,7 +1,5 @@
 """The mass of the air that an airplane sets moving when it accelerates: its added mass."""
 
-from typing import Any
-
 import numpy as _onp
 
 import aerosandbox.numpy as np
@@ -31,9 +29,11 @@ def added_mass(
     airplane's own mass and inertia where these multiply the accelerations. `Trim.linearize()` uses it, at the density of
     the trim and about its center of gravity.
 
-    It matters for light airplanes, and for the roll mode of all but large ones: the air's added inertia in roll is 14%
-    of a light airplane's own (of 635 kg, with a wing of 10 m), which makes its roll mode 11% slower; for a glider of 67 g
-    it is 1.7 times the glider's own. In heave, it is 5% and 63% of their masses.
+    It matters for light airplanes, and for the roll mode of all but large ones: the air's added inertia in roll is 13%
+    of a light airplane's own (of 635 kg, with a wing of 10 m), which makes its roll mode 11% slower, and its short
+    period oscillates 13% more slowly (3.24 rad/s against 3.72 in level flight at 45 m/s), mostly from the heave and the
+    pitch of the wing and the tail together; for a glider of 67 g, the added inertia in roll is 1.5 times the glider's
+    own, which makes its roll mode 2.7 times slower. In heave, it is 5% and 61% of their masses.
 
     **What it counts, so that nothing counts twice.** Only the forces of the air's acceleration: -M_a times the
     accelerations in body axes. An analysis of AeroSandbox, such as `AeroBuildup` or `VortexLatticeMethod`, gives the
@@ -53,13 +53,18 @@ def added_mass(
       (Hydrodynamics, 6th ed., 1932, secs. 114 and 373), one factor for the motion of the wing as a whole, one for its
       rotation about its middle (roll), and one for the strips' own pitch. They are 0.86, 0.71 and 0.96 at an aspect
       ratio of 3, and 0.95, 0.87 and 0.99 at 6; strips are exact as the aspect ratio grows. For an elliptic wing, this is
-      exact. For rectangular wings of aspect ratios 1 to 8, the added mass in heave is within 4% of the
-      exact one (DNV-RP-C205, Table A-2), and in roll 10% to 17% above a vortex lattice's at aspect ratios of 4 to
-      8: strips put too much of it at square tips. A fin counts with its own aspect ratio, without the image that a fuselage or a tail
-      gives it.
-    * Fuselages: slender bodies, rho times the area of the cross-section, per length, for motions across its axis, and
-      nothing along it, in each straight section between two cross-sections. Its cross-sections count as circles of the same
-      area.
+      exact. For rectangular wings of aspect ratios 1 to 8, the added mass in heave is within 4% of the exact one
+      (DNV-RP-C205, Table A-2), and in roll 10% to 17% above a vortex lattice's at aspect ratios of 4 to 8: strips put
+      too much of it at square tips. A fin counts with its own aspect ratio, without the image that a fuselage or a
+      tail gives it: against a vortex lattice of a fin and its image, its added mass is 21% low in sway and 10% low in
+      yaw.
+    * Fuselages: slender bodies, rho times the area of the cross-section per length for the motions across the axis, in
+      each straight section between two cross-sections, whose cross-sections count as circles of the same area. As for
+      the wings, the motion of the fuselage as a whole and the rest get the factors of Lamb's prolate spheroid of the
+      same length and volume (from the alpha_0 and beta_0 of `munk_apparent_mass_factor()`), and the spheroid's added
+      mass along its axis counts, too. The factors are 0.86 across the axis and 0.65 in rotation at a fineness ratio of
+      4, and 0.96 and 0.89 at 10. For a spheroid, this is exact; slender bodies alone are 16% high across the axis and
+      55% high in pitch at a fineness ratio of 4.
 
     The parts count each by itself, without their influence on each other.
 
@@ -218,10 +223,15 @@ def _of_wing(wing: Wing, reference) -> Array:
 
 def _of_fuselage(fuselage: Fuselage, reference) -> Array:
     """
-    The added mass of a fuselage per density of the air, in body axes about `reference` (..., 3), as a slender body: at
+    The added mass of a fuselage per density of the air, in body axes about `reference` (..., 3): as a slender body, at
     the points of Gauss-Legendre quadrature along each straight section, its volume there (the area of the cross-section,
-    exact: quadratic along the section, as in `Fuselage.volume()`), for the motions of its axis across the section.
+    exact: quadratic along the section, as in `Fuselage.volume()`), for the motions of its axis across the section; split
+    into the motion of the fuselage as a whole (of the mean of these motions, weighted by the volumes) and the rest, with
+    the factors of Lamb's prolate spheroid of the same length and volume for each, and the spheroid's along its axis.
     """
+    from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
+        _spheroid_coefficients,
+    )
     from aerosandbox.geometry._superellipse import mixed_area_factor
 
     xsecs = fuselage._stack_xsecs()
@@ -241,11 +251,28 @@ def _of_fuselage(fuselage: Fuselage, reference) -> Array:
         weight * np.sum(steps * ((1 - s) ** 2 * areas[:-1] + 2 * s * (1 - s) * mixed + s**2 * areas[1:]), axis=1)
         for s, weight in zip(_GAUSS_POINTS, _GAUSS_WEIGHTS)
     ]
-    sign = np.where(sum(np.sum(v) for v in volumes) < 0, -1.0, 1.0)  # Positive, however the cross-sections run
-    total: Any = np.zeros((6, 6))
-    for s, volume in zip(_GAUSS_POINTS, volumes):
-        points = centers[:-1] + s * steps
-        for direction, share in [*[(_onp.broadcast_to(e, np.shape(points)), 1.0) for e in _onp.eye(3)], (along, -1.0)]:
-            g = _directions(points, direction, reference)
-            total = total + np.sum((share * sign * volume)[:, None, None] * _outer(g, g), axis=-3)
-    return total
+    total = sum(np.sum(v) for v in volumes)  # Of the sign of each, however the cross-sections run
+    total = np.where(total == 0, 1.0, total)  # (Where the fuselage has no volume: then nothing counts)
+    shares = np.concatenate(volumes) / total
+    points = np.concatenate([centers[:-1] + s * steps for s in _GAUSS_POINTS])
+    along = np.concatenate([along] * len(_GAUSS_POINTS))
+
+    # The velocity of each point along the axes (..., J, 3, 6), along its axis (..., J, 6), and across it
+    velocities = np.stack(
+        [_directions(points, _onp.broadcast_to(unit, np.shape(points)), reference) for unit in _onp.eye(3)], axis=-2
+    )
+    axial = _directions(points, along, reference)
+    across = velocities - along[:, :, None] * axial[..., None, :]
+    mean_across = np.sum(shares[:, None, None] * across, axis=-3)
+    mean_axial = np.sum(shares[:, None] * axial, axis=-2)
+    deviations = across - mean_across[..., None, :, :]
+
+    volume = np.abs(total)
+    e, alpha_0, beta_0 = _spheroid_coefficients((np.pi / 6 * np.sum(lengths) ** 3 / volume) ** 0.5)
+    difference = beta_0 - alpha_0
+    rotation = e**4 * difference / (2 * e**2 - (2 - e**2) * difference)  # Lamb's k' (a^2 + b^2) / a^2, a / b the fineness
+    return volume * (
+        beta_0 / (2 - beta_0) * np.sum(_outer(mean_across, mean_across), axis=-3)
+        + rotation * np.sum(shares[:, None, None] * np.sum(_outer(deviations, deviations), axis=-3), axis=-3)
+        + alpha_0 / (2 - alpha_0) * _outer(mean_axial, mean_axial)
+    )

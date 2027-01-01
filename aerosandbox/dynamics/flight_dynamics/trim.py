@@ -646,6 +646,7 @@ class Trim(ImplicitAnalysis):
             self.flight_path_angle_deg = mask(self.flight_path_angle_deg)
         if "bank_angle_deg" in self._unknowns:
             self.bank_angle_deg = mask(self.bank_angle_deg)
+        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg)
         self.thrust = mask(self.thrust)
         self.aero = {k: mask(v) for k, v in self.aero.items()}
 
@@ -725,6 +726,7 @@ class Trim(ImplicitAnalysis):
             from_axes="wind",
             to_axes="body",
         )
+        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg)  # So that `get_modes()` can warn of a climb
 
         self.aero = self._run_analysis(lambda analysis: analysis.run())
         self.thrust = self.aero["D"] + self.mass_props.mass * self.g * np.sind(
@@ -1011,8 +1013,14 @@ class Trim(ImplicitAnalysis):
         `get_modes()` can give the wrong sign of the spiral: for a glider that climbs at 25 degrees under power, a spiral
         that doubles in 2.6 s instead of one that is stable.
 
-        What it leaves out: the thrust does not change with the speed; without `propulsors`, it acts along the trim's
-        flight path, through the center of gravity, and turns with the airplane. The air's density and the heading do
+        **The thrust stays the same when the speed changes.** A propeller's thrust falls as the speed grows, and that
+        damps the phugoid, which is mostly a change of speed: for a light airplane that climbs at 6 degrees, the phugoid
+        grows with the thrust held (+0.004 1/s), and dies out at constant power (-0.017 1/s). For a thrust that changes
+        with the speed, add to `lin.A` the column of the thrust in `lin.B` times dT/dV times the derivatives of the
+        speed by the states, as in the example.
+
+        What else it leaves out: without `propulsors`, the thrust acts along the trim's flight path, through the center
+        of gravity, and turns with the airplane. The air's density and the heading do
         not change, nor do the forces lag behind the state (the lift of a wing builds up over some chords of travel).
         The analysis takes each state as a steady flow: with the rates, but not the rates of change of the angles.
 
@@ -1044,6 +1052,14 @@ class Trim(ImplicitAnalysis):
         >>> pitch = np.radians(trim.op_point.alpha_deg + trim.flight_path_angle_deg)
         >>> dyn = asb.DynamicsRigidBody3DBodyEuler(mass_props, u_b=u, v_b=v, w_b=w + 0.5, theta=pitch, added_mass=added)
         >>> flown = dyn.simulate(np.linspace(0, 2, 11), add_forces)
+
+        A thrust that falls with the speed, as a propeller's at constant power, T = P / V: the speed changes with u, v and
+        w along the flight path.
+
+        >>> speed_by_state = np.array([*trim.op_point.convert_axes(1, 0, 0, from_axes="wind", to_axes="body"), 0, 0, 0, 0, 0])
+        >>> thrust_by_speed = -trim.thrust / trim.op_point.velocity  # dT/dV at constant power [N s/m]
+        >>> powered = asb.LinearizedFlight(trim, lin.A + np.outer(lin.B[:, -1], thrust_by_speed * speed_by_state), lin.B)
+        >>> powered.modes()["phugoid"]["eigenvalue_real"]
         """
         from aerosandbox.dynamics.flight_dynamics.added_mass import added_mass
         from aerosandbox.dynamics.flight_dynamics.linearized_flight import LinearizedFlight
