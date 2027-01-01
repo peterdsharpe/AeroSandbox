@@ -146,7 +146,7 @@ The sensitivity of a limit is per *step*: its `scale` if you gave one, else 1% o
 A sensitivity is a slope, so it doesn't say how far it holds. To see that, solve at a few values of the limit. If the limit is a parameter, `opti.solve_sweep()` does it in one call:
 
 ```{python}
-steps = np.array([1, 10, 20, 30])
+steps = np.array([1, 4, 8, 20])
 sweep = opti.solve_sweep({CL_max: 1.3 + steps * stall["step"]}, verbose=False)
 for n, least in zip(steps, sweep(power)):
     saved, promised = simpler(power) - least, n * stall["sensitivity_per_step"]
