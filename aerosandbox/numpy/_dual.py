@@ -29,11 +29,12 @@ from aerosandbox.numpy._unsolved import (
     NoValueYet,
     REDUCTIONS,
     WRITERS,
+    _Operators,
     tree,
 )
 
 
-class Dual(np.lib.mixins.NDArrayOperatorsMixin):
+class Dual(_Operators):
     """An array of numbers, with their derivatives along some directions, `tangent[i]` along the ith one."""
 
     __slots__ = ("value", "tangent")
@@ -174,8 +175,6 @@ class Dual(np.lib.mixins.NDArrayOperatorsMixin):
         flat: "Dual"
 
         def _method(self, *args: Any, **kwargs: Any) -> "Dual": ...
-        def _operator(self, other: Any) -> "Dual": ...
-        def _unary(self) -> "Dual": ...
         def _plain(self, *args: Any, **kwargs: Any) -> np.ndarray | np.generic: ...
         def nonzero(self) -> tuple[np.ndarray, ...]: ...
 
@@ -184,11 +183,7 @@ class Dual(np.lib.mixins.NDArrayOperatorsMixin):
         clip = dot = std = var = conj = conjugate = flatten = _method
         # Without derivatives: they are constant between jumps
         all = any = round = searchsorted = argmax = argmin = argsort = _plain
-        argpartition = _plain
-        __add__ = __radd__ = __iadd__ = __sub__ = __rsub__ = __isub__ = _operator
-        __mul__ = __rmul__ = __imul__ = __truediv__ = __rtruediv__ = _operator
-        __itruediv__ = __pow__ = __rpow__ = __ipow__ = _operator
-        __neg__ = __pos__ = _unary
+        argpartition = _plain  # Its operators: see `_Operators`
     else:
         shape = property(lambda self: np.shape(self.value))
         ndim = property(lambda self: np.ndim(self.value))

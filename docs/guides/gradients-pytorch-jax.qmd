@@ -16,7 +16,7 @@ Most analyses of AeroSandbox take these arrays in place of numbers: in the geome
 
 To find the best design, you don't need any of this: [`asb.Opti`](optimization-basics.qmd) has its own gradients, handles constraints, and [is faster](#sec-gradients-when).
 
-PyTorch and JAX do not come with AeroSandbox. For this page, `pip install torch` is enough, and you need no graphics card. For [the part on JAX](#sec-gradients-jax), which AeroSandbox supports only as an experiment, `pip install jax`.
+PyTorch and JAX do not come with AeroSandbox. For this page, `pip install torch` is enough (2.15 or newer), and you need no graphics card. For [the part on JAX](#sec-gradients-jax), which AeroSandbox supports only as an experiment, `pip install jax`.
 
 ## Which dimension of an airplane matters most? {#sec-gradients-drag}
 
@@ -259,6 +259,66 @@ Set the double precision like this, for the whole script: `with jax.enable_x64(T
 
 The first call takes up to a minute, because JAX compiles each step of the analysis. Later ones take some seconds. For many calls, compile the whole function: `jax.jit(np.hold_at(jax.grad(get_drag), x0))`, with `x0 = jax.numpy.array([3.0, 0.2, 1.0])`, again takes about a minute the first time, and then some milliseconds. With analyses that solve equations, such as `asb.Trim`, compiling can take ten minutes. (This cell does not run when we build this page. We measured these times with JAX 0.12 on the processor of a laptop.)
 
+## Many calls on a graphics card: CUDA graphs {#sec-gradients-cuda}
+
+With inputs made with `device="cuda"`, the analyses run on an NVIDIA graphics card. There, a single airplane takes longer than on a processor, since Python starts thousands of small operations one after the other. A *CUDA graph* records these operations once, and then repeats all of them with one call, without Python. `torch.cuda.make_graphed_callables()` records a function and its gradient, and returns a function that repeats them. `np.hold_at(get_drag, x0)` makes AeroSandbox decide the structure of the model, such as which wings join, at the design `x0`:
+
+```python
+def get_drag(x):
+    airplane = make_airplane(span=x[0], chord=x[1], tail_length=x[2])
+    return asb.AeroBuildup(airplane, flight).run()["D"]
+
+
+x0 = torch.tensor([3.0, 0.2, 1.0], device="cuda", requires_grad=True)
+get_drag_fast = torch.cuda.make_graphed_callables(np.hold_at(get_drag, x0), (x0,))
+
+x = torch.tensor([3.3, 0.21, 1.1], device="cuda", requires_grad=True)
+get_drag_fast(x).backward()
+print(x.grad)
+```
+
+```{.text}
+tensor([0.2261, 3.4025, 0.0030], device='cuda:0')
+```
+
+| One airplane, with its gradient | Processor (one core) | Graphics card | With a CUDA graph |
+|---|---:|---:|---:|
+| `AeroBuildup` | 0.12 s | 0.34 s | 0.026 s |
+| `VortexLatticeMethod` | 0.31 s | 0.50 s | 0.022 s |
+| `Trim`, with `AeroBuildup` | 0.66 s | 1.5 s | 0.27 s |
+
+(This cell does not run when we build this page. We measured these times in single precision with PyTorch 2.16 on an NVIDIA GB300, and on the processor of the same computer. Recording took 2 to 16 seconds, and longer the first time in a session.)
+
+The recorded operations are the same for all inputs, which has consequences:
+
+- **The structure is that of `x0`** for every later input, without a warning, as [under `jax.jit()`](#sec-gradients-limits). For a design whose structure differs, record another graph, with `np.hold_at(get_drag, x1)` at a design `x1` like it.
+- **Analyses that solve equations** (`Trim`, `NonlinearLiftingLine`, `BladeElementMomentum`, `AeroelasticAnalysis`) take a fixed number of steps from their solution at `x0`. In our test, a graph of `Trim` recorded at `x0` still gave the right result for an airplane 50% larger. Where these steps are not enough, the result is `nan`, without an error: check with `torch.isnan()`, and record a new graph nearer to that design.
+- **Nothing can read a value** while PyTorch records: no Python `if` on a tensor, no `print()`, no `.item()`. Within AeroSandbox, this raises an error that says so. In your own code, PyTorch raises one such as `operation not permitted when stream is capturing`.
+- **Each call writes its results to the same memory,** also the gradients that it gives to `backward()`. To keep one, use `.clone()`.
+- **Later inputs need the shape, precision, device, and `requires_grad` of `x0`.**
+
+If you always need the gradient too, record both in one graph:
+
+```python
+def get_drag_and_gradient(x):
+    x = x.detach().requires_grad_()
+    drag = get_drag(x)
+    return drag.detach(), torch.autograd.grad(drag, x)[0]
+
+
+f = np.hold_at(get_drag_and_gradient, x0)
+x = x0.detach().clone()
+f(x)  # Once before recording
+graph = torch.cuda.CUDAGraph()
+with torch.cuda.graph(graph):
+    drag, gradient = f(x)
+
+x.copy_(torch.tensor([3.3, 0.21, 1.1]))  # Write the new inputs to the same memory
+graph.replay()  # Now `drag` and `gradient` are those of the new inputs
+```
+
+No graph can record a function that solves an `Opti` problem (as `AirfoilInviscid`, `TubeSparBendingStructure`, and `TransverseGustPitchControl` do), `np.solve_ivp()`, the `simulate()` of the dynamics, `Airfoil.to_kulfan_airfoil()`, or `signed_distance()`: what they do next depends on values.
+
 ## Your own network inside an optimization {#sec-gradients-network}
 
 The other way around, a function of PyTorch, such as a neural network, can be part of an `Opti` problem. `asb.black_box()` wraps it, and `library="torch"` says that PyTorch gives its derivatives, exactly. Here, we train a small network on a function of two inputs whose lowest value we know: (x₂ − x₁ / 2)². Then, for each of 100 values of the first input, we look for the second input with the lowest output of the network:
@@ -323,7 +383,7 @@ The solver works in double precision. A network, that is, a `torch.nn.Module`, r
 - **Derivatives of an optimum, and of all analyses that solve equations, are exact up to the second order,** and one order more for each `np.gradient_of()` that runs, as for stability derivatives. With JAX, all orders that you take are exact. With PyTorch, a higher one raises a `NotImplementedError`.
 - **`torch.vmap()` does not go through a solver.** Put several cases into one problem, as above, or use a loop. `jax.vmap()` works, and solves one case after the other.
 - **Under `jax.jit()`, the geometry has no values,** so `asb.AeroBuildup` can't tell which wings join or pair, and raises a `ValueError`. Compile `jax.jit(np.hold_at(get_drag, x0))` instead, where `x0` are the inputs of one design. The structure is then decided there and held, as in an `Opti` at its initial guess but without its warning: other designs give NumPy's results as long as the structure decided at `x0` is theirs too. The form of the field between two wings far apart, for one, holds while their distance stays between half and twice that at `x0`.
-- **`np.solve_ivp()`** works with `backward()` and `jax.grad()`, but not under `jax.jit()`, and not with `events` or `dense_output`.
+- **`np.solve_ivp()`** works with `backward()` and `jax.grad()`, but not under `jax.jit()` or in a CUDA graph, and not with `events` or `dense_output`.
 - **Some results never have derivatives:** those of `asb.XFoil`, `asb.AVL`, and `asb.MSES`, which are other programs, and those of `asb.black_box()` of a function without `library`.
 
 ## Related pages

@@ -7,9 +7,18 @@ import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
-from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers, _solve_later
+from aerosandbox.common import (
+    ImplicitAnalysis,
+    _find_in,
+    _get_numbers,
+    _is_captured,
+    _solve_at_reference,
+    _solve_later,
+    _unflatten,
+)
+from aerosandbox.numpy._dispatch import check_at_solution, jacobian_of
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy._unsolved import NoValueYet
-from aerosandbox.numpy._dispatch import check_at_solution
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Array, Vectorizable
@@ -450,6 +459,11 @@ class Trim(ImplicitAnalysis):
             m = len(unknowns)
             if library == "unsolved":
                 x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
+            elif _is_captured(inputs):  # In a CUDA graph: from the trim at the reference, in a fixed number of steps
+                start, jacobian = _solve_at_reference(inputs, solve, "Trim")
+                x = _find_root_near(get_errors, start, _onp.linalg.inv(jacobian), scale=180 / _onp.pi)  # [deg]
+                # One change of each unknown for all points, which do not depend on one another
+                jacobian = jacobian_of(lambda change: get_errors(x + change), _onp.zeros(len(unknowns)), like=x)
             else:
                 x, jacobian = solve(_get_numbers(inputs))
             get_errors(np.differentiate_root(get_errors, x, jacobian=jacobian))
@@ -1033,7 +1047,6 @@ class Trim(ImplicitAnalysis):
         """
         from aerosandbox.dynamics.flight_dynamics.added_mass import added_mass
         from aerosandbox.dynamics.flight_dynamics.linearized_flight import LinearizedFlight
-        from aerosandbox.numpy._dispatch import jacobian_of
 
         example = self.analysis(airplane=self.airplane, op_point=self.op_point)
         if not getattr(example, "_has_exact_derivatives", lambda: not isinstance(example, AVL))():
