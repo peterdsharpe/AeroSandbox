@@ -6,7 +6,7 @@ from aerosandbox.dynamics.point_mass.common_point_mass import (
 )
 from abc import ABC, abstractmethod
 from aerosandbox import OperatingPoint, Atmosphere
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import PointLike, Vectorizable
 
 
 class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
@@ -18,10 +18,16 @@ class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
         Mx: Vectorizable = 0,
         My: Vectorizable = 0,
         Mz: Vectorizable = 0,
+        *,
+        moment: PointLike | None = None,
         axes: _DynamicsAxes = "body",
     ) -> None:
         """
         Add a moment (in whichever axis system you choose) to this Dynamics instance.
+
+        Give a vector, such as a result of an analysis, as `add_moment(moment=aero["M_b"], axes="body")`, or its
+        components by name, as `add_moment(My=pitching_moment, axes="body")`. By position, components can only be
+        numbers; arrays raise a `TypeError`, as in `add_force()`.
 
         Parameters
         ----------
@@ -34,6 +40,8 @@ class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
         Mz : Vectorizable
             Moment about the z-axis in the axis system chosen. Assumed these moments are applied
             about the center of mass. [Nm]
+        moment : PointLike | None
+            The whole moment, of shape `(..., 3)`, in place of its components. [Nm]
         axes : Literal["geometry", "body", "wind", "stability", "earth"]
             The axis system that the specified moment is in. One of:
 

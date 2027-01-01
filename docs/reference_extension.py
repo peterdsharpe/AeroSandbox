@@ -29,8 +29,10 @@ HIDDEN = {
     "__array__",
     "__new__",
     "__setattr__",
+    "__getattr__",
     "export_XFLR",  # Deprecated
     "substitute_solution",  # Deprecated
+    "calculate_streamlines",  # Deprecated
 }
 
 

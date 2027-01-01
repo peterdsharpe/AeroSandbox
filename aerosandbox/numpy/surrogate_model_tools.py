@@ -402,9 +402,9 @@ def swish(
 
 def blend(
     switch: Vectorizable,
-    value_switch_high,
-    value_switch_low,
-):
+    value_switch_high: Vectorizable,
+    value_switch_low: Vectorizable,
+) -> Vectorizable:
     """Smoothly blend between two values on the basis of some switch function.
 
     This function is similar in usage to numpy.where (documented here:

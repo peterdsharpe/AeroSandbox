@@ -25,7 +25,8 @@ from aerosandbox.geometry.parts import (
     _as_placed,
     _walk,
 )
-from aerosandbox.common import _make, _ReadOnlyList, _user_stacklevel
+from aerosandbox.common import _make, _NoValue, _ReadOnlyList, _user_stacklevel
+from aerosandbox.geometry._common import _check_kind
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 import copy
 from pathlib import Path
@@ -152,6 +153,12 @@ class Airplane(AeroSandboxObject):
             propulsors: list[Propulsor] = []
         if analysis_specific_options is None:
             analysis_specific_options = {}
+        for argument, items, kind in (
+            ("wings", wings, Wing),
+            ("fuselages", fuselages, Fuselage),
+            ("propulsors", propulsors, Propulsor),
+        ):
+            _check_kind(items, f"{argument}=", kind)
 
         ### Initialize
         self.name = name
@@ -190,7 +197,7 @@ class Airplane(AeroSandboxObject):
                 "b_ref": lambda: fuselage.area_projected() / fuselage.length(),
             }
         else:
-            raise ValueError(
+            raise _NoValue(
                 f"`{name}` was not provided, and the airplane has no wings or fuselages to compute it from. Set `{name}`."
             )
         return references[name]()
@@ -259,9 +266,14 @@ class Airplane(AeroSandboxObject):
         return _PlacedParts(_placed_parts(parts, kind))
 
     def _set_parts_of_kind(self, kind: type, parts) -> None:
-        """Replace the parts of a kind, on an airplane without frames or children (as all of AeroSandbox 4's)."""
+        """
+        Replace the parts of a kind, on an airplane without frames or children (as all of AeroSandbox 4's). The new ones
+        take the place of the first old one, or without any, that of their kind: wings first, then fuselages, then
+        propulsors, then the others.
+        """
+        name = f"{kind.__name__.lower()}s"
+        _check_kind(parts, f"airplane.{name}", kind)
         if not _is_flat(self.parts):
-            name = f"{kind.__name__.lower()}s"
             raise TypeError(
                 f"`airplane.{name} = [...]` replaces the {name} of an airplane without frames or children, but this "
                 "one has parts with frames or children, which would no longer follow their parents. Replace a part "
@@ -274,7 +286,19 @@ class Airplane(AeroSandboxObject):
             """Whether a part goes: one of this kind, or a placed structure whose volumes are of it."""
             return isinstance(part, kind) or _builds_volumes(part, kind)
 
-        self.parts = _editable([part for part in self.parts if not goes(part)] + parts)
+        order = (Wing, Fuselage, Propulsor)
+
+        def rank(of: type) -> int:
+            return next((i for i, k in enumerate(order) if issubclass(of, k)), len(order))
+
+        old = list(self.parts)
+        first = next((i for i, part in enumerate(old) if goes(part)), None)
+        kept = [part for part in old if not goes(part)]
+        if first is None:
+            at = next((i for i, part in enumerate(kept) if rank(type(part)) > rank(kind)), len(kept))
+        else:
+            at = sum(not goes(part) for part in old[:first])
+        self.parts = _editable(kept[:at] + parts + kept[at:])
 
     @property
     def wings(self) -> tuple[Wing, ...]:
@@ -1049,7 +1073,7 @@ class Airplane(AeroSandboxObject):
     @overload
     def draw_three_view(
         self,
-        axs=None,
+        axs: np.ndarray | None = None,
         *,
         style: Literal["3d", "shaded", "wireframe"],
         show: bool = True,
@@ -1059,7 +1083,7 @@ class Airplane(AeroSandboxObject):
     @overload
     def draw_three_view(
         self,
-        axs=None,
+        axs: np.ndarray | None = None,
         style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
         *,
@@ -1068,7 +1092,7 @@ class Airplane(AeroSandboxObject):
     ) -> "Sheet | np.ndarray": ...
     def draw_three_view(
         self,
-        axs=None,
+        axs: np.ndarray | None = None,
         style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
         *,
@@ -1908,7 +1932,7 @@ class Airplane(AeroSandboxObject):
             "\n"
             "Please update your code to use `Airplane.export_XFLR5_xml()` instead.\n"
             "\n"
-            "This function goes in AeroSandbox 6.",
+            "The old name works until version 6.",
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )

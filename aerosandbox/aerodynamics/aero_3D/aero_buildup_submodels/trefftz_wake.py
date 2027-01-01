@@ -34,6 +34,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     interpolation_matrix,
 )
 from aerosandbox.common import _are_known_to_be_equal
+from aerosandbox.geometry._common import nonzero, square_root
 from aerosandbox.geometry import Wing
 from aerosandbox.numpy._dispatch import _precision, hold, is_at_reference
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
@@ -231,7 +232,8 @@ def _is_zero_here(weight: ArrayLike, *, layout: bool = False) -> bool:
     would differ (build the problem again then), and after a solve if it differs at the solution: only where the weight
     was 0 and is not, since terms built and multiplied by a weight that is 0 at the solution are exact there. With
     `layout`, the choice sets a layout instead (which wings are solved together, a wing's spacing, a state of its own),
-    which differs either way, so that a weight that is 0 only at the solution warns, too.
+    which differs either way, so that a weight that is 0 only at the solution warns, too. In a batch of `vmap()`, it is 0
+    if it is in all cases: with the terms of a wing of all that no case has, the gradients were NaN.
     Without values, only what is known (a bare symbol of CasADi), or what `np.hold_at()` decides at its reference; under
     `jax.jit()` without one, `hold()` raises an error (`AeroBuildup.run()`'s `np._dispatch.decides_by_values()`).
     """
@@ -1009,7 +1011,7 @@ def _bound_velocity(
     p = na * nb
     behind = adb < 0
     sum_ = np.where(behind, (axb[0] ** 2 + axb[1] ** 2 + axb[2] ** 2) / np.where(behind, p - adb, 1.0), p + adb)
-    term = (na + nb) / (p * sum_ + core**2 * (na + nb) ** 2 + 1e-300)
+    term = (na + nb) / nonzero(p * sum_ + core**2 * (na + nb) ** 2)  # (At a vertex of no core: 0, as axb is)
     return sum(axb[c] * tall(normals[:, c]) for c in range(3)) * term / (4 * np.pi)
 
 
@@ -2210,7 +2212,7 @@ def _fold_weight(wing: Wing, p: dict) -> Scalar:
     directions = []
     for i in sections:
         dy, dz = qc[i + 1][1] - qc[i][1], qc[i + 1][2] - qc[i][2]
-        size = (dy**2 + dz**2 + 1e-300) ** 0.5
+        size = nonzero(square_root(dy**2 + dz**2))  # (Of no length in y-z: no direction)
         directions.append((dy / size, dz / size))
     def unfolded(cosine: Scalar) -> Scalar:
         c0, c1 = onp.cos(onp.radians(FOLD_DEG))
@@ -2240,7 +2242,7 @@ def _junction_fold(a: Array, b: Array, c: Array) -> Scalar:
     on both sides of it, as a symmetric wing counts it (both sides): from the cosine of the angle in the y-z plane.
     """
     (ay, az), (by, bz) = (b[1] - a[1], b[2] - a[2]), (c[1] - b[1], c[2] - b[2])
-    cosine = (ay * by + az * bz) / ((ay**2 + az**2) * (by**2 + bz**2) + 1e-300) ** 0.5
+    cosine = (ay * by + az * bz) / nonzero((ay**2 + az**2) * (by**2 + bz**2)) ** 0.5
     c0, c1 = onp.cos(onp.radians(FOLD_DEG))
     weight = _smooth_step((c0 - cosine) / (c0 - c1))
     return 1 - (1 - weight) ** 2
@@ -2493,7 +2495,7 @@ def _joined_plain(
         extra_R.append(guard(J.R[rows_J][:, perm2] * wide(sign2)))
         extra_TR.append(guard(J.TR[rows_J][:, perm2] * wide(sign2)))
         extra_owners.append(guard(W * J.owners[rows_J][:, perm]))
-        extra_other.append(J.other_groups[rows_J][:, perm2])
+        extra_other.append(guard(J.other_groups[rows_J][:, perm2]))
         extra_folds += [folds[members[0]] * np.ones(J.panels[0].n)] + [folds[m] * np.ones(J.panels[new_of[m]].n) for m in blended if m not in members]
         if others:
             outside = onp.concatenate([panels_of(m) for m in others])
@@ -2532,7 +2534,7 @@ def _joined_plain(
         R=np.concatenate([plain.R] + extra_R, axis=0),
         TR=np.concatenate([TR] + extra_TR, axis=0),
         owners=np.concatenate([tall(of_panels) * plain.owners] + extra_owners, axis=0),
-        other_groups=onp.concatenate([plain.other_groups] + extra_other, axis=0),
+        other_groups=np.concatenate([plain.other_groups] + extra_other, axis=0),
         panel_folds=np.concatenate([np.concatenate([f * np.ones(pn.n) for f, pn in zip(folds, plain.panels)])] + extra_folds),
         wash=wash, F_ratio_equal=F_equal, F_ratio_opposite=F_opposite, F_lifting_line=F_lifting_line, spread_equal=spread_equal, spread_ruled=spread_ruled,
         cross=cross, pair_spread=pair_spread, response=plain.response, pair_response=pair_response,
@@ -2672,7 +2674,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                         end = end * onp.array([1.0, sign, 1.0])  # Onto the right side
                     # Along panel p's line, not clipped to the panel: where an optimizer takes the end past the panel's
                     # end (p holds), u_f goes on with it, and the guard of the moves (below) returns the vertex smoothly
-                    t = ((end[1] - a_t[p, 0]) * d_t[p, 0] + (end[2] - a_t[p, 1]) * d_t[p, 1]) / (d_t[p, 0] ** 2 + d_t[p, 1] ** 2 + 1e-300)
+                    t = ((end[1] - a_t[p, 0]) * d_t[p, 0] + (end[2] - a_t[p, 1]) * d_t[p, 1]) / nonzero(d_t[p, 0] ** 2 + d_t[p, 1] ** 2)
                     along = positions_t[p] + t * (positions_t[p + 1] - positions_t[p])
                     if split:  # In the section of panel p, as a fraction of it
                         section = pn.vertex_section[p + 1][0]
@@ -3084,7 +3086,7 @@ def _tee_blend(
         R=np.concatenate([x.R for x in wakes], axis=0),
         TR=np.concatenate([x.TR for x in wakes], axis=0),
         owners=np.concatenate([weight * x.owners for weight, x in zip(weights, wakes)], axis=0),
-        other_groups=onp.concatenate([x.other_groups for x in wakes], axis=0),
+        other_groups=np.concatenate([x.other_groups for x in wakes], axis=0),
         wash=mix([x.wash for x in wakes]),
         F_ratio_equal=mix([x.F_ratio_equal for x in wakes]),
         F_ratio_opposite=mix([x.F_ratio_opposite for x in wakes]),
@@ -3359,7 +3361,7 @@ class _Wake:
             pn.own_equation = 1.0
             if pn.n_splits:
                 local = np.concatenate([pn.local_width, pn.local_width, np.ones(1)]) if pn.bridge_row is not None else pn.local_width
-                pn.own_equation = _smooth_step((np.log10(width / local + 1e-300) + 4) / 2) * (1 - is_bridge) + is_bridge
+                pn.own_equation = _smooth_step((np.log10(np.fmax(width / local, 1e-4)) + 4) / 2) * (1 - is_bridge) + is_bridge
                 width = width * pn.own_equation
             pn.width = width * (1 - is_bridge)  # The bridge carries no lift of its own
             d = pn.right - pn.left
@@ -4318,12 +4320,9 @@ class _Wake:
             self.blocks = list(zip(panels_of, strips_of))
         else:
             self.TR = self.T @ self.R
-        # (Of TR: 1 where the panel and the strip are in different groups, for `AirplaneWake`)
-        group_of = onp.zeros(n_wings, dtype=int)
-        for k, members in enumerate(self.groups):
-            group_of[members] = k
-        apart = (tall(onp.repeat(group_of, [pn.n for pn in panels])) != wide(onp.repeat(group_of, n_s))) * 1.0
-        self.other_groups = onp.concatenate([apart, apart], axis=1)
+        # (Of TR: 1 where the wings of the panel and the strip are apart, 0 where they touch, for `AirplaneWake`. By their
+        # weight, as all else: wings that touch in some airplanes of a batch of `vmap()` only are in one group in all.)
+        self.other_groups = np.concatenate([1 - same_strip.T, 1 - same_strip.T], axis=1)
 
         ### 3. Velocities on the strips of other groups. Bound legs: a continuous flat plate's (`_plate_wash`), and the
         # normal wash taken with thin-airfoil weights (Pistolesi's rule for a linear wash; it holds where wings are close).
