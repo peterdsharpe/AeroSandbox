@@ -228,7 +228,7 @@ def root(first, value, matrix, solve) -> jax.Array:
     residual then runs with values, and may choose by them (`np.hold()`, `np.known_value()`), as the analysis does
     outside. Else, as under `jax.jit()`, `jax.lax.custom_root()`, whose derivatives are exact at each order.
     """
-    get_residual, residual = first.get_residual, first.residual  # (See `_dispatch.FirstRun`)
+    get_residual, residual = first.get_residual, first.residual  # (See `_dispatch._FirstRun`)
     value = jax.lax.stop_gradient(value)
     matrix = None if matrix is None else jax.lax.stop_gradient(matrix)
     levels = _levels_with_values(residual)

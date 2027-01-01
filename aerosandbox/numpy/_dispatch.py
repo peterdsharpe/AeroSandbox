@@ -587,21 +587,21 @@ def needs_derivatives(x) -> bool:
     return _module(library_of(x)).needs_derivatives(x)
 
 
-def root(get_residual, value, matrix, solve, *, first: "FirstRun | None" = None):
+def root(get_residual, value, matrix, solve, *, first: "_FirstRun | None" = None):
     """
     Return `value`, a root of `get_residual()` that a solver found with numbers, as an array of the library of the arrays
     that the residual depends on (PyTorch or JAX), with the derivatives by them that follow from the implicit function
     theorem, exact at each order. `solve(b, matrix, transposed)` solves linear equations with the Jacobian of the residual
     by the root there, or its transpose, whose numbers `matrix` holds (or `None`). The residual may run again when
     derivatives are taken, so it must change nothing; it then makes the choices of `hold()` of its first run. `first`, a
-    `FirstRun` at `value`, is that run, if it has run.
+    `_FirstRun` at `value`, is that run, if it has run.
     """
     if first is None:
-        first = FirstRun(get_residual, value)
+        first = _FirstRun(get_residual, value)
     return _module(library_of(first.residual)).root(first, value, matrix, solve)
 
 
-class FirstRun:
+class _FirstRun:
     """
     The first run of a residual at a root, for `root()`: its result, the residual whose later runs make the choices of
     `hold()` that this one made (see `_same_choices()`), and, with PyTorch, the tensors that it takes from elsewhere.

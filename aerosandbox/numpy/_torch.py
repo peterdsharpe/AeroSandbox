@@ -933,7 +933,7 @@ def _forward_levels() -> int:
 def run_finding_inputs(get_residual, x) -> tuple:
     """
     Run a residual at `x`, and find the tensors that it takes from elsewhere, as from a closure, and that have derivatives
-    (see `_dispatch.FirstRun`).
+    (see `_dispatch._FirstRun`).
     """
     x = adopt(x.detach()) if isinstance(x, torch.Tensor) else x
     with _Inputs([x] if isinstance(x, torch.Tensor) else []) as inputs:

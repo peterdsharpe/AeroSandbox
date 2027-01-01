@@ -561,7 +561,8 @@ def _with_tensors_and_key(x) -> tuple:
     if kind in _LEAVES:
         return x, _key(x)
     if isinstance(x, (list, tuple)):
-        items, key = [], [kind]
+        items: list = []
+        key: list[Any] = [kind]
         for i in x:  # (Arrays and numbers at once: they are most items)
             if type(i) is Unsolved:
                 items.append(i)

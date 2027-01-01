@@ -7,7 +7,7 @@ from typing import Any, Callable, Literal
 from aerosandbox._callers import _user_stacklevel
 
 from aerosandbox.numpy._dispatch import (
-    FirstRun,
+    _FirstRun,
     _precision,
     convert_like,
     gradient_of,
@@ -299,7 +299,7 @@ def differentiate_root(
     Array
         The same root, as an array of that library. For plain NumPy, `root` itself.
     """
-    first = FirstRun(get_residual, root)  # Which `_root()` takes on, with what it found
+    first = _FirstRun(get_residual, root)  # Which `_root()` takes on, with what it found
     residual = first.residual
     library = library_of(residual)
     if library is None:
