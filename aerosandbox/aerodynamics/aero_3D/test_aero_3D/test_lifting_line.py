@@ -323,6 +323,12 @@ def test_forces_of_wings_and_fuselage_add_up():
     assert fuselage._D_induced > 0 and aero["D_profile"] == pytest.approx(aero["D"] - aero["D_induced"])
 
 
+@pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine, asb.VortexLatticeMethod])
+def test_fuselages_without_wings_raise_an_error(analysis):
+    with pytest.raises(ValueError, match="models wings, but the airplane has none. For fuselages alone, use `asb.AeroBuildup`"):
+        analysis(asb.Airplane(fuselages=[make_fuselage()]), asb.OperatingPoint(velocity=15)).run()
+
+
 def test_wake_core_barely_affects_an_ordinary_airplane():
     """Where no trailing vortex passes close to a control point of the tail, the core should not matter."""
     with_core, without_core = [

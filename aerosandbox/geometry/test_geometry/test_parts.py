@@ -469,10 +469,11 @@ def test_setting_a_kind_keeps_the_order_and_refuses_other_kinds():
     assert asb.Airplane(wings=[bare.parts[0]]).wings[0].name == "w"
 
     for make, message in (
-        (lambda: asb.Airplane(wings=[w, f]), r"`wings=` takes a list of `Wing` objects, but item 1 is a `Fuselage` \('nacelle'\)"),
-        (lambda: asb.Airplane(fuselages=[w]), r"`fuselages=` takes a list of `Fuselage`.*item 0 is a `Wing`"),  # ty: ignore[invalid-argument-type]
-        (lambda: asb.Airplane(propulsors=p), r"`propulsors=` takes a list.*got one `Propulsor`: put it in a list"),
+        (lambda: asb.Airplane(wings=[w, f]), r"`wings=` takes a list of `Wing` objects, but item 1 \('nacelle'\) is of class `Fuselage`\.$"),
+        (lambda: asb.Airplane(fuselages=[w]), r"`fuselages=` takes a list of `Fuselage`.*item 0 .* is of class `Wing`"),  # ty: ignore[invalid-argument-type]
+        (lambda: asb.Airplane(propulsors=p), r"`propulsors=` takes a list.*got one object, of class `Propulsor`: put it in a list"),
         (lambda: setattr(bare, "wings", [f]), r"`airplane.wings` takes a list of `Wing`.*`Fuselage`"),
+        (lambda: asb.Airplane(wings=[asb.Group("Gear")]), r"is of class `Group`\. A group goes in `parts`\."),  # ty: ignore[invalid-argument-type]
         (lambda: W(xsecs=[FX([0, 0, 0], radius=1)]), r"`xsecs=` takes a list of `WingXSec`.*`FuselageXSec`"),  # ty: ignore[invalid-argument-type]
         (lambda: F(xsecs=[X([0, 0, 0], 1, airfoil=N12)]), r"`xsecs=` takes a list of `FuselageXSec`.*`WingXSec`"),  # ty: ignore[invalid-argument-type]
         (lambda: X(airfoil=N12, control_surfaces=[N12]), r"`control_surfaces=` takes.*`ControlSurface`.*`Airfoil`"),  # ty: ignore[invalid-argument-type]

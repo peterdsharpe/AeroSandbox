@@ -1,12 +1,13 @@
 import functools
-from typing import Any, Callable, Sequence
+import warnings
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
-from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers
+from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers, _user_stacklevel
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.geometry import Airplane
@@ -59,7 +60,8 @@ class Trim(ImplicitAnalysis):
       for a given weight.
 
     So, for a symmetric airplane in straight flight, one control is enough. Moments that are not
-    in the equations are simply left over; see `aero`.
+    in the equations are simply left over; see `aero`, which holds those of the air only. Where the thrust of
+    `propulsors` has a moment that no control balances, such as with one engine out and one control, `Trim` warns.
 
     The thrust acts along the flight path, through the center of gravity, or with `propulsors`, along their axes
     through their centers, as from an engine above the wing or with one engine out. In a turn, the moments are not
@@ -79,7 +81,8 @@ class Trim(ImplicitAnalysis):
     bank_angle_deg : float | np.ndarray
         The bank angle [deg]: as given, or as found with `bank_angle_deg=None`.
     aero : dict[str, Any]
-        The results of the aerodynamics analysis in trim, such as "CL", "CD", and "L".
+        The results of the aerodynamics analysis in trim, such as "CL", "CD", and "L". They are those of the
+        air only, without the thrust.
     airplane : Airplane
         The airplane in trim: with the control deflections, and with the center of gravity as
         its `xyz_ref`.
@@ -217,7 +220,7 @@ class Trim(ImplicitAnalysis):
             are divided by their sum. The thrust of each acts at its `xyz_c`, along its `xyz_normal` (towards the nose
             by default), so that its moment about the center of gravity is in the balance, and its part across the
             flight path carries some of the weight (or the side force). A symmetric propulsor and its mirror image
-            share one name, and its share. If None (the default), the thrust acts along the flight path, through the
+            share one name, and its share; two other propulsors of one name raise an error. If None (the default), the thrust acts along the flight path, through the
             center of gravity. `trim.thrust` is the sum of the thrusts.
         opti : Opti | None
             The optimization problem to add the unknowns and the equations to, by keyword. Found from
@@ -255,12 +258,7 @@ class Trim(ImplicitAnalysis):
             )
 
         if propulsors is not None:
-            names = {propulsor.name for propulsor in airplane.propulsors}
-            for name in propulsors:
-                if name not in names:
-                    raise ValueError(
-                        f"The airplane has no propulsor named '{name}'. Its propulsors are: {sorted(map(str, names))}."
-                    )
+            self._check_propulsors(airplane, propulsors)
 
         if flight_path_angle_deg is not None and thrust is not None:
             raise ValueError(
@@ -570,6 +568,7 @@ class Trim(ImplicitAnalysis):
             error = Trim.TrimError(message)
             error.trim = self
             raise error
+        self._warn_of_unbalanced_thrust()
 
     class TrimError(RuntimeError):
         """
@@ -633,7 +632,7 @@ class Trim(ImplicitAnalysis):
     def _get_batch_shape(self, op_point: OperatingPoint) -> tuple[int, ...]:
         """
         Return the shape of the batch of operating points: those of `op_point`, of the mass properties, and of the bank
-        angle, the flight path angle, and the thrust that are given, broadcast together.
+        angle, the flight path angle, the thrust, and the shares of `propulsors` that are given, broadcast together.
         """
         mass = self.mass_props
         return np.broadcast_shapes(
@@ -652,6 +651,7 @@ class Trim(ImplicitAnalysis):
                     self.bank_angle_deg,
                     self.flight_path_angle_deg,
                     self._required_thrust,
+                    *(self.propulsors or {}).values(),
                 )
                 if x is not None
             ],
@@ -701,6 +701,53 @@ class Trim(ImplicitAnalysis):
         )
         if self.propulsors is not None:  # Its part along the flight path balances these
             self.thrust = self.thrust / self._get_thrust_line()[0][0]
+
+    def _warn_of_unbalanced_thrust(self) -> None:
+        """Warn where the thrust of `propulsors` has a moment about an axis that no control balances."""
+        if self.propulsors is None or len(self.controls) >= 2:
+            return
+        moments = self._get_thrust_line()[1]
+        names = ["rolling", "pitching", "yawing"]
+        qS = self.op_point.dynamic_pressure() * self.airplane.s_ref
+        lengths = [self.airplane.b_ref, self.airplane.c_ref, self.airplane.b_ref]
+        for i in [0, 2] if self.controls else [0, 1, 2]:
+            coefficient = _onp.asarray(np.get_value(self.thrust * moments[i] / (qS * lengths[i])), float)
+            if _onp.nanmax(_onp.abs(coefficient), initial=0) > 1e-6:  # The tolerance of the trim
+                warnings.warn(
+                    f"The thrust of `propulsors` has a {names[i]} moment about the center of gravity, as a coefficient "
+                    f"up to {_onp.nanmax(_onp.abs(coefficient)):.3g}, which no control balances: this is no trim about "
+                    "that axis, and `trim.aero` does not hold it. Name a control for it, such as an aileron and a rudder "
+                    "(two or three `controls`).",
+                    stacklevel=_user_stacklevel(),
+                )
+
+    @staticmethod
+    def _check_propulsors(airplane: Airplane, propulsors: Any) -> None:
+        """Raise an error unless `propulsors` gives shares of the thrust to propulsors of the airplane, one of each name."""
+        if not isinstance(propulsors, Mapping):
+            raise TypeError(
+                "`propulsors` takes the share of the thrust of each propulsor, by name, as in `{\"Left\": 0.5, \"Right\": 0.5}`, "
+                f"not a {type(propulsors).__name__}."
+            )
+        placed = airplane.propulsors
+        names = {propulsor.name for propulsor in placed}
+        for name in propulsors:
+            if name not in names:
+                raise ValueError(
+                    f"The airplane has no propulsor named '{name}'. Its propulsors are: {sorted(map(str, names))}."
+                )
+            same = [p for p in placed if p.name == name]
+            if len(same) > 2 or (len(same) == 2 and not _are_mirror_images(*same)):
+                raise ValueError(
+                    f"The airplane has {len(same)} propulsors named '{name}', so `propulsors` can't tell them apart: give "
+                    "each its own name. (A symmetric propulsor and its mirror image share one name, and its share.)"
+                )
+        total = sum(propulsors.values())
+        if not np.is_symbolic(total) and _onp.any(_onp.asarray(np.get_value(total)) == 0):
+            raise ValueError(
+                f"The shares of the thrust in `propulsors` add up to 0: {propulsors}. They are divided by their sum, so give "
+                "at least one that is not 0, such as `{\"Left\": 1.0}` with the right engine out."
+            )
 
     def _get_thrust_line(self) -> tuple[list, list]:
         """
@@ -897,3 +944,12 @@ class Trim(ImplicitAnalysis):
 
         aero = self.aero if "Cma" in self.aero else self._run_analysis(run)
         return -aero["Cma"] / aero["CLa"]
+
+
+def _are_mirror_images(a, b) -> bool:
+    """Whether two placed propulsors are mirror images of each other about the XZ plane; True if that is known only later."""
+    places = [np.array(p.xyz_c) for p in (a, b)], [np.array(p.xyz_normal) for p in (a, b)]
+    if np.is_symbolic(places):
+        return True
+    mirror = _onp.array([1.0, -1.0, 1.0])
+    return all(_onp.allclose(_onp.asarray(np.get_value(x)), mirror * _onp.asarray(np.get_value(y))) for x, y in places)

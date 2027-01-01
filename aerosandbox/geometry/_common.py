@@ -83,7 +83,7 @@ def _check_kind(items: Any, argument: str, kind: type) -> None:
     wanted = f"a list of `{kind.__name__}` objects"
     if isinstance(items, AeroSandboxObject):
         raise TypeError(
-            f"`{argument}` takes {wanted}, but got one `{type(items).__name__}`: put it in a list, `[...]`."
+            f"`{argument}` takes {wanted}, but got one object, of class `{type(items).__name__}`: put it in a list, `[...]`."
         )
     if iter(items) is items:  # An iterator, such as a generator: left to its use, which iterates it once
         return
@@ -91,9 +91,10 @@ def _check_kind(items: Any, argument: str, kind: type) -> None:
         if isinstance(item, AeroSandboxObject) and not isinstance(item, kind):
             name = getattr(item, "name", None)
             raise TypeError(
-                f"`{argument}` takes {wanted}, but item {i} is a `{type(item).__name__}`"
+                f"`{argument}` takes {wanted}, but item {i}"
                 + (f" ('{name}')" if isinstance(name, str) else "")
-                + "."
+                + f" is of class `{type(item).__name__}`."
+                + (" A group goes in `parts`." if type(item).__name__ == "Group" else "")
             )
 
 

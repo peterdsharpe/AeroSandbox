@@ -334,7 +334,8 @@ def assert_in_equilibrium(trim, shares=None):
     dynamics.add_moment(aero["l_b"], aero["m_b"], aero["n_b"], axes="body")
     if shares is None:
         dynamics.add_force(thrust, 0, 0, axes="wind")
-    for propulsor in trim.airplane.propulsors if shares is not None else []:
+        shares = {}
+    for propulsor in [p for p in trim.airplane.propulsors if p.name in shares]:
         force = thrust * shares.get(str(propulsor.name), 0.0) / sum(shares.values()) * np.array(propulsor.xyz_normal, dtype=float)
         force = force / np.linalg.norm(propulsor.xyz_normal)
         arm = np.array(propulsor.xyz_c, dtype=float) - np.array(mass_props.xyz_cg, dtype=float)
@@ -430,6 +431,35 @@ def test_straight_flight_with_a_bank(case, bank, beta, propulsors):
     assert level[0].deflections_deg == pytest.approx(level[1].deflections_deg)
     with pytest.raises(ValueError, match="To find the bank angle"):
         asb.Trim(make_twin(), asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator", "Aileron", "Rudder"], bank_angle_deg=None)
+
+
+def test_propulsors_in_a_batch_wrong_or_with_a_moment_that_no_control_balances():
+    """
+    Shares may be a batch, also at one speed. Shares that add up to 0, a list, and two propulsors of one name that are
+    not mirror images raise an error. A moment of the thrust that no control balances warns, naming its axis.
+    """
+    op_point, controls = asb.OperatingPoint(velocity=14.0), ["Elevator", "Aileron", "Rudder"]
+    shares = {"Left": np.array([0.5, 1.0]), "Right": np.array([0.5, 0.0])}
+    trim = asb.Trim(make_twin(), op_point, mass_props, controls, analysis=SimpleAero, propulsors=shares)
+    rudder = trim.deflections_deg["Rudder"]
+    assert np.shape(trim.thrust) == (2,) and rudder[0] == pytest.approx(0, abs=1e-4) and abs(rudder[1]) > 1
+
+    untitled = make_airplane()
+    untitled.propulsors = [asb.Propulsor(xyz_c=[0.0, y, 0.0]) for y in (-0.5, 0.3)]  # Both "Untitled"
+    pair = make_airplane()
+    pair.propulsors = [asb.Propulsor("Pair", xyz_c=[0.0, 0.5, 0.0], symmetric=True)]
+    for airplane, propulsors, error, message in (
+        (make_twin(), {"Left": 0.0, "Right": 0.0}, ValueError, "add up to 0"),
+        (make_twin(), ["Left"], TypeError, "takes the share of the thrust of each propulsor, by name"),
+        (untitled, {"Untitled": 1.0}, ValueError, "2 propulsors named 'Untitled'.*give each its own name"),
+    ):
+        with pytest.raises(error, match=message):
+            asb.Trim(airplane, op_point, mass_props, controls, analysis=SimpleAero, propulsors=propulsors)  # ty: ignore[invalid-argument-type]
+    paired = asb.Trim(pair, op_point, mass_props, ["Elevator"], analysis=SimpleAero, propulsors={"Pair": 1.0})
+    assert float(paired.thrust) > 0  # A symmetric propulsor and its mirror image share a name
+
+    with pytest.warns(UserWarning, match="has a yawing moment .* which no control balances"):
+        asb.Trim(make_twin(), op_point, mass_props, ["Elevator"], analysis=SimpleAero, propulsors={"Left": 1.0})
 
 
 @pytest.mark.parametrize(
