@@ -2,6 +2,7 @@
 check, by the right amount."""
 
 import importlib.util
+import re
 
 import numpy as onp
 import pytest
@@ -796,6 +797,47 @@ def test_check_control_surface_travel_by_outer_surfaces():
     assert [f.part for f in found] == ["V-tail: Ruddervator / Boom"] and "+60.0 deg" in found[0].what
 
 
+def test_check_control_surface_travel_through_a_fuselage():
+    """A trainer modeled from y = 0 through its fuselage, its halves tapered, so its hinge lines swept: the flaps and
+    the one-piece elevator from the root turn into their mirror images only inside the fuselage, where the wing is not
+    built, so nothing is found. On a boom thinner than that overlap, or with no fuselage at all (a hinge swept 2
+    degrees), it is found, with its place and the cure: start the surface that far out, and it is clear."""
+    pytest.importorskip("manifold3d")
+
+    def wing(name, rows, symmetric=True):  # rows: (x, y, z, chord, [its panel's control surfaces])
+        return asb.Wing(name=name, symmetric=symmetric, xsecs=[
+            asb.WingXSec(xyz_le=list(r[:3]), chord=r[3], airfoil=asb.Airfoil("naca2412"), control_surfaces=r[4] if len(r) > 4 else [])
+            for r in rows])  # fmt: skip
+
+    def surface(name, limits, symmetric=True):
+        return [asb.ControlSurface(name, symmetric=symmetric, hinge_point=0.75, deflection_limits_deg=limits)]
+
+    z = onp.tan(onp.radians(5))
+    main = wing("Wing", [(0, 0, 0, 0.25, surface("Flap", (0, 40))), (0, 0.3, 0.3 * z, 0.225, surface("Aileron", (-25, 15), False)), (0.07, 0.8, 0.8 * z, 0.18)])
+    fin = wing("Fin", [(0.8, 0, 0, 0.14, surface("Rudder", (-30, 30))), (0.88, 0, 0.18, 0.07)], symmetric=False)
+
+    def tail(root=0.0, sweep_deg=None):
+        if sweep_deg is None:  # Tapered: its hinge line at 75% of the chord swept
+            return wing("Htail", [(0.8, 0, 0, 0.12, surface("Elevator", (-20, 20))), (0.84, 0.2, 0, 0.08)])
+        rows = [(0.8 + y * onp.tan(onp.radians(sweep_deg)), y, 0, 0.1) for y in dict.fromkeys([0, root, 0.2])]  # Of one chord
+        return wing("Htail", [*rows[:-2], (*rows[-2], surface("Elevator", (-20, 20))), rows[-1]])
+
+    fuselage = asb.Fuselage(name="Fuselage", xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r) for x, r in
+                                                     [(-0.3, 0.0), (-0.25, 0.05), (0.2, 0.06), (0.9, 0.02), (1.0, 0.01)]])  # fmt: skip
+    assert _of(mfg.check(asb.Airplane(name="Trainer", parts=[main, tail(), fin, fuselage])), "interference") == []
+    # Its tail on a boom of 1 mm radius: the elevators' roots overlap outside of it
+    boom = asb.Fuselage(name="Boom", xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.001) for x in (0.3, 1.0)])
+    found = _of(mfg.check(asb.Airplane(parts=[tail(), boom])), "interference")
+    assert {f.part for f in found} == {"Htail: Elevator / Htail (mirror)"}
+    # No fuselage: a hinge swept 2 degrees, the overlap at the plane of symmetry; the cure clears it
+    found = _of(mfg.check(asb.Airplane(parts=[tail(sweep_deg=2)])), "interference")
+    assert {f.part for f in found} == {"Htail: Elevator / Htail (mirror)"} and all(0 < f.amount for f in found)
+    (out,) = {float(re.search(r"Start the surface ([\d.]+) mm or more out from the plane of symmetry", f.what)[1]) for f in found}
+    assert re.search(r"where x = [-\d.]+ to [-\d.]+ mm, y = -[\d.]+ to [\d.]+ mm, z = ", found[0].what)
+    assert 0 < out < 2
+    assert _of(mfg.check(asb.Airplane(parts=[tail(root=1e-3 * out, sweep_deg=2)])), "interference") == []
+
+
 def test_check_printed_wall_too_thin():
     """A part of a stock with a `min_wall`: a plate 0.5 mm thick of PETG (0.8 mm), by its thickness; 2 mm passes."""
     petg = mfg.STOCKS["PETG filament 1.75 mm"]
@@ -804,6 +846,14 @@ def test_check_printed_wall_too_thin():
         found = _of(mfg.check(asb.Airplane(parts=[plate])), "too thin")
         assert [f.amount for f in found] == ([pytest.approx(0.5)] if thickness < 1e-3 else [])
         assert all("thinner than 0.800 mm, what its stock 'PETG filament 1.75 mm' makes well" in f.what for f in found)
+    # A ring of 0.6 mm wall and 4 mm height, of 3200 triangles, by the rays that its boxes lead to: its wall, all over its sides
+    t = onp.linspace(0, 2 * onp.pi, 400, endpoint=False)
+    circle = onp.stack([onp.cos(t), onp.sin(t)], axis=1)
+    ring = asb.Volume(name="ring", group="printed", stock=petg, shape=asb.Extrusion(0.03 * circle, 0.004, holes=[0.0294 * circle[::-1]]))
+    (found,) = _of(mfg.check(asb.Airplane(parts=[ring])), "too thin")
+    assert found.amount == pytest.approx(0.6, abs=1e-3)
+    sides = float(re.search(r"over ([\d.]+) mm\^2", found.what)[1])
+    assert sides == pytest.approx(2 * onp.pi * (30 + 29.4) * 4, rel=1e-3)
 
 
 @pytest.mark.parametrize("sweep_deg", [0.0, 30.0])

@@ -179,20 +179,22 @@ class Propeller(Propulsor):
 
     def _hub(self, root: np.ndarray | None = None) -> Propulsor | None:
         """
-        The hub that the blades are drawn on, drawn, not designed: a cylinder along the axis, of the radius where the
-        blades begin (the first cross-section's), as deep along the axis as the blades' roots are (`root`: the points
-        (n, 3) of the first blade's root section, if known). None if the blades begin at the axis.
+        The hub that the blades are drawn on, drawn, not designed: a cylinder along the axis, as deep along it as the
+        blades' roots are, whose radius reaches the outer corners of their flat roots, so that each root ends inside it:
+        sqrt(r0^2 + (w / 2)^2) for a root at the first cross-section's radius r0, w wide across the axis. `root`: the
+        points (n, 3) of the first blade's root section, if known (the others are it turned). None if the blades begin
+        at the axis.
         """
         import numpy as onp
 
-        radius = float(self.xsecs[0].radius)
-        if radius <= 0:
+        if float(self.xsecs[0].radius) <= 0:
             return None
         thrust = onp.asarray(self.compute_frame()[0], dtype=float)
         if root is None:
             root = self._blade()._skin_outlines()[0][:, 0]
-        root = onp.asarray(root, dtype=float)
-        along = (root - onp.asarray(self.xyz_c, dtype=float)) @ thrust
+        root = onp.asarray(root, dtype=float) - onp.asarray(self.xyz_c, dtype=float)
+        along = root @ thrust
+        radius = float(onp.max(onp.linalg.norm(root - along[:, None] * thrust, axis=1)))
         start = onp.asarray(self.xyz_c, dtype=float) + float(along.min()) * thrust
         return Propulsor(name=self.name, xyz_c=start, xyz_normal=thrust, radius=radius, length=float(onp.ptp(along)), color=self.color)
 
@@ -202,9 +204,9 @@ class Propeller(Propulsor):
         to the tip, their quarter chords on the radii, their chords at `twist_deg` to the disk, their leading edges ahead
         in the sense of `rotation` and their upper sides toward the thrust. The first blade points along the z-axis of
         `compute_frame()`, the others follow evenly around the disk. The hub is drawn, not designed: a closed cylinder
-        along the axis, of the radius where the blades begin (the first cross-section's), as deep along the axis as the
-        blades' roots are; none if they begin at the axis. `draw()`, `draw_wireframe()`, `ThreeView` and
-        `generate_cadquery_geometry()` of an airplane show the same.
+        along the axis, as deep along it as the blades' roots are, whose radius reaches the outer corners of their flat
+        roots, so that each root ends inside it; none if they begin at the axis. `draw()`, `draw_wireframe()`,
+        `ThreeView` and `generate_cadquery_geometry()` of an airplane show the same.
 
         Experimental: its names, arguments and results may change in any 5.x release.
 

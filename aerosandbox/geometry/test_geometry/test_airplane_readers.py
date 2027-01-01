@@ -589,6 +589,14 @@ def test_AVL_export_of_controls(tmp_path):
     for old, new in zip(wing.xsecs, result.xsecs, strict=True):
         assert new.control_surfaces == old.control_surfaces
 
+    # Limits in the comment that are not a least and a greater number are a note, and unknown
+    for bad in ["15,-25", "up,down", "-25,15,3", "nan,15"]:
+        (tmp_path / "bad.avl").write_text(text.replace("limits=-25,15", f"limits={bad}"))
+        with pytest.warns(UserWarning, match=f"'left outboard aileron' in its comment, '{re.escape(bad)}'"):
+            read = asb.Airplane.from_AVL(tmp_path / "bad.avl").wings[0]
+        surface = read.xsecs[5].control_surfaces[0]
+        assert (surface.name, surface.deflection_limits_deg) == ("left outboard aileron", None)
+
 
 def test_AVL_export_without_fuselages(tmp_path):
     airplane = make_airplane()

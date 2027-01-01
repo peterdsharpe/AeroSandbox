@@ -1727,10 +1727,12 @@ class Airplane(AeroSandboxObject):
                 axis = [cq.Vector(*(1000 * float(x) for x in prop.xyz_c + k * prop.compute_frame()[0])) for k in (0, 1)]
                 blades = [blade.rotate(*axis, angle) for angle in prop._turns()]
                 hub = prop._hub(blade_wing._skin_outlines()[0][:, 0])
-                if hub is not None:  # (Its blades meet it along a line, the middle of their roots: a part of solids)
-                    blades.append(cq.Solid.makeCylinder(1000 * hub.radius, 1000 * hub.length, pnt=cq.Vector(*(1000 * float(x) for x in hub.xyz_c)),
-                                                        dir=cq.Vector(*(float(x) for x in hub.compute_frame()[0]))))
-                add_to_assembly(cq.Compound.makeCompound(blades), "propeller" if prop.name == "Untitled" else prop.name)
+                if hub is None:
+                    part = cq.Compound.makeCompound(blades)
+                else:  # The blades' roots end inside it: one solid
+                    part = cq.Solid.makeCylinder(1000 * hub.radius, 1000 * hub.length, pnt=cq.Vector(*(1000 * float(x) for x in hub.xyz_c)),
+                                                 dir=cq.Vector(*(float(x) for x in hub.compute_frame()[0]))).fuse(*blades).clean()  # fmt: skip
+                add_to_assembly(part, "propulsor" if prop.name == "Untitled" else prop.name)
                 continue
             center = cq.Vector(*(1000 * float(x) for x in prop.xyz_c))
             normal = cq.Vector(*(float(x) for x in prop.compute_frame()[0]))

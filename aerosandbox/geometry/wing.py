@@ -4293,13 +4293,6 @@ class ControlSurface(AeroSandboxObject):
             So, a drooped leading edge has a negative deflection. Support is experimental for
             leading-edge control surfaces; be aware that not all modules may treat this
             correctly.
-        deflection_limits_deg : tuple[Scalar, Scalar] | None
-            The least and the greatest deflection that the surface can reach, in degrees, in the sign of
-            `deflection_deg`, such as (-20, 25). For a surface that is not symmetric, each side of the pair on its own:
-            the mirrored side deflects by -`deflection_deg`, and its deflection, too, lies within them. None (the
-            default): not known, and nothing checks them. Nothing raises for a `deflection_deg` outside them;
-            `mfg.check()` turns the surface to both and finds where it hits the parts beside it. They may be unknowns
-            of an `Opti`.
         analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
@@ -4325,6 +4318,13 @@ class ControlSurface(AeroSandboxObject):
             >>>         my_option=1,
             >>>     )
             >>> }
+        deflection_limits_deg : tuple[Scalar, Scalar] | None
+            The least and the greatest deflection that the surface can reach, in degrees, in the sign of
+            `deflection_deg`, such as (-20, 25). For a surface that is not symmetric, each side of the pair on its own:
+            the mirrored side deflects by -`deflection_deg`, and its deflection, too, lies within them. None (the
+            default): not known, and nothing checks them. Nothing raises for a `deflection_deg` outside them;
+            `mfg.check()` turns the surface to both and finds where it hits the parts beside it. They may be unknowns
+            of an `Opti`.
         """
         ### Set defaults
         if analysis_specific_options is None:

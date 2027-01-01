@@ -724,12 +724,24 @@ def _build_AVL_surface(
                 deflection = np.mean(gains)
                 surface_name = inner["control_comments"][name] or name
             elif match := re.fullmatch(
-                r"deflection=(\S+)(?: limits=(\S+),(\S+))? (.*)", inner["control_comments"][name]
+                r"deflection=(\S+)(?: limits=(\S+))? (.*)", inner["control_comments"][name]
             ):
                 # A file that `Airplane.export_AVL()` wrote, with the deflection limits if they are known
                 deflection = float(match[1])
-                limits = None if match[2] is None else (float(match[2]), float(match[3]))
-                surface_name = match[4]
+                surface_name = match[3]
+                if match[2] is not None:
+                    try:
+                        limits = tuple(float(x) for x in match[2].split(","))
+                    except ValueError:
+                        limits = ()
+                    if len(limits) != 2 or not limits[0] < limits[1]:
+                        notes.add(
+                            line,
+                            f"the limits of '{surface_name}' in its comment, '{match[2]}', are not the least "
+                            "deflection, then a greater one, in degrees, such as '-25,15': here, they are not "
+                            "known (`deflection_limits_deg=None`).",
+                        )
+                        limits = None
             elif gains[0] == gains[1] != 1:
                 notes.add(
                     line,

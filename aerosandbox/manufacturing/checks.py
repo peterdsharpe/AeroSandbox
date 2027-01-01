@@ -7,7 +7,7 @@ The checks, each a `Finding.check`:
 - "valid geometry": the outlines of flat parts and flat patterns are valid polygons, not self-crossing; sizes and
   volumes are positive; and where CadQuery is installed, each part's B-rep is a valid solid of positive volume. A
   wing's airfoils have sides that don't cross (where the lower side lies above the upper one, a wing has no inside),
-  and where a wing has no thickness (a flat plate), it has no solid: its CAD is a sheet there.
+  and where a wing has no thickness (a plate or a sail), it has no solid: its CAD is a sheet there.
 - "tolerance": the wings' outer surfaces against AeroSandbox's own (the polygon loft): a spline surface's measured
   distance, a smooth loft's straight pieces' distance from its curves, against the limit; and each trailing edge that a
   spline surface thickens, with its size, place and change of volume.
@@ -71,7 +71,7 @@ if TYPE_CHECKING:
 _SAME = 1e-6  # Sizes closer than this [m] (0.001 mm) are the same (judged: rounding of the B-rep and the cuts)
 _SAME_VOLUME = 1e-6  # Relative difference of volumes that are the same (judged: OCC's adaptive integration)
 _THIN = 1e-6  # Overlaps thinner than this [m] (2 x volume / surface) are contacts (judged: float32 rounding of the meshes)
-_CHUNK = 2000  # Points per call of a signed distance, to bound its memory
+_CHUNK = 2000  # Points, rays or triangles at a time (a signed distance, a thickness), to bound the memory
 _STRUCTURE = ("rib", "spar_cap", "shear_web", "skin", "film", "leading_edge", "trailing_edge", "spar", "hinge_spar")
 _COVERS = ("skin", "film")  # Put on after the ribs come off the building board, and their jig tabs with it
 _ON_THE_BOARD = ("rail", "incidence_gauge", "web_square")  # Jigs of `mfg.jigs` used there, before the covers
@@ -998,7 +998,8 @@ def _cut_widths(parts: list, out: list) -> None:
 def _walls(parts: list, out: list) -> None:
     """Each part of a stock with a `min_wall` (printed or molded) against it: the thinnest of its thicknesses inward from
     the middle of each triangle of its mesh (along the inward normal, to the nearest other triangle), where and over
-    how much of its surface it is thinner."""
+    how much of its surface it is thinner. Only a thickness below `min_wall` counts, so each ray is tested only against
+    the triangles whose pieces' boxes its first `min_wall` passes through (`_pieces()`, `_box_tree()`)."""
     for volume, name in parts:
         wall = None if volume.stock is None else getattr(volume.stock, "min_wall", None)
         if wall is None:
@@ -1013,16 +1014,26 @@ def _walls(parts: list, out: list) -> None:
             inward = -inward
         centers = corners.mean(axis=1)
         depth = onp.full(len(centers), onp.inf)
-        for rows in onp.array_split(onp.arange(len(centers)), -(-len(centers) // _CHUNK)):  # Möller-Trumbore
-            d, o = inward[rows][:, None], centers[rows][:, None] - a[None]
-            p = onp.cross(d, e2[None])
-            det = onp.sum(p * e1[None], axis=-1)
-            safe = onp.where(onp.abs(det) > 1e-300, det, 1.0)
-            u, q = onp.sum(o * p, axis=-1) / safe, onp.cross(o, e1[None])
-            v, t = onp.sum(d * q, axis=-1) / safe, onp.sum(q * e2[None], axis=-1) / safe
-            hit = (onp.abs(det) > 1e-300) & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0)
-            hit[onp.arange(len(rows)), rows] = False  # Not its own triangle
-            depth[rows] = onp.min(onp.where(hit, t, onp.inf), axis=1)
+        # Pieces of sides up to the wall, or up to a size that keeps their number near the triangles' (for a coarse mesh)
+        sides = onp.linalg.norm(corners - onp.roll(corners, -1, axis=1), axis=2)
+        size = max(float(wall), float(onp.sqrt(onp.mean(areas))), float(onp.sum(sides)) / (8 * len(areas)))
+        low, high, owners = _pieces(corners, size)
+        order, levels = _box_tree(low, high)
+        for rows in onp.array_split(onp.arange(len(centers)), -(-len(centers) // (_CHUNK // 4))):
+            ray, piece = _boxes_hit(levels, centers[rows], inward[rows], float(wall))
+            ray, triangle = rows[ray], owners[order[piece]]
+            keep = ray != triangle  # Not its own triangle
+            ray, triangle = ray[keep], triangle[keep]
+            for k in range(0, len(ray), 50 * _CHUNK):  # Möller-Trumbore, of each ray and triangle near it
+                r, f = ray[k : k + 50 * _CHUNK], triangle[k : k + 50 * _CHUNK]
+                d, o = inward[r], centers[r] - a[f]
+                p = onp.cross(d, e2[f])
+                det = onp.sum(p * e1[f], axis=-1)
+                safe = onp.where(onp.abs(det) > 1e-300, det, 1.0)
+                u, q = onp.sum(o * p, axis=-1) / safe, onp.cross(o, e1[f])
+                v, t = onp.sum(d * q, axis=-1) / safe, onp.sum(q * e2[f], axis=-1) / safe
+                hit = (onp.abs(det) > 1e-300) & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0)
+                onp.minimum.at(depth, r[hit], t[hit])
         thin = depth < wall - _SAME
         if onp.any(thin):
             k = int(onp.argmin(depth))
@@ -1031,6 +1042,68 @@ def _walls(parts: list, out: list) -> None:
                                                  f"{1e3 * wall:.3f} mm, what its stock '{volume.stock.name}' makes well, over "
                                                  f"{1e6 * onp.sum(areas[thin]):.1f} mm^2 of its surface: thicken it there",
                                1e3 * depth[k], "mm"))  # fmt: skip
+
+
+def _pieces(corners: onp.ndarray, size: float) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+    """Triangles (n, corner, xyz), each halved across its longest side until none is longer than `size`: the boxes of
+    the pieces (the least and the greatest xyz of each), and the index of the triangle that each is of. In groups of
+    triangles, to bound the memory."""
+    low, high, owners = [], [], []
+    for start in range(0, len(corners), _CHUNK):
+        c, of = corners[start : start + _CHUNK], onp.arange(start, min(start + _CHUNK, len(corners)))
+        while len(c):
+            sides = onp.linalg.norm(c - onp.roll(c, -1, axis=1), axis=2)  # Side k from corner k to k + 1
+            longest = onp.argmax(sides, axis=1)
+            small = sides[onp.arange(len(c)), longest] <= size
+            low.append(c[small].min(axis=1))
+            high.append(c[small].max(axis=1))
+            owners.append(of[small])
+            turn = (longest[~small, None] + onp.arange(3)) % 3  # Its longest side from corner 0 to 1
+            c, of = onp.take_along_axis(c[~small], turn[:, :, None], axis=1), of[~small]
+            middle = (c[:, 0] + c[:, 1]) / 2
+            c = onp.concatenate([onp.stack([c[:, 0], middle, c[:, 2]], axis=1), onp.stack([middle, c[:, 1], c[:, 2]], axis=1)])  # fmt: skip
+            of = onp.concatenate([of, of])
+    return onp.concatenate(low), onp.concatenate(high), onp.concatenate(owners)
+
+
+def _box_tree(low: onp.ndarray, high: onp.ndarray) -> tuple[onp.ndarray, list[tuple[onp.ndarray, onp.ndarray]]]:
+    """A tree of boxes (n, xyz: the least and the greatest of each) in the order of their middles along a Morton curve
+    (`order`, of 1024 steps along each axis): its levels, from the boxes themselves, grown by 1 nm for rounding, up to
+    one around all, each box of a level around 8 of the level below."""
+    middle = (low + high) / 2
+    span = onp.ptp(middle, axis=0)
+    step = onp.minimum(1023, 1024 * (middle - middle.min(axis=0)) / onp.where(span > 0, span, 1)).astype(onp.uint64)
+    code = onp.zeros(len(low), dtype=onp.uint64)
+    for axis in range(3):  # The bits of the steps along the axes, interleaved
+        bits = step[:, axis]
+        for shift, mask in ((16, 0x030000FF), (8, 0x0300F00F), (4, 0x030C30C3), (2, 0x09249249)):
+            bits = (bits | (bits << onp.uint64(shift))) & onp.uint64(mask)
+        code |= bits << onp.uint64(axis)
+    order = onp.argsort(code, kind="stable")
+    levels = [(low[order] - 1e-9, high[order] + 1e-9)]
+    while len(levels[-1][0]) > 1:
+        starts = onp.arange(0, len(levels[-1][0]), 8)
+        levels.append((onp.minimum.reduceat(levels[-1][0], starts), onp.maximum.reduceat(levels[-1][1], starts)))
+    return order, levels
+
+
+def _boxes_hit(
+    levels: list, origins: onp.ndarray, directions: onp.ndarray, length: float
+) -> tuple[onp.ndarray, onp.ndarray]:
+    """The pairs (segment, box) of segments, from `origins` along unit `directions`, `length` long, and the boxes of a
+    `_box_tree()` (their places in its order) that they pass through or touch: from its top down, by slabs."""
+    with onp.errstate(divide="ignore"):
+        inverse = 1 / directions
+    ray, node = onp.arange(len(origins)), onp.zeros(len(origins), dtype=int)
+    for low, high in levels[-2::-1]:
+        ray, node = onp.repeat(ray, 8), (8 * node[:, None] + onp.arange(8)).ravel()
+        ray, node = ray[node < len(low)], node[node < len(low)]
+        with onp.errstate(invalid="ignore"):  # 0 * inf, of a segment along a box's side: not within the slab
+            ends = ((low[node] - origins[ray]) * inverse[ray], (high[node] - origins[ray]) * inverse[ray])
+        first, last = onp.max(onp.fmin(*ends), axis=1), onp.min(onp.fmax(*ends), axis=1)
+        hit = (first <= last) & (last >= 0) & (first <= length)
+        ray, node = ray[hit], node[hit]
+    return ray, node
 
 
 def _hinge_point(polygon_uv: onp.ndarray, xc: onp.ndarray, hinge: float, side: str) -> tuple[float, float]:
@@ -1307,7 +1380,8 @@ def _outer_travel(wings: list, fuselages: list, splits: dict, out: list) -> None
     turns toward, as AeroSandbox's deflected shape), over the panels it is on, turned to each limit, against the other
     parts of the airplane that it clears at rest: the fuselages (and booms), the other wings, and the other half of its
     own wing, whose surface turns with it (the same way if it is symmetric, the other way, within the limits, if not).
-    Not against its own half, which its model joins without a gap at its ends.
+    Not against its own half, which its model joins without a gap at its ends. An overlap with a wing counts only
+    outside the fuselages, where a wing modeled through one is built: it ends at the fuselage's side.
     """
     import manifold3d
 
@@ -1323,9 +1397,11 @@ def _outer_travel(wings: list, fuselages: list, splits: dict, out: list) -> None
         return manifold3d.Manifold(manifold3d.Mesh(vert_properties=onp.ascontiguousarray(points, dtype=onp.float32),
                                                    tri_verts=onp.ascontiguousarray(faces, dtype=onp.uint32)))  # fmt: skip
 
-    def depth(a, b) -> tuple[float, float]:
-        volume, area = _volume_and_area(a ^ b)
-        return volume, (2 * volume / area if area > 0 else 0.0)
+    def depth(a, b) -> tuple[float, float, Any]:
+        """The overlap of a surface with another part: its volume [mm^3], its depth [mm] and itself."""
+        overlap = a ^ b if id(b) in fuselage_ids or inside is None else (a ^ b) - inside
+        volume, area = _volume_and_area(overlap)
+        return volume, (2 * volume / area if area > 0 else 0.0), overlap
 
     mirror = onp.array([[1.0, 0, 0, 0], [0, -1, 0, 0], [0, 0, 1, 0]])
     bodies = []
@@ -1337,6 +1413,8 @@ def _outer_travel(wings: list, fuselages: list, splits: dict, out: list) -> None
         ends = [onp.column_stack([onp.full(36, len(points) - 2), (ring + 1) % 36, ring]),
                 onp.column_stack([onp.full(36, len(points) - 1), last + ring, last + (ring + 1) % 36])]  # fmt: skip
         bodies.append((f.name or "fuselage", solid(points, onp.concatenate([faces, *ends]))))
+    fuselage_ids = {id(b) for _, b in bodies}
+    inside = sum((b for _, b in bodies[1:]), bodies[0][1]) if bodies else None  # What the fuselages hold
     halves = {}
     for w in wings:
         half = solid(*w.mesh_body(method="tri", chordwise_resolution=24, mesh_symmetric=False))
@@ -1395,13 +1473,19 @@ def _outer_travel(wings: list, fuselages: list, splits: dict, out: list) -> None
                 pieces = turned(angle)
                 mine = sum(pieces[1:], pieces[0])
                 for other, body in state(angle):
-                    volume, deep = depth(mine, body)
+                    volume, deep, overlap = depth(mine, body)
                     if other in clear and deep > 1e3 * _THIN:
+                        low, high = onp.reshape(overlap.bounding_box(), (2, 3))
+                        where = ", ".join(f"{k} = {a:.1f} to {b:.1f} mm" for k, a, b in zip("xyz", low, high))
+                        out_mm = float(onp.max(onp.abs([low[1], high[1]])))
+                        cure = (f"Start the surface {onp.ceil(10 * out_mm) / 10:.1f} mm or more out from the plane of "
+                                f"symmetry, or give it less travel" if other == f"{name} (mirror)" and low[1] <= 0 <= high[1]
+                                else "Cut the surface clear of it there, or give it less travel")  # fmt: skip
                         out.append(Finding(f"{name}: {surface_name} / {other}", "interference",
                                            f"with '{surface_name}' turned to {angle:+.1f} deg, a limit of its travel "
                                            f"(`deflection_limits_deg`), its outer surface hits '{other}', which it clears "
                                            f"at rest: they overlap by {volume:.3f} mm^3, {deep:.3f} mm deep (2 x volume / "
-                                           f"surface). Cut the surface clear of it there, or give it less travel", volume, "mm^3"))  # fmt: skip
+                                           f"surface), where {where}. {cure}", volume, "mm^3"))  # fmt: skip
 
 
 ##### A structure built for a wing the airplane no longer has

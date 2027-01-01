@@ -11,8 +11,8 @@ smooth loft is built from its straight pieces (`subdivide_sections()`), as the a
 Mirror images are mirrored geometry (`Shape.mirror()`), never a mirrored `Location`, which makes an inside-out solid.
 
 A cross-section without area (a pointed tip or root, of no chord, or a plate, of no thickness) ends a solid there: a
-loft to a vertex, or to an edge. Where the wing has no area from one cross-section to the next (a flat plate), it has no
-solid: its B-rep is its surface, a sheet of no thickness, and `OuterSurface.flat` says where.
+loft to a vertex, or to an edge. Where the wing has no area from one cross-section to the next (a plate or a sail), it
+has no solid: its B-rep is its surface, a sheet of no thickness, and `OuterSurface.flat` says where.
 """
 
 from __future__ import annotations
@@ -124,8 +124,8 @@ def flat_runs(wing: "Wing") -> list[tuple[int, int]]:
 def flat_text(runs: list[tuple[int, int]]) -> str:
     """What the runs of `flat_runs()` mean for the CAD, and the cure."""
     where = ", ".join(f"from cross-section {a} to {b}" for a, b in runs)
-    return (f"it has no thickness {where} (a flat plate), so no solid there: its CAD is a sheet of its surface. To "
-            f"build it as a solid, give its airfoils a thickness, such as that of the sheet it is cut from")
+    return (f"it has no thickness {where}: a sheet, such as a plate or a sail, so its CAD there is that sheet, not a "
+            f"solid. To build it as a solid, give its airfoils the thickness of what it is made of")
 
 
 def _loft(sections: list) -> "cq.Solid":
