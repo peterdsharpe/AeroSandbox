@@ -6,6 +6,7 @@ import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject, _map_tensors, _stack, _unflatten
+from aerosandbox.numpy._dispatch import _precision
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance.operating_point import OperatingPoint
 
@@ -487,7 +488,7 @@ class Mission(AeroSandboxObject):
                 if np.is_symbolic(excess):
                     if iteration == 4:
                         return result
-                elif abs(excess) <= 1e-8 * distance:
+                elif abs(excess) <= max(1e-8, 10 * _precision(excess)) * distance:  # (Also in single precision)
                     if has_converged or np.is_number(excess):
                         return result
                     has_converged = True  # Derivatives need one pass more

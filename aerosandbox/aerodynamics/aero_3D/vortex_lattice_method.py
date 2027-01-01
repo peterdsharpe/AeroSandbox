@@ -1,7 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox._callers import _user_stacklevel
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Scalar
+from aerosandbox.numpy.typing import PointLike, Scalar
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import _Default, _runs_on_batches
 from aerosandbox.geometry import Airplane, Wing, WingXSec
@@ -15,6 +15,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
     _add_velocities,
     _add_velocity_field,
+    _arms,
     _components,
     _compute_chordwise_leg_loads,
     _compute_filament_loads,
@@ -23,6 +24,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _cross,
     _get_points_on_strip,
     _get_single_operating_point,
+    _get_single_reference_point,
     _is_vectorized,
     _wide,
 )
@@ -35,12 +37,13 @@ from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _SpanwiseLoads,
 )
 from aerosandbox.aerodynamics.aero_3D._results import get_loads
+from aerosandbox.aerodynamics.aero_3D._streamlines import _Streamlines
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
 )
 from itertools import pairwise
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 import warnings
 import numpy as onp
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -62,7 +65,7 @@ def _as_row(array):
     return np.reshape(array, (1, -1))
 
 
-class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
+class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitAnalysis):
     """
     A vortex lattice method, which gives the lift distribution and the induced drag of wings.
 
@@ -136,7 +139,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: list[float] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
@@ -168,9 +171,12 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             An Airplane object that you want to analyze.
         op_point : OperatingPoint
             The OperatingPoint that you want to analyze the Airplane at.
-        xyz_ref : list[float] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
             the origin unless you set it.
+            For several loading states, a batch that broadcasts with the operating point: points of shape
+            (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
+            shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
         run_symmetric_if_possible : bool
             If this flag is True and the problem formulation is XZ-symmetric, the solver will
             attempt to exploit the symmetry. This results in roughly half the number of governing
@@ -362,11 +368,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
-
-            With `include_profile_drag=True`, also:
-
-            - 'D_profile', the profile drag [N]
+            - 'D_profile', the profile drag [N]: 0 without `include_profile_drag=True`
             - 'D_induced', the rest of the drag [N]
+            - 'CD_profile', 'CD_induced', their coefficients [-]
 
             Nondimensional values are nondimensionalized using reference values in the
             VortexLatticeMethod.airplane object.
@@ -702,7 +706,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             _add_velocities(
                 _compute_freestream_velocities(
                     op_point,
-                    np.add(self.collocation_points, -_as_row(np.array(self.xyz_ref))),
+                    _arms(self.collocation_points, self.xyz_ref),
                 ),
                 added_at_collocation_points,
             )
@@ -868,8 +872,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 is_in_wing.T @ changes_per_area,
             )
             force_changes = [np.multiply(drag_change, x) for x in drag_direction]
-            arms = np.add(self.vortex_centers, -_as_row(np.array(self.xyz_ref)))
-            moment_changes = _cross(_components(arms), force_changes)
+            arms = _arms(self.vortex_centers, self.xyz_ref)
+            moment_changes = _cross(arms, force_changes)
 
             # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
             leg_forces, leg_moments = _compute_chordwise_leg_loads(
@@ -1149,9 +1153,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             self.airplane,
             **other_results,
         )
-        if self.include_profile_drag:
-            results["D_induced"] = results["D"] - results["D_profile"]
-            results["CD_induced"] = results["CD"] - results["CD_profile"]
+        if not self.include_profile_drag:  # All of the drag is induced
+            results["D_profile"], results["CD_profile"] = 0 * results["D"], 0 * results["CD"]
+        results["D_induced"] = results["D"] - results["D_profile"]
+        results["CD_induced"] = results["CD"] - results["CD_profile"]
 
         ### Save things to the instance for later access
         self.force_geometry, self.force_body, self.force_wind = [
@@ -1424,7 +1429,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         freestream_velocities = np.concatenate(
             _add_velocity_field(
                 _compute_freestream_velocities(
-                    self.op_point, np.add(points, -_as_row(np.array(self.xyz_ref)))
+                    self.op_point,
+                    _arms(
+                        points,
+                        _get_single_reference_point(
+                            self.xyz_ref, "The velocity field of VortexLatticeMethod"
+                        ),
+                    ),
                 ),
                 self.added_velocity,
                 points,
@@ -1435,84 +1446,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         V = V_induced + freestream_velocities
         return V
 
-    def calculate_streamlines(
-        self,
-        seed_points: np.ndarray | None = None,
-        n_steps: int = 300,
-        length: float | None = None,
-    ) -> np.ndarray:
-        """
-        Compute streamlines, starting at specific seed points.
-
-        After running this function, a new instance variable `VortexLatticeFilaments.streamlines`
-        is computed.
-
-        Uses simple forward-Euler integration with a fixed spatial stepsize (i.e., velocity
-        vectors are normalized before ODE integration). After investigation, it's not worth doing
-        fancier ODE integration methods (adaptive schemes, RK substepping, etc.), due to the
-        near-singular conditions near vortex filaments.
-
-        Parameters
-        ----------
-        seed_points : np.ndarray | None
-            A Nx3 ndarray that contains a list of points where streamlines are started. Will be
-            auto-calculated if not specified.
-        n_steps : int
-            The number of individual streamline steps to trace. Minimum of 2.
-        length : float | None
-            The approximate total length of the streamlines desired, in meters. Will be
-            auto-calculated if not specified.
-
-        Returns
-        -------
-        streamlines : np.ndarray
-            A 3D array with dimensions: (n_seed_points) x (3) x (n_steps). Consists of
-            streamlines data.
-
-            Result is also saved as an instance variable, VortexLatticeMethod.streamlines.
-        """
-        if self.verbose:
-            print("Calculating streamlines...")
-        if length is None:
-            length = self.airplane.c_ref * 5
-        if seed_points is None:
-            left_TE_vertices = self.back_left_vertices[
-                self.is_trailing_edge.astype(bool)
-            ]
-            right_TE_vertices = self.back_right_vertices[
-                self.is_trailing_edge.astype(bool)
-            ]
-            N_streamlines_target = 200
-            seed_points_per_panel = np.maximum(
-                1, N_streamlines_target // len(left_TE_vertices)
-            )
-
-            nondim_node_locations = np.linspace(0, 1, seed_points_per_panel + 1)
-            nondim_seed_locations = (
-                nondim_node_locations[1:] + nondim_node_locations[:-1]
-            ) / 2
-
-            seed_points = np.concatenate(
-                [
-                    x * left_TE_vertices + (1 - x) * right_TE_vertices
-                    for x in nondim_seed_locations
-                ]
-            )
-
-        streamlines = np.empty((len(seed_points), 3, n_steps))
-        streamlines[:, :, 0] = seed_points
-        for i in range(1, n_steps):
-            V = self.get_velocity_at_points(streamlines[:, :, i - 1])
-            streamlines[:, :, i] = streamlines[
-                :, :, i - 1
-            ] + length / n_steps * V / _as_column(np.linalg.norm(V, axis=1))
-
-        self.streamlines = streamlines
-
-        if self.verbose:
-            print("Streamlines calculated.")
-
-        return streamlines
+    def _get_trailing_edges(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return the left and right ends of the trailing edges of the panels at the trailing edge, (n, 3) each."""
+        is_trailing_edge = self.is_trailing_edge.astype(bool)
+        return (
+            self.back_left_vertices[is_trailing_edge],
+            self.back_right_vertices[is_trailing_edge],
+        )
 
     def draw(
         self,
@@ -1524,12 +1464,43 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         draw_streamlines=True,
         recalculate_streamlines=False,
         backend: _DrawBackend = "pyvista",
+        *,
+        streamlines: np.ndarray | None = None,
     ):
         """
         Draw the solution.
 
         Note: Must be called on a SOLVED AeroProblem object. To solve an AeroProblem, use
         opti.solve(). To substitute a solved solution, use ap = sol(ap).
+
+
+        Parameters
+        ----------
+        c : np.ndarray | None
+            The value of each panel, which gives its color. By default, the vortex strengths.
+        cmap : str | None
+            The name of a colormap of Matplotlib, for `c`.
+        colorbar_label : str | None
+            The title of the color bar.
+        show : bool
+            Whether to show the figure.
+        show_kwargs : dict | None
+            The keyword arguments of the backend's `show()`.
+        draw_streamlines : bool
+            Whether to draw streamlines. If False, `streamlines` is ignored.
+        recalculate_streamlines : bool
+            Whether to calculate again, with their defaults, the streamlines that `calculate_streamlines()` keeps as
+            `streamlines`, as in version 4. Without those, each `draw()` calculates new ones.
+        backend : Literal["pyvista", "plotly"]
+            The library that draws.
+        streamlines : np.ndarray | None
+            The points of the streamlines to draw, of shape (..., n_steps, 3), such as from `trace_streamlines()`. By
+            default, those that `calculate_streamlines()` keeps, or else new ones from `trace_streamlines()`.
+
+        Returns
+        -------
+        pyvista.Plotter | plotly.graph_objects.Figure
+            The figure.
         """
         _get_single_operating_point(self.op_point, "VortexLatticeMethod.draw()")
 
@@ -1540,9 +1511,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             c = np.reshape(self.vortex_strengths, -1)
             colorbar_label = "Vortex Strengths"
 
-        if draw_streamlines:
-            if (not hasattr(self, "streamlines")) or recalculate_streamlines:
-                self.calculate_streamlines()
+        lines = (
+            self._get_streamlines_to_draw(streamlines, recalculate_streamlines)
+            if draw_streamlines
+            else []
+        )
 
         if backend == "plotly":
             from aerosandbox.visualization.plotly_Figure3D import Figure3D
@@ -1562,8 +1535,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 )
 
             if draw_streamlines:
-                for i in range(self.streamlines.shape[0]):
-                    fig.add_streamline(self.streamlines[i, :, :].T)
+                for line in lines:
+                    fig.add_streamline(line)
 
             return fig.draw(
                 show=show,
@@ -1609,9 +1582,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             if draw_streamlines:
                 import aerosandbox.tools.pretty_plots as p
 
-                for i in range(self.streamlines.shape[0]):
+                for line in lines:
                     plotter.add_mesh(
-                        pv.Spline(self.streamlines[i, :, :].T),
+                        pv.Spline(line),
                         color=p.adjust_lightness("#7700FF", 1.5),
                         opacity=0.7,
                         line_width=1,

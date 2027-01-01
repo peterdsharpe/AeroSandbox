@@ -3,9 +3,12 @@
 For one dimension, see `numpy.interp()`.
 """
 
+import bisect
 import math
 from functools import lru_cache as _lru_cache
 from typing import Literal, Sequence
+
+import numpy as _numpy
 
 from aerosandbox.numpy._dispatch import (
     get_value,
@@ -59,6 +62,14 @@ def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int, outputs: in
 
 
 @_lru_cache(maxsize=16)
+def _bounds(axes: tuple[bytes, ...]) -> tuple[_numpy.ndarray, _numpy.ndarray]:
+    """Return the smallest and the largest coordinate along each axis of a table (arrays that `interpn()` only reads)."""
+    grid = [_numpy.frombuffer(axis) for axis in axes]
+    lower, upper = _numpy.array([axis.min() for axis in grid]), _numpy.array([axis.max() for axis in grid])
+    return lower, upper
+
+
+@_lru_cache(maxsize=16)
 def _get_nd_spline(*table):
     """Return SciPy's spline through a table of several axes."""
     import scipy as _scipy  # Slow to load, so only when used
@@ -71,22 +82,43 @@ def _evaluate(xi, *table):
     if others:
         return _get_nd_spline(*table)(xi)
     # One axis, with the operations of SciPy's `NdBSpline` in its order (de Boor's recursion for the bases that are not zero,
-    # then their sum), so the same numbers: without SciPy
-    x, degree = _onp.asarray(xi[:, 0], dtype=float), table[2]
+    # then their sum), so the same numbers: without SciPy. These are NumPy arrays, so NumPy's functions are called directly.
+    degree = table[2]
     n = len(knots) - degree - 1
-    i = _onp.clip(_onp.searchsorted(knots, x, side="right") - 1, degree, n - 1)
-    bases = [_onp.ones_like(x)]
+    if len(xi) == 1:  # One point: the same operations on Python's floats, which take a tenth of the time of NumPy's on arrays
+        return _numpy.array([_evaluate_at(float(xi[0, 0]), knots.tolist(), coefficients, degree, n)])
+    x = _numpy.asarray(xi[:, 0], dtype=float)
+    i = _numpy.clip(_numpy.searchsorted(knots, x, side="right") - 1, degree, n - 1)
+    bases = [_numpy.ones_like(x)]
     for j in range(1, degree + 1):
-        before, bases = bases, [_onp.zeros_like(x)] + [_onp.zeros(0)] * j
+        before, bases = bases, [_numpy.zeros_like(x)] + [_numpy.zeros(0)] * j
         for m in range(1, j + 1):
             right, left = knots[i + m], knots[i + m - j]
             same = right == left
-            w = before[m - 1] / _onp.where(same, 1.0, right - left)
-            bases[m - 1] = _onp.where(same, bases[m - 1], bases[m - 1] + w * (right - x))
-            bases[m] = _onp.where(same, 0.0, w * (x - left))
-    result = _onp.zeros((len(x),) + coefficients.shape[1:])
+            w = before[m - 1] / _numpy.where(same, 1.0, right - left)
+            bases[m - 1] = _numpy.where(same, bases[m - 1], bases[m - 1] + w * (right - x))
+            bases[m] = _numpy.where(same, 0.0, w * (x - left))
+    result = _numpy.zeros((len(x),) + coefficients.shape[1:])
     for m, basis in enumerate(bases):
-        result = result + coefficients[i - degree + m] * _onp.reshape(basis, (-1,) + (1,) * (coefficients.ndim - 1))
+        result = result + coefficients[i - degree + m] * _numpy.reshape(basis, (-1,) + (1,) * (coefficients.ndim - 1))
+    return result
+
+
+def _evaluate_at(x: float, knots: list[float], coefficients: _numpy.ndarray, degree: int, n: int):
+    """`_evaluate()` at one point `x`, with the same operations in the same order: the same numbers."""
+    i = min(max(bisect.bisect_right(knots, x) - 1, degree), n - 1)  # As `searchsorted()`, also for NaN, which sorts last
+    bases = [1.0]
+    for j in range(1, degree + 1):
+        before, bases = bases, [0.0] * (j + 1)
+        for m in range(1, j + 1):
+            right, left = knots[i + m], knots[i + m - j]
+            if right != left:  # Else the bases stay, and the new one is 0
+                w = before[m - 1] / (right - left)
+                bases[m - 1] = bases[m - 1] + w * (right - x)
+                bases[m] = w * (x - left)
+    result = 0.0
+    for m, basis in enumerate(bases):
+        result = result + coefficients[i - degree + m] * basis
     return result
 
 
@@ -300,12 +332,12 @@ def interpn(
             f"{method=!r} is not a valid option. "
             f"Valid options are: 'linear', 'bspline', 'nearest'."
         )
-    points = [_onp.asarray(axis, dtype=float) for axis in points]
+    points = [_numpy.asarray(axis, dtype=float) for axis in points]  # NumPy arrays, see above
     if any(axis.ndim != 1 for axis in points):
         raise ValueError(
             "`points` must consist of a tuple of 1D ndarrays defining the coordinates of each axis."
         )
-    values = _onp.asarray(values, dtype=float)
+    values = _numpy.asarray(values, dtype=float)
     if values.shape[: len(points)] != tuple(len(axis) for axis in points):
         raise ValueError(
             f"The shape of `values` should be {tuple(len(axis) for axis in points)}."
@@ -336,8 +368,8 @@ def interpn(
         return _onp.reshape(result, shape + trailing)
 
     ### Look for points outside of the table
-    lower = _onp.array([_onp.min(axis) for axis in points])
-    upper = _onp.array([_onp.max(axis) for axis in points])
+    axes = tuple(axis.tobytes() for axis in points)
+    lower, upper = _bounds(axes)
     is_outside = _onp.any((xi < lower) | (xi > upper), axis=1)
     if bounds_error:
         if is_symbolic(xi):
@@ -348,7 +380,6 @@ def interpn(
             raise ValueError("One of the requested xi is out of bounds")
 
     ### Do the interpolation. Splines hold their value outside of the table, but linear interpolation extrapolates.
-    axes = tuple(axis.tobytes() for axis in points)
     xi = _onp.clip(xi, lower, upper) if method == "bspline" else xi
     if not trailing:  # One value at each point: the table's bytes and steps as they always were
         result = _interpolate(xi, axes, values.tobytes(order="F"), _DEGREES[method])

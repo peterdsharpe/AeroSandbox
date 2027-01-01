@@ -81,8 +81,9 @@ def test_rectangular_wing(AnalysisClass):
         mach=op_point.mach(),
     )["CD"]
     assert aero["CD"] - CD_profile == pytest.approx(CDi_expected, rel=0.05)
-    if AnalysisClass is asb.NonlinearLiftingLine:
-        assert aero["CD_induced"] == pytest.approx(CDi_expected, rel=0.05)
+    assert aero["CD_induced"] == pytest.approx(CDi_expected, rel=0.05)  # Both by the drag of the vortices' forces
+    assert aero["CD_profile"] == pytest.approx(CD_profile, rel=0.05)
+    assert aero["D_induced"] + aero["D_profile"] == pytest.approx(aero["D"])
 
 
 def test_nonlinear_lifting_line_can_be_saved_after_solving(tmp_path):
@@ -322,6 +323,15 @@ def test_forces_of_wings_and_fuselage_add_up():
             np.array(getattr(fuselage_alone, key)), rel=0.06, abs=1e-3
         )
     assert fuselage.L > 0.1
+    # The induced drag is that of the wings' vortices and of the fuselage's lift, the rest is profile drag
+    assert aero["D_induced"] == pytest.approx(without_fuselage["D_induced"] + fuselage._D_induced)
+    assert fuselage._D_induced > 0 and aero["D_profile"] == pytest.approx(aero["D"] - aero["D_induced"])
+
+
+@pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine, asb.VortexLatticeMethod])
+def test_fuselages_without_wings_raise_an_error(analysis):
+    with pytest.raises(ValueError, match="models wings, but the airplane has none. For fuselages alone, use `asb.AeroBuildup`"):
+        analysis(asb.Airplane(fuselages=[make_fuselage()]), asb.OperatingPoint(velocity=15)).run()
 
 
 def test_wake_core_barely_affects_an_ordinary_airplane():

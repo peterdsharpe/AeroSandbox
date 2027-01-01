@@ -3,8 +3,9 @@ from aerosandbox._callers import _user_stacklevel
 
 import aerosandbox.numpy as np
 from typing import Any, Literal
-from aerosandbox.common import _find_in, _get_numbers
+from aerosandbox.common import _find_in, _get_numbers, _is_captured, _solve_at_reference
 from aerosandbox.numpy._dispatch import convert_like
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.modeling.validity import declare_domain
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
@@ -290,10 +291,17 @@ def motor_propeller_battery_performance(
         )
 
     elif _find_in(inputs, np.library_of) in ("torch", "jax"):
-        numbers = motor_propeller_battery_performance(**_get_numbers(inputs))
+        def solve(inputs):
+            return motor_propeller_battery_performance(**inputs)["rpm"]
+
+        if _is_captured(inputs):  # In a CUDA graph
+            start = _solve_at_reference(inputs, solve, "motor_propeller_battery_performance()")
+            root = _find_root_near(get_imbalance_at_rpm, start, None, scale=np.max(start))
+        else:
+            root = solve(_get_numbers(inputs))
         # The root as an array of that library, as the inputs' arrays don't multiply NumPy's
         like = _find_in(inputs, lambda x: x if np.library_of(x) in ("torch", "jax") else None)
-        rpm = np.differentiate_root(get_imbalance_at_rpm, convert_like(numbers["rpm"], like))
+        rpm = np.differentiate_root(get_imbalance_at_rpm, convert_like(root, like))
         propeller_performance = BladeElementMomentum(propeller, op_point, rpm).run()
 
     else:

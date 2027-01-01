@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import hold, read_batch
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
@@ -18,6 +18,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _add_velocity_field,
+    _arms,
     _components,
     _compute_freestream_velocities,
     _cross,
@@ -37,7 +38,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import _Results, _user_stacklevel, _get_numbers
+from aerosandbox.common import _Batch, _Results, _user_stacklevel, _get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.parts import _source
@@ -249,10 +250,12 @@ def _coincide(a: tuple[Vectorizable, ...], b: tuple[Vectorizable, ...]) -> bool:
     if np.sum(np.get_value(gap)) > 1e-16:  # Not NaN, as under `jax.vmap()`, where `np.known_value()` can tell
         return False
     known = np.known_value(gap)
-    return known is not None and bool(np.sum(known) <= 1e-16)
+    if known is None:  # In a batch, each airplane has a rounding error of its own
+        return bool(np.known_value(gap <= 1e-16))
+    return bool(np.sum(known) <= 1e-16)
 
 
-def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
+def _find_halves(wings: Sequence[Wing], get_ends: Callable[[Wing], list] = _get_ends) -> tuple[int, ...]:
     """
     Find the wings that are the left half of another wing, as for wings drawn as a right and a left panel.
 
@@ -286,7 +289,7 @@ def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
     ends = [
         (i, wing.symmetric, (x, side * y, z, chord), side * further[1])
         for i, wing in enumerate(wings)
-        for (x, y, z, chord), further in _get_ends(wing)
+        for (x, y, z, chord), further in get_ends(wing)
         for side in ((1, -1) if wing.symmetric else (1,))
     ]
     ends = [(*end[:3], get_side(end[3])) for end in ends if _coincide(end[2][1:2], (0,))]
@@ -300,6 +303,31 @@ def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
                 halves[max(a, b)] = min(a, b)
                 paired |= {a, b}
     return tuple(halves)
+
+
+def _check_halves_in_batch(wings: Sequence[Wing], halves: tuple[int, ...]) -> None:
+    """
+    Raise an error for a batch of `vmap()` unless `halves` (`_find_halves()`) are those of each of its airplanes alone: a
+    lifting line that runs on through the joint is one of another layout than two that end there.
+    """
+    if sum(not wing.symmetric for wing in wings) < 2:
+        return
+    ends = [(wing, end) for wing in wings for end in _get_ends(wing)]
+    cases = read_batch(np.array([[*place, *further] for _, (place, further) in ends]))
+    if cases is None:
+        return
+    # Airplanes with the same ends on the plane of symmetry, sides, and ends at the same place have the same halves
+    gaps = onp.sum((cases[:, :, None, :4] - cases[:, None, :, :4]) ** 2, axis=-1)
+    kinds = onp.concatenate([cases[:, :, 1] ** 2 <= 1e-16, onp.sign(cases[:, :, 5]), (gaps <= 1e-16).reshape(len(cases), -1)], axis=1)
+    for case in cases[onp.unique(kinds, axis=0, return_index=True)[1]]:
+        alone = _find_halves(wings, lambda wing: [(x[:4], x[4:]) for (w, _), x in zip(ends, case) if w is wing])
+        if alone != halves:
+            left = next(i for i in range(len(wings)) if alone[i] != halves[i])
+            right = min(alone[left], halves[left])
+            raise NotImplementedError(
+                f"The wings '{wings[right].name}' and '{wings[left].name}' are the two halves of one wing in some airplanes "
+                "of this batch, but not in others. Analyze these in separate batches, or in a loop."
+            )
 
 
 def _compute_strip_centers(
@@ -477,6 +505,10 @@ class _SpanwiseLoads:
         self._turned_over = ()  # The indices of the wings whose faces are turned (`_is_turned_over()`)
         self._joints = []
         wings = self.airplane.wings
+        if not wings:
+            raise ValueError(
+                f"`{type(self).__name__}` models wings, but the airplane has none. For fuselages alone, use `asb.AeroBuildup`."
+            )
         self._halves = _find_halves(wings)
         sections_of = {}  # Of each wing and side, found once (a plain dict, which `torch.compile` reads)
         for i, wing in enumerate(wings):
@@ -575,6 +607,8 @@ class _SpanwiseLoads:
             [np.full(stop - start, i) for (i, _), (start, stop) in self._strips.items()]
         )
         halves = getattr(self, "_halves", None)  # None in analyses saved before it
+        if halves is not None:
+            _check_halves_in_batch(self.airplane.wings, halves)
         lines = wings if halves is None else np.array(halves, dtype=int)[wings]
         positions = _get_positions_along_wings(
             strips=self._strips,
@@ -880,52 +914,50 @@ class _SpanwiseLoads:
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
         """
-        # A batch that `run()` itself doesn't take. A batch of one ran at its single point; others run here, on copies:
-        # as one vector, or one point at a time.
-        shape = self.op_point._batch_shape()
+        # A batch that `run()` itself doesn't take, as `_runs_on_batches()` splits it: of operating points, reference
+        # points and deflections. A batch of one runs at its single point; others run here, on copies: as vectors (one for
+        # each setting of the deflections), or one point at a time.
+        batch = _Batch(self)
         batch_axes = getattr(type(self).run, "_batch_axes", lambda _: 1)(self)  # As in `_StabilityDerivatives`
-        if len(shape) > batch_axes:
-            n = int(np.prod(shape))
-            batch = self.op_point
-            points = batch._map_inputs(
-                lambda x: np.reshape(np.broadcast_to(x, shape), n)
-            )
+        if not batch.is_as_given(batch_axes):
+            shape, n = batch.shape, batch.n
 
-            def get_loads(op_point) -> dict:
-                analysis = copy.copy(self)
-                analysis.op_point = op_point
+            def get_loads(analysis) -> dict:
                 analysis.run()
                 return analysis.get_spanwise_loads(
                     wing, side, axis_x_over_c, include_stall_margin
                 )
 
             if n == 1:
-                self.op_point = points[0]
+                names = ("op_point", "xyz_ref", "airplane")
+                given = {k: self.__dict__[k] for k in names if k in self.__dict__}
+                self.__dict__.update({k: v for k, v in vars(batch.part(0)).items() if k in names})
                 try:
                     of_points = [
-                        self.get_spanwise_loads(
-                            wing, side, axis_x_over_c, include_stall_margin
-                        )
+                        (0, self.get_spanwise_loads(wing, side, axis_x_over_c, include_stall_margin))
                     ]
                 finally:
-                    self.op_point = batch
-            elif batch_axes == 1:
-                of_points = [get_loads(points)]
+                    for k in names:
+                        self.__dict__.pop(k, None)
+                    self.__dict__.update(given)
+            elif batch_axes == 0:
+                of_points = [(i, get_loads(batch.part(i))) for i in range(n)]
             else:
-                of_points = [get_loads(points[i]) for i in range(n)]
+                groups = batch.groups() if batch.deflections else [np.arange(n)]
+                of_points = [(g, get_loads(batch.part(g, g[0]))) for g in groups]
             geometry = ("x", "y", "z", "distance_from_root", "width", "chord")
+            # Where each point went: an index, for a single point, or indices, for a vector
+            order = np.argsort(np.concatenate([np.reshape(i, -1) for i, _ in of_points]))
 
             def of_batch(key: str):
-                if len(of_points) == 1 and n > 1:  # Of the vector
-                    value = of_points[0][key]
-                else:
-                    value = np.stack([loads[key] for loads in of_points])
+                values = [loads[key] if np.ndim(i) else np.expand_dims(loads[key], 0) for i, loads in of_points]
+                value = np.concatenate(values, axis=0)[order]
                 return np.reshape(value, shape + np.shape(value)[1:])
 
             return _Loads(
                 {
                     key: value if key in geometry else of_batch(key)
-                    for key, value in of_points[0].items()
+                    for key, value in of_points[0][1].items()
                 }
             )
 
@@ -1154,9 +1186,9 @@ class _SpanwiseLoads:
         span_direction = [x / width for x in span_vector]
         normal = [span_direction[0], -span_direction[2], span_direction[1]]
 
-        arms = [middle[i] - self.xyz_ref[i] for i in range(3)]
+        arms = _arms(np.concatenate(middle, axis=1), self.xyz_ref)
         velocities = _add_velocity_field(
-            _compute_freestream_velocities(self.op_point, np.concatenate(arms, axis=1)),
+            _compute_freestream_velocities(self.op_point, arms),
             self.added_velocity,
             np.concatenate(middle, axis=1),
         )
@@ -1534,5 +1566,4 @@ class _SpanwiseLoads:
         panel_forces = [
             spread @ np.multiply(drag, direction) for direction in strip.drag_direction
         ]
-        arms = np.add(self.vortex_centers, -np.reshape(np.array(self.xyz_ref), (1, -1)))
-        return panel_forces, _cross(_components(arms), panel_forces)
+        return panel_forces, _cross(_arms(self.vortex_centers, self.xyz_ref), panel_forces)
