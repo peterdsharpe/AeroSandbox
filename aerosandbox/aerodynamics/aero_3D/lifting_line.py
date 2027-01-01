@@ -4,7 +4,7 @@ from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _find_in
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Scalar
+from aerosandbox.numpy.typing import PointLike, Scalar
 from aerosandbox.numpy._dispatch import jacobian_of, scan
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
@@ -16,6 +16,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _check_section_model,
+    _check_sections,
     _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
@@ -25,7 +26,9 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
     _get_single_operating_point,
+    _get_single_reference_point,
     _is_vectorized,
+    _relative_to,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D._results import _ComponentLoads, get_loads
@@ -44,7 +47,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
 import warnings
-from typing import Callable, Literal, TYPE_CHECKING
+from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
 from dataclasses import dataclass
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -171,7 +174,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: list[float] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         model_size: ModelSize = "small",
         run_symmetric_if_possible: bool = False,
@@ -197,9 +200,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             An Airplane object that you want to analyze.
         op_point : OperatingPoint
             The OperatingPoint that you want to analyze the Airplane at.
-        xyz_ref : list[float] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
             the origin unless you set it.
+            For several loading states, a batch that broadcasts with the operating point: points of shape
+            (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
+            shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics. One of
             "xsmall", "small", "medium", "large", or "xlarge".
@@ -393,6 +399,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             For a batch of operating points, each result has the shape of the batch.
         """
 
+        _check_sections(self.airplane.wings, self.op_point)
         aerobuildup = AeroBuildup(
             airplane=self.airplane,
             op_point=self.op_point,
@@ -636,7 +643,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         rotation_freestream_velocities = (
             op_point.compute_rotation_velocity_geometry_axes(
-                np.add(vortex_centers, -_as_row(np.array(self.xyz_ref)))
+                _relative_to(vortex_centers, self.xyz_ref)
             )
         )
 
@@ -808,6 +815,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                         lambda x: np.sum(get_section_CLs(x)), alphas, like=CLs
                     )
                 )
+            elif np.is_symbolic(CLs):
+                # From the same run of the sections: the derivatives that the optimizer takes of them anyway. The steps
+                # themselves have no derivatives (see below).
+                CLas = np.stop_derivatives(
+                    np.gradient_of(lambda x: np.sum(get_section_CLs(x)), np.stop_derivatives(alphas))
+                )
             else:
                 CLas = None
                 if np.is_number(CLs) and has_exact_slopes[0]:
@@ -819,8 +832,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                             raise
                         has_exact_slopes[0] = False
                 if CLas is None:
-                    # Only for the steps, which converge with any slope close to this: with variables, with numbers
-                    # that carry derivatives already, or with an airfoil's own method that needs numbers
+                    # Only for the steps, which converge with any slope close to this: with numbers that carry
+                    # derivatives already, or with an airfoil's own method that needs numbers
                     CLas = (get_section_CLs(alphas + 1e-5) - CLs) / 1e-5
             return (
                 CL_per_vortex_strength * vortex_strengths - CLs,
@@ -937,7 +950,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
-        if not np.is_symbolic(vortex_strengths):
+        if not np.is_symbolic(vortex_strengths) and not self._is_guess:
             CL_errors = np.max(
                 np.abs(CL_per_vortex_strength * vortex_strengths - section_aero["CL"]),
                 axis=-1,
@@ -986,7 +999,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             * np.expand_dims(self.vortex_strengths, -1)
         )
         moments_inviscid_geometry = np.cross(
-            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
+            _relative_to(vortex_centers, self.xyz_ref),
             forces_inviscid_geometry,
         )
 
@@ -1065,7 +1078,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         )
 
         moments_profile_geometry = np.cross(
-            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
+            _relative_to(vortex_centers, self.xyz_ref),
             forces_profile_geometry,
         )
         force_profile_geometry = np.sum(forces_profile_geometry, axis=-2)
@@ -1178,7 +1191,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         rotation_freestream_velocities = np.array(
             self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(points, -_as_row(np.array(self.xyz_ref)))
+                _relative_to(
+                    points,
+                    _get_single_reference_point(self.xyz_ref, "The velocity field of LiftingLine"),
+                )
             )
         )
 
