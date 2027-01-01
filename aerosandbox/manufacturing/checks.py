@@ -313,44 +313,25 @@ def _brep(wing: "Wing", surface: _Surface, out: list, measure: bool) -> Any:
         return None
 
 
-def _sides_cross(airfoil) -> tuple[float, float, float, float] | None:
-    """
-    Where an airfoil's sides cross: (how far the lower side lies above the upper one at most, as a fraction of the
-    chord; at x/c; from x/c; to x/c), or None if its outline, its points joined straight as the CAD and
-    `Wing.section_at()` have it, is a valid polygon. (The one place for the rule of when a crossing counts.)
-    """
-    import shapely
-
-    x, y, nose = onp.asarray(airfoil.x(), dtype=float), onp.asarray(airfoil.y(), dtype=float), int(airfoil.LE_index())
-    if shapely.Polygon(onp.column_stack([x, y])).is_valid:
-        return None
-    at = onp.unique(x)
-    apart = onp.interp(at, x[: nose + 1][::-1], y[: nose + 1][::-1]) - onp.interp(at, x[nose:], y[nose:])
-    crossed = at[apart < 0]
-    if len(crossed) == 0:  # Crossed otherwise (a side that turns back): where it is, it can't say
-        return 0.0, float(x[nose]), float(x[nose]), float(x[nose])
-    return float(-onp.min(apart)), float(at[onp.argmin(apart)]), float(crossed[0]), float(crossed[-1])
-
-
 def _wing_sections(wings: list, out: list) -> None:
     """Each wing's cross-sections whose airfoil's sides cross (the deepest crossing, one finding for a wing), and where a
     wing has no thickness, so no solid."""
     from aerosandbox.geometry import _cad
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _crossing_text, _sides_cross
 
     for wing in wings:
         name = wing.name or "wing"
         crossings = [(cross, j) for j, xsec in enumerate(wing.xsecs) if (cross := _sides_cross(xsec.airfoil)) is not None]
-        crossings = [(c, j) for c, j in crossings if c[0] * abs(float(wing.xsecs[j].chord)) > _SAME]
-        if crossings:
-            (depth, at, start, end), j = max(crossings, key=lambda c: c[0][0] * abs(float(wing.xsecs[c[1]].chord)))
-            mm = 1e3 * depth * abs(float(wing.xsecs[j].chord))
+        if crossings:  # The deepest, in mm
+            cross, j = max(crossings, key=lambda c: c[0].depth * abs(float(wing.xsecs[c[1]].chord)))
+            mm = 1e3 * cross.depth * abs(float(wing.xsecs[j].chord))
             where = ", ".join(str(k) for _, k in crossings)
             out.append(Finding(name, "valid geometry",
                                f"the sides of its airfoil '{wing.xsecs[j].airfoil.name}' cross (at cross-section"
                                f"{'s' if len(crossings) > 1 else ''} {where}): the lower side lies above the upper one "
-                               f"from x/c {start:.2f} to {end:.2f}, by up to {100 * depth:.2f}% of the chord, {mm:.3f} mm at "
-                               f"cross-section {j}, x/c {at:.2f}, so the wing has no inside there. Change the airfoil (for "
-                               f"a `KulfanAirfoil` in an optimization, keep `sides_apart() > 0`)", mm, "mm"))  # fmt: skip
+                               f"{_crossing_text(cross, f'{mm:.3f} mm at cross-section {j}')}, so the wing has no inside "
+                               f"there. Change the airfoil (for a `KulfanAirfoil` in an optimization, keep `sides_apart() > 0`)",
+                               mm, "mm"))  # fmt: skip
         runs = _cad.flat_runs(wing)
         if runs:
             out.append(Finding(name, "valid geometry", _cad.flat_text(runs), 0.0, "mm"))
