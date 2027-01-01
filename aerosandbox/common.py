@@ -126,15 +126,22 @@ def _get_numbers(x):
 def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
     """
     Return `solve(_get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
-    `jax.vmap()` traces now: JAX calls `solve` with the numbers when the traced function runs. A solve that raises a
-    ValueError or a RuntimeError, as for inputs that are not finite, gives NaN, since an error can't be raised there.
+    `jax.vmap()` traces now, or with unknowns of an outer problem, such as of `np.gradient_of()` or of another `Opti`
+    (unsolved arrays): JAX calls `solve` with the numbers when the traced function runs, and an `Opti` wherever it
+    evaluates them, as at each of its iterates (see `np.call_later()`). So the results have no derivatives: give them
+    their derivatives with `np.differentiate_root()`. For JAX, a solve that raises a ValueError or a RuntimeError, as for
+    inputs that are not finite, gives NaN, since an error can't be raised there.
     """
+    library = _find_in(x, np.library_of)
+    kind = ("unsolved",) if library == "unsolved" else ("jax",)
     arrays = []
-    _map_arrays(lambda a: arrays.append(a) or a, x, ("jax",))
+    _map_arrays(lambda a: arrays.append(a) or a, x, kind)
 
     def solve_with_numbers(*values):
         values = iter(values)
-        numbers = _get_numbers(_map_arrays(lambda _: next(values), x, ("jax",)))
+        numbers = _get_numbers(_map_arrays(lambda _: next(values), x, kind))
+        if kind == ("unsolved",):  # Errors stay errors, see `np.call_later()`
+            return solve(numbers)
         try:
             return solve(numbers)
         except (ValueError, RuntimeError):
@@ -154,6 +161,27 @@ def _find_in(x, f: Callable):
     elif not isinstance(x, (list, tuple)):
         return f(x)
     return next((found for i in x if (found := _find_in(i, f)) is not None), None)
+
+
+def _is_differentiated(x) -> bool:
+    """
+    Return whether a data structure depends on an input by which a running `np.gradient_of()` or `np.jacobian_of()`
+    differentiates. An analysis that solves equations then solves them in a problem of its own, whose solution has these
+    derivatives (see `Opti._outer_inputs()`): in the `Opti` of the variables, the solution would be more unknowns, and
+    their derivatives by the input would be left out.
+    """
+    from aerosandbox.numpy import _unsolved
+
+    if not _unsolved._differentiating:
+        return False
+    running = set(_unsolved._differentiating)
+
+    def depends(a):
+        if type(a) is _unsolved.Unsolved and any(n in running for n in _unsolved.in_order(a) if n.fn is None):
+            return True
+        return None
+
+    return _find_in(x, depends) is not None
 
 
 def _refuse_derivatives(program: str, *inputs) -> None:
@@ -1549,6 +1577,13 @@ class ImplicitAnalysis(AeroSandboxObject):
     attributes. With one, it only adds the equations to it. ``save()`` leaves out the
     ``Opti``. AeroSandbox's own analyses may solve in other ways, such as in ``run()``.
 
+    So a subclass has derivatives with nothing more to write: by tensors of PyTorch and JAX, and
+    by what ``np.gradient_of()`` differentiates by, also nested. Its own ``Opti`` then solves with
+    numbers wherever they are evaluated, as at each iteration of an outer problem, and the
+    derivatives of the solution come from its equations (see ``Opti.solve()``). With variables of
+    an ``Opti`` among the arguments, the equations go into that problem, except where a
+    ``np.gradient_of()`` differentiates by them: there, the analysis solves its own problem.
+
     Notes
     -----
     The key difference from ``ExplicitAnalysis`` is that implicit analyses
@@ -1607,6 +1642,8 @@ class ImplicitAnalysis(AeroSandboxObject):
         def init_wrapped(self, *args, opti=None, **kwargs):
             if opti is None:
                 opti = _find_in([args, kwargs], _get_opti)
+            if opti is not None and _is_differentiated([args, kwargs]):
+                opti = None  # Its own problem, whose solution has the derivatives (see `_is_differentiated()`)
             if opti is None:
                 self.opti = Opti()
                 self.opti_provided = False

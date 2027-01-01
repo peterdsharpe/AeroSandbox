@@ -183,3 +183,22 @@ def call(path: str, *args, **kwargs):
             f"JAX has no function `jax.numpy.{path}()`."
         ) from None
     return function(*args, **kwargs)
+
+
+def n_derivatives(x) -> int:
+    """
+    Return how many derivatives JAX takes of arrays in `x` as it traces them now: the depth of its tracers of forward and
+    reverse mode (`jax.jvp()`, `jax.grad()`, and those built on them), without those of `jax.jit()` and `jax.vmap()`.
+    """
+    depth = 0
+    for leaf in jax.tree_util.tree_leaves(x):
+        n = 0
+        while isinstance(leaf, jax.core.Tracer):
+            if hasattr(leaf, "primal"):  # Of `jax.jvp()`, and of `jax.linearize()` that `jax.grad()` takes
+                n, leaf = n + 1, leaf.primal
+            elif hasattr(leaf, "val"):  # Of `jax.vmap()`
+                leaf = leaf.val
+            else:
+                break
+        depth = max(depth, n)
+    return depth

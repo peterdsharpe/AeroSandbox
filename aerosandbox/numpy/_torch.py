@@ -484,15 +484,71 @@ class _Solve(torch.autograd.Function):
         return _Solve.apply(b.movedim(in_dims[0], -1), *settings), b.ndim - 1
 
 
+class _Exact(torch.autograd.Function):
+    """
+    The identity, for the changes of Newton steps with a fixed Jacobian, whose derivatives are exact up to an order (see
+    `np.differentiate_root()`): a derivative of a higher order raises an error, instead of giving a wrong number. Each
+    derivative passes through it, as through all that the solution depends on. Its order is that of the pass of PyTorch
+    that takes it: one more than that of the pass that made the newest of these steps in it (the first of a pass are
+    the newest, since PyTorch goes back from the newest). So a pass of `backward()` or `torch.autograd.grad()`, and one
+    of forward mode (`jvp()`), counts one order.
+    """
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(x, order, exact):
+        return x.clone()
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.order, ctx.exact = inputs[1:]
+
+    @staticmethod
+    def backward(ctx, gradient):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        return _Exact.higher(ctx, gradient), None, None
+
+    @staticmethod
+    def jvp(ctx, tangent, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        return _Exact.higher(ctx, tangent)
+
+    @staticmethod
+    def higher(ctx, x):
+        task = torch._C._current_graph_task_id()  # The pass of backward mode, or -1 in forward mode
+        order = ctx.order + 1 if task < 0 else max(_orders.get(task, 0), ctx.order + 1)
+        if task >= 0:
+            _orders[task] = order
+            while len(_orders) > 100:  # Of passes that ended
+                del _orders[next(iter(_orders))]
+        if order > ctx.exact:
+            raise NotImplementedError(
+                f"This needs derivatives of order {order} of the solution of equations, such as of an analysis that "
+                f"solves them or of an optimum, but only those up to order {ctx.exact} are exact. Take fewer "
+                "derivatives of it, or compute the highest ones by differences of the lower ones."
+            )
+        return _Exact.apply(x, order, ctx.exact)
+
+
+_orders: dict[int, int] = {}  # The order of each pass of backward mode, by its id, as `_Exact` finds it
+
+
+def exact_to(x: torch.Tensor, order: int) -> Array:
+    return adopt(_Exact.apply(x, 0, order))
+
+
 def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
     get_factors = functools.cache(lambda: factorize(rows, columns, entries))
     return adopt(_Solve.apply(b, get_factors, "N"))
 
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
-    raise NotImplementedError(
-        "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
-    )
+    inputs = [x if isinstance(x, torch.Tensor) else np.asarray(x, float) for x in inputs]
+    if any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
+        raise NotImplementedError(
+            "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
+        )
+    results = f(*[np.asarray(get_value(x), float) if isinstance(x, torch.Tensor) else x for x in inputs])
+    return tuple(convert_like(np.asarray(r, float), inputs) for r in results)
 
 
 def convert_like(x, like) -> Array:

@@ -37,8 +37,10 @@ from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     call_later,
     convert_like,
+    exact_to,
     factorize,
     gradient_of,
+    n_newton_steps,
     solve_sparse,
 )
 from aerosandbox.numpy._unsolved import Unsolved, as_array, is_unsolved
@@ -950,7 +952,11 @@ class Opti:
     * `Opti.solve()`
 
     The formulas and bounds can contain tensors of PyTorch and arrays of JAX. `Opti.solve()` uses their present values, and
-    the solution has first and second derivatives by them.
+    the solution has exact derivatives by them (see `np.differentiate_root()` for their orders). They can also contain the
+    unknowns of an outer problem: the input of `np.gradient_of()`, or variables of another `Opti`. Then the solution is a
+    formula of these, whose values come from a solve again wherever the outer problem evaluates it, each from the solution
+    before, and whose derivatives come from the equations that hold at the solution. So a function that solves an `Opti`
+    can be differentiated, and used within another problem.
 
     Zeros, also those of numbers in arrays such as `np.array([x, 0, 0])`, follow CasADi's rule: zero times or over a variable
     is +0, also where the variable is infinite or NaN or a denominator is zero (NumPy: NaN), and the sign of a zero, as in
@@ -2543,6 +2549,25 @@ class Opti:
             self._wholes[name] = whole
         return Unsolved(self._wholes[name].node)  # Its own: `x[0] = 1` or `x.fill(1)` changes only it
 
+    def _is_outer(self, node: _unsolved.Node) -> bool:
+        """
+        Whether an input of the problem is an unknown of an outer problem: of `np.gradient_of()` or `np.jacobian_of()`, or a
+        variable or parameter of another `Opti` that exists. Its solution is then a function of these, with derivatives by
+        them (see `_outer_inputs()`).
+        """
+        if _unsolved.stands_for_value(node):
+            return True
+        owner = _owners[node]() if node in _owners else self
+        return owner is not None and owner is not self
+
+    def _outer_inputs(self, problem: Problem) -> list[Unsolved]:
+        """
+        The parameters of a problem that are unknowns of an outer problem (see `_is_outer()`). A solve solves at their
+        values, and gives a solution with derivatives by them, whose values come from a solve again wherever the outer
+        problem takes other values: at each of its iterates, starting from the solution before (see `_differentiate()`).
+        """
+        return [p for p in problem.parameters if not p.node.library and self._is_outer(p.node)]
+
     @property
     def _problem(self) -> Problem[_Constraint]:
         """The problem in the form that an engine solves."""
@@ -2555,9 +2580,12 @@ class Opti:
                 [i.symbol for i in own if used.pop(i.symbol.node, None) is not None]
                 for own in (self._variables, self._parameters)
             ]
-            # Arrays of PyTorch and JAX, and inputs that stand for their values (see `_unsolved.make_fixed()`)
+            # Arrays of PyTorch and JAX, inputs that stand for their values (see `_unsolved.make_fixed()`), and unknowns of an
+            # outer problem: of `np.gradient_of()` and of another `Opti`, which are parameters here (see `_outer_inputs()`)
             tensors = [
-                x for x in used.values() if x.node.library or _unsolved.is_fixed(x.node)
+                x
+                for x in used.values()
+                if x.node.library or _unsolved.is_fixed(x.node) or self._is_outer(x.node)
             ]
             if len(tensors) < len(used):
                 foreign = [x for x in used.values() if x not in tensors]
@@ -3046,6 +3074,10 @@ class Opti:
                 p.node.library
             ):  # As the values of parameters, those of tensors can change until now
                 start[p.node] = _unsolved.value_of_tensor(p.node.args[0])
+        outer = self._outer_inputs(self._problem)
+        for p in outer:  # Where the outer problem is now: of another `Opti`, at its start
+            owner = _owners[p.node]() if p.node in _owners else None
+            start[p.node] = p.node.value if owner is None else owner.initial()._values[p.node]
 
         self._start_steps = (-1, {})  # Mostly for building: not kept in memory
         self._check_held_at_start(start, "parameters" if parameter_mapping else "guess")
@@ -3092,6 +3124,12 @@ class Opti:
             run = functools.partial(run, has_derivatives=False)
             self._solve_is_traced = True
             return OptiSol(self, _values={**start, **traced}, _has_derivatives=True, _run_later=run)
+        if outer:
+            # Unknowns of an outer problem: a solve now, at their values, and again wherever they take others, each from the
+            # solution before (see `_differentiate()`)
+            sol = run(start, has_derivatives=False)
+            later = functools.partial(run, has_derivatives=False)
+            return OptiSol(self, _values=sol._values, _stats=sol._stats, _has_derivatives=True, _run_later=later)
         return run(start)
 
     @staticmethod
@@ -6524,6 +6562,9 @@ class OptiSol:
         traced = {
             k: x for k, x in {**self._values, **tensors}.items() if np.is_symbolic(x)
         }
+        # Unknowns of an outer problem, such as of `np.gradient_of()`: they stay symbols, as arrays that JAX traces
+        outer = {p.node: p for p in self.opti._outer_inputs(problem)} if self._run_later else {}
+        traced |= outer
         like = [*tensors.values(), *traced.values()]
         if not like:
             return {}
@@ -6555,10 +6596,13 @@ class OptiSol:
             solution, entries_there = linearize(self)
         else:
 
+            warm = dict(self._values)
+
             def solve(*values):
-                return linearize(
-                    run_later({**self._values, **dict(zip(traced, values))})
-                )
+                sol = run_later({**warm, **dict(zip(traced, values))})
+                if outer:  # The next solve starts from this solution
+                    warm.update(sol._values)
+                return linearize(sol)
 
             shapes = (sum(x.size for x in unknowns),), (len(rows),)
             solution, entries_there = call_later(solve, shapes, list(traced.values()))
@@ -6573,7 +6617,7 @@ class OptiSol:
             }
 
         def get_residuals(solution):
-            values = {**self._values, **tensors, **split(unknowns, solution)}
+            values = {**self._values, **tensors, **traced, **split(unknowns, solution)}
             residuals = _unsolved.evaluate(conditions, values)
             if not is_optimum:
                 return residuals
@@ -6586,11 +6630,13 @@ class OptiSol:
             )
 
         solution = convert_like(solution, like)
-        for _ in range(2):
+        # One step for each order of derivatives that is exact: two, and one more for each `np.gradient_of()` that runs
+        steps = n_newton_steps(np.library_of(like), like)
+        for _ in range(steps):
             residuals = get_residuals(solution)
-            changes = residuals - np.stop_derivatives(residuals)
+            changes = exact_to(residuals - np.stop_derivatives(residuals), steps)
             solution = solution - solve_sparse(rows, columns, entries_there, changes)
-        return {**tensors, **split(unknowns, solution)}
+        return {**tensors, **outer, **split(unknowns, solution)}
 
     def _total_derivatives(
         self, problem: Problem, of: Unsolved | np.ndarray, by: list[Unsolved]

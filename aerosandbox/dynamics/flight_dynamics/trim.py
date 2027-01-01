@@ -6,7 +6,7 @@ import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
-from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers
+from aerosandbox.common import ImplicitAnalysis, _unflatten, _find_in, _get_numbers, _solve_later
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.geometry import Airplane
@@ -344,43 +344,50 @@ class Trim(ImplicitAnalysis):
         # is done stays as it is. Between rejected steps, Broyden's method updates the Jacobian,
         # which saves runs of the analysis.
         x = _onp.zeros((n, len(unknowns)))
-        if library in ("torch", "jax"):
-            # Solve with numbers, and then differentiate the equations
-            *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g = (
-                _get_numbers(inputs)
-            )
-            trim = Trim(
-                *inputs,
-                mass_props,
-                self.controls,
-                bank_angle_deg=bank_angle_deg,
-                flight_path_angle_deg=given_angle_deg,
-                thrust=thrust,
-                analysis=analysis,
-                g=g,
-            )
-            solution = {
-                "alpha_deg": trim.op_point.alpha_deg,
-                "beta_deg": trim.op_point.beta_deg,
-                "flight_path_angle_deg": trim.flight_path_angle_deg,
-                **trim.deflections_deg,
-            }
-            x = _onp.stack(
-                [_onp.broadcast_to(solution[i], shape).reshape(n) for i in unknowns], 1
-            )
-            jacobian = None
-            if is_exact:
-                jacobian = get_exact_jacobian(
-                    functools.partial(trim._get_errors_at, *inputs), x
+        if library in ("torch", "jax", "unsolved", "dual"):
+            # Solve with numbers, and then differentiate the equations. (Unknowns here are of an outer problem, such as of
+            # `np.gradient_of()`: they have no `Opti` of their own. Their numbers are known where it evaluates them.)
+            def solve(numbers):
+                *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g = numbers
+                trim = Trim(
+                    *inputs,
+                    mass_props,
+                    self.controls,
+                    bank_angle_deg=bank_angle_deg,
+                    flight_path_angle_deg=given_angle_deg,
+                    thrust=thrust,
+                    analysis=analysis,
+                    g=g,
                 )
-            if jacobian is None:
-                step = 0.01  # [deg]
-                differences = [
-                    trim._get_errors_at(*inputs, x + step * direction)
-                    - trim._get_errors_at(*inputs, x - step * direction)
-                    for direction in _onp.eye(len(unknowns))
-                ]
-                jacobian = _onp.stack(differences, axis=2) / (2 * step)
+                solution = {
+                    "alpha_deg": trim.op_point.alpha_deg,
+                    "beta_deg": trim.op_point.beta_deg,
+                    "flight_path_angle_deg": trim.flight_path_angle_deg,
+                    **trim.deflections_deg,
+                }
+                x = _onp.stack(
+                    [_onp.broadcast_to(solution[i], shape).reshape(n) for i in unknowns], 1
+                )
+                jacobian = None
+                if is_exact:
+                    jacobian = get_exact_jacobian(
+                        functools.partial(trim._get_errors_at, *inputs), x
+                    )
+                if jacobian is None:
+                    step = 0.01  # [deg]
+                    differences = [
+                        trim._get_errors_at(*inputs, x + step * direction)
+                        - trim._get_errors_at(*inputs, x - step * direction)
+                        for direction in _onp.eye(len(unknowns))
+                    ]
+                    jacobian = _onp.stack(differences, axis=2) / (2 * step)
+                return x, jacobian
+
+            m = len(unknowns)
+            if library == "unsolved":
+                x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
+            else:
+                x, jacobian = solve(_get_numbers(inputs))
             get_errors(np.differentiate_root(get_errors, x, jacobian=jacobian))
             return
 

@@ -7,8 +7,10 @@ from typing import Any, Callable, Literal
 from aerosandbox._callers import _user_stacklevel
 
 from aerosandbox.numpy._dispatch import (
+    exact_to,
     gradient_of,
     library_of,
+    n_newton_steps,
     numpy as _onp,
     stop_derivatives,
 )
@@ -228,10 +230,11 @@ def differentiate_root(
     """
     Give derivatives to a root that a solver found with plain numbers, by the implicit function theorem.
 
-    This takes two Newton steps, with a fixed Jacobian: the first gives the right first derivatives, and the second one the
-    second derivatives. Third and higher ones are wrong, except for unknowns of an `Opti` within `gradient_of()` or
-    `jacobian_of()`, such as stability derivatives: then each of these adds a step, for the second derivatives that the
-    optimizer needs of them. The values stay those of the solver.
+    This takes Newton steps with a fixed Jacobian, one for each order of derivatives that is exact: two, and one more for
+    each `gradient_of()` or `jacobian_of()` that runs, such as for stability derivatives. The values stay those of the
+    solver. Higher orders would be wrong: PyTorch raises an error for them. An optimizer needs no more than these, also of
+    unknowns of an `Opti`. `root` may also be unknowns whose values come from a solver wherever an `Opti` evaluates
+    them, as `np.call_later()` gives them; then so may `jacobian`.
 
     Parameters
     ----------
@@ -257,9 +260,10 @@ def differentiate_root(
         inverse = 1 / stop_derivatives(slopes)
     else:
         inverse = _onp.linalg.inv(jacobian)
-    for _ in range(_unsolved.n_newton_steps() if library == "unsolved" else 2):
+    steps = n_newton_steps(library, residual)
+    for _ in range(steps):
         residual = get_residual(root)
-        change = residual - stop_derivatives(residual)
+        change = exact_to(residual - stop_derivatives(residual), steps)
         if jacobian is None:
             root = root - inverse * change
         else:

@@ -1287,6 +1287,79 @@ def stop_derivatives(x: cas.MX) -> cas.MX:
     return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
 
 
+class _Later(cas.Callback):
+    """
+    A function of Python whose results have no derivatives, for `u.call_later()`: it gets the inputs as one column, and
+    gives its results as one column. It keeps its last results, since an optimizer evaluates the values, the Jacobian and
+    the Hessian at the same point, each with the values.
+    """
+
+    def __init__(self, compute: Callable, sizes: list[int], n_out: int):
+        super().__init__()
+        self.compute, self.sizes, self.n_out = compute, sizes, n_out
+        self.n_in = sum(sizes)
+        self.last: tuple = (None, None)
+        self.construct("call_later")
+
+    def get_sparsity_in(self, i):
+        return cas.Sparsity.dense(self.n_in, 1)
+
+    def get_sparsity_out(self, i):
+        return cas.Sparsity.dense(self.n_out, 1)
+
+    has_jac_sparsity = has_forward = has_reverse = lambda self, *args: True
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        return cas.Sparsity(self.n_out, self.n_in)  # No derivatives
+
+    def _zeros(self, name: str, n: int, n_seeds: int, n_results: int) -> cas.Function:
+        inputs = [cas.MX.sym("x", self.n_in), cas.MX.sym("y", cas.Sparsity(self.n_out, 1)), cas.MX.sym("s", n_seeds, n)]
+        return cas.Function(name, inputs, [cas.MX(n_results, n)])
+
+    def get_forward(self, nfwd, name, inames, onames, opts):
+        return self._zeros(name, nfwd, self.n_in, self.n_out)
+
+    def get_reverse(self, nadj, name, inames, onames, opts):
+        return self._zeros(name, nadj, self.n_out, self.n_in)
+
+    def eval(self, arg):
+        x = _to_numpy(arg[0]).ravel()
+        key = x.tobytes()
+        if self.last[0] != key:
+            parts = np.split(x, np.cumsum(self.sizes)[:-1])
+            try:
+                result = self.compute(*parts)
+            except Exception as error:
+                if _block.newest_runs.calls is None:  # Not in a solve: the error goes to the user
+                    raise
+                u.failures[:] = [*u.failures[-9:], error]  # In a solve: NaN, where the optimizer steps back
+                result = np.full(self.n_out, np.nan)
+            self.last = key, result
+        return [cas.DM(self.last[1])]
+
+
+_laters: "weakref.WeakKeyDictionary[Callable, _Later]" = weakref.WeakKeyDictionary()  # They live as long as their step
+
+
+def call_later(compute: Callable, columns: Sequence, n_out: int) -> cas.MX:
+    """The results of `compute` for the values of `columns`, as one column without derivatives (see `u.call_later()`)."""
+    columns = [cas.vec(cas.MX(c)) for c in columns]  # (Vectors and numbers: see `u.call_later()`)
+    sizes = [c.numel() for c in columns]
+    if compute not in _laters or _laters[compute].sizes != sizes:
+        _laters[compute] = _Later(compute, sizes, n_out)
+    return _laters[compute](cas.vertcat(*columns))
+
+
+def solve_sparse(rows: np.ndarray, columns: np.ndarray, entries: cas.MX, b: cas.MX) -> cas.MX:
+    """`x` for `A @ x = b`, with a sparse matrix `A` of these entries, which have no derivatives (see `u.solve_sparse()`)."""
+    n = cas.MX(b).numel()
+    pattern, places = cas.Sparsity.triplet(n, n, list(map(int, rows)), list(map(int, columns)), True)
+    # The entries at the same place add up, as in SciPy
+    adding = cas.DM(cas.Sparsity.triplet(pattern.nnz(), len(places), list(places), list(range(len(places)))), 1)
+    matrix = cas.MX(pattern, adding @ cas.vec(cas.MX(entries)))
+    return cas.solve(matrix, cas.MX(b), "qr")
+
+
 @functools.lru_cache(maxsize=16)
 def make_interpolant(
     axes: tuple[bytes, ...], values: bytes, degree: int, outputs: int = 1

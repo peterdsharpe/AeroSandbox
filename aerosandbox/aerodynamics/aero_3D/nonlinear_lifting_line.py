@@ -7,6 +7,7 @@ from aerosandbox.common import (
     _runs_on_batches,
     _find_in,
     _get_numbers,
+    _is_differentiated,
     _map_arrays,
 )
 from aerosandbox.optimization.opti import _get_opti
@@ -515,8 +516,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             if results is not None:
                 return results
             opti = _find_in(freestream_velocities, _get_opti)
-            if (
-                opti is not None
+            if opti is not None and not _is_differentiated(
+                freestream_velocities
             ):  # Variables of the user's problem in the field: its equations go there
                 self.opti, self.opti_provided, self.solve = opti, True, False
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
@@ -559,8 +560,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         if by_numbers and self.section_model is not None and _find_in(self, np.library_of) is None:
             # The arrays that the model holds, such as unknowns of an `Opti`, show only in its results: here at the
             # sections' angles in the freestream. Its equations then go into that problem.
-            opti = _find_in(_refuse_held_tensors(self, get_sections(freestream_velocities)[2]), _get_opti)
-            if opti is not None:
+            sections = _refuse_held_tensors(self, get_sections(freestream_velocities)[2])
+            opti = _find_in(sections, _get_opti)
+            if opti is not None and not _is_differentiated(sections):
                 self.opti, self.opti_provided, self.solve = opti, True, False
 
         ##### Calculate Vortex Strengths
