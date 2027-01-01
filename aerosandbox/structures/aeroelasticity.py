@@ -5,6 +5,7 @@ from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import jacobian_of
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _components,
     _get_single_operating_point,
@@ -15,14 +16,17 @@ from aerosandbox.common import (
     ImplicitAnalysis,
     _Default,
     _runs_on_batches,
+    _is_captured,
+    _solve_at_reference,
     _solve_later,
     _find_in,
     _get_numbers,
+    _map_tensors,
     _Results,
 )
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.geometry._common import stack_attribute
-from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.numpy.typing import ArrayLike, PointLike, Scalar
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
@@ -231,7 +235,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         point_masses: Sequence[MassProperties] = (),
         load_factor: Scalar = 1.0,
         wing: int = 0,
-        xyz_ref: np.ndarray | Sequence[Any] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         min_strips_per_wing: int = 16,
         chordwise_resolution: int = 8,
         include_profile_drag: bool = False,
@@ -288,7 +292,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             follows from `op_point`, so choose the angle of attack to match, or use an `opti`. [-]
         wing : int
             Which of `airplane.wings` is flexible: its index. The other wings are rigid.
-        xyz_ref : np.ndarray | Sequence[Any] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, in geometry axes [m]. Defaults to `airplane.xyz_ref`.
         min_strips_per_wing : int
             The least number of strips along each wing (or half of it, if it is symmetric). Each
@@ -825,6 +829,16 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 # In `jax.jit()`: NaN without a solution
                 n = beam.n * len(beam.flexibilities)
                 root, jacobian = _solve_later(self, solve, ((n,), (n, n)))
+            elif _is_captured(self):  # In a CUDA graph
+                held = _map_tensors(np.stop_derivatives, self)  # The derivatives follow from the equations, below
+                held_beam = held._make_beam()
+
+                def get_residuals(rotations):
+                    return held._compute_residuals(held_beam, rotations)
+
+                start, jacobian = _solve_at_reference(self, solve, "The aeroelastic analysis")
+                root = _find_root_near(get_residuals, start, np.linalg.inv(jacobian), scale=1)  # [rad]
+                jacobian = jacobian_of(get_residuals, root)
             else:
                 root, jacobian = solve(_get_numbers(self))
             rotations = np.differentiate_root(

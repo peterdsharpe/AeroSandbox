@@ -4,7 +4,7 @@ from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _find_in
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Scalar
+from aerosandbox.numpy.typing import PointLike, Scalar
 from aerosandbox.numpy._dispatch import jacobian_of, scan
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
@@ -173,7 +173,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: np.ndarray | Sequence[Any] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         model_size: ModelSize = "small",
         run_symmetric_if_possible: bool = False,
@@ -199,7 +199,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             An Airplane object that you want to analyze.
         op_point : OperatingPoint
             The OperatingPoint that you want to analyze the Airplane at.
-        xyz_ref : np.ndarray | Sequence[Any] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
             the origin unless you set it.
             For several loading states, a batch that broadcasts with the operating point: points of shape

@@ -1,7 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox._callers import _user_stacklevel
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Scalar
+from aerosandbox.numpy.typing import PointLike, Scalar
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import _Default, _runs_on_batches
 from aerosandbox.geometry import Airplane, Wing, WingXSec
@@ -139,7 +139,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: np.ndarray | Sequence[Any] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
@@ -171,7 +171,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             An Airplane object that you want to analyze.
         op_point : OperatingPoint
             The OperatingPoint that you want to analyze the Airplane at.
-        xyz_ref : np.ndarray | Sequence[Any] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
             the origin unless you set it.
             For several loading states, a batch that broadcasts with the operating point: points of shape

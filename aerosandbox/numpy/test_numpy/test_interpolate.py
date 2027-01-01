@@ -156,6 +156,9 @@ def test_interpn_in_one_dimension_is_that_of_scipy(method):
         expected = scipy.interpolate.NdBSpline((spline.t,), spline.c, degree)(at[:, None])
         result = np.interpn((x,), y, xi[:, None], method=method, bounds_error=False, fill_value=None)
         assert result == pytest.approx(expected, rel=1e-14, abs=1e-14, nan_ok=True)
+        for k in range(len(xi)):  # One point alone takes its own path, on Python's floats: bit for bit the same numbers
+            alone = np.interpn((x,), y, xi[k : k + 1, None], method=method, bounds_error=False, fill_value=None)
+            assert onp.array_equal(alone, result[k : k + 1], equal_nan=True)
 
 
 def test_interpn_nearest_and_errors(grid):

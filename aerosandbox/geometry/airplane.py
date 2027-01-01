@@ -1079,7 +1079,7 @@ class Airplane(AeroSandboxObject):
     @overload
     def draw_three_view(
         self,
-        axs=None,
+        axs: np.ndarray | None = None,
         *,
         style: Literal["3d", "shaded", "wireframe"],
         show: bool = True,
@@ -1089,7 +1089,7 @@ class Airplane(AeroSandboxObject):
     @overload
     def draw_three_view(
         self,
-        axs=None,
+        axs: np.ndarray | None = None,
         style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
         *,
@@ -1098,7 +1098,7 @@ class Airplane(AeroSandboxObject):
     ) -> "Sheet | np.ndarray": ...
     def draw_three_view(
         self,
-        axs=None,
+        axs: np.ndarray | None = None,
         style: Literal["2d", "3d", "shaded", "wireframe"] = "2d",
         show: bool = True,
         *,

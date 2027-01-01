@@ -21,7 +21,7 @@ from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import check_at_solution, decides_by_values, hold
-from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
+from aerosandbox.numpy.typing import Array, ArrayLike, PointLike, Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
     jorgensen_eta,
@@ -771,7 +771,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self,
         airplane: Airplane,
         op_point: OperatingPoint,
-        xyz_ref: np.ndarray | Sequence[Any] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         model_size: ModelSize = "small",
         include_wave_drag: bool = True,
@@ -795,7 +795,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             The operating point to analyze at. Note that this can be vectorized (i.e., attributes
             of the OperatingPoint object can be arrays, in which case AeroBuildup analysis will be
             vectorized).
-        xyz_ref : np.ndarray | Sequence[Any] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The reference point for the aerodynamic forces and moments. This is the point about
             which the moments are taken, and the point at which the forces are applied. Defaults
             to `airplane.xyz_ref`, which is the origin unless you set it.

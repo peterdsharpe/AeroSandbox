@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal, Sequence, overload
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import PointLike
 from aerosandbox._renamed import OldMember, with_guide
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
@@ -114,7 +115,7 @@ class AVL(ExplicitAnalysis):
         self,
         airplane: Airplane,
         op_point: OperatingPoint | None,
-        xyz_ref: np.ndarray | Sequence[Any] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         avl_command: str = "avl",
         verbose: bool = False,
@@ -132,7 +133,7 @@ class AVL(ExplicitAnalysis):
             The airplane object you wish to analyze.
         op_point : OperatingPoint | None
             The operating point you wish to analyze at. None: no flight condition, for `write_avl()` only.
-        xyz_ref : np.ndarray | Sequence[Any] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, given as a [x, y, z] location in geometry axes. If left
             as None (default), this is the `xyz_ref` of the airplane object, which is the origin
             unless you set it.

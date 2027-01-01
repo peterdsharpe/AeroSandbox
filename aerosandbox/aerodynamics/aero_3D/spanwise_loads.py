@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import hold, read_batch
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
@@ -250,10 +250,12 @@ def _coincide(a: tuple[Vectorizable, ...], b: tuple[Vectorizable, ...]) -> bool:
     if np.sum(np.get_value(gap)) > 1e-16:  # Not NaN, as under `jax.vmap()`, where `np.known_value()` can tell
         return False
     known = np.known_value(gap)
-    return known is not None and bool(np.sum(known) <= 1e-16)
+    if known is None:  # In a batch, each airplane has a rounding error of its own
+        return bool(np.known_value(gap <= 1e-16))
+    return bool(np.sum(known) <= 1e-16)
 
 
-def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
+def _find_halves(wings: Sequence[Wing], get_ends: Callable[[Wing], list] = _get_ends) -> tuple[int, ...]:
     """
     Find the wings that are the left half of another wing, as for wings drawn as a right and a left panel.
 
@@ -287,7 +289,7 @@ def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
     ends = [
         (i, wing.symmetric, (x, side * y, z, chord), side * further[1])
         for i, wing in enumerate(wings)
-        for (x, y, z, chord), further in _get_ends(wing)
+        for (x, y, z, chord), further in get_ends(wing)
         for side in ((1, -1) if wing.symmetric else (1,))
     ]
     ends = [(*end[:3], get_side(end[3])) for end in ends if _coincide(end[2][1:2], (0,))]
@@ -301,6 +303,31 @@ def _find_halves(wings: Sequence[Wing]) -> tuple[int, ...]:
                 halves[max(a, b)] = min(a, b)
                 paired |= {a, b}
     return tuple(halves)
+
+
+def _check_halves_in_batch(wings: Sequence[Wing], halves: tuple[int, ...]) -> None:
+    """
+    Raise an error for a batch of `vmap()` unless `halves` (`_find_halves()`) are those of each of its airplanes alone: a
+    lifting line that runs on through the joint is one of another layout than two that end there.
+    """
+    if sum(not wing.symmetric for wing in wings) < 2:
+        return
+    ends = [(wing, end) for wing in wings for end in _get_ends(wing)]
+    cases = read_batch(np.array([[*place, *further] for _, (place, further) in ends]))
+    if cases is None:
+        return
+    # Airplanes with the same ends on the plane of symmetry, sides, and ends at the same place have the same halves
+    gaps = onp.sum((cases[:, :, None, :4] - cases[:, None, :, :4]) ** 2, axis=-1)
+    kinds = onp.concatenate([cases[:, :, 1] ** 2 <= 1e-16, onp.sign(cases[:, :, 5]), (gaps <= 1e-16).reshape(len(cases), -1)], axis=1)
+    for case in cases[onp.unique(kinds, axis=0, return_index=True)[1]]:
+        alone = _find_halves(wings, lambda wing: [(x[:4], x[4:]) for (w, _), x in zip(ends, case) if w is wing])
+        if alone != halves:
+            left = next(i for i in range(len(wings)) if alone[i] != halves[i])
+            right = min(alone[left], halves[left])
+            raise NotImplementedError(
+                f"The wings '{wings[right].name}' and '{wings[left].name}' are the two halves of one wing in some airplanes "
+                "of this batch, but not in others. Analyze these in separate batches, or in a loop."
+            )
 
 
 def _compute_strip_centers(
@@ -580,6 +607,8 @@ class _SpanwiseLoads:
             [np.full(stop - start, i) for (i, _), (start, stop) in self._strips.items()]
         )
         halves = getattr(self, "_halves", None)  # None in analyses saved before it
+        if halves is not None:
+            _check_halves_in_batch(self.airplane.wings, halves)
         lines = wings if halves is None else np.array(halves, dtype=int)[wings]
         positions = _get_positions_along_wings(
             strips=self._strips,
