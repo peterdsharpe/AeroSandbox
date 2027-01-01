@@ -304,3 +304,68 @@ def test_operators_of_all_operands_under_torch_compile():
         torch._dynamo.reset()
         with pytest.raises(Exception, match="y = y \\+ x"):  # (A TypeError, in an error of `torch._dynamo`)
             torch.compile(run, backend="eager", fullgraph=True)(t, [case])
+
+
+def test_numpy_and_nested_compiles_under_torch_compile():
+    """
+    `x.numpy()` of an array, and a function of NumPy itself of arrays that need derivatives in a compiled function that
+    another one calls, give what they give without compiling. If a function of NumPy itself of arrays comes first in a
+    process, before anything of AeroSandbox under `torch.compile()`, it raises an error once, and is right when called
+    again.
+    """
+    if not torch._dynamo.is_dynamo_supported():
+        pytest.skip("torch.compile() does not work with this Python")
+    from torch._dynamo.variables import misc
+    from torch._dynamo.variables.builtin import BuiltinVariable
+    from torch._dynamo.variables.torch_function import TensorWithTFOverrideVariable
+
+    from aerosandbox.numpy import _torch
+
+    def arrays():
+        x = torch.tensor([0.5, 1.0, 2.5], dtype=torch.float64, requires_grad=True)
+        return np.adopt(x), np.adopt(torch.tensor([4.0, 5.0, -7.0], dtype=torch.float64))
+
+    def check(f, want, want_x):
+        x, y = arrays()
+        got = f(x, y)
+        assert type(got) is type(want) and torch.equal(got, want)
+        assert torch.equal(torch.autograd.grad(got, x)[0], torch.autograd.grad(want, want_x)[0])
+
+    def numpy_of(x, y):
+        return torch.as_tensor(x.detach().numpy() * 2).sum() + (x * y).sum()
+
+    inner = torch.compile(lambda x, y: onp.outer(x, y) + 0, backend="eager")
+
+    def nested(x, y):
+        return inner(x, y).sum() * 2
+
+    _send_setitem_here = _torch._send_setitem_here
+    patched = [(TensorWithTFOverrideVariable, "mp_ass_subscript_impl"), (misc.NumpyVariable, "call_function")]
+    patched.append((BuiltinVariable, "_handle_insert_op_in_graph"))
+
+    def as_in_a_new_process():  # Without the changes of `torch._dynamo`
+        torch._dynamo.reset()
+        for cls, name in patched:
+            setattr(cls, name, getattr(cls, name).original)
+        _send_setitem_here.done = False  # ty: ignore[missing-attribute]
+
+    for cold, f in [(False, numpy_of), (False, nested), (True, numpy_of)]:
+        torch._dynamo.reset()
+        want_x, y = arrays()
+        want = f(want_x, y)
+        try:
+            if cold:
+                as_in_a_new_process()
+            check(torch.compile(f, backend="eager"), want, want_x)
+        finally:
+            _send_setitem_here()
+    x, y = (np.adopt(i.detach()) for i in arrays())
+    first = torch.compile(lambda x, y: onp.outer(x, y), backend="eager")
+    try:
+        as_in_a_new_process()
+        with pytest.raises(RuntimeError, match="call the function again"):
+            first(x, y)
+        assert torch.equal(torch.as_tensor(first(x, y)), torch.as_tensor(onp.outer(x, y)))
+    finally:
+        _send_setitem_here()
+    torch._dynamo.reset()
