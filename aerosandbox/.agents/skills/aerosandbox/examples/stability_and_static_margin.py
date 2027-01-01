@@ -22,7 +22,7 @@ x_cg = 0.50  # center of gravity [m]
 velocity, alpha = 55.0, 2.0  # speed and angle of attack in cruise [m/s, deg]
 # All speeds and angles that the airplane flies, up to a few degrees below the stall
 velocities, alphas = [30.0, 55.0, 70.0], np.linspace(0, 10, 11)
-model_size = "medium"  # of the airfoil model; "xsmall" is too rough for model airplanes
+model_size = "medium"  # airfoil model: drag nearer XFoil's than the default "small"
 airfoil_wing = asb.Airfoil("naca2412")
 airfoil_tail = asb.Airfoil("naca0010")
 

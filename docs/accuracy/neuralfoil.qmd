@@ -20,13 +20,13 @@ NeuralFoil has five networks, which you choose with `model_size`. This table com
 
 | `model_size` | Mean difference in drag | Mean difference in lift coefficient | Use it for |
 |---|---|---|----|
-| `"xsmall"` | 3.9% | 0.012 | whole airplanes with given airfoils, above a Reynolds number of 200,000 |
-| `"small"` | 2.3% | 0.008 | the same |
-| `"medium"` | 1.6% | 0.005 | most analyses, Reynolds numbers below 200,000, and always if the shape of the airfoil is a variable |
+| `"xsmall"` | 3.9% | 0.012 | the fastest: whole airplanes with given airfoils, above a Reynolds number of 50,000 |
+| `"small"` | 2.3% | 0.008 | whole airplanes with given airfoils |
+| `"medium"` | 1.6% | 0.005 | single airfoils, drag to a few percent, and always if the shape of the airfoil is a variable |
 | `"large"` | 1.1% | 0.004 | given airfoils, if you need more accuracy |
 | `"xlarge"` | 0.9% | 0.003 | final polars, and checking a result |
 
-The default is `"medium"` for an airfoil, `"small"` for [`asb.LiftingLine`](../guides/vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll), and `"xsmall"` for [`asb.AeroBuildup`](../guides/aerobuildup.qmd). (If you call the package `neuralfoil` directly, it is `"large"`.) At low Reynolds numbers, the small networks get worse: at 50,000, the typical error in the lift coefficient is 0.05 with `"xsmall"`, and 0.014 with `"medium"`. So below about 200,000, pass `model_size="medium"` to `AeroBuildup` and `LiftingLine`.
+The default is `"medium"` for an airfoil and for `asb.NonlinearLiftingLine`, and `"small"` for [`asb.AeroBuildup`](../guides/aerobuildup.qmd), [`asb.LiftingLine`](../guides/vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll) and `asb.BladeElementMomentum`. (If you call the package `neuralfoil` directly, it is `"large"`.) At low Reynolds numbers, the small networks get worse: at 50,000, the typical error in the lift coefficient is 0.05 with `"xsmall"`, 0.02 with `"small"`, and 0.014 with `"medium"`, and at 30,000, the lift slope of `"xsmall"` is 12% from XFoil's, that of `"small"` 2% (medians over 20 airfoils). So below about 50,000, don't use `"xsmall"`. Where drag must be right to a few percent, pass `model_size="medium"`: at 30,000 to 100,000, its drag is 2.7% from XFoil's on average, against 3.7% with `"small"`.
 
 Here is one airfoil, the NACA 4412, at a Reynolds number of 2 million:
 

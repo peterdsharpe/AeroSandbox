@@ -179,7 +179,8 @@ def test_trim_with_a_section_model():
 def test_trim_is_at_the_root_of_its_equations():
     """
     The solver stops on the size of the errors, which leaves a weak control (this elevator, at a low Reynolds number)
-    up to 3e-6 degrees from the trim; its last Newton step leaves about 2e-8.
+    away from the trim; its last Newton step leaves up to 6e-7 degrees with AeroBuildup's default network, "small"
+    (1e-9 to 4e-9 with "xsmall", "medium" and "large").
     """
     from aerosandbox.dynamics.flight_dynamics.trim import _get_jacobian_of_points
 
@@ -198,7 +199,7 @@ def test_trim_is_at_the_root_of_its_equations():
     for _ in range(3):
         jacobian = _get_jacobian_of_points(get_errors, root)
         root -= onp.linalg.solve(jacobian, get_errors(root)[:, :, None])[:, :, 0]
-    assert unknowns == pytest.approx(root, rel=0, abs=1e-7)
+    assert unknowns == pytest.approx(root, rel=0, abs=1e-6)
 
 
 def test_modes_of_an_array_of_trimmed_speeds():
