@@ -108,7 +108,7 @@ class RequirementsReport:
       None if there is only one.
     * "reason": why the quantity is missing at some points (NaN there, and missed), such as a `TrimError` where
       there is no trim: the first point's error; and a note if the numbers could not be cross-checked with the
-      solve's values at `at`, at a point that is not feasible. Otherwise None.
+      solve's values at `at`, at a point whose equations don't hold. Otherwise None.
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
       where it isn't binding. For a requirement, d(objective) / d(lower) and -d(objective) / d(upper), which are

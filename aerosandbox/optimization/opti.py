@@ -1947,9 +1947,11 @@ class Opti:
         solve.
 
         The solve enforces `lower <= f(at) <= upper` (or `f(at) == equal`) as a constraint named `name`, as
-        `subject_to(..., name=name)` does. After it, `sol.requirements()` runs `f(check_over)` with the solution's
-        numbers, and says whether the quantity is within its bounds there, and where it is least so: a design may meet
-        a requirement at the points where it is enforced, and miss it between them.
+        `subject_to(..., name=name)` does. After a solve that converges, `f(check_over)` runs with the solution's
+        numbers, and if the quantity is not within its bounds there, a warning says where it is least so, and by how
+        much: a design may meet a requirement at the points where it is enforced, and miss it between them.
+        `sol.requirements()` shows that check for each requirement. A sweep warns once for all its runs, and a
+        multistart for the optima it returns.
 
         Experimental: its names, arguments and results may change in any 5.x release.
 
@@ -1969,10 +1971,11 @@ class Opti:
             The points where the solve enforces it: anything that `f` takes, such as an `OperatingPoint` whose
             inputs are arrays, a dictionary of arrays, or an array. If not given, `f` takes no argument.
         check_over : Any
-            [Optional] The points where `sol.requirements()` checks it, of the same kind as `at`, such as a fine
-            grid of speeds. Nothing of it joins the problem: after the solve, `f` runs there with numbers, the
-            values of the solution, so a `Trim` in it trims the solved design with numbers. If not given, the report
-            checks the points `at`, from the solution itself. What `f` refers to is kept as it is at this call, so a
+            [Optional] The points where it is checked after each solve that converges, of the same kind as `at`,
+            such as a fine grid of speeds. Nothing of it joins the problem: after the solve, `f` runs there with
+            numbers, the values of the solution, so a `Trim` in it trims the solved design with numbers. This costs
+            as much as `sol.requirements()`, which then shows it. If not given, nothing runs after the solve, and the
+            report checks the points `at`, from the solution itself. What `f` refers to is kept as it is at this call, so a
             loop may change its variables afterwards; `f` runs on copies, so what it changes there stays unchanged.
             The report checks that `f`, run with numbers at `at`, gives the solve's values there, and raises an
             error if not.
@@ -3298,8 +3301,9 @@ class Opti:
         a model was added to the problem; and finding which analysis has no solution at the start: then this raises
         an `Opti.SolveError` that names the scopes and lines of the equations that are missed most.
 
-        The initial guesses stay as they were. Experimental: its names, arguments and results may change in any 5.x
-        release.
+        The initial guesses stay as they were.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
 
         Parameters
         ----------
@@ -3347,8 +3351,9 @@ class Opti:
                 return self.initial()
             self._problem_so_far, self._engine, self._wholes, self._evaluators = own, None, {}, {}
             checks_later, self._checks_later = self._checks_later, True  # Its report says what is missed, not a warning
+            options: dict[str, Any] = {"verbose": False, **solve_options}
             try:
-                sol = self.solve(**{"verbose": False, **solve_options})
+                sol = self.solve(**options)
             except Opti.SolveError as error:
                 point = OptiSol(self, _values=self._newest_values)
                 error.add_note(self._describe_missed_equations(point, equations))
@@ -7266,10 +7271,11 @@ class OptiSol:
         values of its variables and parameters in the function's closure, defaults and globals (`sol()` of each, as
         `OptiSol.value()` gives them), so nothing joins the problem, and a `Trim` there trims with numbers. If the
         function fails, it runs at each point alone, and the points where it fails are missed, with the reason. It
-        works at any point, such as a failed solve's or `opti.initial()`. Where the point is feasible, it also checks that
-        each function, run with numbers at `at`, gives the solve's values there, and raises an error if not; elsewhere,
-        the problem's own analyses there (such as its `Trim`s) haven't converged, so the report only notes it.
-
+        works at any point, such as a failed solve's or `opti.initial()`. Where the point satisfies the problem's equations, it also
+        checks that each function, run with numbers at `at`, gives the solve's values there, and raises an error if
+        not; elsewhere, the problem's own analyses there (such as its `Trim`s) haven't converged, so the report only
+        notes it. After a solve that converges, this check has run already (see `Opti.require()`): the report shows
+        that check, and runs nothing again.
         Experimental: its names, arguments and results may change in any 5.x release.
 
         Parameters
@@ -7398,11 +7404,15 @@ class OptiSol:
         try:
             # It must give the solve's own values where the solve enforces it: otherwise it reads something that
             # changed since `require()`, in place or through a module, and its margins would be wrong. That holds only
-            # where the problem's constraints do, such as those of its own `Trim`s: not at a failed solve's point.
+            # where the problem's equations do, such as those of its own `Trim`s, also where inequalities don't, as at a
+            # design that `analyze()` holds: not at a failed solve's point.
             note = None
-            is_feasible = bool(self.violation["scaled"] <= self._feasibility_tolerance)  # (Not if NaN)
+            g, lower, upper = self._get_constraints()
+            equal = lower == upper
+            with _onp.errstate(invalid="ignore"):
+                is_feasible = bool(_onp.all(_onp.abs(g[equal] - lower[equal]) <= self._feasibility_tolerance))  # Not NaN
             if requirement.at is not None and not is_feasible:
-                note = "not cross-checked: the solve's values at `at` aren't feasible, so the numbers can't be"
+                note = "not cross-checked: the solve's values at `at` don't satisfy its equations, so the numbers can't be"
                 note += " compared with them"
             if requirement.at is not None and is_feasible:
                 again = _onp.asarray(point(f(point(requirement.at))), dtype=float)
