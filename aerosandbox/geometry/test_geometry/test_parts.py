@@ -470,12 +470,12 @@ def test_setting_a_kind_keeps_the_order_and_refuses_other_kinds():
 
     for make, message in (
         (lambda: asb.Airplane(wings=[w, f]), r"`wings=` takes a list of `Wing` objects, but item 1 is a `Fuselage` \('nacelle'\)"),
-        (lambda: asb.Airplane(fuselages=[w]), r"`fuselages=` takes a list of `Fuselage`.*item 0 is a `Wing`"),
+        (lambda: asb.Airplane(fuselages=[w]), r"`fuselages=` takes a list of `Fuselage`.*item 0 is a `Wing`"),  # ty: ignore[invalid-argument-type]
         (lambda: asb.Airplane(propulsors=p), r"`propulsors=` takes a list.*got one `Propulsor`: put it in a list"),
         (lambda: setattr(bare, "wings", [f]), r"`airplane.wings` takes a list of `Wing`.*`Fuselage`"),
-        (lambda: W(xsecs=[FX([0, 0, 0], radius=1)]), r"`xsecs=` takes a list of `WingXSec`.*`FuselageXSec`"),
-        (lambda: F(xsecs=[X([0, 0, 0], 1, airfoil=N12)]), r"`xsecs=` takes a list of `FuselageXSec`.*`WingXSec`"),
-        (lambda: X(airfoil=N12, control_surfaces=[N12]), r"`control_surfaces=` takes.*`ControlSurface`.*`Airfoil`"),
+        (lambda: W(xsecs=[FX([0, 0, 0], radius=1)]), r"`xsecs=` takes a list of `WingXSec`.*`FuselageXSec`"),  # ty: ignore[invalid-argument-type]
+        (lambda: F(xsecs=[X([0, 0, 0], 1, airfoil=N12)]), r"`xsecs=` takes a list of `FuselageXSec`.*`WingXSec`"),  # ty: ignore[invalid-argument-type]
+        (lambda: X(airfoil=N12, control_surfaces=[N12]), r"`control_surfaces=` takes.*`ControlSurface`.*`Airfoil`"),  # ty: ignore[invalid-argument-type]
     ):
         with pytest.raises(TypeError, match=message):
             make()
@@ -485,7 +485,7 @@ def test_setting_a_kind_keeps_the_order_and_refuses_other_kinds():
         pass
 
     stand_in = type("StandIn", (), {"name": "s"})()
-    assert names(asb.Airplane(wings=[MyWing(name="mine"), stand_in])) == ["mine", "s"]
+    assert names(asb.Airplane(wings=[MyWing(name="mine"), stand_in])) == ["mine", "s"]  # ty: ignore[invalid-argument-type]
 
 
 def test_batch_axes_lead():
