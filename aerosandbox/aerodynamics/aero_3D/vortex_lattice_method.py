@@ -15,6 +15,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
     _add_velocities,
     _add_velocity_field,
+    _arms,
     _components,
     _compute_chordwise_leg_loads,
     _compute_filament_loads,
@@ -23,6 +24,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _cross,
     _get_points_on_strip,
     _get_single_operating_point,
+    _get_single_reference_point,
     _is_vectorized,
     _wide,
 )
@@ -171,6 +173,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         xyz_ref : list[float] | None
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
             the origin unless you set it.
+            For several loading states, a batch that broadcasts with the operating point: points of shape
+            (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
+            shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
         run_symmetric_if_possible : bool
             If this flag is True and the problem formulation is XZ-symmetric, the solver will
             attempt to exploit the symmetry. This results in roughly half the number of governing
@@ -702,7 +707,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             _add_velocities(
                 _compute_freestream_velocities(
                     op_point,
-                    np.add(self.collocation_points, -_as_row(np.array(self.xyz_ref))),
+                    _arms(self.collocation_points, self.xyz_ref),
                 ),
                 added_at_collocation_points,
             )
@@ -868,8 +873,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 is_in_wing.T @ changes_per_area,
             )
             force_changes = [np.multiply(drag_change, x) for x in drag_direction]
-            arms = np.add(self.vortex_centers, -_as_row(np.array(self.xyz_ref)))
-            moment_changes = _cross(_components(arms), force_changes)
+            arms = _arms(self.vortex_centers, self.xyz_ref)
+            moment_changes = _cross(arms, force_changes)
 
             # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
             leg_forces, leg_moments = _compute_chordwise_leg_loads(
@@ -1424,7 +1429,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         freestream_velocities = np.concatenate(
             _add_velocity_field(
                 _compute_freestream_velocities(
-                    self.op_point, np.add(points, -_as_row(np.array(self.xyz_ref)))
+                    self.op_point,
+                    _arms(
+                        points,
+                        _get_single_reference_point(
+                            self.xyz_ref, "The velocity field of VortexLatticeMethod"
+                        ),
+                    ),
                 ),
                 self.added_velocity,
                 points,

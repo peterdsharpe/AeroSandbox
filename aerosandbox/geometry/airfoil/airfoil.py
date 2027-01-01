@@ -29,6 +29,7 @@ from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
 from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar, overload
+import copy
 import functools
 import inspect
 import json
@@ -61,8 +62,9 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
 
 def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
     """
-    Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, and the results have
-    the shape of the batch. (See `aerosandbox.common._runs_on_batches()`.)
+    Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, also with the
+    deflections and hinge points of `control_surfaces`, and the results have the shape of the batch. (See
+    `aerosandbox.common._runs_on_batches()`.)
     """
     from aerosandbox.common import _unflatten
 
@@ -74,13 +76,25 @@ def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
         inputs = signature.bind(*args, **kwargs)
         inputs.apply_defaults()
         values = {name: inputs.arguments[name] for name in names}
-        shape = np.broadcast_shapes(*map(np.shape, values.values()))
+        surfaces = inputs.arguments.get("control_surfaces") or []
+        numbers = [(surface, a) for surface in surfaces for a in ("deflection_deg", "hinge_point")]
+        shape = np.broadcast_shapes(
+            *map(np.shape, values.values()), *(np.shape(getattr(s, a)) for s, a in numbers)
+        )
         if len(shape) <= 1:
             return method(*args, **kwargs)
         n = int(np.prod(shape))
+
+        def flat(x):
+            return np.reshape(np.broadcast_to(x, shape), n) if np.ndim(x) > 0 else x
+
         for name, value in values.items():
-            if np.ndim(value) > 0:
-                inputs.arguments[name] = np.reshape(np.broadcast_to(value, shape), n)
+            inputs.arguments[name] = flat(value)
+        if surfaces:
+            inputs.arguments["control_surfaces"] = [copy.copy(surface) for surface in surfaces]
+            for surface in inputs.arguments["control_surfaces"]:
+                for a in ("deflection_deg", "hinge_point"):
+                    setattr(surface, a, flat(getattr(surface, a)))
         return _unflatten(method(*inputs.args, **inputs.kwargs), n, shape)
 
     return wrapped

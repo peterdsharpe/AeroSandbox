@@ -7,8 +7,9 @@ import warnings
 from typing import TYPE_CHECKING, Any, Callable, Concatenate, ParamSpec, TypeVar
 
 import aerosandbox.numpy as np
-from aerosandbox._renamed import renamed_arguments, with_guide
+from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
+    _as_points,
     _float_results,
     _Results,
     _runs_on_batches,
@@ -75,7 +76,8 @@ def _get_single_precision(x):
 
 def _refuse_batches_of_geometry(subject: str, surfaces: list) -> None:
     """
-    Raise an error for control surfaces with arrays, such as a batch of deflections. (The wings check their sizes.)
+    Raise an error for control surfaces with arrays of geometry, such as hinge points. (The wings check their sizes;
+    arrays of deflections are a batch that `_runs_on_batches()` takes apart, before.)
     """
     for name, part in [
         (attribute, surface)
@@ -86,8 +88,9 @@ def _refuse_batches_of_geometry(subject: str, surfaces: list) -> None:
         if shape != ():
             raise ValueError(
                 f"{subject} can't take a batch of airplanes, but here a {type(part).__name__} has a `{name}` of shape "
-                f"{shape}. Make a loop over the airplanes, or use `torch.vmap()` or `jax.vmap()`. (`AeroBuildup` can "
-                "take arrays of deflections.)"
+                f"{shape}. Geometry is one airplane: make a loop over the airplanes, or use `torch.vmap()` or "
+                "`jax.vmap()`. (Operating points, reference points and deflections broadcast as a batch in every "
+                "analysis; `AeroBuildup` also takes a vector of hinge points.)"
             )
 
 
@@ -95,34 +98,17 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
-def _check_xyz_ref(analysis) -> None:
-    """
-    Raise an error for a moment reference point (the analysis's, or else its airplane's) that is an array of two or more
-    axes. Read as components first, as a list is, an array of points with xyz last would give wrong moments without a word.
-    """
-    xyz_ref = analysis.xyz_ref
-    if not isinstance(xyz_ref, (list, tuple)) and np.ndim(xyz_ref) >= 2:
-        error = ValueError(
-            f"{type(analysis).__name__}: `xyz_ref` (or the airplane's) is an array of shape {np.shape(xyz_ref)}. Give a batch "
-            "of reference points to the analysis as a list of x, y and z, each a number or an array in the shape of the "
-            "batch, such as `xyz_ref=[x, 0, 0]` with `x` of shape (3,). AeroSandbox 5.0 takes no array of points, of shape "
-            "(..., 3), here."
-        )
-        raise with_guide(error)
-
-
 def _prepares_airplane(
     method: Callable[Concatenate[Any, _P], _R],
 ) -> Callable[Concatenate[Any, _P], _R]:
     """
     Let a method of an analysis compute the reference values of its airplane only once, as they follow the geometry. Before,
-    check the names of the airplane's options for this analysis, and its `xyz_ref` (`_check_xyz_ref()`).
+    check the names of the airplane's options for this analysis.
     """
 
     @functools.wraps(method)
     def wrapped(self, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         airplane = self.airplane
-        _check_xyz_ref(self)
         bodies = [*airplane.wings, *airplane.fuselages]
         xsecs = [xsec for body in bodies for xsec in body.xsecs]
         surfaces = [
@@ -285,7 +271,7 @@ class _StabilityDerivatives:
                 }[name]
                 # Without any force, there is no neutral point.
                 force = np.where(results[force] == 0, np.nan, results[force])
-                results[key] = self.xyz_ref[0] - results[moment] / force * length
+                results[key] = _as_points(self.xyz_ref)[..., 0] - results[moment] / force * length
 
         return _Results(_float_results(results))
 

@@ -25,12 +25,13 @@ from aerosandbox.geometry.parts import (
     _as_placed,
     _walk,
 )
-from aerosandbox.common import _make, _NoValue, _ReadOnlyList, _user_stacklevel
+from aerosandbox.common import _as_points, _make, _NoValue, _ReadOnlyList, _user_stacklevel
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 import copy
 from pathlib import Path
 
 if TYPE_CHECKING:
+    from aerosandbox.geometry.wing import ControlSurface
     from aerosandbox.weights.mass_properties import MassProperties
     from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
@@ -58,7 +59,7 @@ class Airplane(AeroSandboxObject):
     s_ref: Scalar
     c_ref: Scalar
     b_ref: Scalar
-    xyz_ref: Array  # The moment reference point [x, y, z]; a list of numbers or of variables also works
+    xyz_ref: Array  # The moment reference point [x, y, z], or points (..., 3) or a list of arrays for a batch
 
     main_wing: str | None = None  # Objects from old files don't have it
 
@@ -89,6 +90,9 @@ class Airplane(AeroSandboxObject):
             The point [x, y, z] about which moments are computed. Set it to the center of gravity:
             the default is the origin, [0, 0, 0], and about another point, stability derivatives
             such as `Cma` and `Cnb` do not tell whether the airplane is stable.
+
+            For several loading states, give a batch, which broadcasts with the operating point: points of shape
+            (..., 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them (see `AeroBuildup`).
 
             (In a future version, this will be deprecated and replaced with `asb.MassProperties`.)
         wings : Sequence[Wing] | None
@@ -155,7 +159,8 @@ class Airplane(AeroSandboxObject):
 
         ### Initialize
         self.name = name
-        self.xyz_ref = np.array(xyz_ref)
+        # One point is an array (3,) as given in version 4; a batch stays as given, as a list is never ambiguous
+        self.xyz_ref = np.array(xyz_ref) if np.ndim(_as_points(xyz_ref)) == 1 else xyz_ref
         self.parts = _editable([*wings, *fuselages, *propulsors, *(parts or [])])
         self.analysis_specific_options = analysis_specific_options
 
@@ -1478,28 +1483,25 @@ class Airplane(AeroSandboxObject):
                 f"It has: {', '.join(repr(n) for n in dict.fromkeys(names)) or 'none'}."
             )
 
+        surfaces = self._control_surfaces()
+        return self._with_deflections(
+            {i: deflections_deg[s.name] for i, s in enumerate(surfaces) if s.name in deflections_deg}
+        )
+
+    def _control_surfaces(self) -> list["ControlSurface"]:
+        """The control surfaces of the wings as given (not their placed copies), in the order of the tree of parts."""
+        return _control_surfaces_of(self.parts)
+
+    def _with_deflections(self, deflections_deg: dict[int, Any]) -> "Airplane":
+        """A copy of the airplane, with the deflection `deflections_deg[i]` of the i-th of `_control_surfaces()`."""
         deflected_airplane = self.copy()
         parts = deflected_airplane.parts
         is_placed = type(parts) is _ReadOnlyList
-        if is_placed:  # Its read-only wings with these surfaces get copies that can change, which are placed, too
-            parts = [
-                part.copy()
-                if isinstance(part, Wing)
-                and not deflections_deg.keys().isdisjoint(
-                    part.get_control_surface_names()
-                )
-                else part
-                for part in parts
-            ]
-
-        # The wings as given, not their placed copies
-        wings = [part for part in _walk(parts) if isinstance(part, Wing)]
-        for name, deflection in deflections_deg.items():
-            for wing in wings:
-                for xsec in wing.xsecs:
-                    for surf in xsec.control_surfaces:
-                        if surf.name == name:
-                            surf.deflection_deg = deflection
+        if is_placed:  # Its read-only wings get copies that can change, which are placed, too
+            parts = [part.copy() if isinstance(part, Wing) else part for part in parts]
+        surfaces = _control_surfaces_of(parts)
+        for i, deflection in deflections_deg.items():
+            surfaces[i].deflection_deg = deflection
 
         if is_placed:
             deflected_airplane.__dict__["parts"] = _ReadOnlyList(
@@ -2545,3 +2547,14 @@ if __name__ == "__main__":
 
     airplane.draw_three_view()
     # airplane.export_XFLR5_xml("test.xml", mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1))
+
+
+def _control_surfaces_of(parts) -> list:
+    """The control surfaces of the wings among these parts and their children, in the order of the tree of parts."""
+    return [
+        surface
+        for part in _walk(parts)
+        if isinstance(part, Wing)
+        for xsec in part.xsecs
+        for surface in xsec.control_surfaces
+    ]

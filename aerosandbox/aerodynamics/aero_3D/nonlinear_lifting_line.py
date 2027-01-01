@@ -27,6 +27,8 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
     _compute_chordwise_leg_loads,
     _get_points_on_strip,
+    _get_single_reference_point,
+    _relative_to,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _get_numbers_of_field,
@@ -166,6 +168,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         xyz_ref : list[float] | None
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
             the origin unless you set it.
+            For several loading states, a batch that broadcasts with the operating point: points of shape
+            (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
+            shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
         run_symmetric_if_possible : bool
             If this flag is True and the problem formulation is XZ-symmetric, the solver will
             attempt to exploit the symmetry. This results in roughly half the number of governing
@@ -489,7 +494,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         )
         rotation_freestream_velocities = (
             self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(vortex_centers, -_as_row(np.array(self.xyz_ref)))
+                _relative_to(vortex_centers, self.xyz_ref)
             )
         )
 
@@ -670,7 +675,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             * _as_column(self.vortex_strengths)
         )
         moments_inviscid_geometry = np.cross(
-            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
+            _relative_to(vortex_centers, self.xyz_ref),
             forces_inviscid_geometry,
         )
 
@@ -736,7 +741,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         )
 
         moments_profile_geometry = np.cross(
-            np.add(vortex_centers, -_as_row(np.array(self.xyz_ref))),
+            _relative_to(vortex_centers, self.xyz_ref),
             forces_profile_geometry,
         )
         force_profile_geometry = np.sum(forces_profile_geometry, axis=0)
@@ -1007,7 +1012,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         """
         if self._initial_vortex_strengths is not None:
             return self._initial_vortex_strengths
-        inputs = (self.airplane, self.op_point, self.n_crit, self.xtr_upper, self.xtr_lower)
+        inputs = (self.airplane, self.op_point, self.n_crit, self.xtr_upper, self.xtr_lower, self.xyz_ref)
         added_velocity = _get_numbers_of_field(self.added_velocity)
         # Of what the `section_model` gives: as it is, with the derivatives by the sections' angles of attack that the steps
         # of `LiftingLine` take (here it holds no tensors, see `run()`)
@@ -1026,10 +1031,11 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         model = self.section_model
         section_model = None if model is None else lambda airfoil, **inputs: at_start(model(airfoil, **inputs))
         if has_numbers:
-            airplane, op_point, n_crit, xtr_upper, xtr_lower = _get_numbers(inputs)
+            airplane, op_point, n_crit, xtr_upper, xtr_lower, xyz_ref = _get_numbers(inputs)
             lifting_line = LiftingLine(
                 airplane=airplane,
                 op_point=op_point,
+                xyz_ref=xyz_ref,
                 model_size=self.model_size,
                 n_crit=n_crit,
                 xtr_upper=xtr_upper,
@@ -1133,7 +1139,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         rotation_freestream_velocities = np.array(
             self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(points, -_as_row(np.array(self.xyz_ref)))
+                _relative_to(
+                    points,
+                    _get_single_reference_point(self.xyz_ref, "The velocity field of NonlinearLiftingLine"),
+                )
             )
         )
 

@@ -18,6 +18,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _add_velocity_field,
+    _arms,
     _components,
     _compute_freestream_velocities,
     _cross,
@@ -37,7 +38,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import _Results, _user_stacklevel, _get_numbers
+from aerosandbox.common import _Batch, _Results, _user_stacklevel, _get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.parts import _source
@@ -880,52 +881,50 @@ class _SpanwiseLoads:
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
         """
-        # A batch that `run()` itself doesn't take. A batch of one ran at its single point; others run here, on copies:
-        # as one vector, or one point at a time.
-        shape = self.op_point._batch_shape()
+        # A batch that `run()` itself doesn't take, as `_runs_on_batches()` splits it: of operating points, reference
+        # points and deflections. A batch of one runs at its single point; others run here, on copies: as vectors (one for
+        # each setting of the deflections), or one point at a time.
+        batch = _Batch(self)
         batch_axes = getattr(type(self).run, "_batch_axes", lambda _: 1)(self)  # As in `_StabilityDerivatives`
-        if len(shape) > batch_axes:
-            n = int(np.prod(shape))
-            batch = self.op_point
-            points = batch._map_inputs(
-                lambda x: np.reshape(np.broadcast_to(x, shape), n)
-            )
+        if not batch.is_as_given(batch_axes):
+            shape, n = batch.shape, batch.n
 
-            def get_loads(op_point) -> dict:
-                analysis = copy.copy(self)
-                analysis.op_point = op_point
+            def get_loads(analysis) -> dict:
                 analysis.run()
                 return analysis.get_spanwise_loads(
                     wing, side, axis_x_over_c, include_stall_margin
                 )
 
             if n == 1:
-                self.op_point = points[0]
+                names = ("op_point", "xyz_ref", "airplane")
+                given = {k: self.__dict__[k] for k in names if k in self.__dict__}
+                self.__dict__.update({k: v for k, v in vars(batch.part(0)).items() if k in names})
                 try:
                     of_points = [
-                        self.get_spanwise_loads(
-                            wing, side, axis_x_over_c, include_stall_margin
-                        )
+                        (0, self.get_spanwise_loads(wing, side, axis_x_over_c, include_stall_margin))
                     ]
                 finally:
-                    self.op_point = batch
-            elif batch_axes == 1:
-                of_points = [get_loads(points)]
+                    for k in names:
+                        self.__dict__.pop(k, None)
+                    self.__dict__.update(given)
+            elif batch_axes == 0:
+                of_points = [(i, get_loads(batch.part(i))) for i in range(n)]
             else:
-                of_points = [get_loads(points[i]) for i in range(n)]
+                groups = batch.groups() if batch.deflections else [np.arange(n)]
+                of_points = [(g, get_loads(batch.part(g, g[0]))) for g in groups]
             geometry = ("x", "y", "z", "distance_from_root", "width", "chord")
+            # Where each point went: an index, for a single point, or indices, for a vector
+            order = np.argsort(np.concatenate([np.reshape(i, -1) for i, _ in of_points]))
 
             def of_batch(key: str):
-                if len(of_points) == 1 and n > 1:  # Of the vector
-                    value = of_points[0][key]
-                else:
-                    value = np.stack([loads[key] for loads in of_points])
+                values = [loads[key] if np.ndim(i) else np.expand_dims(loads[key], 0) for i, loads in of_points]
+                value = np.concatenate(values, axis=0)[order]
                 return np.reshape(value, shape + np.shape(value)[1:])
 
             return _Loads(
                 {
                     key: value if key in geometry else of_batch(key)
-                    for key, value in of_points[0].items()
+                    for key, value in of_points[0][1].items()
                 }
             )
 
@@ -1154,9 +1153,9 @@ class _SpanwiseLoads:
         span_direction = [x / width for x in span_vector]
         normal = [span_direction[0], -span_direction[2], span_direction[1]]
 
-        arms = [middle[i] - self.xyz_ref[i] for i in range(3)]
+        arms = _arms(np.concatenate(middle, axis=1), self.xyz_ref)
         velocities = _add_velocity_field(
-            _compute_freestream_velocities(self.op_point, np.concatenate(arms, axis=1)),
+            _compute_freestream_velocities(self.op_point, arms),
             self.added_velocity,
             np.concatenate(middle, axis=1),
         )
@@ -1534,5 +1533,4 @@ class _SpanwiseLoads:
         panel_forces = [
             spread @ np.multiply(drag, direction) for direction in strip.drag_direction
         ]
-        arms = np.add(self.vortex_centers, -np.reshape(np.array(self.xyz_ref), (1, -1)))
-        return panel_forces, _cross(_components(arms), panel_forces)
+        return panel_forces, _cross(_arms(self.vortex_centers, self.xyz_ref), panel_forces)
