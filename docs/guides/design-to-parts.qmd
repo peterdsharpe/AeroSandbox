@@ -39,7 +39,7 @@ film = mfg.STOCKS["covering film 30 g/m^2 (light)"]
 stations = np.linspace(0, 1, 12)  # The ribs, as fractions of the half span
 structure = mfg.WingStructure(name="Wing structure", items=[
     mfg.Ribs(stations, stock=balsa,  # With tabs down to a flat building board
-             tabs=mfg.JigTabs(datum_z=-0.02, x_over_c=(0.4, 0.8))),
+             tabs=mfg.JigTabs(datum_z=-0.02, x_over_c=(0.4, 0.85))),  # Clear of the hinge
     mfg.SparCap(x_over_c=0.3, layers=[  # Each side: two strips to mid-span, one beyond
         mfg.Layer(carbon, ends_at=1.0), mfg.Layer(carbon, ends_at=0.5)]),
     mfg.ShearWeb(thin),  # Between the caps

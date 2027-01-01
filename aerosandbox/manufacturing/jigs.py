@@ -924,10 +924,13 @@ def _pocket(plate: _Plate, feet, datum_z: float, height: float):
             for z in (datum_z, datum_z + height):
                 v = max((z - base[2]) / a[2, 2], bottom)  # Its foot, where this face's edge stands above the board
                 if v > top + 1e-12:
-                    raise ValueError(
-                        f"A rib's tab at {plate.origin.round(4).tolist()} is shorter than the rail is high "
-                        f"({height * 1e3:g} mm): give a lower `datum_z`."
-                    )
+                    where = f"A rib's tab at {plate.origin.round(4).tolist()}"
+                    if extent is None:
+                        raise ValueError(
+                            f"{where} has a side where the rib has ended, such as in the gap of a control surface: move the "
+                            "tab, by `x_over_c` of `mfg.JigTabs`."
+                        )
+                    raise ValueError(f"{where} is shorter than the rail is high ({height * 1e3:g} mm): give a lower `datum_z`.")
                 points.append((base + v * a[:, 2])[:2])
     return shapely.convex_hull(shapely.MultiPoint(points))
 
