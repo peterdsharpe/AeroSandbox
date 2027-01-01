@@ -204,7 +204,7 @@ print(f"  at the tip:  {tapered.diameter[-1] * 1000:.0f} mm")
 
 With the tube of 120 mm, the limit on the deflection makes the spar `{python} f"{narrow_mass / second_mass:.1f}"` times as heavy. The reason is in the geometry of a thin tube. Its bending stiffness grows with $d^3 t$, and its mass with $d\,t$. If the diameter $d$ is fixed, twice the stiffness costs twice the mass. A wider tube is stiffer *and* can have a thinner wall, until the wall wrinkles.
 
-So the wide, tapered tube meets the same limits with `{python} f"{tapered_mass / narrow_mass:.0%}"` of the mass. If the optimizer pays a high price for a limit, look for an input that you fixed too early.
+So the wide, tapered tube meets the same limits with `{python} f"{tapered_mass / narrow_mass:.0%}"` of the mass. If the objective is very sensitive to a limit, look for an input that you fixed too early.
 
 ## Batteries and engines on the wing {#sec-structures-point-loads}
 
