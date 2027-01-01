@@ -396,7 +396,8 @@ class _Choices:
     def __init__(self, made: list[tuple[str, Any]] | None = None, *, by_message: bool = False) -> None:
         self.made = [] if made is None else made
         # For the later runs of a residual (see `_same_choices()`): the n-th choice of a message is the n-th of its first run
-        # with that message, whatever came between, and each choice must come again, so that one left out is an error
+        # with that message, whatever came between. A message comes as often as in the first run, or not at all, where a
+        # cache skips what made it, such as the direction of a wing: one left out between others is an error
         self.by_message = by_message
         self.places: dict[str, list[int]] = {}
         for i, (kind, _) in enumerate(self.made if by_message else ()):
@@ -433,9 +434,9 @@ class _Choices:
         return decide(*args) if decision is _FORMULA else decision
 
     def check_all_made(self) -> None:
-        """For `by_message`: raise an error if a later run of a residual left out a choice of its first run."""
+        """For `by_message`: raise an error if a later run of a residual left out some choices of a message, but not all."""
         for message, places in self.places.items():
-            if self.counts.get(message, 0) != len(places):
+            if 0 < self.counts.get(message, 0) < len(places):
                 raise RuntimeError(
                     f"A residual chose {message!r} {self.counts.get(message, 0)} times, and {len(places)} times in its first "
                     "run: it must make the same choices whenever it runs (see `np.differentiate_root()`)."
