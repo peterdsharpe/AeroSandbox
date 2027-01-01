@@ -1,4 +1,5 @@
 import functools
+import operator
 from typing import TYPE_CHECKING, NamedTuple
 
 import aerosandbox.numpy as np
@@ -316,6 +317,55 @@ def _times_solid_core_factor(
     return values if getattr(values, "dtype", None) == dtype else onp.asarray(values, dtype)
 
 
+def _is_real(x: Vectorizable) -> bool:
+    """Whether `x` is not complex: of NumPy, PyTorch or JAX, or a variable of an `Opti`, which is real."""
+    if np.is_number(x):
+        return not onp.iscomplexobj(x)
+    dtype = getattr(x, "dtype", None)
+    return not (getattr(dtype, "is_complex", False) or getattr(dtype, "kind", "") == "c")
+
+
+def _dot_and_cross(
+    r: tuple[Vectorizable, Vectorizable, Vectorizable], u: tuple[Vectorizable, Vectorizable, Vectorizable], skip: bool
+) -> tuple[Vectorizable, tuple[Vectorizable, Vectorizable, Vectorizable]]:
+    """
+    The dot product r.u and the cross product r x u of the vectors r and u, given by their components. With `skip`, for
+    numbers, the components of u that are 0 and 1, as of an axis (the usual direction of the trailing legs), take no
+    work: their terms are left out, or taken as they are, which gives the same. A component that is then 0 for all
+    entries is the number 0. (Graphs of CasADi leave these out by themselves.)
+    """
+
+    def times(i: int, j: int) -> Vectorizable | None:
+        """r_i u_j, or None where it is 0."""
+        if skip and u[j] == 0:
+            return None
+        return r[i] if skip and u[j] == 1 else r[i] * u[j]
+
+    def add(p: Vectorizable | None, q: Vectorizable | None, sign: int = 1) -> Vectorizable | None:
+        """p + sign * q, where None is 0."""
+        if q is None:
+            return p
+        if p is None:
+            return q if sign > 0 else -q
+        return p + q if sign > 0 else p - q
+
+    def value(p: Vectorizable | None) -> Vectorizable:
+        return 0 if p is None else p
+
+    cross = (
+        value(add(times(1, 2), times(2, 1), -1)),
+        value(add(times(2, 0), times(0, 2), -1)),
+        value(add(times(0, 1), times(1, 0), -1)),
+    )
+    return value(add(add(times(0, 0), times(1, 1)), times(2, 2))), cross
+
+
+def _sum_of_squares(components: tuple[Vectorizable, ...]) -> Vectorizable:
+    """The sum of the squares of the components, without those that are the integer 0 (see `_dot_and_cross()`)."""
+    squares = [c**2 for c in components if not (isinstance(c, int) and c == 0)]
+    return functools.reduce(operator.add, squares) if squares else 0
+
+
 def calculate_induced_velocity_horseshoe(
     x_field: Vectorizable,
     y_field: Vectorizable,
@@ -381,7 +431,8 @@ def calculate_induced_velocity_horseshoe(
     trailing_vortex_direction : np.ndarray | None
         The direction that the trailing legs of the horseshoe vortex extend. Given as a single
         3-element vector, shared by all horseshoe vortices. Usually, this is modeled as the
-        direction of the freestream.
+        direction of the freestream. Only its direction counts: it is scaled to unit length. A
+        vector of zeros raises a ValueError (or gives NaN, if it is a tensor or unknown).
     vortex_core_radius : float
         To prevent a vortex singularity, here we use a Kaufmann vortex model. This parameter
         governs the radius of this vortex model. It should be significantly smaller (e.g., at
@@ -444,12 +495,20 @@ def calculate_induced_velocity_horseshoe(
     u_x = trailing_vortex_direction[0]
     u_y = trailing_vortex_direction[1]
     u_z = trailing_vortex_direction[2]
+    # Only its direction counts, as a unit vector (for which the trailing legs' formulas below hold). Numbers of unit
+    # length, such as an axis, stay as they are.
+    length_squared = u_x**2 + u_y**2 + u_z**2
+    if not np.is_number(length_squared) or np.any(length_squared != 1):
+        if np.is_number(length_squared) and np.any(length_squared == 0):
+            raise ValueError("`trailing_vortex_direction` is zero, so it has no direction.")
+        length = length_squared**0.5
+        u_x, u_y, u_z = u_x / length, u_y / length, u_z / length
 
     # Handle the special case where the field point is on one of the legs (either bound or trailing)
-    def smoothed_inv(x, radius=vortex_core_radius):
+    def smoothed_inv(x, radius=vortex_core_radius, x_squared=None):
         """Approximate 1/x with a function that sharply goes to 0 in the x -> 0 limit."""
         if not np.is_number(radius) or np.any(radius != 0):
-            return x / (x**2 + radius**2)
+            return x / ((x**2 if x_squared is None else x_squared) + radius**2)
         else:
             return 1 / x
 
@@ -460,20 +519,22 @@ def calculate_induced_velocity_horseshoe(
     a_cross_b_z = a_x * b_y - a_y * b_x
     a_dot_b = a_x * b_x + a_y * b_y + a_z * b_z
 
-    a_cross_u_x = a_y * u_z - a_z * u_y
-    a_cross_u_y = a_z * u_x - a_x * u_z
-    a_cross_u_z = a_x * u_y - a_y * u_x
-    a_dot_u = a_x * u_x + a_y * u_y + a_z * u_z
+    u = (u_x, u_y, u_z)
+    # (Where leaving out the products by 0 and 1 keeps the precision of the arrays, as NumPy's rules give it)
+    skip = np.is_number([a_x, b_x, *u]) and onp.result_type(a_x, b_x, *u) == onp.result_type(a_x, b_x)
+    a_dot_u, (a_cross_u_x, a_cross_u_y, a_cross_u_z) = _dot_and_cross((a_x, a_y, a_z), u, skip)
+    b_dot_u, (b_cross_u_x, b_cross_u_y, b_cross_u_z) = _dot_and_cross((b_x, b_y, b_z), u, skip)
 
-    b_cross_u_x = b_y * u_z - b_z * u_y
-    b_cross_u_y = b_z * u_x - b_x * u_z
-    b_cross_u_z = b_x * u_y - b_y * u_x
-    b_dot_u = b_x * u_x + b_y * u_y + b_z * u_z
-
-    norm_a = (a_x**2 + a_y**2 + a_z**2) ** 0.5
-    norm_b = (b_x**2 + b_y**2 + b_z**2) ** 0.5
-    norm_a_inv = smoothed_inv(norm_a)
-    norm_b_inv = smoothed_inv(norm_b)
+    # The squared distances from the lines of the trailing legs, |a x u|^2, and |a|^2 = (a.u)^2 + |a x u|^2, for the
+    # unit u: sums of squares, as of the components of a, which then take no more work.
+    squares_a = _sum_of_squares((a_cross_u_x, a_cross_u_y, a_cross_u_z))
+    squares_b = _sum_of_squares((b_cross_u_x, b_cross_u_y, b_cross_u_z))
+    norm_a_squared = a_dot_u**2 + squares_a
+    norm_b_squared = b_dot_u**2 + squares_b
+    norm_a = norm_a_squared**0.5
+    norm_b = norm_b_squared**0.5
+    norm_a_inv = smoothed_inv(norm_a, x_squared=norm_a_squared)
+    norm_b_inv = smoothed_inv(norm_b, x_squared=norm_b_squared)
 
     ### Calculate Vij
 
@@ -481,13 +542,9 @@ def calculate_induced_velocity_horseshoe(
     # Where a and b point opposite ways, as on the leg, |a||b| + a.b cancels; there, it is computed as the same function
     # |a x b|^2 / (|a||b| - a.b), whose terms don't.
     norm_a_norm_b = norm_a * norm_b
-    # Complex inputs (as for a complex step) have no order: they take the sum as it is, as before, since the cancellation
-    # concerns real geometry.
-    dtype = getattr(a_dot_b, "dtype", None)
-    if np.is_number(a_dot_b):
-        real = not onp.iscomplexobj(a_dot_b)
-    else:  # Of PyTorch, or JAX
-        real = not (getattr(dtype, "is_complex", False) or getattr(dtype, "kind", "") == "c")
+    # Complex inputs (as for a complex step) have no order: they take the sums as they are, as before, since the
+    # cancellations concern real geometry. (a.u is complex also for a complex direction.)
+    real = _is_real(a_dot_b) and _is_real(a_dot_u)
     if not real:
         bound = norm_a_norm_b + a_dot_b
     elif np.is_number(norm_a_norm_b):
@@ -502,11 +559,10 @@ def calculate_induced_velocity_horseshoe(
                 + onp.asarray(a_cross_b_z)[lost] ** 2
             ) / (onp.asarray(norm_a_norm_b)[lost] - onp.asarray(a_dot_b)[lost])
     else:
-        opposite = a_dot_b < 0
+        # (|a||b| + |a.b| is |a||b| - a.b where that is taken, and finite elsewhere, as in `get_gap()` below)
         bound = np.where(
-            opposite,
-            (a_cross_b_x**2 + a_cross_b_y**2 + a_cross_b_z**2)
-            / np.where(opposite, norm_a_norm_b - a_dot_b, 1),
+            a_dot_b < 0,
+            (a_cross_b_x**2 + a_cross_b_y**2 + a_cross_b_z**2) / (norm_a_norm_b + np.abs(a_dot_b)),
             norm_a_norm_b + a_dot_b,
         )
     core = vortex_core_radius**2
@@ -528,8 +584,27 @@ def calculate_induced_velocity_horseshoe(
         # within range. It is the same function as the two above.
         bound_inv = bound / (bound**2 + core**2)
     term1 = (norm_a_inv + norm_b_inv) * bound_inv
-    term2 = norm_a_inv * smoothed_inv(norm_a - a_dot_u, trailing_vortex_core_radius)
-    term3 = norm_b_inv * smoothed_inv(norm_b - b_dot_u, trailing_vortex_core_radius)
+
+    def get_gap(norm, dot, squares):
+        """
+        |a| - a.u. Downstream of the vertex, close to the leg's line, its terms cancel: 1e6 semispans behind a horseshoe,
+        to 4 of their 16 digits, and in single precision to none. There (a.u > 0), it is the same function
+        |a x u|^2 / (|a| + a.u), whose terms don't cancel. (|a| + |a.u| is that sum where it is taken, and no less than
+        |a| elsewhere, so that its quotient is finite on both sides, with its derivatives.)
+        """
+        if not real:
+            return norm - dot
+        if numbers:  # The quotient only where it is taken, in place
+            gap = onp.asarray(norm - dot)
+            onp.divide(squares, norm + dot, out=gap, where=dot > 0)
+            return gap
+        return np.where(dot > 0, squares / (norm + np.abs(dot)), norm - dot)
+
+    numbers = np.is_number([norm_a, norm_b, a_dot_u, b_dot_u, squares_a, squares_b])
+    gap_a = get_gap(norm_a, a_dot_u, squares_a)
+    gap_b = get_gap(norm_b, b_dot_u, squares_b)
+    term2 = norm_a_inv * smoothed_inv(gap_a, trailing_vortex_core_radius)
+    term3 = norm_b_inv * smoothed_inv(gap_b, trailing_vortex_core_radius)
     if bound_solid_core_radius is not None:
         # Find the distance to the closest point of the bound leg. This is a fraction t of the leg away from its left
         # end.
@@ -544,16 +619,12 @@ def calculate_induced_velocity_horseshoe(
         t = np.clip(a_dot_leg / np.where(leg_squared > 0, leg_squared, 1), 0, 1)
         term1 = _times_solid_core_factor(
             term1,
-            np.maximum(norm_a**2 - 2 * t * a_dot_leg + t**2 * leg_squared, 0),
+            np.maximum(norm_a_squared - 2 * t * a_dot_leg + t**2 * leg_squared, 0),
             bound_solid_core_radius,
         )
     if solid_core_radius is not None:
-        term2 = _times_solid_core_factor(
-            term2, a_cross_u_x**2 + a_cross_u_y**2 + a_cross_u_z**2, solid_core_radius
-        )
-        term3 = _times_solid_core_factor(
-            term3, b_cross_u_x**2 + b_cross_u_y**2 + b_cross_u_z**2, solid_core_radius
-        )
+        term2 = _times_solid_core_factor(term2, squares_a, solid_core_radius)
+        term3 = _times_solid_core_factor(term3, squares_b, solid_core_radius)
 
     constant = gamma / (4 * np.pi)
 

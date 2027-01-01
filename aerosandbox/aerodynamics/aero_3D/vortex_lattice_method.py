@@ -1026,8 +1026,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 f"VortexLatticeMethod can't analyze supersonic flow, but the Mach number is {mach:.3g}."
             )
         B = np.sqrt(1 - mach**2)
-        wake = self._wake_direction * np.array([1 / B, 1, 1])
-        wake = wake / np.linalg.norm(wake)
+        wake = self._wake_direction * np.array([1 / B, 1, 1])  # (Its direction only counts)
 
         cores: _BoundVortexCores = vortex_cores or {"vortex_core_radius": self.vortex_core_radius}
 
