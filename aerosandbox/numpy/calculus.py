@@ -7,6 +7,7 @@ from typing import Any, Callable, Literal
 from aerosandbox._callers import _user_stacklevel
 
 from aerosandbox.numpy._dispatch import (
+    convert_like,
     gradient_of,
     library_of,
     numpy as _onp,
@@ -257,6 +258,8 @@ def differentiate_root(
         inverse = 1 / stop_derivatives(slopes)
     else:
         inverse = _onp.linalg.inv(jacobian)
+    if library in ("torch", "jax"):  # An array of that library, which a NumPy array does not subtract from
+        root = convert_like(root, residual)
     for _ in range(_unsolved.n_newton_steps() if library == "unsolved" else 2):
         residual = get_residual(root)
         change = residual - stop_derivatives(residual)

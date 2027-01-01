@@ -10,8 +10,10 @@ import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
 from aerosandbox.numpy._dispatch import call_later
+from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
+from collections.abc import Sequence
 import contextvars
 import copy
 import functools
@@ -214,6 +216,30 @@ def _stack(trees: list):
     if _is_array(first):
         return np.stack(trees)
     return first  # Such as a string, which is the same for all
+
+
+def _components(
+    vector: PointLike, name: str, components: str = ""
+) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
+    """
+    Return the x-, y- and z-components of a vector of shape `(..., 3)`, such as `aero["F_w"]`, or of a list of three
+    numbers. A list of arrays raises: it would be three points if it were an array, so its components go by name, as
+    `components` says, or else stacked with xyz last.
+    """
+    if hasattr(vector, "to_numpy"):  # A table or column of pandas
+        vector = vector.to_numpy()
+    if isinstance(vector, Sequence):
+        if len(vector) != 3 or any(np.ndim(x) != 0 for x in vector):
+            raise TypeError(
+                f"`{name}` is a vector of shape `(..., 3)`, or a list of three numbers. "
+                + (f"Give arrays of components by name, as {components}." if components else
+                   "Stack arrays of components with xyz last: `np.stack([x, y, z], axis=-1)`.")
+            )
+        x, y, z = vector
+        return x, y, z
+    if np.shape(vector)[-1:] != (3,):
+        raise ValueError(f"`{name}` is a vector of shape `(..., 3)`, not of shape {np.shape(vector)}.")
+    return vector[..., 0], vector[..., 1], vector[..., 2]
 
 
 def _is_array(x) -> bool:

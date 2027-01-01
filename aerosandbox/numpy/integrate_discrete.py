@@ -4,14 +4,49 @@ This module provides reconstruction-based integration of discretely sampled
 functions.
 """
 
+import functools
 import warnings
 from aerosandbox._callers import _user_stacklevel
-from typing import Literal, cast
+from typing import Callable, Literal, ParamSpec, TypeVar, cast
 from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.array import length
 from aerosandbox.numpy.typing import Array, ArrayLike
 
 asarray, concatenate = _onp.asarray, _onp.concatenate
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _along_last_axis(integrate: Callable[_P, _R]) -> Callable[_P, _R]:
+    """
+    Let a function of the samples `f` at the points `x`, each a vector, take batches: `f` of shape `(..., N)`, and `x` of
+    shape `(N,)` or one that broadcasts with `f`. Each row of the batch goes through the function, and the results have
+    the batch first, `(..., M)`, as if each were integrated alone.
+    """
+
+    call = cast(Callable[..., _R], integrate)
+
+    @functools.wraps(integrate)
+    def wrapped(f, x=None, *args, **kwargs):
+        if _onp.ndim(f) <= 1 and _onp.ndim(x) <= 1:
+            return call(f, x, *args, **kwargs)
+        n = _onp.shape(f)[-1] if _onp.ndim(f) else _onp.shape(x)[-1]
+        if x is not None and _onp.shape(x)[-1:] != (n,):
+            raise ValueError(
+                f"`x` must have the {n} points of `f` along its last axis, but has the shape {_onp.shape(x)}. The points go "
+                "along the last axis, and a batch first: for the columns of an array `f` of shape (N, B), pass `f.T`."
+            )
+        batch = _onp.broadcast_shapes(_onp.shape(f)[:-1], _onp.shape(x)[:-1] if x is not None else ())
+        rows = _onp.reshape(f * _onp.ones(batch + (n,)), (-1, n))
+        xs = None if x is None else _onp.reshape(x * _onp.ones(batch + (n,)), (-1, n))
+        results = [call(rows[i], None if xs is None else xs[i], *args, **kwargs) for i in range(len(rows))]
+        stacked = _onp.stack(results)
+        return _onp.reshape(stacked, batch + _onp.shape(stacked)[1:])
+
+    return cast(Callable[_P, _R], wrapped)
+
 
 IntegrationMethod = Literal[
     # Primary method names
@@ -73,9 +108,11 @@ def integrate_discrete_intervals(
     Parameters
     ----------
     f : ArrayLike
-        A 1D array of function values.
+        The function values, along the last axis. Leading axes are a batch, each
+        integrated alone.
     x : ArrayLike, optional
-        A 1D array of x-values where the function was evaluated. If not specified,
+        The x-values where the function was evaluated, along the last axis: a 1D array, or
+        one that broadcasts with ``f``. If not specified,
         defaults to the indices of ``f``. Should be the same length as ``f`` and
         should be monotonically increasing (i.e., x[i] < x[i+1], with no duplicated
         points).
@@ -133,9 +170,34 @@ def integrate_discrete_intervals(
     Returns
     -------
     Array
-        A 1D array of the integral over each interval (or the average function
+        The integral over each interval, along the last axis (or the average function
         value over each interval, if ``multiply_by_dx`` is False).
     """
+    f = asarray(f)
+    if _onp.ndim(f) <= 1 and _onp.ndim(x) <= 1:
+        return _integrate_intervals(f, x, multiply_by_dx, method, method_endpoints)
+    # A batch: the points along the last axis, where the computation below takes them first, with the batch after
+    n = _onp.shape(f)[-1]
+    if x is not None and _onp.shape(x)[-1:] != (n,):
+        raise ValueError(
+            f"`x` must have the {n} points of `f` along its last axis, but has the shape {_onp.shape(x)}. The points go "
+            "along the last axis, and a batch first: for the columns of an array `f` of shape (N, B), pass `f.T`."
+        )
+    batch = _onp.broadcast_shapes(_onp.shape(f)[:-1], _onp.shape(x)[:-1] if x is not None else ())
+    f = _onp.moveaxis(f * _onp.ones(batch + (n,)), -1, 0)
+    if x is not None:
+        x = _onp.reshape(x, (n,) + (1,) * len(batch)) if _onp.ndim(x) == 1 else _onp.moveaxis(x * _onp.ones(batch + (n,)), -1, 0)
+    return _onp.moveaxis(_integrate_intervals(f, x, multiply_by_dx, method, method_endpoints), 0, -1)
+
+
+def _integrate_intervals(
+    f: ArrayLike,
+    x: ArrayLike | None,
+    multiply_by_dx: bool,
+    method: IntegrationMethod,
+    method_endpoints: Literal["lower_order", "ignore", "periodic"],
+):
+    """`integrate_discrete_intervals()` along the first axis of `f`, with any axes of a batch after it."""
     # Convert inputs to arrays for subscripting
     f = asarray(f)
 
@@ -285,7 +347,7 @@ def integrate_discrete_intervals(
 
         # The first half of each group is an interval of "forward_simpson"; the second half, of "backward_simpson".
         first_halves, second_halves = (
-            integrate_discrete_intervals(
+            _integrate_intervals(
                 f=f,
                 x=x,
                 multiply_by_dx=False,
@@ -311,7 +373,7 @@ def integrate_discrete_intervals(
 
         if endpoints == "simpson":
             if remaining_endpoint_intervals[0] != 0:
-                avg_f_left_intervals = integrate_discrete_intervals(
+                avg_f_left_intervals = _integrate_intervals(
                     f=f[: 2 + remaining_endpoint_intervals[0]],
                     x=x[: 2 + remaining_endpoint_intervals[0]],
                     multiply_by_dx=False,
@@ -321,7 +383,7 @@ def integrate_discrete_intervals(
                 avg_f = concatenate((avg_f_left_intervals, avg_f))
 
             if remaining_endpoint_intervals[1] != 0:
-                avg_f_right_intervals = integrate_discrete_intervals(
+                avg_f_right_intervals = _integrate_intervals(
                     f=f[-(2 + remaining_endpoint_intervals[1]) :],
                     x=x[-(2 + remaining_endpoint_intervals[1]) :],
                     multiply_by_dx=False,
@@ -337,7 +399,7 @@ def integrate_discrete_intervals(
 
         elif endpoints == "trapezoidal":
             if remaining_endpoint_intervals[0] != 0:
-                avg_f_left_intervals = integrate_discrete_intervals(
+                avg_f_left_intervals = _integrate_intervals(
                     f=f[: 1 + remaining_endpoint_intervals[0]],
                     x=x[: 1 + remaining_endpoint_intervals[0]],
                     multiply_by_dx=False,
@@ -348,7 +410,7 @@ def integrate_discrete_intervals(
                 avg_f = concatenate((avg_f_left_intervals, avg_f))
 
             if remaining_endpoint_intervals[1] != 0:
-                avg_f_right_intervals = integrate_discrete_intervals(
+                avg_f_right_intervals = _integrate_intervals(
                     f=f[-(1 + remaining_endpoint_intervals[1]) :],
                     x=x[-(1 + remaining_endpoint_intervals[1]) :],
                     multiply_by_dx=False,
@@ -395,7 +457,7 @@ def integrate_discrete_intervals(
                 f_parts.append(f[1:2])
                 x_parts.append(x[1:2] + period)
 
-            avg_f = integrate_discrete_intervals(
+            avg_f = _integrate_intervals(
                 f=concatenate(f_parts),
                 x=concatenate(x_parts),
                 multiply_by_dx=False,
@@ -418,6 +480,7 @@ def integrate_discrete_intervals(
         return avg_f
 
 
+@_along_last_axis
 def integrate_discrete_squared_curvature(
     f: ArrayLike,
     x: ArrayLike | None = None,
@@ -495,9 +558,11 @@ def integrate_discrete_squared_curvature(
     Parameters
     ----------
     f : ArrayLike
-        A 1D array of function values.
+        The function values, along the last axis. Leading axes are a batch, each
+        integrated alone.
     x : ArrayLike, optional
-        A 1D array of x-values where the function was evaluated. If not specified,
+        The x-values where the function was evaluated, along the last axis: a 1D array, or
+        one that broadcasts with ``f``. If not specified,
         defaults to the indices of ``f``.
     method : {"cubic", "simpson", "hybrid_simpson_cubic"}, optional
         The reconstruction-based method to use, as described above. Default is
@@ -506,7 +571,7 @@ def integrate_discrete_squared_curvature(
     Returns
     -------
     Array
-        A 1D array of the integral of squared curvature over each interval.
+        The integral of squared curvature over each interval, along the last axis.
     """
     # Convert inputs to arrays for subscripting
     f = asarray(f)

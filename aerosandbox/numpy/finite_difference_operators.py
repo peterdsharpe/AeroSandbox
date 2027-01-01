@@ -10,7 +10,7 @@ from aerosandbox.numpy.typing import ArrayLike, Array
 
 __all__ = ["finite_difference_coefficients"]  # What `aerosandbox.numpy` takes from here
 
-array, asarray = _onp.array, _onp.asarray
+asarray, stack = _onp.asarray, _onp.stack
 
 
 def finite_difference_coefficients(
@@ -48,7 +48,8 @@ def finite_difference_coefficients(
         (``x`` is denoted "alpha" in the paper.)
     x0 : float, optional
         The location that you are interested in obtaining a derivative at. This need
-        not be on a grid point. Default is 0.
+        not be on a grid point. Default is 0. An array gives the coefficients for each of its
+        elements, with the batch first: of shape `x0.shape + (len(x),)`.
     derivative_degree : int, optional
         The degree of the derivative that you are interested in obtaining. (Denoted
         "M" in the paper.) Default is 1.
@@ -117,10 +118,6 @@ def finite_difference_coefficients(
             )
         c1 = c2
 
-    coefficients_object_array = delta[derivative_degree, -1, :]
-
-    coefficients = array(
-        [*coefficients_object_array]
-    )  # Reconstructs using aerosandbox.numpy to intelligently type
-
-    return coefficients
+    # One coefficient for each grid point, along the last axis: for an array of `x0`, a batch first
+    zero = 0 * x0
+    return stack([c + zero for c in delta[derivative_degree, -1, :]], axis=-1)
