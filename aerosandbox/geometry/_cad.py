@@ -9,6 +9,10 @@ through those points, smooth for CNC and molds, whose largest distance from the 
 smooth loft is built from its straight pieces (`subdivide_sections()`), as the analyses see it.
 
 Mirror images are mirrored geometry (`Shape.mirror()`), never a mirrored `Location`, which makes an inside-out solid.
+
+A cross-section without area (a pointed tip or root, of no chord, or a plate, of no thickness) ends a solid there: a
+loft to a vertex, or to an edge. Where the wing has no area from one cross-section to the next (a plate or a sail), it
+has no solid: its B-rep is its surface, a sheet of no thickness, and `OuterSurface.flat` says where.
 """
 
 from __future__ import annotations
@@ -61,12 +65,16 @@ class OuterSurface:
         The trailing edges that were thickened, and by how much.
     volume_change_mm3 : float | None
         How much the thickening added to the volume [mm^3], of one half; None if not measured (`measure=False`).
+    flat : list[tuple[int, int]]
+        The runs of cross-sections (first, last) between which the wing has no thickness, so no solid: there, its
+        B-rep is a sheet (a shell) of its surface.
     """
 
     solids: list = field(default_factory=list)
     tolerance_mm: float | None = 0.0
     thickened: list[ThickenedEdge] = field(default_factory=list)
     volume_change_mm3: float | None = 0.0
+    flat: list[tuple[int, int]] = field(default_factory=list)
 
 
 def adaptive_volume(shape: "cq.Shape", tolerance: float = 1e-9) -> float:
@@ -79,6 +87,97 @@ def adaptive_volume(shape: "cq.Shape", tolerance: float = 1e-9) -> float:
     properties = GProp_GProps()
     BRepGProp.VolumeProperties_s(shape.wrapped, properties, tolerance)
     return properties.Mass()
+
+
+def _without_area(outlines: onp.ndarray) -> onp.ndarray:
+    """For each closed outline (point, xsec, xyz), whether it has no area: less than `SHARP` times its size, so that it is
+    a point (no chord) or a line (no thickness), to rounding."""
+    outlines = outlines - onp.mean(outlines, axis=0)
+    area = 0.5 * onp.linalg.norm(onp.sum(onp.cross(outlines, onp.roll(outlines, -1, axis=0)), axis=0), axis=-1)
+    return area <= SHARP * onp.max(onp.linalg.norm(outlines, axis=-1), axis=0)
+
+
+def _groups(wing: "Wing", no_area: onp.ndarray) -> list[list[int]]:
+    """
+    The runs of cross-sections that make one solid each: where the wing has a step (e.g., in chord, or at the end of a
+    deflected control surface), it is divided into solids that touch each other (fusing them into one is not robust, as
+    their end faces almost coincide); so it is at a cross-section inside it without area (a neck), which a solid can't
+    pass. A run of one cross-section has no solid.
+    """
+    groups = [[0]]
+    for i in range(len(wing.xsecs) - 1):
+        if not wing._section_has_span(i):
+            groups.append([i + 1])
+            continue
+        groups[-1].append(i + 1)
+        if no_area[i + 1] and i + 2 < len(wing.xsecs):
+            groups.append([i + 1])
+    return [group for group in groups if len(group) > 1]
+
+
+def flat_runs(wing: "Wing") -> list[tuple[int, int]]:
+    """The runs of cross-sections (first, last) between which a wing has no thickness, so no solid (see the module)."""
+    no_area = _without_area(onp.array(wing._skin_outlines()[0], dtype=float))
+    return [(group[0], group[-1]) for group in _groups(wing, no_area) if onp.all(no_area[group])]
+
+
+def flat_text(runs: list[tuple[int, int]]) -> str:
+    """What the runs of `flat_runs()` mean for the CAD, and the cure."""
+    where = ", ".join(f"from cross-section {a} to {b}" for a, b in runs)
+    return (f"it has no thickness {where}: a sheet, such as a plate or a sail, so its CAD there is that sheet, not a "
+            f"solid. To build it as a solid, give its airfoils the thickness of what it is made of")
+
+
+def _loft(sections: list) -> "cq.Solid":
+    """The ruled loft through wires, of which the first and the last may be points instead (a `cq.Vector`)."""
+    import cadquery as cq
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex  # ty: ignore[missing-module-member]
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections  # ty: ignore[missing-module-member]
+
+    builder = BRepOffsetAPI_ThruSections(True, True)
+    for section in sections:
+        if isinstance(section, cq.Vector):
+            builder.AddVertex(BRepBuilderAPI_MakeVertex(section.toPnt()).Vertex())
+        else:
+            builder.AddWire(section.wrapped)
+    builder.Build()
+    return cq.Solid(builder.Shape())
+
+
+def _ruled_solid(edges: list[list], lines: list[bool]) -> "cq.Solid":
+    """
+    The ruled loft of `_loft()` for a run of cross-sections whose first or last is a line, of a chord but no thickness
+    (`lines`), where a solid ends in an edge: from the edges of each cross-section (from the trailing edge over the
+    upper side, and one across the trailing edge, which a line has not), ruled faces between corresponding edges, a
+    triangle from a trailing edge to the point of a line's, flat faces at the ends that are not lines, sewn into a solid.
+    """
+    import cadquery as cq
+
+    faces = []
+    for a, b in itertools.pairwise(edges):
+        k = min(len(a), len(b))  # A line has no edge at its trailing edge
+        faces += [cq.Face.makeRuledSurface(e, f) for e, f in zip(a[:k], b[:k])]
+        if len(a) != len(b):
+            edge, point = (a[k], b[0].startPoint()) if len(a) > k else (b[k], a[0].startPoint())
+            faces.append(cq.Face.makeFromWires(cq.Wire.makePolygon([edge.startPoint(), edge.endPoint(), point], close=True)))
+    faces += [cq.Face.makeFromWires(cq.Wire.assembleEdges(edges[j])) for j in (0, -1) if not lines[j]]
+    return _solid_of(faces)
+
+
+def _solid_of(faces: list) -> "cq.Solid":
+    """The solid that faces close, sewn, its faces outward; `_BRepError` where they don't sew into one closed shell (as
+    where an airfoil's sides cross all along it)."""
+    import cadquery as cq
+
+    shell = cq.Shell.makeShell(faces)
+    if shell.ShapeType() != "Shell":
+        raise _BRepError("its faces don't sew into one closed shell, as where the sides of an airfoil cross all along it")
+    solid = cq.Solid.makeSolid(shell)
+    return solid if adaptive_volume(solid, 1e-3) > 0 else cq.Solid(solid.wrapped.Reversed())
+
+
+class _BRepError(RuntimeError):
+    """A B-rep that can't be built from a wing's surface, for `mfg.check()` to name as a finding."""
 
 
 def _distance_to_polyline(samples: onp.ndarray, polyline: onp.ndarray) -> onp.ndarray:
@@ -142,30 +241,36 @@ def wing_surface(
 
         wing = wing.subdivide_sections(PIECES)
 
+    outlines = onp.array(wing._skin_outlines()[0], dtype=float)  # (point, xsec, xyz) [m]
+    no_area = _without_area(outlines)
     if surface == "spline":
         from aerosandbox.geometry.airplane import _divide_outlines
 
         minimum = 0.001 if minimum_airfoil_TE_thickness is None else minimum_airfoil_TE_thickness
         airfoils = []
-        for xsec in wing.xsecs:
+        for xsec, flat in zip(wing.xsecs, no_area):
             af = xsec.airfoil
-            if af.TE_thickness < minimum:
+            if af.TE_thickness < minimum and not flat:  # (A section without area has no trailing edge to thicken)
                 af = af.set_TE_thickness(thickness=minimum)
             airfoils.append(af)
         _report_thickening(wing, airfoils, result, measure)
-        skin = None if result.tolerance_mm is None else 1000 * onp.array(wing._skin_outlines()[0], dtype=float)
+        skin = None if result.tolerance_mm is None else 1000 * outlines
 
         def spline(points):
             vectors = [cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points]
             return cq.Edge.makeLine(*vectors) if len(vectors) == 2 else cq.Edge.makeSpline(vectors)
 
         wires, distances = [], [0.0]
-        outlines = _divide_outlines(airfoils, split_leading_edge)
-        for j, (xsec, outline, xg, _, zg) in enumerate(zip(wing.xsecs, outlines, *wing._compute_frames())):
-            # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.
-            # (The chord is negative if a deflected trailing edge is ahead of the nose.)
-            chord = xsec.chord if onp.abs(xsec.chord) > 1e-4 else 1e-4
-            parts = [xsec.xyz_le + chord * part @ onp.stack([xg, zg], axis=0) for part in outline]
+        edge_lists: list = []  # Of each cross-section, its edges (a line's too), for `_ruled_solid()`
+        for j, (xsec, outline, xg, _, zg) in enumerate(zip(wing.xsecs, _divide_outlines(airfoils, split_leading_edge), *wing._compute_frames())):
+            parts = [xsec.xyz_le + xsec.chord * part @ onp.stack([xg, zg], axis=0) for part in outline]
+            if no_area[j]:  # A point, where the loft ends in a vertex; or a line, its edges (see below)
+                middle = onp.mean(outlines[:, j], axis=0)
+                point = onp.max(onp.linalg.norm(outlines[:, j] - middle, axis=-1)) <= SHARP
+                line = None if point or not split_leading_edge else [spline(part) for part in parts]  # (Else it doubles back)
+                wires.append(cq.Vector(*(1000 * middle)) if point else line)
+                edge_lists.append(line)
+                continue
             edges = [spline(part) for part in parts]
             if skin is not None:  # How far each spline is from the skin's closed outline there [mm]
                 outline_mm = onp.concatenate([skin[:, j], skin[:1, j]])
@@ -178,32 +283,55 @@ def wing_surface(
             if not onp.allclose(parts[0][0], parts[-1][-1], rtol=0, atol=1e-9):
                 edges.append(cq.Edge.makeLine(edges[-1].endPoint(), edges[0].startPoint()))
             wires.append(cq.Wire.assembleEdges(edges))
+            edge_lists.append(edges)
         if skin is not None:
             result.tolerance_mm = max(distances)
-    else:
-        points = 1000 * onp.array(wing._skin_outlines()[0], dtype=float)  # (point, xsec, xyz) [mm]
-
-    # Where the wing has a step (e.g., in chord, or at the end of a deflected control surface), it is divided into solids
-    # that touch each other. (Fusing them into one is not robust, as their end faces almost coincide.)
-    groups = [[0]]
-    for i in range(len(wing.xsecs) - 1):
-        if wing._section_has_span(i):
-            groups[-1].append(i + 1)
+    points = 1000 * outlines  # [mm]
+    solids = []
+    for group in _groups(wing, no_area):
+        if onp.all(no_area[group]):  # A plate, of no thickness: no solid, but its sheet
+            result.flat.append((group[0], group[-1]))
+            solids.append(_sheet(points[:, group]))
+        elif surface == "spline" and all(isinstance(wires[j], (cq.Wire, cq.Vector)) for j in group):
+            solids.append(_loft([wires[j] for j in group]).clean())
+        elif surface == "spline" and all(isinstance(wires[j], (cq.Wire, list)) for j in group):  # An end at a line
+            solids.append(_ruled_solid([edge_lists[j] for j in group], [isinstance(wires[j], list) for j in group]))
         else:
-            groups.append([i + 1])
-    if surface == "spline":
-        solids = [cq.Solid.makeLoft([wires[j] for j in group], ruled=True).clean() for group in groups if len(group) > 1]
-    else:
-        solids = [_faceted_solid(points[:, group]) for group in groups if len(group) > 1]
+            try:
+                solids.append(_faceted_solid(points[:, group], no_area[group]))
+            except _BRepError as error:
+                raise _BRepError(f"Wing '{wing.name}', cross-sections {group[0]} to {group[-1]}: {error}") from None
+    if not solids:
+        raise ValueError(f"Wing '{wing.name}' has no span: it has no surface to build.")
     part = solids[0] if len(solids) == 1 else cq.Compound.makeCompound(solids)
     result.solids = [part, part.mirror("XZ")] if wing.symmetric else [part]
     return result
 
 
-def _faceted_solid(points: onp.ndarray) -> "cq.Solid":
+def _sheet(points: onp.ndarray) -> "cq.Shell":
+    """The surface of a plate, of no thickness, from its closed outlines (point, xsec, xyz) [mm] (from the trailing edge
+    over the upper side to the leading edge, then back under it): the ruled faces of the upper side."""
+    import cadquery as cq
+
+    nose = int(onp.argmax(onp.linalg.norm(points[:, 0] - points[0, 0], axis=-1)))
+    upper = points[: nose + 1]
+    faces = []
+    for j in range(upper.shape[1] - 1):
+        for k in range(nose):
+            a, b, c, d = upper[k, j], upper[k + 1, j], upper[k + 1, j + 1], upper[k, j + 1]
+            corners = [cq.Vector(*map(float, p)) for p, q in ((a, b), (b, c), (c, d), (d, a)) if onp.linalg.norm(p - q) > 1000 * SHARP]
+            if len(corners) == 4:  # A ruled face, which need not be flat
+                faces.append(cq.Face.makeRuledSurface(cq.Edge.makeLine(*corners[:2]), cq.Edge.makeLine(corners[3], corners[2])))
+            elif len(corners) == 3:  # A triangle, where an edge has no length (a pointed tip)
+                faces.append(cq.Face.makeFromWires(cq.Wire.makePolygon(corners, close=True)))
+    return cq.Shell.makeShell(faces)
+
+
+def _faceted_solid(points: onp.ndarray, no_area: onp.ndarray | None = None) -> "cq.Solid":
     """
     The solid of the straight loft of closed outlines (point, xsec, xyz) [mm]: a ruled face between each two
-    corresponding edges (a triangle where an edge has no length, as at a sharp trailing edge) and flat end faces.
+    corresponding edges (a triangle where an edge has no length, as at a sharp trailing edge, or a pointed tip) and
+    flat end faces, but at an end without area (`no_area`, one for each outline).
     """
     import cadquery as cq
 
@@ -227,10 +355,11 @@ def _faceted_solid(points: onp.ndarray) -> "cq.Solid":
             else:
                 faces.append(cq.Face.makeRuledSurface(cq.Edge.makeLine(a[k], a[m]), cq.Edge.makeLine(b[k], b[m])))
     for j in (0, points.shape[1] - 1):  # The ends, without a repeated point
+        if no_area is not None and no_area[j]:  # A vertex or an edge, where the side faces meet
+            continue
         keep = ~same(points[:, j], onp.roll(points[:, j], -1, axis=0))
         faces.append(cq.Face.makeFromWires(cq.Wire.makePolygon([vectors[j][k] for k in onp.flatnonzero(keep)], close=True)))
-    solid = cq.Solid.makeSolid(cq.Shell.makeShell(faces))
-    return solid if adaptive_volume(solid, 1e-3) > 0 else cq.Solid(solid.wrapped.Reversed())
+    return _solid_of(faces)
 
 
 def _report_thickening(wing: "Wing", airfoils: list, result: OuterSurface, measure: bool) -> None:
@@ -259,7 +388,8 @@ def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurfa
     """
     The B-rep of a fuselage's outer surface, in mm: a ruled loft of splines through points of its superellipses, 2
     degrees apart seen from the center, split at their corners (see `Airplane.generate_cadquery_geometry()`).
-    Cross-sections whose width or height is below `fuselage_tol` [m] are enlarged to it.
+    A pointed end (no width and no height) is a vertex, where the loft ends; other cross-sections whose width or height
+    is below `fuselage_tol` [m] are enlarged to it.
     """
     import copy
 
@@ -285,8 +415,11 @@ def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurfa
     corners.append(corners[0] + 360)
 
     xsec_wires = []
-    for xsec, yg, zg in zip(fuse.xsecs, *fuse._compute_frames()[1:]):
+    for j, (xsec, yg, zg) in enumerate(zip(fuse.xsecs, *fuse._compute_frames()[1:])):
         height, width = float(xsec.height), float(xsec.width)
+        if max(height, width) <= SHARP and j in (0, len(fuse.xsecs) - 1):  # A pointed end
+            xsec_wires.append(cq.Vector(*(1000 * onp.asarray(xsec.xyz_c, dtype=float))))
+            continue
         if height < fuselage_tol or width < fuselage_tol:  # Effectively a point: big enough to loft
             xsec = copy.deepcopy(xsec)
             xsec.height, xsec.width = max(height, fuselage_tol), max(width, fuselage_tol)
@@ -303,4 +436,4 @@ def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurfa
             edges.append(spline(xsec.xyz_c + yz @ np.stack([yg, zg], axis=0)))
         xsec_wires.append(cq.Wire.assembleEdges(edges))
 
-    return OuterSurface(solids=[cq.Solid.makeLoft(xsec_wires, ruled=True).clean()], tolerance_mm=None)
+    return OuterSurface(solids=[_loft(xsec_wires).clean()], tolerance_mm=None)

@@ -312,7 +312,7 @@ reference:
     - title: Propulsion and power
       desc: >-
         Propellers, engines, motors, batteries and solar panels. Experimental, and may change in any 5.x release:
-        `RotorNoise` and `PropellerSlipstream`.
+        `RotorNoise`, `PropellerSlipstream` and `Propeller.mesh_body()`.
       contents:
         - {name: Propeller, include_inherited: true}
         - PropellerXSec

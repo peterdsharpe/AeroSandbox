@@ -1177,6 +1177,40 @@ def test_control_surface_names_are_unique():
     assert wing.get_control_surface_names() == ["flap", "aileron"]
 
 
+def test_control_surface_deflection_limits(tmp_path):
+    """The limits of a control surface's travel: known or None, checked where they are numbers, kept by copies and
+    files (and files without them load), and a deflection outside them raises nothing."""
+    assert ControlSurface("flap").deflection_limits_deg is None
+    aileron = ControlSurface("aileron", symmetric=False, deflection_limits_deg=(-25, 15))
+    assert aileron.deflection_limits_deg == (-25, 15) and "deflection_limits_deg=(-25.0, 15.0)" in repr(aileron)
+    for wrong, error in [((15, -25), ValueError), ((5, 5), ValueError), (20, TypeError), ((-5, "20"), TypeError)]:
+        with pytest.raises(error, match="deflection_limits_deg"):
+            ControlSurface(deflection_limits_deg=wrong)  # ty: ignore[invalid-argument-type]
+    opti = asb.Opti()
+    up = opti.variable(init_guess=20)
+    limits = ControlSurface(deflection_limits_deg=(-up, up)).deflection_limits_deg
+    assert limits is not None and limits[1] is up
+
+    wing = make_simple_wing(([0, 0, 0], 1), ([0, 1, 0], 1), symmetric=True)
+    wing.xsecs[0].control_surfaces = [aileron, ControlSurface("flap")]
+    airplane = asb.Airplane(wings=[wing])
+    copy = airplane.copy()
+    assert copy.wings[0].xsecs[0].control_surfaces[0].deflection_limits_deg == (-25, 15)
+    airplane.save(tmp_path / "limits.asb", verbose=False)
+    text = (tmp_path / "limits.asb").read_text()
+    assert text.count("deflection_limits_deg") == 1  # Not for the flap, whose limits are not known
+    loaded = asb.load(tmp_path / "limits.asb", verbose=False)
+    assert loaded == airplane
+    del loaded.parts[0].xsecs[0].control_surfaces[0].__dict__["deflection_limits_deg"]  # As in files of before
+    loaded.save(tmp_path / "older.asb", verbose=False)
+    assert asb.load(tmp_path / "older.asb", verbose=False).wings[0].xsecs[0].control_surfaces[0].deflection_limits_deg is None
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        deflected = airplane.with_control_deflections(deflections_deg={"aileron": 40})
+    assert deflected.wings[0].xsecs[0].control_surfaces[0].deflection_deg == 40
+
+
 def test_wing_without_span():
     with pytest.raises(ValueError, match="no span"):
         make_simple_wing(([0, 0, 0], 1), ([1, 0, 0], 1)).span()

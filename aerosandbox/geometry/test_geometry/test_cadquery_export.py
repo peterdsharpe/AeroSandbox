@@ -44,13 +44,16 @@ def test_cadquery_kulfan_airfoil() -> None:
 def count_open_edges(solid, folder) -> int:
     """
     Tessellates a CAD solid (coarsely) through an STL file, and counts the edges that are not shared by
-    exactly two triangles.
+    exactly two triangles, of those with three corners: at a point where a loft ends (a pointed tip), OpenCASCADE's
+    tessellation has triangles with two corners there, as for its own cones.
     """
     trimesh = pytest.importorskip("trimesh")
     path = str(folder / "solid.stl")
     solid.exportStl(path, tolerance=1, angularTolerance=0.5, parallel=False)
     mesh = trimesh.load_mesh(path)
-    _, counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
+    faces = mesh.faces[[len(set(face)) == 3 for face in mesh.faces]]
+    edges = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
     return int(np.sum(counts != 2))
 
 

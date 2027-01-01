@@ -95,10 +95,27 @@ def test_spline_reports_its_tolerance_and_thickening():
     assert all(solid.isValid() for solid in surface.solids)
 
 
+def test_spline_through_a_section_of_no_thickness():
+    """Where a thick wing has a cross-section of a chord but no thickness, its spline surface, too, is two solids that
+    end in that edge (ruled faces of splines, as a loft's, where it was faceted), of about the faceted volume."""
+    wing = small_wing()
+    wing.xsecs[1].airfoil = asb.KulfanAirfoil("plate", lower_weights=[0] * 8, upper_weights=[0] * 8, leading_edge_weight=0, TE_thickness=0)
+    for surface in ("faceted", "spline"):
+        (right, _) = wing_surface(wing, surface, measure=False).solids
+        solids = right.Solids()
+        assert len(solids) == 2 and all(solid.isValid() for solid in solids)
+        if surface == "faceted":
+            volume = adaptive_volume(right)
+        else:
+            assert {face.geomType() for face in right.Faces()} >= {"BSPLINE"} and len(right.Faces()) < 20
+            assert adaptive_volume(right) == pytest.approx(volume, rel=2e-3)
+
+
 def test_generate_cadquery_geometry_unchanged():
     """
     The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a), but the main wing's: its splines
     go through its different airfoils' points at the same x/c (see `_chart`), 2.8e-5 more.
+    The fuselage's pointed ends are vertices since 2027-01-01, where they were ellipses 0.1 mm across (31422 mm^3 more).
     """
     assembly = make_airplane().generate_cadquery_geometry()
     volumes = {}
@@ -110,7 +127,7 @@ def test_generate_cadquery_geometry_unchanged():
             "Main": 126994647.44446954,
             "Main_1": 126994647.44446954,
             "Fin": 11189694.528070532,
-            "fuselage": 754013656.740499,
+            "fuselage": 753982234.2690854,
         },
         rel=1e-9,
     )
