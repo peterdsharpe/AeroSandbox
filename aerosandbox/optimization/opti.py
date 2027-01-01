@@ -179,7 +179,7 @@ def _renamed(old: str, new: str, old_value: Any = True, new_value: Any = None) -
     from aerosandbox.common import _user_stacklevel
 
     warnings.warn(
-        f"{old} is now {new}. The old spelling still works, but may be removed in a later version." + guide_once(),
+        f"{old} is now {new}. The old spelling works until version 6." + guide_once(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )

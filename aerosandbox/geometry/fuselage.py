@@ -175,7 +175,7 @@ class Fuselage(AeroSandboxObject):
             import warnings
 
             warnings.warn(
-                "The `xyz_le` argument of `Fuselage` is deprecated, and goes in AeroSandbox 6. Use "
+                "The `xyz_le` argument of `Fuselage` is deprecated, and works until version 6. Use "
                 "`Fuselage(...).translate(xyz)` instead.",
                 DeprecationWarning,
                 stacklevel=_user_stacklevel(),
@@ -1351,7 +1351,7 @@ class Fuselage(AeroSandboxObject):
         import warnings
 
         warnings.warn(
-            "Fuselage._compute_frame_of_FuselageXSec() is deprecated, and goes in AeroSandbox 6. "
+            "Fuselage._compute_frame_of_FuselageXSec() is deprecated, and works until version 6. "
             "Use FuselageXSec.compute_frame() instead.",
             DeprecationWarning,
             stacklevel=_user_stacklevel(),

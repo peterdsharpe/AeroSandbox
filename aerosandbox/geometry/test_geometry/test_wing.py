@@ -1182,7 +1182,7 @@ def test_wing_without_span():
 
 
 def test_deprecated_xyz_le_of_wings():
-    with pytest.warns(DeprecationWarning, match="AeroSandbox 6.*translate") as record:
+    with pytest.warns(DeprecationWarning, match="until version 6.*translate") as record:
         wing = make_simple_wing(([1, 0, 0], 1), ([1, 1, 0], 1), xyz_le=[1, 2, 3])
     assert record[0].filename == __file__  # `make_simple_wing()` in this file
     assert wing.xsecs[1].xyz_le == pytest.approx([2, 3, 3])

@@ -218,7 +218,7 @@ class Wing(AeroSandboxObject):
             import warnings
 
             warnings.warn(
-                "The `xyz_le` argument of `Wing` is deprecated, and goes in AeroSandbox 6. Use "
+                "The `xyz_le` argument of `Wing` is deprecated, and works until version 6. Use "
                 "`Wing(...).translate(xyz)` instead.",
                 DeprecationWarning,
                 stacklevel=_user_stacklevel(),
@@ -4181,7 +4181,7 @@ class WingXSec(AeroSandboxObject):
 
             warnings.warn(
                 "The arguments `control_surface_is_symmetric`, `control_surface_hinge_point` and "
-                "`control_surface_deflection` of `WingXSec` are deprecated, and go in AeroSandbox 6. Give "
+                "`control_surface_deflection` of `WingXSec` are deprecated, and work until version 6. Give "
                 "`control_surfaces=[asb.ControlSurface(...)]` instead.",
                 DeprecationWarning,
                 stacklevel=_user_stacklevel(),

@@ -1908,7 +1908,7 @@ class Airplane(AeroSandboxObject):
             "\n"
             "Please update your code to use `Airplane.export_XFLR5_xml()` instead.\n"
             "\n"
-            "This function goes in AeroSandbox 6.",
+            "The old name works until version 6.",
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
