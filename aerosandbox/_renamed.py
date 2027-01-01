@@ -195,6 +195,14 @@ class OldMember:
         return getattr(cls if obj is None else obj, self.new)
 
 
+def without_old_members(obj: Any, names: Iterable[str]) -> list[str]:
+    """
+    For `__dir__()`: these names of an object, without the old names of its class (`OldMember`), so that tools that look
+    at all attributes, such as completions and `inspect.getmembers()`, don't warn of names that the user never wrote.
+    """
+    return [name for name in names if not isinstance(inspect.getattr_static(type(obj), name, None), OldMember)]
+
+
 def check_old_members(cls: type) -> None:
     """
     Raise a `TypeError` for a class that defines a member by an old name of a base's, an `OldMember`: the base calls the

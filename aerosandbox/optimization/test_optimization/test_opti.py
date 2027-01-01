@@ -915,6 +915,27 @@ def test_held_choices_are_checked_with_one_function_until_the_problem_changes():
     assert len(opti._evaluators) == 1
 
 
+def test_held_choices_built_on_their_arrays_warn_only_if_the_problem_uses_them():
+    """
+    With `built_on_args=True` (as the modes of `get_modes()`), a choice whose arrays neither the objective nor a constraint
+    uses changes nothing that the solver solves: it warned all the same, as for modes that were only printed.
+    """
+    from aerosandbox.numpy._dispatch import hold
+
+    for uses_it in (False, True):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=1.0)
+        y = 2 * x - 1
+        positive = hold(lambda y: y > 0, y, message="whether 2x - 1 is positive", built_on_args=True)
+        assert positive
+        built = y if positive else -y  # |y|, as the choice holds it
+        opti.minimize((x + 1) ** 2 + (built if uses_it else 0))  # At the optimum, x = -2 or -1: y < 0
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            opti.solve(verbose=False)
+        assert any("whether 2x - 1 is positive" in str(w.message) for w in caught) == uses_it
+
+
 def test_held_choices_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     """
     Each solve of `solve_sweep()` and `solve_multistart()` warned on its own, with advice that sent a user to a worse

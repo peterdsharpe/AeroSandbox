@@ -80,7 +80,8 @@ def test_maximum_of_two_equal_crests_holds_its_crest_in_an_optimization():
     """
     Where the samples of two crests of the thickness are equally high (here, at 15% and 76% of the chord, where w added to
     the seventh weight is 0.13906769), the maximum of numbers jumps from one to the other, by 2.1e-7 of the chord. In an optimization, the crest of the
-    initial guess is held: the maximum is smooth there, and the `Opti` warns if the other one is higher at the solution.
+    initial guess is held: the maximum is smooth there, and the `Opti` warns if the other one is higher at the solution,
+    where the problem uses the maximum (it warned also where the problem did not).
     """
     upper = np.array([0.05, 0.08, 0.02, 0, 0, 0.02, 0.08, 0.03])
 
@@ -105,6 +106,11 @@ def test_maximum_of_two_equal_crests_holds_its_crest_in_an_optimization():
     w = opti.variable(init_guess=w0)
     opti.subject_to(w == w0 + 1e-3)
     held = max_thickness(w)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # The problem does not use the maximum: its crest changes nothing that it solves
+        sol = opti.solve(verbose=False)
+    assert sol(held) < max_thickness(w0 + 1e-3) - 1e-5
+    opti.minimize(held)  # Now it does
     with pytest.warns(UserWarning, match="which crest of a Kulfan airfoil is the highest"):
         sol = opti.solve(verbose=False)
     assert sol(held) < max_thickness(w0 + 1e-3) - 1e-5

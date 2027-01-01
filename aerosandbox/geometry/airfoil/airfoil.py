@@ -2,6 +2,7 @@ import aerosandbox.numpy as np
 from aerosandbox.common import (
     _fits,
     _float_results,
+    _NoValue,
     _Results,
     _unexpected_arguments_error,
     _user_stacklevel,
@@ -1299,10 +1300,10 @@ class Airfoil(Polygon):
         return self._known_coordinates()[:, 1]
 
     def _known_coordinates(self) -> Array:
-        """The coordinates; a `ValueError` that says why if there are none."""
+        """The coordinates; a `ValueError` that says why if there are none (also an `AttributeError`, for properties)."""
         coordinates = self.coordinates
         if coordinates is None:
-            raise ValueError(
+            raise _NoValue(
                 f"Airfoil '{self.name}' has no coordinates: its name is neither a 4-digit NACA airfoil nor in the "
                 "UIUC airfoil database. Pass its coordinates, or the path of its *.dat file, as `coordinates`."
             )

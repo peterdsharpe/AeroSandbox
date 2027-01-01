@@ -845,6 +845,13 @@ class _Default(Generic[_T]):
         obj.__dict__[self.name] = value
 
 
+class _NoValue(AttributeError, ValueError):
+    """
+    A property has no value, as the reference area of an airplane without wings: an `AttributeError`, so that `hasattr()`
+    is False and tools that look at all attributes work, and the `ValueError` it was.
+    """
+
+
 class AeroSandboxFutureWarning(FutureWarning):
     """
     A warning about a change in a later version of AeroSandbox, so that it can be filtered alone.
@@ -980,6 +987,9 @@ class AeroSandboxObject(ABC):
                 name = self._new_name(name)
             value = np.adopt(_to_store(type(self), name, value))
         super().__setattr__(name, value)
+
+    def __dir__(self) -> list[str]:
+        return _renamed.without_old_members(self, super().__dir__())
 
     def __getattr__(self, name: str) -> Any:
         """Name the new name of an old name; Python calls this only for attributes that it did not find."""

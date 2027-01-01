@@ -32,7 +32,9 @@ import types
 import weakref
 import numpy as _onp
 import aerosandbox.numpy as np
-from aerosandbox._renamed import OldMember, by_position_error, check_old_members, guide_once, with_guide
+from aerosandbox._renamed import (
+    OldMember, by_position_error, check_old_members, guide_once, with_guide, without_old_members,
+)
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     call_later,
@@ -211,14 +213,14 @@ def _get_opti(x) -> "Opti | None":
     return None
 
 
-def _hold(decide, args, decision, message: str, same) -> None:
+def _hold(decide, args, decision, message: str, same, built_on_args: bool) -> None:
     """
     Note a choice of `np._dispatch.hold()` with the `Opti` that it depends on, which checks it before and after each solve.
     The same choice of the same arrays, made again, replaces the one before: a model built again holds its own.
     """
     opti = _get_opti(args)
     if opti is not None:
-        opti._held[(message, _unsolved._key(args))] = [decide, args, decision, same, opti._changes_of_start]
+        opti._held[(message, _unsolved._key(args))] = [decide, args, decision, same, opti._changes_of_start, built_on_args]
 
 
 def _start_values(args) -> list | None:
@@ -245,7 +247,7 @@ def _check(problem, args) -> None:
     """
     opti = _get_opti(args)
     if opti is not None:
-        opti._held[(_CHECK, _unsolved._key(args))] = [problem, args, _CHECK, None, opti._changes_of_start]
+        opti._held[(_CHECK, _unsolved._key(args))] = [problem, args, _CHECK, None, opti._changes_of_start, False]
 
 
 _unsolved.hold = _hold
@@ -587,6 +589,22 @@ class _ViolatedParametricConstraint(RuntimeError):
     """
     A constraint between parameters or frozen variables does not hold, so the problem is infeasible.
     """
+
+
+class _NoStatistics(AttributeError, RuntimeError):
+    """
+    The solver did not run yet, so there are no statistics, nor `status`, `success` and `iterations`: an `AttributeError`,
+    so that `hasattr(opti, "status")` is False and tools that look at all attributes work, and the `RuntimeError` it was.
+    """
+
+
+def _property_error(obj: Any, name: str) -> None:
+    """
+    For `__getattr__()`, which Python also calls where a property raised an `AttributeError`, such as `_NoStatistics`:
+    raise that error again, not one that says that there is no such attribute.
+    """
+    if isinstance(inspect.getattr_static(type(obj), name, None), property):
+        object.__getattribute__(obj, name)
 
 
 class _Report(dict):
@@ -1085,6 +1103,7 @@ class Opti:
         )
         self._wholes = {}  # Its `x`, `g` and others, see `_whole()`
         self._evaluators = {}  # The engine's functions of the arrays of held choices, see `_changed_held()`
+        self._steps_of_problem: set | None = None  # What the objective and constraints depend on, see `_changed_held()`
         self._engine = self._engine_settings = (
             None  # Kept, so that solving again does not differentiate again
         )
@@ -2513,6 +2532,10 @@ class Opti:
                 return c.user_dual
         raise ValueError(f"{constraint!r} is not a constraint of this problem.")
 
+    def __dir__(self) -> list[str]:
+        """Without the names that will go (`debug`, and those of version 4), which warn when read."""
+        return [name for name in without_old_members(self, super().__dir__()) if name != "debug"]
+
     def __copy__(self) -> None:
         raise TypeError(
             "A copy of an `Opti` would share its constraints with the original. Make the problem again, for example in a "
@@ -2530,6 +2553,7 @@ class Opti:
         self._problem_so_far = self._engine = None
         self._is_solved = False
         self._wholes, self._evaluators = {}, {}
+        self._steps_of_problem = None
 
     def _whole(self, name: str, arrays: Callable[[], Sequence]) -> Unsolved | np.ndarray:
         """
@@ -2633,6 +2657,7 @@ class Opti:
             "copy": "Make the problem again, for example in a function that returns it.",
             "set_domain": "IPOPT has no integer variables: solve once for each integer, as with `opti.solve_sweep()`.",
         }.get(name)
+        _property_error(self, name)
         message = f"`Opti` has no attribute `{name}`."
         if advice:
             message += f" Before version 5, this was CasADi's. {advice}"
@@ -3223,6 +3248,15 @@ class Opti:
         """
         point = OptiSol(self, _values=sol._values)
         point._evaluators = self._evaluators  # A function for them, which each solve needs again, until the problem changes
+        if any(item[1][5] for item in held):  # Choices built on their arrays: only those that the problem depends on
+            if self._steps_of_problem is None:  # (Kept until the problem changes)
+                self._steps_of_problem = set(
+                    _unsolved.in_order([self._objective, [[c.g, c.lower, c.upper] for c in self._constraints]])
+                )
+            steps = self._steps_of_problem
+            held = [
+                item for item in held if not item[1][5] or any(n in steps for n in _unsolved.nodes_of(list(item[1][1])))
+            ]
         changed: list[str] = []
         wrong: list[str] = []
         for is_check in (False, True):
@@ -3233,7 +3267,7 @@ class Opti:
                 values = point([args for _, (_, args, *_) in of_kind])
             except (_unsolved.NoValueYet, RuntimeError, NotImplementedError):
                 continue  # Some are of an analysis that the problem does not contain
-            for ((message, _), (decide, _, choice, same, _)), v in zip(of_kind, values):
+            for ((message, _), (decide, _, choice, same, *_)), v in zip(of_kind, values):
                 if is_check:  # (Which says what NaN means)
                     wrong += [found] if (found := decide(*v)) else []
                 elif any(_onp.any(_onp.isnan(x)) for x in v):  # Traced by JAX: no values, as in `hold()`
@@ -6089,6 +6123,7 @@ class OptiSol:
 
         def __getattr__(self, name: str) -> NoReturn:
             """Python calls this only for names that it did not find, such as `sol.value_variables()` of CasADi."""
+            _property_error(self, name)
             error = AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}", name=name, obj=self)
             raise error if name.startswith("_") else with_guide(error)
 
@@ -6337,7 +6372,7 @@ class OptiSol:
             `sol.violation`.
         """
         if self._stats is None:
-            raise RuntimeError(
+            raise _NoStatistics(
                 "There are no statistics, since the solver did not run yet."
             )
         return self._stats

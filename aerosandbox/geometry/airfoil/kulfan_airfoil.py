@@ -1652,7 +1652,8 @@ class KulfanAirfoil(Airfoil):
         numbers, the samples choose the crest, so that it jumps there instead, by the error of the samples: 1.4e-5 of the
         chord for crests at 6% and 77% of the chord, of an airfoil 3.4% thick. In an optimization, the crest that is the
         highest at the initial guess is held, so that the maximum is smooth, and the `Opti` warns if the samples of
-        another one are higher at the solution. (Arrays that JAX traces have no values: for them, the samples choose.)
+        another one are higher at the solution, where the objective or a constraint uses the maximum. (Arrays that JAX
+        traces have no values: for them, the samples choose.)
 
         Parameters
         ----------
@@ -1711,6 +1712,7 @@ class KulfanAirfoil(Airfoil):
             values,
             message="which crest of a Kulfan airfoil is the highest",
             same=lambda held, new, values: held[0] <= int(onp.argmax(values)) <= held[1],
+            built_on_args=True,  # The maximum is of these samples
         )
         x, values = x[first : last + 1], values[first : last + 1]
         largest = np.max(values)
