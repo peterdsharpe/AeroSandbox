@@ -857,9 +857,10 @@ reference:
 
     - title: Deprecated
       desc: >-
-        These still work, but give a warning, which says what to use instead. The same goes for two methods:
-        `Airplane.export_XFLR()` is now `export_XFLR5_xml()`, and instead of `substitute_solution(sol)`, which all
-        objects have, call `sol(...)` with the object.
+        These still work, but give a warning, which says what to use instead. The same goes for three methods:
+        `Airplane.export_XFLR()` is now `export_XFLR5_xml()`; `calculate_streamlines()` of the `VortexLatticeMethod`,
+        `LiftingLine` and `NonlinearLiftingLine` is now `trace_streamlines()`, with xyz last; and instead of
+        `substitute_solution(sol)`, which all objects have, call `sol(...)` with the object.
       contents:
         - AeroSandboxFutureWarning
         - kind: page

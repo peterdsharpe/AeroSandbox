@@ -335,6 +335,7 @@ def _are_equal(held, new, *values) -> bool:
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 _T = TypeVar("_T")
+_K = TypeVar("_K")
 
 
 def _restores_parameters(
@@ -2970,10 +2971,14 @@ class Opti:
             bound the same element, their sum is, and how it is shared may differ.
             This shows the solver's side, and may change with the solver in any 5.x release.
         expand : bool
-            [Optional] If True, CasADi rewrites the problem into its scalar form (`SX`) before it
-            solves: CasADi's option `expand`. Each evaluation is then often faster, but building
-            takes longer and more memory, so it pays off for small problems solved often. It
-            doesn't work with functions of Python, such as `black_box()` or NeuralFoil.
+            [Optional] If True, the problem is rewritten into CasADi's scalar form (`SX`) before it
+            solves: CasADi's option `expand`. Steps that have no such form, linear solves (as in
+            `np.linalg.solve()`), `black_box()` and NeuralFoil, stay as they are, and all around them
+            is expanded. It pays off for models of many steps on single numbers, such as a loop over
+            the elements of a variable: 4 to 13 times faster per iteration on two such problems. For
+            models of whole arrays, as AeroSandbox's analyses are, it is slower: 1.6 to 5 times per
+            iteration on a trajectory, a `VortexLatticeMethod` and an `AeroBuildup`. Building takes
+            longer, too. So time a solve with it before you keep it.
             This shows the solver's side, and may change with the solver in any 5.x release.
         options : dict | None
             [Optional] The escape hatch: options that go to the engine unchanged, and override the
@@ -3706,7 +3711,10 @@ class Opti:
             that still fails, or that failed from the initial guess before any run converged, is
             solved again in the same way after the sweep, from each neighbor that converged (the runs
             next to it along each axis), until no run changes; `sol.stats()["resolved_from"]` then
-            says from which. This costs solves only where runs fail.
+            says from which. So a run that fails here failed from each neighbor that converged (and from
+            the initial guess, if no run had converged before it), unless its parameters violate a
+            constraint that no variable can change, which is not solved. This costs solves only where
+            runs fail.
             If a solution, each run starts from it, as `opti.solve(warm_start=sol)` does. Either
             way, the start holds for this sweep only: afterwards, also after an error or Ctrl-C,
             the initial guess is as before, so a loop of sweeps starts each one from it.
@@ -3718,7 +3726,8 @@ class Opti:
             `DeprecationWarning`.
         return_callable : bool
             The old way to get a function of the solutions: the result can be called anyway. It still
-            works, with a `DeprecationWarning`.
+            works, with a `DeprecationWarning`, and as in 4.6, the call of a list, tuple or dictionary
+            then gives an array of them, one for each run.
         garbage_collect_between_runs : bool
             If True, runs a garbage-collection pass (`gc.collect()`) before each solve,
             which can mitigate memory buildup during large sweeps.
@@ -3744,11 +3753,14 @@ class Opti:
             parameter value arrays. Runs where the solver failed contain None instead of an
             `OptiSol`, and `sweep.status` says why: an array of the same shape, with the word of `sol.status` of each
             run, such as "converged", "iteration_limit" or "infeasible" (also for parameters that violate a constraint
-            that no variable can change). Called with any expression `x` (e.g., a variable or a function of
+            that no variable can change). "infeasible" means that the solver found no solution from where it started,
+            which is no proof that none exists. Called with any expression `x` (e.g., a variable or a function of
             variables), as in `sweep(x)`, it returns an array of that expression's value in each
             solution (i.e., elementwise `sol.value(x)`), with NaN entries for runs where the
             solver failed. If `x` is a vector, its elements are along the last axis of this array.
-            If `x` is another object, such as an `Airplane`, this is an array of solved objects.
+            A list, tuple or dictionary of expressions, as in `sweep({"E": E, "span": span})`, gives one of
+            the same kind, of such arrays (`sweep(d)["E"]`), as `sol(d)` gives one of values. If `x` is
+            another object, such as an `Airplane`, this is an array of solved objects.
         """
         solve_kwargs = _solve_kwargs(solve_kwargs, dict(solve_options))
         is_chained = warm_start is True  # Each run from the last solution
@@ -3764,7 +3776,11 @@ class Opti:
         # For each run that doesn't continue from the last one
         given_start = warm_start if isinstance(warm_start, OptiSol) else solve_kwargs.pop("warm_start", None)
         if return_callable:
-            _renamed("`solve_sweep(..., return_callable=True)`", "the result itself, which can be called: `sweep(x)`")
+            _renamed(
+                "`solve_sweep(..., return_callable=True)`",
+                "the result itself, which can be called: `sweep(x)` (for a list, tuple or dictionary `x`, it gives one of "
+                "arrays, one for each element, where the old spelling gives an entry for each run)",
+            )
 
         keys: tuple[Unsolved, ...] = tuple(parameter_mapping.keys())
         values: tuple[np.ndarray, ...] = np.broadcast_arrays(
@@ -3932,7 +3948,6 @@ class Opti:
                     + ", ".join(f"run {numbers[i]} from run {numbers[resolved[i]]}" for i in these)
                     + "."
                 )
-
         self._warn_missed([(f"run {numbers[i]}", sols[i]) for i in indices], "runs")
         flagged, changed, wrong = self._check_held_of_runs({str(numbers[i]): sols[i] for i in indices})
         of_runs = lambda labels: f"the solution{'s of runs' if len(labels) > 1 else ' of run'} {', '.join(labels)} of {n_runs}"
@@ -3943,12 +3958,35 @@ class Opti:
         failed = [str(numbers[i]) for i in indices if sols[i] is None]
         if verbose and failed:
             words = sorted({statuses[i] for i in indices if sols[i] is None})
+            is_local = any(statuses[i] == "infeasible" and i not in infeasible for i in indices if sols[i] is None)
+            # The failed runs that were solved again from their neighbors: those with one that converged, whose
+            # parameters break no constraint that no variable can change
+            retried = [
+                str(numbers[i])
+                for i in indices
+                if is_chained and sols[i] is None and i not in infeasible
+                and any(
+                    0 <= i[axis] + step < sols.shape[axis]
+                    and self._score_of(sols[i[:axis] + (i[axis] + step,) + i[axis + 1 :]]) < _onp.inf
+                    for axis in range(sols.ndim)
+                    for step in (-1, 1)
+                )
+            ]
+            runs = f"{'runs' if len(retried) > 1 else 'run'} {', '.join(retried)}"
             print(
-                f"{len(failed)} of {_count(n_runs, 'run')} failed ({', '.join(words)}): {', '.join(failed)}. `sweep.status` "
-                "says why for each."
+                f"{len(failed)} of {_count(n_runs, 'run')} failed ({', '.join(words)}): {', '.join(failed)}"
+                + (f"; {runs} also from each neighbor that converged" if retried else "")
+                + ". `sweep.status` says why for each"
+                + (
+                    '; "infeasible" means that the solver found no solution from where it started, which is no proof '
+                    "that none exists"
+                    if is_local
+                    else ""
+                )
+                + "."
             )
 
-        result = sols.view(SweepResult)
+        result = sols.view(_SweepResultByRun if return_callable else SweepResult)
         result.opti, result.status = self, statuses
         return result
 
@@ -4043,7 +4081,8 @@ class Opti:
             it raises only if none of them is feasible. A failed start warns of nothing on its own:
             the result says how each ended.
             Called with an expression `x`, as in `optima(x)`, it gives the value of `x` at each
-            optimum, along the first axis.
+            optimum, along the first axis; with a list, tuple or dictionary of them, one of the same kind,
+            of such arrays.
             Its attribute `runs` has, for each start in order, a dictionary of its "start" ("initial
             guess", "given 1", ... or "Sobol' 1", ...), its "status" (as `sol.status`; "failed" if
             the solve raised an error, whose type and message are then its "error", else None), the
@@ -6254,8 +6293,20 @@ def _get_equations(problem: Problem, constraints: list, is_optimum: bool) -> tup
     return lagrangian, conditions, residuals, residual_rows, rows, columns, entries
 
 
-def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None") -> np.ndarray:
-    """The value of `x` in each of an array of solutions, with NaN where there is None, of a run that failed."""
+def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None", by_run: bool = False) -> Any:
+    """
+    The value of `x` in each of an array of solutions, with NaN where there is None, of a run that failed. A list, tuple
+    or dictionary gives one of the same kind, of such arrays, as `sol(x)` gives one of values; with `by_run`, as in 4.6,
+    an array of them instead, one for each run.
+    """
+    t = type(x)
+    if issubclass(t, list) and not by_run:
+        return [_values_across(sols, item, opti) for item in x]
+    if issubclass(t, tuple) and not by_run:
+        items = [_values_across(sols, item, opti) for item in x]
+        return t(*items) if hasattr(t, "_fields") else tuple(items)
+    if issubclass(t, dict) and not by_run:
+        return {key: _values_across(sols, value, opti) for key, value in x.items()}
     reads: list = []  # One warning of the held choices that the reads meet, for all solutions
     token = _held_reads.set(reads)
     try:
@@ -6288,7 +6339,11 @@ class SweepResult(_onp.ndarray):
     each run, with NaN where a run failed.
 
     `sweep.status` is an array of the same shape, with the word of `sol.status` of each run, also of a failed one, such
-    as "converged", "iteration_limit" or "infeasible". A part, such as `sweep[1:]`, has the part of it.
+    as "converged", "iteration_limit" or "infeasible". A part, such as `sweep[1:]`, has the part of it. "infeasible"
+    means that the solver found no solution from where it started (or that the parameters violate a constraint that no
+    variable can change): it is no proof that none exists. With `warm_start=True`, a failed run failed from the last
+    solution before it (or the initial guess, before any run converged), and from each neighbor that converged, unless
+    its parameters violate a constraint that no variable can change: then it is not solved.
     """
 
     opti: "Opti | None" = None
@@ -6303,13 +6358,39 @@ class SweepResult(_onp.ndarray):
             item.status = self.status[index]
         return item
 
-    def __call__(self, x: Any) -> np.ndarray:
+    @overload
+    def __call__(self, x: Unsolved | np.ndarray | float) -> np.ndarray: ...
+
+    @overload
+    def __call__(self, x: list) -> list[Any]: ...
+
+    @overload
+    def __call__(self, x: tuple) -> tuple[Any, ...]: ...
+
+    @overload
+    def __call__(self, x: dict[_K, object]) -> dict[_K, Any]: ...  # (Not `dict[_K, Any]`, which pyright gives as Any)
+
+    @overload
+    def __call__(self, x: object) -> Any: ...
+
+    def __call__(self, x: Any) -> Any:
         """
         The value of `x` in each run, with NaN where a run failed. If `x` is a vector, its elements are along the last
-        axis. If `x` is another object, such as an `Airplane`, this is an array of solved objects, with NaN where a run
-        failed.
+        axis. A list, tuple or dictionary of expressions gives one of the same kind, of such arrays, as `sol(x)` gives
+        one of values: `sweep({"E": E, "span": span})["E"]`. If `x` is another object, such as an `Airplane`, this is an
+        array of solved objects, with NaN where a run failed.
         """
         return _values_across(self, x, self.opti)
+
+
+class _SweepResultByRun(SweepResult):
+    """
+    What `solve_sweep(..., return_callable=True)` returns: a `SweepResult`, whose call gives for a list, tuple or
+    dictionary an array of them, one for each run, as 4.6's function did, so that a script of 4.6 means the same.
+    """
+
+    def __call__(self, x: Any) -> Any:
+        return _values_across(self, x, self.opti, by_run=True)
 
 
 class MultistartResult(list):
@@ -6325,8 +6406,26 @@ class MultistartResult(list):
         self.runs = runs
         self.counts = counts
 
-    def __call__(self, x: Any) -> np.ndarray:
-        """The value of `x` at each optimum, the best one first. If `x` is a vector, its elements are along the last axis."""
+    @overload
+    def __call__(self, x: Unsolved | np.ndarray | float) -> np.ndarray: ...
+
+    @overload
+    def __call__(self, x: list) -> list[Any]: ...
+
+    @overload
+    def __call__(self, x: tuple) -> tuple[Any, ...]: ...
+
+    @overload
+    def __call__(self, x: dict[_K, object]) -> dict[_K, Any]: ...  # (Not `dict[_K, Any]`, which pyright gives as Any)
+
+    @overload
+    def __call__(self, x: object) -> Any: ...
+
+    def __call__(self, x: Any) -> Any:
+        """
+        The value of `x` at each optimum, the best one first. If `x` is a vector, its elements are along the last axis. A
+        list, tuple or dictionary of expressions gives one of the same kind, of such arrays.
+        """
         sols = _onp.empty(len(self), dtype=object)
         for i, sol in enumerate(self):
             sols[i] = sol
@@ -6702,7 +6801,8 @@ class OptiSol:
           This counts as a success too, as `success` says.
         * "iteration_limit": it stopped at `max_iter` ("Maximum_Iterations_Exceeded").
         * "time_limit": it stopped at `max_runtime` ("Maximum_WallTime_Exceeded", "Maximum_CpuTime_Exceeded").
-        * "infeasible": it found the constraints to have no solution, from where it got ("Infeasible_Problem_Detected").
+        * "infeasible": it found the constraints to have no solution, from where it got ("Infeasible_Problem_Detected"):
+          no proof that none exists, as another start may find one.
         * "failed": it stopped for another reason, such as "Restoration_Failed" or "Invalid_Number_Detected".
         * "running": the solve goes on: this is an iterate, as in a callback.
         * "interrupted": a callback's error, an error of the model, or Ctrl-C stopped it ("User_Requested_Stop").

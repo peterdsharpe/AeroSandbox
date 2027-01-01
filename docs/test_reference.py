@@ -286,6 +286,13 @@ def test_experimental_parts_say_so():
                     )
 
 
+def test_pages_start_with_their_header():
+    """Each page starts with its header (`---`): with a line above it, Quarto shows the header as text, without a title."""
+    folder = Path(__file__).parent
+    pages = [page for page in sorted(folder.rglob("*.qmd")) if page.read_text(encoding="utf-8").partition("\n")[0] != "---"]
+    assert not pages, "These pages don't start with their header: " + ", ".join(str(p.relative_to(folder)) for p in pages)
+
+
 OLD_CODE = {"move-to-version-5.qmd"}  # Pages that show calls of version 4 on purpose
 OTHER_LIBRARIES = {"onp", "numpy", "plt", "torch", "jax", "jnp", "cas", "casadi", "math", "scipy"}
 INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
