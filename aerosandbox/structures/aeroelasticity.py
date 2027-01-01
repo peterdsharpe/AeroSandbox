@@ -26,7 +26,7 @@ from aerosandbox.common import (
 )
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.geometry._common import stack_attribute
-from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.numpy.typing import ArrayLike, PointLike, Scalar
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
@@ -235,7 +235,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         point_masses: Sequence[MassProperties] = (),
         load_factor: Scalar = 1.0,
         wing: int = 0,
-        xyz_ref: list[float] | None = None,
+        xyz_ref: PointLike | Sequence[Any] | None = None,
         min_strips_per_wing: int = 16,
         chordwise_resolution: int = 8,
         include_profile_drag: bool = False,
@@ -292,7 +292,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             follows from `op_point`, so choose the angle of attack to match, or use an `opti`. [-]
         wing : int
             Which of `airplane.wings` is flexible: its index. The other wings are rigid.
-        xyz_ref : list[float] | None
+        xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, in geometry axes [m]. Defaults to `airplane.xyz_ref`.
         min_strips_per_wing : int
             The least number of strips along each wing (or half of it, if it is symmetric). Each

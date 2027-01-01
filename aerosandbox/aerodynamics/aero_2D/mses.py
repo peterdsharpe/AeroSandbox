@@ -259,12 +259,8 @@ class MSES(ExplicitAnalysis):
         """
         _refuse_derivatives("MSES", self, alpha_deg, Re, mach)
 
-        ### Make all inputs iterables:
-        alphas, Res, machs = np.broadcast_arrays(
-            np.ravel(alpha_deg),
-            np.ravel(Re),
-            np.ravel(mach),
-        )
+        ### Make all inputs iterables: broadcast as in NumPy, then in flat order
+        alphas, Res, machs = [np.ravel(x) for x in np.broadcast_arrays(alpha_deg, Re, mach)]
 
         # Set up a temporary directory
         with tempfile.TemporaryDirectory() as directory:

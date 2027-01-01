@@ -945,23 +945,75 @@ def test_options_are_given_by_name(Analysis, fourth):
 
 
 @pytest.mark.parametrize("Analysis", [asb.AeroBuildup, *ANALYSES])
-def test_reference_points_of_a_batch_are_a_list(Analysis):
+def test_reference_points_of_a_batch(Analysis):
     """
-    An array of reference points, with xyz last, would be read as components first, so it raises an error, also as the
-    airplane's. A list of x, y and z, each in the shape of the batch, is the form that works (in `AeroBuildup`).
+    Reference points broadcast with the operating points, as points of shape (..., 3), as a list [x, y, z] of arrays, and
+    as the airplane's, with the rates about each. Version 4 read an array (3, n) components first, so an array of shape
+    (3, 3), which both read, and one whose last axis is not 3, raise an error, and so does a list of lists of three.
     """
-    x = np.array([0.0, 0.05, 0.1])
-    points = np.stack([x, 0 * x, 0 * x], axis=-1)
-    op_point = asb.OperatingPoint(velocity=20, alpha_deg=np.array([1.0, 3.0, 5.0]))
-    with pytest.raises(ValueError, match=r"xyz_ref=\[x, 0, 0\]"):
-        Analysis(make_airplane(), op_point, xyz_ref=points).run()
+    x = np.array([[0.0], [0.1]])
+    points = np.stack([x, 0 * x, 0 * x + 0.02], axis=-1)  # (2, 1, 3)
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=np.array([1.0, 3.0, 5.0]), p=0.3, q=0.2)
+    batches = [
+        Analysis(make_airplane(), op_point, xyz_ref=points).run_with_stability_derivatives(beta=False, r=False),
+        Analysis(make_airplane(), op_point, xyz_ref=[x, 0, 0.02]).run(),
+    ]
     airplane = make_airplane()
-    airplane.xyz_ref = points.T  # Components first, as `Airplane()` stores a list of three arrays
-    with pytest.raises(ValueError, match=r"of shape \(3, 3\)"):
-        Analysis(airplane, op_point).run()
-    if Analysis is asb.AeroBuildup:
-        Cm = Analysis(make_airplane(), op_point, xyz_ref=[x, 0, 0]).run()["Cm"]
-        for i in range(3):
-            assert Cm[i] == pytest.approx(
-                Analysis(make_airplane(), op_point[i], xyz_ref=[x[i], 0, 0]).run()["Cm"]
-            )
+    airplane.xyz_ref = points
+    batches.append(Analysis(airplane, op_point).run())
+    for i, j in [(i, j) for i in range(2) for j in range(3)]:
+        point = Analysis(make_airplane(), op_point[j], xyz_ref=points[i, 0])
+        expected = point.run_with_stability_derivatives(beta=False, r=False)
+        for batch in batches:
+            for key in ("Cl", "Cm", "Cn", "M_b") + (("Cma", "Clp", "x_np") if "Cma" in batch else ()):
+                assert np.shape(batch[key]) == (2, 3) + np.shape(expected[key])
+                assert batch[key][i, j] == pytest.approx(expected[key], rel=1e-9, abs=1e-12), key
+
+    three = np.stack([np.array([0.0, 0.1, 0.1]), np.zeros(3), np.array([0.0, 0.0, 0.02])], axis=-1)
+    with pytest.raises(ValueError, match=r"shape \(3, 3\).*list\(points.T\)"):
+        Analysis(make_airplane(), op_point, xyz_ref=three).run()
+    with pytest.raises(ValueError, match=r"shape \(3, 3\)"):
+        asb.Airplane(xyz_ref=three)
+    with pytest.raises(ValueError, match=r"shape \(3, 2\).*list\(xyz\)"):
+        Analysis(make_airplane(), op_point, xyz_ref=np.zeros((3, 2))).run()
+    with pytest.raises(ValueError, match="a list of lists of three"):
+        Analysis(make_airplane(), op_point, xyz_ref=three.tolist()).run()
+    with pytest.raises(ValueError, match="a list of one item"):
+        Analysis(make_airplane(), op_point, xyz_ref=[three[0]]).run()
+    # Three points as a list [x, y, z] of arrays
+    Cm = Analysis(make_airplane(), op_point, xyz_ref=list(three.T)).run()["Cm"]
+    for j in range(3):
+        assert Cm[j] == pytest.approx(Analysis(make_airplane(), op_point[j], xyz_ref=three[j]).run()["Cm"])
+
+
+@pytest.mark.parametrize("Analysis", [asb.AeroBuildup, *ANALYSES])
+def test_a_batch_of_one_runs_on_a_copy(Analysis, monkeypatch):
+    """
+    A batch of one runs at its single point on a copy of the analysis, which stays as given while it runs, as it must
+    when it runs in several threads at once. What the run sets is left on the analysis, as by a run at a single point.
+    """
+    airplane = make_airplane()
+    airplane.parts[0].xsecs[0].control_surfaces[0].deflection_deg = np.array([6.0])  # The aileron, as a batch of one
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=3, p=0.3)
+    analysis = Analysis(airplane, op_point, xyz_ref=np.array([[0.1, 0, 0.02]]))
+    given = dict(vars(analysis))
+    is_as_given = []
+    convert_axes = asb.OperatingPoint.convert_axes
+
+    def watched(self, *args, **kwargs):
+        is_as_given.append(all(vars(analysis)[k] is given[k] for k in ("op_point", "xyz_ref", "airplane")))
+        return convert_axes(self, *args, **kwargs)
+
+    monkeypatch.setattr(asb.OperatingPoint, "convert_axes", watched)
+    results = analysis.run()
+    single = Analysis(make_airplane(), op_point, xyz_ref=[0.1, 0, 0.02])
+    expected = single.run()
+    for key in ("CL", "Cl", "Cm"):
+        assert np.shape(results[key]) == (1,)
+        assert results[key][0] == pytest.approx(expected[key], rel=1e-12)
+    if hasattr(analysis, "get_spanwise_loads"):
+        loads, expected_loads = analysis.get_spanwise_loads(), single.get_spanwise_loads()
+        assert loads["CL"][0] == pytest.approx(expected_loads["CL"], rel=1e-12)
+    assert is_as_given and all(is_as_given)
+    assert set(vars(analysis)) == set(vars(single))  # What the runs set
+    assert all(vars(analysis)[k] is given[k] for k in ("op_point", "xyz_ref", "airplane"))
