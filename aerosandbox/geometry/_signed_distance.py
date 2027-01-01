@@ -76,18 +76,33 @@ def _monomials(coefficients, exponents, angle):
     return tuple(np.sum(coefficients * t, axis=-1) for t in (term(0, 0), first, second))
 
 
+def _raise_order(weights, n: int) -> list:
+    """Weights of the same polynomial (in Bernstein form), with the Bernstein polynomials of order n - 1."""
+    from scipy.special import comb
+
+    m = np.length(weights) - 1
+    return [
+        sum(
+            weights[i] * comb(m, i) * comb(n - 1 - m, j - i) / comb(n - 1, j)
+            for i in range(max(0, j - (n - 1 - m)), min(m, j) + 1)
+        )
+        for j in range(n)
+    ]
+
+
 class _Airfoils:
     """
     The airfoils of a wing, in three pieces: the upper side, the lower side, and the trailing edge.
 
-    On each, a parameter runs from 0 to pi. On the sides, from the leading edge to the trailing edge, it goes as in
-    `mesh_body()`, whose points are at its even steps: for a Kulfan airfoil, x/c = sin(angle / 2) ** 2; for one of
-    coordinates, the length along the side, as a fraction of all of it, is sin(angle / 2) ** 2, on the cubic spline
-    through the coordinates (or the lines between them) of `Airfoil.repanel()`. On the trailing edge, it goes from
-    its upper to its lower corner.
+    On each side, the parameter is the angle a of the airfoils' charts (`aerosandbox.geometry._chart`), from 0 at the
+    leading edge to pi at the trailing edge, at x/c = sin(a / 2) ** 2 of that side: so the points of two airfoils with
+    the same parameter are at the same x/c, as everywhere else. On the trailing edge, it goes from its upper to its
+    lower corner.
 
-    Kulfan's formula (with N1 = 0.5 and N2 = 1) is a sum of powers of sin(angle / 2) and cos(angle / 2), with exact
-    derivatives also at the leading edge. A spline is a polynomial of that fraction on each of its intervals.
+    The data of a curve is linear in it: x and z are sums of powers of sin(a / 2) and cos(a / 2) (Kulfan's formula, with
+    N1 = 0.5 and N2 = 1, with exact derivatives also at the leading edge; and x = x_le cos^2 + x_te sin^2), plus
+    polynomials on the intervals between the points of all the wing's airfoils (the same for all): cubic in a, or
+    linear in sin(a / 2) ** 2 (sides that are polygons). So a blend of airfoils has the blend of their data.
     """
 
     orientations = onp.array(
@@ -95,178 +110,143 @@ class _Airfoils:
     )  # Of each piece: counterclockwise (1), seen along the normal of the plane
     smooth = False  # Whether the pieces meet without an edge: the trailing edge has two
 
-    def __init__(self, airfoils):
+    def __init__(self, airfoils, charts=None):
         from scipy.special import comb
 
-        from aerosandbox.geometry.airfoil import KulfanAirfoil
+        from aerosandbox.geometry import _chart
 
-        for a in airfoils:
-            if isinstance(a, KulfanAirfoil) and not (
-                onp.all(a.N1 == 0.5) and onp.all(a.N2 == 1)
-            ):
+        charts = [_chart.chart_of(a) for a in airfoils] if charts is None else charts
+
+        def leaves(chart):  # The charts of airfoils (not blends) that a chart is made of
+            if isinstance(chart, _chart._BlendChart):
+                return [leaf for c in chart.charts for leaf in leaves(c)]
+            if not isinstance(chart, (_chart._PointsChart, _chart._KulfanChart)):
+                raise NotImplementedError("`signed_distance()` is of the shape without control deflections.")
+            return [chart]
+
+        kulfans = [c for chart in charts for c in leaves(chart) if isinstance(c, _chart._KulfanChart)]
+        for c in kulfans:
+            if not (onp.all(c.n1 == 0.5) and onp.all(c.n2 == 1)):
                 raise NotImplementedError(
                     "`signed_distance()` needs Kulfan airfoils with N1 = 0.5 and N2 = 1."
                 )
-        kulfans = [a for a in airfoils if isinstance(a, KulfanAirfoil)]
-        sizes = sorted(
-            {np.length(a.upper_weights) for a in kulfans}
-            | {np.length(a.lower_weights) for a in kulfans}
-        )
+        if not all(np.is_number(c.z[0]) and np.is_number(c.z[1]) and np.is_number(c.x_le)
+                   for chart in charts for c in leaves(chart) if isinstance(c, _chart._PointsChart)):
+            raise NotImplementedError(
+                "`signed_distance()` needs numbers for the coordinates of airfoils other than Kulfan airfoils."
+            )
+        sizes = sorted({len(c.weights[0]) for c in kulfans} | {len(c.weights[1]) for c in kulfans})
         n = sizes[-1] if sizes else 0
+        self.sizes = sizes
         ### Terms: the Bernstein polynomials of order n - 1 times the class function, x, 1 - x (for the trailing
         ### edge), and the modification of the leading edge, for each number of weights
         exponents = [(2 * i + 1, 2 * (n - 1 - i) + 2) for i in range(n)]
         exponents += [(2, 0), (0, 2)] + [(2, 2 * k + 1) for k in sizes]
         self.exponents = onp.array(exponents).T
         self.binomials = onp.array([comb(n - 1, i) for i in range(n)])  # Of the Bernstein polynomials' terms
+        self.n = n
+        has_points = any(isinstance(c, _chart._PointsChart) for chart in charts for c in leaves(chart))
+        ### The intervals, the same for all airfoils: between the points of all (none for Kulfan airfoils alone)
+        self.grids = [_chart.union_knots(charts, side) if has_points else onp.array([0.0, onp.pi]) for side in (0, 1)]
+        self.intervals = max(len(g) - 1 for g in self.grids) if has_points else 0
+        self.nose = _chart.has_nose(charts)
+        if self.nose:  # A fourth piece: the line of a nose of two points (counterclockwise, from the upper side)
+            self.orientations = onp.array([-1, 1, -1, 1])
+        rows = [self._rows(chart, leaves) for chart in charts]
+        self.data = np.stack([np.stack([np.concatenate(piece) for piece in row]) for row in rows])  # (xsec, piece, .)
 
-        def raise_order(weights):
-            """Weights of the same polynomial, with the Bernstein polynomials of order n - 1."""
-            m = np.length(weights) - 1
-            return [
-                sum(
-                    weights[i] * comb(m, i) * comb(n - 1 - m, j - i) / comb(n - 1, j)
-                    for i in range(max(0, j - (n - 1 - m)), min(m, j) + 1)
-                )
-                for j in range(n)
+    def _rows(self, chart, leaves) -> list:
+        """The data of a chart's three pieces, each as a list of arrays to concatenate."""
+        from aerosandbox.geometry import _chart
+        from scipy.special import comb
+
+        if isinstance(chart, _chart._BlendChart):
+            a, b = (self._rows(c, leaves) for c in chart.charts)
+            f = chart.fraction
+            return [[p + f * (q - p) for p, q in zip(pa, pb)] for pa, pb in zip(a, b)]
+        k, m, n = len(self.exponents[0]), self.intervals, self.n
+        no_terms = onp.zeros(k)
+        sides = []
+        for side in (0, 1):
+            x_terms, z_terms = no_terms.copy(), no_terms
+            columns = onp.zeros((20, m))
+            grid = self.grids[side]
+            picked = onp.full((2, m), 2.0)
+            if m:
+                j = len(grid) - 1
+                f_grid = onp.sin(grid / 2) ** 2
+                picked[0, :j], picked[1, :j] = f_grid[:-1], f_grid[1:]
+                picked[0, 0], picked[1, j - 1] = -1, 2  # So that the ends are in, too
+                columns[0:2] = picked
+                columns[2, :j], columns[3, :j] = grid[:-1], f_grid[:-1]
+            if isinstance(chart, _chart._KulfanChart):
+                weights = chart.weights[side]
+                size = len(weights)
+                sign = 1 if side == 0 else -1
+                bernstein = [w * comb(n - 1, i) for i, w in enumerate(_raise_order(weights, n))]
+                modification = [chart.leading_edge_weight * (s == size) for s in self.sizes]
+                z_terms = np.stack([*(np.array(b, float) * 1.0 if onp.isscalar(b) else b for b in bernstein),
+                                    sign * chart.te_thickness / 2 + 0.0, 0.0 * chart.te_thickness,
+                                    *(np.array(x, float) * 1.0 if onp.isscalar(x) else x for x in modification)])
+                x_terms = no_terms.copy()
+                x_terms[n] = 1.0  # x = sin^2
+                sides.append([x_terms, z_terms, columns.ravel()])
+                continue
+            x_terms[n], x_terms[n + 1] = float(chart.x_te[side]), float(chart.x_le)  # x = x_te sin^2 + x_le cos^2
+            knots = chart.knots(side)
+            own = _chart._bisect(knots, (grid[:-1] + grid[1:]) / 2)  # The airfoil's interval of each of the grid's
+            z, x_points = onp.asarray(chart.z[side], float), onp.asarray(chart.x[side], float)
+            f_own = onp.asarray(chart.fractions[side], float)
+            j = len(grid) - 1
+            if chart.turns_back is not None or chart.linear[side]:  # Linear in sin^2, from the grid's start
+                f0, f1 = f_own[own], f_own[own + 1]
+                start = onp.sin(grid[:-1] / 2) ** 2 - f0
+                for c, values in ((1, z), (0, x_points)) if chart.turns_back is not None else ((1, z),):
+                    slope = (values[own + 1] - values[own]) / (f1 - f0)
+                    columns[4 + 8 * c + 4 + 2, :j] = slope  # Power 1 in sin^2
+                    columns[4 + 8 * c + 4 + 3, :j] = values[own] + slope * start  # Power 0
+                if chart.turns_back is not None:
+                    x_terms = no_terms.copy()
+            else:  # Cubic in a, from the grid's start: the Hermite polynomial of the airfoil's interval, shifted
+                a0, a1 = knots[own], knots[own + 1]
+                m0, m1 = (onp.asarray(chart.slopes[side], float)[own + i] for i in (0, 1))
+                h = a1 - a0
+                d = (z[own + 1] - z[own]) / h
+                c0, c1, c2, c3 = z[own], m0, (3 * d - 2 * m0 - m1) / h, (m0 + m1 - 2 * d) / h**2
+                s = grid[:-1] - a0
+                columns[12 + 0, :j] = c3  # z (4 + 8), cubic in a
+                columns[12 + 1, :j] = 3 * c3 * s + c2
+                columns[12 + 2, :j] = (3 * c3 * s + 2 * c2) * s + c1
+                columns[12 + 3, :j] = ((c3 * s + c2) * s + c1) * s + c0
+            sides.append([x_terms, no_terms, columns.ravel()])
+        ### The trailing edge, from its upper corner: cos^2 of that one, sin^2 of the lower one
+        corners = [chart.evaluate(side, onp.array([onp.pi])) for side in (0, 1)]
+        if isinstance(chart, _chart._KulfanChart):
+            edge = [onp.zeros(n), np.stack([0.0 * chart.te_thickness + 1.0, 0.0 * chart.te_thickness + 1.0]),
+                    onp.zeros(len(self.sizes))]
+            edge_z = [onp.zeros(n), np.stack([-chart.te_thickness / 2, chart.te_thickness / 2]), onp.zeros(len(self.sizes))]
+            te = [np.concatenate(edge), np.concatenate(edge_z)]
+        else:
+            (xu, zu, _, _), (xl, zl, _, _) = corners
+            te = [
+                onp.concatenate([onp.zeros(n), [float(xl[0]), float(xu[0])], onp.zeros(len(self.sizes))]),
+                onp.concatenate([onp.zeros(n), [float(zl[0]), float(zu[0])], onp.zeros(len(self.sizes))]),
             ]
-
-        def side(a, weights, sign):
-            bernstein = [w * comb(n - 1, j) for j, w in enumerate(raise_order(weights))]
-            modification = [
-                a.leading_edge_weight * (k == np.length(weights)) for k in sizes
+        empty = onp.zeros((20, m))
+        if m:
+            empty[0:2] = onp.full((2, m), 2.0)
+        pieces = [*sides, [*te, empty.ravel()]]
+        if self.nose:  # The line of a nose of two points, from the upper side's start to the lower one's
+            ends = [onp.zeros(1), onp.zeros(1)] if isinstance(chart, _chart._KulfanChart) else [
+                onp.asarray(chart.evaluate(side, onp.array([0.0]))[1], float) for side in (0, 1)
             ]
-            return [*bernstein, sign * a.TE_thickness / 2, 0, *modification]
-
-        ### The splines of the airfoils of coordinates, from the leading edge to the trailing edge
-        splines = {
-            i: self._splines(a)
-            for i, a in enumerate(airfoils)
-            if not isinstance(a, KulfanAirfoil)
-        }
-        self.intervals = max(
-            [len(f) - 1 for sides in splines.values() for f, _, _ in sides], default=0
-        )
-
-        def spline_columns(i, piece):
-            """Where each interval is picked (from, to), where it starts, and its coefficients by power, 3 to 0."""
-            k = self.intervals
-            picked, start, coefficients = (
-                onp.full((2, k), 2.0),
-                onp.zeros(k),
-                onp.zeros((2, 4, k)),
-            )
-            if i in splines and piece < 2:
-                f, c, _ = splines[i][piece]
-                m = len(f) - 1
-                picked[0, :m], picked[1, :m] = f[:-1], f[1:]
-                picked[0, 0], picked[1, m - 1] = -1, 2  # So that the ends are in, too
-                start[:m] = f[:-1]
-                coefficients[:, :, :m] = c.transpose(2, 1, 0)
-            return [*picked.ravel(), *start, *coefficients.ravel()]
-
-        no_terms = [0] * len(exponents)
-        x_side = [0] * n + [1, 0] + [0] * len(sizes)  # x = sin^2
-        rows = []
-        for i, a in enumerate(airfoils):
-            if i in splines:
-                ### The trailing edge, from its upper corner: cos^2 of that one, sin^2 of the lower one
-                corners = splines[i][0][2], splines[i][1][2]
-                pieces = [
-                    no_terms + no_terms,
-                    no_terms + no_terms,
-                    [0] * n
-                    + [corners[1][0], corners[0][0]]
-                    + [0] * len(sizes)
-                    + [0] * n
-                    + [corners[1][1], corners[0][1]]
-                    + [0] * len(sizes),
-                ]
-            else:
-                edge = (
-                    [0] * n
-                    + [-a.TE_thickness / 2, a.TE_thickness / 2]
-                    + [0] * len(sizes)
-                )
-                pieces = [
-                    [*x_side, *side(a, a.upper_weights, 1)],
-                    [*x_side, *side(a, a.lower_weights, -1)],
-                    [0] * n + [1, 1] + [0] * len(sizes) + edge,  # x = sin^2 + cos^2 = 1
-                ]
-            rows.append(
-                np.stack(
-                    [
-                        np.stack(
-                            np.concatenate(
-                                [
-                                    np.stack(
-                                        [
-                                            np.array(x, float) * 1.0
-                                            if onp.isscalar(x)
-                                            else x
-                                            for x in terms
-                                        ]
-                                    ),
-                                    np.array(spline_columns(i, piece), float),
-                                ]
-                            )
-                        )
-                        for piece, terms in enumerate(pieces)
-                    ]
-                )
-            )
-        self.data = np.stack(rows)  # (cross-section, piece, numbers)
-
-    @staticmethod
-    def _splines(airfoil):
-        """
-        For each side of an airfoil of coordinates, from the leading edge: the fractions of its length at the points,
-        and the coefficients (interval, power 3 to 0, coordinate) of the polynomials in the fraction from the start of
-        each interval, as `Airfoil.repanel()` makes them, and the point at the trailing edge.
-        """
-        from scipy.interpolate import CubicSpline
-
-        try:
-            upper, lower = (
-                onp.asarray(x, float)
-                for x in (airfoil.upper_coordinates(), airfoil.lower_coordinates())
-            )
-        except (TypeError, ValueError, RuntimeError) as error:
-            raise NotImplementedError(
-                "`signed_distance()` needs numbers for the coordinates of airfoils other than Kulfan airfoils."
-            ) from error
-        (_, upper_is_polygon), (_, lower_is_polygon) = airfoil._resample_sides()
-        ### A plate (no area between its sides) is its lines: its splines would cross each other at the leading edge
-        ring = onp.concatenate([upper, lower[1:]])
-        following = onp.roll(ring, -1, axis=0)
-        if onp.sum(ring[:, 0] * following[:, 1] - ring[:, 1] * following[:, 0]) == 0:
-            upper_is_polygon = lower_is_polygon = True
-        out = []
-        ### The upper side runs from the trailing edge in `repanel()`; backwards, its spline is the same
-        for points, is_polygon, ends in (
-            (upper[::-1], upper_is_polygon, ((1, (0, 1)), (2, (0, 0)))),
-            (lower, lower_is_polygon, ((1, (0, -1)), (2, (0, 0)))),
-        ):
-            distances = onp.concatenate(
-                [[0], onp.cumsum(onp.linalg.norm(onp.diff(points, axis=0), axis=1))]
-            )
-            length = distances[-1]
-            if is_polygon:
-                coefficients = onp.zeros((len(points) - 1, 4, 2))
-                coefficients[:, 2] = (
-                    onp.diff(points, axis=0) / onp.diff(distances)[:, None]
-                )
-                coefficients[:, 3] = points[:-1]
-            else:
-                coefficients = CubicSpline(distances, points, bc_type=ends).c.transpose(
-                    1, 0, 2
-                )
-            ### In the fraction of the length instead of the length
-            coefficients = (
-                coefficients * (length ** onp.array([3, 2, 1, 0]))[None, :, None]
-            )
-            out.append((distances / length, coefficients, points[-1]))
-        return out
+            x_le = 0.0 if isinstance(chart, _chart._KulfanChart) else float(chart.x_le)
+            pieces.append([
+                onp.concatenate([onp.zeros(n), [x_le, x_le], onp.zeros(len(self.sizes))]),
+                onp.concatenate([onp.zeros(n), [float(ends[1][0]), float(ends[0][0])], onp.zeros(len(self.sizes))]),
+                empty.ravel(),
+            ])
+        return pieces
 
     def xsec_data(self):
         return self.data
@@ -285,7 +265,7 @@ class _Airfoils:
         y, dy, ddy = _monomials(data[..., k : 2 * k], self.exponents, angle)
         if m == 0:
             return x, dx, ddx, y, dy, ddy
-        ### The splines: the fraction f = sin(angle / 2) ** 2, so f' = sin(angle) / 2 and f'' = cos(angle) / 2
+        ### The polynomials on the intervals, in a or in f = sin(angle / 2) ** 2, with f' = sin(angle) / 2 and f'' = cos(angle) / 2
         column = lambda i: data[..., 2 * k + i * m : 2 * k + (i + 1) * m]  # noqa: E731
         f = np.sin(angle / 2) ** 2
         if isinstance(data, onp.ndarray) and not np.is_symbolic(angle):
@@ -304,20 +284,17 @@ class _Airfoils:
             def pick(values):
                 return np.sum(in_interval * values, axis=-1)
 
-        s = f - pick(column(2))
+        s_a, s_f = angle - pick(column(2)), f - pick(column(3))
         out = []
         for c in range(2):
-            c3, c2, c1, c0 = (pick(column(3 + 4 * c + i)) for i in range(4))
-            value = ((c3 * s + c2) * s + c1) * s + c0
-            slope = (3 * c3 * s + 2 * c2) * s + c1
-            bend = 6 * c3 * s + 2 * c2
-            out.append(
-                (
-                    value,
-                    slope * np.sin(angle) / 2,
-                    bend * np.sin(angle) ** 2 / 4 + slope * np.cos(angle) / 2,
-                )
-            )
+            total = [0.0, 0.0, 0.0]
+            for v, s, ds, dds in ((0, s_a, 1.0, 0.0), (1, s_f, np.sin(angle) / 2, np.cos(angle) / 2)):
+                c3, c2, c1, c0 = (pick(column(4 + 8 * c + 4 * v + i)) for i in range(4))
+                value = ((c3 * s + c2) * s + c1) * s + c0
+                slope = (3 * c3 * s + 2 * c2) * s + c1
+                bend = 6 * c3 * s + 2 * c2
+                total = [total[0] + value, total[1] + slope * ds, total[2] + bend * ds**2 + slope * dds]
+            out.append(total)
         (sx, sdx, sddx), (sy, sdy, sddy) = out
         return x + sx, dx + sdx, ddx + sddx, y + sy, dy + sdy, ddy + sddy
 
@@ -1656,6 +1633,14 @@ def _gather_curve(curve, coefficients, values, data, sections, pieces):
     return coefficients[sections], [values[slots[:, k]] for k in range(4)], curve_data
 
 
+def _interval_lengths(data, k: int, m: int) -> tuple:
+    """The lengths of the intervals of `_Airfoils`' polynomials (where they are picked, from, to), in a and in sin^2."""
+    picked_from, picked_to = (onp.clip(data[..., 2 * k + i * m : 2 * k + (i + 1) * m], 0, 1) for i in (0, 1))
+    f_lengths = onp.maximum(picked_to - picked_from, 0)
+    a_lengths = onp.maximum(2 * onp.arcsin(onp.sqrt(picked_to)) - 2 * onp.arcsin(onp.sqrt(picked_from)), 0)
+    return a_lengths, f_lengths
+
+
 def _extent(curves, data):
     """Bounds of |u| and |v| of the curves of `data` (..., numbers), for any parameter."""
     if isinstance(curves, _Superellipses):
@@ -1663,9 +1648,8 @@ def _extent(curves, data):
         return one, one
     k, m = curves.exponents.shape[1], curves.intervals
     bounds = []
-    if m:  # The length of each interval of the splines, in the fraction along them (where it is picked: from, to)
-        picked_from, picked_to = data[..., 2 * k : 2 * k + m], data[..., 2 * k + m : 2 * k + 2 * m]
-        lengths = onp.maximum(onp.minimum(picked_to, 1) - onp.maximum(picked_from, 0), 0)
+    if m:
+        lengths = _interval_lengths(data, k, m)
     n = len(curves.binomials)
     for c in range(2):  # Each power of sin and cos is at most 1; a spline's power s^n at most its interval's length^n
         ### Except Kulfan's terms: weights times Bernstein polynomials, which sum to 1, times sin cos^2 <= 2 / 3^1.5
@@ -1673,9 +1657,12 @@ def _extent(curves, data):
         bound = onp.sum(onp.abs(terms[..., n:]), axis=-1)
         if n:
             bound = bound + onp.max(onp.abs(terms[..., :n]) / curves.binomials, axis=-1) * 2 / 3**1.5
-        if m:
-            columns = [data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(3 + 4 * c, 7 + 4 * c)]
-            bound = bound + onp.max(sum(onp.abs(x) * lengths ** (3 - n) for n, x in enumerate(columns)), axis=-1)
+        if m:  # In a and in sin^2, on the lengths of each interval in them
+            per_interval = 0.0
+            for v, length in enumerate(lengths):
+                columns = [data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(4 + 8 * c + 4 * v, 8 + 8 * c + 4 * v)]
+                per_interval = per_interval + sum(onp.abs(x) * length ** (3 - n) for n, x in enumerate(columns))
+            bound = bound + onp.max(per_interval, axis=-1)
         bounds.append(bound)
     return bounds[0], bounds[1]
 
@@ -1698,16 +1685,18 @@ def _slope_bound(curves, data):
     """Bounds of |du / dp| and |dv / dp| of airfoils (`_Airfoils`) of `data` (..., numbers), for any parameter p."""
     k, m = curves.exponents.shape[1], curves.intervals
     a, b = curves.exponents
-    if m:  # The length of each interval of the splines, in the fraction along them (where it is picked: from, to)
-        picked_from, picked_to = data[..., 2 * k : 2 * k + m], data[..., 2 * k + m : 2 * k + 2 * m]
-        lengths = onp.maximum(onp.minimum(picked_to, 1) - onp.maximum(picked_from, 0), 0)
+    if m:
+        lengths = _interval_lengths(data, k, m)
     bounds = []
-    for c in range(2):  # Each term s^a c^b has a slope of at most (a + b) / 2; a spline's, times df/dp <= 1/2
+    for c in range(2):  # Each term s^a c^b has a slope of at most (a + b) / 2; a polynomial in sin^2, times 1/2
         bound = onp.sum(onp.abs(data[..., c * k : (c + 1) * k]) * (a + b) / 2, axis=-1)
         if m:
-            c3, c2, c1 = (data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(3 + 4 * c, 6 + 4 * c))
-            slope = 3 * onp.abs(c3) * lengths**2 + 2 * onp.abs(c2) * lengths + onp.abs(c1)
-            bound = bound + onp.max(onp.where(lengths > 0, slope, 0), axis=-1) / 2
+            per_interval = 0.0
+            for v, (length, factor) in enumerate(zip(lengths, (1.0, 0.5))):
+                c3, c2, c1 = (data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(4 + 8 * c + 4 * v, 7 + 8 * c + 4 * v))
+                slope = 3 * onp.abs(c3) * length**2 + 2 * onp.abs(c2) * length + onp.abs(c1)
+                per_interval = per_interval + factor * onp.where(lengths[1] > 0, slope, 0)
+            bound = bound + onp.max(per_interval, axis=-1)
         bounds.append(bound)
     return bounds[0], bounds[1]
 

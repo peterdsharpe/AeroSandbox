@@ -257,18 +257,14 @@ def unit(a: Any, a1: Any) -> tuple[list, list]:
     return n, [(x1 - x * along) / r for x, x1 in zip(n, a1)]
 
 
-def polygon_moments(points) -> list:
+def outline_moments(samples, weights) -> list:
     """
-    The integrals of x^p z^q (`POWERS`) over the area inside an outline (point, 2) of straight edges, counterclockwise
-    positive: by Green's theorem, those of x^(p + 1) z^q / (p + 1) dz along the edges, exactly.
+    The integrals of x^p z^q (`POWERS`) over the area inside a curve, counterclockwise positive, from `samples` (4,
+    node) of x, z and their derivatives along it at the nodes of a quadrature with these weights (see
+    `_chart.samples()`): by Green's theorem, those of x^(p + 1) z^q / (p + 1) dz along it, exactly to rounding.
     """
-    x, z = points[:, 0], points[:, 1]
-    dx, dz = (np.concatenate([a[1:], a[:1]]) - a for a in (x, z))
-    return [
-        sum(w * np.sum((x + s * dx) ** (p + 1) * (z + s * dz) ** q * dz) for s, w in zip(EDGE_NODES, EDGE_WEIGHTS))
-        / (p + 1)
-        for p, q in POWERS
-    ]
+    x, z, dz = samples[0], samples[1], samples[3]
+    return [np.sum(weights * x ** (p + 1) * z**q * dz) / (p + 1) for p, q in POWERS]
 
 
 def section_integrals(origin: Any, u_axis: Any, v_axis: Any, moments: Sequence, weights: Any) -> list:

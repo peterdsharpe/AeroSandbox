@@ -273,7 +273,7 @@ def test_tapered_wing_of_constant_thickness():
     assert skin.mass == pytest.approx(area, rel=5e-3)
 
 
-@pytest.mark.parametrize("name", ["plate", "diamond", "stepped"])
+@pytest.mark.parametrize("name", ["plate", "diamond"])
 def test_airfoils_with_corners(name):
     """
     Lofts airfoils with corners to the same airfoil at half the thickness. The thickness is linear
@@ -283,7 +283,6 @@ def test_airfoils_with_corners(name):
     coordinates = {
         "plate": [[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01]],
         "diamond": [[1, 0], [0.5, 0.03], [0, 0], [0.5, -0.03]],
-        "stepped": [[1, 0.01], [0.5, 0.01], [0.5, 0.06], [0.02, 0.06], [0, 0], [1, 0]],
     }[name]
     thick = asb.Airfoil(name, np.array(coordinates))
     thin = asb.Airfoil(name, np.array(coordinates) * np.array([1, 0.5]))
@@ -293,17 +292,13 @@ def test_airfoils_with_corners(name):
     )
 
 
-@pytest.mark.parametrize("name", ["plate", "stepped"])
-def test_airfoils_with_vertical_edges_joined_to_another(name):
+def test_airfoils_with_vertical_edges_joined_to_another():
     """
-    An airfoil with vertical edges, lofted to a NACA airfoil: where their points are joined at the same x/c, each keeps
-    its own outline exactly, the vertical edges too (they collapsed when interpolated in x/c alone).
+    A plate, whose nose is a vertical edge between two points of the least x, lofted to a NACA airfoil: where their
+    points are joined at the same x/c, each keeps its own outline exactly, its nose too (see `_chart._PointsChart`).
     """
-    coordinates = {
-        "plate": [[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01]],
-        "stepped": [[1, 0.01], [0.5, 0.01], [0.5, 0.06], [0.02, 0.06], [0, 0], [1, 0]],
-    }[name]
-    airfoils = [asb.Airfoil(name, np.array(coordinates)), asb.Airfoil("naca2412")]
+    coordinates = [[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01]]
+    airfoils = [asb.Airfoil("plate", np.array(coordinates)), asb.Airfoil("naca2412")]
     wing = make_wing(([0, 0, 0], 1, 0, airfoils[0]), ([0, 2, 0], 1, 0, airfoils[1]))
     for airfoil, outline in zip(airfoils, wing._outline_coordinates()):
         assert asb.Airfoil("joined", np.array(outline)).area() == pytest.approx(airfoil.area(), rel=1e-12)
@@ -312,23 +307,28 @@ def test_airfoils_with_vertical_edges_joined_to_another(name):
 @pytest.mark.parametrize("hooked_first", [True, False])
 def test_airfoil_whose_x_steps_back_joined_to_another(hooked_first):
     """
-    Where an airfoil's x/c steps back near its nose, the other airfoil's points at that x/c lie on its own outline (they
-    stuck out by 8e-5 of the chord), and each keeps its own outline.
+    A side that turns back in x (a hook near the nose, or a vertical step) has no x/c at which to join another airfoil:
+    the error names the wing, the cross-sections, the airfoil and the cure. Alone (scaled, twisted, or with a step in
+    its chord), it works: its points join themselves, by straight lines.
     """
     hook = np.array(asb.Airfoil("naca0012").coordinates)
     le = int(np.argmin(hook[:, 0]))
     hook[le - 4, 0] = hook[le - 2, 0] * 0.5
-    airfoils = [asb.Airfoil("hooked", hook), asb.Airfoil("naca2412").repanel(400)]
-    if not hooked_first:
-        airfoils = airfoils[::-1]
-    wing = make_wing(*(([0.05 * i, 0.5 * i, 0], 1 - 0.1 * i, 0, a) for i, a in enumerate(airfoils)))
-    for airfoil, outline in zip(airfoils, wing._outline_coordinates()):
-        own, outline = np.asarray(airfoil.coordinates), np.asarray(outline)
-        a, ab = own, np.roll(own, -1, axis=0) - own  # The segments of its own outline, closed
-        t = np.clip(np.sum((outline[:, None] - a) * ab, axis=-1) / np.maximum(np.sum(ab**2, axis=-1), 1e-300), 0, 1)
-        distances = np.linalg.norm(outline[:, None] - (a + t[..., None] * ab), axis=-1).min(axis=1)
-        assert np.max(distances) < 1e-12
-        assert asb.Airfoil("joined", outline).area() == pytest.approx(airfoil.area(), rel=1e-12)
+    stepped = asb.Airfoil("stepped", np.array([[1, 0.01], [0.5, 0.01], [0.5, 0.06], [0.02, 0.06], [0, 0], [1, 0]]))
+    for odd in (asb.Airfoil("hooked", hook), stepped):
+        airfoils = [odd, asb.Airfoil("naca2412").repanel(400)]
+        if not hooked_first:
+            airfoils = airfoils[::-1]
+        wing = make_wing(*(([0.05 * i, 0.5 * i, 0], 1 - 0.1 * i, 0, a) for i, a in enumerate(airfoils)))
+        with pytest.raises(ValueError, match=rf"'Untitled' joins different airfoils between cross-sections 0 and 1.*"
+                                             rf"airfoil '{odd.name}' \(of cross-section {0 if hooked_first else 1}\)"
+                                             r" turns back in x.*to_kulfan_airfoil"):
+            wing.volume()
+        alone = make_wing(([0, 0, 0], 1, 0, odd), ([0.1, 1, 0], 0.5, 0, odd), ([0.1, 1, 0], 0.4, -5, odd))
+        own = asb.Airfoil("own", np.asarray(odd.coordinates)).area()
+        assert alone.volume() == pytest.approx(own * (1 + 0.5 + 0.25) / 3, rel=1e-12)  # Of its polygon: no x/c
+        alone.xsecs.append(asb.WingXSec([0.1, 1.5, 0.1], 0.3, twist_deg=-8, airfoil=odd))
+        assert alone.volume() > 0 and alone.mesh_body()[0].shape[1] == 3
 
 
 def test_thin_airfoil_has_a_mass():

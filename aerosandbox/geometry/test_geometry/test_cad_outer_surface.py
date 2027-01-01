@@ -1,5 +1,6 @@
 """Tests of the shared CAD loft of the outer surface (`aerosandbox.geometry._cad`)."""
 
+import numpy as np
 import pytest
 
 import aerosandbox as asb
@@ -48,20 +49,29 @@ def small_wing() -> asb.Wing:
 
 
 def test_faceted_is_the_straight_loft():
-    """Its volume is `wing.volume()`; the mirror image is a mirrored solid (positive volume, opposite CG y)."""
+    """
+    Its volume is that of the polygons of the airfoils' points on the skin (`wing.volume()` is that of the curves through
+    them, a little more); the mirror image is a mirrored solid (positive volume, opposite CG y).
+    """
+    from aerosandbox.geometry.wing import _faceted_volumes
+
+    def faceted(wing):
+        return float(np.sum(_faceted_volumes(np.asarray(wing._skin_outlines()[0], dtype=float))))
+
     wing = small_wing()
+    assert 0 < wing.volume() / 2 / faceted(wing) - 1 < 1e-3
     surface = wing_surface(wing, "faceted")
     assert surface.tolerance_mm == 0 and surface.thickened == []
     right, left = surface.solids
     assert right.isValid() and left.isValid()
-    assert adaptive_volume(right) * 1e-9 == pytest.approx(wing.volume() / 2, rel=1e-9)
-    assert adaptive_volume(left, 1e-3) * 1e-9 == pytest.approx(wing.volume() / 2, rel=1e-3)
+    assert adaptive_volume(right) * 1e-9 == pytest.approx(faceted(wing), rel=1e-9)
+    assert adaptive_volume(left, 1e-3) * 1e-9 == pytest.approx(faceted(wing), rel=1e-3)
     assert left.Center().y == pytest.approx(-right.Center().y, rel=1e-9) and right.Center().y > 0
     # A sharp trailing edge is a corner of the polygons, and a loft from it to a thick one is valid, too
     wing.xsecs[2].airfoil = wing.xsecs[2].airfoil.set_TE_thickness(0)
     (right, _) = wing_surface(wing, "faceted").solids
     assert right.isValid()
-    assert adaptive_volume(right) * 1e-9 == pytest.approx(wing.volume() / 2, rel=1e-9)
+    assert adaptive_volume(right) * 1e-9 == pytest.approx(faceted(wing), rel=1e-9)
 
 
 def test_spline_reports_its_tolerance_and_thickening():
@@ -86,7 +96,10 @@ def test_spline_reports_its_tolerance_and_thickening():
 
 
 def test_generate_cadquery_geometry_unchanged():
-    """The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a)."""
+    """
+    The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a), but the main wing's: its splines
+    go through its different airfoils' points at the same x/c (see `_chart`), 2.8e-5 more.
+    """
     assembly = make_airplane().generate_cadquery_geometry()
     volumes = {}
     for child in assembly.children:
@@ -94,8 +107,8 @@ def test_generate_cadquery_geometry_unchanged():
         volumes[child.name] = adaptive_volume(child.obj)
     assert volumes == pytest.approx(
         {
-            "Main": 126991157.88082287,
-            "Main_1": 126991157.88082287,
+            "Main": 126994647.44446954,
+            "Main_1": 126994647.44446954,
             "Fin": 11189694.528070532,
             "fuselage": 754013656.740499,
         },

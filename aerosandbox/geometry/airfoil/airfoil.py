@@ -2009,7 +2009,9 @@ class Airfoil(Polygon):
         """
         Blend this airfoil with another airfoil.
 
-        Merges both the coordinates and the aerodynamic functions.
+        Merges both the coordinates and the aerodynamic functions. The coordinates are blended at the same x/c of each
+        side (from its own leading edge to its own trailing edge), on the curves through the airfoils' points, as a wing
+        joins two airfoils (see `Wing`): 30% of the chord of one with 30% of the other.
 
         Parameters
         ----------
@@ -2025,8 +2027,8 @@ class Airfoil(Polygon):
 
             * If it is an optimization variable, the result is a KulfanAirfoil.
         n_points_per_side : int
-            The number of points per side to use when blending the coordinates of the two
-            airfoils.
+            The number of points per side of the blend, spaced as `repanel()` spaces them (along the mean length
+            of the two airfoils' sides), at the same x/c of both.
 
         Returns
         -------
@@ -2040,14 +2042,12 @@ class Airfoil(Polygon):
 
             return _VariableBlend(self, airfoil, blend_fraction)
 
-        foil_a = self.repanel(n_points_per_side=n_points_per_side)
-        foil_b = airfoil.repanel(n_points_per_side=n_points_per_side)
-        a_fraction = 1 - blend_fraction
-        b_fraction = blend_fraction
+        from aerosandbox.geometry._chart import chart_of, spaced
 
+        self._known_coordinates(), airfoil._known_coordinates()  # (Their errors, if they have none)
+        foil_a, foil_b = spaced([chart_of(self), chart_of(airfoil)], n_points_per_side)
         name = _blend_name(self.name, airfoil.name, blend_fraction)
-
-        coordinates = a_fraction * foil_a._known_coordinates() + b_fraction * foil_b._known_coordinates()
+        coordinates = foil_a + blend_fraction * (foil_b - foil_a)
 
         return Airfoil(
             name=name,

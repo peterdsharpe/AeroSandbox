@@ -153,7 +153,8 @@ def wing_surface(
         skin = None if result.tolerance_mm is None else 1000 * onp.array(wing._skin_outlines()[0], dtype=float)
 
         def spline(points):
-            return cq.Edge.makeSpline([cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points])
+            vectors = [cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points]
+            return cq.Edge.makeLine(*vectors) if len(vectors) == 2 else cq.Edge.makeSpline(vectors)
 
         wires, distances = [], [0.0]
         outlines = _divide_outlines(airfoils, split_leading_edge)

@@ -129,7 +129,9 @@ def test_cadquery_wings_are_valid_closed_solids(wing: asb.Wing, tmp_path) -> Non
 def test_cadquery_corners() -> None:
     """
     Flat plates, diamond airfoils, and boxy or diamond-shaped fuselages keep their corners, also in a loft to a smooth
-    airfoil. Before, one smooth curve went around them: this plate was 28% thick instead of 4%.
+    airfoil. Before, one smooth curve went around them: this plate was 28% thick instead of 4%. (The plate's nose is a
+    line between two points; the CAD lofts it to the diamond's nose, a point, and the first half of the diamond's first
+    line on its lower side, 60% of the chord: 1.4% more volume than the surface at the same x/c.)
     """
     pytest.importorskip("cadquery")
     plate = asb.Airfoil(
@@ -160,7 +162,7 @@ def test_cadquery_corners() -> None:
             part.mass_properties(density=1).mass
             for part in (*airplane.wings, *airplane.fuselages)
         ],
-        rel=0.01,
+        rel=0.015,
     )
     assert [len(part.Faces()) for part in parts] == [6, 8, 6, 6, 6]
     assert parts[0].BoundingBox().zlen == pytest.approx(40)

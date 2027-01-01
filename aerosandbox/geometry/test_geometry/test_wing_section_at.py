@@ -37,7 +37,9 @@ def test_at_cross_sections_are_the_points_of_mesh_body(monkeypatch):
     points), and the polygon's origin is the point with the least x/c."""
     wing = make_wing()
     polygons = [wing.section_at(fraction) for fraction in (0, 1)]
-    monkeypatch.setattr(asb.Airfoil, "repanel", lambda self, **kwargs: self)
+    from aerosandbox.geometry import _chart
+
+    monkeypatch.setattr(_chart, "spaced", lambda charts, *args: wing._outline_coordinates())
     mesh_points, _ = wing.mesh_body(mesh_symmetric=False)
     mesh_points = mesh_points.reshape(-1, len(wing.xsecs), 3)
     for (polygon, frame), j in zip(polygons, (0, 2)):

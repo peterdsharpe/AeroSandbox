@@ -237,15 +237,20 @@ def test_wing(roll):
         assert set(_get_parm_vals(script, parm).values()) == {0}
     assert _get_parm_vals(script, "Sym_Planar_Flag") == {"Sym": 2}
 
-    ### The points of each airfoil: the upper and then the lower side, both from the leading edge
+    ### The points of each airfoil: the upper and then the lower side, both from the leading edge, at the same x/c of all
+    ### (the union of their points, see `aerosandbox.geometry._chart`), so each airfoil's own points among them
     sides = [
         np.array(re.findall(r"vec3d\((\S+), (\S+), 0\.0\)", block), dtype=float)
         for block in re.findall(r"array<vec3d> \w+ = \{(.*?)\}", script, re.DOTALL)
     ]
     assert len(sides) == 2 * len(wing.xsecs)
-    for xsec, upper, lower in zip(wing.xsecs[::order], sides[0::2], sides[1::2]):
-        assert upper[::-1] == pytest.approx(xsec.airfoil.upper_coordinates(), abs=1e-7)
-        assert lower == pytest.approx(xsec.airfoil.lower_coordinates(), abs=1e-7)
+    outlines = [np.asarray(o) for o in wing._outline_coordinates()][::order]
+    for xsec, outline, upper, lower in zip(wing.xsecs[::order], outlines, sides[0::2], sides[1::2]):
+        le = int(np.argmin(outline[:, 0]))
+        assert upper[::-1] == pytest.approx(outline[: le + 1], abs=1e-7)
+        assert lower == pytest.approx(outline[le:], abs=1e-7)
+        own = np.asarray(xsec.airfoil.coordinates)
+        assert np.max(np.min(np.linalg.norm(own[:, None] - outline[None], axis=-1), axis=1)) < 1e-12
 
     wing.symmetric = False
     script = generate_wing(wing)

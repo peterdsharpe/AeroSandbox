@@ -286,6 +286,62 @@ def test_repanel_and_blend_airfoils_with_corners(upper_side):
     assert np.allclose(coarse.repanel(100).local_thickness(x) / 2, y, atol=1e-3)
 
 
+
+@pytest.mark.parametrize(
+    "airfoil",
+    [
+        Airfoil("sd7037"), Airfoil("e297"), Airfoil("naca2412").repanel(12),
+        Airfoil("naca2412").add_control_surface(deflection_deg=30, hinge_point_x=0.7), asb.KulfanAirfoil("e423"),
+    ],
+    ids=["sd7037", "nose of two points (e297)", "12 points", "flap at 30 deg", "Kulfan"],
+)
+def test_chart(airfoil):
+    """
+    The curve of each side as a function of the angle a, at x/c = sin^2(a / 2) (`_chart`, the one surface between
+    airfoils): through the points, C1, not beyond two neighbors where the points run monotonically (as at a flap's
+    hinge), with exact derivatives by a; a Kulfan airfoil is its formula; and the same in PyTorch, with derivatives by
+    the points.
+    """
+    import numpy as onp
+
+    from aerosandbox.geometry import _chart
+
+    chart = _chart.chart_of(airfoil)
+    points = onp.asarray(airfoil.coordinates)
+    if isinstance(airfoil, asb.KulfanAirfoil):
+        assert _chart.outline(chart, chart.knots(0), chart.knots(1)) == pytest.approx(points, abs=1e-15)
+        return
+    assert isinstance(chart, _chart._PointsChart)
+    assert _chart.outline(chart, chart.knots(0), chart.knots(1), chart.nose) == pytest.approx(points, abs=1e-15)
+    for side in (0, 1):
+        knots, z = chart.knots(side), onp.asarray(chart.z[side])
+        a = onp.linspace(0, onp.pi, 20001)[1:-1]
+        x, zs, dx, dz = chart.evaluate(side, a)
+        h = 1e-6
+        assert (chart.evaluate(side, a + h)[1] - chart.evaluate(side, a - h)[1]) / (2 * h) == pytest.approx(dz, abs=1e-6)
+        left, right = chart.evaluate(side, knots[1:-1] - 1e-9), chart.evaluate(side, knots[1:-1] + 1e-9)
+        assert left[3] == pytest.approx(right[3], abs=1e-6)  # C1 at the points
+        k = _chart._bisect(knots, a)
+        d = onp.diff(z)
+        monotone = onp.concatenate([[True], d[:-1] * d[1:] > 0, [True]])
+        inside = monotone[k] & monotone[k + 1]
+        low, high = onp.minimum(z[k], z[k + 1]), onp.maximum(z[k], z[k + 1])
+        assert onp.all(((zs >= low - 1e-15) & (zs <= high + 1e-15))[inside])
+    torch = pytest.importorskip("torch")
+    tensor = torch.tensor(points, dtype=torch.float64, requires_grad=True)
+    (samples,), weights = _chart.samples([_chart.chart_of(Airfoil("tensor", tensor))])
+    area = torch.sum(torch.as_tensor(weights) * samples[0] * samples[3])
+    (exact,), w = _chart.samples([chart])
+    assert float(area) == pytest.approx(float(onp.sum(w * exact[0] * exact[3])), rel=1e-13)
+    (gradient,) = torch.autograd.grad(area, tensor)
+    i, step = len(points) // 3, 1e-6
+    changed = [points + sign * step * (onp.arange(len(points)) == i)[:, None] * [0, 1] for sign in (1, -1)]
+    areas = []
+    for c in changed:
+        (s,), w = _chart.samples([_chart.chart_of(Airfoil("changed", c))])
+        areas.append(onp.sum(w * s[0] * s[3]))
+    assert float(gradient[i, 1]) == pytest.approx((areas[0] - areas[1]) / (2 * step), rel=1e-5, abs=1e-9)
+
 @pytest.mark.parametrize("modify_polars", [True, False])
 def test_add_control_surface(modify_polars):
     """

@@ -73,7 +73,10 @@ def test_tapered_swept_wing_with_dihedral():
         assert wing.aerodynamic_center(fraction) == pytest.approx(
             [3 + 4 / 9 + fraction * 14 / 9, 0, 2.5 * 4 / 9]
         )
-    airfoil_area = Airfoil("naca0012").area()
+    from aerosandbox.geometry import _chart
+
+    (samples,), weights = _chart.samples([_chart.chart_of(Airfoil("naca0012"))])
+    airfoil_area = float(np.sum(weights * samples[0] * samples[3]))  # Inside its curve (see `_chart`)
     volume = 13 / 3 * airfoil_area * (2**2 + 1**2 + 2 * 1)
     assert wing.volume() == pytest.approx(volume)
     assert wing.volume(per_section=True) == pytest.approx([volume / 2])
@@ -2202,12 +2205,13 @@ def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
     """
     A smooth winglet's `volume()` is `mass_properties(density=1).mass`, and both are the volume of its curved surface,
     as `signed_distance()` defines it (an independent integral: its cross-sections at 64 and 128 steps of each section,
-    joined by straight pieces, extrapolated), also with blended airfoils and with the root cut of a symmetric wing;
+    as polygons of 1001 and 2001 points of the airfoils' curves per side, joined by straight pieces, extrapolated), also with blended airfoils and with the root cut of a symmetric wing;
     so are the center of gravity and the inertia. (Before, 7e-4 more and 6e-4 less.)
     """
     import numpy as onp
 
-    from aerosandbox.geometry.wing import _loft_volumes
+    from aerosandbox.geometry._chart import spaced
+    from aerosandbox.geometry.wing import _faceted_volumes
     from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
 
     a, b = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca0008")
@@ -2219,8 +2223,6 @@ def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
             loft="smooth",
             xsecs=[WingXSec(xyz_le=p, chord=c, twist_deg=t, airfoil=f) for (p, c, t), f in zip(places, airfoils)],
         )
-        coordinates = [onp.asarray(c) for c in wing._outline_coordinates()]
-
         def outline(share, slots, i):
             if share is None:
                 return coordinates[i]
@@ -2230,9 +2232,10 @@ def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
         assert wing.volume() == pytest.approx(mass.mass, rel=1e-14)
         found = []
         for n in (64, 128):
+            coordinates = [onp.asarray(c) for c in spaced(wing._charts(), 1 + 1000 * n // 64)]
             points = _curved_cross_sections(wing, n, outline)
             props = _mass_properties_of_loft(list(points.transpose(1, 0, 2)), list(points[0]), 1.0, 0, 0, "")
-            assert props.mass == pytest.approx(onp.sum(_loft_volumes(points)), rel=1e-12)
+            assert props.mass == pytest.approx(onp.sum(_faceted_volumes(points)), rel=1e-12)
             if symmetric:
                 mirrored = props.copy()
                 mirrored.y_cg, mirrored.Ixy, mirrored.Iyz = -mirrored.y_cg, -mirrored.Ixy, -mirrored.Iyz

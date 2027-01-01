@@ -2298,11 +2298,12 @@ def _divide_outlines(
     airfoils: list[Airfoil], split_leading_edge: bool
 ) -> list[list[np.ndarray]]:
     """
-    Divide the outlines of the airfoils of a wing into edges for a CAD program.
+    Divide the outlines of the airfoils of a wing into edges for a CAD program, with their points at the same x/c of
+    each (see `aerosandbox.geometry._chart`).
 
-    An airfoil with corners, such as a flat plate, has straight edges between them; `Airfoil.repanel()` has the same rule
-    for what a corner is. A loft needs the same edges at all cross-sections, so the other airfoils are divided, too, at
-    the same fractions of the length of the upper or lower side.
+    Each airfoil's points are those of its curve at the union of all airfoils' points. A side with corners, such as a
+    flat plate's, is straight between them (`Airfoil.repanel()` has the same rule for what a corner is). A loft needs
+    the same edges at all cross-sections, so the other airfoils are divided, too, at the same x/c.
 
     Parameters
     ----------
@@ -2315,48 +2316,37 @@ def _divide_outlines(
     -------
     list[list[np.ndarray]]
         For each airfoil, its edges in order, from the trailing edge over the upper side. Each is an array of points
-        [x, y]. If it has two, it is straight.
+        [x, y]. If it has two, it is straight. A nose of two points (see `_chart._PointsChart`) is a straight edge of its
+        own, after the upper side's edges; where others have a nose of one point, theirs is the line from it to their
+        lower side at half its first interval, where their lower side's first edge starts.
     """
-    import scipy.interpolate
+    from aerosandbox.geometry._chart import chart_of, union_knots
 
-    outlines = [np.stack([af.x(), af.y()], axis=1) for af in airfoils]
-    has_corners = [
-        [is_polygon for _, is_polygon in Airfoil._resample_sides(af)] for af in airfoils
-    ]
-    if not (split_leading_edge or np.any(has_corners)):
-        return [[outline] for outline in outlines]
-
+    charts = [chart_of(af) for af in airfoils]
+    nose, every_nose = any(c.nose for c in charts), all(c.nose for c in charts)
     edges: list[list[np.ndarray]] = [[] for _ in airfoils]
-    for side in (0, 1):  # Upper and lower
-        # Both have the leading-edge point, so that the outline is closed.
-        curves = []
-        for airfoil, outline in zip(airfoils, outlines):
-            i = airfoil.LE_index()
-            points = [outline[: i + 1], outline[i:]][side]
-            distances = np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))
-            curves.append((points, np.concatenate([[0], distances]) / distances[-1]))
-
-        corners = np.unique(
-            np.concatenate(
-                [[0, 1]]
-                + [
-                    f
-                    for (_, f), is_polygon in zip(curves, has_corners)
-                    if is_polygon[side]
-                ]
-            )
-        )
-        corners = corners[np.diff(corners, append=2) > 1e-6]  # Without duplicates
-
-        for i, (points, fractions) in enumerate(curves):
-            if has_corners[i][side]:
-                curve = scipy.interpolate.make_interp_spline(fractions, points, k=1)
-                fractions = np.array([])
-            else:
-                curve = scipy.interpolate.CubicSpline(fractions, points)
-            for a, b in itertools.pairwise(corners):
-                inside = fractions[(fractions > a + 1e-6) & (fractions < b - 1e-6)]
-                edges[i].append(curve(np.concatenate([[a], inside, [b]])))
+    for side in (0, 1):
+        knots = union_knots(charts, side)
+        corners = [knots[[0, -1]]] + [c.knots(side) for c in charts if c.linear[side]]
+        corners = np.unique(np.concatenate(corners))
+        order = slice(None, None, -1) if side == 0 else slice(None)  # From the trailing edge over the upper side
+        for k, (a, b) in enumerate(list(itertools.pairwise(corners))[order]):
+            inside = knots[(knots > a) & (knots < b)]
+            # A straight side has its points on the line, too, where others have points between its corners
+            angles = np.concatenate([[a], inside, [b]])[order]
+            for i, chart in enumerate(charts):
+                at = angles
+                if side == 1 and k == 0 and nose and not chart.nose:
+                    at = np.concatenate([angles[1:2] / 2, angles[1:]])
+                x, z, _, _ = chart.evaluate(side, at)
+                edges[i].append(np.stack([x, z], axis=1))
+        if side == 0 and nose:  # A nose's line, and of each other airfoil, a line to half the first interval
+            half = union_knots(charts, 1)[1] / 2
+            for i, chart in enumerate(charts):
+                start, end = (chart.evaluate(s, np.array([a]))[:2] for s, a in ((0, 0.0), (1, 0.0 if chart.nose else half)))
+                edges[i].append(np.array([[float(v[0]) for v in start], [float(v[0]) for v in end]]))
+    if not (split_leading_edge or nose) and len(edges[0]) == 2 and all(len(e[0]) > 2 and len(e[1]) > 2 for e in edges):
+        edges = [[np.concatenate([e[0], e[1][1:]])] for e in edges]  # Both sides smooth: one spline over the nose
     return edges
 
 

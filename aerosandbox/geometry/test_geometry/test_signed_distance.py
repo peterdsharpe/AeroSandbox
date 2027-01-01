@@ -315,13 +315,14 @@ def test_wing():
 
 
 def test_airfoil_of_coordinates():
-    """The spline through the coordinates, as in `repanel()`: points along its normals are that far from it."""
+    """The spline through the coordinates, of its chart (`_chart`): points along its normals are that far from it."""
     airfoil = asb.Airfoil("naca2412")
     wing = asb.Wing(
         xsecs=[asb.WingXSec([0, y, 0], 1, twist_deg=0, airfoil=airfoil) for y in (0, 2)]
     )
-    (upper, _), (lower, _) = airfoil._resample_sides(400)
-    ring = onp.concatenate([upper, lower[1:]])
+    from aerosandbox.geometry import _chart
+
+    (ring,) = _chart.spaced([_chart.chart_of(airfoil)], 400)
     tangent = onp.gradient(ring, axis=0)
     normal = onp.stack([tangent[:, 1], -tangent[:, 0]], axis=1)
     normal /= onp.linalg.norm(normal, axis=1, keepdims=True)

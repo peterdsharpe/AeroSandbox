@@ -1048,17 +1048,17 @@ class Wing(AeroSandboxObject):
         sectional_volumes: Any = None
         if len(moments) < len(self.xsecs) - 1:  # Some sections are straight
             directions, _, frames, kept = self._skin_geometry()
-            coordinates = self._outline_coordinates()
+            samples, weights = self._outline_samples()
             chords = stack_attribute(self.xsecs, "chord")
-            vectors = _section_vectors(frames, chords) if np.is_number(coordinates) else None  # For both below
+            vectors = _section_vectors(frames, chords) if np.is_number(samples) else None  # For both below
             if self.loft != "smooth":
                 dets = vectors[2] if vectors is not None and np.is_number(vectors[2]) else None
+                coordinates = self._outline_coordinates()
                 self._check_folds("its volume would be wrong", True, frames, coordinates, directions, kept, dets)
             if vectors is not None:  # From moments of the airfoils, which are numbers: as many terms as sections
-                sectional_volumes = _loft_volumes_by_moments(coordinates, frames, chords, vectors)
-            else:  # Formulas of the points, as of a Kulfan airfoil whose weights are unknowns
-                x, z = (np.stack([c[:, i] for c in coordinates], axis=1) for i in (0, 1))
-                sectional_volumes = _loft_volumes(self._skin_points(x, z, frames))
+                sectional_volumes = _loft_volumes_by_moments(samples, weights, frames, chords, vectors)
+            else:  # Formulas of the curves, as of a Kulfan airfoil whose weights are unknowns
+                sectional_volumes = _loft_volumes(*self._skin_samples(samples, frames), weights)
         if moments:  # The sections that curve: of the curved surface
             sectional_volumes = np.stack(
                 [moments[i][0] if i in moments else sectional_volumes[i] for i in range(len(self.xsecs) - 1)]
@@ -1141,12 +1141,18 @@ class Wing(AeroSandboxObject):
                         runs, run = runs + [run], []
                     else:
                         run.append(i)
+                samples, weights = self._outline_samples()
                 for run in runs + [run]:
                     if any(self._section_has_span(i) for i in run):
+                        run_xsecs = slice(run[0], run[-1] + 2)
+                        center_line = list(self._compute_points(0.25)[run_xsecs])
                         parts.append(_mass_properties_of_loft(
                             outlines=[points[:, i] for i in range(run[0], run[-1] + 2)],
-                            center_line=list(self._compute_points(0.25)[run[0] : run[-1] + 2]),
+                            center_line=center_line,
                             density=density, areal_density=0.0, linear_density=0.0, name=f"Wing '{self.name}'",
+                            volume_moments=self._volume_moments(
+                                samples[run_xsecs], weights, tuple(f[run_xsecs] for f in frames), center_line[0], run_xsecs
+                            ),
                         ))
                 mass_props = sum(parts[1:], parts[0])
                 if self.symmetric:
@@ -1171,9 +1177,9 @@ class Wing(AeroSandboxObject):
             areal_density=areal_density,
             linear_density=linear_density,
             name=f"Wing '{self.name}'",
-            volume_moments=_loft_integrals_by_moments(  # From moments of the airfoils, which are numbers
-                coordinates, frames, stack_attribute(self.xsecs, "chord"), center_line[0]
-            ) if np.is_number(coordinates) and not (np.is_number(density) and np.all(density == 0)) else None,
+            volume_moments=None if np.is_number(density) and np.all(density == 0) else self._volume_moments(
+                *self._outline_samples(), frames, center_line[0]
+            ),
         )
 
         if self.symmetric:
@@ -1280,7 +1286,7 @@ class Wing(AeroSandboxObject):
             u_axes=xg * chords,
             v_axes=zg * chords,
             normals=yg,
-            curves=_Airfoils([xsec.airfoil for xsec in self.xsecs]),
+            curves=_Airfoils([xsec.airfoil for xsec in self.xsecs], self._charts()),
             has_length=has_span,
             is_open=bool(self.symmetric) & (xyz_le[0, 1] == 0),
             curve=curve,
@@ -1746,14 +1752,11 @@ class Wing(AeroSandboxObject):
         if method not in ("quad", "tri"):
             raise ValueError(f'`method` must be "quad" or "tri", not {method!r}.')
 
-        airfoil_nondim_coordinates = np.array(
-            [
-                xsec.airfoil.repanel(
-                    n_points_per_side=chordwise_resolution + 1,
-                    spacing_function_per_side=chordwise_spacing_function_per_side,
-                ).coordinates
-                for xsec in self.xsecs
-            ]
+        from aerosandbox.geometry._chart import spaced
+
+        # Each airfoil at the same x/c, spaced along the mean length of their sides
+        airfoil_nondim_coordinates = np.stack(
+            spaced(self._charts(), chordwise_resolution + 1, chordwise_spacing_function_per_side)
         )
 
         directions = self._get_span_directions()
@@ -2288,15 +2291,17 @@ class Wing(AeroSandboxObject):
         For each section of a smooth loft that curves, the integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the
         volume that its curved surface encloses, with (x, y, z) relative to the leading edge of the first cross-section, as
         {section: [the 10]}. The surface is that of `signed_distance()` (see `_signed_distance._Curve`), the limit of
-        the straight pieces of `subdivide_sections()`, with the points of `_outline_coordinates()` in each
+        the straight pieces of `subdivide_sections()`, with the curves of the airfoils (at the same x/c, see `_chart`) in each
         cross-section, blended as `_get_airfoil_of_curve()` blends the airfoils, and cut at the root as
         `_skin_frames()` cuts it. The cross-section at the fraction t of a section is P = O + x U + z V, with (x, z)
         its outline; by Reynolds' transport theorem, the integral of f over the volume grows along t by the integral
         of f(P) (dP/dt . N) over the cross-section, N = U x V, which needs its moments up to the third order
-        (`_loft.polygon_moments()`). Integrated in t by Gauss-Legendre quadrature with `n_nodes` points per section
+        (`_loft.outline_moments()`). Integrated in t by Gauss-Legendre quadrature with `n_nodes` points per section
         (by default those of `_loft.GAUSS_NODES`; the first piece of a cut root on its own), converged to rounding.
         """
-        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, PIECES, cross, dot, polygon_moments, section_integrals, unit, weights
+        from aerosandbox.geometry._loft import (
+            GAUSS_NODES, GAUSS_WEIGHTS, PIECES, cross, dot, outline_moments, section_integrals, unit, weights
+        )
 
         loft_curve = self._curve_of_loft()
         assert loft_curve is not None
@@ -2326,7 +2331,7 @@ class Wing(AeroSandboxObject):
                     (zg[end] - skin[3][end]) * chords[end]]
         cut_piece = (1 - 1 / PIECES, 1.0) if root_last else (0.0, 1 / PIECES)  # In t
 
-        coordinates = self._outline_coordinates()
+        coordinates, sample_weights = self._outline_samples()  # Of the airfoils' curves
         numbers = np.is_number(coordinates)
         nodes, node_weights = GAUSS_NODES, GAUSS_WEIGHTS
         if n_nodes:  # (To check the convergence)
@@ -2364,16 +2369,20 @@ class Wing(AeroSandboxObject):
                 groups.setdefault(id(coordinates[j]), []).append(j)
             if len(groups) == 1:
                 outline = coordinates[slots[0]]
-                m = [0 * t + f for f in _blended_moments([outline])[0]] if numbers else polygon_moments(outline)
+                m = (
+                    [0 * t + f for f in _blended_moments([outline], sample_weights)[0]] if numbers
+                    else outline_moments(outline, sample_weights)
+                )
             else:
                 size = mix(0, chords)
                 shares = [sum(w[0][j] * chords[j] for j in group) / size for group in groups.values()]
                 outlines = [coordinates[group[0]] for group in groups.values()]
                 if numbers:
-                    m = _evaluate_moments(_blended_moments(outlines)[1], shares)
+                    m = _evaluate_moments(_blended_moments(outlines, sample_weights)[1], shares)
                 else:  # Formulas of the points: at each node
                     at_nodes = [
-                        polygon_moments(sum(f[g] * c for f, c in zip(shares, outlines))) for g in range(len(nodes))
+                        outline_moments(sum(f[g] * c for f, c in zip(shares, outlines)), sample_weights)
+                        for g in range(len(nodes))
                     ]
                     m = [np.stack([a[k] for a in at_nodes]) for k in range(len(at_nodes[0]))]
 
@@ -2424,15 +2433,20 @@ class Wing(AeroSandboxObject):
         def deflect(xsec: "WingXSec", deflections: dict[float, float]) -> "WingXSec":
             if not deflections:
                 return xsec
-            airfoil = xsec.airfoil
+            airfoil, turns = xsec.airfoil, []
             for hinge_point in sorted(deflections, reverse=True):  # From back to front
+                degrees = deflections[hinge_point]
+                camber, thickness = airfoil.local_camber(hinge_point), airfoil.local_thickness(hinge_point)
+                turns.append((hinge_point, np.where(degrees > 0, camber - thickness / 2, camber + thickness / 2), degrees))
                 airfoil = airfoil.add_control_surface(
-                    deflection_deg=deflections[hinge_point], hinge_point_x=hinge_point
+                    deflection_deg=degrees, hinge_point_x=hinge_point
                 )
             # Rescale, so that the trailing edge is at x/c = 1 again
             x_TE = (airfoil.x()[0] + airfoil.x()[-1]) / 2
             new_xsec = xsec.copy()
-            new_xsec.airfoil = airfoil.scale(1 / x_TE, 1 / x_TE)
+            new_xsec.airfoil = _DeflectedAirfoil(
+                airfoil.scale(1 / x_TE, 1 / x_TE).coordinates, xsec.airfoil, turns, 1 / x_TE
+            )
             new_xsec.chord = xsec.chord * x_TE
             return new_xsec
 
@@ -2531,11 +2545,18 @@ class Wing(AeroSandboxObject):
             x = np.linspace(0, 1, n)
             return a + (b - a) * (x - 0.75 * np.sin(2 * np.pi * x) / (2 * np.pi))
 
+        from aerosandbox.geometry._chart import chart_of, outline, spaced_angles
+
+        # At the same x/c of each airfoil, spaced along the mean length of their sides (the line of a nose of two
+        # points, a thousandth of the chord, is left out, so that both sides have the same rows)
+        upper, lower = spaced_angles(self._charts(), n_per_side, spacing)
+        angles_key = (upper.tobytes(), lower.tobytes())
+
         def repanel(airfoil: Airfoil) -> np.ndarray:  # Kept while they are numbers (see `_cached()`)
             key = _airfoil_key(airfoil)
             return _cached(
-                None if key is None else ("repanel", key, n_per_side),
-                lambda: airfoil.repanel(n_per_side, spacing).coordinates,
+                None if key is None else ("spaced", key, angles_key),
+                lambda: outline(chart_of(airfoil), upper, lower),
             )
 
         def get_corners(wing: "Wing") -> np.ndarray:  # (row along the span, xsec, xyz)
@@ -2878,47 +2899,117 @@ class Wing(AeroSandboxObject):
 
         warnings.warn(message, stacklevel=_user_stacklevel())
 
+    def _charts(self) -> list:
+        """
+        The chart of each cross-section's airfoil (`aerosandbox.geometry._chart`), which the skin joins at the same x/c;
+        a `ValueError` where a section with a span joins two different airfoils and a side of one turns back in x, so
+        that it has no x/c.
+        """
+        from aerosandbox.geometry._chart import chart_of
+
+        airfoils = [xsec.airfoil for xsec in self.xsecs]
+        known: dict[int, Any] = {}
+        charts = [known[id(a)] if id(a) in known else known.setdefault(id(a), chart_of(a)) for a in airfoils]
+        for i, (a, b) in enumerate(zip(charts[:-1], charts[1:])):
+            if a is b or not (a.turns_back or b.turns_back) or not self._section_has_span(i):
+                continue
+            if a.key() is not None and a.key() == b.key():
+                continue
+            j = i if a.turns_back else i + 1
+            raise ValueError(
+                f"The wing '{self.name}' joins different airfoils between cross-sections {i} and {i + 1}, at the same "
+                f"x/c of each, but the {charts[j].turns_back} side of the airfoil '{charts[j].name}' (of cross-section "
+                f"{j}) turns back in x, so it has no x/c. Fit it as a Kulfan airfoil (`airfoil.to_kulfan_airfoil()`), "
+                "or give it points that run from the leading edge to the trailing edge, or use one airfoil for all "
+                "cross-sections."
+            )
+        return charts
+
+    def _one_airfoil(self) -> tuple | None:
+        """(the airfoil, its key) if all cross-sections have the same airfoil (the same object, or the same numbers)."""
+        airfoils = [xsec.airfoil for xsec in self.xsecs]
+        if all(airfoil is airfoils[0] for airfoil in airfoils):
+            return airfoils[0], _airfoil_key(airfoils[0])
+        known: dict[int, tuple | None] = {}  # By the airfoil: one that several cross-sections share, once
+        keys = [known[id(a)] if id(a) in known else known.setdefault(id(a), _airfoil_key(a)) for a in airfoils]
+        if keys[0] is not None and keys.count(keys[0]) == len(keys):
+            return airfoils[0], keys[0]
+        return None
+
     def _outline_coordinates(self) -> list:
         """
         The points (x/c, z/c) of the airfoils that the skin joins, an array (point, 2) for each cross-section, which
-        correspond from one cross-section to the next, as the straight loft joins them: those of the airfoils, or if
-        their x/c differ, the airfoils at the union of their x/c (see `_joined_outlines()`, also for its limit under
-        `jax.jit()`), by one formula in every library.
-        Kept while they are numbers (see `_cached()`).
+        correspond from one cross-section to the next, at the same x/c of each side (see `aerosandbox.geometry._chart`):
+        those of the airfoil, if all cross-sections have the same; else each airfoil's curve at the union of their
+        points' x/c, so each keeps its own points exactly, and airfoils of the same sampling (NACA, Kulfan) join point by
+        point. Kept while they are numbers (see `_cached()`).
         """
+        one = self._one_airfoil()
+        if one is not None:
+            airfoil, key = one
 
-        def points_of(airfoil: Airfoil, key: tuple | None) -> np.ndarray:
             def compute():
                 coordinates = airfoil.coordinates
                 if coordinates is None:
                     raise ValueError(f"The airfoil '{airfoil.name}' of the wing '{self.name}' has no coordinates.")
                 return coordinates
 
-            return _cached(None if key is None else ("points", key), compute)
+            return [_cached(None if key is None else ("points", key), compute)] * len(self.xsecs)  # (Its points once)
+        from aerosandbox.geometry._chart import outlines
 
-        airfoils = [xsec.airfoil for xsec in self.xsecs]
-        if all(airfoil is airfoils[0] for airfoil in airfoils):
-            return [points_of(airfoils[0], _airfoil_key(airfoils[0]))] * len(airfoils)  # (Its points once)
-        known: dict[int, tuple | None] = {}  # By the airfoil: one that several cross-sections share, once
-        keys = [known[id(a)] if id(a) in known else known.setdefault(id(a), _airfoil_key(a)) for a in airfoils]
-        if keys[0] is not None and keys.count(keys[0]) == len(keys):
-            return [points_of(airfoils[0], keys[0])] * len(airfoils)
-        coordinates = [points_of(airfoil, key) for airfoil, key in zip(airfoils, keys)]
-        xs = [  # A Kulfan airfoil's x/c are a fixed sampling: numbers in every library
-            _cached(("Kulfan x/c",), lambda: KulfanAirfoil("naca0012").coordinates[:, 0]) if isinstance(airfoil, KulfanAirfoil)
-            else c[:, 0]
-            for airfoil, c in zip(airfoils, coordinates)
-        ]
+        charts = self._charts()
+        keys = [c.key() for c in charts]
         if any(key is None for key in keys):
-            return _joined_outlines(coordinates, xs)
-        joined: list = []  # Kept, one for each airfoil, so that the moments of their blends are kept too (`_blended_moments()`)
+            return outlines(charts)
+        joined: list = []  # Kept, one for each airfoil, so that the moments of their blends are kept too
 
         def outline(k: int):
             if not joined:
-                joined.extend(_joined_outlines(coordinates, xs))
+                joined.extend(outlines(charts))
             return joined[k]
 
-        return [_cached(("joined", tuple(keys), keys[k]), functools.partial(outline, k)) for k in range(len(airfoils))]
+        return [_cached(("joined", tuple(keys), keys[k]), functools.partial(outline, k)) for k in range(len(charts))]
+
+    def _outline_samples(self) -> tuple[list, onp.ndarray]:
+        """
+        For integrals over the airfoils' curves, at the same x/c (`_chart.samples()`): for each cross-section, an array
+        (4, node) of x/c, z/c and their derivatives along the outline (the same array for the same airfoil), and the
+        weights of the nodes. Kept while they are numbers (see `_cached()`).
+        """
+        from aerosandbox.geometry._chart import chart_of, samples
+
+        one = self._one_airfoil()
+        if one is not None:
+            airfoil, key = one
+
+            if key is None:
+                (s,), w = samples([chart_of(airfoil)])
+                return [np.stack(s)] * len(self.xsecs), w
+            computed_one: list = []
+
+            def one_part(k: int):
+                if not computed_one:
+                    (s,), w = samples([chart_of(airfoil)])
+                    computed_one.extend([onp.stack(s), w])
+                return computed_one[k]
+
+            w = _cached(("sample weights", key), functools.partial(one_part, 1))
+            return [_cached(("samples", key), functools.partial(one_part, 0))] * len(self.xsecs), w
+        charts = self._charts()
+        keys = [c.key() for c in charts]
+        if any(key is None for key in keys):
+            parts, w = samples(charts)
+            return [np.stack(p) for p in parts], w
+        computed: list = []
+
+        def part(k: int):
+            if not computed:
+                parts, w = samples(charts)
+                computed.extend([onp.stack(p) for p in parts] + [w])
+            return computed[k]
+
+        w = _cached(("sample weights", tuple(keys)), functools.partial(part, len(charts)))
+        return [_cached(("samples", tuple(keys), keys[k]), functools.partial(part, k)) for k in range(len(charts))], w
 
     def _skin_outlines(
         self, cut: bool = True, coordinates: list | None = None, geometry: tuple | None = None
@@ -2984,6 +3075,24 @@ class Wing(AeroSandboxObject):
         return xyz_le + (
             (x_nondim * chords)[..., None] * xg + (z_nondim * chords)[..., None] * zg
         )
+
+    def _skin_samples(self, samples: list, frames: tuple) -> tuple[np.ndarray, np.ndarray]:
+        """
+        The points of the airfoils' curves on the skin at the nodes of `_outline_samples()` (its `samples`), and their
+        derivatives along the outline, each (node, xsec, xyz), in the skin's `frames` (see `_skin_frames()`).
+        """
+        return _curves_on_skin(samples, frames, stack_attribute(self.xsecs, "chord"))
+
+    def _volume_moments(self, samples: list, weights, frames: tuple, origin, xsecs: slice = slice(None)) -> tuple:
+        """
+        `volume_moments` of `_mass_properties_of_loft()`: of the straight loft of the airfoils' curves (`samples` and
+        `weights` of `_outline_samples()`, of the cross-sections `xsecs`) in the skin's `frames`, relative to `origin`.
+        From factors of the curves where they are numbers (`_loft_integrals_by_moments()`), else by their formulas.
+        """
+        chords = stack_attribute(self.xsecs, "chord")[xsecs]
+        if np.is_number(samples):
+            return _loft_integrals_by_moments(samples, weights, frames, chords, origin)
+        return _loft_integrals_of_samples(*_curves_on_skin(samples, frames, chords), weights, origin)
 
     def _compute_xyz_of_WingXSec(self, index, x_nondim, z_nondim):
         """Compute a point on a cross-section, in geometry axes. See `_compute_points()` for all of them at once."""
@@ -3353,24 +3462,81 @@ class Wing(AeroSandboxObject):
         return tuple(axis[0] for axis in frames)
 
 
-def _loft_volumes(points) -> np.ndarray:
+def _loft_volumes(points, slopes, weights) -> np.ndarray:
     """
-    The volume of each section of the straight loft between outlines (point, xsec, xyz), exactly: by the divergence
-    theorem, a third of the integral of dot(r, n) over its skin, of bilinear patches between the cross-sections (a
-    polynomial in their two parameters, integrated in closed form) and of the flat outlines, which cancel between
-    two sections.
+    The volume of each section of the straight loft between curves, exactly (to rounding): the curves at the nodes of
+    a quadrature along them (node, xsec, xyz), their derivatives along the outline there (`slopes`, the same), and the
+    nodes' weights (see `_chart.samples()`). By the divergence theorem, a third of the integral of dot(r, n) over its
+    skin: on the ruled side between the curves A and B, at X = (1 - t) A + t B, det(X, X_s, X_t) integrates in t to
+    -det(A, B, (A' + B') / 2); the flat outlines cancel between two sections.
     """
     p = points - points[:1, :1]  # Relative to a point of the wing, for small round-off
     a, b = p[:, :-1], p[:, 1:]
-    e, f = _next(a) - a, b - a  # Along the outline, and to the next cross-section
-    g = _next(b) - b - e
+    middle = (slopes[:, :-1] + slopes[:, 1:]) / 2
+    w = np.reshape(weights, (-1, 1))
 
     def det(x, y, z):
         return np.sum(x * _cross(y, z), axis=-1)
 
-    sides = np.sum(det(a, e, f) + (det(a, e, g) + det(a, g, f)) / 2 - det(e, f, g) / 4, axis=0)
-    outlines = np.sum(det(p[:1], p, _next(p)), axis=0) / 2
+    sides = -np.sum(w * det(a, b, middle), axis=0)
+    outlines = np.sum(w * det(p[:1], p, slopes), axis=0) / 2
     return np.abs(sides - outlines[:-1] + outlines[1:]) / 3
+
+
+def _faceted_volumes(points) -> np.ndarray:
+    """
+    The volume of each section of the loft of polygons (point, xsec, xyz), with straight lines between their points
+    and between the same points of two polygons, as `_loft_volumes()`: such as the faceted B-rep of
+    `_cad.wing_surface()`, whose corners are the airfoils' points on the skin (`Wing._skin_outlines()`).
+    """
+    from aerosandbox.geometry._loft import EDGE_NODES, EDGE_WEIGHTS
+
+    steps = np.concatenate([points[1:], points[:1]], axis=0) - points
+    nodes = np.concatenate([points + s * steps for s in EDGE_NODES], axis=0)
+    slopes = np.concatenate([steps] * len(EDGE_NODES), axis=0)
+    return _loft_volumes(nodes, slopes, onp.repeat(EDGE_WEIGHTS, np.shape(points)[0]))
+
+
+def _curves_on_skin(samples: list, frames: tuple, chords) -> tuple[np.ndarray, np.ndarray]:
+    """The points (node, xsec, xyz) of the curves `samples` (as `Wing._outline_samples()` gives them) in these frames,
+    and their derivatives along the outline."""
+    x, z, dx, dz = (np.stack([s[k] for s in samples], axis=1) for k in range(4))
+    xyz_le, xg, _, zg = frames
+    return (
+        xyz_le + (x * chords)[..., None] * xg + (z * chords)[..., None] * zg,
+        (dx * chords)[..., None] * xg + (dz * chords)[..., None] * zg,
+    )
+
+
+def _loft_integrals_of_samples(points, slopes, weights, origin) -> tuple[list, Any]:
+    """
+    `_loft_integrals_by_moments()` in the library of the inputs: the integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz
+    over the straight loft between curves given as in `_loft_volumes()`, relative to `origin`, of either sign, and the
+    sum of the absolute values of the volume's terms. By the divergence theorem, that of a homogeneous f of degree d is
+    the integral of f det(X, X_t, X_s) / (3 + d) over the skin: the ruled sides, and the flat ends, taken as fans from a
+    point of each; all polynomials of at most degree 4 in t, exact by 3 Gauss points.
+    """
+    from aerosandbox.geometry._chart import TE_NODES, TE_WEIGHTS
+
+    p = points - origin
+    t = np.reshape(TE_NODES, (1, -1, 1, 1))
+    w = np.reshape(weights, (-1, 1, 1)) * np.reshape(TE_WEIGHTS, (1, -1, 1))
+
+    def integrals(start, start_slopes, end, end_slopes) -> list:  # Of the surfaces from `start` to `end` (node, ., xyz)
+        s, e = start[:, None], end[:, None]
+        x = (1 - t) * s + t * e
+        x_s = (1 - t) * start_slopes[:, None] + t * end_slopes[:, None]
+        g = np.sum(x * _cross(e - s + 0 * x, x_s), axis=-1)  # det(X, X_t, X_s): (node, t, section)
+        c = [x[..., k] for k in range(3)]
+        f = [1.0, *c, c[0] * c[0], c[1] * c[1], c[2] * c[2], c[0] * c[1], c[1] * c[2], c[0] * c[2]]
+        return [np.sum(np.sum(w * value * g, axis=0), axis=0) / (3 + degree)
+                for value, degree in zip(f, [0, 1, 1, 1, 2, 2, 2, 2, 2, 2])]
+
+    sides = integrals(p[:, :-1], slopes[:, :-1], p[:, 1:], slopes[:, 1:])
+    ends = p[:, [0, -1]]
+    caps = integrals(ends, slopes[:, [0, -1]], 0 * ends + ends[:1], 0 * ends)
+    values = [np.sum(side) + cap[1] - cap[0] for side, cap in zip(sides, caps)]
+    return values, np.sum(np.abs(sides[0])) + np.sum(np.abs(caps[0]))
 
 
 _CACHE: dict = {}  # Of `_cached()`: the most recently used last
@@ -3439,7 +3605,18 @@ def _numbers_key(obj: AeroSandboxObject, visiting: frozenset = frozenset()) -> t
 
 def _airfoil_key(airfoil) -> tuple | None:
     """What an airfoil's points depend on, if they are numbers (an `Airfoil`'s points, a `KulfanAirfoil`'s
-    parameters); None otherwise."""
+    parameters; of a blend of a smooth loft, those of both and the fraction); None otherwise."""
+    if isinstance(airfoil, _AirfoilOfLoft):
+        keys = [_airfoil_key(a) for a in airfoil._airfoils]
+        if None in keys or not np.is_number(airfoil._blend_fraction):
+            return None
+        return ("blend", *keys, onp.asarray(airfoil._blend_fraction, float).tobytes())
+    if isinstance(airfoil, _DeflectedAirfoil):
+        key = _airfoil_key(airfoil._undeflected)
+        turns = [x for turn in airfoil._deflections for x in turn] + [airfoil._scale]
+        if key is None or not np.is_number(turns):
+            return None
+        return ("deflected", key, onp.asarray(turns, float).tobytes())
     if type(airfoil) is Airfoil:
         values = (airfoil.coordinates,)
     elif type(airfoil) is KulfanAirfoil:
@@ -3461,28 +3638,25 @@ _PAIRS = [(1, 2), (1, 4), (1, 5), (2, 4), (2, 5), (4, 5)]
 _AXES_ONLY = [(1, 2, 4), (1, 2, 5), (1, 4, 5), (2, 4, 5)]
 
 
-def _section_moments(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
+def _section_moments(a: onp.ndarray, b: onp.ndarray, w: onp.ndarray) -> onp.ndarray:
     """
-    For a section between corresponding airfoil points a and b (point, 2), numbers: factors of the frames' vectors in
+    For a section between the curves of two airfoils, at the nodes of a quadrature along them (a and b, (4, node): x, z and
+    their derivatives, as `Wing._outline_samples()` gives them, with the weights `w`), numbers: factors of the frames' vectors in
     its volume (times 3) by `_loft_volumes()`, as those of the determinants of `_SOLID_TRIPLES` (`_section_vectors()`).
     Each point of the section is a sum of its 6 vectors (the origin, chord and normal vectors of both ends) times 1, x
-    and z, so each determinant of the patches is a sum of the vectors' determinants, with factors of the points alone.
+    and z, so each determinant of its side (see `_loft_volumes()`) is a sum of the vectors' determinants, with factors of
+    the curves alone.
     The volume does not change when the section moves: so the terms with an origin are the change of the origin, dotted
     with a sum of cross products of the axes (factors of `_PAIRS`, including the end's flat outline); then those of
     the axes alone (`_AXES_ONLY`).
     """
 
     def compute():
-        one, zero = onp.ones(len(a)), onp.zeros(len(a))
-        start = onp.stack([one, a[:, 0], a[:, 1], zero, zero, zero])  # (vector, point)
-        end = onp.stack([zero, zero, zero, one, b[:, 0], b[:, 1]])
-        e, f = onp.roll(start, -1, axis=1) - start, end - start
-        g = onp.roll(end, -1, axis=1) - end - e
-
-        def product(p, q, r):
-            return onp.einsum("kj,lj,mj->klm", p, q, r)
-
-        terms = product(start, e, f) + (product(start, e, g) + product(start, g, f)) / 2 - product(e, f, g) / 4
+        one, zero = onp.ones(a.shape[1]), onp.zeros(a.shape[1])
+        start = onp.stack([one, a[0], a[1], zero, zero, zero])  # (vector, node)
+        end = onp.stack([zero, zero, zero, one, b[0], b[1]])
+        middle = onp.stack([zero, a[2], a[3], zero, b[2], b[3]]) / 2  # Of the derivatives along the outline
+        terms = -onp.einsum("j,kj,lj,mj->klm", w, start, end, middle)  # det(X, X_s, X_t), see `_loft_volumes()`
         factors = {
             triple: sum(sign * terms[tuple(triple[i] for i in permutation)] for permutation, sign in _PERMUTATIONS)
             for triple in _TRIPLES
@@ -3492,7 +3666,7 @@ def _section_moments(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
             if 3 in triple and 0 not in triple:
                 x, y = (i for i in triple if i != 3)
                 pairs[x, y] += factor * (-1 if triple.index(3) == 1 else 1)
-        pairs[4, 5] += onp.sum(b[:, 0] * onp.roll(b[:, 1], -1) - b[:, 1] * onp.roll(b[:, 0], -1)) / 2  # The flat end
+        pairs[4, 5] += onp.sum(w * (b[0] * b[3] - b[1] * b[2])) / 2  # The flat end
         # As det(dO, X, Y) of the vectors (u_a, v_a, dO, u_b, v_b) of `_section_vectors()`, and det(X, Y, Z)
         (f12, f14, f15, f24, f25, f45) = (pairs[p] for p in _PAIRS)
         (f124, f125, f145, f245) = (factors[t] for t in _AXES_ONLY)
@@ -3500,23 +3674,25 @@ def _section_moments(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
                      (0, 1, 3): f124, (0, 1, 4): f125, (0, 3, 4): f145, (1, 3, 4): f245}
         return [by_triple[t] for t in _SOLID_TRIPLES]
 
-    key = (id(a), id(b))  # Of the cache's own arrays, which it keeps with the moments, so that the ids stay theirs
+    key = (id(a), id(b), id(w))  # Of the cache's own arrays, which it keeps with the moments, so that the ids stay theirs
     kept = _kept(key)
-    if kept is not None and kept[0] is a and kept[1] is b:
+    if kept is not None and kept[0] is a and kept[1] is b and kept[3] is w:
         return kept[2]
     value = onp.array(compute(), dtype=float)
-    if not a.flags.writeable and not b.flags.writeable:  # Arrays of `_cached()`
-        _keep(key, (a, b, value))
+    if not a.flags.writeable and not b.flags.writeable and not w.flags.writeable:  # Arrays of `_cached()`
+        _keep(key, (a, b, value, w))
     return value
 
 
-def _loft_volumes_by_moments(coordinates: list, frames: tuple, chords, vectors: tuple | None = None) -> np.ndarray:
+def _loft_volumes_by_moments(
+    samples: list, weights: onp.ndarray, frames: tuple, chords, vectors: tuple | None = None
+) -> np.ndarray:
     """
-    `_loft_volumes()`, of the loft of these airfoil points (numbers, one array (point, 2) for each cross-section) in
-    these frames, from factors of the points (`_section_moments()`): the same numbers to rounding, in a few array steps
-    of the frames whatever the numbers of points and sections.
+    `_loft_volumes()`, of the loft of the airfoils' curves (numbers, as `Wing._outline_samples()` gives them) in these
+    frames, from factors of the curves (`_section_moments()`): the same numbers to rounding, in a few array steps of the
+    frames whatever the numbers of points and sections.
     """
-    f = onp.stack([_section_moments(a, b) for a, b in zip(coordinates[:-1], coordinates[1:])])  # (section, triple)
+    f = onp.stack([_section_moments(a, b, weights) for a, b in zip(samples[:-1], samples[1:])])  # (section, triple)
     dets = (_section_vectors(frames, chords) if vectors is None else vectors)[2]
     return np.abs(np.sum(f * dets, axis=1)) / 3
 
@@ -3555,34 +3731,35 @@ def _section_vectors(frames: tuple, chords) -> tuple:
     return scales, a, dets * (scales[:, _K0] * scales[:, _L0] * scales[:, _M0])
 
 
-def _solid_moments(a: onp.ndarray, b: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray, onp.ndarray]:
+def _solid_moments(
+    a: onp.ndarray, b: onp.ndarray, w: onp.ndarray
+) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray, onp.ndarray]:
     """
-    For a section between corresponding airfoil points a and b (point, 2), numbers: the factors of the integrals of 1,
-    X_j and X_j X_k over its ruled solid in the determinants of its 5 vectors e (`_SOLID_TRIPLES`), as arrays (10,),
-    (5, 10) and (5, 5, 10), the factors of det_t, e_a[j] det_t and e_a[j] e_b[k] det_t. A point of the solid, relative
-    to the start's origin, is X = sum_k c_k e_k, with c bilinear on each patch of the skin (along the outline and from
-    the start to the end) and c = (x_a, z_a, 0, 0, 0) at the start, (0, 0, 1, x_b, z_b) at the end. By the divergence
-    theorem, the integral of a homogeneous polynomial f of degree d over the solid is that of f det(X, X_t, X_s) / (3 +
-    d) over its surface (as in `_mass_properties_of_loft()`): over the patches, and the end's flat face, taken as
-    patches from the end's outline to its first point. The start's face adds nothing, as it lies in a plane through the
-    origin. Each integrand is a polynomial of at most degree 4 in each direction, exact by 3 Gauss points, and a sum
-    of products of c times det(e_k, e_l, e_m). Last, for the scale of rounding: the sum over the patches of the absolute
-    values of their factors of det_t in the volume, (10,). Kept for the arrays of `_cached()`.
+    For a section between the curves of two airfoils (a and b, (4, node), with the weights `w`, as in
+    `_section_moments()`), numbers: the factors of the integrals of 1, X_j and X_j X_k over its ruled solid in the
+    determinants of its 5 vectors e (`_SOLID_TRIPLES`), as arrays (10,), (5, 10) and (5, 5, 10), the factors of det_t,
+    e_a[j] det_t and e_a[j] e_b[k] det_t. A point of the solid, relative to the start's origin, is X = sum_k c_k e_k, with
+    c = (x_a, z_a, 0, 0, 0) on the start's curve, (0, 0, 1, x_b, z_b) on the end's, and linear along the rulings between
+    them. By the divergence theorem, the integral of a homogeneous polynomial f of degree d over the solid is that of f
+    det(X, X_t, X_s) / (3 + d) over its surface (as in `_mass_properties_of_loft()`): over the side, and the end's flat
+    face, taken as rulings from the end's curve to a point of it. The start's face adds nothing, as it lies in a plane
+    through the origin. Each integrand is a polynomial of at most degree 4 along the rulings, exact by 3 Gauss points,
+    and a sum of products of c times det(e_k, e_l, e_m). Last, for the scale of rounding: the sum over the nodes of the
+    absolute values of their factors of det_t in the volume, (10,). Kept for the arrays of `_cached()`.
     """
     from aerosandbox.geometry._loft import EDGE_NODES, EDGE_WEIGHTS
 
-    def patches(start: onp.ndarray, end: onp.ndarray) -> list:
-        """The sums of w c_k X_t_l X_s_m (times 1, c_a, c_a c_b) over rulings from `start` to `end` (point, 5)."""
-        s, t = EDGE_NODES[:, None, None], EDGE_NODES[None, :, None]  # Along the outline, and along the rulings
-        p, q, r_, u = (x[:, None, None, :] for x in (start, onp.roll(start, -1, axis=0), end, onp.roll(end, -1, axis=0)))
-        c = (1 - s) * (1 - t) * p + s * (1 - t) * q + (1 - s) * t * r_ + s * t * u
-        c_t = (1 - s) * (r_ - p) + s * (u - q) + 0 * t
-        c_s = (1 - t) * (q - p) + t * (u - r_) + 0 * s
+    def sides(start, start_slopes, end, end_slopes) -> list:
+        """The sums of w c_k X_t_l X_s_m (times 1, c_a, c_a c_b) over rulings from `start` to `end` (node, 5)."""
+        t = EDGE_NODES[None, :, None]  # Along the rulings
+        c = (1 - t) * start[:, None] + t * end[:, None]
+        c_t = end[:, None] - start[:, None] + 0 * t
+        c_s = (1 - t) * start_slopes[:, None] + t * end_slopes[:, None]
         c, c_t, c_s = (x.reshape(-1, 5) for x in (c, c_t, c_s))
-        w = onp.tile(onp.outer(EDGE_WEIGHTS, EDGE_WEIGHTS).ravel(), len(start))
-        g = (w[:, None, None, None] * c[:, :, None, None] * c_t[:, None, :, None] * c_s[:, None, None, :]).reshape(-1, 125)
-        per_patch = triples(g.reshape(len(start), -1, 125).sum(axis=1))  # (patch, triple)
-        return [g.sum(axis=0), c.T @ g, (c[:, :, None] * c[:, None, :]).reshape(-1, 25).T @ g, onp.abs(per_patch).sum(axis=0)]
+        weights = (w[:, None] * EDGE_WEIGHTS[None, :]).ravel()
+        g = (weights[:, None, None, None] * c[:, :, None, None] * c_t[:, None, :, None] * c_s[:, None, None, :]).reshape(-1, 125)
+        per_node = triples(g.reshape(len(start), -1, 125).sum(axis=1))  # (node, triple)
+        return [g.sum(axis=0), c.T @ g, (c[:, :, None] * c[:, None, :]).reshape(-1, 25).T @ g, onp.abs(per_node).sum(axis=0)]
 
     def triples(total: onp.ndarray) -> onp.ndarray:
         """The factors (..., 125) of det(e_k, e_l, e_m) as those of the triples k < l < m, (..., 10)."""
@@ -3593,36 +3770,45 @@ def _solid_moments(a: onp.ndarray, b: onp.ndarray) -> tuple[onp.ndarray, onp.nda
         ], axis=-1)
 
     def compute():
-        start, end = onp.zeros((len(a), 5)), onp.zeros((len(b), 5))
-        start[:, :2], end[:, 2], end[:, 3:] = a, 1.0, b
-        sums = [x + y for x, y in zip(patches(start, end), patches(end, onp.tile(end[:1], (len(end), 1))))]
+        n = a.shape[1]
+        start, end, start_slopes, end_slopes = (onp.zeros((n, 5)) for _ in range(4))
+        start[:, :2], end[:, 2], end[:, 3:] = a[:2].T, 1.0, b[:2].T
+        start_slopes[:, :2], end_slopes[:, 3:] = a[2:].T, b[2:].T
+        sums = [
+            x + y for x, y in zip(
+                sides(start, start_slopes, end, end_slopes),
+                sides(end, end_slopes, onp.tile(end[:1], (n, 1)), 0 * end_slopes),
+            )
+        ]
         factors = [
             (triples(total) / (3 + degree)).reshape((5,) * degree + (len(_SOLID_TRIPLES),))
             for total, degree in zip(sums[:3], (0, 1, 2))
         ]
         return (*factors, sums[3] / 3)
 
-    key = ("solid", id(a), id(b))  # Of the cache's own arrays, which it keeps with the moments, as `_section_moments()`
+    key = ("solid", id(a), id(b), id(w))  # Of the cache's own arrays, which it keeps with the moments
     kept = _kept(key)
-    if kept is not None and kept[0] is a and kept[1] is b:
+    if kept is not None and kept[0] is a and kept[1] is b and kept[3] is w:
         return kept[2]
     value = compute()
-    if not a.flags.writeable and not b.flags.writeable:
-        _keep(key, (a, b, value))
+    if not a.flags.writeable and not b.flags.writeable and not w.flags.writeable:
+        _keep(key, (a, b, value, w))
     return value
 
 
-def _loft_integrals_by_moments(coordinates: list, frames: tuple, chords, origin) -> tuple[list, Any]:
+def _loft_integrals_by_moments(
+    samples: list, weights: onp.ndarray, frames: tuple, chords, origin
+) -> tuple[list, Any]:
     """
-    The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the loft of these airfoil points (numbers, one array
-    (point, 2) for each cross-section) in these frames, with (x, y, z) relative to `origin`, of either sign, and the sum of
+    The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the loft of the airfoils' curves (numbers, as
+    `Wing._outline_samples()` gives them) in these frames, with (x, y, z) relative to `origin`, of either sign, and the sum of
     the absolute values of its terms: `volume_moments` of `_mass_properties_of_loft()`, the same numbers to rounding,
-    from factors of the points (`_solid_moments()`), in a few array steps whatever the numbers of points and sections.
+    from factors of the curves (`_solid_moments()`), in a few array steps whatever the numbers of points and sections.
     """
     scales, axes, dets = _section_vectors(frames, chords)  # dets: (section, triple)
     e = scales[:, :, None] * axes  # (section, vector, xyz)
     f0, f1, f2, f_abs = (
-        onp.stack(f) for f in zip(*(_solid_moments(a, b) for a, b in zip(coordinates[:-1], coordinates[1:])))
+        onp.stack(f) for f in zip(*(_solid_moments(a, b, weights) for a, b in zip(samples[:-1], samples[1:])))
     )
     volume = np.sum(f0 * dets, axis=-1)  # (section,)
     g1 = np.sum(f1 * dets[:, None, :], axis=-1)  # (section, 5)
@@ -3640,35 +3826,26 @@ def _loft_integrals_by_moments(coordinates: list, frames: tuple, chords, origin)
     return integrals, np.sum(f_abs * np.abs(dets))
 
 
-def _next(points):
-    """The next point of each outline, (point, ...): the last one's is the first one."""
-    return np.concatenate([points[1:], points[:1]], axis=0)
-
-
-
-def _blended_moments(outlines: list) -> tuple[list, list]:
+def _blended_moments(outlines: list, w: onp.ndarray) -> tuple[list, list]:
     """
-    For the outlines of K airfoils (numbers, (point, 2) each, whose points correspond), blended as the sum of f_k
-    times outline k, with shares f that sum to 1: the moments of `_loft.polygon_moments()` of the blend, each a
+    For the curves of K airfoils (numbers, (4, node) each at the same nodes, with the weights `w`, as
+    `Wing._outline_samples()` gives them), blended as the sum of f_k times curve k, with shares f that sum to 1: the
+    moments of `_loft.outline_moments()` of the blend, each a
     homogeneous polynomial of degree p + q + 2 in f, as (its value for K = 1, [(monomials, factors)] of each moment),
     a monomial being a sorted tuple of the indices k. Kept for the arrays of `_cached()`.
     """
     import itertools
 
-    from aerosandbox.geometry._loft import EDGE_NODES, EDGE_WEIGHTS, POWERS
+    from aerosandbox.geometry._loft import POWERS
 
-    key = ("blend",) + tuple(id(o) for o in outlines)
+    key = ("blend", id(w)) + tuple(id(o) for o in outlines)
     kept = _kept(key)
-    if kept is not None and all(a is b for a, b in zip(kept[0], outlines)):
+    if kept is not None and all(a is b for a, b in zip(kept[0], outlines)) and kept[2] is w:
         return kept[1]
     k = len(outlines)
-    c = onp.stack([onp.asarray(o, float) for o in outlines])  # (K, point, 2)
-    x, z = c[..., 0], c[..., 1]
-    dx, dz = onp.roll(x, -1, axis=1) - x, onp.roll(z, -1, axis=1) - z
-    s = EDGE_NODES[:, None, None]
-    xs, zs = ((a[None] + s * d[None]).transpose(1, 0, 2).reshape(k, -1) for a, d in ((x, dx), (z, dz)))
-    ds = onp.broadcast_to(dz[None], s.shape[:1] + dz.shape).transpose(1, 0, 2).reshape(k, -1)
-    edge_weights = onp.repeat(EDGE_WEIGHTS, x.shape[1])
+    c = onp.stack([onp.asarray(o, float) for o in outlines])  # (K, 4, node)
+    xs, zs, ds = c[:, 0], c[:, 1], c[:, 3]
+    edge_weights = w
     polynomials = []
     for p, q in POWERS:
         products = (edge_weights / (p + 1))[:, None]  # (edge point, the products of the indices so far)
@@ -3680,8 +3857,8 @@ def _blended_moments(outlines: list) -> tuple[list, list]:
             terms[monomial] = terms.get(monomial, 0.0) + value
         polynomials.append((list(terms), onp.array(list(terms.values()))))
     value = ([float(f[0]) for _, f in polynomials] if k == 1 else [], polynomials)
-    if all(not onp.asarray(o).flags.writeable for o in outlines):  # Arrays of `_cached()`
-        _keep(key, (outlines, value))
+    if all(not onp.asarray(o).flags.writeable for o in outlines) and not w.flags.writeable:  # Arrays of `_cached()`
+        _keep(key, (outlines, value, w))
     return value
 
 
@@ -3902,23 +4079,27 @@ def _blend_of_loft(
     airfoil_a: Airfoil, airfoil_b: Airfoil, fraction, same_points: bool
 ) -> Airfoil:
     """
-    The blend of two airfoils with `fraction` of `airfoil_b`, as an `_AirfoilOfLoft` where it is of coordinates. Airfoils
-    with the same points blend point by point, so the blend has exactly their points, and derivatives by both; others
-    are repaneled (`Airfoil.blend_with_another_airfoil()`).
+    The blend of two airfoils with `fraction` of `airfoil_b`, at the same x/c of each side (see `_chart`): of Kulfan
+    airfoils, the blend of their parameters, which is that; else an `_AirfoilOfLoft`, whose curve is the blend of their
+    curves, with its points at the union of theirs. Airfoils with the same points blend point by point, so the blend
+    has exactly their points, and derivatives by both. By a fraction of unknowns of an `Opti`, of airfoils of
+    coordinates: a Kulfan airfoil for the analyses (`Airfoil.blend_with_another_airfoil()`), whose curve is still the
+    blend of theirs (`_chart.chart_of()`).
     """
+    name = airfoil_a.name if airfoil_a.name == airfoil_b.name else _blend_name(airfoil_a.name, airfoil_b.name, fraction)
     if same_points:
         a, b = airfoil_a.coordinates, airfoil_b.coordinates
         assert a is not None and b is not None
-        name = airfoil_a.name if airfoil_a.name == airfoil_b.name else _blend_name(airfoil_a.name, airfoil_b.name, fraction)
         return _AirfoilOfLoft(name, a + fraction * (b - a), airfoil_a, airfoil_b, fraction)
-    blend = airfoil_a.blend_with_another_airfoil(
-        airfoil=airfoil_b, blend_fraction=fraction
-    )
-    if type(blend) is Airfoil:
-        blend = _AirfoilOfLoft(
-            blend.name, blend.coordinates, airfoil_a, airfoil_b, fraction
-        )
-    return blend
+    kulfans = isinstance(airfoil_a, KulfanAirfoil) and isinstance(airfoil_b, KulfanAirfoil)
+    if kulfans or np.library_of(fraction) == "unsolved":
+        return airfoil_a.blend_with_another_airfoil(airfoil=airfoil_b, blend_fraction=fraction)
+    from aerosandbox.geometry._chart import chart_of, has_nose, outline, union_knots, _BlendChart
+
+    charts = [chart_of(airfoil_a), chart_of(airfoil_b)]
+    blend = _BlendChart(*charts, fraction, name)
+    points = outline(blend, union_knots(charts, 0), union_knots(charts, 1), has_nose(charts))
+    return _AirfoilOfLoft(name, points, airfoil_a, airfoil_b, fraction)
 
 
 class _AirfoilOfLoft(Airfoil):
@@ -3948,92 +4129,19 @@ class _AirfoilOfLoft(Airfoil):
         )
 
 
-def _joined_outlines(coordinates: list, xs: list) -> list:
+class _DeflectedAirfoil(Airfoil):
     """
-    The points (point, 2) of airfoils, so that they correspond: on each side (upper and lower, from the point of the
-    smallest x/c), each airfoil at the union of all their x/c on that side (see `_join_plan()`), by linear interpolation
-    (beyond its ends, its end point). An airfoil of points is piecewise linear in x/c on each side, so each keeps its own
-    outline exactly, with segments of zero length added; where its x/c on a side are the union, it keeps its own points,
-    to the bit: so airfoils of the same sampling (NACA, Kulfan) are joined point by point, and others never by their
-    indices alone. `xs`: the x/c of each airfoil (numbers where known). Which points correspond is decided on the values
-    (for unknowns of an `Opti`, at its initial guess, held: `np.hold()`); the interpolation is a formula of the x/c.
-    Coordinate airfoils whose x/c are traced by `jax.jit()` have no values to decide on: a `NotImplementedError`.
+    An airfoil with deflected control surfaces, of `Wing._with_deflected_shape()`, for drawings and exports: its points
+    are those of `Airfoil.add_control_surface()`, and its curve is that of the undeflected airfoil, turned the same way
+    (see `_chart._DeflectedChart`), so that it joins the next airfoil at the same x/c of the undeflected ones, also
+    where a side of the deflected one turns back in x.
     """
-    values = [x if np.is_number(x) else np.known_value(x) for x in xs]
-    if any(v is None for v in values):  # Unknowns of an `Opti`, or traced by JAX
-        les, plans = hold(_join_plan, *xs, message="which points of the wing's different airfoils correspond")
-    else:  # Numbers: kept for the next calls, by their bytes
-        les, plans = _join_plan_of_bytes(tuple(onp.asarray(v, dtype=float).tobytes() for v in values))
-    joined: list[list] = [[], []]
-    for side, (sources, rows) in enumerate(plans):
-        parts = []
-        for c, x, le in zip(coordinates, xs, les):
-            index = onp.arange(le, -1, -1) if side == 0 else onp.arange(le, onp.shape(x)[0])
-            parts.append((x[index], c[index, 1]))
-        offsets = onp.cumsum([0] + [onp.shape(x)[0] for x, _ in parts])
-        at = np.concatenate([x for x, _ in parts])[onp.array([offsets[k] + i for k, i in sources])]  # The union
-        for (x, z), (own, lo, hi) in zip(parts, rows):
-            own, lo, hi = (onp.array(r, dtype=int) for r in (own, lo, hi))
-            mine, others = onp.flatnonzero(own >= 0), onp.flatnonzero(own < 0)
-            if len(others) == 0:
-                joined[side].append(np.stack([x[own], z[own]], axis=1))
-                continue
-            x_lo, x_hi, z_lo, z_hi, x_at = x[lo[others]], x[hi[others]], z[lo[others]], z[hi[others]], at[others]
-            order = onp.argsort(onp.concatenate([mine, others]))
-            joined[side].append(np.stack([
-                np.concatenate([x[own[mine]], x_at])[order],
-                np.concatenate([z[own[mine]], z_lo + (z_hi - z_lo) / (x_hi - x_lo) * (x_at - x_lo)])[order],
-            ], axis=1))
-    return [np.concatenate([np.flip(upper, axis=0), lower[1:]], axis=0) for upper, lower in zip(*joined)]
 
+    _private_data = ("_undeflected", "_deflections", "_scale")
 
-@functools.lru_cache(maxsize=_CACHE_SIZE)
-def _join_plan_of_bytes(keys: tuple[bytes, ...]) -> tuple:
-    """`_join_plan()` of x/c that are numbers, from their bytes."""
-    return _join_plan(*(onp.frombuffer(key) for key in keys))
-
-
-def _join_plan(*values) -> tuple:
-    """
-    For `_joined_outlines()`, from the values of the airfoils' x/c: the index of each one's leading edge (its smallest
-    x/c), and for each side, from the leading edge, the union of their x/c: each distinct x/c as many times as the airfoil
-    with the most points there has, as (airfoil, point) of the first that has it; and for each airfoil, at each place of
-    the union, its own point (or -1) and else the points of the interpolation: the j-th copy of an x/c takes an airfoil's
-    j-th point there (its last, if it has fewer), beyond its ends its end point, and between its points, the last point
-    before and the first one after (so the near ones of a vertical edge). As tuples of ints, so that `np.hold()` compares.
-    """
-    try:
-        values = [onp.asarray(v, dtype=float) for v in values]
-    except Exception:
-        values = [onp.full(1, onp.nan)]
-    if any(onp.any(onp.isnan(v)) for v in values):
-        raise NotImplementedError(
-            "The x/c of different airfoils whose points are traced (as by `jax.jit()`) must be known, to join their "
-            "points: give them x/c of numbers (such as with `KulfanAirfoil`), or use one airfoil for all cross-sections."
-        )
-    les = tuple(int(onp.argmin(v)) for v in values)
-    plans = []
-    for side in (0, 1):
-        sides = [  # Steps back in x (as near some noses) are held at their highest x
-            onp.maximum.accumulate(v[le::-1] if side == 0 else v[le:]) for v, le in zip(values, les)
-        ]
-        distinct = onp.unique(onp.concatenate(sides))
-        starts = [onp.searchsorted(v, distinct, "left") for v in sides]
-        counts = [onp.searchsorted(v, distinct, "right") - start for v, start in zip(sides, starts)]
-        sources: list = []
-        rows: list = [([], [], []) for _ in sides]
-        for d in range(len(distinct)):
-            first = next(k for k in range(len(sides)) if counts[k][d])
-            for j in range(int(max(c[d] for c in counts))):
-                sources.append((first, int(starts[first][d])))  # Where its running maximum reaches this x/c
-                for k, v in enumerate(sides):
-                    start, count = int(starts[k][d]), int(counts[k][d])
-                    own = start + min(j, count - 1) if count else 0 if start == 0 else len(v) - 1 if start == len(v) else -1
-                    rows[k][0].append(own)
-                    rows[k][1].append(start - 1 if own < 0 else 0)
-                    rows[k][2].append(start if own < 0 else 0)
-        plans.append((tuple(sources), tuple(tuple(tuple(r) for r in row) for row in rows)))
-    return les, tuple(plans)
+    def __init__(self, coordinates, undeflected: Airfoil, deflections: list, scale):
+        super().__init__(name=undeflected.name, coordinates=coordinates)
+        self._undeflected, self._deflections, self._scale = undeflected, deflections, scale
 
 
 class WingXSec(AeroSandboxObject):

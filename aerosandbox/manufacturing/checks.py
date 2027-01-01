@@ -771,22 +771,25 @@ def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dic
 def _sections_and_volumes(wings: list, out: list) -> None:
     """
     Each straight wing's faceted B-rep against the model: its corners against `wing.section_at()` at each
-    cross-section (its faces are the rulings between them), and its volume against `wing.volume()`.
+    cross-section (its faces are the rulings between them), and its volume against that of the same polygons
+    (`_faceted_volumes()`; `wing.volume()` is that of the curves through their points).
     """
     from scipy.spatial import KDTree
 
     from aerosandbox.geometry import _cad
+    from aerosandbox.geometry.wing import _faceted_volumes
 
     for wing in wings:
         if wing._curve is not None:  # A smooth loft: its pieces against its curves are a tolerance (see above)
             continue
         name = wing.name or "wing"
         surface = _cad.wing_surface(wing, "faceted", measure=False)
-        given = float(wing.volume())
+        given = float(onp.sum(_faceted_volumes(onp.asarray(wing._skin_outlines()[0], dtype=float))))
+        given = 2 * given if wing.symmetric else given
         built = sum(_cad.adaptive_volume(solid, 1e-8) for solid in surface.solids) / 1e9
         if abs(built - given) > _SAME_VOLUME * abs(given):
             out.append(Finding(name, "sizing model",
-                               f"its faceted B-rep's volume is {1e9 * built:.1f} mm^3, where `wing.volume()` is "
+                               f"its faceted B-rep's volume is {1e9 * built:.1f} mm^3, where that of its polygons is "
                                f"{1e9 * given:.1f} mm^3", 1e9 * (built - given), "mm^3"))  # fmt: skip
         spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
         fractions = onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])
