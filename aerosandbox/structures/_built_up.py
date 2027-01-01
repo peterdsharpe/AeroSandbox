@@ -228,7 +228,7 @@ class _Surface:
         return z, dz, ddz
 
 
-class _Section:
+class _BuiltUp:
     """
     The section of each station (leading axes), of airfoils `surface` and chords `chord` (...,), from `members`. Its
     results are attributes; `_flows()` gives shear flows for margins.
@@ -1142,7 +1142,7 @@ def _solve_spd(K, r):
 ##### The results of a section
 
 
-def _results(s: _Section) -> dict:
+def _results(s: _BuiltUp) -> dict:
     """The results of a section, each (...,) by station, by name, in an order that its members and choices decide."""
     out: dict[Any, Any] = {name: getattr(s, name) for name in (
         "EA", "x_na", "z_na", "EI_product", "GJ", "x_shear_center", "mass_per_length", "x_cg", "z_cg"
@@ -1194,7 +1194,7 @@ def _section(kulfan: tuple, chord, members: list, *, n_points: int = 8, buckled=
     arrays = [a for x in arrays for a in (x if isinstance(x, tuple) else (x,)) if a is not None and not isinstance(a, str)]
     unknown = [x for x in arrays if np.library_of(x) == "unsolved"]
     if not unknown:
-        s = _Section(surface, chord, members, n_points=n_points, buckled=buckled, slopes=slopes)
+        s = _BuiltUp(surface, chord, members, n_points=n_points, buckled=buckled, slopes=slopes)
         return _results(s)
 
     def decide(*values):
@@ -1209,13 +1209,13 @@ def _section(kulfan: tuple, chord, members: list, *, n_points: int = 8, buckled=
             for m in members
         ]  # fmt: skip
         with onp.errstate(all="ignore"):
-            twin = _Section(_Surface(*map(put, kulfan)), put(chord), twin_members, n_points=n_points, buckled=buckled,
+            twin = _BuiltUp(_Surface(*map(put, kulfan)), put(chord), twin_members, n_points=n_points, buckled=buckled,
                             slopes=None if slopes is None else tuple(map(put, slopes)))
             _results(twin)
         return _discrete(tuple(twin.decisions))
 
     decisions = hold(decide, *unknown, message="where the members of a wing's section lie along its chord")
-    return _results(_Section(surface, chord, members, n_points=n_points, buckled=buckled, decisions=decisions, slopes=slopes))
+    return _results(_BuiltUp(surface, chord, members, n_points=n_points, buckled=buckled, decisions=decisions, slopes=slopes))
 
 
 ##### Along the span

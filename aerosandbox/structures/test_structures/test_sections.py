@@ -645,7 +645,7 @@ def test_built_up_section_margins_by_hand():
     kulfan = (airfoil.upper_weights, airfoil.lower_weights, airfoil.leading_edge_weight, airfoil.TE_thickness)
     chord, h_cap, w_cap, t_web = 0.3, 2e-3, 20e-3, 1e-3
     members = [b._Cap("cap", 0.3, h_cap, w_cap, aluminum, 2810), b._Web("web", 0.3, t_web, aluminum, 2810, grain_deg=0.0)]
-    s = b._Section(b._Surface(*kulfan), chord, members)
+    s = b._BuiltUp(b._Surface(*kulfan), chord, members)
     r = b._results(s)
     rows = {(row["member"], row["mode"]): row for row in r["margins"]}
     cap = s._caps[id(members[0]), "upper"]
@@ -662,7 +662,7 @@ def test_built_up_section_margins_by_hand():
     assert float(rows["cap (upper)", "buckling on the web"]["critical"]) == pytest.approx(2 * (k * 71e9 * w_cap * h_cap**3 / 12) ** 0.5, rel=1e-9)
     # Bredt: a closed skin of 1 mm, its shear flow per unit torque 1 / (2 A) of the area its mid-line encloses
     t = 1e-3
-    s = b._Section(b._Surface(*kulfan), chord, [b._Cover("skin", t, 2810, aluminum, (0.0, 1.0))])
+    s = b._BuiltUp(b._Surface(*kulfan), chord, [b._Cover("skin", t, 2810, aluminum, (0.0, 1.0))])
     row = next(row for row in b._results(s)["margins"] if row["member"] == "skin (upper)" and row["mode"] == "buckling")
     x = np.cos(np.linspace(np.pi, 0, 2001)) / 2 + 0.5
     enclosed = np.trapezoid(airfoil.local_thickness(x), x) * chord**2 - t * 2.04 * chord / 2  # Less half the wall, about
