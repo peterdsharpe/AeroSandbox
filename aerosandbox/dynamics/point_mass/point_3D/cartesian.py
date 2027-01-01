@@ -3,10 +3,12 @@ from aerosandbox.dynamics.point_mass.common_point_mass import (
     _DynamicsPointMassBaseClass,
     _DynamicsAxes,
     _one_at_rest,
+    _components,
+    _numbers_by_position,
 )
 from aerosandbox.weights.mass_properties import MassProperties
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import PointLike, Vectorizable
 
 
 class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
@@ -230,11 +232,14 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
 
         return x_to, y_to, z_to
 
+    @_numbers_by_position("force")
     def add_force(
         self,
         Fx: Vectorizable = 0,
         Fy: Vectorizable = 0,
         Fz: Vectorizable = 0,
+        *,
+        force: PointLike | None = None,
         axes: _DynamicsAxes = "earth",
     ) -> None:
         """
@@ -247,10 +252,14 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
         Parameters
         ----------
         Fx, Fy, Fz : Vectorizable
-            Force in the x-, y- and z-direction in the axis system chosen. [N]
+            Force in the x-, y- and z-direction in the axis system chosen, by name if arrays. [N]
+        force : PointLike | None
+            The whole force, of shape `(..., 3)`, such as `aero["F_w"]`, in place of its components. [N]
         axes : Literal["geometry", "body", "wind", "stability", "earth"]
             The axis system that the specified force is in.
         """
+        if force is not None:
+            Fx, Fy, Fz = _components(force, "force", "`Fx=...`, `Fy=...`, `Fz=...`")
         Fx_e, Fy_e, Fz_e = self.convert_axes(
             x_from=Fx, y_from=Fy, z_from=Fz, from_axes=axes, to_axes="earth"
         )

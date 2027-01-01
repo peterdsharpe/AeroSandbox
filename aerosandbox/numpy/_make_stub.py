@@ -44,7 +44,6 @@ RESULTS = {
     "TERNARY": (3, None, "Any", "Any"),
     "REDUCTIONS": (1, None, "Any", "Any"),
     "SHAPES": (1, None, "_NDArray[Any]", "_NDArray[Any]"),
-    "ARRAYS": (1, None, "_NDArray[Any]", "_NDArray[Any]"),
 }
 
 HEADER = """\
@@ -60,6 +59,7 @@ from aerosandbox.numpy.typing import _AnyArray
 _A = TypeVar("_A", bound=_AnyArray)
 _Number: TypeAlias = int | float | complex | _onp.generic
 _NumPy: TypeAlias = _onp.ndarray[Any, Any] | _Number | Sequence[Any]  # Arrays of no other library
+_Plain: TypeAlias = _onp.ndarray[Any, Any] | _Number
 """
 
 WHERE = """\
@@ -91,6 +91,17 @@ def _overloads(name: str, function, family: str) -> str:
             ("Sequence[Any]", "Any"),
         ]
         return "\n".join(_signature(name, parameters, [t], r) for t, r in cases)
+    if family == "ARRAYS":
+        # A list (of lists) with an array of another library in it is one, too, as `np.array([x, 0])` of unknowns
+        parameters = list(inspect.signature(function).parameters.values())[:1]
+        cases = [
+            ("_Plain", "_NDArray[Any]"),
+            ("_A", "_A"),
+            ("Sequence[_Plain | Sequence[_Plain]]", "_NDArray[Any]"),
+            ("Sequence[_Plain | _A | Sequence[_Plain | _A]]", "_A"),
+            ("Any", "_NDArray[Any]"),  # Any other object, as NumPy's
+        ]
+        return "\n".join(_signature(name, parameters, [t], r) for t, r in cases)
     n, numbers, numpy, others = RESULTS[family]
     if name == "where":
         numpy = others = "_NDArray[Any]"
@@ -102,8 +113,7 @@ def _overloads(name: str, function, family: str) -> str:
         (["_NumPy"] * i + ["_A"] + ["Any"] * (n - i - 1), "_A")
         for i in reversed(range(n))
     ]
-    # `array()` and `asarray()` take any object, as NumPy's do
-    cases.append(([("Any" if family == "ARRAYS" else "_NumPyArrayLike")] * n, others))
+    cases.append((["_NumPyArrayLike"] * n, others))
     signatures = [_signature(name, parameters, types, r) for types, r in cases]
     return "\n".join([WHERE] * (name == "where") + signatures)
 
@@ -149,7 +159,7 @@ def make_stub() -> str:
         # (`array` is a family below)
         "from numpy import spacing as spacing\nfrom aerosandbox.numpy import typing as typing\n",
     ]
-    for family in [*RESULTS, "JOINS"]:
+    for family in [*RESULTS, "ARRAYS", "JOINS"]:
         for name in globals()[family]:
             # Not where AeroSandbox has a function of its own: then the stub has its signature
             if getattr(np, name).__module__ == "aerosandbox.numpy":

@@ -446,14 +446,12 @@ def test_operating_point_with_an_array_of_length_1(
 
 def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
     """The analysis computes the influences at the collocation points and at the vortices only once."""
-    from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method as module
-
     calls = []
-    original = module.calculate_induced_velocity_horseshoe
+    original = asb.VortexLatticeMethod._compute_influences
     monkeypatch.setattr(
-        module,
-        "calculate_induced_velocity_horseshoe",
-        lambda **kwargs: calls.append(1) or original(**kwargs),
+        asb.VortexLatticeMethod,
+        "_compute_influences",
+        lambda self, *args: calls.append(1) or original(self, *args),
     )
     asb.VortexLatticeMethod(
         _airplane_with_tail(),
@@ -1088,6 +1086,7 @@ def test_profile_drag_matches_lifting_line(alpha):
     lifting_line = asb.LiftingLine(**options).run()
 
     assert aero["D_induced"] == pytest.approx(inviscid["D"])
+    assert inviscid["D_induced"] == inviscid["D"] and inviscid["D_profile"] == 0  # All of it, without profile drag
     assert aero["CL"] == pytest.approx(inviscid["CL"], rel=0.005)
     # At zero angle of attack, two thirds of this is profile drag.
     assert aero["CD"] == pytest.approx(lifting_line["CD"], rel=0.1)
@@ -1426,7 +1425,7 @@ def test_analysis_saved_with_an_older_version():
     assert len(analysis.copy().get_spanwise_loads()["CL"]) == 4
     velocities = analysis.copy().get_velocity_at_points(np.array([[0, 0, 5.0]]))
     assert velocities.shape == (1, 3)
-    assert analysis.copy().calculate_streamlines().ndim == 3
+    assert analysis.copy().trace_streamlines().shape[-1] == 3
 
 
 @pytest.mark.parametrize("y_root, warns", [(0.17e-3, True), (0, False), (0.3, False)])
