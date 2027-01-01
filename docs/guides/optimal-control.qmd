@@ -226,7 +226,8 @@ optimized = sol(dyn)  # The same object, with numbers
 simulated = optimized.simulate(time, add_forces, controls={"force": sol(force)})
 miss = abs(simulated.x_e[-1] - 1)  # m
 print(f"The block misses its target by {1000 * miss:.1f} mm")
-worst = np.abs(simulated.interval_errors["x_e"]).max()  # m
+errors = optimized.interval_errors(time, add_forces, controls={"force": sol(force)})
+worst = np.abs(errors["x_e"]).max()  # m
 print(f"The worst of the {len(time) - 1} intervals misses by {1000 * worst:.2f} mm")
 ```
 
@@ -249,7 +250,7 @@ effort_mixed = np.trapezoid(mixed(force) ** 2, time)  # N² s
 
 If the miss is too large for your purpose, use more points or, for a smooth solution, the more accurate method. If the final time is a variable, pass `sol(time)`. Pass the method of the optimization to `simulate()` as well, such as `method="hermite_simpson"`: between the points, it then shapes the control as that method assumes, a straight line by default, a parabola through each group of three points for this one. Then only the error of the method remains.
 
-The miss at the end adds up the errors of all intervals. `simulated.interval_errors` holds each interval's error on its own, by state: each interval is flown again from the optimized state at its start, and compared with the optimized state at its end. Where these errors are largest, the motion needs more points. They shrink at one order more than the method, as the cube of the step by default. `simulate()` does not steer either: an unstable vehicle drifts away from the optimized path, even if that path is good.
+The miss at the end adds up the errors of all intervals. `optimized.interval_errors()`, with the arguments of `simulate()`, gives each interval's error on its own, by state: each interval is flown again from the optimized state at its start, and compared with the optimized state at its end. Where these errors are largest, the motion needs more points. They shrink at one order more than the method, as the cube of the step by default. `simulate()` does not steer either: an unstable vehicle drifts away from the optimized path, even if that path is good.
 
 ## A recipe for your own problem {#sec-optimal-control-recipe}
 

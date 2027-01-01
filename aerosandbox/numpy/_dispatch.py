@@ -116,6 +116,7 @@ def _dispatch(function, path: str):
     def wrapper(*args, **kwargs):
         # NumPy's own arrays and numbers, also in a list (the first argument of `concatenate`), go to NumPy at once: the
         # same as `library_of()` gives for them, in the time of a few set lookups, since most calls are on small arrays.
+        # Without keywords, the call is the one to NumPy's function itself, as fast as Python can pass it on.
         for x in args:
             if type(x) not in _plain:
                 if type(x) is list or type(x) is tuple:
@@ -126,6 +127,8 @@ def _dispatch(function, path: str):
                         continue
                 break
         else:
+            if not kwargs:
+                return function(*args)
             for x in kwargs.values():
                 if type(x) not in _plain:
                     break

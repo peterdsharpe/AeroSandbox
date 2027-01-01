@@ -68,6 +68,18 @@ def test_batches_of_axes_and_of_euler_angles():
     assert result.shape == (3, 2, 3, 3)
     assert result[2, 1] == pytest.approx(np.rotation_matrix_from_euler_angles(0.2, 0.5, 0.6))
     assert np.rotation_matrix_2D(np.array([0.1, 0.2, 0.3])).shape == (3, 2, 2)
+    for batch in [(1,), (3,), (2, 4)]:  # Each matrix of a batch of numbers is the one of its own angles
+        a = np.linspace(0.1, 1.3, int(np.prod(batch))).reshape(batch)
+        for f in (
+            np.rotation_matrix_2D,
+            lambda a: np.rotation_matrix_3D(a, "x"),  # With the constants 0 and 1
+            lambda a: np.rotation_matrix_3D(a, [1.0, 2.0, 3.0]),
+            lambda a: np.rotation_matrix_from_euler_angles(a, 0.2, 2 * a),  # One angle a number
+        ):
+            result = f(a)
+            assert result.shape == batch + np.shape(f(0.5))
+            for i in np.ndindex(batch):
+                assert result[i] == pytest.approx(f(a[i]), rel=1e-15, abs=1e-15)
 
     # The same for variables and tensors, and a list of components for `as_array=False`
     opti = asb.Opti()
