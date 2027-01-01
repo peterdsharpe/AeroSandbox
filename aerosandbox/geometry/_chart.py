@@ -71,6 +71,10 @@ class _Chart:
         """The angles between which the curve is smooth, from 0 to pi, as numbers: for quadrature."""
         return self.knots(side)
 
+    def corners(self, side: int) -> onp.ndarray:
+        """The angles where the curve's direction may jump (of a polygon, its points), as numbers."""
+        return self.knots(side) if self.linear[side] else onp.array([0.0, onp.pi])
+
     def evaluate(self, side: int, a: onp.ndarray) -> tuple:
         """x, z and their derivatives by a at the angles `a` (numbers from 0 to pi), in the library of the airfoil."""
         raise NotImplementedError
@@ -333,6 +337,9 @@ class _BlendChart(_Chart):
     def intervals(self, side: int) -> onp.ndarray:
         return onp.union1d(*(c.intervals(side) for c in self.charts))
 
+    def corners(self, side: int) -> onp.ndarray:
+        return onp.union1d(*(c.corners(side) for c in self.charts))
+
     def key(self) -> tuple | None:
         keys = [c.key() for c in self.charts]
         if None in keys or not np.is_number(self.fraction):
@@ -353,15 +360,43 @@ class _DeflectedChart(_Chart):
 
     def __init__(self, chart: _Chart, deflections: list, scale, name: str):
         self.chart, self.deflections, self.scale, self.name = chart, deflections, scale, name
+        self._hinge_angles: dict = {}
         self.turns_back = chart.turns_back
         self.nose = chart.nose
         self.linear = chart.linear
 
+    def _hinges(self, side: int) -> onp.ndarray:
+        """The angles where the side passes into a turned part, a corner (by bisection of where it is turned)."""
+        if side in self._hinge_angles:
+            return self._hinge_angles[side]
+        found = []
+        for hinge_x, hinge_z, degrees in self.deflections:
+            if not (np.is_number(hinge_x) and np.is_number(hinge_z) and np.is_number(degrees)):
+                continue
+            half = onp.radians(float(degrees)) / 2
+
+            def behind(a):
+                x, z, _, _ = self.chart.evaluate(side, onp.atleast_1d(a))
+                return float(onp.asarray(x - hinge_x)[0]) * onp.cos(half) + float(onp.asarray(z - hinge_z)[0]) * onp.sin(half) > 0
+
+            low, high = 0.0, onp.pi
+            if behind(low) or not behind(high):
+                continue
+            for _ in range(60):
+                middle = (low + high) / 2
+                low, high = (low, middle) if behind(middle) else (middle, high)
+            found.append(high)
+        self._hinge_angles[side] = onp.array(found)
+        return self._hinge_angles[side]
+
     def knots(self, side: int) -> onp.ndarray:
-        return self.chart.knots(side)
+        return onp.union1d(self.chart.knots(side), self._hinges(side))
 
     def intervals(self, side: int) -> onp.ndarray:
-        return self.chart.intervals(side)
+        return onp.union1d(self.chart.intervals(side), self._hinges(side))
+
+    def corners(self, side: int) -> onp.ndarray:
+        return onp.union1d(self.chart.corners(side), self._hinges(side))
 
     def evaluate(self, side: int, a: onp.ndarray) -> tuple:
         x, z, dx, dz = self.chart.evaluate(side, a)

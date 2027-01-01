@@ -132,9 +132,9 @@ def test_cadquery_wings_are_valid_closed_solids(wing: asb.Wing, tmp_path) -> Non
 def test_cadquery_corners() -> None:
     """
     Flat plates, diamond airfoils, and boxy or diamond-shaped fuselages keep their corners, also in a loft to a smooth
-    airfoil. Before, one smooth curve went around them: this plate was 28% thick instead of 4%. (The plate's nose is a
-    line between two points; the CAD lofts it to the diamond's nose, a point, and the first half of the diamond's first
-    line on its lower side, 60% of the chord: 1.4% more volume than the surface at the same x/c.)
+    airfoil. Before, one smooth curve went around them: this plate was 28% thick instead of 4%. The wings are the surface
+    at the same x/c, also where the plate's nose, a line between two points, meets the diamond's, a point (their CAD was
+    1.4% more, the loft of OpenCASCADE); the diamond's sharp trailing edge is thickened to 0.1% of the chord.
     """
     pytest.importorskip("cadquery")
     plate = asb.Airfoil(
@@ -160,6 +160,13 @@ def test_cadquery_corners() -> None:
     )
     parts = [shape_of(part) for part in airplane.generate_cadquery_geometry().children]
     assert all(part.isValid() for part in parts)
+    from aerosandbox.geometry._cad import adaptive_volume
+
+    thickened = [wing.copy() for wing in airplane.wings]  # As the CAD thickens them
+    for xsec in (x for wing in thickened for x in wing.xsecs):
+        xsec.airfoil = xsec.airfoil.set_TE_thickness(0.001) if xsec.airfoil.TE_thickness < 0.001 else xsec.airfoil
+    wings = [adaptive_volume(part) / 1e9 for part in parts[:3]]
+    assert wings == pytest.approx([wing.volume() for wing in thickened], rel=1e-8)
     assert [part.Volume() / 1e9 for part in parts] == pytest.approx(
         [
             part.mass_properties(density=1).mass
@@ -206,6 +213,8 @@ def test_cadquery_deflected_control_surfaces() -> None:
 def test_cadquery_control_surface_that_points_forward() -> None:
     """The deflected wing used to shrink to almost nothing if its trailing edge was ahead of its nose."""
     pytest.importorskip("cadquery")
+    from aerosandbox.geometry._cad import adaptive_volume
+
     airfoil = asb.Airfoil("naca0012")
     surface = asb.ControlSurface(hinge_point=0.05, deflection_deg=120)
     wing = asb.Wing(
@@ -216,7 +225,7 @@ def test_cadquery_control_surface_that_points_forward() -> None:
     )
     (part,) = asb.Airplane(wings=[wing]).generate_cadquery_geometry().children
     assert shape_of(part).isValid()
-    assert shape_of(part).Volume() / 1e9 == pytest.approx(wing.volume(), rel=0.1)
+    assert adaptive_volume(shape_of(part)) / 1e9 == pytest.approx(wing.volume(), rel=0.1)
 
 
 @pytest.mark.parametrize(

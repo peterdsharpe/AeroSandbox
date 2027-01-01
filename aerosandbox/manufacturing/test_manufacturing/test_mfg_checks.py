@@ -721,7 +721,7 @@ def test_check_describes_what_has_no_solid(tmp_path):
     if importlib.util.find_spec("cadquery") is not None:
         from aerosandbox.geometry._cad import adaptive_volume, wing_surface
 
-        (delta, _) = wing_surface(airplane.wings[0]).solids  # A cap of no area at the tip: its exact volume
+        (delta, _) = wing_surface(airplane.wings[0], "spline").solids  # A cap of no area at the tip: its exact volume
         assert delta.isValid() and adaptive_volume(delta) * 2e-9 == pytest.approx(airplane.wings[0].volume(), rel=1e-6)
         with pytest.warns(UserWarning, match="Wing 'Tail': it has no thickness"):
             assembly = mfg.export_step(airplane, tmp_path / "delta.step")

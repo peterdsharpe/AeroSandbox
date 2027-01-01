@@ -1673,8 +1673,10 @@ class Airplane(AeroSandboxObject):
 
         Control surfaces are shown with their deflections (except for leading-edge devices).
 
-        The outlines of cross-sections are smooth curves, except at corners: those of airfoils such as a flat plate, and
-        those of diamond-shaped and boxy fuselages.
+        The outlines of cross-sections are smooth curves, except at corners: those of airfoils such as a flat plate, the
+        hinges of deflected control surfaces, and those of diamond-shaped and boxy fuselages. A wing's surface is
+        AeroSandbox's own, the airfoils' curves joined at the same x/c (see `Wing`): one B-spline surface ruled between
+        them for each side, so its volume is `Wing.volume()` of its airfoils with their trailing edges as thickened.
 
         Parameters
         ----------
@@ -1692,9 +1694,8 @@ class Airplane(AeroSandboxObject):
             and no height) is a vertex instead.
         split_leading_edge : bool
             Whether to split each airfoil's outline at the leading edge into separate upper
-            and lower splines. If False, the solids have the right shape, but the volume and
-            mass properties that OpenCASCADE computes for wings can be far too low (by up to
-            about 40%, depending on the airfoil).
+            and lower faces. If False, the sides of airfoils without corners are one face over
+            the nose, of the same shape.
 
         Returns
         -------
@@ -1789,9 +1790,8 @@ class Airplane(AeroSandboxObject):
             software that can arise from extremely thin (i.e., <1e-6 meters) trailing edges.
         split_leading_edge : bool
             Whether to split each airfoil's outline at the leading edge into separate upper
-            and lower splines. If False, the solids have the right shape, but the volume and
-            mass properties that OpenCASCADE computes for wings can be far too low (by up to
-            about 40%, depending on the airfoil).
+            and lower faces. If False, the sides of airfoils without corners are one face over
+            the nose, of the same shape.
 
         Returns
         -------
@@ -2382,62 +2382,6 @@ def _style_panes(
             pane.set_facecolor(color)
         if alpha is not None:
             pane.set_alpha(alpha)
-
-
-def _divide_outlines(
-    airfoils: list[Airfoil], split_leading_edge: bool
-) -> list[list[np.ndarray]]:
-    """
-    Divide the outlines of the airfoils of a wing into edges for a CAD program, with their points at the same x/c of
-    each (see `aerosandbox.geometry._chart`).
-
-    Each airfoil's points are those of its curve at the union of all airfoils' points. A side with corners, such as a
-    flat plate's, is straight between them (`Airfoil.repanel()` has the same rule for what a corner is). A loft needs
-    the same edges at all cross-sections, so the other airfoils are divided, too, at the same x/c.
-
-    Parameters
-    ----------
-    airfoils : list[Airfoil]
-        The airfoils of all cross-sections.
-    split_leading_edge : bool
-        Whether to divide airfoils without corners at the leading edge.
-
-    Returns
-    -------
-    list[list[np.ndarray]]
-        For each airfoil, its edges in order, from the trailing edge over the upper side. Each is an array of points
-        [x, y]. If it has two, it is straight. A nose of two points (see `_chart._PointsChart`) is a straight edge of its
-        own, after the upper side's edges; where others have a nose of one point, theirs is the line from it to their
-        lower side at half its first interval, where their lower side's first edge starts.
-    """
-    from aerosandbox.geometry._chart import chart_of, union_knots
-
-    charts = [chart_of(af) for af in airfoils]
-    nose, every_nose = any(c.nose for c in charts), all(c.nose for c in charts)
-    edges: list[list[np.ndarray]] = [[] for _ in airfoils]
-    for side in (0, 1):
-        knots = union_knots(charts, side)
-        corners = [knots[[0, -1]]] + [c.knots(side) for c in charts if c.linear[side]]
-        corners = np.unique(np.concatenate(corners))
-        order = slice(None, None, -1) if side == 0 else slice(None)  # From the trailing edge over the upper side
-        for k, (a, b) in enumerate(list(itertools.pairwise(corners))[order]):
-            inside = knots[(knots > a) & (knots < b)]
-            # A straight side has its points on the line, too, where others have points between its corners
-            angles = np.concatenate([[a], inside, [b]])[order]
-            for i, chart in enumerate(charts):
-                at = angles
-                if side == 1 and k == 0 and nose and not chart.nose:
-                    at = np.concatenate([angles[1:2] / 2, angles[1:]])
-                x, z, _, _ = chart.evaluate(side, at)
-                edges[i].append(np.stack([x, z], axis=1))
-        if side == 0 and nose:  # A nose's line, and of each other airfoil, a line to half the first interval
-            half = union_knots(charts, 1)[1] / 2
-            for i, chart in enumerate(charts):
-                start, end = (chart.evaluate(s, np.array([a]))[:2] for s, a in ((0, 0.0), (1, 0.0 if chart.nose else half)))
-                edges[i].append(np.array([[float(v[0]) for v in start], [float(v[0]) for v in end]]))
-    if not (split_leading_edge or nose) and len(edges[0]) == 2 and all(len(e[0]) > 2 and len(e[1]) > 2 for e in edges):
-        edges = [[np.concatenate([e[0], e[1][1:]])] for e in edges]  # Both sides smooth: one spline over the nose
-    return edges
 
 
 def _has_blades(propulsor: Propulsor) -> "TypeGuard[Propeller]":

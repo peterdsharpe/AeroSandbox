@@ -3,10 +3,13 @@ The B-reps (CadQuery solids) of the outer surfaces of wings and fuselages, which
 and `aerosandbox.manufacturing` share: in mm, of the shape that they are given (the CAD of manufacturing is that of the
 undeflected airplane, the shape that `mesh_body()` and `volume()` describe).
 
-A wing's surface is `"faceted"`, ruled lofts of the polygons of its airfoils' own points, whose faces are AeroSandbox's
-straight loft (`loft="straight"`) exactly, so that its volume is `wing.volume()`; or `"spline"`, ruled lofts of splines
-through those points, smooth for CNC and molds, whose largest distance from the polygons is measured and returned. A
-smooth loft is built from its straight pieces (`subdivide_sections()`), as the analyses see it.
+A wing's surface is `"faceted"`, ruled lofts of the polygons of its airfoils' points on the skin, whose corners are on
+AeroSandbox's surface; or `"spline"`, AeroSandbox's surface itself, smooth for CNC and molds: for each piece of the
+outline (a side, between its corners), one B-spline surface ruled between the cubic Hermite curves of the airfoils at
+the same angle a of `_chart`, so at the same x/c (the same knots on every cross-section, so that the ruled surface joins
+points of the same parameter), closed by the trailing edge's face and flat ends: its volume is `wing.volume()` to about
+1e-9 (1e-7 for Kulfan airfoils), but where it thickens a trailing edge, which it measures and returns. A smooth loft is
+built from its straight pieces (`subdivide_sections()`), as the analyses see it.
 
 Mirror images are mirrored geometry (`Shape.mirror()`), never a mirrored `Location`, which makes an inside-out solid.
 
@@ -58,8 +61,8 @@ class OuterSurface:
         The solid of the part (a compound of solids that touch, where a wing has a step), then that of its mirror image if
         it is symmetric.
     tolerance_mm : float | None
-        The largest distance [mm] of the surface from AeroSandbox's polygon loft (`Wing._skin_outlines()`): 0 for a
-        faceted straight loft; for splines, measured in the planes of the cross-sections (see `wing_surface()`); None
+        The largest distance [mm] of the surface from AeroSandbox's: 0 for a faceted straight loft (whose corners are on
+        it; its faces cut the curves by their chord error); for splines, between their points (see `wing_surface()`); None
         where not measured (smooth lofts, fuselages, or `measure=False`).
     thickened : list[ThickenedEdge]
         The trailing edges that were thickened, and by how much.
@@ -144,26 +147,6 @@ def _loft(sections: list) -> "cq.Solid":
     return cq.Solid(builder.Shape())
 
 
-def _ruled_solid(edges: list[list], lines: list[bool]) -> "cq.Solid":
-    """
-    The ruled loft of `_loft()` for a run of cross-sections whose first or last is a line, of a chord but no thickness
-    (`lines`), where a solid ends in an edge: from the edges of each cross-section (from the trailing edge over the
-    upper side, and one across the trailing edge, which a line has not), ruled faces between corresponding edges, a
-    triangle from a trailing edge to the point of a line's, flat faces at the ends that are not lines, sewn into a solid.
-    """
-    import cadquery as cq
-
-    faces = []
-    for a, b in itertools.pairwise(edges):
-        k = min(len(a), len(b))  # A line has no edge at its trailing edge
-        faces += [cq.Face.makeRuledSurface(e, f) for e, f in zip(a[:k], b[:k])]
-        if len(a) != len(b):
-            edge, point = (a[k], b[0].startPoint()) if len(a) > k else (b[k], a[0].startPoint())
-            faces.append(cq.Face.makeFromWires(cq.Wire.makePolygon([edge.startPoint(), edge.endPoint(), point], close=True)))
-    faces += [cq.Face.makeFromWires(cq.Wire.assembleEdges(edges[j])) for j in (0, -1) if not lines[j]]
-    return _solid_of(faces)
-
-
 def _solid_of(faces: list) -> "cq.Solid":
     """The solid that faces close, sewn, its faces outward; `_BRepError` where they don't sew into one closed shell (as
     where an airfoil's sides cross all along it)."""
@@ -178,14 +161,6 @@ def _solid_of(faces: list) -> "cq.Solid":
 
 class _BRepError(RuntimeError):
     """A B-rep that can't be built from a wing's surface, for `mfg.check()` to name as a finding."""
-
-
-def _distance_to_polyline(samples: onp.ndarray, polyline: onp.ndarray) -> onp.ndarray:
-    """The distance of each sample (n, 3) to a polyline (m, 3)."""
-    a, b = polyline[:-1], polyline[1:]
-    d = b - a
-    t = onp.clip(onp.einsum("nmk,mk->nm", samples[:, None] - a, d) / onp.maximum(onp.sum(d * d, axis=1), 1e-300), 0, 1)
-    return onp.min(onp.linalg.norm(samples[:, None] - (a + t[..., None] * d), axis=-1), axis=1)
 
 
 def wing_surface(
@@ -205,24 +180,19 @@ def wing_surface(
     surface : Literal["faceted", "spline"]
         "faceted": ruled lofts of the polygons of the airfoils' points on the skin (see `Wing._skin_outlines()`): their
         corners lie on AeroSandbox's surface exactly, the airfoils' curves joined at the same x/c, and between them the
-        facets cut the curves by their chord error. "spline": ruled lofts of splines through those points (at the same x/c
-        of all airfoils), as `Airplane.generate_cadquery_geometry()` builds them; the CAD program joins two splines by
-        its own parameter (about the fraction of their length), not exactly at the same x/c between the points: on a
-        straight wing from sd7037 to naca0012, 0.4% less volume than `volume()`. These differ from AeroSandbox's surface in three ways,
-        which `tolerance_mm` measures together: the splines bulge between the points (about 0.01 mm on a chord of
-        1 m with 200 points); a thickened trailing edge; and the splines lie in the planes of the cross-sections as
-        given, where the skin of a symmetric wing whose root is on y = 0 is cut by that plane (see
-        `Wing._skin_frames()`): with dihedral at the root, the spline root reaches past y = 0, by about half the root
-        thickness times the sine of the dihedral, so that the two halves overlap there (6 mm on a 12% root of 1 m
-        chord at 6 degrees, which is 1.2 mm from the skin). It is sampled along each spline in the planes of the cross-sections; between them, the
-        ruled loft pairs the splines' points by their parameter, so its distance there can differ a little.
+        facets cut the curves by their chord error. "spline": AeroSandbox's surface (see the module), as
+        `Airplane.generate_cadquery_geometry()` builds it, with the points of all airfoils at the union of their x/c,
+        cut at the root by the plane of symmetry as the skin is. It differs from AeroSandbox's surface where it thickens a
+        trailing edge, and by the Hermite curves' error in x (about 1e-7 of the chord for 200 points), which
+        `tolerance_mm` measures together, halfway between the points of each cross-section. (Before 5.0, OpenCASCADE's
+        loft of splines joined them by its own parameter: 0.4% less volume on a wing from sd7037 to naca0012.)
     minimum_airfoil_TE_thickness : float | None
         For "spline": the least thickness of a trailing edge, as a fraction of the chord; thinner ones are thickened,
-        and reported (a loft of splines with a sharp trailing edge is often an invalid solid). None: 0.001. "faceted"
+        and reported. None: 0.001. "faceted"
         thickens none: a sharp trailing edge is a corner of the polygons, where the faces are triangles.
     split_leading_edge : bool
-        For "spline": whether to split each outline at the leading edge into an upper and a lower spline (see
-        `Airplane.generate_cadquery_geometry()`).
+        For "spline": whether to split each outline at the leading edge into an upper and a lower face; without, a
+        side without corners joins the other in one face over the nose.
     measure : bool
         Whether to measure `tolerance_mm` and `volume_change_mm3`, which takes longer than building a spline loft
         (for a few hundred points, about ten times as long). If False, both are None.
@@ -244,8 +214,6 @@ def wing_surface(
     outlines = onp.array(wing._skin_outlines()[0], dtype=float)  # (point, xsec, xyz) [m]
     no_area = _without_area(outlines)
     if surface == "spline":
-        from aerosandbox.geometry.airplane import _divide_outlines
-
         minimum = 0.001 if minimum_airfoil_TE_thickness is None else minimum_airfoil_TE_thickness
         airfoils = []
         for xsec, flat in zip(wing.xsecs, no_area):
@@ -254,51 +222,24 @@ def wing_surface(
                 af = af.set_TE_thickness(thickness=minimum)
             airfoils.append(af)
         _report_thickening(wing, airfoils, result, measure)
-        skin = None if result.tolerance_mm is None else 1000 * outlines
-
-        def spline(points):
-            vectors = [cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points]
-            return cq.Edge.makeLine(*vectors) if len(vectors) == 2 else cq.Edge.makeSpline(vectors)
-
-        wires, distances = [], [0.0]
-        edge_lists: list = []  # Of each cross-section, its edges (a line's too), for `_ruled_solid()`
-        for j, (xsec, outline, xg, _, zg) in enumerate(zip(wing.xsecs, _divide_outlines(airfoils, split_leading_edge), *wing._compute_frames())):
-            parts = [xsec.xyz_le + xsec.chord * part @ onp.stack([xg, zg], axis=0) for part in outline]
-            if no_area[j]:  # A point, where the loft ends in a vertex; or a line, its edges (see below)
-                middle = onp.mean(outlines[:, j], axis=0)
-                point = onp.max(onp.linalg.norm(outlines[:, j] - middle, axis=-1)) <= SHARP
-                line = None if point or not split_leading_edge else [spline(part) for part in parts]  # (Else it doubles back)
-                wires.append(cq.Vector(*(1000 * middle)) if point else line)
-                edge_lists.append(line)
-                continue
-            edges = [spline(part) for part in parts]
-            if skin is not None:  # How far each spline is from the skin's closed outline there [mm]
-                outline_mm = onp.concatenate([skin[:, j], skin[:1, j]])
-                for part, edge in zip(parts, edges):
-                    start, end = edge._bounds()
-                    samples = onp.array(
-                        [edge.positionAt(t, mode="parameter").toTuple() for t in onp.linspace(start, end, 10 * len(part))]
-                    )
-                    distances.append(float(onp.max(_distance_to_polyline(samples, outline_mm))))
-            if not onp.allclose(parts[0][0], parts[-1][-1], rtol=0, atol=1e-9):
-                edges.append(cq.Edge.makeLine(edges[-1].endPoint(), edges[0].startPoint()))
-            wires.append(cq.Wire.assembleEdges(edges))
-            edge_lists.append(edges)
-        if skin is not None:
-            result.tolerance_mm = max(distances)
+        thick = wing.copy()
+        for xsec, af in zip(thick.xsecs, airfoils):
+            xsec.airfoil = af
+        frames = wing._skin_frames()
+        curves, distance = _spline_curves(
+            wing, thick._charts(), split_leading_edge, frames, None if result.tolerance_mm is None else wing._charts()
+        )
+        if result.tolerance_mm is not None:
+            result.tolerance_mm = distance
     points = 1000 * outlines  # [mm]
     solids = []
     for group in _groups(wing, no_area):
         if onp.all(no_area[group]):  # A plate, of no thickness: no solid, but its sheet
             result.flat.append((group[0], group[-1]))
             solids.append(_sheet(points[:, group]))
-        elif surface == "spline" and all(isinstance(wires[j], (cq.Wire, cq.Vector)) for j in group):
-            solids.append(_loft([wires[j] for j in group]).clean())
-        elif surface == "spline" and all(isinstance(wires[j], (cq.Wire, list)) for j in group):  # An end at a line
-            solids.append(_ruled_solid([edge_lists[j] for j in group], [isinstance(wires[j], list) for j in group]))
         else:
             try:
-                solids.append(_faceted_solid(points[:, group], no_area[group]))
+                solids.append(_spline_solid(curves, group, no_area) if surface == "spline" else _faceted_solid(points[:, group], no_area[group]))
             except _BRepError as error:
                 raise _BRepError(f"Wing '{wing.name}', cross-sections {group[0]} to {group[-1]}: {error}") from None
     if not solids:
@@ -360,6 +301,182 @@ def _faceted_solid(points: onp.ndarray, no_area: onp.ndarray | None = None) -> "
         keep = ~same(points[:, j], onp.roll(points[:, j], -1, axis=0))
         faces.append(cq.Face.makeFromWires(cq.Wire.makePolygon([vectors[j][k] for k in onp.flatnonzero(keep)], close=True)))
     return _solid_of(faces)
+
+
+def _outline_pieces(charts: list, split_leading_edge: bool) -> list[tuple]:
+    """
+    The pieces of the outlines of charts (`_chart`) that the spline surface lofts, the same for all: (side, angles, all
+    straight), from the trailing edge over the upper side, then (if any has a nose of two points) the nose's line
+    ("nose", None, True), then the lower side; the angles a in the order the outline runs. A side is divided at the
+    corners of the charts (`_Chart.corners()`: of a polygon, and the hinges of a deflected airfoil, whose points jump
+    there: its pieces meet at the turned point). Without `split_leading_edge`, smooth sides that meet at one point are one piece ("both"), whose angles run from -pi (the upper trailing edge) to pi.
+    """
+    from aerosandbox.geometry._chart import has_nose, union_knots
+
+    def distinct(values: onp.ndarray) -> onp.ndarray:  # Angles 1e-9 apart at least (closer knots are an error of OCC)
+        kept = [values[0]]
+        for v in values[1:]:
+            if v - kept[-1] > 1e-9:
+                kept.append(v)
+        kept[-1] = values[-1]
+        return onp.array(kept)
+
+    pieces: list[tuple] = []
+    for side in (0, 1):
+        knots = distinct(union_knots(charts, side))
+        corners = distinct(onp.unique(onp.concatenate([knots[[0, -1]]] + [c.corners(side) for c in charts])))
+        corners = onp.unique(knots[onp.argmin(onp.abs(knots[:, None] - corners[None, :]), axis=0)])  # On the knots
+        spans = list(itertools.pairwise(corners))
+        for a, b in spans[::-1] if side == 0 else spans:
+            angles = knots[(knots >= a) & (knots <= b)]
+            pieces.append((side, angles[::-1] if side == 0 else angles, all(c.linear[side] for c in charts)))
+        if side == 0 and has_nose(charts):
+            pieces.append(("nose", None, True))
+    if not split_leading_edge and len(pieces) == 2 and not (pieces[0][2] or pieces[1][2]):
+        pieces = [("both", onp.concatenate([-pieces[0][1], pieces[1][1][1:]]), False)]
+    return pieces
+
+
+def _piece_points(
+    wing: "Wing", charts: list, piece: tuple, frames: tuple
+) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:
+    """
+    Of a piece of `_outline_pieces()`: its parameter s (-a on the upper side, a on the lower side, so that it grows along
+    the outline), and the points on the skin [mm] (xsec, point, xyz) and their derivatives by s there, of each chart.
+    At a corner, the derivative of the piece's own side of it.
+    """
+    side, angles, _ = piece
+    if side == "both":
+        parts = [_piece_points(wing, charts, (0, -angles[angles <= 0], False), frames),
+                 _piece_points(wing, charts, (1, angles[angles > 0], False), frames)]
+        return tuple(onp.concatenate([p[k] for p in parts], axis=k and 1) for k in range(3))
+    sign = -1.0 if side == 0 else 1.0
+    largest = onp.max(angles)
+    at = onp.where(angles == largest, onp.nextafter(largest, 0.0), angles) if largest < onp.pi else angles
+    rows = []
+    for chart in charts:
+        x, z, _, _ = chart.evaluate(side, angles)
+        _, _, dx, dz = chart.evaluate(side, at)  # (At a corner, of this side of it)
+        rows.append([onp.asarray(v, dtype=float) for v in (x, z, dx, dz)])
+    x, z, dx, dz = (onp.stack([r[k] for r in rows], axis=0) for k in range(4))  # (xsec, point)
+    xyz_le, xg, _, zg = (onp.asarray(f, dtype=float) for f in frames)
+    chords = onp.asarray([float(xsec.chord) for xsec in wing.xsecs])[:, None, None]
+    points = 1000 * (xyz_le[:, None] + chords * (x[..., None] * xg[:, None] + z[..., None] * zg[:, None]))
+    slopes = 1000 * sign * chords * (dx[..., None] * xg[:, None] + dz[..., None] * zg[:, None])
+    return sign * angles, points, slopes
+
+
+def _bspline(points: onp.ndarray, parameters: onp.ndarray, slopes: onp.ndarray | None):
+    """
+    The B-spline curve through points [mm] at these parameters: of degree 1 without `slopes`; else the cubic Hermite
+    curve with these derivatives, a B-spline of double knots at the parameters (C1), the same knots for any points.
+    """
+    from OCP.Geom import Geom_BSplineCurve  # ty: ignore[missing-module-member]
+    from OCP.gp import gp_Pnt  # ty: ignore[missing-module-member]
+    from OCP.TColgp import TColgp_Array1OfPnt  # ty: ignore[missing-module-member]
+    from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal  # ty: ignore[missing-module-member]
+
+    n = len(points)
+    if slopes is None:
+        poles, ends, inner, degree = list(points), 2, 1, 1
+    else:  # The Bezier points of each interval: its ends, and a third of its length along the slopes from them
+        h = onp.diff(parameters)[:, None]
+        starts, stops = points[:-1] + h * slopes[:-1] / 3, points[1:] - h * slopes[1:] / 3
+        poles = [points[0]] + [p for pair in zip(starts, stops) for p in pair] + [points[-1]]
+        ends, inner, degree = 4, 2, 3
+    array = TColgp_Array1OfPnt(1, len(poles))
+    for i, p in enumerate(poles):
+        array.SetValue(i + 1, gp_Pnt(*map(float, p)))
+    knots, mults = TColStd_Array1OfReal(1, n), TColStd_Array1OfInteger(1, n)
+    for i in range(n):
+        knots.SetValue(i + 1, float(parameters[i]))
+        mults.SetValue(i + 1, ends if i in (0, n - 1) else inner)
+    return Geom_BSplineCurve(array, knots, mults, degree)
+
+
+def _ruled_face(curves: list) -> "cq.Face":
+    """The face of the B-spline surface that is ruled between curves of the same knots, one after the other: so the
+    points of the same parameter on two of them are joined by straight lines."""
+    import cadquery as cq
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace  # ty: ignore[missing-module-member]
+    from OCP.Geom import Geom_BSplineSurface  # ty: ignore[missing-module-member]
+    from OCP.TColgp import TColgp_Array2OfPnt  # ty: ignore[missing-module-member]
+    from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal  # ty: ignore[missing-module-member]
+
+    first, m = curves[0], len(curves)
+    for curve in curves[1:]:
+        if curve.NbPoles() != first.NbPoles() or any(curve.Knot(i) != first.Knot(i) for i in range(1, first.NbKnots() + 1)):
+            raise _BRepError("its airfoils' splines have different knots")
+    poles = TColgp_Array2OfPnt(1, first.NbPoles(), 1, m)
+    for j, curve in enumerate(curves):
+        for i in range(1, first.NbPoles() + 1):
+            poles.SetValue(i, j + 1, curve.Pole(i))
+    knots, mults = TColStd_Array1OfReal(1, m), TColStd_Array1OfInteger(1, m)
+    for j in range(m):
+        knots.SetValue(j + 1, float(j))
+        mults.SetValue(j + 1, 2 if j in (0, m - 1) else 1)
+    surface = Geom_BSplineSurface(poles, first.Knots(), knots, first.Multiplicities(), mults, first.Degree(), 1)
+    return cq.Face(BRepBuilderAPI_MakeFace(surface, 1e-6).Face())
+
+
+def _spline_solid(curves: list, group: list[int], no_area: onp.ndarray) -> "cq.Solid":
+    """
+    The solid of a run of cross-sections from the curves of `_spline_curves()` (xsec, piece): a ruled face for each
+    piece, and the trailing edge's, where it is not sharp, and flat faces at the ends that have an area.
+    """
+    import cadquery as cq
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge  # ty: ignore[missing-module-member]
+
+    def length(curve) -> float:
+        return curve.StartPoint().Distance(curve.EndPoint()) + curve.Pole(1).Distance(curve.Pole(curve.NbPoles()))
+
+    faces = []
+    n = len(curves[group[0]])
+    for k in range(n):
+        column = [curves[j][k] for j in group]
+        if max(length(c) for c in column) > 1e-6 or max(c.NbPoles() for c in column) > 2:
+            faces.append(_ruled_face(column))
+    for j in (group[0], group[-1]):
+        if not no_area[j]:
+            edges = [cq.Edge(BRepBuilderAPI_MakeEdge(c).Edge()) for c in curves[j] if c.NbPoles() > 2 or length(c) > 1e-6]
+            faces.append(cq.Face.makeFromWires(cq.Wire.assembleEdges(edges)))
+    return _solid_of(faces)
+
+
+def _spline_curves(wing: "Wing", charts: list, split_leading_edge: bool, frames: tuple, reference: list | None = None):
+    """
+    For each cross-section, the B-spline curves [mm] of the pieces of its outline (`_outline_pieces()`), then the line
+    of its trailing edge, of the same knots on all cross-sections, at the same parameter s (the angle a of `_chart`):
+    so the ruled surface between two of them joins the same x/c. Through the charts' points at the union of their
+    knots, with the charts' own derivatives (the cubic Hermite curve; a piece that is straight on all, of degree 1).
+    With `reference` (the charts without thickened trailing edges), also the largest distance [mm] from these curves to
+    the reference's at the same s, halfway between the points.
+    """
+    from aerosandbox.geometry._chart import has_nose
+
+    n = len(wing.xsecs)
+    curves: list[list] = [[] for _ in range(n)]
+    distance = 0.0
+    te = [((0, onp.array([onp.pi]), True)), ((1, onp.array([onp.pi]), True))]
+    nose = [((0, onp.zeros(1), True)), ((1, onp.zeros(1), True))]
+    for piece in _outline_pieces(charts, split_leading_edge) + [("trailing edge", None, True)]:
+        if piece[0] in ("nose", "trailing edge"):  # A line from the upper side's end to the lower side's, or back
+            ends = [_piece_points(wing, charts, p, frames)[1] for p in (nose if piece[0] == "nose" else te[::-1])]
+            s, points, slopes = onp.array([0.0, 1.0]), onp.concatenate(ends, axis=1), None
+        else:
+            s, points, slopes = _piece_points(wing, charts, piece, frames)
+            slopes = None if piece[2] else slopes
+        made = [_bspline(points[j], s, None if slopes is None else slopes[j]) for j in range(n)]
+        for j in range(n):
+            curves[j].append(made[j])
+        if reference is not None and piece[0] not in ("nose", "trailing edge") and len(s) > 1:
+            middle = (s[:-1] + s[1:]) / 2
+            side = piece[0] if piece[0] != "both" else "both"
+            _, exact, _ = _piece_points(wing, reference, (side, onp.abs(middle) if side != "both" else middle, piece[2]), frames)
+            for j in range(n):
+                built = onp.array([[getattr(p, k)() for k in ("X", "Y", "Z")] for p in map(made[j].Value, map(float, middle))])
+                distance = max(distance, float(onp.max(onp.linalg.norm(built - exact[j], axis=-1))))
+    return curves, distance
 
 
 def _report_thickening(wing: "Wing", airfoils: list, result: OuterSurface, measure: bool) -> None:
