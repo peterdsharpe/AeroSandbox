@@ -286,7 +286,7 @@ def test_airplane_does_not_split():
 
 
 def test_sphere():
-    rng = onp.random.default_rng(seed)
+    rng = onp.random.default_rng(0)
     points = rng.uniform(-2, 2, (300, 3))
     exact = onp.linalg.norm(points, axis=1) - 1
     near = onp.abs(exact) < 0.02
@@ -1209,7 +1209,7 @@ def _signs_round_ten_wings(n: int = 200, seed: int = 0):
         wing("smooth", [(0, 0, 0, 1, 0, K("naca4412")), (0.2, 0.8, 0.05, 0.7, -2, K("naca0008")),
                         (0.6, 1.3, 0.2, 0.0, -4, K("naca0012"))]),
     ]  # fmt: skip
-    rng = onp.random.default_rng(0)
+    rng = onp.random.default_rng(seed)
     for k, shape in enumerate(wings):
         pieces = shape.subdivide_sections(32) if shape.loft == "smooth" else shape  # Those of a straight wing: below
         rings = (pieces.mesh_body(chordwise_resolution=100, mesh_symmetric=False)[0]
