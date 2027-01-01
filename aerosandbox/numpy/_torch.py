@@ -59,7 +59,7 @@ class Array(torch.Tensor):
         # `Array` on the right, as in `t - x`, while a plain tensor `t` keeps PyTorch's rules in `t[i]`, `t @ x` and
         # `t += x`, which changes `t`. (With keywords, a method of PyTorch, such as `x.add(y, alpha=2)`.)
         if _compiling():
-            _send_setitem_here()  # (Called, not traced: nothing under it, once it is done)
+            _send_setitem_here()  # (For a way to `torch._dynamo` other than `torch.compile()`, see there)
             name = _method_under_compile(func)
             if name is not None and not kwargs:
                 if isinstance(args[0], Array):
@@ -67,7 +67,6 @@ class Array(torch.Tensor):
                 if name in _REFLECTED and len(args) == 2 and isinstance(args[1], Array):
                     return getattr(cls, _REFLECTED[name])(args[1], args[0])
             if func is torch.Tensor.numpy:
-                _to_numpy_without_compiling()
                 return _to_numpy(args, kwargs)
         result = super().__torch_function__(func, types, args, kwargs or {})
         if type(result) is cls:
@@ -78,8 +77,6 @@ class Array(torch.Tensor):
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         """NumPy calls this for `ndarray * tensor`."""
-        if _compiling():  # (The first of AeroSandbox under it, as in a function that another compiled one calls)
-            _send_setitem_here()
         if library_of(inputs) == "unsolved":
             return NotImplemented  # So NumPy asks the unknown of the `Opti`
         out = kwargs.pop("out", None)
@@ -93,8 +90,6 @@ class Array(torch.Tensor):
 
     def __array_function__(self, function, types, args, kwargs):
         """NumPy calls this for its other functions, such as those in the formulas of `_unsolved.py`."""
-        if _compiling():
-            _send_setitem_here()
         if library_of([args, kwargs]) == "unsolved":
             return NotImplemented
         if _name_of(function) not in _FUNCTIONS and function not in COMPOSITES:
@@ -105,26 +100,12 @@ class Array(torch.Tensor):
 
 def _to_numpy(args, kwargs):
     """
-    `x.numpy()` of an `Array` under `torch.compile()`, which runs this without compiling (`_to_numpy_without_compiling()`):
-    it would trace its own call of it in `Array.__torch_function__()` again and again (`to_numpy_helper()` of
+    `x.numpy()` of an `Array` under `torch.compile()`, which runs this without compiling (`_send_setitem_here()`): it
+    would trace its own call of it in `Array.__torch_function__()` again and again (`to_numpy_helper()` of
     `torch._dynamo`), for a function of NumPy that it computes itself.
     """
-    if getattr(_send_setitem_here, "stale", False):  # Its graph was traced without AeroSandbox's changes
-        _send_setitem_here.stale = False  # ty: ignore[missing-attribute]
-        torch._dynamo.reset()
-        raise RuntimeError(_PREPARED_LATE)
     with torch._C.DisableTorchFunctionSubclass():
         return torch.Tensor.numpy(*args, **(kwargs or {}))
-
-
-def _to_numpy_without_compiling() -> None:
-    global _to_numpy
-    if not hasattr(_to_numpy, "__wrapped__"):  # (`torch.compiler.disable()` would import `torch._dynamo` as this loads)
-        _to_numpy = torch.compiler.disable(_to_numpy)
-
-
-# Called, not traced
-_to_numpy_without_compiling._dynamo_marked_constant = True  # ty: ignore[missing-attribute]
 
 
 # Now, as `_unsolved.py` does for its own: else `torch.compile()` adds them while it traces, and compiles again on the
@@ -213,42 +194,24 @@ def _send_setitem_here() -> None:
     it to the function of AeroSandbox, as `Array.__array_function__()` does. It would leave `y` as it was in `y += x`
     of an array `y` of NumPy, where NumPy fills it with NaN: so that raises an error. All change private classes of PyTorch
     2.16 (`torch._dynamo`), once, and only for an `Array`; the replaced methods are the attributes `original` of the new
-    ones. A version where these differ warns, once. PyTorch imports `torch._dynamo` as it compiles for the first time
-    (which takes seconds, so not before), so this runs as AeroSandbox loads what it knows of PyTorch, if PyTorch has it,
-    and else while PyTorch compiles (`_dynamo_marked_constant`), at the first of AeroSandbox's operations there. If Dynamo
-    traced a function of NumPy itself of an `Array` by NumPy's rules before that, in the first compiled function of a
-    process, this raises an error: while it traces, or else where its graph gives an `Array` to NumPy (`_to_numpy()`),
-    after `torch._dynamo.reset()`.
+    ones. A version where these differ warns, once. Importing `torch._dynamo` takes seconds, which
+    `torch.compile()` does as it is called: so this runs then (`_compile()`), or as AeroSandbox loads what it knows of
+    PyTorch, if `torch._dynamo` is loaded already; so before anything is traced. Else, for a way to `torch._dynamo` other
+    than `torch.compile()`, at the first operation of an `Array` that it traces (`_dynamo_marked_constant`).
     """
+    global _to_numpy
     with _sending:
         if getattr(_send_setitem_here, "done", False):
             return
-        numpy_function = _change_dynamo()
+        _change_dynamo()
+        _to_numpy = torch.compiler.disable(_to_numpy)
         _send_setitem_here.done = True  # ty: ignore[missing-attribute]
-    codes = []
-    frame = sys._getframe(1)
-    while frame is not None:
-        codes.append(frame.f_code)
-        frame = frame.f_back
-    if numpy_function is not None and inspect.unwrap(numpy_function).__code__ in codes:  # It traces by NumPy's rules now
-        raise RuntimeError(_PREPARED_LATE)
-    if any(code.co_filename.startswith("<eval_with_key") or code.co_name == "to_numpy_helper" for code in codes):
-        _send_setitem_here.stale = True  # ty: ignore[missing-attribute]  # A graph so traced runs: see `_to_numpy()`
-
-
-_PREPARED_LATE = (
-    "`torch.compile()` computed a function of NumPy itself of an array of AeroSandbox by NumPy's rules, not as without "
-    "compiling, since it came before anything of AeroSandbox in the first compiled function of the process. Now "
-    "AeroSandbox has prepared `torch.compile()`: call the function again. (Or import `torch._dynamo` before AeroSandbox, "
-    "which prepares it then.)"
-)
 
 
 _sending = threading.Lock()
 
 
-def _change_dynamo() -> Callable | None:
-    """Change `torch._dynamo` (see `_send_setitem_here()`), and return the replaced method of its functions of NumPy."""
+def _change_dynamo() -> None:
     try:
         from torch._dynamo import symbolic_convert
         from torch._dynamo.variables import ConstantVariable, VariableTracker, misc
@@ -320,7 +283,6 @@ def _change_dynamo() -> Callable | None:
     misc.NumpyVariable.call_function = call_function
     insert_op_in_graph.original = operators  # ty: ignore[missing-attribute]
     BuiltinVariable._handle_insert_op_in_graph = insert_op_in_graph
-    return numpy_function
 
 
 def _names_in(function) -> set[str]:
@@ -361,7 +323,6 @@ def _apply(function, args, kwargs=None):
     # `torch.compile` cannot trace a write to `__class__`: while it compiles, `_wrap()` makes the `Array`
     compiling = _compiling()
     if compiling:
-        _send_setitem_here()
         # (It cannot catch the error of PyTorch below.) A mask keeps its precision for what follows, as without it
         result = function(*_masks_as_integers(function, args), **kwargs)
     else:
@@ -747,8 +708,20 @@ def _method_under_compile(func) -> str | None:
 # Called, not traced: `torch.compile()` does not find the functions of PyTorch in a dict of them as keys, and keeps a
 # name, not a function, as the constant result
 _method_under_compile._dynamo_marked_constant = True  # ty: ignore[missing-attribute]
+
+
+# `torch.compile()` imports `torch._dynamo` as it is called: this prepares it for `Array` then, before it traces. (So do
+# `nn.Module.compile()` and `torch.compiler.compile()`, which call it.)
+def _compile(*args, **kwargs):
+    _send_setitem_here()
+    return _compile.original(*args, **kwargs)  # ty: ignore[missing-attribute]
+
+
 if "torch._dynamo" in sys.modules:
     _send_setitem_here()
+if not hasattr(torch.compile, "original"):  # (Not twice, as for `importlib.reload()`)
+    _compile.original = torch.compile  # ty: ignore[missing-attribute]
+    setattr(torch, "compile", functools.wraps(torch.compile)(_compile))
 
 
 def _without_derivatives(x):
@@ -853,8 +826,6 @@ def change_precision(x, dtype=None):
 
 
 def adopt(x) -> Array:
-    if _compiling():
-        _send_setitem_here()
     if isinstance(x, Array):
         return x
     # `maybe_current_level()`, `maybe_get_level()` and `temporarily_pop_interpreter_stack()` are private functions of PyTorch.
