@@ -1,3 +1,7 @@
+import functools
+
+import numpy as onp
+
 from aerosandbox.common import (
     _is_captured,
     _Results,
@@ -20,17 +24,33 @@ from aerosandbox.geometry.airfoil.airfoil import ModelSize
 
 
 # The largest |CL''| + |CD''| [per degree^2] of sections in `Airfoil.get_aero_from_neuralfoil()`, for each model size of
-# NeuralFoil: at angles of attack within 24 degrees, and beyond, where its 360-degree model has all but taken over. Of 20
-# airfoils, at Reynolds numbers of 1e4 to 1e7, Mach numbers of 0 to 0.6, n_crit of 4 to 14, and angles of attack of -60
-# to 60 degrees, with NeuralFoil 0.4.11. ("xlarge" bends more sharply still, at scales below 0.004 degrees.)
+# NeuralFoil, in bins of 2 degrees of angle of attack from -24 to 24 degrees; beyond, where the 360-degree model has all but
+# taken over, 0.6 for all. Of 20 airfoils, at Reynolds numbers of 1e4 to 1e7, Mach numbers of 0 to 0.6, n_crit of 4 to 14,
+# with NeuralFoil 0.4.11, on steps of 0.01 degrees. These have settled for "xsmall" and "small": steps of 0.004 degrees
+# find 2% more. For the larger sizes, they have not ("medium" 9% more, "large" 26%, "xlarge" twice as much), so these take
+# their largest value at 0.004 degrees for all bins, and they are still no guarantee.
 _SECTION_CURVATURE = {
-    "xsmall": (19.0, 0.6),
-    "small": (22.0, 0.6),
-    "medium": (113.0, 0.6),
-    "large": (246.0, 0.6),
-    "xlarge": (646.0, 0.6),
+    "xsmall": (4.1, 8.4, 7.1, 3.4, 4.6, 3.5, 6.1, 2.3, 2.0, 1.8, 0.75, 0.57)
+    + (4.7, 0.43, 2.4, 4.6, 6.4, 11.0, 14.0, 12.0, 14.0, 11.0, 8.4, 3.2),
+    "small": (5.1, 8.2, 14.0, 11.0, 8.5, 5.8, 12.0, 5.9, 2.8, 3.1, 5.5, 3.6)
+    + (1.3, 4.1, 2.9, 4.8, 13.0, 16.0, 16.0, 18.0, 18.0, 21.0, 11.0, 4.7),
+    "medium": (113.0,) * 24,
+    "large": (246.0,) * 24,
+    "xlarge": (646.0,) * 24,
 }
-_STALL_DEG = 24.0
+
+
+@functools.cache
+def _largest_in_ranges(model_size: str) -> onp.ndarray:
+    """The largest of `_SECTION_CURVATURE[model_size]` from bin i to bin j, with the bins beyond 24 degrees at both ends."""
+    bins = onp.array([0.6, *_SECTION_CURVATURE[model_size], 0.6])
+    return onp.array([[bins[min(i, j) : max(i, j) + 1].max() for j in range(26)] for i in range(26)])
+
+
+def _section_curvature(model_size: str, alpha_1: onp.ndarray, alpha_2: onp.ndarray) -> onp.ndarray:
+    """The largest |CL''| + |CD''| of sections between two angles of attack [degrees], from `_SECTION_CURVATURE`."""
+    i, j = [onp.clip((onp.asarray(a) + 24) // 2 + 1, 0, 25).astype(int) for a in (alpha_1, alpha_2)]
+    return _largest_in_ranges(model_size)[i, j]
 
 
 def _from_batch_first(x: np.ndarray, n_stations: int) -> np.ndarray:
@@ -75,8 +95,11 @@ class BladeElementMomentum(ImplicitAnalysis):
 
     * Near stall, a station can have several solutions. With numbers, this gives the first one going
       outward from zero angle of attack, on the side where the equation must have one: the one with the
-      smallest angle of attack, where the flow is attached. An optimizer can end at another one, which
-      can change thrust by about 2%. To check an optimum, analyze it once more with numbers.
+      smallest angle of attack, where the flow is attached. This is certain if the sections' lift and drag
+      curves bend no more sharply than NeuralFoil's do, as measured for the model sizes "xsmall" and
+      "small"; for the larger ones, whose curves bend at still finer scales, it is likely, not certain.
+      An optimizer can end at another one, which can change thrust by about 2%. To check an optimum,
+      analyze it once more with numbers.
 
     * In hover, a station without any lift has no torque either, since no air passes through the
       disk to carry it away. In reality, there is still the torque of the profile drag.
@@ -515,19 +538,18 @@ class BladeElementMomentum(ImplicitAnalysis):
             def get_residual(phi, at=None):
                 return get_flow(phi, at)["cross_product"]
 
-            # The largest second derivative of the residual by the angle of attack [per degree^2], within and beyond
-            # `_STALL_DEG`: of the sections' lift and drag, and of the momentum terms, at most 8 / rad^2 (for F = 1)
-            curvature = [
-                V * (k * solidity + 8 * (np.pi / 180) ** 2)
-                for k in _SECTION_CURVATURE[self.model_size]
-            ]
+            def get_curvature(alpha_1, alpha_2, at):
+                # The largest second derivative of the residual by the angle of attack between these [per degree^2]: of
+                # the sections' lift and drag, and of the momentum terms, at most 8 / rad^2 (for F = 1)
+                section = _section_curvature(self.model_size, alpha_1, alpha_2)
+                return np.reshape(V, -1)[at] * (np.reshape(solidity, -1)[at] * section + 8 * (np.pi / 180) ** 2)
 
             library = _find_in(self, np.library_of)
             is_captured = library == "torch" and _is_captured(self)  # In a CUDA graph
             # Traced by `jax.jit()` or `jax.vmap()`
             is_traced = is_captured or library == "jax" and is_symbolic
             if library is None:
-                phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist), curvature)
+                phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist), get_curvature)
             else:
 
                 def solve(numbers):
@@ -657,14 +679,14 @@ class BladeElementMomentum(ImplicitAnalysis):
 
     @staticmethod
     def _solve_for_inflow_angles(
-        get_residual, twist: np.ndarray, curvature: list[np.ndarray]
+        get_residual, twist: np.ndarray, get_curvature
     ) -> np.ndarray:
         """
         Solve the governing equations of all stations and points at once.
 
         `get_residual(phi, at)` gives the residual at the elements `at` (flat indices of `twist`), with one inflow
-        angle each [degrees]. `curvature` is, at each element, the largest second derivative of the residual by the
-        angle of attack [1/degree^2, times the residual's unit]: within `_STALL_DEG` of zero angle of attack, and beyond.
+        angle each [degrees]. `get_curvature(alpha_1, alpha_2, at)` is the largest second derivative of the residual by the
+        angle of attack between these two [1/degree^2, times the residual's unit].
 
         The residual is negative at -90 degrees (backwards flow), positive at +90 degrees, and continuous between
         them. So, from zero angle of attack (phi = twist), it must change sign on one side: that of positive angles of
@@ -685,12 +707,16 @@ class BladeElementMomentum(ImplicitAnalysis):
         from scipy.optimize import elementwise
 
         shape = onp.shape(twist)
-        twist, within, beyond = [onp.ravel(x).astype(float) for x in (twist, *curvature)]
+        twist = onp.ravel(twist).astype(float)
         residual = get_residual(twist, onp.arange(twist.size))
         side = onp.where(residual >= 0, 1.0, -1.0)  # Of the solution's angle of attack
 
         def along(x, at):  # The residual at the angles of attack side * x [degrees], positive at x = 0
-            return side[at] * get_residual(twist[at] - side[at] * x, at)
+            # In parts: NeuralFoil is fastest with up to about 1e4 points at once
+            parts = [slice(i, i + 10_000) for i in range(0, len(at), 10_000)] or [slice(None)]
+            return onp.concatenate(
+                [side[at[p]] * get_residual(twist[at[p]] - side[at[p]] * x[p], at[p]) for p in parts]
+            )
 
         end = onp.where(side > 0, twist + 90, 90 - twist)  # Where phi is -90 or 90 degrees
         # Each element's march: no zero up to `u`, where the residual is `g` and its slope about `slope`. A zero
@@ -702,10 +728,12 @@ class BladeElementMomentum(ImplicitAnalysis):
         def is_first(x, u, g, K):  # No zero before x, from u: a parabola through (u, g) and (x, 0) bends more than K
             return (x - u) ** 2 <= 2 * g / K
 
-        def bound(u, at):  # Of the second derivative, beyond the angle of attack u
-            return onp.where(u < _STALL_DEG, within[at], beyond[at])
+        def bound(u_1, u_2, at):  # Of the second derivative, between the angles of attack side * u_1 and side * u_2
+            return get_curvature(side[at] * u_1, side[at] * u_2, at)
 
-        n_samples = 8  # Per element and call: more take fewer calls, but samples past the first zero are in vain
+        # These change only the cost: samples per element and call (more take fewer calls, but samples past the first
+        # zero are in vain), and how much of the residual a step may use up by the bound
+        n_samples, margin = 8, 0.75
         for _ in range(1000):
             marching = onp.flatnonzero(onp.isnan(root) & onp.isnan(low))
             if marching.size == 0:
@@ -722,24 +750,26 @@ class BladeElementMomentum(ImplicitAnalysis):
                 if not onp.all(solution.success):
                     break
                 x = solution.x
-                first = is_first(x, u[bracketed], g[bracketed], bound(u[bracketed], bracketed))
+                first = is_first(x, u[bracketed], g[bracketed], bound(u[bracketed], x, bracketed))
                 root[bracketed[first]] = x[first]
                 ahead[bracketed], low[bracketed], high[bracketed] = x, onp.nan, onp.nan
                 slope[bracketed] = -g[bracketed] / (x - u[bracketed])
                 continue
 
             # Samples ahead: if the residual goes on with its slope, the lowest parabola through two of them stays
-            # above half of the first value
+            # above (1 - margin) times the first value
             u0, g0, m0 = u[marching], g[marching], slope[marching]
-            k = bound(u0, marching)
             limit = onp.fmin(ahead[marching], end[marching])
             x = onp.full((n_samples, marching.size), onp.nan)
             last, going = u0, onp.ones(marching.size, dtype=bool)
             for j in range(n_samples):
                 predicted = g0 + m0 * (last - u0)
-                near = (m0 < 0) & (predicted * k <= m0**2)  # Step across the zero that the slope predicts
-                with onp.errstate(divide="ignore", invalid="ignore"):
-                    h = onp.where(near, -2 * predicted / m0, 2 * (m0 + onp.sqrt(k * predicted)) / k)
+                k = bound(last, last, marching)
+                for _ in range(2):  # Again, with the bound over the step
+                    near = (m0 < 0) & (predicted * k <= 2 * margin * m0**2)  # Step across the zero that the slope predicts
+                    with onp.errstate(divide="ignore", invalid="ignore"):
+                        h = onp.where(near, -2 * predicted / m0, 2 * (m0 + onp.sqrt(2 * margin * k * predicted)) / k)
+                    k = onp.maximum(k, bound(last, onp.fmin(last + h, limit), marching))
                 last = onp.where(going, onp.fmin(last + h, limit), last)
                 x[j] = onp.where(going, last, onp.nan)
                 going &= ~near & (last < limit)
@@ -754,6 +784,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             going = onp.ones(marching.size, dtype=bool)
             for j in range(n_samples):
                 going &= onp.isfinite(x[j])
+                k = bound(u0, onp.where(going, x[j], u0), marching)
                 h = x[j] - u0
                 m = (values[j] - g0) / h
                 vertex = h / 2 - m / k  # Of the lowest parabola through both samples
