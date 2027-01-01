@@ -217,6 +217,7 @@ The elements of a vector variable move together, so the initial guess of a traje
 ## Good to know
 
 - `nan` or `None` means that the solver failed, and the reason can be the solver. `sweep.status` says why for each run, in the words of `sol.status`, such as `"infeasible"` or `"iteration_limit"`, and the printed lines say it, too. `"infeasible"` means that the solver found no solution from where it started, not that none exists: IPOPT searches near its path only. At the edge of a sweep, there is often no solution. A gap in the middle is suspicious: try another initial guess there, or sweep the other way. `solve_sweep()` also stops each solve after 200 iterations. For a slow problem, pass `max_iter=1000`.
+- With `warm_start=True`, a run that fails is solved again from each neighbor that converged and from your initial guess. Where many runs find no design, as at a corner of a grid, these solves can take most of the time: `warm_start=sol` starts each run from one solution, and solves none again.
 - Look at the variables, too. Without `log_transform=True` or a lower bound, some solves of such a sweep can end at a negative airspeed, where the equations also hold.
 - By default, `solve_sweep()` prints a line for each solve, which helps in long sweeps. `verbose=False` turns that off.
 
