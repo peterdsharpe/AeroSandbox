@@ -814,7 +814,10 @@ def test_packing(guess):
 ### Smooth lofts: the curved patches
 
 
-def _smooth_fuselage(q=(1.0, 0.35)):
+_CANOPY = (2.0, 2.0, 3.5, 5.0, 2.5)  # Shapes of a fuselage: round at the nose, boxy behind it, rounder at the tail
+
+
+def _smooth_fuselage(q=(1.0, 0.35), shapes=(2.5,) * 5, creases=()):
     """A pointed nose, and a tail that sweeps up; q: a scale of the sizes, and the height of the tail."""
     rows = ((0, 0, 0.0, 0.0), (0.3, 0.0, 0.4, 0.35), (1.0, 0.02, 0.6, 0.5), (2.0, 0.1, 0.5, 0.45), (2.8, 0.35, 0.15, 0.12))
     return asb.Fuselage(
@@ -824,16 +827,24 @@ def _smooth_fuselage(q=(1.0, 0.35)):
                 xyz_c=np.stack([x, 0 * q[1], z + (q[1] - 0.35) * (x / 2.8) ** 2]),
                 width=w * q[0],
                 height=h * q[0],
-                shape=2.5,
+                shape=shape,
+                crease=i in creases,
             )
-            for x, z, w, h in rows
+            for i, ((x, z, w, h), shape) in enumerate(zip(rows, shapes))
         ],
     )
 
 
-def _smooth_wing(q=(1.0, 0.25), creases=()):
-    """Tapered, swept, twisted, with a dihedral that grows outboard, and two airfoils; q: a scale of the chords, and
-    the height of the tip."""
+def _canopy(q=(1.0, 0.35), creases=()):
+    return _smooth_fuselage(q, _CANOPY, creases)
+
+
+_COORDINATES = [asb.Airfoil(name) for name in ("naca2412", "naca0012", "naca4415", "naca0009")]
+
+
+def _smooth_wing(q=(1.0, 0.25), creases=(), airfoils=None):
+    """Tapered, swept, twisted, with a dihedral that grows outboard, and two airfoils (or `airfoils`); q: a scale of
+    the chords, and the height of the tip."""
     rows = (([0, 0, 0], 1.2, 2), ([0.15, 1.5, 0.0], 1.0, 1), ([0.3, 2.5, 0.08], 0.8, 0), ([0.5, 3.5, 0.25], 0.5, -2))
     return asb.Wing(
         symmetric=True,
@@ -843,12 +854,25 @@ def _smooth_wing(q=(1.0, 0.25), creases=()):
                 xyz_le=np.stack([le[0], le[1], le[2] + (q[1] - 0.25) * (le[1] / 3.5) ** 2]),
                 chord=c * q[0],
                 twist_deg=twist,
-                airfoil=asb.KulfanAirfoil("naca0012" if i == 3 else "naca2412"),
+                airfoil=asb.KulfanAirfoil("naca0012" if i == 3 else "naca2412") if airfoils is None else airfoils[i],
                 crease=i in creases,
             )
             for i, (le, c, twist) in enumerate(rows)
         ],
     )
+
+
+def _wing_of_coordinates(q=(1.0, 0.25)):
+    """`_smooth_wing()` with 4 different airfoils of coordinates."""
+    return _smooth_wing(q, airfoils=_COORDINATES)
+
+
+_SMOOTH_PARTS = {
+    "fuselage": _smooth_fuselage,
+    "fuselage of shapes": _canopy,  # Which change along the curve
+    "wing": _smooth_wing,
+    "wing of airfoils of coordinates": _wing_of_coordinates,
+}
 
 
 def _near(part, n, seed=0):
@@ -858,23 +882,35 @@ def _near(part, n, seed=0):
     return mesh_points[rng.integers(0, len(mesh_points), n)] + rng.normal(0, 0.03, (n, 3))
 
 
-@pytest.mark.parametrize("name", ["fuselage", "wing"])
+@pytest.mark.parametrize("name", [*_SMOOTH_PARTS, "fuselage of shapes, with a crease"])
 def test_smooth_loft_is_the_limit_of_its_pieces(name):
     """
     The straight pieces of a smooth part converge on its distance, as 1 / K^2 (with creases at the ends of a wing:
-    the end frames of its pieces turn with the last piece, as 1 / K), with the same signs.
+    the end frames of its pieces turn with the last piece, as 1 / K), with the same signs (where the pieces are as
+    close as the points are to the surface: else, a wrong sign would make a gap of twice the distance). Also where
+    the shapes of a fuselage change along the curve (with a crease: a straight nose, of one shape, as the pieces of a
+    straight loft of different shapes are not on its ruled surface); and where the airfoils are of coordinates, until
+    the pieces' own airfoils, blends of them at 100 points per side (`Airfoil.blend_with_another_airfoil()`), differ
+    from the curve's.
     """
-    part = _smooth_fuselage() if name == "fuselage" else _smooth_wing(creases=(0, 3))
+    if name == "fuselage of shapes, with a crease":
+        part = _canopy(creases=(0,))
+    else:
+        part = _smooth_wing(creases=(0, 3)) if name == "wing" else _SMOOTH_PARTS[name]()
     points = _near(part, 150)
     d = part.signed_distance(points)
     assert 20 < onp.sum(d < 0) < 130
     gaps = []
-    for k in (8, 16):
+    for k in (8, 16) if name != "wing of airfoils of coordinates" else (8, 16, 64):
         d_k = part.subdivide_sections(k).signed_distance(points)
-        assert onp.all(onp.sign(d_k) == onp.sign(d))
         gaps.append(onp.max(onp.abs(d_k - d)))
+    assert onp.all(onp.sign(d_k) == onp.sign(d))
     assert 0 < gaps[1] < 1e-3
-    assert gaps[0] / gaps[1] == pytest.approx(4, rel=0.15)
+    if name == "wing of airfoils of coordinates":
+        assert gaps[0] > gaps[1] > gaps[2]
+        assert gaps[2] < 5e-5
+    else:
+        assert gaps[0] / gaps[1] == pytest.approx(4, rel=0.15 if name in ("fuselage", "wing") else 0.25)
 
 
 def test_smooth_loft_derivatives():
@@ -882,8 +918,8 @@ def test_smooth_loft_derivatives():
     and an `Opti` against PyTorch."""
     torch = pytest.importorskip("torch")
     expected = {}
-    for make in (_smooth_fuselage, _smooth_wing):
-        q0 = onp.array([1.0, 0.35 if make is _smooth_fuselage else 0.25])
+    for make in _SMOOTH_PARTS.values():
+        q0 = onp.array([1.0, 0.35 if make in (_smooth_fuselage, _canopy) else 0.25])
         points = _near(make(q0), 12, seed=1)
         weights = onp.random.default_rng(2).normal(size=len(points))
 
@@ -905,7 +941,9 @@ def test_smooth_loft_derivatives():
         ).numpy()
         by_differences = onp.stack([(grads(q0 + h * e, points)[0] - grads(q0 - h * e, points)[0]) / 2 / h for e in onp.eye(2)])
         assert hessian == pytest.approx(by_differences, abs=1e-6)
-        assert not onp.isnan(g_p).any()
+        part = make(q0)
+        by_p = [(part.signed_distance(points + h * e) - part.signed_distance(points - h * e)) / 2 / h for e in onp.eye(3)]
+        assert g_p == pytest.approx(onp.stack(by_p, axis=-1) * weights[:, None], abs=1e-6)
 
         opti = asb.Opti()
         q = opti.variable(init_guess=q0, scale=1)
@@ -918,12 +956,13 @@ def test_smooth_loft_derivatives():
         assert gradient.ravel() == pytest.approx(g_q, abs=1e-12)
         assert hessian_opti == pytest.approx(hessian, abs=1e-10)
     jax = pytest.importorskip("jax")
-    with jax_in_double_precision():
-        by_torch, points, weights = expected[_smooth_fuselage]
-        by_jax = jax.jit(jax.grad(lambda q: np.sum(_smooth_fuselage(q).signed_distance(points) * weights)))(
-            jax.numpy.array([1.0, 0.35])
-        )
-    assert onp.asarray(by_jax) == pytest.approx(by_torch, abs=1e-12)
+    for make in (_smooth_fuselage, _canopy):
+        with jax_in_double_precision():
+            by_torch, points, weights = expected[make]
+            by_jax = jax.jit(jax.grad(lambda q: np.sum(make(q).signed_distance(points) * weights)))(
+                jax.numpy.array([1.0, 0.35])
+            )
+        assert onp.asarray(by_jax) == pytest.approx(by_torch, abs=1e-12)
 
 
 def test_smooth_loft_split_ends_and_ties():
@@ -1047,6 +1086,11 @@ def test_smooth_loft_with_a_curved_root_is_cut_as_its_pieces():
     clear = onp.abs(d_pieces) > 2e-3
     assert onp.all((d < 0)[clear] == (d_pieces < 0)[clear])
     assert wing.volume() == pytest.approx(pieces.volume(), rel=2e-3)
+    ### Given from the tip, the same wing: cut at its root, the last cross-section (was 1.5e-4 more)
+    tip_first = wing._reversed()
+    assert tip_first.volume() == pytest.approx(wing.volume(), rel=1e-13)
+    assert tip_first.mass_properties(density=1).x_cg == pytest.approx(wing.mass_properties(density=1).x_cg, rel=1e-12)
+    assert tip_first.signed_distance(points) == pytest.approx(d, abs=1e-12)
 
 
 def test_smooth_loft_sag_bounds(monkeypatch):
@@ -1061,12 +1105,12 @@ def test_smooth_loft_sag_bounds(monkeypatch):
         return original(points, loft, split_ends)
 
     monkeypatch.setattr(sd, "signed_distance_to_loft", keep)
-    for part in (_smooth_fuselage(), _smooth_wing()):
-        part.signed_distance(onp.zeros((1, 3)))
+    for make in _SMOOTH_PARTS.values():
+        make().signed_distance(onp.zeros((1, 3)))
     for loft in lofts.values():
         curve, curves = loft.curve, loft.curves
         first = curves.ends()[0]
-        data = first if curve.shared else curves.xsec_data()
+        data = first if curve.per_section else curves.xsec_data()
         lo, hi = curves.ranges(first)
         bounds = sd._sag_bounds(curve, curves, curve.coefficients, curve.values, data, 4)
         for i in onp.flatnonzero(curve.curved):

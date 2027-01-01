@@ -150,8 +150,8 @@ class Fuselage(AeroSandboxObject):
               Gauss quadrature with 16 points per interval), and so does `mass_properties()` for the inside, exactly
               as `volume()`; its skin and line, and `area_projected()`, are those of the pieces.
               `signed_distance()` is exact: in the intervals that curve, for the surface the pieces approach (as
-              1 / n^2 for n pieces), where the cross-sections around them have one `shape` (else it raises an error);
-              in a straight interval (next to a crease), for the ruled surface of `loft="straight"`.
+              1 / n^2 for n pieces), each cross-section of it a superellipse of the `shape` along the curve (as in
+              `volume()`); in a straight interval (next to a crease), for the ruled surface of `loft="straight"`.
         """
         ### Set defaults
         if xsecs is None:
@@ -769,24 +769,21 @@ class Fuselage(AeroSandboxObject):
         if loft_curve is not None and any(loft_curve[1]):
             curved = [c and h for c, h in zip(loft_curve[1], has_length)]
             shapes = xsecs.shape * np.ones(len(self.xsecs))
-            for i in [i for i, c in enumerate(curved) if c]:  # Its shape is that of the cross-sections around it
-                for j in range(max(i - 1, 0), min(i + 3, len(self.xsecs))):
-                    difference = np.known_value(shapes[j] - shapes[i])
-                    if difference is None or difference != 0:
-                        raise NotImplementedError(
-                            f"The signed distance of the smooth fuselage '{self.name}' needs the same shape in the "
-                            "cross-sections around a curved section. Make its sections creases (`crease=True`), or "
-                            "use its straight pieces, `fuselage.subdivide_sections(n).signed_distance(points)`."
-                        )
+            differences = [  # Of the shapes of the cross-sections around each curved section: else, it follows the curve
+                np.known_value(shapes[j] - shapes[i])
+                for i in [i for i, c in enumerate(curved) if c]
+                for j in range(max(i - 1, 0), min(i + 3, len(self.xsecs)))
+            ]
             up = 0 * xsecs.xyz_c if xsecs.xyz_up is None else xsecs.xyz_up
             curve = _Curve(
                 "fuselage",
                 curved,
                 _curve_coefficients(*loft_curve, len(self.xsecs) - 1),
                 np.concatenate(
-                    [xsecs.xyz_c, normals, up, np.stack([xsecs.width, xsecs.height], axis=1) / 2], axis=1
+                    [xsecs.xyz_c, normals, up, np.stack([xsecs.width, xsecs.height], axis=1) / 2, np.reshape(shapes, (-1, 1))],
+                    axis=1,
                 ),
-                shared=True,
+                shared=all(d is not None and d == 0 for d in differences),
                 has_up=xsecs.xyz_up is not None,
             )
         loft = _Loft(

@@ -189,8 +189,11 @@ class Wing(AeroSandboxObject):
               the surface the pieces approach (as 1 / n^2 for n pieces), with its cross-sections placed along the
               curve as theirs; in a straight interval (next to a crease), for the ruled surface of `loft="straight"`,
               which its pieces do not approach where the twist or the chord changes along it (by up to about 1e-3
-              of the chord). Around a curved interval, it needs one airfoil, or Kulfan airfoils (whose curves blend
-              linearly), and raises a `NotImplementedError` otherwise. Where the surface crosses itself (a bend
+              of the chord). Where the airfoils differ, its cross-sections blend their curves with the shares of the
+              pieces' airfoils (each airfoil's weight in the curve times its chord), at the same parameter: for
+              Kulfan airfoils, the same x/c; for airfoils of coordinates, the same fraction of the length of each side,
+              as `mesh_body()` joins them, and as in a straight loft (where `volume()` joins them at the same x/c
+              instead, see there). Where the surface crosses itself (a bend
               tighter than the airfoil's half thickness), inside and outside are not defined, nor is the sign there.
         """
         ### Set defaults
@@ -1265,15 +1268,6 @@ class Wing(AeroSandboxObject):
                 ),
                 shared=all(_are_known_to_be_equal(airfoils[0], a) for a in airfoils[1:]),
             )
-            if not curve.shared and not all(isinstance(a, KulfanAirfoil) for a in airfoils):
-                raise NotImplementedError(
-                    f"The signed distance of the smooth wing '{self.name}' needs one airfoil, or Kulfan airfoils, "
-                    "around a curved section (whose curves blend linearly). Convert them with "
-                    "`airfoil.to_kulfan_airfoil()`, make the sections creases (`crease=True`), or use the straight "
-                    "pieces, `wing.subdivide_sections(n).signed_distance(points)` (whose short pieces beside a crease "
-                    "fold if they are shorter than about half the airfoil's thickness: keep `n` small there, or make "
-                    "the crease gentler)."
-                )
         skin = self._skin_frames((xg, yg, zg))  # Cut at the root (see there)
         if curve is not None and curve.curved[np.flatnonzero(has_span)[0]] and self._root_cut() is not None:
             ### A curved interval at the root is cut, too, by (1 - t) times its root's cut (see `_curve_frames()`)
@@ -2313,10 +2307,16 @@ class Wing(AeroSandboxObject):
         origin = xyz_le[0]
         columns = [[xyz_le[:, k] - origin[k] for k in range(3)], [chords * cosines], [chords * sines]]
         cuts = None
-        first = int(np.flatnonzero(directions[1])[0])
-        if curved[first] and self._root_cut(directions) is not None:  # As `_curve_frames()` cuts the first piece
-            cuts = [xyz_le[first] - skin[0][first], (xg[first] - skin[1][first]) * chords[first],
-                    (zg[first] - skin[3][first]) * chords[first]]
+        ### The section at the root, and its cross-section there: the last, for a wing given from the tip (as
+        ### `_root_cut()` decides), whose last piece is cut
+        root_cut = self._root_cut(directions)
+        root_last = root_cut is not None and self._seam is None and root_cut[1] == len(self.xsecs) - 1
+        first = int(np.flatnonzero(directions[1])[-1 if root_last else 0])
+        end = first + 1 if root_last else first
+        if curved[first] and root_cut is not None:  # As `_curve_frames()` cuts the first piece
+            cuts = [xyz_le[end] - skin[0][end], (xg[end] - skin[1][end]) * chords[end],
+                    (zg[end] - skin[3][end]) * chords[end]]
+        cut_piece = (1 - 1 / PIECES, 1.0) if root_last else (0.0, 1 / PIECES)  # In t
 
         coordinates = self._outline_coordinates()
         numbers = np.is_number(coordinates)
@@ -2343,10 +2343,11 @@ class Wing(AeroSandboxObject):
             v = [cx[0] * m + cz[0] * x for x, m in zip(x_axis, n)]
             v1 = [cx[1] * m + cx[0] * m1 + cz[1] * x for x, m, m1 in zip(x_axis, n, n1)]
             p, p1 = o[0], o[1]
-            if cuts is not None and i == first and stop <= 1 / PIECES:  # Moved by (1 - PIECES t) times the cut
-                fraction = 1 - PIECES * t
+            if cuts is not None and i == first and (start, stop) == cut_piece:  # Moved by a fraction of the cut
+                fraction = 1 - PIECES * ((1 - t) if root_last else t)  # 1 at the root, 0 at the piece's other end
+                slope = PIECES if root_last else -PIECES
                 p, u, v = ([a - fraction * c for a, c in zip(axis, cut)] for axis, cut in zip((p, u, v), cuts))
-                p1, u1, v1 = ([a + PIECES * c for a, c in zip(axis, cut)] for axis, cut in zip((p1, u1, v1), cuts))
+                p1, u1, v1 = ([a - slope * c for a, c in zip(axis, cut)] for axis, cut in zip((p1, u1, v1), cuts))
 
             ### The moments of the cross-section, of the airfoils' outlines blended by their shares
             slots = sorted(w[0])
@@ -2373,7 +2374,8 @@ class Wing(AeroSandboxObject):
         moments = {}
         for i in onp.flatnonzero(curved):
             if cuts is not None and i == first:
-                parts = [integrals(i, 0.0, 1 / PIECES), integrals(i, 1 / PIECES, 1.0)]
+                cut = [(0.0, 1 - 1 / PIECES), cut_piece] if root_last else [cut_piece, (1 / PIECES, 1.0)]
+                parts = [integrals(i, *span) for span in cut]
                 values = [a + b for a, b in zip(*parts)]
             else:
                 values = integrals(i, 0.0, 1.0)

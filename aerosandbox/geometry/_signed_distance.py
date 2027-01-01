@@ -396,15 +396,19 @@ class _Superellipses:
         limit = 2 ** (-1 / first[..., 3])  # Where |u| = |v|
         return -limit, limit
 
-    def evaluate(self, data, other, end, x):
-        n, chart, sign = data[..., 0], data[..., 1], data[..., 2]
-        r = data[..., 3] / n  # At least 1
+    def _coordinate(self, data, x):
+        """The coordinate of the chart (u, or v on the sides) at the parameter x, and its derivatives by x."""
+        r = data[..., 3] / data[..., 0]  # At least 1
         ax = np.abs(x)
-        x, dx, ddx = (
+        return (
             np.sign(x) * _power(ax, r),
             r * _power(ax, r - 1),
             r * (r - 1) * np.sign(x) * _power(ax, r - 2),
         )
+
+    def evaluate(self, data, other, end, x):
+        n, chart, sign = data[..., 0], data[..., 1], data[..., 2]
+        x, dx, ddx = self._coordinate(data, x)
         ### The other coordinate: y = (1 - |x|^n)^(1/n), and its derivatives by x
         ax = np.abs(x)
         g = 1 - _power(ax, n)
@@ -425,6 +429,48 @@ class _Superellipses:
 
     def has_area(self, data):
         return True  # If its width and height are not zero
+
+
+class _SuperellipsesOnCurve(_Superellipses):
+    """
+    The cross-sections of the straight pieces that `_curved_candidates()` searches, for a smooth fuselage whose shape
+    changes along the curve. Data (..., [n, chart, sign, R, on curve]): where the last is 1, in the chart of the curved
+    patches (`_superellipse_on_curve()`), u = x 2^(1/R - 1/n), so that each piece interpolates the curved surface
+    linearly in t at each parameter; else as `_Superellipses`. In NumPy only.
+    """
+
+    def _coordinate(self, data, x):
+        scale = 2 ** (1 / data[..., 3] - 1 / data[..., 0])
+        on_curve = (scale * x, scale + 0 * x, 0 * x)
+        return tuple(
+            onp.where(data[..., 4] > 0, a, b) for a, b in zip(on_curve, super()._coordinate(data, x))
+        )
+
+
+class _Blend:
+    """
+    The curves of the straight pieces that `_curved_candidates()` searches, for a smooth wing of different airfoils
+    whose curves are not linear in their data (splines of coordinates): at each cross-section of the pieces, the blend
+    of the curves of the 4 cross-sections around, each with its share (`_curve_frames()`). Data (..., [4 shares, and
+    the data of each of the 4 curves]). In NumPy only.
+    """
+
+    def __init__(self, curves, size):
+        self.curves, self.size = curves, size  # The curves, and the size of the data of one
+        self.orientations, self.smooth = curves.orientations, curves.smooth
+
+    def _data(self, data, k):
+        return data[..., 4 + k * self.size : 4 + (k + 1) * self.size]
+
+    def ranges(self, first):
+        return self.curves.ranges(self._data(first, 0))
+
+    def evaluate(self, data, other, end, param):
+        out = [0.0] * 6
+        for k in range(4):
+            terms = self.curves.evaluate(self._data(data, k), None, end, param)
+            out = [total + data[..., k] * term for total, term in zip(out, terms)]
+        return tuple(out)
 
 
 def _power(x, exponent):
@@ -1027,7 +1073,7 @@ def _to_curved_patch(curve, curves, points, patch, param, t, free_param, free_t,
         (patch @ onp.eye(n_xsecs)[curve.slots[sections, k]]) @ values for k in range(4)
     ]
     coefficient = (patch @ onp.eye(n_sections)[sections]) @ coefficients
-    if curve.shared:
+    if curve.per_section:
         curve_data = patch @ np.reshape(data, (n_sections * n_pieces, -1))
     else:
         flat = np.reshape(data, (n_xsecs * n_pieces, -1))
@@ -1073,11 +1119,14 @@ def signed_distance_to_loft(points, loft, split_ends=False):
         curve_values = ()
         if curve is not None:  # Its coefficients and values, and the data of its curves
             *values, coefficients, curve_numbers = values
-            curve_values = (coefficients, curve_numbers, values[5 if curve.shared else 7])
+            curve_values = (coefficients, curve_numbers, values[5 if curve.per_section else 7])
         ### Each point's row depends on that point only: in blocks, as the candidates hold copies of their patches'
         ### data (thousands of numbers each, for an airfoil of coordinates), so at most _BLOCK numbers of those
         flat_points, rest = values[0], values[1:]
-        per_point = np.shape(first)[0] * np.shape(first)[1] * (np.shape(first)[2] + _SAMPLES)
+        numbers = np.shape(first)[2]
+        if curve is not None and not curve.per_section and getattr(loft.curves, "intervals", 0):
+            numbers = 4 * numbers  # The pieces of `_curved_candidates()` hold 4 airfoils each (`_Blend`)
+        per_point = np.shape(first)[0] * np.shape(first)[1] * (numbers + _SAMPLES)
         block = max(1, _BLOCK // per_point)
         with onp.errstate(
             all="ignore"
@@ -1111,7 +1160,7 @@ def signed_distance_to_loft(points, loft, split_ends=False):
     if curve is None:
         distance = _closest(loft.curves, flat, info, *arrays)
     else:
-        data = first if curve.shared else loft.curves.xsec_data()
+        data = first if curve.per_section else loft.curves.xsec_data()
         distance = _closest(loft.curves, flat, info, *arrays, curve=curve, curve_arrays=(*curve_arrays, data))
     if not split_ends:
         return np.reshape(distance, shape)
@@ -1171,7 +1220,7 @@ def _check_end_planes(loft, sections):
     points = onp.concatenate([a.reshape(-1, 3), b.reshape(-1, 3)])
     if loft.curve is not None:  # And of the curve between them, which can bulge beyond an end's plane
         curve = loft.curve
-        data = first if curve.shared else loft.curves.xsec_data()
+        data = first if curve.per_section else loft.curves.xsec_data()
         numbers = [onp.asarray(get_value(x), float) for x in (curve.coefficients, curve.values, data)]
         points = onp.concatenate([points, _curve_points(curve, loft.curves, *numbers, lo, hi, 4 * _SAMPLES, 17)])
     tolerance = 1e-9 * (1 + onp.max(onp.ptp(points, axis=0)))  # Of rounding errors
@@ -1373,7 +1422,9 @@ class _Curve:
 
     with O the origin and U, V the axes of the cross-section, and (A, B) its curve at the parameter p: of a wing, the
     blend of the sections' airfoils, each in proportion to its weight times its chord, as `subdivide_sections()`
-    blends them. (Blending the sections' curves point by point would be a different surface wherever the frames turn,
+    blends them (at the same parameter: for airfoils of coordinates, the same fraction of the length of each side, as
+    `Airfoil.blend_with_another_airfoil()` joins them); of a fuselage, the superellipse of the shape that the curve
+    blends, as `Fuselage.subdivide_sections()` and `volume()` do (`_superellipse_on_curve()`). (Blending the sections' curves point by point would be a different surface wherever the frames turn,
     thinner by about 8% in the bend of a winglet.) Their derivatives by t are in closed form, from those of the
     curve's weights, and of unit vectors: for a = sum of w_j a_j, d(a / |a|) = (a' - â (â . a')) / |a|.
 
@@ -1388,7 +1439,7 @@ class _Curve:
         that, as `mesh_body()` cuts the first of the straight pieces.
     values : (cross-section, m): of a wing, the leading edge, the chord vector (c cos(twist), c sin(twist)) in its
         frames' terms, the chord, the direction of the untwisted chord, and `Wing._span_sign()`; of a fuselage, the center, unit normal, up direction (zero if
-        `has_up` is False), half width, and half height.
+        `has_up` is False), half width, half height, and shape.
     shared : whether the cross-sections have one curve (the same airfoil or shape): then (A, B) depends on p only.
     """
 
@@ -1396,6 +1447,9 @@ class _Curve:
         self.kind, self.curved = kind, onp.asarray(curved, bool)
         self.coefficients, self.values = coefficients, values
         self.shared, self.has_up = bool(shared), bool(has_up)
+        ### Whether the data of its curves are those of the sections (`ends()`), else those of the cross-sections: a
+        ### fuselage's shape along the curve is in `values`, and the sections' data give the charts
+        self.per_section = self.shared or kind == "fuselage"
         n_sections = len(self.curved)
         self.slots = onp.clip(
             onp.arange(n_sections)[:, None] - 1 + onp.arange(4), 0, n_sections
@@ -1431,7 +1485,8 @@ def _product(f, g):
 def _curve_frames(curve, coefficients, values, t):
     """
     The cross-section at t of curved intervals: its origin and axes, and if not `shared`, the share of each of the 4
-    cross-sections' curves, each with its first and second derivatives by t; see `_curved_patch()`.
+    cross-sections' curves (of a fuselage, its shape instead), each with its first and second derivatives by t; see
+    `_curved_patch()`.
     """
     from aerosandbox.geometry._loft import hermite_bases
 
@@ -1487,7 +1542,10 @@ def _curve_frames(curve, coefficients, values, t):
         v_axis = _product([mix1(d, 10) for d in range(3)], z_axis)
 
     share = None
-    if not curve.shared:  # Each airfoil in proportion to its weight times its chord: shares f_k = w_k c_k / s
+    if curve.kind == "fuselage":
+        if not curve.shared:  # The exponent of the superellipse follows the curve
+            share = [mix1(d, 11) for d in range(3)]
+    elif not curve.shared:  # Each airfoil in proportion to its weight times its chord: shares f_k = w_k c_k / s
         chords = [values[k][..., 5] for k in range(4)]
         s = [mix1(d, 5) for d in range(3)]
         s0 = nonzero(s[0])
@@ -1504,13 +1562,15 @@ def _curved_patch(curve, curves, coefficients, values, data, param, t):
     """
     P(p, t) and its derivatives P_p, P_t, P_pp, P_pt, P_tt, (..., 3) each, at points of curved patches; see `_Curve`.
     `coefficients` (..., 16) are those of the interval of each, `values` a list of 4 arrays (..., m), of its
-    cross-sections i - 1 to i + 2, and `data` the numbers of its curve: (..., numbers), or if not `shared`, a list of
-    4 of them.
+    cross-sections i - 1 to i + 2, and `data` the numbers of its curve: (..., numbers), or if not `per_section`, a list
+    of 4 of them.
     """
     origin, u_axis, v_axis, share = _curve_frames(curve, coefficients, values, t)
 
     ### The curve, (A, B), and its derivatives by p and t
-    if share is None:
+    if share is not None and curve.kind == "fuselage":
+        a, b = _superellipse_on_curve(data, share, param)
+    elif share is None:
         u, du, ddu, v, dv, ddv = curves.evaluate(data, None, 0, param)
         zero = 0 * u
         a = {(0, 0): u, (0, 1): du, (0, 2): ddu, (1, 0): zero, (1, 1): zero, (2, 0): zero}
@@ -1536,11 +1596,61 @@ def _curved_patch(curve, curves, coefficients, values, data, param, t):
     return point(0, 0), point(0, 1), point(1, 0), point(0, 2), point(1, 1), point(2, 0)
 
 
+def _superellipse_on_curve(data, shape, x):
+    """
+    The curve (A, B) of the cross-section of a smooth fuselage whose shape changes along the curve, and its derivatives,
+    as {(times by t, times by p): ...}: the superellipse |u|^n + |v|^n = 1 of the curve's exponent n(t) (`shape`: it
+    and its first two derivatives by t). `data` (..., [n, chart, sign, R]) are those of its section (see
+    `_Superellipses`): the parameter x runs over its range, +-2^(-1/R), in proportion to the coordinate of the chart,
+    u = X 2^(-1/n) with X = x 2^(1/R) from -1 to 1. So at every t, the pieces meet where |u| = |v|, the other coordinate
+    is (1 - |X|^n / 2)^(1/n), and the parameter moves the point at a speed that is nowhere zero. (Where n = R, this is
+    the chart of `_Superellipses`.)
+    """
+    chart, sign, R = data[..., 1], data[..., 2], data[..., 3]
+    n, n1, n2 = shape
+    scale = 2 ** (1 / R)
+    X = x * scale
+    ln2 = onp.log(2)
+    ### The chart's coordinate: u = X c, with c = 2^(-phi) and phi = 1 / n
+    phi, phi1, phi2 = 1 / n, -n1 / n**2, -n2 / n**2 + 2 * n1**2 / n**3
+    c = 2 ** (-phi)
+    c1, c2 = -ln2 * phi1 * c, c * (ln2**2 * phi1**2 - ln2 * phi2)
+    u = {(0, 0): X * c, (0, 1): scale * c, (0, 2): 0 * X, (1, 0): X * c1, (1, 1): scale * c1, (2, 0): X * c2}
+    ### The other: v = g^phi, with g = 1 - E / 2 and E = |X|^n, from 1/2 to 1. (Each power of |X| times log |X| is
+    ### zero at X = 0, where its limit is.)
+    ax, s = np.abs(X), np.sign(X)
+    log = np.log(nonzero(ax))
+    E, E1 = _power(ax, n), _power(ax, n - 1)
+    E_t, E_tt = E * log * n1, E * (log**2 * n1**2 + log * n2)
+    E_x, E_xx, E_xt = n * s * E1, n * (n - 1) * _power(ax, n - 2), s * E1 * n1 * (1 + n * log)
+    g = 1 - E / 2
+    G = np.log(g)
+    g_t, g_tt, g_x, g_xx, g_xt = (-e / 2 / g for e in (E_t, E_tt, E_x, E_xx, E_xt))  # Each over g
+    F_t = phi1 * G + phi * g_t  # Of F = phi log g, so that v = exp(F)
+    F_tt = phi2 * G + 2 * phi1 * g_t + phi * (g_tt - g_t**2)
+    F_x = phi * g_x
+    F_xx = phi * (g_xx - g_x**2)
+    F_xt = phi1 * g_x + phi * (g_xt - g_x * g_t)
+    v0 = sign * g**phi
+    v = {
+        (0, 0): v0,
+        (0, 1): scale * v0 * F_x,
+        (0, 2): scale**2 * v0 * (F_x**2 + F_xx),
+        (1, 0): v0 * F_t,
+        (1, 1): scale * v0 * (F_x * F_t + F_xt),
+        (2, 0): v0 * (F_t**2 + F_tt),
+    }
+    on_side = chart > 0  # There, the parameter goes along v
+    a = {key: np.where(on_side, v[key], u[key]) for key in u}
+    b = {key: np.where(on_side, u[key], v[key]) for key in u}
+    return a, b
+
+
 def _gather_curve(curve, coefficients, values, data, sections, pieces):
     """The numbers of `_curved_patch()` for patches (section, piece), in NumPy; `data` (cross-section or section,
-    piece, numbers): of the sections if `shared`, else of the cross-sections."""
+    piece, numbers): of the sections if `per_section`, else of the cross-sections."""
     slots = curve.slots[sections]
-    if curve.shared:
+    if curve.per_section:
         curve_data = data[sections, pieces]
     else:
         curve_data = [data[slots[:, k], pieces] for k in range(4)]
@@ -1567,6 +1677,38 @@ def _extent(curves, data):
         if m:
             columns = [data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(3 + 4 * c, 7 + 4 * c)]
             bound = bound + onp.max(sum(onp.abs(x) * lengths ** (3 - n) for n, x in enumerate(columns)), axis=-1)
+        bounds.append(bound)
+    return bounds[0], bounds[1]
+
+
+def _difference_extent(curves, data, other):
+    """
+    Bounds of |u - u_other| and |v - v_other| of the curves of `data` and `other` (..., numbers), for any parameter: of
+    the difference of their data where the curves are linear in it (Kulfan airfoils). Else, as airfoils of coordinates
+    are not, from samples: their largest difference, plus the largest slope of each times half the samples' spacing.
+    """
+    if isinstance(curves, _Superellipses) or curves.intervals == 0:
+        return _extent(curves, data - other)
+    angle = onp.linspace(0, onp.pi, 16 * _SAMPLES)
+    u, _, _, v, _, _ = (a - b for a, b in zip(*(curves.evaluate(x[..., None, :], None, 0, angle) for x in (data, other))))
+    slopes = [a + b for a, b in zip(_slope_bound(curves, data), _slope_bound(curves, other))]
+    return tuple(onp.max(onp.abs(x), -1) + s * (angle[1] - angle[0]) / 2 for x, s in zip((u, v), slopes))
+
+
+def _slope_bound(curves, data):
+    """Bounds of |du / dp| and |dv / dp| of airfoils (`_Airfoils`) of `data` (..., numbers), for any parameter p."""
+    k, m = curves.exponents.shape[1], curves.intervals
+    a, b = curves.exponents
+    if m:  # The length of each interval of the splines, in the fraction along them (where it is picked: from, to)
+        picked_from, picked_to = data[..., 2 * k : 2 * k + m], data[..., 2 * k + m : 2 * k + 2 * m]
+        lengths = onp.maximum(onp.minimum(picked_to, 1) - onp.maximum(picked_from, 0), 0)
+    bounds = []
+    for c in range(2):  # Each term s^a c^b has a slope of at most (a + b) / 2; a spline's, times df/dp <= 1/2
+        bound = onp.sum(onp.abs(data[..., c * k : (c + 1) * k]) * (a + b) / 2, axis=-1)
+        if m:
+            c3, c2, c1 = (data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(3 + 4 * c, 6 + 4 * c))
+            slope = 3 * onp.abs(c3) * lengths**2 + 2 * onp.abs(c2) * lengths + onp.abs(c1)
+            bound = bound + onp.max(onp.where(lengths > 0, slope, 0), axis=-1) / 2
         bounds.append(bound)
     return bounds[0], bounds[1]
 
@@ -1662,6 +1804,21 @@ def _sag_bounds(curve, curves, coefficients, values, data, cells):
         extents = _extent(curves, data[I])
         a = tuple(x for x in (onp.max(extents[0], -1), 0 * m, 0 * m))
         b = tuple(x for x in (onp.max(extents[1], -1), 0 * m, 0 * m))
+    elif curve.kind == "fuselage":
+        ### The superellipse of the exponent n(t) (`_superellipse_on_curve()`): |u|, |v| <= 1, and their derivatives
+        ### by t from those of phi = 1 / n, of c = 2^(-phi) <= 1, and of v = g^phi with g = 1 - |X|^n / 2 in [1/2, 1]
+        ### and |X|^n |log |X||^k <= (k / (e n))^k
+        m_n = lowest([at_middle(d, 11) for d in range(4)])
+        m_n = onp.where(m_n > 0, m_n, 0)
+        n1, n2 = bound(1, 11), bound(2, 11)
+        ln2 = onp.log(2)
+        with onp.errstate(divide="ignore", invalid="ignore"):
+            phi1, phi2 = n1 / m_n**2, n2 / m_n**2 + 2 * n1**2 / m_n**3
+            g1 = n1 / (onp.e * m_n)  # Bounds of |g_t / g| and |g_tt / g|
+            g2 = 4 * n1**2 / (onp.e * m_n) ** 2 + n2 / (onp.e * m_n)
+            F1 = ln2 * phi1 + g1 / m_n  # Of |F_t| and |F_tt|, F = phi log g
+            F2 = ln2 * phi2 + 2 * phi1 * g1 + (g2 + g1**2) / m_n
+            a = b = (1.0 + 0 * m, onp.maximum(ln2 * phi1, F1), onp.maximum(ln2**2 * phi1**2 + ln2 * phi2, F1**2 + F2))
     else:
         m_s = lowest([at_middle(d, 5) for d in range(4)])
         m_s = onp.where(m_s > 0, m_s, 0)
@@ -1676,7 +1833,7 @@ def _sag_bounds(curve, curves, coefficients, values, data, cells):
                 f0 = w_bound[0][k] * c / m_s
                 f1 = (w_bound[1][k] * c + f0 * s1) / m_s
                 f2 = (w_bound[2][k] * c + 2 * f1 * s1 + f0 * s2) / m_s
-                eu, ev = (onp.max(e, -1) for e in _extent(curves, data[curve.slots[I, k]] - reference))
+                eu, ev = (onp.max(e, -1) for e in _difference_extent(curves, data[curve.slots[I, k]], reference))
                 a = [x + f * eu for x, f in zip(a, (f0, f1, f2))]
                 b = [x + f * ev for x, f in zip(b, (f0, f1, f2))]
     with onp.errstate(invalid="ignore"):
@@ -1733,15 +1890,39 @@ def _curved_candidates(
     ### The curves' data at each end of each piece
     first_p = first[source].copy()
     second_p = second[source].copy()
-    if not curve.shared and len(inner):  # The blend of the cross-sections' curves at t
+    search_curves = curves
+    on_curve = onp.flatnonzero(cell >= 0)  # Pieces of curved sections
+    if not curve.shared and len(on_curve):
+        c, v, _ = _gather_curve(curve, coefficients, values, data, source[on_curve], onp.zeros(len(on_curve), int))
+        blends = [_curve_frames(curve, c, v, (cell[on_curve] + end) / cells)[3] for end in (0, 1)]  # At their ends
+    if curve.kind == "fuselage" and not curve.shared:  # In the chart of the curved patches, of the curve's shape
+        flag = onp.zeros((*first_p.shape[:2], 1))
+        flag[on_curve] = 1
+        first_p, second_p = (onp.concatenate([x, flag], axis=-1) for x in (first_p, second_p))
+        for x, blend in zip((first_p, second_p), blends):
+            x[on_curve, :, 0] = blend[0][:, None]
+        search_curves = _SuperellipsesOnCurve(curves.shapes)
+    elif not curve.shared and curves.intervals == 0 and len(inner):  # Kulfan airfoils: the blend of their data
         blended = sum(share[k][0][:, None, None] * data[curve.slots[source[inner], k]] for k in range(4))
         first_p[inner] = blended
         second_p[inner - 1] = blended
+    elif not curve.shared:  # Airfoils of coordinates: the blend of the 4 cross-sections' curves, with their shares
+        size = data.shape[-1]
+        shares = onp.zeros((len(source), 2, 4))
+        shares[:, 0, 1] = shares[:, 1, 2] = 1  # Of a straight section: its own cross-sections
+        for end, blend in enumerate(blends if len(on_curve) else []):
+            shares[on_curve, end] = onp.stack([f[0] for f in blend], axis=-1)
+        around = onp.moveaxis(data[curve.slots[source]], 1, 2).reshape(len(source), n_pieces, 4 * size)
+        first_p, second_p = (
+            onp.concatenate([onp.broadcast_to(shares[:, end, None, :], (len(source), n_pieces, 4)), around], axis=-1)
+            for end in (0, 1)
+        )
+        search_curves = _Blend(curves, size)
     has_length_p = has_length[source]
     sags = _sag_bounds(curve, curves, coefficients, values, data, cells)
     slack = onp.where(cell >= 0, sags[source, onp.maximum(cell, 0)], 0.0)
     found = _straight_candidates(
-        curves, points, origins_p, u_p, v_p, first_p, second_p, is_open, eps, has_length_p, slack
+        search_curves, points, origins_p, u_p, v_p, first_p, second_p, is_open, eps, has_length_p, slack
     )
     i_point, i_row, i_piece, param, t, on_surface, normal, mirrored, moves, lines, samples, spacing = found
     distance = onp.linalg.norm(points[i_point] - on_surface, axis=-1)
@@ -1780,7 +1961,7 @@ def _curved_candidates(
 
     def at(index, param, t):
         return _curved_patch(
-            curve, curves, c[index], [x[index] for x in v], d[index] if curve.shared else [x[index] for x in d],
+            curve, curves, c[index], [x[index] for x in v], d[index] if curve.per_section else [x[index] for x in d],
             param, t,
         )
 
