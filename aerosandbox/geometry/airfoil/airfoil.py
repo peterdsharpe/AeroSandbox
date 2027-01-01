@@ -30,6 +30,7 @@ from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
 from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar, overload
+import copy
 import functools
 import inspect
 import json
@@ -62,8 +63,9 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
 
 def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
     """
-    Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, and the results have
-    the shape of the batch. (See `aerosandbox.common._runs_on_batches()`.)
+    Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, also with the
+    deflections and hinge points of `control_surfaces`, and the results have the shape of the batch. (See
+    `aerosandbox.common._runs_on_batches()`.)
     """
     from aerosandbox.common import _unflatten
 
@@ -75,16 +77,42 @@ def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
         inputs = signature.bind(*args, **kwargs)
         inputs.apply_defaults()
         values = {name: inputs.arguments[name] for name in names}
-        shape = np.broadcast_shapes(*map(np.shape, values.values()))
+        surfaces = inputs.arguments.get("control_surfaces") or []
+        numbers = [(surface, a) for surface in surfaces for a in ("deflection_deg", "hinge_point")]
+        shape = np.broadcast_shapes(
+            *map(np.shape, values.values()), *(np.shape(getattr(s, a)) for s, a in numbers)
+        )
         if len(shape) <= 1:
             return method(*args, **kwargs)
         n = int(np.prod(shape))
+
+        def flat(x):
+            return np.reshape(np.broadcast_to(x, shape), n) if np.ndim(x) > 0 else x
+
         for name, value in values.items():
-            if np.ndim(value) > 0:
-                inputs.arguments[name] = np.reshape(np.broadcast_to(value, shape), n)
+            inputs.arguments[name] = flat(value)
+        if surfaces:
+            inputs.arguments["control_surfaces"] = [copy.copy(surface) for surface in surfaces]
+            for surface in inputs.arguments["control_surfaces"]:
+                for a in ("deflection_deg", "hinge_point"):
+                    setattr(surface, a, flat(getattr(surface, a)))
         return _unflatten(method(*inputs.args, **inputs.kwargs), n, shape)
 
     return wrapped
+
+
+def _coordinates_of_name(name: str) -> np.ndarray | None:
+    """
+    The coordinates of the airfoil `name` that `Airfoil(name)` looks up, or None: of a NACA airfoil, or from the UIUC
+    database. A file that can't be read raises its `UnicodeDecodeError`.
+    """
+    try:  # See if it's a NACA airfoil
+        return get_NACA_coordinates(name=name)
+    except (ValueError, NotImplementedError):
+        try:  # See if it's in the UIUC airfoil database
+            return get_UIUC_coordinates(name=name)
+        except FileNotFoundError:
+            return None
 
 
 def _blend_name(a: str, b: str, fraction) -> str:
@@ -188,22 +216,17 @@ class Airfoil(Polygon):
         ### Handle the coordinates
         self.coordinates = None
         if coordinates is None:  # If no coordinates are given
-            try:  # See if it's a NACA airfoil
-                self.coordinates = get_NACA_coordinates(name=self.name)
-            except (ValueError, NotImplementedError):
-                try:  # See if it's in the UIUC airfoil database
-                    self.coordinates = get_UIUC_coordinates(name=self.name)
-                except FileNotFoundError:
-                    pass
-                except UnicodeDecodeError:
-                    import warnings
+            try:
+                self.coordinates = _coordinates_of_name(self.name)
+            except UnicodeDecodeError:
+                import warnings
 
-                    warnings.warn(
-                        f"Airfoil {self.name} was found in the UIUC airfoil database, but could not be parsed.\n"
-                        f"Check for any non-Unicode-compatible characters in the file, or specify the airfoil "
-                        f"coordinates yourself.",
-                        stacklevel=_user_stacklevel(),
-                    )
+                warnings.warn(
+                    f"Airfoil {self.name} was found in the UIUC airfoil database, but could not be parsed.\n"
+                    f"Check for any non-Unicode-compatible characters in the file, or specify the airfoil "
+                    f"coordinates yourself.",
+                    stacklevel=_user_stacklevel(),
+                )
         else:
             try:  # If coordinates is a string, assume it's a filepath to a .dat file
                 self.coordinates = get_file_coordinates(filepath=coordinates)

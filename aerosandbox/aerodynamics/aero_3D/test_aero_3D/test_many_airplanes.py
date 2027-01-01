@@ -534,18 +534,18 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
         or len(batch["wing_aero_components"]) > 1
     )
 
-    if (
-        Analysis is asb.AeroBuildup
-    ):  # Arrays in the airplane go with a batch of one axis only
-        surface = asb.ControlSurface(deflection_deg=onp.zeros(6))
-        airplane.parts[0].xsecs[0].control_surfaces = [surface]
-        with pytest.raises(
-            ValueError, match=r"deflection_deg of shape \(6,\) with a batch"
-        ):
-            run(alpha_deg=alpha, velocity=velocity)
-    else:
-        # A batch of airplanes
-        surface = asb.ControlSurface(deflection_deg=onp.zeros(2))
+    # Deflections broadcast with the batch, too: here one for each speed. One that doesn't broadcast is an error.
+    deflections = onp.array([0.0, 4.0, -6.0])
+    airplane.parts[0].xsecs[0].control_surfaces = [asb.ControlSurface(deflection_deg=deflections)]
+    batch = run(alpha_deg=alpha, velocity=velocity)
+    for i, j in onp.ndindex(2, 3):
+        airplane.parts[0].xsecs[0].control_surfaces = [asb.ControlSurface(deflection_deg=deflections[j])]
+        assert_equal(batch, run(alpha_deg=alpha[i, 0], velocity=velocity[j]), (i, j))
+    airplane.parts[0].xsecs[0].control_surfaces = [asb.ControlSurface(deflection_deg=onp.zeros(6))]
+    with pytest.raises(ValueError, match=r"the deflection of 'Untitled' \(6,\) don't broadcast"):
+        run(alpha_deg=alpha, velocity=velocity)
+    if Analysis is not asb.AeroBuildup:  # A hinge point is geometry: a batch of airplanes
+        surface = asb.ControlSurface(hinge_point=onp.array([0.7, 0.8]))
         airplane.parts[0].xsecs[0].control_surfaces = [surface]
         with pytest.raises(ValueError, match="batch of airplanes"):
             run(alpha_deg=1.0, velocity=10.0)

@@ -1,16 +1,211 @@
 import copy
+import functools
+import math
 from aerosandbox._callers import _user_stacklevel
 import inspect
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from itertools import pairwise
-from typing import Any
+from typing import Any, NamedTuple
 
+import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox.common import _are_known_to_be_equal
 from aerosandbox.geometry._common import share
-from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, WingXSec
-from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
+from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, Wing, WingXSec
+from aerosandbox.geometry.airfoil.kulfan_airfoil import (
+    _CROSSING_TOLERANCE,
+    _VariableBlend,
+    _crossing,
+    _coordinates_cross,
+    _crossing_text,
+    _crossing_warning,
+    _cure_of,
+    _deeper,
+    _kulfan_shape,
+    _the_airfoil,
+    _thickness_of_values,
+)
+from aerosandbox.numpy._dispatch import check_at_solution
+
+
+def _check_sections(wings: Sequence[Wing], op_point: Any = None) -> None:
+    """
+    Warn, for each wing, where the sides of the airfoils of its cross-sections cross and where it narrows to a neck
+    (`_problems_of_wing()`), by `np._dispatch.check_at_solution()`: with numbers at once, in an `Opti` at its solution.
+    For the analyses, which read these cross-sections, at the `op_point`: if that holds unknowns of an `Opti`, the `Opti`
+    also keeps what it found in wings of numbers, for `validity_report()`. They blend the Kulfan parameters between
+    cross-sections, in which the thickness is linear, so a blend of two airfoils whose sides don't cross is one whose
+    sides don't either.
+    """
+    along = None if op_point is None else [vars(op_point), vars(op_point.atmosphere)]
+    for k, wing in enumerate(wings):
+        n = len(wing.xsecs)
+        if n < 2:  # No wing to analyze
+            continue
+        airfoils: dict[int, tuple | None] = {}  # Each distinct airfoil once: its index, words, cure, Kulfan shape, itself
+        of_xsecs = []  # The index of the airfoil of each cross-section, or None if its shape is not known
+        for xsec in wing.xsecs:
+            if id(xsec.airfoil) not in airfoils:
+                kulfan = _kulfan_shape(xsec.airfoil)
+                index = sum(entry is not None for entry in airfoils.values())  # Among those whose shape is known
+                airfoils[id(xsec.airfoil)] = None if kulfan is None else (
+                    index, _the_airfoil(xsec.airfoil.name), _cure_of(xsec.airfoil, kulfan), kulfan, xsec.airfoil
+                )
+            of_xsecs.append(None if (entry := airfoils[id(xsec.airfoil)]) is None else entry[0])
+        known = [entry for entry in airfoils.values() if entry is not None]
+        layout = (
+            wing.name if wing.name and wing.name != "Untitled" else f"wings[{k}]",
+            bool(wing.symmetric),
+            [wing._section_has_span(i) for i in range(n - 1)],
+            of_xsecs,
+            [  # Of coordinates, also where they cross themselves: known now
+                (words, cure, kulfan.N1, kulfan.N2, None if airfoil is kulfan else _coordinates_cross(airfoil))
+                for _, words, cure, kulfan, airfoil in known
+            ],
+            [np.library_of(xsec.chord) == "unsolved" for xsec in wing.xsecs],  # Of each chord, whether it is a variable
+        )
+        arrays = [
+            *(xsec.chord for xsec in wing.xsecs),
+            *(xsec.xyz_le[1] for xsec in wing.xsecs),
+            *(x for *_, kulfan, _ in known for x in kulfan._shape_arrays()),
+        ]
+        check_at_solution(functools.partial(_problems_of_wing, layout), *arrays, along=along)
+
+
+def _length(meters: float, up: bool = False) -> str:
+    """
+    A length, in mm to 2 digits below 0.1 m, else in m to 3, and "0 mm" below 0.01 mm; with `up`, rounded up, so never
+    below `meters`.
+    """
+    value, unit, digits = (meters * 1e3, "mm", 2) if abs(meters) < 0.1 else (meters, "m", 3)
+    if abs(value) < 0.01:  # (Of mm)
+        value = 0.01 if up and value > 0 else 0.0
+    if up and value > 0:
+        step = 10.0 ** (math.floor(math.log10(value)) + 1 - digits)
+        value = math.ceil(round(value / step, 6)) * step
+    return f"{float(f'{value:.{digits}g}'):g} {unit}"
+
+
+def _listed(items: list) -> str:
+    return ", ".join(map(str, items[:-1])) + " and " * (len(items) > 1) + str(items[-1])
+
+
+def _places(indices: list[int]) -> str:
+    """Cross-sections of a wing by their indices, as "xsecs[0] to xsecs[3] and xsecs[5]"."""
+    runs: list[list[int]] = []  # Of consecutive indices
+    for i in indices:
+        if runs and i == runs[-1][-1] + 1:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    return _listed([
+        word for run in runs
+        for word in ([f"xsecs[{run[0]}] to xsecs[{run[-1]}]"] if len(run) > 2 else [f"xsecs[{i}]" for i in run])
+    ])
+
+
+def _problems_of_wing(layout: tuple, *values) -> dict[tuple, str]:
+    """
+    For `np._dispatch.check_at_solution()`: what is wrong with the cross-sections of a wing, with the values of their
+    chords, the y of their leading edges and the Kulfan parameters of each of their airfoils (`_check_sections()`): a
+    text for each finding, by its kind, ("crossing", the index of the airfoil) or ("neck", its cross-sections).
+
+    - The sides of an airfoil cross by more than NeuralFoil's tolerance (`kulfan_airfoil._sides_cross()`), in its Kulfan
+      shape or in its coordinates.
+    - A neck: the wing narrows, at a place with wing on both sides, to a chord smaller than the thickness of the wing on
+      each side. The place is a cross-section inside, with those joined to it by sections without span (a step), or the
+      root of a symmetric wing that meets its mirror image there (the end nearer the plane of symmetry, within 0.1% of
+      the largest chord of it, as `Wing._root_cut()` takes it). The thickness on a side is that at the far end of the
+      section with span there. So a pointed tip is no neck, nor is a wing drawn from its tip, nor a narrow outboard
+      part.
+      The warning gives that thickness rounded up, so that a chord of at least the number that it prints is no neck.
+    """
+    name, symmetric, has_span, of_xsecs, shapes, variable = layout
+    n = len(of_xsecs)
+    if any(onp.size(v) != 1 for v in values[: 2 * n]):  # (A chord or a place that is not one number)
+        return {}
+    chords, ys = (onp.array([float(onp.ravel(v)[0]) for v in values[i * n : (i + 1) * n]]) for i in range(2))
+    largest, crossings = [], []  # Of each airfoil: its largest thickness, and where its sides cross
+    for j, (_, _, N1, N2, of_coordinates) in enumerate(shapes):
+        x, t = _thickness_of_values(*values[2 * n + 4 * j : 2 * n + 4 * j + 4], N1, N2)
+        largest.append(onp.max(t))
+        crossings.append(_deeper(_crossing(x, t, _CROSSING_TOLERANCE), of_coordinates))
+    thickness = onp.array([onp.nan if j is None else chords[i] * largest[j] for i, j in enumerate(of_xsecs)])
+    found: dict[tuple, str] = {}
+    for j, crossing in enumerate(crossings):
+        if crossing is None:
+            continue
+        at = [i for i, of in enumerate(of_xsecs) if of == j]
+        widest = max(at, key=lambda i: chords[i])  # Where it is deepest
+        depth = _length(crossing.depth * chords[widest]) + f" at xsecs[{widest}]" * (len(at) > 1)
+        airfoil, cure = shapes[j][:2]
+        of_wing = f"{airfoil} of the wing '{name}' ({_places(at)})"
+        found["crossing", j] = _crossing_warning(of_wing, _crossing_text(crossing, depth), cure)
+
+    ### Necks
+    for neck in _necks(chords, ys, thickness, has_span, symmetric):
+        station, before, after = neck.station, neck.before, neck.after
+        if neck.at_root:
+            sides = f"where it meets its mirror image, beside parts {_length(before, up=True)} thick"
+        else:
+            thick = dict.fromkeys(_length(t, up=True) for t in (before, after))
+            sides = f"between parts {' and '.join(thick)} thick"
+        beside = min(before, after)
+        over = _length(beside, up=True)
+        cure = (
+            f"Give that chord a lower bound well over {over}, such as {_length(2 * beside, up=True)}."
+            if any(variable[i] for i in station)
+            else f"Make that chord well over {over}."
+        )
+        found["neck", tuple(station)] = (
+            f"The wing '{name}' narrows to a chord of {_length(neck.chord)} at {_places(station)}, {sides}: a neck that "
+            f"can't carry the loads of the parts beside it. {cure}"
+        )
+    return found
+
+
+class _Neck(NamedTuple):
+    """A place where a wing narrows to a neck (`_necks()`)."""
+
+    station: list[int]  # Its cross-sections: one, or those joined by sections without span
+    chord: float  # The least of their chords [m]
+    before: float  # The thickness of the wing on each side [m]
+    after: float
+    at_root: bool  # Whether it is the root that meets the wing's mirror image
+
+
+def _necks(chords: onp.ndarray, ys: onp.ndarray, thickness: onp.ndarray, has_span: list[bool], symmetric: bool) -> list[_Neck]:
+    """
+    The necks of a wing (see `_problems_of_wing()`), from the chords, the y of the leading edges and the thickness (chord
+    times the largest thickness of the Kulfan shape) of its cross-sections, whether each section has span, and whether
+    it is symmetric. The one rule for the analyses' warning and for `asb.review()`.
+    """
+    n = len(chords)
+    stations: list[list[int]] = []  # The cross-sections at each place along the span
+    for i in range(n):
+        if i > 0 and not has_span[i - 1]:
+            stations[-1].append(i)
+        else:
+            stations.append([i])
+    root = None  # The place that meets its mirror image
+    with onp.errstate(invalid="ignore"):
+        tolerance = 1e-3 * onp.max(onp.abs(chords))
+        if symmetric and len(stations) > 1 and not onp.all(onp.abs(ys) < tolerance):
+            end = stations[-1] if abs(ys[-1]) < abs(ys[0]) else stations[0]
+            root = end if abs(ys[end[0]]) < tolerance else None
+    necks = []
+    for station in stations:
+        before = float(thickness[station[0] - 1]) if station[0] > 0 else None
+        after = float(thickness[station[-1] + 1]) if station[-1] < n - 1 else None
+        if station is root:  # Its mirror image is beside it, as thick as the wing on its other side
+            before = after = after if before is None else before
+        if before is None or after is None:
+            continue
+        chord = float(onp.min(chords[station]))
+        if chord < onp.minimum(before, after):  # (Not where a thickness is not known, NaN)
+            necks.append(_Neck(station, chord, before, after, station is root))
+    return necks
 
 
 def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
@@ -163,6 +358,9 @@ class _KulfanAirfoilStack(KulfanAirfoil):
 
     def to_kulfan_airfoil(self, *args, **kwargs) -> "_KulfanAirfoilStack":
         return self
+
+    def _check_sides(self, along: tuple) -> None:
+        """Nothing: the analysis checked the cross-sections of each wing (`_check_sections()`)."""
 
     def max_thickness(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> np.ndarray:
         """The maximum thickness of each airfoil, computed in `__init__()` at the default samples."""
