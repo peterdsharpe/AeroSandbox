@@ -478,6 +478,10 @@ class _SpanwiseLoads:
         self._turned_over = ()  # The indices of the wings whose faces are turned (`_is_turned_over()`)
         self._joints = []
         wings = self.airplane.wings
+        if not wings:
+            raise ValueError(
+                f"`{type(self).__name__}` models wings, but the airplane has none. For fuselages alone, use `asb.AeroBuildup`."
+            )
         self._halves = _find_halves(wings)
         sections_of = {}  # Of each wing and side, found once (a plain dict, which `torch.compile` reads)
         for i, wing in enumerate(wings):
