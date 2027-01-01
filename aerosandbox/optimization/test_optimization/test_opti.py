@@ -1170,6 +1170,22 @@ def test_other_forms_of_the_problem(option):
     assert opti.solve(verbose=False, **settings)(x) == pytest.approx(expected)
 
 
+def test_expand_keeps_the_steps_that_casadi_cannot_expand():
+    """
+    `expand=True` expands all but linear solves and functions of Python, which CasADi has no scalar form of, also
+    where one takes what another gives. Before, CasADi stopped with "eval_sx not defined for LinsolQr".
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([1.0, 2.0]))
+    y = np.linalg.solve(np.stack([np.stack([2 + x[0], x[1]]), np.stack([x[1], 3 + x[0]])]), np.array([1.0, 2.0]))
+    z = asb.black_box(lambda a: (a[0] - 3) ** 2 + (a[1] + 1) ** 2, n_in=[2])(np.exp(y))
+    w = np.linalg.solve(np.stack([np.stack([2 + z, x[0]]), np.stack([x[0], 3 + x[1] ** 2])]), y)
+    opti.minimize(np.sum(w**2) + 0.1 * z + np.sum(x**2))
+    opti.subject_to(x[0] + y[1] >= 0.5)
+    expected = opti.solve(verbose=False)(x)
+    assert opti.solve(verbose=False, expand=True)(x) == pytest.approx(expected, rel=1e-6)
+
+
 def test_verbose(capfd):
     opti = asb.Opti()
     x = opti.variable(init_guess=10)
@@ -2076,7 +2092,10 @@ def test_solve_sweep(capsys):
     ]
     assert ["Failed (infeasible)" in line for line in lines[1:7]] == [False, True, False] * 2
     assert ["Solved" in line for line in lines[1:7]] == [True, False, True] * 2
-    assert lines[7:] == ["2 of 6 runs failed (infeasible): 2, 5. `sweep.status` says why for each."]
+    assert lines[7:] == [
+        '2 of 6 runs failed (infeasible): 2, 5. `sweep.status` says why for each; "infeasible" means that the solver '
+        "found no solution from where it started, which is no proof that none exists."
+    ]
     # Why each run failed, also in a part
     assert sols.status.tolist() == [["converged", "infeasible", "converged"]] * 2
     assert sols[:, 1].status.tolist() == ["infeasible"] * 2
@@ -2086,6 +2105,13 @@ def test_solve_sweep(capsys):
         np.array([[1, np.nan, 4], [10, np.nan, 40]]), nan_ok=True, rel=1e-5
     )
     assert capsys.readouterr().out == ""
+    # With warm starts, the line names the failed runs that were solved again from their neighbors: not those whose
+    # parameters break a constraint that no variable can change, which are not solved
+    opti.subject_to(q <= 5)
+    opti.solve_sweep(values, warm_start=True)
+    assert capsys.readouterr().out.splitlines()[-1].startswith(
+        "4 of 6 runs failed (infeasible): 2, 4, 5, 6; run 2 also from each neighbor that converged. `sweep.status`"
+    )
 
 
 def test_solve_sweep_with_options():
@@ -2119,6 +2145,9 @@ def test_solve_sweep_with_options():
     with pytest.warns(DeprecationWarning, match="can be called") as caught:
         sweep = opti.solve_sweep({p: [1, 2]}, verbose=False, return_callable=True)
     assert caught[0].filename == __file__ and sweep(x) == pytest.approx([1, 2], rel=1e-3)
+    # As in 4.6, a list gives an entry for each run, so that `first, second = sweep([x, p])` means the same
+    first, second = sweep([x, p])
+    assert first == [pytest.approx(1, rel=1e-3), 1] and second == [pytest.approx(2, rel=1e-3), 2]
     # Both ways at once are an error
     with pytest.raises(TypeError, match="`max_iter` given both"), pytest.warns(DeprecationWarning):
         count_iterations(max_iter=2, solve_kwargs={"max_iter": 3})
@@ -2318,8 +2347,13 @@ def test_solve_sweep_of_an_object():
     failed, first, second = get_values(asb.OperatingPoint(velocity=x))
     assert np.isnan(failed)
     assert [first.velocity, second.velocity] == pytest.approx([1, 2], abs=1e-3)
-    failed, first, second = get_values([x, "name"])
-    assert second == [pytest.approx(2, abs=1e-3), "name"]
+    # A list, tuple or dictionary gives one of arrays, as `sol()` gives one of values: it gave an array of them
+    values, names = get_values([x, "name"])
+    assert values == pytest.approx([np.nan, 1, 2], nan_ok=True, abs=1e-3)
+    assert np.isnan(names[0]) and list(names[1:]) == ["name", "name"]
+    by_name = get_values({"x": x, "pair": (x, 2 * x)})
+    assert by_name["pair"][1] == pytest.approx([np.nan, 2, 4], nan_ok=True, abs=1e-3)
+    assert by_name["x"] == pytest.approx(values, nan_ok=True)
 
 
 @pytest.mark.parametrize("verbose", [True, False])
