@@ -304,7 +304,8 @@ def differentiate_root(
         slopes = gradient_of(lambda x: _onp.sum(get_residual(x)), root, like=residual)
         inverse = 1 / stop_derivatives(slopes)
     else:
-        inverse = _onp.linalg.inv(stop_derivatives(jacobian))
+        # (Unknowns of `call_later()` have no derivatives to stop, and CasADi takes no step of three dimensions)
+        inverse = _onp.linalg.inv(jacobian if library_of(jacobian) == "unsolved" else stop_derivatives(jacobian))
     steps = n_newton_steps(library, residual)
     for _ in range(steps):
         residual = get_residual(root)

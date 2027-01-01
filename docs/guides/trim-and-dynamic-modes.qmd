@@ -230,7 +230,7 @@ axes[1].set_title("Slow modes")
 plt.show()
 ```
 
-In level flight, the spiral dies out slowly at these speeds. Climbing, the airplane rolls at the rate that holds its bank as the flight path turns, and the roll damping acts on that roll rate too: the spiral grows. Its sign comes from the climb alone.
+The climb hardly changes the fast modes. In level flight, the spiral and the phugoid die out at all these speeds; in the climb, the spiral grows below about 36 m/s, and the phugoid below about 43 m/s. Climbing, the airplane rolls at the rate that holds its bank as the flight path turns, and the roll damping acts on that roll rate too: this alone makes the spiral grow.
 
 **With stability derivatives instead of a trim**, such as from a textbook or a flight test, `asb.get_modes(airplane, op_point, mass_props, aero)` gives the same modes, but from the equations of level flight, without the air that moves with the airplane. For this climb, it says that the spiral dies out:
 
