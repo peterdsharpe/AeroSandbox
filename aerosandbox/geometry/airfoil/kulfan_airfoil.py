@@ -517,14 +517,14 @@ def _sides_cross(airfoil: Airfoil) -> _Crossing | None:
 @functools.lru_cache(maxsize=256)
 def _crossing_of_coordinates(coordinates: bytes) -> _Crossing | None:
     """`_sides_cross()` of coordinates, an Nx2 array of float64 given as bytes, since those can be compared."""
-    coordinates = onp.frombuffer(coordinates).reshape(-1, 2)
-    normalization = _add_leading_edge(Airfoil(coordinates=coordinates)).normalize(return_dict=True)
+    array = onp.frombuffer(coordinates).reshape(-1, 2)
+    normalization = _add_leading_edge(Airfoil(coordinates=array)).normalize(return_dict=True)
     normalized = normalization["airfoil"]
     x = onp.unique(normalized.coordinates[:, 0])
     x = x[(x > 0) & (x < 1)]
     if len(x) == 0:
         return None
-    values = onp.abs(coordinates[onp.isfinite(coordinates)])
+    values = onp.abs(array[onp.isfinite(array)])
     rounding = float(onp.finfo(float).eps * onp.max(values, initial=1.0))
     for places in range(13):  # The last decimal place of all of them
         scaled = values * 10.0**places
@@ -603,7 +603,8 @@ class KulfanAirfoil(Airfoil):
 
     Nothing in the parameters keeps the two sides from crossing, where the lower side is above the upper one, which
     no real airfoil does. NeuralFoil then gives an `analysis_confidence` near 0, and in an optimization its slope
-    there may be too small to lead out of it.  So when the weights are variables, keep the sides apart wherever the
+    there may be too small to lead out of it. The analyses warn where they cross by more than 0.1% of the chord, also at a
+    solution. So when the weights are variables, keep the sides apart wherever the
     optimizer may go:
 
     >>> import aerosandbox as asb
@@ -1083,6 +1084,7 @@ class KulfanAirfoil(Airfoil):
             raise NotImplementedError(
                 "NeuralFoil is only trained to handle airfoils with N1 = 0.5 and N2 = 1.0."
             )
+        self._check_sides()
 
         ### Set up inputs
         given = (alpha_deg, Re, mach)  # As you gave them, for `OptiSol.validity_report()`

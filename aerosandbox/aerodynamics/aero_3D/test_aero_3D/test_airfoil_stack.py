@@ -1,3 +1,4 @@
+import warnings
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import casadi as cas
@@ -903,3 +904,42 @@ def test_each_airfoil_of_tensors_is_fitted_once_per_run(monkeypatch):
         calls.clear()
         assert float(analysis.run()["CL"]) == pytest.approx(expected, rel=1e-12)
         assert len(calls) == 2
+
+
+def _wing(chords, ys, zs=None, symmetric=True, airfoil=asb.Airfoil("naca0010"), name="w") -> asb.Wing:
+    return asb.Wing(name=name, symmetric=symmetric, xsecs=[
+        asb.WingXSec(xyz_le=[0.25 * (chords[0] - c), y, z], chord=c, airfoil=airfoil)
+        for c, y, z in zip(chords, ys, zs or [0] * len(ys))
+    ])
+
+
+@pytest.mark.parametrize("wing", [
+    _wing([0.3, 0.0], [0, 1]),  # A pointed tip
+    _wing([0.0, 0.3], [1, 0]),  # The same, drawn from its tip
+    _wing([0.0, 0.2, 0.1], [0, 0, 0], zs=[0, 0.1, 0.3], symmetric=False),  # A fin that starts at a point
+    _wing([0.2, 0.16, 0.06, 0.14], [0, 0.25, 0.5, 0.75]),  # Narrow inside, but wider than thick
+    _wing([0.2, 0.2, 0.01, 0.01], [0, 1, 1, 1.2]),  # A step down to a narrow outboard part
+    _wing([0.2, 0.0], [0, 1], airfoil=asb.KulfanAirfoil(upper_weights=np.zeros(8), lower_weights=np.zeros(8))),
+    _wing([0.0, 0.2, 0.1], [0.1, 0.4, 1]),  # The halves apart, a point at each root
+])
+def test_no_warning_of_the_sections_of_ordinary_wings(wing):
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=r"The sides of|The wing .* narrows")
+        asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
+
+
+@pytest.mark.parametrize("analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_analyses_warn_of_a_wing_that_narrows_to_nothing(analysis):
+    """As the V-tail of Feather's glider (2026), whose root of 0.6 mm joined sections 295 mm long, in one warning."""
+    tail = _wing([0.0006, 0.295, 0.2], [0, 0.2, 0.4], zs=[0, 0.17, 0.34], name="vtail")
+    with pytest.warns(UserWarning) as caught:
+        analysis(asb.Airplane(wings=[tail]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
+    [message] = [str(w.message) for w in caught if "neck" in str(w.message)]
+    assert message.startswith(
+        "The wing 'vtail' narrows to a chord of 0.6 mm at its cross-section 0, where it meets its mirror image, beside "
+        "parts of it 30 mm thick: a neck"
+    )
+    pinched = _wing([0.2, 0.001, 0.2, 0.2, 0.0, 0.2], [0, 0.5, 1, 1.5, 1.5, 2])  # Also at a step
+    with pytest.warns(UserWarning, match=r"a chord of 1 mm at its cross-section 1, between parts of it 20 mm thick; "
+                      "and to a chord of 0 mm at its cross-sections 3 and 4"):
+        analysis(asb.Airplane(wings=[pinched]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
