@@ -480,7 +480,7 @@ def test_output_types():
     assert dynamics["A_lateral"].shape == (2, 3, 4, 4)
     assert polynomials["longitudinal"].shape == (5, 2, 3)
     for i, j in onp.ndindex(2, 3):
-        one = inputs | dict(
+        one: dict[str, Any] = inputs | dict(
             op_point=asb.OperatingPoint(velocity=speeds[j]),
             mass_props=asb.MassProperties(mass=masses[i, 0], Ixx=100, Iyy=100, Izz=190),
         )

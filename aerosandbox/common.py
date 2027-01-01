@@ -238,9 +238,9 @@ def _unflatten(tree, n: int, shape: tuple):
     return tree
 
 
-def _as_points(xyz, name: str = "xyz_ref"):
+def _check_reference_points(xyz, name: str = "xyz_ref") -> None:
     """
-    Read points by the rule of AeroSandbox 5 for vectors, and return them as an array of shape (..., 3).
+    Check reference points, such as an analysis's `xyz_ref`, by the rule of AeroSandbox 5 for vectors.
 
     An array (of NumPy, PyTorch, JAX, or an `Opti`) is points, of shape (..., 3), with x, y and z last. A list or tuple is
     one point [x, y, z], whose x, y and z are numbers or arrays that broadcast, for a batch, as `MassProperties.xyz_cg`
@@ -256,7 +256,7 @@ def _as_points(xyz, name: str = "xyz_ref"):
                 f"such as `{name}=np.array(points)`, or a batch as a list of arrays, such as `{name}=[np.array(x), 0, 0]`."
             )
             raise _renamed.with_guide(error)
-        return np.stack(np.broadcast_arrays(*xyz), axis=-1)
+        return
     shape = np.shape(xyz)
     if shape == (3, 3):
         error = ValueError(
@@ -272,7 +272,29 @@ def _as_points(xyz, name: str = "xyz_ref"):
             "these.)"
         )
         raise _renamed.with_guide(error)
-    return xyz
+
+
+def _reference_components(xyz, name: str = "xyz_ref") -> list:
+    """The x, y and z of reference points (see `_check_reference_points()`): numbers or arrays that broadcast."""
+    _check_reference_points(xyz, name)
+    return list(xyz) if isinstance(xyz, (list, tuple)) else [xyz[..., i] for i in range(3)]
+
+
+def _reference_points(xyz, name: str = "xyz_ref"):
+    """Reference points (see `_check_reference_points()`) as an array of shape (..., 3)."""
+    _check_reference_points(xyz, name)
+    if not isinstance(xyz, (list, tuple)):
+        return xyz
+    if all(np.ndim(x) == 0 for x in xyz):  # One point
+        return np.array(list(xyz))
+    return np.stack(np.broadcast_arrays(*xyz), axis=-1)
+
+
+def _shape_of_points(xyz) -> tuple[int, ...]:
+    """The shape of the batch of reference points (see `_check_reference_points()`)."""
+    if isinstance(xyz, (list, tuple)):
+        return np.broadcast_shapes(*map(np.shape, xyz))
+    return np.shape(xyz)[:-1]
 
 
 def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
@@ -308,8 +330,9 @@ class _Batch:
         self.analysis = analysis
         op_point = analysis.op_point  # None for an AVL that only writes files
         self.shape_of_op_point = () if op_point is None else op_point._batch_shape()
-        xyz_ref = getattr(analysis, "xyz_ref", None)
-        self.points = None if xyz_ref is None else _as_points(xyz_ref)
+        self.xyz_ref = getattr(analysis, "xyz_ref", None)
+        if self.xyz_ref is not None:
+            _check_reference_points(self.xyz_ref)
         airplane = getattr(analysis, "airplane", None)
         surfaces = airplane._control_surfaces() if hasattr(airplane, "_control_surfaces") else []
         # Those that are arrays, by the index of their surface in `Airplane._control_surfaces()`
@@ -318,7 +341,7 @@ class _Batch:
         }
         shapes = {
             "the operating point": self.shape_of_op_point,
-            **({} if self.points is None else {"`xyz_ref`": np.shape(self.points)[:-1]}),
+            **({} if self.xyz_ref is None else {"`xyz_ref`": _shape_of_points(self.xyz_ref)}),
             **{f"the deflection of {surfaces[i].name!r}": np.shape(v) for i, v in self.deflections.items()},
         }
         try:
@@ -349,7 +372,11 @@ class _Batch:
             return x if x is None else np.reshape(np.broadcast_to(x, shape), n)
 
         op_point = self.analysis.op_point
-        points = None if self.points is None else np.reshape(np.broadcast_to(self.points, shape + (3,)), (n, 3))
+        points = (
+            None
+            if self.xyz_ref is None
+            else np.reshape(np.broadcast_to(_reference_points(self.xyz_ref), shape + (3,)), (n, 3))
+        )
         return (
             None if op_point is None else op_point._map_inputs(flat, scalars=True),
             points,
@@ -411,10 +438,11 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
     """
     Let a method of an analysis, such as `run()`, take a batch of any shape.
 
-    The rule: the inputs of `op_point`, the moment reference point `xyz_ref` (points of shape (..., 3), see `_as_points()`)
-    and the deflections of the control surfaces broadcast as in NumPy, to the shape of the batch (see `_Batch`). Each
-    result has the shape of the batch, followed by its own axes: a force has the shape `(..., 3)`. A single operating
-    point (only scalars) gives results without batch axes, and a batch of one keeps its axis.
+    The rule: the inputs of `op_point`, the moment reference point `xyz_ref` (points of shape (..., 3), see
+    `_check_reference_points()`) and the deflections of the control surfaces broadcast as in NumPy, to the shape of the
+    batch (see `_Batch`). Each result has the shape of the batch, followed by its own axes: a force has the shape
+    `(..., 3)`. A single operating point (only scalars) gives results without batch axes, and a batch of one keeps its
+    axis.
 
     The method itself takes a vector of operating points, with one reference point, or one for each (then `xyz_ref` is a
     list of vectors x, y and z), or with `one_at_a_time=True`, a single one, and a loop does the rest. `one_at_a_time`

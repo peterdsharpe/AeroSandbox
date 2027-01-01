@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable, Concatenate, ParamSpec, TypeVar
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
-    _as_points,
+    _reference_components,
     _float_results,
     _Results,
     _runs_on_batches,
@@ -271,7 +271,7 @@ class _StabilityDerivatives:
                 }[name]
                 # Without any force, there is no neutral point.
                 force = np.where(results[force] == 0, np.nan, results[force])
-                results[key] = _as_points(self.xyz_ref)[..., 0] - results[moment] / force * length
+                results[key] = _reference_components(self.xyz_ref)[0] - results[moment] / force * length
 
         return _Results(_float_results(results))
 
