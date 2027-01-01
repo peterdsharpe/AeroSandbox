@@ -242,7 +242,7 @@ class Trim(ImplicitAnalysis):
             for name in propulsors:
                 if name not in names:
                     raise ValueError(
-                        f"The airplane has no propulsor named '{name}'. Its propulsors are: {sorted(names)}."
+                        f"The airplane has no propulsor named '{name}'. Its propulsors are: {sorted(map(str, names))}."
                     )
 
         if flight_path_angle_deg is not None and thrust is not None:
@@ -680,7 +680,7 @@ class Trim(ImplicitAnalysis):
         for propulsor in placed:
             copies = sum(p.name == propulsor.name for p in placed)  # A symmetric one and its image share its share
             normal = np.array(propulsor.xyz_normal)
-            share = self.propulsors[propulsor.name] / (total * copies) / np.linalg.norm(normal)
+            share = self.propulsors[str(propulsor.name)] / (total * copies) / np.linalg.norm(normal)
             f = [share * normal[i] for i in range(3)]
             arm = [propulsor.xyz_c[i] - self.mass_props.xyz_cg[i] for i in range(3)]
             force = [force[i] + f[i] for i in range(3)]

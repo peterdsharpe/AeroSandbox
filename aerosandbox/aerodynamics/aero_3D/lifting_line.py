@@ -319,6 +319,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
 
+        _private_data = ("_F_g_inviscid",)  # What files hold; see `AeroSandboxObject`
+
         s_ref: float  # Reference area [m^2]
         c_ref: float  # Reference chord [m]
         b_ref: float  # Reference span [m]
