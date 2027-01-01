@@ -1058,7 +1058,9 @@ def _translate(node):
         if 0 not in shape and not (name == "add" and np.asarray(node.value).dtype == bool):
             columns, is_mx = [], False
             for x in args:
-                if type(x) is u.Node and _shape(x) == shape and not (name in QUOTIENTS and x in _zeros):
+                if type(x) is u.Node and not (name in QUOTIENTS and x in _zeros) and (
+                    _shape(x) == shape or math.prod(_shape(x)) == 1 and name not in WITH_STEPS_WRONG_WITH_ONE_NUMBER
+                ):  # (See `_spread()`.)
                     column = _column(x)
                     is_mx = is_mx or type(column) is cas.MX
                 elif type(x) in PLAIN_NUMBERS:
@@ -1069,6 +1071,15 @@ def _translate(node):
             else:
                 if is_mx:
                     return MX_ELEMENTWISE[name](*columns)
+    if name == "getitem" and type(args[0]) is u.Node and not isinstance(args[0].value, (list, tuple)) and not u.nodes_of(args[1]):
+        # An element or a slice of one array, as `_move()` would take it, at once
+        x = args[0]
+        numbers = np.ravel(_numbers(_shape(x))[args[1]])
+        if not numbers.size:
+            return cas.DM(0, 1)
+        if numbers.size == math.prod(_shape(x)) and np.array_equal(numbers, np.arange(numbers.size)):
+            return _column(x)  # Only the shape changes
+        return _take(_column(x), numbers)
     if (
         name == "getitem"
         and type(args[0]) is u.Node
