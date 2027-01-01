@@ -160,7 +160,7 @@ def test_pending_deprecation_xyz_le_kwarg():
     The pending-deprecation `xyz_le` argument (captured via **kwargs) should
     warn and translate the cross-sections, not be silently ignored.
     """
-    with pytest.warns(DeprecationWarning, match="xyz_le.*AeroSandbox 6"):
+    with pytest.warns(DeprecationWarning, match="xyz_le.*until version 6"):
         fuselage = asb.Fuselage(
             xsecs=[asb.FuselageXSec(xyz_c=[0, 0, 0], radius=1)],
             xyz_le=[1, 2, 3],

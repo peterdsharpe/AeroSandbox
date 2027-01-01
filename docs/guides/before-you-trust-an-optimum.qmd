@@ -266,7 +266,7 @@ The report also lists the constraints that bind and the bounds that are hit, eac
 
 ## Choices made at the initial guess {#sec-held-choices}
 
-Some models make a choice from the numbers where the solver starts, and hold it while the optimizer moves the design, so that nothing jumps under the solver: which end of a fin is its root, whether two surfaces in `AeroBuildup`'s wake touch, which of two load factors of FAR Part 23 is the lower one. If at the solution the model would choose otherwise, the solve warns. The design may still be right, or it may be off where the choice matters.
+Some models make a choice from the numbers where the solver starts, and hold it while the optimizer moves the design, so that nothing jumps under the solver: which end of a fin is its root, whether two surfaces in `AeroBuildup`'s wake touch, which of two load factors of FAR Part 23 is the lower one. If at the solution the model would choose otherwise, the solve warns: for the modes of `get_modes()` and the maxima of a `KulfanAirfoil`, only if the objective or a constraint uses them. Those that are only printed change nothing that it solves: reading them, as `sol(modes)`, warns instead, once, and says to compute them again from the solution's numbers, such as `get_modes(sol(airplane), ...)`. The design may still be right, or it may be off where the choice matters.
 
 Here, the structure of an airplane is sized by its limit load factor, which FAR Part 23 gives as the lower of 3.8 and a formula that falls with the weight. Its gross weight is 4000 lb plus the structure, 5% of the gross weight for each g. We guess a light airplane, where 3.8 is the lower one:
 

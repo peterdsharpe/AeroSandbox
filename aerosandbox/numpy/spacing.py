@@ -14,7 +14,8 @@ def _between(start: Vectorizable, stop: Vectorizable, fractions: _onp.ndarray) -
     """
     start, stop = _onp.asarray(start), _onp.asarray(stop)
     n_dimensions = max(_onp.ndim(start), _onp.ndim(stop))
-    fractions = _onp.reshape(fractions, (-1, *[1] * n_dimensions))
+    if n_dimensions:  # An axis for each of the ends
+        fractions = _onp.reshape(fractions, (-1, *[1] * n_dimensions))
     return start * (1 - fractions) + stop * fractions
 
 

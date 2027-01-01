@@ -3,8 +3,8 @@ from aerosandbox.dynamics.rigid_body.common_rigid_body import (
 )
 import aerosandbox.numpy as np
 from aerosandbox.weights.mass_properties import MassProperties
-from aerosandbox.numpy.typing import Vectorizable
-from aerosandbox.dynamics.point_mass.common_point_mass import _DynamicsAxes
+from aerosandbox.numpy.typing import PointLike, Vectorizable
+from aerosandbox.dynamics.point_mass.common_point_mass import _DynamicsAxes, _components, _numbers_by_position
 
 
 def _sincos(x):
@@ -333,7 +333,9 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         equivalent vector [x_to, y_to, z_to], as given in the `to_axes` frame.
 
         Identical to OperatingPoint.convert_axes(), but adds in "earth" as a valid axis frame. For
-        more documentation, see the docstring of OperatingPoint.convert_axes().
+        more documentation, see the docstring of OperatingPoint.convert_axes(). As there, write
+        `*np.unstack(v, axis=-1)` for a vector `v` of shape `(..., 3)`, not `*v`, which passes its
+        points.
 
         Both `from_axes` and `to_axes` should be a string, one of:
 
@@ -388,11 +390,14 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
 
         return x_to, y_to, z_to
 
+    @_numbers_by_position("force")
     def add_force(
         self,
         Fx: Vectorizable = 0,
         Fy: Vectorizable = 0,
         Fz: Vectorizable = 0,
+        *,
+        force: PointLike | None = None,
         axes: _DynamicsAxes = "body",
     ):
         """
@@ -405,10 +410,14 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         Parameters
         ----------
         Fx, Fy, Fz : Vectorizable
-            Force in the x-, y- and z-direction in the axis system chosen. [N]
+            Force in the x-, y- and z-direction in the axis system chosen, by name if arrays. [N]
+        force : PointLike | None
+            The whole force, of shape `(..., 3)`, such as `aero["F_b"]`, in place of its components. [N]
         axes : Literal["geometry", "body", "wind", "stability", "earth"]
             The axis system that the specified force is in.
         """
+        if force is not None:
+            Fx, Fy, Fz = _components(force, "force", "`Fx=...`, `Fy=...`, `Fz=...`")
         Fx_b, Fy_b, Fz_b = self.convert_axes(
             x_from=Fx, y_from=Fy, z_from=Fz, from_axes=axes, to_axes="body"
         )
@@ -416,13 +425,18 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         self.Fy_b = self.Fy_b + Fy_b
         self.Fz_b = self.Fz_b + Fz_b
 
+    @_numbers_by_position("moment")
     def add_moment(
         self,
         Mx: Vectorizable = 0,
         My: Vectorizable = 0,
         Mz: Vectorizable = 0,
+        *,
+        moment: PointLike | None = None,
         axes: _DynamicsAxes = "body",
     ):
+        if moment is not None:
+            Mx, My, Mz = _components(moment, "moment", "`Mx=...`, `My=...`, `Mz=...`")
         Mx_b, My_b, Mz_b = self.convert_axes(
             x_from=Mx, y_from=My, z_from=Mz, from_axes=axes, to_axes="body"
         )

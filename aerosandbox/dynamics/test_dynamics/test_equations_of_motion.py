@@ -2,6 +2,7 @@ import itertools
 
 import casadi as cas
 import numpy as onp
+import pandas as pd
 import pytest
 from scipy import optimize
 from scipy.spatial.transform import Rotation
@@ -306,7 +307,7 @@ def test_quaternion_follows_the_euler_angles():
         dyn.add_gravity_force()
         lift = 0.05 * dyn.speed**2 * np.radians(dyn.alpha_deg + 5)
         dyn.add_force(Fx=-0.002 * dyn.speed**2, Fz=-lift, axes="wind")
-        dyn.add_moment(-dyn.phi - dyn.p, -dyn.theta - dyn.q, -dyn.r, axes="body")
+        dyn.add_moment(Mx=-dyn.phi - dyn.p, My=-dyn.theta - dyn.q, Mz=-dyn.r, axes="body")
 
     euler = asb.DynamicsRigidBody3DBodyEuler(mass_props, **initial)
     quaternion = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(
@@ -446,7 +447,7 @@ def test_quaternion_flip_in_an_optimization():
     }
 
     def add_moments(dyn, Mx, My, Mz):
-        dyn.add_moment(Mx, My, Mz, axes="body")
+        dyn.add_moment(Mx=Mx, My=My, Mz=Mz, axes="body")
 
     add_moments(dyn, **moments)
     dyn.constrain_derivatives(opti, time, which=[*attitude, "p", "q", "r"])
@@ -557,6 +558,53 @@ def test_fewer_dimensions(reduced_class, full_class, states):
             assert derivatives[name] == pytest.approx(value), name
         elif len(reduced.state) > 2:
             assert value == pytest.approx(0, abs=1e-12), name
+
+
+@pytest.mark.parametrize("dynamics_class", CLASSES_3D)
+def test_forces_and_moments_as_vectors(dynamics_class):
+    """
+    A vector of shape (..., 3), such as `aero["F_w"]` of a batch, goes in whole, by name. By position, the components
+    can only be numbers: `*aero["F_w"]` of a batch of three points, or of one, passes the points as the components,
+    which looks just like a valid call with arrays, so arrays by position raise an error that says what to write.
+    """
+
+    def derivatives(add) -> onp.ndarray:
+        dyn = make_dyn(dynamics_class, speed=20, gamma=0.1, z_e=np.array([-100.0, -200, -300]))
+        add(dyn)
+        return np.stack(np.broadcast_arrays(*dyn.state_derivatives().values()))
+
+    F = np.array([[1.0, 2, 3], [4, 5, 6], [7, 8, 9]])  # A vector at each of three points
+    expected = derivatives(lambda dyn: dyn.add_force(Fx=F[:, 0], Fy=F[:, 1], Fz=F[:, 2], axes="wind"))
+    assert derivatives(lambda dyn: dyn.add_force(force=F, axes="wind")) == pytest.approx(expected)
+    one = derivatives(lambda dyn: dyn.add_force(Fx=1.0, Fy=2.0, Fz=3.0, axes="wind"))
+    assert derivatives(lambda dyn: dyn.add_force(*F[0], axes="wind")) == pytest.approx(one)  # As in 4.x
+    assert derivatives(lambda dyn: dyn.add_force(force=[1.0, 2, 3], axes="wind")) == pytest.approx(one)
+    assert derivatives(lambda dyn: dyn.add_force(1.0, 2.0, 3.0, force=None, axes="wind")) == pytest.approx(one)
+    table = pd.DataFrame(F, columns=["Fx", "Fy", "Fz"])  # Of pandas, as users pass data
+    assert derivatives(lambda dyn: dyn.add_force(force=table, axes="wind")) == pytest.approx(expected)
+    assert derivatives(lambda dyn: dyn.add_force(force=table.iloc[0], axes="wind")) == pytest.approx(one)
+
+    for vectors in (F, F[:1]):
+        with pytest.raises(
+            TypeError,
+            match=r'add_force\(force=aero\["F_w"\], axes="wind"\)`, or .* `add_force\(Fx=\.\.\., Fy=\.\.\., Fz=\.\.\., axes="wind"\)`',
+        ):
+            derivatives(lambda dyn: dyn.add_force(*vectors, axes="wind"))
+    with pytest.raises(TypeError, match="either `force` or its components"):
+        derivatives(lambda dyn: dyn.add_force(force=F, Fz=1, axes="wind"))
+    with pytest.raises(TypeError, match="Fx=..."):  # A list of arrays would be points as an array
+        derivatives(lambda dyn: dyn.add_force(force=[F[:, 0], F[:, 1], F[:, 2]], axes="wind"))
+    with pytest.raises(ValueError, match=r"shape `\(\.\.\., 3\)`, not of shape \(3, 2\)"):
+        derivatives(lambda dyn: dyn.add_force(force=F[:, :2], axes="wind"))
+    with pytest.raises(TypeError, match=r"give `axes` by name, such as `axes=\.\.\.`"):
+        derivatives(lambda dyn: dyn.add_force(1, 2, 3, "wind"))
+
+    if dynamics_class in RIGID_BODIES_3D:
+        M = F / 10
+        expected = derivatives(lambda dyn: dyn.add_moment(Mx=M[:, 0], My=M[:, 1], Mz=M[:, 2], axes="stability"))
+        assert derivatives(lambda dyn: dyn.add_moment(moment=M, axes="stability")) == pytest.approx(expected)
+        with pytest.raises(TypeError, match=r"`add_moment\(moment=M, axes=\"stability\"\)`"):
+            derivatives(lambda dyn: dyn.add_moment(*M, axes="stability"))
 
 
 def test_minimum_time_block_move():

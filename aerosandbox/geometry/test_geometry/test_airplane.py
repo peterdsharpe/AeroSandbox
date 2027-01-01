@@ -67,6 +67,7 @@ def test_reference_values():
         some = {key: value for key, value in given.items() if key != name}
         with pytest.raises(ValueError, match=f"`{name}` was not provided"):
             getattr(Airplane(**some), name)
+        assert not hasattr(Airplane(**some), name)  # (An `AttributeError` too: it raised the `ValueError`)
 
     airplane = Airplane(wings=[wing])
     assert airplane.name == "Untitled"

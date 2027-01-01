@@ -1,5 +1,3 @@
-
-The methods for OpenVSP are experimental: their names, arguments and results may change in any 5.x release.
 ---
 title: "Export and import airplanes: STEP, AVL, XFLR5, OpenVSP"
 description: "Save an AeroSandbox airplane, export it to CAD (STEP), AVL, XFLR5, or OpenVSP from Python, and read airplanes from AVL, XFLR5, and OpenVSP files."
@@ -21,6 +19,8 @@ You can export an AeroSandbox airplane to CAD and to other aerodynamics programs
 | [AVL](avl.qmd) | `export_AVL()`, `from_AVL()` |
 | [XFLR5](https://www.xflr5.tech/) | `export_XFLR5_xml()`, `from_XFLR5()` |
 | [OpenVSP](https://openvsp.org/) | `export_OpenVSP()`, `from_OpenVSP()`, and the script `export_OpenVSP_vspscript()` |
+
+The methods for OpenVSP are experimental: their names, arguments and results may change in any 5.x release.
 
 Our example is a glider with three wings (wing, tail, fin) and a fuselage:
 

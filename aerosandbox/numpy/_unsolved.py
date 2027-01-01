@@ -21,7 +21,7 @@ import string
 import sys
 import types
 import weakref
-from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn
+from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn, Self
 
 import numpy as np
 
@@ -92,8 +92,47 @@ class Node:
             self.library = self.library or node.library
 
 
-class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
-    """An array whose value is known only after `opti.solve()`."""
+if TYPE_CHECKING:
+
+    class _Operators(np.lib.mixins.NDArrayOperatorsMixin):
+        """
+        The arithmetic of NumPy's mixin, as type checkers should see it for the arrays here and in `_dual.py`: each operator
+        gives an array of the same class. The mixin's stubs say `Any`, and pyright keeps that type for an assignment in a
+        subclass, such as `__add__ = _operator`, so each is declared here.
+        """
+
+        def __add__(self, other: Any) -> Self: ...
+        def __radd__(self, other: Any) -> Self: ...
+        def __iadd__(self, other: Any) -> Self: ...
+        def __sub__(self, other: Any) -> Self: ...
+        def __rsub__(self, other: Any) -> Self: ...
+        def __isub__(self, other: Any) -> Self: ...
+        def __mul__(self, other: Any) -> Self: ...
+        def __rmul__(self, other: Any) -> Self: ...
+        def __imul__(self, other: Any) -> Self: ...
+        def __matmul__(self, other: Any) -> Self: ...
+        def __rmatmul__(self, other: Any) -> Self: ...
+        def __imatmul__(self, other: Any) -> Self: ...
+        def __truediv__(self, other: Any) -> Self: ...
+        def __rtruediv__(self, other: Any) -> Self: ...
+        def __itruediv__(self, other: Any) -> Self: ...
+        def __pow__(self, other: Any) -> Self: ...
+        def __rpow__(self, other: Any) -> Self: ...
+        def __ipow__(self, other: Any) -> Self: ...
+        def __neg__(self) -> Self: ...
+        def __pos__(self) -> Self: ...
+
+else:
+    _Operators = np.lib.mixins.NDArrayOperatorsMixin
+
+
+class Unsolved(_Operators):
+    """
+    An array whose value is known only after `opti.solve()`.
+
+    Its operators give unsolved arrays, comparisons too: `x > 0` is an array of unknown booleans, True where `x > 0`
+    holds, which is what `opti.subject_to()` takes as a constraint.
+    """
 
     __slots__ = ("node",)
     # So that pandas defers to these operators in `series + x`, as NumPy does through `__array_ufunc__()`. Otherwise
@@ -120,7 +159,7 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         # By default, `pickle` refuses an object whose `__class__` is not its type
         return Unsolved, (self.node,)
 
-    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs) -> Any:
         out = kwargs.pop("out", None)
         if out is not None:
             result = getattr(ufunc, method)(*inputs, **kwargs)
@@ -138,7 +177,7 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
             )
         return record(ufunc, *map(as_array, inputs), **kwargs)
 
-    def __array_function__(self, func, types, args, kwargs):
+    def __array_function__(self, func, types, args, kwargs) -> Any:
         return record(func, *args, **kwargs)
 
     def _no_value(self, *_, hint: str = "", **__) -> NoReturn:
@@ -262,8 +301,32 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         flat: Iterator["Unsolved"]
 
         def _method(self, *args: Any, **kwargs: Any) -> "Unsolved": ...
-        def _operator(self, other: Any) -> "Unsolved": ...
-        def _unary(self) -> "Unsolved": ...
+
+        # The operators of `_Operators`, and these (each declared, for the reason there)
+        def __floordiv__(self, other: Any) -> "Unsolved": ...
+        def __rfloordiv__(self, other: Any) -> "Unsolved": ...
+        def __ifloordiv__(self, other: Any) -> "Unsolved": ...
+        def __mod__(self, other: Any) -> "Unsolved": ...
+        def __rmod__(self, other: Any) -> "Unsolved": ...
+        def __imod__(self, other: Any) -> "Unsolved": ...
+        def __and__(self, other: Any) -> "Unsolved": ...
+        def __rand__(self, other: Any) -> "Unsolved": ...
+        def __iand__(self, other: Any) -> "Unsolved": ...
+        def __or__(self, other: Any) -> "Unsolved": ...
+        def __ror__(self, other: Any) -> "Unsolved": ...
+        def __ior__(self, other: Any) -> "Unsolved": ...
+        def __xor__(self, other: Any) -> "Unsolved": ...
+        def __rxor__(self, other: Any) -> "Unsolved": ...
+        def __ixor__(self, other: Any) -> "Unsolved": ...
+        def __lt__(self, other: Any) -> "Unsolved": ...
+        def __le__(self, other: Any) -> "Unsolved": ...
+        def __gt__(self, other: Any) -> "Unsolved": ...
+        def __ge__(self, other: Any) -> "Unsolved": ...
+        # Element by element, as `ndarray.__eq__()` of NumPy, whose stubs say so the same way: not the bool of `object`
+        def __eq__(self, other: Any) -> "Unsolved": ...  # ty: ignore[incompatible-method-override]
+        def __ne__(self, other: Any) -> "Unsolved": ...  # ty: ignore[incompatible-method-override]
+        def __abs__(self) -> "Unsolved": ...
+        def __invert__(self) -> "Unsolved": ...
 
         sum = mean = max = min = prod = cumsum = cumprod = transpose = _method
         ravel = squeeze = swapaxes = diagonal = trace = repeat = take = _method
@@ -271,15 +334,6 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         searchsorted = flatten = compress = reshape = _method
         argmax = argmin = argsort = argpartition = nonzero = _no_value  # They raise
         __round__ = copy = __copy__ = __deepcopy__ = _method
-        __add__ = __radd__ = __iadd__ = __sub__ = __rsub__ = __isub__ = _operator
-        __mul__ = __rmul__ = __imul__ = __matmul__ = __rmatmul__ = _operator
-        __imatmul__ = __truediv__ = __rtruediv__ = __itruediv__ = _operator
-        __floordiv__ = __rfloordiv__ = __ifloordiv__ = _operator
-        __mod__ = __rmod__ = __imod__ = __pow__ = __rpow__ = __ipow__ = _operator
-        __and__ = __rand__ = __iand__ = __or__ = __ror__ = __ior__ = _operator
-        __xor__ = __rxor__ = __ixor__ = _operator
-        __lt__ = __le__ = __gt__ = __ge__ = _operator
-        __neg__ = __pos__ = __abs__ = __invert__ = _unary
     else:
         shape = property(lambda self: np.shape(self.node.value))
         ndim = property(lambda self: np.ndim(self.node.value))
@@ -1296,8 +1350,11 @@ def nodes_of(x) -> list[Node]:
     return [node for i in x for node in nodes_of(i)]
 
 
-def in_order(outputs, is_done=lambda node: False) -> list:
-    """Return all nodes that `outputs` depend on, each one after those that it needs itself."""
+def in_order(outputs, is_done=lambda node: False, origins: bool = False) -> list:
+    """
+    Return all nodes that `outputs` depend on, each one after those that it needs itself. With `origins`, also the steps
+    that derivatives were taken of (`taken_of`), as for what a result was built on.
+    """
     order, seen = [], set()
     stack: list[Any] = nodes_of(outputs)  # Nodes to visit, and below each `_READY` the node whose inputs are above it
     while stack:
@@ -1308,7 +1365,36 @@ def in_order(outputs, is_done=lambda node: False) -> list:
             seen.add(node)
             stack += (node, _READY)
             stack += node.inputs
+            if origins and node in taken_of:
+                stack += taken_of[node]
     return order
+
+
+# What a derivative was taken of, by its node: the engine's derivative has only inputs in its graph, so these are the steps
+# outside of it that the differentiated result was computed from. Walks that look for what a result was built on, such as
+# `Opti`'s for the held choices that a problem uses (`built_on_args` of `hold()`), follow them (`in_order(origins=True)`).
+taken_of: "weakref.WeakKeyDictionary[Node, tuple[Node, ...]]" = weakref.WeakKeyDictionary()
+
+
+def name_origins(derivatives, y, by: list) -> Any:
+    """
+    Return the arrays `derivatives`, of `y` by the inputs `by`, with what they were taken of in `taken_of`: the steps of
+    `y` that don't depend on `by` and that its steps that do depend on.
+    """
+    arrays = [d for d in (derivatives if isinstance(derivatives, list) else [derivatives]) if type(d) is Unsolved]
+    if not arrays:
+        return derivatives
+    inside = set(nodes_of(by))
+    found: dict = {}
+    for node in in_order(y, origins=True):
+        sources = node.inputs + taken_of.get(node, ())
+        if node in inside or any(s in inside for s in sources):
+            inside.add(node)
+            found.update((s, None) for s in sources if s not in inside)  # (Each comes before its users: outside for good)
+    if found:
+        for d in arrays:
+            taken_of[d.node] = tuple(found)
+    return derivatives
 
 
 _READY = object()  # Of `in_order()`
@@ -1360,7 +1446,7 @@ def gradient(f, x):
     )
     numbers = np.full(np.size(x), len(places))  # The others are zero
     numbers[places] = np.arange(len(places))
-    return np.append(entries, 0)[np.reshape(numbers, np.shape(x))]
+    return name_origins(np.append(entries, 0)[np.reshape(numbers, np.shape(x))], y, [symbol])
 
 
 _differentiating = []  # The inputs by which the calls of `gradient()` and `jacobian()` that are running differentiate
@@ -1421,7 +1507,7 @@ def jacobian(f, x, has_aux: bool = False):
     entries = _at_x(entries, x, is_number, symbol)
     numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
-    result = np.append(entries, 0)[np.reshape(numbers, shape)]
+    result = name_origins(np.append(entries, 0)[np.reshape(numbers, shape)], y, [symbol])
     return (result, aux) if has_aux else result
 
 
@@ -1446,6 +1532,7 @@ def jacobian_columns(f, x, has_aux: bool = False) -> list | tuple[list, Any]:
         places = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
         places[rows, numbers] = np.arange(len(rows))
         columns = [np.reshape(np.append(entries, 0)[places[:, i]], np.shape(y)) for i in range(np.size(x))]
+    columns = name_origins(columns, y, [symbol])
     return (columns, aux) if has_aux else columns
 
 
@@ -1460,7 +1547,7 @@ def jacobian_formula(y, x) -> "Unsolved | np.ndarray":
     rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [x])
     numbers = np.full((np.size(y), x.size), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
-    return np.append(entries, 0)[numbers]
+    return name_origins(np.append(entries, 0)[numbers], y, [x])
 
 
 def _get_function(fn):
@@ -1558,7 +1645,7 @@ def known_value(x):
     return load_engine().known_value(as_array(x))
 
 
-def _hold_nowhere(decide, args, decision, message: str, same) -> None:
+def _hold_nowhere(decide, args, decision, message: str, same, built_on_args: bool) -> None:
     """
     Note a choice of `_dispatch.hold()`, to check after each solve of the `Opti` that `args` belong to. The optimization
     layer puts its own function here, as for `load_engine`.
