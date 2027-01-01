@@ -1667,9 +1667,9 @@ def _no_neuralfoil(inputs: list, model_size: str, include_boundary_layer: bool, 
 compute_neuralfoil: Callable[..., Any] = _no_neuralfoil
 
 
-def _check_nowhere(problem, args) -> None:
-    """Note a check of `_dispatch.check_at_solution()`, to make at each solution of the `Opti` that `args` belong to. The
-    optimization layer puts its own function here, as for `hold`."""
+def _check_nowhere(problem, args, along=None) -> None:
+    """Note a check of `_dispatch.check_at_solution()`, to make at each solution of the `Opti` that `args` (or `along`)
+    belong to. The optimization layer puts its own function here, as for `hold`."""
 
 
 check: Callable[..., None] = _check_nowhere
