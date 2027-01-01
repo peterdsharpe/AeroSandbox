@@ -463,6 +463,7 @@ class _Constraint(Constraint):
     # An equation of the states of an analysis of AeroSandbox (see `Opti._adding_states()`)
     of_states: bool = False
     scope: str = ""  # As for `_Input`; a `name` begins with it
+    of_variable: str | None = None  # For a bound: the `name` of its variable, if it has one
 
     @property
     def user_dual(self) -> Unsolved:
@@ -836,6 +837,7 @@ def _start_process(build: Callable[[], "Opti"] | None, solve_kwargs: dict) -> No
     if build is not None:
         opti = build()
         opti.save_to_cache_on_solve, opti._warm_start_duals, opti._held_quiet = False, False, True
+        opti._checks_later = True
         _in_process[:] = [opti, solve_kwargs]
 
 
@@ -1171,6 +1173,7 @@ class Opti:
         self._requirements: list[_Requirement] = []  # See `require()`
         self._scope = ""  # See `named()`
         self._adding_refused_by: str | None = None  # The requirement checked now, see `OptiSol.requirements()`
+        self._checks_later = False  # A sweep or a multistart checks the requirements of its runs together
 
         # Should the solver start from the initial values of the dual variables?
         self._warm_start_duals = False
@@ -1552,9 +1555,14 @@ class Opti:
         if is_manually_frozen and type(var) is Unsolved:
             self._manually_frozen.add(var.node)
         if equal_to is not None:
+            n_constraints = len(self._constraints)
             self.subject_to(
                 var / scale == equal_to / scale, _stacklevel=_stacklevel + 1
             )
+            if not freeze:  # A state, which its equation determines (see `analyze()`)
+                self._variables[-1].is_state = True
+                for c in self._constraints[n_constraints:]:
+                    c.of_states = True
 
         ### Apply the bounds
         if freeze and self.ignore_violated_parametric_constraints:
@@ -1597,6 +1605,7 @@ class Opti:
                     unit,
                     log_bound,
                 )
+                constraint.of_variable = name  # Described by it, if it has one
 
         return var
 
@@ -1797,7 +1806,11 @@ class Opti:
                 raise TypeError(f"The name of a constraint is a string, not {type(name).__name__}.")
             name = self._scope + name
             if name in self._named_duals:
-                raise ValueError(f"A constraint is named {name!r} already: give each name once.")
+                raise ValueError(
+                    f"A constraint is named {name!r} already: give each name once. If a function or an analysis that is "
+                    "made more than once names it, such as a flight condition at each speed, make each one in a scope "
+                    "of its own, which comes before the name: `with opti.named(\"glide\", ratio=r): ...`."
+                )
             n, n_parametric = len(self._constraints), len(self._parametric_constraints)
             dual = self.subject_to(constraint, scale=scale, _stacklevel=_stacklevel + 1)
             for new in self._constraints[n:]:
@@ -2624,6 +2637,13 @@ class Opti:
             "function that returns it."
         )
 
+    def __deepcopy__(self, memo: dict) -> None:
+        raise TypeError(
+            "`copy.deepcopy()` of an `Opti`, or of something in its problem, such as an analysis made with its variables, "
+            "would copy the whole problem. For a copy in the same problem, use the object's `copy()`; for another "
+            "problem, make it again, for example in a function that returns it."
+        )
+
     @staticmethod
     def bounded(lower: Vectorizable, x: Unsolved, upper: Vectorizable) -> Unsolved:
         """Return the constraint `lower <= x <= upper`."""
@@ -3199,7 +3219,164 @@ class Opti:
             run = functools.partial(run, has_derivatives=False)
             self._solve_is_traced = True
             return OptiSol(self, _values={**start, **traced}, _has_derivatives=True, _run_later=run)
-        return run(start)
+        sol = run(start)
+        if not self._checks_later:
+            self._warn_missed([(None, sol)])
+        return sol
+
+    def _warn_missed(self, runs: "Sequence[tuple[str | None, OptiSol | None]]", what: str = "") -> None:
+        """
+        After solves that converged, check each requirement with `check_over` there, and warn once if any is missed:
+        which, where it is worst and by how much, and the cure. `runs` are (a label, such as "[2]", and the solution).
+        """
+        if not any(r.check_over is not None for r in self._requirements):
+            return
+        import warnings
+
+        missed: dict[str, list[tuple[str | None, dict]]] = {}
+        for label, sol in runs:
+            if sol is None or not sol.success:
+                continue
+            try:
+                rows = sol._requirement_rows(sol._feasibility_tolerance)
+            except Exception as error:  # Said as a warning here, and raised by `sol.requirements()`
+                message = str(error).splitlines()[0] if str(error) else ""
+                warnings.warn(
+                    f"The requirements could not be checked after the solve{f' {label}' if label else ''}: "
+                    f"{type(error).__name__}: {message}",
+                    stacklevel=_user_stacklevel(),
+                )
+                return
+            for r, row in zip(sol._requirements, rows):
+                if r.check_over is not None and not row["met"]:
+                    missed.setdefault(row["name"], []).append((label, row))
+        if not missed:
+            return
+
+        def worst(found: list) -> str:
+            label, row = min(found, key=lambda item: item[1]["margin"] if _onp.isfinite(item[1]["margin"]) else -_onp.inf)
+            where = ", ".join(f"{k}={v:.4g}" for k, v in (row["worst_point"] or {}).items())
+            where = where or ("point" if row["worst_index"] is None else f"point {row['worst_index']}")
+            amount = f"by {-row['margin']:.3g}" if _onp.isfinite(row["margin"]) else "with no value there"
+            text = f"worst {f'in {label}, ' if label else ''}at {where}, {amount}"
+            return text + (f"; missed in {len(found)} of {len(runs)} {what or 'runs'}" if len(runs) > 1 else "")
+
+        names = [f"{name!r} ({worst(found)})" for name, found in missed.items()]
+        one = len(names) == 1
+        warnings.warn(
+            f"The requirement{'' if one else 's'} {' and '.join(names)} {'is' if one else 'are'} missed at points of "
+            f"`check_over`, between those where the solve holds {'it' if one else 'them'}. Hold "
+            f"{'it' if one else 'each'} there too: add such points to `at`, or hold {'it' if one else 'each'} at every "
+            "point checked (`at=check_over`). `print(sol.requirements())` shows each requirement.",
+            stacklevel=_user_stacklevel(),
+        )
+
+    def analyze(
+        self,
+        at: "OptiSol | str | Path | dict[str, Any] | pd.Series | None" = None,
+        *,
+        free: Sequence[Unsolved] = (),
+        **solve_options: Unpack[_SolveOptions],
+    ) -> "OptiSol":
+        """
+        Analyze the design as it stands: hold every variable of the design where it is, solve for the unknowns that
+        analyses added, and report the rest, not enforce it.
+
+        The unknowns are those that analyses declare, such as the angles and deflections of each `asb.Trim` and the
+        unknowns of an `asb.ImplicitAnalysis` of your own, and variables declared with `equal_to=`. They are solved
+        for from their own equations, within their bounds, with the objective as it is; every other variable, the
+        design, is held at its initial guess, or at `at`. The constraints of the design, and the requirements, are
+        not enforced: `sol.requirements()` and `sol.violation` say which of them the design misses, and by how much.
+
+        This serves three needs: checking a saved design against today's requirements, `opti.analyze("design.npz")`;
+        a consistent start, `opti.set_initial(opti.analyze())`, whose trims hold, before a solve, or after a point or
+        a model was added to the problem; and finding which analysis has no solution at the start: then this raises
+        an `Opti.SolveError` that names the scopes and lines of the equations that are missed most.
+
+        The initial guesses stay as they were. Experimental: its names, arguments and results may change in any 5.x
+        release.
+
+        Parameters
+        ----------
+        at : OptiSol | str | Path | dict[str, Any] | pandas.Series | None
+            [Optional] Where the design is held: a solution, a checkpoint or record file, a dictionary of values by
+            label, or a row of `asb.load_records()`, as `set_initial()` takes them. By default, the initial guesses.
+            The unknowns of the analyses start there, too.
+        free : Sequence[Unsolved]
+            [Optional] More variables to solve for: those that equations of your own determine, such as a motor's speed
+            from a balance of torques, which would otherwise be held as part of the design. Its equations are then
+            solved too.
+        **solve_options
+            As for `solve()`, such as `max_iter` or `on_failure`.
+
+        Returns
+        -------
+        OptiSol
+            The design with its analyses solved, a point of the whole problem: its multipliers of the constraints that
+            are not solved here are zero.
+        """
+        problem = self._problem
+        given = {x.node for x in free}
+        freed = {i.symbol.node for i in self._variables if {i.symbol.node, getattr(i.array, "node", None)} & given}
+        states = freed | {i.symbol.node for i in self._variables if i.is_state}
+        variables = [x for x in problem.variables if x.node in states]
+
+        def is_solved(c: _Constraint) -> bool:  # The equations of analyses, those of `free`, and bounds of both
+            inputs = {x.node for x in _unsolved.get_inputs(c.g)}
+            if c.role is not None:
+                return bool(inputs & states)
+            return c.of_states or (c.lower is c.upper and bool(inputs & freed))
+
+        equations = [c for c in problem.constraints if is_solved(c)]
+        own = Problem(
+            variables=variables,
+            parameters=[*problem.parameters, *(x for x in problem.variables if x.node not in states)],
+            f=problem.f,
+            constraints=equations,
+        )
+        kept = (self._problem_so_far, self._engine, self._engine_settings, self._wholes, self._evaluators)
+        with self._keeping_initial():
+            if at is not None:
+                self.set_initial(at)
+            if not variables:
+                return self.initial()
+            self._problem_so_far, self._engine, self._wholes, self._evaluators = own, None, {}, {}
+            try:
+                sol = self.solve(**{"verbose": False, **solve_options})
+            except Opti.SolveError as error:
+                point = OptiSol(self, _values=self._newest_values)
+                error.add_note(self._describe_missed_equations(point, equations))
+                raise
+            finally:
+                self._problem_so_far, self._engine, self._engine_settings, self._wholes, self._evaluators = kept
+        solved = {c.dual.node for c in equations}
+        sol._problem_then = problem
+        sol._values = {
+            **sol._values,
+            **{c.dual.node: _onp.zeros(c.g.shape) for c in problem.constraints if c.dual.node not in solved},
+        }
+        return sol
+
+    def _describe_missed_equations(self, point: "OptiSol", equations: list[_Constraint]) -> str:
+        """Which analyses have no solution at a design: the equations missed most, by scope and line."""
+        missed: dict[tuple[str, str], float] = {}
+        for c in equations:
+            if c.lower is not c.upper:
+                continue
+            g, limit = point._get_numbers([c.g, c.lower])
+            with _onp.errstate(invalid="ignore"):
+                error = float(_onp.nanmax(_onp.abs(_onp.asarray(g) - limit), initial=0.0))
+            if not _onp.all(_onp.isfinite(g)):
+                error = _onp.inf
+            where = (c.scope or "(no scope)", _describe_declaration(c.declaration)[1])
+            missed[where] = max(missed.get(where, 0.0), error)
+        worst = sorted(missed.items(), key=lambda item: -item[1])[:3]
+        lines = [f"{scope} at {location}: missed by {error:.3g}" for (scope, location), error in worst if error > 0]
+        return (
+            "With the design held, these equations of analyses have no solution, the largest misses first (their "
+            "scope, and where they are written): " + "; ".join(lines) + ". Look at that part of the design, such as "
+            "a trim that needs more elevator or thrust than it has, or give its unknowns better guesses."
+        )
 
     @staticmethod
     def _tolerances(solve_kwargs: dict) -> tuple[float, float, float]:
@@ -3629,12 +3806,14 @@ class Opti:
 
             def solve(start: "OptiSol | None") -> "OptiSol | None":
                 self._held_quiet = True  # One warning after the runs
+                self._checks_later = True
                 try:
                     return self.solve(**solve_kwargs, warm_start=start)
                 except Opti.SolveError:
                     return None
                 finally:
                     self._held_quiet = False
+                    self._checks_later = False
 
             try:
                 sol = solve(given_start if warm_start is None else warm_start)
@@ -3752,6 +3931,7 @@ class Opti:
                     + "."
                 )
 
+        self._warn_missed([(f"run {numbers[i]}", sols[i]) for i in indices], "runs")
         flagged, changed, wrong = self._check_held_of_runs({str(numbers[i]): sols[i] for i in indices})
         of_runs = lambda labels: f"the solution{'s of runs' if len(labels) > 1 else ' of run'} {', '.join(labels)} of {n_runs}"
         if flagged:
@@ -3934,6 +4114,7 @@ class Opti:
         warm_start_duals = self._warm_start_duals
         self.save_to_cache_on_solve = False
         self._held_quiet = True
+        self._checks_later = True  # Only the optima kept are checked, after the runs
         try:
             for k, start in enumerate(starts, 1):
                 self.set_initial(x, initial_x)
@@ -3982,6 +4163,7 @@ class Opti:
             self.save_to_cache_on_solve = save_to_cache_on_solve
             self._warm_start_duals = warm_start_duals
             self._held_quiet = False
+            self._checks_later = False
 
         ### Each start's result
         tolerance, acceptable, _ = self._tolerances(solve_kwargs)
@@ -4045,6 +4227,7 @@ class Opti:
                 counts.append(1)
 
         result = MultistartResult([solved[i][0] for i, *_ in optima], runs, counts)
+        self._warn_missed([(f"optimum {k}", solved[i][0]) for k, (i, *_) in enumerate(optima)], "optima")
         if verbose:
             print(result)
         flagged, changed, wrong = self._check_held_of_runs({str(i): sol for i, (sol, _) in enumerate(solved)})
@@ -4299,7 +4482,7 @@ class Opti:
         description, location = _describe_declaration(
             constraint.declaration, constraint.list_index
         )
-        description = constraint.scope + description  # (A `name` begins with the scopes)
+        description = constraint.scope + (constraint.of_variable or description)  # (A `name` begins with the scopes)
         if constraint.name is not None:
             description = _name_in_list(constraint.name, constraint.list_index)
         if constraint.role is not None:  # Then, this describes a variable.
@@ -5108,6 +5291,12 @@ class Opti:
                 "(all of them: `opti.initial().show_infeasibilities()`):"
             )]  # fmt: skip
             lines += [f"    {entry['text']}" for entry in violated[:5]]
+            if n_analyses := sum(entry["of_states"] for entry in violated):
+                lines += [_wrap(
+                    f"Among them, {_count(n_analyses, 'equation')} of analyses, such as those of a `Trim`: the start is not "
+                    "a design whose analyses hold. `opti.set_initial(opti.analyze())` solves them with the design held, "
+                    "and starts there; an analysis without a solution there raises an error that names it."
+                )]  # fmt: skip
         if known_kinks:
             lines += ["", "The library's own known kinks, which this model reaches (see the guide on kinks and smoothing):"]
             lines += [f"    {item}" for item in known_kinks[:10]]
@@ -6220,6 +6409,7 @@ class OptiSol:
         self._stats = _stats
         self._problem_then = opti._problem_so_far
         self._requirements = list(opti._requirements)
+        self._checked: dict[int, tuple] = {}  # By requirement: its quantity at `check_over`, and why it is missing
         # The solver's own tolerance of violations, of the solve that made this point (for `requirements()`)
         options = cast(dict, (opti._engine_settings or {}).get("options") or {})
         self._feasibility_tolerance = float(options.get("ipopt.constr_viol_tol", 1e-4))
@@ -6996,52 +7186,7 @@ class OptiSol:
             `report.rows`, `report["margin"]` or `report.to_pandas()`: see `RequirementsReport`.
         """
         tolerance = float(self._feasibility_tolerance if feasibility_tolerance is None else feasibility_tolerance)
-        rows: list[dict[str, Any]] = []
-
-        ### The requirements, at the points checked
-        for r in self._requirements:
-            lower, upper, equal, scale, dual = self._get_numbers([*r.bounds, r.scale, r.dual])
-            reason = None
-            if r.check_over is None:  # The points where the solve enforces it
-                points, quantity = self._get_numbers([r.at, r.quantity])
-            else:
-                points = self._get_numbers(r.check_over)
-                quantity, reason = self._run_with_numbers(r, points)
-            with _onp.errstate(invalid="ignore"):
-                margin = _onp.asarray(_get_margin(_onp.asarray(quantity, dtype=float), lower, upper, equal))
-                shape = margin.shape
-                try:
-                    scaled = _onp.ravel(margin / _onp.broadcast_to(1.0 if scale is None else scale, shape))
-                except ValueError:
-                    raise ValueError(
-                        f"Requirement {r.name!r}: its `scale`, of the shape {_onp.shape(scale)}, doesn't broadcast to "
-                        f"its quantity at the points checked, of the shape {shape}."
-                    ) from None
-            scaled[_onp.isnan(scaled)] = -_onp.inf  # A NaN is the worst
-            worst = int(_onp.argmin(scaled))
-            index = _onp.unravel_index(worst, shape)
-            # The inputs that have one value per point, by the shape of the margin. Others, such as the coordinates of
-            # an airplane among the points, are not inputs of a point.
-            point = {}
-            for name, value in point_inputs(points, r.argument).items():
-                try:
-                    if _onp.size(value) > 1 and _onp.broadcast_shapes(_onp.shape(value), shape) == shape:
-                        point[name] = float(_onp.broadcast_to(value, shape)[index])
-                except (ValueError, TypeError):
-                    pass
-            rows.append(
-                {
-                    "name": r.name,
-                    "kind": "requirement",
-                    "met": bool(scaled[worst] >= -tolerance),
-                    "margin": float(margin.flat[worst]),
-                    "worst_point": point or None,
-                    "worst_index": _get_index(worst, shape) if shape else None,
-                    "multiplier": (_onp.abs(dual) if all(x is not None for x in (dual, lower, upper)) else dual),
-                    "reason": reason,
-                    "location": _describe_declaration(r.declaration)[1],
-                }
-            )
+        rows = self._requirement_rows(tolerance)
 
         ### The binding inequalities and bounds, other than the requirements
         problem = self._problem
@@ -7083,6 +7228,60 @@ class OptiSol:
                 }
             )
         return RequirementsReport(rows, tolerance)
+
+    def _requirement_rows(self, tolerance: float) -> list[dict[str, Any]]:
+        """
+        The rows of `requirements()` for the requirements. Their quantities at `check_over`, which take analyses with
+        numbers, are kept, so that the check after a solve costs nothing more when the report is asked for.
+        """
+        rows: list[dict[str, Any]] = []
+        for i, r in enumerate(self._requirements):
+            lower, upper, equal, scale, dual = self._get_numbers([*r.bounds, r.scale, r.dual])
+            reason = None
+            if r.check_over is None:  # The points where the solve enforces it
+                points, quantity = self._get_numbers([r.at, r.quantity])
+            else:
+                points = self._get_numbers(r.check_over)
+                if i not in self._checked:
+                    self._checked[i] = self._run_with_numbers(r, points)
+                quantity, reason = self._checked[i]
+            with _onp.errstate(invalid="ignore"):
+                margin = _onp.asarray(_get_margin(_onp.asarray(quantity, dtype=float), lower, upper, equal))
+                shape = margin.shape
+                try:
+                    scaled = _onp.ravel(margin / _onp.broadcast_to(1.0 if scale is None else scale, shape))
+                except ValueError:
+                    raise ValueError(
+                        f"Requirement {r.name!r}: its `scale`, of the shape {_onp.shape(scale)}, doesn't broadcast to "
+                        f"its quantity at the points checked, of the shape {shape}."
+                    ) from None
+            scaled[_onp.isnan(scaled)] = -_onp.inf  # A NaN is the worst
+            worst = int(_onp.argmin(scaled))
+            index = _onp.unravel_index(worst, shape)
+            # The inputs that have one value per point, by the shape of the margin. Others, such as the coordinates of
+            # an airplane among the points, are not inputs of a point.
+            point = {}
+            for name, value in point_inputs(points, r.argument).items():
+                try:
+                    if _onp.size(value) > 1 and _onp.broadcast_shapes(_onp.shape(value), shape) == shape:
+                        point[name] = float(_onp.broadcast_to(value, shape)[index])
+                except (ValueError, TypeError):
+                    pass
+            rows.append(
+                {
+                    "name": r.name,
+                    "kind": "requirement",
+                    "met": bool(scaled[worst] >= -tolerance),
+                    "margin": float(margin.flat[worst]),
+                    "worst_point": point or None,
+                    "worst_index": _get_index(worst, shape) if shape else None,
+                    "multiplier": (_onp.abs(dual) if all(x is not None for x in (dual, lower, upper)) else dual),
+                    "reason": reason,
+                    "location": _describe_declaration(r.declaration)[1],
+                }
+            )
+
+        return rows
 
     def _run_with_numbers(self, requirement: _Requirement, points: Any) -> tuple[Any, str | None]:
         """
@@ -7993,7 +8192,7 @@ class OptiSol:
             if scaled[worst] != violation[worst]:
                 text += f"; {scaled[worst]:.4g} in units of its scale"
             entries.append(
-                {"constraint": description, "location": location, "violation": float(violation[worst]), "scaled": float(scaled[worst]), "text": text + ")"}
+                {"constraint": description, "location": location, "violation": float(violation[worst]), "scaled": float(scaled[worst]), "text": text + ")", "of_states": c.of_states}
             )  # fmt: skip
         return sorted(entries, key=lambda entry: -entry["scaled"])
 

@@ -432,10 +432,18 @@ def test_requirements_catch_a_static_margin_missed_between_the_speeds_held():
     """The margin held at 3 speeds, missed between them: the report says where, by how much, and its multiplier."""
     opti, tail_volume = make_glider(V0 * onp.array([0.9, 1.4, 2.0]))
     assert (opti.nx, opti.ng) == (3, 7)  # The 50 speeds checked add nothing: 3 for the requirement, 4 others
-    sol = opti.solve(verbose=False)
+    with pytest.warns(UserWarning) as record:  # Said unasked, once, with the worst point and the cure
+        sol = opti.solve(verbose=False)
     assert sol(tail_volume) == pytest.approx(0.55 / 1.04)  # Binding at 1.4 V0
     margins = sol(tail_volume) * (1 + (CHECKED / V0 - 1.2) ** 2) - 0.55
     worst = int(onp.argmin(margins))
+    said = [str(w.message) for w in record if "check_over" in str(w.message)]
+    assert said == [
+        f"The requirement 'static margin' (worst at velocity={CHECKED[worst]:.4g}, by {-margins[worst]:.3g}) is missed at "
+        "points of `check_over`, between those where the solve holds it. Hold it there too: add such points to `at`, or "
+        "hold it at every point checked (`at=check_over`). `print(sol.requirements())` shows each requirement."
+    ]
+    assert sol._checked  # Kept: the report runs nothing again
 
     report = sol.requirements()
     requirement, *binding = report.rows
@@ -470,12 +478,33 @@ def test_requirements_catch_a_static_margin_missed_between_the_speeds_held():
         assert report_again["margin"][0] == pytest.approx(margins[worst], rel=1e-6)
         assert report_again["multiplier"][1:] == pytest.approx([0.1, 1], rel=1e-6)
 
-    # Held over the whole envelope, it is met everywhere, and binds at the speed nearest to 1.2 V0
-    sol = make_glider(CHECKED)[0].solve(verbose=False)
+    # Held over the whole envelope, it is met everywhere, and binds at the speed nearest to 1.2 V0; nothing is said
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol = make_glider(CHECKED)[0].solve(verbose=False)
     requirement = sol.requirements().rows[0]
     assert requirement["met"] and requirement["margin"] == pytest.approx(0, abs=1e-7)
     assert requirement["worst_index"] == worst
     assert sol.requirements().missed == []
+
+
+def test_requirements_missed_are_said_once_for_a_sweep_and_for_the_optima_of_a_multistart():
+    """A sweep says it once, for all runs, with the worst; a multistart for the optima that it keeps; a failed solve never."""
+    opti, tail_volume = make_glider(V0 * onp.array([0.9, 1.4, 2.0]))
+    chord = opti.parameter(0.2)
+    opti.subject_to(tail_volume >= chord)  # Loose
+    with pytest.warns(UserWarning) as record:
+        opti.solve_sweep({chord: onp.array([0.1, 0.2, 0.3])}, verbose=False)
+    said = [str(w.message) for w in record if "check_over" in str(w.message)]
+    assert len(said) == 1 and "worst in run " in said[0] and "missed in 3 of 3 runs" in said[0]
+    with pytest.warns(UserWarning) as record:
+        opti.solve_multistart(n_starts=3, verbose=False)
+    said = [str(w.message) for w in record if "check_over" in str(w.message)]
+    assert len(said) == 1 and "worst in optimum 0, " in said[0]
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", ".*check_over")
+        warnings.filterwarnings("ignore", "Optimization failed")
+        assert not opti.solve(verbose=False, max_iter=1, on_failure="last").success
 
 
 def test_requirements_with_any_bounds_and_points():
@@ -601,6 +630,36 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
         assert "not cross-checked" in row["reason"]
 
 
+def test_analyze_holds_the_design_and_solves_its_trims():
+    """
+    `analyze()`: the design held at its guess, its trims solved as a `Trim` with numbers solves them, the requirement
+    reported, the start unchanged; a start from it holds every equation of the analyses, so `check()` no longer names
+    them; a trim without a solution is named, by its scope and line.
+    """
+    speeds = onp.linspace(8, 25, 6)
+    opti, x_cg, airplane, _ = make_trimmed_glider(speeds)
+    assert "Among them" in repr(opti.check())  # The trims don't hold at the start: the cure is named
+    analyzed = opti.analyze()
+    assert analyzed(x_cg) == 0.05 and opti.initial()(x_cg) == 0.05
+    mass_props = asb.MassProperties(mass=1.5, x_cg=0.05, Iyy=0.12)
+    margins = onp.asarray(asb.Trim(airplane, asb.OperatingPoint(velocity=speeds), mass_props, controls=["Elevator"]).static_margin)
+    row = analyzed.requirements().rows[0]
+    assert row["margin"] == pytest.approx(margins.min() - 0.05, abs=1e-6)
+    assert row["multiplier"] == pytest.approx([0, 0, 0])  # Reported, not enforced
+    assert "Among them" in repr(opti.check())  # The initial guesses are as they were
+    opti.set_initial(analyzed)
+    assert "Among them" not in repr(opti.check())
+
+    slow = asb.Opti()
+    x = slow.variable(init_guess=0.05)
+    with slow.named("slow"):
+        asb.Trim(airplane, asb.OperatingPoint(velocity=2.0), asb.MassProperties(mass=1.5, x_cg=x, Iyy=0.12), controls=["Elevator"])
+    slow.minimize(-x)
+    with pytest.raises(asb.Opti.SolveError) as error:
+        slow.analyze()
+    assert re.search(r"slow/ at trim.py:\d+: missed by", "\n".join(error.value.__notes__))
+
+
 def test_requirements_trim_with_an_analysis_that_is_a_partial_over_a_variable():
     """
     Feather's analysis, `functools.partial(asb.AeroBuildup, xtr_lower=spar)` in an object: the check trims with its
@@ -678,10 +737,16 @@ def test_requirements_check_what_the_solve_enforced():
     assert report["margin"] == pytest.approx([0.5, 3.5, 0.5, 0.5, 0], abs=1e-6)
     assert report["multiplier"][4] == pytest.approx(3, rel=1e-6)  # Positive, as for `lower=` alone: 2 x
 
-    # What a function refers to, changed in place after `require()`: it would check another quantity
+    # What a function refers to, changed in place after `require()`: it would check another quantity. The check after
+    # the solve says so, and the report raises the error; once checked, the report is of the solution as it was
     factors = {"k": 1.0}
     opti.require("in place", lambda V: x * V * factors["k"], lower=1, at=held, check_over=checked)
-    sol = opti.solve(verbose=False)
     factors["k"] = 3.0
+    with pytest.warns(UserWarning, match="could not be checked after the solve: ValueError"):
+        sol = opti.solve(verbose=False)
     with pytest.raises(ValueError, match="other values at `at`"):
         sol.requirements()
+    factors["k"] = 1.0
+    checked_then = opti.solve(verbose=False)
+    factors["k"] = 3.0
+    assert checked_then.requirements()["met"][-1]
