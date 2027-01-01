@@ -510,7 +510,8 @@ def test_requirements_with_any_bounds_and_points():
     table = report.to_pandas()
     assert isinstance(table, pd.DataFrame) and list(table["name"]) == report["name"] and "reason" in table
 
-    for bounds in ({}, {"lower": 0, "equal": 1}, {"upper": 1, "equal": 1}):
+    wrong: list[dict[str, Any]] = [{}, {"lower": 0, "equal": 1}, {"upper": 1, "equal": 1}]
+    for bounds in wrong:
         with pytest.raises(TypeError, match="lower="):
             opti.require("bad", lambda: x, **bounds)
 

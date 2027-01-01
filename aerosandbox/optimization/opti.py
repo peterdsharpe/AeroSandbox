@@ -465,7 +465,7 @@ class _Constraint(Constraint):
     of_states: bool = False
     scope: str = ""  # As for `_Input`; a `name` begins with it
     why: str | None = None  # As given to `subject_to(..., why=...)`
-    source: "Source | None" = None  # As given to `subject_to(..., source=...)`
+    source: "_Source | None" = None  # As given to `subject_to(..., source=...)`
 
     @property
     def has_scale(self) -> bool:
@@ -496,11 +496,11 @@ class _Requirement:
     scale: Any  # As given to `subject_to()`
     declaration: tuple  # (filename, lineno, code_context)
     why: str | None = None  # As given to `require()`
-    source: "Source | None" = None
+    source: "_Source | None" = None
 
 
-Source = Literal["rule", "wish", "physics", "stock", "judged"]
-_SOURCES: tuple[str, ...] = get_args(Source)
+_Source = Literal["rule", "wish", "physics", "stock", "judged"]
+_SOURCES: tuple[str, ...] = get_args(_Source)
 
 
 def _get_margin(quantity, lower, upper, equal):
@@ -1726,7 +1726,7 @@ class Opti:
         scale: Vectorizable | None = None,
         name: None = None,
         why: str | None = None,
-        source: Source | None = None,
+        source: _Source | None = None,
         _stacklevel: int = 1,
     ) -> dict: ...
 
@@ -1738,7 +1738,7 @@ class Opti:
         scale: Vectorizable | None = None,
         name: str | None = None,
         why: str | None = None,
-        source: Source | None = None,
+        source: _Source | None = None,
         _stacklevel: int = 1,
     ) -> list: ...
 
@@ -1750,7 +1750,7 @@ class Opti:
         scale: Vectorizable | None = None,
         name: str | None = None,
         why: str | None = None,
-        source: Source | None = None,
+        source: _Source | None = None,
         _stacklevel: int = 1,
     ) -> Unsolved | None: ...
 
@@ -1765,7 +1765,7 @@ class Opti:
         scale: Vectorizable | None = None,
         name: str | None = None,
         why: str | None = None,
-        source: Source | None = None,
+        source: _Source | None = None,
         _stacklevel: int = 1,
     ) -> Unsolved | list | dict | None:
         """
@@ -1999,7 +1999,7 @@ class Opti:
         check_over: Any = None,
         scale: Vectorizable | None = None,
         why: str | None = None,
-        source: Source | None = None,
+        source: _Source | None = None,
     ) -> Any:
         """
         Hold a quantity within bounds at some points, such as operating points, and check it at more of them after the
@@ -4600,7 +4600,7 @@ class Opti:
         # If the limit is an expression, its size has changed since the initial guess.
         point = OptiSol(self, _values={**initial._values, **values})
         limits = self._get_constraint_limits(problem, point)
-        changes = []
+        changes: list[dict[str, Any]] = []
         for i, (constraint, change) in enumerate(
             zip(problem.constraints, change_of_constraint)
         ):
