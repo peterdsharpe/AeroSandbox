@@ -67,10 +67,14 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
     The mass properties, `mass_props`, are in geometry axes (x aft, y toward the right wingtip, z up), as
     `Airplane.mass_properties()` gives them.
 
-    `added_mass`, by name, is the added mass of the air, a 6 x 6 matrix (..., 6, 6) in body axes about the center of
-    gravity for [u_b, v_b, w_b, p, q, r], such as from `asb.added_mass()`. The equations of motion then solve
-    (M + M_a) d[u_b, v_b, w_b, p, q, r]/dt = F - (terms of the rigid body's velocity, with its own mass M only), as that
-    function's docstring explains. Experimental: its names, arguments and results may change in any 5.x release.
+    Parameters
+    ----------
+    added_mass : Array | None
+        By name: the added mass of the air, a matrix (..., 6, 6) in body axes about the center of gravity, for
+        [u_b, v_b, w_b, p, q, r], such as from `asb.added_mass()`. The equations of motion then solve
+        (M + M_a) d[u_b, v_b, w_b, p, q, r]/dt = F - (the terms of the velocity, with the body's own mass M only), as the
+        docstring of `asb.added_mass()` explains. None (the default) leaves it out. Experimental: may change in any 5.x
+        release.
     """
 
     def __init__(

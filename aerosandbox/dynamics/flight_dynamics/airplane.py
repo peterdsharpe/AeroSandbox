@@ -157,7 +157,7 @@ def get_linearized_dynamics(
     climbs, glides, and turns, and with a thrust line off the center of gravity.
 
     The mass of the air that moves with the airplane, its added mass (`asb.added_mass()`), is left
-    out (derivatives from measurements can hold it already). It slows the roll subsidence: by 12% for a light airplane
+    out (derivatives from measurements can hold it already). It slows the roll subsidence: by 11% for a light airplane
     of 635 kg, and nearly threefold for a glider of 67 g. `trim.linearize()` counts it.
 
     Parameters

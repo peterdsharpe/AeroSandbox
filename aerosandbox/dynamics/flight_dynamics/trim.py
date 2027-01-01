@@ -1015,14 +1015,19 @@ class Trim(ImplicitAnalysis):
         >>> lin = trim.linearize()
         >>> lin.modes()["spiral"]["eigenvalue_real"]  # Positive: it diverges
 
-        The same equations, flown in time:
+        What `simulate()` flies, whose derivatives these are (without `propulsors`, so with the thrust along the trim's
+        flight path), from the trim's states `lin.states` (see `LinearizedFlight`) plus a change:
 
+        >>> thrust_line = np.array(trim.op_point.convert_axes(1, 0, 0, from_axes="wind", to_axes="body"))
         >>> def add_forces(dyn):
         >>>     aero = asb.AeroBuildup(trim.airplane, dyn.op_point, xyz_ref=mass_props.xyz_cg).run()
         >>>     dyn.add_force(force=aero["F_b"], axes="body")
         >>>     dyn.add_moment(moment=aero["M_b"], axes="body")
-        >>>     dyn.add_force(*(trim.thrust * np.array(dyn_0.convert_axes(1, 0, 0, "wind", "body"))), axes="body")
+        >>>     dyn.add_force(*(trim.thrust * thrust_line), axes="body")
         >>>     dyn.add_gravity_force()
+        >>> added = asb.added_mass(trim.airplane, density=trim.op_point.atmosphere.density(), xyz_ref=mass_props.xyz_cg)
+        >>> dyn = asb.DynamicsRigidBody3DBodyEuler(mass_props, u_b=..., theta=..., added_mass=added)
+        >>> flown = dyn.simulate(np.linspace(0, 10, 101), add_forces)
         """
         from aerosandbox.dynamics.flight_dynamics.added_mass import added_mass
         from aerosandbox.dynamics.flight_dynamics.linearized_flight import LinearizedFlight

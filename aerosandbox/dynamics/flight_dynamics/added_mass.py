@@ -32,7 +32,7 @@ def added_mass(
     the trim and about its center of gravity.
 
     It matters for light airplanes, and for the roll mode of all but large ones: the air's added inertia in roll is 14%
-    of a light airplane's own (of 635 kg, with a wing of 10 m), which makes its roll mode 12% slower; for a glider of 67 g
+    of a light airplane's own (of 635 kg, with a wing of 10 m), which makes its roll mode 11% slower; for a glider of 67 g
     it is 1.7 times the glider's own. In heave, it is 5% and 63% of their masses.
 
     **What it counts, so that nothing counts twice.** Only the forces of the air's acceleration: -M_a times the

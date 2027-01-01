@@ -535,7 +535,8 @@ reference:
       desc: >-
         Trim an airplane, find its natural modes, and optimize or simulate how it moves. Angles in the `Dynamics`
         classes are in radians, except for `alpha_deg` and `beta_deg`. Experimental, and may change in any 5.x release:
-        `Trim.linearize()`, `LinearizedFlight`, `added_mass()`, and `added_mass=` of the rigid bodies in 3D.
+        `Trim.linearize()`, `LinearizedFlight`, `added_mass()`, `DynamicsRigidBody3DBodyEuler(added_mass=...)` and
+        `DynamicsRigidBody3DBodyQuaternion(added_mass=...)`.
       contents:
         - Trim
         - LinearizedFlight

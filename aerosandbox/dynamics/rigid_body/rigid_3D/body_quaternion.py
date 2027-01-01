@@ -55,6 +55,12 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
     The mass properties, `mass_props`, are in geometry axes (x aft, y toward the right wingtip, z up), as
     `Airplane.mass_properties()` gives them.
 
+    Parameters
+    ----------
+    added_mass : Array | None
+        By name: the added mass of the air, as for `DynamicsRigidBody3DBodyEuler`. Experimental: may change in any 5.x
+        release.
+
     Examples
     --------
     A body that spins at 1 rad/s about its y-axis pitches up through 90° without trouble:
