@@ -436,7 +436,7 @@ def _keeps_zeros(name, args) -> bool:
         return all(_all(np.isfinite(v)) for v in values)
     if name == "divide":  # The same for zero over zero or NaN
         x, y = args
-        return type(x) is u.Node and not (type(y) is u.Node and _is_sparse(_known_zeros(y))) and bool(np.all(np.abs(values[1]) > 0))
+        return not (type(y) is u.Node and _is_sparse(_known_zeros(y))) and bool(np.all(np.abs(values[1]) > 0))
     if name in ("power", "float_power"):  # 0 ** y is 0 only for y > 0. (CasADi gives an empty pattern for MX(2, 1) ** MX(2, 1).)
         return type(args[1]) is not u.Node and bool(np.all(np.asarray(args[1]) > 0))
     return True
