@@ -313,30 +313,13 @@ def test_steady_climbing_turn():
     assert dynamics.state_derivatives()["z_e"] == pytest.approx(-V * np.sind(climb))
 
 
-@pytest.mark.parametrize("case", ["high thrust line", "engine out in a climbing turn"])
-def test_thrust_of_propulsors_off_the_center_of_gravity(case):
+def assert_in_equilibrium(trim, shares=None):
     """
-    With `propulsors`, the thrust of each acts at its center along its axis, and its moment and its parts across the
-    flight path are in the balance: the rigid-body equations of motion are in equilibrium, with the thrust of each
-    engine added by hand, as in the guide's recipe.
+    The rigid-body equations of motion are in equilibrium at a trim, with the thrust of each engine of `shares` (along
+    the flight path without) added by hand, as in the recipe that the guide gave before `propulsors=` and `turning=`.
     """
-    V = 14.0
-    airplane = make_airplane()
-    if case == "high thrust line":
-        airplane.propulsors = [asb.Propulsor("Motor", xyz_c=[-0.05, 0, 0.25], xyz_normal=[-1, 0, 0.1], radius=0.1)]
-        controls, shares, gamma, bank = ["Elevator"], {"Motor": 1.0}, 8.0, 0.0
-    else:
-        airplane.propulsors = [asb.Propulsor(side, xyz_c=[0.0, y, 0.0], radius=0.1) for side, y in (("Left", -0.5), ("Right", 0.5))]
-        controls, shares, gamma, bank = ["Elevator", "Aileron", "Rudder"], {"Left": 2.0, "Right": 0.0}, 5.0, 10.0
-    trim, along_the_flight_path = [
-        asb.Trim(airplane, asb.OperatingPoint(velocity=V), mass_props, controls, bank_angle_deg=bank,
-                 flight_path_angle_deg=gamma, analysis=SimpleAero, propulsors=propulsors)
-        for propulsors in (shares, None)
-    ]  # fmt: skip
-    control = controls[-1]  # The elevator, or the rudder, which holds the yaw of the left engine
-    assert abs(trim.deflections_deg[control] - along_the_flight_path.deflections_deg[control]) > 0.5
-
     op_point, thrust = trim.op_point, float(trim.thrust)
+    V, gamma, bank = (float(x) for x in (op_point.velocity, trim.flight_path_angle_deg, trim.bank_angle_deg))
     aero = {k: float(np.reshape(trim.aero[k], -1)[0]) for k in "L Y D l_b m_b n_b".split()}
     rates = np.array([op_point.p, op_point.q, op_point.r], dtype=float)
     down = op_point.convert_axes(-np.sind(gamma), np.cosd(gamma) * np.sind(bank), np.cosd(gamma) * np.cosd(bank), "wind", "body")
@@ -349,8 +332,10 @@ def test_thrust_of_propulsors_off_the_center_of_gravity(case):
     )
     dynamics.add_force(-aero["D"], aero["Y"], -aero["L"], axes="wind")
     dynamics.add_moment(aero["l_b"], aero["m_b"], aero["n_b"], axes="body")
-    for propulsor in airplane.propulsors:
-        force = thrust * shares[str(propulsor.name)] / sum(shares.values()) * np.array(propulsor.xyz_normal, dtype=float)
+    if shares is None:
+        dynamics.add_force(thrust, 0, 0, axes="wind")
+    for propulsor in trim.airplane.propulsors if shares is not None else []:
+        force = thrust * shares.get(str(propulsor.name), 0.0) / sum(shares.values()) * np.array(propulsor.xyz_normal, dtype=float)
         force = force / np.linalg.norm(propulsor.xyz_normal)
         arm = np.array(propulsor.xyz_c, dtype=float) - np.array(mass_props.xyz_cg, dtype=float)
         dynamics.add_force(*force, axes="geometry")
@@ -362,9 +347,89 @@ def test_thrust_of_propulsors_off_the_center_of_gravity(case):
         for name in names:
             assert derivatives[name] == pytest.approx(0, abs=tolerance), name
     assert derivatives["z_e"] == pytest.approx(-V * np.sind(gamma))
+    turn_rate = 9.81 * np.tand(bank) / V if trim.turning else 0.0
+    assert derivatives["psi"] == pytest.approx(turn_rate, abs=1e-9)
+
+
+def make_twin():
+    """The airplane of `make_airplane()`, with an engine on each wing."""
+    airplane = make_airplane()
+    airplane.propulsors = [asb.Propulsor(side, xyz_c=[0.0, y, 0.0], radius=0.1) for side, y in (("Left", -0.5), ("Right", 0.5))]
+    return airplane
+
+
+@pytest.mark.parametrize("case", ["high thrust line", "engine out in a climbing turn"])
+def test_thrust_of_propulsors_off_the_center_of_gravity(case):
+    """
+    With `propulsors`, the thrust of each acts at its center along its axis, and its moment and its parts across the
+    flight path are in the balance.
+    """
+    V = 14.0
+    if case == "high thrust line":
+        airplane = make_airplane()
+        airplane.propulsors = [asb.Propulsor("Motor", xyz_c=[-0.05, 0, 0.25], xyz_normal=[-1, 0, 0.1], radius=0.1)]
+        controls, shares, gamma, bank = ["Elevator"], {"Motor": 1.0}, 8.0, 0.0
+    else:
+        airplane = make_twin()
+        controls, shares, gamma, bank = ["Elevator", "Aileron", "Rudder"], {"Left": 2.0, "Right": 0.0}, 5.0, 10.0
+    trim, along_the_flight_path = [
+        asb.Trim(airplane, asb.OperatingPoint(velocity=V), mass_props, controls, bank_angle_deg=bank,
+                 flight_path_angle_deg=gamma, analysis=SimpleAero, propulsors=propulsors)
+        for propulsors in (shares, None)
+    ]  # fmt: skip
+    control = controls[-1]  # The elevator, or the rudder, which holds the yaw of the left engine
+    assert abs(trim.deflections_deg[control] - along_the_flight_path.deflections_deg[control]) > 0.5
+    assert_in_equilibrium(trim, shares)
 
     with pytest.raises(ValueError, match="no propulsor named 'Center'. Its propulsors are"):
         asb.Trim(airplane, asb.OperatingPoint(velocity=V), mass_props, ["Elevator"], propulsors={"Center": 1.0})
+
+
+@pytest.mark.parametrize(
+    "case, bank, beta, propulsors",
+    [
+        ("5 degrees of bank, one engine out: beta, aileron and rudder found", 5.0, None, {"Left": 1.0}),
+        ("no sideslip, one engine out: the bank found", None, 0.0, {"Left": 1.0}),
+        ("a steady sideslip to land, at a given beta: the bank found", None, 8.0, None),
+    ],
+)
+def test_straight_flight_with_a_bank(case, bank, beta, propulsors):
+    """
+    With `turning=False`, a bank angle is a straight flight: no turn rate, and the side force balances the weight's
+    part along the wings. With `bank_angle_deg=None`, the bank is found at the sideslip angle of the operating point.
+    """
+    gamma = -3.0 if propulsors is None else 3.0  # A descent to land, or a climb with one engine
+    trim = asb.Trim(
+        make_twin(),
+        asb.OperatingPoint(velocity=14.0, beta_deg=0.0 if beta is None else beta),
+        mass_props,
+        ["Elevator", "Aileron", "Rudder"],
+        bank_angle_deg=bank,
+        turning=False,
+        flight_path_angle_deg=gamma,
+        analysis=SimpleAero,
+        propulsors=propulsors,
+    )
+    assert trim.op_point.p == trim.op_point.q == trim.op_point.r == 0
+    if bank is None:
+        assert trim.op_point.beta_deg == beta
+        if beta:  # The weight balances the side force of the slip. (This model's rudder makes none.)
+            assert abs(trim.bank_angle_deg) > 0.5
+    else:
+        assert trim.bank_angle_deg == bank and abs(trim.op_point.beta_deg) > 0.1
+    assert_in_equilibrium(trim, propulsors)
+
+    if bank is None:
+        return
+    # Wings level, it is the same flight as a turn without bank
+    level = [
+        asb.Trim(make_twin(), asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator", "Aileron", "Rudder"],
+                 turning=turning, flight_path_angle_deg=3.0, analysis=SimpleAero, propulsors={"Left": 1.0})
+        for turning in (True, False)
+    ]  # fmt: skip
+    assert level[0].deflections_deg == pytest.approx(level[1].deflections_deg)
+    with pytest.raises(ValueError, match="To find the bank angle"):
+        asb.Trim(make_twin(), asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator", "Aileron", "Rudder"], bank_angle_deg=None)
 
 
 @pytest.mark.parametrize(

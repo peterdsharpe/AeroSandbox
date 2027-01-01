@@ -96,7 +96,24 @@ The result is also an airplane: `trim.airplane` has the deflected elevator, and 
 - **One control** balances the pitching moment. This is enough for a symmetric airplane in straight flight.
 - **Two controls**, such as an elevator and an aileron, also balance the rolling and yawing moments, with a sideslip angle that `Trim` finds. A small side force can remain.
 - **Three controls**, with a rudder, remove the side force, too. The sideslip angle can then become large, or jump between similar speeds. If this happens, use two. A positive rudder deflection moves the trailing edge of a fin, drawn upward or downward, to the right, and turns the nose right (positive `Cn`): the opposite of the usual convention for rudders.
-- **A thrust line off the center of gravity, several engines, an engine out:** `Trim` puts the thrust along the flight path, through the center of gravity. With `propulsors=`, it comes from the airplane's propulsors, by name, each with its share: `propulsors={"Left": 0.5, "Right": 0.5}`, or `{"Left": 1.0}` with the right engine out. Each pushes at its `xyz_c` along its `xyz_normal`, so a thrust line above the center of gravity needs another elevator, and one engine out needs rudder (three `controls`). `trim.thrust` is the sum. Wings level or in a coordinated turn (`bank_angle_deg=`): a straight flight with a bank, as with one engine out at the minimum control speed, is not one of `Trim`'s flights. For it, write the trim yourself, with a [dynamics class](dynamics-classes.qmd): in an `Opti`, a `DynamicsRigidBody3DBodyEuler` with the forces and moments of `AeroBuildup`, gravity (`add_gravity_force()`), the thrust, and its yawing moment, `add_moment(Mz=-y_engine * thrust, axes="body")` for an engine at `y_engine`; then constrain its `state_derivatives()` of `u_b`, `v_b`, `w_b`, `p`, `q`, `r` and `z_e` to zero.
+- **A thrust line off the center of gravity, several engines, an engine out:** `Trim` puts the thrust along the flight path, through the center of gravity. With `propulsors=`, it comes from the airplane's propulsors, by name, each with its share: `propulsors={"Left": 0.5, "Right": 0.5}`, or `{"Left": 1.0}` with the right engine out. Each pushes at its `xyz_c` along its `xyz_normal`, so a thrust line above the center of gravity needs another elevator, and one engine out needs rudder (three `controls`). `trim.thrust` is the sum.
+- **Straight flight with a bank:** `bank_angle_deg=` is a coordinated turn. With `turning=False`, it is a straight flight instead: no turn rate, and the side force balances the part of the weight along the wings. Give three controls (elevator, aileron, rudder). Three such flights, for a twin with the right engine out:
+
+  ```python
+  controls = ["Elevator", "Aileron", "Rudder"]
+  one_engine = {"Left": 1.0}
+  # 5 degrees of bank, the left wing down, towards the live engine: the sideslip, aileron and rudder are found
+  asb.Trim(airplane, asb.OperatingPoint(velocity=V), mass_props, controls, propulsors=one_engine,
+           bank_angle_deg=-5, turning=False, flight_path_angle_deg=2)
+  # Without sideslip: the bank is found (bank_angle_deg=None), at the sideslip of the operating point, 0
+  asb.Trim(airplane, asb.OperatingPoint(velocity=V), mass_props, controls, propulsors=one_engine,
+           bank_angle_deg=None, turning=False, flight_path_angle_deg=2)
+  # A steady sideslip to land in a crosswind, at 8 degrees of sideslip: the bank is found
+  asb.Trim(airplane, asb.OperatingPoint(velocity=V, beta_deg=8), mass_props, controls,
+           bank_angle_deg=None, turning=False, flight_path_angle_deg=-4)
+  ```
+
+  These give the flights that a `DynamicsRigidBody3DBodyEuler` in an `Opti` gives, with all its state derivatives but the position's constrained to zero: to 1e-4 degrees for the first, on a twin of the airplane above.
 - **Inside an optimization**, give it your variables. `Trim` then adds its unknowns and equations to your problem.
 
 For example, this finds the best glide of the trimmed airplane. The speed is a variable, and with no thrust, `Trim` finds the flight path angle:
