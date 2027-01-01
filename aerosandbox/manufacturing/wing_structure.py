@@ -81,6 +81,11 @@ def _size(stock: "Stock", name: str) -> float:
     return float(size)
 
 
+def _thickness(item) -> float:
+    """The thickness of a skin, film or shear web [m]: its own, or its stock's."""
+    return _size(item.stock, "thickness") if item.thickness is None else float(item.thickness)
+
+
 class Layer(AeroSandboxObject):
     """
     One layer of a spar cap: a strip (stacked on the one before) or a rod (beside it), from the root to `ends_at`.
@@ -92,7 +97,8 @@ class Layer(AeroSandboxObject):
     stock : Stock
         A strip (its `thickness` and `width`) or a rod (its `diameter`).
     ends_at : float
-        The span fraction where it ends (see `Wing.section_at()`): each layer ends at or before the one before it.
+        The span fraction where it ends (see `Wing.section_at()`): each layer ends at or before the one before it. It may
+        be an unknown of an `Opti` for `WingStructure.sections()`, whose stations move with it.
     """
 
     def __init__(self, stock: "Stock", ends_at: float = 1.0):
@@ -189,7 +195,7 @@ class SparCap(AeroSandboxObject):
     Parameters
     ----------
     x_over_c : float
-        Where along the chord its center lies.
+        Where along the chord its center lies (an unknown of an `Opti` too, for `WingStructure.sections()`).
     layers : list[Layer]
         From the skin in: strips stack, rods lie side by side (first in the middle, then aft, forward, ...).
     side : str
@@ -203,8 +209,10 @@ class SparCap(AeroSandboxObject):
     ):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
-        ends = [layer.ends_at for layer in layers]
-        if not layers or any(b > a for a, b in zip(ends, ends[1:])):
+        from aerosandbox.numpy import is_number
+
+        ends = [layer.ends_at for layer in layers]  # Numbers are checked; unknowns (for `sections()`) are the optimizer's
+        if not layers or any(is_number(a) and is_number(b) and b > a for a, b in zip(ends, ends[1:])):
             raise ValueError("A `SparCap` needs layers, each ending at or before the one before it (from the skin in).")
         self.x_over_c = x_over_c
         self.layers = list(layers)
@@ -273,14 +281,32 @@ class ShearWeb(AeroSandboxObject):
     the end plane, which the end rib's outer face lies on).
 
     Experimental: its names, arguments and results may change in any 5.x release.
+
+    Parameters
+    ----------
+    stock : Stock
+        A sheet.
+    between : str
+        "caps": between the first `SparCap`'s stacks.
+    grain_deg : float
+        The angle of its grain from the span [degrees]: 90 (the default), vertical.
+    thickness : float | None
+        Its thickness [m], which may be an unknown of an `Opti` for `WingStructure.sections()` (the parts take numbers,
+        `sol(structure)`); None (the default): the stock's.
     """
 
-    def __init__(self, stock: "Stock", between: Literal["caps"] = "caps", grain_deg: float = 90.0):
+    thickness = None  # Also for a `ShearWeb` saved before it could be given
+
+    def __init__(
+        self, stock: "Stock", between: Literal["caps"] = "caps", grain_deg: float = 90.0, *, thickness: float | None = None
+    ):
         if between != "caps":
             raise ValueError('A `ShearWeb` lies between the caps: `between="caps"`.')
         self.stock = stock
         self.between = between
         self.grain_deg = grain_deg
+        if thickness is not None:
+            self.thickness = thickness
 
 
 class Skin(AeroSandboxObject):
@@ -298,12 +324,29 @@ class Skin(AeroSandboxObject):
     in the covers' contact with the ribs.
 
     Experimental: its names, arguments and results may change in any 5.x release.
+
+    Parameters
+    ----------
+    stock : Stock
+        A sheet (a film's: `Film`).
+    chord : tuple[float, float]
+        The stretch it covers, as fractions of the chord (numbers, or unknowns of an `Opti` for
+        `WingStructure.sections()`).
+    side : str
+        "upper", "lower" or "both".
+    grain_deg : float
+        The angle of its grain from the span [degrees].
+    thickness : float | None
+        Its thickness [m], which may be an unknown of an `Opti` for `WingStructure.sections()` (the parts take numbers,
+        `sol(structure)`); None (the default): the stock's.
     """
 
     _group = "skin"
+    thickness = None  # Also for a `Skin` saved before it could be given
 
     def __init__(
-        self, stock: "Stock", *, chord: tuple[float, float] = (0.0, 1.0), side: _Sides = "both", grain_deg: float = 0.0
+        self, stock: "Stock", *, chord: tuple[float, float] = (0.0, 1.0), side: _Sides = "both", grain_deg: float = 0.0,
+        thickness: float | None = None,
     ):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
@@ -311,6 +354,8 @@ class Skin(AeroSandboxObject):
         self.chord = tuple(chord)
         self.side = side
         self.grain_deg = grain_deg
+        if thickness is not None:
+            self.thickness = thickness
 
 
 class Film(Skin):
@@ -880,10 +925,10 @@ class _Build:
             total, key = 0.0, []
             for c in self.covers:
                 if c is outside_of:
-                    total += _size(c.stock, "thickness") / 2
+                    total += _thickness(c) / 2
                     break
                 if sides[e] and _covers_edge(c, sides[e], middle[e]):
-                    total += _size(c.stock, "thickness")
+                    total += _thickness(c)
                     key.append(id(c))
             distances.append(total * st.factor[edge_of[e]])
             keys.append(tuple(key))
@@ -1227,13 +1272,13 @@ class _Build:
                 sections, normals = [], []
                 for f in (a, b):
                     st = self.station(f, planes.get(round(f, 12)))
-                    bottom = self._stack_inner(st, cap, "lower", b, _size(web.stock, "thickness"))
-                    top = self._stack_inner(st, cap, "upper", b, _size(web.stock, "thickness"))
+                    bottom = self._stack_inner(st, cap, "lower", b, _thickness(web))
+                    top = self._stack_inner(st, cap, "upper", b, _thickness(web))
                     sections.append(st.to_3d(onp.stack([bottom, top])))
                     normals.append(st.normal)
                 pieces = _web_pieces(onp.array(sections), onp.array(normals), web.stock, web.grain_deg)
                 for p, (piece, ends) in enumerate(pieces):
-                    shape = FormedSheet(piece, _size(web.stock, "thickness"), grain_deg=web.grain_deg, normals=ends)
+                    shape = FormedSheet(piece, _thickness(web), grain_deg=web.grain_deg, normals=ends)
                     self._web_shapes.append(shape)
                     name = f"shear web {w + 1}.{j + 1}" + (f" piece {p + 1}" if len(pieces) > 1 else "")
                     groups.setdefault("shear webs", []).append(
@@ -1258,7 +1303,7 @@ class _Build:
                     cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
                     lines = onp.array([self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)])
                     sections, faces = lines[:, 0], lines[:, 1:].transpose(1, 0, 2, 3)  # The faces: (2, 2, n, 3)
-                    thickness = _size(cover.stock, "thickness")
+                    thickness = _thickness(cover)
                     planks = _planks(sections, cover.stock, cover.grain_deg)
                     for p, (first, last) in enumerate(planks):
                         shape = FormedSheet(
@@ -1299,7 +1344,7 @@ class _Build:
         are cut where they cross.
         """
         _, points, xc, _, distances, edge_of, _ = self.inset(st, cuts, outside_of=cover)
-        half = _size(cover.stock, "thickness") / 2 * st.factor[edge_of]
+        half = _thickness(cover) / 2 * st.factor[edge_of]
         i_le = int(onp.argmin(xc))
         clipped = onp.clip(xc, 0.0, 1.0)  # As `_covers_edge()`
         within = (clipped >= x0 - 1e-12) & (clipped <= x1 + 1e-12)
@@ -1812,6 +1857,75 @@ class WingStructure(AeroSandboxObject):
 
     def __repr__(self) -> str:
         return f"WingStructure '{self.name}' ({len(self.items)} items)"
+
+    def sections(self, wing: "Wing"):
+        """
+        The built-up sections of this structure on `wing`, at stations along its span: stiffness, mass and the shear
+        center from the same items as its parts, evaluated smoothly, so that every number may be an unknown of an `Opti`
+        (the airfoils' Kulfan weights, the chords, a cap's `x_over_c`, a layer's `ends_at`, a skin's `chord` and the
+        `thickness` of skins and webs). The stations lie along each bay between the wing's cross-sections and the layers'
+        ends, and move with the ends; where a layer ends, there is one station with it and one without. Each member
+        that runs along the span is cut by the stations' planes, so a swept one counts 1 / cos of its sweep. Members
+        count their stiffness where their stock has a `material`, and their mass in any case.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
+
+        Parameters
+        ----------
+        wing : Wing
+            The wing, of numbers or unknowns (the one that the optimizer changes, not a copy placed in an airplane).
+
+        Returns
+        -------
+        The sections: `y` (the stations' distance along the span from the root [m], as `Wing.span()` measures it),
+        `chord`, `EI` (up and down) and `EI_chordwise` [N m^2], `GJ` [N m^2], `x_shear_center` and `x_cg` (from the
+        leading edge along the chord [m]), `mass_per_length` [kg/m], each of shape (..., n_stations), and `mass()` [kg],
+        of both halves of a symmetric wing (without the ribs).
+        """
+        from aerosandbox.structures._built_up import _Sections
+
+        return _Sections(wing, self._members(), self.name)
+
+    def _members(self) -> list:
+        """Its items as the plain members of `aerosandbox.structures._built_up`, outermost cover first."""
+        from aerosandbox.structures import _built_up as b
+
+        covers = [i for i in self.items if isinstance(i, Film)] + [
+            i for i in self.items if isinstance(i, Skin) and not isinstance(i, Film)
+        ]
+        caps = [i for i in self.items if isinstance(i, SparCap)]
+        kinds = [(covers, lambda i: i._group), (caps, lambda i: "spar cap")]
+        kinds += [([i for i in self.items if type(i) is t], lambda i, n=n: n) for t, n in (
+            (ShearWeb, "shear web"), (LeadingEdge, "leading edge"), (TrailingEdge, "trailing edge"), (Spar, "spar"))]  # fmt: skip
+        names: dict[int, str] = {}
+        for items, kind in kinds:
+            for i in items:
+                same = [j for j in items if kind(j) == kind(i)]
+                names[id(i)] = kind(i) if len(same) == 1 else f"{kind(i)} {same.index(i) + 1}"
+        out: list = []
+        for c in covers:
+            thickness = _size(c.stock, "thickness") if c.thickness is None else c.thickness
+            out.append(b._Cover(names[id(c)], thickness, c.stock.density, c.stock.material, c.chord, c.side, c.grain_deg))
+        for cap in caps:
+            rods = cap._rods()
+            layers = tuple((_size(layer.stock, "diameter" if rods else "thickness"), layer.ends_at, layer.stock.density)
+                           for layer in cap.layers)  # fmt: skip
+            width = None if rods else cap.width if cap.width is not None else _size(cap.layers[0].stock, "width")
+            out.append(b._Stack(names[id(cap)], cap.x_over_c, layers, width, cap.layers[0].stock.material, cap.side, rods))
+        for web in (i for i in self.items if type(i) is ShearWeb):
+            if not caps:
+                raise ValueError(f"The structure '{self.name}' has a `ShearWeb`, which lies between the caps, and no `SparCap`.")
+            thickness = _size(web.stock, "thickness") if web.thickness is None else web.thickness
+            out.append(b._Web(names[id(web)], caps[0].x_over_c, thickness, web.stock.material, web.stock.density, web.grain_deg))
+        for edge in (i for i in self.items if type(i) in (LeadingEdge, TrailingEdge)):
+            out.append(b._EdgeStock(names[id(edge)], _size(edge.stock, "width"), _size(edge.stock, "thickness"),
+                                    edge.stock.material, edge.stock.density,
+                                    "leading" if type(edge) is LeadingEdge else "trailing"))  # fmt: skip
+        for spar in (i for i in self.items if type(i) is Spar):
+            inner = spar.stock.inner_diameter
+            out.append(b._Tube(names[id(spar)], spar.x_over_c, _size(spar.stock, "diameter"), 0.0 if inner is None else inner,
+                               spar.stock.material, spar.stock.density))  # fmt: skip
+        return out
 
     def _placed(self, pose, mirror, parent) -> list:
         """

@@ -1176,3 +1176,82 @@ def test_structure_cap_straddling_a_cover_s_end_sits_on_it():
             shift = onp.mean(skin.mesh()[0], axis=0)
             overlap = _volume_and_area(_manifold(*part.mesh(), shift) ^ _manifold(*skin.mesh(), shift))[0]
             assert overlap < 1e-6, (part.name, skin.name)  # [mm^3]
+
+
+##### The sections of the same items (`WingStructure.sections()`)
+
+_GROUP_OF = {"skin": "skin", "film": "film", "spar cap": "spar_cap", "shear web": "shear_web", "leading edge": "leading_edge",
+             "trailing edge": "trailing_edge", "spar": "spar"}  # fmt: skip
+
+
+def _full_glider(case):
+    foil = asb.Airfoil("naca2412")
+    layers = [mfg.Layer(CARBON), mfg.Layer(CARBON, ends_at=0.6)]
+    web = [mfg.ShearWeb(THIN)]
+    if case == "rods, no web":
+        layers, web = [mfg.Layer(mfg.STOCKS["carbon rod 1 mm"]), mfg.Layer(mfg.STOCKS["carbon rod 1 mm"], ends_at=0.5)], []
+    items = [mfg.Ribs(onp.linspace(0, 1, 5), BALSA), mfg.SparCap(0.3, layers), *web, mfg.Skin(THIN, chord=(0, 0.3)),
+             mfg.Film(FILM), mfg.LeadingEdge(SQUARE), mfg.TrailingEdge(SQUARE), mfg.Spar(mfg.STOCKS["carbon rod 2 mm"], 0.6)]  # fmt: skip
+    if case == "V-tail 35":
+        wing = _wing(foil, chords=(0.2, 0.15), dihedral=0.5 * onp.sin(onp.radians(35)))
+        wing.xsecs[1].xyz_le = onp.array([0, 0.5 * onp.cos(onp.radians(35)), 0.5 * onp.sin(onp.radians(35))])
+    else:
+        wing = _wing(foil, sweep_deg=15, chords=(0.25, 0.12), twist_deg=-3)
+    structure = mfg.WingStructure(items=items)
+    wing.parts = [structure]
+    return structure, wing
+
+
+@pytest.mark.parametrize("case", ["swept 15, tapered, twisted", "V-tail 35", "rods, no web"])
+def test_structure_sections_weigh_as_the_parts(case):
+    """
+    One description, two evaluators: each group's mass within 0.5% and its center along the chord within 0.5 mm. A swept
+    member counts 1 / cos of its sweep, a sheet its thickness in the stations' planes, the plane of symmetry ends the
+    members at a V-tail's root, rods lie side by side, and edge stock as far forward (aft) as it fits.
+    """
+    structure, wing = _full_glider(case)
+    airplane = asb.Airplane(parts=[wing])
+    secs = structure.sections(wing)
+    groups = mfg.bill_of_materials(airplane).mass_by_group()
+    x_le = onp.asarray(secs._le[0])
+    for member, group in _GROUP_OF.items():
+        if group not in groups:
+            continue
+        assert float(secs._mass_of(member)) == pytest.approx(groups[group], rel=0.005), member
+        props = [v.mass_properties() for v in airplane.volumes if v.group == group]
+        x_parts = sum(p.mass * p.x_cg for p in props) / sum(p.mass for p in props)
+        m, mx = (onp.asarray(secs._results[key, member]) for key in ("mass", "mass x"))
+        x_sections = secs._integral(mx + m * x_le) / secs._integral(m)
+        assert x_sections == pytest.approx(x_parts, abs=5e-4), member
+    assert float(secs.mass()) == pytest.approx(sum(groups[g] for g in groups if g != "rib"), rel=0.005)
+
+
+def test_structure_sections_of_unknowns():
+    """
+    Every number may be an unknown: a layer's end, the thicknesses of skin and web, the cap's place, the chord. At the
+    initial guess, the numbers' results; the stations move with the layer's end; batch axes lead.
+    """
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    carbon = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+
+    def make(end, t_skin, t_web, x_cap, chord):
+        foil = asb.KulfanAirfoil("naca2412")
+        items = [mfg.SparCap(x_cap, [mfg.Layer(carbon), mfg.Layer(carbon, ends_at=end)]), mfg.ShearWeb(balsa, thickness=t_web),
+                 mfg.Skin(balsa, chord=(0, x_cap), thickness=t_skin), mfg.Film(FILM)]  # fmt: skip
+        wing = _wing(foil, sweep_deg=10, chords=(chord, 0.6 * chord))
+        return mfg.WingStructure(items=items).sections(wing)
+
+    guess = (0.6, 1e-3, 0.5e-3, 0.3, 0.2)
+    opti = asb.Opti()
+    secs = make(*[opti.variable(init_guess=g) for g in guess])
+    numbers = make(*guess)
+    for key in ("y", "EI", "GJ", "x_shear_center", "mass_per_length", "x_cg"):
+        assert opti.value(getattr(secs, key), opti.initial()) == pytest.approx(getattr(numbers, key), rel=1e-12), key
+    assert opti.value(secs.mass(), opti.initial()) == pytest.approx(numbers.mass(), rel=1e-12)
+    y = onp.asarray(numbers.y)
+    assert onp.sum(onp.isclose(y, 0.6 * 0.5)) == 2  # One station with the layer, one without
+    batch = make(0.6, onp.array([1e-3, 2e-3]), 0.5e-3, 0.3, 0.2)  # A batch of skins
+    assert onp.shape(batch.EI) == (2, len(y))
+    assert batch.EI[0] == pytest.approx(numbers.EI, rel=1e-12)

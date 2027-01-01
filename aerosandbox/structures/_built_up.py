@@ -67,6 +67,7 @@ class _Cap:
     side: _Side = "both"
     area: Any = None  # Rods: their total area; None: height * width
     own_inertia: Any = None  # Rods: (about the cap's center) up-down; None: of the rectangle
+    offset: Any = 0.0  # [m] Its center aft of x/c (rods side by side)
 
 
 @dataclass(eq=False)
@@ -103,6 +104,7 @@ class _Tube:
     inner_diameter: Any
     material: Any
     density: Any
+    stretch: Any = 1.0  # Its area and moments in the section, of a tube that crosses it at an angle (1 / cos)
 
 
 ##### Quadrature
@@ -227,8 +229,10 @@ class _Section:
     GJ: Any
     _walls: Any
 
-    def __init__(self, surface: _Surface, chord, members: list, *, n_points: int = 8, buckled=(), decisions=None):
+    def __init__(self, surface: _Surface, chord, members: list, *, n_points: int = 8, buckled=(), decisions=None, slopes=None):
         self.surface, self.chord, self.members = surface, chord, list(members)
+        # Along the span, per length: the leading edge's move aft and the chord's change, (...,) each; None: straight
+        self.slopes = slopes
         self.buckled = set(buckled)  # Names of members left out of the stiffness of `ultimate` (a buckled skin)
         self.covers = [m for m in members if isinstance(m, _Cover)]  # Outermost first
         self.caps = [m for m in members if isinstance(m, _Cap)]
@@ -321,6 +325,12 @@ class _Section:
         self.X0, self.Z0 = np.asarray(c)[..., None, None] * x, np.asarray(c)[..., None, None] * z
         self.nx, self.nz = sign * dz / r, -sign / r  # Inward unit normal
         self.tx, self.tz = 1 / r, dz / r  # Unit tangent, aft
+        # A sheet's thickness in the stations' plane, of its own: 1 / cos of the angle between its normal and the plane,
+        # where the surface runs aft (sweep) or in (taper) along the span (as the parts' offsets)
+        self.cut = 1.0
+        if self.slopes is not None:
+            d_le, d_chord = (np.asarray(v)[..., None, None] for v in self.slopes)
+            self.cut = np.sqrt(1 + (self.nx * (d_le + x * d_chord) + self.nz * z * d_chord) ** 2)
         # d(arc of the unit-chord side) / d(theta), times the quadrature's weights
         self.dL = (b - a)[..., None] * (onp.sin(theta) / 2 * weights) * r
         # Each cover's mid-line depth [m] (..., P), where it lies: what is outside it and half its own thickness
@@ -406,6 +416,9 @@ class _Section:
         sums = dict(EA=0.0, EQx=0.0, EQz=0.0, EIxx=0.0, EIzz=0.0, EIxz=0.0, m=0.0, mx=0.0, mz=0.0)
         ultimate = dict(EA=0.0, EQx=0.0, EQz=0.0, EIxx=0.0, EIzz=0.0, EIxz=0.0)
         self.masses: dict = {}  # Mass per length of each member, by name
+        self.mass_x: dict = {}  # Its moment about the leading edge, along the chord
+        self.mass_z: dict = {}  # And about the chord line
+        stiff: list = []  # The members that carry load
 
         def add(E, rho, A, X, Z, Izz=0.0, Ixx=0.0, axes=None, name=""):
             s = (lambda v: np.sum(v, axis=axes)) if axes else (lambda v: v)
@@ -413,10 +426,13 @@ class _Section:
             mass = s(rho * A)
             sums["m"] = sums["m"] + mass
             self.masses[name] = self.masses.get(name, 0.0) + mass
+            self.mass_x[name] = self.mass_x.get(name, 0.0) + s(rho * AX)
+            self.mass_z[name] = self.mass_z.get(name, 0.0) + s(rho * AZ)
             sums["mx"] = sums["mx"] + s(rho * AX)
             sums["mz"] = sums["mz"] + s(rho * AZ)
             if E is None:
                 return
+            stiff.append(name)
             terms = dict(EA=E * s(A), EQx=E * s(AX), EQz=E * s(AZ), EIxx=E * (s(AX * X) + Ixx), EIzz=E * (s(AZ * Z) + Izz),
                          EIxz=E * s(AX * Z))
             for key, value in terms.items():
@@ -429,7 +445,7 @@ class _Section:
             X, Z, ds = self._at_depth(self.depth[k])
             t = np.asarray(cover.thickness)[..., None, None] * self.mask[k][:, None]
             E, G = _rotated(cover.material, cover.grain_deg) if cover.material is not None else (None, None)
-            add(E, np.asarray(cover.density)[..., None, None], t * ds, X, Z, axes=(-2, -1), name=cover.name)
+            add(E, np.asarray(cover.density)[..., None, None], t * ds * self.cut, X, Z, axes=(-2, -1), name=cover.name)
             self._layers.append((X, Z, ds, t, E, G))
         self._caps = {}  # (cap, side): X, Z, area, E, inner face's height, node
         for cap in self.caps:
@@ -438,13 +454,14 @@ class _Section:
                 d = self._inside_at(side, cap.x_over_c, np.asarray(cap.width) / 2 / np.asarray(self.chord))
                 h = np.asarray(cap.height)
                 X, Z, slope = self._point(side, cap.x_over_c, d + h / 2)
+                X = X + cap.offset
                 cos2 = 1 / (1 + slope**2)
                 sin2 = 1 - cos2
                 w = np.asarray(cap.width)
                 A = h * w if cap.area is None else np.asarray(cap.area)
                 own = A * h**2 / 12 if cap.own_inertia is None else np.asarray(cap.own_inertia)
                 own_chordwise = A * w**2 / 12
-                E = cap.material.elastic_modulus
+                E = None if cap.material is None else cap.material.elastic_modulus
                 add(E, cap.density, A, X, Z, own * cos2 + own_chordwise * sin2, own_chordwise * cos2 + own * sin2, name=cap.name)
                 self._caps[id(cap), side] = dict(X=X, Z=Z, A=A, E=E, inner=Z - s * h / 2 * np.sqrt(cos2), h=h, w=w)
         self._webs = []
@@ -457,48 +474,98 @@ class _Section:
                 else:
                     ends.append(self._point(side, web.x_over_c, self._inside_at(side, web.x_over_c))[1])
             top, bottom = ends
-            E, G = _rotated(web.material, web.grain_deg)
+            E, G = (None, None) if web.material is None else _rotated(web.material, web.grain_deg)
             t = np.asarray(web.thickness)
             h = top - bottom
             Xw = np.asarray(self.chord) * np.asarray(web.x_over_c)
             A = t * h
             add(E, web.density, A, Xw, (top + bottom) / 2, t * h**3 / 12, A * t**2 / 12, name=web.name)
+            if web.material is None:  # Its mass only: no path for shear
+                continue
             self._webs.append(dict(web=web, X=Xw, top=top, bottom=bottom, h=h, t=t, E=E, G=G))
         self._stock: list[dict[str, Any]] = []
         for item in self.edges_stock:
             leading = item.where == "leading"
-            x_end = 0.0 if leading else 1.0
-            depth = self._inside_at("upper", x_end)
             c = np.asarray(self.chord)
             w, t = np.asarray(item.width), np.asarray(item.thickness)
-            X = depth + w / 2 if leading else c - depth - w / 2
-            zu = self._point("upper", X / c, 0.0)[1]
-            zl = self._point("lower", X / c, 0.0)[1]
+            X, Z = self._edge_stock_center(leading, w, t)
             A = w * t
             E = None if item.material is None else item.material.elastic_modulus
-            add(E, item.density, A, X, (zu + zl) / 2, A * t**2 / 12, A * w**2 / 12, name=item.name)
-            self._stock.append(dict(item=item, X=X, Z=(zu + zl) / 2, A=A, E=E))
+            add(E, item.density, A, X, Z, A * t**2 / 12, A * w**2 / 12, name=item.name)
+            self._stock.append(dict(item=item, X=X, Z=Z, A=A, E=E))
         self._tubes = []
         for tube in self.tubes:
             zu = self._point("upper", tube.x_over_c, self._inside_at("upper", tube.x_over_c))[1]
             zl = self._point("lower", tube.x_over_c, self._inside_at("lower", tube.x_over_c))[1]
             D, d = np.asarray(tube.diameter), np.asarray(tube.inner_diameter)
-            A = onp.pi / 4 * (D**2 - d**2)
-            I = onp.pi / 64 * (D**4 - d**4)
+            A = onp.pi / 4 * (D**2 - d**2) * tube.stretch
+            I = onp.pi / 64 * (D**4 - d**4) * tube.stretch
             X = np.asarray(self.chord) * np.asarray(tube.x_over_c)
-            add(tube.material.elastic_modulus, tube.density, A, X, (zu + zl) / 2, I, I, name=tube.name)
-            self._tubes.append(dict(tube=tube, G=tube.material.shear_modulus, J=2 * I, room=zu - zl - D))
-        self.EA = sums["EA"]
-        self.x_na, self.z_na = sums["EQx"] / self.EA, sums["EQz"] / self.EA
-        self.EI = sums["EIzz"] - sums["EQz"] ** 2 / self.EA
-        self.EI_chordwise = sums["EIxx"] - sums["EQx"] ** 2 / self.EA
-        self.EI_product = sums["EIxz"] - sums["EQx"] * sums["EQz"] / self.EA
+            E = None if tube.material is None else tube.material.elastic_modulus
+            add(E, tube.density, A, X, (zu + zl) / 2, I, I, name=tube.name)
+            if tube.material is not None:
+                self._tubes.append(dict(tube=tube, G=tube.material.shear_modulus, J=onp.pi / 32 * (D**4 - d**4), room=zu - zl - D))
+        self.x_cg, self.z_cg = sums["mx"] / sums["m"], sums["mz"] / sums["m"]
+        if not stiff:  # No member that carries load (film only): its mass
+            zero = 0 * sums["m"]
+            sums.update(EA=zero + 1, EQx=self.x_cg, EQz=self.z_cg, EIxx=self.x_cg**2, EIzz=self.z_cg**2, EIxz=self.x_cg * self.z_cg)
+            ultimate.update({k: v for k, v in sums.items() if k in ultimate})
+        self.stiff = bool(stiff)
+        self.EA = sums["EA"] if stiff else 0 * sums["m"]
+        EA = sums["EA"]
+        self.x_na, self.z_na = sums["EQx"] / EA, sums["EQz"] / EA
+        self.EI = sums["EIzz"] - sums["EQz"] ** 2 / EA
+        self.EI_chordwise = sums["EIxx"] - sums["EQx"] ** 2 / EA
+        self.EI_product = sums["EIxz"] - sums["EQx"] * sums["EQz"] / EA
         self.mass_per_length = sums["m"]
         u = ultimate
         self.ultimate = dict(EA=u["EA"], x_na=u["EQx"] / u["EA"], z_na=u["EQz"] / u["EA"],
                              EI=u["EIzz"] - u["EQz"] ** 2 / u["EA"], EI_chordwise=u["EIxx"] - u["EQx"] ** 2 / u["EA"],
                              EI_product=u["EIxz"] - u["EQx"] * u["EQz"] / u["EA"])  # fmt: skip
-        self.x_cg, self.z_cg = sums["mx"] / sums["m"], sums["mz"] / sums["m"]
+
+    def _edge_stock_center(self, leading: bool, w, t, steps: int = 5):
+        """
+        The center (X, Z) [m] of edge stock `w` wide and `t` thick, as far forward (aft) as it fits between the covers'
+        insides, centered between them at its center, as the parts: its face where the gap there, less what its center's
+        middle lies off the face's (to the side held), is t. By Newton's method from the gap's own form at the edge (in
+        sqrt(x/c) at the nose, where it is linear).
+        """
+        c = np.asarray(self.chord)
+        end = 0.0 if leading else 1.0
+        du, dl = self._inside_at("upper", end), self._inside_at("lower", end)
+        toward = 1.0 if leading else -1.0  # From its face to its center, along the chord
+
+        def insides(x):  # The covers' insides at x/c x of the surface: their mean X, the gap, the middle, d(gap)/dx
+            (zu, dzu, _), (zl, dzl, _) = (self.surface.at(x[..., None, None], onp.array([s])) for s in (True, False))
+            zu, dzu, zl, dzl = (v[..., 0, 0] for v in (zu, dzu, zl, dzl))
+            ru, rl = np.sqrt(1 + dzu**2), np.sqrt(1 + dzl**2)
+            top, bottom = c * zu - du / ru, c * zl + dl / rl
+            return c * x + (du * dzu / ru - dl * dzl / rl) / 2, top - bottom, (top + bottom) / 2, c * (dzu - dzl)
+
+        held: list = []
+
+        def misfit(x):
+            X, gap, middle, slope = insides(x)
+            shift = insides(x + toward * w / (2 * c))[2] - middle  # Of its center's middle from its face's
+            if not held:  # Which side binds, decided at the start
+                held.append(self._decide(lambda: 1 if _value(shift) >= 0 else -1))
+            side = held[0]
+            return gap - 2 * side * shift - t, slope, X
+
+        if leading:  # x = s^2, the gap about c (w_upper - w_lower) s there
+            P = self.surface.P
+            s = (t + du + dl) / (c * (P["upper"][..., 0, 0] - P["lower"][..., 0, 0]))
+            for _ in range(steps):
+                g, slope, X = misfit(s**2)
+                s = s - g / (2 * s * slope)
+            x = s**2
+        else:
+            x = 1.0 + 0 * c
+            for _ in range(steps):
+                g, slope, X = misfit(x)
+                x = x - g / slope
+        X = insides(x)[0] + toward * w / 2
+        return X, insides(x + toward * w / (2 * c))[2]
 
     def _same_x(self, cap_id: int, web: _Web) -> bool:
         cap = next(c for c in self.caps if id(c) == cap_id)
@@ -611,7 +678,7 @@ class _Section:
                 side, i = self.pieces[q]
                 for cap in self.caps:
                     k = self._break_index(side, cap.x_over_c)
-                    if (id(cap), side) in self._caps and k in (i, i + 1):
+                    if (id(cap), side) in self._caps and k in (i, i + 1) and cap.material is not None:
                         Gc = cap.material.shear_modulus * self._caps[id(cap), side]["h"]
                         share = np.asarray(cap.width) / 2 * (1 / Gt[..., j] - 1 / (Gt[..., j] + Gc))
                         one = onp.eye(len(p))[j]
@@ -871,6 +938,8 @@ def _results(s: _Section) -> dict:
     )}  # fmt: skip
     out.update({("ultimate", k): v for k, v in s.ultimate.items()})
     out.update({("mass", k): v for k, v in s.masses.items()})
+    out.update({("mass x", k): v for k, v in s.mass_x.items()})
+    out.update({("mass z", k): v for k, v in s.mass_z.items()})
     for (i, side), cap in s._caps.items():
         for q in ("X", "Z", "A", "h", "inner"):
             out["cap", s._cap_of[i].name, side, q] = cap[q]
@@ -891,18 +960,18 @@ def _discrete(choice):
     return None if isinstance(choice, float) else choice
 
 
-def _section(kulfan: tuple, chord, members: list, *, n_points: int = 8, buckled=()) -> dict:
+def _section(kulfan: tuple, chord, members: list, *, n_points: int = 8, buckled=(), slopes=None) -> dict:
     """
     The results of the sections of stations (leading axes), of Kulfan parameters `kulfan` (upper and lower weights
     (..., n), leading-edge weight, trailing-edge thickness), chords and members: `_results()`. Its choices (where the
     members lie along the chord) are made by the values; with unknowns of an `Opti`, at its initial guess, and held.
     """
     surface = _Surface(*kulfan)
-    arrays = [*kulfan, chord, *[getattr(m, f) for m in members for f in m.__dataclass_fields__]]
+    arrays = [*kulfan, chord, *(slopes or ()), *[getattr(m, f) for m in members for f in m.__dataclass_fields__]]
     arrays = [a for x in arrays for a in (x if isinstance(x, tuple) else (x,)) if a is not None and not isinstance(a, str)]
     unknown = [x for x in arrays if np.library_of(x) == "unsolved"]
     if not unknown:
-        s = _Section(surface, chord, members, n_points=n_points, buckled=buckled)
+        s = _Section(surface, chord, members, n_points=n_points, buckled=buckled, slopes=slopes)
         return _results(s)
 
     def decide(*values):
@@ -917,9 +986,214 @@ def _section(kulfan: tuple, chord, members: list, *, n_points: int = 8, buckled=
             for m in members
         ]  # fmt: skip
         with onp.errstate(all="ignore"):
-            twin = _Section(_Surface(*map(put, kulfan)), put(chord), twin_members, n_points=n_points, buckled=buckled)
+            twin = _Section(_Surface(*map(put, kulfan)), put(chord), twin_members, n_points=n_points, buckled=buckled,
+                            slopes=None if slopes is None else tuple(map(put, slopes)))
             _results(twin)
         return _discrete(tuple(twin.decisions))
 
     decisions = hold(decide, *unknown, message="where the members of a wing's section lie along its chord")
-    return _results(_Section(surface, chord, members, n_points=n_points, buckled=buckled, decisions=decisions))
+    return _results(_Section(surface, chord, members, n_points=n_points, buckled=buckled, decisions=decisions, slopes=slopes))
+
+
+##### Along the span
+
+
+@dataclass(eq=False)
+class _Stack:
+    """
+    A spar cap along the span: its layers from the skin in, each (size, span fraction where it ends, density), the size
+    a strip's thickness or a rod's diameter (rods lie side by side); `material` that of its first layer.
+    """
+
+    name: str
+    x_over_c: Any
+    layers: tuple
+    width: Any
+    material: Any
+    side: _Side = "both"
+    rods: bool = False
+
+
+_PER_BAY = 4  # Intervals along each bay between consecutive breaks (cross-sections and layer ends) (judged)
+
+
+def _kulfan_of(airfoil) -> tuple:
+    """The Kulfan parameters of an airfoil (fitted to one of points, numbers only)."""
+    from aerosandbox.geometry.airfoil import KulfanAirfoil
+
+    if not isinstance(airfoil, KulfanAirfoil):
+        airfoil = airfoil.to_kulfan_airfoil()
+    if airfoil.N1 != 0.5 or airfoil.N2 != 1.0:
+        raise ValueError("A wing's built-up sections need Kulfan airfoils with N1 = 0.5 and N2 = 1 (the default).")
+    return (np.asarray(airfoil.upper_weights), np.asarray(airfoil.lower_weights), airfoil.leading_edge_weight,
+            airfoil.TE_thickness)  # fmt: skip
+
+
+def _held_order(values: list, message: str) -> tuple:
+    """The groups of indices of `values` (numbers or unknowns) that are one place, in their order, decided and held."""
+    unknown = [k for k, v in enumerate(values) if not np.is_number(v)]
+
+    def decide(*held):
+        given = dict(zip(unknown, held))
+        v = [float(onp.mean(onp.asarray(given[k] if k in given else values[k], dtype=float))) for k in range(len(values))]
+        groups: list[list[int]] = []
+        for k in sorted(range(len(v)), key=lambda k: v[k]):
+            if groups and abs(v[k] - v[groups[-1][0]]) <= _TOUCH:
+                groups[-1].append(k)
+            else:
+                groups.append([k])
+        return tuple(tuple(g) for g in groups)
+
+    if not unknown:
+        return decide()
+    return hold(decide, *[values[k] for k in unknown], message=message)
+
+
+class _Sections:
+    """
+    The built-up sections of a wing's structure at stations along its span (see `WingStructure.sections()`): each result
+    (..., n_stations), batch axes first.
+    """
+
+    y: Any
+    chord: Any
+    EI: Any
+    EI_chordwise: Any
+    GJ: Any
+    x_shear_center: Any
+    mass_per_length: Any
+    x_cg: Any
+
+    def __init__(self, wing, members: list, name: str = "structure"):
+        self.name = name
+        xsecs = wing.xsecs
+        if len(xsecs) < 2:
+            raise ValueError(f"The wing '{wing.name}' needs at least two cross-sections for its structure's sections.")
+        lengths = wing.span(per_section=True)
+        lengths = [lengths[k] for k in range(len(xsecs) - 1)]
+        total = sum(lengths[1:], lengths[0])
+        eta_x = [0.0]
+        for length in lengths[:-1]:
+            eta_x.append(eta_x[-1] + length / total)
+        eta_x.append(1.0)
+        # Breaks: the cross-sections, then the layers' ends; their order decided at the start and held
+        stacks = [m for m in members if isinstance(m, _Stack)]
+        ends = [(s, k) for s in stacks for k in range(len(s.layers))]
+        breaks = eta_x + [s.layers[k][1] for s, k in ends]
+        groups = _held_order(breaks, f"the order of the cross-sections and the ends of the layers of the structure '{name}' along the span")
+        group_of = {k: g for g, members_ in enumerate(groups) for k in members_}
+        n_x = len(xsecs)
+        place = [breaks[min(g, key=lambda k: (k >= n_x, k))] for g in groups]  # A cross-section's place where one is there
+        # Stations: along each bay between consecutive breaks; where a layer ends, one station with it and one without
+        eta, bay_of, present = [], [], []
+        self._bays: list[list[int]] = []  # The stations of each bay, from its start
+        for g in range(len(groups) - 1):
+            a, b = place[g], place[g + 1]
+            k = max(i for i in range(n_x - 1) if group_of[i] <= g)  # Its bay of the planform
+            here = tuple(group_of[n_x + j] >= g + 1 for j in range(len(ends)))
+            self._bays.append([])
+            for i in range(_PER_BAY + 1):
+                if i == 0 and present and present[-1] == here:  # The same stack as the last station of the bay before
+                    self._bays[-1].append(len(eta) - 1)
+                    continue
+                self._bays[-1].append(len(eta))
+                eta.append(a + (b - a) * (i / _PER_BAY))
+                bay_of.append(k)
+                present.append(here)
+        self._present = onp.array(present, dtype=bool).reshape(len(eta), len(ends))
+        # The planform at each station: chord, leading edge, Kulfan parameters (linear in each bay), and the slope along
+        # the span of a line at x/c f: (dx_le + f dc) / dl
+        stack = lambda values: np.stack([v + 0 * total for v in values], axis=-1)  # noqa: E731
+        kulfans = [_kulfan_of(xs.airfoil) for xs in xsecs]
+        if len({int(np.shape(kf[0])[-1]) for kf in kulfans} | {int(np.shape(kf[1])[-1]) for kf in kulfans}) > 1:
+            raise ValueError(f"The airfoils of the wing '{wing.name}' need as many Kulfan weights each, for its sections.")
+        chord, d_le, d_chord, kulfan, le = [], [], [], [[], [], [], []], []
+        for e, k in zip(eta, bay_of):
+            v = (e - eta_x[k]) / (eta_x[k + 1] - eta_x[k])
+            c0, c1 = xsecs[k].chord, xsecs[k + 1].chord
+            chord.append(c0 + (c1 - c0) * v)
+            le.append([xsecs[k].xyz_le[j] + (xsecs[k + 1].xyz_le[j] - xsecs[k].xyz_le[j]) * v for j in range(3)])
+            d_le.append((xsecs[k + 1].xyz_le[0] - xsecs[k].xyz_le[0]) / lengths[k])
+            d_chord.append((c1 - c0) / lengths[k])
+            for j in range(4):
+                p0, p1 = np.asarray(kulfans[k][j]), np.asarray(kulfans[k + 1][j])
+                kulfan[j].append(p0 + (p1 - p0) * v)
+        self.eta = stack(eta)
+        self.y = self.eta * total
+        self.chord = stack(chord)
+        self._le = [stack([p[j] for p in le]) for j in range(3)]  # The leading edge at each station, in the wing's axes
+        self.span = total
+        self.symmetric = bool(wing.symmetric)
+        root, tip = xsecs[0].xyz_le, xsecs[1].xyz_le
+        meets = self.symmetric and abs(_value(root[1])) <= _TOUCH * max(abs(_value(tip[1]) - _value(root[1])), 1.0)
+        self._root_dihedral = (tip[2] - root[2]) / (tip[1] - root[1]) if meets else 0.0  # tan, where the halves meet
+        d_le, d_chord = stack(d_le), stack(d_chord)
+        kulfan = tuple(np.stack(kulfan[j], axis=-2) for j in range(2)) + tuple(stack(kulfan[j]) for j in (2, 3))
+        zero = 0 * self.chord
+
+        def along(x):  # A member's number at each station
+            return x if np.is_number(x) and np.ndim(x) == 0 else np.asarray(x)[..., None] + zero
+
+        def cut(x_over_c):  # 1 / cos of the angle at which a member along the span at x/c crosses the stations' planes
+            return np.sqrt(1 + (d_le + along(x_over_c) * d_chord) ** 2)
+
+        self._members = []
+        for m in members:
+            if isinstance(m, _Stack):
+                j0 = ends.index((m, 0))
+                have = self._present[:, j0 : j0 + len(m.layers)].astype(float)  # (stations, layers)
+                size = onp.array([float(layer[0]) for layer in m.layers])
+                rho = onp.array([float(layer[2]) for layer in m.layers])
+                f = cut(m.x_over_c)
+                if m.rods:  # Side by side, each as high as the first
+                    slots = onp.array([(k + 1) // 2 * (1 if k % 2 else -1) for k in range(len(m.layers))], dtype=float)
+                    count, area = have.sum(axis=1), have @ (onp.pi / 4 * size**2)
+                    density = (have @ (onp.pi / 4 * size**2 * rho)) / onp.where(area > 0, area, 1.0)
+                    member = _Cap(m.name, along(m.x_over_c), onp.where(count > 0, size[0], 0.0), count * size[0] * f, m.material,
+                                  onp.where(area > 0, density, rho[0]), m.side, area=area * f,
+                                  own_inertia=have @ (onp.pi / 64 * size**4) * f,
+                                  offset=size[0] * f * (have @ slots) / onp.maximum(count, 1))  # fmt: skip
+                else:
+                    height = have @ size
+                    density = (have @ (size * rho)) / onp.where(height > 0, height, 1.0)
+                    member = _Cap(m.name, along(m.x_over_c), height, along(m.width) * f, m.material,
+                                  onp.where(height > 0, density, rho[0]), m.side)  # fmt: skip
+            elif isinstance(m, _Web):
+                member = dataclasses.replace(m, x_over_c=along(m.x_over_c), thickness=along(m.thickness) * cut(m.x_over_c))
+            elif isinstance(m, _EdgeStock):
+                member = dataclasses.replace(m, width=along(m.width) * cut(0.0 if m.where == "leading" else 1.0))
+            elif isinstance(m, _Tube):
+                member = dataclasses.replace(m, x_over_c=along(m.x_over_c), stretch=cut(m.x_over_c))
+            else:
+                member = dataclasses.replace(m, thickness=along(m.thickness), chord=tuple(map(along, m.chord)))
+            self._members.append(member)
+        self._kulfan = kulfan
+        r = _section(kulfan, self.chord, self._members, slopes=(d_le, d_chord))
+        self._results = r
+        for key in ("EI", "EI_chordwise", "GJ", "x_shear_center", "mass_per_length", "x_cg"):
+            setattr(self, key, r[key])
+
+    def _integral(self, f):
+        """The integral of `f` (..., n_stations) along the span [per m], by Simpson's rule in each bay (f is smooth there)."""
+        w = onp.ones(_PER_BAY + 1)
+        w[1:-1:2], w[2:-1:2] = 4.0, 2.0
+        total = 0.0
+        for k in self._bays:
+            total = total + (self.y[..., k[-1]] - self.y[..., k[0]]) / (3 * _PER_BAY) * (f[..., k] @ w)
+        return total
+
+    def mass(self):
+        """The mass of the members along the span [kg], of both halves of a symmetric wing (the ribs are not in it)."""
+        return self._mass_of(None)
+
+    def _mass_of(self, name):
+        """The mass of one member [kg] (None: of all), as `mass()`."""
+        r = self._results
+        m, mz = (r["mass_per_length"], r["mass_per_length"] * r["z_cg"]) if name is None else (r["mass", name], r["mass z", name])
+        total = self._integral(m)
+        if not self.symmetric:
+            return total
+        # Where the halves meet, the plane of symmetry ends each member: the wedge between it and the root station's plane,
+        # -tan(dihedral) times the moment of the mass about the chord line there
+        return 2 * (total - self._root_dihedral * mz[..., 0])
+
