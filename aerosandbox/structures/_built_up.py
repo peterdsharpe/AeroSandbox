@@ -68,6 +68,7 @@ class _Cap:
     area: Any = None  # Rods: their total area; None: height * width
     own_inertia: Any = None  # Rods: (about the cap's center) up-down; None: of the rectangle
     offset: Any = 0.0  # [m] Its center aft of x/c (rods side by side)
+    own_torsion: Any = None  # Rods: their torsion constants, added; None: of the rectangle
 
 
 @dataclass(eq=False)
@@ -736,6 +737,11 @@ class _Section:
                 GJ = GJ + G * np.sum(t**3 * ds, axis=(-2, -1)) / 3
         for w in self._webs:
             GJ = GJ + w["G"] * w["h"] * w["t"] ** 3 / 3
+        for (i, side), cap in self._caps.items():  # A cap's own (a stack of strips, thick against the walls)
+            member = self._cap_of[i]
+            if member.material is not None:
+                J = _rectangle_torsion(cap["w"], cap["h"]) if member.own_torsion is None else np.asarray(member.own_torsion)
+                GJ = GJ + member.material.shear_modulus * J
         for tube in self._tubes:
             GJ = GJ + tube["G"] * tube["J"]
         self.GJ = GJ
@@ -903,6 +909,24 @@ class _Section:
             return self.x_na
         flows = self._flows(shear=1.0)
         return self.x_na + flows["torque"] / flows["rise"]
+
+
+def _rectangle_torsion(w, h, terms: int = 6):
+    """
+    The torsion constant of a solid rectangle w x h [m^4], by Saint-Venant's series (Timoshenko & Goodier,
+    Theory of Elasticity, 3rd ed., section 109): w h^3 / 3 (1 - 192 h / (pi^5 w) sum tanh(n pi w / (2 h)) / n^5), n odd;
+    0 where h is 0.
+    """
+    n = 2 * onp.arange(terms) + 1.0
+    if not np.is_number(h):
+        w_, h_ = np.asarray(w)[..., None], np.asarray(h)[..., None]
+        series = np.sum(np.tanh(n * onp.pi * w_ / (2 * h_)) / n**5, axis=-1)
+        return w * h**3 / 3 * (1 - 192 * h / (onp.pi**5 * w) * series)
+    h = onp.asarray(h, dtype=float)
+    safe = onp.where(h > 0, h, 1.0)
+    w_ = np.asarray(w)[..., None]
+    series = np.sum(np.tanh(n * onp.pi * w_ / (2 * safe[..., None])) / n**5, axis=-1)
+    return onp.where(h > 0, 1.0, 0.0) * w_[..., 0] * safe**3 / 3 * (1 - 192 * safe / (onp.pi**5 * w_[..., 0]) * series)
 
 
 def _solve_spd(K, r):
@@ -1152,7 +1176,7 @@ class _Sections:
                     member = _Cap(m.name, along(m.x_over_c), onp.where(count > 0, size[0], 0.0), count * size[0] * f, m.material,
                                   onp.where(area > 0, density, rho[0]), m.side, area=area * f,
                                   own_inertia=have @ (onp.pi / 64 * size**4) * f,
-                                  offset=size[0] * f * (have @ slots) / onp.maximum(count, 1))  # fmt: skip
+                                  offset=size[0] * f * (have @ slots) / onp.maximum(count, 1), own_torsion=have @ (onp.pi / 32 * size**4))  # fmt: skip
                 else:
                     height = have @ size
                     density = (have @ (size * rho)) / onp.where(height > 0, height, 1.0)

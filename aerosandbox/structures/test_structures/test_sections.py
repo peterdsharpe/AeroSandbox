@@ -533,7 +533,7 @@ _FEATHER_KULFAN = (
 _FEATHER_CHORD, _FEATHER_X_SPAR = 0.20987661344479835, 0.3185834766155563
 
 
-def _feather_members(x_spar, skin=(80e6 / 0.037, 80e6), cap=(140e9, 5e9), web=(0.015 * 80e6 / 0.037, 80e6), t_skin=0.0254 / 64):
+def _feather_members(x_spar, skin=(80e6 / 0.037, 80e6), cap=(140e9, 5e9), web=(0.015 * 80e6 / 0.037, 80e6), t_skin=0.0254 / 64, layers=1):
     """A D-box (1/64 in), a web (1/32 in, its modulus along the span given) and 0.3 x 3 mm caps, as the FE reference's."""
     from aerosandbox.structures import _built_up as b
 
@@ -543,7 +543,7 @@ def _feather_members(x_spar, skin=(80e6 / 0.037, 80e6), cap=(140e9, 5e9), web=(0
         b._Web("web", x_spar, 0.0254 / 32, material(*web), 100, grain_deg=0.0),
     ]
     if cap is not None:
-        members.append(b._Cap("cap", x_spar, 0.3e-3, 3e-3, material(*cap), 1500))
+        members.append(b._Cap("cap", x_spar, layers * 0.3e-3, 3e-3, material(*cap), 1500))
     return members
 
 
@@ -554,6 +554,8 @@ def _feather_members(x_spar, skin=(80e6 / 0.037, 80e6), cap=(140e9, 5e9), web=(0
         ("naca2412 D-box", dict(EI=117937.82380261688, GJ=118899.83189653058, x_sc=0.18707730260069302, mass=2.1131662435787306)),
         ("Feather, one material", dict(EI=56.84243657073847, GJ=52.47545158826957, x_sc=0.03706937330550271)),
         ("Feather", dict(EI=2.996160200340711, GJ=0.15868969559348325, x_sc=0.045351418140751464)),
+        # Carbon caps 1.2 mm thick: their own torsion is 7% of GJ (Saint-Venant's rectangle)
+        ("Feather, 4 cap layers", dict(EI=3.7426201264583057, GJ=0.174257622750567, x_sc=0.05033886554938633, x_sc_tol=0.006)),
         # An optimizer's airfoil, whose lower side turns within 0.01 mm of the nose (8 points per piece gave GJ +3%)
         ("sharp nose", dict(EI=3.108402770333882, GJ=0.13993511100279055, x_sc=0.04732441089073777)),
     ],
@@ -567,6 +569,8 @@ def test_built_up_section_against_finite_elements(case, reference):
         end = 0.98 if case.endswith("cell") else 0.3
         members = [b._Cover("skin", 1e-3, 2810, aluminum, (0.0, end)), b._Web("web", end, 1e-3, aluminum, 2810, 0.0)]
         chord = 1.0
+    elif case.startswith("Feather,") and case.endswith("layers"):
+        kulfan, chord, members = _FEATHER_KULFAN, _FEATHER_CHORD, _feather_members(_FEATHER_X_SPAR, layers=4)
     elif case == "Feather":
         kulfan, chord, members = _FEATHER_KULFAN, _FEATHER_CHORD, _feather_members(_FEATHER_X_SPAR)
     elif case == "sharp nose":
@@ -589,7 +593,7 @@ def test_built_up_section_against_finite_elements(case, reference):
     s = b._section(kulfan, chord, members)
     assert s["EI"] == pytest.approx(reference["EI"], rel=0.005)
     assert s["GJ"] == pytest.approx(reference["GJ"], rel=0.01)
-    assert s["x_shear_center"] == pytest.approx(reference["x_sc"], abs=0.003 * chord)
+    assert s["x_shear_center"] == pytest.approx(reference["x_sc"], abs=reference.get("x_sc_tol", 0.003) * chord)
     if "mass" in reference:
         assert s["mass_per_length"] == pytest.approx(reference["mass"], rel=0.002)
 
