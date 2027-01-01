@@ -34,6 +34,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     interpolation_matrix,
 )
 from aerosandbox.common import _are_known_to_be_equal
+from aerosandbox.geometry._common import nonzero, square_root
 from aerosandbox.geometry import Wing
 from aerosandbox.numpy._dispatch import _precision, hold, is_at_reference
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
@@ -1009,7 +1010,7 @@ def _bound_velocity(
     p = na * nb
     behind = adb < 0
     sum_ = np.where(behind, (axb[0] ** 2 + axb[1] ** 2 + axb[2] ** 2) / np.where(behind, p - adb, 1.0), p + adb)
-    term = (na + nb) / (p * sum_ + core**2 * (na + nb) ** 2 + 1e-300)
+    term = (na + nb) / nonzero(p * sum_ + core**2 * (na + nb) ** 2)  # (At a vertex of no core: 0, as axb is)
     return sum(axb[c] * tall(normals[:, c]) for c in range(3)) * term / (4 * np.pi)
 
 
@@ -2210,7 +2211,7 @@ def _fold_weight(wing: Wing, p: dict) -> Scalar:
     directions = []
     for i in sections:
         dy, dz = qc[i + 1][1] - qc[i][1], qc[i + 1][2] - qc[i][2]
-        size = (dy**2 + dz**2 + 1e-300) ** 0.5
+        size = nonzero(square_root(dy**2 + dz**2))  # (Of no length in y-z: no direction)
         directions.append((dy / size, dz / size))
     def unfolded(cosine: Scalar) -> Scalar:
         c0, c1 = onp.cos(onp.radians(FOLD_DEG))
@@ -2240,7 +2241,7 @@ def _junction_fold(a: Array, b: Array, c: Array) -> Scalar:
     on both sides of it, as a symmetric wing counts it (both sides): from the cosine of the angle in the y-z plane.
     """
     (ay, az), (by, bz) = (b[1] - a[1], b[2] - a[2]), (c[1] - b[1], c[2] - b[2])
-    cosine = (ay * by + az * bz) / ((ay**2 + az**2) * (by**2 + bz**2) + 1e-300) ** 0.5
+    cosine = (ay * by + az * bz) / nonzero((ay**2 + az**2) * (by**2 + bz**2)) ** 0.5
     c0, c1 = onp.cos(onp.radians(FOLD_DEG))
     weight = _smooth_step((c0 - cosine) / (c0 - c1))
     return 1 - (1 - weight) ** 2
@@ -2672,7 +2673,7 @@ def _tee_layouts(plain: "_Wake", n_per_side: int) -> list[list[tuple[dict, tuple
                         end = end * onp.array([1.0, sign, 1.0])  # Onto the right side
                     # Along panel p's line, not clipped to the panel: where an optimizer takes the end past the panel's
                     # end (p holds), u_f goes on with it, and the guard of the moves (below) returns the vertex smoothly
-                    t = ((end[1] - a_t[p, 0]) * d_t[p, 0] + (end[2] - a_t[p, 1]) * d_t[p, 1]) / (d_t[p, 0] ** 2 + d_t[p, 1] ** 2 + 1e-300)
+                    t = ((end[1] - a_t[p, 0]) * d_t[p, 0] + (end[2] - a_t[p, 1]) * d_t[p, 1]) / nonzero(d_t[p, 0] ** 2 + d_t[p, 1] ** 2)
                     along = positions_t[p] + t * (positions_t[p + 1] - positions_t[p])
                     if split:  # In the section of panel p, as a fraction of it
                         section = pn.vertex_section[p + 1][0]
@@ -3359,7 +3360,7 @@ class _Wake:
             pn.own_equation = 1.0
             if pn.n_splits:
                 local = np.concatenate([pn.local_width, pn.local_width, np.ones(1)]) if pn.bridge_row is not None else pn.local_width
-                pn.own_equation = _smooth_step((np.log10(width / local + 1e-300) + 4) / 2) * (1 - is_bridge) + is_bridge
+                pn.own_equation = _smooth_step((np.log10(np.fmax(width / local, 1e-4)) + 4) / 2) * (1 - is_bridge) + is_bridge
                 width = width * pn.own_equation
             pn.width = width * (1 - is_bridge)  # The bridge carries no lift of its own
             d = pn.right - pn.left

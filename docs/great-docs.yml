@@ -492,7 +492,6 @@ reference:
             - library.weights.torenbeek_weights.mass_wing_basic_structure
             - library.weights.torenbeek_weights.mass_wing_high_lift_devices
             - library.weights.torenbeek_weights.mass_wing_spoilers_and_speedbrakes
-            - library.weights.torenbeek_weights.mass_fuselage
             - library.weights.torenbeek_weights.mass_fuselage_simple
             - library.weights.torenbeek_weights.mass_propeller
         - kind: page
