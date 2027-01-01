@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from matplotlib.patches import Wedge
-from matplotlib.ticker import MultipleLocator
+from matplotlib.ticker import MaxNLocator, MultipleLocator
 from matplotlib.text import Annotation
 
 import aerosandbox.tools.pretty_plots as p
@@ -89,6 +89,35 @@ def test_show_plot_keeps_ticks_that_are_removed():
     ax.set_xticks([])
     p.show_plot(show=False)
     assert len(ax.get_xticks()) == 0 and len(ax.get_yticks()) > 2
+
+
+def test_show_plot_keeps_the_ticks_and_labels_that_the_user_set():
+    """It replaced them, so that a map of the year with its months had only the label "Jan. 1"."""
+    _, axes = plt.subplots(1, 3)
+    for ax in axes:
+        ax.plot([0, 365], [0, 1])
+    plt.sca(axes[0])
+    plt.xticks([0, 91, 182, 274], ["Jan. 1", "Apr. 1", "Jul. 1", "Oct. 1"])
+    plt.sca(axes[1])
+    p.set_ticks(y_major=0.25)
+    plt.colorbar(plt.cm.ScalarMappable(cmap="viridis"), ax=axes[2])
+    p.show_plot(show=False)
+    assert [label.get_text() for label in axes[0].get_xticklabels()] == ["Jan. 1", "Apr. 1", "Jul. 1", "Oct. 1"]
+    assert isinstance(axes[1].yaxis.get_major_locator(), MultipleLocator)
+    # The others get their own, also the colorbar's
+    assert isinstance(axes[0].yaxis.get_major_locator(), MaxNLocator)
+    assert isinstance(axes[2].xaxis.get_major_locator(), MaxNLocator)
+    assert isinstance(axes[2].figure.axes[-1].yaxis.get_major_locator(), MaxNLocator)
+    # On a log axis, ticks of its own places keep matplotlib's labels, without those of `show_plot()` between them
+    texts = []
+    for shows in (False, True):
+        _, ax = plt.subplots()
+        ax.loglog([1, 100], [1, 100])
+        ax.set_xticks([1, 3, 10, 30, 100])
+        if shows:
+            p.show_plot(show=False)
+        texts.append([label.get_text() for label in ax.xaxis.get_ticklabels(which="both")])
+    assert texts[1] == texts[0]
 
 
 def test_show_plot_puts_legend_on_axes_with_labels():

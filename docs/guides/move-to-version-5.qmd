@@ -318,7 +318,7 @@ These arguments, methods and keys have other names:
 | `opti.set_initial_from_sol(sol)`, `opti.set_initial_from_checkpoint(path)` | `opti.set_initial(sol)`, `opti.set_initial(path)` |
 | `solve_sweep(..., update_initial_guesses_between_solves=True)` | `solve_sweep(..., warm_start=True)`, which starts each run from the variables and also the dual variables of the run before (version 4: from its variables alone), so it often takes fewer iterations. If such a run fails, it is solved again from the variables alone. Afterwards, the initial guess is as before the sweep (version 4: the last solution, which the old name still gives): to start the next solve there, `opti.set_initial(sweep[-1])`. |
 | `solve_sweep(..., solve_kwargs={"max_iter": 500})`, and the same for `solve_multistart()` | `solve_sweep(..., max_iter=500)` |
-| `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called |
+| `opti.solve_sweep(..., return_callable=True)` | `opti.solve_sweep(...)`, whose result can be called. Of a list, tuple or dictionary, as in `sweep([x, y])`, it gives one of arrays, one for each element; the old spelling still gives an entry for each run, as in version 4 |
 | `opti.debug.value(x)`, `opti.debug.stats()`, and the other methods of `opti.debug` | `opti.value(x)`, `opti.stats()`, and so on: the same point, where the solver is (in a callback), stopped, or starts |
 | `sol.stats()["success"]`, `["iter_count"]` | `sol.success`, `sol.iterations`; and `sol.status`, which says how the solve ended in words that don't depend on the solver, such as `"converged"` for IPOPT's `"Solve_Succeeded"` in `sol.stats()["return_status"]` |
 
