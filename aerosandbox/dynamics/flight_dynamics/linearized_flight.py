@@ -161,11 +161,12 @@ class LinearizedFlight(AeroSandboxObject):
 
         **Where the airplane is unstable** at the trim, gusts take it ever further, with no steady RMS: these results
         are then NaN, and it warns once. In straight flight, wings level and without sideslip, the longitudinal states
-        do not see the lateral ones: if only the spiral or the Dutch roll grows, and more slowly than the slowest part
-        of the longitudinal swings dies out (of the airplane, as the phugoid, or of the longest gusts), beta_deg,
-        phi_deg, p and r are NaN, and the others hold. One that grows faster takes the airplane from the trim before
-        they settle: then all are NaN. In an optimization, nothing is NaN: the solve warns if the airplane is unstable
-        at the solution.
+        do not see the lateral ones. So if only the spiral or the Dutch roll grows, and more slowly than the slowest part
+        of the longitudinal swings dies out (of the airplane, as the phugoid, or of the longest gusts), alpha_deg holds,
+        and the others are NaN: the mode banks the airplane ever further, which changes its speed, pitch rate and load
+        factor, too, but the pitch stiffness holds the angle of attack. One that grows faster takes the airplane from
+        the trim before that settles: then alpha_deg is NaN, too. In an optimization, nothing is NaN: the solve warns if
+        the airplane is unstable at the solution.
 
         Parameters
         ----------
@@ -297,9 +298,9 @@ class LinearizedFlight(AeroSandboxObject):
             for k, i in enumerate(responses):
                 results[i] = variances[..., k] ** 0.5
         if no_rms is not None:
-            for i, group in enumerate((_RESPONSES_LONGITUDINAL, _RESPONSES_LATERAL)):
-                for k in group:
-                    results[k] = np.where(no_rms[..., i], _onp.nan, results[k])
+            for k in range(len(_RESPONSES)):  # By the angle of attack, the other longitudinal results, the lateral ones
+                i = 0 if k == 0 else 1 if k in _RESPONSES_LONGITUDINAL else 2
+                results[k] = np.where(no_rms[..., i], _onp.nan, results[k])
         return {name: _onp.asarray(x)[()] if np.library_of(x) is None else x for name, x in zip(_RESPONSES, results)}
 
 
@@ -486,11 +487,13 @@ def _is_symmetric(A, bank, sideslip, *, tolerance: float) -> _onp.ndarray:
 def _growing(A_all, symmetric) -> tuple[_onp.ndarray, _onp.ndarray]:
     """
     Of the values of the matrix of the airplane and its gusts' filters (..., 16, 16), and where the flight is symmetric:
-    whether the longitudinal and the lateral states of the airplane grow (or stay, at zero), and whether the longitudinal
-    and the lateral results have no RMS, each (..., 2). In symmetric flight, each group by its own eigenvalues: a lateral
-    mode that grows leaves the longitudinal results as they are if it grows more slowly than their slowest part dies out,
-    of the airplane or of its gusts; else the airplane leaves the trim before they settle. Elsewhere, both where a mode of
-    the airplane grows. False where the matrix is not finite, whose results are NaN anyway.
+    whether the longitudinal and the lateral states of the airplane grow (or stay, at zero), (..., 2); and whether the angle
+    of attack, the other longitudinal results and the lateral ones have no RMS, (..., 3): all where a mode grows, but the
+    angle of attack in symmetric flight where only lateral ones do, and more slowly than the slowest longitudinal part
+    dies out, of the airplane or of its gusts. Such a mode banks the airplane ever further, which changes its speed,
+    pitch rate and load factor, too, but not the angle of attack that its pitch stiffness holds; one that grows faster
+    takes it from the trim before that settles. In symmetric flight, each group by its own eigenvalues. False where the
+    matrix is not finite, whose results are NaN anyway.
     """
     A_all = _onp.asarray(A_all, float)
     finite = _onp.asarray(_onp.isfinite(A_all).all(axis=(-2, -1)))
@@ -503,7 +506,7 @@ def _growing(A_all, symmetric) -> tuple[_onp.ndarray, _onp.ndarray]:
     longitudinal, lateral = rates(list(_GUSTY_LONGITUDINAL)), rates(list(_GUSTY_LATERAL))
     grows = [_onp.where(symmetric, x.max(axis=-1) >= 0, every) & finite for x in (longitudinal, lateral)]
     faster = lateral.max(axis=-1) >= (-longitudinal).min(axis=-1)  # Than the slowest longitudinal part dies out
-    no_rms = [grows[0] | (symmetric & grows[1] & faster), grows[1]]
+    no_rms = [grows[0] | (grows[1] & (faster | ~symmetric)), grows[0] | grows[1], grows[0] | grows[1]]
     return _onp.stack(grows, axis=-1), _onp.stack(no_rms, axis=-1)
 
 
@@ -541,13 +544,14 @@ def _unstable(A_all, bank, sideslip, *, tolerance: float, is_nan: bool) -> str |
     )
     if not no_rms[..., 0].any():
         return (
-            f"{text}: `turbulence_response()` has no RMS of beta_deg, phi_deg, p and r{nan}. Its others hold: in straight "
-            f"flight without sideslip, {mode} does not move them, and it grows more slowly than they settle."
+            f"{text}: `turbulence_response()` has an RMS of alpha_deg only{' (the others are NaN)' if is_nan else ''}. "
+            f"{mode[0].upper() + mode[1:]} banks the airplane, which changes its speed, pitch rate and load factor, too, "
+            "but in straight flight without sideslip the angle of attack stays where the pitch stiffness holds it, as "
+            f"{mode} grows more slowly than that settles."
         )
     if not grows[..., 0].any() and _onp.all(_is_symmetric(A, bank, sideslip, tolerance=tolerance)[unstable]):
         return (
             f"{text}: `turbulence_response()` has no RMS{nan}. In straight flight without sideslip, {mode} does not move "
-            "the angle of attack, the airspeed and the load factor, but it grows faster than their swings settle, so the "
-            "airplane leaves the trim first."
+            "the angle of attack, but it grows faster than its swings settle, so the airplane leaves the trim first."
         )
     return f"{text}: `turbulence_response()` has no RMS{nan}. To hold it stable, see `lin.characteristic_polynomial()`."
