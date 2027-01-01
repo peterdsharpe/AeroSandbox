@@ -875,7 +875,8 @@ def _describe_declaration(
 def _describe_variable(variable: _Input) -> tuple[str, str]:
     """Describe a variable as `_describe_declaration()` does: by its scopes and its `name`, if it has one."""
     description, location = _describe_declaration(variable.declaration)
-    return variable.scope + (variable.name or description), location
+    # (Code run from a string has no source to take a name from)
+    return variable.scope + (variable.name or description or f"the variable of {location}"), location
 
 
 def _name_in_list(name: str, list_index: int | None) -> str:
