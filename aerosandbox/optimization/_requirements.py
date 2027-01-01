@@ -84,10 +84,10 @@ def _text(x: Any) -> str:
         return "-"
     x = _onp.asarray(x, dtype=float)
     if x.ndim == 0:
-        return f"{float(x):.4g}"
+        return f"{float(x) + 0.0:.4g}"  # (+ 0.0: no "-0")
     i = int(_onp.nanargmax(_onp.abs(x))) if _onp.any(_onp.isfinite(x)) else 0
     index = [int(j) for j in _onp.unravel_index(i, x.shape)]
-    return f"{float(x.flat[i]):.4g} at {index}"
+    return f"{float(x.flat[i]) + 0.0:.4g} at {index}"
 
 
 class RequirementsReport:

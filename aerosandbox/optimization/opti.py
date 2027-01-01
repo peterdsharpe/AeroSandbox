@@ -3341,6 +3341,7 @@ class Opti:
             if not variables:
                 return self.initial()
             self._problem_so_far, self._engine, self._wholes, self._evaluators = own, None, {}, {}
+            checks_later, self._checks_later = self._checks_later, True  # Its report says what is missed, not a warning
             try:
                 sol = self.solve(**{"verbose": False, **solve_options})
             except Opti.SolveError as error:
@@ -3349,6 +3350,7 @@ class Opti:
                 raise
             finally:
                 self._problem_so_far, self._engine, self._engine_settings, self._wholes, self._evaluators = kept
+                self._checks_later = checks_later
         solved = {c.dual.node for c in equations}
         sol._problem_then = problem
         sol._values = {
