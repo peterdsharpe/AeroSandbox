@@ -39,9 +39,10 @@ class Finding:
         The amount relative to the part's own size, by which `asb.review()` ranks what is not surely wrong; 0 if none.
     data : dict[str, Any]
         What a program needs to act on it without reading `what`, in SI units, for `asb.review()`: where (the index of
-        the wing, "wing", and of its cross-sections, "xsec" or "xsecs", in `airplane.wings`; the index of the state,
-        "state", in the batch of states), and the numbers it compares, such as "chords" [m] (see `asb.review()`). Empty
-        for `mfg.check()`.
+        the wing in `airplane.wings`, "wing"; the "path" of the part in `airplane.parts`, such as (2,) for
+        `airplane.parts[2]`, which a program can change; a list of its cross-sections, "xsecs"; a list of states of the
+        batch, "states", as tuples), and the numbers it compares, such as "chords" [m] (see `asb.review()`). Empty for
+        `mfg.check()`.
     """
 
     part: str

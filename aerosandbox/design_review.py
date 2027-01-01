@@ -210,33 +210,42 @@ def review(
     -------
     DesignReview
         A dictionary that prints as the review, in SI units (and degrees where the key ends in "_deg"); values of the
-        states are arrays in the shape of their batch, broadcast, and numbers where there is no batch:
+        states are arrays in the shape of their batch, broadcast, and numbers where there is no batch. What was not
+        computed is {} where it is a dictionary, and None where it is an array or a number:
 
-        * "findings": a list of `Finding`s, the worst first; empty where nothing is found. Each `Finding.data` says
-          where, by index ("wing" in `airplane.wings`, "xsec" or "xsecs" in its `xsecs`, "places" of all of its kind,
-          "state" and "states" in the batch of states, as tuples of indices), and the numbers it compares: "chords",
-          "span", "depth", "chord" and "thickness_beside" [m]; "values" of each analysis, by the key "key".
+        * "findings": a list of `Finding`s, the worst first; empty where nothing is found. Their `amount` is in their
+          `unit` (mm, mm^2, deg), as printed; each `Finding.data` says where, by index, and gives the numbers it
+          compares in SI units. Where: "wing" in `airplane.wings` (read-only copies), and "path" of the part as given,
+          which a program can change: (2,) is `airplane.parts[2]`, (2, 0) is `airplane.parts[2].parts[0]` (None for a
+          volume that a structure builds); "xsecs", a list of the indices of its cross-sections in `wing.xsecs`, and
+          "places", a list of those of each place of its kind; "states", a list of the indices of states in their
+          batch, as tuples (() where there is no batch), the worst first. The numbers: such as "chords", "span",
+          "depth", "chord" and "thickness_beside" [m]; "values" of each analysis, of the quantity "key", in the first
+          of "states".
         * "references": "s_ref" [m^2], "c_ref" and "b_ref" [m] of the coefficients.
-        * "states": "shape" of their batch, and "names" of each, such as "14 m/s, 0.8 kg"; empty without `op_point`
-          and `mass_props`.
+        * "states": "shape" of their batch, and "names" of each, such as "14 m/s, 0.8 kg", an array of strings in that
+          shape (a string where there is no batch); {} without `op_point` and `mass_props`.
         * "analyses": by the name of each analysis, its "alpha_deg" (at the same lift as the first's), "CL", "CD"
-          (NaN for the lattice, whose drag is induced only), "Cm", "x_np", "static_margin" (with `mass_props`, of
-          "c_ref"), "Cnb", "Clb", and "analysis_confidence" where the analysis gives it; empty without `op_point`.
-        * "spread": the same keys, the largest value less the smallest of the analyses.
+          (None for the lattice, whose drag is induced only), "Cm", "x_np", "static_margin" (of "c_ref"; None without
+          `mass_props`), "Cnb", "Clb", and "analysis_confidence" (None where the analysis doesn't give it); {} without
+          `op_point`.
+        * "spread": the same keys, the largest value less the smallest of the analyses that give it.
         * "not_trimmed": where the first analysis's Cm about the CG is more than the analyses differ; None without
           `mass_props`.
-        * "least_confidence": NeuralFoil's least "value", and where: "wing", "xsec", "state"; or None.
-        * "modes": as `get_modes()` gives them, by the first analysis; empty without `mass_props`.
+        * "least_confidence": NeuralFoil's least "value", and where: "wing", "path", "xsecs" and "states" as in
+          `Finding.data`; {} where no analysis gives it.
+        * "modes": as `get_modes()` gives them, by the first analysis; {} without `mass_props`.
         * "sizes": by the name of each wing, of each cross-section: "from_root" along the span, "chord", "twist_deg",
           "thickest" and its "thickest_x_over_c", "thinnest" (between 5% and 95% of the chord) and its
           "thinnest_x_over_c", "nose_radius", "trailing_edge_thickness", "pinched" (how much narrower than a straight
           line; NaN where not pinched), "shown" (in the printed table); and of the wing, "span", "area",
           "aspect_ratio", "taper_ratio", "mean_dihedral_angle_deg", "mean_aerodynamic_chord", "tail_volume_horizontal"
-          and "tail_volume_vertical" (NaN where not given); so `pandas.DataFrame(review["sizes"]["Wing"])` is a table of
+          and "tail_volume_vertical" (None where not given); so `pandas.DataFrame(review["sizes"]["Wing"])` is a table of
           the cross-sections. By the name of each fuselage, its "length" and "widest".
         * "seconds": what each part took: "geometry", "findings", "sizes", "second_opinion" (with each analysis's, by
           its name) and "modes".
-        * "errors": of the parts that failed, by these names, such as "ValueError: ...".
+        * "errors": of what failed, such as "ValueError: ...", by the names of the parts of "seconds" and of the
+          analyses.
         * "text": the whole review, all findings and all sizes, where the printout cuts them short.
 
     Examples
@@ -308,8 +317,9 @@ def _airfoil_shape(airfoil) -> dict[str, Any]:
     from aerosandbox.geometry.wing import _airfoil_key
 
     key = _airfoil_key(airfoil)
-    if key is not None and key in _SHAPES:
-        return _SHAPES[key]
+    known = _SHAPES.get(key) if key is not None else None  # One lookup: another thread may evict it meanwhile
+    if known is not None:
+        return known
     out: dict[str, Any] = {
         "thickest": onp.nan, "thickest_x": onp.nan, "thinnest": onp.nan, "thinnest_x": onp.nan, "crossing": None,
         "nose": onp.nan, "nose_ratio": onp.nan, "TE": onp.nan, "waves": {}, "largest": onp.nan,
@@ -523,7 +533,7 @@ class _Reviewer:
         self.seconds: dict[str, float] = {}
         self.errors: dict[str, str] = {}  # Of the parts that failed: "ValueError: ..."
         self.data: dict[str, Any] = {"sizes": {}, "analyses": {}, "spread": {}, "not_trimmed": None,
-                                     "least_confidence": None, "modes": {}}  # fmt: skip
+                                     "least_confidence": {}, "modes": {}}  # fmt: skip
         self._first: dict[str, onp.ndarray] | None = None  # The first analysis's results, for the modes
         self._first_names: list[str] = []  # The analyses that gave results
         self._components: Any = None  # Its wings' results, where it gives them (`AeroBuildup`)
@@ -585,6 +595,16 @@ class _Reviewer:
     def _measure(self) -> None:
         """The numbers of each wing's sections, for the sizes and the findings."""
         self._wings = list(self.airplane.wings)  # Placed copies: each call of `airplane.wings` makes new ones
+        # Where each part is in the tree as given, which a program can change: its path of indices in `parts`
+        self._paths: dict[int, tuple[int, ...]] = {}
+
+        def walk(parts, at: tuple[int, ...]) -> None:
+            for i, part in enumerate(parts):
+                self._paths[id(part)] = (*at, i)
+                walk(getattr(part, "parts", ()), (*at, i))
+
+        walk(self.airplane.parts, ())
+        self._wing_paths = [self._path(wing) for wing in self._wings]
         self._wing_names = _names(self._wings, "wings")
         self._geometry: list[dict] = []
         for wing, name in zip(self._wings, self._wing_names):
@@ -614,6 +634,12 @@ class _Reviewer:
         areas = [g["numbers"]["area"] for g in self._geometry]
         self._small_first = small if small is not None and areas[small[1]] > 2 * areas[0] else None
 
+    def _path(self, placed) -> tuple[int, ...] | None:
+        """The path in `airplane.parts` of the part that a placed copy is of; None for one built, as a structure's volume."""
+        from aerosandbox.geometry.parts import _source
+
+        return self._paths.get(id(placed), self._paths.get(id(_source(placed))))
+
     def _sizes(self) -> _Printed:
         section = _Printed("Sizes [mm, deg]: from root along the span; thickest, and at x/c; thinnest between 5% and 95% of "
                           "the chord; TE: trailing edge")  # fmt: skip
@@ -627,7 +653,7 @@ class _Reviewer:
             name = self._wing_names[k]
             chords, s, sizes = g["chords"], g["s"], g["sizes"]
             n = len(chords)
-            data: dict[str, Any] = {**g["numbers"], "tail_volume_horizontal": onp.nan, "tail_volume_vertical": onp.nan}
+            data: dict[str, Any] = {**g["numbers"], "tail_volume_horizontal": None, "tail_volume_vertical": None}
             line = (f"  {name}: span {_mm(data['span'])}, area {data['area']:.4g} m^2, AR {data['aspect_ratio']:.3g}, "
                     f"taper {data['taper_ratio']:.2f}, dihedral {data['mean_dihedral_angle_deg']:.1f}, "
                     f"MAC {_mm(data['mean_aerodynamic_chord'])}")  # fmt: skip
@@ -710,8 +736,8 @@ class _Reviewer:
 
             def add(i: int, check: _ReviewCheck, amount: float, unit, what: str, size: float, **data: Any) -> None:
                 """A finding at cross-section i (or between `xsecs`), with its numbers [m] in `data`."""
-                place = {} if "xsecs" in data else {"xsec": int(i)}
-                raw.append((i, Finding(name, check, what, amount, unit, size, {"wing": k, **place, **data})))
+                where = {"wing": k, "path": self._wing_paths[k], "xsecs": [int(i)]}
+                raw.append((i, Finding(name, check, what, amount, unit, size, {**where, **data})))
 
             for i, z in enumerate(sizes):
                 c = chords[i]
@@ -807,7 +833,7 @@ class _Reviewer:
                 i, worst = max(places, key=lambda p: p[1].size)
                 g["flagged"].add(i)
                 # Every place of this kind: cross-sections, or pairs of them
-                worst = replace(worst, data={**worst.data, "places": [f.data.get("xsec", f.data.get("xsecs")) for _, f in places]})
+                worst = replace(worst, data={**worst.data, "places": [f.data["xsecs"] for _, f in places]})
                 if len(places) > 1:
                     others = "all sections" if len(places) == n else f"{len(places)} places"
                     worst = replace(worst, what=f"{worst.what} (the worst of {others})")
@@ -826,7 +852,8 @@ class _Reviewer:
             section.findings.append(Finding(self.airplane.name or "Airplane", "references",
                                             f"the coefficients refer to the first wing, {first} ({given}), but {other} is "
                                             f"larger: {area:.4g} m^2. {cure}.", 1e6 * area, "mm^2", size=1 - first_area / area,
-                                            data={"wing": 0, "largest_wing": largest, "areas": [first_area, area],
+                                            data={"wing": 0, "path": self._wing_paths[0], "largest_wing": largest,
+                                                  "largest_path": self._wing_paths[largest], "areas": [first_area, area],
                                                   "defaults": list(keys)}))  # fmt: skip
         # Volumes are spaces that the air never sees: one outside the skin is in the air, and no analysis counts its drag
         for j, volume in enumerate(self.airplane.volumes):
@@ -837,7 +864,8 @@ class _Reviewer:
             if out_by > _RESOLUTION * size:
                 section.findings.append(Finding(volume.name, "outside the skin", f"out of the skin by {_mm(out_by)} mm, in "
                                                 f"the air, where no analysis counts its drag", 1e3 * out_by, "mm",
-                                                size=out_by / size, data={"volume": j, "out_by": out_by}))  # fmt: skip
+                                                size=out_by / size, data={"volume": j, "path": self._path(volume),
+                                                                          "out_by": out_by}))  # fmt: skip
         return section
 
     ### The analyses
@@ -945,18 +973,23 @@ class _Reviewer:
         # As data, by the keys of the analyses' results, in the shape of the batch
         keys = {"alpha_deg": "alpha [deg]", "CL": "CL", "CD": "CD", "Cm": "Cm", "x_np": None, "static_margin": margin,
                 "Cnb": "Cn_beta", "Clb": "Cl_beta"}  # fmt: skip
-        if not judged:
-            del keys["static_margin"]
         stacked = {key: onp.array([results[name].get("x_np", nan) if own is None else values[name][own] for name in names])
                    for key, own in keys.items()}  # fmt: skip
+
+        def given(name: str, key: str) -> bool:  # Else None: not computed
+            if key == "CD" and _is_of(self.analyses[self.names.index(name)], VortexLatticeMethod):
+                return False
+            return (judged or key != "static_margin") and {"alpha_deg": "alpha", "static_margin": "x_np"}.get(key, key) in results[name]
+
         for j, name in enumerate(names):
-            row = {key: self._shaped(stacked[key][j]) for key in keys}
-            if "analysis_confidence" in results[name]:
-                row["analysis_confidence"] = self._shaped(results[name]["analysis_confidence"])
+            row = {key: self._shaped(stacked[key][j]) if given(name, key) else None for key in keys}
+            confidence = results[name].get("analysis_confidence")
+            row["analysis_confidence"] = None if confidence is None else self._shaped(confidence)
             self.data["analyses"][name] = row
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # All-NaN states
-            self.data["spread"] = {key: self._shaped(onp.nanmax(v, axis=0) - onp.nanmin(v, axis=0)) for key, v in stacked.items()}
+            self.data["spread"] = {key: self._shaped(onp.nanmax(v, axis=0) - onp.nanmin(v, axis=0))
+                                   if any(given(name, key) for name in names) else None for key, v in stacked.items()}  # fmt: skip
         forms = {"alpha [deg]": "{:.2f}", "CL": "{:.3f}", "CD": "{:.4f}", "Cm": "{:.4f}", "static margin": "{:.1%}",
                  "Cn_beta": "{:.4f}", "Cl_beta": "{:.4f}"}  # fmt: skip
         if not judged:  # In mm, as the table shows it
@@ -1058,8 +1091,8 @@ class _Reviewer:
         if least is None:
             return ""
         _, k, i, state = least
-        self.data["least_confidence"] = {**(self.data["least_confidence"] or {}), "wing": k, "xsec": i,
-                                          "state": self._index(min(state, states.n - 1))}  # fmt: skip
+        self.data["least_confidence"].update({"wing": k, "path": self._wing_paths[k], "xsecs": [i],
+                                               "states": [self._index(min(state, states.n - 1))]})  # fmt: skip
         s, name = self._geometry[k]["s"], self._wing_names[k]
         where = (f"at the {name}'s root" if s[i] == s.min() else f"at the {name}'s tip" if s[i] == s.max() else
                  f"on the {name} at {_y(s[i])} mm from the root")  # fmt: skip
@@ -1111,13 +1144,14 @@ class _Reviewer:
             else:
                 what = f"unstable in {axis} by {by}{where}: {key} {said(w)} about the CG at x = {_mm(self._cgs[w, 0])} mm"
             found.append(Finding(part, "unstable", what, float(data[0, w]), "", abs(float(data[0, w])), {
-                "key": own, "state": self._index(w), "states": [self._index(int(i)) for i in order],
+                "key": own, "states": [self._index(int(i)) for i in order],
                 "values": {name: float(v) for name, v in zip(names, data[:, w])}}))  # fmt: skip
         differ = (lo < 0) & (hi > 0)
         if not differ.any():
             return found, ""
         spreads = onp.nanmax(data, axis=0) - onp.nanmin(data, axis=0)
-        state = int(onp.flatnonzero(differ)[onp.argmax(spreads[differ])])
+        order = onp.flatnonzero(differ)[onp.argsort(-spreads[differ], kind="stable")]  # The widest spread first
+        state = int(order[0])
         where = "" if n == 1 else f" at {states.names[state]}"
         count = "" if differ.sum() in (1, n) else f" (in {differ.sum()} of {n} states)"
         if key == "Cl_beta":
@@ -1132,7 +1166,7 @@ class _Reviewer:
             what += f"; the {biggest[1]} alone adds {biggest[0]:+.4f}"
             extra = {"part": biggest[1], "part_adds": float(biggest[0])}
         found.append(Finding(part, "analyses disagree", what, float(spreads[state]), "", float(spreads[state]), {
-            "key": own, "state": self._index(state), "states": [self._index(int(i)) for i in onp.flatnonzero(differ)],
+            "key": own, "states": [self._index(int(i)) for i in order],
             "values": {name: float(v) for name, v in zip(names, data[:, state])},
             **extra}))  # fmt: skip
         return found, ""

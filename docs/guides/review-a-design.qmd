@@ -56,7 +56,7 @@ Read it from the top:
 - **Modes** by the first analysis, as in straight, level flight: in a climb or a turn, the spiral can differ, even in sign. Where the state is not trimmed (`Cm` of the first analysis beyond the spread between the analyses), a line says so first, since such a state doesn't last. A mode that doesn't oscillate gets its time constants.
 - **Sizes** in mm at each cross-section that is not on a straight line between its neighbors: the chord, where the airfoil is thickest and how thick, the thinnest place between 5% and 95% of the chord, the nose radius, the trailing edge and the twist. The thinnest place is where a spar, a foam core or a printed wall runs out of room. A chord that falls ever faster along the span and then slower again (an S) is marked "pinched", with how much narrower it is than a straight line: an optimizer can pinch a chord to game a model, but blended wing bodies and strakes have it by design, so it is a mark and not a line of "Worth a look". A chord that falls fast and then slower all along, as a straight inboard trailing edge makes it, is not marked.
 
-The same is data: the review is a dictionary, in SI units, whose values of the states have the shape of their batch, here (2, 3), two loadings by three speeds. `review["findings"]` lists each `Finding`, the surely wrong first, with its `part`, `check`, `what`, `amount` and `unit`, and in `data` where it is, by index into the airplane and the batch, and the numbers it compares:
+The same is data: the review is a dictionary, in SI units, whose values of the states have the shape of their batch, here (2, 3), two loadings by three speeds. `review["findings"]` lists each `Finding`, the surely wrong first, with its `part`, `check`, `what`, `amount` and `unit` (as printed, such as mm), and in `data` where it is, by index into the airplane and the batch, and the numbers it compares, in SI units: "wing" in `airplane.wings`, "path" in `airplane.parts`, the list "xsecs" of its cross-sections, and the list "states" of the batch, the worst first:
 
 ```{python}
 print(review["findings"][0].data)
@@ -65,7 +65,7 @@ print(review["modes"]["spiral"]["eigenvalue_real"])  # As get_modes() gives them
 print(review["sizes"]["Wing"]["chord"])  # [m], one value for each cross-section
 ```
 
-The keys of the analyses are those of their own results ("CL", "CD", "Cm", "x_np", "Cnb", "Clb", and "static_margin" and "alpha_deg"); `review["spread"]` has the spread between them, `review["not_trimmed"]` the states that are not trimmed, `review["seconds"]` what each part took, and `review["text"]` the whole printout, where it is cut short. The docstring of `asb.review()` lists them all.
+The keys of the analyses are those of their own results ("CL", "CD", "Cm", "x_np", "Cnb", "Clb", and "static_margin" and "alpha_deg"); `review["spread"]` has the spread between them, `review["not_trimmed"]` the states that are not trimmed, `review["seconds"]` what each part took, and `review["text"]` the whole printout, where it is cut short. What was not computed is `{}` where it is a dictionary, and `None` where it is an array or a number, such as the lattice's `"CD"`, whose drag is induced only. The docstring of `asb.review()` lists them all.
 
 ## After an optimization {#sec-review-optimum}
 
@@ -109,6 +109,18 @@ def glider_with(tip_chord):
 tips = [0.08, 0.12, 0.16, 0.20]
 kept = [tip for tip in tips if not asb.review(glider_with(tip))["findings"]]
 print(kept)  # At 0.20 m, the chord grows outboard
+```
+
+A finding says where it is, so a script can repair it. `airplane.wings` are read-only copies, placed in airplane axes; the part to change is in `airplane.parts`, at the finding's `"path"`, here `(0,)`, since each part of this airplane sits at its root (`(2, 0)` would be `airplane.parts[2].parts[0]`):
+
+```{python}
+airplane = glider_with(0.20)
+(found,) = asb.review(airplane)["findings"]
+print(found.data)
+inner, outer = found.data["xsecs"]
+wing = airplane.parts[found.data["path"][0]]
+wing.xsecs[outer].chord = wing.xsecs[inner].chord
+print(asb.review(airplane)["findings"])
 ```
 
 In a test, an assert whose message is the review itself says what it found:
