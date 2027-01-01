@@ -108,6 +108,16 @@ def test_show_plot_keeps_the_ticks_and_labels_that_the_user_set():
     assert isinstance(axes[0].yaxis.get_major_locator(), MaxNLocator)
     assert isinstance(axes[2].xaxis.get_major_locator(), MaxNLocator)
     assert isinstance(axes[2].figure.axes[-1].yaxis.get_major_locator(), MaxNLocator)
+    # On a log axis, ticks of its own places keep matplotlib's labels, without those of `show_plot()` between them
+    texts = []
+    for shows in (False, True):
+        _, ax = plt.subplots()
+        ax.loglog([1, 100], [1, 100])
+        ax.set_xticks([1, 3, 10, 30, 100])
+        if shows:
+            p.show_plot(show=False)
+        texts.append([label.get_text() for label in ax.xaxis.get_ticklabels(which="both")])
+    assert texts[1] == texts[0]
 
 
 def test_show_plot_puts_legend_on_axes_with_labels():

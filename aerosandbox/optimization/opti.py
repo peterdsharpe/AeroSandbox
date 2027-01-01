@@ -260,6 +260,7 @@ def _are_equal(held, new, *values) -> bool:
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 _T = TypeVar("_T")
+_K = TypeVar("_K")
 
 
 def _restores_parameters(
@@ -3391,7 +3392,9 @@ class Opti:
             solved again in the same way after the sweep, from each neighbor that converged (the runs
             next to it along each axis), until no run changes; `sol.stats()["resolved_from"]` then
             says from which. So a run that fails here failed from each neighbor that converged (and from
-            the initial guess, if no run had converged before it). This costs solves only where runs fail.
+            the initial guess, if no run had converged before it), unless its parameters violate a
+            constraint that no variable can change, which is not solved. This costs solves only where
+            runs fail.
             If a solution, each run starts from it, as `opti.solve(warm_start=sol)` does. Either
             way, the start holds for this sweep only: afterwards, also after an error or Ctrl-C,
             the initial guess is as before, so a loop of sweeps starts each one from it.
@@ -3633,9 +3636,23 @@ class Opti:
         if verbose and failed:
             words = sorted({statuses[i] for i in indices if sols[i] is None})
             is_local = any(statuses[i] == "infeasible" and i not in infeasible for i in indices if sols[i] is None)
+            # The failed runs that were solved again from their neighbors: those with one that converged, whose
+            # parameters break no constraint that no variable can change
+            retried = [
+                str(numbers[i])
+                for i in indices
+                if is_chained and sols[i] is None and i not in infeasible
+                and any(
+                    0 <= i[axis] + step < sols.shape[axis]
+                    and self._score_of(sols[i[:axis] + (i[axis] + step,) + i[axis + 1 :]]) < _onp.inf
+                    for axis in range(sols.ndim)
+                    for step in (-1, 1)
+                )
+            ]
+            runs = f"{'runs' if len(retried) > 1 else 'run'} {', '.join(retried)}"
             print(
                 f"{len(failed)} of {_count(n_runs, 'run')} failed ({', '.join(words)}): {', '.join(failed)}"
-                + (", also from each neighbor that converged" if is_chained and n_runs > 1 else "")
+                + (f"; {runs} also from each neighbor that converged" if retried else "")
                 + ". `sweep.status` says why for each"
                 + (
                     '; "infeasible" means that the solver found no solution from where it started, which is no proof '
@@ -5986,7 +6003,8 @@ class SweepResult(_onp.ndarray):
     as "converged", "iteration_limit" or "infeasible". A part, such as `sweep[1:]`, has the part of it. "infeasible"
     means that the solver found no solution from where it started (or that the parameters violate a constraint that no
     variable can change): it is no proof that none exists. With `warm_start=True`, a failed run failed from the last
-    solution before it (or the initial guess, before any run converged) and from each neighbor that converged.
+    solution before it (or the initial guess, before any run converged), and from each neighbor that converged, unless
+    its parameters violate a constraint that no variable can change: then it is not solved.
     """
 
     opti: "Opti | None" = None
@@ -6000,6 +6018,21 @@ class SweepResult(_onp.ndarray):
         if isinstance(item, SweepResult) and self.status is not None:
             item.status = self.status[index]
         return item
+
+    @overload
+    def __call__(self, x: Unsolved | np.ndarray | float) -> np.ndarray: ...
+
+    @overload
+    def __call__(self, x: list) -> list[Any]: ...
+
+    @overload
+    def __call__(self, x: tuple) -> tuple[Any, ...]: ...
+
+    @overload
+    def __call__(self, x: dict[_K, object]) -> dict[_K, Any]: ...  # (Not `dict[_K, Any]`, which pyright gives as Any)
+
+    @overload
+    def __call__(self, x: object) -> Any: ...
 
     def __call__(self, x: Any) -> Any:
         """
@@ -6033,6 +6066,21 @@ class MultistartResult(list):
         super().__init__(optima)
         self.runs = runs
         self.counts = counts
+
+    @overload
+    def __call__(self, x: Unsolved | np.ndarray | float) -> np.ndarray: ...
+
+    @overload
+    def __call__(self, x: list) -> list[Any]: ...
+
+    @overload
+    def __call__(self, x: tuple) -> tuple[Any, ...]: ...
+
+    @overload
+    def __call__(self, x: dict[_K, object]) -> dict[_K, Any]: ...  # (Not `dict[_K, Any]`, which pyright gives as Any)
+
+    @overload
+    def __call__(self, x: object) -> Any: ...
 
     def __call__(self, x: Any) -> Any:
         """

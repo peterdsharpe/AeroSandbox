@@ -2031,6 +2031,13 @@ def test_solve_sweep(capsys):
         np.array([[1, np.nan, 4], [10, np.nan, 40]]), nan_ok=True, rel=1e-5
     )
     assert capsys.readouterr().out == ""
+    # With warm starts, the line names the failed runs that were solved again from their neighbors: not those whose
+    # parameters break a constraint that no variable can change, which are not solved
+    opti.subject_to(q <= 5)
+    opti.solve_sweep(values, warm_start=True)
+    assert capsys.readouterr().out.splitlines()[-1].startswith(
+        "4 of 6 runs failed (infeasible): 2, 4, 5, 6; run 2 also from each neighbor that converged. `sweep.status`"
+    )
 
 
 def test_solve_sweep_with_options():

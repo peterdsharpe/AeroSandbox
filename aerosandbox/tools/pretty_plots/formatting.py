@@ -193,7 +193,8 @@ def show_plot(
                 # The user's own ticks or labels, such as from `plt.xticks()`, stay (a colorbar sets its own, not the user)
                 is_colorbar = ax.get_label() == "<colorbar>"
                 keeps_locators = not (i_ax.isDefault_majloc and i_ax.isDefault_minloc or is_colorbar)
-                keeps_formatters = not (i_ax.isDefault_majfmt and i_ax.isDefault_minfmt or is_colorbar)
+                # (Ticks of the user's own places keep matplotlib's labels, as without `show_plot()`)
+                keeps_formatters = keeps_locators or not (i_ax.isDefault_majfmt and i_ax.isDefault_minfmt or is_colorbar)
 
                 maj_loc = None
                 maj_fmt = None
