@@ -86,10 +86,10 @@ The same class works in three places: in the design's problem, where it adds its
 
 ## In the design: one condition for each point {#sec-conditions-loop}
 
-Each point gets its own condition, in a scope of `opti.named()` whose coordinates say which point it is. The scope puts its name before those of the condition's unknowns and constraints, as `"margin[ratio=1.5]/tip twist"`, so that each constraint's `name` is given once, and a record of this run starts each unknown of a later run, also for speeds in between (see [Design studies](design-studies.qmd#sec-studies-starts)). The static margin must be 5% or more from 1 to 1.5 times the speed of the glide; `build()` holds it at the ratios `at`:
+Each point gets its own condition, in a scope of `opti.named()` whose coordinates say which point it is. The scope puts its name before those of the condition's unknowns and constraints, as `"margin[ratio=1.5]/tip twist"`, so that each constraint's `name` is given once, and a record of this run starts each unknown of a later run, also for speeds in between (see [Design studies](design-studies.qmd#sec-studies-starts)). The static margin must be 5% or more from 1 to 1.5 times the speed of the glide; `build()` holds it at the ratios `at`, and checks it at the finer `CHECKED`:
 
 ```{python}
-RATIOS = np.linspace(1.0, 1.5, 3)  # Of the speed of the glide
+CHECKED = np.linspace(1.0, 1.5, 6)  # Ratios to the speed of the glide
 
 
 def build(at):
@@ -107,14 +107,14 @@ def build(at):
                 margins.append(Glide(glider, V * r).static_margin)
         return np.stack(margins)
 
-    opti.require("static margin", static_margins, lower=0.05, at=at, check_over=RATIOS)
+    opti.require("static margin", static_margins, lower=0.05, at=at, check_over=CHECKED)
     opti.minimize(glide.sink)
     return opti, glider, glide
 ```
 
 ## Requirements between the points {#sec-conditions-requirements}
 
-Held at the ratios 1 and 1.5 only, the margin enters the problem at two speeds. After the solve converges, AeroSandbox checks the 3 ratios of `check_over`, each with its own twisted wing, solved with the solution's numbers. If the margin is missed there, it says so, unasked, with the worst point, by how much, and the cure:
+Held at the ratios 1 and 1.5 only, the margin enters the problem at two speeds. After the solve converges, AeroSandbox checks the 6 ratios of `check_over`, each with its own twisted wing, solved with the solution's numbers. If the margin is missed there, it says so, unasked, with the worst point, by how much, and the cure:
 
 ```{python}
 #| warning: true
@@ -127,11 +127,11 @@ print(f"Span {sol(glider.span):.2f} m, sink {sol(glide.sink):.4f} m/s at {sol(gl
 print(sol.requirements())
 ```
 
-The report costs nothing more: it shows the numbers of the check that ran after the solve. That check costs about one more run of the function at all of its points, with numbers: here, three glides, each trimmed with its own twist, and the two held, to cross-check it. A requirement without `check_over` is checked only where it is held, and nothing runs after the solve. A sweep says it once for all its runs, and a multistart for the optima that it returns.
+The report costs nothing more: it shows the numbers of the check that ran after the solve. That check costs about one more run of the function at all of its points, with numbers: here, six glides, each trimmed with its own twist, and the two held, to cross-check it. A requirement without `check_over` is checked only where it is held, and nothing runs after the solve. A sweep says it once for all its runs, and a multistart for the optima that it returns.
 
 ## A design as it stands {#sec-conditions-analyze}
 
-The cure is to hold the margin at every point checked, `at=check_over` (here `RATIOS`). Does the design just found meet that? `opti.analyze()` holds every variable of the design at its initial guess, or at a solution or a record, and solves for the unknowns of the analyses: the trims and the twists. It enforces no constraint of the design and no requirement, but reports them. So it checks a saved design against today's requirements:
+The warning names two cures: add the worst point to `at`, or hold the requirement at every point of `check_over`. Here, adding the worst ratio, 1.2, only moved the dip to 1.3 (missed there by 0.014), so this page holds the margin at all six ratios checked. Does the design just found meet that? `opti.analyze()` holds every variable of the design at its initial guess, or at a solution or a record, and solves for the unknowns of the analyses: the trims and the twists. It enforces no constraint of the design and no requirement, but reports them. So it checks a saved design against today's requirements:
 
 ```{python}
 import tempfile
@@ -139,16 +139,16 @@ from pathlib import Path
 
 saved = Path(tempfile.mkdtemp()) / "glider.npz"  # Or a folder of your own
 sol.save(saved)
-opti, glider, glide = build(at=RATIOS)  # Held at every point checked
+opti, glider, glide = build(at=CHECKED)  # Held at every ratio checked
 ```
 
-Here, `print(opti.analyze(saved).requirements())` shows the saved design's margin missed at 1.25, by as much as the warning said, with multipliers of zero: nothing is enforced. It takes a few seconds, the trims and twists of four glides solved with the design held, and the check.
+Here, `print(opti.analyze(saved).requirements())` shows the saved design's margin missed at 1.2, by as much as the warning said, with multipliers of zero: nothing is enforced.
 
-If an analysis has no solution at the design, such as a trim that needs more elevator than it has, the error of `analyze()` names the scope and the line of its equations; and if an unknown of an analysis were held, or an equation of one missed, it would raise too, rather than report an unsolved analysis. `opti.check()` names `analyze()` when the start is far from trimmed.
+If an analysis has no solution at the design, such as a trim that needs more elevator than it has, the error of `analyze()` names the scope and the line of its equations, and a bound that keeps one from holding; and if an unknown of an analysis were held, or had no equation, or an equation of one were missed, it would raise too, rather than report an unsolved analysis. `opti.check()` names `analyze()` when the start is far from trimmed.
 
-## A design that holds its margin everywhere {#sec-conditions-cure}
+## A design that holds its margin {#sec-conditions-cure}
 
-Solved from the saved design, whose record starts each twist and trim by its name (that of 1.25 interpolated between those of 1 and 1.5), the problem with the margin held at all three ratios gives a design that meets it everywhere, and sinks a little faster:
+Solved from the saved design, whose record starts each twist and trim by its name (those of the new ratios interpolated between those of 1 and 1.5), the problem with the margin held at all six ratios gives a design that meets it there, and sinks a little faster:
 
 ```{python}
 opti.set_initial(saved)
@@ -157,21 +157,23 @@ print(f"Span {held(glider.span):.2f} m, sink {held(glide.sink):.4f} m/s at {held
 print(held.requirements())
 ```
 
-Whether to hold a requirement at every point checked, or at some, is a choice of speed: each point held adds a condition to the problem. If there are few, hold all of them.
+A check sees only its points. The static margin of a small glider can wiggle with the speed, where the boundary layer's transition moves along the airfoils: another glider of this page, with other airfoils, met its margin at the three ratios checked and fell to 0.033 between them. So give `check_over` points finer than the dips it should catch, and check once more at the end on a finer grid, with the condition itself, as the analysis page below does.
 
 To hold the margin by several models, give `Glide` an argument `analysis`, which it passes to `asb.Trim`, and write one requirement for each model, each with its own name. The report then shows which model binds, and what easing each limit would gain, its sensitivity. Where one model is known to be off by some amount, correct that model, not the limit.
 
 ## The analysis page: the same condition, alone {#sec-conditions-alone}
 
-Given numbers, the condition solves itself at once. The pages that analyze the design afterwards use the same class as the problem did, so they fly the glider as the optimizer did:
+Given numbers, the condition solves itself at once. The pages that analyze the design afterwards use the same class as the problem did, so they fly the glider as the optimizer did, here at 11 speeds, twice as finely as the check:
 
 ```{python}
-solved = held(glider)  # The design, as numbers
-for speed in [6.0, 7.0, 8.5]:
-    flight = Glide(solved, speed)
-    print(f"{speed:4.1f} m/s: sink {flight.sink:.3f} m/s, tip twist {flight.tip_twist:+.2f} deg, "
-          f"static margin {flight.static_margin:.3f}")
+solved, V = held([glider, glide.trim.op_point.velocity])  # The design, as numbers
+flights = [Glide(solved, V * r) for r in np.linspace(1.0, 1.5, 11)]
+for flight in flights[::5]:
+    print(f"{flight.trim.op_point.velocity:4.1f} m/s: sink {flight.sink:.3f} m/s, tip twist {flight.tip_twist:+.2f} deg")
+print(f"Least static margin of the 11: {min(flight.static_margin for flight in flights):.3f}")
 ```
+
+Its least margin of the 11 is 0.048: between the ratios checked, it dips 0.002 below its limit, where the transition moves. A small reserve in the limit, such as `lower=0.055` for a margin of 5%, covers such dips.
 
 Solved alone, a condition keeps no `Opti`: it can be copied with `copy.deepcopy()` and pickled. `save()` writes it to a file with `save(allow_pickle=True)`, as any object of a class of your own, if a module defines the class, so that `asb.load(allow_pickle=True)` can import it. In a problem, its `copy()` stays in that problem.
 

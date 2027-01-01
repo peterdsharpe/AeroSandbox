@@ -3486,8 +3486,12 @@ class Opti:
             where = f" {label}" if label else ""
             if len(runs) > 1:
                 where += f" ({len(failed)} of {len(runs)} {what or 'runs'})"
+            which = "The requirements"
+            if (r := getattr(error, "_requirement", None)) is not None:
+                reason = _reason(r.source, r.why)
+                which = f"The requirement {r.name!r}" + (f" ({reason})" if reason else "")
             warnings.warn(
-                f"The requirements could not be checked after the solve{where}: {type(error).__name__}: {message}",
+                f"{which} could not be checked after the solve{where}: {type(error).__name__}: {message}",
                 stacklevel=_user_stacklevel(),
             )
         if not missed:
@@ -3583,10 +3587,7 @@ class Opti:
             and _is_own_file(str(i.declaration[0]))
         ]
         if unknown:
-            names = ", ".join(
-                f"{i.scope}{i.name or _describe_declaration(i.declaration)[0].strip()} ({_describe_declaration(i.declaration)[1]})"
-                for i in unknown
-            )
+            names = ", ".join("{} ({})".format(*_describe_variable(i)) for i in unknown)
             raise RuntimeError(
                 "`analyze()` would hold variables that AeroSandbox declares, as neither an unknown of an analysis nor "
                 f"a part of the design, and so leave their analyses unsolved: {names}. Where you write their equations "
@@ -3598,6 +3599,28 @@ class Opti:
             return bool({x.node for x in _unsolved.get_inputs(c.g)} & states) if c.role is not None else c.of_states
 
         equations = [c for c in problem.constraints if is_solved(c)]
+        # Each element of an unknown needs an equation, as `explain()` counts them: else the objective would set it
+        n_unknowns = sum(x.size for x in problem.variables if x.node in states)
+        if n_unknowns > sum(c.g.size for c in equations if c.role is None):
+            in_equations = set().union(
+                *({x.node for x in _unsolved.get_inputs(c.g)} for c in equations if c.role is None)
+            )
+            yours = [
+                i
+                for x in problem.variables
+                if x.node in states and not ((i := inputs[x.node]).declaration and _is_own_file(str(i.declaration[0])))
+            ]
+            free = [i for i in yours if i.symbol.node not in in_equations] or yours
+            if free:  # (AeroSandbox's own analyses have as many equations as unknowns)
+                raise ValueError(
+                    f"`analyze()` can't solve the unknowns of the analyses: they have {_count(n_unknowns, 'element')}, "
+                    f"but their equations {_count(sum(c.g.size for c in equations if c.role is None), 'element')}, so the "
+                    "objective would set the rest. "
+                    + ("In no equation: " if free is not yours else "Of your analyses: ")
+                    + ", ".join("{} ({})".format(*_describe_variable(i)) for i in free)
+                    + ". An analysis declares only what its own equations determine, one equation for each element; "
+                    "a variable of the design comes in through its arguments."
+                )
         # What analyses made, which must hold afterwards: their equations, and any other equality of AeroSandbox's
         # own code that is no part of the design
         of_analyses = [
@@ -3629,12 +3652,16 @@ class Opti:
             try:
                 sol = self.solve(**options)
             except Opti.SolveError as error:
-                missed = self._missed_equations(OptiSol(self, _values=self._newest_values), equations, tolerance)
+                point = OptiSol(self, _values=self._newest_values)
+                missed = self._missed_equations(point, equations, tolerance)
                 if missed:
+                    bounds = self._bounds_hit(point, equations, tolerance)
                     error.add_note(
                         "With the design held, these equations of analyses have no solution, the largest misses first "
-                        f"(their scope, and where they are written): {missed}. Look at that part of the design, such "
-                        "as a trim that needs more elevator or thrust than it has, or give its unknowns better guesses."
+                        f"(their scope, and where they are written): {missed}. "
+                        + (f"Their unknowns end at these bounds, which may keep them from holding: {bounds}. " if bounds else "")
+                        + "Look at that part of the design, such as a trim that needs more elevator or thrust than it "
+                        "has, or give its unknowns better guesses."
                     )
                 raise
             finally:
@@ -3656,6 +3683,21 @@ class Opti:
                 f"largest misses first (their scope, and where they are written): {missed}."
             )
         return sol
+
+    @staticmethod
+    def _bounds_hit(point: "OptiSol", constraints: list[_Constraint], tolerance: float) -> str:
+        """The bounds of variables among some constraints that a point is at, within the tolerance, by name and line."""
+        hit = []
+        for c in constraints:
+            if c.role is None:
+                continue
+            g, lower, upper = point._get_numbers([c.g, c.lower, c.upper])
+            with _onp.errstate(invalid="ignore"):
+                at_lower = lower is not None and _onp.any(_onp.asarray(g) - lower <= tolerance)
+                at_upper = upper is not None and _onp.any(upper - _onp.asarray(g) <= tolerance)
+            if at_lower or at_upper:
+                hit.append("{} at {}".format(*Opti._describe_constraint(c)))
+        return "; ".join(hit)
 
     @staticmethod
     def _missed_equations(point: "OptiSol", equations: list[_Constraint], tolerance: float) -> str:
@@ -7929,7 +7971,11 @@ class OptiSol:
             else:
                 points = self._get_numbers(r.check_over)
                 if i not in self._checked:
-                    self._checked[i] = self._run_with_numbers(r, points)
+                    try:
+                        self._checked[i] = self._run_with_numbers(r, points)
+                    except Exception as error:
+                        setattr(error, "_requirement", r)  # For the warning after a solve
+                        raise
                 quantity, reason = self._checked[i]
             with _onp.errstate(invalid="ignore"):
                 margin = _onp.asarray(_get_margin(_onp.asarray(quantity, dtype=float), lower, upper, equal))

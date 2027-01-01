@@ -2060,6 +2060,27 @@ def test_implicit_analysis_of_a_user_alone_in_a_design_and_copied(tmp_path):
     with pytest.raises(ValueError, match=r"already(?s:.*)opti\.named"):
         BentWing(opti.variable(init_guess=3.0), 10.0)  # Twice without a scope of its own
 
+    # `analyze()` names the bound that keeps an analysis from a solution, and an unknown that no equation determines
+    slow = asb.Opti()
+    with slow.named("slow"):
+        BentWing(slow.variable(init_guess=3.0), 2.0)  # More than 15 degrees
+    with pytest.raises(asb.Opti.SolveError) as error:
+        slow.analyze()
+    assert re.search(r"bounds(?s:.*)slow/alpha_deg \(upper bound\) at test_common\.py:\d+", "\n".join(error.value.__notes__))
+
+    class Loose(asb.ImplicitAnalysis):
+        @asb.ImplicitAnalysis.initialize
+        def __init__(self, x, *, opti: asb.Opti | None = None):
+            self.y = self.opti.variable(init_guess=1.0, name="y")
+            self.loose = self.opti.variable(init_guess=0.0, name="loose")  # In no equation
+            self.opti.subject_to(self.y == 2 * x)
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    opti.minimize((Loose(x).loose - 7) ** 2 + x**2)
+    with pytest.raises(ValueError, match=r"2 elements, but their equations 1 element(?s:.*)In no equation: loose \(test_common"):
+        opti.analyze()  # It came back at 7, wherever the objective pulled it
+
 
 def test_substitute_solution_deprecation_warning_points_at_caller():
     """

@@ -528,12 +528,27 @@ def test_requirements_of_a_sweep_are_checked_once_each_and_a_check_that_fails_si
         sols = opti.solve_sweep({k: onp.array([1.0, 2.0, 3.0])}, verbose=False)
     said = [str(w.message) for w in record if "check" in str(w.message)]
     assert len(said) == 2
-    assert said[0].startswith("The requirements could not be checked after the solve run 3 (1 of 3 runs): ValueError")
+    assert said[0].startswith(
+        "The requirement 'speed' (judged: flutter) could not be checked after the solve run 3 (1 of 3 runs): ValueError"
+    )
     assert "'speed' (judged: flutter; worst in run 2, at V=2, by 1; missed in 1 of 3 runs)" in said[1]  # With its reason
     assert len(checks) == 3
     for sol in sols[:2]:
         sol.requirements()
     assert len(checks) == 3
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    opti.minimize((x - 2) ** 2)
+
+    def boom(V):  # Raises with numbers, at `at` too
+        if not np.is_symbolic(x):
+            raise RuntimeError("boom")
+        return x * V
+
+    opti.require("boom", boom, upper=5, at=onp.array([1.0]), check_over=onp.linspace(1, 2, 3), why="w", source="wish")
+    with pytest.warns(UserWarning, match=r"The requirement 'boom' \(wish: w\) could not be checked after the solve: RuntimeError"):
+        opti.solve(verbose=False)
 
 
 def test_requirements_with_any_bounds_and_points():
