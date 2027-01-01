@@ -599,6 +599,12 @@ class KulfanAirfoil(Airfoil):
                     "For a batch of airfoils, run a function of one airfoil with `torch.vmap()` or `jax.vmap()`."
                 )
                 raise with_guide(error)  # As an array (8, n) of n airfoils in version 4
+        for name, value in (("leading_edge_weight", leading_edge_weight), ("TE_thickness", TE_thickness)):
+            if np.ndim(value) != 0:
+                raise ValueError(
+                    f"An airfoil is one shape: `{name}` must be a number, not an array of shape {np.shape(value)}. For a "
+                    "batch of airfoils, run a function of one airfoil with `torch.vmap()` or `jax.vmap()`."
+                )
         self.lower_weights = lower_weights
         self.upper_weights = upper_weights
         self.leading_edge_weight = leading_edge_weight
@@ -1324,59 +1330,9 @@ class KulfanAirfoil(Airfoil):
         Returns
         -------
         np.ndarray
-            An Nx2 ndarray of [x, y] coordinates.
+            An Nx2 ndarray of [x, y] coordinates: for an array of x/c, of shape `x_over_c.shape + (2,)`.
         """
-        x_over_c = np.array(x_over_c)
-
-        # Class function
-        C = (x_over_c) ** self.N1 * (1 - x_over_c) ** self.N2
-
-        from scipy.special import comb
-
-        def shape_function(w):
-            # Shape function (Bernstein polynomials)
-            N = np.length(w) - 1  # Order of Bernstein polynomials
-
-            K = comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
-
-            dims = (np.length(w), np.length(x_over_c))
-
-            def wide(vector):
-                return np.tile(np.reshape(vector, (1, dims[1])), (dims[0], 1))
-
-            def tall(vector):
-                return np.tile(np.reshape(vector, (dims[0], 1)), (1, dims[1]))
-
-            S_matrix = (
-                tall(K)
-                * wide(x_over_c) ** tall(np.arange(N + 1))
-                * wide(1 - x_over_c) ** tall(N - np.arange(N + 1))
-            )  # Bernstein polynomial coefficients * weight matrix
-            S_x = np.sum(tall(w) * S_matrix, axis=0)
-
-            # Calculate y output
-            y = C * S_x
-            return y
-
-        y_upper = shape_function(self.upper_weights)
-
-        # Add trailing-edge (TE) thickness
-        y_upper += x_over_c * self.TE_thickness / 2
-
-        # Add Kulfan's leading-edge-modification (LEM)
-        y_upper += (
-            self.leading_edge_weight
-            * (x_over_c)
-            * (1 - x_over_c) ** (np.length(self.upper_weights) + 0.5)
-        )
-
-        return np.stack(
-            (
-                np.reshape(x_over_c, (-1)),
-                y_upper,
-            ),
-            axis=1,
-        )
+        return self._side_coordinates(x_over_c, self.upper_weights, 1)
 
     def lower_coordinates(
         self,
@@ -1396,53 +1352,27 @@ class KulfanAirfoil(Airfoil):
         Returns
         -------
         np.ndarray
-            An Nx2 ndarray of [x, y] coordinates.
+            An Nx2 ndarray of [x, y] coordinates: for an array of x/c, of shape `x_over_c.shape + (2,)`.
         """
-        x_over_c = np.array(x_over_c)
+        return self._side_coordinates(x_over_c, self.lower_weights, -1)
 
-        # Class function
-        C = (x_over_c) ** self.N1 * (1 - x_over_c) ** self.N2
-
+    def _side_coordinates(self, x_over_c: Vectorizable, weights: Vectorizable, sign: int) -> np.ndarray:
+        """
+        The [x, y] coordinates of a side at these x/c, with [x, y] along the last axis: of shape `x_over_c.shape + (2,)`,
+        and (1, 2) for a number.
+        """
         from scipy.special import comb
 
-        def shape_function(w):
-            # Shape function (Bernstein polynomials)
-            N = np.length(w) - 1  # Order of Bernstein polynomials
-
-            K = comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
-
-            dims = (np.length(w), np.length(x_over_c))
-
-            def wide(vector):
-                return np.tile(np.reshape(vector, (1, dims[1])), (dims[0], 1))
-
-            def tall(vector):
-                return np.tile(np.reshape(vector, (dims[0], 1)), (1, dims[1]))
-
-            S_matrix = (
-                tall(K)
-                * wide(x_over_c) ** tall(np.arange(N + 1))
-                * wide(1 - x_over_c) ** tall(N - np.arange(N + 1))
-            )  # Bernstein polynomial coefficients * weight matrix
-            S_x = np.sum(tall(w) * S_matrix, axis=0)
-
-            # Calculate y output
-            y = C * S_x
-            return y
-
-        y_lower = shape_function(self.lower_weights)
-
-        # Add trailing-edge (TE) thickness
-        y_lower -= x_over_c * self.TE_thickness / 2
-
-        # Add Kulfan's leading-edge-modification (LEM)
-        y_lower += (
-            self.leading_edge_weight
-            * (x_over_c)
-            * (1 - x_over_c) ** (np.length(self.lower_weights) + 0.5)
-        )
-
-        return np.stack((np.reshape(x_over_c, (-1)), y_lower), axis=1)
+        x = np.array(x_over_c)
+        x = np.reshape(x, np.shape(x) or (1,))
+        n = np.length(weights)  # One more than the order of the Bernstein polynomials
+        i = np.reshape(np.arange(n), (n,) + (1,) * np.ndim(x))
+        S_matrix = comb(n - 1, i) * x**i * (1 - x) ** (n - 1 - i)  # Bernstein polynomial coefficients * weight matrix
+        S_x = np.sum(np.reshape(weights, np.shape(i)) * S_matrix, axis=0)
+        y = x**self.N1 * (1 - x) ** self.N2 * S_x
+        y = y + sign * x * self.TE_thickness / 2
+        y = y + self.leading_edge_weight * x * (1 - x) ** (n + 0.5)
+        return np.stack((x, y), axis=-1)
 
     def local_camber(
         self,
@@ -1467,7 +1397,7 @@ class KulfanAirfoil(Airfoil):
         if np.isscalar(x_over_c):
             return (upper[0, 1] + lower[0, 1]) / 2
         else:
-            return (upper[:, 1] + lower[:, 1]) / 2
+            return (upper[..., 1] + lower[..., 1]) / 2
 
     def local_thickness(
         self,
@@ -1495,7 +1425,7 @@ class KulfanAirfoil(Airfoil):
         if np.isscalar(x_over_c):
             return upper[0, 1] - lower[0, 1]
         else:
-            return upper[:, 1] - lower[:, 1]
+            return upper[..., 1] - lower[..., 1]
 
     def sides_apart(self) -> Vectorizable:
         """
@@ -1612,7 +1542,8 @@ class KulfanAirfoil(Airfoil):
         curvature = (powers * second) @ c
         if np.isscalar(x_over_c):
             return slope[0], curvature[0]
-        return slope, curvature
+        shape = np.shape(x_over_c)  # Computed as one column of points
+        return np.reshape(slope, shape), np.reshape(curvature, shape)
 
     def max_camber(self, x_over_c_sample: np.ndarray = np.linspace(0, 1, 101)) -> Scalar:
         """

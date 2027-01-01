@@ -212,8 +212,8 @@ def _calculate_induced_velocity_line_singularity(
 
     By convention here, positive gamma induces clockwise swirl in the flow field.
 
-    Inputs x_field and y_field can be 1D ndarrays representing various field points, in which
-    case the resulting velocities u and v have the corresponding dimensionality.
+    Inputs x_field and y_field can be arrays of field points, of any shapes that broadcast together, in
+    which case the resulting velocities u and v have their shape.
 
     Parameters
     ----------
@@ -366,11 +366,7 @@ def calculate_induced_velocity_line_singularities(
             u_field += u
             v_field += v
 
-        if x_field.ndim == 2:
-            u_field = np.reshape(u_field, x_field.shape)
-            v_field = np.reshape(v_field, x_field.shape)
-
-        return u_field, v_field
+        return np.reshape(u_field, x_field.shape), np.reshape(v_field, x_field.shape)
 
     try:
         N = len(x_panels)
@@ -393,7 +389,9 @@ def calculate_induced_velocity_line_singularities(
         u_field += u
         v_field += v
 
-    return u_field, v_field
+    # The shape of the field points, also for a single point (the panels' own function gives it one axis)
+    shape = np.broadcast_shapes(np.shape(x_field), np.shape(y_field))
+    return np.reshape(u_field + np.zeros(shape), shape), np.reshape(v_field + np.zeros(shape), shape)
 
 
 if __name__ == "__main__":

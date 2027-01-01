@@ -1358,6 +1358,11 @@ class Wing(AeroSandboxObject):
         from aerosandbox.geometry.parts import Frame
         from aerosandbox.geometry.polygon import Polygon
 
+        if np.ndim(span_fraction) != 0:
+            raise TypeError(
+                f"`Wing.section_at()` cuts one section: `span_fraction` must be one number, not an array of shape "
+                f"{np.shape(span_fraction)}. For several, call it for each."
+            )
         if self._curve is not None:  # The pieces of a placed smooth wing: the section of its curve
             return self._curve.section_at(span_fraction, plane)
         numbers_only(self, "`Wing.section_at()`", self._batch_shape())

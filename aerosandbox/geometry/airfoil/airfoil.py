@@ -1674,6 +1674,13 @@ class Airfoil(Polygon):
         Airfoil
             An Airfoil object with the new control deflection.
         """
+        for name, value in {"deflection_deg": deflection_deg, "hinge_point_x": hinge_point_x}.items():
+            if np.ndim(value) != 0:
+                raise ValueError(
+                    f"An airfoil is one shape, with one control surface: `{name}` must be a number, not an array of shape "
+                    f"{np.shape(value)}. For several, make one airfoil for each, or use `torch.vmap()` or `jax.vmap()`. "
+                    "(For a wing, `AeroBuildup` takes arrays of the deflections of its control surfaces.)"
+                )
         if modify_coordinates:
             # Find the hinge point
             hinge_point_y = np.where(
