@@ -310,7 +310,8 @@ class RotorNoise(ExplicitAnalysis):
             points or rpm, the axes of that batch come first in each result, as in the results of the analysis. Its airfoils must give a pitching
             moment ("CM"), as NeuralFoil does; otherwise, the results are NaN.
         observer_positions : ArrayLike
-            Positions of the observers (microphones), an array of shape (n, 3) [m]. In the same axes as the propeller's
+            Positions of the observers (microphones), an array of shape (..., 3) [m], such as (n, 3) for n of them; one
+            position, of shape (3,), gives results without an axis of observers. In the same axes as the propeller's
             `xyz_c` and `xyz_normal`, usually geometry axes. They move with the propeller.
         n_harmonics : int
             Number of harmonics of the blade passing frequency to compute, from the first. With subsonic tips, the steady
@@ -366,7 +367,8 @@ class RotorNoise(ExplicitAnalysis):
         -------
         dict[str, Any]
             A dictionary. Where the analysis has a batch of operating points, the axes of that batch come first in each
-            result but "band_frequency", as in the results of the analysis, such as (n_points, n_observers, n_harmonics):
+            result but "band_frequency", as in the results of the analysis, such as (n_points, n_observers, n_harmonics);
+            the axes of the observers are those of `observer_positions` without its last one:
 
             - "tone_frequency" : frequency of each harmonic, m B rpm / 60 [Hz]. Shape (n_harmonics,).
             - "tone_mean_square" : mean square pressure of each tone, its rms pressure squared [Pa^2]. Shape
@@ -429,6 +431,10 @@ class RotorNoise(ExplicitAnalysis):
         Mx = Vx / speed_of_sound
 
         ##### Where the sound that reaches each observer was emitted, relative to the propeller's hub
+        if np.shape(self.observer_positions)[-1:] != (3,):
+            raise ValueError(
+                f"`observer_positions` must have x, y and z along its last axis, of shape (..., 3), not {np.shape(self.observer_positions)}."
+            )
         positions = np.reshape(np.array(self.observer_positions), (-1, 3)) - np.reshape(
             np.array(propeller.xyz_c), (1, 3)
         )
@@ -554,14 +560,20 @@ class RotorNoise(ExplicitAnalysis):
             / (2 * np.pi)
         )
 
-        def finalize(x):  # The axes of the points first, in the shape of the batch of the analysis (none for one point)
-            return np.reshape(np.moveaxis(x, -1, 0), (*batch_shape, *np.shape(x)[:-1]))
+        # The axes of the points first, in the shape of the batch of the analysis (none for one point), and then those of
+        # the observers, in the shape of `observer_positions` without its last axis (none for one observer)
+        observer_shape = np.shape(self.observer_positions)[:-1]
+
+        def finalize(x, observers=True):
+            x = np.moveaxis(x, -1, 0)
+            own = np.shape(x)[2:] if observers else np.shape(x)[1:]
+            return np.reshape(x, (*batch_shape, *(observer_shape if observers else ()), *own))
 
         def level(x):
             return finalize(10 * np.log10(x / _REFERENCE_PRESSURE**2))
 
         tonal = {
-            "tone_frequency": finalize(frequency),
+            "tone_frequency": finalize(frequency, observers=False),
             "tone_mean_square": finalize(mean_square),
             "tone_mean_square_loading": finalize(mean_square_loading),
             "tone_mean_square_thickness": finalize(mean_square_thickness),

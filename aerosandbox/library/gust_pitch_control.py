@@ -43,6 +43,11 @@ class TransverseGustPitchControl(ImplicitAnalysis):
     def __init__(
         self, reduced_time: np.ndarray, gust_profile: np.ndarray, velocity: float, *, opti: Opti | None = None
     ):
+        if np.ndim(velocity) != 0:
+            raise ValueError(
+                "`TransverseGustPitchControl` finds one maneuver, at one speed: `velocity` must be a number, not an array "
+                f"of shape {np.shape(velocity)}. For several, make one for each."
+            )
         self.reduced_time = reduced_time
         self.gust_profile = gust_profile
         self.timesteps = len(reduced_time)

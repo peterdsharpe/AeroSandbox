@@ -4,6 +4,7 @@ from aerosandbox._callers import _user_stacklevel
 import aerosandbox.numpy as np
 from typing import Any, Literal
 from aerosandbox.common import _find_in, _get_numbers
+from aerosandbox.numpy._dispatch import convert_like
 from aerosandbox.modeling.validity import declare_domain
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
@@ -290,7 +291,9 @@ def motor_propeller_battery_performance(
 
     elif _find_in(inputs, np.library_of) in ("torch", "jax"):
         numbers = motor_propeller_battery_performance(**_get_numbers(inputs))
-        rpm = np.differentiate_root(get_imbalance_at_rpm, numbers["rpm"])
+        # The root as an array of that library, as the inputs' arrays don't multiply NumPy's
+        like = _find_in(inputs, lambda x: x if np.library_of(x) in ("torch", "jax") else None)
+        rpm = np.differentiate_root(get_imbalance_at_rpm, convert_like(numbers["rpm"], like))
         propeller_performance = BladeElementMomentum(propeller, op_point, rpm).run()
 
     else:
