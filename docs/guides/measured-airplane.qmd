@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 You designed a glider with AeroSandbox, built it, weighed it, and flew a dozen glides. Now the model and the airplane differ, and the glides can say by how much. This page puts the masses and the glides back into the design's own model: the masses as they are, the glides as four corrections of its aerodynamics, each with an error bar. Then it designs again with the corrected model.
 
-The flights on this page are simulated, so that we know the truth. It is given at the end, with what the fit got right and wrong.
+The flights on this page are simulated, so that we know the truth. It is given at the end.
 
 ## The glider
 
@@ -56,12 +56,8 @@ weighed = {  # On a scale [kg]
 }
 design = sum((asb.MassProperties(mass=m, x_cg=x) for m, x in estimated.values()),
              asb.MassProperties(mass=0))
-moved = {name: (weighed[name] - m) * (x - design.x_cg) / design.mass  # [m]
-         for name, (m, x) in estimated.items()}
 print(f"Design: {design.mass * 1e3:.1f} g, balanced at {design.x_cg * 1e3:.1f} mm")
 print(f"Weighed parts: {sum(weighed.values()) * 1e3:.1f} g")
-for name in sorted(moved, key=lambda name: -abs(moved[name]))[:2]:
-    print(f"  {name} moves the center of gravity by {moved[name] * 1e3:+.1f} mm")
 ```
 
 Then weigh the finished airplane, and balance it on two fingers at the wing's spar: to about 1.5 mm, if you mark where. What you did not weigh (glue, covering, wires) is the difference. The design wants the center of gravity at 100 mm; ballast in the nose, 150 mm ahead of the wing, brings it there:
@@ -76,22 +72,25 @@ print(f"Not weighed: {rest * 1e3:.1f} g, at {rest_x * 1e3:.0f} mm")
 print(f"Ballast in the nose: {ballast * 1e3:.2f} g")
 ```
 
-With the ballast, the airplane weighs 78.5 g, and balances at 99.2 mm. These two numbers go into the model. A gram or a millimeter more is easy to price, with the design's aerodynamics: make them parameters, and ask for their [sensitivities](sensitivities.qmd).
+With the ballast, the airplane weighs 78.5 g. Balanced again on two fingers, it balances at 99.2 mm: 100 mm, within the 1.5 mm that the fingers can tell. These two measured numbers go into the model. What a gram or a millimeter more does to the sink follows from the design's aerodynamics: make them parameters, and ask for their [sensitivities](sensitivities.qmd).
 
 ```{python}
 mass, x_cg_measured, z_cg = 0.0785, 0.0992, -0.004  # kg, m, m
 
 opti = asb.Opti()
 m, x = opti.parameter(mass), opti.parameter(x_cg_measured)
-speed = opti.variable(init_guess=3.0, lower=1.5)  # m/s
+# A start faster than the least sink: from near the stall, a solve can fail
+v_guess = np.sqrt(2 * mass * 9.81 / (1.225 * airplane.s_ref * 0.5))  # m/s, at CL = 0.5
+speed = opti.variable(init_guess=v_guess)
 glide = asb.Trim(airplane, asb.OperatingPoint(velocity=speed),
                  asb.MassProperties(mass=m, x_cg=x, z_cg=z_cg), ["Elevator"], thrust=0)
 sink = -speed * np.sind(glide.flight_path_angle_deg)  # m/s
 opti.minimize(sink)
 sol = opti.solve(verbose=False)
-print(f"Least sink {sol(sink):.3f} m/s at {sol(speed):.2f} m/s")
-per_gram = sol.sensitivity(m, of=sink) * 1e-3 * 1e3  # mm/s per g
-per_mm = sol.sensitivity(x, of=sink) * 1e-3 * 1e3  # mm/s per mm
+v_design = sol(speed)  # The design's speed of least sink
+print(f"Least sink {sol(sink):.3f} m/s at {v_design:.2f} m/s")
+per_gram = sol.sensitivity(m, of=sink)  # m/s per kg = mm/s per g
+per_mm = sol.sensitivity(x, of=sink)  # m/s per m = mm/s per mm
 print(f"  a gram more:        {per_gram:+.2f} mm/s")
 print(f"  1 mm further back:  {per_mm:+.2f} mm/s")
 ```
@@ -101,21 +100,24 @@ print(f"  1 mm further back:  {per_mm:+.2f} mm/s")
 
 ## Which flights to make
 
-The glides measure the sink and the speed at a few elevator settings. Take six, from the design's least sink to 1.5 times its speed. On the ground, the model tells you which:
+The glides measure the sink and the speed at a few elevator settings. Take six, from 1.15 to 1.8 times the design's speed of least sink. On the ground, the model tells you which:
 
 ```{python}
-trims = asb.Trim(airplane, asb.OperatingPoint(velocity=np.array([1, 1.5]) * sol(speed)),
-                 asb.MassProperties(mass=mass, x_cg=x_cg_measured, z_cg=z_cg),
-                 ["Elevator"], thrust=0)
-print("Elevator [°]:", trims.deflections_deg["Elevator"].round(1))
+plan = asb.Trim(airplane,
+                asb.OperatingPoint(velocity=np.geomspace(1.15, 1.8, 6) * v_design),
+                asb.MassProperties(mass=mass, x_cg=x_cg_measured, z_cg=z_cg),
+                ["Elevator"], thrust=0)
+plan_sink = -plan.op_point.velocity * np.sind(plan.flight_path_angle_deg)  # m/s
+print("Speed [m/s]: ", plan.op_point.velocity.round(2))
+print("Elevator [°]:", plan.deflections_deg["Elevator"].round(1))
 ```
 
-Here, from `{python} f"{trims.deflections_deg['Elevator'][0]:.1f}"`° to `{python} f"{trims.deflections_deg['Elevator'][1]:.1f}"`°: mark six settings in between on the transmitter. Then make the glides count:
+Mark these six settings on the transmitter. Then make the glides count:
 
 - **Each setting twice**, on two flights, so that the scatter between them shows the noise.
-- **Out and back** in line with the wind: climb, cut the motor, set the elevator, glide straight for 36 s, turn, and glide back for 36 s. A steady wind then cancels in the mean of the two legs. Start high enough: the fastest setting here sinks 0.5 m/s, so 36 m in the two legs, and a margin.
-- **In calm air**, such as the morning. Gusts make a steady glide sink more than in still air, the more the closer it flies to the stall: keep the slowest setting well above the stall.
-- **Log the barometer and the GPS.** A stopwatch and a known height alone give the sink but not the speed. On a similar glider, twelve timed glides left error bars about twice as wide as twelve logged ones.
+- **Out and back** in line with the wind: climb, cut the motor, set the elevator, glide straight for 36 s, turn, and glide back for 36 s. A steady wind then cancels in the mean of the two legs. Start high enough: the fastest setting sinks `{python} f"{plan_sink[-1]:.2f}"` m/s, so `{python} f"{72 * plan_sink[-1]:.0f}"` m in the two legs, and a margin: the airplane may fly its settings faster than the model says.
+- **Not slower.** Gusts, and even calm air that moves a little, make a glide sink more than a steady one, and the more, the closer it flies to its least sink. The fit can't tell this from more drag, and its error bars come out too small.
+- **Log the barometer and the GPS.** A stopwatch and a known height alone give the sink but not the speed. In a plan for a similar glider, twelve timed glides left error bars about twice as wide as twelve logged ones.
 
 Reduce each leg to two numbers. Drop its first 6 s (the turn, and the airplane settling), fit a straight line through the barometer's heights, and average the GPS's ground speed:
 
@@ -134,34 +136,34 @@ import io
 import pandas as pd
 
 legs = pd.read_csv(io.StringIO("""flight,elevator_deg,direction,ground_speed,sink
-1,-8.0,out,3.15,0.22
-1,-8.0,back,2.5,0.271
-2,-6.5,out,2.85,0.315
-2,-6.5,back,3.03,0.211
-3,-5.0,out,4.14,0.281
-3,-5.0,back,2.19,0.335
-4,-3.5,out,4.21,0.307
-4,-3.5,back,2.49,0.332
-5,-2.0,out,3.87,0.36
-5,-2.0,back,3.79,0.261
-6,-0.5,out,3.29,0.534
-6,-0.5,back,5.6,0.43
-7,-8.0,out,3.68,0.264
-7,-8.0,back,2.07,0.4
-8,-6.5,out,3.39,0.2
-8,-6.5,back,2.54,0.291
-9,-5.0,out,2.03,0.304
-9,-5.0,back,4.35,0.249
-10,-3.5,out,2.69,0.365
-10,-3.5,back,4.29,0.329
-11,-2.0,out,4.11,0.371
-11,-2.0,back,3.71,0.294
-12,-0.5,out,3.4,0.5
-12,-0.5,back,5.72,0.537
+1,-5.0,out,4.11,0.149
+1,-5.0,back,2.16,0.326
+2,-3.4,out,2.37,0.33
+2,-3.4,back,4.55,0.376
+3,-2.1,out,4.92,0.394
+3,-2.1,back,2.45,0.335
+4,-0.9,out,4.88,0.489
+4,-0.9,back,3.72,0.512
+5,0.2,out,5.31,0.569
+5,0.2,back,4.29,0.548
+6,1.2,out,5.04,0.868
+6,1.2,back,6.54,0.871
+7,-5.0,out,3.44,0.32
+7,-5.0,back,2.8,0.338
+8,-3.4,out,4.07,0.375
+8,-3.4,back,2.78,0.303
+9,-2.1,out,4.94,0.398
+9,-2.1,back,2.71,0.299
+10,-0.9,out,3.14,0.429
+10,-0.9,back,5.41,0.44
+11,0.2,out,3.94,0.572
+11,0.2,back,5.71,0.604
+12,1.2,out,7.02,0.823
+12,1.2,back,4.78,0.887
 """))  # Ground speed and sink [m/s], each the mean of a leg
 ```
 
-The settings were `{python} ", ".join(f"{e:g}°" for e in sorted(set(legs["elevator_deg"])))`. The wind changed the ground speed by up to 2 m/s between the two legs of a flight, and moving air the sink by up to 0.1 m/s.
+The wind changed the ground speed by up to `{python} f"{legs.groupby('flight')['ground_speed'].agg(lambda s: s.max() - s.min()).max():.1f}"` m/s between the two legs of a flight, and moving air the sink by up to `{python} f"{legs.groupby('flight')['sink'].agg(lambda s: s.max() - s.min()).max():.2f}"` m/s.
 
 ## Correct the design's model
 
@@ -201,12 +203,16 @@ The noise, and each flight's speed through the air, the mean of its two legs' gr
 
 ```{python}
 flights = legs.groupby("flight").mean(numeric_only=True)  # Out and back: no wind
+repeats = flights.groupby("elevator_deg").size()
+if repeats.min() < 2:
+    raise ValueError(f"Fly each setting twice, to see the noise: {repeats.idxmin()}° "
+                     f"was flown {repeats.min()} time(s).")
 sd_sink = np.sqrt(legs.groupby("elevator_deg")["sink"].var().mean())
 sd_airspeed = np.sqrt(flights.groupby("elevator_deg")["ground_speed"].var().mean())
 print(f"{sd_sink:.3f} m/s of sink per leg, {sd_airspeed:.3f} m/s of speed per flight")
 ```
 
-The error bars come from [sensitivities](sensitivities.qmd): `sol.sensitivity(measured, of=estimate)` says how much each measured number moves the estimates. Each measured number has an error of known size, so the estimates' covariance follows, with no solve more.
+The fit's misfit weighs each measured number by its error, and each correction by what you knew before:
 
 ```{python}
 prior_sd = {"drag": 0.25, "moment": 0.02, "tail lift": 0.15}
@@ -217,8 +223,8 @@ n_crit = opti.parameter(9.0)
 correction = {name: opti.variable(init_guess=0, scale=sd, lower=-4 * sd, upper=4 * sd)
               for name, sd in prior_sd.items()}
 x_cg = opti.variable(init_guess=x_cg_measured)
-first_guess = flights.groupby("elevator_deg")["ground_speed"].mean().to_numpy()
-speed = opti.variable(init_guess=first_guess, lower=1.5)  # Of each trim
+speed = opti.variable(  # Of each trim, from the flights
+    init_guess=flights.groupby("elevator_deg")["ground_speed"].mean().to_numpy())
 analysis = functools.partial(asb.AeroBuildup, n_crit=n_crit,
                              section_model=corrected(*correction.values()))
 glides = asb.Trim(airplane, asb.OperatingPoint(velocity=speed),
@@ -237,40 +243,33 @@ predicted = np.concatenate([
 ])
 misfit = np.sum(((measured - predicted) / errors) ** 2) / 2
 opti.minimize(misfit)
+```
 
+The error bars come from [sensitivities](sensitivities.qmd): `sol.sensitivity(measured, of=estimate)` says how much each measured number moves the estimates, so with the errors of the measured numbers it gives the estimates' covariance, with no solve more. The fit is solved at each n_crit of the grid, up and down it, as a fit can stop in a local optimum from one side; each n_crit gets the weight of its evidence in Laplace's approximation (its misfit, the width of its estimates, and the 9 ± 2 that you knew before), and the fits combine as a mixture:
+
+```{python}
 grid = np.arange(4, 13.01, 0.5)
 up = opti.solve_sweep({n_crit: grid}, warm_start=True, verbose=False)
 down = opti.solve_sweep({n_crit: grid[::-1]}, warm_start=True, verbose=False)[::-1]
 estimate, fits = np.stack([*correction.values(), x_cg]), []
 for n, *sols in zip(grid, up, down):  # At each n_crit, the better of the two
-    sol = min([s for s in sols if s is not None], key=lambda s: s(misfit))
-    S = sol.sensitivity(measured, of=estimate) * errors  # d(estimate) / d(error)
-    cov = S @ S.T  # Of drag, moment, tail lift, and the center of gravity
-    log_weight = np.linalg.slogdet(cov)[1] / 2 - sol(misfit) - (n - 9) ** 2 / 8
-    fits.append((n, sol(estimate), cov, log_weight))
-```
+    sol = min([s for s in sols if s is not None], key=lambda s: s(misfit), default=None)
+    if sol is not None:
+        S = sol.sensitivity(measured, of=estimate) * errors  # d(estimate) / d(error)
+        C = np.diag([0.0] * 4 + [0.5**2 / 12])  # n_crit: within a step of the grid
+        C[:4, :4] = S @ S.T  # Of drag, moment, tail lift, and the center of gravity
+        log_weight = np.linalg.slogdet(S @ S.T)[1] / 2 - sol(misfit) - (n - 9) ** 2 / 8
+        fits.append((np.append(sol(estimate), n), C, log_weight))
 
-The weight of each n_crit is its evidence, in Laplace's approximation: the fit's misfit, the width of its estimates, and how likely that n_crit was before (9 ± 2). The fits at all n_crit together give the corrections and their error bars:
-
-```{python}
-weights = np.exp([f[3] - max(f[3] for f in fits) for f in fits])
+means, covs, log_weights = map(np.array, zip(*fits))
+weights = np.exp(log_weights - log_weights.max())
 weights /= weights.sum()
-means = np.array([[*e[:3], n, e[3]] for n, e, _, _ in fits])  # With n_crit 4th
-covs = np.zeros((len(fits), 5, 5))
-covs[:, [[0], [1], [2], [4]], [0, 1, 2, 4]] = [f[2] for f in fits]
-covs[:, 3, 3] = 0.5**2 / 12  # Within a step of the grid
-theta = weights @ means
-cov = np.einsum("g,gij->ij", weights, covs + np.einsum("gi,gj->gij", means - theta,
-                                                          means - theta))
+theta = weights @ means  # drag, moment, tail lift, center of gravity, n_crit
+cov = np.einsum("g,gij->ij", weights,
+                covs + np.einsum("gi,gj->gij", means - theta, means - theta))
 sd = np.sqrt(np.diag(cov))
-rows = [  # name, scale, format, and the error bar before the glides
-    ("drag [%]", 100, "+7.0f", 0.25), ("moment", 1, "+7.3f", 0.02),
-    ("tail lift [%]", 100, "+7.0f", 0.15), ("n_crit", 1, "7.1f", 2),
-    ("center of gravity [mm]", 1e3, "7.1f", 1.5e-3),
-]
-for (name, scale, f, before), value, error in zip(rows, theta, sd):
-    print(f"{name:24}{value * scale:{f}} ± {error * scale:<8.2g}"
-          f"(before: ± {before * scale:.2g})")
+for name, value, error in zip([*prior_sd, "x_cg [m]", "n_crit"], theta, sd):
+    print(f"{name:10}{value:+8.4f} ± {error:.4f}")
 ```
 
 ## What the glides tell
@@ -278,20 +277,21 @@ for (name, scale, f, before), value, error in zip(rows, theta, sd):
 The corrected model predicts what you fly for. Its error bars come from the covariance above, with the sensitivities of each prediction to the corrections:
 
 ```{python}
-curve_speeds = np.linspace(2.6, 4.6, 21)  # m/s
+flown = flights["ground_speed"]
+curve_speeds = np.linspace(flown.min(), flown.max(), 20)  # m/s, as far as flown
 
 
 def predict(theta, cov):
-    """Least sink, best glide, static margin and neutral point, and the sink at each
-    of curve_speeds, with their error bars."""
+    """Least sink, its speed, best glide, static margin and neutral point, and the sink
+    at each of curve_speeds, with their error bars."""
     opti = asb.Opti()
-    p = opti.parameter(theta)  # drag, moment, tail lift, n_crit, center of gravity
-    speed = opti.variable(init_guess=[2.8, 3.2], lower=1.5)  # Least sink, best glide
+    p = opti.parameter(theta)  # drag, moment, tail lift, center of gravity, n_crit
+    speed = opti.variable(init_guess=v_design * np.array([1, 1.2]))  # Least sink, glide
     V = np.concatenate([speed, curve_speeds])
     glides = asb.Trim(
         airplane, asb.OperatingPoint(velocity=V),
-        asb.MassProperties(mass=mass, x_cg=p[4], z_cg=z_cg), ["Elevator"], thrust=0,
-        analysis=functools.partial(asb.AeroBuildup, n_crit=p[3],
+        asb.MassProperties(mass=mass, x_cg=p[3], z_cg=z_cg), ["Elevator"], thrust=0,
+        analysis=functools.partial(asb.AeroBuildup, n_crit=p[4],
                                    section_model=corrected(p[0], p[1], p[2])),
     )
     gamma = glides.flight_path_angle_deg
@@ -299,40 +299,43 @@ def predict(theta, cov):
     margin = glides.get_static_margin(alpha_step_deg=1.0)[0]
     opti.minimize(sink[0] / 0.2 - gamma[1] / 4)  # Two optima at once
     sol = opti.solve(verbose=False)
-    neutral_point = p[4] + margin * airplane.c_ref
-    out = np.concatenate([
-        np.stack([sink[0], 1 / np.tand(-gamma[1]), margin, neutral_point]), sink[2:]])
+    neutral_point = p[3] + margin * airplane.c_ref
+    out = np.concatenate([np.stack([sink[0], speed[0], 1 / np.tand(-gamma[1]), margin,
+                                    neutral_point]), sink[2:]])
     G = sol.sensitivity(p, of=out)
     return sol(out), np.sqrt(np.diag(G @ cov @ G.T))
 
 
-designed, _ = predict(np.array([0, 0, 0, 9, x_cg_measured]), np.zeros((5, 5)))
+designed, _ = predict(np.array([0, 0, 0, x_cg_measured, 9]), np.zeros((5, 5)))
 fitted, fitted_sd = predict(theta, cov)
-curve, curve_sd = fitted[4:], fitted_sd[4:]
-near = curve_speeds[curve - fitted[0] < fitted_sd[0]]
-for i, (name, scale) in enumerate([("least sink [mm/s]", 1e3), ("best glide", 1),
-                                   ("static margin", 1), ("neutral point [mm]", 1e3)]):
-    print(f"{name:20}{fitted[i] * scale:7.3g} ± {fitted_sd[i] * scale:<6.2g}"
+curve, curve_sd = fitted[5:], fitted_sd[5:]
+for i, (name, scale) in enumerate([
+        ("least sink [mm/s]", 1e3), ("at [m/s]", 1), ("best glide", 1),
+        ("static margin", 1), ("neutral point [mm]", 1e3)]):
+    print(f"{name:20}{fitted[i] * scale:7.3g} ± {fitted_sd[i] * scale:<7.2g}"
           f"(designed: {designed[i] * scale:.3g})")
-print(f"Within its error bar from {near.min():.1f} to {near.max():.1f} m/s")
+slowest = flights.groupby("elevator_deg")["ground_speed"].mean().min()
+print(f"The slowest setting flew {slowest / fitted[1]:.2f} times this speed")
 ```
+
+If that last number is below 1.1, the plan flew too slowly for this airplane: fly a second day, with the settings that the plan's cell gives for 1.15 to 1.8 times the fitted speed and with `analysis=` the corrected model (below), drop the legs of the first day slower than 1.1 times it, and fit again.
 
 ```{python}
 #| label: fig-sink
-#| fig-cap: "The sink over the speed, of the model as designed and as corrected by the glides (with its error bar, one standard deviation), and the twelve flights (the mean of their two legs)."
+#| fig-cap: "The sink over the speed, of the model as designed and as corrected by the glides (with its error bar, one standard deviation), and the twelve flights (the mean of their two legs). The curves span the speeds flown; the least sink lies below them."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(7, 4))
-ax.plot(curve_speeds, designed[4:], "--", color="gray", label="as designed")
+ax.plot(curve_speeds, designed[5:], "--", color="gray", label="as designed")
 ax.fill_between(curve_speeds, curve - curve_sd, curve + curve_sd, color="C0",
                 alpha=0.25, linewidth=0)
 ax.plot(curve_speeds, curve, color="C0", label="corrected by the glides")
+ax.plot(fitted[1], fitted[0], "D", color="C0", label="its least sink")
 ax.plot(flights["ground_speed"], flights["sink"], "o", color="black", label="flights")
 ax.set_xlabel("Speed [m/s]")
 ax.set_ylabel("Sink [m/s]")
-ax.set_ylim(0.2, 0.56)
 ax.legend(loc="upper left")
 plt.show()
 ```
@@ -342,21 +345,22 @@ plt.show()
 #| echo: false
 #| classes: content-hidden
 ax.get_legend().remove()
+ax.lines[2].remove()  # Its least sink
 ax.lines[0].remove()  # As designed
 _x, _y = flights["ground_speed"].to_numpy(), flights["sink"].to_numpy()
-_i = np.argmax(_y - np.interp(_x, curve_speeds, curve))  # The flight farthest above
-_common.card(ax, (_x[_i], _y[_i] + 0.03, "glides", "black"),
-             (4.3, np.interp(4.3, curve_speeds, curve) - 0.07, "corrected", "C0"))
+_i = np.argmax(_y)  # The fastest flight, at the top
+_common.card(ax, (_x[_i] - 0.25 * (_x.max() - _x.min()), _y[_i], "glides", "black"),
+             (curve_speeds[-3], curve[-3] - 0.07, "corrected", "C0"))
 ```
 
-- **The least sink** is known to ± `{python} f"{100 * fitted_sd[0] / fitted[0]:.0f}"`%. Each flight scatters, as @fig-sink shows, but together they fix the curve. Its error bar is wide here because two n_crit explain the glides about equally well.
-- **The best speed is a band,** not a number: the curve is flat near its bottom, and every speed from `{python} f"{near.min():.1f}"` to `{python} f"{near.max():.1f}"` m/s sinks within the least sink's error bar. (`{python} f"{near.min():.1f}"` m/s is the slowest speed of the curve, near the stall.) Don't read the best speed to a hundredth: in the checks below, the error bars of the speeds for the least sink and the best glide came out too small.
-- **The static margin and the neutral point** come from how the speed changes with the elevator, so from the GPS. They are what a builder most needs, and the glides give the neutral point to ± `{python} f"{fitted_sd[3] * 1e3:.0f}"` mm.
+- **The least sink** is known to ± `{python} f"{100 * fitted_sd[0] / fitted[0]:.0f}"`%. Each flight scatters, as @fig-sink shows, but together they fix the curve.
+- **The speed of least sink,** `{python} f"{fitted[1]:.2f}"` m/s, lies below the slowest glide: it comes from the model's curve, below where the glides correct it. Slower still, the sink rises quickly: fly a little faster than this.
+- **The static margin and the neutral point** come from how the speed changes with the elevator, so from the GPS. They are what a builder most needs, and the glides give the neutral point to ± `{python} f"{fitted_sd[4] * 1e3:.0f}"` mm.
 
 ## What the glides cannot tell
 
 - **The tail's lift** stays near what you knew before: ± `{python} f"{100 * sd[2]:.0f}"`%, against ± 15%. In a steady glide, more tail lift and more elevator power nearly cancel. A pitch response (a logged elevator doublet) or a second center of gravity would separate them.
-- **How far to trust the error bars.** This page's fit was checked on simulated days of this glider, 200 with the corrections of this page, and 200 with other corrections, each drawn from what you knew before (below). With this page's corrections, the error bars held. With the others, they were too small: in gusts as here, 1.8 to 2.2 times for the drag, n_crit, the least sink, the static margin and the neutral point, and in calm air 1.3 to 1.6 times, the most where the true n_crit was above 9. The fit sees how much the glides scatter, but not that gusts can make a steady glide sink more on average, the most near the stall. So fly in calm air, keep the slowest setting well above the stall, and read an error bar as the smaller part of what you don't know.
+- **How far to trust the error bars.** On simulated days of this glider, with 168 sets of corrections drawn from what you knew before, flown by this plan and the rule above (a second day on 64 to 70 of them), the typical error was 0.9 to 1.2 times the error bar in gusts as here, and 1.1 to 1.3 times in calm air, where 1 is right. Large misses were more common than that: within two error bars on 73% to 89% of the days, where 95% is right. Flown at or below 1.1 times the speed of least sink, the error bars came out 2 to 9 times too small in gusts, and 1.5 to 2.7 times in calm air.
 - **Anything the model does not have.** The four corrections can only move the model as far as they reach. A drag that the model lacks, such as a logger strapped to the pod, appears as more profile drag: that is fine for this airplane, but not for a new wing.
 
 ## Design again
@@ -367,14 +371,16 @@ With the corrected model, the design questions get new answers. Where should the
 def balance(analysis, margin_sd=0.0):
     """Where to balance for the least sink, with a margin of 0.15 (+ 2 sd) to 4 m/s."""
     opti = asb.Opti()
-    x_cg = opti.variable(init_guess=0.100, lower=0.07, upper=0.13)
-    speed = opti.variable(init_guess=3.0, lower=1.5)
+    x_cg = opti.variable(init_guess=x_cg_measured)
+    speed = opti.variable(init_guess=v_design)
     glides = asb.Trim(
         airplane, asb.OperatingPoint(velocity=np.stack([speed, 4.0])),
         asb.MassProperties(mass=mass, x_cg=x_cg, z_cg=z_cg), ["Elevator"], thrust=0,
         analysis=analysis,
     )
     margins = glides.get_static_margin(alpha_step_deg=1.0)  # At the two speeds
+    # margin_sd is the fit's, at the least sink and the measured center of gravity:
+    # held the same at both speeds and wherever the center of gravity moves
     opti.subject_to(margins - 2 * margin_sd >= 0.15)
     sink = -speed * np.sind(glides.flight_path_angle_deg[0])
     opti.minimize(sink)
@@ -382,12 +388,12 @@ def balance(analysis, margin_sd=0.0):
     return sol(x_cg), sol(sink)
 
 
-measured_model = functools.partial(asb.AeroBuildup, n_crit=theta[3],
+measured_model = functools.partial(asb.AeroBuildup, n_crit=theta[4],
                                    section_model=corrected(*theta[:3]))
 balanced = {
     "the design's model": balance(asb.AeroBuildup),
     "the corrected model": balance(measured_model),
-    "the corrected model, with its error bar": balance(measured_model, fitted_sd[2]),
+    "the corrected model, with its error bar": balance(measured_model, fitted_sd[3]),
 }
 print("Balance at, with")
 for model, (x, sink) in balanced.items():
@@ -406,41 +412,34 @@ The glides moved the answer by `{python} f"{(_mean[0] - _design[0]) * 1e3:+.1f}"
 The glides were simulated with the model of this page and these corrections, in wind, gusts and moving air, with the noise of a barometer and a GPS:
 
 ```{python}
-truth = [0.12, -0.010, -0.10, 7.0, 0.100]  # drag, moment, tail lift, n_crit, x_cg
+truth = [0.12, -0.010, -0.10, 0.100, 7.0]  # drag, moment, tail lift, x_cg, n_crit
 true, _ = predict(np.array(truth), np.zeros((5, 5)))
-rows += [("least sink [mm/s]", 1e3, "7.0f"), ("best glide", 1, "7.1f"),
-         ("static margin", 1, "7.3f"), ("neutral point [mm]", 1e3, "7.1f")]
-print(f"{'':24}{'fitted':>7}{'truth':>18}{'off by':>10}")
-for (name, scale, f, *_), value, error, right in zip(
-        rows, [*theta, *fitted[:4]], [*sd, *fitted_sd[:4]], [*truth, *true[:4]]):
-    print(f"{name:24}{value * scale:{f}} ± {error * scale:<8.2g}{right * scale:{f}}"
-          f"{(value - right) / error:+7.1f} sd")
-true_model = functools.partial(asb.AeroBuildup, n_crit=7.0,
-                               section_model=corrected(0.12, -0.010, -0.10))
-true_margins = {
-    model: asb.Trim(airplane, asb.OperatingPoint(velocity=np.array([2.6, 4.0])),
+rows = {"drag": (theta[0], sd[0], truth[0]), "n_crit": (theta[4], sd[4], truth[4]),
+        "least sink": (fitted[0], fitted_sd[0], true[0]),
+        "static margin": (fitted[3], fitted_sd[3], true[3])}
+for name, (value, error, right) in rows.items():
+    print(f"{name:14}{value:+7.3f} ± {error:.3f}, truth {right:+7.3f}")
+true_model = functools.partial(asb.AeroBuildup, n_crit=truth[4],
+                               section_model=corrected(*truth[:3]))
+true_margins = {}
+for model, (x, _) in balanced.items():
+    trim = asb.Trim(airplane, asb.OperatingPoint(velocity=4.0),
                     asb.MassProperties(mass=mass, x_cg=x, z_cg=z_cg), ["Elevator"],
-                    thrust=0, analysis=true_model).get_static_margin(alpha_step_deg=1.0)
-    for model, (x, _) in balanced.items()
-}
-print("True static margins at 2.6 and 4 m/s, when balanced with")
-for model, margins in true_margins.items():
-    print(f"  {model:41}{margins.round(3)}")
+                    thrust=0, analysis=true_model)
+    true_margins[model] = trim.get_static_margin(alpha_step_deg=1.0)
+    print(f"Balanced with {model}: true margin at 4 m/s {true_margins[model]:.3f}")
 ```
 
 ```{python}
 #| include: false
 _true_design, _true_mean, _true_safe = true_margins.values()
+_off = max(abs(value - right) / error for value, error, right in rows.values())
 ```
 
-- **It found** the moment and the center of gravity, and the least sink, the static margin and the neutral point are within an error bar of the truth.
-- **It missed the drag:** `{python} f"{100 * theta[0]:+.0f}"`% ± `{python} f"{100 * sd[0]:.0f}"`% for a truth of +12%, and n_crit: `{python} f"{theta[3]:.1f}"` ± `{python} f"{sd[3]:.1f}"` for 7. At these Reynolds numbers, a lower n_crit also lowers the drag, and the glides can hardly tell the two apart: in the fit, their correlation is `{python} f"{cov[0, 3] / (sd[0] * sd[3]):+.2f}"`. Their error bars are wide for that reason, and the predictions, which depend on the two together, came out right.
-- **The requirement:** balanced with the design's model or at the fit's mean, the true margin at 4 m/s is `{python} f"{_true_design[1]:.3f}"` and `{python} f"{_true_mean[1]:.3f}"`, below the 0.15 that the design asked for; with the error bar, it is `{python} f"{_true_safe[1]:.3f}"`.
+All four are within `{python} f"{_off:.1f}"` error bars of the truth. Balanced with the design's model or at the fit's mean, the true margin at 4 m/s is `{python} f"{_true_design:.3f}"` and `{python} f"{_true_mean:.3f}"`, below the 0.15 that the design asked for; balanced with the error bar, it is `{python} f"{_true_safe:.3f}"`.
 
 ## Good to know
 
-- **The weights of the n_crit grid** are the evidence of each fit in Laplace's approximation: see [Fit a model to data](fit-models-to-data.qmd) for fits of formulas, which need none of this.
-- **The check of the error bars:** 200 simulated days with this page's corrections, and 200 days each with its own corrections, drawn from what the fit assumes you knew before, in the gusts of this page and in calm air. Each day had its own wind, gusts, moving air, and noise of the barometer and the GPS. With this page's corrections, the truth was within one error bar on 61% (drag) to 90% (neutral point) of the days, and within two on 89% to 100%, where a right error bar gives 68% and 95%; the speed of the best glide fared worst, with 45% and 91%. With the drawn corrections, in gusts, the same numbers were 37% (n_crit) to 64% (moment), and 55% to 92%. "Too small by 2 times" above means that the median error was 2 times what a right error bar gives.
 - **The corrections belong to this airplane**, with its surface, its airfoils as built, and its pod. A new airplane of the same build can start from them as what you knew before its own glides.
 - **`section_model` is experimental:** its names, arguments and results may change in any 5.x release.
 
