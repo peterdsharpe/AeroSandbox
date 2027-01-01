@@ -1,3 +1,8 @@
+import functools
+from collections.abc import Callable
+
+import numpy as onp
+
 from aerosandbox.common import (
     _is_captured,
     _Results,
@@ -17,6 +22,86 @@ from aerosandbox.propulsion.propeller import Propeller
 import aerosandbox.numpy as np
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
+
+
+# The largest |CL''| + |CD''| [per degree^2] of sections in `Airfoil.get_aero_from_neuralfoil()`, for the model sizes
+# "xsmall" and "small" of NeuralFoil, in bins of 2 degrees of angle of attack from -24 to 24 degrees; beyond, where the
+# 360-degree model has all but taken over, 0.6 for both. Of 20 airfoils, at Reynolds numbers of 1e4 to 1e7, Mach numbers
+# of 0 to 0.6, n_crit of 4 to 14, with NeuralFoil 0.4.11, on steps of 0.01 degrees. These have settled: steps of 0.004
+# degrees find 2% more. For the larger sizes, they have not ("medium" 9% more, "large" 26%, "xlarge" twice as much), so
+# the search marches on the curves of "small" for them.
+_SECTION_CURVATURE = {
+    "xsmall": (4.1, 8.4, 7.1, 3.4, 4.6, 3.5, 6.1, 2.3, 2.0, 1.8, 0.75, 0.57)
+    + (4.7, 0.43, 2.4, 4.6, 6.4, 11.0, 14.0, 12.0, 14.0, 11.0, 8.4, 3.2),
+    "small": (5.1, 8.2, 14.0, 11.0, 8.5, 5.8, 12.0, 5.9, 2.8, 3.1, 5.5, 3.6)
+    + (1.3, 4.1, 2.9, 4.8, 13.0, 16.0, 16.0, 18.0, 18.0, 21.0, 11.0, 4.7),
+}
+
+
+@functools.cache
+def _largest_in_ranges(model_size: str) -> onp.ndarray:
+    """The largest of `_SECTION_CURVATURE[model_size]` from bin i to bin j, with the bins beyond 24 degrees at both ends."""
+    bins = onp.array([0.6, *_SECTION_CURVATURE[model_size], 0.6])
+    return onp.array([[bins[min(i, j) : max(i, j) + 1].max() for j in range(26)] for i in range(26)])
+
+
+def _section_curvature(model_size: str, alpha_1: onp.ndarray, alpha_2: onp.ndarray) -> onp.ndarray:
+    """The largest |CL''| + |CD''| of sections between two angles of attack [degrees], from `_SECTION_CURVATURE`."""
+    i, j = [onp.clip((onp.asarray(a) + 24) // 2 + 1, 0, 25).astype(int) for a in (alpha_1, alpha_2)]
+    return _largest_in_ranges(model_size)[i, j]
+
+
+_NO_INFLOW_ANGLES = (
+    "Could not solve for the inflow angles of the propeller at some stations and operating "
+    "points. Check the inputs for unphysical values or NaNs."
+)
+
+
+def _find_bracketed_roots(
+    f: Callable[[onp.ndarray, onp.ndarray], onp.ndarray],
+    at: onp.ndarray,
+    x_1: onp.ndarray,
+    f_1: onp.ndarray,
+    x_2: onp.ndarray,
+    f_2: onp.ndarray,
+    xatol: float,
+) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray, onp.ndarray]:
+    """
+    Chandrupatla's method for the zeros of `f(x, at)`, one for each element `at`, between `x_1` and `x_2`, where `f`
+    has the values `f_1` and `f_2` of opposite signs (so they are not evaluated again), with a secant step first.
+
+    Gives the zeros, to `xatol`; the ends of each last bracket, where `f` is positive and where it is not; and whether
+    each converged.
+    """
+    # `a` and `b` bracket the zero, `a` is the newest point, and `c` the one it replaced
+    a, fa, b, fb = (onp.array(v, dtype=float) for v in (x_1, f_1, x_2, f_2))
+    c, fc = b.copy(), fb.copy()
+    with onp.errstate(divide="ignore", invalid="ignore"):
+        t = fa / (fa - fb)  # Of the way from a to b
+    for n in range(101):
+        is_a = onp.abs(fa) < onp.abs(fb)
+        x = onp.where(is_a, a, b)
+        with onp.errstate(divide="ignore", invalid="ignore"):
+            t_min = (xatol + 4 * onp.finfo(float).eps * onp.abs(x)) / onp.abs(b - a)
+        done = (t_min > 0.5) | (onp.where(is_a, fa, fb) == 0)
+        i = onp.flatnonzero(~done)
+        if i.size == 0 or n == 100:
+            break
+        x_new = a[i] + onp.clip(t[i], t_min[i], 1 - t_min[i]) * (b[i] - a[i])
+        f_new = f(x_new, at[i])
+        same = onp.sign(f_new) == onp.sign(fa[i])
+        c[i], fc[i] = onp.where(same, a[i], b[i]), onp.where(same, fa[i], fb[i])
+        b[i], fb[i] = onp.where(same, b[i], a[i]), onp.where(same, fb[i], fa[i])
+        a[i], fa[i] = x_new, f_new
+        # Inverse quadratic interpolation where it is safe, else bisection
+        with onp.errstate(divide="ignore", invalid="ignore"):
+            xi = (a[i] - b[i]) / (c[i] - b[i])
+            ph = (fa[i] - fb[i]) / (fc[i] - fb[i])
+            quadratic = fa[i] / (fb[i] - fa[i]) * fc[i] / (fb[i] - fc[i]) + (c[i] - a[i]) / (b[i] - a[i]) * fa[i] / (
+                fc[i] - fa[i]
+            ) * fb[i] / (fc[i] - fb[i])
+        t[i] = onp.where((ph**2 < xi) & ((1 - ph) ** 2 < 1 - xi), quadratic, 0.5)
+    return x, onp.where(fa <= 0, b, a), onp.where(fa <= 0, a, b), done
 
 
 def _from_batch_first(x: np.ndarray, n_stations: int) -> np.ndarray:
@@ -59,9 +144,17 @@ class BladeElementMomentum(ImplicitAnalysis):
     * Stalled sections use the 2D post-stall model of `Airfoil.get_aero_from_neuralfoil()`,
       which covers 360 degrees. Stall delay due to rotation is not modeled.
 
-    * Near stall, a station can have several solutions. With numbers, this gives the one with the
-      smallest angle of attack. An optimizer can end at another one, which can change thrust by
-      about 2%. To check an optimum, analyze it once more with numbers.
+    * Near stall, a station can have several solutions. With numbers, this gives the first one going
+      outward from zero angle of attack, on the side where the equation must have one, where the flow is
+      attached. This is certain if the sections' lift and drag curves bend no more sharply than NeuralFoil's
+      do, as measured for the model sizes "xsmall" and "small". With the larger sizes, whose curves bend at
+      still finer scales, it is the solution of that size next to the one that is certain with "small", on
+      the side where that size's equation says it lies. In 17 of 457 random cases, one of that size lies
+      closer to zero angle of attack; thrust differs by 0.6% in their median, and by up to 8%. For an airfoil
+      with its own `get_aero_from_neuralfoil()`, whose bends are not measured, the search takes NeuralFoil's
+      bounds, so the solution is likely, not certainly, the one it names, at every size.
+      An optimizer can end at another one, which can change thrust by about 2%. To check an optimum,
+      analyze it once more with numbers.
 
     * In hover, a station without any lift has no torque either, since no air passes through the
       disk to carry it away. In reality, there is still the torque of the profile drag.
@@ -351,36 +444,40 @@ class BladeElementMomentum(ImplicitAnalysis):
             else:
                 airfoils.append((xsec.airfoil, interpolate[:, i]))
 
-        def get_section_coefficients(alpha):
-            # Unless this is symbolic, `alpha` can have a leading axis, for several angles at each station.
-            def flatten(x, rows):
-                if is_symbolic:
-                    return np.reshape(x[rows, :], -1)
-                return np.broadcast_to(x, alpha.shape)[..., rows, :].reshape(-1)
-
-            CL, CD, CM = 0, 0, 0
+        def get_section_coefficients(alpha, at=None, model_size=None):
+            # With numbers, `at` can pick some elements of the matrices (flat indices), where `alpha` has one value each
+            totals = {"CL": 0, "CD": 0, "CM": 0}
             for airfoil, share in airfoils:
-                rows = np.nonzero(share)[0]
+                if at is None:
+                    rows = np.nonzero(share)[0]
+                    inputs = [np.reshape(x[rows, :], -1) for x in (alpha, Re, mach)]
+                else:
+                    rows = np.nonzero(share[at // n_points])[0]
+                    if len(rows) == 0:
+                        continue
+                    inputs = [alpha[rows], *[np.reshape(x, -1)[at[rows]] for x in (Re, mach)]]
                 aero = airfoil.get_aero_from_neuralfoil(
-                    alpha_deg=flatten(alpha, rows),
-                    Re=flatten(Re, rows),
-                    mach=flatten(mach, rows),
+                    alpha_deg=inputs[0],
+                    Re=inputs[1],
+                    mach=inputs[2],
                     n_crit=self.n_crit,
                     **_without_default_transition(
                         {"xtr_upper": self.xtr_upper, "xtr_lower": self.xtr_lower}
                     ),
-                    model_size=self.model_size,
+                    model_size=model_size or self.model_size,
                 )
-                scatter = np.eye(n_stations)[:, rows] * share[rows]
-                shape = (*alpha.shape[:-2], len(rows), n_points)
-                CL += scatter @ np.reshape(aero["CL"], shape)
-                CD += scatter @ np.reshape(aero["CD"], shape)
                 moment = aero["CM"] if "CM" in aero else np.nan * aero["CL"]
-                CM += scatter @ np.reshape(moment, shape)
-            return CL, CD, CM
+                for key, c in zip(totals, (aero["CL"], aero["CD"], moment)):
+                    if at is None:
+                        scatter = np.eye(n_stations)[:, rows] * share[rows]
+                        c = scatter @ np.reshape(c, (len(rows), n_points))
+                    else:
+                        c = np.bincount(rows, share[at[rows] // n_points] * c, len(at))
+                    totals[key] = totals[key] + c
+            return totals["CL"], totals["CD"], totals["CM"]
 
         ##### Set up the governing equations
-        def get_flow(phi):
+        def get_flow(phi, at=None, model_size: ModelSize | None = None):
             """
             Compute the flow at each station from the inflow angles [degrees].
 
@@ -399,25 +496,32 @@ class BladeElementMomentum(ImplicitAnalysis):
 
             these are W * (a, b) == 4 * F * abs(sin(phi)) * (Vx, Vy). So, the vectors (a, b) and (Vx,
             Vy) are parallel, which gives the inflow angle, and the ratio of their lengths gives W.
+
+            With numbers, `at` can pick some elements of the matrices (flat indices), where `phi` has one value each, and
+            `model_size` can set another size of NeuralFoil's model than `self.model_size`.
             """
+
+            def here(x):
+                return x if at is None else np.reshape(x, -1)[at]
+
             sin, cos = np.sind(phi), np.cosd(phi)
             abs_sin = np.fabs(sin)
 
-            CL, CD, CM = get_section_coefficients(alpha=as_matrix(twist) - phi)
+            CL, CD, CM = get_section_coefficients(alpha=here(as_matrix(twist)) - phi, at=at, model_size=model_size)
             cn = CL * cos - CD * sin
             ct = CL * sin + CD * cos
 
             # Prandtl's hub and tip losses; Ning 2021, Eq. 3
             F = (2 / np.pi) ** 2
             for distance in (tip_distance, hub_distance):
-                F = F * np.arccos(np.exp(-distance / (abs_sin + 1e-9)))
+                F = F * np.arccos(np.exp(-here(distance) / (abs_sin + 1e-9)))
 
-            a = 4 * F * sin * abs_sin - solidity * cn
-            b = 4 * F * cos * abs_sin + solidity * ct
+            a = 4 * F * sin * abs_sin - here(solidity) * cn
+            b = 4 * F * cos * abs_sin + here(solidity) * ct
             return {
-                "cross_product": Vy * a - Vx * b,
-                "dot_product": Vx * a + Vy * b,
-                "W": 4 * F * abs_sin * V / (a**2 + b**2) ** 0.5,
+                "cross_product": here(Vy) * a - here(Vx) * b,
+                "dot_product": here(Vx) * a + here(Vy) * b,
+                "W": 4 * F * abs_sin * here(V) / (a**2 + b**2) ** 0.5,
                 "sin": sin,
                 "cos": cos,
                 "cn": cn,
@@ -489,15 +593,34 @@ class BladeElementMomentum(ImplicitAnalysis):
                 )
         else:
 
-            def get_residual(phi):
-                return get_flow(phi)["cross_product"]
+            def get_residual(
+                phi: np.ndarray, at: onp.ndarray | None = None, model_size: ModelSize | None = None
+            ) -> np.ndarray:
+                return get_flow(phi, at, model_size)["cross_product"]
+
+            # The search marches on curves whose bends are measured: NeuralFoil's of "xsmall" or "small"
+            marching_size = self.model_size if self.model_size in ("xsmall", "small") else "small"
+
+            def get_curvature(alpha_1: onp.ndarray, alpha_2: onp.ndarray, at: onp.ndarray) -> onp.ndarray:
+                # The largest second derivative of the residual by the angle of attack between these [per degree^2], over V:
+                # the sections' (of lift and drag) times the solidity, and 8 / rad^2 of the momentum terms with F = 1. Left
+                # out: F < 1 near the tip adds up to about 40 / rad^2, and the bends of the factors of CL and CD in the
+                # residual about 0.007 * solidity per degree^2. Both are far below solidity * K (K >= 0.43 per degree^2), but
+                # at tiny chords, where the tip term vanishes near the root.
+                section = _section_curvature(marching_size, alpha_1, alpha_2)
+                return np.reshape(V, -1)[at] * (np.reshape(solidity, -1)[at] * section + 8 * (np.pi / 180) ** 2)
 
             library = _find_in(self, np.library_of)
             is_captured = library == "torch" and _is_captured(self)  # In a CUDA graph
             # Traced by `jax.jit()` or `jax.vmap()`
             is_traced = is_captured or library == "jax" and is_symbolic
             if library is None:
-                phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist))
+                phi = self._solve_for_inflow_angles(
+                    functools.partial(get_residual, model_size=marching_size),
+                    as_matrix(twist),
+                    get_curvature,
+                    get_final_residual=None if marching_size == self.model_size else get_residual,
+                )
             else:
 
                 def solve(numbers):
@@ -513,7 +636,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                     (root,) = solve(_get_numbers(self))
                 phi = np.differentiate_root(get_residual, root)
             flow = get_flow(phi)
-            if not is_traced and np.any(flow["dot_product"] < 0):
+            if not is_traced and not np.all(flow["dot_product"] >= 0):
                 raise ValueError(
                     "Found no solution of the momentum equations at some stations (at least at one "
                     "operating point). This can happen if the twist is negative, and the propeller "
@@ -626,52 +749,174 @@ class BladeElementMomentum(ImplicitAnalysis):
         return -self.op_point.velocity * (u * normal[0] + v * normal[1] + w * normal[2])
 
     @staticmethod
-    def _solve_for_inflow_angles(get_residual, twist: np.ndarray) -> np.ndarray:
+    def _solve_for_inflow_angles(
+        get_residual: Callable[[onp.ndarray, onp.ndarray], onp.ndarray],
+        twist: np.ndarray,
+        get_curvature: Callable[[onp.ndarray, onp.ndarray, onp.ndarray], onp.ndarray],
+        get_final_residual: Callable[[onp.ndarray, onp.ndarray], onp.ndarray] | None = None,
+    ) -> np.ndarray:
         """
-        Solve the governing equations of all stations and points at once, with a bracketing method.
+        Solve the governing equations of all stations and points at once.
 
-        The residual is negative at -90 degrees (backwards flow), positive at +90 degrees, and
-        continuous between them, so it always has a zero. If there are several, which happens near stall,
-        this takes the one with the smallest angle of attack (twist - phi), where the flow is attached.
+        `get_residual(phi, at)` gives the residual at the elements `at` (flat indices of `twist`), with one inflow
+        angle each [degrees]. `get_curvature(alpha_1, alpha_2, at)` is the largest second derivative of the residual by the
+        angle of attack between these two [1/degree^2, times the residual's unit].
 
+        The residual is negative at -90 degrees (backwards flow), positive at +90 degrees, and continuous between
+        them. So, from zero angle of attack (phi = twist), it must change sign on one side: that of positive angles of
+        attack if it is positive there. The solution is its first zero on that side, where the flow is attached. Near
+        stall, more can follow, further out. (On the other side, a zero can lie closer to zero angle of attack, where
+        the lift slope of a thick section turns round near zero; it is not the solution.)
+
+        To find it, this marches outward from zero angle of attack, all elements at once, each as far as it needs.
+        Between two samples where the residual is positive, it has no zero if no parabola with that curvature through
+        them has one; so, the steps are long where the residual is far from zero, and short near it. The first sample
+        where it is not positive brackets a zero, and that is the first one if, by the same bound, the residual cannot
+        have reached zero between the last positive sample and it. Else, the march goes on towards it.
+
+        With `get_final_residual`, that of another model whose bends are not measured, this brackets the first zero of
+        `get_residual` (the march's bracket, where the bound leaves room for one zero only; else one of 1e-3 degrees),
+        and then finds the zero of `get_final_residual` next to it. Where its sign does not change across the bracket,
+        it steps from the end nearer to its zero (outward if it is positive there) by twice the distance to the zero
+        that its slope there gives (or, without a slope, by the width of the bracket, at least 1e-3 degrees);
+        and on, at least twice as far each time, until the sign changes.
+
+        Where the residual has no zero on that side (it has a positive value at -90 or +90 degrees), this gives NaN.
         The residual is also zero if the two vectors in `get_flow()` point in opposite directions, which
         is not a solution. The caller has to check that.
         """
-        from scipy.optimize import elementwise
+        shape = onp.shape(twist)
+        twist = onp.ravel(twist).astype(float)
+        residual = get_residual(twist, onp.arange(twist.size))
+        side = onp.where(residual >= 0, 1.0, -1.0)  # Of the solution's angle of attack
 
-        grid = np.concatenate(
-            [[-90, -45, -20, -10], np.arange(0, 46, 5), [60, 75, 90]]
-        )  # Fine where solutions usually are
-        # NeuralFoil is much faster if it gets many angles at once, but takes 10 kB of memory for each.
-        n_calls = min(np.ceil(len(grid) * twist.size / 1e4), len(grid))
-        is_positive = np.concatenate(
-            [
-                get_residual(phis.reshape(-1, 1, 1) * np.ones(twist.shape)) >= 0
-                for phis in np.array_split(grid, int(n_calls))
-            ]
-        )
-        is_bracket = ~is_positive[:-1] & is_positive[1:]
-        abs_alpha = np.stack(
-            [np.abs(twist - phi) for phi in (grid[:-1] + grid[1:]) / 2]
-        )
-        index = np.argmin(np.where(is_bracket, abs_alpha, np.inf), axis=0)
-
-        def get_residual_of_subset(phi_subset, subset):
-            # The solver drops elements as they converge, but the residual needs all of them.
-            phi = grid[index].astype(float)
-            phi.flat[subset] = phi_subset
-            return get_residual(phi).flat[subset]
-
-        solution = elementwise.find_root(
-            get_residual_of_subset,
-            (grid[index], grid[index + 1]),
-            args=(np.arange(index.size).reshape(twist.shape),),
-            tolerances={"xatol": 1e-8},  # [degrees]
-        )
-        if not np.all(solution.success):
-            raise RuntimeError(
-                "Could not solve for the inflow angles of the propeller at "
-                f"{np.sum(~solution.success)} of {solution.success.size} stations and operating "
-                "points. Check the inputs for unphysical values or NaNs."
+        def along(x, at, get_residual=get_residual):  # The residual at the angles of attack side * x [degrees]
+            # In parts: NeuralFoil is fastest with up to about 1e4 points at once
+            parts = [slice(i, i + 10_000) for i in range(0, len(at), 10_000)] or [slice(None)]
+            return onp.concatenate(
+                [side[at[p]] * get_residual(twist[at[p]] - side[at[p]] * x[p], at[p]) for p in parts]
             )
-        return solution.x
+
+        start, end = side * twist - 90, side * twist + 90  # Where phi is 90 or -90 degrees, on either side
+        # Each element's march: no zero up to `u`, where the residual is `g` and its slope about `slope`. A zero
+        # further out, either bracketed (`low`, `high`, with the residual `high_value` there) or found (`ahead`), not
+        # yet known to be the first. For a final search, a bracket of the first zero (`near_low`, `near_high`).
+        u, g, slope = onp.zeros_like(twist), onp.abs(residual), onp.zeros_like(twist)
+        low, high, high_value, ahead, near_low, near_high = [onp.full_like(twist, onp.nan) for _ in range(6)]
+        root = onp.where(g == 0, 0.0, onp.nan)
+        tolerance = 1e-8 if get_final_residual is None else 1e-3  # [degrees]
+
+        def is_first(x, u, g, K):  # No zero before x, from u: a parabola through (u, g) and (x, 0) bends more than K
+            return (x - u) ** 2 <= 2 * g / K
+
+        def bound(u_1, u_2, at):  # Of the second derivative, between the angles of attack side * u_1 and side * u_2
+            return get_curvature(side[at] * u_1, side[at] * u_2, at)
+
+        # These change only the cost: samples per element and call (more take fewer calls, but samples past the first
+        # zero are in vain), and how much of the residual a step may use up by the bound
+        n_samples, margin = 8, 0.75
+        for _ in range(1000):  # Passes: usually fewer than 20; the cap ends it where the residual is NaN
+            marching = onp.flatnonzero(onp.isnan(root) & onp.isnan(low))
+            if marching.size == 0:
+                b = onp.flatnonzero(onp.isnan(root))  # Bracketed
+                if b.size == 0:
+                    break
+                if get_final_residual is not None:  # A bracket that holds only one zero is enough
+                    c = b[is_first(high[b], u[b], g[b], bound(u[b], high[b], b))]
+                    near_low[c], near_high[c], root[c] = low[c], high[c], high[c]
+                    b = onp.setdiff1d(b, c)
+                    if b.size == 0:
+                        continue
+                x, inner, outer, converged = _find_bracketed_roots(
+                    along, b, low[b], g[b], high[b], high_value[b], tolerance
+                )
+                if not onp.all(converged):
+                    raise RuntimeError(_NO_INFLOW_ANGLES)
+                # Certain if no zero lies before the end of the last bracket past it
+                first = is_first(outer, u[b], g[b], bound(u[b], outer, b))
+                root[b[first]] = x[first]
+                near_low[b], near_high[b] = inner, outer
+                ahead[b], low[b], high[b] = outer, onp.nan, onp.nan
+                slope[b] = -g[b] / (outer - u[b])
+                continue
+
+            # Samples ahead: if the residual goes on with its slope, the lowest parabola through two of them stays
+            # above (1 - margin) times the first value
+            u0, g0, m0 = u[marching], g[marching], slope[marching]
+            limit = onp.fmin(ahead[marching], end[marching])
+            x = onp.full((n_samples, marching.size), onp.nan)
+            last, going = u0, onp.ones(marching.size, dtype=bool)
+            for j in range(n_samples):
+                predicted = g0 + m0 * (last - u0)
+                k = bound(last, last, marching)
+                for _ in range(2):  # Again, with the bound over the step
+                    near = (m0 < 0) & (predicted * k <= 2 * margin * m0**2)  # Step across the zero that the slope predicts
+                    with onp.errstate(divide="ignore", invalid="ignore"):
+                        h = onp.where(near, -2 * predicted / m0, 2 * (m0 + onp.sqrt(2 * margin * k * predicted)) / k)
+                    k = onp.maximum(k, bound(last, onp.fmin(last + h, limit), marching))
+                last = onp.where(going, onp.fmin(last + h, limit), last)
+                x[j] = onp.where(going, last, onp.nan)
+                going &= ~near & (last < limit)
+            is_known = x == ahead[marching]
+            values = onp.where(is_known, 0.0, onp.nan)
+            new = onp.isfinite(x) & ~is_known
+            element = onp.broadcast_to(marching, x.shape)[new]
+            if element.size:
+                values[new] = along(x[new], element)
+
+            # Advance over the samples, up to the first cell that may hold a zero
+            going = onp.ones(marching.size, dtype=bool)
+            for j in range(n_samples):
+                going &= onp.isfinite(x[j])
+                k = bound(u0, onp.where(going, x[j], u0), marching)
+                h = x[j] - u0
+                m = (values[j] - g0) / h
+                vertex = h / 2 - m / k  # Of the lowest parabola through both samples
+                clear = (values[j] > 0) & ((vertex <= 0) | (vertex >= h) | (g0 > k * vertex**2 / 2))
+                hit = going & (values[j] <= 0)
+                first = hit & is_first(x[j], u0, g0, k)
+                root[marching[first & (values[j] == 0)]] = x[j][first & (values[j] == 0)]
+                crossed = hit & (values[j] < 0)
+                low[marching[crossed]], high[marching[crossed]] = u0[crossed], x[j][crossed]
+                high_value[marching[crossed]] = values[j][crossed]
+                ahead[marching[hit & (values[j] == 0)]] = x[j][hit & (values[j] == 0)]
+                m0 = onp.where(going, m, m0)
+                advance = going & clear
+                u0, g0 = onp.where(advance, x[j], u0), onp.where(advance, values[j], g0)
+                going = advance
+            u[marching], g[marching], slope[marching] = u0, g0, m0
+            root[marching[u0 >= end[marching]]] = onp.inf  # No zero on this side: NaN
+        else:
+            raise RuntimeError(_NO_INFLOW_ANGLES)
+
+        if get_final_residual is not None and onp.any(onp.isfinite(root)):
+            at = onp.flatnonzero(onp.isfinite(root))
+            lo, hi = [onp.where(onp.isnan(x), root, x)[at] for x in (near_low, near_high)]
+            f_lo, f_hi = onp.split(along(onp.concatenate([lo, hi]), onp.concatenate([at, at]), get_final_residual), 2)
+            # Where the sign does not change, steps from the end nearer to the zero: twice as far as the slope between both
+            # ends says it lies, if it points towards it, or else the other way (then doubling); without a slope, by the
+            # width of the bracket
+            same, is_out = f_lo * f_hi > 0, (f_lo > 0) & (f_hi > 0)
+            x_0, f_0, x_1, f_1 = [onp.where(is_out, p, q) for p, q in ((hi, lo), (f_hi, f_lo), (lo, hi), (f_lo, f_hi))]
+            with onp.errstate(divide="ignore", invalid="ignore"):
+                slope = (f_hi - f_lo) / (hi - lo)
+                distance = onp.abs(2 * f_0 / slope)
+            is_usable = onp.isfinite(distance) & (distance > 0)
+            step = onp.sign(f_0) * onp.where(is_usable, distance, onp.fmax(hi - lo, tolerance))
+            widen = same
+            while onp.any(widen):
+                i = onp.flatnonzero(widen)
+                x_1[i] = onp.clip(x_0[i] + step[i], start[at[i]], end[at[i]])
+                f_1[i] = along(x_1[i], at[i], get_final_residual)
+                # Twice the step to the zero that the two values predict, if further on; else twice this step
+                with onp.errstate(divide="ignore", invalid="ignore"):
+                    ratio = f_0[i] / (f_0[i] - f_1[i])
+                step[i] = 2 * step[i] * onp.where(onp.isfinite(ratio) & (ratio > 1), ratio, 1)
+                widen = (f_0 * f_1 > 0) & (start[at] < x_1) & (x_1 < end[at])
+            root[at], _, _, converged = _find_bracketed_roots(
+                functools.partial(along, get_residual=get_final_residual), at, x_0, f_0, x_1, f_1, 1e-8
+            )
+            if not onp.all(converged & (f_0 * f_1 <= 0)):
+                raise RuntimeError(_NO_INFLOW_ANGLES)
+        phi = onp.where(onp.isinf(root), onp.nan, twist - side * root)
+        return onp.reshape(phi, shape)
