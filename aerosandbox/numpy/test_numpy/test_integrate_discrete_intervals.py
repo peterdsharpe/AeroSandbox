@@ -166,6 +166,19 @@ def test_batches_and_the_columns_of_version_4():
     assert np.shape(integrate_discrete_squared_curvature(np.zeros((0, 8)), X)) == (0, 7)
 
 
+def test_bools_and_one_number():
+    """Bools are the numbers 0 and 1, alone as in a batch (`True + True` is `True`); one number `f` says what it is."""
+    f = np.array([False, True, True, True])
+    assert integrate_discrete_intervals(f) == pytest.approx([0.5, 1, 1])
+    assert integrate_discrete_intervals(f[None, :]) == pytest.approx(np.array([[0.5, 1, 1]]))
+    for f_0 in (2.0, np.array(2.0)):
+        with pytest.raises(ValueError, match="`f` is one number"):
+            integrate_discrete_intervals(f_0)
+        with pytest.raises(ValueError, match="`f` is one number"):
+            integrate_discrete_squared_curvature(f_0)
+    assert integrate_discrete_intervals(2.0, X) == pytest.approx(2 * np.diff(X))  # With points, it broadcasts
+
+
 def test_midpoint_deprecation_warning():
     """The old alias 'midpoint' warns with a `DeprecationWarning` that says what to write, and computes the
     trapezoidal result (regression test: it used to raise the warning class as an exception)."""

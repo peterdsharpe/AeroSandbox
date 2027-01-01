@@ -14,7 +14,8 @@ A batch given as a pandas Series must work as an array does. A list is one vecto
 `aerosandbox.common._check_vectors()`), so a batch given as a list may raise an error instead, as in version 4, but never
 give a wrong or an empty result (as `0 * [0.5]` is `[]`).
 
-The test checks every row in numbers, lists and pandas, and the rows of `IN_SUITE` also in an `Opti` and with PyTorch.
+The test checks every row in numbers, lists and pandas, but the `slow` ones, and the rows of `IN_SUITE` also in an
+`Opti` and with PyTorch.
 Run as a script, `python -m aerosandbox.test_batches [names...]`, it checks all rows in numbers, in an `Opti`, with
 PyTorch (in double and single precision), with JAX, as lists and as pandas, and prints a table.
 """
@@ -189,7 +190,7 @@ ROWS: list[Row] = [
         chord_fraction=chord_fraction, Re=Re), deflection_deg=20.0, chord_fraction=0.25, Re=3e6),
     row("library.aerodynamics.high_lift.high_lift_wing", lambda velocity, alpha_deg: get_object(
         "library.aerodynamics.high_lift.high_lift_wing")(wing(), op(velocity, alpha_deg=alpha_deg), {"Flap": "plain"},
-        Cl_max_method="datcom"), velocity=30.0, alpha_deg=3.0),
+        Cl_max_method="datcom"), velocity=30.0, alpha_deg=3.0, slow=True),
     row("library.aerodynamics.inviscid.induced_drag", lift=1000.0, span=10.0, dynamic_pressure=500.0, oswalds_efficiency=0.9),
     row("library.aerodynamics.inviscid.oswalds_efficiency", taper_ratio=0.5, aspect_ratio=8.0, sweep_deg=10.0,
         fuselage_diameter_to_span_ratio=0.1),
@@ -240,7 +241,7 @@ ROWS: list[Row] = [
     row("library.gust_pitch_control.TransverseGustPitchControl", lambda velocity: vars(
         get_object("library.gust_pitch_control.TransverseGustPitchControl")(
             onp.linspace(0, 10, 11), onp.linspace(0, 1, 11), velocity)), velocity=20.0,
-        libraries=("numpy",), errors={"velocity": "finds one maneuver"}),
+        libraries=("numpy",), errors={"velocity": "finds one maneuver"}, slow=True),
     row("aerodynamics.aero_2D.singularities.calculate_induced_velocity_line_singularities",
         lambda x_field, y_field: get_object(
             "aerodynamics.aero_2D.singularities.calculate_induced_velocity_line_singularities")(
@@ -283,7 +284,8 @@ ROWS: list[Row] = [
         tolerance=1e-6),
     row(f"{M}motor_propeller_battery_performance", lambda velocity, battery_voltage: get_object(
         f"{M}motor_propeller_battery_performance")(propeller(), op(velocity), battery_voltage=battery_voltage, kv=920,
-        resistance=0.12, no_load_current=0.5, throttle=0.8), velocity=5.0, battery_voltage=11.1, tolerance=1e-6),
+        resistance=0.12, no_load_current=0.5, throttle=0.8), velocity=5.0, battery_voltage=11.1, tolerance=1e-6,
+        slow=True),
     row(f"{M}motor_electric_performance", voltage=10.0, current=5.0),
     row(f"{M}motor_electric_constants", kv_rpm_volt=1000.0, max_torque=0.5),
     row(f"{M}motor_resistance_from_no_load_current", no_load_current=0.5),
@@ -717,16 +719,22 @@ ONE_THING = (
 )
 NO_ROW: dict[str, str] = {
     "get_characteristic_polynomials": "keeps its coefficients first, (5, ...), as `np.polyval()` takes them",
-    **dict.fromkeys(["review", "design_review.DesignReview", "design_review.Section"], "reviews one design: its findings are a report, not quantities"),
+    **dict.fromkeys(
+        ["review", "design_review.DesignReview", "design_review.Section"],
+        "reviews one design: its findings are a report, not quantities; a batch of states gives each quantity's worst "
+        "state and its range, not a result for each",
+    ),
     "AVL": "runs another program, with numbers only",
     "XFoil": "runs another program, with numbers only",
     "MSES": "runs another program, with numbers only",
     # One thing each, on purpose
     **dict.fromkeys(
-        "ControlSurface Frame On Group Volume Mesh SparBox Extrusion Sweep BRep FormedSheet PropellerXSec Propulsor "
+        "Frame On Group Volume Mesh SparBox Extrusion Sweep BRep FormedSheet PropellerXSec Propulsor "
         "geometry.closed_surface.ClosedSurface structures.Material library.airfoils.diamond_airfoil".split(),
         ONE_THING,
     ),
+    "ControlSurface": f"{ONE_THING}; its `deflection_limits_deg` are the least and the greatest deflection of the one "
+    "surface, which drawings, checks of parts and AVL read as numbers",
     # Not quantities
     **dict.fromkeys(
         "airfoil_names find_airfoils geometry.airfoil.airfoil_families.get_UIUC_coordinates "
@@ -759,7 +767,8 @@ NO_ROW_PREFIXES = {
     "tools.": "plots, text and timers",
     "visualization.": "plots",
     "numpy.typing.": "type hints",
-    "Opti": "the optimization itself: its variables are arrays of any shape (see aerosandbox/optimization)",
+    "Opti": "the optimization itself: its variables are arrays of any shape, and `analyze()` solves for all of its "
+    "unknowns at once (see aerosandbox/optimization)",
     "optimization.": "the optimization itself",
     "load_records": "records of solves",
     "atmosphere.atmosphere.": "constants",
@@ -968,14 +977,14 @@ def test_every_public_callable_has_a_row():
 @pytest.mark.parametrize("row_", ROWS, ids=lambda r: r.name)
 def test_batches_equal_single_calls(row_):
     if "numpy" not in row_.libraries or row_.slow:
-        pytest.skip()
+        pytest.skip("slow, or takes no numbers: in the script only")
     failed = [(library, *c) for library in ("numpy", *KINDS) for c in check(row_, library, quick=True)
               if c[1] not in ("ok", "raises")]
     assert not failed, failed
 
 
 IN_SUITE = (  # Rows that the test also checks in an `Opti` and with PyTorch, one of each kind of repair
-    "Atmosphere", "OperatingPoint", "AeroBuildup", "library.aerodynamics.high_lift.Cl_max_airfoil",
+    "Atmosphere", "OperatingPoint", "VortexLatticeMethod", "library.aerodynamics.high_lift.high_lift_airfoil",
     f"{U}calculate_lift_due_to_transverse_gust", "KulfanAirfoil", "geometry.airfoil.airfoil_families.get_NACA_coordinates",
     "mass_properties_of_rod", "DynamicsRigidBody3DBodyEuler", "numpy.integrate_discrete_intervals",
     "numpy.finite_difference_coefficients", "numpy.interpolate_cubic",
@@ -983,9 +992,8 @@ IN_SUITE = (  # Rows that the test also checks in an `Opti` and with PyTorch, on
 
 
 @pytest.mark.parametrize("library", ["Opti", "torch"])
-@pytest.mark.parametrize("row_", [r for r in ROWS if r.name in IN_SUITE], ids=lambda r: r.name)
-def test_batches_in_other_libraries(row_, library):
-    failed = [c for c in check(row_, library, quick=True) if c[1] != "ok"]
+def test_batches_in_other_libraries(library):  # All rows in one test: PyTorch loads once
+    failed = [(r.name, *c) for r in ROWS if r.name in IN_SUITE for c in check(r, library, quick=True) if c[1] != "ok"]
     assert not failed, failed
 
 

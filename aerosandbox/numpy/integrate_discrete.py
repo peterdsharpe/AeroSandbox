@@ -26,6 +26,11 @@ def _points_last(f, x) -> tuple[int, tuple[int, ...]]:
     points `N`, and the shape of the batch. What AeroSandbox 4 laid out as columns, with the points first, raises an error
     here, rather than give an empty or a constant result.
     """
+    if _onp.ndim(f) == 0 and _onp.ndim(x) == 0:
+        raise ValueError(
+            "`f` is one number, where it must be the samples of a function at its points, along the last axis: an array "
+            "of shape (N,), or (..., N) for a batch."
+        )
     n = _onp.shape(f)[-1] if _onp.ndim(f) else _onp.shape(x)[-1]
     columns = "For the columns of an array `f` of shape (N, B), as AeroSandbox 4 took them, pass `f.T` (and `x.T`)."
     if x is not None and _onp.shape(x)[-1:] != (n,):
@@ -55,7 +60,7 @@ def _along_last_axis(integrate: Callable[_P, _R]) -> Callable[_P, _R]:
 
     @functools.wraps(integrate)
     def wrapped(f, x=None, *args, **kwargs):
-        if _onp.ndim(f) <= 1 and _onp.ndim(x) <= 1:
+        if _onp.ndim(f) == 1 and _onp.ndim(x) <= 1:
             return call(f, x, *args, **kwargs)
         f, x = asarray(f), None if x is None else asarray(x)
         n, batch = _points_last(f, x)
@@ -197,7 +202,11 @@ def integrate_discrete_intervals(
         value over each interval, if ``multiply_by_dx`` is False).
     """
     f = asarray(f)
-    if _onp.ndim(f) <= 1 and _onp.ndim(x) <= 1:
+    dtype = getattr(f, "dtype", None)
+    kind = getattr(dtype, "kind", None)  # Of NumPy's and JAX's dtypes; PyTorch's have none
+    if kind == "b" or kind is None and repr(dtype) == "torch.bool":  # As numbers, 0 and 1: `True + True` is `True`
+        f = asarray(f, dtype=float)
+    if _onp.ndim(f) == 1 and _onp.ndim(x) <= 1:
         return _integrate_intervals(f, x, multiply_by_dx, method, method_endpoints)
     # A batch: the points along the last axis, where the computation below takes them first, with the batch after
     x = None if x is None else asarray(x)
