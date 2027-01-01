@@ -29,6 +29,8 @@ The checks, each a `Finding.check`:
   the spars at the hinge, at their ends, against it too, and their thickness between their sections.
 - "can't be cut": each part cut from a sheet is no narrower than the sheet is thick (its outline's widest inscribed
   circle, against its stock's thickness); change the design where it is.
+- "too thin": each part of a stock with a `min_wall` (printed or molded) is nowhere thinner than that: its thickness
+  inward from the middle of each triangle of its mesh, to the opposite side.
 - "structure's wing": a structure placed for a wing (`mfg.WingStructure`) keeps building for that wing as it was
   placed, also where its wing was replaced on a placed airplane; where the airplane's wing at its place differs, by
   how much.
@@ -74,7 +76,7 @@ _BUILDING = (*_ON_THE_BOARD, "cradle")  # The jigs of `mfg.jigs` that build a ha
 _JOINING = ("rest", "dihedral_gauge", "tip_stand")  # And those that hold the halves once the tabs are off
 
 _Check = Literal["valid geometry", "tolerance", "inside the skin", "interference", "sizing model", "can't be cut",
-                 "structure's wing", "film bridges"]  # fmt: skip
+                 "too thin", "structure's wing", "film bridges"]  # fmt: skip
 CHECKS = get_args(_Check)
 """The names of the checks, as in `Finding.check`."""
 
@@ -120,15 +122,11 @@ class Findings(list[Finding]):
     ----------
     skipped : list[str]
         The checks that did not run, and why (an optional package that is not installed).
-    notes : list[str]
-        What is no fault, but matters for building: a control surface's hinge line that bends, where the surface is
-        built in pieces.
     """
 
-    def __init__(self, findings: Iterable[Finding] = (), skipped: Iterable[str] = (), notes: Iterable[str] = ()):
+    def __init__(self, findings: Iterable[Finding] = (), skipped: Iterable[str] = ()):
         super().__init__(findings)
         self.skipped: list[str] = list(skipped)
-        self.notes: list[str] = list(notes)
 
     def raise_if_any(self) -> None:
         """Raise a `ValueError` that lists the findings, if there are any."""
@@ -137,7 +135,7 @@ class Findings(list[Finding]):
             raise ValueError(f"`mfg.check()` found {len(self)} problem{'s' if len(self) > 1 else ''}:\n{lines}")
 
     def __repr__(self) -> str:
-        return f"Findings({list.__repr__(self)}, skipped={self.skipped!r}, notes={self.notes!r})"
+        return f"Findings({list.__repr__(self)}, skipped={self.skipped!r})"
 
 
 def check(
@@ -168,8 +166,7 @@ def check(
     -------
     Findings
         A list of `Finding`s, empty if all is well; `raise_if_any()` raises an error that lists them. A film over a
-        hollow deeper than `tolerance_mm` is a finding: the wing would fly another shape than the design's. Its `notes`
-        say what is no fault but matters for building.
+        hollow deeper than `tolerance_mm` is a finding: the wing would fly another shape than the design's.
 
     Examples
     --------
@@ -193,9 +190,7 @@ def check(
         skipped.append('the volumes of overlaps: needs manifold3d, pip install "aerosandbox[cad]"')
 
     out: list[Finding] = []
-    notes: list[str] = []
     _wing_sections(wings, out)
-    _hinge_lines(wings, notes)
     invalid = _valid_geometry(volumes, names, has_cad, out)
     _tolerances(wings, surface, tolerance_mm, has_cad, out)
     good = [(v, n) for i, (v, n) in enumerate(zip(volumes, names)) if i not in invalid]
@@ -213,6 +208,8 @@ def check(
             outlines = [_tab_outlines(v, wing, tabs) if tabs and v.group == "rib" else [] for v in own]  # Once each
             judged += [(v, n, wing, o) for v, n, o in zip(own, _names(own), outlines) if n not in broken]
             _splits(structure, wing, out)
+            if has_manifold:
+                _travel(structure, wing, out)
             has = _has_tabs(own, outlines)
             _tab_heights(structure, own, outlines, has, out)
             tabbed.update((n, kept) for n, o, h in zip(_names(own), outlines, has) if (kept := [x for x, y in zip(o, h) if y]))
@@ -221,11 +218,12 @@ def check(
     if has_manifold:
         _interference(good, out, {n: o for n, o in tabbed.items() if n not in broken}, ruled)
     _stock_sizes(good, out)
+    _walls(good, out)
     _cut_widths(good, out)
     if has_cad:
         _sections_and_volumes(wings, out)
     out += sorted(bridges, key=lambda finding: -finding.amount)
-    return Findings(out, skipped, notes)
+    return Findings(out, skipped)
 
 
 ##### Valid geometry
@@ -356,42 +354,6 @@ def _wing_sections(wings: list, out: list) -> None:
         runs = _cad.flat_runs(wing)
         if runs:
             out.append(Finding(name, "valid geometry", _cad.flat_text(runs), 0.0, "mm"))
-
-
-def _hinge_lines(wings: list, notes: list) -> None:
-    """
-    Where a trailing-edge control surface's hinge line bends or steps from one panel to the next: no fault, since a
-    surface is usually split at the break, but a rigid surface can't turn about a bent line, so it is built in pieces.
-    A bend counts where the hinge point there lies more than 0.001 mm off the straight line between its neighbors.
-    """
-    for wing in wings:
-        name = wing.name or "wing"
-        n = len(wing.xsecs)
-        hinges = [{cs.name: float(cs.hinge_point) for cs in x.control_surfaces if cs.trailing_edge} for x in wing.xsecs]
-        points: dict[float, onp.ndarray] = {}
-
-        def at(h: float) -> onp.ndarray:  # The points at x/c h on the chord line of each cross-section
-            if h not in points:
-                points[h] = onp.asarray(wing._compute_points(h, 0), dtype=float)
-            return points[h]
-
-        for j in range(1, n - 1):
-            for surface in hinges[j - 1].keys() & hinges[j].keys():
-                h_in, h_out = hinges[j - 1][surface], hinges[j][surface]
-                if not (wing._section_has_span(j - 1) and wing._section_has_span(j)):
-                    continue
-                a, b, c, d = at(h_in)[j - 1], at(h_in)[j], at(h_out)[j], at(h_out)[j + 1]
-                u, v = b - a, d - c
-                line = (d - a) / onp.linalg.norm(d - a)
-                off = max(onp.linalg.norm((p - a) - ((p - a) @ line) * line) for p in (b, c))
-                if off <= _SAME:
-                    continue
-                angle = float(onp.degrees(onp.arccos(onp.clip(u @ v / onp.linalg.norm(u) / onp.linalg.norm(v), -1, 1))))
-                step = 1e3 * float(onp.linalg.norm(c - b))
-                how = f"bends by {angle:.1f} deg" + (f" and steps by {step:.1f} mm" if step > 1e3 * _SAME else "")
-                notes.append(f"{name}: the hinge line of '{surface}' {how} at cross-section {j} (y {1e3 * b[1]:.0f} mm): a "
-                             f"rigid surface can't turn about a bent line, so build it in two pieces, split there, each "
-                             f"on its own straight hinge (or hinge it on a film, which bends).")  # fmt: skip
 
 
 ##### Tolerances of "exact"
@@ -980,6 +942,44 @@ def _cut_widths(parts: list, out: list) -> None:
                                1e3 * width, "mm"))  # fmt: skip
 
 
+def _walls(parts: list, out: list) -> None:
+    """Each part of a stock with a `min_wall` (printed or molded) against it: the thinnest of its thicknesses inward from
+    the middle of each triangle of its mesh (along the inward normal, to the nearest other triangle), where and over
+    how much of its surface it is thinner."""
+    for volume, name in parts:
+        wall = None if volume.stock is None else getattr(volume.stock, "min_wall", None)
+        if wall is None:
+            continue
+        points, faces = (onp.asarray(x) for x in volume.mesh())
+        corners = onp.asarray(points, dtype=float)[faces[:, :3]]  # (triangle, corner, xyz)
+        a, e1, e2 = corners[:, 0], corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+        normals = onp.cross(e1, e2)
+        areas = onp.linalg.norm(normals, axis=1) / 2
+        inward = -normals / onp.maximum(2 * areas, 1e-300)[:, None]
+        if onp.sum(a * onp.cross(corners[:, 1], corners[:, 2])) < 0:  # Its triangles face inward
+            inward = -inward
+        centers = corners.mean(axis=1)
+        depth = onp.full(len(centers), onp.inf)
+        for rows in onp.array_split(onp.arange(len(centers)), -(-len(centers) // _CHUNK)):  # Möller-Trumbore
+            d, o = inward[rows][:, None], centers[rows][:, None] - a[None]
+            p = onp.cross(d, e2[None])
+            det = onp.sum(p * e1[None], axis=-1)
+            safe = onp.where(onp.abs(det) > 1e-300, det, 1.0)
+            u, q = onp.sum(o * p, axis=-1) / safe, onp.cross(o, e1[None])
+            v, t = onp.sum(d * q, axis=-1) / safe, onp.sum(q * e2[None], axis=-1) / safe
+            hit = (onp.abs(det) > 1e-300) & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0)
+            hit[onp.arange(len(rows)), rows] = False  # Not its own triangle
+            depth[rows] = onp.min(onp.where(hit, t, onp.inf), axis=1)
+        thin = depth < wall - _SAME
+        if onp.any(thin):
+            k = int(onp.argmin(depth))
+            at = ", ".join(f"{1e3 * x:.1f}" for x in centers[k])
+            out.append(Finding(name, "too thin", f"its wall is {1e3 * depth[k]:.3f} mm thick at ({at}) mm, and thinner than "
+                                                 f"{1e3 * wall:.3f} mm, what its stock '{volume.stock.name}' makes well, over "
+                                                 f"{1e6 * onp.sum(areas[thin]):.1f} mm^2 of its surface: thicken it there",
+                               1e3 * depth[k], "mm"))  # fmt: skip
+
+
 def _hinge_point(polygon_uv: onp.ndarray, xc: onp.ndarray, hinge: float, side: str) -> tuple[float, float]:
     """(u, v) of the hinge point (x/c `hinge`) on a side of a section's outline (from the trailing edge over the upper
     side)."""
@@ -1135,6 +1135,88 @@ def _splits(structure, wing: "Wing", out: list) -> None:
             out.append(Finding(name, "sizing model",
                                f"its {kind} lies {1e3 * abs(worst):.3f} mm {'aft' if worst > 0 else 'ahead'} of {at} of "
                                f"'{split.name}' at x/c = {hinge:.4f}, at its end {at_end}", 1e3 * worst, "mm"))  # fmt: skip
+
+
+class _Turned:
+    """A placed volume turned about a hinge line, for `_interference()`: its mesh, kind and axes."""
+
+    def __init__(self, volume, point: onp.ndarray, axis: onp.ndarray, angle_deg: float):
+        self._volume, self._point, self._axis, self._angle = volume, point, axis, onp.radians(angle_deg)
+        self.group, self._axes = volume.group, volume._axes
+
+    def mesh(self) -> tuple[onp.ndarray, onp.ndarray]:
+        points, faces = self._volume.mesh()
+        r = onp.asarray(points, dtype=float) - self._point
+        c, s, a = onp.cos(self._angle), onp.sin(self._angle), self._axis
+        return self._point + c * r + s * onp.cross(a, r) + (1 - c) * (r @ a)[:, None] * a, onp.asarray(faces)
+
+
+def _travel(structure, wing: "Wing", out: list) -> None:
+    """
+    Each control surface of a structure with a `travel_deg` (`mfg.ControlSurfaceSplit`), turned to the ends of its
+    travel (and for one that is not symmetric, on a symmetric wing, to those of the other half's, mirrored), each of its
+    moving parts about the hinge line of its panel (on the hinge's side, through the hinge points at its
+    cross-sections): the overlaps of its parts with the fixed parts of the structure ("interference"), but films (a
+    film may be the hinge).
+    """
+    from aerosandbox.manufacturing.outputs.cad import _names
+    from aerosandbox.manufacturing.wing_structure import ControlSurfaceSplit
+
+    splits = [s for s in structure.items if isinstance(s, ControlSurfaceSplit) and s.travel_deg is not None]
+    if not splits:
+        return
+    own = list(structure._placed_volumes())
+    volumes = [(v, n) for v, n in zip(own, _names(own))
+               if v._axes is None or onp.linalg.det(onp.asarray(v._axes, dtype=float)) > 0]  # fmt: skip
+    groups = {group.name: {v.name for v in group.parts} for group in structure._parts_in(structure._wing)}
+    spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
+    fractions = onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])
+    airfoil_xc = onp.asarray(wing._outline_coordinates()[0], dtype=float)[:, 0]
+    for split in splits:
+        mine = groups.get(split.name, set())
+        moving = [(v, n) for v, n in volumes if v.name in mine]
+        fixed = [(v, n) for v, n in volumes if v.name not in mine and v.group != "film"]
+        hinges = []  # (point, unit axis toward the span) of each panel that the surface is on
+        for i in range(len(wing.xsecs) - 1):
+            surface = next((cs for cs in wing.xsecs[i].control_surfaces if cs.name == split.name), None)
+            if surface is None or spans[i] == 0:
+                continue
+            ends = []
+            for f in fractions[i : i + 2]:
+                polygon, frame = wing.section_at(float(f))
+                origin, axes = _pose_axes(frame)
+                uv = onp.asarray(polygon.coordinates, dtype=float)
+                xc = airfoil_xc if len(airfoil_xc) == len(uv) else (uv[:, 0] - uv[:, 0].min()) / onp.ptp(uv[:, 0])
+                u, v = _hinge_point(uv, xc, float(surface.hinge_point), split.hinge)
+                ends.append((origin + u * axes[:, 0] + v * axes[:, 2], axes[:, 1]))
+            axis = ends[1][0] - ends[0][0]
+            axis = axis / onp.linalg.norm(axis) * onp.sign(axis @ ends[0][1])  # Toward the span: + turns the trailing edge down
+            hinges.append((ends[0][0], axis, surface))
+        if not hinges or not moving:
+            continue
+        least, most = (float(x) for x in split.travel_deg)
+        angles = {least: "", most: ""}  # And whose they are
+        if wing.symmetric and not hinges[0][2].symmetric:  # The other half turns the other way
+            angles = {-most: " (the other half's, mirrored)", -least: " (the other half's, mirrored)", **angles}
+        for angle, whose in sorted(angles.items(), key=lambda a: (abs(a[0]), a[0])):
+            turned = []
+            for volume, name in moving:  # About the hinge line of the panel nearest its center
+                center = onp.mean(onp.asarray(volume.mesh()[0], dtype=float), axis=0)
+                point, axis, _ = min(hinges, key=lambda h: onp.linalg.norm(onp.cross(center - h[0], h[1])))
+                turned.append((_Turned(volume, point, axis, angle), name))
+            meshes = [t.mesh()[0] for t, _ in turned]
+            low, high = onp.min([m.min(axis=0) for m in meshes], axis=0), onp.max([m.max(axis=0) for m in meshes], axis=0)
+            near = [(v, n) for v, n in fixed if onp.all((onp.asarray(v.mesh()[0]).min(axis=0) < high) & (onp.asarray(v.mesh()[0]).max(axis=0) > low))]
+            found: list[Finding] = []
+            _interference(near + turned, found)
+            names = {n for _, n in turned}
+            for finding in found:
+                pair = finding.part.split(" / ")
+                if len(pair) == 2 and (pair[0] in names) != (pair[1] in names):
+                    out.append(Finding(finding.part, "interference",
+                                       f"with '{split.name}' turned to {angle:+.1f} deg, an end of its travel{whose}: {finding.what}. "
+                                       f"Give the split more `bevel_deg` or `gap`, or the surface less travel",
+                                       finding.amount, finding.unit))  # fmt: skip
 
 
 ##### A structure built for a wing the airplane no longer has

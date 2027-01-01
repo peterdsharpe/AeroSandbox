@@ -385,13 +385,19 @@ class ControlSurfaceSplit(AeroSandboxObject):
         "upper" or "lower": the surface that the hinge lies on.
     spar : Stock | None
         A sheet for the spars at the hinge, on both sides of the gap; None (the default): none, the ribs' ends open.
+    travel_deg : tuple[float, float] | None
+        The least and the most deflection that the surface must reach [degrees], as `ControlSurface.deflection_deg`
+        (positive: trailing edge down), such as (-20, 25): `mfg.check()` turns its moving parts to both ends (and on a
+        symmetric wing, a surface that is not symmetric to the other half's too) and finds where they hit the fixed
+        ones. None (the default): not checked.
     """
 
     spar = None  # Also for a `ControlSurfaceSplit` saved before it could be given
+    travel_deg = None
 
     def __init__(
         self, name: str, *, gap: float = 1e-3, bevel_deg: float = 0.0, hinge: Literal["upper", "lower"] = "lower",
-        spar: "Stock | None" = None,
+        spar: "Stock | None" = None, travel_deg: tuple[float, float] | None = None,
     ):
         if hinge not in ("upper", "lower"):
             raise ValueError(f'`hinge` must be "upper" or "lower", not {hinge!r}.')
@@ -401,6 +407,8 @@ class ControlSurfaceSplit(AeroSandboxObject):
         self.hinge = hinge
         if spar is not None:
             self.spar = spar
+        if travel_deg is not None:
+            self.travel_deg = (float(travel_deg[0]), float(travel_deg[1]))
 
 
 ##### Plane geometry

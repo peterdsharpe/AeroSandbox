@@ -689,8 +689,7 @@ def test_check_raise_if_any_and_numbers_only():
 
 def test_check_describes_what_has_no_solid(tmp_path):
     """Pointed tips, a fin from a point and a step are ordinary solids; a flat plate has none and crossed sides no
-    inside, which are findings that name the part, and `export_step()` goes on past them. A hinge line that bends
-    is a note."""
+    inside, which are findings that name the part, and `export_step()` goes on past them."""
     plate = asb.KulfanAirfoil("plate", upper_weights=onp.zeros(8), lower_weights=onp.zeros(8), leading_edge_weight=0,
                               TE_thickness=0)  # fmt: skip
     k = asb.Airfoil("naca0012").to_kulfan_airfoil().kulfan_parameters
@@ -715,7 +714,6 @@ def test_check_describes_what_has_no_solid(tmp_path):
     assert "no thickness from cross-section 0 to 1" in findings[0].what and "sheet" in findings[0].what
     assert "sides of its airfoil 'crossed' cross" in findings[1].what and "Change the airfoil" in findings[1].what
     assert findings[1].amount == pytest.approx(1e3 * 0.1 * -onp.min(crossed.local_thickness(onp.linspace(0, 1, 1001))), rel=0.05)
-    assert len(findings.notes) == 1 and "'Elevon' bends by" in findings.notes[0] and "two pieces" in findings.notes[0]
     if importlib.util.find_spec("cadquery") is not None:
         from aerosandbox.geometry._cad import adaptive_volume, wing_surface
 
@@ -724,6 +722,31 @@ def test_check_describes_what_has_no_solid(tmp_path):
         with pytest.warns(UserWarning, match="Wing 'Tail': it has no thickness"):
             assembly = mfg.export_step(airplane, tmp_path / "delta.step")
         assert len(assembly.children) == 9
+
+
+def test_check_control_surface_travel():
+    """Turned to the ends of its travel, an aileron hinged below with a bevel of 30 degrees clears its fixed ribs to
+    20 degrees either way, but not to 45 (up: on the other half too, where it turns the other way)."""
+    pytest.importorskip("manifold3d")
+
+    def glider(travel):
+        return _glider(items=[mfg.Ribs(stations=onp.linspace(0, 1, 3), stock=BALSA),
+                              mfg.ControlSurfaceSplit("Aileron", gap=1e-3, bevel_deg=30, travel_deg=travel)])  # fmt: skip
+
+    assert list(mfg.check(glider((-20, 20)))) == []
+    found = _of(mfg.check(glider((-20, 45))), "interference")
+    assert found and all("Aileron rib" in f.part and "turned to -45.0 deg" in f.what and "other half" in f.what
+                         and "bevel_deg" in f.what for f in found)  # fmt: skip
+
+
+def test_check_printed_wall_too_thin():
+    """A part of a stock with a `min_wall`: a plate 0.5 mm thick of PETG (0.8 mm), by its thickness; 2 mm passes."""
+    petg = mfg.STOCKS["PETG filament 1.75 mm"]
+    for thickness in (0.5e-3, 2e-3):
+        plate = asb.Volume(name="bracket", group="printed", stock=petg, shape=asb.Box([0.02, 0.02, thickness]))
+        found = _of(mfg.check(asb.Airplane(parts=[plate])), "too thin")
+        assert [f.amount for f in found] == ([pytest.approx(0.5)] if thickness < 1e-3 else [])
+        assert all("thinner than 0.800 mm, what its stock 'PETG filament 1.75 mm' makes well" in f.what for f in found)
 
 
 @pytest.mark.parametrize("sweep_deg", [0.0, 30.0])
