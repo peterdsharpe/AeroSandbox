@@ -101,27 +101,43 @@ _compiling = (
 
 def _send_setitem_here() -> None:
     """
-    Make `torch.compile()` send `x[...] = new` of an `Array` to `Array.__torch_function__()`, as it sends `x[...]` and as
-    PyTorch does without compiling. It would write by PyTorch's rules, where NumPy's differ, without a word. This changes
-    a private class of PyTorch 2.16 (`torch._dynamo`), once, and only for an `Array`: its own `__setitem__()` would be
-    the fix there. PyTorch imports `torch._dynamo` as it compiles for the first time, so this runs as AeroSandbox loads
-    what it knows of PyTorch, if PyTorch has it, and else while PyTorch compiles (`_dynamo_marked_constant` below).
+    Make `torch.compile()` follow `Array` where it would skip it, without a word. It writes `x[...] = new` by PyTorch's
+    rules, where NumPy's differ, as for `x[0, :, i]`: so this sends it to `Array.__torch_function__()`, as it sends
+    `x[...]`, and as PyTorch does without compiling. And it computes a function of NumPy of an `Array`, such as
+    `numpy.expand_dims(x, 0)`, by NumPy's rules of precision, with an array of NumPy as result, not by
+    `Array.__array_function__()`: so the graph ends there, and the function runs without compiling. Both change private
+    classes of PyTorch 2.16 (`torch._dynamo`), once, and only for an `Array`. Before 2.16, `torch.compile()` stops its
+    graph at `x[...] = new` of an `Array`, which is right too. Any other way warns, once. PyTorch imports `torch._dynamo`
+    as it compiles for the first time, so this runs as AeroSandbox loads what it knows of PyTorch, if PyTorch has it,
+    and else while PyTorch compiles (`_dynamo_marked_constant` below).
     """
     if getattr(_send_setitem_here, "done", False):
         return
     _send_setitem_here.done = True  # ty: ignore[missing-attribute]
     try:
-        from torch._dynamo.variables import ConstantVariable
+        from torch._dynamo import exc, symbolic_convert
+        from torch._dynamo.variables import ConstantVariable, misc
         from torch._dynamo.variables.builder import SourcelessBuilder
-        from torch._dynamo.variables.torch_function import (
-            TensorWithTFOverrideVariable,
-            can_dispatch_torch_function,
-            dispatch_torch_function,
-        )
-
-        original = TensorWithTFOverrideVariable.mp_ass_subscript_impl
-    except (ImportError, AttributeError):  # Other versions: the tests say whether they need this
-        return
+        from torch._dynamo.variables.torch_function import TensorWithTFOverrideVariable as Variable
+        from torch._dynamo.variables.torch_function import can_dispatch_torch_function, dispatch_torch_function
+    except ImportError:
+        return _cannot_follow_writes()
+    store = _names_in(symbolic_convert.InstructionTranslatorBase.STORE_SUBSCR)
+    if "call_method" in store and "_is_attr_overridden" in _names_in(Variable.call_method):
+        return  # Before 2.16: it calls the method `__setitem__()`, which it does not trace, since `Array` has its own
+    original = getattr(Variable, "mp_ass_subscript_impl", None)
+    setitem = getattr(symbolic_convert, "generic_setitem", None)
+    numpy_function = getattr(getattr(misc, "NumpyVariable", None), "call_function", None)
+    if (
+        original is None
+        or numpy_function is None
+        or "generic_setitem" not in store
+        or setitem is None
+        or "mp_ass_subscript_impl" not in _names_in(setitem)
+        or list(inspect.signature(original).parameters) != ["self", "tx", "key", "value"]
+        or list(inspect.signature(numpy_function).parameters) != ["self", "tx", "args", "kwargs"]
+    ):
+        return _cannot_follow_writes()
 
     def mp_ass_subscript_impl(self, tx, key, value):
         if value is None or not issubclass(self.class_type, Array) or not can_dispatch_torch_function(
@@ -131,7 +147,37 @@ def _send_setitem_here() -> None:
         dispatch_torch_function(tx, SourcelessBuilder.create(tx, torch.Tensor.__setitem__), (self, key, value), {})
         return ConstantVariable.create(None)
 
-    TensorWithTFOverrideVariable.mp_ass_subscript_impl = mp_ass_subscript_impl
+    def call_function(self, tx, args, kwargs):
+        if any(isinstance(x, Variable) and issubclass(x.class_type, Array) for x in [*args, *kwargs.values()]):
+            exc.unimplemented(
+                gb_type="A function of NumPy of an array of AeroSandbox",
+                context=str(self.value),
+                explanation="`Array.__array_function__()` gives its result, which `torch.compile()` does not trace.",
+                hints=["Use the function of `aerosandbox.numpy` of the same name."],
+            )
+        return numpy_function(self, tx, args, kwargs)
+
+    Variable.mp_ass_subscript_impl = mp_ass_subscript_impl
+    misc.NumpyVariable.call_function = call_function
+
+
+def _names_in(function) -> set[str]:
+    """The global and attribute names that a function uses, also through the functions that wrap it (its decorators)."""
+    function = inspect.unwrap(function)
+    inner = [cell.cell_contents for cell in function.__closure__ or () if inspect.isfunction(cell.cell_contents)]
+    return {*function.__code__.co_names, *[name for f in inner for name in f.__code__.co_names]}
+
+
+def _cannot_follow_writes() -> None:
+    import warnings
+
+    warnings.warn(
+        f"AeroSandbox does not know how this version of PyTorch ({torch.__version__}) compiles `x[...] = new` of its "
+        "arrays: under `torch.compile()`, such a write can follow PyTorch's rules of indexing, not NumPy's, without an "
+        "error, as `x[0, :, i] = new` does, which PyTorch writes transposed. PyTorch 2.3 to 2.16 are checked. Use one of "
+        "them, or `torch.compiler.disable()` for a function that writes into an array.",
+        stacklevel=2,
+    )
 
 
 # While it traces, `torch.compile()` calls a function so marked, instead of tracing it
