@@ -313,6 +313,62 @@ def test_steady_climbing_turn():
     assert dynamics.state_derivatives()["z_e"] == pytest.approx(-V * np.sind(climb))
 
 
+@pytest.mark.parametrize("case", ["high thrust line", "engine out in a climbing turn"])
+def test_thrust_of_propulsors_off_the_center_of_gravity(case):
+    """
+    With `propulsors`, the thrust of each acts at its center along its axis, and its moment and its parts across the
+    flight path are in the balance: the rigid-body equations of motion are in equilibrium, with the thrust of each
+    engine added by hand, as in the guide's recipe.
+    """
+    V = 14.0
+    airplane = make_airplane()
+    if case == "high thrust line":
+        airplane.propulsors = [asb.Propulsor("Motor", xyz_c=[-0.05, 0, 0.25], xyz_normal=[-1, 0, 0.1], radius=0.1)]
+        options: dict = dict(controls=["Elevator"], propulsors={"Motor": 1.0}, flight_path_angle_deg=8.0)
+    else:
+        airplane.propulsors = [asb.Propulsor(side, xyz_c=[0.0, y, 0.0], radius=0.1) for side, y in (("Left", -0.5), ("Right", 0.5))]
+        options = dict(controls=["Elevator", "Aileron", "Rudder"], propulsors={"Left": 2.0, "Right": 0.0}, flight_path_angle_deg=5.0, bank_angle_deg=10.0)
+    trims = [
+        asb.Trim(airplane=airplane, op_point=asb.OperatingPoint(velocity=V), mass_props=mass_props, analysis=SimpleAero, **kwargs)
+        for kwargs in (options, {k: v for k, v in options.items() if k != "propulsors"})
+    ]
+    trim, along_the_flight_path = trims
+    control = options["controls"][-1]  # The elevator, or the rudder, which holds the yaw of the left engine
+    assert abs(trim.deflections_deg[control] - along_the_flight_path.deflections_deg[control]) > 0.5
+
+    op_point, thrust = trim.op_point, float(trim.thrust)
+    aero = {k: float(np.reshape(trim.aero[k], -1)[0]) for k in "L Y D l_b m_b n_b".split()}
+    rates = np.array([op_point.p, op_point.q, op_point.r], dtype=float)
+    gamma, bank = options["flight_path_angle_deg"], options.get("bank_angle_deg", 0.0)
+    down = op_point.convert_axes(-np.sind(gamma), np.cosd(gamma) * np.sind(bank), np.cosd(gamma) * np.cosd(bank), "wind", "body")
+    dynamics = asb.DynamicsRigidBody3DBodyEuler(
+        mass_props=mass_props,
+        **dict(zip(["u_b", "v_b", "w_b"], op_point.convert_axes(V, 0, 0, "wind", "body"))),
+        **dict(zip(["p", "q", "r"], rates)),
+        theta=-np.arcsin(down[0]),
+        phi=np.arctan2(down[1], down[2]),
+    )
+    dynamics.add_force(-aero["D"], aero["Y"], -aero["L"], axes="wind")
+    dynamics.add_moment(aero["l_b"], aero["m_b"], aero["n_b"], axes="body")
+    shares = options["propulsors"]
+    for propulsor in airplane.propulsors:
+        force = thrust * shares[propulsor.name] / sum(shares.values()) * np.array(propulsor.xyz_normal, dtype=float)
+        force = force / np.linalg.norm(propulsor.xyz_normal)
+        arm = np.array(propulsor.xyz_c, dtype=float) - np.array(mass_props.xyz_cg, dtype=float)
+        dynamics.add_force(*force, axes="geometry")
+        dynamics.add_moment(*np.cross(arm, force), axes="geometry")
+    dynamics.add_gravity_force()
+
+    derivatives = dynamics.state_derivatives()
+    for names, tolerance in (("u_b", "v_b", "w_b"), 1e-3), (("p", "q", "r"), 1e-2), (("phi", "theta"), 1e-6):
+        for name in names:
+            assert derivatives[name] == pytest.approx(0, abs=tolerance), name
+    assert derivatives["z_e"] == pytest.approx(-V * np.sind(gamma))
+
+    with pytest.raises(ValueError, match="no propulsor named 'Center'. Its propulsors are"):
+        asb.Trim(airplane, asb.OperatingPoint(velocity=V), mass_props, ["Elevator"], propulsors={"Center": 1.0})
+
+
 @pytest.mark.parametrize(
     "bank_angle, alpha_AVL, elevator_AVL", [(0, -0.517, 1.706), (40, 0.351, -1.351)]
 )

@@ -56,8 +56,9 @@ class Trim(ImplicitAnalysis):
     So, for a symmetric airplane in straight flight, one control is enough. Moments that are not
     in the equations are simply left over; see `aero`.
 
-    The thrust acts along the flight path, through the center of gravity. In a turn, the moments
-    are not exactly zero, but balance the gyroscopic moments from the inertia in `mass_props`.
+    The thrust acts along the flight path, through the center of gravity, or with `propulsors`, along their axes
+    through their centers, as from an engine above the wing or with one engine out. In a turn, the moments are not
+    exactly zero, but balance the gyroscopic moments from the inertia in `mass_props`.
 
     Attributes
     ----------
@@ -116,6 +117,7 @@ class Trim(ImplicitAnalysis):
     """
 
     _private_data = ("_required_thrust", "_unknowns")  # What files hold of these; see `AeroSandboxObject`
+    propulsors: dict[str, Vectorizable] | None = None  # Also for trims saved before it was an argument
 
     @ImplicitAnalysis.initialize
     def __init__(
@@ -130,6 +132,7 @@ class Trim(ImplicitAnalysis):
         thrust: Vectorizable | None = None,
         analysis: Callable[..., Any] = AeroBuildup,
         g: float = 9.81,
+        propulsors: dict[str, Vectorizable] | None = None,
         opti: Opti | None = None,
     ):
         """
@@ -191,6 +194,14 @@ class Trim(ImplicitAnalysis):
             are slow here: a trim can take minutes.
         g : float
             Gravitational acceleration. [m/s^2]
+        propulsors : dict[str, Vectorizable] | None
+            The propulsors of the airplane that give the thrust, by name, each with its share of it: such as
+            `{"Left": 0.5, "Right": 0.5}`, or `{"Left": 1.0}` with the right engine out. The shares are weights, which
+            are divided by their sum. The thrust of each acts at its `xyz_c`, along its `xyz_normal` (towards the nose
+            by default), so that its moment about the center of gravity is in the balance, and its part across the
+            flight path carries some of the weight (or the side force). A symmetric propulsor and its mirror image
+            share one name, and its share. If None (the default), the thrust acts along the flight path, through the
+            center of gravity. `trim.thrust` is the sum of the thrusts.
         opti : Opti | None
             The optimization problem to add the unknowns and the equations to, by keyword. Found from
             the variables in the other arguments, so needed only where they have none. Then this does
@@ -226,6 +237,14 @@ class Trim(ImplicitAnalysis):
                 f"pitch, roll, and yaw. Got: {list(controls)}."
             )
 
+        if propulsors is not None:
+            names = {propulsor.name for propulsor in airplane.propulsors}
+            for name in propulsors:
+                if name not in names:
+                    raise ValueError(
+                        f"The airplane has no propulsor named '{name}'. Its propulsors are: {sorted(names)}."
+                    )
+
         if flight_path_angle_deg is not None and thrust is not None:
             raise ValueError(
                 "Give `flight_path_angle_deg` or `thrust`, not both: from the thrust, the flight path angle is found."
@@ -248,6 +267,7 @@ class Trim(ImplicitAnalysis):
         self.bank_angle_deg = bank_angle_deg
         self.flight_path_angle_deg = flight_path_angle_deg
         self._required_thrust = thrust
+        self.propulsors = None if propulsors is None else dict(propulsors)
         self.analysis = analysis
         self.g = g
 
@@ -293,6 +313,7 @@ class Trim(ImplicitAnalysis):
             given_angle_deg,
             thrust,
             g,
+            propulsors,
         )
         library = _find_in(inputs, np.library_of)
         is_traced = library == "jax" and _find_in(
@@ -346,7 +367,7 @@ class Trim(ImplicitAnalysis):
         x = _onp.zeros((n, len(unknowns)))
         if library in ("torch", "jax"):
             # Solve with numbers, and then differentiate the equations
-            *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g = (
+            *inputs, mass_props, bank_angle_deg, given_angle_deg, thrust, g, propulsors = (
                 _get_numbers(inputs)
             )
             trim = Trim(
@@ -358,6 +379,7 @@ class Trim(ImplicitAnalysis):
                 thrust=thrust,
                 analysis=analysis,
                 g=g,
+                propulsors=propulsors,
             )
             solution = {
                 "alpha_deg": trim.op_point.alpha_deg,
@@ -643,6 +665,30 @@ class Trim(ImplicitAnalysis):
         self.thrust = self.aero["D"] + self.mass_props.mass * self.g * np.sind(
             self.flight_path_angle_deg
         )
+        if self.propulsors is not None:  # Its part along the flight path balances these
+            self.thrust = self.thrust / self._get_thrust_line()[0][0]
+
+    def _get_thrust_line(self) -> tuple[list, list]:
+        """
+        For a thrust of 1 N from `propulsors`: its force in wind axes [N], and its moment about the center of gravity in
+        body axes [N m], each a list of x, y, z.
+        """
+        assert self.propulsors is not None
+        placed = [p for p in self.airplane.propulsors if p.name in self.propulsors]
+        total = sum(self.propulsors.values())
+        force, moment = [0.0] * 3, [0.0] * 3
+        for propulsor in placed:
+            copies = sum(p.name == propulsor.name for p in placed)  # A symmetric one and its image share its share
+            normal = np.array(propulsor.xyz_normal)
+            share = self.propulsors[propulsor.name] / (total * copies) / np.linalg.norm(normal)
+            f = [share * normal[i] for i in range(3)]
+            arm = [propulsor.xyz_c[i] - self.mass_props.xyz_cg[i] for i in range(3)]
+            force = [force[i] + f[i] for i in range(3)]
+            moment = [m + a for m, a in zip(moment, np.cross(arm, f, manual=True))]
+        return (
+            list(self.op_point.convert_axes(*force, from_axes="geometry", to_axes="wind")),
+            list(self.op_point.convert_axes(*moment, from_axes="geometry", to_axes="body")),
+        )
 
     def _get_errors(self) -> list[Vectorizable]:
         """
@@ -664,12 +710,17 @@ class Trim(ImplicitAnalysis):
         b = self.airplane.b_ref
         c = self.airplane.c_ref
 
+        L, Y, l_b, m_b, n_b = (self.aero[k] for k in ("L", "Y", "l_b", "m_b", "n_b"))
+        if self.propulsors is not None:  # The thrust's parts across the flight path, and its moments
+            (_, F_y, F_z), (M_x, M_y, M_z) = self._get_thrust_line()
+            L, Y = L - self.thrust * F_z, Y + self.thrust * F_y
+            l_b, m_b, n_b = l_b + self.thrust * M_x, m_b + self.thrust * M_y, n_b + self.thrust * M_z
         errors = [
-            (self.aero["L"] - lift) / qS,
-            (self.aero["m_b"] - (r * H_x - p * H_z)) / (qS * c),
-            (self.aero["l_b"] - (q * H_z - r * H_y)) / (qS * b),
-            (self.aero["n_b"] - (p * H_y - q * H_x)) / (qS * b),
-            self.aero["Y"] / qS,
+            (L - lift) / qS,
+            (m_b - (r * H_x - p * H_z)) / (qS * c),
+            (l_b - (q * H_z - r * H_y)) / (qS * b),
+            (n_b - (p * H_y - q * H_x)) / (qS * b),
+            Y / qS,
         ]
         n_errors = {0: 1, 1: 2, 2: 4, 3: 5}[len(self.controls)]
         if self._required_thrust is None:
