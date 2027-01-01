@@ -247,6 +247,33 @@ def test_sides_apart_keeps_an_optimizer_from_crossing_them_at_the_edges():
     assert np.all(asb.KulfanAirfoil("naca0012").sides_apart() > 0)
 
 
+def test_where_the_sides_cross():
+    """
+    `_sides_cross()`, the rule of the analyses and of checks of geometry: of a Kulfan shape, beyond the 0.1% of the chord
+    by which fits of real airfoils cross by their error (m9 by 0.079%, the most of the UIUC airfoils); of coordinates,
+    beyond twice their rounding.
+    """
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _sides_cross
+
+    good = asb.KulfanAirfoil("ag24")
+    lower = good.lower_weights + np.array([0, 0, 0, 0.05, 0.3, 0.35, 0.3, 0.1])
+    crossed = asb.KulfanAirfoil("crossed", upper_weights=good.upper_weights, lower_weights=lower)
+    depth, at, start, end = _sides_cross(crossed)
+    assert (depth, at, start, end) == pytest.approx((0.0259, 0.71, 0.53, 1.0), abs=0.005)
+    assert _sides_cross(crossed.to_airfoil()).depth == pytest.approx(depth, rel=0.01)  # Its coordinates
+    for sound in (good, asb.KulfanAirfoil("m9"), asb.Airfoil("m9"), asb.Airfoil("no such airfoil")):
+        assert _sides_cross(sound) is None
+
+    # Coordinates to 5 decimal places, whose lower side is above the upper one at x/c = 0.9 by 1 or 3 of the last digit
+    x = np.concatenate([np.linspace(1, 0, 11), np.linspace(0, 1, 11)[1:]])
+    upper = np.round(0.02 * np.sin(np.pi * x), 5)
+    for digits, crosses in ((1, False), (3, True)):
+        y = np.where(np.arange(21) < 11, upper, -upper)
+        y[19] = upper[1] + digits * 1e-5
+        assert (_sides_cross(asb.Airfoil(coordinates=np.stack([x, y], axis=1))) is not None) is crosses
+
+
+
 def test_slope_and_curvature_are_the_derivatives_of_the_sides():
     """Against CasADi's derivatives of the coordinates to rounding, and their finite differences; with every term."""
     cas = pytest.importorskip("casadi")
