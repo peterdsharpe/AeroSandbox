@@ -80,7 +80,8 @@ def softmax(
     if softness is None:
         softness = 1 if hardness is None else 1 / hardness
 
-    if not is_symbolic(softness) and _np.any(softness <= 0):
+    # A number, as most calls give, is checked without the time of the array functions
+    if (softness <= 0) if isinstance(softness, (int, float)) else (not is_symbolic(softness) and _np.any(softness <= 0)):
         if softness is not None:
             raise ValueError("The value of `softness` must be positive.")
         else:
