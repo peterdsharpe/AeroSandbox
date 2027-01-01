@@ -43,6 +43,7 @@ class Row:
     errors: dict[str, str] = field(default_factory=dict)  # Argument: a part of the error that a batch of it raises
     libraries: tuple[str, ...] = LIBRARIES  # Those that it takes at all
     tolerance: float = 1e-9
+    slow: bool = False  # Only in the script, not in the test
 
 
 def get_object(name: str) -> Any:
@@ -67,7 +68,9 @@ def three(sample: Any) -> tuple:
     return sample, sample * 1.1, sample * 0.8
 
 
-def row(name: str, call: Callable | None = None, *, errors=None, libraries=LIBRARIES, tolerance=1e-9, **batch) -> Row:
+def row(
+    name: str, call: Callable | None = None, *, errors=None, libraries=LIBRARIES, tolerance=1e-9, slow=False, **batch
+) -> Row:
     """A row; without `call`, the object of `name` itself, with the batched arguments by name."""
     return Row(
         name,
@@ -76,6 +79,7 @@ def row(name: str, call: Callable | None = None, *, errors=None, libraries=LIBRA
         errors or {},
         libraries,
         tolerance,
+        slow,
     )
 
 
@@ -647,23 +651,70 @@ ROWS += [
       for name, state in DYNAMICS.items()],
 ]
 
+
+
+@functools.cache
+def tailed() -> asb.Airplane:
+    """An airplane with a tail, which trims."""
+    tail = asb.Airfoil("naca0010")
+    return asb.Airplane(
+        xyz_ref=[0.3, 0, 0],
+        wings=[
+            wing(),
+            asb.Wing(name="HT", symmetric=True, xsecs=[
+                asb.WingXSec([4, 0, 0], 0.6, airfoil=tail, control_surfaces=[asb.ControlSurface("Elevator")]),
+                asb.WingXSec([4.1, 1.2, 0], 0.4, airfoil=tail)]),
+            asb.Wing(name="VT", xsecs=[asb.WingXSec([4, 0, 0], 0.6, airfoil=tail), asb.WingXSec([4.2, 0, 1], 0.4, airfoil=tail)]),
+        ],
+    )
+
+
+def mass_of(mass):
+    return asb.MassProperties(mass=mass, x_cg=0.3, Ixx=0.2 * mass, Iyy=0.5 * mass, Izz=0.6 * mass)
+
+
+def analysis(cls, velocity, alpha_deg, x_ref, **options):
+    """The results of an analysis of the airplane with a tail, about a reference point of a batch."""
+    return cls(tailed(), op(velocity, alpha_deg=alpha_deg), xyz_ref=[x_ref, 0, 0], **options).run()
+
+
+ROWS += [
+    row("OperatingPoint", lambda velocity, altitude, alpha_deg: members(
+        op(velocity, altitude, alpha_deg), "dynamic_pressure total_pressure total_temperature mach "
+        "equivalent_airspeed indicated_airspeed energy_altitude compute_rotation_matrix_wind_to_geometry "
+        "compute_freestream_velocity_geometry_axes", ("reynolds", 1.0), ("convert_axes", 1.0, 2.0, 3.0, "wind", "geometry")),
+        velocity=30.0, altitude=1000.0, alpha_deg=3.0),
+    row("AeroBuildup", functools.partial(analysis, asb.AeroBuildup), velocity=30.0, alpha_deg=3.0, x_ref=0.3,
+        tolerance=1e-7),
+    row("VortexLatticeMethod", functools.partial(analysis, asb.VortexLatticeMethod, spanwise_resolution=3,
+        chordwise_resolution=3), velocity=30.0, alpha_deg=3.0, x_ref=0.3, tolerance=1e-7),
+    row("LiftingLine", functools.partial(analysis, asb.LiftingLine), velocity=30.0, alpha_deg=3.0, x_ref=0.3,
+        tolerance=1e-7),
+    row("NonlinearLiftingLine", functools.partial(analysis, asb.NonlinearLiftingLine, spanwise_resolution=2),
+        velocity=30.0, alpha_deg=3.0, x_ref=0.3, tolerance=1e-6, libraries=("numpy",), slow=True),
+    row("Trim", lambda velocity, mass: (lambda trim: {"alpha_deg": trim.op_point.alpha_deg,
+        "static_margin": trim.static_margin})(asb.Trim(tailed(), asb.OperatingPoint(velocity=velocity), mass_of(mass),
+        controls=["Elevator"], thrust=0)), velocity=30.0, mass=50.0, tolerance=1e-6),
+    *[row(name, lambda alpha_deg, Re, name=name: get_object(name)("naca2412").get_aero_from_neuralfoil(
+        alpha_deg=alpha_deg, Re=Re, model_size="xsmall"), alpha_deg=3.0, Re=1e6, tolerance=1e-7)
+      for name in ("Airfoil", "KulfanAirfoil")],
+    row("AirfoilInviscid", lambda x_field, alpha_deg: asb.AirfoilInviscid(asb.Airfoil("naca0012").repanel(30),
+        asb.OperatingPoint(velocity=1.0, alpha_deg=alpha_deg)).calculate_velocity(x_field, 0.2), x_field=0.4,
+        alpha_deg=4.0, libraries=("numpy", "torch"), errors={"alpha_deg": "takes a single operating point"}),
+    *[row(name, lambda velocity, mass, name=name: get_object(name)(tailed(), op(velocity, alpha_deg=3.0), mass_of(mass),
+        asb.AeroBuildup(tailed(), op(velocity, alpha_deg=3.0)).run_with_stability_derivatives()),
+        velocity=30.0, mass=50.0, tolerance=1e-7) for name in ("get_modes", "get_linearized_dynamics")],
+]
 NOT_QUANTITIES = "takes no quantity that could be a batch"
 ONE_THING = (
     "an airplane, its parts and their sections are one thing each, on purpose; for many, see the guide "
     "many-airplanes (torch.vmap)"
 )
 NO_ROW: dict[str, str] = {
-    # Lane states (v5-states) adds these rows: the analyses of airplanes and what takes an operating point
-    **dict.fromkeys(
-        "OperatingPoint AeroBuildup VortexLatticeMethod LiftingLine NonlinearLiftingLine Trim get_modes "
-        "get_linearized_dynamics get_characteristic_polynomials AirfoilInviscid".split(),
-        "an analysis of the lane states",
-    ),
+    "get_characteristic_polynomials": "keeps its coefficients first, (5, ...), as `np.polyval()` takes them",
     "AVL": "runs another program, with numbers only",
     "XFoil": "runs another program, with numbers only",
     "MSES": "runs another program, with numbers only",
-    "Airfoil.get_aero_from_neuralfoil": "an analysis of the lane states",
-    "KulfanAirfoil.get_aero_from_neuralfoil": "an analysis of the lane states",
     # One thing each, on purpose
     **dict.fromkeys(
         "ControlSurface Frame On Group Volume Mesh SparBox Extrusion Sweep BRep FormedSheet PropellerXSec Propulsor "
@@ -873,14 +924,13 @@ def test_every_public_callable_has_a_row():
     rows, shown = {r.name for r in ROWS}, set(get_reference_names())
     missing = [n for n in sorted(shown) if n not in rows and not is_excused(n)]
     assert not missing, "These need a row in ROWS, or a reason in NO_ROW: " + ", ".join(missing)
-    unknown = [n for n in rows | set(NO_ROW) if n.split(".")[0] not in ("Airfoil", "KulfanAirfoil")
-               and n not in shown]
+    unknown = [n for n in rows | set(NO_ROW) if n not in shown]
     assert not unknown, unknown
 
 
 @pytest.mark.parametrize("row_", ROWS, ids=lambda r: r.name)
 def test_batches_equal_single_calls(row_):
-    if "numpy" not in row_.libraries:
+    if "numpy" not in row_.libraries or row_.slow:
         pytest.skip()
     failed = [c for c in check(row_, "numpy", quick=True) if c[1] != "ok"]
     assert not failed, failed
