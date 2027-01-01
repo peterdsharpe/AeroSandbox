@@ -4,7 +4,7 @@ This module provides functions for generating rotation matrices in 2D and 3D.
 """
 
 from typing import Literal, overload
-from aerosandbox.numpy._dispatch import numpy as _onp
+from aerosandbox.numpy._dispatch import is_number as _is_number, numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Array
 
 # What `aerosandbox.numpy` takes from here
@@ -19,6 +19,13 @@ def _as_matrix(rot: list[list[Vectorizable]]) -> Array:
     entries = [entry for row in rot for entry in row]
     if all(getattr(entry, "ndim", 0) == 0 for entry in entries):  # Numbers (`np.ndim()` would make arrays of them)
         return _onp.array(rot)
+    n = len(rot)
+    if _is_number(entries):  # NumPy's arrays: one array of the rows, whose two axes then go last (a view)
+        if len({getattr(entry, "shape", ()) for entry in entries}) > 1:  # Constant entries, as 0 and 1, take the batch's shape
+            entries = _onp.broadcast_arrays(*entries)
+            rot = [list(entries[i * n : (i + 1) * n]) for i in range(n)]
+        matrix = _onp.array(rot)
+        return matrix.transpose((*range(2, matrix.ndim), 0, 1))
     # Gives the constant entries the same shape as the others
     entries = _onp.broadcast_arrays(*entries)
     return _onp.reshape(_onp.stack(entries, axis=-1), _onp.shape(entries[0]) + (len(rot), len(rot)))
