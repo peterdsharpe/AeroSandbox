@@ -67,7 +67,7 @@ radius = opti.variable(init_guess=0.030, lower=0.005)  # m
 wall = opti.variable(init_guess=0.001, lower=0.0001)  # m
 
 loads = failure_loads(radius, wall)
-prices = {name: opti.subject_to(20e3 / load <= 1) for name, load in loads.items()}
+duals = {name: opti.subject_to(20e3 / load <= 1) for name, load in loads.items()}
 
 mass = density * 2 * np.pi * radius * wall * length  # kg
 opti.minimize(mass)
@@ -76,11 +76,11 @@ sol = opti.solve(verbose=False)
 print(f"Radius {sol(radius) * 1000:.1f} mm, wall {sol(wall) * 1000:.2f} mm")
 print(f"Mass   {sol(mass):.2f} kg")
 for name in loads:
-    load, price = sol(loads[name]), sol(prices[name])
-    print(f"{name:16}{load / 1000:6.1f} kN   price {price:.3f} kg")
+    load, dual = sol(loads[name]), sol(duals[name])
+    print(f"{name:16}{load / 1000:6.1f} kN   sensitivity {dual:.3f} kg")
 ```
 
-The best strut is at the limit of two failures at the same time: column buckling and crippling. The third one does not matter, and its [price](sensitivities.qmd) is zero. (The price is the mass saved per unit of the limit: with a limit of 1.01 instead of 1 for crippling, the strut would be `{python} f"{10 * sol(prices['crippling']):.1f}"` g lighter.) So a stronger alloy would save nothing here, and a stiffer material would.
+The best strut is at the limit of two failures at the same time: column buckling and crippling. The third one does not matter, and its [sensitivity](sensitivities.qmd) is zero. (The sensitivity is the mass saved per unit of the limit: with a limit of 1.01 instead of 1 for crippling, the strut would be `{python} f"{10 * sol(duals['crippling']):.1f}"` g lighter.) So a stronger alloy would save nothing here, and a stiffer material would.
 
 This is also the reason for separate constraints. You could compute the lowest load with `min()`, but it has a [kink that disturbs the optimizer](kinks-and-smoothing.qmd), and it does not tell you which failure counts. (`np.softmin()` is a smooth version, if you need a single number.)
 
@@ -210,4 +210,4 @@ These stresses are small compared with the yield strength of `{python} f"{streng
 
 - [Size a wing spar](wing-spar.qmd): the wrinkling of a thin wall in a beam that bends.
 - [Composite laminates, spar sections, and load factors](laminates-and-load-factors.qmd): box spars, I-beams, and skins with all their checks built in.
-- [Sensitivities](sensitivities.qmd): how to read the price of a constraint.
+- [Sensitivities](sensitivities.qmd): how to read the sensitivity to a constraint.

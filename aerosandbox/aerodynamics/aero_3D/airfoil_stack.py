@@ -17,9 +17,11 @@ from aerosandbox.geometry.airfoil.kulfan_airfoil import (
     _CROSSING_TOLERANCE,
     _VariableBlend,
     _crossing,
+    _coordinates_cross,
     _crossing_text,
     _crossing_warning,
     _cure_of,
+    _deeper,
     _kulfan_shape,
     _the_airfoil,
     _thickness_of_values,
@@ -41,14 +43,14 @@ def _check_sections(wings: Sequence[Wing], op_point: Any = None) -> None:
         n = len(wing.xsecs)
         if n < 2:  # No wing to analyze
             continue
-        airfoils: dict[int, tuple | None] = {}  # Each distinct airfoil once: its index, words, cure and Kulfan shape
+        airfoils: dict[int, tuple | None] = {}  # Each distinct airfoil once: its index, words, cure, Kulfan shape, itself
         of_xsecs = []  # The index of the airfoil of each cross-section, or None if its shape is not known
         for xsec in wing.xsecs:
             if id(xsec.airfoil) not in airfoils:
                 kulfan = _kulfan_shape(xsec.airfoil)
                 index = sum(entry is not None for entry in airfoils.values())  # Among those whose shape is known
                 airfoils[id(xsec.airfoil)] = None if kulfan is None else (
-                    index, _the_airfoil(xsec.airfoil.name), _cure_of(xsec.airfoil, kulfan), kulfan
+                    index, _the_airfoil(xsec.airfoil.name), _cure_of(xsec.airfoil, kulfan), kulfan, xsec.airfoil
                 )
             of_xsecs.append(None if (entry := airfoils[id(xsec.airfoil)]) is None else entry[0])
         known = [entry for entry in airfoils.values() if entry is not None]
@@ -57,20 +59,28 @@ def _check_sections(wings: Sequence[Wing], op_point: Any = None) -> None:
             bool(wing.symmetric),
             [wing._section_has_span(i) for i in range(n - 1)],
             of_xsecs,
-            [(airfoil, cure, kulfan.N1, kulfan.N2) for _, airfoil, cure, kulfan in known],
+            [  # Of coordinates, also where they cross themselves: known now
+                (words, cure, kulfan.N1, kulfan.N2, None if airfoil is kulfan else _coordinates_cross(airfoil))
+                for _, words, cure, kulfan, airfoil in known
+            ],
             [np.library_of(xsec.chord) == "unsolved" for xsec in wing.xsecs],  # Of each chord, whether it is a variable
         )
         arrays = [
             *(xsec.chord for xsec in wing.xsecs),
             *(xsec.xyz_le[1] for xsec in wing.xsecs),
-            *(x for *_, kulfan in known for x in kulfan._shape_arrays()),
+            *(x for *_, kulfan, _ in known for x in kulfan._shape_arrays()),
         ]
         check_at_solution(functools.partial(_problems_of_wing, layout), *arrays, along=along)
 
 
 def _length(meters: float, up: bool = False) -> str:
-    """A length, in mm to 2 digits below 0.1 m, else in m to 3; with `up`, rounded up, so never below `meters`."""
+    """
+    A length, in mm to 2 digits below 0.1 m, else in m to 3, and "0 mm" below 0.01 mm; with `up`, rounded up, so never
+    below `meters`.
+    """
     value, unit, digits = (meters * 1e3, "mm", 2) if abs(meters) < 0.1 else (meters, "m", 3)
+    if abs(value) < 0.01:  # (Of mm)
+        value = 0.01 if up and value > 0 else 0.0
     if up and value > 0:
         step = 10.0 ** (math.floor(math.log10(value)) + 1 - digits)
         value = math.ceil(round(value / step, 6)) * step
@@ -95,13 +105,14 @@ def _places(indices: list[int]) -> str:
     ])
 
 
-def _problems_of_wing(layout: tuple, *values) -> str | None:
+def _problems_of_wing(layout: tuple, *values) -> dict[tuple, str]:
     """
     For `np._dispatch.check_at_solution()`: what is wrong with the cross-sections of a wing, with the values of their
-    chords, the y of their leading edges and the Kulfan parameters of each of their airfoils (`_check_sections()`), or
-    None.
+    chords, the y of their leading edges and the Kulfan parameters of each of their airfoils (`_check_sections()`): a
+    text for each finding, by its kind, ("crossing", the index of the airfoil) or ("neck", its cross-sections).
 
-    - The sides of an airfoil cross by more than NeuralFoil's tolerance (`kulfan_airfoil._crossing()`).
+    - The sides of an airfoil cross by more than NeuralFoil's tolerance (`kulfan_airfoil._sides_cross()`), in its Kulfan
+      shape or in its coordinates.
     - A neck: the wing narrows, at a place with wing on both sides, to a chord smaller than the thickness of the wing on
       each side. The place is a cross-section inside, with those joined to it by sections without span (a step), or the
       root of a symmetric wing that meets its mirror image there (the end nearer the plane of symmetry, within 0.1% of
@@ -113,15 +124,15 @@ def _problems_of_wing(layout: tuple, *values) -> str | None:
     name, symmetric, has_span, of_xsecs, shapes, variable = layout
     n = len(of_xsecs)
     if any(onp.size(v) != 1 for v in values[: 2 * n]):  # (A chord or a place that is not one number)
-        return None
+        return {}
     chords, ys = (onp.array([float(onp.ravel(v)[0]) for v in values[i * n : (i + 1) * n]]) for i in range(2))
     largest, crossings = [], []  # Of each airfoil: its largest thickness, and where its sides cross
-    for j, (_, _, N1, N2) in enumerate(shapes):
+    for j, (_, _, N1, N2, of_coordinates) in enumerate(shapes):
         x, t = _thickness_of_values(*values[2 * n + 4 * j : 2 * n + 4 * j + 4], N1, N2)
         largest.append(onp.max(t))
-        crossings.append(_crossing(x, t, _CROSSING_TOLERANCE))
+        crossings.append(_deeper(_crossing(x, t, _CROSSING_TOLERANCE), of_coordinates))
     thickness = onp.array([onp.nan if j is None else chords[i] * largest[j] for i, j in enumerate(of_xsecs)])
-    found = []
+    found: dict[tuple, str] = {}
     for j, crossing in enumerate(crossings):
         if crossing is None:
             continue
@@ -130,10 +141,9 @@ def _problems_of_wing(layout: tuple, *values) -> str | None:
         depth = _length(crossing.depth * chords[widest]) + f" at xsecs[{widest}]" * (len(at) > 1)
         airfoil, cure = shapes[j][:2]
         of_wing = f"{airfoil} of the wing '{name}' ({_places(at)})"
-        found.append(_crossing_warning(of_wing, _crossing_text(crossing, depth), cure))
+        found["crossing", j] = _crossing_warning(of_wing, _crossing_text(crossing, depth), cure)
 
     ### Necks
-    necks = []  # Of each: where, the thickness beside it, and whether its chord is a variable
     for neck in _necks(chords, ys, thickness, has_span, symmetric):
         station, before, after = neck.station, neck.before, neck.after
         if neck.at_root:
@@ -141,28 +151,18 @@ def _problems_of_wing(layout: tuple, *values) -> str | None:
         else:
             thick = dict.fromkeys(_length(t, up=True) for t in (before, after))
             sides = f"between parts {' and '.join(thick)} thick"
-        where = f"a chord of {_length(neck.chord)} at {_places(station)}, {sides}"
-        necks.append((where, min(before, after), any(variable[i] for i in station)))
-    if necks:
-        is_variable = any(neck[2] for neck in necks)
-        if len(necks) == 1:
-            over = _length(necks[0][1], up=True)
-            cure = (
-                f"Give that chord a lower bound well over {over}, such as {_length(2 * necks[0][1], up=True)}."
-                if is_variable
-                else f"Make that chord well over {over}."
-            )
-        else:
-            cure = (
-                "Give each of these chords a lower bound well over the thickness beside it, such as twice that."
-                if is_variable
-                else "Make each of these chords well over the thickness beside it."
-            )
-        found.append(
-            f"The wing '{name}' narrows to {'; and to '.join(neck[0] for neck in necks)}: a neck that can't carry the "
-            f"loads of the parts beside it. {cure}"
+        beside = min(before, after)
+        over = _length(beside, up=True)
+        cure = (
+            f"Give that chord a lower bound well over {over}, such as {_length(2 * beside, up=True)}."
+            if any(variable[i] for i in station)
+            else f"Make that chord well over {over}."
         )
-    return " ".join(found) or None
+        found["neck", tuple(station)] = (
+            f"The wing '{name}' narrows to a chord of {_length(neck.chord)} at {_places(station)}, {sides}: a neck that "
+            f"can't carry the loads of the parts beside it. {cure}"
+        )
+    return found
 
 
 class _Neck(NamedTuple):
