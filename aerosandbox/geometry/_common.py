@@ -2,6 +2,8 @@
 
 from typing import Any, Sequence
 
+import numpy as onp
+
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
 
@@ -44,6 +46,15 @@ def nonzero(x):
 def square_root(x):
     """Return the square root, but with a derivative of zero at zero, where it is infinite."""
     return np.where(x == 0, 0, nonzero(x) ** 0.5)
+
+
+def share(part, total, limit):
+    """
+    Return `part / total`, and `limit` where `total` is zero: for sizes that all vanish, as two chords of zero, the limit
+    where they are equal. (A floor such as 1e-100 added to `total` is zero in single precision, which gave 0 / 0.)
+    """
+    result = np.where(total == 0, limit, part / nonzero(total))
+    return onp.asarray(result)[()] if np.library_of(result) is None else result  # A number for numbers
 
 
 def fraction_between(x, a, b):

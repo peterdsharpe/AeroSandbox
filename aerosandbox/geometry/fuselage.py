@@ -9,6 +9,7 @@ import copy
 from aerosandbox.geometry._common import (
     _as_points,
     nonzero,
+    share,
     square_root,
     stack_attribute,
 )
@@ -177,7 +178,7 @@ class Fuselage(AeroSandboxObject):
             import warnings
 
             warnings.warn(
-                "The `xyz_le` argument of `Fuselage` is deprecated, and goes in AeroSandbox 6. Use "
+                "The `xyz_le` argument of `Fuselage` is deprecated, and works until version 6. Use "
                 "`Fuselage(...).translate(xyz)` instead.",
                 DeprecationWarning,
                 stacklevel=_user_stacklevel(),
@@ -1149,9 +1150,9 @@ class Fuselage(AeroSandboxObject):
 
                 # The points of the surface vary linearly, not the shape. So, find the superellipse through its corners,
                 # which are at 2^(-1/shape) of the half width and height. Each end counts in proportion to its size.
-                b_share = (
-                    xsec_b.width * b_weight / (width + 1e-100)
-                    + xsec_b.height * b_weight / (height + 1e-100)
+                b_share = (  # (Two sizes of zero: as if equal)
+                    share(xsec_b.width * b_weight, width, b_weight)
+                    + share(xsec_b.height * b_weight, height, b_weight)
                 ) / 2
                 corner_ratio = 2 ** (1 / xsec_a.shape - 1 / xsec_b.shape)
                 shape = 1 / (
@@ -1348,7 +1349,7 @@ class Fuselage(AeroSandboxObject):
         import warnings
 
         warnings.warn(
-            "Fuselage._compute_frame_of_FuselageXSec() is deprecated, and goes in AeroSandbox 6. "
+            "Fuselage._compute_frame_of_FuselageXSec() is deprecated, and works until version 6. "
             "Use FuselageXSec.compute_frame() instead.",
             DeprecationWarning,
             stacklevel=_user_stacklevel(),

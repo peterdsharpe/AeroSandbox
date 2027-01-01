@@ -915,6 +915,64 @@ def test_held_choices_are_checked_with_one_function_until_the_problem_changes():
     assert len(opti._evaluators) == 1
 
 
+def test_held_choices_built_on_their_arrays_warn_at_the_solve_if_the_problem_uses_them_else_when_read():
+    """
+    With `built_on_args=True` (as the modes of `get_modes()`), a choice whose arrays neither the objective nor a constraint
+    uses changes nothing that the solver solves: the solve warned all the same, as for modes that were only printed. Now
+    reading what was built on it warns instead, once for each choice and solution; reading anything else says nothing.
+    """
+    from aerosandbox.numpy._dispatch import hold
+
+    read = "What you read at this solution was built on choices of the model.*whether 2x - 1 is positive"
+    for uses_it in (False, True):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=1.0)
+        y = 2 * x - 1
+        positive = hold(lambda y: y > 0, y, message="whether 2x - 1 is positive", built_on_args=True)
+        assert positive
+        built = 3 * (y if positive else -y)  # 3 |y|, as the choice holds it
+        opti.minimize((x + 1) ** 2 + (built if uses_it else 0))  # At the optimum, x = -4 or -1: y < 0
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            sol = opti.solve(verbose=False)
+        assert any("whether 2x - 1 is positive" in str(w.message) for w in caught) == uses_it
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert sol(x) == pytest.approx(-4) and sol(y) == pytest.approx(-9)  # (What it was decided from is right)
+        opti.minimize((x + 1) ** 2)
+        sol = opti.solve(verbose=False)
+        assert sol(x) == pytest.approx(-1)
+    with pytest.warns(UserWarning, match=read) as caught:
+        assert sol(built) == pytest.approx(-9)  # Built on y > 0: 3 |y| would be 9
+    assert len(caught) == 1 and caught[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol(built), opti.value(built)  # Once for each solution
+        sol(x)
+    # Other readers of a solution (they said nothing): its sensitivities, `opti.debug`, and checks of the results
+    from aerosandbox.numpy._dispatch import check_at_solution
+
+    check_at_solution(lambda b: None, built)  # As a model checks its results in `validity_report()`
+    readers = [lambda sol: sol.sensitivity_to(y, of=built), lambda sol: sol.opti.debug.value(built)]
+    for read in [*readers, lambda sol: sol.validity_report()]:
+        sol = opti.solve(verbose=False)
+        with pytest.warns(UserWarning, match="What you read at this solution"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)  # (Of `opti.debug`)
+                read(sol)
+
+    ### In a sweep, one warning for the runs whose reads meet such choices; none for a solution where it is the same
+    p = opti.parameter(1.0)
+    opti.minimize((x - p) ** 2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sweep = opti.solve_sweep({p: np.array([1.0, -1.0, 2.0, -2.0])}, verbose=False)
+        sweep(x), sweep[0](built)
+    with pytest.warns(UserWarning, match="What you read at 2 of the 4 solutions") as caught:
+        sweep(built)
+    assert len(caught) == 1
+
+
 def test_held_choices_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     """
     Each solve of `solve_sweep()` and `solve_multistart()` warned on its own, with advice that sent a user to a worse
@@ -2018,7 +2076,10 @@ def test_solve_sweep(capsys):
     ]
     assert ["Failed (infeasible)" in line for line in lines[1:7]] == [False, True, False] * 2
     assert ["Solved" in line for line in lines[1:7]] == [True, False, True] * 2
-    assert lines[7:] == ["2 of 6 runs failed (infeasible): 2, 5. `sweep.status` says why for each."]
+    assert lines[7:] == [
+        '2 of 6 runs failed (infeasible): 2, 5. `sweep.status` says why for each; "infeasible" means that the solver '
+        "found no solution from where it started, which is no proof that none exists."
+    ]
     # Why each run failed, also in a part
     assert sols.status.tolist() == [["converged", "infeasible", "converged"]] * 2
     assert sols[:, 1].status.tolist() == ["infeasible"] * 2
@@ -2028,6 +2089,13 @@ def test_solve_sweep(capsys):
         np.array([[1, np.nan, 4], [10, np.nan, 40]]), nan_ok=True, rel=1e-5
     )
     assert capsys.readouterr().out == ""
+    # With warm starts, the line names the failed runs that were solved again from their neighbors: not those whose
+    # parameters break a constraint that no variable can change, which are not solved
+    opti.subject_to(q <= 5)
+    opti.solve_sweep(values, warm_start=True)
+    assert capsys.readouterr().out.splitlines()[-1].startswith(
+        "4 of 6 runs failed (infeasible): 2, 4, 5, 6; run 2 also from each neighbor that converged. `sweep.status`"
+    )
 
 
 def test_solve_sweep_with_options():
@@ -2061,6 +2129,9 @@ def test_solve_sweep_with_options():
     with pytest.warns(DeprecationWarning, match="can be called") as caught:
         sweep = opti.solve_sweep({p: [1, 2]}, verbose=False, return_callable=True)
     assert caught[0].filename == __file__ and sweep(x) == pytest.approx([1, 2], rel=1e-3)
+    # As in 4.6, a list gives an entry for each run, so that `first, second = sweep([x, p])` means the same
+    first, second = sweep([x, p])
+    assert first == [pytest.approx(1, rel=1e-3), 1] and second == [pytest.approx(2, rel=1e-3), 2]
     # Both ways at once are an error
     with pytest.raises(TypeError, match="`max_iter` given both"), pytest.warns(DeprecationWarning):
         count_iterations(max_iter=2, solve_kwargs={"max_iter": 3})
@@ -2260,8 +2331,13 @@ def test_solve_sweep_of_an_object():
     failed, first, second = get_values(asb.OperatingPoint(velocity=x))
     assert np.isnan(failed)
     assert [first.velocity, second.velocity] == pytest.approx([1, 2], abs=1e-3)
-    failed, first, second = get_values([x, "name"])
-    assert second == [pytest.approx(2, abs=1e-3), "name"]
+    # A list, tuple or dictionary gives one of arrays, as `sol()` gives one of values: it gave an array of them
+    values, names = get_values([x, "name"])
+    assert values == pytest.approx([np.nan, 1, 2], nan_ok=True, abs=1e-3)
+    assert np.isnan(names[0]) and list(names[1:]) == ["name", "name"]
+    by_name = get_values({"x": x, "pair": (x, 2 * x)})
+    assert by_name["pair"][1] == pytest.approx([np.nan, 2, 4], nan_ok=True, abs=1e-3)
+    assert by_name["x"] == pytest.approx(values, nan_ok=True)
 
 
 @pytest.mark.parametrize("verbose", [True, False])

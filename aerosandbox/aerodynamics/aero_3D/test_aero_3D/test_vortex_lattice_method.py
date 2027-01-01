@@ -1381,7 +1381,7 @@ def test_analysis_saved_with_an_older_version():
     assert len(analysis.copy().get_spanwise_loads()["CL"]) == 4
     velocities = analysis.copy().get_velocity_at_points(np.array([[0, 0, 5.0]]))
     assert velocities.shape == (1, 3)
-    assert analysis.copy().calculate_streamlines().ndim == 3
+    assert analysis.copy().trace_streamlines().shape[-1] == 3
 
 
 @pytest.mark.parametrize("y_root, warns", [(0.17e-3, True), (0, False), (0.3, False)])

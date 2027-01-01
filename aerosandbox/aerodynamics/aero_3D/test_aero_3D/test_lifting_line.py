@@ -277,6 +277,11 @@ def test_old_names_of_private_methods():
     """
     with pytest.warns(DeprecationWarning, match="`LiftingLine.wing_aerodynamics` is now `LiftingLine._wing_aerodynamics`"):
         assert asb.LiftingLine.wing_aerodynamics is asb.LiftingLine._wing_aerodynamics
+    # Tools that look at all attributes of an object, such as completions, don't meet them (they warned, or raised)
+    analysis = asb.LiftingLine(make_rectangular_wing_airplane(), make_op_point())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert "_wing_aerodynamics" in dir(analysis) and "wing_aerodynamics" not in dir(analysis)
     with pytest.raises(TypeError, match="Define `_wing_aerodynamics` instead"):
 
         class MyLiftingLine(asb.LiftingLine):

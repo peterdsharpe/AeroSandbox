@@ -34,6 +34,7 @@ from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D._results import get_loads
+from aerosandbox.aerodynamics.aero_3D._streamlines import _Streamlines
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _get_own_airfoil_method,
     _prepares_airplane,
@@ -73,7 +74,7 @@ def _as_row(array):
     return np.reshape(array, (1, -1))
 
 
-class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalysis):
+class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ImplicitAnalysis):
     """
     A lifting line analysis like `LiftingLine`, but solved by an optimizer, which is slower, and without fuselages.
 
@@ -931,6 +932,16 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         """`run()` for numbers with derivatives and for tensors whose values are known (not in `jax.jit()`), which solve with
         numbers; None otherwise."""
         library = _find_in(self, np.library_of)
+        if library == "unsolved" and _find_in(self, _get_opti) is None:
+            # Unknowns of no `Opti`, such as those of `np.gradient_of()`: the solver can't add its equations to a problem,
+            # and its solution, of numbers, would have no derivatives by them
+            raise TypeError(
+                "NonlinearLiftingLine got unknowns of no `Opti`, as `np.gradient_of()` makes them: its solver can't give "
+                "their derivatives. Give the inputs as tensors of PyTorch or JAX, and differentiate the results with "
+                "`torch.autograd.grad()` or `jax.grad()`; or use `LiftingLine`, which `np.gradient_of()` goes through, "
+                "also in an optimization. For the derivatives by the flight condition, use "
+                "`run_with_stability_derivatives()`."
+            )
         if library == "dual":
             return self._run_on_numbers_with_derivatives()
         if library in ("torch", "jax") and not _find_in(
@@ -1145,81 +1156,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
     _calculate_fuselage_influences = LiftingLine._calculate_fuselage_influences
 
-    def calculate_streamlines(
-        self,
-        seed_points: np.ndarray | None = None,
-        n_steps: int = 300,
-        length: float | None = None,
-    ) -> np.ndarray:
-        """
-        Compute streamlines, starting at specific seed points.
-
-        After running this function, a new instance variable `NonlinearLiftingLine.streamlines`
-        is computed.
-
-        Uses simple forward-Euler integration with a fixed spatial stepsize (i.e., velocity
-        vectors are normalized before ODE integration). After investigation, it's not worth doing
-        fancier ODE integration methods (adaptive schemes, RK substepping, etc.), due to the
-        near-singular conditions near vortex filaments.
-
-        Parameters
-        ----------
-        seed_points : np.ndarray | None
-            A Nx3 ndarray that contains a list of points where streamlines are started. Will be
-            auto-calculated if not specified.
-        n_steps : int
-            The number of individual streamline steps to trace. Minimum of 2.
-        length : float | None
-            The approximate total length of the streamlines desired, in meters. Will be
-            auto-calculated if not specified.
-
-        Returns
-        -------
-        streamlines : np.ndarray
-            A 3D array with dimensions: (n_seed_points) x (3) x (n_steps). Consists of
-            streamlines data.
-
-            Result is also saved as an instance variable, NonlinearLiftingLine.streamlines.
-        """
-        if self.verbose:
-            print("Calculating streamlines...")
-        if length is None:
-            length = self.airplane.c_ref * 5
-        if seed_points is None:
-            left_TE_vertices = self.back_left_vertices
-            right_TE_vertices = self.back_right_vertices
-            N_streamlines_target = 200
-            seed_points_per_panel = np.maximum(
-                1, N_streamlines_target // len(left_TE_vertices)
-            )
-
-            nondim_node_locations = np.linspace(0, 1, seed_points_per_panel + 1)
-            nondim_seed_locations = (
-                nondim_node_locations[1:] + nondim_node_locations[:-1]
-            ) / 2
-
-            seed_points = np.concatenate(
-                [
-                    x * left_TE_vertices + (1 - x) * right_TE_vertices
-                    for x in nondim_seed_locations
-                ]
-            )
-
-        streamlines = np.empty((len(seed_points), 3, n_steps))
-        streamlines[:, :, 0] = seed_points
-        for i in range(1, n_steps):
-            V = self.get_velocity_at_points(streamlines[:, :, i - 1])
-            streamlines[:, :, i] = streamlines[
-                :, :, i - 1
-            ] + length / n_steps * V / _as_column(np.linalg.norm(V, axis=1))
-
-        self.streamlines = streamlines
-
-        if self.verbose:
-            print("Streamlines calculated.")
-
-        return streamlines
-
     def draw(
         self,
         c: np.ndarray | None = None,
@@ -1230,12 +1166,43 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         draw_streamlines=True,
         recalculate_streamlines=False,
         backend: _DrawBackend = "pyvista",
+        *,
+        streamlines: np.ndarray | None = None,
     ):
         """
         Draw the solution.
 
         Note: Must be called on a SOLVED AeroProblem object. To solve an AeroProblem, use
         opti.solve(). To substitute a solved solution, use ap = sol(ap).
+
+
+        Parameters
+        ----------
+        c : np.ndarray | None
+            The value of each panel, which gives its color. By default, the vortex strengths.
+        cmap : str | None
+            The name of a colormap of Matplotlib, for `c`.
+        colorbar_label : str | None
+            The title of the color bar.
+        show : bool
+            Whether to show the figure.
+        show_kwargs : dict | None
+            The keyword arguments of the backend's `show()`.
+        draw_streamlines : bool
+            Whether to draw streamlines. If False, `streamlines` is ignored.
+        recalculate_streamlines : bool
+            Whether to calculate again, with their defaults, the streamlines that `calculate_streamlines()` keeps as
+            `streamlines`, as in version 4. Without those, each `draw()` calculates new ones.
+        backend : Literal["pyvista", "plotly"]
+            The library that draws.
+        streamlines : np.ndarray | None
+            The points of the streamlines to draw, of shape (..., n_steps, 3), such as from `trace_streamlines()`. By
+            default, those that `calculate_streamlines()` keeps, or else new ones from `trace_streamlines()`.
+
+        Returns
+        -------
+        pyvista.Plotter | plotly.graph_objects.Figure
+            The figure.
         """
         if show_kwargs is None:
             show_kwargs = {}
@@ -1244,9 +1211,11 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             c = self.vortex_strengths
             colorbar_label = "Vortex Strengths"
 
-        if draw_streamlines:
-            if (not hasattr(self, "streamlines")) or recalculate_streamlines:
-                self.calculate_streamlines()
+        lines = (
+            self._get_streamlines_to_draw(streamlines, recalculate_streamlines)
+            if draw_streamlines
+            else []
+        )
 
         if backend == "plotly":
             from aerosandbox.visualization.plotly_Figure3D import Figure3D
@@ -1266,8 +1235,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 )
 
             if draw_streamlines:
-                for i in range(self.streamlines.shape[0]):
-                    fig.add_streamline(self.streamlines[i, :, :].T)
+                for line in lines:
+                    fig.add_streamline(line)
 
             return fig.draw(
                 show=show,
@@ -1313,9 +1282,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             if draw_streamlines:
                 import aerosandbox.tools.pretty_plots as p
 
-                for i in range(self.streamlines.shape[0]):
+                for line in lines:
                     plotter.add_mesh(
-                        pv.Spline(self.streamlines[i, :, :].T),
+                        pv.Spline(line),
                         color=p.adjust_lightness("#7700FF", 1.5),
                         opacity=0.7,
                         line_width=1,
@@ -1327,56 +1296,3 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         else:
             raise ValueError("Bad value of `backend`!")
-            # # Fuselages
-            # for fuse_id in range(len(self.airplane.fuselages)):
-            #     fuse: Fuselage = self.airplane.fuselages[fuse_id]
-            #
-            #     for xsec_id in range(len(fuse.xsecs) - 1):
-            #         xsec_1: FuselageXSec = fuse.xsecs[xsec_id]
-            #         xsec_2: FuselageXSec = fuse.xsecs[xsec_id + 1]
-            #
-            #         r1 = xsec_1.equivalent_radius(preserve="area")
-            #         r2 = xsec_2.equivalent_radius(preserve="area")
-            #         points_1 = np.zeros((fuse.xsec_perimeter, 3))
-            #         points_2 = np.zeros((fuse.xsec_perimeter, 3))
-            #         for point_index in range(fuse.xsec_perimeter):
-            #             from aerosandbox.numpy import rotation_matrix_3D
-            #             rot = rotation_matrix_3D(
-            #                 2 * np.pi * point_index / fuse.xsec_perimeter,
-            #                 [1, 0, 0],
-            #                 True
-            #             ).toarray()
-            #             points_1[point_index, :] = rot @ np.array([0, 0, r1])
-            #             points_2[point_index, :] = rot @ np.array([0, 0, r2])
-            #         points_1 = points_1 + np.array(xsec_1.xyz_c).reshape(-1)
-            #         points_2 = points_2 + np.array(xsec_2.xyz_c).reshape(-1)
-            #
-            #         for point_index in range(fuse.circumferential_panels):
-            #
-            #             fig.add_quad(points=[
-            #                 points_1[(point_index) % fuse.xsec_perimeter, :],
-            #                 points_1[(point_index + 1) % fuse.xsec_perimeter, :],
-            #                 points_2[(point_index + 1) % fuse.xsec_perimeter, :],
-            #                 points_2[(point_index) % fuse.xsec_perimeter, :],
-            #             ],
-            #                 intensity=0,
-            #             )
-
-            # if draw_streamlines:
-            #     if (not hasattr(self, 'streamlines')) or recalculate_streamlines:
-            #         if self.verbose:
-            #             print("Calculating streamlines...")
-            #         seed_points = (back_left_vertices + back_right_vertices) / 2
-            #         self.calculate_streamlines(seed_points=seed_points)
-            #
-            #     if self.verbose:
-            #         print("Parsing streamline data...")
-            #     n_streamlines = self.streamlines[0].shape[0]
-            #     n_timesteps = len(self.streamlines)
-            #
-            #     for streamlines_num in range(n_streamlines):
-            #         streamline = [self.streamlines[ts][streamlines_num, :] for ts in range(n_timesteps)]
-            #         fig.add_streamline(
-            #             points=streamline,
-            #             mirror=self.run_symmetric
-            #         )
