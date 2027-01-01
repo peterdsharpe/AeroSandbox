@@ -421,6 +421,18 @@ class _Batch:
             )
         return analysis
 
+    def run_at_its_point(self, run: Callable[[Any], Any]) -> Any:
+        """
+        `run(analysis)` for a batch of one, on a copy of the analysis at its single point. What the run sets on the copy
+        then goes onto the analysis, as a run at a single point leaves it there (for `get_spanwise_loads()` and `draw()`),
+        but for the batch, which stays as given: the analysis is never changed while it runs, as in another thread.
+        """
+        analysis = self.part(0)
+        results = run(analysis)
+        batch = ("op_point", "xyz_ref", "airplane")
+        self.analysis.__dict__.update({k: v for k, v in vars(analysis).items() if k not in batch})
+        return results
+
     def groups(self) -> list:
         """
         The items of the flat batch, by the settings of the deflections: the same numbers go together, each unknown and
@@ -469,9 +481,8 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
     list of vectors x, y and z), or with `one_at_a_time=True`, a single one, and a loop does the rest. `one_at_a_time`
     can also be a function of the analysis, for options with which the method can't take a vector. Deflections that are
     arrays go as a vector to an analysis with `_takes_batches_of_geometry`; to the others, as one vector for each setting.
-    Its results for the whole batch go only into what it returns, not into the attributes of the analysis. But such a
-    batch of one runs on the analysis itself, at its single point, so that it keeps its results, as for
-    `get_spanwise_loads()`. Then it gets its batch back.
+    Its results for the whole batch go only into what it returns, not into the attributes of the analysis. But those of
+    such a batch of one go there, too, as for `get_spanwise_loads()` (see `_Batch.run_at_its_point()`).
     """
 
     def decorate(method: Callable) -> Callable:
@@ -487,15 +498,7 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
                 return method(analysis, *args, **kwargs)
 
             if n == 1:
-                names = ("op_point", "xyz_ref", "airplane")
-                given = {k: self.__dict__[k] for k in names if k in self.__dict__}
-                self.__dict__.update({k: v for k, v in vars(batch.part(0)).items() if k in names})
-                try:
-                    results = _stack([run(self)])
-                finally:
-                    for k in names:
-                        self.__dict__.pop(k, None)
-                    self.__dict__.update(given)
+                results = _stack([batch.run_at_its_point(run)])
             elif batch_axes(self) == 0:
                 results = _stack([run(batch.part(i)) for i in range(n)])
             elif not batch.deflections or getattr(self, "_takes_batches_of_geometry", False):

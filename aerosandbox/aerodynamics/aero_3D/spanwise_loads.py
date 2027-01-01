@@ -1077,17 +1077,14 @@ class _SpanwiseLoads:
                 )
 
             if n == 1:
-                names = ("op_point", "xyz_ref", "airplane")
-                given = {k: self.__dict__[k] for k in names if k in self.__dict__}
-                self.__dict__.update({k: v for k, v in vars(batch.part(0)).items() if k in names})
-                try:
-                    of_points = [
-                        (0, self.get_spanwise_loads(wing, side, axis_x_over_c, include_stall_margin))
-                    ]
-                finally:
-                    for k in names:
-                        self.__dict__.pop(k, None)
-                    self.__dict__.update(given)
+                of_points = [
+                    (
+                        0,
+                        batch.run_at_its_point(
+                            lambda a: a.get_spanwise_loads(wing, side, axis_x_over_c, include_stall_margin)
+                        ),
+                    )
+                ]
             elif batch_axes == 0:
                 of_points = [(i, get_loads(batch.part(i))) for i in range(n)]
             else:
