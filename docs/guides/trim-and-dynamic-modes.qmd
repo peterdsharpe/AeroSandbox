@@ -187,7 +187,7 @@ print(f"Aftmost center of gravity: {sol(x_cg):.2f} m")
 print("Static margins:\n", np.round(sol(trims.static_margin), 3))
 ```
 
-What differs by its shape is not a batch: a wing that bends otherwise at each speed, another flap, another engine. An airplane is one airplane, so make a list of airplanes and a loop, or use `torch.vmap()` or `jax.vmap()` (see [Thousands of different airplanes at once](many-airplanes.qmd)); the error of an analysis says so. One caution for reference points: an array of shape `(3, 3)` is an error, as version 4 read it as the rows x, y and z, and version 5 as three points. Give three points as `xyz_ref=list(points.T)`.
+What differs by its shape is not a batch: a wing that bends otherwise at each speed, a flap of another size, another engine. An airplane is one airplane, so make a list of airplanes and a loop, or use `torch.vmap()` or `jax.vmap()` (see [Thousands of different airplanes at once](many-airplanes.qmd)); the error of an analysis says so. One caution for reference points: an array of shape `(3, 3)` is an error, as version 4 read it as the rows x, y and z, and version 5 as three points. Give three points as `xyz_ref=list(points.T)`.
 
 ## What happens after a gust? {#sec-dynamics-stack-modes}
 
