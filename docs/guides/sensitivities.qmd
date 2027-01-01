@@ -133,15 +133,27 @@ A sensitivity is the slope at one point, so it holds only nearby (@fig-sensitivi
 
 ## Why a limit is there, and how far its sensitivity holds {#sec-sensitivity-ranges}
 
-`subject_to()` takes a few words on why a limit is there, `why=`, and where it comes from, `source=`: a "rule", a "wish", "physics", a "stock" size, or a "judged" number. The solver never sees them; the reports show them. With `ranges=True`, the report also says how far each sensitivity holds:
+`subject_to()` takes a few words on why a limit is there, `why=`, and where it comes from, `source=`: a "rule", a "wish", "physics", a "stock" size, or a "judged" number. The solver never sees them; the reports show them:
 
 ```{python}
-report = simpler.sensitivity_report(ranges=True)
+report = simpler.sensitivity_report()
 print(report)
 stall = {entry["constraint"]: entry for entry in report["constraints"]}["stall"]
 ```
 
-The sensitivity of a limit is per *step*: its `scale` if you gave one, else 1% of the limit, here `{python} f"{stall['step']:.3f}"` of the lift coefficient. So all are in watts, and you can compare them. "holds" says how many steps the limit can be tightened or eased before another limit starts or stops binding. Eased by about `{python} f"{stall['holds_eased']:.0f}"` steps, to `{python} f"{1.3 + stall['holds_eased'] * stall['step']:.2f}"`, the stall limit itself stops binding: the airplane then flies at its best lift coefficient (@fig-sensitivity). These distances are first-order estimates, from the derivatives of the design and the multipliers along the limit. They are exact where everything moves in straight lines, as bounds of variables often do, and otherwise a guide, since the curves bend. The last sentence of each line says how fast the sensitivity itself changes; with it, the gain of easing a limit by half its range is good to a few percent. For more, [solve again](design-sweeps.qmd).
+The sensitivity of a limit is per *step*: its `scale` if you gave one, else 1% of the limit, here `{python} f"{stall['step']:.3f}"` of the lift coefficient. So all are in watts, and you can compare them. With `of=`, or an objective of named terms (`opti.minimize({"name": term, ...})`), the report also says what easing each limit by a step changes in each of them.
+
+A sensitivity is a slope, so it doesn't say how far it holds. To see that, solve at a few values of the limit. If the limit is a parameter, `opti.solve_sweep()` does it in one call:
+
+```{python}
+steps = np.array([1, 10, 20, 30])
+sweep = opti.solve_sweep({CL_max: 1.3 + steps * stall["step"]}, verbose=False)
+for n, least in zip(steps, sweep(power)):
+    saved, promised = simpler(power) - least, n * stall["sensitivity_per_step"]
+    print(f"Eased by {n:2d} steps: saves {saved:4.0f} W, the sensitivity promises {promised:4.0f} W")
+```
+
+The saving follows the sensitivity for a few steps, then falls behind it. Past the best lift coefficient, `{python} f"{sol(CL):.2f}"`, it grows no more, since the stall limit no longer binds (@fig-sensitivity).
 
 ## Are the numbers right?
 
@@ -268,7 +280,7 @@ print(f"Sensitivity:      {sol.sensitivity(battery_energy, of=mass):.6f} kg per 
 
 - Sensitivities need a solution that converged. Otherwise, `sol.sensitivity()` raises an error.
 - For the objective, they come from the dual variables alone. For any other result (`of=`), they take one linear solve with the equations that hold at the optimum, but still no new solve of the problem.
-- They hold for small changes. With `ranges=True`, the report says, to first order, where another constraint becomes tight on the way, or a tight one loose.
+- They hold for small changes. To see how far, solve at a few values of the input or the limit, as with `opti.solve_sweep()` ([above](#sec-sensitivity-ranges)).
 - A dual variable from `subject_to()` has no sign. For an inequality, the direction is clear, since a tighter limit never helps. For an equality, use `sol.sensitivity()`, which has a sign.
 - Dual variables have the units of your objective. If you minimize the power in kilowatts, the sensitivities to limits are in kilowatts, too.
 - If two tight constraints say the same thing, the multiplier is split between them, and the split is arbitrary. The sensitivity of another result still has one value, as long as the equations at the optimum determine the design; if they don't, `of=` raises an error.

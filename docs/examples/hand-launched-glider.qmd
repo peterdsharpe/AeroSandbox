@@ -97,7 +97,7 @@ print(printed)
 
 **The check** tries `{python} len(ex.aspect_ratios)` aspect ratios with many angles of attack each, without any optimizer, and finds the same optimum. It tests the optimization, not the drag model, which both share.
 
-**What limits it.** The objective is the sink rate in its three parts, named, and the span limit says why it is there (`why=`, `source="rule"`). So `sol.sensitivity_report(ranges=True)` gives each part's share, what one step more span would save, in m/s, how far that holds, and what it changes in each part of the sink rate.
+**What limits it.** The objective is the sink rate in its three parts, named, and the span limit says why it is there (`why=`, `source="rule"`). So `sol.sensitivity_report()` gives each part's share, what one step more span would save, in m/s, and what it changes in each part of the sink rate.
 
 ## Use it for your own glider
 

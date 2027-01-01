@@ -93,8 +93,8 @@ print(f"Gliding speed:   {sol(speed):7.2f} m/s (CL {sol(CL):.2f})")
 print(f"Reynolds number: {sol(rho * speed * chord / mu):7.0f}")
 print(f"Lowest sink rate:{best_sink_rate:7.3f} m/s")
 
-# What each limit costs, how far that holds, and what easing it changes in each part of the sink rate
-print(sol.sensitivity_report(ranges=True))
+# What each limit costs, and what easing it changes in each part of the sink rate
+print(sol.sensitivity_report())
 
 ##### Check: try a grid of aspect ratios and angles of attack, without an optimizer.
 # This tests the optimization, not the models, which both of them share.

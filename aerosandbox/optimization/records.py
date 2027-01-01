@@ -27,10 +27,11 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     * "outputs": the `outputs` of `sol.save()`, by their names;
     * "variables": the variables, by their labels, such as `"span (design.py:12)"`, as in checkpoints;
     * "objective": the value of each term of the objective, by its name, if `minimize()` was given them;
-    * "binding" and "sensitivity": for each constraint, by its name (or its code, as in `sol.sensitivity_report()`), whether
-      it binds, and what easing it by a step gains the objective (see there). So which limits changed from binding
-      to not between two runs is `table["binding"].loc[:, table["binding"].nunique() > 1]`. A record has more of
-      each limit, such as its `why`, under `"limits"` in its JSON;
+    * "binding" and "sensitivity_per_step": for each constraint, by its name, else its code and location, as variables are
+      (`"x <= 2 (design.py:12)"`), whether it binds, and what easing it by a step improves the objective by (see
+      `sol.sensitivity_report()`). So which limits changed from binding to not between two runs is
+      `table["binding"].loc[:, table["binding"].nunique() > 1]`. A record has more of each limit, such as its `why`,
+      under `"limits"` in its JSON;
     * "reports", of a record saved with `reports=True`: "requirements", "sensitivity" and "validity", each a report
       that prints as the call did (with its data, as a dictionary), and "explain", a dictionary of these by the
       variable's label.
@@ -94,11 +95,11 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
                     **{("variables", str(label)): _cell(saved[str(label)]) for label in saved["variables"]},
                     **{("objective", name): value for name, value in record.get("terms", {}).items()},
                     **{("binding", limit["name"]): limit["binding"] for limit in limits},
-                    **{("sensitivity", limit["name"]): limit["sensitivity"] for limit in limits},
+                    **{("sensitivity_per_step", limit["name"]): limit.get("sensitivity_per_step") for limit in limits},
                     **{("reports", kind): report for kind, report in _reports(record.get("reports", {})).items()},
                 }
             )
-    groups = ["run", "inputs", "stats", "outputs", "variables", "objective", "binding", "sensitivity", "reports"]
+    groups = ["run", "inputs", "stats", "outputs", "variables", "objective", "binding", "sensitivity_per_step", "reports"]
     columns = sorted(dict.fromkeys(column for row in rows for column in row), key=lambda column: groups.index(column[0]))
     table = pd.DataFrame({column: _column([row.get(column) for row in rows]) for column in columns})
     if columns:
