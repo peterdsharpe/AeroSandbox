@@ -214,7 +214,7 @@ class _SolveOptions(TypedDict, total=False):
     jit: bool
     detect_simple_bounds: bool
     expand: bool
-    options: dict | None
+    options: dict[str, Any] | None
     on_failure: _OnFailure
     feasibility_tolerance: float | None
     acceptable: dict[str, float] | None
@@ -1687,22 +1687,22 @@ class Opti:
     @overload
     def subject_to(
         self,
-        constraint: dict,
+        constraint: dict[str, Any],
         *,
         scale: Vectorizable | None = None,
         name: None = None,
         _stacklevel: int = 1,
-    ) -> dict: ...
+    ) -> dict[str, Any]: ...
 
     @overload
     def subject_to(
         self,
-        constraint: list | tuple | Iterator,
+        constraint: list[Any] | tuple[Any, ...] | Iterator[Any],
         *,
         scale: Vectorizable | None = None,
         name: str | None = None,
         _stacklevel: int = 1,
-    ) -> list: ...
+    ) -> list[Any]: ...
 
     @overload
     def subject_to(
@@ -2468,7 +2468,9 @@ class Opti:
     # airplane, a copy of its type
     @overload
     def value(
-        self, x: Unsolved | list | tuple | set | frozenset | dict | None, at: "OptiSol | None" = None
+        self,
+        x: Unsolved | list[Any] | tuple[Any, ...] | set[Any] | frozenset[Any] | dict[Any, Any] | None,
+        at: "OptiSol | None" = None,
     ) -> Any: ...
 
     @overload
@@ -2866,7 +2868,7 @@ class Opti:
         jit: bool = False,
         detect_simple_bounds: bool = False,
         expand: bool = False,
-        options: dict | None = None,
+        options: dict[str, Any] | None = None,
         on_failure: _OnFailure = "raise",
         feasibility_tolerance: float | None = None,
         acceptable: dict[str, float] | None = None,
@@ -4369,7 +4371,7 @@ class Opti:
         limits = [
             functools.reduce(np.maximum, sizes) for sizes in point._get_numbers(limits)
         ]
-        limits = _flatten(limits)
+        limits = cast(np.ndarray, _flatten(limits))  # Of numbers: those of a point
         return np.where((limits == 0) | np.isinf(limits), np.nan, limits)
 
     @contextlib.contextmanager
@@ -6344,7 +6346,7 @@ class OptiSol:
     # constraint without variables, stays.)
     @overload
     def __call__(
-        self, x: Unsolved | list | tuple | set | frozenset | dict | None
+        self, x: Unsolved | list[Any] | tuple[Any, ...] | set[Any] | frozenset[Any] | dict[Any, Any] | None
     ) -> Any: ...
 
     # Anything else is a copy of the same type (an airplane, a dataclass, a number, a NumPy array)
@@ -6456,7 +6458,7 @@ class OptiSol:
     @_options_by_name()
     def value(
         self,
-        x: Unsolved | np.ndarray | float | int | list | tuple | set | dict | Any,
+        x: Unsolved | np.ndarray | float | int | list[Any] | tuple[Any, ...] | set[Any] | dict[Any, Any] | Any,
         *,
         recursive: bool = True,
         warn_on_unknown_types: bool = False,
@@ -7335,7 +7337,7 @@ class OptiSol:
 
     @overload
     def sensitivity_to(
-        self, expression: Vectorizable, *, of: list | tuple, normalized: bool = False
+        self, expression: Vectorizable, *, of: list[Any] | tuple[Any, ...], normalized: bool = False
     ) -> np.ndarray: ...
     @overload
     def sensitivity_to(

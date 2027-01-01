@@ -10,6 +10,7 @@ from aerosandbox.numpy.typing import _AnyArray
 _A = TypeVar("_A", bound=_AnyArray)
 _Number: TypeAlias = int | float | complex | _onp.generic
 _NumPy: TypeAlias = _onp.ndarray[Any, Any] | _Number | Sequence[Any]  # Arrays of no other library
+_Plain: TypeAlias = _onp.ndarray[Any, Any] | _Number
 
 @overload
 def norm(x: _NumPy, *args: Any, **kwargs: Any) -> Any: ...
