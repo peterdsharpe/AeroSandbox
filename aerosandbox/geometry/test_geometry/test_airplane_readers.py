@@ -596,6 +596,13 @@ def test_AVL_export_of_controls(tmp_path):
             read = asb.Airplane.from_AVL(tmp_path / "bad.avl").wings[0]
         surface = read.xsecs[5].control_surfaces[0]
         assert (surface.name, surface.deflection_limits_deg) == ("left outboard aileron", None)
+    # So is a deflection that is not a number: 0
+    for bad, shown, limits in [("up limits=", "up", (-25, 15)), ("nan limits=", "nan", (-25, 15)), ("5limits=", "5limits=-25,15", None)]:
+        (tmp_path / "bad.avl").write_text(text.replace("deflection=0 limits=", f"deflection={bad}"))
+        with pytest.warns(UserWarning, match=f"the deflection of 'left outboard aileron' in its comment, '{shown}'"):
+            read = asb.Airplane.from_AVL(tmp_path / "bad.avl").wings[0]
+        surface = read.xsecs[5].control_surfaces[0]
+        assert (surface.name, surface.deflection_deg, surface.deflection_limits_deg) == ("left outboard aileron", 0, limits)
 
 
 def test_AVL_export_without_fuselages(tmp_path):

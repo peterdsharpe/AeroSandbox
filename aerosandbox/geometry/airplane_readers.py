@@ -727,8 +727,18 @@ def _build_AVL_surface(
                 r"deflection=(\S+)(?: limits=(\S+))? (.*)", inner["control_comments"][name]
             ):
                 # A file that `Airplane.export_AVL()` wrote, with the deflection limits if they are known
-                deflection = float(match[1])
                 surface_name = match[3]
+                try:
+                    deflection = float(match[1])
+                except ValueError:
+                    deflection = float("nan")
+                if not abs(deflection) < float("inf"):
+                    notes.add(
+                        line,
+                        f"the deflection of '{surface_name}' in its comment, '{match[1]}', is not a number of "
+                        "degrees: here, it is 0.",
+                    )
+                    deflection = 0.0
                 if match[2] is not None:
                     try:
                         limits = tuple(float(x) for x in match[2].split(","))

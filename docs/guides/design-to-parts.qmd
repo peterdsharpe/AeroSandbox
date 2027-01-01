@@ -143,7 +143,7 @@ It checks that:
 - no two overlap (parts that are glued, by the kinds in `mfg.TOUCHING`, may touch);
 - each part's thickness is its stock's;
 - each rib's split, and the spars there, lie at the aileron's hinge;
-- a control surface with `deflection_limits_deg` (`asb.ControlSurface(..., deflection_limits_deg=(-20, 25))`) clears the fixed parts at both limits of its travel, and the rest of the airplane (a boom, a fuselage, the other half of a V-tail) outside the fuselages: if not, it says where, by how much, and to give more bevel or gap, or less travel, or to start the surface further out from the plane of symmetry;
+- a control surface with `deflection_limits_deg` (`asb.ControlSurface(..., deflection_limits_deg=(-20, 25))`) clears the fixed parts at both limits of its travel, and the rest of the airplane (a boom, a fuselage, the other half of a V-tail) outside the fuselages: if not, it says where, by how much, and to give more bevel or gap, or less travel, or to leave a wider gap at its end at the plane of symmetry;
 - the airfoils' sides don't cross (where they do, the wing has no inside), no wing narrows to a neck (a chord no larger than the thickness beside it), and a wing of no thickness, such as a flat-plate tail, has no solid: its CAD is a sheet, which it names (`mfg.export_step()` writes the sheet and warns);
 - the CAD of each wing has the model's cross-sections and volume;
 - a printed part is nowhere thinner than its stock makes well (`Stock(min_wall=...)`: 0.8 mm for the filaments of `mfg.STOCKS`, two lines of a 0.4 mm nozzle);

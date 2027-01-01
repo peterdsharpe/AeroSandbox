@@ -974,6 +974,9 @@ def _walls(parts: list, out: list) -> None:
             continue
         points, faces = (onp.asarray(x) for x in volume.mesh())
         corners = onp.asarray(points, dtype=float)[faces[:, :3]]  # (triangle, corner, xyz)
+        corners = corners[onp.all(onp.isfinite(corners), axis=(1, 2))]  # A point of NaN would be halved forever
+        if len(corners) == 0:
+            continue
         a, e1, e2 = corners[:, 0], corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
         normals = onp.cross(e1, e2)
         areas = onp.linalg.norm(normals, axis=1) / 2
@@ -1350,8 +1353,12 @@ def _outer_travel(wings: list, fuselages: list, splits: dict, out: list) -> None
     own wing, whose surface turns with it (the same way if it is symmetric, the other way, within the limits, if not).
     Not against its own half, which its model joins without a gap at its ends. An overlap with a wing counts only
     outside the fuselages, where a wing modeled through one is built: it ends at the fuselage's side.
+    At the plane of symmetry, an overlap with its other half counts only if it needs a gap at the surface's end wider
+    than a builder leaves anyway: its split's `gap`, or `ControlSurfaceSplit`'s default without one.
     """
     import manifold3d
+
+    from aerosandbox.manufacturing.wing_structure import ControlSurfaceSplit
 
     if not any(_limits(cs) for w in wings for xsec in w.xsecs for cs in xsec.control_surfaces):
         return
@@ -1445,10 +1452,14 @@ def _outer_travel(wings: list, fuselages: list, splits: dict, out: list) -> None
                     if other in clear and deep > 1e3 * _THIN:
                         low, high = onp.reshape(overlap.bounding_box(), (2, 3))
                         where = ", ".join(f"{k} = {a:.1f} to {b:.1f} mm" for k, a, b in zip("xyz", low, high))
-                        out_mm = float(onp.max(onp.abs([low[1], high[1]])))
-                        cure = (f"Start the surface {onp.ceil(10 * out_mm) / 10:.1f} mm or more out from the plane of "
-                                f"symmetry, or give it less travel" if other == f"{name} (mirror)" and low[1] <= 0 <= high[1]
-                                else "Cut the surface clear of it there, or give it less travel")  # fmt: skip
+                        cure = "Cut the surface clear of it there, or give it less travel"
+                        if other == f"{name} (mirror)" and low[1] <= 0 <= high[1]:  # At the plane of symmetry
+                            gap_mm = float(onp.max(onp.abs([low[1], high[1]])))
+                            if gap_mm <= 1e3 * (ControlSurfaceSplit.__init__.__kwdefaults__["gap"] if split is None else split.gap):
+                                continue  # Less than the gap that a builder leaves at a surface's end
+                            cure = (f"Leave a gap of {onp.ceil(10 * gap_mm) / 10:.1f} mm or more at its end at the plane "
+                                    f"of symmetry, whatever is beside it (a fixed part there is hit the same way), or "
+                                    f"give it less travel")  # fmt: skip
                         out.append(Finding(f"{name}: {surface_name} / {other}", "interference",
                                            f"with '{surface_name}' turned to {angle:+.1f} deg, a limit of its travel "
                                            f"(`deflection_limits_deg`), its outer surface hits '{other}', which it clears "
