@@ -140,6 +140,7 @@ def _problems_of_wing(layout: tuple, *values) -> dict[tuple, str]:
         widest = max(at, key=lambda i: chords[i])  # Where it is deepest
         depth = _length(crossing.depth * chords[widest]) + f" at xsecs[{widest}]" * (len(at) > 1)
         airfoil, cure = shapes[j][:2]
+        cure = "fit" if cure == "coordinates" and shapes[j][4] is None else cure
         of_wing = f"{airfoil} of the wing '{name}' ({_places(at)})"
         found["crossing", j] = _crossing_warning(of_wing, _crossing_text(crossing, depth), cure)
 

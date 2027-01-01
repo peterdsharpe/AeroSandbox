@@ -623,8 +623,16 @@ def _crossing_text(crossing: _Crossing, lengths: str = "") -> str:
     return f"from x/c = {start} to {end}, by up to {100 * crossing.depth:.2g}% of the chord{lengths}, deepest at x/c = {at}"
 
 
-def _crossing_warning(airfoil: str, where: str, cure: Literal["weights", "coordinates", "variables"]) -> str:
-    """The warning that `airfoil`, such as "The airfoil 'x'", crosses there (`_crossing_text()`), and what to do."""
+def _crossing_warning(airfoil: str, where: str, cure: Literal["weights", "coordinates", "fit", "variables"]) -> str:
+    """
+    The warning that `airfoil`, such as "The airfoil 'x'", crosses there (`_crossing_text()`), and what to do. The cure
+    "fit" is for coordinates that don't cross, whose Kulfan fit does.
+    """
+    if cure == "fit":
+        return (
+            f"{airfoil}: its Kulfan fit, which NeuralFoil analyzes, crosses {where}, though its coordinates don't: "
+            "give more points."
+        )
     return (
         f"{airfoil} has its lower side above its upper side {where}. The analyses' numbers for such a shape mean nothing. "
         + {
@@ -654,6 +662,7 @@ def _crossing_of_airfoil(name: str, N1: float, N2: float, cure, of_coordinates, 
     crossing = _deeper(_crossing(*_thickness_of_values(*values, N1, N2), _CROSSING_TOLERANCE), of_coordinates)
     if crossing is None:
         return None
+    cure = "fit" if cure == "coordinates" and of_coordinates is None else cure
     return _crossing_warning(_the_airfoil(name), _crossing_text(crossing), cure)
 
 
