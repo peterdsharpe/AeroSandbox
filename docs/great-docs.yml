@@ -604,6 +604,17 @@ reference:
             - modeling.splines.cosine_hermite_patch
             - modeling.splines.quadratic_bezier_patch_from_tangents
 
+    - title: Review a design
+      desc: >-
+        Experimental: their names, arguments and results may change in any 5.x release.
+        What a critical colleague would say about a finished design: its sizes in mm at each section, what is worth a
+        look (sides that cross, necks, chords that grow outboard or are convex, waves, sharp noses, bent hinges, parts
+        in the air), what drives the optimum, the same numbers by three analyses, and the modes.
+      contents:
+        - DesignReview
+        - design_review.Finding
+        - design_review.Section
+
     - title: Save, load and exchange
       desc: >-
         Each object has a method `save()`, and `load` reads the file. To exchange airplanes with other programs, use

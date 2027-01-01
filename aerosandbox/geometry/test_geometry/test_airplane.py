@@ -637,3 +637,30 @@ def test_draw_with_plotly():
     figure = make_airplane_with_rotors().draw(backend="plotly", show=False)
     (mesh,) = [trace for trace in figure.data if trace.type == "mesh3d"]
     assert (min(mesh.y), max(mesh.y)) == pytest.approx((-1.9, 1.9))
+
+
+def test_design_review_points_at_faults_and_not_at_a_sound_airplane():
+    foil = asb.KulfanAirfoil("naca2412")
+    crossed = asb.KulfanAirfoil(upper_weights=foil.upper_weights, lower_weights=foil.upper_weights + 0.05,
+                                leading_edge_weight=foil.leading_edge_weight)  # fmt: skip
+
+    def airplane(chords=(0.3, 0.25, 0.15), airfoil=foil, tail_root=0.12):
+        wing = Wing(name="Wing", symmetric=True, xsecs=[
+            WingXSec([0.25 * (0.3 - c), y, 0.05 * y], c, airfoil=airfoil) for y, c in zip((0, 0.8, 1.5), chords)])
+        tail = Wing(name="Tail", symmetric=True, xsecs=[
+            WingXSec([1.2, y, 0], c, airfoil=asb.KulfanAirfoil("naca0010")) for y, c in ((0, tail_root), (0.05, 0.12), (0.4, 0.08))])
+        return Airplane(name="Test", wings=[wing, tail])  # fmt: skip
+
+    review = asb.DesignReview(airplane())
+    assert review.findings == []
+    assert "Worth a look: nothing found" in str(review)
+    assert len(str(review).splitlines()) < 40
+
+    cases = {"sides cross": airplane(airfoil=crossed), "chord grows outboard": airplane(chords=(0.3, 0.2, 0.25)),
+             "neck": airplane(tail_root=0.001), "chord pinched": airplane(chords=(0.3, 0.15, 0.12))}  # fmt: skip
+    for kind, faulty in cases.items():
+        review = asb.DesignReview(faulty)
+        (found,) = [f for f in review.findings if f.kind == kind]
+        assert review.findings[0].kind == kind or kind not in ("sides cross", "neck")  # The surely wrong first
+        assert found.part in ("Wing", "Tail") and found.amount > 0
+        assert found.text in str(review)

@@ -95,6 +95,7 @@ from aerosandbox.aerodynamics import (
     AVL as AVL,
 )
 from aerosandbox.structures.aeroelasticity import AeroelasticAnalysis as AeroelasticAnalysis
+from aerosandbox.design_review import DesignReview as DesignReview
 
 _asb_root = Path(__file__).parent
 
