@@ -519,3 +519,91 @@ def test_failure_indices_are_smooth_where_a_load_changes_sign():
     assert np.max(skin.get_failure_indices(**loads)["shear_strength"]) == (
         stresses["shear"] / material.shear_strength
     )
+
+
+##### The section of a built-up wing from its members (`aerosandbox.structures._built_up`)
+
+# Feather's root airfoil (Kulfan parameters), chord [m] and spar's x/c
+_FEATHER_KULFAN = (
+    np.array([0.06902734, 0.36013002, -0.19176369, 0.41187882, -0.03964196, 0.15223998, 0.13885759, 0.13366122]),
+    np.array([-0.06902734, 0.37549227, -0.88174026, 1.49987148, -0.84241402, 0.18563885, 0.41006429, -0.21268086]),
+    -0.1401579640946181,
+    0.0008679640806596008,
+)
+_FEATHER_CHORD, _FEATHER_X_SPAR = 0.20987661344479835, 0.3185834766155563
+
+
+def _feather_members(x_spar, skin=(80e6 / 0.037, 80e6), cap=(140e9, 5e9), web=(0.015 * 80e6 / 0.037, 80e6), t_skin=0.0254 / 64):
+    """A D-box (1/64 in), a web (1/32 in, its modulus along the span given) and 0.3 x 3 mm caps, as the FE reference's."""
+    from aerosandbox.structures import _built_up as b
+
+    material = lambda E, G: Material(E, G, 100, 1e9, 1e9)
+    members = [
+        b._Cover("D-box", t_skin, 100, material(*skin), (0.0, x_spar)),
+        b._Web("web", x_spar, 0.0254 / 32, material(*web), 100, grain_deg=0.0),
+    ]
+    if cap is not None:
+        members.append(b._Cap("cap", x_spar, 0.3e-3, 3e-3, material(*cap), 1500))
+    return members
+
+
+@pytest.mark.parametrize(
+    "case, reference",
+    [  # A 2-D finite-element reference of the exact polygons: Saint-Venant warping and flexure (lane "structure", 2027-01-01)
+        ("naca2412 cell", dict(EI=282004.08763995377, GJ=353237.718101547, x_sc=0.27438593389110205, mass=5.6346433440962596)),
+        ("naca2412 D-box", dict(EI=117937.82380261688, GJ=118899.83189653058, x_sc=0.18707730260069302, mass=2.1131662435787306)),
+        ("Feather, one material", dict(EI=56.84243657073847, GJ=52.47545158826957, x_sc=0.03706937330550271)),
+        ("Feather", dict(EI=2.996160200340711, GJ=0.15868969559348325, x_sc=0.045351418140751464)),
+    ],
+)
+def test_built_up_section_against_finite_elements(case, reference):
+    from aerosandbox.structures import _built_up as b
+
+    if case.startswith("naca2412"):
+        airfoil = asb.KulfanAirfoil("naca2412")
+        kulfan = (airfoil.upper_weights, airfoil.lower_weights, airfoil.leading_edge_weight, airfoil.TE_thickness)
+        end = 0.98 if case.endswith("cell") else 0.3
+        members = [b._Cover("skin", 1e-3, 2810, aluminum, (0.0, end)), b._Web("web", end, 1e-3, aluminum, 2810, 0.0)]
+        chord = 1.0
+    elif case == "Feather":
+        kulfan, chord, members = _FEATHER_KULFAN, _FEATHER_CHORD, _feather_members(_FEATHER_X_SPAR)
+    else:
+        kulfan, chord = _FEATHER_KULFAN, _FEATHER_CHORD
+        members = _feather_members(_FEATHER_X_SPAR, (71e9, 27e9), None, (71e9, 27e9))
+    s = b._section(kulfan, chord, members)
+    assert s["EI"] == pytest.approx(reference["EI"], rel=0.005)
+    assert s["GJ"] == pytest.approx(reference["GJ"], rel=0.01)
+    assert s["x_shear_center"] == pytest.approx(reference["x_sc"], abs=0.003 * chord)
+    if "mass" in reference:
+        assert s["mass_per_length"] == pytest.approx(reference["mass"], rel=0.002)
+
+
+def test_built_up_section_derivatives():
+    """Exact derivatives by the spar's place, the skin's thickness and the chord, against central differences."""
+    from aerosandbox.numpy._dispatch import jacobian_of
+    from aerosandbox.structures import _built_up as b
+
+    def get(x):
+        s = b._section(_FEATHER_KULFAN, x[2], _feather_members(x[0], t_skin=x[1]))
+        return np.stack([s[k] for k in ("EI", "GJ", "x_shear_center", "mass_per_length", "EI_chordwise")])
+
+    x = np.array([_FEATHER_X_SPAR, 0.0254 / 64, _FEATHER_CHORD])
+    exact = jacobian_of(get, x)
+    for k in range(3):
+        h = 1e-6 * x[k]
+        step = np.eye(3)[k] * h
+        central = (get(x + step) - get(x - step)) / (2 * h)
+        assert np.all(np.abs(exact[:, k] - central) <= 1e-5 * np.abs(central) + 1e-9 * np.abs(get(x)) / x[k])
+
+
+def test_built_up_section_in_optimization():
+    """Unknowns of an `Opti` give the numbers' results, and the choices of the places are held."""
+    from aerosandbox.structures import _built_up as b
+
+    opti = asb.Opti()
+    x_spar = opti.variable(init_guess=_FEATHER_X_SPAR)
+    chord = opti.variable(init_guess=_FEATHER_CHORD * np.array([1.0, 0.7, 0.4]))
+    s = b._section(_FEATHER_KULFAN, chord, _feather_members(x_spar))
+    numbers = b._section(_FEATHER_KULFAN, _FEATHER_CHORD * np.array([1.0, 0.7, 0.4]), _feather_members(_FEATHER_X_SPAR))
+    for key in ("EI", "GJ", "x_shear_center", "mass_per_length"):
+        assert opti.value(s[key], opti.initial()) == pytest.approx(numbers[key], rel=1e-12)
