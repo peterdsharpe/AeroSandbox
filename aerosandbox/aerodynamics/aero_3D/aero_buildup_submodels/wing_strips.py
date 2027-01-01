@@ -779,10 +779,10 @@ class WingStrips:
         the segments that hold a wing and of that wing alone add up to 1, and a wing whose links are 0 is alone. A wing
         given from its tip ends its segments.
 
-        Returns the links that the wake takes, (i, j, w, reverse), each by the weight of the segments that hold it. This is
-        its own weight, but where two links lead to one wing (a box's fin, joined at both ends), which no segment holds
-        both: by their own weights, a box among other chains, or in some airplanes of a batch of `vmap()`, had links of
-        weight 1 in no chain (CD -0.024 instead of 0.039 for a box of three wings).
+        Returns the links that the wake takes, (i, j, w, reverse), each by the weight of the segments that hold it. Where
+        no segment holds two links that meet (a box's fin, joined at both ends; two winglets on one tip), this is less than
+        w: by w, such links beside another chain, or in some airplanes of a batch of `vmap()`, were in no chain with the
+        weight 1 (CD -0.024 instead of 0.039 for a box of three wings).
         """
         n = len(wing_properties)
         into = [[x for x, link in enumerate(links) if link[1] == m] for m in range(n)]
@@ -830,8 +830,6 @@ class WingStrips:
                     mixed[key][m] = mixed[key][m] + np.where(weight > 0, weight * (both[key] - wing_properties[m][key]), 0.0)
             flipped = frozenset(links[x][1] for x in path if links[x][3])
             entries.append((tuple(members), weight, flipped, [links[x][4] for x in path]))
-        if all(len(i) <= 1 for i in into):
-            return [link[:4] for link in links]
         return [(i, j, w, reverse) for (i, j, _, reverse, _), w in zip(links, of_segments) if not _is_zero_here(w)]
 
     def _pair_wake(self, n: int, sizes: list) -> None:

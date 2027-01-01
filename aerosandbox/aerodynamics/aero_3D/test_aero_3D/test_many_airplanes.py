@@ -117,13 +117,22 @@ def make_wings(layout, h):
     fin = asb.Wing(name="Fin", xsecs=[section(2, 0, 0, 0.25), section(2, 0, 0.5, 0.25)])
     side = asb.Wing(name="Side", symmetric=True, xsecs=[section(0.05, 1.2, 0, 0.3), section(0.05, 1.2, 0.5, 0.3)])
     upper = asb.Wing(name="Upper", symmetric=True, xsecs=[section(0, 0, 0.5 + h, 0.3), section(0.05, 1.2, 0.5 + h, 0.3)])
+    down = asb.Wing(name="Down", symmetric=True, xsecs=[section(0.05, 1.2 + h, 0, 0.3), section(0.05, 1.5 + h, -0.3, 0.3)])
     halves = [asb.Wing(name=str(s), xsecs=[section(0, s * h, 0, 0.3), section(0.05, s * (1.2 + h), 0, 0.2)][::s]) for s in (1, -1)]
-    return {"T-tail": [main, fin, tail], "box of three wings": [main, upper, side], "wing of two halves": halves}[layout]
+    return {
+        "T-tail": [main, fin, tail],
+        "box of three wings": [main, upper, side],
+        "two winglets": [main, side, down],
+        "wing of two halves": halves,
+    }[layout]
 
 
-@pytest.mark.parametrize("layout", ["T-tail", "box of three wings", "wing of two halves"])
+@pytest.mark.parametrize("layout", ["T-tail", "box of three wings", "two winglets", "wing of two halves"])
 def test_batches_of_which_some_airplanes_join_their_wings(layout):
-    """The gradients of a T-tail were wrong without an error, those of two halves NaN, and a box's drag was negative."""
+    """
+    The gradients of a T-tail were wrong without an error, those of two halves NaN, a box's drag negative, and that of a wing
+    with two winglets on one tip 24% too high.
+    """
     torch = pytest.importorskip("torch")
 
     def get_loads(h):
@@ -137,8 +146,29 @@ def test_batches_of_which_some_airplanes_join_their_wings(layout):
             assert loads[i].numpy() == pytest.approx(expected.numpy(), rel=1e-9, abs=1e-11)
             assert slopes[i].numpy() == pytest.approx(slope.numpy(), rel=1e-7, abs=1e-9)
     if layout == "wing of two halves":  # One lifting line, or two
+
+        def get_lift(h):
+            return asb.LiftingLine(asb.Airplane(wings=make_wings(layout, h)), get_op_point(P[0])).run()["CL"]
+
         with pytest.raises(NotImplementedError, match="two halves of one wing in some airplanes"):
-            torch.vmap(lambda h: asb.LiftingLine(asb.Airplane(wings=make_wings(layout, h)), get_op_point(P[0])).run()["CL"])(h)
+            torch.vmap(get_lift)(h)
+        assert torch.vmap(get_lift)(1e-12 * h).numpy() == pytest.approx(get_lift(h[0]).item(), rel=1e-9)  # By rounding
+
+
+@pytest.mark.parametrize("layout", ["box of three wings", "two winglets"])
+def test_tail_with_winglets_behind_wings_in_no_chain(layout):
+    """The drag was negative, or 18% too high, as soon as the winglets touched the tail, though neither is near the wings."""
+
+    def get_drag(gap):
+        def section(x, y, z, chord):
+            return asb.WingXSec([x, y, z], chord, airfoil=FOIL)
+
+        tail = asb.Wing(name="Tail", symmetric=True, xsecs=[section(3, 0, 0, 0.2), section(3, 0.5, 0, 0.2)])
+        winglet = [section(3, 0.5 + gap, 0, 0.2), section(3.05, 0.5 + gap, 0.2, 0.1)]
+        wings = [*make_wings(layout, 0.0), tail, asb.Wing(name="Winglet", symmetric=True, xsecs=winglet)]
+        return asb.AeroBuildup(asb.Airplane(wings=wings), get_op_point(P[0])).run()["CD"]
+
+    assert get_drag(gap=0.0) == pytest.approx(get_drag(gap=0.02), rel=0.02)
 
 
 @pytest.mark.parametrize("has_tail", [False, True])

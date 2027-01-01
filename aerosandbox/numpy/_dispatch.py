@@ -288,12 +288,20 @@ def known_value(x):
     return None if cases is None or differ(cases) else cases[0]
 
 
-def varies_in_batch(x) -> bool:
-    """Return whether the cases of a batch of `torch.vmap()` or `jax.vmap()` have different values of `x`."""
+def read_batch(x) -> _numpy.ndarray | None:
+    """
+    Return the values of `x` in all cases of a batch of `torch.vmap()` or `jax.vmap()`, along the first axis, also at the
+    reference of `hold_at()`. None outside of a batch, and where no values are known.
+    """
     library = library_of(x)
     if library not in ("torch", "jax") or not is_symbolic(x):
-        return False
-    cases = _module(library).read_cases(x)  # Also at the reference of `hold_at()`
+        return None
+    return _module(library).read_cases(x)
+
+
+def varies_in_batch(x) -> bool:
+    """Return whether the cases of a batch of `torch.vmap()` or `jax.vmap()` have different values of `x`."""
+    cases = read_batch(x)
     return cases is not None and differ(cases)
 
 
