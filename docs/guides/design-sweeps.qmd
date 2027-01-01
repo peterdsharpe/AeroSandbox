@@ -42,7 +42,7 @@ opti.minimize(power)
 
 ## Sweep one input
 
-Pass the values as `{parameter: array}`. You get back an array of the solutions, which you can call: `value_of(x)` evaluates any expression in all solutions at once:
+Pass the values as `{parameter: array}`. You get back an array of the solutions, which you can call: `value_of(x)` evaluates any expression in all solutions at once, and a dictionary or list of expressions, such as `value_of({"power": power, "airspeed": airspeed})`, gives a dictionary or list of such arrays:
 
 ```{python}
 weights = np.array([6000, 8000, 10000, 12000, 14000])  # N

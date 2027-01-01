@@ -222,6 +222,7 @@ Eleven changes are less common:
 - **`get_failure_indices()` of a section has a last axis more,** one entry for each case of stress. `np.sum(index)` and `np.mean(index)` then include all cases. For the old index, write `np.max(index, axis=-1)`.
 - **Options for an analysis reach its subclasses.** A part's `analysis_specific_options={asb.AeroBuildup: {...}}` now also hold when a subclass of `AeroBuildup` runs, unless the part has options for the subclass itself. In version 4, a subclass ignored them.
 - **Rotation matrices of a batch have the batch first,** of shape `(..., 3, 3)`: `np.rotation_matrix_3D()`, `np.rotation_matrix_2D()` and `np.rotation_matrix_from_euler_angles()` gave `(3, 3, N)` for N angles. Write `R[i]` for `R[:, :, i]`, and `R @ v[..., None]` turns each vector. A batch of axes has the shape `(..., 3)`: for `(3, N)`, write `np.moveaxis(axis, 0, -1)`.
+- **A sweep's values of a list, tuple or dictionary are one of arrays,** one array for each element, as `sol()` gives one of values: `opti.solve_sweep(..., return_callable=True)` gave a function that returned an array of lists or dictionaries, one for each run. So `first, second = get_values([x, y])` of a sweep of two runs gives `x` in both runs and `y` in both runs, where it gave the two runs. For the values of one run, write `sweep[i]([x, y])`; for one element in all runs, `sweep({"x": x, "y": y})["x"]`.
 
 ## Errors, and what to write
 

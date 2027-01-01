@@ -3435,7 +3435,9 @@ class Opti:
             variables), as in `sweep(x)`, it returns an array of that expression's value in each
             solution (i.e., elementwise `sol.value(x)`), with NaN entries for runs where the
             solver failed. If `x` is a vector, its elements are along the last axis of this array.
-            If `x` is another object, such as an `Airplane`, this is an array of solved objects.
+            A list, tuple or dictionary of expressions, as in `sweep({"E": E, "span": span})`, gives one of
+            the same kind, of such arrays (`sweep(d)["E"]`), as `sol(d)` gives one of values. If `x` is
+            another object, such as an `Airplane`, this is an array of solved objects.
         """
         solve_kwargs = _solve_kwargs(solve_kwargs, dict(solve_options))
         is_chained = warm_start is True  # Each run from the last solution
@@ -3767,7 +3769,8 @@ class Opti:
             it raises only if none of them is feasible. A failed start warns of nothing on its own:
             the result says how each ended.
             Called with an expression `x`, as in `optima(x)`, it gives the value of `x` at each
-            optimum, along the first axis.
+            optimum, along the first axis; with a list, tuple or dictionary of them, one of the same kind,
+            of such arrays.
             Its attribute `runs` has, for each start in order, a dictionary of its "start" ("initial
             guess", "given 1", ... or "Sobol' 1", ...), its "status" (as `sol.status`; "failed" if
             the solve raised an error, whose type and message are then its "error", else None), the
@@ -5969,8 +5972,19 @@ def _get_equations(problem: Problem, constraints: list, is_optimum: bool) -> tup
     return lagrangian, conditions, residuals, residual_rows, rows, columns, entries
 
 
-def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None") -> np.ndarray:
-    """The value of `x` in each of an array of solutions, with NaN where there is None, of a run that failed."""
+def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None") -> Any:
+    """
+    The value of `x` in each of an array of solutions, with NaN where there is None, of a run that failed. A list, tuple
+    or dictionary gives one of the same kind, of such arrays, as `sol(x)` gives one of values.
+    """
+    t = type(x)
+    if issubclass(t, list):
+        return [_values_across(sols, item, opti) for item in x]
+    if issubclass(t, tuple):
+        items = [_values_across(sols, item, opti) for item in x]
+        return t(*items) if hasattr(t, "_fields") else tuple(items)
+    if issubclass(t, dict):
+        return {key: _values_across(sols, value, opti) for key, value in x.items()}
     values = [None if sol is None else sol.value(x) for sol in sols.flat]
 
     if not (_is_unknown(x) or isinstance(x, (int, float, np.ndarray))):
@@ -6014,11 +6028,12 @@ class SweepResult(_onp.ndarray):
             item.status = self.status[index]
         return item
 
-    def __call__(self, x: Any) -> np.ndarray:
+    def __call__(self, x: Any) -> Any:
         """
         The value of `x` in each run, with NaN where a run failed. If `x` is a vector, its elements are along the last
-        axis. If `x` is another object, such as an `Airplane`, this is an array of solved objects, with NaN where a run
-        failed.
+        axis. A list, tuple or dictionary of expressions gives one of the same kind, of such arrays, as `sol(x)` gives
+        one of values: `sweep({"E": E, "span": span})["E"]`. If `x` is another object, such as an `Airplane`, this is an
+        array of solved objects, with NaN where a run failed.
         """
         return _values_across(self, x, self.opti)
 
@@ -6036,8 +6051,11 @@ class MultistartResult(list):
         self.runs = runs
         self.counts = counts
 
-    def __call__(self, x: Any) -> np.ndarray:
-        """The value of `x` at each optimum, the best one first. If `x` is a vector, its elements are along the last axis."""
+    def __call__(self, x: Any) -> Any:
+        """
+        The value of `x` at each optimum, the best one first. If `x` is a vector, its elements are along the last axis. A
+        list, tuple or dictionary of expressions gives one of the same kind, of such arrays.
+        """
         sols = _onp.empty(len(self), dtype=object)
         for i, sol in enumerate(self):
             sols[i] = sol

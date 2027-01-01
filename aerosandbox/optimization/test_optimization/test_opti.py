@@ -2279,8 +2279,13 @@ def test_solve_sweep_of_an_object():
     failed, first, second = get_values(asb.OperatingPoint(velocity=x))
     assert np.isnan(failed)
     assert [first.velocity, second.velocity] == pytest.approx([1, 2], abs=1e-3)
-    failed, first, second = get_values([x, "name"])
-    assert second == [pytest.approx(2, abs=1e-3), "name"]
+    # A list, tuple or dictionary gives one of arrays, as `sol()` gives one of values: it gave an array of them
+    values, names = get_values([x, "name"])
+    assert values == pytest.approx([np.nan, 1, 2], nan_ok=True, abs=1e-3)
+    assert np.isnan(names[0]) and list(names[1:]) == ["name", "name"]
+    by_name = get_values({"x": x, "pair": (x, 2 * x)})
+    assert by_name["pair"][1] == pytest.approx([np.nan, 2, 4], nan_ok=True, abs=1e-3)
+    assert by_name["x"] == pytest.approx(values, nan_ok=True)
 
 
 @pytest.mark.parametrize("verbose", [True, False])
