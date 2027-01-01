@@ -25,7 +25,7 @@ from aerosandbox.geometry.parts import (
     _as_placed,
     _walk,
 )
-from aerosandbox.common import _make, _ReadOnlyList, _user_stacklevel
+from aerosandbox.common import _make, _NoValue, _ReadOnlyList, _user_stacklevel
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 import copy
 from pathlib import Path
@@ -190,7 +190,7 @@ class Airplane(AeroSandboxObject):
                 "b_ref": lambda: fuselage.area_projected() / fuselage.length(),
             }
         else:
-            raise ValueError(
+            raise _NoValue(
                 f"`{name}` was not provided, and the airplane has no wings or fuselages to compute it from. Set `{name}`."
             )
         return references[name]()
