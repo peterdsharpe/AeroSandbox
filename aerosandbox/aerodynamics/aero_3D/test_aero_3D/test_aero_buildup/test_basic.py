@@ -4959,6 +4959,32 @@ def uniform(velocity):
     return lambda points: np.ones_like(points) * velocity
 
 
+def test_short_fin_on_a_tail_with_dihedral():
+    """
+    A central fin of height h on a tail with 5 degrees of dihedral, in sideslip: its side force goes to zero with h. Its
+    3D factor in the group is the ratio of its load there to its load alone, for a flow along its normal (`trefftz_wake.
+    _Wake`, `F_ratios`); the tail's load from that flow (through its dihedral) went on into the fin, of order h against
+    the fin's own of order h^2, so the ratio went as 1 / h with the sign of the dihedral, and the fin's factor below 0:
+    NaN for the two shorter fins here.
+    """
+    op = asb.OperatingPoint(velocity=40, alpha_deg=2, beta_deg=5)
+    airfoil = asb.Airfoil("naca0010")
+    slope = np.tan(np.radians(5.0))
+    tail = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, y * slope], chord=0.5, airfoil=airfoil) for y in (0, 1)])
+
+    def side_force(*fins):
+        airplane = asb.Airplane(wings=[tail, *fins], xyz_ref=[0.125, 0, 0], s_ref=1.0, c_ref=0.5, b_ref=2.0)
+        return asb.AeroBuildup(airplane, op).run()["CY"]
+
+    alone = side_force()
+    fin_side_forces = [
+        side_force(asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.5, airfoil=airfoil), asb.WingXSec(xyz_le=[0.25 * h, 0, h], chord=0.35, airfoil=airfoil)])) - alone
+        for h in (0.1, 0.02, 0.005)
+    ]
+    assert np.all(np.isfinite(fin_side_forces))
+    assert fin_side_forces[0] < fin_side_forces[1] < fin_side_forces[2] < 0
+
+
 # The coefficients in still air divide by zero
 @pytest.mark.filterwarnings("ignore:divide by zero:RuntimeWarning")
 def test_added_velocity_like_a_change_of_the_freestream():

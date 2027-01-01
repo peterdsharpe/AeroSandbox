@@ -3663,9 +3663,10 @@ class _Wake:
             # full, so the matrix stays regular however close they are.
             # (A bridge, of no width, has no pairs: a symmetric wing's has side 0, and so do the bridges of a half drawn
             # as its own wing, `junction_bridges`, which would otherwise divide by their width of 0 in `_stacked`)
+            lying = None  # Of each pair of panels, how far they lie on each other (`_stacked`), for the 3D factors below
             if onp.any(apart):
                 legs = (left, right, joined("middles", members), chord)
-                stacked = _stacked(legs, legs, apart)
+                stacked = lying = _stacked(legs, legs, apart)
                 if not _is_zero_here(stacked):
                     span = (right - left) * onp.array([0.0, 1.0, 1.0])
                     span = span / tall(np.sum(span**2, axis=1) + 1e-30) ** 0.5
@@ -4016,6 +4017,18 @@ class _Wake:
                     else:
                         field = 1.0 if _are_known_to_be_equal(totals[i], 0.0) else 1 + totals[i] * (mirrored - 1)
                     v = c * (n_y * field * mean_y + n_z * mean_z)  # Strip-theory loads of that angle
+                    # Without the flow on a wing that an end of i stands on (a T, by its weight), unless that wing stands on
+                    # i too (both overlap end to end, as one wing) or they lie on each other (`_stacked`, over their pairs
+                    # of panels by their union: fins side by side): that wing's load going on into i is left out here, as in
+                    # the cross matrices below. Through that wing's dihedral it put a load of order h on a fin of height h,
+                    # whose load alone is of order h^2: the ratio went as 1 / h, with the sign of the dihedral, and a short
+                    # fin's 3D factor below 0 (NaN).
+                    if not all(_are_known_to_be_equal(tee[i][j], 0.0) for j in members if j != i):
+                        stands_on = [
+                            0.0 if b == a else tee[i][j] * (1 - tee[j][i]) * (1.0 if lying is None else np.prod(1 - lying[offsets[a] : offsets[a + 1], offsets[b] : offsets[b + 1]]))
+                            for b, j in enumerate(members)
+                        ]
+                        v = v * np.concatenate([(1 - w) * np.ones(len(strips_list[j]["side"])) for w, j in zip(stands_on, members)])
                     P_a = (columns_of == a) * width * (normal[:, 1] * panel_side * mean_y + normal[:, 2] * mean_z)
                     ratio = np.sum(P_a * (G @ v)) / np.sum(P_a * (G_alone @ v))
                     ratio_opposite = ratio
