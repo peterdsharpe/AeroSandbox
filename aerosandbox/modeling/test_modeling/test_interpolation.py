@@ -78,7 +78,7 @@ def test_methods_and_outside_of_the_table():
     assert evaluate(5, method="bspline", fill_value=None) == pytest.approx(16)
 
     with pytest.raises(TypeError, match="not differentiable"):
-        InterpolatedModel(x, x**2, method="nearest")(cas.MX(3.2))
+        InterpolatedModel(x, x**2, method="nearest")(cas.MX.sym("x"))
 
 
 def test_tables_with_wrong_shapes():

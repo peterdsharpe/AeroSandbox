@@ -19,6 +19,7 @@ LAYERS = {
     "_callers": 0,
     "_optional_packages": 0,
     "_renamed": 0,
+    "_findings": 0,  # The one type of a finding, of `mfg.check()` and `asb.review()`
     # Optimization, with the base classes of all objects, how to save them, and models for optimization
     "optimization": 1,
     "common": 1,
@@ -32,6 +33,7 @@ LAYERS = {
         "aerodynamics atmosphere dynamics library performance propulsion structures weights".split(),
         3,
     ),
+    "design_review": 3,  # `asb.review()`, which runs the analyses
     "": 3,
     # Manufacturing: parts, CAD, cut files and drawings of a solved airplane, which no physics imports
     "manufacturing": 4,
