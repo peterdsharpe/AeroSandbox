@@ -280,15 +280,16 @@ def motor_propeller_battery_performance(
 
     if opti is not None:
         initial = motor_propeller_battery_performance(**opti.initial()(inputs))
-        rpm = opti.variable(init_guess=initial["rpm"], log_transform=True)
-        propeller_performance = BladeElementMomentum(
-            propeller, op_point, rpm, opti=opti
-        ).run()
-        opti.subject_to(
-            get_imbalance(propeller_performance, rpm)
-            / np.mean(np.fabs(initial["torque" if thrust is None else "thrust"]))
-            == 0
-        )
+        with opti._adding_states():  # The speed and its balance, which `opti.analyze()` solves for
+            rpm = opti.variable(init_guess=initial["rpm"], log_transform=True)
+            propeller_performance = BladeElementMomentum(
+                propeller, op_point, rpm, opti=opti
+            ).run()
+            opti.subject_to(
+                get_imbalance(propeller_performance, rpm)
+                / np.mean(np.fabs(initial["torque" if thrust is None else "thrust"]))
+                == 0
+            )
 
     elif _find_in(inputs, np.library_of) in ("torch", "jax"):
         def solve(inputs):

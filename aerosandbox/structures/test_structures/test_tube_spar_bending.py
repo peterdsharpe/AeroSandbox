@@ -190,6 +190,29 @@ def test_free_diameter_and_thickness(length, load, max_stress, min_thickness):
     assert np.pi / 8 * D**3 * min_thickness == pytest.approx(I_required, rel=5e-3)
 
 
+def test_free_diameter_and_thickness_are_the_design():
+    """
+    The diameter and the wall that the beam declares are variables of the design, not states: `explain()` of one works
+    (it raised, with more unknowns than equations), and `analyze()` holds them and solves the deflections, as a beam
+    with these numbers has them (it moved the wall to -1e-10).
+    """
+    kwargs = dict(length=5, force_per_length=300, n_points=40)  # As the third spar of the test above
+    opti = asb.Opti()
+    beam = make_beam(opti, diameter_function=None, wall_thickness_function=None, **kwargs)
+    opti.subject_to([beam.stress_axial / 300e6 <= 1, beam.wall_thickness >= 1e-3, beam.diameter >= 5 / 500])
+    opti.minimize(beam.volume() / (5**2 / 30 * 1e-3))
+    marks = {v.name: (v.is_state, v.is_design) for v in opti._variables if v.name}
+    assert marks == {"diameter": (False, True), "wall_thickness": (False, True), "u": (True, False)}
+    sol = opti.solve(verbose=False)
+    assert sol.explain(beam.diameter[3])["states"] == 4 * 40  # The deflections and their three derivatives
+
+    diameter, wall = opti.initial()([beam.diameter, beam.wall_thickness])
+    analyzed = opti.analyze()
+    assert analyzed(beam.wall_thickness) == pytest.approx(wall, rel=1e-12)
+    alone = make_beam(None, diameter_function=diameter, wall_thickness_function=wall, **kwargs)
+    assert analyzed(beam.u) == pytest.approx(alone.u, rel=1e-6, abs=1e-9)
+
+
 @pytest.mark.parametrize("tapered", [False, True])
 def test_size_of_diameter_variable(tapered):
     """

@@ -715,6 +715,7 @@ def _build_AVL_surface(
 
             gains = np.array([gain, gain_outer]) * direction
             deflection = 0.0
+            limits = None
             surface_name = name
             if re.fullmatch(
                 r"deflections_\d+_\d+|deflect_\d+_\d+_\d+|all_deflections", name
@@ -723,11 +724,34 @@ def _build_AVL_surface(
                 deflection = np.mean(gains)
                 surface_name = inner["control_comments"][name] or name
             elif match := re.fullmatch(
-                r"deflection=(\S+) (.*)", inner["control_comments"][name]
+                r"deflection=(\S+)(?: limits=(\S+))? (.*)", inner["control_comments"][name]
             ):
-                # A file that `Airplane.export_AVL()` wrote
-                deflection = float(match[1])
-                surface_name = match[2]
+                # A file that `Airplane.export_AVL()` wrote, with the deflection limits if they are known
+                surface_name = match[3]
+                try:
+                    deflection = float(match[1])
+                except ValueError:
+                    deflection = float("nan")
+                if not abs(deflection) < float("inf"):
+                    notes.add(
+                        line,
+                        f"the deflection of '{surface_name}' in its comment, '{match[1]}', is not a number of "
+                        "degrees: here, it is 0.",
+                    )
+                    deflection = 0.0
+                if match[2] is not None:
+                    try:
+                        limits = tuple(float(x) for x in match[2].split(","))
+                    except ValueError:
+                        limits = ()
+                    if len(limits) != 2 or not limits[0] < limits[1]:
+                        notes.add(
+                            line,
+                            f"the limits of '{surface_name}' in its comment, '{match[2]}', are not the least "
+                            "deflection, then a greater one, in degrees, such as '-25,15': here, they are not "
+                            "known (`deflection_limits_deg=None`).",
+                        )
+                        limits = None
             elif gains[0] == gains[1] != 1:
                 notes.add(
                     line,
@@ -760,6 +784,7 @@ def _build_AVL_surface(
                     deflection_deg=deflection,
                     hinge_point=(abs(x_inner) + abs(x_outer)) / 2,
                     trailing_edge=x_inner + x_outer >= 0,
+                    deflection_limits_deg=limits,
                 )
             )
 

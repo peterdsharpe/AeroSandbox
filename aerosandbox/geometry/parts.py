@@ -415,13 +415,14 @@ class _PlacedParts(tuple):
     )
 
 
-def _placed_parts(parts, kind=None) -> list:
-    """The parts of a tree (of a kind) in airplane axes, as read-only copies that share nothing with it."""
+def _placed_parts(parts, kind=None, pose=None) -> list:
+    """The parts of a tree (of a kind) in airplane axes (or placed by `pose`, a `_Pose`), as read-only copies that share
+    nothing with it."""
     global _made
     outer = _made
     _made = set() if outer is None else outer
     try:
-        return _place(parts, kind)
+        return _place(parts, kind, pose=pose)
     finally:
         _made = outer
 
