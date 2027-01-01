@@ -978,11 +978,18 @@ def _trailing_velocity(
     points: Array, vertices: Array, normals: Array, core: Scalar = 1e-8
 ) -> Array:
     """Velocity at the points (rows), along their normals, of semi-infinite vortices from the vertices (columns) to +x, of
-    unit circulation along +x; the trailing legs of `calculate_induced_velocity_horseshoe`."""
+    unit circulation along +x; the trailing legs of `calculate_induced_velocity_horseshoe`.
+
+    Its factor 1 / (|r| (|r| - x)) is (|r| + x) / (|r| d^2), with d the distance from the vortex's line, and the core
+    widens d^2 to d^2 + core^2. (It was x / (x^2 + core^2) of x = |r| - x_r, which is about d^2 / (2 x_r) behind the
+    vortex's start: that cancelled, and its core was in effect about 1e-4 sqrt(x_r / 1 m) m wide, whatever the size of
+    the wings, so that a tail of semispan 1e-6 m gave CL 1e38 and the coefficients depended on the size.)"""
     r = _differences(points, vertices)
-    norm = (r[0] ** 2 + r[1] ** 2 + r[2] ** 2) ** 0.5
-    x = norm - r[0]
-    term = (norm / (norm**2 + core**2)) * (x / (x**2 + core**2)) / (4 * np.pi)
+    d2 = r[1] ** 2 + r[2] ** 2
+    norm = (r[0] ** 2 + d2) ** 0.5
+    # (|r| + x cancels ahead of the start, where the field is of the order of d / x^2: an error of rounding of that of a 2D
+    # vortex, eps / d, as close as it is)
+    term = (norm + r[0]) / (norm * (d2 + core**2) + core**3) / (4 * np.pi)  # (The core also for |r|: 0 at the start itself)
     return (r[1] * tall(normals[:, 2]) - r[2] * tall(normals[:, 1])) * term  # (x_hat cross r) . normal
 
 
@@ -3663,9 +3670,10 @@ class _Wake:
             # full, so the matrix stays regular however close they are.
             # (A bridge, of no width, has no pairs: a symmetric wing's has side 0, and so do the bridges of a half drawn
             # as its own wing, `junction_bridges`, which would otherwise divide by their width of 0 in `_stacked`)
+            lying = None  # Of each pair of panels, how far they lie on each other (`_stacked`), for the 3D factors below
             if onp.any(apart):
                 legs = (left, right, joined("middles", members), chord)
-                stacked = _stacked(legs, legs, apart)
+                stacked = lying = _stacked(legs, legs, apart)
                 if not _is_zero_here(stacked):
                     span = (right - left) * onp.array([0.0, 1.0, 1.0])
                     span = span / tall(np.sum(span**2, axis=1) + 1e-30) ** 0.5
@@ -4016,6 +4024,19 @@ class _Wake:
                     else:
                         field = 1.0 if _are_known_to_be_equal(totals[i], 0.0) else 1 + totals[i] * (mirrored - 1)
                     v = c * (n_y * field * mean_y + n_z * mean_z)  # Strip-theory loads of that angle
+                    # Without the flow on a wing that an end of i stands on (a T, by its weight), unless that wing stands on
+                    # i too (both overlap end to end, as one wing) or they lie on each other (`_stacked`, over their pairs
+                    # of panels by their union: fins side by side): that wing's load going on into i is left out here, as in
+                    # the cross matrices below. Through that wing's dihedral it put a load of order h on a fin of height h,
+                    # whose load alone is of order h^2: the ratio went as 1 / h, with the sign of the dihedral, and a short
+                    # fin's 3D factor below 0 (NaN).
+                    if not all(_are_known_to_be_equal(tee[i][j], 0.0) for j in members if j != i):
+                        stands_on = []
+                        for b, j in enumerate(members):
+                            block = None if lying is None else lying[offsets[a] : offsets[a + 1], offsets[b] : offsets[b + 1]]
+                            not_on_each_other = 1.0 if block is None or _is_zero_here(block) else np.prod(1 - block)
+                            stands_on.append(0.0 if b == a else tee[i][j] * (1 - tee[j][i]) * not_on_each_other)
+                        v = v * np.concatenate([(1 - w) * np.ones(len(strips_list[j]["side"])) for w, j in zip(stands_on, members)])
                     P_a = (columns_of == a) * width * (normal[:, 1] * panel_side * mean_y + normal[:, 2] * mean_z)
                     ratio = np.sum(P_a * (G @ v)) / np.sum(P_a * (G_alone @ v))
                     ratio_opposite = ratio
