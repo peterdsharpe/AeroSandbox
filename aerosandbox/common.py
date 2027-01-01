@@ -32,10 +32,12 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
     """Convert the scalars in a dictionary of results, and in its lists, to floats (`np.float64`), which take no index."""
 
     def convert(x):
+        if isinstance(x, np.ndarray):  # Its own `ndim`: results have hundreds of keys, and this runs for each
+            return np.float64(x) if x.ndim == 0 else x
+        if isinstance(x, float):
+            return np.float64(x)
         if isinstance(x, (list, tuple)):
             return type(x)(convert(i) for i in x)
-        if isinstance(x, (float, np.ndarray)) and np.ndim(x) == 0:
-            return np.float64(x)
         return x
 
     return {k: convert(v) for k, v in results.items()}
