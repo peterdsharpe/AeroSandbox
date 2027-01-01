@@ -185,7 +185,6 @@ def dumps(obj, metadata: dict[str, str]) -> str:
     from aerosandbox.common import (
         AeroSandboxObject,
         ImplicitAnalysis,
-        _Later,
         _ReadOnlyDict,
         _ReadOnlyList,
         _Results,
@@ -260,7 +259,6 @@ def dumps(obj, metadata: dict[str, str]) -> str:
             dict,
             _Results,
             _ReadOnlyDict,
-            _Later,
         ):  # Results are saved as a dictionary
             if all(type(k) is str and not k.startswith("$") for k in x):
                 return {k: encode_named(k, v, f"{path}[{k!r}]") for k, v in x.items()}

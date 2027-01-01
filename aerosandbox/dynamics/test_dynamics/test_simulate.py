@@ -143,7 +143,8 @@ def test_simulate_interval_errors(method, order):
         simulated = sol(dyn).simulate(
             time, add_forces, {"force": sol(force)}, method=method
         )
-        errors = simulated.interval_errors
+        errors = sol(dyn).interval_errors(time, add_forces, {"force": sol(force)}, method=method)
+        assert "interval_errors" not in vars(simulated)  # `simulate()` flies the whole trajectory only
         # One for each interval, or for each group of three points of "hermite_simpson"
         assert len(errors["x_e"]) == (n_points - 1) // (2 if order == 4 else 1)
         return abs(simulated.x_e[-1] - 1), np.max(np.abs(errors["x_e"]))
@@ -151,52 +152,6 @@ def test_simulate_interval_errors(method, order):
     (coarse, coarse_interval), (fine, fine_interval) = get_errors(11), get_errors(21)
     assert order - 0.4 < np.log2(coarse / fine) < order + 0.4
     assert order + 0.5 < np.log2(coarse_interval / fine_interval) < order + 1.3
-
-
-def test_interval_errors_are_computed_where_read(tmp_path):
-    """
-    The errors of the intervals take a second simulation, which runs where they are first read, once, with the trajectory
-    and controls as given (not as edited since). A copy, a pickle, a file and `==` have the same errors.
-    """
-    import pickle
-
-    calls = []
-
-    def add_forces(dyn, force):
-        calls.append(None)
-        dyn.add_force(Fx=force - dyn.u_e**2, axes="earth")
-
-    time = np.linspace(0, 1, 11)
-    force = 1.2 + time**2
-
-    def simulate():
-        dyn = asb.DynamicsPointMass1DHorizontal(mass_props=asb.MassProperties(mass=1), x_e=time**2 / 2, u_e=1.0 * time)
-        return dyn, dyn.simulate(time, add_forces, {"force": force})
-
-    dyn, simulated = simulate()
-    after_simulation = len(calls)
-    errors = simulated.interval_errors
-    assert len(calls) == after_simulation  # Not read yet
-    expected = {k: v.copy() for k, v in errors.items()}
-    assert len(calls) > after_simulation and list(expected) == ["x_e", "u_e"]
-    assert all(np.all(v != 0) for v in expected.values())
-    after_errors = len(calls)
-    assert np.array_equal(simulated.interval_errors["u_e"], expected["u_e"])
-    assert len(calls) == after_errors  # Once
-
-    def same(errors) -> bool:
-        return errors.keys() == expected.keys() and all(np.array_equal(errors[k], expected[k]) for k in expected)
-
-    edited_dyn, edited = simulate()
-    edited_dyn.u_e[:] = 0
-    force[:] = 0
-    assert same(edited.interval_errors)
-    force[:] = 1.2 + time**2
-    assert same(simulate()[1].copy().interval_errors)
-    assert same(pickle.loads(pickle.dumps(simulate()[1])).interval_errors)
-    simulate()[1].save(tmp_path / "simulated.asb", verbose=False)
-    assert same(asb.load(tmp_path / "simulated.asb").interval_errors)
-    assert simulate()[1] == simulated
 
 
 @pytest.mark.parametrize(
