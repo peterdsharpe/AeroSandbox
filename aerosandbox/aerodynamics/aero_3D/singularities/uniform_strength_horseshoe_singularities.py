@@ -1,5 +1,4 @@
 import functools
-import itertools
 import math
 import operator
 from typing import TYPE_CHECKING, Callable, NamedTuple
@@ -237,6 +236,13 @@ def _get_jets(
     Y = onp.ones(math.prod(shape))
     Y[points] = onp.where(is_nonzero, 1.0, 0.0)
     qs = [[q[rows] for q in group] for group in qs]
+    local, taken = rows, {}
+
+    def get_at_rows(i: int) -> onp.ndarray:
+        if i not in taken:
+            taken[i] = get(i)[local]
+        return taken[i]
+
     rows = points[rows]
     value = None
     for group in qs:
@@ -248,7 +254,7 @@ def _get_jets(
     if order == 0 or len(rows) == 0:
         return Y[:, None], no_slopes, rows
 
-    get = on(rows)
+
     is_active = onp.asarray(active, int)[None, :] == onp.arange(len(inputs))[:, None]  # [input, active input]
     ### The derivatives of 1 - S(q) by q, where q is inside the core, for all forms at once: with S = 1 / (1 + exp(-u)),
     # u = 1 / (1 - q) - 1 / q, those of S by u are S(1 - S), S(1 - S)(1 - 2S) and S(1 - S)(1 - 6S(1 - S)).
@@ -266,7 +272,8 @@ def _get_jets(
     t2s = onp.where(inside, -(s2 * u1**2 + s1 * u2), 0.0)
     t3s = onp.where(inside, -(s3 * u1**3 + 3 * s2 * u1 * u2 + s1 * (6 * (r**4 + p**4))), 0.0) if order == 3 else t2s
     if order < 3:
-        return Y[:, None], [D[..., None] for D in _get_slopes(groups, factors, t1s, t2s, get, is_active)], rows
+        slopes = _get_slopes(groups, len(inputs), active, factors, t1s, t2s, get_at_rows)
+        return Y[:, None], [D[..., None] for D in slopes], rows
     group_jets, k = [], 0
     for group in groups:
         jets = []
@@ -280,7 +287,7 @@ def _get_jets(
             if b is None:
                 dq = dq + is_active[a]
             else:
-                dq = dq + is_active[a] * get(b)[:, None] + is_active[b] * get(a)[:, None]
+                dq = dq + is_active[a] * get_at_rows(b)[:, None] + is_active[b] * get_at_rows(a)[:, None]
                 ddq = onp.outer(is_active[a], is_active[b]).astype(float)
                 ddq = ddq + ddq.T
             if c is not None:
@@ -297,13 +304,65 @@ def _get_jets(
     return Y[:, None], [D[..., None] for D in derivatives[:order] if D is not None], rows  # (d3 is None below order 3)
 
 
+class _Structure(NamedTuple):
+    """What `_get_slopes()` needs of some groups of forms and active inputs, which stays the same for their blocks."""
+
+    group_of: onp.ndarray  # The group of each form [form]
+    member: onp.ndarray  # [group, form]: whether a form is in a group
+    others: onp.ndarray  # [form, form]: the other forms of its group
+    cross: onp.ndarray  # [form, form]: two forms of different groups
+    third: onp.ndarray  # [form, form, form]: for two forms of a group, its other forms
+    other_groups: onp.ndarray  # [group, group]
+    third_groups: onp.ndarray  # [group, group, group]: the groups but these two
+    a: onp.ndarray  # The inputs of each form, the number of inputs for none (a row of ones)
+    b: onp.ndarray
+    e_a: onp.ndarray  # [form, active input]: whether x_a is that input (and x_b, x_c)
+    e_b: onp.ndarray
+    e_c: onp.ndarray
+    ddq: onp.ndarray  # [form, active input, active input]: the second derivatives of each q
+    used: tuple[int, ...]  # The inputs that a form multiplies
+
+
+@functools.lru_cache(maxsize=64)
+def _get_structure(groups: tuple[tuple[_Form, ...], ...], n_inputs: int, active: tuple) -> _Structure:
+    forms = [f for group in groups for f in group]
+    group_of = onp.repeat(onp.arange(len(groups)), [len(group) for group in groups])
+    same_group, eye = group_of[:, None] == group_of[None, :], onp.eye(len(forms), dtype=bool)
+    third = same_group[:, :, None] & same_group[:, None, :] & ~eye[:, :, None] & ~eye[:, None, :] & ~eye[None, :, :]
+    eye_groups = onp.eye(len(groups), dtype=bool)
+    # One row for each input, and a last one of zeros, for a form without one
+    is_active = onp.vstack([onp.asarray(active, int)[None, :] == onp.arange(n_inputs)[:, None], onp.zeros((1, len(active)))])
+    is_active = is_active.astype(float)
+    a = onp.array([f[0] for f in forms])
+    b, c = (onp.array([n_inputs if f[i] is None else f[i] for f in forms]) for i in (1, 2))
+    e_a, e_b, e_c = is_active[a], is_active[b], is_active[c]
+    ddq = e_a[:, :, None] * e_b[:, None, :]
+    return _Structure(
+        group_of=group_of,
+        member=group_of[None, :] == onp.arange(len(groups))[:, None],
+        others=same_group & ~eye,
+        cross=~same_group,
+        third=third,
+        other_groups=~eye_groups,
+        third_groups=~eye_groups[:, None, :] & ~eye_groups[None, :, :],
+        a=a,
+        b=b,
+        e_a=e_a,
+        e_b=e_b,
+        e_c=e_c,
+        ddq=ddq + onp.swapaxes(ddq, 1, 2),
+        used=tuple(sorted({int(i) for i in (*a, *b) if i < n_inputs})),
+    )
+
+
 def _get_slopes(
     groups: tuple[tuple[_Form, ...], ...],
+    n_inputs: int,
+    active: tuple,
     h: onp.ndarray,
     t1: onp.ndarray,
     t2: onp.ndarray,
     get: Callable[[int], onp.ndarray],
-    is_active: onp.ndarray,
 ) -> tuple[onp.ndarray, onp.ndarray]:
     """
     The first and second derivatives [row, active input, ...] of the factors of `_get_jets()` at its rows, from those of
@@ -311,49 +370,31 @@ def _get_slopes(
     Y = prod_g (1 - prod_{f in g} h_f), whose derivatives by the h are products of the other h and groups (it is linear in
     each h), then through the q of each form, x_a * x_b + x_c of the inputs `get(i)` at the rows.
     """
-    n_forms, n_rows, n_active = len(h), h.shape[1], is_active.shape[1]
-    members = list(itertools.accumulate(map(len, groups), initial=0))
-    members = [range(start, end) for start, end in zip(members, members[1:])]  # The forms of each group
+    s = _get_structure(groups, n_inputs, active)
 
-    def product(arrays) -> onp.ndarray | float:
-        return functools.reduce(operator.mul, arrays, 1.0)
+    def product(mask: onp.ndarray, x: onp.ndarray) -> onp.ndarray:
+        """The products of x [..., row] over its entries where `mask` [..., entry] is True, along its last axis."""
+        return onp.where(mask[..., None], x, 1.0).prod(axis=-2)
 
-    G = [1 - product(h[i] for i in forms) for forms in members]
-    Yh, Yhh = onp.zeros((n_forms, n_rows)), onp.zeros((n_forms, n_forms, n_rows))
-    for g, forms in enumerate(members):
-        others = product(G[j] for j in range(len(members)) if j != g)
-        for i in forms:
-            Yh[i] = -others * product(h[k] for k in forms if k != i)
-            for j in forms:
-                if j > i:
-                    Yhh[i, j] = Yhh[j, i] = -others * product(h[k] for k in forms if k not in (i, j))
-        for g2 in range(g + 1, len(members)):
-            rest = product(G[j] for j in range(len(members)) if j not in (g, g2))
-            for i in forms:
-                for j in members[g2]:
-                    Yhh[i, j] = Yhh[j, i] = rest * product(h[k] for k in forms if k != i) * product(
-                        h[k] for k in members[g2] if k != j
-                    )
+    G = 1 - product(s.member, h)  # [group, row]
+    without = product(s.others, h)  # [form, row]: of the others of its group
+    C = product(s.other_groups, G)[s.group_of]  # [form, row]: of the other groups
+    Yh = -C * without
+    C2 = product(s.third_groups, G)[s.group_of][:, s.group_of]  # [form, form, row]
+    Yhh = onp.where(s.others[:, :, None], -C[:, None] * product(s.third, h), 0.0)  # Of two forms of one group
+    Yhh = Yhh + onp.where(s.cross[:, :, None], C2 * (without[:, None] * without[None, :]), 0.0)  # Of two groups
     Yq = Yh * t1
     Yqq = Yhh * (t1[:, None] * t1[None, :])
-    Yqq[onp.arange(n_forms), onp.arange(n_forms)] += Yh * t2
+    Yqq[onp.arange(len(h)), onp.arange(len(h))] += Yh * t2
 
-    ### The q = x_a x_b + x_c along the active inputs: their first derivatives [row, form, active input], and the second,
-    # 1 by x_a and x_b
-    dQ, ddQ = onp.zeros((n_rows, n_forms, n_active)), onp.zeros((n_forms, n_active, n_active))
-    forms = [f for group in groups for f in group]
-    for k, (a, b, c) in enumerate(forms):
-        if b is None:
-            dQ[:, k] += is_active[a]
-        else:
-            dQ[:, k] += is_active[a] * get(b)[:, None] + is_active[b] * get(a)[:, None]
-            ddQ[k] = onp.outer(is_active[a], is_active[b])
-            ddQ[k] += ddQ[k].T.copy()
-        if c is not None:
-            dQ[:, k] += is_active[c]
+    ### The q = x_a x_b + x_c along the active inputs: their first derivatives [row, form, active input], and the second
+    X = onp.ones((n_inputs + 1, h.shape[1]))
+    for i in s.used:
+        X[i] = get(i)
+    dQ = s.e_a[None] * X[s.b].T[:, :, None] + s.e_b[None] * X[s.a].T[:, :, None] + s.e_c[None]
     D1 = onp.einsum("fr,rfa->ra", Yq, dQ)
     # (In two steps, each a product over one axis)
-    D2 = onp.swapaxes(onp.einsum("fgr,rfa->rga", Yqq, dQ), 1, 2) @ dQ + onp.einsum("fr,fab->rab", Yq, ddQ)
+    D2 = onp.swapaxes(onp.einsum("fgr,rfa->rga", Yqq, dQ), 1, 2) @ dQ + onp.einsum("fr,fab->rab", Yq, s.ddq)
     return D1, D2
 
 
