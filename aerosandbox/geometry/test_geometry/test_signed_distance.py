@@ -1179,13 +1179,36 @@ def test_beyond_the_trailing_edge_is_outside(loft, kulfan):
     assert onp.all(wing.signed_distance(points) > 0)
 
 
+@pytest.mark.parametrize("airfoil", ["naca2412, its trailing edge opened", "e423"])
+def test_far_behind_the_trailing_edge_is_outside(airfoil):
+    """
+    Points from 0.01 to 1 chord behind the trailing edge of a tapered wing are outside: also where a side turns up
+    sharply at the trailing edge and crosses its face (naca2412 of the database, its end points moved apart by 0.01),
+    where the normals at the closest point faced away from the point (5 of 9 were inside), and beside the root, where the
+    sharp trailing edge meets the end face at a small angle (e423: the sum of the normals there pointed in).
+    """
+    if airfoil == "e423":
+        af = asb.Airfoil("e423")
+    else:
+        points = onp.asarray(asb.Airfoil("naca2412").coordinates, float).copy()
+        points[0, 1], points[-1, 1] = points[0, 1] + 0.005, points[-1, 1] - 0.005
+        af = asb.Airfoil("opened", coordinates=points)
+    wing = asb.Wing(xsecs=[asb.WingXSec([0, y, 0], c, airfoil=af) for y, c in ((0, 1.0), (1, 0.7))])
+    z_te = float(onp.mean(onp.asarray(af.coordinates, float)[[0, -1], 1]))
+    q = onp.array([[c + dx, y, z_te * c + dz] for y, c in ((0.25, 0.925), (0.5, 0.85)) for dx in (0.01, 0.1, 1.0)
+                   for dz in (-0.003, 0.0, 0.003)])  # fmt: skip
+    assert onp.all(wing.signed_distance(q) > 0)
+
+
 def _signs_round_ten_wings(n: int = 200, seed: int = 0):
     """
     n random points round each of ten wings, straight and smooth (thin, cusped, blunt, twisted, tip first, pointed tips,
     one airfoil or several): the sign of `signed_distance()` is that of a fine mesh of the same surface (its rulings, or
     the pieces of a smooth loft, 32 to an interval), wherever the two can't differ (farther than 3e-4 of the chord from the surface).
-    Half the points are near the surface, a third of those near the trailing edge. (In a smooth loft of airfoils of
-    different trailing edges, points under the trailing edge were inside: see `test_beyond_the_trailing_edge_is_outside`.)
+    Half the points are in the box of the wing, a chord wider on each side (points half a meter behind the sharp trailing
+    edge at a root were inside: see `test_far_behind_the_trailing_edge_is_outside`), a third near the surface, a sixth
+    near the trailing edge. (In a smooth loft of airfoils of different trailing edges, points under the trailing edge
+    were inside: see `test_beyond_the_trailing_edge_is_outside`.)
     """
     K = asb.KulfanAirfoil
     blunt = K("naca2412")
@@ -1221,8 +1244,9 @@ def _signs_round_ten_wings(n: int = 200, seed: int = 0):
             rings = onp.concatenate([*((1 - t) * a + t * b for a, b in zip(rings[:-1], rings[1:])), rings[-1:]])
         mesh_points, faces = _closed(onp.asarray(rings, dtype=float))
         lower, upper = mesh_points.min(axis=0), mesh_points.max(axis=0)
+        c = max(float(x.chord) for x in shape.xsecs)
         points = [
-            rng.uniform(lower - 0.1, upper + 0.1, (n // 2, 3)),
+            rng.uniform(lower - c, upper + c, (n // 2, 3)),  # In the box of the wing, a chord wider on each side
             mesh_points[rng.integers(0, len(mesh_points), n // 3)] + rng.normal(0, 0.02, (n // 3, 3)),
             onp.concatenate(rings[:, [0, -1]])[rng.integers(0, 2 * len(rings), n // 6)] + rng.normal(0, 0.01, (n // 6, 3)),
         ]

@@ -602,6 +602,23 @@ def _lines(curves, first, second) -> onp.ndarray:
     )
 
 
+def _corner_weight(tangent, along, at_start, at_end, t_start, t_end) -> onp.ndarray:
+    """
+    The weight of a patch's normal in the sign at its closest point (`_search()`), its angle there over pi, as in
+    angle-weighted pseudo-normals (Baerentzen and Aanaes, 2005): 1 on an edge (where the parameter, or t, is at an end
+    of the patch), 2 inside, and at a corner (both at an end), the angle between the two edges that leave it, along the
+    parameter (`tangent`, backward at its end) and along t (`along`, backward at t = 1). So where an end face meets a
+    sharp trailing edge, whose angle is small, the sides' normals count by their own angles: the sum of the normals alone
+    gave points far behind it the sign of the inside. In NumPy.
+    """
+    into = onp.where(at_end[:, None], -tangent, tangent)
+    ruling = onp.where(t_end[:, None], -along, along)
+    cosine = onp.sum(into * ruling, -1) / nonzero(onp.linalg.norm(into, axis=-1) * onp.linalg.norm(ruling, axis=-1))
+    on_side = at_start | at_end
+    on_end = t_start | t_end
+    return onp.where(on_side & on_end, onp.arccos(onp.clip(cosine, -1, 1)) / onp.pi, onp.where(on_side | on_end, 1.0, 2.0))
+
+
 def _straight_candidates(
     curves, points, origins, u_axes, v_axes, first, second, is_open, eps, has_length, slack=None
 ):
@@ -824,6 +841,9 @@ def _straight_candidates(
     ### A patch that is a line (a trailing edge whose thickness is a rounding error, as of a Kulfan airfoil's fit) is no
     ### face: its normal, of the direction of rounding errors, must not count where the sides meet there
     normal = onp.where(_lines(curves, first, second)[i_section, i_piece][:, None], 0.0, normal)
+    normal = normal * _corner_weight(
+        tangent, along, param <= samples[i_section, i_piece, 0], at_end, t <= 0, t >= 1
+    )[:, None]
     mirrored = onp.where(  # Where the first section begins, the mirror image goes on: its normal counts there, too
         ((i_section == 0) & (t == 0) & is_open)[:, None],
         normal * onp.array([1, -1, 1]),
@@ -832,6 +852,68 @@ def _straight_candidates(
 
     found = i_point, i_section, i_piece, param, t, a + w * along, normal, mirrored, moves
     return found if slack is None else (*found, onp.sqrt(d2), samples, spacing)
+
+
+def _section_ends(curves, i, first, second, origins, u_axes, v_axes, kept: dict) -> tuple:
+    """
+    The points of the curves of both cross-sections of section i (upper side from the leading to the trailing edge, then
+    the lower side), at 4 angles for each interval of the airfoils, the angles, and how far the polygon of those is from
+    the curves at most (at the middles between them): kept in `kept`, for `_sign_by_section()`.
+    """
+    if i not in kept:
+        fine = onp.linspace(0, onp.pi, 8 * max(getattr(curves, "intervals", 0), 1) + 1)
+        ends, error = [], 0.0
+        for data, j in ((first[i], i), (second[i], i + 1)):
+            (u0, _, _, v0, _, _), (u1, _, _, v1, _, _) = (curves.evaluate(data[k], None, 0, fine) for k in (0, 1))
+            for u, v in ((u0, v0), (u1, v1)):
+                side = origins[j] + u[:, None] * u_axes[j] + v[:, None] * v_axes[j]
+                error = max(error, float(onp.max(onp.linalg.norm(side[1::2] - (side[:-2:2] + side[2::2]) / 2, axis=-1))))
+            u, v = onp.concatenate([u0[::2], u1[::2]]), onp.concatenate([v0[::2], v1[::2]])
+            ends.append(origins[j] + u[:, None] * u_axes[j] + v[:, None] * v_axes[j])
+        kept[i] = (ends, fine[::2], error)
+    return kept[i]
+
+
+def _sign_by_section(curves, point, i, t, origins, u_axes, v_axes, first, second, faces, tie, curve, curve_values, kept):
+    """
+    The sign of the distance from a point whose closest point is on an edge of a wing's surface (the trailing edge, a
+    cross-section, an end), by its cross-section through that point, at the fraction t of section i: -1 where the point,
+    in the plane of that cross-section, is inside its outline; +1 where it is not, or beyond the end face there. So
+    points far from a sharp edge, where the normals that meet there decide poorly (where the trailing edge's face and
+    the end face meet a side at a small angle, or the outline crosses itself near a trailing edge), get their sign from
+    the shape itself. In NumPy.
+    """
+    if t <= 0 or t >= 1:
+        xsec = i + int(t >= 1)
+        for j, n, _ in faces:
+            if j == xsec and onp.ndim(n) == 1 and onp.dot(point - origins[j], n) > tie:
+                return 1.0  # Beyond the end face
+    ends, angles, _ = _section_ends(curves, i, first, second, origins, u_axes, v_axes, kept)
+    if curve is not None and curve.curved[i] and 0 < t < 1:  # The curved cross-section there, in its own plane
+        coefficients, values, data = curve_values
+        c, v, rows = _gather_curve(curve, coefficients, values, data, onp.array([i, i]), onp.array([0, 1]))
+        origin, u_axis, v_axis, share = _curve_frames(curve, c[:1], [x[:1] for x in v], onp.array([t]))
+        origin, u_axis, v_axis = origin[0][0], u_axis[0][0], v_axis[0][0]
+        if ("curve", i) not in kept:  # The curves of its shapes, (shape, 2, upper and lower)
+            shapes = [rows] if curve.per_section else rows
+            kept["curve", i] = [[onp.concatenate([curves.evaluate(s[p], None, 0, angles)[q] for p in (0, 1)])
+                                  for q in (0, 3)] for s in shapes]
+        curves_k = kept["curve", i]
+        weights = [1.0] if share is None else [f[0][0] for f in share]
+        ru, rv = (sum(w * x[q] for w, x in zip(weights, curves_k)) for q in (0, 1))
+        pu, pv = onp.linalg.lstsq(onp.stack([u_axis, v_axis], axis=1), point - origin, rcond=None)[0]
+    else:  # The straight pieces' points at t, in the plane of the blended axes
+        ring = (1 - t) * ends[0] + t * ends[1]
+        origin, u_axis, v_axis = ((1 - t) * x[i] + t * x[i + 1] for x in (origins, u_axes, v_axes))
+        basis = onp.stack([u_axis, v_axis], axis=1)  # (3, 2)
+        x, *_ = onp.linalg.lstsq(basis, (onp.concatenate([ring, point[None]]) - origin).T, rcond=None)
+        (ru, rv), (pu, pv) = x[:, :-1], x[:, -1]
+    n = len(angles)
+    ru, rv = onp.concatenate([ru[:n][::-1], ru[n:]]), onp.concatenate([rv[:n][::-1], rv[n:]])  # Upper back, then lower
+    a_u, a_v, b_u, b_v = ru, rv, onp.roll(ru, -1), onp.roll(rv, -1)
+    crosses = (a_v > pv) != (b_v > pv)
+    at = a_u + (pv - a_v) * (b_u - a_u) / onp.where(b_v == a_v, 1, b_v - a_v)
+    return -1.0 if onp.sum(crosses & (pu < at)) % 2 == 1 else 1.0
 
 
 def _search(
@@ -1033,12 +1115,25 @@ def _search(
     xsec_of_edge = onp.where(
         t_best == 0, section, onp.where(t_best == 1, section + 1, -1)
     )
+    t_all = t.reshape(len(points), -1)
+    xsec_of_patch = onp.arange(t_all.shape[1]) // n_pieces + onp.where(t_all >= 1, 1, onp.where(t_all <= 0, 0, -len(origins)))
     for j, (i, n, over) in enumerate(faces):
         on_plane = onp.abs(onp.sum((best_closest - origins[i]) * n, -1)) <= tie
         meets = ((face_distances[:, j] <= smallest + tie) & on_plane) | (
             xsec_of_edge == i
         )  # Also where it meets the side
-        pseudo = pseudo + onp.where(meets[:, None], n, 0)
+        ### By its angle there, over pi (as `_corner_weight()`): where two sides meet on its rim (a trailing edge's
+        ### corner), pi less the angle between their normals in its plane; elsewhere on the rim, 1
+        in_plane = normal.reshape(len(points), -1, 3)
+        along_n = onp.broadcast_to(n, (len(points), 3))[:, None, :]  # (Of a step, one for each point)
+        in_plane = in_plane - onp.sum(in_plane * along_n, -1, keepdims=True) * along_n
+        size = onp.linalg.norm(in_plane, axis=-1, keepdims=True)
+        rim = tied[..., 0] & (xsec_of_patch == i) & (size[..., 0] > 0)
+        in_plane = onp.where(rim[..., None], in_plane / nonzero(size), 0.0)
+        count, total = onp.sum(rim, -1), onp.sum(in_plane, 1)
+        cosine = onp.clip((onp.sum(total**2, -1) - 2) / 2, -1, 1)  # Of the two normals, where there are two
+        weight = onp.where(count == 2, 1 - onp.arccos(cosine) / onp.pi, 1.0)
+        pseudo = pseudo + onp.where(meets[:, None], weight[:, None] * n, 0)
     ### (Where normals cancel, as of a plate, less than their rounding errors counts as zero: outside)
     noise = (
         1e-9
@@ -1059,6 +1154,32 @@ def _search(
         (t_best == 1) & ~has_area[section + 1]
     )
     sign = onp.where(at_point & ~is_face, 1.0, sign)
+    if isinstance(curves, _Airfoils):  # Where the closest point is on an edge: by the cross-section through it
+        param_best = param.reshape(len(points), -1)[rows, best]
+        on_edge = (
+            (onp.sum(tied[..., 0], -1) > 1) | (t_best <= 0) | (t_best >= 1)
+            | (param_best <= lo.reshape(-1)[best]) | (param_best >= hi.reshape(-1)[best])
+        )
+        kept: dict = {}
+        ### Also where a corner of the trailing edge is closer to the closest point than the point is (where a side that
+        ### turns sharply there, or crosses the trailing edge's face, can face away from the point)
+        pi = onp.full(first.shape[0], onp.pi)
+        corners = [  # (end, section, upper and lower, xyz)
+            onp.stack([frames[0] + curve_at[0][:, None] * frames[1] + curve_at[3][:, None] * frames[2]
+                       for curve_at in (curves.evaluate(data[:, k], None, 0, pi) for k in (0, 1))], axis=1)
+            for data, frames in ((first, (origins[:-1], u_axes[:-1], v_axes[:-1])), (second, (origins[1:], u_axes[1:], v_axes[1:])))
+        ]
+        w_best = t_best[:, None, None]
+        corner = (1 - w_best) * corners[0][section] + w_best * corners[1][section]
+        near_te = onp.min(onp.linalg.norm(corner - best_closest[:, None], axis=-1), -1) <= onp.linalg.norm(to_point, axis=-1)
+        for k in onp.flatnonzero((on_edge | near_te) & ~is_face):
+            if onp.linalg.norm(to_point[k]) <= 2 * _section_ends(curves, section[k], first, second, origins, u_axes,
+                                                                 v_axes, kept)[2]:
+                continue  # Nearer than the polygon of the cross-section is to it: the normals decide
+            sign[k] = _sign_by_section(
+                curves, points[k], section[k], t_best[k], origins, u_axes, v_axes, first, second, faces, tie[k],
+                curve, curve_values, kept,
+            )
 
     ### The answer, as numbers
     lo_flat = onp.broadcast_to(lo, (n_sections, n_pieces)).reshape(-1)
@@ -2234,6 +2355,9 @@ def _curved_candidates(
     normal = sense[:, None] * onp.cross(tangent, Pt)
     normal = normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True))
     normal = onp.where(_lines(curves, first, second)[i_section, i_piece][:, None], 0.0, normal)  # A line: no face
+    normal = normal * _corner_weight(
+        tangent, Pt, param <= samples[rows, i_piece, 0], at_end[:, 0], t <= 0, t >= 1
+    )[:, None]
     mirrored = onp.where(
         ((i_section == 0) & (t == 0) & is_open)[:, None], normal * onp.array([1, -1, 1]), onp.nan
     )
