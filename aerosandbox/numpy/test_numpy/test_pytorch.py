@@ -792,6 +792,8 @@ def weights_of_raymer_general_aviation(x):
         lib.mass_hstab(tail, x[2], 5, op_point),
         lib.mass_vstab(tail, x[2], 5, op_point),
         lib.mass_fuselage(fuselage, x[2], 5, 12, op_point, 3),
+        # Unpressurized, the default: the derivatives by the size of the fuselage were 0 * infinity
+        lib.mass_fuselage(make_fuselage(x[1] / 8, 0.1), x[2], 5, 12, op_point, 3),
         lib.mass_main_landing_gear(x[0] / 9, x[2]),
         lib.mass_nose_landing_gear(x[0] / 9, x[2]),
         lib.mass_fuel_system(x[1], 2, 1),
@@ -825,6 +827,7 @@ def weights_of_torenbeek(x):
     return [
         lib.mass_wing_simple(wing, x[2], 5, 800),
         lib.mass_wing(wing, x[2], 5, 800, 80, 40),
+        lib.mass_wing(wing, x[2], 5, 800, 80, 40, flap_area=0.0),  # No flaps: the derivatives by the span were NaN
         lib.mass_wing_high_lift_devices(wing, 40),
         lib.mass_fuselage_simple(airplane.fuselages[0], 80, 3),
         lib.mass_propeller(x[1], x[2], 3),

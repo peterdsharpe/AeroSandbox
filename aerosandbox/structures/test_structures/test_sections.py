@@ -330,6 +330,17 @@ def test_buckling_of_sections():
         4 * alone
     )
 
+    # The skin of a cell buckles in shear as a plate as wide as the cell. Its webs are not checked for buckling: a
+    # thinner one, which has more shear stress, leaves the skin's index as it is (it squared the ratio of thicknesses)
+    for web_thickness in [None, t / 5]:
+        skin = SkinSection(
+            asb.Airfoil("naca0012"), 1, t, isotropic, x_over_c_end=0.3, web_thickness=web_thickness
+        )
+        shear_stress = 500 / (2 * skin.enclosed_area * t)
+        assert skin.get_failure_indices(torque=500)["buckling"] == pytest.approx(
+            [(shear_stress / (5.35 * unit_stress / 0.3**2)) ** 2], rel=0.01
+        )
+
 
 def test_buckling_of_tubes():
     """

@@ -1,3 +1,5 @@
+import functools
+
 import pytest
 
 import aerosandbox as asb
@@ -169,6 +171,25 @@ def test_mass_wing_by_hand():
         main_gear_mounted_to_wing=False,
         strut_y_location=0.4 * b / 2,
     ) == pytest.approx(0.95 * 0.84**0.55 * basic * 1.018 + 1.2 * flaps, rel=2e-3)
+
+    # The flaps are the control surfaces at the trailing edge that deflect alike on both sides, not the ailerons (which
+    # counted) or slats, or those of `flap_area`. `mass_wing()` takes the factors of the kind of flaps, too.
+    wing.xsecs[0].control_surfaces += [
+        asb.ControlSurface("aileron", symmetric=False, hinge_point=0.8),
+        asb.ControlSurface("slat", hinge_point=0.15, trailing_edge=False),
+    ]
+    flaps_of = functools.partial(mass_wing_high_lift_devices, wing, 85, flap_deflection_angle_deg=40)
+    assert flaps_of() == pytest.approx(flaps, rel=2e-3)
+    assert flaps_of(flap_area=S_f / 2) == pytest.approx(0.5 ** (19 / 16) * flaps, rel=2e-3)
+    assert flaps_of(flap_area=0.0) == 0
+    parts = mass_wing(
+        *inputs, max_airspeed_for_flaps=85, flap_deflection_angle_deg=40, k_f1=1.3, k_f2=1.25, return_dict=True
+    )
+    assert parts["mass_high_lift_devices"] == pytest.approx(1.3 * 1.25 * flaps, rel=2e-3)
+
+    # Torenbeek's factor for a strut, 1 - (2 y / b)^2, leaves no wing at the tip, and NaN beyond
+    with pytest.raises(ValueError, match="between the root and the tip"):
+        mass_wing_basic_structure(*inputs, strut_y_location=b / 2)
 
 
 def test_mass_fuselage_simple():

@@ -85,10 +85,10 @@ def limit_load_factors(
             "positive limit load factors: that of the weight or 3.8",
         )
     elif category == "utility":
-        positive_load_factor = 4.4
+        positive_load_factor = 4.4 * np.ones_like(design_mass_TOGW)  # Of the shape of a batch, as in the others
 
     elif category == "acrobatic":
-        positive_load_factor = 6.0
+        positive_load_factor = 6.0 * np.ones_like(design_mass_TOGW)
 
     else:
         raise ValueError(
