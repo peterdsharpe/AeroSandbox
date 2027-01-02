@@ -426,9 +426,14 @@ class _Batch:
         self.shape_of_op_point = () if op_point is None else op_point._batch_shape()
         self.of_pandas = _has_pandas(op_point)  # Then through the flat batch, as arrays
         self.xyz_ref = getattr(analysis, "xyz_ref", None)
+        airplane = getattr(analysis, "airplane", None)
+        # An analysis without a reference point of its own, as one of the user's in `Trim`, takes its airplane's
+        own = getattr(airplane, "xyz_ref", [])
+        self.of_airplane = not hasattr(analysis, "xyz_ref") and _shape_of_vectors(own) != ()
+        if self.of_airplane:
+            self.xyz_ref = own
         if self.xyz_ref is not None:
             _check_vectors(self.xyz_ref)
-        airplane = getattr(analysis, "airplane", None)
         surfaces = airplane._control_surfaces() if hasattr(airplane, "_control_surfaces") else []
         # Those that are arrays, by the index of their surface in `Airplane._control_surfaces()`
         self.deflections: dict[int, Any] = {
@@ -487,13 +492,18 @@ class _Batch:
         op_point, points, deflections = self._flat
         analysis = copy.copy(self.analysis)
         analysis.op_point = None if op_point is None else op_point[index]
-        if points is not None:
-            p = points[index]
-            analysis.xyz_ref = p if np.ndim(p) == 1 else [p[:, i] for i in range(3)]  # A list, which is never ambiguous
         if deflections:
             analysis.airplane = analysis.airplane._with_deflections(
                 {i: v[index if setting is None else setting] for i, v in deflections.items()}
             )
+        if points is not None:
+            p = points[index]
+            xyz = p if np.ndim(p) == 1 else [p[:, i] for i in range(3)]  # A list, which is never ambiguous
+            if self.of_airplane:
+                analysis.airplane = copy.copy(analysis.airplane)
+                analysis.airplane.xyz_ref = xyz
+            else:
+                analysis.xyz_ref = xyz
         return analysis
 
     def run_at_its_point(self, run: Callable[[Any], Any]) -> Any:
