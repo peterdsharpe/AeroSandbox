@@ -524,6 +524,15 @@ def derivatives_of_root_of_cubic(x: float) -> onp.ndarray:
     return (u + onp.eye(7)[0] * y0) * [math.factorial(k) for k in range(7)]
 
 
+def test_a_root_in_an_expanded_problem():
+    """`opti.solve(expand=True)` of a root gives the same optimum: in CasADi's scalar form, its Hessian is NaN."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2.0)
+    opti.minimize((root_of_cubic(x) - 1.2) ** 2)
+    expected = opti.solve(verbose=False)(x)
+    assert opti.solve(verbose=False, expand=True)(x) == pytest.approx(expected, rel=1e-6)
+
+
 def test_derivatives_of_derivatives_of_a_root():
     """
     `opti.jacobian()` of a root, one, two and three deep, gives the solver exact values, first and second derivatives. An
