@@ -808,9 +808,7 @@ def to_library(value: Any, library: str, opti: Any, batched: bool = False) -> An
 
         return torch.tensor(value, dtype=torch.float32 if library == "torch32" else torch.float64, requires_grad=True)
     if library == "jax":
-        import jax.numpy as jnp
-
-        return jnp.asarray(value)
+        return pytest.importorskip("jax.numpy").asarray(value)
     return float(value) if value.ndim == 0 else value
 
 
