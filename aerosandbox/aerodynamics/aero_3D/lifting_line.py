@@ -1,5 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox._callers import _user_stacklevel
+from aerosandbox.tools._drawing_style import _drawing_style
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _find_in, _is_captured, _solve_at_reference, _solve_later
@@ -1478,7 +1479,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
             ### Draw the streamlines
             if draw_streamlines:
-                import aerosandbox.tools.pretty_plots as p
+                with _drawing_style():  # Its colors only: Matplotlib's settings stay the user's
+                    import aerosandbox.tools.pretty_plots as p
 
                 for line in lines:
                     plotter.add_mesh(

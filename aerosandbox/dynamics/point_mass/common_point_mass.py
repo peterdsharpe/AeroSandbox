@@ -1,4 +1,5 @@
 from aerosandbox._optional_packages import optional_package
+from aerosandbox.tools._drawing_style import _drawing_style
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
 from aerosandbox.optimization.opti import _get_opti
@@ -901,7 +902,8 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         if backend == "pyvista":
             with optional_package():
                 import pyvista as pv
-            import aerosandbox.tools.pretty_plots as p
+            with _drawing_style():  # Its colors only: Matplotlib's settings stay the user's
+                import aerosandbox.tools.pretty_plots as p
 
             mesh: pv.DataSet | pv.MultiBlock
             if vehicle_model is None:

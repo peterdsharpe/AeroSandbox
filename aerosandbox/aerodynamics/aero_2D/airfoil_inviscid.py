@@ -1,6 +1,7 @@
 import itertools
 import warnings
 from typing import TYPE_CHECKING
+from aerosandbox.tools._drawing_style import _drawing_style
 
 from aerosandbox.common import ImplicitAnalysis, _has_pandas, _user_stacklevel, _without_pandas
 from aerosandbox.geometry import Airfoil
@@ -322,6 +323,7 @@ class AirfoilInviscid(ImplicitAnalysis):
             sum(a.Cl * chord for a, chord in zip(self.airfoils, chords)) / chords[0]
         )
 
+    @_drawing_style()
     def draw_streamlines(self, res=200, show=True):
         """
         Draw the streamlines of the flowfield around the airfoil(s) using matplotlib.

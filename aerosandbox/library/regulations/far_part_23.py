@@ -1,6 +1,7 @@
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox.tools._drawing_style import _drawing_style
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.numpy.typing import Vectorizable
@@ -620,6 +621,7 @@ def flight_envelope(
     }
 
 
+@_drawing_style()
 def plot_flight_envelope(
     envelope: dict[str, Any],
     show: bool = True,

@@ -1,5 +1,6 @@
 import contextlib
 from aerosandbox._optional_packages import optional_package
+from aerosandbox.tools._drawing_style import _drawing_style
 from aerosandbox import ImplicitAnalysis, Opti
 from aerosandbox._renamed import OldMember
 from aerosandbox.common import (
@@ -1307,7 +1308,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
 
             ### Draw the streamlines
             if draw_streamlines:
-                import aerosandbox.tools.pretty_plots as p
+                with _drawing_style():  # Its colors only: Matplotlib's settings stay the user's
+                    import aerosandbox.tools.pretty_plots as p
 
                 for line in lines:
                     plotter.add_mesh(
