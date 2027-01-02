@@ -298,7 +298,8 @@ def test_items_of_batches_are_those_of_numpy(kind):
         assert onp.all(batch[1, 2].added_mass == onp.arange(36.0).reshape(6, 6))
         batch.added_mass = onp.broadcast_to(onp.arange(2.0)[:, None, None, None], (2, 1, 6, 6))  # One for each row
         assert onp.all(batch[..., 0].added_mass == onp.arange(2.0)[:, None, None])
-        assert onp.shape(batch[:, [0, 2]].added_mass) == (2, 2, 6, 6)
+        added = batch[:, [0, 2]].added_mass
+        assert added is not None and onp.shape(added) == (2, 2, 6, 6)
 
 
 @pytest.mark.parametrize("kind", BATCHES)
