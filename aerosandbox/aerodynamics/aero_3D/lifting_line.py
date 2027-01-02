@@ -410,7 +410,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             added_velocity=self.added_velocity,
         )
 
-        wing_aero = self._wing_aerodynamics()
+        # Untraced by `torch.compile()`: PyTorch 2.16 gave results 1.5% off there, without an error (cause not found)
+        wing_aero = untraced(self._wing_aerodynamics)
         wing_aero_components = [
             self.AeroComponentResults(
                 s_ref=self.airplane.s_ref,
@@ -982,10 +983,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             (vortex_strengths,) = call_later(
                 solve, (np.shape(V_normal),), [_unsolved.Unsolved(node) for node in unknowns]
             )
-        elif has_tensors:  # Take the steps with numbers, as they are also under `torch.compile()` (see `untraced()`)
+        elif has_tensors:  # Take the steps with numbers
             numbers = self._get_numbers()
             numbers.verbose = False
-            untraced(numbers.run)
+            numbers.run()
             vortex_strengths = numbers.vortex_strengths
         else:
             if vortex_strengths is None:
