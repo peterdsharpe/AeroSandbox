@@ -149,7 +149,8 @@ def rotation_matrix_3D(
             if len(axis) != 3 or any(isinstance(u, (list, tuple)) for u in axis):
                 raise ValueError(
                     "`axis` is a list of other than three numbers or arrays, but a list is one axis [x, y, z], whose x, y and z may "
-                    "be arrays of a batch. Give axes as an array of shape (..., 3), such as `np.array(axes)`."
+                    "be arrays of a batch. Write `np.array(axes)` for a list of axes [[x, y, z], ...], or "
+                    "`[np.array(xs), np.array(ys), np.array(zs)]` for lists of components [xs, ys, zs]."
                 )
             ux, uy, uz = axis
         else:

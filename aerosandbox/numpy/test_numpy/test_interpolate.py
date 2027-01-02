@@ -144,6 +144,8 @@ def test_interpolate_cubic_is_that_of_scipy():
     assert opti.value(np.interpolate_cubic(v, xp, onp.cos(xp))) == pytest.approx(expected, rel=1e-12, abs=1e-12)
     with pytest.raises(ValueError, match="bc_type"):
         np.interpolate_cubic(x, xp, onp.cos(xp), ((3, 0.0), (1, 0.0)))  # Was read as (1, 0.0)
+    with pytest.raises(ValueError, match="at least 2 points"):  # It raised an `IndexError`
+        np.interpolate_cubic(x, xp[:1], onp.cos(xp[:1]))
 
 
 @pytest.mark.parametrize("to_array", [np.array, cas.DM])

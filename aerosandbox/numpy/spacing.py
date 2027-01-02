@@ -84,9 +84,9 @@ def sinspace(
     ----------
     .. [1] Explanation video: https://youtu.be/VSvsVgGbN7I
     """
-    # 1 - cos(t), or its mirror image, sin(t), for t from 0 to pi / 2: with ends of exactly 0 and 1, and the start for one point
-    if reverse_spacing:
-        fractions = _onp.sin(_onp.linspace(0, _onp.pi / 2, num))
-    else:
-        fractions = 1 - _onp.sin(_onp.linspace(_onp.pi / 2, 0, num))
+    fractions = 1 - _onp.cos(_onp.linspace(0, _onp.pi / 2, num))
+    if num > 1:  # (One point is the start, as in `linspace()`, also reversed)
+        fractions[-1] = 1  # Not exactly right due to floating-point error
+        if reverse_spacing:
+            fractions = 1 - fractions[::-1]
     return _between(start, stop, fractions)

@@ -9,6 +9,7 @@ import warnings
 from typing import Literal
 
 from aerosandbox._callers import _user_stacklevel
+from aerosandbox._renamed import guide_once
 from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
 from aerosandbox.numpy._unsolved import mark as _mark
 from aerosandbox.numpy.typing import Vectorizable
@@ -284,11 +285,9 @@ def _sharpness(
     """Return the `softness` and `hardness` of a smooth function that also took `beta`, the old name of `hardness`, with
     a `DeprecationWarning` for it; raise an error for both, or for one that is not positive."""
     if beta is not None:
-        from aerosandbox._renamed import guide_once
-
         warnings.warn(
             f"np.{owner}(): the argument `beta` is now `hardness`, by name, as in `np.softmax()`; or give its inverse, "
-            "`softness`, in the units of `x`. The old name works until version 6." + guide_once(),
+            f"`softness`, in the units of `x`. The old name works until version 6.{guide_once()}",
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -350,12 +349,15 @@ def softplus(
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
-    softness, hardness = _sharpness("softplus", softness, hardness, beta)
-    if softness is not None:
-        return softness * _np.logaddexp(0, x / softness)
-    if hardness is not None:
-        return 1 / hardness * _np.logaddexp(0, hardness * x)
-    return _np.logaddexp(0, x)
+    if beta is not None or softness is not None:  # (The common calls, with `hardness` or neither, take less)
+        softness, hardness = _sharpness("softplus", softness, hardness, beta)
+        if softness is not None:
+            return softness * _np.logaddexp(0, x / softness)
+    elif hardness is not None:
+        _check_positive(hardness, "hardness")
+    if hardness is None:
+        return _np.logaddexp(0, x)
+    return 1 / hardness * _np.logaddexp(0, hardness * x)
 
 
 def sigmoid(
@@ -412,8 +414,6 @@ def sigmoid(
         The value of the sigmoid.
     """
     if sigmoid_type == "logistic":
-        from aerosandbox._renamed import guide_once
-
         warnings.warn(
             'np.sigmoid(): `sigmoid_type="logistic"` is now "tanh", the same curve, 1 / (1 + exp(-2x)) from 0 to 1, '
             "which is not the logistic function 1 / (1 + exp(-x)). The old name works until version 6." + guide_once(),

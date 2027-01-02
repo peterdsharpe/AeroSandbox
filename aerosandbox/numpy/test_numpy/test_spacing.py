@@ -15,6 +15,9 @@ def test_ends_are_exact():
         assert function(0.1, 0.7, 1).tolist() == [0.1] and function(0.1, 0.7, 0).shape == (0,)
     assert np.sinspace(0.1, 0.7, 1, reverse_spacing=True).tolist() == [0.1]
     assert tuple(np.sinspace(0.1, 0.7, 23, reverse_spacing=True)[[0, -1]]) == (0.1, 0.7)
+    fractions = 1 - np.cos(np.linspace(0, np.pi / 2, 10))
+    fractions[-1] = 1
+    assert np.sinspace(0, 1, 10).tolist() == fractions.tolist()  # The bits of 4.x
 
 
 def test_geomspace_of_unknowns():

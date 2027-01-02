@@ -157,6 +157,32 @@ def _to_casadi(xi, *table):
 _interpolate = _Operation("interpn", _evaluate, _to_casadi, _evaluate_formula)
 
 
+_ENDS = {"not-a-knot": ("not-a-knot", None), "clamped": (1, 0.0), "natural": (2, 0.0)}  # Of `interpolate_cubic()`
+
+
+def _end_equation(order, value, h, slopes, at_start: bool, is_parabola: bool, flat: bool, one) -> tuple:
+    """
+    The equation of the condition of `interpolate_cubic()` at the start or the end, in the derivatives there and at the
+    next point inward: the coefficient of its own, that of the next one (both of shape (1,)), and its right side, as in
+    SciPy's `CubicSpline`.
+    """
+    i, inward = (0, 1) if at_start else (-1, -2)
+    slope = slopes[i]
+    if order == "not-a-knot":
+        if len(h) == 1:  # Two points: a line
+            return one, 0 * one, slope
+        if is_parabola:  # Three points, with "not-a-knot" at both ends
+            return one, one, 2 * slope
+        own = h[1:2] if at_start else h[-2:-1]  # The step next to the end, as an array of the library of `xp`
+        h_end, h_next = h[i], h[inward]
+        d = h_end + h_next
+        return own, own * 0 + d, ((h_end + 2 * d) * h_next * slope + h_end**2 * slopes[inward]) / d
+    value = slope * 0 + (_onp.reshape(value, (-1,)) if flat else _onp.asarray(value))  # A row of `fp`, or what broadcasts
+    if order == 1:
+        return one, 0 * one, value
+    return one + 1.0, one, 3 * slope - (1 if at_start else -1) * h[i] * value / 2
+
+
 def interpolate_cubic(
     x: ArrayLike,
     xp: ArrayLike,
@@ -197,44 +223,28 @@ def interpolate_cubic(
     h = _onp.diff(xp)
     slopes = _onp.diff(fp, axis=0) / h[:, None]
 
-    conditions = (bc_type, bc_type) if isinstance(bc_type, str) else bc_type
-    def error() -> ValueError:
-        return ValueError(
+    if len(h) < 1:
+        raise ValueError(f"A cubic spline needs at least 2 points, as SciPy's `CubicSpline`; `xp` has {len(h) + 1}.")
+
+    ends = []
+    for condition in (bc_type, bc_type) if isinstance(bc_type, str) else bc_type if isinstance(bc_type, (tuple, list)) else ():
+        if isinstance(condition, str) and condition in _ENDS:
+            ends.append(_ENDS[condition])
+        elif isinstance(condition, (tuple, list)) and len(condition) == 2 and condition[0] in (1, 2):
+            ends.append(condition)
+        else:
+            break
+    if len(ends) != 2:
+        raise ValueError(
             f'`bc_type` must be "not-a-knot", "natural", "clamped", (1, value) or (2, value), or a tuple of two of these '
             f"for the start and the end, not {bc_type!r}."
         )
-
-    if not isinstance(conditions, (tuple, list)) or len(conditions) != 2:
-        raise error()
-    is_parabola = len(h) == 2 and all(isinstance(c, str) and c == "not-a-knot" for c in conditions)
-    one = _onp.ones(1)
-
-    def end(condition, i: int, inward: int) -> tuple:
-        """The equation at the end point `i` (0 or -1) of the derivatives there and at the next point, `i + inward`: their
-        coefficients, of shape (1,), and its right side."""
-        h_end, slope = h[i:][:1], slopes[i]
-        if isinstance(condition, str):
-            if condition not in ("not-a-knot", "clamped", "natural"):
-                raise error()
-            if condition != "not-a-knot":
-                return end((1, 0.0) if condition == "clamped" else (2, 0.0), i, inward)
-            if len(h) == 1:  # Two points: a line, as SciPy
-                return one, 0 * one, slope
-            if is_parabola:
-                return one, one, 2 * slope
-            h_next, next_slope = h[i + inward :][:1], slopes[i + inward]
-            d = h_end + h_next
-            return h_next, d, ((h_end + 2 * d) * h_next * slope + h_end**2 * next_slope) / d
-        if not (isinstance(condition, (tuple, list)) and len(condition) == 2 and condition[0] in (1, 2)):
-            raise error()
-        order, value = condition
-        value = slope * 0 + _onp.reshape(value, (-1,))  # Of the shape of a row of `fp`, or one that broadcasts
-        if order == 1:
-            return one, 0 * one, value
-        return 2 * one, one, 3 * slope - inward * h_end * value / 2
+    is_parabola = len(h) == 2 and ends[0][0] == ends[1][0] == "not-a-knot"
+    one, flat = _onp.ones(1), len(values_shape) > 1
 
     ### Solve for the derivative at each point, so that the second derivative does not jump
-    (on_0, above_0, start), (on_1, below_1, finish) = end(conditions[0], 0, 1), end(conditions[1], -1, -1)
+    on_0, above_0, start = _end_equation(*ends[0], h, slopes, True, is_parabola, flat, one)
+    on_1, below_1, finish = _end_equation(*ends[1], h, slopes, False, is_parabola, flat, one)
     diagonal, right, left = 2 * (h[1:] + h[:-1]), h[:-1], h[1:]
     rhs = 3 * (left[:, None] * slopes[:-1] + right[:, None] * slopes[1:])
     above, on, below = (  # The diagonals of the tridiagonal system
