@@ -648,6 +648,15 @@ def test_reports_are_kept_with_their_solution(tmp_path, monkeypatch):
     reports = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
     asked = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
     assert all(a is b for a, b in zip(asked, reports))
+    # What the reports need of the point, the constraints there and their Jacobian, is computed once for all of them
+    computed, at_this_point = [], asb.OptiSol._at_this_point
+    monkeypatch.setattr(asb.OptiSol, "_at_this_point",
+                        lambda self, name, get: at_this_point(self, name, lambda: computed.append(name) or get()))  # fmt: skip
+    fresh = opti.solve(verbose=False)
+    computed.clear()
+    assert repr(fresh.explain(h)) == repr(sol.explain(h)) and repr(fresh.explain(w)) == repr(reports[3])
+    fresh.requirements()
+    assert computed.count("jacobian") == 1 and computed.count("constraints") <= 1
 
     def again(*args, **kwargs):
         raise AssertionError("made again")

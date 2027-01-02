@@ -13,6 +13,7 @@ from aerosandbox.common import (
     _float_results,
     _Results,
     _runs_on_batches,
+    _takes_deflections,
     _check_options,
     _find_in,
     _get_single_precision,
@@ -75,15 +76,16 @@ def _warn_of_differences(
     )
 
 
-def _refuse_batches_of_geometry(subject: str, surfaces: list) -> None:
+def _refuse_batches_of_geometry(subject: str, surfaces: list, attributes: tuple[str, ...]) -> None:
     """
-    Raise an error for control surfaces with arrays of geometry, such as hinge points. (The wings check their sizes;
-    arrays of deflections are a batch that `_runs_on_batches()` takes apart, before.)
+    Raise an error for control surfaces with arrays of geometry, such as hinge points, among `attributes`. (The wings
+    check their sizes; arrays of deflections are a batch that `_runs_on_batches()` takes apart before, or passes on as a
+    vector to an analysis that takes it.)
     """
     for name, part in [
         (attribute, surface)
         for surface in surfaces
-        for attribute in ("deflection_deg", "hinge_point")
+        for attribute in attributes
     ]:
         shape = np.shape(getattr(part, name))
         if shape != ():
@@ -121,7 +123,8 @@ def _prepares_airplane(
         for part in (airplane, *bodies, *xsecs, *surfaces, *airplane.propulsors):
             _check_options(self, part)
         if not getattr(self, "_takes_batches_of_geometry", False):
-            _refuse_batches_of_geometry(type(self).__name__, surfaces)
+            attributes = ("hinge_point",) if _takes_deflections(self) else ("deflection_deg", "hinge_point")
+            _refuse_batches_of_geometry(type(self).__name__, surfaces, attributes)
         self.airplane = airplane._with_fixed_references()
         try:
             return method(self, *args, **kwargs)
@@ -146,6 +149,8 @@ class _StabilityDerivatives:
 
     # Whether arrays in the airplane, such as the deflections of control surfaces, can stand for a batch of airplanes
     _takes_batches_of_geometry = False
+    # Whether arrays of the deflections alone can, as a vector of the flat batch (see `_takes_deflections()`)
+    _takes_batches_of_deflections = False
 
     _initial_vortex_strengths = (
         None  # Where an iterative solver starts. By default, it makes a guess.

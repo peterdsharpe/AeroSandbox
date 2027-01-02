@@ -1915,6 +1915,8 @@ class WingStructure(AeroSandboxObject):
         strain is where it is: at the ends of each of its pieces and where it runs parallel to the neutral axis, its
         shear where the walls cross that axis, and its compression in buckling where it is largest for the critical
         stress there, which grows with the local curvature (so a flatter point of less compression may buckle first).
+        Round a nose whose radius is near a cover's thickness, the cover counts a little too much area, so mass and
+        stiffness, there, near the neutral axis (at Feather's 91 mm tip: 1.2% at 0.8 mm of skin, 3.3% at 1.0 mm).
 
         The margins check each cap's and strip's strength at its corners (in tension and in compression, by
         `compressive_strength` where the material has one) and a cap's buckling on its web; each web's strength, its
@@ -1922,9 +1924,10 @@ class WingStructure(AeroSandboxObject):
         strength, shear strength and buckling (compression and shear together, between its edges and the ribs,
         curved: along each piece, where its compression over its critical stress, with the square of its shear over its
         own, is largest); a spar tube's strength and shear strength; that each web fits between its caps, and the
-        leading-edge stock between the covers (which, where it has no room, the sections put where the airfoil is
-        thickest: with numbers an error, in an optimization its margin says by how much). Not checked: crippling, the
-        ribs (crushing), bonds, a post-buckled skin, a skin's strength under its stress along the span and its shear
+        leading-edge stock between the covers (which, where it has no room, the sections put where it comes nearest to
+        fitting: with numbers an error, in an optimization its margin says by how much). Not checked: bending fore and
+        aft (drag, a launch's pull in the wing's plane), which `margins()` does not take; crippling, the ribs
+        (crushing), bonds, a post-buckled skin, a skin's strength under its stress along the span and its shear
         together (each is checked alone, so a skin near both limits at one place may fail within its margins), and
         films, whose tension is not modeled (a film wrinkles at once under compression or shear; it carries its share
         of the torsion only while it stays taut).

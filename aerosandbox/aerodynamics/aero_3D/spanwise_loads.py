@@ -14,7 +14,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _get_airfoils_of_strips,
     _has_own_aerodynamics,
-    _stack_control_surfaces,
+    _stack_control_surfaces_of_points,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _add_velocity_field,
@@ -1049,7 +1049,10 @@ class _SpanwiseLoads:
               span, perpendicular to the x-axis. Positive turns the nose of the outboard part up.
             - 'internal_F_g', 'internal_M_g' : the whole internal force [N] and moment about this
               point [Nm], in geometry axes, (..., N, 3). They are the sum of all loads
-              outboard. For a swept spar, project the moment on the spar's direction to get its torque.
+              outboard. A swept spar's torque and bending moment are this moment's components along the
+              spar and normal to it in the wing's plane, not 'torque' and 'bending_moment' (at 30 degrees
+              of sweep, 'bending_moment' is 14% below the spar's, and 'torque' is -7.39 N m where the
+              spar's is -0.12): see the example.
 
             And at the root, where the reference axis meets the first cross-section, of the shape of the
             batch, (...): 'root_shear', 'root_bending_moment', 'root_torque', and the vectors 'root_F_g'
@@ -1067,6 +1070,20 @@ class _SpanwiseLoads:
         >>> loads = vlm.get_spanwise_loads(wing=airplane.wings[0], axis_x_over_c=0.35)
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
+
+        The loads about a spar along the reference axis, swept or not, as `WingStructure.sections()` takes them (of
+        the right half, the default; on the left half, the torque and the bending moment are the negatives of these):
+
+        >>> xyz = np.stack([loads["x"], loads["y"], loads["z"]], axis=-1)  # Along the spar
+        >>> line = np.gradient(xyz, axis=0)
+        >>> line = line / np.linalg.norm(line, axis=-1, keepdims=True)  # Its direction, outboard
+        >>> normal = np.array([1.0, 0.0, 0.0]) - line[:, :1] * line
+        >>> normal = normal / np.linalg.norm(normal, axis=-1, keepdims=True)  # Normal to it, in the wing's plane
+        >>> torque = np.sum(loads["internal_M_g"] * line, axis=-1)  # About the spar, nose up [N m]
+        >>> bending_moment = np.sum(loads["internal_M_g"] * normal, axis=-1)  # About the normal, tip up [N m]
+        >>> cos_sweep = np.linalg.norm(line[:, 1:], axis=-1)
+        >>> along_spar = loads["distance_from_root"][0] / cos_sweep[0] + np.cumulative_trapezoid(
+        >>>     1 / cos_sweep, loads["distance_from_root"], initial=0)  # The length along it [m]
         """
         # A batch that `run()` itself doesn't take, as `_runs_on_batches()` splits it: of operating points, reference
         # points and deflections. A batch of one runs at its single point; others run here, on copies: as vectors (one for
@@ -1448,9 +1465,7 @@ class _SpanwiseLoads:
         ).take(
             np.tile(np.arange(n), n_cases)
         )
-        stacked_control_surfaces = _stack_control_surfaces(
-            control_surfaces[strips.start : strips.stop] * n_cases
-        )
+        stacked_control_surfaces = _stack_control_surfaces_of_points(control_surfaces[strips.start : strips.stop], n_cases)
         for (
             surf
         ) in stacked_control_surfaces:  # Along the chord, a deflection is smaller
