@@ -499,8 +499,8 @@ def test_a_trim_beyond_the_deflection_limits_says_so():
     elevator = free.deflections_deg["Elevator"]  # Most up (negative) at the slowest speed
     least = float(elevator[:2].mean())
     text = (f"Trim needs 'Elevator' at {elevator[0]:.1f} deg, beyond its least deflection of {least:.1f} "
-            "(`deflection_limits_deg`), at 10 m/s (1 of 3 operating points): it can't trim there. Move the "
-            "center of gravity, or give the surface more area or travel.")  # fmt: skip
+            "(`deflection_limits_deg`), at 10 m/s (1 of 3 operating points): it can't trim there. Fly at another "
+            "speed, move the center of gravity, or give the surface more area or travel.")  # fmt: skip
     with pytest.warns(UserWarning, match=re.escape(text)):
         limited = asb.Trim(with_limits(Elevator=(least, 30)), speeds, mass_props, ["Elevator"], analysis=SimpleAero)
     assert onp.array_equal(limited.deflections_deg["Elevator"], elevator)
@@ -522,6 +522,22 @@ def test_a_trim_beyond_the_deflection_limits_says_so():
                                                    f"{-abs(aileron) / 2:.1f} (`deflection_limits_deg`): it can't")):  # fmt: skip
         asb.Trim(with_limits(Aileron=(-abs(aileron) / 2, 2 * abs(aileron))), asb.OperatingPoint(velocity=14.0),
                  mass_props, ["Elevator", "Aileron", "Rudder"], bank_angle_deg=30, analysis=SimpleAero)  # fmt: skip
+    # The limits bound the hinge: a flap on the aileron's adds to it on each side, beyond them, where the aileron alone is
+    # within them
+    elevons = with_limits(Aileron=(-12, 10 + abs(aileron) / 2))
+    elevons.parts[0].xsecs[1].control_surfaces.append(asb.ControlSurface("Flap", deflection_deg=10.0))
+    side = "" if aileron > 0 else " on its mirrored side"
+    with pytest.warns(UserWarning, match=re.escape(f"Trim needs 'Aileron' at {aileron:.1f} deg, so {10 + abs(aileron):.1f} "
+                                                   f"deg{side} with 'Flap' on its hinge, beyond its greatest deflection")):  # fmt: skip
+        asb.Trim(elevons, asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator", "Aileron", "Rudder"],
+                 bank_angle_deg=30, analysis=SimpleAero)  # fmt: skip
+    # Where the speed alone doesn't say which point, its index does
+    masses = asb.MassProperties(mass=onp.array([[1.5], [1.8]]), x_cg=0.08, Iyy=0.12)
+    heavy = asb.Trim(make_airplane(), speeds, masses, ["Elevator"], analysis=SimpleAero).deflections_deg["Elevator"]
+    with pytest.warns(UserWarning, match=re.escape(f"at {heavy.min():.1f} deg, beyond its least deflection of "
+                                                   f"{least:.1f} (`deflection_limits_deg`), in ")) as caught:  # fmt: skip
+        asb.Trim(with_limits(Elevator=(least, 30)), speeds, masses, ["Elevator"], analysis=SimpleAero)
+    assert any(", the farthest at the index [1, 0], 10 m/s: it can't trim there." in str(w.message) for w in caught)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         asb.Trim(with_limits(Elevator=(-30, 30), Aileron=(-30, 30)), speeds, mass_props, ["Elevator"], analysis=SimpleAero)
@@ -585,6 +601,12 @@ def test_analysis_that_does_not_take_arrays():
     each, simple = (asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
                              airplane=make_airplane(), controls=["Elevator"], analysis=a) for a in (OnePointAero, SimpleAero))  # fmt: skip
     assert each.deflections_deg["Elevator"] == pytest.approx(simple.deflections_deg["Elevator"], rel=1e-12)
+    # It is made for each point, as `analysis(airplane=..., op_point=...)`: one that keeps them under its own names, and
+    # one that reads its operating point when made
+    for analysis in (PrivateAero, EagerAero):
+        other = asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
+                         airplane=make_airplane(), controls=["Elevator"], analysis=analysis)  # fmt: skip
+        assert onp.array_equal(other.deflections_deg["Elevator"], each.deflections_deg["Elevator"])
 
 
 def test_trim_in_an_optimization_problem():
@@ -1160,6 +1182,28 @@ class OnePointAero:
     def run(self):
         assert self.op_point._batch_shape() == ()
         return SimpleAero(airplane=self.airplane, op_point=self.op_point).run()
+
+
+class PrivateAero:
+    """`SimpleAero`, as an analysis of the user's that keeps its inputs under names of its own."""
+
+    def __init__(self, airplane, op_point):
+        self._airplane, self._op_point = airplane, op_point
+
+    def run(self):
+        return SimpleAero(airplane=self._airplane, op_point=self._op_point).run()
+
+
+class EagerAero(OnePointAero):
+    """`SimpleAero`, as an analysis of the user's that reads its operating point when it is made."""
+
+    def __init__(self, airplane, op_point):
+        super().__init__(airplane, op_point)
+        self.q = op_point.dynamic_pressure()
+
+    def run(self):
+        assert np.shape(self.q) == self.op_point._batch_shape() == ()
+        return super().run()
 
 
 def test_a_batch_of_any_shape():

@@ -855,6 +855,21 @@ def test_review_shows_the_throw_left_and_a_deflection_beyond_it():
     assert "  Elevator: -2.0, within -5.0 to 10.0: 3.0 left" in str(review)
     assert "  Aileron: 2.5, within -3.0 to 20.0: 0.5 left on its mirrored side" in str(review)
     assert asb.review(make_reviewed_airplane())["throw"] == {}
+    # The limits bound the hinge: a flap on the aileron's adds to it on each side
+    airplane.parts[0].xsecs[1].control_surfaces.append(asb.ControlSurface("Flap", deflection_deg=9.0))
+    review = asb.review(airplane.with_control_deflections(deflections_deg={"Elevator": -2.0, "Aileron": 13.0}))
+    assert review["throw"]["Aileron"]["left_deg"] == pytest.approx(-2)  # 9 + 13 on the right
+    assert ("Wing: Aileron needs more throw than it has: 22.0 deg with Flap on its hinge, beyond its greatest deflection "
+            "of 20.0") in str(review)  # fmt: skip
+    assert "  Aileron: 13.0, within -3.0 to 20.0: 2.0 beyond with Flap on its hinge" in str(review)
+    # A name on two wings: the side with the least throw left, with its wing and its limits
+    two = make_reviewed_airplane()
+    for wing, limits in ((two.parts[1], (-30, 30)), (two.parts[2], (-0.5, 0.5))):
+        wing.xsecs[0].control_surfaces = [asb.ControlSurface("Elevator", deflection_limits_deg=limits)]
+    review = asb.review(two.with_control_deflections(deflections_deg={"Elevator": 6.3}))
+    (found,) = review["findings"]
+    assert found.part == "Fin" and found.data["wing"] == 2 and review["throw"]["Elevator"]["deflection_limits_deg"] == (-0.5, 0.5)
+    assert "  Elevator: 6.3, within -0.5 to 0.5: 5.8 beyond" in str(review)
 
 
 def test_an_airplane_without_a_reference_point():

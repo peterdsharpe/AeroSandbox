@@ -7,7 +7,7 @@ from aerosandbox.common import (
     _unexpected_arguments_error,
     _user_stacklevel,
 )
-from typing import Any, Callable, Literal, Sequence, TypeAlias, TYPE_CHECKING
+from typing import Any, Callable, Literal, Mapping, Sequence, TypeAlias, TYPE_CHECKING
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from aerosandbox.geometry.airfoil.airfoil import _blend_name
 import numpy as onp
@@ -1564,14 +1564,14 @@ class Wing(AeroSandboxObject):
     def set_control_surface_deflections(
         self,
         *,
-        deflections_deg: dict[str, float],
+        deflections_deg: Mapping[str, Vectorizable],
     ) -> None:
         """
         Set the deflection of all control surfaces on this wing, based on the provided mapping.
 
         Parameters
         ----------
-        deflections_deg : dict[str, float]
+        deflections_deg : Mapping[str, Vectorizable]
             A dictionary mapping control surface names to their deflection angles, in degrees.
 
             Note: control surface names are set in the asb.ControlSurface constructor.
@@ -4270,7 +4270,7 @@ class ControlSurface(AeroSandboxObject):
         name: str = "Untitled",
         symmetric: bool = True,
         *,
-        deflection_deg: Scalar = 0.0,
+        deflection_deg: Vectorizable = 0.0,
         hinge_point: Scalar = 0.75,
         trailing_edge: bool = True,
         analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
@@ -4287,11 +4287,12 @@ class ControlSurface(AeroSandboxObject):
         symmetric : bool
             Is the control surface symmetric? If False, control surface is anti-symmetric.
             (e.g., True for flaps, False for ailerons.)
-        deflection_deg : Scalar
+        deflection_deg : Vectorizable
             Control deflection, in degrees. Positive moves the trailing edge down, on the upper side of the airfoil
             (see `Wing`), whatever the order of the cross-sections. On a fin, drawn upward or downward, positive moves
             the trailing edge to the right (+y), so a rudder turns the nose right (positive `Cn`): the opposite of the
-            usual convention for rudders.
+            usual convention for rudders. An array is a batch of them, which broadcasts with the operating point's
+            in the analyses and in `asb.Trim`.
         hinge_point : Scalar
             The location of the control surface hinge, as a fraction of chord. A float in the
             range of 0 to 1.
@@ -4329,12 +4330,14 @@ class ControlSurface(AeroSandboxObject):
             >>> }
         deflection_limits_deg : tuple[Scalar, Scalar] | None
             The least and the greatest deflection that the surface can reach, in degrees, in the sign of
-            `deflection_deg`, such as (-20, 25). For a surface that is not symmetric, each side of the pair on its own:
-            the mirrored side deflects by -`deflection_deg`, and its deflection, too, lies within them. None (the
-            default): not known, and nothing checks them. Nothing raises for a `deflection_deg` outside them;
-            `mfg.check()` turns the surface to both and finds where it hits the parts beside it, `asb.Trim` warns
-            where a trim needs a deflection beyond them, and `asb.review()` shows how far the surface can still move.
-            They may be unknowns of an `Opti`.
+            `deflection_deg`, such as (-20, 25). They bound the hinge: where surfaces share one (at one `hinge_point` of
+            a cross-section, such as a flap and an aileron, or the elevator and the rudder of a V-tail), their
+            deflections add up on each side, as the analyses deflect them, and the sum lies within the limits of each.
+            For a surface that is not symmetric, each side of the pair on its own: the mirrored side deflects by
+            -`deflection_deg`, and its deflection, too, lies within them. None (the default): not known, and nothing
+            checks them. Nothing raises for a `deflection_deg` outside them; `mfg.check()` turns the hinge to both and
+            finds where the surface hits the parts beside it, `asb.Trim` warns where a trim needs a deflection beyond
+            them, and `asb.review()` shows how far the surface can still move. They may be unknowns of an `Opti`.
         """
         ### Set defaults
         if analysis_specific_options is None:

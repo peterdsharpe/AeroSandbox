@@ -163,9 +163,10 @@ def review(
       beyond all but 0.1% of the airfoils of the database.
     - "outside the skin": an `asb.Volume` (a space inside the airplane) that sticks out into the air.
     - "needs more throw than it has": a control surface deflected beyond its `deflection_limits_deg`, on either side,
-      as in a trimmed airplane (`trim.airplane`, whose deflections are those of the trim, in each state), by more than
-      the text shows (0.05 deg), by the rule of `asb.Trim`'s warning. The review shows how far each surface with limits
-      can still move, in the state where it can least.
+      with the others on its hinge added (see `ControlSurface`), as in a trimmed airplane (`trim.airplane`, whose
+      deflections are those of the trim, in each state), by more than the text shows (0.05 deg), by the rule of
+      `asb.Trim`'s warning. The review shows how far each surface with limits can still move, in the state where it can
+      least.
     - "references": the coefficients refer by default to the first wing (no `main_wing`, and not all of `s_ref`,
       `c_ref` and `b_ref` given), and another wing is more than twice as large, as a canard. The tail volumes are then
       left out.
@@ -241,9 +242,10 @@ def review(
           `Finding.data`; {} where no analysis gives it.
         * "modes": as `get_modes()` gives them, by the first analysis; {} without `mass_props`.
         * "throw": by the name of each control surface with `deflection_limits_deg`, its "deflection_deg" in each state,
-          its "deflection_limits_deg" (least, greatest), and "left_deg", how far it can still move to the nearer one,
-          the least of its sides (the mirrored side of one that is not symmetric deflects the other way), negative
-          beyond it; {} where no surface has limits.
+          its "deflection_limits_deg" (least, greatest), and "left_deg", how far its hinge can still move to the nearer
+          one, the least of its sides (the mirrored side of one that is not symmetric deflects the other way), negative
+          beyond it; {} where no surface has limits. Of a name on several wings, the deflection and the limits are
+          those of the side with the least throw left.
         * "sizes": by the name of each wing, of each cross-section: "from_root" along the span, "chord", "twist_deg",
           "thickest" and its "thickest_x_over_c", "thinnest" (between 5% and 95% of the chord) and its
           "thinnest_x_over_c", "nose_radius", "trailing_edge_thickness", "pinched" (how much narrower than a straight
@@ -1076,73 +1078,6 @@ class _Reviewer:
             self.data["not_trimmed"] = self._shaped(self._untrimmed[0])
         return section
 
-    def _throw(self) -> _Printed | None:
-        """
-        How far each control surface with `deflection_limits_deg` can still move from its deflection, on either side, in
-        each state (the airplane's deflections, as a `Trim` sets them); "needs more throw than it has" where a deflection
-        is beyond a limit by more than the text shows, by the rule of `Trim`'s warning.
-        """
-        from aerosandbox.dynamics.flight_dynamics.trim import _THROW_DIGIT, _limited_sides, _throw_left
-
-        sides = _limited_sides(self.airplane)
-        if not sides:
-            return None
-        states = self.states
-        values = [onp.asarray(x, dtype=float) for _, _, *side in sides for x in side]
-        shape = onp.broadcast_shapes(*[v.shape for v in values])
-        by_state = states is not None and onp.broadcast_shapes(shape, states.shape) == states.shape
-        if by_state:  # The airplane's deflections, in the states of `op_point` and `mass_props`
-            assert states is not None
-            shape, names = states.shape, states.short
-            values = [onp.broadcast_to(v, shape) for v in values]
-        else:
-            names = [f"state {i}" for i in range(int(onp.prod(shape)))]
-        _, throws = _throw_left([side[:2] for side in sides], *values)
-        n = int(onp.prod(shape))
-        section = _Printed("Throw [deg]: each control surface's deflection, and how far it can still move to the nearer "
-                           "of its deflection_limits_deg")  # fmt: skip
-
-        def shaped(x: onp.ndarray) -> Any:
-            x = onp.reshape(x, shape)
-            return x.item() if x.ndim == 0 else x
-
-        for name, throw in throws.items():
-            k = next(i for i, (other, *_) in enumerate(sides) if other == name)  # Its first side: its own deflection
-            own = onp.broadcast_to(values[3 * k], shape).reshape(-1)
-            least, greatest = (_f(values[3 * k + i]) for i in (1, 2))
-            left = throw["left"]
-            self.data["throw"][name] = {"deflection_deg": shaped(own), "deflection_limits_deg": (least, greatest),
-                                        "left_deg": shaped(left)}  # fmt: skip
-            w = int(onp.nanargmin(left)) if onp.isfinite(left).any() else 0
-            side = " on its mirrored side" if throw["mirrored"][w] else ""
-            lo, hi = onp.nanmin(own), onp.nanmax(own)
-            deflection = f"{lo:.1f}" if f"{lo:.1f}" == f"{hi:.1f}" else f"{lo:.1f} to {hi:.1f}"
-            at = "" if n == 1 or onp.nanmin(left) == onp.nanmax(left) else f" at {names[w]}"
-            amount = f"{left[w]:.1f} left" if left[w] >= -_THROW_DIGIT else f"{-left[w]:.1f} beyond"
-            section.lines.append(f"  {name}: {deflection}, within {least:.1f} to {greatest:.1f}: {amount}{side}{at}")
-            beyond = left < -_THROW_DIGIT
-            if not beyond.any():
-                continue
-            order = onp.flatnonzero(beyond)[onp.argsort(left[beyond], kind="stable")]
-            d, limit = throw["deflection"][w], throw["limit"][w]
-            wing = next(i for i, wing in enumerate(self._wings)
-                        if any(s.name == name for x in wing.xsecs[:-1] for s in x.control_surfaces))  # fmt: skip
-            xsecs = [i for i, x in enumerate(self._wings[wing].xsecs[:-1]) if any(s.name == name for s in x.control_surfaces)]
-            count = int(beyond.sum())
-            where = "" if n == 1 else f", at {names[w]} (1 of {n} states)"
-            if count > 1:  # Where it is farthest, unless it is as far in each
-                farthest = "" if onp.ptp(left[beyond]) == 0 else f", the farthest at {names[w]}"
-                where = f", in {count} of {n} states{farthest}"
-            section.findings.append(Finding(
-                self._wing_names[wing], "needs more throw than it has",
-                f"{name} needs more throw than it has: {d:.1f} deg{side}, beyond its "
-                f"{'least' if throw['is_least'][w] else 'greatest'} deflection of {limit:.1f} (deflection_limits_deg){where}",
-                -float(left[w]), "deg", -float(left[w]) / (greatest - least),
-                {"wing": wing, "path": self._wing_paths[wing], "xsecs": xsecs, "surface": name,
-                 "states": [tuple(int(j) for j in onp.unravel_index(i, shape)) for i in order],
-                 "deflection_deg": float(d), "limit_deg": float(limit)}))  # fmt: skip
-        return section
-
     def _least_confident(self) -> str:
         """Where NeuralFoil's confidence is least, by the first analysis's strips: the wing's section beside it."""
         components, states = self._components, self.states
@@ -1264,6 +1199,73 @@ class _Reviewer:
                                b_ref=airplane.b_ref, wings=kept, fuselages=[f for f in fuselages if f is not part])  # fmt: skip
             adds.append((own[coefficient][state] - _f(self._run(self.analyses[0], without, one, rates=False)[coefficient]), name))
         return max(adds, key=lambda a: abs(a[0]), default=None)
+
+    def _throw(self) -> _Printed | None:
+        """
+        How far each control surface with `deflection_limits_deg` can still move from its deflection, on either side, in
+        each state (the airplane's deflections, as a `Trim` sets them), its hinge with the others on it; "needs more throw
+        than it has" where it is beyond a limit by more than the text shows, by the rule of `Trim`'s warning. Of a name on
+        several wings, the side with the least throw left.
+        """
+        from aerosandbox.dynamics.flight_dynamics.trim import _THROW_DIGIT, _limited_sides, _on_its_hinge, _throw_left
+
+        limited = _limited_sides(self.airplane)
+        if not limited:
+            return None
+        sides = [about for about, _ in limited]
+        states = self.states
+        values = [onp.asarray(x, dtype=float) for _, side in limited for x in side]
+        shape = onp.broadcast_shapes(*[v.shape for v in values])
+        by_state = states is not None and onp.broadcast_shapes(shape, states.shape) == states.shape
+        if by_state:  # The airplane's deflections, in the states of `op_point` and `mass_props`
+            assert states is not None
+            shape, names = states.shape, states.short
+            values = [onp.broadcast_to(v, shape) for v in values]
+        else:
+            names = [f"state {i}" for i in range(int(onp.prod(shape)))]
+        _, throws = _throw_left(sides, *values)
+        n = int(onp.prod(shape))
+        section = _Printed("Throw [deg]: each control surface's deflection, and how far it can still move to the nearer "
+                           "of its deflection_limits_deg")  # fmt: skip
+
+        def shaped(x: onp.ndarray) -> Any:
+            x = onp.reshape(x, shape)
+            return x.item() if x.ndim == 0 else x
+
+        for name, throw in throws.items():
+            left = throw["left"]
+            w = int(onp.nanargmin(left)) if onp.isfinite(left).any() else 0
+            k = int(throw["side"][w])  # The side with the least throw left: its wing, its limits
+            wing, own = sides[k][2], onp.broadcast_to(values[4 * k], shape).reshape(-1)
+            least, greatest = (_f(values[4 * k + i]) for i in (2, 3))
+            self.data["throw"][name] = {"deflection_deg": shaped(own), "deflection_limits_deg": (least, greatest),
+                                        "left_deg": shaped(left)}  # fmt: skip
+            d, where = _on_its_hinge(sides[k], throw["own"][w], throw["deflection"][w], quote=False)
+            lo, hi = onp.nanmin(own), onp.nanmax(own)
+            deflection = f"{lo:.1f}" if f"{lo:.1f}" == f"{hi:.1f}" else f"{lo:.1f} to {hi:.1f}"
+            at = "" if n == 1 or onp.nanmin(left) == onp.nanmax(left) else f" at {names[w]}"
+            amount = f"{left[w]:.1f} left" if left[w] >= -_THROW_DIGIT else f"{-left[w]:.1f} beyond"
+            section.lines.append(f"  {name}: {deflection}, within {least:.1f} to {greatest:.1f}: {amount}{where}{at}")
+            beyond = left < -_THROW_DIGIT
+            if not beyond.any():
+                continue
+            order = onp.flatnonzero(beyond)[onp.argsort(left[beyond], kind="stable")]
+            xsecs = [i for i, x in enumerate(self._wings[wing].xsecs[:-1]) if any(s.name == name for s in x.control_surfaces)]
+            count = int(beyond.sum())
+            place = "" if n == 1 else f", at {names[w]} (1 of {n} states)"
+            if count > 1:  # Where it is farthest, unless it is as far in each
+                farthest = "" if onp.ptp(left[beyond]) == 0 else f", the farthest at {names[w]}"
+                place = f", in {count} of {n} states{farthest}"
+            limit = throw["limit"][w]
+            section.findings.append(Finding(
+                self._wing_names[wing], "needs more throw than it has",
+                f"{name} needs more throw than it has: {d}{where}, beyond its "
+                f"{'least' if throw['is_least'][w] else 'greatest'} deflection of {limit:.1f} (deflection_limits_deg){place}",
+                -float(left[w]), "deg", -float(left[w]) / (greatest - least),
+                {"wing": wing, "path": self._wing_paths[wing], "xsecs": xsecs, "surface": name,
+                 "states": [tuple(int(j) for j in onp.unravel_index(i, shape)) for i in order],
+                 "deflection_deg": float(throw["deflection"][w]), "limit_deg": float(limit)}))  # fmt: skip
+        return section
 
     def _modes(self) -> _Printed | None:
         if self.op_point is None or self.mass_props is None or self._first is None:
