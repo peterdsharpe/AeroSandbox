@@ -154,7 +154,7 @@ The result is a little too high, never too low: at most by `softness * np.log(n)
 
 With less softness, the error gets smaller, but the corner gets sharper. If you take it too far, the solver can have the old problem again. For a very exact result, reduce it in steps: declare `softness = opti.parameter(0.5)`, solve, call `opti.set_initial(sol)`, and solve again with `opti.solve({softness: 0.05})`.
 
-`np.softmin()` does the same for `min()`, and `np.softplus(x, beta=1 / softness)` for `max(x, 0)`. For `abs(x)`, write `np.softmax(x, -x, softness=...)`. If you don't know the size of your inputs, `np.softmax_scalefree()` takes 1% of it as softness.
+`np.softmin()` does the same for `min()`, and `np.softplus(x, softness=...)` for `max(x, 0)`. For `abs(x)`, write `np.softmax(x, -x, softness=...)`. If you don't know the size of your inputs, `np.softmax_scalefree()` takes 1% of it as softness.
 
 ## `if`, and `np.blend()`
 
@@ -274,7 +274,7 @@ plt.show()
 |---|---|---|
 | `np.maximum(a, b)`, `np.fmax(a, b)`, `np.max(x)` | Kink where the largest value changes | One more variable, or `np.softmax()` |
 | `np.abs(x)`, `np.fabs(x)`, `np.sqrt(x**2)` | Kink at `x = 0` | The same, with `x` and `-x` |
-| `np.clip(x, 0, None)` | Kink at the limit | `np.softplus(x, beta=...)` |
+| `np.clip(x, 0, None)` | Kink at the limit | `np.softplus(x, softness=...)` |
 | `np.where(condition, a, b)` | Jump or kink at the switch | `np.blend(switch, a, b)`, or formulas that meet with the same slope |
 | `np.floor(x)`, `np.round(x)` | Slope of zero, and jumps | Treat `x` as a continuous number, or solve for each whole number |
 | Tables with linear interpolation | Kink at every data point | [Smooth interpolation](lookup-tables.qmd), or [a fitted model](fit-models-to-data.qmd) |

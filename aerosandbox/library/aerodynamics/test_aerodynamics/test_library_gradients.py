@@ -171,9 +171,9 @@ def electric_airplane(thrust, diameter, velocity, kv):
         n_engines=2,
         propeller_diameter=diameter,
         op_point=op_point(2e3, velocity),
-        motor_kv=kv,
-        motor_no_load_current=1,
-        motor_resistance=0.05,
+        kv=kv,
+        no_load_current=1,
+        resistance=0.05,
         wire_resistance=0.01,
         battery_voltage=400,
     )
@@ -308,7 +308,7 @@ cases = {
     "solid rocket": (
         lambda p_c, p_e, w: [
             propulsion_small_solid_rocket.expansion_ratio_from_pressure(
-                p_c, p_e, propulsion_small_solid_rocket.gamma(w), w
+                p_c, p_e, propulsion_small_solid_rocket.gamma(w)
             ),
             propulsion_small_solid_rocket.thrust_coefficient(
                 p_c, p_e, propulsion_small_solid_rocket.gamma(w), p_a=9e4, er=4
@@ -479,7 +479,7 @@ def test_optimizer_does_not_get_slow_motors_for_free():
     max_power = 24 * max_torque * kv * np.pi / 30
     mass = (
         mass_motor_electric(max_power, kv, 24, method="ndarc")
-        + motor["electrical power"] / 200
+        + motor["electrical_power"] / 200
     )
     opti.subject_to([motor["voltage"] <= 24, max_torque >= 1.5 * torque])
     opti.minimize(mass)
@@ -487,7 +487,7 @@ def test_optimizer_does_not_get_slow_motors_for_free():
 
     assert sol(rpm) == pytest.approx(5000, rel=1e-3)
     assert 0.7 < sol(motor["efficiency"]) < 0.95
-    assert 0.03 < sol(mass) - sol(motor["electrical power"]) / 200 < 0.3
+    assert 0.03 < sol(mass) - sol(motor["electrical_power"]) / 200 < 0.3
 
 
 if __name__ == "__main__":

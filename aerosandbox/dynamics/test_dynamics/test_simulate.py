@@ -198,6 +198,11 @@ def test_simulate_errors():
     thrust = opti.variable(init_guess=1)
     with pytest.raises(TypeError, match="uses an optimization variable"):
         dyn.simulate(np.linspace(0, 1, 5), lambda dyn: dyn.add_force(Fx=thrust))
+    # An attribute of the instance in `controls`, which used to fail inside `add_forces` with "unexpected keyword"
+    with pytest.raises(TypeError, match="`controls` has `u_e`, which `add_forces` does not take"):
+        dyn.simulate(np.linspace(0, 1, 5), lambda dyn: dyn.add_force(Fx=1), {"u_e": np.ones(5)})
+    with pytest.raises(TypeError, match="`controls` has `u_e`"):
+        dyn.interval_errors(np.linspace(0, 1, 5), lambda dyn: dyn.add_force(Fx=1), {"u_e": np.ones(5)})
     with (
         pytest.warns(RuntimeWarning),
         pytest.raises(ValueError, match="NaN or infinite values at time"),

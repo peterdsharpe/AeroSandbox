@@ -180,7 +180,7 @@ def test_len_error_message_for_mismatched_vectorized_lengths():
         mass=onp.array([1.0, 2.0, 3.0]),
         x_cg=onp.array([0.0, 1.0]),
     )
-    with pytest.raises(ValueError, match="State variables appear vectorized"):
+    with pytest.raises(ValueError, match="don.t go together"):
         len(mp)
 
 
@@ -359,6 +359,8 @@ def test_inertia_tensors_of_a_batch_have_the_batch_first():
         assert get(batch) == pytest.approx(onp.array([get(m) for m in singles]))
         assert onp.shape(get(singles[0])) == (3, 3)
     assert onp.shape(batch.get_inertia_tensor_about_point(x=onp.zeros((2, 1)))) == (2, 4, 3, 3)
+    with pytest.raises(TypeError, match="components x, y and z"):  # Was about a list minus a float
+        batch.get_inertia_tensor_about_point([1.0, 2.0, -3.0])
     assert isinstance(batch.xyz_cg, tuple)
     # A batch is physically possible if each of its objects is (was an error)
     assert asb.MassProperties(mass=1.0, Ixx=onp.array([2.0, 3.0]), Iyy=5.0, Izz=6.0).is_physically_possible()

@@ -29,6 +29,10 @@ def test_np_integrate_falls_back_to_scipy_names():
 
     with pytest.raises(AttributeError):
         np.integrate.this_name_does_not_exist_anywhere
+    # `np` itself takes only SciPy's names from there, not those that the module imports for itself
+    assert np.odeint is scipy.integrate.odeint
+    for name in ("scan", "convert_like", "with_guide", "Callable", "Literal", "Sequence", "Any"):
+        assert not hasattr(np, name), name
 
 
 def test_quad_numpy_backend():

@@ -247,6 +247,8 @@ class Figure3D:
         go.Figure
             The assembled figure.
         """
+        self.fig = go.Figure()  # Anew: drawing again adds nothing twice
+
         # Draw faces
         if any(self.intensity_face):
             color = dict(

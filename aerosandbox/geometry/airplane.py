@@ -29,6 +29,7 @@ from aerosandbox.geometry.parts import (
 from aerosandbox.common import _check_vectors, _make, _NoValue, _ReadOnlyList, _shape_of_vectors, _user_stacklevel
 from aerosandbox.geometry._common import _check_kind
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
+from aerosandbox.numpy._dispatch import untraced
 import copy
 from pathlib import Path
 
@@ -1975,7 +1976,7 @@ class Airplane(AeroSandboxObject):
 
         airplane = self
         if not include_fuselages:
-            airplane = self.copy()
+            airplane = self._placed().copy()  # Without frames or children, so that its fuselages can go
             airplane.fuselages = []
 
         # No flight condition (`op_point=None`): only the geometry is written
@@ -2442,11 +2443,12 @@ def _divide_outlines(
         corners = corners[np.diff(corners, append=2) > 1e-6]  # Without duplicates
 
         for i, (points, fractions) in enumerate(curves):
+            # (Untraced by `torch.compile()`: SciPy reads an airfoil's points, which are read-only, see `_in_aerosandbox()`)
             if has_corners[i][side]:
-                curve = scipy.interpolate.make_interp_spline(fractions, points, k=1)
+                curve = untraced(scipy.interpolate.make_interp_spline, fractions, points, k=1)
                 fractions = np.array([])
             else:
-                curve = scipy.interpolate.CubicSpline(fractions, points)
+                curve = untraced(scipy.interpolate.CubicSpline, fractions, points)
             for a, b in itertools.pairwise(corners):
                 inside = fractions[(fractions > a + 1e-6) & (fractions < b - 1e-6)]
                 edges[i].append(curve(np.concatenate([[a], inside, [b]])))

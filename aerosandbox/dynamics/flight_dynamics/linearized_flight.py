@@ -71,8 +71,10 @@ class LinearizedFlight(AeroSandboxObject):
         `get_modes()`, whose equations are those of straight and level flight, can be wrong: in a climb, it can give
         the spiral's sign wrong. They also count the added mass of the air, which `get_modes()` leaves out: with it, the
         roll mode of a light airplane is 11% slower, and its short period oscillates 13% more slowly. They leave out the
-        lag of lift and the wing's downwash reaching the tail late, which move the short period by 19 to 62% and the
-        roll mode by 6 to 27% (see `Trim.linearize()`).
+        lag of lift and the wing's downwash reaching the tail late, which on powered airplanes move the short period by
+        22 to 69%, toward more damping, and make the roll mode 11 to 27% faster, so that these err on the safe side, and
+        the phugoid slightly less damped. They also leave out that the air's density changes with the height, which
+        makes the phugoid of a transport at 11 km faster and less damped than they say (see `Trim.linearize()`).
 
         In straight flight without sideslip, the longitudinal states (u, w, q, theta) and the lateral ones (v, p, r,
         phi) do not act on each other, so each has a characteristic polynomial of its own, whose roots are named by
@@ -89,13 +91,8 @@ class LinearizedFlight(AeroSandboxObject):
             As `get_modes()`: "phugoid", "short_period", "roll_subsidence", "dutch_roll" and "spiral", each with the
             keys that it gives, and the shape of the trim's batch.
         """
-        longitudinal, lateral = _split_characteristic_polynomial(self.A)
-        modes = _modes(longitudinal, lateral, roll_damping=self.A[..., 3, 3])
         trim = self.trim
-        shape = np.shape(self.A)[:-2]  # Of the trim's batch
-        modes["phugoid"]["eigenvalue_imag_approx"] = np.broadcast_to(2**0.5 * trim.g / trim.op_point.velocity, shape)
-        modes["phugoid"]["damping_ratio_approx"] = np.broadcast_to(2**-0.5 * trim.aero["CD"] / trim.aero["CL"], shape)
-        return modes
+        return _modes_of(self.A, trim.g, trim.op_point.velocity, trim.aero["CD"], trim.aero["CL"])
 
     def characteristic_polynomial(self) -> Array:
         """
@@ -168,39 +165,38 @@ class LinearizedFlight(AeroSandboxObject):
         **Hands off**, as a model glider flies, nobody holds the phugoid and the spiral. Where they die out within
         seconds (see their "eigenvalue_real" in `lin.modes()`), as on that glider, they swing it too: its swings in
         gusts were up to 2 times larger than with its pitch and bank held, and `hands_off=True` gives them, with all
-        eight states of `lin.A` (in its flights of 2.5 minutes hands off at 2.6 m/s, with the lag of lift below, the
-        angle that its wing's lift follows swung 1.05 times alpha_deg, and the air's own angle 1.24 times; at a margin
-        of 7 RMS values, none of 100 flights touched the stall's onset, at 6, 2 did). Where they die out over minutes,
-        as on a light airplane, it wanders far from the trim before they hold still, so hands off is no measure of it.
+        eight states of `lin.A` (within 4% of its flights hands off, without the lag of lift below). Where they die
+        out over minutes, as on a light airplane, it wanders far from the trim before they hold still, so hands off is
+        no measure of it.
 
         **What it leaves out.** The analysis gives each wing the lift of a steady flow at each instant. A real wing's
         lift builds up over a few chords of travel after a change, and a gust's lift as the gust enters along the
         chord, with the push of the air's acceleration on the wing's added mass (the functions of Wagner and Kuessner,
         for wings of finite span by R. T. Jones, NACA Report 681, 1940); and the tail meets the wing's downwash late.
-        With these, in linear models of five airplanes (a light airplane of 635 kg, a motor glider of 3 m, trainers of
-        1.5 and 0.9 m, and a glider of 67 g) with pitch and bank held, the angle that the main wing's lift follows, and
-        by which it stalls, swings 0.79 to 0.90 times alpha_deg (0.86 to 0.88 on the light airplane, 0.79 on the
-        glider): so in these, alpha_deg is on the safe side for the stall, by 10 to 27%. load_factor is 0.71 to 0.91
-        times as large (the glider's the smallest), and beta_deg 0.90 to 1.03 times. The air's own angle of attack,
-        which alpha_deg gives, swings 0.99 to 1.05 times as far on the four powered airplanes, and 1.33 times on the
-        glider, which rides the gusts less while its wing's lift follows less. Hands off, the glider's wing's angle
-        swings 0.94 to 1.08 times alpha_deg at 2.6 and 3 m/s. Also left out: the variation of the gusts over the span,
-        but for p_g, the patches of real turbulence, and von Karman's spectra.
+        With these, in linear models of four powered airplanes (a light airplane of 635 kg, a motor glider of 3 m, and
+        trainers of 1.5 and 0.9 m) with pitch and bank held, the angle that the main wing's lift follows, and by which
+        it stalls, swings 0.84 to 0.88 times alpha_deg: so in these, alpha_deg is on the safe side for the stall, by 12
+        to 16%. load_factor is 0.82 to 0.92 times as large, and beta_deg 0.91 to 0.98 times. The air's own angle of
+        attack, which alpha_deg gives, swings 1.00 to 1.06 times as far. Also left out: the variation of the gusts over
+        the span, but for p_g, the patches of real turbulence, and von Karman's spectra.
 
         **Keep the stall 7 RMS values away.** Near the stall, the airplane swings further than these RMS values say,
         and it crosses the stall far more often than a Gaussian with them would: so hold the margin to the stall as a
         multiple of the RMS, as in the example, and read no probability from it. In nonlinear flights of 2.5 minutes
-        with the lag of lift, 100 per case, of the light airplane, the two trainers and the glider, each with two simple
-        pilots who hold pitch and bank without delay (at crossovers of 1 and 0.3 times sqrt(g / b_ref)): at a margin of
-        7 RMS values, at most 3 of 100 flights touched the onset of the main wing's stall, and none departed; at 9, none
-        touched; at 6, up to 14 of 100 touched, and 1 departed; at 4, up to 83 touched, and up to 46 departed. Without
-        the lag, the same flights touched as often or more often. The wing's angle swung 0.75 to 0.98 times alpha_deg,
-        and the air's own angle 1.01 to 1.10 times, on the glider 1.3 to 1.4 times.
+        with the lag of lift and the late downwash, 100 per case, of the light airplane and the two trainers, each with
+        two simple pilots who hold pitch and bank without delay (at crossovers of 1 and 0.3 times sqrt(g / b_ref)): at
+        a margin of 7 RMS values, at most 1 of 100 flights touched the onset of the main wing's stall, and none
+        departed; at 6, up to 14 of 100 touched, and none departed. Without the lag, the same flights touched as often
+        or more often (at 7, up to 3; at 6, up to 19, and 1 departed). The wing's angle swung 0.83 to 0.97 times
+        alpha_deg, and the air's own angle 0.99 to 1.09 times.
 
-        **Where these numbers don't hold:** a very light glider at its least-sink speed. On the glider of 67 g there
-        (2.33 m/s), the lag takes its Dutch roll close to neutral (to -1.8 1/s from -3.75 in the linear model, and near
-        0 in the flights), and all its flights with the lag departed, held or hands off, even at a margin of 9; at
-        2.6 m/s, they held as above.
+        **Where these numbers don't hold:** a very light glider. On one of 67 g, the downwash takes about 0.2 s to
+        reach the tail, longer than its roll and short period take to die out (0.04 to 0.08 s), and its wing's lift
+        lags more than on the others: so neither these RMS values nor a correction of them by a number holds, and its
+        flights with the lag rest on the downwash that the analysis gives at the tail. At its least-sink speed
+        (2.33 m/s), AeroBuildup's downwash there falls as the angle of attack grows, which no real wing's does, and all
+        of its flights with the late downwash departed, held or hands off, at margins of 6 and 7; with the tail
+        meeting the downwash at once, none did. So no margin is known for such a glider.
 
         **Where the airplane is unstable** with its pitch and bank held, in pitch (with its center of gravity too far
         aft), in its Dutch roll, or in speed (beyond the back side of its drag curve), gusts take it ever further, with
@@ -354,6 +350,19 @@ class LinearizedFlight(AeroSandboxObject):
             for k in range(len(_RESPONSES)):
                 results[k] = np.where(grows[..., 0 if k in _RESPONSES_LONGITUDINAL else 1], _onp.nan, results[k])
         return {name: _onp.asarray(x)[()] if np.library_of(x) is None else x for name, x in zip(_RESPONSES, results)}
+
+
+def _modes_of(A, g: float, velocity: Vectorizable, CD: Vectorizable, CL: Vectorizable) -> dict[str, dict[str, Vectorizable]]:
+    """
+    The modes of `LinearizedFlight.modes()` from its `A` (..., 8, 8), with the approximations of the phugoid of
+    `get_modes()` from the speed and the lift and drag coefficients; also for `asb.review()`.
+    """
+    longitudinal, lateral = _split_characteristic_polynomial(A)
+    modes = _modes(longitudinal, lateral, roll_damping=A[..., 3, 3])
+    shape = np.shape(A)[:-2]  # Of the batch
+    modes["phugoid"]["eigenvalue_imag_approx"] = np.broadcast_to(2**0.5 * g / velocity, shape)
+    modes["phugoid"]["damping_ratio_approx"] = np.broadcast_to(2**-0.5 * CD / CL, shape)
+    return modes
 
 
 def _coefficients(A) -> list:

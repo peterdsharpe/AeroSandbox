@@ -94,6 +94,17 @@ def _module(library: str | None) -> types.ModuleType:
     return module
 
 
+def untraced(function: Callable, *args, **kwargs):
+    """
+    `function(*args, **kwargs)`, which `torch.compile()` runs as it is, without tracing it or what it calls (see
+    `_torch.eagerly()`): for a part that works on numbers alone, or that PyTorch can't trace.
+    """
+    torch_module = _modules.get("torch")  # Loaded where tensors are: before, nothing is compiled that holds them
+    if torch_module is None:
+        return function(*args, **kwargs)
+    return torch_module.eagerly(function, *args, **kwargs)
+
+
 # These take a list of arrays as their first argument
 JOINS = {"stack", "concatenate", "concat", "vstack", "hstack", "dstack", "column_stack"}
 # These only move elements (and add zeros, as `np.diag`)
@@ -215,14 +226,15 @@ def _precision(*arrays):
         dtype = getattr(x, "dtype", None)
         if dtype is None:
             continue  # A number, or a variable of an `Opti`, which is float64
-        try:
-            eps = max(eps, float(_numpy.finfo(_numpy.dtype(dtype)).eps))
-        except TypeError:  # Of PyTorch
+        if type(dtype).__module__ == "torch":  # (Not by the error of NumPy below, which `torch.compile()` can't trace)
             import torch
 
-            if isinstance(dtype, torch.dtype) and dtype.is_floating_point:
+            if dtype.is_floating_point:
                 eps = max(eps, float(torch.finfo(dtype).eps))
-        except ValueError:  # Integers, which count as float64
+            continue
+        try:
+            eps = max(eps, float(_numpy.finfo(_numpy.dtype(dtype)).eps))
+        except (TypeError, ValueError):  # Integers, which count as float64
             pass
     return eps
 
@@ -249,10 +261,10 @@ def is_casadi_type(x, recursive: bool = True) -> bool:
     """Return whether `x` is, or contains, an unknown of an `Opti`. In new code, use `is_symbolic()`."""
     import warnings
 
-    from aerosandbox._renamed import guide_once
+    from aerosandbox._renamed import guide
 
     warnings.warn(
-        "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide_once(),
+        "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -525,12 +537,12 @@ def is_at_reference() -> bool:
 
 def hold_at(f: Callable, *reference: Any) -> Callable:
     """
-    Return `f`, whose discrete choices (`hold()`) are made at the arguments `reference` where its arrays have no values, and
-    held, as an `Opti` makes them at its initial guess: while JAX traces it, as by `jax.jit(hold_at(f, *reference))`, or
-    while PyTorch captures it in a CUDA graph, as `torch.cuda.make_graphed_callables(hold_at(f, *reference), reference)`
-    does. There, without a reference these choices are formulas, or every case of a structure, as of a wing's
-    halves: exact, but slower. `AeroBuildup` raises an error then (`decides_by_values()`). Called with values, `f`
-    decides by them, as without `hold_at()`.
+    Return `f`, whose discrete choices, such as which way a wing runs, are made at the arguments `reference` where its
+    arrays have no values, and held, as an `Opti` makes them at its initial guess: while JAX traces it, as by
+    `jax.jit(hold_at(f, *reference))`, or while PyTorch captures it in a CUDA graph, as
+    `torch.cuda.make_graphed_callables(hold_at(f, *reference), reference)` does. There, without a reference these choices
+    are formulas, or every case of a structure, as of a wing's halves: exact, but slower. `AeroBuildup` raises an error
+    then. Called with values, `f` decides by them, as without `hold_at()`.
     Experimental: its names, arguments and results may change in any 5.x release.
 
     `reference` are arguments like those of the calls (the same trees of arrays, which take their types). `f` runs once
@@ -657,10 +669,12 @@ def stop_derivatives(x):
 
 def needs_derivatives(x) -> bool:
     """
-    Return whether somebody can ask for the derivatives of what is computed from this array of PyTorch or JAX.
+    Return whether somebody can ask for the derivatives of what is computed from this array of PyTorch or JAX: False for
+    numbers and NumPy's arrays, and True for the unknowns of an `Opti`.
     Experimental: its names, arguments and results may change in any 5.x release.
     """
-    return _module(library_of(x)).needs_derivatives(x)
+    library = library_of(x)
+    return library == "unsolved" or (library is not None and _module(library).needs_derivatives(x))
 
 
 def root(get_residual, value, matrix, solve, *, first: "_FirstRun | None" = None):
@@ -730,7 +744,7 @@ def gradient_of(f, x, *, like=None):
     Return the derivatives of the number `f(x)` by `x`, in the shape of `x`. They have derivatives, too.
 
     `x` can be a number, a variable of an `Opti`, or an array of PyTorch or JAX. If it is a number, but `f` contains such an
-    array, pass that as `like`, for its library and precision.
+    array, that gives the library and precision, as it would as `like` (of several, the one of the widest floats).
 
     If `f` works on each element of a vector, `np.gradient_of(lambda x: np.sum(f(x)), x)` gives the slope at each one.
 
@@ -747,7 +761,11 @@ def gradient_of(f, x, *, like=None):
     like = x if like is None else like
     library = library_of(like)
     if library in (None, "unsolved"):
-        return _module("unsolved").gradient(f, x)
+        result = _module("unsolved").gradient(f, x)
+        array = _array_alone_in(result) if library is None else None
+        if array is None:
+            return result
+        like, library = array, library_of(array)  # It decides, as `like` would
 
     def one_number(x):  # As for unknowns: an error for more than one number, and one number of any shape
         y = f(x)
@@ -759,6 +777,27 @@ def gradient_of(f, x, *, like=None):
         return numpy.reshape(y, ())
 
     return _module(library).gradient(one_number, convert_like(x, like))
+
+
+def _array_alone_in(result):
+    """
+    For the derivatives of `f` by numbers: the array of PyTorch or JAX of the widest floats that they depend on (the first of
+    them), if they depend on such arrays alone, as where `f` holds one, in a closure or an object (and no unknowns of an
+    `Opti`); else None.
+    """
+    if library_of(result) != "unsolved":
+        return None
+    inputs = _module("unsolved").get_inputs([result])
+    if inputs and all(getattr(i.node, "library", None) in ("torch", "jax") for i in inputs):
+        return max([i.node.args[0] for i in inputs], key=_width)
+    return None
+
+
+def _width(array) -> tuple[bool, int]:
+    """Whether an array of PyTorch or JAX holds floats, and the bytes of each element: the widest decides the precision."""
+    dtype = array.dtype
+    is_float = dtype.is_floating_point if hasattr(dtype, "is_floating_point") else _numpy.dtype(dtype).kind == "f"
+    return is_float, dtype.itemsize
 
 
 def jacobian_of(f, x, like=None, has_aux: bool = False):
@@ -773,7 +812,15 @@ def jacobian_of(f, x, like=None, has_aux: bool = False):
     like = x if like is None else like
     library = library_of(like)
     if library in (None, "dual"):
-        return _module("dual").jacobian(f, x, has_aux)
+        try:
+            return _module("dual").jacobian(f, x, has_aux)
+        except Exception:  # Also of NumPy, which can't hold the derivatives of a tensor in `f`: then that decides, as `like`
+            tensor = None
+            if library is None and "torch" in sys.modules:
+                tensor = _module("torch").widest_tensor_in(_module("dual").jacobian, f, x, has_aux)
+            if tensor is None:
+                raise
+            like, library = tensor, "torch"
     if library == "unsolved":
         return _module(library).jacobian(f, x, has_aux)
     return _module(library).jacobian(f, convert_like(x, like), has_aux)

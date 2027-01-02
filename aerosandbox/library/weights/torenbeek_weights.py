@@ -1,6 +1,7 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox._renamed import module_getattr, renamed_arguments
+from aerosandbox.common import _inputs_left_out, _Results
 import aerosandbox.tools.units as u
 from typing import Any, Literal, overload
 
@@ -344,9 +345,26 @@ def mass_wing_basic_structure(
     )
 
     if return_dict:
-        return locals()
+        return _BasicStructureMasses(
+            span=span, cos_sweep_half_chord=cos_sweep_half_chord, span_structural=span_structural,
+            root_t_over_c=root_t_over_c, k_no=k_no, k_lambda=k_lambda, k_uc=k_uc, k_st=k_st, k_b=k_b,
+            mass_wing_basic=mass_wing_basic,
+        )  # fmt: skip
     else:
         return mass_wing_basic
+
+
+class _BasicStructureMasses(_Results):
+    """The results of `mass_wing_basic_structure(return_dict=True)`: before version 5, all of its local variables."""
+
+    _guide = ""
+    _old_keys = {
+        "sweep_half_chord": "left out, as it is in degrees: use `wing.mean_sweep_angle_deg(x_nondim=0.5)`, or the key "
+        "'cos_sweep_half_chord'"
+    } | _inputs_left_out(
+        "wing", "design_mass_TOGW", "ultimate_load_factor", "suspended_mass", "never_exceed_airspeed",
+        "main_gear_mounted_to_wing", "strut_y_location", "k_e", "return_dict",
+    )  # fmt: skip
 
 
 def mass_wing_spoilers_and_speedbrakes(wing: asb.Wing, mass_basic_wing: float) -> float:
@@ -538,9 +556,23 @@ def mass_wing(
     )
 
     if return_dict:
-        return locals()
+        return _WingMasses(
+            mass_high_lift_devices=mass_high_lift_devices, mass_basic_wing=mass_basic_wing,
+            mass_spoilers_speedbrakes=mass_spoilers_speedbrakes, mass_wing_total=mass_wing_total,
+        )
     else:
         return mass_wing_total
+
+
+class _WingMasses(_Results):
+    """The results of `mass_wing(return_dict=True)`, which before version 5 were all of its local variables."""
+
+    _guide = ""
+    _old_keys = _inputs_left_out(
+        "wing", "design_mass_TOGW", "ultimate_load_factor", "suspended_mass", "never_exceed_airspeed",
+        "max_airspeed_for_flaps", "main_gear_mounted_to_wing", "flap_deflection_angle_deg", "strut_y_location",
+        "return_dict", "k_e",
+    )  # fmt: skip
 
 
 # def mass_hstab(

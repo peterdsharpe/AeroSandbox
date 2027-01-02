@@ -3408,7 +3408,7 @@ def _cached(key, compute: Callable):
         value = _CACHE.pop(key, None)
     if value is None:  # Computed outside the lock, so that threads don't wait on each other's splines
         value = onp.array(compute(), dtype=float)  # A copy: the airfoil's own points stay as they are
-        value.setflags(write=False)
+        value.flags.writeable = False  # (Not `setflags()`, which `torch.compile()` can't trace)
     with _CACHE_LOCK:
         _CACHE[key] = value
         if len(_CACHE) > _CACHE_SIZE:
@@ -3429,8 +3429,8 @@ def _numbers_key(obj: AeroSandboxObject, visiting: frozenset = frozenset()) -> t
     except TypeError:
         return None
     keys = []
-    for x in numbers:
-        key = None
+    for i in range(len(numbers)):  # (Not `for x in numbers`: after a graph break in it, `torch.compile()` of PyTorch
+        x, key = numbers[i], None  # 2.16 can't read `x` for `type(x)` or `id(x)`)
         if isinstance(x, AeroSandboxObject):
             key = _numbers_key(x, visiting | {id(obj)})
         elif np.is_number(x) and ((x := onp.asarray(x)).dtype == onp.float64 or x.dtype.kind in "iu"):
@@ -3878,7 +3878,7 @@ def _have_the_same_points(airfoils: list[Airfoil]) -> bool:
     """
     Whether airfoils of coordinates (not Kulfan airfoils, which blend their weights) have equal points, whatever their
     names, in every library: such as copies of tensors that a tree gives each cross-section, where a NumPy airfoil was
-    one object. Numbers by their values; others decided on their values and held (`np.hold()`). Where JAX or PyTorch
+    one object. Numbers by their values; others decided on their values and held (`np._dispatch.hold()`). Where JAX or PyTorch
     trace them, they have none: False, so they are repaneled, as airfoils that differ, which `jax.jit()` cannot trace
     (`Airfoil.LE_index` raises).
     """
@@ -3960,7 +3960,7 @@ def _joined_outlines(coordinates: list, xs: list) -> list:
     outline exactly, with segments of zero length added; where its x/c on a side are the union, it keeps its own points,
     to the bit: so airfoils of the same sampling (NACA, Kulfan) are joined point by point, and others never by their
     indices alone. `xs`: the x/c of each airfoil (numbers where known). Which points correspond is decided on the values
-    (for unknowns of an `Opti`, at its initial guess, held: `np.hold()`); the interpolation is a formula of the x/c.
+    (for unknowns of an `Opti`, at its initial guess, held: `np._dispatch.hold()`); the interpolation is a formula of the x/c.
     Coordinate airfoils whose x/c are traced by `jax.jit()` have no values to decide on: a `NotImplementedError`.
     """
     values = [x if np.is_number(x) else np.known_value(x) for x in xs]
@@ -4004,7 +4004,7 @@ def _join_plan(*values) -> tuple:
     with the most points there has, as (airfoil, point) of the first that has it; and for each airfoil, at each place of
     the union, its own point (or -1) and else the points of the interpolation: the j-th copy of an x/c takes an airfoil's
     j-th point there (its last, if it has fewer), beyond its ends its end point, and between its points, the last point
-    before and the first one after (so the near ones of a vertical edge). As tuples of ints, so that `np.hold()` compares.
+    before and the first one after (so the near ones of a vertical edge). As tuples of ints, so that `np._dispatch.hold()` compares.
     """
     try:
         values = [onp.asarray(v, dtype=float) for v in values]

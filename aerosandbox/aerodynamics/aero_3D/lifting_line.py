@@ -5,7 +5,7 @@ from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _find_in, _is_captured, _solve_at_reference, _solve_later
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike, Scalar
-from aerosandbox.numpy._dispatch import call_later, jacobian_of
+from aerosandbox.numpy._dispatch import call_later, jacobian_of, untraced
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
@@ -410,7 +410,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             added_velocity=self.added_velocity,
         )
 
-        wing_aero = self._wing_aerodynamics()
+        # Untraced by `torch.compile()`: it compiles in seconds, not a minute, and gives the same results and gradients
+        wing_aero = untraced(self._wing_aerodynamics)
         wing_aero_components = [
             self.AeroComponentResults(
                 s_ref=self.airplane.s_ref,
@@ -1406,7 +1407,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         if c is None:
             c = np.reshape(self.vortex_strengths, -1)  # Also of a batch of one
-            colorbar_label = "Vortex Strengths"
+            colorbar_label = "Vortex Strengths" if colorbar_label is None else colorbar_label
 
         lines = (
             self._get_streamlines_to_draw(streamlines, recalculate_streamlines)

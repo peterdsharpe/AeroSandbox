@@ -37,10 +37,12 @@ def test_turboshaft_against_real_engines(weight_lb, power_shp, OPR, sfc):
     assert OPR < overall_pressure_ratio_turboshaft_technology_limit(mass)
 
     # At part throttle, the efficiency is lower, and the loss grows.
-    half = thermal_efficiency_turboshaft(mass, OPR, throttle_setting=0.5)
-    quarter = thermal_efficiency_turboshaft(mass, OPR, throttle_setting=0.25)
+    half = thermal_efficiency_turboshaft(mass, OPR, throttle=0.5)
+    quarter = thermal_efficiency_turboshaft(mass, OPR, throttle=0.25)
     full = thermal_efficiency_turboshaft(mass, OPR)
     assert 0 < quarter < half < full
+    with pytest.warns(DeprecationWarning, match="`throttle_setting` is now `throttle`"):  # Its name before version 5
+        assert thermal_efficiency_turboshaft(mass, OPR, throttle_setting=0.5) == half  # ty: ignore[unknown-argument]
     # The polynomial of Geiss (his thesis, p. 18), at half throttle
     assert half / full == pytest.approx(0.81, abs=0.01)
 

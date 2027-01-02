@@ -60,6 +60,9 @@ def test_tube():
     indices = get_worst_cases(section, bending_moment=300, torque=700)
     assert indices["axial_strength"] == pytest.approx(300 * 0.055 / I / 460e6)
     assert indices["shear_strength"] == pytest.approx(stresses["shear"] / 270e6)
+    # Weaker in compression: a symmetric tube's largest compression is its largest tension
+    weak = TubeSection(diameter=0.1, wall_thickness=0.01, material=Material(71e9, 27e9, 2810, 460e6, 270e6, compressive_strength=230e6))
+    assert get_worst_cases(weak, bending_moment=300)["axial_strength"] == pytest.approx(300 * 0.055 / I / 230e6)
 
     # The spar of an insect, 0.2 mm across, at 1.7 MPa: its stress was 1.4 times as large, from a fixed floor of 1e-6 N m
     section = TubeSection(diameter=2e-4, wall_thickness=2e-5, material=aluminum)
@@ -191,6 +194,31 @@ def test_laminate():
 
     with pytest.raises(ValueError, match="add up"):
         laminate(0.7, 0.5, allowable_strain=0.004)
+
+    # Plies of an isotropic material make an isotropic laminate, whatever the lay-up
+    for fractions in [(1, 0), (0, 1), (0.25, 0.5), (0.1, 0.3)]:
+        material = laminate(*fractions, allowable_strain=0.004, E1=70e9, E2=70e9, G12=70e9 / 2.6, nu12=0.3)
+        assert material.elastic_modulus == pytest.approx(70e9) and material.transverse_modulus == pytest.approx(70e9)
+        assert material.shear_modulus == pytest.approx(70e9 / 2.6) and material.poissons_ratio == pytest.approx(0.3)
+
+
+def test_sheets_turned_at_a_grain():
+    """
+    An isotropic sheet keeps its moduli at every grain; an orthotropic one turned by 90 degrees swaps them; at 45
+    degrees, Jones' Eq. 2.98: 1 / G = 2 (2 / E1 + 2 / E2 + 4 nu12 / E1 - 1 / G12) s^2 c^2 + (s^4 + c^4) / G12.
+    """
+    from aerosandbox.structures._built_up import _turned
+
+    for grain in (0.0, 10.0, 30.0, 45.0, 60.0, 90.0, 135.0):
+        m = _turned(isotropic, grain)
+        assert m.elastic_modulus == pytest.approx(70e9) and m.transverse_modulus == pytest.approx(70e9)
+        assert m.shear_modulus == pytest.approx(70e9 / 2.6) and m.poissons_ratio == pytest.approx(0.3)
+    balsa = Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9, poissons_ratio=0.3, compressive_strength=10e6)
+    m = _turned(balsa, 90.0)
+    assert (m.elastic_modulus, m.transverse_modulus, m.shear_modulus) == pytest.approx((0.05e9, 3e9, 0.1e9))
+    assert m.poissons_ratio == pytest.approx(0.3 * 0.05 / 3) and m.compressive_strength == 10e6
+    shear = 1 / (2 * (2 / 3e9 + 2 / 0.05e9 + 4 * 0.3 / 3e9 - 1 / 0.1e9) / 4 + 0.5 / 0.1e9)
+    assert _turned(balsa, 45.0).shear_modulus == pytest.approx(shear)
 
 
 isotropic = Material(
@@ -530,3 +558,225 @@ def test_failure_indices_are_smooth_where_a_load_changes_sign():
     assert np.max(skin.get_failure_indices(**loads)["shear_strength"]) == (
         stresses["shear"] / material.shear_strength
     )
+
+
+##### The section of a built-up wing from its members (`aerosandbox.structures._built_up`)
+
+# Feather's root airfoil (Kulfan parameters), chord [m] and spar's x/c
+_FEATHER_KULFAN = (
+    np.array([0.06902734, 0.36013002, -0.19176369, 0.41187882, -0.03964196, 0.15223998, 0.13885759, 0.13366122]),
+    np.array([-0.06902734, 0.37549227, -0.88174026, 1.49987148, -0.84241402, 0.18563885, 0.41006429, -0.21268086]),
+    -0.1401579640946181,
+    0.0008679640806596008,
+)
+_FEATHER_CHORD, _FEATHER_X_SPAR = 0.20987661344479835, 0.3185834766155563
+
+
+def _feather_members(x_spar, skin=(80e6 / 0.037, 80e6), cap=(140e9, 5e9), web=(0.015 * 80e6 / 0.037, 80e6), t_skin=0.0254 / 64, layers=1):
+    """A D-box (1/64 in), a web (1/32 in, its modulus along the span given) and 0.3 x 3 mm caps, as the FE reference's."""
+    from aerosandbox.structures import _built_up as b
+
+    material = lambda E, G: Material(E, G, 100, 1e9, 1e9)
+    members = [
+        b._Cover("D-box", t_skin, 100, material(*skin), (0.0, x_spar)),
+        b._Web("web", x_spar, 0.0254 / 32, material(*web), 100, grain_deg=0.0),
+    ]
+    if cap is not None:
+        members.append(b._Cap("cap", x_spar, layers * 0.3e-3, 3e-3, material(*cap), 1500))
+    return members
+
+
+@pytest.mark.parametrize(
+    "case, reference",
+    [  # A 2-D finite-element reference of the exact polygons: Saint-Venant warping and flexure (lane "structure", 2027-01-01)
+        ("naca2412 cell", dict(EI=282004.08763995377, GJ=353237.718101547, x_sc=0.27438593389110205, mass=5.6346433440962596)),
+        ("naca2412 D-box", dict(EI=117937.82380261688, GJ=118899.83189653058, x_sc=0.18707730260069302, mass=2.1131662435787306)),
+        ("Feather, one material", dict(EI=56.84243657073847, GJ=52.47545158826957, x_sc=0.03706937330550271)),
+        # Free to bend fore and aft, its sheets leaning with the camber, it bends as EI - EI_product^2 / EI_chordwise
+        ("Feather", dict(EI=2.996160200340711, GJ=0.15868969559348325, x_sc=0.045351418140751464, EI_free=1.676077502258883)),
+        # Carbon caps 1.2 mm thick: their own torsion is 7% of GJ (Saint-Venant's rectangle)
+        ("Feather, 4 cap layers", dict(EI=3.7426201264583057, GJ=0.174257622750567, x_sc=0.05033886554938633, x_sc_tol=0.006)),
+        # An optimizer's airfoil, whose lower side turns within 0.01 mm of the nose (8 points per piece gave GJ +3%)
+        ("sharp nose", dict(EI=3.108402770333882, GJ=0.13993511100279055, x_sc=0.04732441089073777)),
+    ],
+)
+def test_built_up_section_against_finite_elements(case, reference):
+    from aerosandbox.structures import _built_up as b
+
+    if case.startswith("naca2412"):
+        airfoil = asb.KulfanAirfoil("naca2412")
+        kulfan = (airfoil.upper_weights, airfoil.lower_weights, airfoil.leading_edge_weight, airfoil.TE_thickness)
+        end = 0.98 if case.endswith("cell") else 0.3
+        members = [b._Cover("skin", 1e-3, 2810, aluminum, (0.0, end)), b._Web("web", end, 1e-3, aluminum, 2810, 0.0)]
+        chord = 1.0
+    elif case.startswith("Feather,") and case.endswith("layers"):
+        kulfan, chord, members = _FEATHER_KULFAN, _FEATHER_CHORD, _feather_members(_FEATHER_X_SPAR, layers=4)
+    elif case == "Feather":
+        kulfan, chord, members = _FEATHER_KULFAN, _FEATHER_CHORD, _feather_members(_FEATHER_X_SPAR)
+    elif case == "sharp nose":
+        kulfan = (
+            np.array([0.14086420, 0.03391433, 0.60776953, -1.07921190, 1.83275049, -1.39651727, 0.84069132, -0.05400388]),
+            np.array([0.00178262, 0.05509561, -0.10902105, 0.11067446, 0.72264757, -0.71718962, 0.56160600, 0.01700174]),
+            *_FEATHER_KULFAN[2:],
+        )
+        chord, x_spar = _FEATHER_CHORD, 0.2692477750214038
+        balsa = Material(80e6 / 0.037, 80e6, 96, 1e9, 1e9, transverse_modulus=0.015 * 80e6 / 0.037)
+        members = [
+            b._Cover("sealer", 4e-6, 1000, None, (0.0, x_spar)),
+            b._Cover("D-box", 0.37677291638803123e-3, 96, balsa, (0.0, x_spar)),
+            b._Cap("cap", x_spar, 0.3e-3, 3e-3, Material(140e9, 5e9, 1550, 1e9, 1e9), 1550),
+            b._Web("web", x_spar, 0.6297390837245015e-3, balsa, 96),
+        ]
+    else:
+        kulfan, chord = _FEATHER_KULFAN, _FEATHER_CHORD
+        members = _feather_members(_FEATHER_X_SPAR, (71e9, 27e9), None, (71e9, 27e9))
+    s = b._section(kulfan, chord, members)
+    assert s["EI_level"] == pytest.approx(reference["EI"], rel=0.005)  # About the level axis
+    assert s["EI"] == pytest.approx(s["EI_level"] - s["EI_product"] ** 2 / s["EI_chordwise_level"], rel=1e-12)
+    if "EI_free" in reference:
+        assert s["EI"] == pytest.approx(reference["EI_free"], rel=0.005)
+    assert s["GJ"] == pytest.approx(reference["GJ"], rel=0.01)
+    assert s["x_shear_center"] == pytest.approx(reference["x_sc"], abs=reference.get("x_sc_tol", 0.003) * chord)
+    if "mass" in reference:
+        assert s["mass_per_length"] == pytest.approx(reference["mass"], rel=0.002)
+
+
+def test_built_up_section_derivatives():
+    """Exact derivatives by the spar's place, the skin's thickness and the chord, against central differences."""
+    from aerosandbox.numpy._dispatch import jacobian_of
+    from aerosandbox.structures import _built_up as b
+
+    def get(x):
+        s = b._section(_FEATHER_KULFAN, x[2], _feather_members(x[0], t_skin=x[1]))
+        return np.stack([s[k] for k in ("EI", "GJ", "x_shear_center", "mass_per_length", "EI_chordwise")])
+
+    x = np.array([_FEATHER_X_SPAR, 0.0254 / 64, _FEATHER_CHORD])
+    exact = jacobian_of(get, x)
+    for k in range(3):
+        h = 1e-6 * x[k]
+        step = np.eye(3)[k] * h
+        central = (get(x + step) - get(x - step)) / (2 * h)
+        assert np.all(np.abs(exact[:, k] - central) <= 1e-5 * np.abs(central) + 1e-9 * np.abs(get(x)) / x[k])
+
+
+def test_built_up_section_in_optimization():
+    """Unknowns of an `Opti` give the numbers' results, and the choices of the places are held."""
+    from aerosandbox.structures import _built_up as b
+
+    opti = asb.Opti()
+    x_spar = opti.variable(init_guess=_FEATHER_X_SPAR)
+    chord = opti.variable(init_guess=_FEATHER_CHORD * np.array([1.0, 0.7, 0.4]))
+    s = b._section(_FEATHER_KULFAN, chord, _feather_members(x_spar))
+    numbers = b._section(_FEATHER_KULFAN, _FEATHER_CHORD * np.array([1.0, 0.7, 0.4]), _feather_members(_FEATHER_X_SPAR))
+    for key in ("EI", "GJ", "x_shear_center", "mass_per_length"):
+        assert opti.value(s[key], opti.initial()) == pytest.approx(numbers[key], rel=1e-12)
+
+
+def test_built_up_section_margins_by_hand():
+    """
+    The modes against the textbooks, on an aluminum I-beam in a NACA 0012 (no skins), a closed skin, and a panel:
+    beam theory at the caps' outer fibers, the web's shear flow at mid-height (V Q / I), Hetenyi's 2 sqrt(k EI), Bredt's
+    T / (2 A) and a square plate's 4 pi^2 D / (b^2 t).
+    """
+    from aerosandbox.structures import _built_up as b
+
+    airfoil = asb.KulfanAirfoil("naca0012")
+    kulfan = (airfoil.upper_weights, airfoil.lower_weights, airfoil.leading_edge_weight, airfoil.TE_thickness)
+    chord, h_cap, w_cap, t_web = 0.3, 2e-3, 20e-3, 1e-3
+    members = [b._Cap("cap", 0.3, h_cap, w_cap, aluminum, 2810), b._Web("web", 0.3, t_web, aluminum, 2810, grain_deg=0.0)]
+    s = b._BuiltUp(b._Surface(*kulfan), chord, members)
+    r = b._results(s)
+    rows = {(row["member"], row["mode"]): row for row in r["margins"]}
+    cap = s._caps[id(members[0]), "upper"]
+    web = s._webs[0]
+    # Beam theory: positive bending compresses the upper cap's outer fiber, E M (z - z_na) / EI, at its corners
+    outer = float(cap["Z"] + h_cap / 2)
+    assert float(np.min(rows["cap (upper)", "strength"]["stress"])) == pytest.approx(-71e9 * (outer - float(s.z_na)) / float(s.EI), rel=1e-3)
+    # Shear flow at the web's mid-height: V / I times the first moment of the cap and the web's upper half, E-weighted
+    h = float(web["h"])
+    Q = float(cap["A"]) * (float(cap["Z"]) - float(s.z_na)) + t_web * (h / 2) ** 2 / 2
+    assert abs(float(rows["web", "shear strength"]["shear"])) * t_web == pytest.approx(71e9 * Q / float(s.EI), rel=1e-6)
+    # Hetenyi: the cap on the web as an elastic foundation, k = E t / (h / 2)
+    k = 71e9 * t_web / (h / 2)
+    assert float(rows["cap (upper)", "buckling on the web"]["critical"]) == pytest.approx(2 * (k * 71e9 * w_cap * h_cap**3 / 12) ** 0.5, rel=1e-9)
+    # Bredt: a closed skin of 1 mm, its shear flow per unit torque 1 / (2 A) of the area its mid-line encloses; and the
+    # wall's own (Saint-Venant) torsion, G t per GJ, on both faces: 73,464 Pa per N m on one (70,436 + 3,028), 67,408 on the other
+    t = 1e-3
+    s = b._BuiltUp(b._Surface(*kulfan), chord, [b._Cover("skin", t, 2810, aluminum, (0.0, 1.0))])
+    row = next(row for row in b._results(s)["margins"] if row["member"] == "skin (upper)" and row["mode"] == "shear strength")
+    x = np.cos(np.linspace(np.pi, 0, 2001)) / 2 + 0.5
+    enclosed = np.trapezoid(airfoil.local_thickness(x), x) * chord**2 - t * 2.04 * chord / 2  # Less half the wall, about
+    faces, own = np.abs(np.asarray(row["torque"])), 27e9 * t / float(s.GJ)
+    assert np.max(faces) == pytest.approx(1 / (2 * enclosed * t) + own, rel=0.01)
+    assert np.min(faces) == pytest.approx(1 / (2 * enclosed * t) - own, rel=0.01)
+    # A square panel between ribs, in compression along the span: 4 pi^2 D / (b^2 t)
+    s.pitch = 0.1
+    isotropic = Material(71e9, 71e9 / (2 * 1.33), 2810, 460e6, 270e6, poissons_ratio=0.33)
+    compression, _ = s._panel(isotropic, 0.1, 1e-3)
+    D = 71e9 * 1e-3**3 / (12 * (1 - 0.33**2))
+    assert float(compression) == pytest.approx(4 * np.pi**2 * D / (0.1**2 * 1e-3), rel=1e-9)
+
+
+def test_built_up_section_covers_are_read_where_their_strain_is_largest():
+    """
+    Feather's root: free to bend fore and aft, its neutral axis tilts, and the D-box's largest compression lies on the
+    upper side near x/c 0.11, 2.7 times that at its crest (where it was read): each point of a cover has its rows. Films
+    have none: their tension is not modeled.
+    """
+    from aerosandbox.structures import _built_up as b
+
+    def upper_strength(n_points):
+        r = b._section(_FEATHER_KULFAN, _FEATHER_CHORD, _feather_members(_FEATHER_X_SPAR), n_points=n_points)
+        return next(row for row in r["margins"] if row["member"] == "D-box (upper)" and row["mode"] == "strength")["stress"]
+
+    stress, fine = upper_strength(8), upper_strength(64)
+    assert np.min(stress) == pytest.approx(np.min(fine), rel=0.01)
+    s = b._BuiltUp(b._Surface(*_FEATHER_KULFAN), _FEATHER_CHORD, _feather_members(_FEATHER_X_SPAR))
+    # Its ends and where it runs parallel to the neutral axis: the extremes of 20,001 points along its mid-line
+    (a, b_), upper = s._piece_ends, [p for p, (side, _) in enumerate(s.pieces) if side == "upper" and s.mask[0, p]]
+    x = np.concatenate([np.linspace(max(a[p], 1e-14), b_[p], 20001) for p in upper])
+    z, dz, _ = s.surface.at(x[None, :], np.array([True]))
+    r_ = np.sqrt(1 + dz[0] ** 2)
+    d = float(s.depth[0][upper[0]])
+    det = s.EI * s.EI_chordwise - s.EI_product**2
+    dense = 80e6 / 0.037 * (s.EI_product * (_FEATHER_CHORD * x + d * dz[0] / r_ - s.x_na) - s.EI_chordwise * (_FEATHER_CHORD * z[0] - d / r_ - s.z_na)) / det
+    assert np.min(stress) == pytest.approx(np.min(dense), rel=1e-6) and np.max(stress) == pytest.approx(np.max(dense), rel=2e-5)  # (The nose's point at 1e-12)
+    X, Z = s._layers[0][0], s._layers[0][1]
+    upper = [p for p, (side, _) in enumerate(s.pieces) if side == "upper" and s.mask[0, p]]
+    crest = np.unravel_index(np.argmax(Z[upper, :]), Z[upper, :].shape)
+    Xc, Zc = X[upper, :][crest], Z[upper, :][crest]
+    det = s.EI * s.EI_chordwise - s.EI_product**2
+    at_crest = 80e6 / 0.037 * (s.EI_product * (Xc - s.x_na) - s.EI_chordwise * (Zc - s.z_na)) / det
+    assert np.min(stress) / at_crest > 2.5
+    # Buckling: its compression over its critical stress, which grows with the local curvature, is largest where 20,001
+    # points have it, on each side and for each sign of the bending moment; under shear and torque too, its index (the
+    # shear peaking elsewhere), against the same points with their own shear
+    r = b._results(s)
+    material = Material(80e6 / 0.037, 80e6, 100, 1e9, 1e9)
+    mean = np.sqrt(material.elastic_modulus * material.transverse_modulus)
+    for side in ("upper", "lower"):
+        row = next(row for row in r["margins"] if row["member"] == f"D-box ({side})" and row["mode"] == "buckling")
+        here = [p for p, (sd, _) in enumerate(s.pieces) if sd == side and s.mask[0, p]]
+        width = float(np.sum(s._layers[0][2][here, :]))
+        sigma = float(s._panel(material, width, 0.0254 / 64)[0])
+        A, B = mean * width**2 / (4 * np.pi**2), 0.3 * 0.0254 / 64 * mean / np.sqrt(3)
+        x = np.concatenate([np.linspace(max(a[p], 1e-14), b_[p], 20001) for p in here])
+        z, dz, ddz = s.surface.at(x[None, :], np.array([side == "upper"]))
+        sign, r_ = (1.0 if side == "upper" else -1.0), np.sqrt(1 + dz[0] ** 2)
+        d = float(s.depth[0][here[0]])
+        X, Z = _FEATHER_CHORD * x + d * sign * dz[0] / r_, _FEATHER_CHORD * z[0] - d * sign / r_
+        compression = -80e6 / 0.037 * (s.EI_product * (X - s.x_na) - s.EI_chordwise * (Z - s.z_na)) / det
+        k = ddz[0] / r_**3 / _FEATHER_CHORD
+        dense = compression / (sigma + A * B * k**2 / (A * np.abs(k) + B))
+        scale = 1e-4 * np.max(np.abs(dense))  # (Two steps from starts a quarter of the piece apart)
+        assert np.max(b._buckled(row, 1.0, 0.0, 0.0)) == pytest.approx(np.max(dense), abs=scale)
+        assert np.max(b._buckled(row, -1.0, 0.0, 0.0)) == pytest.approx(-np.min(dense), abs=scale)
+        theta = np.linspace(0, np.pi, 20001) + np.asarray(row["zero"])
+        compression, critical, shear, torque = row["at"](theta)
+        for M, V, T in ((1.0, 40.0, 0.0), (1.0, -40.0, 0.5), (-1.0, 40.0, -0.5)):
+            index = M * compression / critical + ((V * shear + T * torque) / row["shear_critical"]) ** 2
+            assert np.max(b._buckled(row, M, V, T)) == pytest.approx(np.max(index), rel=1e-2)  # (The bar: 1% at most below)
+    mylar = Material(4e9, 4e9 / 2.6, 1390, 1e8, 5e7)
+    members = [*_feather_members(_FEATHER_X_SPAR), b._Cover("film", 7.5e-6, 1390, mylar, (_FEATHER_X_SPAR, 1.0), film=True)]
+    rows = b._section(_FEATHER_KULFAN, _FEATHER_CHORD, members)["margins"]
+    assert not [row for row in rows if row["member"].startswith("film")]

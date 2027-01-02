@@ -11,7 +11,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_diff
 from aerosandbox.common import (
     ImplicitAnalysis,
     _find_in,
-    _get_numbers,
+    _solve_with_numbers,
     _has_pandas,
     _is_captured,
     _runs_on_batches,
@@ -128,10 +128,9 @@ class Trim(ImplicitAnalysis):
 
     With `thrust=0` instead, it glides, and `trim.flight_path_angle_deg` is the glide angle.
 
-    Get its dynamic modes in trim:
+    Get its dynamic modes in trim, at each speed (see `linearize()`):
 
-    >>> aero = asb.AeroBuildup(trim.airplane, trim.op_point).run_with_stability_derivatives()
-    >>> asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)
+    >>> trim.linearize().modes()
 
     Find the speed at which it glides best, in an optimization problem (where `airplane` and
     `mass_props` may contain optimization variables too):
@@ -488,7 +487,7 @@ class Trim(ImplicitAnalysis):
                 m = len(unknowns)
                 x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
             else:
-                x, jacobian = solve(_get_numbers(inputs))
+                x, jacobian = _solve_with_numbers(inputs, solve)
 
             # On a copy, since derivatives may run it again later (see `np.differentiate_root()`), of a copy of the trim as it
             # is now, which stores no results: they would keep it alive through PyTorch's graph. Then the state of the root
@@ -655,15 +654,15 @@ class Trim(ImplicitAnalysis):
         shape = self._get_batch_shape(self.op_point)
 
         def mask(value):
-            if not isinstance(value, (float, _onp.ndarray, _onp.number)):
+            if not isinstance(value, (int, float, _onp.ndarray, _onp.number)):
                 return value
             array = _onp.asarray(value)
-            if array.dtype.kind != "f" or (len(is_failed) > 1 and array.ndim == 0):
+            if array.dtype.kind not in "iuf" or (len(is_failed) > 1 and array.ndim == 0):
                 return value  # The same for all points, such as a given angle
-            if len(is_failed) == 1:
-                return _onp.full_like(array, _onp.nan)
+            if len(is_failed) == 1:  # Integers too, as objects keep them: NaN as floats
+                return _onp.full(array.shape, _onp.nan)
             rows = is_failed.reshape(shape + (1,) * (array.ndim - len(shape)))
-            return _onp.where(rows, _onp.nan, array)
+            return _onp.where(rows, _onp.nan, array.astype(float))
 
         self.deflections_deg = {k: mask(v) for k, v in self.deflections_deg.items()}
         self.airplane = self.airplane.with_control_deflections(
@@ -679,8 +678,8 @@ class Trim(ImplicitAnalysis):
             self.flight_path_angle_deg = mask(self.flight_path_angle_deg)
         if "bank_angle_deg" in self._unknowns:
             self.bank_angle_deg = mask(self.bank_angle_deg)
-        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg)
         self.thrust = mask(self.thrust)
+        self._note_on_op_point()
         self.aero = {k: mask(v) for k, v in self.aero.items()}
 
     def _get_errors_at(self, airplane: Airplane, op_point: OperatingPoint, x) -> Array:
@@ -762,7 +761,6 @@ class Trim(ImplicitAnalysis):
             from_axes="wind",
             to_axes="body",
         )
-        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg)  # So that `get_modes()` can warn of a climb
 
         self.aero = self._run_analysis(lambda analysis: analysis.run())
         self.thrust = self.aero["D"] + self.mass_props.mass * self.g * np.sind(
@@ -770,6 +768,16 @@ class Trim(ImplicitAnalysis):
         )
         if self.propulsors is not None:  # Its part along the flight path balances these
             self.thrust = self.thrust / self._get_thrust_line()[0][0]
+        self._note_on_op_point()
+
+    def _note_on_op_point(self) -> None:
+        """
+        Note the flight path angle on the operating point, so that `get_modes()` can warn of a climb, and the moment of the
+        thrust of `propulsors` about the center of gravity, which `asb.review()` can't see (see
+        `OperatingPoint._set_flight_path_angle_deg()`).
+        """
+        moment = None if self.propulsors is None else [self.thrust * m for m in self._get_thrust_line()[1]]
+        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg, moment, self.airplane, self.mass_props)
 
     def _get_down(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
         """The direction of gravity, in wind axes: from the flight path angle and the bank angle."""
@@ -1038,19 +1046,25 @@ class Trim(ImplicitAnalysis):
         speed by the states, as in the example.
 
         What else it leaves out: without `propulsors`, the thrust acts along the trim's flight path, through the center
-        of gravity, and turns with the airplane. The air's density and the heading do not change.
+        of gravity, and turns with the airplane. The heading does not change, nor does the air's density with the
+        height, which matters for a slow phugoid: for a transport at 11 km and Mach 0.78, 0.0073 Hz with a damping
+        ratio of 0.06, where a flight in time through the atmosphere gives 0.0089 Hz and about 0.02.
 
         **The forces don't lag behind the state.** The analysis takes each state as a steady flow: with the rates, but
         not the rates of change of the angles. So two things are left out that move the modes: the lift of each wing
         builds up over a few chords of travel after a change (Wagner's function), and the tail meets the wing's downwash
-        late, by the time that the air takes from the wing to the tail (the Cm_alpha_dot of textbooks). With both, in
-        linear models of five airplanes, from a light airplane of 635 kg to a glider of 67 g, the short period moved by
-        19 to 62% (on the powered airplanes more damped, mostly by the late downwash), the roll mode became 11 to 27%
-        faster, on the glider 6 to 16% slower, and the Dutch roll moved by 2 to 6%, but on the glider by 23 to 88%, less
-        damped, and close to neutral at its least-sink speed. The phugoid's damping fell by 0.002 to 0.03 1/s (on the
-        glider by 0.04 to 0.21): with the thrust held, the barely damped phugoids of the light airplane at 27 and
-        35 m/s and of a trainer of 1.5 m at 11 m/s (-0.003 to -0.009 1/s) then grow slightly (up to +0.012 1/s); at
-        constant power, no mode changed its sign.
+        late, by the time that the air takes from the wing to the tail. The second is the Cm_alpha_dot of textbooks,
+        -2 a_t V_H (l_t / c) d(epsilon)/d(alpha): about -3.4 for a light airplane of 635 kg, and -4 to -7 for model
+        airplanes of 0.9 to 3 m. `asb.get_linearized_dynamics()` and `asb.get_modes()` take it as "Cmadot" (and
+        "CLadot"); this doesn't. With both, in linear models of four powered airplanes (that light airplane, a motor
+        glider of 3 m, and trainers of 1.5 and 0.9 m), the short period moved by 22 to 69%, more damped (mostly by the
+        late downwash: 15 to 52% with it alone), the roll mode became 11 to 27% faster, and the Dutch roll 2 to 6% more
+        damped. So for these, the modes here err on the safe side. The phugoid does not: its damping fell by 0.001 to
+        0.007 1/s, so that the light airplane's at 27 m/s with the thrust held (-0.003 1/s) grows slightly
+        (+0.0015 1/s). At constant power, no mode changed its sign. On a very light glider, the downwash takes longer
+        to reach the tail than its fastest modes take to die out: on one of 67 g, about 0.2 s, against 0.04 to 0.08 s
+        for its roll and short period. There, no correction of these modes by a number such as Cm_alpha_dot holds, and
+        how far the two move them is not known.
 
         Returns
         -------
@@ -1091,7 +1105,6 @@ class Trim(ImplicitAnalysis):
         >>> powered = asb.LinearizedFlight(trim, lin.A + lin.B[..., -1:] * thrust_by_state[..., None, :], lin.B)
         >>> powered.modes()["phugoid"]["eigenvalue_real"]
         """
-        from aerosandbox.dynamics.flight_dynamics.added_mass import added_mass
         from aerosandbox.dynamics.flight_dynamics.linearized_flight import LinearizedFlight
 
         example = self.analysis(airplane=self.airplane, op_point=self.op_point)
@@ -1101,103 +1114,129 @@ class Trim(ImplicitAnalysis):
                 "derivatives. Use another `analysis`, such as `asb.AeroBuildup`, or, for level flight, `asb.get_modes()` "
                 "with the analysis's own stability derivatives."
             )
-        masses = added_mass(
-            self.airplane, density=self.op_point.atmosphere.density(), xyz_ref=self.mass_props.xyz_cg
-        )
-        like = _find_in(self, lambda x: x if np.library_of(x) else None)
-        n = len(self.controls)
 
-        def get_loads(changes):
-            loads = self._get_loads(changes)
-            return loads, loads
+        def run(changes, flow):  # The air with the deflections of `controls` changed
+            perturbed = copy.copy(self)
+            perturbed.deflections_deg = {
+                name: self.deflections_deg[name] + changes[i] for i, name in enumerate(self.controls)
+            }
+            perturbed.airplane = self.airplane.with_control_deflections(deflections_deg=perturbed.deflections_deg)
+            perturbed.airplane.xyz_ref = list(self.mass_props.xyz_cg)
+            return perturbed._run_analysis(lambda analysis: analysis.run(), flow)
 
-        try:  # The loads by what they depend on, in one run of the analysis, and then the rates through them (chain rule)
-            by_changes, loads = jacobian_of(get_loads, _onp.zeros(6 + n), like=like, has_aux=True)
+        thrust_line = None
+        if self.propulsors is not None:
+            force, moment = self._get_thrust_line()
+            thrust_line = (list(self.op_point.convert_axes(*force, from_axes="wind", to_axes="body")), moment)
+        try:
+            A, B = _linearize(
+                self.airplane, self.op_point, self.mass_props, run, down=self._get_down(),
+                shape=self._get_batch_shape(self.op_point), n=len(self.controls), thrust=self.thrust,
+                thrust_line=thrust_line, g=self.g, like=_find_in(self, lambda x: x if np.library_of(x) else None),
+            )  # fmt: skip
         except NoValueYet as error:
             raise NotImplementedError(
                 f"`linearize()` differentiates the analysis exactly, and {type(example).__name__}.run() needs numbers "
                 f"({error}). Write it with `aerosandbox.numpy`, or use another `analysis`."
             ) from error
-
-        def get_linear_loads(changes):
-            return loads + sum(by_changes[..., i] * changes[i] for i in range(6 + n))
-
-        jacobian = jacobian_of(
-            functools.partial(self._get_rates, added_mass=masses, get_loads=get_linear_loads),
-            _onp.zeros(8 + n + 1),
-            like=like,
-        )
-        return LinearizedFlight(self, jacobian[..., :8], jacobian[..., 8:])
+        return LinearizedFlight(self, A, B)
 
     def _get_state(self) -> list:
         """The states of `LinearizedFlight` in trim: u, v, w, p, q, r, phi, theta (body axes)."""
-        op_point = self.op_point
-        velocity = op_point.convert_axes(op_point.velocity, 0.0, 0.0, from_axes="wind", to_axes="body")
-        down = op_point.convert_axes(*self._get_down(), from_axes="wind", to_axes="body")
-        return [*velocity, op_point.p, op_point.q, op_point.r, np.arctan2(down[1], down[2]), np.arcsin(-down[0])]
+        return _state_of(self.op_point, self._get_down())
 
-    def _get_loads(self, changes) -> Array:
-        """
-        What `Trim` reads of the analysis (..., 6): "L", "D", "Y" [N], and "l_b", "m_b", "n_b" [N m], at the trim plus
-        `changes` of u, v, w, p, q, r, and then of the deflections of `controls` [deg].
-        """
-        from aerosandbox.dynamics.rigid_body import DynamicsRigidBody3DBodyEuler
 
-        u, v, w, p, q, r = [x + changes[i] for i, x in enumerate(self._get_state()[:6])]
+def _state_of(op_point: OperatingPoint, down: Sequence[Vectorizable]) -> list:
+    """
+    The states of `LinearizedFlight` at an operating point whose vertical is `down` (in wind axes): u, v, w, p, q, r,
+    phi, theta (body axes).
+    """
+    velocity = op_point.convert_axes(op_point.velocity, 0.0, 0.0, from_axes="wind", to_axes="body")
+    down = op_point.convert_axes(*down, from_axes="wind", to_axes="body")
+    return [*velocity, op_point.p, op_point.q, op_point.r, np.arctan2(down[1], down[2]), np.arcsin(-down[0])]
+
+
+_LOADS = ("L", "D", "Y", "l_b", "m_b", "n_b")  # What `Trim` reads of the analysis
+_RATES = ("u_b", "v_b", "w_b", "p", "q", "r", "phi", "theta")  # Of the states of `LinearizedFlight`
+
+
+def _linearize(
+    airplane: Airplane,
+    op_point: OperatingPoint,
+    mass_props: MassProperties,
+    run: Callable[[list, OperatingPoint], dict[str, Any]],
+    *,
+    down: Sequence[Vectorizable],
+    shape: tuple[int, ...],
+    n: int = 0,
+    thrust: Vectorizable = 0.0,
+    thrust_line: tuple[list, list] | None = None,
+    g: float = 9.81,
+    like: Any = None,
+) -> tuple[Array, Array]:
+    """
+    The dynamics of `Trim.linearize()`, and of `asb.review()` at a state that may not be in trim: A (..., 8, 8) and
+    B (..., 8, n + 1), the Jacobians of `state_derivatives()` of an `asb.DynamicsRigidBody3DBodyEuler` by the states u,
+    v, w, p, q, r, phi, theta (body axes) and by the inputs, n deflections [deg] and the thrust [N], at the state of
+    `op_point` (its speed, angles and rates), whose vertical is `down` (wind axes), for a batch of `shape`.
+
+    The forces: those of the air, `run(changes, flow)`, which runs the analysis about the center of gravity at the
+    operating point `flow` with the n deflections changed by `changes`, and reads "L", "D", "Y", "l_b", "m_b" and "n_b";
+    the `thrust`, along `thrust_line` (the force and the moment about the center of gravity of 1 N, body axes; None:
+    along the velocity of the state, through the center of gravity), fixed in body axes; gravity; and the added mass of
+    the air (`asb.added_mass()` of `airplane`). A force or moment fixed in body axes adds nothing to A: so where these
+    do not balance, A is that of the state with what is missing held fixed in body axes, as the thrust is.
+
+    The derivatives are exact, by `jacobian_of()` in the library of `like`: the loads by what they depend on in one run of
+    the analysis, then the rates through them (chain rule). Raises `NoValueYet` where the analysis needs numbers.
+    """
+    from aerosandbox.dynamics.flight_dynamics.added_mass import added_mass
+    from aerosandbox.dynamics.rigid_body import DynamicsRigidBody3DBodyEuler
+
+    state = _state_of(op_point, down)
+    masses = added_mass(airplane, density=op_point.atmosphere.density(), xyz_ref=mass_props.xyz_cg)
+
+    def get_loads(changes):  # Of u, v, w, p, q, r, then of the deflections
+        u, v, w, p, q, r = [x + changes[i] for i, x in enumerate(state[:6])]
         dyn = DynamicsRigidBody3DBodyEuler(u_b=u, v_b=v, w_b=w)  # For its angles of the flow, as `simulate()` has them
-        perturbed = copy.copy(self)
-        perturbed.deflections_deg = {
-            name: self.deflections_deg[name] + changes[6 + i] for i, name in enumerate(self.controls)
-        }
-        perturbed.airplane = self.airplane.with_control_deflections(deflections_deg=perturbed.deflections_deg)
-        perturbed.airplane.xyz_ref = list(self.mass_props.xyz_cg)
-        flow = self.op_point.copy()
+        flow = op_point.copy()
         flow.velocity, flow.alpha_deg, flow.beta_deg = dyn.speed, dyn.alpha_deg, dyn.beta_deg
         flow.p, flow.q, flow.r = p, q, r
-        aero = perturbed._run_analysis(lambda analysis: analysis.run(), flow)
-        shape = self._get_batch_shape(self.op_point)
-        return np.stack([np.broadcast_to(aero[k], shape) for k in ("L", "D", "Y", "l_b", "m_b", "n_b")], axis=-1)
+        aero = run([changes[6 + i] for i in range(n)], flow)
+        loads = np.stack([np.broadcast_to(aero[k], shape) for k in _LOADS], axis=-1)
+        return loads, loads
 
-    def _get_rates(self, changes, added_mass, get_loads) -> Array:
-        """
-        The rates of the states of `LinearizedFlight` (..., 8), at the trim plus `changes` of the states and then of the
-        inputs (the controls [deg] and the thrust [N]): `state_derivatives()` of the rigid body with the loads of the air
-        from `get_loads` (as `_get_loads()` takes its changes), the thrust along the trim's thrust line, and gravity.
-        """
-        from aerosandbox.dynamics.rigid_body import DynamicsRigidBody3DBodyEuler
+    by_changes, loads = jacobian_of(get_loads, _onp.zeros(6 + n), like=like, has_aux=True)
+    if thrust_line is None:
+        thrust_line = ([x / op_point.velocity for x in state[:3]], [0.0, 0.0, 0.0])
 
-        n = len(self.controls)
-        state = self._get_state()
+    def get_rates(changes):  # Of the states, then of the inputs
         u, v, w, p, q, r, phi, theta = [x + changes[i] for i, x in enumerate(state)]
         dyn = DynamicsRigidBody3DBodyEuler(
-            mass_props=self.mass_props, u_b=u, v_b=v, w_b=w, phi=phi, theta=theta, p=p, q=q, r=r, added_mass=added_mass
+            mass_props=mass_props, u_b=u, v_b=v, w_b=w, phi=phi, theta=theta, p=p, q=q, r=r, added_mass=masses
         )
 
-        ### The air, at this state
-        loads = get_loads([changes[i] for i in [*range(6), *range(8, 8 + n)]])
-        lift, drag, side_force, *moment = [loads[..., i] for i in range(6)]
-        flow = self.op_point.copy()
+        ### The air, at this state, from the derivatives of its loads
+        air = loads + sum(by_changes[..., i] * changes[k] for i, k in enumerate([*range(6), *range(8, 8 + n)]))
+        lift, drag, side_force, *moment = [air[..., i] for i in range(6)]
+        flow = op_point.copy()
         flow.alpha_deg, flow.beta_deg = dyn.alpha_deg, dyn.beta_deg
         force = flow.convert_axes(-drag, side_force, -lift, from_axes="wind", to_axes="body")
         dyn.add_force(Fx=force[0], Fy=force[1], Fz=force[2], axes="body")
         dyn.add_moment(Mx=moment[0], My=moment[1], Mz=moment[2], axes="body")
 
-        ### The thrust, along the trim's thrust line, which turns with the airplane
-        thrust = self.thrust + changes[8 + n]
-        if self.propulsors is None:
-            force, moment = [x / self.op_point.velocity for x in state[:3]], [0.0, 0.0, 0.0]
-        else:
-            force, moment = self._get_thrust_line()
-            force = self.op_point.convert_axes(*force, from_axes="wind", to_axes="body")
-        dyn.add_force(Fx=thrust * force[0], Fy=thrust * force[1], Fz=thrust * force[2], axes="body")
-        dyn.add_moment(Mx=thrust * moment[0], My=thrust * moment[1], Mz=thrust * moment[2], axes="body")
-        dyn.add_gravity_force(g=self.g)
+        ### The thrust, along its line, which turns with the airplane
+        push = thrust + changes[8 + n]
+        force, moment = thrust_line
+        dyn.add_force(Fx=push * force[0], Fy=push * force[1], Fz=push * force[2], axes="body")
+        dyn.add_moment(Mx=push * moment[0], My=push * moment[1], Mz=push * moment[2], axes="body")
+        dyn.add_gravity_force(g=g)
 
         rates = dyn.state_derivatives()
-        shape = self._get_batch_shape(self.op_point)
-        return np.stack(
-            [np.broadcast_to(rates[k], shape) for k in ("u_b", "v_b", "w_b", "p", "q", "r", "phi", "theta")], axis=-1
-        )
+        return np.stack([np.broadcast_to(rates[k], shape) for k in _RATES], axis=-1)
+
+    jacobian = jacobian_of(get_rates, _onp.zeros(8 + n + 1), like=like)
+    return jacobian[..., :8], jacobian[..., 8:]
 
 
 _THROW_DIGIT = 0.05  # [deg] Half the last digit of a deflection as the texts show it: less beyond a limit is at it
