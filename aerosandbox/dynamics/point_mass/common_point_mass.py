@@ -3,6 +3,7 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
 from aerosandbox.optimization.opti import _get_opti
 from aerosandbox import _renamed
+from aerosandbox._callers import _is_own_module
 from aerosandbox.common import _Batched, _vector_components
 from aerosandbox.performance.operating_point import _Axes
 from abc import abstractmethod
@@ -310,12 +311,13 @@ class _DynamicsPointMassBaseClass(_Batched):
     def _inputs(self) -> list[tuple[object, str]]:
         """
         Return the inputs that can have one value for each item of a batch: (object, attribute name). These are the
-        attributes that a new instance of the class has, and those of its mass properties.
+        attributes that a new instance of the nearest class of AeroSandbox has (not those that a subclass adds), and
+        those of its mass properties.
         """
         names = _names_of_inputs.get(type(self))
         if names is None:
-            new = self.get_new_instance_with_state()
-            names = _names_of_inputs[type(self)] = [k for k in vars(new) if k != "mass_props" and not k.startswith("_")]
+            own = next(c for c in type(self).__mro__ if _is_own_module(c.__module__))
+            names = _names_of_inputs[type(self)] = [k for k in vars(own()) if k != "mass_props" and not k.startswith("_")]
         return [(self, name) for name in names] + self.mass_props._inputs()
 
     def __array__(self, dtype="O", copy=None):

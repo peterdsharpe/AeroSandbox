@@ -303,15 +303,29 @@ def test_items_of_batches_are_those_of_numpy(kind):
 
 
 @pytest.mark.parametrize("kind", BATCHES)
+def test_an_index_outside_of_a_batch_raises(kind):
+    """For every library; JAX takes the nearest item of an array without an error (`MassProperties` raised before)."""
+    jnp = pytest.importorskip("jax.numpy")
+    make = BATCHES[kind][0]
+    for library in (onp, jnp):
+        batch = make(library.array([[10.0], [12.0]]), library.array([1.0, 2.0, 3.0]))
+        assert float(_get(batch[-2, 2], BATCHES[kind][2])) == 3
+        for index in (2, -3, (0, 3), (..., -4), (0, 0, 0)):
+            with pytest.raises(IndexError):
+                batch[index]
+
+
+@pytest.mark.parametrize("kind", BATCHES)
 def test_an_object_without_a_batch_is_one_item(kind):
     """
-    `len()` is 1 and iteration gives the object once; `[0]` and `[-1]` give it, and other indices raise. (Before,
-    iterating over an `Atmosphere` or dynamics never ended, and an `OperatingPoint` had no `[0]`, which 4.6 had.)
+    `len()` is 1 and iteration gives the object once; `[0]` and `[-1]` give it, and `[...]` and `[()]`, as of a 0-d array in
+    NumPy; other indices raise, also `[:]`. (Before, iterating over an `Atmosphere` or dynamics never ended, and an
+    `OperatingPoint` had no `[0]`, which 4.6 had.)
     """
     single = BATCHES[kind][0](10.0, 1.0)
     assert len(single) == len(list(itertools.islice(single, 3))) == 1
-    assert single[0] == single[-1] == next(iter(single)) == single
-    for index in (1, -2, slice(None), True):
+    assert single[0] == single[-1] == single[...] == single[()] == next(iter(single)) == single
+    for index in (1, -2, slice(None), None, True, (0,)):
         with pytest.raises(IndexError):
             single[index]
 
