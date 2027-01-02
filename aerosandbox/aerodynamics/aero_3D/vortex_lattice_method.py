@@ -9,7 +9,9 @@ from aerosandbox.numpy._dispatch import convert_like, hold
 from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
-    calculate_induced_velocity_horseshoe,
+    _SheetCore,
+    _calculate_induced_velocity_horseshoe,
+    _get_reaches,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
@@ -228,11 +230,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the chordwise
             panels are spaced.
         vortex_core_radius : float
-            The regularization radius of each vortex core [m]. Keep it very small: the core of a trailing
-            vortex widens downstream (to sqrt(2 * x * r) at a distance x behind the bound vortex), so even 1% of
-            the chord gives wrong results, and induced velocities far downstream, as in a Trefftz plane, come out
-            smeared: for a wing of 4 m half-span, the drag from velocities 1,000 half-spans behind it is 0.8% low
-            with the default radius, and 8% low with 1e-6 m.
+            The radius of each vortex core [m]. Within it, at a distance d from the line of a vortex, its velocity falls
+            by d^2 / (d^2 + r^2), as in a Scully vortex, and the core is as wide all along the vortex. It only keeps the
+            velocity finite where a point lies on a vortex: keep it much smaller than the narrowest strip. 0 works
+            too, but for points on the line of a vortex.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction. The latter gives a more accurate lift: with
@@ -1058,7 +1059,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         mach : float
             The Mach number of the freestream [-].
         vortex_cores : _BoundVortexCores | None
-            The arguments of `calculate_induced_velocity_horseshoe()` that set the vortex cores. By default, only the
+            The arguments of `_calculate_induced_velocity_horseshoe()` that set the vortex cores. By default, only the
             `vortex_core_radius` of the analysis.
         mirror_images : tuple[onp.ndarray, onp.ndarray] | None
             For one point of each panel, placed alike on both halves of a symmetric wing: from `_get_mirror_images()`.
@@ -1087,8 +1088,20 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         left, right = self.left_vortex_vertices, self.right_vortex_vertices
 
-        def compute_rows(z, rows, columns):
-            u, v, w = calculate_induced_velocity_horseshoe(
+        def with_sheet_core(z):
+            """The cores for the points at the heights `z`: the sheet core's start of the wake in the coordinates
+            (x / B, y, z) of the kernel below, and for numbers, the legs whose cores reach the points."""
+            core = cores.get("sheet_core")
+            if not isinstance(core, _SheetCore):
+                return cores
+            (x, y, z_start), (x_right, y_right, z_right) = core.left_start, core.right_start
+            core = core._replace(left_start=(x / B, y, z_start), right_start=(x_right / B, y_right, z_right))
+            field = (_as_column(points[:, 0]) / B, _as_column(points[:, 1]), _as_column(z))
+            vertices = [(_as_row(v[:, 0]) / B, _as_row(v[:, 1]), _as_row(v[:, 2])) for v in (left, right)]
+            return {**cores, "sheet_core": _get_reaches(core, field, *vertices, wake, self._wing_indices)}
+
+        def compute_rows(z, rows, columns, cores_z):
+            u, v, w = _calculate_induced_velocity_horseshoe(
                 x_field=_as_column(points[rows, 0]) / B,
                 y_field=_as_column(points[rows, 1]),
                 z_field=_as_column(z[rows]),
@@ -1100,16 +1113,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                 z_right=_as_row(right[columns, 2]),
                 trailing_vortex_direction=wake,
                 gamma=1.0,
-                **{name: _take(radius, rows, columns) for name, radius in cores.items()},
+                **{name: _take(radius, rows, columns) for name, radius in cores_z.items()},
             )
             return [u / B, v, w]
 
         def compute(z):
             inputs = [z, points, left, right, mach, *cores.values()]
+            cores_z = with_sheet_core(z)
 
             def compute_block(rows, columns):
                 if np.is_symbolic(inputs):
-                    return compute_rows(z, rows, columns)
+                    return compute_rows(z, rows, columns, cores_z)
                 # In blocks that fit into the processor's cache, this takes about half the time
                 n_columns = len(range(*columns.indices(len(left)))) if isinstance(columns, slice) else len(columns)
                 n_rows = max(1, 20_000 // n_columns)
@@ -1118,7 +1132,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                     chunks = [slice(i, min(i + n_rows, stop)) for i in range(start, stop, n_rows)]
                 else:
                     chunks = [rows[i : i + n_rows] for i in range(0, len(rows), n_rows)]
-                blocks = [compute_rows(z, chunk, columns) for chunk in chunks]
+                blocks = [compute_rows(z, chunk, columns, cores_z) for chunk in chunks]
                 return [np.concatenate(component) for component in zip(*blocks)]
 
             gather = np.library_of(inputs) != "jax"
