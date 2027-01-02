@@ -168,8 +168,8 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
     @classmethod
     def from_rotation_matrix(
         cls,
-        rotation_matrix: onp.ndarray,
         mass_props: MassProperties | None = None,
+        rotation_matrix: onp.ndarray | None = None,
         **state: Any,
     ) -> Self:
         """
@@ -181,10 +181,10 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
 
         Parameters
         ----------
+        mass_props : MassProperties | None
+            The mass properties, in geometry axes. First, as in `from_euler_angles()` and the constructor.
         rotation_matrix : onp.ndarray
             The rotation matrix, of shape (3, 3), or (N, 3, 3) for N points of a trajectory.
-        mass_props : MassProperties | None
-            The mass properties, in geometry axes.
         **state : Any
             The other states, such as `u_b` or `p`.
 
@@ -197,9 +197,18 @@ class DynamicsRigidBody3DBodyQuaternion(DynamicsRigidBody3DBodyEuler):
         Examples
         --------
         >>> rot = np.rotation_matrix_from_euler_angles(pitch_angle=np.pi / 2)
-        >>> dyn = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(rot)
+        >>> dyn = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(rotation_matrix=rot)
         >>> print(np.degrees(dyn.theta))  # 90
         """
+        if not (mass_props is None or isinstance(mass_props, MassProperties)) or isinstance(
+            rotation_matrix, MassProperties
+        ):
+            raise TypeError(
+                "`from_rotation_matrix()` takes `mass_props` first, as `from_euler_angles()` and the constructor, and then "
+                "`rotation_matrix`: write `from_rotation_matrix(mass_props, rotation_matrix)`, or give them by name."
+            )
+        if rotation_matrix is None:
+            raise TypeError("`from_rotation_matrix()` needs `rotation_matrix`.")
         if np.is_symbolic(rotation_matrix):
             raise TypeError(
                 "`from_rotation_matrix()` takes numbers. In an optimization, use `from_euler_angles()`, or the "
