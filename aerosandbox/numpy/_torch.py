@@ -849,7 +849,7 @@ def stop_derivatives(x):
 
 
 def gradient(f, x: torch.Tensor) -> Array:
-    return torch.func.grad(lambda x: f(adopt(x)))(x)
+    return adopt(torch.func.grad(lambda x: f(adopt(x)))(x))
 
 
 def jacobian(f, x: torch.Tensor, has_aux: bool = False):
@@ -859,15 +859,16 @@ def jacobian(f, x: torch.Tensor, has_aux: bool = False):
     if in_transform or forward_ad._current_level >= 0:  # `forward_ad` can't go through these
         # Nor can `jacfwd()` go through a `forward_ad` of somebody else
         differentiate = torch.func.jacfwd if in_transform else torch.func.jacrev
+        # (Their results are plain tensors, whose operators keep none of the rules of `Array`)
         if not has_aux:
-            return differentiate(lambda x: f(adopt(x)))(x)
+            return adopt(differentiate(lambda x: f(adopt(x)))(x))
         split, join = split_aux(
             lambda x: f(adopt(x)),
             _pytree.tree_flatten,
             lambda layout, leaves: _pytree.tree_unflatten(leaves, layout),
         )
         jacobian, arrays = differentiate(split, has_aux=True)(x)
-        return jacobian, join(arrays)
+        return adopt(jacobian), join([adopt(a) for a in arrays])
     # PyTorch's own forward mode, one input at a time. (With `jacfwd()`, derivatives of single precision get double.)
     columns, aux = [], None
     for i, direction in enumerate(

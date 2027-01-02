@@ -489,6 +489,7 @@ def _look_up(
     continuations are taken one axis after the other, with the mixed derivatives at the corner, so the chart is C1
     everywhere.
     """
+    x = tuple(np.adopt(x_i) for x_i in x)  # So that the charts' constants take the precision of tensors
     shape = onp.broadcast_shapes(*(np.shape(x_i) for x_i in x))
 
     def column(x_i):  # The coordinates of one axis at all n points, as a column
@@ -1534,6 +1535,9 @@ def high_lift_airfoil(
     >>> flap["delta_Cl_max"]
     """
     _check_device(device)
+    # Tensors that keep their precision in these formulas, also in the forward derivatives of `torch.func` (pytorch#207479)
+    deflection_deg, chord_fraction = np.adopt(deflection_deg), np.adopt(chord_fraction)
+    chord_extension, Re = np.adopt(chord_extension), np.adopt(Re)
     if not np.is_symbolic(chord_fraction) and not np.all(
         (np.array(chord_fraction) > 0) & (np.array(chord_fraction) < 1)
     ):

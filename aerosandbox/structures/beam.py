@@ -187,7 +187,7 @@ class CantileverBeam(AeroSandboxObject):
 
         def per_case(x):
             """A quantity of each case of the batch, with an axis for the stations after it."""
-            return np.reshape(x, np.shape(x) + (1,)) if np.ndim(x) else x
+            return np.reshape(x, np.shape(x) + (1,)) if np.ndim(x) else np.adopt(x)
 
         def get_internal_loads(load_per_length, point_loads):
             """Integrate loads from the tip to each station. Returns the total and its moment."""

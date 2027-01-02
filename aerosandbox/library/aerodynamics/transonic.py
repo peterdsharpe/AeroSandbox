@@ -94,7 +94,7 @@ def wave_drag_area_from_series(coefficients: Array) -> Array:
     True
     """
     n = np.arange(1, coefficients.shape[-1] + 1)
-    return np.pi / 4 * np.sum(coefficients**2 * n, axis=-1)  # The array first: NumPy's arrays don't multiply tensors
+    return np.pi / 4 * np.sum(np.adopt(coefficients) ** 2 * n, axis=-1)
 
 
 @renamed_arguments

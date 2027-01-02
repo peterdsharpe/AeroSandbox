@@ -1,5 +1,6 @@
 """Tests of `Wing.section_at()`, the exact cross-section of a wing's skin, for ribs and templates."""
 
+import importlib.util
 from typing import Literal
 
 import numpy as onp
@@ -135,3 +136,8 @@ def test_numbers_only():
     wing.xsecs[1].airfoil = airfoil
     with pytest.raises(TypeError, match="index one airplane of the batch"):
         wing.section_at(0.5)
+    if importlib.util.find_spec("torch"):  # Nor a tensor where it cuts (it raised PyTorch's error for one with derivatives)
+        import torch
+
+        with pytest.raises(TypeError, match=r"np\.get_value\(\)"):
+            make_wing().section_at(torch.tensor(0.5, requires_grad=True))

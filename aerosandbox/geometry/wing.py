@@ -1371,7 +1371,7 @@ class Wing(AeroSandboxObject):
             )
         if self._curve is not None:  # The pieces of a placed smooth wing: the section of its curve
             return self._curve.section_at(span_fraction, plane)
-        numbers_only(self, "`Wing.section_at()`", self._batch_shape())
+        numbers_only([self, span_fraction, plane], "`Wing.section_at()`", self._batch_shape())
         if len(self.xsecs) < 2:
             raise ValueError(f"The wing '{self.name}' needs at least two cross-sections for a section.")
         n_sections = len(self.xsecs) - 1
