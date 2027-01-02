@@ -13,12 +13,14 @@ def airfoil_coefficients_post_stall(
     """
     Estimate post-stall aerodynamics of an airfoil.
 
-    Uses methods given in [1]_.
+    Uses methods given in [1]_, with the coefficients that it gives for the NACA 0012: the airfoil's shape is not used
+    yet, so every airfoil gets the numbers of the NACA 0012, and the moment coefficient is 0. These numbers may improve in
+    a 5.x release.
 
     Parameters
     ----------
     airfoil : Airfoil
-        The airfoil to analyze. Should be an AeroSandbox Airfoil object.
+        The airfoil to analyze. Should be an AeroSandbox Airfoil object. Not used yet: see above.
     alpha_deg : Vectorizable
         The angle of attack [degrees]. Can be either a float or an array of floats.
 
@@ -26,7 +28,7 @@ def airfoil_coefficients_post_stall(
     -------
     tuple
         A tuple of (CL, CD, CM), the lift, drag, and moment coefficients. Each has the same
-        shape as `alpha_deg`.
+        shape as `alpha_deg`. CM is 0.
 
     References
     ----------

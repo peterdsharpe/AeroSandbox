@@ -404,6 +404,10 @@ class Airfoil(Polygon):
         """
         Convert this Airfoil to a KulfanAirfoil by fitting Kulfan (CST) parameters to it.
 
+        With `normalize_coordinates`, the shape sits in the axes of `normalize()`, which turns a cambered airfoil whose
+        coordinates draw another chord line, such as the NACA 4412 by 0.18 degrees, nose down: at the same angle of
+        attack, it then has less lift than this airfoil (2.1% for the NACA 4412 at 4 degrees). See `KulfanAirfoil`.
+
         Parameters
         ----------
         n_weights_per_side : int
@@ -960,7 +964,10 @@ class Airfoil(Polygon):
         alpha_deg : Vectorizable
             Angle of attack [degrees].
         Re : Vectorizable
-            Reynolds number [dimensionless].
+            Reynolds number [dimensionless], by a length of 1 of the coordinates: for an airfoil of chord 1, as those of
+            names, of the database and of `normalize()`, by its chord. So the same airfoil scaled to a chord of 2 has the
+            results of the original at twice this Reynolds number. (A wing reads the coordinates as x/c, so give it
+            airfoils of chord 1: its analyses warn of others.)
         mach : Vectorizable
             Mach number [dimensionless]. "CL", "CM" and "Cpmin" follow the Prandtl-Glauert rule, softened
             towards Mach 1, where the exact rule gives infinite values: at Mach 0.5, they are 1.142 times
@@ -991,7 +998,9 @@ class Airfoil(Polygon):
         control_surfaces : list["ControlSurface"] | None
             Control surfaces to apply to the airfoil before analysis.
         include_360_deg_effects : bool
-            Whether to blend in post-stall (360-degree) aerodynamic effects.
+            Whether to blend in post-stall (360-degree) aerodynamic effects. Past about 20 degrees either way, the
+            results blend into those of `airfoil_coefficients_post_stall()`: the same for every airfoil, with a moment
+            coefficient of 0.
 
         Returns
         -------
@@ -1802,8 +1811,9 @@ class Airfoil(Polygon):
                     xy[:, 1] - hinge_point_y
                 ) * np.sind(deflection_deg / 2) > 0
 
-            orig_u = self.upper_coordinates()
-            orig_l = self.lower_coordinates()[1:, :]
+            # The sides of the coordinates: a `KulfanAirfoil`'s own `upper_coordinates()` samples its shape at 101 points
+            orig_u = Airfoil.upper_coordinates(self)
+            orig_l = Airfoil.lower_coordinates(self)[1:, :]
 
             rotation_matrix = np.rotation_matrix_2D(
                 angle=-np.radians(deflection_deg),
@@ -2066,8 +2076,8 @@ class Airfoil(Polygon):
             The translated Airfoil.
         """
         _one_shape(translate_x=translate_x, translate_y=translate_y)
-        x = self.x() + translate_x
-        y = self.y() + translate_y
+        x = self.x() + np.adopt(translate_x)
+        y = self.y() + np.adopt(translate_y)
 
         return Airfoil(name=self.name, coordinates=np.stack((x, y), axis=1))
 
@@ -2160,7 +2170,7 @@ class Airfoil(Polygon):
         self._known_coordinates(), airfoil._known_coordinates()  # (Their errors, if they have none)
         foil_a, foil_b = spaced([chart_of(self), chart_of(airfoil)], n_points_per_side)
         name = _blend_name(self.name, airfoil.name, blend_fraction)
-        coordinates = foil_a + blend_fraction * (foil_b - foil_a)
+        coordinates = foil_a + np.adopt(blend_fraction) * (foil_b - foil_a)  # A tensor, as one with NumPy's arrays
 
         return Airfoil(
             name=name,

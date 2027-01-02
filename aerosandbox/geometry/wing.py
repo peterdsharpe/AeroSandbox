@@ -4587,8 +4587,10 @@ def _blend_of_loft(
         assert a is not None and b is not None
         return _AirfoilOfLoft(name, a + fraction * (b - a), airfoil_a, airfoil_b, fraction)
     kulfans = isinstance(airfoil_a, KulfanAirfoil) and isinstance(airfoil_b, KulfanAirfoil)
-    if kulfans or np.library_of(fraction) == "unsolved":
+    if kulfans:
         return airfoil_a.blend_with_another_airfoil(airfoil=airfoil_b, blend_fraction=fraction)
+    if np.library_of(fraction) == "unsolved":  # In the airfoils' own axes, as the curve, also where `airfoil_a` is a KulfanAirfoil
+        return Airfoil.blend_with_another_airfoil(airfoil_a, airfoil=airfoil_b, blend_fraction=fraction)
     from aerosandbox.geometry._chart import chart_of, has_nose, outline, union_knots, _BlendChart
 
     charts = [chart_of(airfoil_a), chart_of(airfoil_b)]
