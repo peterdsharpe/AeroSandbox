@@ -854,7 +854,7 @@ def _straight_candidates(
     return found if slack is None else (*found, onp.sqrt(d2), samples, spacing)
 
 
-def _inside(data, points, origins, u_axes, v_axes, has_length, curve=None, curve_values=()):
+def _inside(data, points, origins, u_axes, v_axes, has_length, curve=None, curve_values: tuple = ()):
     """
     Whether points are inside a fuselage, each by itself: not by the normal at its closest point,
     which says nothing at tips, edges, rims and sheets. Inside a section, a point is in the plane of the cross-section
@@ -932,7 +932,7 @@ def _inside(data, points, origins, u_axes, v_axes, has_length, curve=None, curve
     inside = onp.zeros(len(points), bool)
     samples = onp.linspace(0, 1, 17)
     for i, groups, parallel in plans:
-        if parallel:  # Planes of one normal: t is linear
+        if groups is not None and parallel:  # Planes of one normal: t is linear
             normal = onp.cross(*(sum(p[end, axis] for p in groups.values() for end in (0, 1)) for axis in (0, 1)))
             span = normal @ (origins[i + 1] - origins[i])
             if span == 0:
@@ -1172,10 +1172,10 @@ def _search(
     to_point = points - best_closest
 
     ### The sign: of a fuselage, whether the point is inside, by itself (`_inside()`)
-    inside = _inside(data, points, origins, u_axes, v_axes, has_length, curve, curve_values) if isinstance(
+    by_itself = _inside(data, points, origins, u_axes, v_axes, has_length, curve, curve_values) if isinstance(
         curves, _Superellipses) else None
-    if inside is not None:
-        sign = onp.where(inside, -1.0, 1.0)
+    if by_itself is not None:
+        sign = onp.where(by_itself, -1.0, 1.0)
     else:
         ### The sign, from the normal of whatever is closest. Where several are as close (at an edge), from the sum of
         ### their normals: outside a convex edge, the way to the point is a sum of them with positive factors; inside a
