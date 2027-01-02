@@ -1677,7 +1677,7 @@ def test_structure_walls_of_feather():
     joined.deflections({**loads, "x": loads["x"] + loads["chord"] / 2, "z": loads["z"] + 0.1 * loads["y"] ** 2})
     # Cut, a pair of complex eigenvalues leads the feedback, of which the wing does not diverge: the margin, on the safe
     # side, says so (the power steps of lane "walls" read 20.6, led by a negative eigenvalue 11 times larger)
-    with pytest.warns(UserWarning, match=r"reads -0\.79, on the safe side: a pair of complex eigenvalues .* alone, it is 0\.21\."):
+    with pytest.warns(UserWarning, match=r"reads -0\.79: a pair of complex eigenvalues .* on the safe side; by its real eigenvalues alone it is 0\.21 \(it diverges at 67\.\d m/s\)\."):
         assert float(cut.divergence_margin(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=60.0))) == pytest.approx(-0.787, abs=2e-3)
 
 
@@ -1816,12 +1816,59 @@ def test_structure_walls_diverge_as_the_aeroelastic_analysis():
         assert onp.isfinite(float(torch.autograd.grad(leading(meeting(p))[0], p)[0]))
 
 
+def test_structure_walls_that_hold_nothing():
+    """
+    Walls with a cover of no thickness (or whose inside crosses itself round a thin nose) have no stiffness that holds
+    them: an error that names the member and the station, with numbers, in PyTorch and at an `Opti`'s initial guess (was
+    SciPy's "Factor is exactly singular", and from PyTorch a twist of the indefinite stiffness); at a step of the solver
+    there, NaN, which IPOPT takes back, so that a sizing from far above its optimum, without a lower bound on the
+    thickness, converges.
+    """
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    carbon = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    foil = asb.KulfanAirfoil("naca2412")
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=foil),
+                                                        asb.WingXSec(xyz_le=[0, 1.6, 0], chord=0.2, airfoil=foil)])  # fmt: skip
+    airplane, loads, at = asb.Airplane(wings=[wing]), _schrenk_loads(wing), asb.OperatingPoint(velocity=16.0)
+
+    def box(t):
+        return mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, thickness=t)]).sections(wing)
+
+    said = r"at 0 m along the spar, its skin \(lower\) has a shear stiffness G t of 0 N/m, where it must be above 0"
+    with pytest.raises(ValueError, match=said):
+        box(0.0).deflections(loads)
+    if importlib.util.find_spec("torch") is not None:
+        import torch
+
+        with pytest.raises(ValueError, match=said):
+            box(torch.tensor(0.0, dtype=torch.float64)).divergence_margin(airplane, at)
+    opti = asb.Opti()
+    with pytest.raises(ValueError, match=r"its skin \(lower\) has a shear stiffness G t of -1e\+04 N/m"):
+        box(opti.variable(init_guess=-0.1e-3)).deflections(loads)
+    opti = asb.Opti()
+    t = opti.variable(init_guess=2e-3, scale=1e-3)
+    secs = box(t)
+    margin = secs.divergence_margin(airplane, at)
+    opti.set_initial(t, -0.2e-3)
+    assert onp.isnan(opti.value(margin, opti.initial())) and onp.isnan(opti.value(secs.deflections(loads).twist[-1], opti.initial()))
+    opti.set_initial(t, 2e-3)
+    opti.subject_to(margin >= 0)
+    opti.minimize(secs.mass() / 0.01)
+    sol = opti.solve(verbose=False)
+    assert 0 < sol(t) < 1e-3 and float(sol(margin)) == pytest.approx(0, abs=1e-6)
+    assert float(box(float(sol(t))).divergence_margin(airplane, at)) == pytest.approx(0, abs=1e-6)
+
+
 def test_structure_walls_margins():
     """
     `deflections(loads).margins()`, the rows of `margins()` by the walls' own strains and shear flows: far from the root of
     a long closed balsa box under a tip lift at its shear center, those of `margins()` under the loads along the line
-    (within 1%); at the root, where the caps lag behind plane sections, its caps' strength more; the same constraints by
-    name.
+    (within 1%), and at the line, whose torque about the shear center twists it (within 3%: the skins' shear 1.1% apart;
+    `margins()` read the torque's flow backwards before, 1.4 times an aluminium D-box's web shear); at the root, where
+    the caps lag behind plane sections, its caps' strength more; the same constraints by name. A cover's buckling reads
+    the walls' own strain, and the largest index along each piece.
     """
     from aerosandbox.structures import Material
 
@@ -1830,11 +1877,7 @@ def test_structure_walls_margins():
     foil = asb.KulfanAirfoil("naca2412")
     wing = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.2, airfoil=foil) for y in onp.linspace(0, 4, 9)])
     secs = mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa)]).sections(wing)
-    aft = (float(onp.mean(secs.shear_center_x_over_c)) - 0.4) * 0.2
-    walls = secs.deflections(_tip_load(secs, force=(0.0, 0.0, 20.0), aft=aft)).margins()
     y = onp.asarray(secs.y)
-    beam = secs.margins(bending_moment=20 * (y[-1] - y), shear=20 + 0 * y, torque=-20 * aft + 0 * y)
-    assert set(walls.constraints()) == set(beam.constraints())
     middle = (y > 0.3 * y[-1]) & (y < 0.7 * y[-1])
 
     def largest(row):  # Of the worst sign and point
@@ -1842,11 +1885,40 @@ def test_structure_walls_margins():
         r = r.max(axis=-1) if row["points"] else r
         return r.max(axis=0) if row["signs"] else r
 
-    for w, b in zip(walls.rows, beam.rows):
-        assert (w["member"], w["mode"]) == (b["member"], b["mode"])
-        assert largest(w)[middle] == pytest.approx(largest(b)[middle], rel=0.01)
-        if w["member"].startswith("spar cap") and w["mode"] == "strength":
-            assert largest(w)[0] > 1.01 * largest(b)[0]
+    for aft, within in (((float(onp.mean(secs.shear_center_x_over_c)) - 0.4) * 0.2, 0.01), (0.0, 0.03)):
+        walls = secs.deflections(_tip_load(secs, force=(0.0, 0.0, 20.0), aft=aft)).margins()
+        beam = secs.margins(bending_moment=20 * (y[-1] - y), shear=20 + 0 * y, torque=-20 * aft + 0 * y)
+        assert set(walls.constraints()) == set(beam.constraints())
+        for w, b in zip(walls.rows, beam.rows):
+            assert (w["member"], w["mode"]) == (b["member"], b["mode"])
+            assert largest(w)[middle] == pytest.approx(largest(b)[middle], rel=within)
+            if w["member"].startswith("spar cap") and w["mode"] == "strength":
+                assert largest(w)[0] > 1.01 * largest(b)[0]
+    # A cover's buckling reads the walls' own strain along it (the strength's): an open nose under a tip torque warps,
+    # which a plane has none of (one that bounds the strain from above read 2.6 to 5.4 times its compression), and the
+    # search finds the largest index of a dense reading
+    from aerosandbox.structures._built_up import _buckled
+    from aerosandbox.structures._walls import _State
+
+    aluminium = mfg.Stock("aluminium", "sheet", 2780, thickness=2e-3, material=Material(70e9, 27e9, 2780, 3e8, 2e8))
+    nose = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1.0, airfoil=asb.KulfanAirfoil("naca0012"))
+                                                        for y in onp.linspace(0, 4, 9)])  # fmt: skip
+    secs = mfg.WingStructure(items=[mfg.Skin(aluminium, chord=(0, 0.3))]).sections(nose)
+    _, walls, u, _ = secs.deflections(_tip_load(secs, torque=100.0))._solved
+    s, state = walls.section, _State(walls, u)
+    theta = onp.zeros((*onp.shape(s.chord), len(s.pieces), 1)) + onp.linspace(0, onp.pi, 401)
+    x, z, _, _, nx, nz, fiber = s._points_at(theta)
+    d, E = s.depth[0][..., None], s._layers[0][4]
+    c = onp.asarray(s.chord)[..., None, None]
+    compression = -E / fiber * state.strain(("covers", theta), c * x + d * nx, c * z + d * nz)
+    rows = [r for r in s._margin_data(state) if r["mode"] == "buckling"]
+    assert len(rows) == 2
+    for row in rows:
+        here = [q for q, (side, _) in enumerate(s.pieces) if f"({side})" in row["member"] and s.mask[0, q]]
+        read, critical, shear, _ = row["at"](theta[:, here])
+        assert read == pytest.approx(compression[:, here], rel=1e-9, abs=1e-12 * onp.max(onp.abs(compression)))
+        dense = onp.max(read / critical + (shear / onp.asarray(row["shear_critical"])[..., None, None]) ** 2, axis=(-1, -2))
+        assert onp.max(_buckled(row, 1.0, 1.0, 0.0), axis=-1) == pytest.approx(dense, rel=1e-4)
 
 
 def _feather_planform() -> asb.Wing:

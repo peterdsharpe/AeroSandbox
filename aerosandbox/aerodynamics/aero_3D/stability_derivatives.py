@@ -2,7 +2,6 @@ import copy
 from aerosandbox._callers import _user_stacklevel
 import functools
 import inspect
-import re
 import warnings
 from typing import TYPE_CHECKING, Any, Callable, Concatenate, ParamSpec, TypeVar
 
@@ -16,6 +15,7 @@ from aerosandbox.common import (
     _runs_on_batches,
     _check_options,
     _find_in,
+    _get_single_precision,
     _map_arrays,
     _map_tensors,
 )
@@ -73,15 +73,6 @@ def _warn_of_differences(
         f"{method} needs numbers, so finite differences give its {what}; write it with np.where() for exact ones.",
         stacklevel=_user_stacklevel(),
     )
-
-
-def _get_single_precision(x):
-    """Return the type of the numbers in an array of PyTorch or JAX, if these are floats of less than double precision."""
-    if np.library_of(x) in ("torch", "jax") and re.search(
-        r"float(16|32)", str(x.dtype)
-    ):
-        return x.dtype
-    return None
 
 
 def _refuse_batches_of_geometry(subject: str, surfaces: list) -> None:

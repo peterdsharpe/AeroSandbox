@@ -157,18 +157,20 @@ def _running_at(n: int, theta):
     return np.stack(integrals[:n], axis=-1) @ (_legendre_inverse(n) * (onp.pi / 2))
 
 
-def _interpolant_at(n: int, theta) -> tuple:
+def _interpolant_at(n: int, theta, second: bool = False) -> tuple:
     """
     The weights (..., n) that give, of values at the points of `_quadrature(n)`, their polynomial at `theta` (...) and
-    its derivative in theta (by Legendre's recurrences, as `_running_at()`).
+    its derivative in theta (and its second, if `second`), by Legendre's recurrences, as `_running_at()`.
     """
     xi = 2 * theta / onp.pi - 1
-    P, dP = [1.0 + 0 * xi, xi], [0 * xi, 1.0 + 0 * xi]
+    P, dP, ddP = [1.0 + 0 * xi, xi], [0 * xi, 1.0 + 0 * xi], [0 * xi, 0 * xi]
     for k in range(1, n - 1):
         P.append(((2 * k + 1) * xi * P[k] - k * P[k - 1]) / (k + 1))
         dP.append(dP[k - 1] + (2 * k + 1) * P[k])
+        ddP.append(ddP[k - 1] + (2 * k + 1) * dP[k])
     inverse = _legendre_inverse(n)
-    return np.stack(P[:n], axis=-1) @ inverse, np.stack(dP[:n], axis=-1) @ (inverse * (2 / onp.pi))
+    out = np.stack(P[:n], axis=-1) @ inverse, np.stack(dP[:n], axis=-1) @ (inverse * (2 / onp.pi))
+    return (*out, np.stack(ddP[:n], axis=-1) @ (inverse * (2 / onp.pi) ** 2)) if second else out
 
 
 ##### The section
@@ -1270,7 +1272,8 @@ class _BuiltUp:
         `at(theta, slopes=True)`: of compression over its critical stress, its first and second derivatives in theta
         (exact but at the nose, where the rows' normal turns along the chord), and shear, its two derivatives and torque;
         and `inflections` (..., P, K), where the pieces' curvature passes zero (None: nowhere). With `plane`, the strain
-        along the span of each piece is e + kx X + kz Z (e (..., P), kx and kz (...,)), the walls' along the span
+        along the span of each piece is e + kx X + kz Z (e (..., P), kx and kz (...,)) plus its departure from that, the
+        polynomial of its values at the piece's points of `_quadrature()` (..., P, n_points), the walls' along the span
         (`_walls._State`), in place of a unit moment's.
         """
         here = side_pieces
@@ -1286,7 +1289,8 @@ class _BuiltUp:
         det = self.EI * self.EI_chordwise - self.EI_product**2
         a_x, a_z = self.EI_product / det, -self.EI_chordwise / det  # As in `_margin_data()`
         a, b = (v[..., here] for v in self._piece_ends)
-        e, kx, kz = (-(a_x * self.x_na + a_z * self.z_na)[..., None] + 0 * a, a_x, a_z) if plane is None else plane
+        e, kx, kz = (-(a_x * self.x_na + a_z * self.z_na)[..., None] + 0 * a, a_x, a_z) if plane is None else plane[:3]
+        rest = None if plane is None else plane[3]
         upper, sign = self.is_upper[here], self.sign[here]
         slopes = (0.0, 0.0) if self.slopes is None else self.slopes[:2]
         ex, ex2 = (lambda v: np.asarray(v)[..., None]), (lambda v: np.asarray(v)[..., None, None])  # noqa: E731
@@ -1315,7 +1319,7 @@ class _BuiltUp:
             S2 = 2 * A * B**3 / D**3 * k1**2 + A * B * k0 * (D + B) / D**2 * k2
             W, W1, W2 = F * S / sigma, (F1 * S + F * S1) / sigma, (F2 * S + 2 * F1 * S1 + F * S2) / sigma
             r1 = (u1 * W - u * W1) / W**2
-            return u / W, r1, ((u2 * W - u * W2) / W**2 - 2 * r1 * W1 / W) * ex(b - a) * np.sin(theta) / 2
+            return u / W, r1, ((u2 * W - u * W2) / W**2 - 2 * r1 * W1 / W) * ex(b - a) * np.sin(theta) / 2, W, W1, W2
 
         args = (a, b, c, e, kx, kz, a_z, A, B, sigma, self.depth[k][..., here], *slopes)
 
@@ -1348,25 +1352,38 @@ class _BuiltUp:
         d = ex(self.depth[k][..., here])
         rho = -E * c * a_z / sigma  # Compression over its critical stress, per unit moment, per r
 
+        def off(theta, order=0):  # The departure's strain at theta and its derivatives in theta, up to `order`
+            if rest is None:
+                return (0.0,) * (order + 1)
+            weights = _interpolant_at(self.n_points, theta, second=True)[: order + 1]
+            return tuple(np.sum(w * rest[..., None, :], axis=-1) for w in weights)
+
         def at(theta, slopes: bool = False):
             flow = 0.0 if integrand is None else np.sum(_running_at(self.n_points, theta) * integrand[..., None, :], axis=-1)
             shear = ex(share) * (ex(q0) + flow) + 0 * theta
             torque = ex(closed) + 0 * theta
             if not slopes:
                 x, z, dz, ddz, nx, nz, fiber = self._points_at(theta, here)
-                compression = -E / fiber * (ex(e) + ex2(kx) * (ex2(c) * x + d * nx) + ex2(kz) * (ex2(c) * z + d * nz))
+                compression = -E / fiber * (ex(e) + ex2(kx) * (ex2(c) * x + d * nx) + ex2(kz) * (ex2(c) * z + d * nz) + off(theta)[0])
                 curvature = ddz / (1 + dz**2) ** 1.5 / ex2(c)  # [1/m]
                 critical = ex2(sigma) + ex2(A * B) * curvature**2 / (ex2(A) * np.abs(curvature) + ex2(B))
                 return compression, critical, shear, torque
-            _, r1, dr1 = shape(theta, *args, self.surface)
+            _, r1, dr1, W, W1, W2 = shape(theta, *args, self.surface)
             dx, ddx = ex(b - a) * np.sin(theta) / 2, ex(b - a) * np.cos(theta) / 2
+            slope_r, curvature_r = r1 * dx, dr1 * dx + r1 * ddx  # Of r = u / W in theta
+            if rest is not None:  # And of the departure, D / (c a_z) / W
+                D, D1, D2 = (v / ex2(c * a_z) for v in off(theta, 2))
+                Wt, Wtt = W1 * dx, W2 * dx**2 + W1 * ddx
+                slope_r = slope_r + (D1 - D * Wt / W) / W
+                curvature_r = curvature_r + (D2 - 2 * D1 * Wt / W - D * Wtt / W + 2 * D * Wt**2 / W**2) / W
             value, slope = (0.0, 0.0) if integrand is None else _interpolant_at(self.n_points, theta)
             shear1, shear2 = ((0.0 * theta, 0.0 * theta) if integrand is None else
                               (ex(share) * np.sum(w * integrand[..., None, :], axis=-1) for w in (value, slope)))  # fmt: skip
-            return ex2(rho) * r1 * dx, ex2(rho) * (dr1 * dx + r1 * ddx), shear, shear1, shear2, torque
+            return ex2(rho) * slope_r, ex2(rho) * curvature_r, shear, shear1, shear2, torque
 
         return dict(member=name, mode="buckling", source="long plate, NASA TN D-8257 (1976); Timoshenko and Gere 11.4; Bruhn C9",
-                    points=True, shear_critical=shear_critical, zero=zero, at=at, inflections=inflection + zero if n_inflections else None)  # fmt: skip
+                    points=True, shear_critical=shear_critical, zero=zero, at=at, inflections=inflection + zero if n_inflections else None,
+                    starts=None if rest is None else _quadrature(self.n_points)[0])  # fmt: skip
 
     def _margin_data(self, state=None) -> list[dict]:
         """
@@ -2184,8 +2201,13 @@ class _Sections:
         `margins()` gives the members' margins under these loads, the rows of `margins()` here (members and modes,
         `constraints()`, `sizing()`), by the walls' own strains and shear flows: right also near the root, where members
         end and on open walls; far from these, on a closed section, the same as `margins()` under the loads along the line
-        (within 0.6% on a balsa box). A cover's buckling is read on a plane for each piece that bounds the walls'
-        compression there from above, and strength also at the walls' own points.
+        (within 0.6% on a balsa box). A cover's buckling is read where the walls' own strain along it makes its index
+        largest, and strength also at the walls' own points.
+
+        Where a point of the walls has no positive E A, or a wall element no positive length or G t (a cover's inside, its
+        surface moved in by its thickness, that crosses itself round a thin nose; a thickness of 0), the walls have no
+        stiffness that holds them: an error names the member and the station, with numbers, tensors, and at an `Opti`'s
+        initial guess; a step of the solver there evaluates to NaN, which IPOPT takes back.
         """
         from aerosandbox.structures._walls import deflections
 
@@ -2214,7 +2236,12 @@ class _Sections:
         real part, is on the safe side of the wing's own, that of its real eigenvalues alone: Feather's wing with its
         trailing-edge strip cut at the root reads -0.79 at 60 m/s, where its real eigenvalues give 0.21 (it diverges at 67
         m/s). A warning says so where that matters (the margin below 0, or at a solution of an `Opti` below 0.5) and the two
-        differ by more than 0.02. Only symmetric deflections: not roll or ailerons.
+        differ by more than 0.02. Where the lead passes from such a pair to a real eigenvalue as the design changes, the
+        margin need not grow with the stiffness, so a sizing may have several local optima: on that wing with a 1 mm
+        leading-edge rod, at 47.6 m/s, the margin is 0.053 with a D-box skin of 0.30 mm, -0.034 with 0.46 mm and 0.097
+        with 0.57 mm, and the lightest skin that holds it was 0.49 mm from starts near 0.57 mm, but 0.30 mm from 0.74 mm.
+        Solve such a sizing from several starts (`opti.solve_multistart()`). Only symmetric deflections: not roll or
+        ailerons.
 
         Parameters
         ----------
@@ -2237,7 +2264,8 @@ def _buckled(row: dict, M, V, T, steps: int = 3):
     The index of a cover's buckling (the row of `_BuiltUp._buckling()`) under loads M, V, T (..., n_stations), at points
     of its pieces (..., n_stations, n): their ends, and where it is largest along them, by Newton's method up the index
     (each step by its slope over the size of its curvature, at most `_MOST`: Newton's step near a maximum; with
-    derivatives through the steps) from `_HILLS`, evenly along each piece, and from the pieces' inflections. No choice
+    derivatives through the steps) from `_HILLS`, evenly along each piece (the row's `starts` in place of them, if any:
+    of the walls' strain along the span, each of its points), and from the pieces' inflections. No choice
     is held but the number of inflections: each hill of the index lies within reach of a start, wherever the design moves
     it (a start held where the values had a peak missed one that the optimizer found: 2.3% over the rows).
     """
@@ -2249,7 +2277,7 @@ def _buckled(row: dict, M, V, T, steps: int = 3):
         compression, compression_critical, shear, torque = row["at"](theta)
         return m * compression / compression_critical + ((v * shear + t * torque) / critical) ** 2
 
-    theta = zero + _HILLS
+    theta = zero + (_HILLS if row.get("starts") is None else row["starts"])  # (The walls' strain: from each of its points)
     if row["inflections"] is not None:  # And its inflections, where a narrow peak may be
         theta = np.concatenate([theta + 0 * zero, row["inflections"] + 0 * zero], axis=-1)
     for _ in range(steps):

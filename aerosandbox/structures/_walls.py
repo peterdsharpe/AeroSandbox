@@ -29,8 +29,9 @@ from typing import Any
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox.common import _find_in, _get_single_precision, _map_tensors
 from aerosandbox.numpy._dispatch import call_later, check_at_solution, hold
-from aerosandbox.structures._built_up import _interpolant_at, _legendre_inverse, _quadrature, _rectangle_torsion, _solve_spd, _values
+from aerosandbox.structures._built_up import _interpolant_at, _quadrature, _rectangle_torsion, _solve_spd, _values
 
 _GRAVITY = 9.81  # [m/s^2], as AeroSandbox's dynamics
 
@@ -41,8 +42,7 @@ def _norm(a, b):
 
 def _double(x, name: str):
     """`x` in double precision, if it is of PyTorch or JAX (numbers and unknowns are)."""
-    library = np.library_of(x)
-    if library == "jax":
+    if np.library_of(x) == "jax":
         import jax
 
         if not jax.config.jax_enable_x64:
@@ -50,25 +50,12 @@ def _double(x, name: str):
                              "solved in double precision, as its members' stiffnesses span decades that single precision "
                              "loses. JAX allows it once enabled: `jax.config.update(\"jax_enable_x64\", True)` at the start "
                              "of the script.")  # fmt: skip
-    return np.change_precision(x) if library in ("torch", "jax") else x
+    return _map_tensors(np.change_precision, x)
 
 
-def _float_types(*arrays) -> list:
-    """The types of the floats of the arrays of PyTorch and JAX among these, and among the values of dictionaries there."""
-    found = []
-    for x in arrays:
-        for v in x.values() if isinstance(x, dict) else (x,):
-            if np.library_of(v) in ("torch", "jax") and "float" in str(v.dtype):
-                found.append(v.dtype)
-    return found
-
-
-def _cast_back(x, types: list):
-    """`x` of PyTorch or JAX in the widest of these types, where that is below double precision (what came in)."""
-    if not types or np.library_of(x) not in ("torch", "jax"):
-        return x
-    widest = max(types, key=lambda t: t.itemsize)
-    return x if widest.itemsize >= 8 else np.change_precision(x, widest)
+def _back(x, single):
+    """`x` of PyTorch or JAX in `single`, the type of single precision that came in (`_get_single_precision()`), if any."""
+    return x if single is None else _map_tensors(lambda v: np.change_precision(v, single), x)
 
 
 class _Walls:
@@ -105,6 +92,7 @@ class _Walls:
         members: dict[int, set] = {}  # Of each point: the names of the members it belongs to
         EA: dict[int, Any] = {}  # Axial stiffness at a point [N], in the stations' planes
         own: list = []  # (member, point, share of its EA) for the forces of members
+        positive: list = []  # What must be positive for a stiffness that is (see `_definite()`)
         elements = []  # Shear: (a, b, arc, twice the area about the origin, G t), each (..., S)
         walls = s._walls
         place = walls["place"] if walls is not None else {}
@@ -139,6 +127,7 @@ class _Walls:
                         part = full(E * t[..., p, 0] * dsl[..., p, g] * cut)
                         EA[k] = EA[k] + part
                         own.append((name, k, part))
+                        positive.append((part, name, "at a point of its wall an axial stiffness E A of", "N"))
                 chain.append(k)
             chain.append(b)
             self.point_of["piece", j] = chain
@@ -164,6 +153,8 @@ class _Walls:
                     arc, area = arc + link1[0], area + link1[1]
                 self.element_of.setdefault(("piece", j), []).append(len(elements))
                 elements.append([chain[q], chain[q + 1], full(arc), full(area), full(Gt), j])
+                positive.append((full(arc), ", ".join(names), "a wall element of length", "m"))
+            positive.append((full(Gt), ", ".join(names), "a shear stiffness G t of", "N/m"))
         self.names_of_piece = names_of_piece
         webs = []  # (a, b, E t h, its members' name) for the webs' axial terms
         for k_web, (w, (a, b)) in enumerate(zip(s._webs, s.web_nodes)):
@@ -290,12 +281,42 @@ class _Walls:
         self.free = onp.setdiff1d(onp.arange(self.P * nd), fixed)
         # In double precision, whatever comes in (the results go back to that): the members' stiffnesses span decades
         # (Feather's carbon strip and its film 4.5e8 apart, after the scaling), which single precision loses
-        self.types = _float_types(self.X, self.Z, self.EA, arc, area, Gt, GJ)
+        self.single = _find_in([self.X, self.Z, self.EA, arc, area, Gt, GJ], _get_single_precision)
         double = functools.partial(_double, name=self.name)
         self.X, self.Z, self.EA, self.y, self.shift = map(double, (self.X, self.Z, self.EA, y, shift))
         self.webs = [tuple(double(v) if k in (2, 4, 5, 6) else v for k, v in enumerate(w)) for w in self.webs]
         dy = (self.y[..., e0 + 1] - self.y[..., e0])[..., None]
         self._groups(self.y, dy, *map(double, (arc, area, Gt, GJ)))
+        self.factor = self._definite(secs, [(double(v), *rest) for v, *rest in positive])
+
+    def _definite(self, secs, positive):
+        """
+        Each point's E A, each wall element's length and each wall's G t must be positive (`positive`: of each, its value
+        (..., S), its member and what it is), or the stiffness is indefinite, as where a cover's inside, its surface moved
+        in by its thickness, crosses itself round a thin nose: with values (an optimizer's start too), an error that names
+        the member and the station. The factor of the stiffness (...): 1, and NaN for a design where one is not positive,
+        as an optimizer's step (which IPOPT then takes back) or a trace.
+        """
+        y = _values(secs.y)
+        found = []
+        for value, member, what, unit in positive:
+            v = _values(value)  # (NaN where traced: not known)
+            if onp.any(v <= 0):
+                k = tuple(onp.argwhere(v <= 0)[0])
+                found.append((float(onp.broadcast_to(y, onp.shape(v))[k]), member, what, float(v[k]), unit))
+        if found:
+            y_, member, what, v, unit = min(found)
+            amount = f"{v * 1e3:.3g} mm" if unit == "m" else f"{v:.3g} {unit}"
+            raise ValueError(f"The structure '{self.name}': at {y_:.3g} m along the spar, its {member} has {what} {amount}, where it "
+                             "must be above 0, so its walls along the span have no stiffness there that holds them. There a "
+                             "cover's inside (its surface moved in by its thickness) crosses itself round the nose, or a "
+                             "thickness is 0 or less. `deflections()` and `divergence_margin()` can't solve it: give each cover a "
+                             "thickness above 0, and where its inside crosses itself, make it thinner there or the airfoil's nose "
+                             "rounder.")  # fmt: skip
+        if np.library_of([v for v, *_ in positive]) is None:
+            return 1.0
+        smallest = functools.reduce(np.minimum, [np.min(v, axis=-1) for v, *_ in positive])  # (NaN stays NaN)
+        return np.where(smallest > 0, 1.0, onp.nan)
 
     @staticmethod
     def _link(A, B, shift, what):
@@ -399,7 +420,8 @@ class _Walls:
             columns.append(onp.repeat(glob[..., None, :], k, -2).ravel())
             v = w[..., None, None] * c[..., :, None] * c[..., None, :]
             values.append(np.reshape(v, (*np.shape(v)[:-4], -1)))
-        self._stiffness = onp.concatenate(rows), onp.concatenate(columns), np.concatenate(values, axis=-1)
+        factor = self.factor if np.ndim(self.factor) == 0 else self.factor[..., None]
+        self._stiffness = onp.concatenate(rows), onp.concatenate(columns), np.concatenate(values, axis=-1) * factor
         return self._stiffness
 
     def solve(self, F, values=None):
@@ -443,6 +465,9 @@ class _Walls:
         out = onp.array(onp.broadcast_to(Ff, onp.broadcast_shapes(batch_K, Ff.shape[:-1]) + Ff.shape[-1:]))
         for index in onp.ndindex(*batch_K):  # One factorization for each design, for all its load cases
             data = onp.bincount(where, weights=values[index][keep], minlength=nnz)
+            if not onp.all(onp.isfinite(data)):  # (An optimizer's step where it is not positive definite: `_definite()`)
+                (out[index] if batch_K else out)[...] = onp.nan
+                continue
             scale = 1 / onp.sqrt(data[diagonal])  # Jacobi: the members' stiffnesses span decades
             lu = linalg.splu(sparse.csc_matrix((data * scale[r] * onp.repeat(scale, onp.diff(pointers)), r, pointers), shape=(len(scale),) * 2))
             here = out[index] if batch_K else out
@@ -471,7 +496,7 @@ class _Walls:
                 blocks[p - 1] = Ke[..., p - 1, nd:, :nd]
             rows.append(np.concatenate(blocks, axis=-1))
         K = np.concatenate(rows, axis=-2)
-        K = K[..., self.free, :][..., :, self.free]
+        K = K[..., self.free, :][..., :, self.free] * (self.factor if np.ndim(self.factor) == 0 else self.factor[..., None, None])
         return np.linalg.solve(K, Ff[..., None])[..., 0]
 
     def _solve_unsolved(self, Ff):
@@ -800,22 +825,16 @@ class _State:
 
     def plane(self, pieces):
         """
-        Of a cover's buckling on its pieces: each piece's plane, the station's moved to bound the walls' strain there from
-        below, so that the row reads no less compression than the walls: by the Legendre coefficients c_k of the
-        departure's polynomial in theta, which is at least c_0 - sqrt((n - 1) sum_(k > 0) c_k^2) (each |P_k| <= 1). (The
-        least-squares plane read the index of Feather's skin 4% low in its root bay, and 27% near its tip.)
+        Of a cover's buckling on its pieces (`_BuiltUp._buckling(plane=)`): the station's plane for each piece, and the
+        departure from it at each piece's points (..., P, n_points), whose polynomial is the walls' strain along the
+        piece, so that the search reads the index where the walls' strain makes it largest. (A plane for each piece
+        moved to bound that strain read 1.5 to 5.4 times the compression of open walls near the root; the least-squares
+        plane alone, Feather's skin 4% low in its root bay.)
         """
         walls, s = self.walls, self.walls.section
-        n = s.n_points
-        inverse = _legendre_inverse(n)  # Values at the Gauss points to Legendre coefficients
-        e = []
-        for p in pieces:
-            moved = 0.0 * self.e
-            if p in s.wall_pieces:
-                c = self.rest[..., walls.point_of["piece", s.wall_pieces.index(p)][1:-1]] @ inverse.T
-                moved = c[..., 0] - np.sqrt((n - 1) * np.sum(c[..., 1:] ** 2, axis=-1))
-            e.append(self.e + moved)
-        return np.stack(e, axis=-1), self.kx, self.kz
+        none = 0.0 * self.rest[..., :1] + onp.zeros(s.n_points)
+        rest = [self.rest[..., walls.point_of["piece", s.wall_pieces.index(p)][1:-1]] if p in s.wall_pieces else none for p in pieces]
+        return self.e[..., None] + onp.zeros(len(pieces)), self.kx, self.kz, np.stack(rest, axis=-2)
 
 
 class _Deflections:
@@ -829,7 +848,7 @@ class _Deflections:
     def __init__(self, name, y, deflection, twist, forces, axis, solved=None):
         self.y, self.deflection, self.twist, self.forces = y, deflection, twist, forces
         self._name, self._axis = name, axis  # Where a lift as these loads' twists each station not at all [x/c]
-        self._solved: Any = solved  # The sections, their walls, the unknowns and the types of what came in, for `margins()`
+        self._solved: Any = solved  # The sections, their walls, the unknowns and the single precision that came in, for `margins()`
 
     def margins(self):
         """
@@ -842,7 +861,7 @@ class _Deflections:
         """
         from aerosandbox.structures._built_up import _Margins
 
-        secs, walls, u, types = self._solved
+        secs, walls, u, single = self._solved
         s = walls.section
         state = _State(walls, u)
         replay, s._replay = s._replay, None  # (Its choices were made: again by the values, as they were)
@@ -851,7 +870,7 @@ class _Deflections:
         finally:
             s._replay = replay
         margins = _Margins(secs, 1.0, 1.0, state.twist_rate * s.GJ, rows)
-        margins.rows = [{**row, "failure_index": _cast_back(row["failure_index"], types)} for row in margins.rows]
+        margins.rows = [{**row, "failure_index": _back(row["failure_index"], single)} for row in margins.rows]
         return margins
 
     def __repr__(self) -> str:
@@ -913,9 +932,10 @@ def deflections(secs, loads: dict, load_factor=None) -> _Deflections:
     with onp.errstate(divide="ignore", invalid="ignore"):  # (0 / 0 at the root, which holds it)
         axis = secs._f0 - th[1] / th[2]
     x_line = secs._f0 * secs.chord + walls.shift
-    back = functools.partial(_cast_back, types=walls.types + _float_types(loads))
+    single = walls.single if walls.single is not None else _find_in(loads, _get_single_precision)
+    back = functools.partial(_back, single=single)
     forces = {name: back(f) for name, f in walls.member_forces(u[0]).items()}
-    return _Deflections(secs.name, secs.y, back(w[0] - x_line * th[0]), back(th[0]), forces, back(axis), (secs, walls, u[0], back.keywords["types"]))
+    return _Deflections(secs.name, secs.y, back(w[0] - x_line * th[0]), back(th[0]), forces, back(axis), (secs, walls, u[0], single))
 
 
 ##### Divergence
@@ -924,7 +944,7 @@ def _feedback(secs, airplane, op_point):
     """
 G (P - 1, P, 3): the forces at the places per unit dynamic pressure and per radian of twist at each place but the
     root, which is held (both halves alike), by the vortex lattice's lift on the wing's strips, for the feedback of
-    `_twists()`; and the types of the floats of these air loads (`_float_types()`).
+    `_twists()`; and the single precision of these air loads, if any (`_get_single_precision()`).
     """
     from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method
     from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _components
@@ -958,7 +978,7 @@ G (P - 1, P, 3): the forces at the places per unit dynamic pressure and per radi
     T = onp.kron(onp.eye(n), onp.ones((1, per)) / per) @ _hats(span.local(vlm.collocation_points[panels])[0], yp)  # (n, P)
     # The forces at the places per radian of twist at each place but the root, which is held (P - 1, P, 3): the feedback on
     # the places' twist (`_twists()`) has the eigenvalues of that on the strips'
-    return np.sum(F[:, None] * T[:, 1:, None, None], axis=0), _float_types(F)
+    return np.sum(F[:, None] * T[:, 1:, None, None], axis=0), _find_in(F, _get_single_precision)
 
 
 def _twists(walls, G, V=None, values=None):
@@ -972,14 +992,14 @@ def _twists(walls, G, V=None, values=None):
     return np.swapaxes(u[..., 1:, walls.n + 2], -1, -2)
 
 
-def _leading(inputs: list, numbers, times, shape: tuple):
+def _leading(inputs: list, numbers, times, shape: tuple, spectrum: list | None = None):
     """
     The eigenvalue of a matrix M (..., P, P) of the largest real part, a + b i with b >= 0: (a, b), each (...,), of `shape`
     (..., P); `numbers(*inputs)` gives M by numbers, `times(V)` gives M V (..., P, k), with derivatives. Found by numbers
     from the whole spectrum wherever it is evaluated (at each iterate of an `Opti`), with exact derivatives by the implicit
     function theorem on M r = lambda r, r = x + y i normalized as found (`np.differentiate_root()`). Where two eigenvalues
     meet, the derivative has no bound; exactly there, the direction in which the equations are singular (to rounding) is
-    left out, so that it stays a number.
+    left out, so that it stays a number. `spectrum`, if given, keeps the inputs and all eigenvalues of the last call.
     """
     P, batch = shape[-1], tuple(shape[:-1])
     last: list = []  # The inputs and results of the last call: an optimizer evaluates one point several times
@@ -988,7 +1008,14 @@ def _leading(inputs: list, numbers, times, shape: tuple):
         if last and all(onp.array_equal(a, b) for a, b in zip(last[0], values)):
             return last[1]
         M = onp.asarray(numbers(*values), dtype=float)
+        if not onp.all(onp.isfinite(M)):  # An optimizer's step where the walls are not positive definite: NaN, which it steps back from
+            last[:] = [[onp.array(v) for v in values], tuple(onp.full(shape, onp.nan) for shape in ((*batch, n), (*batch, 2 * P), batch, (*batch, n, n)))]
+            if spectrum is not None:
+                spectrum[:] = [last[0], onp.full((*batch, P), onp.nan)]
+            return last[1]
         lam, R = onp.linalg.eig(M)
+        if spectrum is not None:
+            spectrum[:] = [[onp.array(v) for v in values], lam]
         s = onp.max(onp.abs(lam), axis=-1, initial=0.0)
         s = onp.where(s > 0, s, 1.0)
         k = onp.argmax(lam.real, axis=-1)[..., None]
@@ -1025,15 +1052,17 @@ def _leading(inputs: list, numbers, times, shape: tuple):
     return root[..., 2 * P] * s, root[..., 2 * P + 1] * s
 
 
-def _pair_check(name: str, in_opti: bool, numbers):
+def _pair_check(name: str, in_opti: bool, numbers, spectrum: list):
     """
-    Of numbers: where a pair of complex eigenvalues of M (`numbers(values, G)`) leads, the margin matters (below 0; at a solution of an `Opti`,
-    below 0.5, as a factor on the speed would hold it), and it lies more than 0.02 below that of the real eigenvalues alone,
-    a sentence that says so.
+    Of numbers: where a pair of complex eigenvalues of M (`numbers(values, G)`, or those that `_leading()` kept in
+    `spectrum` for these values) leads, the margin matters (below 0; at a solution of an `Opti`, below 0.5, as a factor
+    on the speed would hold it), and it lies more than 0.02 below that of the real eigenvalues alone, a sentence that
+    says so.
     """
 
-    def check(values, G, q, margin):
-        lam = onp.linalg.eigvals(onp.asarray(numbers(values, G), dtype=float))
+    def check(values, G, q, velocity, margin):
+        kept = spectrum and all(onp.array_equal(a, b) for a, b in zip(spectrum[0], (values, G)))
+        lam = spectrum[1] if kept else onp.linalg.eigvals(onp.asarray(numbers(values, G), dtype=float))
         lead = onp.take_along_axis(lam, onp.argmax(lam.real, axis=-1)[..., None], -1)[..., 0]
         real = onp.max(onp.where(lam.imag == 0, lam.real, -onp.inf), axis=-1)
         margin = onp.asarray(margin, dtype=float)
@@ -1042,9 +1071,16 @@ def _pair_check(name: str, in_opti: bool, numbers):
         if not onp.any(said):
             return None
         k = onp.unravel_index(int(onp.argmax(onp.where(said, alone - margin, -onp.inf))), onp.shape(margin)) if onp.ndim(margin) else ()
-        return (f"The divergence margin of the structure '{name}' reads {float(margin[k]):.2f}, on the safe side: a pair of complex "
-                "eigenvalues of its aeroelastic feedback leads, by which the wing does not diverge; by its real eigenvalues "
-                f"alone, it is {float(alone[k]):.2f}.")  # fmt: skip
+        alone_, speed = float(alone[k]), float(onp.broadcast_to(velocity, onp.shape(margin))[k])
+        if alone_ < 1:
+            real_ = f"by its real eigenvalues alone it is {alone_:.2f} (it diverges at {speed / onp.sqrt(1 - alone_):.3g} m/s)"
+        elif onp.isfinite(alone_):
+            real_ = f"by its real eigenvalues alone it is {alone_:.2f} (none of them makes it diverge)"
+        else:
+            real_ = "it has no real eigenvalue, so it does not diverge"
+        return (f"The divergence margin of the structure '{name}' reads {float(margin[k]):.2f}: a pair of complex eigenvalues "
+                "of its aeroelastic feedback leads, which does not make the wing diverge, so this margin is on the safe "
+                f"side; {real_}.")  # fmt: skip
 
     return check
 
@@ -1056,14 +1092,16 @@ def divergence_margin(secs, airplane, op_point):
     if shape:  # The air's influence depends on the Mach number of each case
         feedback = [_feedback(secs, airplane, op_point[index]) for index in onp.ndindex(*shape)]
         G = np.reshape(np.stack([f[0] for f in feedback], axis=0), (*shape, *np.shape(feedback[0][0])))
-        types = feedback[0][1]
+        single = feedback[0][1]
     else:
-        G, types = _feedback(secs, airplane, op_point)
+        G, single = _feedback(secs, airplane, op_point)
     # The feedback M by numbers (one solve with a column for each place), and its products with derivatives, with the two
     # columns of the eigenvector only (through M, an optimizer's second derivatives at 65 stations took 0.9 s a call)
     walls = secs._walls_model()
     values = walls._triplets()[2]
     numbers = lambda values, G: _twists(walls, G, values=values)  # noqa: E731
-    margin = 1 - q * _leading([values, G], numbers, lambda V: _twists(walls, G, V), np.shape(G)[:-2])[0]
-    check_at_solution(_pair_check(secs.name, np.library_of([values, G, q]) == "unsolved", numbers), values, G, q, margin)
-    return _cast_back(margin, walls.types + types + _float_types(q))
+    spectrum: list = []
+    margin = 1 - q * _leading([values, G], numbers, lambda V: _twists(walls, G, V), np.shape(G)[:-2], spectrum)[0]
+    in_opti = np.library_of([values, G, q]) == "unsolved"
+    check_at_solution(_pair_check(secs.name, in_opti, numbers, spectrum), values, G, q, op_point.velocity, margin)
+    return _back(margin, next((s for s in (walls.single, single, _find_in(q, _get_single_precision)) if s is not None), None))
