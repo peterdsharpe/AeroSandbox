@@ -347,7 +347,7 @@ class AirfoilInviscid(ImplicitAnalysis):
             The axes drawn on.
         """
         import matplotlib.pyplot as plt
-        import aerosandbox.tools.pretty_plots as p
+        import aerosandbox.tools._pretty_plots as p
 
         if ax is None:
             _, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)

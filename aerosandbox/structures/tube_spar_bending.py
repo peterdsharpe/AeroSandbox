@@ -441,7 +441,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         """
         import numpy as onp
         import matplotlib.pyplot as plt
-        import aerosandbox.tools.pretty_plots as p
+        import aerosandbox.tools._pretty_plots as p
         from aerosandbox.tools.string_formatting import eng_string
 
         plot_quantities = {

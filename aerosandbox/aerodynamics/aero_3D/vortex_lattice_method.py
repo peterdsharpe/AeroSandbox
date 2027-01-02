@@ -1,6 +1,5 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox._callers import _user_stacklevel
-from aerosandbox.tools._drawing_style import _drawing_style
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike, Scalar
 from aerosandbox import ExplicitAnalysis
@@ -1594,8 +1593,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
             ### Draw the streamlines
             if draw_streamlines:
-                with _drawing_style():  # Its colors only: Matplotlib's settings stay the user's
-                    import aerosandbox.tools.pretty_plots as p
+                import aerosandbox.tools._pretty_plots as p
 
                 for line in lines:
                     plotter.add_mesh(

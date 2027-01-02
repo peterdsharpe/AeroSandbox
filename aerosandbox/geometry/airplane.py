@@ -627,7 +627,7 @@ class Airplane(AeroSandboxObject):
         if backend == "matplotlib":
             with _drawing_style():
                 import matplotlib.pyplot as plt
-                import aerosandbox.tools.pretty_plots as p
+                import aerosandbox.tools._pretty_plots as p
                 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
                 if ax is None:
@@ -875,7 +875,7 @@ class Airplane(AeroSandboxObject):
             fuselage_longeron_theta = np.linspace(0, 2 * np.pi, 8 + 1)[:-1]
 
         import matplotlib.pyplot as plt
-        import aerosandbox.tools.pretty_plots as p
+        import aerosandbox.tools._pretty_plots as p
 
         if ax is None:
             _, ax = p.figure3d(figsize=(8, 8), computed_zorder=False)
@@ -1217,7 +1217,7 @@ class Airplane(AeroSandboxObject):
         style = "shaded" if style == "3d" else style
 
         with _drawing_style():
-            import aerosandbox.tools.pretty_plots as p
+            import aerosandbox.tools._pretty_plots as p
 
             preset_view_angles = np.array(
                 [["XZ", "-YZ"], ["XY", "left_isometric"]], dtype="O"

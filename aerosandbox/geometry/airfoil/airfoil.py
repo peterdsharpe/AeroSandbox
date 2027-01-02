@@ -1041,7 +1041,7 @@ class Airfoil(Polygon):
             Colors to use for each Reynolds number series. If None, a default colormap is used.
         """
         import matplotlib.pyplot as plt
-        import aerosandbox.tools.pretty_plots as p
+        import aerosandbox.tools._pretty_plots as p
 
         fig, ax = plt.subplots(2, 2, figsize=(8, 7))
         plt.sca(ax[0, 0])
@@ -1273,7 +1273,7 @@ class Airfoil(Polygon):
         if backend == "matplotlib":
             with _drawing_style():
                 import matplotlib.pyplot as plt
-                import aerosandbox.tools.pretty_plots as p
+                import aerosandbox.tools._pretty_plots as p
 
                 ax = plt.gca()
                 color = "#280887"
@@ -2524,7 +2524,7 @@ if __name__ == "__main__":
     af = Airfoil("dae11")
 
     import matplotlib.pyplot as plt
-    import aerosandbox.tools.pretty_plots as p
+    import aerosandbox.tools._pretty_plots as p
 
     fig, ax = plt.subplots(4, 2, figsize=(6.4, 6.4), dpi=200)
 
