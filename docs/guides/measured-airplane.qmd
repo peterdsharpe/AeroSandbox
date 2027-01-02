@@ -451,7 +451,7 @@ for x, style, label in [(0.100, ":", "design"), (x_cg_measured, "--", "measured"
               label=f"{label}: {x * 1e3:.1f} mm")
 ax.set(aspect="equal", xlim=(-200, 300), ylim=(-50, 50), yticks=[],  # The tail is further
        xlabel="From the wing's leading edge at the root [mm]")
-ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.3), ncols=3, fontsize=8)
+ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.5), ncols=3, fontsize=8)
 plt.show()
 ```
 
