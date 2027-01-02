@@ -3082,11 +3082,11 @@ class Wing(AeroSandboxObject):
         carries = onp.reshape(onp.array([p is not None for p in planes]), (n,) + (1,) * (rank - 1))
         like = next(p for p in planes if p is not None)
         no_plane = _NO_PLANE.reshape((3, 3) + (1,) * (len(np.shape(like)) - 2)) + 0 * like  # Its batch axes
-        planes = np.stack([no_plane if p is None else p for p in planes])  # (xsec, row, axis, ...)
+        stacked = np.stack([no_plane if p is None else p for p in planes])  # (xsec, row, axis, ...)
         axes = (xg, yg, zg)
 
         def row(m):
-            return sum(planes[:, m, k][..., None] * axes[k] for k in range(3))
+            return sum(stacked[:, m, k][..., None] * axes[k] for k in range(3))
 
         offset, x_axes, z_axes = (row(m) for m in range(3))
         normals = _cross(z_axes, x_axes)
