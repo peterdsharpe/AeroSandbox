@@ -29,6 +29,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _SheetCore,
     _calculate_induced_velocity_horseshoe,
+    _get_reaches,
     _smooth_step,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
@@ -827,9 +828,14 @@ class _SpanwiseLoads:
         # other, as a strut that meets a wing, the legs are resolved and must cancel. So must the strong vortices of two
         # wings that are joined.
         joints = self._get_joints()[wing_indices, :][:, wing_indices]
-        return _VortexCores(
+        cores = _VortexCores(
             vortex_core_radius=self.vortex_core_radius,
             solid_core_radius=self._get_solid_core_radii(spans),
+        )
+        if np.is_number(joints) and np.all(joints == 1):  # A single wing, or all joined: no sheet core at all
+            return cores
+        return _VortexCores(
+            **cores,
             sheet_core=_SheetCore(
                 # Half the spacing of the legs, as seen along the wake: the mean width of the strips on both sides
                 *(np.reshape(spacing / 2, (1, -1)) for spacing in self._at_legs(
@@ -837,6 +843,8 @@ class _SpanwiseLoads:
                 )),  # fmt: skip
                 weight=1 - joints,
                 **self._get_wake_starts(),
+                row_wings=onp.reshape(wing_indices, (-1, 1)),
+                column_wings=onp.reshape(wing_indices, (1, -1)),
             ),
         )
 
@@ -1005,6 +1013,11 @@ class _SpanwiseLoads:
             **self._get_vortex_cores(wing_indices, spans),
             "bound_solid_core_radius": bound_core_radii,
         }
+        if "sheet_core" in cores:
+            field = tuple(np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3))
+            cores["sheet_core"] = _get_reaches(
+                cores["sheet_core"], field, tuple(left_vertices), tuple(right_vertices), self._wake_direction
+            )
 
         def compute(rows, columns):
             return list(

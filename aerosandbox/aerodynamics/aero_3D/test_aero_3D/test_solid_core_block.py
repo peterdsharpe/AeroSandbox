@@ -59,6 +59,16 @@ def pairs(x):
     return cas.vec(cas.MX(factors))
 
 
+def with_sheet(x):
+    """
+    A solid core of one radius times a sheet core between wings, in one block: the sheet core's radius, and the other
+    arguments of its steps, one for each entry and one for all.
+    """
+    n = len(Q)
+    inputs = [x[:n], 1 / x[n] ** 2, 1 / x[n + 1] ** 2, x[n + 2 : 2 * n + 2], x[2 * n + 2]]
+    return module._of_entries(module._solid_and_sheet_core_factor, inputs)
+
+
 def slopes(x):
     """The changes of the factors along a direction, as a stability derivative contains them."""
     return cas.jtimes(cas.veccat(one_radius(x)), x, cas.DM(onp.linspace(1, 2, x.numel())))
@@ -69,12 +79,14 @@ def use_formula(monkeypatch):
     monkeypatch.setattr(
         module, "_get_factor_of_unknowns", lambda d2, scales: _get_factor_formula(np.adopt(d2), *scales)
     )
+    monkeypatch.setattr(module, "_of_entries", lambda operation, inputs: operation.formula(*map(np.adopt, inputs)))
 
 
 CASES = {
     one_radius: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3)]),
     several_radii: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3), [0.4]]),
     pairs: onp.concatenate([Q, [0.09, 0.3, 0.6]]),
+    with_sheet: onp.concatenate([Q * 0.3**2, [0.3, 0.45], Q[::-1], [0.4]]),
     slopes: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3)]),
 }
 
@@ -103,7 +115,7 @@ def test_block_equals_formula(monkeypatch, get_factors):
 
 
 @pytest.mark.usefixtures("no_runs")
-@pytest.mark.parametrize("get_factors", [several_radii, pairs], ids=lambda f: f.__name__)
+@pytest.mark.parametrize("get_factors", [several_radii, pairs, with_sheet], ids=lambda f: f.__name__)
 def test_rows_only(monkeypatch, get_factors):
     """The block takes the derivatives at the rows of `_get_jets()` only: the same as with them at all points."""
     results, _ = differentiate(get_factors, CASES[get_factors])
@@ -180,8 +192,8 @@ def test_tail_in_the_cores(monkeypatch):
 
     get_jets, n_in_cores = module._get_jets, []
 
-    def count(X, n, active, order):
-        results = get_jets(X, n, active, order)
+    def count(X, n, active, order, **kwargs):
+        results = get_jets(X, n, active, order, **kwargs)
         n_in_cores.append(len(results[2]))
         return results
 

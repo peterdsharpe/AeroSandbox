@@ -11,6 +11,7 @@ from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _SheetCore,
     _calculate_induced_velocity_horseshoe,
+    _get_reaches,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
@@ -1046,14 +1047,19 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         left, right = self.left_vortex_vertices, self.right_vortex_vertices
 
-        def stretch(core):
-            """The start of the wake of a sheet core, in the coordinates (x / B, y, z) of the kernel below."""
+        def with_sheet_core(z):
+            """The cores for the points at the heights `z`: the sheet core's start of the wake in the coordinates
+            (x / B, y, z) of the kernel below, and for numbers, the legs whose cores reach the points."""
+            core = cores.get("sheet_core")
             if not isinstance(core, _SheetCore):
-                return core
-            (x, y, z), (x_right, y_right, z_right) = core.left_start, core.right_start
-            return core._replace(left_start=(x / B, y, z), right_start=(x_right / B, y_right, z_right))
+                return cores
+            (x, y, z_start), (x_right, y_right, z_right) = core.left_start, core.right_start
+            core = core._replace(left_start=(x / B, y, z_start), right_start=(x_right / B, y_right, z_right))
+            field = (_as_column(points[:, 0]) / B, _as_column(points[:, 1]), _as_column(z))
+            vertices = [(_as_row(v[:, 0]) / B, _as_row(v[:, 1]), _as_row(v[:, 2])) for v in (left, right)]
+            return {**cores, "sheet_core": _get_reaches(core, field, *vertices, wake)}
 
-        def compute_rows(z, rows, columns):
+        def compute_rows(z, rows, columns, cores_z):
             u, v, w = _calculate_induced_velocity_horseshoe(
                 x_field=_as_column(points[rows, 0]) / B,
                 y_field=_as_column(points[rows, 1]),
@@ -1066,16 +1072,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                 z_right=_as_row(right[columns, 2]),
                 trailing_vortex_direction=wake,
                 gamma=1.0,
-                **{name: stretch(_take(radius, rows, columns)) for name, radius in cores.items()},
+                **{name: _take(radius, rows, columns) for name, radius in cores_z.items()},
             )
             return [u / B, v, w]
 
         def compute(z):
             inputs = [z, points, left, right, mach, *cores.values()]
+            cores_z = with_sheet_core(z)
 
             def compute_block(rows, columns):
                 if np.is_symbolic(inputs):
-                    return compute_rows(z, rows, columns)
+                    return compute_rows(z, rows, columns, cores_z)
                 # In blocks that fit into the processor's cache, this takes about half the time
                 n_columns = len(range(*columns.indices(len(left)))) if isinstance(columns, slice) else len(columns)
                 n_rows = max(1, 20_000 // n_columns)
@@ -1084,7 +1091,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                     chunks = [slice(i, min(i + n_rows, stop)) for i in range(start, stop, n_rows)]
                 else:
                     chunks = [rows[i : i + n_rows] for i in range(0, len(rows), n_rows)]
-                blocks = [compute_rows(z, chunk, columns) for chunk in chunks]
+                blocks = [compute_rows(z, chunk, columns, cores_z) for chunk in chunks]
                 return [np.concatenate(component) for component in zip(*blocks)]
 
             gather = np.library_of(inputs) != "jax"

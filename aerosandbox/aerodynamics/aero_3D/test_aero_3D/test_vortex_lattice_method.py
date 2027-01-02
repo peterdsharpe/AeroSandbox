@@ -1471,3 +1471,22 @@ def test_fine_strips_at_a_tip():
     assert CL == pytest.approx(coarse, rel=2e-3)
     tip = strips[-8:]  # From inboard to the tip
     assert np.all(tip > 0) and np.all(np.diff(tip) < 0)
+
+
+@pytest.mark.parametrize("gap", [1e-3, 0.05])
+def test_warning_about_wings_close_above_each_other(gap):
+    """
+    Two wings of 1 m chord one above the other, whose strips don't line up: below a gap of about a fifth of a panel's
+    chord, the lattice can't tell their circulations apart, and CL is far off (-380 at 1 mm here; 4.6.2 and 5.0 before
+    this core were as far off, in other cases). The lattice says so up to a gap of 7% of the chord.
+    """
+    airfoil = asb.Airfoil("naca0012")
+    wings = [
+        asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, y, z], 1, airfoil=airfoil) for y in ys])
+        for ys, z in (((0, 2, 4), 0), ((0, 4), gap))
+    ]
+    analysis = asb.VortexLatticeMethod(
+        asb.Airplane(wings=wings), asb.OperatingPoint(velocity=20, alpha_deg=5), spanwise_resolution=2, chordwise_resolution=3
+    )
+    with pytest.warns(UserWarning, match="overlap in the same plane"):
+        analysis.run()
