@@ -16,11 +16,13 @@ if TYPE_CHECKING:
 
 _LONGITUDINAL, _LATERAL = (0, 2, 4, 7), (1, 3, 5, 6)  # Of the states u, v, w, p, q, r, phi, theta
 
-# `turbulence_response()`: the states of the airplane and then of the gusts' filters (u_g; v_g's two; w_g's two; p_g; w_g
-# and v_g low-passed for q_g and r_g), by group in symmetric flight, and its results, those of each group
-_GUSTY_LONGITUDINAL, _GUSTY_LATERAL = (*_LONGITUDINAL, 8, 11, 12, 14), (*_LATERAL, 9, 10, 13, 15)
-_RESPONSES = ("alpha_deg", "beta_deg", "velocity", "phi_deg", "theta_deg", "p", "q", "r", "load_factor")
-_RESPONSES_LONGITUDINAL, _RESPONSES_LATERAL = (0, 2, 4, 6, 8), (1, 3, 5, 7)
+# `turbulence_response()`: the states of the airplane that move with its pitch and bank held, and with them those of the
+# gusts' filters (u_g; v_g's two; w_g's two; p_g; w_g and v_g low-passed for q_g and r_g), by group in symmetric flight,
+# and its results, those of each group
+_MOVING_LONGITUDINAL, _MOVING_LATERAL = (0, 2, 4), (1, 3, 5)
+_GUSTY_LONGITUDINAL, _GUSTY_LATERAL = (*_MOVING_LONGITUDINAL, 8, 11, 12, 14), (*_MOVING_LATERAL, 9, 10, 13, 15)
+_RESPONSES = ("alpha_deg", "beta_deg", "load_factor")
+_RESPONSES_LONGITUDINAL, _RESPONSES_LATERAL = (0, 2), (1,)
 
 
 class LinearizedFlight(AeroSandboxObject):
@@ -130,53 +132,68 @@ class LinearizedFlight(AeroSandboxObject):
 
     def turbulence_response(self, sigma_w: Vectorizable, height_above_ground: Vectorizable) -> dict[str, Vectorizable]:
         """
-        Compute how far turbulence swings the airplane about this trim, hands off: the RMS of its angles, airspeed, rates
-        and load factor in the Dryden turbulence of MIL-F-8785C.
+        Compute how far turbulence swings the airplane about this trim, as if somebody holds its pitch and bank: the
+        RMS of its angles of attack and sideslip and of its load factor in the Dryden turbulence of MIL-F-8785C.
         Experimental: its names, arguments and results may change in any 5.x release.
 
         **The turbulence** is that of MIL-F-8785C (3.7.1.2, 3.7.2, 3.7.3.4, 3.7.5), whose scale lengths and horizontal
         intensities follow from the height h above ground. Below 305 m (1000 ft): L_w = h, L_u = L_v =
         h / (0.177 + 0.000823 h)^1.2, and sigma_u = sigma_v = sigma_w / (0.177 + 0.000823 h)^0.4, with h in feet; below
-        3 m (10 ft), where its formulas start, those of 3 m. Above 610 m (2000 ft): 533 m (1750 ft) for all three, and
-        sigma_u = sigma_v = sigma_w. Between, where the standard gives neither, linearly from the one to the other. u_g
-        is along the flight path, horizontal, and w_g vertical. The airplane flies through it as through a frozen field,
-        at its airspeed. The gradients of the gusts along the flight path and over the wingspan (`b_ref`) turn it as
-        rates p_g, q_g and r_g of the air, as in the standard.
+        3.05 m (10 ft), where its formulas start, those of 3.05 m. Above 610 m (2000 ft): 533 m (1750 ft) for all
+        three, and sigma_u = sigma_v = sigma_w. Between, where the standard gives neither, linearly from the one to the
+        other. u_g is along the flight path, horizontal, and w_g vertical. The airplane flies through it as through a
+        frozen field, at its airspeed. The gradients of the gusts along the flight path and over the wingspan (`b_ref`)
+        turn it as rates p_g, q_g and r_g of the air, as in the standard.
 
         **sigma_w** near the ground is a tenth of the wind 6 m (20 ft) above it, by the standard: 0.5 m/s in a wind of
-        5 m/s. The standard calls winds of 15, 30 and 45 knots there light, moderate and severe.
+        5 m/s. The standard calls winds of 15, 30 and 45 knots there light, moderate and severe: sigma_w of 0.77, 1.5
+        and 2.3 m/s.
 
-        **The airplane** moves as `lin.A` says. The gusts act on it through the analysis's exact derivatives by the
+        **The airplane** moves as `lin.A` says, with its pitch theta and bank phi held at the trim, as a pilot or an
+        autopilot flies through turbulence, and its speed free. So the phugoid and the spiral, which they hold, don't
+        count, also where they grow; FAA AC 25.341-1 (7.7.1) leaves them out of gust loads too, as "very low frequency
+        modes that do not affect load responses". What moves are u, w and q, as in the short period and, more slowly,
+        the speed with the pitch held, and v, p and r, as in the Dutch roll and the roll mode. The speed is free, so that
+        a light airplane's follows the gusts along the flight path as its drag lets it: held, too, it made the swings of
+        a glider of 67 g up to 4 times too large. The gusts act on it through the analysis's exact derivatives by the
         velocity and the rates of the air: all of `lin.A`'s columns of u, v, w, p, q and r but those of the rigid body
         and its added mass (as in `trim.linearize()`), so a thrust that changes with the speed, as in the example of
-        `Trim.linearize()`, sees the air's speed, too. The RMS values come from the Lyapunov equation of the airplane
-        and the gusts' filters, exactly for this linear model, with exact derivatives in the library of the trim.
+        `Trim.linearize()`, sees the air's speed, too. The RMS values come from the Lyapunov equation of the airplane and
+        the gusts' filters, exactly for this linear model, with exact derivatives in the library of the trim.
+
+        **Hands off**, as a model glider flies, nobody holds the phugoid and the spiral. Where they die out within
+        seconds (see their "eigenvalue_real" in `lin.modes()`), as on that glider, they swing it too: its swings in
+        gusts were up to 2 times larger than these. Where they die out over minutes, as on a light airplane, it wanders
+        far from the trim before they hold still.
 
         What it leaves out: the lag of the lift after a gust (it matters for gusts shorter than a few chords), the
-        variation of the gusts along the chord and, but for p_g, over the span, the added mass's reaction to the
-        acceleration of the air, the patches of real turbulence, von Karman's spectra, and a pilot. Near the stall, the
-        airplane swings further than these RMS values say, and it crosses the stall far more often than a Gaussian with
-        them would: so hold the margin to the stall as a multiple of the RMS, as in the example, and read no
-        probability from it. In 100 nonlinear flights of two minutes each, hands off, of a glider of 67 g, a light
-        airplane and a trainer of 1.5 m: the RMS of the angle of attack was within 4% of this one where the margin was 7
-        RMS values or more. At 4 to 5, the glider passed its stall onset in 45 to 78 of 100 flights, and none went on beyond
-        30 degrees; at 5.5 and 6.9, 12 and 5 of 100 flights of the light airplane and the trainer did.
+        variation of the gusts along the chord and, but for p_g, over the span, the patches of real turbulence, von
+        Karman's spectra, and the air's acceleration on the added mass. That one makes alpha_deg 7 to 9% smaller on a
+        light airplane and a trainer, and 22 to 30% on a glider of 67 g, whose added mass is large beside its own, and
+        beta_deg 2 to 5%, so these RMS values are on the safe side; but it would make the load factor's RMS infinite, as
+        Dryden's gusts have no shortest length. Near the stall, the airplane swings further than these RMS values say,
+        and it crosses the stall far more often than a Gaussian with them would: so hold the margin to the stall as a
+        multiple of the RMS, as in the example, and read no probability from it. In nonlinear flights of 2.5 minutes,
+        100 per case, of that light airplane, trainer and glider, each with two simple pilots who hold pitch and bank
+        (at crossovers of 1 and 0.3 times sqrt(g / b_ref)), alpha_deg was within 6% below and 10% above these values
+        where the margin to the stall's onset was 6 RMS values or more, and load_factor within 10% below and 13% above;
+        only the glider with the faster pilot, whose loop then meets its phugoid, swung up to 1.4 times as far. At a
+        margin of 7 RMS values or more, none of 3200 flights touched the stall's onset; at 5.5 to 7, at most 6 of 100
+        did, and none departed; at 4 to 5, up to all did, and up to 3 of 100 departed.
 
-        **Where the airplane is unstable** at the trim, gusts take it ever further, with no steady RMS: these results
-        are then NaN, and it warns once. In straight flight, wings level and without sideslip, the longitudinal states
-        do not see the lateral ones. So if only the spiral or the Dutch roll grows, and more slowly than the longest
-        gusts change (at V / L_u), alpha_deg holds, and the others are NaN: the mode banks the airplane ever further,
-        which changes its speed, pitch rate and load factor, too, but the pitch stiffness holds the angle of attack.
-        One that grows faster takes the airplane from the trim before the gusts have swung it: then alpha_deg is NaN,
-        too. In an optimization, nothing is NaN: the solve warns if
-        the airplane is unstable at the solution.
+        **Where the airplane is unstable** with its pitch and bank held, in pitch (with its center of gravity too far
+        aft), in its Dutch roll, or in speed (beyond the back side of its drag curve), gusts take it ever further, with
+        no steady RMS: the results are NaN, and it warns once. In straight flight, wings level and without sideslip, the
+        longitudinal and the lateral motions do not see each other, so a Dutch roll that grows leaves alpha_deg and
+        load_factor their RMS. In an optimization, they are not made NaN: the solve warns if the airplane is unstable
+        at the solution.
 
         Parameters
         ----------
         sigma_w : Vectorizable
-            The RMS of the vertical gust [m/s].
+            The RMS of the vertical gust [m/s], 0 or more.
         height_above_ground : Vectorizable
-            The height of the flight above the ground, for the scale lengths [m].
+            The height of the flight above the ground, for the scale lengths [m], above 0.
 
         Returns
         -------
@@ -186,28 +203,32 @@ class LinearizedFlight(AeroSandboxObject):
 
             - "alpha_deg" and "beta_deg": the angles of attack and of sideslip of the air over the airplane, with the
               gusts [deg];
-            - "velocity": the airspeed, with the gusts [m/s];
-            - "phi_deg" and "theta_deg": the angles of bank and pitch [deg];
-            - "p", "q" and "r": the airplane's rates of roll, pitch and yaw in body axes [rad/s];
             - "load_factor": the load factor, as an accelerometer at the center of gravity reads it along the body's z
               axis [-].
 
+        Raises
+        ------
+        ValueError
+            Where `sigma_w` is negative, `height_above_ground` is not above 0, or either doesn't broadcast with the
+            trim's batch.
+
         Examples
         --------
-        A margin to the stall of four RMS values, for a glider whose speed is a variable, at 10 m in gusts of 0.2 m/s:
+        A margin to the stall of six RMS values, for a glider whose speed is a variable, at 10 m in gusts of 0.2 m/s:
 
         >>> speed = opti.variable(init_guess=15, lower=10)
         >>> trim = asb.Trim(airplane, asb.OperatingPoint(velocity=speed), mass_props, ["Elevator"], thrust=0)
         >>> gusts = trim.linearize().turbulence_response(sigma_w=0.2, height_above_ground=10)
         >>> alpha_stall = 12  # degrees: where the lift curve of the wing bends over
-        >>> opti.subject_to(alpha_stall - trim.op_point.alpha_deg >= 4 * gusts["alpha_deg"])
+        >>> opti.subject_to(alpha_stall - trim.op_point.alpha_deg >= 6 * gusts["alpha_deg"])
         """
         from aerosandbox.dynamics.flight_dynamics.added_mass import added_mass
 
         trim, A = self.trim, self.A
+        _check_gusts(sigma_w, height_above_ground, A)
         op_point = trim.op_point
         state = trim._get_state()
-        velocity, rates, (bank, pitch) = state[:3], state[3:6], state[6:]
+        velocity, rates, bank = state[:3], state[3:6], state[6]
         speed = op_point.velocity
 
         ### The gusts in body axes: the standard's axes are along the flight path, horizontal, and down
@@ -237,32 +258,22 @@ class LinearizedFlight(AeroSandboxObject):
         )
         B_all = np.concatenate([to_batch(_onp.zeros((8, 4)), 8, 4), to_batch(B_gusts, 8, 4)], axis=-2)
 
-        ### The results, as rows on the states of the airplane and of the gusts
+        ### The results, as rows on the states of the airplane and of the gusts (of which those of phi and theta stay 0)
         e = _onp.eye(16)
         gusts = np.concatenate([to_batch(_onp.zeros((6, 8)), 6, 8), to_batch(C_gusts, 6, 8)], axis=-1)
         du, dv, dw = [e[i] - gusts[..., i, :] for i in range(3)]  # Of the air's velocity
-        u, v, w, speed_, p, q, phi, theta = [np.asarray(x)[..., None] for x in (*velocity, speed, *rates[:2], bank, pitch)]
+        u, v, w, speed_, p, q = [np.asarray(x)[..., None] for x in (*velocity, speed, *rates[:2])]
         degrees = 180 / np.pi
         airspeed = (u * du + v * dv + w * dw) / speed_
-        specific_force = (  # Along z, in body axes, as an accelerometer reads it: dw/dt + p v - q u - g cos(phi) cos(theta)
-            A_all[..., 2, :]
-            + p * e[1] + v * e[3] - q * e[0] - u * e[4]
-            + trim.g * (np.sin(phi) * np.cos(theta) * e[6] + np.cos(phi) * np.sin(theta) * e[7])
-        )  # fmt: skip
+        specific_force = A_all[..., 2, :] + p * e[1] + v * e[3] - q * e[0] - u * e[4]  # Along z, as an accelerometer reads it
         C = np.stack(
             np.broadcast_arrays(
                 degrees * (u * dw - w * du) / (u**2 + w**2),
                 degrees * (dv - v / speed_ * airspeed) / (u**2 + w**2) ** 0.5,
-                airspeed,
-                degrees * e[6],
-                degrees * e[7],
-                e[3],
-                e[4],
-                e[5],
                 specific_force / trim.g,
             ),
             axis=-2,
-        )  # (..., 9, 16)
+        )  # (..., 3, 16)
 
         ### The Lyapunov equation, for the longitudinal and the lateral states apart where they are, and NaN where they grow
         tolerance = _precision(A) ** 0.5
@@ -275,27 +286,27 @@ class LinearizedFlight(AeroSandboxObject):
             message="whether the flight is straight and symmetric, so that `turbulence_response()` takes its longitudinal "
             "and lateral states apart",
         )
-        check_at_solution(
-            functools.partial(_unstable, tolerance=tolerance, is_nan=not np.is_symbolic(A)), A_all, bank, sideslip
-        )
-        no_rms = None
+        check_at_solution(functools.partial(_unstable, tolerance=tolerance, is_nan=not np.is_symbolic(A)), A, bank, sideslip)
+        grows = None
         if not np.is_symbolic(A):  # With values: where a part grows, a stable one in its place, and then NaN
             values = [_onp.broadcast_to(np.get_value(x), batch + s) for x, s in ((A, (8, 8)), (bank, ()), (sideslip, ()))]
             symmetric = _is_symmetric(*values, tolerance=tolerance)
-            grows, no_rms = _growing(_onp.broadcast_to(np.get_value(A_all), (*batch, 16, 16)), symmetric)
+            grows = _growing(values[0], symmetric)
             longitudinal = _onp.isin(_onp.arange(16), _GUSTY_LONGITUDINAL)
             apart = longitudinal[:, None] != longitudinal[None, :]
             A_all = np.where(symmetric[..., None, None] & apart, 0.0, A_all)
             of_longitudinal = _onp.isin(_onp.arange(len(_RESPONSES)), _RESPONSES_LONGITUDINAL)
             C = np.where(symmetric[..., None, None] & (of_longitudinal[:, None] != longitudinal), 0.0, C)
-            lon, lat = [_onp.isin(_onp.arange(16), states) for states in (_LONGITUDINAL, _LATERAL)]
+            lon, lat = [_onp.isin(_onp.arange(16), states) for states in (_MOVING_LONGITUDINAL, _MOVING_LATERAL)]
             lon_grows, lat_grows = grows[..., 0, None, None], grows[..., 1, None, None]
             replaced = (lon_grows & (lon[:, None] & lon)) | (lat_grows & (lat[:, None] & lat))
             replaced = replaced | (lon_grows & lat_grows & ((lon | lat)[:, None] & (lon | lat)))
             A_all = np.where(replaced, -e, A_all)
         groups = [(_GUSTY_LONGITUDINAL, _RESPONSES_LONGITUDINAL), (_GUSTY_LATERAL, _RESPONSES_LATERAL)]
+        if not is_symmetric:
+            groups = [(sorted(_GUSTY_LONGITUDINAL + _GUSTY_LATERAL), range(len(_RESPONSES)))]
         results: list = [None] * len(_RESPONSES)
-        for states, responses in groups if is_symmetric else [(range(16), range(len(_RESPONSES)))]:
+        for states, responses in groups:
             states, responses = _onp.array(states), _onp.array(responses)
             B_part = B_all[..., states, :]
             X = _lyapunov(A_all[..., states[:, None], states], B_part @ np.swapaxes(B_part, -1, -2))
@@ -303,10 +314,9 @@ class LinearizedFlight(AeroSandboxObject):
             variances = np.einsum("...ki,...ij,...kj->...k", C_part, X, C_part)
             for k, i in enumerate(responses):
                 results[i] = variances[..., k] ** 0.5
-        if no_rms is not None:
-            for k in range(len(_RESPONSES)):  # By the angle of attack, the other longitudinal results, the lateral ones
-                i = 0 if k == 0 else 1 if k in _RESPONSES_LONGITUDINAL else 2
-                results[k] = np.where(no_rms[..., i], _onp.nan, results[k])
+        if grows is not None:
+            for k in range(len(_RESPONSES)):
+                results[k] = np.where(grows[..., 0 if k in _RESPONSES_LONGITUDINAL else 1], _onp.nan, results[k])
         return {name: _onp.asarray(x)[()] if np.library_of(x) is None else x for name, x in zip(_RESPONSES, results)}
 
 
@@ -490,76 +500,83 @@ def _is_symmetric(A, bank, sideslip, *, tolerance: float) -> _onp.ndarray:
     )
 
 
-def _growing(A_all, symmetric) -> tuple[_onp.ndarray, _onp.ndarray]:
+def _check_gusts(sigma_w, height, A) -> None:
+    """The errors of `turbulence_response()` for arguments that have values: their signs, and their shapes."""
+    for name, x, is_bad, rule in [
+        ("sigma_w", sigma_w, lambda x: x < 0, "the RMS of the vertical gust, 0 m/s or more"),
+        ("height_above_ground", height, lambda x: x <= 0, "the height above the ground, above 0 m"),
+    ]:
+        if not np.is_symbolic(x) and _onp.any(is_bad(values := _onp.asarray(np.get_value(x), float))):
+            raise ValueError(f"`turbulence_response()`: {name} is {rule}, but it is {values[is_bad(values)].min():g}.")
+    if any(np.is_symbolic(x) for x in (sigma_w, height, A)):
+        return
+    batch, shapes = np.shape(A)[:-2], {"sigma_w": np.shape(sigma_w), "height_above_ground": np.shape(height)}
+    for name, shape in shapes.items():
+        try:
+            _onp.broadcast_shapes(batch, shape)
+        except ValueError:
+            raise ValueError(
+                f"`turbulence_response()`: {name} of shape {shape} doesn't broadcast with the trim's batch of shape {batch}."
+            ) from None
+    try:
+        _onp.broadcast_shapes(batch, *shapes.values())
+    except ValueError:
+        raise ValueError(
+            f"`turbulence_response()`: sigma_w of shape {shapes['sigma_w']} and height_above_ground of shape "
+            f"{shapes['height_above_ground']} don't broadcast with each other and the trim's batch of shape {batch}."
+        ) from None
+
+
+def _growing(A, symmetric) -> _onp.ndarray:
     """
-    Of the values of the matrix of the airplane and its gusts' filters (..., 16, 16), and where the flight is symmetric:
-    whether the longitudinal and the lateral states of the airplane grow (or stay, at zero), (..., 2); and whether the angle
-    of attack, the other longitudinal results and the lateral ones have no RMS, (..., 3): all where a mode grows, but the
-    angle of attack in symmetric flight where only lateral ones do, and more slowly than the longest of the gusts that
-    move it change. Such a mode banks the airplane ever further, which changes its speed, pitch rate and load factor,
-    too, but not the angle of attack that its pitch stiffness holds; one that grows faster takes it from the trim before
-    the gusts have swung it. In symmetric flight, each group by its own eigenvalues. False where the
-    matrix is not finite, whose results are NaN anyway.
+    Of the values of `lin.A` (..., 8, 8), and where the flight is symmetric: whether the longitudinal and the lateral
+    motions grow (or stay, at zero) with the pitch and bank held, (..., 2). In symmetric flight, each by its own
+    eigenvalues; elsewhere, both where any grows. False where `A` is not finite, whose results are NaN anyway.
     """
-    A_all = _onp.asarray(A_all, float)
-    finite = _onp.asarray(_onp.isfinite(A_all).all(axis=(-2, -1)))
-    A_all = _onp.where(finite[..., None, None], A_all, -_onp.eye(16))
+    A = _onp.asarray(A, float)
+    finite = _onp.asarray(_onp.isfinite(A).all(axis=(-2, -1)))
+    A = _onp.where(finite[..., None, None], A, -_onp.eye(8))
 
-    def rates(states):
-        return _onp.linalg.eigvals(A_all[..., states, :][..., states]).real
+    def grows(states) -> _onp.ndarray:
+        return _onp.linalg.eigvals(A[..., states, :][..., states]).real.max(axis=-1) >= 0
 
-    every = rates(list(range(8))).max(axis=-1) >= 0
-    longitudinal, lateral = rates(list(_GUSTY_LONGITUDINAL)), rates(list(_GUSTY_LATERAL))
-    grows = [_onp.where(symmetric, x.max(axis=-1) >= 0, every) & finite for x in (longitudinal, lateral)]
-    # Than the longest of the gusts that move the angle of attack change, at V / L_u
-    faster = lateral.max(axis=-1) >= (-rates(list(_GUSTY_LONGITUDINAL[4:]))).min(axis=-1)
-    no_rms = [grows[0] | (grows[1] & (faster | ~symmetric)), grows[0] | grows[1], grows[0] | grows[1]]
-    return _onp.stack(grows, axis=-1), _onp.stack(no_rms, axis=-1)
+    every = grows(list(_MOVING_LONGITUDINAL + _MOVING_LATERAL))
+    return _onp.stack(
+        [_onp.where(symmetric, grows(list(states)), every) & finite for states in (_MOVING_LONGITUDINAL, _MOVING_LATERAL)],
+        axis=-1,
+    )
 
 
-def _unstable(A_all, bank, sideslip, *, tolerance: float, is_nan: bool) -> str | None:
+def _unstable(A, bank, sideslip, *, tolerance: float, is_nan: bool) -> str | None:
     """The warning of `turbulence_response()` where the airplane is unstable at the trim; None where it is stable."""
-    A_all, bank, sideslip = (_onp.asarray(x, float) for x in (A_all, bank, sideslip))
-    batch = _onp.broadcast_shapes(A_all.shape[:-2], bank.shape, sideslip.shape)
-    A_all = _onp.broadcast_to(A_all, (*batch, 16, 16))
-    A = A_all[..., :8, :8]
-    grows, no_rms = _growing(A_all, _is_symmetric(A, bank, sideslip, tolerance=tolerance))
+    A, bank, sideslip = (_onp.asarray(x, float) for x in (A, bank, sideslip))
+    batch = _onp.broadcast_shapes(A.shape[:-2], bank.shape, sideslip.shape)
+    A = _onp.broadcast_to(A, (*batch, 8, 8))
+    grows = _growing(A, _is_symmetric(A, bank, sideslip, tolerance=tolerance))
     unstable = _onp.asarray(grows.any(axis=-1))
     if not unstable.any():
         return None
-    ### The mode that grows fastest, by its name where it has one
-    fastest = _onp.linalg.eigvals(_onp.where(unstable[..., None, None], A, -_onp.eye(8))).real.max(axis=-1)
-    rate = fastest[unstable].max()
-    name = None
-    with _onp.errstate(invalid="ignore", divide="ignore"):
-        modes = _modes(*_split_characteristic_polynomial(A), roll_damping=A[..., 3, 3])
-    for mode, values in modes.items():
-        values = _onp.where(unstable, _onp.broadcast_to(_onp.asarray(values["eigenvalue_real"], float), batch), -_onp.inf)
-        if _onp.abs(_onp.nanmax(values) - rate) <= 1e-6 * _onp.abs(rate):
-            name = mode.replace("_", " ").replace("dutch", "Dutch")
-    doubling = _onp.log(2) / rate if rate > 0 else _onp.inf
-    if not _onp.isfinite(doubling):
-        time = "it stays"
+    A, longitudinal, lateral = A[unstable], grows[..., 0].any(), grows[..., 1].any()
+
+    def fastest(states) -> complex:  # The eigenvalue that grows fastest, of these states alone, at the unstable points
+        eigenvalues = _onp.linalg.eigvals(A[..., states, :][..., states]).reshape(-1)
+        return eigenvalues[_onp.argmax(eigenvalues.real)]
+
+    if longitudinal and lateral:  # Where they act on each other, as in a turn, or both grow
+        what, results, cure = "is unstable", "has no RMS", "see `lin.modes()`"
+    elif longitudinal and fastest([2, 4]).real >= 0:  # Its angle of attack and pitch rate alone
+        what, results = "is unstable in pitch", "has no RMS of alpha_deg and load_factor"
+        cure = "a center of gravity further forward, or a larger horizontal tail, holds it"
+    elif longitudinal:
+        what, results = "is unstable in speed (beyond the back side of its drag curve)", "has no RMS of alpha_deg and load_factor"
+        cure = "a higher speed, or a thrust that holds the speed, holds it"
     else:
-        time = f"doubles in {doubling:.2g} s" if doubling < 100 else f"doubles in {doubling:.0f} s"
+        what = "is unstable in its Dutch roll" if fastest(list(_MOVING_LATERAL)).imag else "is unstable in roll and yaw"
+        results, cure = "has no RMS of beta_deg", "a larger vertical tail holds it"
+    rate = fastest(list(_MOVING_LONGITUDINAL + _MOVING_LATERAL)).real
+    time = f"doubles in {_onp.log(2) / rate:.2g} s" if rate > 0 else "it stays"
     where = "" if unstable.size == 1 else f" at {_onp.sum(unstable)} of its {unstable.size} points"
-    nan = " (NaN)" if is_nan else ""
-    mode = f"the {name}" if name else "this mode"
-    text = (
-        f"The airplane is unstable at this trim{where} ({name or 'a mode'} {rate:+.2g} 1/s, {time}), so gusts take it "
-        "ever further"
+    return (
+        f"The airplane {what} at this trim{where} ({rate:+.2g} 1/s, {time}), also with its pitch and bank held, so gusts "
+        f"take it ever further: `turbulence_response()` {results}{' (NaN)' if is_nan else ''}; {cure}."
     )
-    if not no_rms[..., 0].any():
-        return (
-            f"{text}: `turbulence_response()` has an RMS of alpha_deg only{' (the others are NaN)' if is_nan else ''}. "
-            f"{mode[0].upper() + mode[1:]} banks the airplane, which changes its speed, pitch rate and load factor, too, "
-            "but in straight flight without sideslip the angle of attack stays where the pitch stiffness holds it, as "
-            f"{mode} grows more slowly than the longest gusts change."
-        )
-    if not grows[..., 0].any() and _onp.all(_is_symmetric(A, bank, sideslip, tolerance=tolerance)[unstable]):
-        return (
-            f"{text}: `turbulence_response()` has no RMS{nan}. In straight flight without sideslip, {mode} does not move "
-            "the angle of attack, but it grows faster than the longest gusts change, so the airplane leaves the trim "
-            "before they have swung it."
-        )
-    return f"{text}: `turbulence_response()` has no RMS{nan}. To hold it stable, see `lin.characteristic_polynomial()`."
