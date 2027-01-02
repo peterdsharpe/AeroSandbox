@@ -1164,9 +1164,9 @@ def test_a_part_taken_before_a_write_raises_where_it_is_used():
     assert sol(copy) == pytest.approx([1, 1, 1]) and sol(twice) == pytest.approx([2, 2, 2])
     assert sol(first) == pytest.approx(1)
     assert sol(same[0]) == pytest.approx([7, 1, 1]) and sol(alias[0]) == pytest.approx([1, 1, 1])
-    for part in (stale[0], end, other_row, kept, held, [held]):
+    for holder in (stale[0], end, other_row, kept, held, [held]):
         with pytest.raises(StalePartError, match=r"before a write into that one \(.*test_matches_numpy.py, line \d+\)"):
-            sol(part)
+            sol(holder)
 
 
 def test_other_names_of_a_changed_array():

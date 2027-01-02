@@ -967,7 +967,9 @@ def _keeping_nan(extreme, sign: int):
         # (`x != x` is False for CasADi)
         is_nan = _unary(cas.OP_NOT, _binary(cas.OP_LE, _unary(cas.OP_FABS, cas.sum1(column)), cas.MX(np.inf)))
         is_finite_side = _binary(cas.OP_LT, *((result, cas.MX(np.inf)) if sign > 0 else (cas.MX(-np.inf), result)))
-        return _if_else(_binary(cas.OP_AND, is_nan, is_finite_side), cas.MX(np.nan), result)
+        # (NaN added where it is, which leaves the derivatives of `result` as they are)
+        is_lost = _binary(cas.OP_AND, is_nan, is_finite_side)
+        return _binary(cas.OP_ADD, result, _binary(cas.OP_IF_ELSE_ZERO, is_lost, cas.MX(np.nan)))
 
     return of_column
 
