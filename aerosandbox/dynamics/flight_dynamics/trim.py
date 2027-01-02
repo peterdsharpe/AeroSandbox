@@ -1248,7 +1248,11 @@ def _needs_more_throw(sides: Sequence[tuple[str, bool]], *values) -> str | None:
         w = int(_onp.argmin(_onp.where(beyond, throw["left"], _onp.inf)))
         d = throw["deflection"][w]
         at = f"at {-d:.1f} deg, so {d:.1f} deg on its mirrored side" if throw["mirrored"][w] else f"at {d:.1f} deg"
-        where = "" if n == 1 else f" in {beyond.sum()} of {n} operating points, the farthest at {velocity[w]:.3g} m/s"
+        count, speed = int(beyond.sum()), f"{velocity[w]:.3g} m/s"
+        where = "" if n == 1 else f", at {speed} (1 of {n} operating points)"
+        if count > 1:  # Where it is farthest, unless it is as far in each
+            farthest = "" if _onp.ptp(throw["left"][beyond]) == 0 else f", the farthest at {speed}"
+            where = f", in {count} of {n} operating points{farthest}"
         found.append(
             f"Trim needs {name!r} {at}, beyond its {'least' if throw['is_least'][w] else 'greatest'} deflection of "
             f"{throw['limit'][w]:.1f} (`deflection_limits_deg`){where}: it can't trim there."

@@ -832,7 +832,8 @@ def test_review_shows_the_throw_left_and_a_deflection_beyond_it():
     for wing, surface in ((airplane.parts[1], asb.ControlSurface("Elevator", deflection_limits_deg=(-5, 10))),
                           (airplane.parts[0], asb.ControlSurface("Aileron", False, deflection_limits_deg=(-3, 20)))):
         wing.xsecs[1].control_surfaces = [surface]  # fmt: skip
-    trimmed = airplane.with_control_deflections(deflections_deg={"Elevator": np.array([-6.0, -2.0, 1.0]), "Aileron": 4.0})
+    deflections: dict[str, Any] = {"Elevator": np.array([-6.0, -2.0, 1.0]), "Aileron": 4.0}
+    trimmed = airplane.with_control_deflections(deflections_deg=deflections)
     review = asb.review(trimmed, asb.OperatingPoint(velocity=np.array([8.0, 12.0, 16.0]), alpha_deg=3.0),
                         analyses=(asb.AeroBuildup,))  # fmt: skip
     elevator, aileron = review["throw"]["Elevator"], review["throw"]["Aileron"]
@@ -843,9 +844,11 @@ def test_review_shows_the_throw_left_and_a_deflection_beyond_it():
     assert found["Aileron"].data["xsecs"] == [1] and found["Aileron"].data["states"] == [(0,), (1,), (2,)]
     text = str(review)
     assert ("Tail: Elevator needs more throw than it has: -6.0 deg, beyond its least deflection of -5.0 "
-            "(deflection_limits_deg), in 1 of 3 states, the farthest at 8 m/s") in text  # fmt: skip
-    assert "Wing: Aileron needs more throw than it has: -4.0 deg on its mirrored side, beyond its least" in text
-    assert "  Elevator: -6.0 to 1.0, within -5.0 to 10.0: -1.0 left at 8 m/s" in text
+            "(deflection_limits_deg), at 8 m/s (1 of 3 states)") in text  # fmt: skip
+    assert ("Wing: Aileron needs more throw than it has: -4.0 deg on its mirrored side, beyond its least deflection of "
+            "-3.0 (deflection_limits_deg), in 3 of 3 states\n") in text  # fmt: skip
+    assert "  Elevator: -6.0 to 1.0, within -5.0 to 10.0: 1.0 beyond at 8 m/s" in text
+    assert "  Aileron: 4.0, within -3.0 to 20.0: 1.0 beyond on its mirrored side\n" in text  # The same in all states
     # Within the limits: no finding; without any, no throw
     review = asb.review(airplane.with_control_deflections(deflections_deg={"Elevator": -2.0, "Aileron": 2.5}))
     assert review["findings"] == [] and review["throw"]["Elevator"]["left_deg"] == 3.0

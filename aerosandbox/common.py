@@ -409,9 +409,10 @@ class _Batch:
         self.xyz_ref = getattr(analysis, "xyz_ref", None)
         airplane = getattr(analysis, "airplane", None)
         # An analysis without a reference point of its own, as one of the user's in `Trim`, takes its airplane's
-        self.of_airplane = not hasattr(analysis, "xyz_ref") and _shape_of_vectors(getattr(airplane, "xyz_ref", [])) != ()
+        own = getattr(airplane, "xyz_ref", [])
+        self.of_airplane = not hasattr(analysis, "xyz_ref") and _shape_of_vectors(own) != ()
         if self.of_airplane:
-            self.xyz_ref = airplane.xyz_ref
+            self.xyz_ref = own
         if self.xyz_ref is not None:
             _check_vectors(self.xyz_ref)
         surfaces = airplane._control_surfaces() if hasattr(airplane, "_control_surfaces") else []

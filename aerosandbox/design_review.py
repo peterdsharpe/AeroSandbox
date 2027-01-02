@@ -1115,9 +1115,11 @@ class _Reviewer:
                                         "left_deg": shaped(left)}  # fmt: skip
             w = int(onp.nanargmin(left)) if onp.isfinite(left).any() else 0
             side = " on its mirrored side" if throw["mirrored"][w] else ""
-            deflection = f"{own[0]:.1f}" if n == 1 else f"{onp.nanmin(own):.1f} to {onp.nanmax(own):.1f}"
-            at = "" if n == 1 else f" at {names[w]}"
-            section.lines.append(f"  {name}: {deflection}, within {least:.1f} to {greatest:.1f}: {left[w]:.1f} left{side}{at}")
+            lo, hi = onp.nanmin(own), onp.nanmax(own)
+            deflection = f"{lo:.1f}" if f"{lo:.1f}" == f"{hi:.1f}" else f"{lo:.1f} to {hi:.1f}"
+            at = "" if n == 1 or onp.nanmin(left) == onp.nanmax(left) else f" at {names[w]}"
+            amount = f"{left[w]:.1f} left" if left[w] >= -_THROW_DIGIT else f"{-left[w]:.1f} beyond"
+            section.lines.append(f"  {name}: {deflection}, within {least:.1f} to {greatest:.1f}: {amount}{side}{at}")
             beyond = left < -_THROW_DIGIT
             if not beyond.any():
                 continue
@@ -1126,7 +1128,11 @@ class _Reviewer:
             wing = next(i for i, wing in enumerate(self._wings)
                         if any(s.name == name for x in wing.xsecs[:-1] for s in x.control_surfaces))  # fmt: skip
             xsecs = [i for i, x in enumerate(self._wings[wing].xsecs[:-1]) if any(s.name == name for s in x.control_surfaces)]
-            where = "" if n == 1 else f", in {beyond.sum()} of {n} states, the farthest at {names[w]}"
+            count = int(beyond.sum())
+            where = "" if n == 1 else f", at {names[w]} (1 of {n} states)"
+            if count > 1:  # Where it is farthest, unless it is as far in each
+                farthest = "" if onp.ptp(left[beyond]) == 0 else f", the farthest at {names[w]}"
+                where = f", in {count} of {n} states{farthest}"
             section.findings.append(Finding(
                 self._wing_names[wing], "needs more throw than it has",
                 f"{name} needs more throw than it has: {d:.1f} deg{side}, beyond its "

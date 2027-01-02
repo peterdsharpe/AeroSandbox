@@ -499,7 +499,7 @@ def test_a_trim_beyond_the_deflection_limits_says_so():
     elevator = free.deflections_deg["Elevator"]  # Most up (negative) at the slowest speed
     least = float(elevator[:2].mean())
     text = (f"Trim needs 'Elevator' at {elevator[0]:.1f} deg, beyond its least deflection of {least:.1f} "
-            "(`deflection_limits_deg`) in 1 of 3 operating points, the farthest at 10 m/s: it can't trim there. Move the "
+            "(`deflection_limits_deg`), at 10 m/s (1 of 3 operating points): it can't trim there. Move the "
             "center of gravity, or give the surface more area or travel.")  # fmt: skip
     with pytest.warns(UserWarning, match=re.escape(text)):
         limited = asb.Trim(with_limits(Elevator=(least, 30)), speeds, mass_props, ["Elevator"], analysis=SimpleAero)
