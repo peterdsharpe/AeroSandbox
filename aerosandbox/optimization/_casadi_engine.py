@@ -1312,6 +1312,12 @@ def _formula_of_derivatives(y: u.Unsolved, by: list[u.Unsolved], pick: Callable)
 
                 adopt = _dispatch._module("torch").adopt
                 matrix = torch.func.jacrev(lambda v: f(adopt(v)).as_subclass(torch.Tensor), chunk_size=1)(_dispatch.convert_like(start, like))
+            elif _dispatch.library_of(like) == "jax":  # A column at a time, without `vmap()`, so that `hold()` has values
+                import jax
+
+                start = _dispatch.convert_like(start, like)
+                columns = [jax.jvp(f, (start,), (e,))[1] for e in jax.numpy.eye(start.size, dtype=start.dtype)]
+                matrix = jax.numpy.stack(columns, axis=-1)
             else:
                 matrix = _dispatch.jacobian_of(f, start, like=like)
             return anp.reshape(pick(matrix), shape)

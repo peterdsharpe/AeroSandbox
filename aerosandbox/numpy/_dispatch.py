@@ -332,6 +332,8 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     library = library_of(args)
     is_unsolved = library == "unsolved"
     values = _module("unsolved").start_values(args) if is_unsolved else None
+    if values is not None:  # Tensors in a problem stand for themselves: their values, as below
+        values = [_module(i).value_to_hold(v) if (i := library_of(v)) in ("jax", "torch") else v for v in values]
     if values is None:
         libraries = map(library_of, args)
         values = [_module(i).value_to_hold(x) if i in ("jax", "torch") else get_value(x) for i, x in zip(libraries, args)]

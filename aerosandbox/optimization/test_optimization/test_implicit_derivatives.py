@@ -691,7 +691,7 @@ class _Slopes(asb.ImplicitAnalysis):
         self.x = self.opti.variable(init_guess=1.0)
         self.opti.subject_to(self.x**3 + self.x == p)
         self.slope = np.gradient_of(lambda a: np.sin(a) * p, self.x)  # cos(x) p
-        [self.column] = _unsolved.jacobian_columns(lambda c: np.exp(self.x * (1 + c)) * p, np.zeros(1))  # x exp(x) p
+        self.column = _unsolved.jacobian_columns(lambda c: np.exp(self.x * (1 + c)) * p, np.zeros(1))[0]  # x exp(x) p
 
 
 def test_tensors_through_derivatives_of_unknowns_inside(jax_with_double_precision):
