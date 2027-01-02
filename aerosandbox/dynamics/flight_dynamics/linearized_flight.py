@@ -70,7 +70,9 @@ class LinearizedFlight(AeroSandboxObject):
         So they hold in climbs and descents, turns, and with a thrust line off the center of gravity, where
         `get_modes()`, whose equations are those of straight and level flight, can be wrong: in a climb, it can give
         the spiral's sign wrong. They also count the added mass of the air, which `get_modes()` leaves out: with it, the
-        roll mode of a light airplane is 11% slower, and its short period oscillates 13% more slowly.
+        roll mode of a light airplane is 11% slower, and its short period oscillates 13% more slowly. They leave out the
+        lag of lift and the wing's downwash reaching the tail late, which move the short period by 19 to 62% and the
+        roll mode by 6 to 27% (see `Trim.linearize()`).
 
         In straight flight without sideslip, the longitudinal states (u, w, q, theta) and the lateral ones (v, p, r,
         phi) do not act on each other, so each has a characteristic polynomial of its own, whose roots are named by
@@ -166,26 +168,39 @@ class LinearizedFlight(AeroSandboxObject):
         **Hands off**, as a model glider flies, nobody holds the phugoid and the spiral. Where they die out within
         seconds (see their "eigenvalue_real" in `lin.modes()`), as on that glider, they swing it too: its swings in
         gusts were up to 2 times larger than with its pitch and bank held, and `hands_off=True` gives them, with all
-        eight states of `lin.A` (in its flights of 2.5 minutes hands off, alpha_deg within 4% where the margin was 6
-        RMS values or more; at a margin of 7 or more, at most 1 of 100 flights touched the stall's onset). Where they
-        die out over minutes, as on a light airplane, it wanders far from the trim before they hold still, so hands off
-        is no measure of it.
+        eight states of `lin.A` (in its flights of 2.5 minutes hands off at 2.6 m/s, with the lag of lift below, the
+        angle that its wing's lift follows swung 1.05 times alpha_deg, and the air's own angle 1.24 times; at a margin
+        of 7 RMS values, none of 100 flights touched the stall's onset, at 6, 2 did). Where they die out over minutes,
+        as on a light airplane, it wanders far from the trim before they hold still, so hands off is no measure of it.
 
-        What it leaves out: the lag of the lift after a gust (it matters for gusts shorter than a few chords), the
-        variation of the gusts along the chord and, but for p_g, over the span, the patches of real turbulence, von
-        Karman's spectra, and the air's acceleration on the added mass. That one makes alpha_deg 7 to 9% smaller on a
-        light airplane and a trainer, and 22 to 30% on a glider of 67 g, whose added mass is large beside its own, and
-        beta_deg 2 to 5%, so these RMS values are on the safe side; but it would make the load factor's RMS infinite, as
-        Dryden's gusts have no shortest length. Near the stall, the airplane swings further than these RMS values say,
+        **What it leaves out.** The analysis gives each wing the lift of a steady flow at each instant. A real wing's
+        lift builds up over a few chords of travel after a change, and a gust's lift as the gust enters along the
+        chord, with the push of the air's acceleration on the wing's added mass (the functions of Wagner and Kuessner,
+        for wings of finite span by R. T. Jones, NACA Report 681, 1940); and the tail meets the wing's downwash late.
+        With these, in linear models of five airplanes (a light airplane of 635 kg, a motor glider of 3 m, trainers of
+        1.5 and 0.9 m, and a glider of 67 g) with pitch and bank held, the angle that the main wing's lift follows, and
+        by which it stalls, swings 0.79 to 0.90 times alpha_deg (0.86 to 0.88 on the light airplane, 0.79 on the
+        glider): so in these, alpha_deg is on the safe side for the stall, by 10 to 27%. load_factor is 0.71 to 0.91
+        times as large (the glider's the smallest), and beta_deg 0.90 to 1.03 times. The air's own angle of attack,
+        which alpha_deg gives, swings 0.99 to 1.05 times as far on the four powered airplanes, and 1.33 times on the
+        glider, which rides the gusts less while its wing's lift follows less. Hands off, the glider's wing's angle
+        swings 0.94 to 1.08 times alpha_deg at 2.6 and 3 m/s. Also left out: the variation of the gusts over the span,
+        but for p_g, the patches of real turbulence, and von Karman's spectra.
+
+        **Keep the stall 7 RMS values away.** Near the stall, the airplane swings further than these RMS values say,
         and it crosses the stall far more often than a Gaussian with them would: so hold the margin to the stall as a
-        multiple of the RMS, as in the example, and read no probability from it. In nonlinear flights of 2.5 minutes,
-        100 per case, of that light airplane, trainer and glider, each with two simple pilots who hold pitch and bank
-        without delay (at crossovers of 1 and 0.3 times sqrt(g / b_ref)), alpha_deg was within 6% below and 10% above these values
-        where the margin to the stall's onset was 6 RMS values or more, and load_factor within 10% below and 13% above;
-        only the glider with the faster pilot, whose loop then meets its phugoid, swung up to 1.4 times as far, and with
-        the slower one, its beta_deg was up to 1.3 times as large. At a
-        margin of 7 RMS values or more, none of 3200 flights touched the stall's onset; at 5.5 to 7, at most 6 of 100
-        did, and none departed; at 4 to 5.5, 4 to 100 of 100 did, and up to 3 of 100 departed.
+        multiple of the RMS, as in the example, and read no probability from it. In nonlinear flights of 2.5 minutes
+        with the lag of lift, 100 per case, of the light airplane, the two trainers and the glider, each with two simple
+        pilots who hold pitch and bank without delay (at crossovers of 1 and 0.3 times sqrt(g / b_ref)): at a margin of
+        7 RMS values, at most 3 of 100 flights touched the onset of the main wing's stall, and none departed; at 9, none
+        touched; at 6, up to 14 of 100 touched, and 1 departed; at 4, up to 83 touched, and up to 46 departed. Without
+        the lag, the same flights touched as often or more often. The wing's angle swung 0.75 to 0.98 times alpha_deg,
+        and the air's own angle 1.01 to 1.10 times, on the glider 1.3 to 1.4 times.
+
+        **Where these numbers don't hold:** a very light glider at its least-sink speed. On the glider of 67 g there
+        (2.33 m/s), the lag takes its Dutch roll close to neutral (to -1.8 1/s from -3.75 in the linear model, and near
+        0 in the flights), and all its flights with the lag departed, held or hands off, even at a margin of 9; at
+        2.6 m/s, they held as above.
 
         **Where the airplane is unstable** with its pitch and bank held, in pitch (with its center of gravity too far
         aft), in its Dutch roll, or in speed (beyond the back side of its drag curve), gusts take it ever further, with
@@ -224,13 +239,13 @@ class LinearizedFlight(AeroSandboxObject):
 
         Examples
         --------
-        A margin to the stall of six RMS values, for a glider whose speed is a variable, at 10 m in gusts of 0.2 m/s:
+        A margin to the stall of seven RMS values, for a glider whose speed is a variable, at 10 m in gusts of 0.2 m/s:
 
         >>> speed = opti.variable(init_guess=15, lower=10)
         >>> trim = asb.Trim(airplane, asb.OperatingPoint(velocity=speed), mass_props, ["Elevator"], thrust=0)
         >>> gusts = trim.linearize().turbulence_response(sigma_w=0.2, height_above_ground=10)
         >>> alpha_stall = 12  # degrees: where the lift curve of the wing bends over
-        >>> opti.subject_to(alpha_stall - trim.op_point.alpha_deg >= 6 * gusts["alpha_deg"])
+        >>> opti.subject_to(alpha_stall - trim.op_point.alpha_deg >= 7 * gusts["alpha_deg"])
         """
         from aerosandbox.dynamics.flight_dynamics.added_mass import added_mass
 
