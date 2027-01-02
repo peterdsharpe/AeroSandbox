@@ -21,6 +21,7 @@ from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.optimization.opti import Opti
 from aerosandbox.geometry import Airplane
+from aerosandbox.modeling.black_box import _recording_jacobians
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
@@ -385,11 +386,14 @@ class Trim(ImplicitAnalysis):
         if not type(example).__module__.startswith("aerosandbox."):
             black_box = f"{type(example).__name__}.run()"
 
+        used = {}  # For black boxes with `jacobian`, to compare it with differences if there is no trim
+
         def get_exact_jacobian(get_errors, x):
             """The exact Jacobian, or None if the analysis needs numbers. Then, differences, with a warning."""
             nonlocal is_exact
             try:
-                return _get_jacobian_of_points(get_errors, x)
+                with _recording_jacobians(used):
+                    return _get_jacobian_of_points(get_errors, x)
             except NoValueYet as error:
                 _warn_of_differences(
                     error, "Jacobian in `Trim`", black_box=black_box
@@ -604,6 +608,7 @@ class Trim(ImplicitAnalysis):
                 + f"\nAt the first one: {cause}\n"
                 f"The closest state is {state}. There, the errors, as coefficients, are "
                 f"{remaining}."
+                + "".join(f"\n{finding}" for finding in [compare() for compare in used.values()] if finding)
             )
             self._set_nan_where(~is_trimmed)
             error = Trim.TrimError(message)
