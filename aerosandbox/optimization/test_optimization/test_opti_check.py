@@ -429,6 +429,15 @@ def test_check_finds_repeated_and_implied_constraints():
     assert "conflict" not in message
     assert all(f"`{c}` (" in message for c in ("2 * z + 3 == 6", "3 * (z + 1) == 7.5", "-z + 1 == -0.5"))
 
+    ### Of a column, as of two loadings (2, 1): factors of its shape, element by element
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.ones((2, 1)))
+    factor = onp.array([[2.0], [-3.0]])
+    opti.subject_to([factor * x >= 1, factor * x >= 0.5])  # The second is implied by the first
+    opti.minimize(np.sum(x**2))
+    problems = dict(get_problems(opti))
+    assert set(problems) == {"implied"} and "`factor * x >= 0.5` (" in problems["implied"]
+
 
 def test_check_finds_dependent_equality_constraints():
     """At the guess (1, 1), the derivatives of the circle's constraint are twice those of the line's."""

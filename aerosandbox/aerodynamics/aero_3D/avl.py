@@ -1,4 +1,5 @@
 import itertools
+from aerosandbox._files import _path, _to_write
 from aerosandbox._callers import _user_stacklevel
 import re
 import subprocess
@@ -720,7 +721,7 @@ class AVL(ExplicitAnalysis):
             The would-be contents of the .avl file as a string.
         """
         if filepath is not None:
-            filepath = Path(filepath)
+            filepath = _path(filepath)
 
         def clean(s):
             """
@@ -966,7 +967,7 @@ class AVL(ExplicitAnalysis):
             )
 
         if filepath is not None:
-            with open(filepath, "w+") as f:
+            with open(_to_write(filepath), "w+") as f:
                 f.write(avl_file)
 
         return avl_file
@@ -1001,7 +1002,7 @@ class AVL(ExplicitAnalysis):
             The would-be contents of the BFILE as a string.
         """
         if filepath is not None:
-            filepath = Path(filepath)
+            filepath = _path(filepath)
 
         contents = []
 
@@ -1029,7 +1030,7 @@ class AVL(ExplicitAnalysis):
         string = "\n".join(contents)
 
         if filepath is not None:
-            with open(filepath, "w+") as f:
+            with open(_to_write(filepath), "w+") as f:
                 f.write(string)
 
         return string
