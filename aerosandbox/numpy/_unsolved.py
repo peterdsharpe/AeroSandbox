@@ -1508,7 +1508,13 @@ def gradient(f, x):
 _differentiating = []  # The inputs by which the calls of `gradient()` and `jacobian()` that are running differentiate
 
 
-_more_orders = 0  # How many calls of `more_exact()` are running
+class _MoreOrders(threading.local):
+    """How many calls of `more_exact()` are running in this thread."""
+
+    count = 0
+
+
+_more_orders = _MoreOrders()
 
 
 def n_newton_steps() -> int:
@@ -1517,18 +1523,24 @@ def n_newton_steps() -> int:
     for each order. An optimizer needs the second ones, and each `gradient()` or `jacobian()` that is running needs one
     more, as does each `more_exact()`, for a derivative of an expression that exists already, such as `opti.jacobian()`.
     """
-    return 2 + len(_differentiating) + _more_orders
+    return 2 + len(_differentiating) + _more_orders.count
 
 
-def redo_later(x, make: Callable[[int, Callable[[list], list]], Any]):
+_roots: "weakref.WeakSet[Node]" = weakref.WeakSet()  # Those of `redo_later()` that live: if none, `more_exact()` has nothing to do
+
+
+def redo_later(x, make: Callable[[int, Callable[[list], list]], Any], start=None):
     """
     Note that the derivatives of the array `x` are exact only to the orders that were needed where it was made, such as
     those of a root of `np.differentiate_root()`, and that `make(k, rebuild)` makes it again with those of `k` more orders
     exact, where `rebuild(outputs)` gives arrays made before with those of `k` more orders exact, too (see `more_exact()`).
-    Return `x`.
+    For a root, `start` is where its steps begin, such as the values of a solver of numbers: the steps are made again from
+    there. Return `x`.
     """
     if type(x) is Unsolved:
-        x.node.redo = _more_orders, make
+        x.node.redo = _more_orders.count, make, tuple(nodes_of(start))
+        if start is not None:
+            _roots.add(x.node)
     return x
 
 
@@ -1539,9 +1551,10 @@ def more_exact(outputs: list) -> list:
     such roots), and each step that uses one, directly or through others, uses the new one instead. The steps made here
     are as exact as they need to be, since `n_newton_steps()` counts this call.
     """
-    global _more_orders
-    _more_orders += 1
-    depth = _more_orders
+    if not _roots:  # (Derivatives of what has no roots are exact at each order)
+        return list(outputs)
+    _more_orders.count += 1
+    depth, running = _more_orders.count, set()  # The arrays whose `redo` runs
 
     def rebuild(x: Node, new: dict) -> Node:
         """`x` with each node in `new` as it maps there, and the others made again where they depend on those."""
@@ -1552,12 +1565,17 @@ def more_exact(outputs: list) -> list:
                 stack.pop()
                 continue
             redo = getattr(node, "redo", None)
-            if redo is not None and redo[0] < depth:  # Made where fewer orders were needed: `depth - redo[0]` more now
-                # What this makes may contain the array as it was, and steps that use it, the same as those here (a step is
-                # recorded once): there, they stay as they are
-                within = {**new, node: node}
-                made = as_array(redo[1](depth - redo[0], lambda outputs: rebuild_all(outputs, within)))
-                new[node] = rebuild(made.node, within) if type(made) is Unsolved else node
+            if redo is not None and redo[0] < depth and node not in running:  # Made where fewer orders were needed
+                # What it makes, with `depth - redo[0]` orders more, has its own map: it may contain the array as it was,
+                # and steps that use it, the same as those here (a step is recorded once), which are steps from it there.
+                # Inside, the array is a step as any other, of the arrays before it made more exact, too, from its start.
+                within = {**new, **{start: start for start in redo[2]}}
+                running.add(node)
+                try:
+                    made = as_array(redo[1](depth - redo[0], lambda outputs: rebuild_all(outputs, within)))
+                    new[node] = rebuild(made.node, within) if type(made) is Unsolved else node
+                finally:
+                    running.discard(node)
                 stack.pop()
                 continue
             missing = [i for i in node.inputs if i not in new]
@@ -1573,6 +1591,8 @@ def more_exact(outputs: list) -> list:
                 new[node] = Node(node.value, node.fn, args, kwargs, inputs=[new[i] for i in node.inputs])
                 if redo is not None:
                     new[node].redo = redo
+                    if redo[2]:
+                        _roots.add(new[node])
         return new[x]
 
     def rebuild_all(outputs: list, new: dict) -> list:
@@ -1581,7 +1601,7 @@ def more_exact(outputs: list) -> list:
     try:
         return rebuild_all(outputs, {})
     finally:
-        _more_orders -= 1
+        _more_orders.count -= 1
 
 
 def _rebuilt_within(y: "Unsolved", symbol: "Unsolved", rebuild: Callable[[list], list]) -> "Unsolved":

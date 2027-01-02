@@ -16,6 +16,7 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
+from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
 
@@ -547,6 +548,31 @@ def test_derivatives_of_derivatives_of_a_root():
         derivatives = derivatives_of_root_of_cubic(expected)
         expected -= (derivatives[3] + 2 * (expected - 2)) / (derivatives[4] + 2)
     assert optimum == pytest.approx(expected, rel=1e-9)
+
+    # A root made inside a derivative, of a root captured from outside: G(x) = y'(x + y(x)) = 1 / (3 y(u)^2 + 1) at u =
+    # x + y(x). Its second derivative was 7.8% off under `opti.jacobian()`: the inner root's own steps used the captured
+    # root as it was
+    def compose(c, s):  # The series of c(s(t)), for s(0) = 0
+        result, power = onp.zeros(7), onp.eye(7)[0]
+        for coefficient in c:
+            result, power = result + coefficient * power, onp.convolve(power, s)[:7]
+        return result
+
+    factorials = onp.array([math.factorial(k) for k in range(7)])
+    r = derivatives_of_root_of_cubic(2.0) / factorials
+    y = compose(derivatives_of_root_of_cubic(2.0 + r[0]) / factorials, r - onp.eye(7)[0] * r[0] + onp.eye(7)[1])
+    denominator, G = 3 * onp.convolve(y, y)[:7] + onp.eye(7)[0], onp.zeros(7)
+    for _ in range(7):
+        G = (onp.eye(7)[0] - onp.convolve(denominator - denominator[0] * onp.eye(7)[0], G)[:7]) / denominator[0]
+    exact = G * factorials
+    for differentiate in (np.gradient_of, jacobian_of):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=2.0, scale=1)
+        captured = root_of_cubic(x)
+        g = differentiate(lambda p: root_of_cubic(p + captured), x)
+        for order in (0, 1, 2):
+            assert as_the_solver_sees_it(g, x, [2.0])[0] == pytest.approx(exact[order : order + 3], rel=1e-12), order
+            g = opti.jacobian(g, x)
 
 
 def lift_slope_of_lifting_line(mach):

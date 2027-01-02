@@ -7826,7 +7826,7 @@ class OptiSol:
                     residuals = get_residuals(solution)
                     changes = residuals - np.stop_derivatives(residuals)
                     solution = solution - solve_sparse(rows, columns, entries_there, changes)
-                return _unsolved.redo_later(solution, lambda k, _: take_steps(n + k))  # See `np.differentiate_root()`
+                return _unsolved.redo_later(solution, lambda k, _: take_steps(n + k), start)  # See `np.differentiate_root()`
 
             solution = take_steps(_unsolved.n_newton_steps())
         return {**tensors, **outer, **split(unknowns, solution)}

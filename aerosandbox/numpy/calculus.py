@@ -335,6 +335,6 @@ def differentiate_root(
             else:
                 root = root - (inverse @ change[..., None])[..., 0]
         # With k more steps, for a derivative of an expression that uses it, such as by `opti.jacobian()`
-        return _unsolved.redo_later(root, lambda k, _: take_steps(n + k))
+        return _unsolved.redo_later(root, lambda k, _: take_steps(n + k), start)
 
     return _onp.asarray(take_steps(_unsolved.n_newton_steps() if library == "unsolved" else 2))
