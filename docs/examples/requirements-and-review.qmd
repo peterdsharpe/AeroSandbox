@@ -18,10 +18,10 @@ import aerosandbox as asb
 
 ex, printed = _common.run_example("requirements_and_review.py")
 sol, d = ex.sol, ex.d
-airplane, loadings = sol(d["airplane"]), sol(d["loadings"])
-speeds = np.linspace(6, 13, 15)
-margins = {
-    name: asb.Trim(airplane, asb.OperatingPoint(velocity=speeds), loadings, controls=["Elevator"], thrust=0,
+airplane, light, loadings = sol(d["airplane"]), sol(d["light"]), sol(d["loadings"])
+speeds = np.linspace(6, 13, 22)
+margins = {  # As flown, also between the speeds checked: the camera in the nose only adds to the margin
+    name: asb.Trim(airplane, asb.OperatingPoint(velocity=speeds), light, controls=["Elevator"], thrust=0,
                    analysis=analysis).get_static_margin(alpha_step_deg=2)
     for name, analysis in [("AeroBuildup", asb.AeroBuildup),
                            ("LiftingLine", functools.partial(asb.LiftingLine, spanwise_resolution=1))]
@@ -35,19 +35,20 @@ An optimizer goes where the model is wrong, and a requirement that holds at one 
 ```{python}
 #| echo: false
 #| label: fig-example-requirements-and-review
-#| fig-cap: "The static margin of the solution by each method, as flown (solid) and with the camera in the nose (dashed). The dots are where the solve holds it; after the solve, the script checks it at four speeds."
+#| fig-cap: "The static margin of the solution by each method, as flown. The large dots are where the solve holds it, the small ones where the check after the solve looks."
 fig, ax = plt.subplots(figsize=(8, 4.6))
-for (name, m), color in zip(margins.items(), [_common.SERIES[0], _common.SERIES[3]]):
+for (name, m), color, dy in zip(margins.items(), [_common.SERIES[0], _common.SERIES[3]], [-1.2, 1.0]):
     held = np.asarray(ex.held[f"static margin by {name}"], dtype=float)
-    for loading, style in [(0, "-"), (1, "--")]:
-        ax.plot(speeds, 100 * m[loading], style, color=color)
-        ax.plot(held, 100 * np.interp(held, speeds, m[loading]), "o", color=color)
-    _common.label_line(ax, 11, 100 * np.interp(11, speeds, m[0]), name, color, dy=-1.5 if name == "AeroBuildup" else 1.5)
+    ax.plot(speeds, 100 * m, color=color)
+    ax.plot(ex.checked.velocity, 100 * np.interp(ex.checked.velocity, speeds, m), ".", color=color)
+    ax.plot(held, 100 * np.interp(held, speeds, m), "o", color=color)
+    _common.label_line(ax, 12, 100 * np.interp(12, speeds, m), name, color, dy=dy)
 ax.axhline(8, color=_common.TEXT_SECONDARY, linewidth=0.8)
-ax.text(6.1, 8.3, "Required: 8%", color=_common.TEXT_SECONDARY)
+ax.text(6.1, 7.2, "Required: 8%", color=_common.TEXT_SECONDARY, va="top")
+ax.set_ylim(0, None)
 ax.set_xlabel("Speed [m/s]")
 ax.set_ylabel("Static margin [% of the mean chord]")
-ax.set_title("Both methods, both loadings, every speed: the least margin sets the design")
+ax.set_title("Each method at every speed: the least margin sets the design")
 plt.show()
 ```
 
@@ -55,13 +56,13 @@ plt.show()
 #| label: card
 #| echo: false
 #| classes: content-hidden
-_common.card(ax, (9.5, 100 * least["AeroBuildup"] - 2, "AeroBuildup", "C0"), (9.5, 100 * least["LiftingLine"] + 4, "lifting line", "C3"))
+_common.card(ax, (9.5, 4, "AeroBuildup", "C0"), (9.5, 100 * least["LiftingLine"] + 5, "lifting line", "C3"))
 ```
 
 ## What the script does
 
 1. **It names every limit,** with why it is there and where it comes from (`why=`, `source=`), so that the reports can say what each one costs.
-2. **It holds each requirement by two methods at once.** `AeroBuildup` is quick, so the solve holds it at every speed checked. A coarse `LiftingLine` is the second opinion; it costs about fifteen times as much for each point, so the solve holds it at one speed only. After the solve, `sol.requirements()` checks both at every speed. Had it found the lifting line's margin missed, the script would hold it there too, and solve again. The least margin by AeroBuildup is `{python} f"{least['AeroBuildup']:.1%}"`, and by the lifting line `{python} f"{least['LiftingLine']:.1%}"`: here AeroBuildup's sets the design.
+2. **It holds each requirement by two methods, and checks it at more speeds than it holds it.** `AeroBuildup` is quick, so the solve holds it at every other speed checked. A coarse `LiftingLine` is the second opinion; a point costs it about fifteen times as much, so the solve holds it at one speed only. After the solve, `sol.requirements()` checks both at all `{python} len(ex.checked.velocity)` speeds, and the script holds each requirement that it finds missed at all of them, and solves again. In this run, it found missed: `{python} ", ".join(ex.missed) or "none"`. Between the speeds checked, the margin can still dip a little: the least in @fig-example-requirements-and-review is `{python} f"{least['AeroBuildup']:.1%}"` by AeroBuildup and `{python} f"{least['LiftingLine']:.1%}"` by the lifting line. Check at more speeds where that matters.
 3. **It keeps a record** of each run with its reports, and prints them from there.
 4. **It reads the reports and the review** before anyone sees the design, and answers each finding.
 5. **It finds the modes in a climb** under power, where they differ from those of level flight.

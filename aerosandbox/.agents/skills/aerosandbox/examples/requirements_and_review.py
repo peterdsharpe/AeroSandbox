@@ -2,9 +2,9 @@
 
 Sizes the tail of a small glider, and places its center of gravity, for the least sink rate,
 in the order of work of the skill: each requirement named, with why it is there and where its
-limit comes from, held for both loadings by two analyses: by the quick one at every speed
-checked, by the slow one at one speed, and at all of them if the check after the solve finds
-it missed. Then the reports that a person should never have to ask for, a record of the run,
+limit comes from, held for both loadings by two analyses: by the quick one at every other speed
+checked, by the slow one at one speed, and each at all of them where the check after the solve
+finds it missed. Then the reports that a person should never have to ask for, a record of the run,
 and the modes in a climb under power.
 Assumptions: the wing is fixed, the masses are given, the motor's thrust acts along the
 flight path. Not covered: the structure, the motor and propeller, turns, and gusts.
@@ -19,10 +19,10 @@ import aerosandbox.numpy as np
 
 wing_airfoil = asb.Airfoil("sd7037")
 tail_airfoil = asb.Airfoil("naca0009")
-checked = asb.OperatingPoint(velocity=np.linspace(6, 13, 4))  # m/s: from the slowest glide to the launch
-# Where the solve holds each requirement. A point checked costs AeroBuildup 0.02 s, the LiftingLine 0.3 s, and a point
-# held far more: the LiftingLine is held at one speed, and at all of them where the check finds it missed
-held = {"static margin by AeroBuildup": checked.velocity, "elevator": checked.velocity,
+checked = asb.OperatingPoint(velocity=np.linspace(6, 13, 7))  # m/s: from the slowest glide to the launch
+# Where the solve holds each requirement first. A point checked costs AeroBuildup 0.02 s, the LiftingLine 0.3 s, and a
+# point held far more: AeroBuildup is held at every other speed checked, the LiftingLine at one
+held = {"static margin by AeroBuildup": checked.velocity[::2], "elevator": checked.velocity[::2],
         "static margin by LiftingLine": [9.0]}
 
 
