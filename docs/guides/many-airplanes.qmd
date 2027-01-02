@@ -167,7 +167,7 @@ Where we know that a step cannot run in a batch, it raises an error. Here is wha
 | Mass properties, `KulfanAirfoil` shapes, NeuralFoil | yes | not checked |
 | `AeroBuildup`, `VortexLatticeMethod` | yes | yes |
 | `AeroBuildup` with several operating points or `run_with_stability_derivatives()`, dynamic modes | yes | not checked |
-| `LiftingLine` | yes: a fixed number of steps for all airplanes at once; an airplane where they don't converge, as past the stall, then solves alone. NaN stays there only with an `added_velocity` that holds tensors of the batch | yes, one airplane after the other |
+| `LiftingLine` | yes: a fixed number of steps for all airplanes at once; an airplane where they don't converge, as past the stall, then solves alone. NaN stays there only with an `added_velocity` that holds tensors of the batch, and in a CUDA graph | yes, one airplane after the other |
 | `Trim`, `NonlinearLiftingLine`, `BladeElementMomentum` (they contain a solver) | yes, one airplane after the other | yes, one airplane after the other |
 | `AirfoilInviscid`, and functions that solve an `Opti` | yes, one airplane after the other | yes, one airplane after the other |
 | `Airfoil.repanel()` of coordinates that differ | error | not checked |

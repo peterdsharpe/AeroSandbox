@@ -5,7 +5,7 @@ from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _find_in, _is_captured, _solve_at_reference, _solve_cases_left, _solve_later
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike, Scalar
-from aerosandbox.numpy._dispatch import call_later, jacobian_of, untraced
+from aerosandbox.numpy._dispatch import call_later, convert_like, jacobian_of, untraced
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
@@ -940,10 +940,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                 scale=1,
             )
             vortex_strengths = lift / CL_per_vortex_strength
-            # (Not with an `added_velocity` that holds tensors of the batch, which gives no numbers of a case: NaN stays)
             field = self.added_velocity
-            if not _is_captured(self) and (field is None or not np.is_symbolic(field(np.zeros((1, 3))))):
-                vortex_strengths = _solve_cases_left(copy.copy(self), vortex_strengths, run_with_numbers)
+            if not _is_captured(self):
+                # (Not with an `added_velocity` that holds tensors of the batch, which gives no numbers of a case: NaN stays)
+                if field is None or not np.is_symbolic(field(convert_like(np.zeros((1, 3)), vortex_strengths))):
+                    vortex_strengths = _solve_cases_left(copy.copy(self), vortex_strengths, run_with_numbers)
         elif is_symbolic:
             # The strengths from the steps with numbers, at each point where the optimizer evaluates the problem (see
             # `np.call_later()`), on one function of the engine, made once: of the residuals, slopes and influences at
