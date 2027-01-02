@@ -1688,6 +1688,17 @@ def test_structure_walls_diverge_as_the_aeroelastic_analysis():
     speed = 25 / onp.sqrt(1 - margin)
     analysis = asb.AeroelasticAnalysis(airplane=airplane, op_point=at, EI=float(onp.mean(secs.EI)), GJ=float(onp.mean(secs.GJ)), axis_x_over_c=axis)
     assert speed / analysis.get_divergence_speed() == pytest.approx(1.028, abs=0.01)
+    # A batch of speeds: each case's margin; where a pair of complex eigenvalues leads, a warning gives the wing's own margin
+    batch = secs.divergence_margin(airplane, asb.OperatingPoint(velocity=onp.array([20.0, 25.0])))
+    assert onp.asarray(batch)[1] == pytest.approx(margin, rel=1e-9)
+    from aerosandbox.structures._walls import _divergence_check
+
+    check = _divergence_check("structure")
+    M = onp.array([[1.0, -2.0, 0], [2.0, 1.0, 0], [0, 0, 0.1]])  # Complex 1 +- 2i leads; the real 0.1 diverges at q = 10
+    assert check(M, 5.0, 0.5, 1.225) is None  # The wing's: 1 - 5 * 0.1
+    assert "here too high" in check(M, 9.0, 0.5, 1.225)  # The wing's margin is 0.1
+    assert "on the safe side" in check(M, 5.0, -0.2, 1.225)
+    assert check(onp.diag([0.1, 0.02]), 9.0, 0.1, 1.225) is None
 
 
 def _feather_planform() -> asb.Wing:

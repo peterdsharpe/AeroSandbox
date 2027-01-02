@@ -761,34 +761,50 @@ def _feedback(secs, airplane, op_point):
     return np.swapaxes(M, 0, 1), eta
 
 
-def divergence_margin(secs, airplane, op_point):
-    """See `_Sections.divergence_margin()`."""
-    q = op_point.dynamic_pressure()
-    M, eta = _feedback(secs, airplane, op_point)
-    m = onp.sin(onp.pi / 2 * onp.clip(eta, 0, 1)) + 0 * np.asarray(q)[..., None]
-    for _ in range(_STEPS):  # Shifted: (I + q M) has the leading eigenvalue of M first where it is real and positive
-        m = m + np.asarray(q)[..., None] * (m @ np.swapaxes(M, -1, -2))
-        m = m / np.sqrt(np.sum(m**2, axis=-1))[..., None]
-    margin = 1 - q * np.sum(m * (m @ np.swapaxes(M, -1, -2)), axis=-1)
-    name, density = secs.name, op_point.atmosphere.density()
+def _divergence_check(name: str):
+    """
+    Of numbers: where the power steps' margin is not the wing's, a warning's text (None where it is). The wing's margin is
+    1 - q lambda of the largest real eigenvalue of M (1 where none is positive); the two may differ where a pair of complex
+    eigenvalues leads. Said where they differ by more than 0.02 and the margin reads too high, or binds on the safe side.
+    """
 
     def check(M, q, margin, density):
         eigenvalues = onp.linalg.eigvals(onp.asarray(M, dtype=float))
-        real = onp.abs(eigenvalues.imag) <= 1e-9 * onp.max(onp.abs(eigenvalues), initial=1e-300)
-        lam = float(onp.max(eigenvalues.real[real], initial=0.0))
-        lam = max(lam, 0.0)
+        size = onp.max(onp.abs(eigenvalues), axis=-1, keepdims=True, initial=1e-300)
+        real = onp.where(onp.abs(eigenvalues.imag) <= 1e-9 * size, eigenvalues.real, 0.0)
+        lam = onp.fmax(onp.max(real, axis=-1), 0.0)
         exact = 1 - onp.asarray(q, dtype=float) * lam
         margin = onp.asarray(margin, dtype=float)
-        unsafe, conservative = margin > exact + 0.02, (margin < exact - 0.02) & (margin < 0.02)
-        if not onp.any(unsafe | conservative):
+        unsafe, safe = margin > exact + 0.02, (margin < exact - 0.02) & (margin < 0.02)
+        if not onp.any(unsafe | safe):
             return None
-        k = onp.unravel_index(int(onp.argmax(onp.abs(margin - exact))), margin.shape) if margin.ndim else ()
-        speed = f"{float(onp.sqrt(2 / (onp.mean(density) * lam))):.3g} m/s" if lam > 0 else "no speed (it does not diverge)"
-        return (f"The divergence margin of the structure '{name}' reads {float(margin[k]):.3g}, but the wing's is "
-                f"{float(exact[k]):.3g} (it diverges at {speed}): a pair of complex eigenvalues of its aeroelastic "
-                "feedback leads the power steps, whose margin is then not the divergence's"
-                + (", here too high." if onp.any(unsafe) else ", here on the safe side, so the design is stiffer than it needs.")
-                + " Hold the margin with a factor that covers the difference.")  # fmt: skip
+        k = onp.unravel_index(int(onp.argmax(onp.abs(margin - exact) * (unsafe | safe))), onp.shape(margin)) if onp.ndim(margin) else ()
+        lam_k = float(onp.broadcast_to(lam, onp.shape(margin))[k])
+        rho = float(onp.broadcast_to(density, onp.shape(margin))[k])
+        speed = f"diverges at {onp.sqrt(2 / (rho * lam_k)):.3g} m/s" if lam_k > 0 else "does not diverge"
+        return (f"The divergence margin of the structure '{name}' reads {float(margin[k]):.3g}, but the wing's is {float(exact[k]):.3g} "
+                f"(it {speed}): a pair of complex eigenvalues of its aeroelastic feedback leads the power steps, whose margin is "
+                "then not the divergence's" + (", here too high." if unsafe[k] else ", here on the safe side, so the design is "
+                "stiffer than it needs.") + " Hold the margin with a factor that covers the difference.")  # fmt: skip
 
-    check_at_solution(check, M, q, margin, density)
+    return check
+
+
+def divergence_margin(secs, airplane, op_point):
+    """See `_Sections.divergence_margin()`."""
+    q = op_point.dynamic_pressure()
+    shape = op_point._batch_shape()
+    if shape:  # The air's influence depends on the Mach number of each case
+        feedback = [_feedback(secs, airplane, op_point[index]) for index in onp.ndindex(*shape)]
+        M = np.reshape(np.stack([f[0] for f in feedback], axis=0), (*shape, *np.shape(feedback[0][0])))
+        eta = feedback[0][1]
+    else:
+        M, eta = _feedback(secs, airplane, op_point)
+    q_ = np.asarray(q)[..., None]
+    m = onp.sin(onp.pi / 2 * onp.clip(eta, 0, 1)) + 0 * q_
+    for _ in range(_STEPS):  # Shifted: (I + q M) has the leading eigenvalue of M first where it is real and positive
+        m = m + q_ * (M @ m[..., None])[..., 0]
+        m = m / np.sqrt(np.sum(m**2, axis=-1))[..., None]
+    margin = 1 - q * np.sum(m * (M @ m[..., None])[..., 0], axis=-1)
+    check_at_solution(_divergence_check(secs.name), M, q, margin, op_point.atmosphere.density())
     return margin
