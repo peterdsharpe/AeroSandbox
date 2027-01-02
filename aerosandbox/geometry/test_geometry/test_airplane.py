@@ -851,7 +851,7 @@ def test_review_modes_are_those_of_linearize():
     def same_modes(review, trim):
         for mode, values in trim.linearize().modes().items():
             for key, value in values.items():
-                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-5, abs=1e-7, nan_ok=True)
+                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-6, nan_ok=True)
 
     # The glider of design-studies.qmd at 14 m/s (Re 240,000): the SD7037's moment changes with the speed, Cmu -0.019
     foil, tail_foil = asb.KulfanAirfoil("sd7037"), asb.KulfanAirfoil("naca0008")
