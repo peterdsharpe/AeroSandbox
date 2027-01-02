@@ -1,7 +1,7 @@
 """
 Many different airplanes at once, with `torch.vmap()` and `jax.vmap()`: each analysis gives the same as a loop.
 
-What cannot run in a batch, such as a solver under `torch.vmap()`, must raise an error, never give a wrong number.
+What cannot run in a batch must raise an error, never give a wrong number. Solvers run for each case, as in a loop.
 """
 
 import warnings
@@ -195,17 +195,15 @@ def test_torch_gradients_of_many_airplanes(has_tail):
             assert float(gradient[i]) == pytest.approx(slope, rel=1e-5, abs=1e-8)
 
 
+def get_trimmed_alpha(p):
+    airplane, mass = make_airplane(p), asb.MassProperties(mass=1.0, x_cg=0.05)
+    return asb.Trim(airplane, asb.OperatingPoint(velocity=15.0), mass, controls=[]).op_point.alpha_deg
+
+
 @pytest.mark.parametrize(
     "f",
     [
-        lambda p: (
-            asb.Trim(
-                make_airplane(p),
-                asb.OperatingPoint(velocity=15.0),
-                asb.MassProperties(mass=1.0, x_cg=0.05),
-                controls=[],
-            ).op_point.alpha_deg
-        ),
+        get_trimmed_alpha,
         lambda p: asb.NonlinearLiftingLine(
             make_airplane(p), get_op_point(p), verbose=False
         ).run()["CL"],
@@ -218,10 +216,21 @@ def test_torch_gradients_of_many_airplanes(has_tail):
     ],
     ids=["Trim", "NonlinearLiftingLine", "BladeElementMomentum"],
 )
-def test_torch_vmap_refuses_solvers(f):
+def test_torch_vmap_through_solvers(f):
+    """Each case solves with its own numbers, as in a loop, and the equations give the batch its exact gradients."""
     torch = pytest.importorskip("torch")
-    with pytest.raises(NotImplementedError, match="solver"):
-        torch.vmap(f)(torch.tensor(P))
+    batch = torch.vmap(torch.func.grad_and_value(f))(torch.tensor(P))
+    loop = [torch.func.grad_and_value(f)(p) for p in torch.tensor(P)]
+    for got, expected in zip(batch, map(torch.stack, zip(*loop))):
+        assert torch.allclose(got, expected, rtol=1e-10, atol=1e-14)
+    if f is not get_trimmed_alpha:
+        return
+    # A case without a solution raises the solver's error, which says which case it is
+    tiny = P.copy()
+    tiny[1, 0] = 0.01  # Span
+    with pytest.raises(asb.Trim.TrimError, match="no trim") as error:
+        torch.vmap(f)(torch.tensor(tiny))
+    assert error.value.__notes__ == ["In case 1 of a batch of `torch.vmap()`, of 2."]
 
 
 def make_wing_with_a_step(y):

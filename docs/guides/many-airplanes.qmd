@@ -167,8 +167,8 @@ Where we know that a step cannot run in a batch, it raises an error. Here is wha
 | Mass properties, `KulfanAirfoil` shapes, NeuralFoil | yes | not checked |
 | `AeroBuildup`, `VortexLatticeMethod` | yes | yes |
 | `AeroBuildup` with several operating points or `run_with_stability_derivatives()`, `LiftingLine`, dynamic modes | yes | not checked |
-| `Trim`, `NonlinearLiftingLine` (they contain a solver) | error: use a loop | yes, one airplane after the other |
-| `AirfoilInviscid` (it contains a solver) | error: use a loop | not checked |
+| `Trim`, `NonlinearLiftingLine`, `BladeElementMomentum` (they contain a solver) | yes, one airplane after the other | yes, one airplane after the other |
+| `AirfoilInviscid`, and functions that solve an `Opti` | yes, one airplane after the other | yes, one airplane after the other |
 | `Airfoil.repanel()` of coordinates that differ | error | not checked |
 | `XFoil`, `AVL`, `MSES` (other programs) | error | error |
 
@@ -221,7 +221,7 @@ On an NVIDIA GB300, a batch of 1,000 airplanes took 0.05 seconds like this, with
 
 ## What does not run in a batch {#sec-many-processes}
 
-For the analyses with a solver, and for the other programs, use a loop, and spread it over the cores of your processor with several processes. In a script:
+The analyses with a solver run in a batch, too: `torch.vmap()` solves for one airplane after the other, with its numbers, as a loop does, and takes the derivatives from the equations at the solutions, once for the whole batch. A solve that fails raises its error, with a note of the airplane in the batch. So the solves take most of the time, on one core of the processor (on ours, 20 trims with their gradients took 8.5 seconds, instead of 48 in a loop). For the other programs, use a loop. To spread either over the cores of your processor, use several processes. In a script:
 
 ```python
 from concurrent.futures import ProcessPoolExecutor

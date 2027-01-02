@@ -120,7 +120,8 @@ def _get_numbers(x):
     def get_number(x):
         if np.library_of(x) == "torch" and np.is_symbolic(x):
             raise NotImplementedError(
-                "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
+                "This needs the numbers of its inputs, which a batch of `torch.vmap()` does not give here. Use a loop, or "
+                "`torch.stack([f(x) for x in xs])`."
             )
         value = np.get_value(x)
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
@@ -131,21 +132,22 @@ def _get_numbers(x):
 def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
     """
     Return `solve(_get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
-    `jax.vmap()` traces now, or with unknowns of an outer problem, such as of `np.gradient_of()` or of another `Opti`
-    (unsolved arrays): JAX calls `solve` with the numbers when the traced function runs, and an `Opti` wherever it
-    evaluates them, as at each of its iterates (see `np.call_later()`). So the results have no derivatives: give them
-    their derivatives with `np.differentiate_root()`. For JAX, a solve that raises a ValueError or a RuntimeError, as for
-    inputs that are not finite, gives NaN, since an error can't be raised there.
+    `jax.vmap()` traces now, with tensors in a batch of `torch.vmap()`, or with unknowns of an outer problem, such as of
+    `np.gradient_of()` or of another `Opti` (unsolved arrays): JAX calls `solve` with the numbers when the traced function
+    runs, PyTorch with those of each case of the batch, one after the other, and an `Opti` wherever it evaluates them, as
+    at each of its iterates (see `np.call_later()`). So the results have no derivatives: give them their derivatives with
+    `np.differentiate_root()`. For JAX, a solve that raises a ValueError or a RuntimeError, as for inputs that are not
+    finite, gives NaN, since an error can't be raised there.
     """
     library = _find_in(x, np.library_of)
-    kind = ("unsolved",) if library == "unsolved" else ("jax",)
+    kind = ("unsolved",) if library == "unsolved" else ("torch",) if library == "torch" else ("jax",)
     arrays = []
     _map_arrays(lambda a: arrays.append(a) or a, x, kind)
 
     def solve_with_numbers(*values):
         values = iter(values)
         numbers = _get_numbers(_map_arrays(lambda _: next(values), x, kind))
-        if kind == ("unsolved",):  # Errors stay errors, see `np.call_later()`
+        if kind != ("jax",):  # Errors stay errors, see `np.call_later()`
             return solve(numbers)
         try:
             return solve(numbers)

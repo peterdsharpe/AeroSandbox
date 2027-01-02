@@ -3,7 +3,7 @@ from aerosandbox._callers import _user_stacklevel
 
 import aerosandbox.numpy as np
 from typing import Any, Literal
-from aerosandbox.common import _find_in, _get_numbers, _is_captured, _solve_at_reference
+from aerosandbox.common import _find_in, _get_numbers, _is_captured, _solve_at_reference, _solve_later
 from aerosandbox.numpy._dispatch import convert_like
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.modeling.validity import declare_domain
@@ -278,6 +278,15 @@ def motor_propeller_battery_performance(
     def get_imbalance_at_rpm(rpm):
         return get_imbalance(BladeElementMomentum(propeller, op_point, rpm).run(), rpm)
 
+    def get_max_rpm():
+        """The rpm of a sonic tip speed, in the shape of the inputs."""
+        max_rpm = op_point.atmosphere.speed_of_sound() / propeller.radius * 30 / np.pi
+        given = (battery_voltage, kv, resistance, no_load_current, throttle, thrust)
+        for value in (*given, battery_resistance, esc_efficiency, op_point.velocity):
+            if value is not None:
+                max_rpm = max_rpm + 0 * value  # Broadcast to the shape of the inputs
+        return max_rpm
+
     if opti is not None:
         initial = motor_propeller_battery_performance(**opti.initial()(inputs))
         with opti._adding_states():  # The speed and its balance, which `opti.analyze()` solves for
@@ -298,6 +307,8 @@ def motor_propeller_battery_performance(
         if _is_captured(inputs):  # In a CUDA graph
             start = _solve_at_reference(inputs, solve, "motor_propeller_battery_performance()")
             root = _find_root_near(get_imbalance_at_rpm, start, None, scale=np.max(start))
+        elif _find_in(inputs, lambda x: np.is_symbolic(x) or None):  # In `torch.vmap()` or `jax.vmap()`: for each case
+            (root,) = _solve_later(inputs, lambda numbers: (solve(numbers),), (np.shape(get_max_rpm()),))
         else:
             root = solve(_get_numbers(inputs))
         # The root as an array of that library, as the inputs' arrays don't multiply NumPy's
@@ -310,11 +321,7 @@ def motor_propeller_battery_performance(
             raise ValueError("`throttle` must be between 0 and 1.")
 
         ### Look for the rpm between (almost) standstill and a sonic tip speed
-        max_rpm = op_point.atmosphere.speed_of_sound() / propeller.radius * 30 / np.pi
-        given = (battery_voltage, kv, resistance, no_load_current, throttle, thrust)
-        for value in (*given, battery_resistance, esc_efficiency, op_point.velocity):
-            if value is not None:
-                max_rpm = max_rpm + 0 * value  # Broadcast to the shape of the inputs
+        max_rpm = get_max_rpm()
 
         def get_imbalance_of_subset(rpm_subset, subset):
             # The solver drops elements as they converge, but the analysis needs all of them.

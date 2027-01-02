@@ -895,20 +895,23 @@ vectorize = torch.vmap
 
 class _Solve(torch.autograd.Function):
     """
-    Solve linear equations with a sparse matrix that SciPy factorized.
+    Solve linear equations with a sparse matrix that SciPy factorized: `get_factors(numbers)` gives the factors of the
+    matrix with the entries that the tensor `entries` holds, or of its own matrix if `entries` is None. In a batch of
+    `torch.vmap()` whose cases have entries of their own, it solves for one case after the other.
 
     The solution is linear in `b`, so its derivatives are the solutions for the derivatives of `b`. For `b == 0`, this needs
     no factors, so that an error comes only if somebody needs derivatives.
     """
 
     @staticmethod
-    def forward(b, get_factors, trans):
+    def forward(b, entries, get_factors, trans):
         if _is_captured(b):
             _refuse_in_graph("The derivative of what a solver found")
         if not b.any():
             return torch.zeros_like(b)
         columns = b.detach().cpu().numpy().astype(float).reshape(len(b), -1)
-        x = get_factors().solve(columns, trans).reshape(b.shape)
+        numbers = None if entries is None else np.asarray(_read_value(entries), float)
+        x = get_factors(numbers).solve(columns, trans).reshape(b.shape)
         return torch.as_tensor(x, dtype=b.dtype, device=b.device)
 
     @staticmethod
@@ -917,17 +920,23 @@ class _Solve(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, gradient):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
-        get_factors, trans = ctx.settings
-        x = _Solve.apply(gradient, get_factors, "N" if trans == "T" else "T")
-        return x, None, None
+        entries, get_factors, trans = ctx.settings
+        x = _Solve.apply(gradient, entries, get_factors, "N" if trans == "T" else "T")
+        return x, None, None, None
 
     @staticmethod
     def jvp(ctx, tangent, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
         return _Solve.apply(tangent, *ctx.settings)
 
     @staticmethod
-    def vmap(info, in_dims, b, *settings):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
-        return _Solve.apply(b.movedim(in_dims[0], -1), *settings), b.ndim - 1
+    def vmap(info, in_dims, b, entries, get_factors, trans):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        if in_dims[1] is None:  # One matrix: the cases are columns of one solve
+            return _Solve.apply(b.movedim(in_dims[0], -1), entries, get_factors, trans), b.ndim - 1
+        cases = [
+            _Solve.apply(b if in_dims[0] is None else b.select(in_dims[0], i), entries.select(in_dims[1], i), get_factors, trans)
+            for i in range(info.batch_size)
+        ]
+        return torch.stack(cases), 0
 
 
 class _Modes(threading.local):
@@ -1245,34 +1254,97 @@ def root(first, value, matrix, solve) -> Array:
 
 
 def solver_of_sparse(rows, columns, entries, like):
-    """`solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers, factorized once."""
-    get_factors = functools.cache(lambda: factorize(rows, columns, entries if isinstance(entries, np.ndarray) else get_value(entries)))
+    """
+    `solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers, factorized once; in a batch of
+    `torch.vmap()` whose cases have entries of their own, once for each case.
+    """
+    if isinstance(entries, torch.Tensor) and _in_vmap(entries):  # Then `matrix` holds them too, see `_solver_of_cases()`
+        return _solver_of_cases(rows, columns, entries, like)
+    get_factors = functools.cache(lambda _: factorize(rows, columns, entries if isinstance(entries, np.ndarray) else get_value(entries)))
     if any(x.device.type != "cpu" and needs_derivatives(x) for x in _tensors_in(like, [])):  # As in `solve_sparse()`
         with contextlib.suppress(ValueError):
-            get_factors()
-    return lambda b, matrix, transposed: adopt(_Solve.apply(b, get_factors, "T" if transposed else "N"))
+            get_factors(None)
+    return lambda b, matrix, transposed: adopt(_Solve.apply(b, None, get_factors, "T" if transposed else "N"))
+
+
+def _solver_of_cases(rows, columns, entries: torch.Tensor, like):
+    """
+    `solver_of_sparse()` for entries of each case of a batch of `torch.vmap()`, whose matrices it factorizes once each. The
+    solve takes the entries from `matrix`, not from here: a derivative of `root()` may run outside of this batch, as in
+    `torch.func.grad()` of a `torch.vmap()`, where PyTorch gives it those that it saved, in a batch of its own.
+    """
+    factors = {}  # By the entries
+
+    def get_factors(numbers: np.ndarray):
+        key = numbers.tobytes()
+        if key not in factors:
+            factors[key] = factorize(rows, columns, numbers)
+        return factors[key]
+
+    if any(x.device.type != "cpu" and needs_derivatives(x) for x in _tensors_in(like, [])):  # As in `solve_sparse()`
+        with contextlib.suppress(ValueError):
+            for case in read_cases(entries):
+                get_factors(np.asarray(case, float))
+    return lambda b, matrix, transposed: adopt(_Solve.apply(b, matrix, get_factors, "T" if transposed else "N"))
 
 
 def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
-    get_factors = functools.cache(lambda: factorize(rows, columns, entries))
+    get_factors = functools.cache(lambda _: factorize(rows, columns, entries))
     if b.device.type != "cpu" and needs_derivatives(b):
         # `backward()` runs in a thread of PyTorch's own there. SciPy never frees factors that another thread made than the
         # one that drops them, and Python then ends with exit code 120 (https://github.com/scipy/scipy/issues/15921)
         with contextlib.suppress(ValueError):  # Who needs the derivatives gets this error
-            get_factors()
-    return adopt(_Solve.apply(b, get_factors, "N"))
+            get_factors(None)
+    return adopt(_Solve.apply(b, None, get_factors, "N"))
 
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     inputs = [x if isinstance(x, torch.Tensor) else np.asarray(x, float) for x in inputs]
-    is_captured = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
-    if is_captured or any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
+    tensors = [x for x in inputs if isinstance(x, torch.Tensor)]
+    is_captured = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing() or any(map(_is_captured, tensors))
+    if not is_captured and any(map(_in_vmap, tensors)):  # Each case with its numbers
+        inputs = [x.detach() if isinstance(x, torch.Tensor) else x for x in inputs]
+        return tuple(adopt(x) for x in _Later.apply(f, shapes, *inputs))
+    if is_captured or any(map(is_symbolic, tensors)):
         raise NotImplementedError(
-            "A solver needs the values of its inputs, which `torch.vmap()` and the capture of a CUDA graph do not have. Use a "
-            "loop, or `torch.stack([f(x) for x in xs])`."
+            "This step needs the values of its inputs, as a solver does, which nobody can read while a CUDA graph is "
+            "captured. Call it outside of the graph."
         )
     results = f(*[np.asarray(get_value(x), float) if isinstance(x, torch.Tensor) else x for x in inputs])
     return tuple(convert_like(np.asarray(r, float), inputs) for r in results)
+
+
+class _Later(torch.autograd.Function):
+    """
+    The results of `f(*values)`, arrays of the `shapes`, for the values of the inputs, without derivatives (see
+    `call_later()`). In a batch of `torch.vmap()`, `f` runs for each case, one after the other, with its numbers, as in a
+    loop, and the results are stacked; in batches of batches, for each case of each. An error of `f` stays that error, with
+    a note of the case.
+    """
+
+    @staticmethod
+    def forward(f, shapes, *inputs):
+        results = [np.asarray(r, float) for r in f(*[np.asarray(_read_value(x), float) if isinstance(x, torch.Tensor) else x for x in inputs])]
+        if [r.shape for r in results] != [tuple(s) for s in shapes]:  # As JAX checks them
+            raise ValueError(f"`call_later()`: results of the shapes {[r.shape for r in results]}, not {list(shapes)}.")
+        return tuple(convert_like(r, inputs).as_subclass(torch.Tensor) for r in results)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.mark_non_differentiable(*output)
+
+    @staticmethod
+    def vmap(info, in_dims, f, shapes, *inputs):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        cases = []
+        for i in range(info.batch_size):
+            try:
+                cases.append(_Later.apply(f, shapes, *[x if d is None else x.select(d, i) for x, d in zip(inputs, in_dims[2:])]))
+            except Exception as error:
+                error.add_note(f"In case {i} of a batch of `torch.vmap()`, of {info.batch_size}.")
+                raise
+        if not cases:  # An empty batch
+            return tuple(convert_like(np.zeros((0, *s)), inputs).as_subclass(torch.Tensor) for s in shapes), (0,) * len(shapes)
+        return tuple(torch.stack(results) for results in zip(*cases)), (0,) * len(shapes)
 
 
 def convert_like(x, like) -> Array:

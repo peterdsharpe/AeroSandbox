@@ -828,11 +828,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 )
                 return root, jacobian
 
-            if library == "unsolved" or (library == "jax" and _find_in(self, lambda x: np.is_symbolic(x) or None)):
-                # In `jax.jit()`: NaN without a solution. For unknowns, a solve wherever they take values
-                n = beam.n * len(beam.flexibilities)
-                root, jacobian = _solve_later(self, solve, ((n,), (n, n)))
-            elif _is_captured(self):  # In a CUDA graph
+            if _is_captured(self):  # In a CUDA graph
                 held = _map_tensors(np.stop_derivatives, self)  # The derivatives follow from the equations, below
                 held_beam = held._make_beam()
 
@@ -842,6 +838,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 start, jacobian = _solve_at_reference(self, solve, "The aeroelastic analysis")
                 root = _find_root_near(get_residuals, start, np.linalg.inv(jacobian), scale=1)  # [rad]
                 jacobian = jacobian_of(get_residuals, root)
+            elif library == "unsolved" or _find_in(self, lambda x: np.is_symbolic(x) or None):
+                # In `jax.jit()`: NaN without a solution. In `torch.vmap()`, a solve for each case. For unknowns, a solve
+                # wherever they take values
+                n = beam.n * len(beam.flexibilities)
+                root, jacobian = _solve_later(self, solve, ((n,), (n, n)))
             else:
                 root, jacobian = solve(_get_numbers(self))
             rotations = np.differentiate_root(
