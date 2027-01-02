@@ -517,8 +517,7 @@ def _as_arrays(x: torch.Tensor, index) -> tuple[tuple, tuple[int, ...]]:
     PyTorch alone can put the axes elsewhere: it puts those of `x[0, :, i]` last, and under `torch.vmap()`, its axis of
     the batch separates the arrays from slices before them, so that `x[:, i] = new` writes elsewhere. It also takes an
     index of no axes by its value, which `torch.vmap()` does not have under derivatives. With arrays only, of at least one
-    axis, the axes are those of the arrays, broadcast together. Where `x[i] = new` meets a position more than once, the
-    value that stays is any one of them, not the last one as in NumPy, and each of them gets a derivative.
+    axis, the axes are those of the arrays, broadcast together.
     """
     parts: list = []
     new_axes = set()  # The ids of the arrays for `True`, which index a new axis, not one of `x`
@@ -650,9 +649,7 @@ def _setitem(self, index, new):
         if _in_batch(index) or (needs_numpy and _compiling()):
             index, shape = _as_arrays(self, index)
             new = torch.broadcast_to(new, shape).reshape(torch.broadcast_shapes(*[i.shape for i in index]))
-            if _compiling():
-                new = _last_of_repeats(self, index, new)
-            return torch.Tensor.__setitem__(self, index, new)
+            return torch.Tensor.__setitem__(self, index, _last_of_repeats(self, index, new))
         if needs_numpy:
             numbers = np.arange(self.numel()).reshape(self.shape)
             numbers = numbers[tree(_value_of, index)]
@@ -856,7 +853,7 @@ def stop_derivatives(x):
 
 
 def gradient(f, x: torch.Tensor) -> Array:
-    return torch.func.grad(lambda x: f(adopt(x)))(x)
+    return adopt(torch.func.grad(lambda x: f(adopt(x)))(x))
 
 
 def jacobian(f, x: torch.Tensor, has_aux: bool = False):
@@ -866,15 +863,16 @@ def jacobian(f, x: torch.Tensor, has_aux: bool = False):
     if in_transform or forward_ad._current_level >= 0:  # `forward_ad` can't go through these
         # Nor can `jacfwd()` go through a `forward_ad` of somebody else
         differentiate = torch.func.jacfwd if in_transform else torch.func.jacrev
+        # (Their results are plain tensors, whose operators keep none of the rules of `Array`)
         if not has_aux:
-            return differentiate(lambda x: f(adopt(x)))(x)
+            return adopt(differentiate(lambda x: f(adopt(x)))(x))
         split, join = split_aux(
             lambda x: f(adopt(x)),
             _pytree.tree_flatten,
             lambda layout, leaves: _pytree.tree_unflatten(leaves, layout),
         )
         jacobian, arrays = differentiate(split, has_aux=True)(x)
-        return jacobian, join(arrays)
+        return adopt(jacobian), join([adopt(a) for a in arrays])
     # PyTorch's own forward mode, one input at a time. (With `jacfwd()`, derivatives of single precision get double.)
     columns, aux = [], None
     for i, direction in enumerate(
@@ -1217,6 +1215,10 @@ def root(first, value, matrix, solve) -> Array:
     """See `_dispatch.root()`, whose first run of the residual is `first`."""
     get_residual, found = first.get_residual, first.found
     value = adopt(value.detach())
+    if value.device.type != "cpu" and not _is_captured(value):
+        # While a CUDA graph is captured, the equations are solved on the card, but cuSOLVER can't start then. So it starts
+        # here, in the call before, which takes the root from numbers.
+        torch.linalg.inv_ex(torch.eye(1, device=value.device))
     residual = first.residual.as_subclass(torch.Tensor)
 
     def f(x, *p):
@@ -1256,7 +1258,8 @@ def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     inputs = [x if isinstance(x, torch.Tensor) else np.asarray(x, float) for x in inputs]
-    if any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
+    is_captured = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+    if is_captured or any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
         raise NotImplementedError(
             "A solver needs the values of its inputs, which `torch.vmap()` and the capture of a CUDA graph do not have. Use a "
             "loop, or `torch.stack([f(x) for x in xs])`."

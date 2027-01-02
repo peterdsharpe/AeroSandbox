@@ -52,6 +52,8 @@ load_engine: Callable[[], types.ModuleType] = _no_engine
 class NoValueYet(TypeError, RuntimeError):
     """Something needs the value of an unsolved array. (CasADi raised a `RuntimeError` in this case.)"""
 
+    black_box: str | None = None  # The name of the `asb.black_box()` without derivatives of its own that raised it
+
 
 NO_VALUE_HERE = (
     "This depends on a {}, which has no value here. Either there is no solution yet, or this belongs to another `Opti`, or "
@@ -352,9 +354,12 @@ class Unsolved(_Operators):
         def reshape(self, *shape, **kwargs):
             return np.reshape(self, shape[0] if len(shape) == 1 else shape, **kwargs)
 
+        def transpose(self, *axes):
+            return np.transpose(self, axes[0] if len(axes) == 1 else axes or None)
+
 
 for _name in (
-    "sum mean max min prod cumsum cumprod transpose ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
+    "sum mean max min prod cumsum cumprod ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
     "std var conj conjugate searchsorted argmax argmin argsort argpartition nonzero"
 ).split():
     setattr(

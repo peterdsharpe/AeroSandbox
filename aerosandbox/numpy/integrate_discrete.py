@@ -7,6 +7,7 @@ functions.
 import functools
 import warnings
 from aerosandbox._callers import _user_stacklevel
+from aerosandbox._renamed import with_guide
 from typing import Callable, Literal, ParamSpec, TypeVar, cast
 import numpy as _numpy
 from aerosandbox.numpy._dispatch import known_value, numpy as _onp
@@ -68,7 +69,7 @@ def _along_last_axis(integrate: Callable[_P, _R]) -> Callable[_P, _R]:
         xs = None if x is None else _onp.reshape(x * _onp.ones(batch + (n,)), (-1, n))
         if len(rows) == 0:  # An empty batch: the shape of one result, from a row of zeros
             one = call(_onp.zeros(n), None if xs is None else _onp.arange(n), *args, **kwargs)
-            return _onp.zeros(batch + _onp.shape(one))
+            return _onp.reshape(_onp.zeros_like(rows), batch + _onp.shape(one))  # Of the library and precision of `f`
         results = [call(rows[i], None if xs is None else xs[i], *args, **kwargs) for i in range(len(rows))]
         stacked = _onp.stack(results)
         return _onp.reshape(stacked, batch + _onp.shape(stacked)[1:])
@@ -137,11 +138,13 @@ def integrate_discrete_intervals(
     ----------
     f : ArrayLike
         The function values, along the last axis. Leading axes are a batch, each
-        integrated alone.
+        integrated alone. An ``f`` of two or more axes needs ``x`` and
+        ``multiply_by_dx=True``: without them, AeroSandbox 4 integrated its columns, so
+        this raises an error.
     x : ArrayLike, optional
         The x-values where the function was evaluated, along the last axis: a 1D array, or
         one that broadcasts with ``f``. If not specified,
-        defaults to the indices of ``f``. Should be the same length as ``f`` and
+        defaults to the indices of ``f``, for ``f`` of one axis. Should be the same length as ``f`` and
         should be monotonically increasing (i.e., x[i] < x[i+1], with no duplicated
         points).
     multiply_by_dx : bool, optional
@@ -208,6 +211,23 @@ def integrate_discrete_intervals(
         f = asarray(f, dtype=float)
     if _onp.ndim(f) == 1 and _onp.ndim(x) <= 1:
         return _integrate_intervals(f, x, multiply_by_dx, method, method_endpoints)
+    if _onp.ndim(f) >= 2 and (x is None or not multiply_by_dx):
+        # Version 4 took these along the first axis, without an error, as it used no `x` in them. 5.x may allow them.
+        if x is None:
+            what, cure = "without `x`", (
+                "For the rows, pass `x`, such as `np.integrate_discrete_intervals(f, np.arange(f.shape[-1]))`; for the "
+                "columns, `np.integrate_discrete_intervals(f.T, np.arange(f.shape[0])).T`."
+            )
+        else:
+            what, cure = "with `multiply_by_dx=False`", (
+                "For the averages of the rows, divide their integrals by the widths of the intervals: "
+                "`np.integrate_discrete_intervals(f, x) / np.diff(x)`; for the columns, "
+                "`(np.integrate_discrete_intervals(f.T, x) / np.diff(x)).T`."
+            )
+        raise with_guide(ValueError(
+            f"`f` has the shape {_onp.shape(f)}: {what}, this would go along its rows (the last axis), where AeroSandbox "
+            f"4 went along its columns (the first axis). {cure}"
+        ))
     # A batch: the points along the last axis, where the computation below takes them first, with the batch after
     x = None if x is None else asarray(x)
     n, batch = _points_last(f, x)
