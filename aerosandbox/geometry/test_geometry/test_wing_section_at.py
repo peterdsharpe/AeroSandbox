@@ -140,4 +140,4 @@ def test_numbers_only():
         import torch
 
         with pytest.raises(TypeError, match=r"np\.get_value\(\)"):
-            make_wing().section_at(torch.tensor(0.5, requires_grad=True))
+            make_wing().section_at(torch.tensor(0.5, requires_grad=True))  # ty: ignore[invalid-argument-type]  # On purpose
