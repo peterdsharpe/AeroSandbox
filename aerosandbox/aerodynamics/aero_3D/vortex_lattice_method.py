@@ -9,6 +9,7 @@ from aerosandbox.numpy._dispatch import convert_like, hold
 from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _SheetCore,
     _calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
@@ -958,14 +959,6 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         return influences * joints[wing_indices, :][:, wing_indices]
 
-    def _get_strip_chords(self) -> np.ndarray:
-        """Get the chord of the strip of each panel [m]: from the middle of its leading edge to that of its trailing edge."""
-        n = self._panels_per_strip
-        first = onp.arange(0, np.length(self.front_left_vertices), n)  # The first panel of each strip
-        fronts = (self.front_left_vertices[first, :] + self.front_right_vertices[first, :]) / 2
-        backs = (self.back_left_vertices[first + n - 1, :] + self.back_right_vertices[first + n - 1, :]) / 2
-        return np.linalg.norm(backs - fronts, axis=1)[onp.repeat(onp.arange(len(first)), n)]
-
     def _compute_influences_on_panels(
         self, points: np.ndarray, mach: float
     ) -> list[np.ndarray]:
@@ -1054,6 +1047,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         left, right = self.left_vortex_vertices, self.right_vortex_vertices
 
+        def stretch(core):
+            """The start of the wake of a sheet core, in the coordinates (x / B, y, z) of the kernel below."""
+            if not isinstance(core, _SheetCore):
+                return core
+            (x, y, z), (x_right, y_right, z_right) = core.left_start, core.right_start
+            return core._replace(left_start=(x / B, y, z), right_start=(x_right / B, y_right, z_right))
+
         def compute_rows(z, rows, columns):
             u, v, w = _calculate_induced_velocity_horseshoe(
                 x_field=_as_column(points[rows, 0]) / B,
@@ -1067,7 +1067,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                 z_right=_as_row(right[columns, 2]),
                 trailing_vortex_direction=wake,
                 gamma=1.0,
-                **{name: _take(radius, rows, columns) for name, radius in cores.items()},
+                **{name: stretch(_take(radius, rows, columns)) for name, radius in cores.items()},
             )
             return [u / B, v, w]
 

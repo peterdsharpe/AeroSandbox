@@ -94,7 +94,8 @@ def _take(x: Any, rows: onp.ndarray | slice, columns: onp.ndarray | slice) -> An
     one of these (one broadcasts). Tuples of these are taken one by one, and anything else is taken as it is.
     """
     if isinstance(x, tuple):
-        return tuple(_take(y, rows, columns) for y in x)
+        taken = [_take(y, rows, columns) for y in x]
+        return type(x)(*taken) if hasattr(x, "_fields") else tuple(taken)  # (A named tuple stays one)
     if len(np.shape(x)) != 2:
         return x
     if rows is not _EVERY and np.shape(x)[0] > 1:
@@ -822,45 +823,62 @@ class _SpanwiseLoads:
         # its strips, which misleads an optimizer. So there, each leg has a solid core of half the spacing of the legs
         # at its place, which meets those of its neighbors: then their sum is about a sheet again. Outside of it,
         # nothing changes, as the field of a sheet is that of its legs there; and it vanishes with the mesh. It sets in
-        # along the leg, from its vertex to a chord of its strip behind it, where the wake has left the wing: where two
-        # lifting lines come near each other, as a strut that meets a wing, the legs are resolved and must cancel. So
-        # must the strong vortices of two wings that are joined.
+        # behind the trailing edge, where the wake has left the wing, over a chord: where two lifting lines come near each
+        # other, as a strut that meets a wing, the legs are resolved and must cancel. So must the strong vortices of two
+        # wings that are joined.
         joints = self._get_joints()[wing_indices, :][:, wing_indices]
         return _VortexCores(
             vortex_core_radius=self.vortex_core_radius,
             solid_core_radius=self._get_solid_core_radii(spans),
             sheet_core=_SheetCore(
-                *(np.reshape(spacing / 2, (1, -1)) for spacing in self._get_leg_spacings(spans)),
+                # Half the spacing of the legs, as seen along the wake: the mean width of the strips on both sides
+                *(np.reshape(spacing / 2, (1, -1)) for spacing in self._at_legs(
+                    (np.sum(spans**2, axis=1) - (spans @ self._wake_direction) ** 2) ** 0.5
+                )),  # fmt: skip
                 weight=1 - joints,
-                length=np.reshape(self._get_strip_chords(), (1, -1)),
+                **self._get_wake_starts(),
             ),
         )
 
-    def _get_strip_chords(self) -> np.ndarray:
-        """Get the chord of the strip of each panel [m]."""
-        return self.chords
-
-    def _get_leg_spacings(self, spans: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _get_wake_starts(self) -> dict[str, Any]:
         """
-        Get the spacing of the trailing legs at the left and at the right edge of each panel, as seen along the wake [m]:
-        the mean width of the two strips that the leg separates, or at an end of a wing, the width of its own strip (at
-        the root of a symmetric wing, that of both). The two horseshoes whose legs lie at the same place get the same.
+        Get where the wake of the strip of each panel leaves the wing, at its left and at its right edge: the trailing edge
+        there, (x, y, z) [m], each a 1xN array, and a length over which a sheet core sets in behind it, the chord of the
+        strip [m], 1xN (at the legs' places, see `_at_legs()`).
+        """
+        n = self._panels_per_strip
+        first = onp.repeat(onp.arange(0, np.length(self.front_left_vertices), n), n)  # Of the strip of each panel
+        last = first + n - 1
+        fronts = (self.front_left_vertices[first, :] + self.front_right_vertices[first, :]) / 2
+        backs = (self.back_left_vertices[last, :] + self.back_right_vertices[last, :]) / 2
+        left_length, right_length = self._at_legs(np.linalg.norm(backs - fronts, axis=1))
+        return dict(
+            left_start=tuple(np.reshape(self.back_left_vertices[last, i], (1, -1)) for i in range(3)),
+            right_start=tuple(np.reshape(self.back_right_vertices[last, i], (1, -1)) for i in range(3)),
+            left_length=np.reshape(left_length, (1, -1)),
+            right_length=np.reshape(right_length, (1, -1)),
+        )
+
+    def _at_legs(self, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Get a value of the strip of each panel at the places of its left and its right trailing legs: the mean of those of
+        the two strips that the leg separates, or at an end of a wing, that of its own strip (at the root of a symmetric
+        wing, of both). So the two horseshoes whose legs lie at the same place get the same.
 
         Parameters
         ----------
-        spans : np.ndarray
-            For each panel, a vector from a point on its left edge to one on its right edge [m]. Nx3.
+        values : np.ndarray
+            The value of the strip of each of the N panels.
         """
-        widths = (np.sum(spans**2, axis=1) - (spans @ self._wake_direction) ** 2) ** 0.5
         n = self._panels_per_strip
-        inner, outer = onp.arange(np.length(widths)), onp.arange(np.length(widths))  # The neighbors' panels
-        is_left_inner = onp.ones(np.length(widths), bool)  # Whether the left edge is toward the first cross-section
+        inner, outer = onp.arange(np.length(values)), onp.arange(np.length(values))  # The neighbors' panels
+        is_left_inner = onp.ones(np.length(values), bool)  # Whether the left edge is toward the first cross-section
         turned_over = getattr(self, "_turned_over", ())
         for (wing, side), (start, stop) in self._strips.items():
             panels = onp.arange(start * n, stop * n)
             inner[panels[n:]], outer[panels[:-n]] = panels[:-n], panels[n:]
             is_left_inner[panels] = (side == "right") != (wing in turned_over)
-        toward_first, toward_last = (widths + widths[inner]) / 2, (widths + widths[outer]) / 2
+        toward_first, toward_last = (values + values[inner]) / 2, (values + values[outer]) / 2
         return (
             np.where(is_left_inner, toward_first, toward_last),
             np.where(is_left_inner, toward_last, toward_first),

@@ -346,13 +346,17 @@ class _SheetCore(NamedTuple):
     A solid core (`_get_solid_core_factor()`) of the trailing legs, for the vortex methods, where the wake of a wing
     reaches another surface downstream (see `_SpanwiseLoads._get_vortex_cores()`). It multiplies the factor of
     `solid_core_radius`, so that the core ends at the larger of the two. It counts by `weight` (0: not at all), times a
-    smooth step along the leg, from 0 at its vertex to 1 at `length` behind it.
+    smooth step along the wake, from 0 at `left_start` or `right_start` (x, y, z), where the wake of the leg's strip leaves
+    the wing, to 1 at `left_length` or `right_length` behind it.
     """
 
     left_radius: Vectorizable  # Of the legs at the left vertices
     right_radius: Vectorizable  # And at the right ones
     weight: Vectorizable
-    length: Vectorizable
+    left_start: tuple[Vectorizable, Vectorizable, Vectorizable]
+    right_start: tuple[Vectorizable, Vectorizable, Vectorizable]
+    left_length: Vectorizable
+    right_length: Vectorizable
 
 
 def _inverse_or_zero(x: Vectorizable) -> Vectorizable:
@@ -706,9 +710,19 @@ def _calculate_induced_velocity_horseshoe(
         term2 = _times_solid_core_factor(term2, squares_a, solid_core_radius)
         term3 = _times_solid_core_factor(term3, squares_b, solid_core_radius)
     if sheet_core is not None:
-        sheet_left, sheet_right, weight, length = sheet_core
-        term2 = _times_solid_core_factor(term2, squares_a, sheet_left, lambda: weight * _smooth_step(a_dot_u / length))
-        term3 = _times_solid_core_factor(term3, squares_b, sheet_right, lambda: weight * _smooth_step(b_dot_u / length))
+        field = (x_field, y_field, z_field)
+
+        def get_weight(start, length):
+            """The weight of the sheet core, by how far behind `start` along the wake the point is, in `length`s."""
+            behind = sum(np.add(p, -s) * u_i for p, s, u_i in zip(field, start, u))
+            return sheet_core.weight * _smooth_step(behind / length)
+
+        term2 = _times_solid_core_factor(
+            term2, squares_a, sheet_core.left_radius, lambda: get_weight(sheet_core.left_start, sheet_core.left_length)
+        )
+        term3 = _times_solid_core_factor(
+            term3, squares_b, sheet_core.right_radius, lambda: get_weight(sheet_core.right_start, sheet_core.right_length)
+        )
 
     constant = gamma / (4 * np.pi)
 
