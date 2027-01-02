@@ -204,7 +204,7 @@ def compare_mass(
         wing = getattr(part, "_wing", None)
         if hasattr(part, "_volumes_in") and wing is not None:
             structure[wing.name] = structure.get(wing.name, 0) + 1
-    rows = []
+    rows: list[dict[str, Any]] = []
     for group in list(model) + [g for g in parts if g not in model]:
         model_mass, parts_mass = model.get(group), parts.get(group, 0.0)
         if isinstance(model_mass, MassProperties):

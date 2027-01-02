@@ -121,7 +121,7 @@ def test_compare_mass_by_centers_of_gravity_and_inertias():
         import torch
 
         with pytest.raises(TypeError, match="arrays of torch"):
-            mfg.compare_mass(airplane, {"rib": torch.tensor(0.01)})
+            mfg.compare_mass(airplane, {"rib": torch.tensor(0.01)})  # ty: ignore[invalid-argument-type]
 
 
 def test_export_step_round_trip(tmp_path):
