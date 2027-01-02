@@ -1,5 +1,9 @@
+import functools
+
+import numpy as onp
+
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold
+from aerosandbox.numpy._dispatch import check_at_solution, hold
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _AirfoilStack
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _log_smooth_step,
@@ -507,6 +511,41 @@ def _get_moment_of_curvature(
     beta = (np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / _BETA_SQUARED_AT_MACH_0) ** 0.5
     alpha_changes_over_cos_sweeps = normal_changes * V_aft / ((V_normal * cos_sweeps) ** 2 + V_aft**2 + 1e-30)
     return -np.pi / 4 * alpha_changes_over_cos_sweeps / beta
+
+
+def _check_flow_along_lifting_lines(
+    analysis_name: str,
+    velocities: np.ndarray,
+    normal_directions: np.ndarray,
+    forward_directions: np.ndarray,
+) -> None:
+    """
+    Warn where the flow that a strip meets, `velocities` [m/s], is within 5 degrees of its lifting line, as along the span
+    of a wing in a sideslip of 90 degrees (by `np._dispatch.check_at_solution()`: with numbers at once, in an `Opti` at
+    its solution). There its airfoil sees almost no flow, at a Reynolds number of almost 0, and its drag coefficient
+    multiplies the dynamic pressure of the whole flow, so the drag is far too high.
+    """
+    V_perpendicular_squared = (
+        np.sum(velocities * normal_directions, axis=-1) ** 2 + np.sum(velocities * forward_directions, axis=-1) ** 2
+    )
+    check_at_solution(
+        functools.partial(_flow_along_lifting_lines, analysis_name),
+        V_perpendicular_squared,
+        np.sum(velocities**2, axis=-1),
+    )
+
+
+def _flow_along_lifting_lines(analysis_name: str, V_perpendicular_squared, V_squared) -> str | None:
+    """For `_check_flow_along_lifting_lines()`: what is wrong, with the values of the squared speeds."""
+    along = onp.asarray(V_perpendicular_squared) < onp.sin(onp.radians(5)) ** 2 * onp.asarray(V_squared)
+    if not onp.any(along):
+        return None
+    return (
+        f"{analysis_name}: at {onp.sum(along)} of {along.size} strips, the flow is within 5 degrees of their lifting line, "
+        "as along the span of a wing in a sideslip of 90 degrees, or of an unswept fin at an angle of attack of 90 "
+        "degrees. Their airfoils see almost no flow there, so their drag is far too high. `AeroBuildup` estimates it "
+        "better."
+    )
 
 
 def _along_chord(

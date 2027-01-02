@@ -627,7 +627,8 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         for xsec in wing.xsecs:
             xsec.airfoil = AirfoilWithoutMoment(xsec.airfoil.name)
     rates = {"p": 0.3, "q": -0.2, "r": 0.25}
-    expected = get_loads(analyze(AnalysisClass, airplane, **state, **rates).run())
+    in_rotation = analyze(AnalysisClass, airplane, **state, **rates).run()
+    expected = get_loads(in_rotation)
     rotation = -np.array([-rates["p"], rates["q"], -rates["r"]])
     aero = analyze(
         AnalysisClass,
@@ -636,11 +637,15 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         added_velocity=lambda points: np.cross(rotation, points - airplane.xyz_ref),
     ).run()
     # In the vortex lattice, the drag from the wake is along the wind that each panel meets, with the field. The lifting
-    # lines' sections keep the moment of the flow's curvature along the chord, whose force only a rotation gives.
+    # lines' sections keep the moment of the flow's curvature along the chord, whose force, in their profile drag, only a
+    # rotation gives: the loads of their vortices are the same.
     tolerance = 1e-3 if AnalysisClass is asb.VortexLatticeMethod else 2e-3
     assert get_loads(aero) == pytest.approx(
         expected, rel=tolerance, abs=tolerance * np.max(np.abs(expected))
     )
+    if AnalysisClass is not asb.VortexLatticeMethod:
+        assert aero["D_induced"] == pytest.approx(in_rotation["D_induced"], rel=1e-12)
+        assert aero["D_profile"] != pytest.approx(in_rotation["D_profile"], rel=1e-6)
 
     analysis = analyze(AnalysisClass, airplane, **state)
     with_zeros = analyze(

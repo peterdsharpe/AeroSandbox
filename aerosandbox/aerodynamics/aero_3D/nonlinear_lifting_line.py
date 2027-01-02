@@ -48,6 +48,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _StabilityDerivatives,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _check_flow_along_lifting_lines,
     _compute_forward_directions,
     _get_moment_of_curvature,
     _get_swept_section_aerodynamics,
@@ -95,6 +96,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
     no work on its pitching moment C. 'D_profile' includes this force, so in rotation it can be negative. At rates
     of q c / (2 V) above about 0.5, as near zero airspeed, the force grows without bound, outside the range of a strip
     model.
+    In a flow within 5 degrees of a lifting line, as along the span of a wing in a sideslip of 90 degrees or of an
+    unswept fin at an angle of attack of 90 degrees, the strips' airfoils see almost no flow and their drag is far too
+    high: it warns there, as `LiftingLine` does. `AeroBuildup` estimates it better.
 
     It takes a batch of operating points of any shape, and then each result has the shape of the batch. It solves one
     point after the other: `LiftingLine` solves a batch at once, which is much faster.
@@ -533,6 +537,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 freestream_velocities
             ):  # Variables of the user's problem in the field: its equations go there
                 self.opti, self.opti_provided, self.solve = opti, True, False
+        _check_flow_along_lifting_lines("NonlinearLiftingLine", freestream_velocities, normal_directions, local_forward_direction)
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
         # the angle of attack at 3/4 of the chord, and the curvature adds a moment (`_get_moment_of_curvature()`). The
         # same holds for `added_velocity`.
@@ -555,7 +560,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
 
             alphas = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
             machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
-            Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
+            Res = np.maximum(  # NeuralFoil takes the logarithm, as in `LiftingLine`
+                V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity(), 1
+            )
             aero = _get_swept_section_aerodynamics(
                 airfoil_stack,
                 alphas=alphas,
