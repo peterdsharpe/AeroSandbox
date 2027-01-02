@@ -1,9 +1,9 @@
 ---
 title: Use AeroSandbox with an AI agent
-description: "Give your AI coding agent the AeroSandbox skill: when and how to use the library, with eleven tested scripts for aircraft design, and this site as Markdown."
+description: "Give your AI coding agent the AeroSandbox skill: when and how to use the library, with twelve tested scripts for aircraft design, and this site as Markdown."
 ---
 
-Claude Code, Codex, Cursor, and other coding agents know AeroSandbox a little, and often an old version of it. Its **skill** tells them the rest: which tool fits which task, what each one leaves out, and eleven tested scripts to start from.
+Claude Code, Codex, Cursor, and other coding agents know AeroSandbox a little, and often an old version of it. Its **skill** tells them the rest: which tool fits which task, what each one leaves out, and twelve tested scripts to start from.
 
 ```bash
 npx skills add peterdsharpe/AeroSandbox -g
@@ -24,7 +24,7 @@ Then ask for what you want, with your numbers:
 An agent's model can be wrong although its code runs and its text sounds right. Ask three questions:
 
 - **What does the model leave out?** An optimizer often picks the design for which the model is wrong. [The wing that was too good to be true](../tutorials/wing-optimization.html) shows how that looks.
-- **Does a second method agree?** For example, `AeroBuildup` and `VortexLatticeMethod`. The scripts of the skill all end with such a check, and [each has a page here](../examples/index.qmd) that explains it.
+- **Does a second method agree?** For example, `AeroBuildup` and `VortexLatticeMethod`. The scripts of the skill all end with such a check, and [pages here](../examples/index.qmd) explain all twelve.
 - **Which inputs are assumptions?** Ask for the list, and for what changes if they are wrong.
 
 ## This site for agents

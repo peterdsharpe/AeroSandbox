@@ -770,6 +770,10 @@ def test_check_control_surface_travel():
     found = _of(mfg.check(glider((-45, 20))), "interference")
     assert found and all("Aileron rib" in f.part and "turned to -45.0 deg" in f.what and "deflection_limits_deg" in f.what
                          and "bevel_deg" in f.what for f in found)  # fmt: skip
+    # The hinge turns only as far as all the surfaces on it allow: a flap on it, of (-20, 20), keeps it clear
+    narrowed = glider((-45, 20))
+    narrowed.parts[0].xsecs[0].control_surfaces.append(asb.ControlSurface("Flap", deflection_limits_deg=(-20, 20)))
+    assert _of(mfg.check(narrowed), "interference") == []
 
 
 def test_check_control_surface_travel_by_outer_surfaces():

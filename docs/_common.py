@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import io
 import re
+import tempfile
 import types
 from pathlib import Path
 
@@ -205,7 +206,9 @@ def run_example(script, **inputs):
         )
         assert found, f"{script} has no input named {name}"
     variables = {"__name__": "example"}
-    with contextlib.redirect_stdout(io.StringIO()) as printed:
+    # In a folder of its own, which it may write to, such as its records
+    with (tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder),
+          contextlib.redirect_stdout(io.StringIO()) as printed):
         exec(compile(code, script, "exec"), variables)
     return types.SimpleNamespace(**variables), printed.getvalue()
 
