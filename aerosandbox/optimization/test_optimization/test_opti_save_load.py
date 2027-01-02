@@ -450,6 +450,7 @@ def test_records_keep_their_reports(tmp_path):
         opti.minimize({"width": w, "height": h})
         opti.subject_to(w * h >= 4, name="area", source="physics")
         opti.subject_to(w <= width_max, name="widest sheet", scale=0.1, why="sold up to it", source="stock")
+        opti.subject_to(h <= 10 * w, name="height")  # Loose
         sols.append((opti.solve(verbose=False), w))
         sols[-1][0].save(tmp_path / f"{width_max}.npz", reports=width_max == 1.5)
 
@@ -458,6 +459,12 @@ def test_records_keep_their_reports(tmp_path):
     sheet = next(limit for limit in record["limits"] if limit["name"] == "widest sheet")
     assert (sheet["source"], sheet["why"], sheet["kind"], sheet["binding"]) == ("stock", "sold up to it", "constraint", True)
     assert sheet["sensitivity_per_step"] == pytest.approx((4 / 1.5**2 - 1) * 0.1, rel=1e-6) and sheet["step"] == pytest.approx(0.1)
+    # Each limit's bounds as written, in numbers (none where both sides have variables), and its scale as given
+    limits = {limit["name"]: limit for limit in record["limits"]}
+    assert [sheet[key] for key in ("lower", "upper", "scale")] == [None, pytest.approx(1.5), pytest.approx(0.1)]
+    assert [limits["area"][key] for key in ("lower", "upper", "scale")] == [pytest.approx(4), None, None]
+    assert [limits["height"][key] for key in ("lower", "upper")] == [None, None]  # `h <= 10 * w`
+    assert next(limit for name, limit in limits.items() if name.startswith("width (lower bound)"))["lower"] == pytest.approx(0.1)
     assert record["terms"] == pytest.approx({"width": 1.5, "height": 8 / 3})
 
     table = asb.load_records(str(tmp_path / "*.npz"))

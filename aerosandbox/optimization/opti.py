@@ -7285,7 +7285,10 @@ class OptiSol:
           notebook), each None if it isn't in a git repository.
           "limits": one dictionary for each constraint as in `sensitivity_report()`, with the keys "name" (its
           name, else its code and location, as "x <= 2 (design.py:12)"), "location", "kind", "source", "why", "binding"
-          (its "tight"), "sensitivity_per_step", "sensitivity_percent" and "step". "terms": the value of each term of
+          (its "tight"), "sensitivity_per_step", "sensitivity_percent", "step", "lower" and "upper" (its bounds as
+          written, as numbers, such as 0.05 of `lower=0.05`: None where it has none, or where both of its sides have
+          variables, as `x <= y`) and "scale" (as given, else None), each one number where all of its elements have it,
+          else a list. "terms": the value of each term of
           the objective, if `minimize()` was given them. With `reports`, "reports": "requirements", "sensitivity",
           "validity", each the report's text ("text") and data, and "explain", those of `explain()` of each variable with a `name`, by its label (or
           "error", the error that the report raised).
@@ -7348,6 +7351,18 @@ class OptiSol:
                     for variable in variables if type(variable) is Unsolved and name != "Uncategorized"}  # fmt: skip
         violation = self.violation
         f = float(self._get_numbers(self._problem.f))
+        # Each element's bounds as written, where its limit is a number (no variables on one side), and its `scale`
+        constraints = self._problem.constraints
+        _, lower, upper = self._get_constraints_as_written()
+        numbered = _onp.concatenate([_onp.zeros(0, dtype=bool), *(_onp.full(c.g.size, len(c.sides) < 2) for c in constraints)])
+        scales = _onp.concatenate([_onp.zeros(0), *(_onp.ravel(_spread(u if c.has_scale else _onp.nan, c.g.shape))
+                                                   for u, c in zip(self._get_numbers([c.unit for c in constraints]), constraints))])  # fmt: skip
+
+        def written(values: _onp.ndarray, rows: _onp.ndarray) -> Any:
+            """One number where all elements have it, else a list; None for none (NaN, infinite, or not a number)."""
+            values = [float(x) if _onp.isfinite(x) else None for x in values[rows]]
+            return values[0] if len(set(values)) == 1 else values
+
         record = {
             "format": 1,  # Of the record, for readers of later versions
             "inputs": inputs or {},
@@ -7378,7 +7393,9 @@ class OptiSol:
             "limits": [
                 {"name": entry["constraint"] if entry["_named"] else f"{entry['constraint']} ({entry['location']})",
                  "binding": entry["tight"],
-                 **{key: entry[key] for key in ("location", "kind", "source", "why", "sensitivity_per_step", "sensitivity_percent", "step")}}
+                 **{key: entry[key] for key in ("location", "kind", "source", "why", "sensitivity_per_step", "sensitivity_percent", "step")},
+                 **{key: written(_onp.where(numbered, values, _onp.nan), entry["_rows"]) for key, values in (
+                     ("lower", lower), ("upper", upper))}, "scale": written(scales, entry["_rows"])}
                 for entry in self._limits(self._problem)
             ],  # fmt: skip
             "terms": self._terms(),
