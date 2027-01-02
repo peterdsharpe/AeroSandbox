@@ -569,36 +569,52 @@ def test_trim_with_VLM_against_AVL(bank_angle, alpha_AVL, elevator_AVL):
     assert trim.deflections_deg["Elevator"] == pytest.approx(elevator_AVL, abs=0.3)
 
 
-def test_analysis_that_does_not_take_arrays():
+def test_analysis_that_does_not_take_arrays(monkeypatch):
     """
-    The VLM runs once for each operating point, also if the center of gravity varies.
+    The lattice and the lifting line take the batch at once, with the trim's deflections, which differ from point to point,
+    also if the center of gravity varies: one run in each step, not one for each point, and the trims of single points.
+    An analysis of the user's that takes single points runs once for each.
     """
-    kwargs = dict(
-        airplane=make_airplane(),
-        controls=["Elevator"],
-        analysis=functools.partial(
-            asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=3
-        ),
-    )
     velocity = np.array([12.0, 18.0])
     x_cg = np.array([0.08, 0.04])
-    trim = asb.Trim(
-        op_point=asb.OperatingPoint(velocity=velocity),
-        mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
-        **kwargs,
-    )
-    assert np.shape(trim.static_margin) == (2,)
-    assert np.shape(trim.aero["F_g"]) == (2, 3)
-    for i in range(2):
-        scalar_trim = asb.Trim(
-            op_point=asb.OperatingPoint(velocity=velocity[i]),
-            mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg[i]),
+    runs = []  # Of the lattice or the lifting line, each for all points that it takes
+
+    def counted(method):
+        def run(self, *args, **kwargs):
+            runs.append(type(self).__name__)
+            return method(self, *args, **kwargs)
+
+        return run
+
+    monkeypatch.setattr(asb.VortexLatticeMethod, "_solve", counted(asb.VortexLatticeMethod._solve))
+    monkeypatch.setattr(asb.LiftingLine, "_wing_aerodynamics", counted(asb.LiftingLine._wing_aerodynamics))
+    for analysis in (
+        functools.partial(asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=3),
+        functools.partial(asb.LiftingLine, spanwise_resolution=1),
+    ):
+        kwargs = dict(airplane=make_airplane(), controls=["Elevator"], analysis=analysis)
+        runs.clear()
+        trim = asb.Trim(
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
             **kwargs,
         )
-        assert scalar_trim.op_point.alpha_deg == pytest.approx(
-            trim.op_point.alpha_deg[i], abs=1e-3
-        )
-        assert scalar_trim.aero["CD"] == pytest.approx(trim.aero["CD"][i], rel=1e-3)
+        in_batch = len(runs)
+        assert np.shape(trim.static_margin) == (2,)
+        assert np.shape(trim.aero["F_g"]) == (2, 3)
+        alone = []
+        for i in range(2):
+            runs.clear()
+            scalar_trim = asb.Trim(
+                op_point=asb.OperatingPoint(velocity=velocity[i]),
+                mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg[i]),
+                **kwargs,
+            )
+            alone.append(len(runs))
+            assert scalar_trim.op_point.alpha_deg == pytest.approx(trim.op_point.alpha_deg[i], abs=1e-5)
+            assert scalar_trim.deflections_deg["Elevator"] == pytest.approx(trim.deflections_deg["Elevator"][i], abs=1e-5)
+            assert scalar_trim.aero["CD"] == pytest.approx(trim.aero["CD"][i], rel=1e-6)
+        assert in_batch <= max(alone) + 2 < sum(alone)
     # An analysis of the user's, of single points, about each center of gravity: its airplane's `xyz_ref`
     each, simple = (asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
                              airplane=make_airplane(), controls=["Elevator"], analysis=a) for a in (OnePointAero, SimpleAero))  # fmt: skip

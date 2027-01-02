@@ -686,3 +686,30 @@ def _stack_control_surfaces(
                 )
             )
     return stacked
+
+
+def _stack_control_surfaces_of_points(
+    control_surfaces: list[list[ControlSurface]],
+    n_op_points: int,
+) -> list[ControlSurface]:
+    """
+    `_stack_control_surfaces()`, but in the order of `np.tile()`: all N sections of the first operating point, then all of
+    the next, as the lifting lines stack their sections. A deflection that is a vector has one value for each point,
+    as the analyses that take a batch of deflections get it (`_takes_batches_of_deflections`).
+    """
+
+    surfaces = [surface for surfs in control_surfaces for surface in surfs]
+    if all(np.ndim(s.deflection_deg) == 0 and np.ndim(s.hinge_point) == 0 for s in surfaces):
+        return _stack_control_surfaces(control_surfaces * n_op_points)  # The same for each point
+
+    def point_after_point(x):  # The stack has all points of a section after each other
+        return np.reshape(np.transpose(np.reshape(x, (len(control_surfaces), n_op_points))), -1)
+
+    return [
+        ControlSurface(
+            deflection_deg=point_after_point(surface.deflection_deg),
+            hinge_point=point_after_point(surface.hinge_point),
+            trailing_edge=surface.trailing_edge,
+        )
+        for surface in _stack_control_surfaces(control_surfaces, n_op_points)
+    ]

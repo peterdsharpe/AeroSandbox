@@ -196,7 +196,8 @@ class Trim(ImplicitAnalysis):
             deflections of the airplane's other control surfaces (such as a flap of shape (2, 1), from
             `airplane.with_control_deflections()`) broadcast together, as in NumPy. Each result then has the shape of
             the batch, and vectors, such as `aero["F_g"]`, have their x, y, z after it. Scalars give results without batch axes, and a batch of one keeps its axis.
-            Analyses other than `asb.AeroBuildup` run once for each point of the batch.
+            `asb.AeroBuildup`, `asb.VortexLatticeMethod` and `asb.LiftingLine` run once for the whole batch, with the
+            deflections of the trim, which differ from point to point; other analyses once for each point of it.
         mass_props : MassProperties
             The airplane's mass properties, in geometry axes. The moments are taken about its
             center of gravity, not about `airplane.xyz_ref`.
@@ -233,9 +234,10 @@ class Trim(ImplicitAnalysis):
             `run_with_stability_derivatives(alpha=True, beta=False, p=False, q=False, r=False)` and
             reads "CLa" and "Cma". Its derivatives are taken through the analysis, so one of yours
             should use `aerosandbox.numpy`; one that needs numbers gets differences, with a
-            warning. Analyses other than `asb.AeroBuildup` and its subclasses run once for each
-            operating point. `asb.AVL` and `asb.NonlinearLiftingLine` do not work with `opti`, and
-            are slow here: a trim can take minutes.
+            warning. `asb.AeroBuildup` and its subclasses, and analyses whose `run()` takes a batch as those of AeroSandbox
+            do, run once for the batch; others, such as `asb.AVL` and `asb.NonlinearLiftingLine`, which solve one point
+            at a time, and one of yours, once for each operating point. `asb.AVL` and `asb.NonlinearLiftingLine` do
+            not work with `opti`, and are slow here: a trim can take minutes.
         g : float
             Gravitational acceleration. [m/s^2]
         propulsors : dict[str, Vectorizable] | None
@@ -921,8 +923,8 @@ class Trim(ImplicitAnalysis):
         op_point: OperatingPoint | None = None,
     ) -> dict[str, Any]:
         """
-        Run the aerodynamics analysis, at the trim or at `op_point`: once for each operating point, if it does not take
-        arrays.
+        Run the aerodynamics analysis, at the trim or at `op_point`: once for the batch, if its `run()` takes one (as
+        `_runs_on_batches()` lets it), else once for each operating point.
         """
         op_point = self.op_point if op_point is None else op_point
         analysis = self.analysis(airplane=self.airplane, op_point=op_point)
@@ -935,7 +937,10 @@ class Trim(ImplicitAnalysis):
 
         shape = self._get_batch_shape(op_point)
         n = int(_onp.prod(shape))
-        is_vectorized = isinstance(analysis, AeroBuildup)
+        # Those of AeroSandbox but `AVL` and `NonlinearLiftingLine`, which solve one point at a time; subclasses of
+        # `AeroBuildup`, whose own `run()` takes arrays
+        takes_batches = getattr(type(analysis).run, "_batch_axes", lambda _: 0)(analysis) > 0
+        is_vectorized = isinstance(analysis, AeroBuildup) or takes_batches
         if n == 1 or (is_vectorized and len(shape) == 1):
             return run(analysis)
         if is_vectorized:  # The batch, as the analyses take one (`_runs_on_batches()`)

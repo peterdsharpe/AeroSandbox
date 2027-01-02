@@ -414,6 +414,17 @@ def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
             )
 
 
+def _takes_deflections(analysis) -> bool:
+    """
+    Whether an analysis takes the deflections of control surfaces that are arrays as one vector of the flat batch, with
+    the operating points (`_takes_batches_of_deflections`), as one that takes arrays of all its geometry does
+    (`_takes_batches_of_geometry`, as `AeroBuildup`). The others get one vector for each setting (see `_Batch.groups()`).
+    """
+    return getattr(analysis, "_takes_batches_of_deflections", False) or getattr(
+        analysis, "_takes_batches_of_geometry", False
+    )
+
+
 class _Batch:
     """
     The batch of an analysis: its operating point, its moment reference point `xyz_ref` (if it has one), and the
@@ -461,7 +472,7 @@ class _Batch:
             self.shape == self.shape_of_op_point
             and len(self.shape) <= batch_axes
             and not self.of_pandas
-            and (not self.deflections or getattr(self.analysis, "_takes_batches_of_geometry", False))
+            and (not self.deflections or _takes_deflections(self.analysis))
         )
 
     @functools.cached_property
@@ -565,7 +576,8 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
     The method itself takes a vector of operating points, with one reference point, or one for each (then `xyz_ref` is a
     list of vectors x, y and z), or with `one_at_a_time=True`, a single one, and a loop does the rest. `one_at_a_time`
     can also be a function of the analysis, for options with which the method can't take a vector. Deflections that are
-    arrays go as a vector to an analysis with `_takes_batches_of_geometry`; to the others, as one vector for each setting.
+    arrays go as a vector to an analysis that takes them (see `_takes_deflections()`); to the others, as one vector for
+    each setting.
     Its results for the whole batch go only into what it returns, not into the attributes of the analysis. But those of
     such a batch of one go there, too, as for `get_spanwise_loads()` (see `_Batch.run_at_its_point()`).
     """
@@ -591,7 +603,7 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
                 results = _stack([batch.run_at_its_point(run)])
             elif batch_axes(self) == 0:
                 results = _stack([run(batch.part(i)) for i in range(n)])
-            elif not batch.deflections or getattr(self, "_takes_batches_of_geometry", False):
+            elif not batch.deflections or _takes_deflections(self):
                 results = run(batch.part(slice(None)))
             else:
                 groups = batch.groups()
