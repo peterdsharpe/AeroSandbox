@@ -98,7 +98,7 @@ def test_generate_polars_cache(fake_xfoil, tmp_path, monkeypatch, folder):
     assert second.xfoil_data["CL"] == pytest.approx(
         0.11 * second.xfoil_data["alpha_deg"]
     )
-    assert second.CL_function(4, 3e5) == first.CL_function(4, 3e5)
+    assert second.CL_function(alpha_deg=4, Re=3e5) == first.CL_function(alpha_deg=4, Re=3e5)
 
 
 def test_polars_from_XFoil_data():
@@ -115,22 +115,27 @@ def test_polars_from_XFoil_data():
     alpha, Re, CL, CD, CM = (
         data[key][is_attached] for key in ("alpha_deg", "Re", "CL", "CD", "CM")
     )
-    assert af.CL_function(alpha, Re) == pytest.approx(CL, abs=0.03)
-    assert af.CD_function(alpha, Re) == pytest.approx(CD, rel=0.05)
-    assert af.CM_function(alpha, Re) == pytest.approx(CM, abs=0.01)
+    assert af.CL_function(alpha_deg=alpha, Re=Re) == pytest.approx(CL, abs=0.03)
+    assert af.CD_function(alpha_deg=alpha, Re=Re) == pytest.approx(CD, rel=0.05)
+    assert af.CM_function(alpha_deg=alpha, Re=Re) == pytest.approx(CM, abs=0.01)
+    # The angle in degrees by name, as everywhere; `alpha` was its name in version 4
+    with pytest.raises(TypeError, match="`alpha` is now `alpha_deg`"):
+        af.CD_function(alpha=2, Re=1e6)
+    with pytest.raises(TypeError, match="give `alpha_deg`, `Re`, `mach` by name"):
+        af.CM_function(2, 1e6)
 
     # Upside down, and after a full turn
     alpha = np.array([2.0, 8.0, 45.0, 90.0])
-    CL, CD = af.CL_function(alpha, 1e6), af.CD_function(alpha, 1e6)
-    assert af.CL_function(-alpha, 1e6) == pytest.approx(-CL, abs=0.03)
-    assert af.CD_function(-alpha, 1e6) == pytest.approx(CD, rel=0.05)
-    assert af.CL_function(alpha + 360, 1e6) == pytest.approx(CL)
+    CL, CD = af.CL_function(alpha_deg=alpha, Re=1e6), af.CD_function(alpha_deg=alpha, Re=1e6)
+    assert af.CL_function(alpha_deg=-alpha, Re=1e6) == pytest.approx(-CL, abs=0.03)
+    assert af.CD_function(alpha_deg=-alpha, Re=1e6) == pytest.approx(CD, rel=0.05)
+    assert af.CL_function(alpha_deg=alpha + 360, Re=1e6) == pytest.approx(CL)
     # In the model of Truong (2020), the suction of the round nose gives 0.09
     assert CL[3] == pytest.approx(0, abs=0.2)
     assert CD[3] == pytest.approx(1.98, rel=0.1)  # Hoerner, "Fluid-Dynamic Drag"
 
     def ratio(function, mach):
-        return function(2, 1e6, mach) / function(2, 1e6, 0)
+        return function(alpha_deg=2, Re=1e6, mach=mach) / function(alpha_deg=2, Re=1e6)
 
     for function in (af.CL_function, af.CM_function):
         assert ratio(function, 0.5) == pytest.approx(1 / (1 - 0.5**2) ** 0.5, rel=0.03)
@@ -153,7 +158,7 @@ def test_plot_polars(fake_xfoil):
         axes, [af.CL_function, af.CD_function, af.CM_function], strict=False
     ):
         for line, Re in zip(ax.lines, Res, strict=True):
-            assert line.get_ydata() == pytest.approx(function(alphas, Re))
+            assert line.get_ydata() == pytest.approx(function(alpha_deg=alphas, Re=Re))
     CL, CD, _, lift_to_drag = [onp.asarray(ax.lines[0].get_ydata()) for ax in axes]
     assert lift_to_drag == pytest.approx(CL / CD)
 
@@ -170,8 +175,8 @@ def test_generate_polars_at_a_single_reynolds_number(fake_xfoil, Re):
         Res=np.array([Re]),
         include_compressibility_effects=False,
     )
-    assert af.CL_function(4, Re) == pytest.approx(0.44, rel=0.01)
-    assert af.CD_function(4, Re) == pytest.approx(0.0132, rel=0.02)
+    assert af.CL_function(alpha_deg=4, Re=Re) == pytest.approx(0.44, rel=0.01)
+    assert af.CD_function(alpha_deg=4, Re=Re) == pytest.approx(0.0132, rel=0.02)
 
 
 def test_generate_polars_accepts_lists(fake_xfoil):
@@ -184,5 +189,5 @@ def test_generate_polars_accepts_lists(fake_xfoil):
     for kwargs in options:
         af = asb.Airfoil("naca0012")
         af.generate_polars(**kwargs)
-        CLs.append(af.CL_function(alpha=4, Re=3e5))
+        CLs.append(af.CL_function(alpha_deg=4, Re=3e5))
     assert CLs[0] == CLs[1]

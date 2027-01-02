@@ -324,7 +324,7 @@ def check_override(owner: str, method, base) -> None:
 
 def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
     """Make a function or method raise errors that name the new names of its arguments in degrees; see above."""
-    rules = get_rules(f)
+    rules = get_rules.__wrapped__(f)  # Once, and not in the cache, which would keep a function made in a function
     owner = f"{getattr(f, '__qualname__', f)}()"
 
     @functools.wraps(f)

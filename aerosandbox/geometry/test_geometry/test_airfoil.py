@@ -326,7 +326,7 @@ def test_add_control_surface_with_polar_functions():
         )
     assert record[0].filename == __file__  # Python only shows it if it is in user code
 
-    kwargs = {"alpha": 2, "Re": 1e6, "mach": 0}
+    kwargs = {"alpha_deg": 2, "Re": 1e6, "mach": 0}  # Those of add_control_surface() by name, as generate_polars()'
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         afd = af.add_control_surface(deflection_deg=10, hinge_point_x=0.7)
@@ -338,7 +338,7 @@ def test_add_control_surface_with_polar_functions():
 
     # With modify_polars=False, the polar functions should be carried over unmodified.
     afd2 = af.add_control_surface(deflection_deg=10, modify_polars=False)
-    assert afd2.CL_function(**kwargs) == pytest.approx(0.1 * 2)
+    assert afd2.CL_function(2, 1e6) == pytest.approx(0.1 * 2)
 
 
 @pytest.mark.parametrize("name", ["naca0012", "airfoil without coordinates"])
@@ -358,15 +358,15 @@ def test_add_control_surface_with_polar_functions_on_grids(name):
 
     alpha, Re = np.meshgrid(np.array([0.0, 2.0, 4.0]), np.array([3e5, 1e6]))
     for function in [afd.CL_function, afd.CD_function, afd.CM_function]:
-        on_grid = function(alpha=alpha, Re=Re, mach=0)
+        on_grid = function(alpha_deg=alpha, Re=Re, mach=0)
         assert on_grid.shape == (2, 3)
-        assert on_grid[1, 2] == pytest.approx(function(alpha=4.0, Re=1e6, mach=0))
+        assert on_grid[1, 2] == pytest.approx(function(alpha_deg=4.0, Re=1e6, mach=0))
 
-        broadcast = function(alpha=alpha[:1, :], Re=Re[:, :1], mach=0)
+        broadcast = function(alpha_deg=alpha[:1, :], Re=Re[:, :1], mach=0)
         assert broadcast == pytest.approx(on_grid)
 
     # XFoil 6.99 gives a change of +0.679 for the NACA 0012.
-    assert afd.CL_function(alpha=2, Re=1e6, mach=0) == pytest.approx(0.879, abs=0.05)
+    assert afd.CL_function(alpha_deg=2, Re=1e6, mach=0) == pytest.approx(0.879, abs=0.05)
 
 
 def test_optimize_through_control_surface_deflections():
