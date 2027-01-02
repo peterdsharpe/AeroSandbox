@@ -26,3 +26,13 @@ def _to_write(path):
     path = _path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _npz(path: Path) -> Path:
+    """The file of a record or a checkpoint: with ".npz" added if it has no such suffix, as `numpy.savez()` adds it."""
+    return path if path.suffix == ".npz" else path.with_name(f"{path.name}.npz")
+
+
+def _npz_to_read(path: Path) -> Path:
+    """The record or checkpoint that `path` names: the file itself, else the one with ".npz" added, as they are saved."""
+    return path if path.is_file() or not _npz(path).is_file() else _npz(path)

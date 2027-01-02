@@ -688,6 +688,16 @@ class KulfanAirfoil(Airfoil):
     See `aerosandbox.geometry.airfoil.airfoil_families.get_kulfan_coordinates()` for references
     on the Kulfan (CST) parameterization.
 
+    The shape has its leading edge at (0, 0) and its trailing edge at (1, 0). Fitted to coordinates, by
+    `KulfanAirfoil(name)` or `Airfoil.to_kulfan_airfoil()`, it sits in the axes of `Airfoil.normalize()`: its chord runs
+    from the point farthest from the trailing edge to the middle of the trailing edge. If the coordinates draw another
+    chord line, as those of cambered NACA airfoils, which start at the mean line's leading edge, the shape is turned
+    against them, nose down: by 0.09 degrees for the NACA 2412, 0.18 for the 4412, 0.26 for the 6412 and 0.77 for the
+    SC(2)-0714 (a median of 0.03 over 30 airfoils of the database). So at the same angle of attack it has less lift than
+    `Airfoil(name)`, whose analyses keep the chord line of its coordinates: at 4 degrees, 2.1% less for the NACA 4412,
+    also on a wing in AeroBuildup, the lifting lines and the lattice, and 8.7% less for the SC(2)-0714. For the same
+    flow, add `Airfoil(name).normalize(return_dict=True)["rotation_angle_deg"]` to its angle of attack.
+
     Nothing in the parameters keeps the two sides from crossing, where the lower side is above the upper one, which
     no real airfoil does. NeuralFoil then gives an `analysis_confidence` near 0, and in an optimization its slope
     there may be too small to lead out of it. The analyses warn where they cross by more than 0.1% of the chord, also at a
@@ -1146,7 +1156,9 @@ class KulfanAirfoil(Airfoil):
             length and the quarter-chord point of the undeflected airfoil. Results are good up to
             about 30 degrees of deflection; beyond, look at "analysis_confidence".
         include_360_deg_effects : bool
-            Whether to blend in post-stall (360-degree) aerodynamic effects.
+            Whether to blend in post-stall (360-degree) aerodynamic effects. Past about 20 degrees either way, the
+            results blend into those of `airfoil_coefficients_post_stall()`: the same for every airfoil, with a moment
+            coefficient of 0.
 
         Returns
         -------
@@ -1599,7 +1611,7 @@ class KulfanAirfoil(Airfoil):
         upper = self.upper_coordinates(x_over_c=x_over_c)
         lower = self.lower_coordinates(x_over_c=x_over_c)
 
-        if np.isscalar(x_over_c):
+        if np.ndim(x_over_c) == 0:  # Also a 0-d array, as `Airfoil.local_camber()`
             return (upper[0, 1] + lower[0, 1]) / 2
         else:
             return (upper[..., 1] + lower[..., 1]) / 2
@@ -1627,7 +1639,7 @@ class KulfanAirfoil(Airfoil):
         upper = self.upper_coordinates(x_over_c=x_over_c)
         lower = self.lower_coordinates(x_over_c=x_over_c)
 
-        if np.isscalar(x_over_c):
+        if np.ndim(x_over_c) == 0:  # Also a 0-d array, as `Airfoil.local_thickness()`
             return upper[0, 1] - lower[0, 1]
         else:
             return upper[..., 1] - lower[..., 1]
@@ -1957,12 +1969,16 @@ class KulfanAirfoil(Airfoil):
 
     def TE_angle_deg(self):
         """
-        Return the trailing edge angle of the airfoil, in degrees.
+        Return the trailing edge angle of the airfoil, in degrees: that between the tangents of the sides there.
+
+        The class function's `(1 - x) ** N2` sets their slopes. With N2 = 1, each side ends at the slope of its last
+        weight. With N2 < 1, the sides end vertical, as a round trailing edge does, so the angle is 180 degrees (if the
+        last weights have the usual signs). With N2 > 1, they end along the chord, but for the trailing-edge thickness.
         """
-        return np.degrees(
-            np.arctan(self.upper_weights[-1] - self.TE_thickness / 2)
-            - np.arctan(self.lower_weights[-1] + self.TE_thickness / 2)
-        )
+        if self.N2 < 1:
+            return np.degrees(np.arctan2(self.upper_weights[-1], 0) - np.arctan2(self.lower_weights[-1], 0))
+        upper, lower = (self.upper_weights[-1], self.lower_weights[-1]) if self.N2 == 1 else (0, 0)
+        return np.degrees(np.arctan(upper - self.TE_thickness / 2) - np.arctan(lower + self.TE_thickness / 2))
 
     def area(self):
         """

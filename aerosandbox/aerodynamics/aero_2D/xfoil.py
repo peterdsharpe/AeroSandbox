@@ -695,9 +695,11 @@ class XFoil(ExplicitAnalysis):
         sort_order = np.argsort(output["alpha_deg"])
         return _Results({k: v[sort_order] for k, v in output.items()})
 
+    @renamed_arguments
     def cl(
         self,
         cl: ConcreteArrayLike,
+        *,
         start_at: float | None = 0,
     ) -> dict[str, ConcreteArray]:
         """

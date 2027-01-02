@@ -937,6 +937,25 @@ def test_analyses_warn_of_a_wing_that_narrows_to_nothing(analysis):
         analysis(asb.Airplane(wings=[pinched]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
 
 
+@pytest.mark.parametrize("analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_analyses_warn_of_an_airfoil_whose_coordinates_are_not_x_over_c(analysis):
+    """
+    Of chord 2: the wing reads them as x/c, and NeuralFoil's Reynolds number by them, so the numbers are wrong (in
+    AeroBuildup, Cm -0.353 against -0.263; in the lattice, CL 0.229 against 0.667). The database's airfoils are within
+    1.0% of x/c (vr8b, the farthest), and silent.
+    """
+    def run(airfoil: asb.Airfoil) -> None:
+        wing = _wing([0.2, 0.2], [0, 1], airfoil=airfoil)
+        analysis(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=10, alpha_deg=3)).run()
+
+    with pytest.warns(UserWarning, match=r"The airfoil 'naca4412' of the wing 'w' has a chord of 2 and its leading edge at "
+                      r"x = \S+ in its coordinates, which a wing reads as x/c, .* give the wing `airfoil.normalize\(\)`"):
+        run(asb.Airfoil("naca4412").scale(2, 2))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="The airfoil .* reads as x/c")
+        run(asb.Airfoil("vr8b"))
+
+
 def test_the_cure_of_a_neck_cures_it():
     """
     As the chord of a variable, with a lower bound at the number that the warning gives, and also at the thickness that

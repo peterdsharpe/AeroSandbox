@@ -39,7 +39,7 @@ import weakref
 import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox._callers import _is_own_module
-from aerosandbox._files import _path, _to_write
+from aerosandbox._files import _npz, _npz_to_read, _path, _to_write
 from aerosandbox._renamed import (
     OldMember, by_position_error, check_old_members, guide, with_guide, without_old_members,
 )
@@ -3470,7 +3470,7 @@ class Opti:
             >>> )
             >>> sol = polished if is_better else rough
         checkpoint : str | Path | None
-            [Optional] A file (`.npz`) where the iterate is saved every `checkpoint_every`
+            [Optional] A file (`.npz`, added to a name without it) where the iterate is saved every `checkpoint_every`
             iterations, from iteration 0 on, and once more where the solve ends, as it is or fails
             (also a solve that JAX traces, when it runs), each time over the last one.
             `opti.set_initial(path)` resumes from it; `numpy.load()` reads it. Its arrays:
@@ -3574,7 +3574,7 @@ class Opti:
             if keep_best is None:
                 keep_best = engine_options.get("ipopt.constr_viol_tol", 1e-4)
         if checkpoint is not None:
-            checkpoint = _path(checkpoint)
+            checkpoint = _npz(_path(checkpoint))
             if checkpoint_every < 1:
                 raise ValueError("`checkpoint_every` is a number of iterations, at least 1.")
 
@@ -6344,7 +6344,7 @@ class Opti:
             }
             saved["variables"] = _onp.array(list(saved), dtype=str)
             return cast("dict[str, Any]", saved), "this dictionary"
-        with _onp.load(_path(path)) as file:
+        with _onp.load(_npz_to_read(_path(path))) as file:
             return {key: file[key] for key in file.files}, str(path)
 
     def _apply_start(
@@ -7682,7 +7682,8 @@ class OptiSol:
         Parameters
         ----------
         path : str | Path
-            The file, such as `"runs/hours_0.005.npz"`. `numpy.load()` reads it.
+            The file, such as `"runs/hours_0.005.npz"`: ".npz" is added to a name without it, as `numpy.savez()` does,
+            and `asb.load_records()` and `opti.set_initial()` find it by either name. `numpy.load()` reads it.
         inputs : dict[str, Any] | None
             What went into this run, such as its settings and the reference of its start: anything that JSON can write
             (also NumPy's numbers and arrays, as lists, and paths, as text).
@@ -7721,7 +7722,7 @@ class OptiSol:
                 "The problem has new variables or constraints since this solution, so its record would not fit either "
                 "problem: save each solution before you change its problem."
             )
-        path = _path(path)
+        path = _npz(_path(path))
         outputs = outputs or {}
         stats = self._stats
         iteration = 0 if stats is None else stats.get("best_iteration", stats["iter_count"])

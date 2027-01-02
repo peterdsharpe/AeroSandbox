@@ -48,6 +48,8 @@ def _check_sections(wings: Sequence[Wing], op_point: Any = None) -> None:
         for xsec in wing.xsecs:
             if id(xsec.airfoil) not in airfoils:
                 kulfan = _kulfan_shape(xsec.airfoil)
+                if kulfan is not None and kulfan is not xsec.airfoil:  # Coordinates of numbers, normalized already
+                    _warn_if_not_x_over_c(xsec.airfoil, wing.name, k)
                 index = sum(entry is not None for entry in airfoils.values())  # Among those whose shape is known
                 airfoils[id(xsec.airfoil)] = None if kulfan is None else (
                     index, _the_airfoil(xsec.airfoil.name), _cure_of(xsec.airfoil, kulfan), kulfan, xsec.airfoil
@@ -71,6 +73,25 @@ def _check_sections(wings: Sequence[Wing], op_point: Any = None) -> None:
             *(x for *_, kulfan, _ in known for x in kulfan._shape_arrays()),
         ]
         check_at_solution(functools.partial(_problems_of_wing, layout), *arrays, along=along)
+
+
+def _warn_if_not_x_over_c(airfoil: Airfoil, wing_name: str | None, k: int) -> None:
+    """
+    Warn if the coordinates of an airfoil are not x/c, as a wing and its analyses read them, but with a chord other than 1
+    or the leading edge elsewhere, by more than 5%. Then NeuralFoil takes the Reynolds number by a length of 1 of the
+    coordinates, while the analyses give it by the chord of the wing, and the lattice reads its camber at the wrong x/c.
+    (The database's airfoils, given as x/c, have chords within 1.0% of 1.)
+    """
+    normalization = airfoil._normalize_to_kulfan_airfoil()  # Kept from `_kulfan_shape()`
+    chord, x_le = 1 / float(normalization["scale_factor"]), -float(normalization["x_translation"])
+    if abs(chord - 1) > 0.05 or abs(x_le) > 0.05:
+        wing = wing_name if wing_name and wing_name != "Untitled" else f"wings[{k}]"
+        warnings.warn(
+            f"{_the_airfoil(airfoil.name)} of the wing '{wing}' has a chord of {chord:.3g} and its leading edge at "
+            f"x = {x_le:.3g} in its coordinates, which a wing reads as x/c, from 0 to 1, so its numbers are wrong: give "
+            "the wing `airfoil.normalize()` instead.",
+            stacklevel=_user_stacklevel(),
+        )
 
 
 def _length(meters: float, up: bool = False) -> str:

@@ -35,8 +35,20 @@ def test_geometry_agrees_with_coordinates(TE_thickness):
         values = getattr(kulfan, key)(x)
         assert values == pytest.approx(getattr(airfoil, key)(x), abs=1e-5)
         assert getattr(kulfan, key)(x[3]) == pytest.approx(values[3], rel=1e-9)
+        assert np.shape(getattr(kulfan, key)(np.array(x[3]))) == ()  # As of a number, and as `Airfoil`'s
     assert kulfan.max_thickness() == pytest.approx(airfoil.max_thickness(), abs=1e-5)
     assert kulfan.max_camber() == pytest.approx(airfoil.max_camber(), abs=1e-5)
+
+
+@pytest.mark.parametrize("N2, expected, tolerance", [(0.5, 180, 1), (1.5, -0.2046, 0.01)])
+def test_trailing_edge_angle_of_other_class_functions(N2, expected, tolerance):
+    """
+    With N2 < 1, the sides end vertical; with N2 > 1, along the chord, but for the trailing-edge thickness (0.36%):
+    the points approach this. (Before, 1.4 and 76.7 degrees, as if N2 were 1.)
+    """
+    kulfan = asb.Airfoil("naca0012").to_kulfan_airfoil(N2=N2)
+    assert kulfan.TE_angle_deg() == pytest.approx(expected, abs=1e-3)
+    assert kulfan.to_airfoil(n_points_per_side=20000).TE_angle_deg() == pytest.approx(expected, abs=tolerance)
 
 
 def test_maxima_are_those_of_the_smooth_curves():
@@ -162,6 +174,8 @@ def test_operations_agree_with_those_on_coordinates():
                 getattr(expected, key)(x), abs=1e-4
             )
         assert changed.area() == pytest.approx(expected.area(), rel=1e-3)
+    # A flap keeps the points of the coordinates, as of an `Airfoil` (not the 101 of `upper_coordinates()`)
+    assert len(kulfan.add_control_surface(deflection_deg=5).coordinates) == len(kulfan.coordinates)
 
 
 @pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])

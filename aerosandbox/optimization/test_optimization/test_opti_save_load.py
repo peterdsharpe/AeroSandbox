@@ -337,11 +337,13 @@ def test_records(tmp_path):
 
 
 def test_a_record_is_a_start(tmp_path):
-    """As its file, with the duals, bit for bit, or by label: a row of the table as it is, or a dictionary"""
+    """As its file, with the duals, bit for bit, or by label: a row of the table as it is, or a dictionary.
+    Its file is "run.npz", also by the name "run", as `numpy.savez()` adds ".npz" (else `load_records("*.npz")` misses it)."""
     opti, span, chord = make_record_problem()
     sol = opti.solve(verbose=False)
-    path = tmp_path / "run.npz"
+    path = tmp_path / "run"
     sol.save(path)
+    assert [file.name for file in tmp_path.iterdir()] == ["run.npz"]
     another = asb.Opti()  # Of another problem, so that the table has a variable that this record has not
     z = another.variable(init_guess=2.0)
     another.minimize(z**2)
