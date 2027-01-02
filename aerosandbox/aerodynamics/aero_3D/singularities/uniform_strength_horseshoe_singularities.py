@@ -372,6 +372,18 @@ def _get_jets_of(
     return Y, [d[..., None] for d in results], rows
 
 
+def _takes_coordinates(points: tuple, vertices: tuple, others: list) -> bool:
+    """
+    Whether the cores of unknowns take the coordinates of the points and the vertices (see `_get_geometry()`): where the
+    vertices have fewer entries than the pairs of points and vertices, as the lattice's vectors. Vertices of a matrix, as
+    those of the lifting lines, which shift along the wake for each point, would take more entries than the distances.
+    """
+    if np.library_of([*points, *vertices, others]) != "unsolved":
+        return False
+    pairs = math.prod(onp.broadcast_shapes(*map(np.shape, (*points, *vertices))))
+    return all(np.size(v) < pairs for v in vertices)
+
+
 def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list[Vectorizable]) -> Vectorizable:
     """The factor of `_get_solid_core_factor()` for unknowns, see `_get_cores_of_unknowns()`."""
     return _get_cores_of_unknowns(_of_radii(len(scales)), [distance_squared, *scales])
@@ -803,7 +815,8 @@ def _times_sheet_core_factor(
             values if np.library_of(values) else onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches, reached
         )
     inputs = [values, distance_squared, radius, weight, *field, *vertex, *start, length, *direction]
-    if np.library_of(inputs) == "unsolved":
+    is_unsolved = np.library_of(inputs) == "unsolved"
+    if is_unsolved and _takes_coordinates(field, vertex, inputs):
         # One step, which takes the squared distance and the distance behind the start itself, from the coordinates (see
         # `_get_geometry()`), so that of its inputs, only the weight is a matrix. The distance behind the start comes in
         # as behind * (-1 / length) + 1, and 1 - weight as weight * -1 + 1. The solid core's group comes first, as its
@@ -816,11 +829,18 @@ def _times_sheet_core_factor(
         sheet = [1 / np.multiply(radius, radius), -1 / length, weight, -1.0, 1.0]
         coordinates = [*field, *vertex, *direction, *start]
         return values * _get_cores_of_unknowns(groups, [*coordinates, *map(_get_scale, radii), *sheet], "sheet")
-    if solid_core_radius is not None:
+    if solid_core_radius is not None and not is_unsolved:
         values = _times_solid_core_factor(values, distance_squared, solid_core_radius)
     # How far behind the start the point is, from the distances of the points (rows) and of the starts (columns) along
     # the wake, of which only their difference takes the work of a matrix
     along, start_along = (functools.reduce(_add, [np.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start))
+    if is_unsolved:  # Vertices of a matrix: one step of the squared distance, whose other inputs keep their own shapes
+        radii = () if solid_core_radius is None else solid_core_radius
+        radii = radii if isinstance(radii, tuple) else (radii,)
+        k = 1 + len(radii)
+        groups = (*(_of_radii(len(radii)) if radii else ()), ((0, k, None), (k + 1, k + 2, k + 3), (k + 4, k + 5, k + 6)))
+        sheet = [1 / np.multiply(radius, radius), along, -1 / length, 1 + start_along / length, weight, -1.0, 1.0]
+        return values * _get_cores_of_unknowns(groups, [distance_squared, *map(_get_scale, radii), *sheet])
     q = [
         np.multiply(distance_squared, 1 / np.multiply(radius, radius)),
         np.add(1 + start_along / length, -along * (1 / length)),
@@ -1328,9 +1348,10 @@ def _calculate_induced_velocity_horseshoe(
     term2 = norm_a_inv * get_trailing_term(norm_a, a_dot_u, squares_a, trailing_vortex_core_radius)
     term3 = norm_b_inv * get_trailing_term(norm_b, b_dot_u, squares_b, trailing_vortex_core_radius)
     field, left, right = (x_field, y_field, z_field), (x_left, y_left, z_left), (x_right, y_right, z_right)
-    # For unknowns, the cores are steps that take the distances themselves from the coordinates (see `_get_geometry()`)
-    is_unsolved = np.library_of([*field, *left, *right, *u, solid_core_radius, bound_solid_core_radius]) == "unsolved"
-    if bound_solid_core_radius is not None and is_unsolved:
+    # For unknowns, the cores are steps that take the distances themselves from the coordinates (see `_get_geometry()`),
+    # where the vertices are vectors
+    takes_coordinates = _takes_coordinates(field, (*left, *right), [u, solid_core_radius, bound_solid_core_radius])
+    if bound_solid_core_radius is not None and takes_coordinates:
         radii = bound_solid_core_radius if isinstance(bound_solid_core_radius, tuple) else (bound_solid_core_radius,)
         inputs = [*field, *left, *right, *map(_get_scale, radii)]
         term1 = term1 * _get_cores_of_unknowns(_of_radii(len(radii)), inputs, "bound")
@@ -1361,7 +1382,7 @@ def _calculate_induced_velocity_horseshoe(
             term3, squares_b, s.right_radius, s.weight, field, right, s.right_start, s.right_length, u, s.right_reaches,
             s.reached, solid_core_radius,
         )  # fmt: skip
-    elif solid_core_radius is not None and is_unsolved:
+    elif solid_core_radius is not None and takes_coordinates:
         radii = solid_core_radius if isinstance(solid_core_radius, tuple) else (solid_core_radius,)
         groups, scales = _of_radii(len(radii)), list(map(_get_scale, radii))
         term2 = term2 * _get_cores_of_unknowns(groups, [*field, *left, *u, *scales], "trailing")
