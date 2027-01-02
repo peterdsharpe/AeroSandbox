@@ -1023,6 +1023,8 @@ def needs_derivatives(x) -> bool:
 
 
 def change_precision(x, dtype=None):
+    if dtype is not None and not isinstance(dtype, torch.dtype):  # As NumPy takes it, such as "float32" (a device to `to()`)
+        dtype = getattr(torch, np.dtype(dtype).name)
     return x.to(dtype or torch.float64) if x.is_floating_point() else x
 
 
@@ -1705,7 +1707,7 @@ def _transpose(x, axes=None):
 
 
 def _reshape(x, shape, order="C"):
-    shape = (shape,) if isinstance(shape, int) else tuple(int(i) for i in shape)
+    shape = (operator.index(shape),) if isinstance(shape, (int, np.integer)) else tuple(int(i) for i in shape)
     if order != "F":
         return x.reshape(shape)
     return _transpose(_transpose(x).reshape(shape[::-1]))
@@ -1855,11 +1857,11 @@ _OF_ONE_ARRAY = dict(
     ),
     transpose=_transpose,
     matrix_transpose=lambda x: x.mT,
-    moveaxis=lambda a, source, destination: torch.movedim(
-        a, *[i if isinstance(i, int) else tuple(i) for i in (source, destination)]
+    moveaxis=lambda a, source, destination: torch.movedim(  # ty: ignore[no-matching-overload]  # Both ints, or both tuples
+        a, *[operator.index(i) if isinstance(i, (int, np.integer)) else tuple(i) for i in (source, destination)]
     ),
     broadcast_to=lambda array, shape: torch.broadcast_to(
-        array, (shape,) if isinstance(shape, int) else tuple(shape)
+        array, (operator.index(shape),) if isinstance(shape, (int, np.integer)) else tuple(shape)
     ),
     unstack=lambda x, *, axis=0: torch.unbind(x, axis),
     split=_split,

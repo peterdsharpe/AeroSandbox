@@ -110,11 +110,13 @@ def rotation_matrix_3D(
         The axis to rotate about. Can be:
 
         - A string: 'x', 'y', or 'z' for principal axes
-        - An array-like of shape (3,), or (..., 3) for an axis of each case of
-          a batch, with the components along the last axis
+        - An array of shape (3,), or (..., 3) for an axis of each case of a
+          batch, with the components along the last axis
+        - A list or tuple ``[x, y, z]``, one axis, whose components are
+          numbers or arrays of a batch that broadcast, as in AeroSandbox 4
 
-        Before AeroSandbox 5.0, a batch of axes had the shape (3, N); for
-        N other than 3, that raises a `ValueError` now.
+        Before AeroSandbox 5.0, an array of a batch of axes had the shape
+        (3, N); for N other than 3, that raises a `ValueError` now.
     as_array : bool, optional
         If True (default), return an array. If False, return a list of lists.
     axis_already_normalized : bool, optional
@@ -143,21 +145,32 @@ def rotation_matrix_3D(
         else:
             raise ValueError("If `axis` is a string, it must be `x`, `y`, or `z`.")
     else:
-        shape = _onp.shape(axis)
-        if len(shape) == 0 or shape[-1] != 3:
-            raise ValueError(
-                f"`axis` must be `x`, `y`, `z`, or an array of the shape (3,) or (..., 3), not {shape}."
-                + (
-                    " Before AeroSandbox 5.0, a batch of axes had the shape (3, N): pass `np.moveaxis(axis, 0, -1)`."
-                    if shape[:1] == (3,)
-                    else ""
+        if isinstance(axis, (list, tuple)):  # One vector [x, y, z], by the rule for vectors (`common._check_vectors()`)
+            if len(axis) != 3 or any(isinstance(u, (list, tuple)) for u in axis):
+                raise ValueError(
+                    "`axis` is a list of other than three numbers or arrays, but a list is one axis [x, y, z], whose x, y and z may "
+                    "be arrays of a batch. Write `np.array(axes)` for a list of axes [[x, y, z], ...], or "
+                    "`[np.array(xs), np.array(ys), np.array(zs)]` for lists of components [xs, ys, zs]."
                 )
-            )
-        if len(shape) > 1:
-            axis = _onp.asarray(axis)
-        ux = axis[..., 0] if len(shape) > 1 else axis[0]
-        uy = axis[..., 1] if len(shape) > 1 else axis[1]
-        uz = axis[..., 2] if len(shape) > 1 else axis[2]
+            ux, uy, uz = axis
+        else:
+            shape = _onp.shape(axis)
+            if len(shape) == 0 or shape[-1] != 3:
+                raise ValueError(
+                    f"`axis` must be `x`, `y`, `z`, a list [x, y, z], or an array of the shape (3,) or (..., 3), not "
+                    f"{shape}."
+                    + (
+                        " Before AeroSandbox 5.0, a batch of axes had the shape (3, N): pass `list(axis)` or"
+                        " `np.moveaxis(axis, 0, -1)`."
+                        if shape[:1] == (3,)
+                        else ""
+                    )
+                )
+            if len(shape) > 1:
+                axis = _onp.asarray(axis)
+            ux = axis[..., 0] if len(shape) > 1 else axis[0]
+            uy = axis[..., 1] if len(shape) > 1 else axis[1]
+            uz = axis[..., 2] if len(shape) > 1 else axis[2]
 
         if not axis_already_normalized:
             norm = (ux**2 + uy**2 + uz**2) ** 0.5

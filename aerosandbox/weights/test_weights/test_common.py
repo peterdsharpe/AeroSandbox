@@ -171,6 +171,10 @@ def test_equality_with_arrays_in_containers():
     assert make_wing(1, 2) == make_wing(1, 2)
     assert make_wing(1, 2) != make_wing(1, 3)
     assert make_wing(1, 2) != make_wing(1, 2, 3)
+    # NaN is the same value in a copy, but not the same as a number
+    assert make_wing(1, np.nan) == make_wing(1, np.nan) and make_wing(1, np.nan) != make_wing(1, 2)
+    op_point = asb.OperatingPoint(velocity=np.nan)
+    assert op_point.copy() == op_point and op_point != asb.OperatingPoint(velocity=1.0)
 
 
 def test_save_and_load(tmp_path):
@@ -1263,26 +1267,34 @@ with torch._dynamo.config.patch(error_on_recompile=True):
     assert first == pytest.approx(eager) and again == pytest.approx(eager)
 
 
-def test_integers_become_floats(tmp_path):
+def test_integers_stay_and_are_floats_in_trees(tmp_path):
     """
-    Objects store integers as floats, so that JAX and PyTorch can take derivatives by them, except booleans and the counts
-    and indices that a class names in `_decides_the_model`.
+    Objects store integers as given, also in files, so that a count of a user's analysis works. In the tree of an object,
+    they are floats, so that JAX and PyTorch can take derivatives by them, except booleans and the counts and indices
+    that a class names in `_decides_the_model`.
     """
-    xsec = asb.WingXSec(xyz_le=[0, 1, 0], chord=1, twist_deg=np.int64(0))
-    assert type(xsec.chord) is float and type(xsec.twist_deg) is float
-    assert xsec.xyz_le.dtype == float
-    wing = asb.Wing(
-        color=(1, 0, 0), xsecs=[xsec]
-    )  # Also in lists, tuples and dictionaries
-    assert wing.color == (1.0, 0.0, 0.0) and type(wing.color[0]) is float
-    assert wing.xsecs[0] is xsec  # A list without integers stays the same
+    from aerosandbox import common
 
-    # Also in files from before
-    wing.__dict__["number"] = 2
+    class Points(asb.ImplicitAnalysis):
+        @asb.ImplicitAnalysis.initialize
+        def __init__(self, a, n_points: int = 5):
+            self.n_points = n_points
+            self.x = self.opti.variable(init_guess=np.ones(n_points))
+            self.opti.subject_to(self.x**2 == a + np.linspace(0, 1, self.n_points))
+
+        def first(self):
+            return [self.x[i] for i in range(self.n_points)]
+
+    assert Points(2.0, n_points=4).first()[-1] == pytest.approx(3**0.5)
+
+    xsec = asb.WingXSec(xyz_le=[0, 1, 0], chord=1, twist_deg=np.int64(0))
+    assert type(xsec.chord) is int and xsec.xyz_le.dtype == int
+    numbers = [x for x in common._to_tree(xsec)[0] if not isinstance(x, asb.AeroSandboxObject)]
+    assert len(numbers) == 3 and all(np.asarray(x).dtype == float for x in numbers)
+    wing = asb.Wing(color=(1, 0, 0), xsecs=[xsec], symmetric=True)
     wing.save(tmp_path / "wing.asb", verbose=False)
-    assert type(asb.load(tmp_path / "wing.asb", verbose=False).number) is float
-    surface = asb.ControlSurface(symmetric=True)
-    assert surface.symmetric is True
+    loaded = asb.load(tmp_path / "wing.asb", verbose=False)
+    assert type(loaded.color[0]) is int and type(loaded.xsecs[0].chord) is int and loaded.symmetric is True
     analysis = asb.VortexLatticeMethod(
         _make_airplane(),
         asb.OperatingPoint(velocity=10),
@@ -1377,7 +1389,9 @@ def test_save_results_in_airplane(tmp_path):
     airplane = _make_airplane()
     op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
     airplane.buildup = asb.AeroBuildup(airplane, op_point).run()
-    airplane.lifting_line = asb.LiftingLine(airplane, op_point).run()
+    lifting_line = asb.LiftingLine(airplane, op_point)
+    airplane.lifting_line = lifting_line.run()
+    airplane.loads = lifting_line.get_spanwise_loads()  # Of a subclass of the results, saved as a dictionary too
     airplane.save(tmp_path / "airplane.asb", verbose=False)
     loaded = asb.load(tmp_path / "airplane.asb", verbose=False)
     assert loaded == airplane
@@ -2002,6 +2016,16 @@ def test_save_implicit_analysis(tmp_path):
     assert loaded.airfoils == analysis.airfoils
     assert isinstance(loaded.opti, asb.Opti)
 
+    class Root(asb.ImplicitAnalysis):  # `dill` pickles it by value, as a class of a script
+        @asb.ImplicitAnalysis.initialize
+        def __init__(self, a):
+            self.x = self.opti.variable(init_guess=1.0)
+            self.opti.subject_to(self.x**2 == a)
+
+    Root(4.0).save(tmp_path / "root.asb", verbose=False, allow_pickle=True)
+    assert asb.load(tmp_path / "root.asb", verbose=False, allow_pickle=True).x == pytest.approx(2)
+    assert loaded == analysis  # Without its `Opti`, which files do not keep
+
 
 class BentWing(asb.ImplicitAnalysis):
     """
@@ -2030,7 +2054,7 @@ def test_implicit_analysis_of_a_user_alone_in_a_design_and_copied(tmp_path):
     assert not alone.opti_provided and alone.opti.nx == 0  # A new, empty `Opti`, as after `asb.load()`
     assert alone.lift == pytest.approx(10) and alone.bend**3 + 3 * alone.bend == pytest.approx(10)
     for other in (copy.deepcopy(alone), pickle.loads(pickle.dumps(alone)), alone.copy()):
-        assert other.bend == pytest.approx(alone.bend) and other.alpha_deg == pytest.approx(alone.alpha_deg)
+        assert other == alone  # Also without its `Opti`
     batch = BentWing(3.0, np.array([8.0, 10.0]))
     assert batch.alpha_deg == pytest.approx([BentWing(3.0, 8.0).alpha_deg, alone.alpha_deg])
     with pytest.raises(asb.Opti.SolveError):
@@ -2187,6 +2211,7 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
     airfoil = asb.Airfoil("naca0012")
     op_point = asb.OperatingPoint(velocity=10, alpha_deg=5)
     xsec = asb.WingXSec(chord=1, twist_deg=2, airfoil=airfoil)
+    trim = _trim()
     for error, old, new, f in [
         (TypeError, "alpha", "alpha_deg", lambda: asb.OperatingPoint(alpha=5)),  # ty: ignore[unknown-argument]  # The 4.6 call, on purpose
         (TypeError, "twist_angle", "twist_deg", lambda: asb.WingXSec(twist_angle=5)),
@@ -2204,6 +2229,7 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
         ),
         (AttributeError, "alpha", "alpha_deg", lambda: op_point.alpha),
         (AttributeError, "twist", "twist_deg", lambda: setattr(xsec, "twist", 3)),
+        (AttributeError, "deflections", "deflections_deg", lambda: setattr(trim, "deflections", {})),  # Stored, no argument
         (AttributeError, "TE_angle", "TE_angle_deg", lambda: airfoil.TE_angle()),
         (KeyError, "alpha", "alpha_deg", lambda: op_point.state.get("alpha")),
         (
@@ -2216,6 +2242,21 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
         with pytest.raises(error, match=f"`{old}` is now `{new}`"):
             f()
     assert "twist" not in vars(xsec)
+
+    # Only where AeroSandbox's classes had them: a user's own class may use the old names for anything
+    class Condition(asb.ImplicitAnalysis):
+        @asb.ImplicitAnalysis.initialize
+        def __init__(self, alpha_deg: float):
+            self.alpha_deg = alpha_deg
+            self.alpha = np.radians(alpha_deg)  # After `alpha_deg`, which raised
+
+    assert Condition(5.0).alpha == pytest.approx(np.radians(5.0))
+
+    class MyPoint(asb.OperatingPoint):
+        pass
+
+    with pytest.raises(AttributeError, match="`alpha` is now `alpha_deg`"):
+        MyPoint(velocity=10).alpha
 
     # Angles in degrees, and the arguments after them, are given by name only
     with pytest.raises(TypeError, match="give `alpha_deg`, `beta_deg`, `p`, `q`, `r` by name"):
@@ -2249,10 +2290,10 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
         Failing("naca0012").__array_interface__
 
 
-def test_errors_of_scripts_for_version_4_name_the_guide(tmp_path, monkeypatch):
+def test_errors_of_scripts_for_version_4_name_the_guide(tmp_path):
     """
     An error that a script for AeroSandbox 4 is likely to meet ends with a note that names the guide to version 5, which
-    the package holds; one of daily work does not. The first warning about an old name has the guide's address.
+    the package holds; one of daily work does not. Each warning about an old name has the guide's address.
     """
     import numpy as onp
 
@@ -2300,11 +2341,14 @@ def test_errors_of_scripts_for_version_4_name_the_guide(tmp_path, monkeypatch):
             f()
         assert not getattr(info.value, "__notes__", None)
 
-    monkeypatch.setattr(_renamed, "_guide_named", False)
+    # Each warning about an old name has the address: the first one used to have it alone, also where it was silenced
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        asb.Opti(variable_categories_to_freeze=[])
     with pytest.warns(DeprecationWarning) as record:
         asb.Opti(variable_categories_to_freeze=[])
-        asb.Opti(variable_categories_to_freeze=[])
-    assert [str(_renamed.GUIDE) in str(w.message) for w in record] == [True, False]
+        np.is_casadi_type(1.0)
+    assert [f"{_renamed.GUIDE} ({_renamed.GUIDE_ADDRESS})" in str(w.message) for w in record] == [True, True]
 
 
 def test_each_new_name_of_an_angle_is_in_the_library():

@@ -18,6 +18,7 @@ from aerosandbox.common import (
     _find_in,
     _map_arrays,
     _map_tensors,
+    _Batch,
 )
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.numpy.typing import Array
@@ -309,9 +310,12 @@ class _StabilityDerivatives:
         tuple[dict[str, Any], dict[str, dict[str, Any]]]
             The results of `run()`, and for each attribute, the derivatives of the coefficients by it.
         """
-        tensor = _find_in(self, lambda x: x if np.library_of(x) else None)
+        # The arrays that a field of `added_velocity` holds show only in its values
+        field = getattr(self, "added_velocity", None)
+        inputs = [self] if field is None else [self, field(np.zeros((1, 3)))]
+        tensor = _find_in(inputs, lambda x: x if np.library_of(x) else None)
         # With `opti=`, the analysis adds variables of its own to the problem. With unknowns, tensors are parameters of it
-        if _library_in(self) == "unsolved" or getattr(self, "opti_provided", False):
+        if _library_in(inputs) == "unsolved" or getattr(self, "opti_provided", False):
             return self._run_with_derivatives_in_optimization(coefficients, radians)
         if tensor is not None:
             return self._get_derivatives(coefficients, radians, tensor)
@@ -405,7 +409,7 @@ class _StabilityDerivatives:
     def _get_derivatives(
         self, coefficients: list[str], radians: dict, tensor
     ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-        """`_run_with_derivatives()` for inputs of a library, such as `tensor`: from one run of `run()`, as it traces it."""
+        """`_run_with_derivatives()` for inputs of a library, such as `tensor`: by forward mode through `run()`."""
         from aerosandbox.numpy._dispatch import convert_like, jacobian_of
 
         def get_coefficients(changes):
@@ -431,6 +435,33 @@ class _StabilityDerivatives:
             )
         if np.library_of(tensor) in ("torch", "jax"):  # In their precision
             radians = {k: convert_like(v, tensor) for k, v in radians.items()}
+        k = len(radians)
+        takes_vectors = getattr(type(self).run, "_batch_axes", lambda _: 0)(self) == 1
+        batch = _Batch(self).shape  # Of all that broadcasts with the operating point, as for `run()`
+        # The batch of k points goes in front of it. Arrays of the batch elsewhere can't broadcast with that: of a field
+        # (`added_velocity` may return them), and of hinge points (`AeroBuildup` takes a batch of airplanes by them)
+        broadcasts = (not batch or getattr(self, "added_velocity", None) is None) and all(
+            np.ndim(surface.hinge_point) <= 1 for surface in self.airplane._control_surfaces()
+        )
+        if np.library_of(tensor) == "torch" and takes_vectors and broadcasts and k > 1:
+            # PyTorch's forward mode takes one direction at a time: so one run on a batch of k points, of which each
+            # changes along one attribute, gives all derivatives, and one run at the point the results
+            def get_batch(change):
+                analysis = copy.copy(self)
+                analysis.op_point = copy.copy(self.op_point)
+                for i, (name, radian) in enumerate(radians.items()):
+                    along = np.reshape(np.eye(k)[i], (k,) + (1,) * len(batch))
+                    setattr(analysis.op_point, name, getattr(self.op_point, name) + change * radian * along)
+                results = analysis.run()
+                return np.stack([results[key] for key in coefficients])
+
+            y, (results, attributes) = get_coefficients(np.zeros(k))
+            jacobian = np.moveaxis(jacobian_of(get_batch, np.zeros(()), like=tensor), 1, -1)
+            self.__dict__.update(attributes)
+            return results, {
+                name: {key: jacobian[j, ..., i] for j, key in enumerate(coefficients)}
+                for i, name in enumerate(radians)
+            }
         jacobian, (results, attributes) = jacobian_of(
             get_coefficients, np.zeros(len(radians)), like=tensor, has_aux=True
         )

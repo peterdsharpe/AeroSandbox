@@ -533,12 +533,14 @@ class Definitions:
     centered_mod = staticmethod(lambda x, y: x - abs(y) * onp.round(x / abs(y)))
 
     @staticmethod
-    def softplus(x, beta=1):
-        return onp.log(1 + onp.exp(beta * x)) / beta
+    def softplus(x, softness=None, hardness=1.0):
+        hardness = 1 / softness if softness is not None else hardness
+        return onp.log(1 + onp.exp(hardness * x)) / hardness
 
     @staticmethod
-    def swish(x, beta=1):
-        return x / (1 + onp.exp(-beta * x))
+    def swish(x, softness=None, hardness=1.0):
+        hardness = 1 / softness if softness is not None else hardness
+        return x / (1 + onp.exp(-hardness * x))
 
     @staticmethod
     def sigmoid(x, sigmoid_type="tanh"):
@@ -618,8 +620,10 @@ AEROSANDBOX_CASES = [
         ]
     ],
     ("softplus at 0", lambda np, x: np.softplus(x - x[1]), [(V,)]),
-    ("softplus, beta=3", lambda np, x: np.softplus(x, beta=3), ONE),
-    ("swish, beta=3", lambda np, x: np.swish(x, beta=3), ONE),
+    ("softplus, hardness=3", lambda np, x: np.softplus(x, hardness=3), ONE),
+    ("softplus, softness=0.5", lambda np, x: np.softplus(x, softness=0.5), ONE),
+    ("swish, hardness=3", lambda np, x: np.swish(x, hardness=3), ONE),
+    ("swish, softness=0.5", lambda np, x: np.swish(x, softness=0.5), ONE),
     *[
         (
             f"sigmoid, {kind}",

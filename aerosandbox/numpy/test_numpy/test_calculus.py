@@ -16,6 +16,9 @@ def test_second_derivative_of_a_parabola(to_array):
     x = np.array([0.0, 1.0, 1.5, 4.0, 4.1])
     second_derivative = onp.array(np.gradient(to_array(3 * x**2 - x), x, n=2))
     assert second_derivative.reshape(-1) == pytest.approx(6)
+    # With `edge_order=2`, the ends are of second order, so exact for a cubic: they were those of the next points
+    ends = onp.array(np.gradient(to_array(x**3), x, n=2, edge_order=2)).reshape(-1)[[0, -1]]
+    assert ends == pytest.approx(6 * x[[0, -1]], abs=1e-12)
 
     y = x[:4]
     f = to_array(3 * x[:, None] ** 2 + 5 * y[None, :] ** 2)

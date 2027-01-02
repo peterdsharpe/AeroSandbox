@@ -185,9 +185,9 @@ print(f"Thrust at 60% throttle: {climb['thrust']:.1f} N")
 #| code-fold: true
 #| code-summary: "Show plotting code"
 steps = {
-    "from the battery cells": match["battery power"],
-    "into the controller": match["motor voltage"] * match["motor current"],
-    "at the propeller shaft": match["shaft power"],
+    "from the battery cells": match["battery_power"],
+    "into the controller": match["motor_voltage"] * match["motor_current"],
+    "at the propeller shaft": match["shaft_power"],
     "thrust × airspeed": match["thrust"] * airspeed,
 }
 colors = ["0.82", "0.82", "0.82", "C0"]
@@ -200,7 +200,7 @@ ax.invert_yaxis()
 ax.set_yticks([])
 ax.grid(axis="y", visible=False)
 ax.set_xlabel("Power [W]")
-efficiency = match["overall efficiency"]
+efficiency = match["overall_efficiency"]
 ax.set_title(f"{efficiency:.0%} of the battery's power moves the airplane")
 plt.show()
 ```
@@ -267,8 +267,8 @@ def fly(cell_model, state_of_charge):
                 "battery_resistance": n_series * at_rest["series_resistance"],
             },
         )
-        cell = cell_model.performance(pack["battery current"], **states, **installation)
-        rc_voltage = pack["battery current"] * cell["rc_resistances"][0]
+        cell = cell_model.performance(pack["battery_current"], **states, **installation)
+        rc_voltage = pack["battery_current"] * cell["rc_resistances"][0]
     return pack, cell
 
 
@@ -317,7 +317,7 @@ max_torque = max_power / voltage / (kv * np.pi / 30)  # N m
 
 by_power = mass_motor_electric(max_power)
 by_torque = mass_motor_electric(
-    max_power, kv_rpm_volt=kv, voltage=voltage, method="ndarc"
+    max_power, kv=kv, voltage=voltage, method="ndarc"
 )
 constants = motor_electric_constants(kv, max_torque=max_torque)
 

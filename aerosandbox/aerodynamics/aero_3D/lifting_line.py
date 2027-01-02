@@ -41,7 +41,9 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 )
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _check_flow_along_lifting_lines,
     _compute_forward_directions,
+    _get_moment_of_curvature,
     _get_swept_section_aerodynamics,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
@@ -106,6 +108,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
     (q c / U) Cm). Without it, turns and loops would get power that no flow pays for. The profile drag
     ('D_profile') includes this force, so in rotation it can be negative. At rates of q c / (2 V) above about 0.5, as near
     zero airspeed, the force grows without bound: such flows are outside the range of a strip model.
+    In a flow within 5 degrees of a lifting line, as along the span of a wing in a sideslip of 90 degrees or of an
+    unswept fin at an angle of attack of 90 degrees, the strips' airfoils see almost no flow and their drag is too high, far
+    too high within about 1 degree: it warns there. `AeroBuildup` estimates it better.
 
     It takes a batch of operating points of any shape, such as `alpha_deg=np.linspace(-5, 15, 50)`, and then each
     result has the shape of the batch. It solves all points at once, each with its own Newton steps, which give the same
@@ -254,11 +259,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             points, an array of shape (..., 3) in geometry axes [m], and returns the added velocity there, in the same
             shape, in geometry axes [m/s]. (The freestream at a small angle of attack is about [velocity, 0, 0]; an
             upwash has a positive z.) It counts wherever the freestream does, as the rotation of `op_point` does: the
-            angle of attack of each section is that at 3/4 of its chord, and its Reynolds number, Mach number and
-            dynamic pressure follow the local velocity. So a uniform field gives the same loads as the
+            angle of attack of each section is that at 3/4 of its chord, its change across the chord (perpendicular to the
+            lifting line) adds a moment as a camber would, and its Reynolds number, Mach number and dynamic pressure follow the local velocity. So a uniform field gives the same loads as the
             same change of the freestream, and the rotation acts like the field
             `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`, except for the force on the sections' moments,
-            which only a rotation of the airplane gives. The trailing vortices keep their direction
+            which only a rotation of the airplane gives, and the split of the drag into 'D_induced' and 'D_profile' (see
+            `run()`). The trailing vortices keep their direction
             (see `align_trailing_vortices_with_wind`), and the fuselages, whose loads come from `AeroBuildup`, meet
             the mean of the field along their axes, as there. The derivatives are exact, also by the variables of an `Opti` and the tensors of PyTorch
             or JAX that the function contains; write it with the functions of `aerosandbox.numpy`, such as
@@ -329,7 +335,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
 
-        _private_data = ("_F_g_inviscid",)  # What files hold; see `AeroSandboxObject`
+        _private_data = ("_F_g_inviscid", "_D_along_winds")  # What files hold; see `AeroSandboxObject`
 
         s_ref: float  # Reference area [m^2]
         c_ref: float  # Reference chord [m]
@@ -341,6 +347,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         )  # The moment about `xyz_ref` in geometry axes [Nm], of shape (..., 3)
         # Of all wings together: the force of the vortices alone [N], of shape (..., 3), whose drag is the induced drag
         _F_g_inviscid: np.ndarray | None = None
+        # Of all wings together, with `added_velocity`: the drag of the vortices' forces and that of the rest [N], each
+        # strip's along the wind that it meets (see `run()`)
+        _D_along_winds: tuple | None = None
 
         def __repr__(self):
             F_w = self.F_w
@@ -395,6 +404,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             - 'D_profile', the rest of the drag [N]: friction, pressure and waves. In rotation, it includes the drag
               on the sections' moments, and can be negative.
             - 'CD_induced', 'CD_profile', their coefficients [-]
+            With `added_velocity`, the wings' parts of both are taken along the wind that each strip meets, of the
+            freestream and the field, and 'D' along the airplane's wind axis: so 'D' also holds the field's tilt of the
+            forces, and differs from 'D_induced' + 'D_profile' by that.
 
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
@@ -449,9 +461,15 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         # The induced drag, as in `NonlinearLiftingLine`: the drag of the vortices' forces (near field), with the fuselages'
         other_results = {}
         F_inviscid = getattr(wing_aero, "_F_g_inviscid", None)  # (None from a subclass's own `_wing_aerodynamics()`)
+        along_winds = getattr(wing_aero, "_D_along_winds", None)
         if F_inviscid is not None:
             F_w = self.op_point.convert_axes(*np.unstack(F_inviscid, axis=-1), from_axes="geometry", to_axes="wind")
-            other_results["D_induced"] = -F_w[0] + sum(comp._D_induced for comp in fuselage_aero_components)
+            D_induced_of_wings = -F_w[0] if along_winds is None else along_winds[0]
+            other_results["D_induced"] = D_induced_of_wings + sum(comp._D_induced for comp in fuselage_aero_components)
+            if along_winds is not None:  # With `added_velocity`: so `D` also holds the field's tilt of the wings' forces
+                other_results["D_profile"] = along_winds[1] + sum(
+                    comp.D - comp._D_induced for comp in fuselage_aero_components
+                )
 
         results = get_loads(
             self.op_point,
@@ -462,7 +480,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             wing_aero_components=wing_aero_components,
             fuselage_aero_components=fuselage_aero_components,
         )
-        if F_inviscid is not None:  # The rest: friction, pressure and waves, of the sections and the fuselages
+        if F_inviscid is not None and along_winds is None:  # The rest: friction, pressure and waves, of sections and fuselages
             results["D_profile"] = results["D"] - results["D_induced"]
             results["CD_profile"] = results["CD"] - results["CD_induced"]
         return results
@@ -659,12 +677,18 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         velocity_changes_along_half_chord = (
             op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
         )
+        # And across the chord, perpendicular to the lifting line, for the moment of the flow's curvature
+        half_chords_across = -local_forward_direction * _as_column(chords * cos_sweeps / 2)
+        velocity_changes_across_half_chord = op_point.compute_rotation_velocity_geometry_axes(half_chords_across)
         if self.added_velocity is not None:
             added_velocities = self.added_velocity(vortex_centers)
             freestream_velocities = freestream_velocities + added_velocities
             velocity_changes_along_half_chord = velocity_changes_along_half_chord + (
                 self.added_velocity(vortex_centers + chord_vectors / 2)
                 - added_velocities
+            )
+            velocity_changes_across_half_chord = velocity_changes_across_half_chord + (
+                self.added_velocity(vortex_centers + half_chords_across) - added_velocities
             )
 
         # freestream_influences = np.sum(freestream_velocities * normal_directions, axis=1)
@@ -673,15 +697,17 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         self.steady_freestream_velocity = steady_freestream_velocity
         self.steady_freestream_direction = steady_freestream_direction
         self.freestream_velocities = freestream_velocities
+        if not self._is_guess:  # (`NonlinearLiftingLine` warns itself)
+            _check_flow_along_lifting_lines("LiftingLine", freestream_velocities, normal_directions, local_forward_direction)
 
         ##### Compute the flow at each section, in the plane perpendicular to the lifting line
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
-        # the angle of attack at 3/4 of the chord. The same holds for `added_velocity`.
+        # the angle of attack at 3/4 of the chord, and the curvature adds a moment (`_get_moment_of_curvature()`). The
+        # same holds for `added_velocity`.
         V_normal = np.sum(
-            (freestream_velocities + velocity_changes_along_half_chord)
-            * normal_directions,
-            axis=-1,
+            (freestream_velocities + velocity_changes_along_half_chord) * normal_directions, axis=-1
         )
+        V_normal_changes_across = np.sum(velocity_changes_across_half_chord * normal_directions, axis=-1)
         V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=-1)
         V_aft = V_aft + 1e-30  # Not 0 in still air, where the angle has no gradient
         V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
@@ -1028,7 +1054,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         self.alphas_deg, _ = get_alphas(vortex_strengths)
         section_aero = get_section_aerodynamics(self.alphas_deg)
         CDs = section_aero["CD"]
-        CMs = section_aero["CM"]
+        CMs = section_aero["CM"] + _get_moment_of_curvature(
+            V_normal_changes_across, V_normal + _apply(AIC, vortex_strengths), V_aft, machs
+        )
 
         if not np.is_symbolic(vortex_strengths) and not self._is_guess:
             check_convergence(
@@ -1163,6 +1191,17 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             + moment_pitching_geometry
         )
 
+        # With `added_velocity`, the drag of each strip's forces along the wind that it meets, of the freestream and the
+        # field. (The rotation tilts these winds too, but its tilt of the lift stays in the induced drag, as it was.)
+        drags_along_winds = None
+        if self.added_velocity is not None:
+            winds = freestream_velocities - rotation_freestream_velocities
+            directions = winds / np.expand_dims((np.sum(winds**2, axis=-1) + 1e-30) ** 0.5, -1)
+            drags_along_winds = tuple(
+                np.sum(np.sum(forces * directions, axis=-1), axis=-1)
+                for forces in (forces_inviscid_geometry, forces_profile_geometry)
+            )
+
         # The whole load on each panel, for `get_spanwise_loads()`
         self.forces_geometry = forces_inviscid_geometry + forces_profile_geometry
         self.moments_geometry = (
@@ -1179,6 +1218,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             F_g=force_total_geometry,
             M_g=moment_total_geometry,
             _F_g_inviscid=force_inviscid_geometry,
+            _D_along_winds=drags_along_winds,
         )
 
     def get_induced_velocity_at_points(
@@ -1407,7 +1447,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         if c is None:
             c = np.reshape(self.vortex_strengths, -1)  # Also of a batch of one
-            colorbar_label = "Vortex Strengths"
+            colorbar_label = "Vortex Strengths" if colorbar_label is None else colorbar_label
 
         lines = (
             self._get_streamlines_to_draw(streamlines, recalculate_streamlines)

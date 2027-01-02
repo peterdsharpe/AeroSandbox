@@ -3,9 +3,10 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
 from aerosandbox.optimization.opti import _get_opti
 from aerosandbox import _renamed
-from aerosandbox.common import AeroSandboxObject, _vector_components
+from aerosandbox._callers import _is_own_module
+from aerosandbox.common import _Batched, _vector_components
 from aerosandbox.performance.operating_point import _Axes
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from typing import Any, Callable, Literal, ParamSpec, Sequence, TypeVar, TYPE_CHECKING
 from aerosandbox import (
     MassProperties,
@@ -94,7 +95,11 @@ def _numbers_by_position(vector: str) -> Callable[[Callable[_P, _R]], Callable[_
     return decorate
 
 
-class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
+# The names of the attributes of each class of dynamics that are inputs of its batch (see `_inputs()`)
+_names_of_inputs: dict[type, list[str]] = {}
+
+
+class _DynamicsPointMassBaseClass(_Batched):
     @abstractmethod
     def __init__(
         self,
@@ -300,70 +305,20 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             ]
         )
 
-    def __getitem__(self, index: int | slice):
+    # A matrix of a rigid body for each item, after the axes of the batch; one matrix (6, 6) is for all of them
+    _own_axes = {"added_mass": 2}
+
+    def _inputs(self) -> list[tuple[object, str]]:
         """
-        Index one item from each attribute of a Dynamics instance.
-
-        Returns a new Dynamics instance of the same type.
-
-        Parameters
-        ----------
-        index : int | slice
-            The index that is being called; e.g.,:
-
-            >>> dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.linspace(0, 10, 11), u_e=1)
-            >>> first_dyn = dyn[0]
-
-        Returns
-        -------
-        Dynamics
-            A new Dynamics instance, where each attribute is subscripted at the given value, if
-            possible.
+        Return the inputs that can have one value for each item of a batch: (object, attribute name). These are the
+        attributes that a new instance of the nearest class of AeroSandbox has (not those that a subclass adds), and
+        those of its mass properties.
         """
-        self_length = len(self)
-
-        def get_item_of_attribute(a):
-            if hasattr(a, "__len__") and hasattr(a, "__getitem__"):
-                if len(a) == 1:
-                    return a[0]
-                elif len(a) == self_length:
-                    return a[index]
-                else:
-                    try:
-                        return a[index]
-                    except IndexError:
-                        raise IndexError(
-                            f"A state variable could not be indexed; it has length {len(a)} while the"
-                            f"parent has length {self_length}."
-                        )
-            else:
-                return a
-
-        new_instance = self.get_new_instance_with_state()
-
-        # Use the attributes of `self`, since the new instance has no forces and moments yet.
-        for k in new_instance.__dict__:
-            value = getattr(self, k)
-            if k == "added_mass" and np.ndim(value) <= 2:  # One matrix, of a rigid body, for all points
-                continue
-            setattr(new_instance, k, get_item_of_attribute(value))
-
-        return new_instance
-
-    def __len__(self):
-        length = 1
-        for v in self.state.values():
-            lv = np.length(v)
-            if lv != 1:
-                if length == 1:
-                    length = lv
-                elif length == lv:
-                    pass
-                else:
-                    raise ValueError(
-                        "State variables are appear vectorized, but of different lengths!"
-                    )
-        return length
+        names = _names_of_inputs.get(type(self))
+        if names is None:
+            own = next(c for c in type(self).__mro__ if _is_own_module(c.__module__))
+            names = _names_of_inputs[type(self)] = [k for k in vars(own()) if k != "mass_props" and not k.startswith("_")]
+        return [(self, name) for name in names] + self.mass_props._inputs()
 
     def __array__(self, dtype="O", copy=None):
         """
@@ -590,6 +545,14 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         if time.ndim != 1 or len(time) < 2 or np.any(np.diff(time_values) <= 0):
             raise ValueError("`time` must be a vector of increasing values.")
         controls = {k: np.asarray(v) for k, v in controls.items()}
+        parameters = inspect.signature(add_forces).parameters
+        if not any(p.kind is p.VAR_KEYWORD for p in parameters.values()):
+            for name in controls.keys() - parameters.keys():
+                if name in {**self.state, **inputs, **angular_momenta}:
+                    raise TypeError(
+                        f"`controls` has `{name}`, which `add_forces` does not take: it is an attribute of this "
+                        f"{type(self).__name__}, which flies its own `{name}`. Leave it out of `controls`."
+                    )
         for name, value in {
             **self.state,
             **inputs,
