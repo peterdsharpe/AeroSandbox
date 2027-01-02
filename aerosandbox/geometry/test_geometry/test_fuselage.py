@@ -406,6 +406,10 @@ def test_pieces_lie_on_the_straight_surface(tmp_path):
     pieces = fuselage.subdivide_sections(4)
     ### Toward the point at the end, whose shape is no part of the surface: superellipses of the body's shape, as before
     assert all(type(x) is asb.FuselageXSec and x.shape == 8 for x in pieces.xsecs[5:8])
+    for zero in (onp.float64(0), onp.int64(0), onp.array(0.0)):  # Of any zero (before, those of NumPy made blends)
+        point = _body_of_three_shapes()
+        point.xsecs[-1].width = point.xsecs[-1].height = zero
+        assert all(type(x) is asb.FuselageXSec and x.shape == 8 for x in point.subdivide_sections(4).xsecs[5:8])
     theta = np.linspace(0, 2 * np.pi, 361)
     a, b = (np.stack(x.get_3D_coordinates(theta), axis=1) for x in fuselage.xsecs[:2])
     for k, s in enumerate((0.25, 0.5, 0.75), start=1):
@@ -637,18 +641,18 @@ def test_pieces_between_shapes_have_derivatives(library, request):
     sizes and shapes: their derivatives equal central differences in each library, and so do their second derivatives
     those of the first (before, the perimeter's was infinite by a shape, so that an `Opti` of a variable shape stopped
     at its first iterate). Also where both neighbors of the pieces have a width of zero: there, the derivatives of the
-    volume, mass and distance by that width equal one-sided differences (before, the pieces held the shares of the
+    volume, mass and distance by either width equal one-sided differences (before, the pieces held the shares of the
     width, whose derivative was lost there).
     """
     from aerosandbox.numpy._dispatch import gradient_of
 
     points = onp.array([[1.0, 0.3, 0.2], [1.6, -0.1, 0.5], [0.4, 0.0, -0.1]])
 
-    def pieces_of(r, width):
+    def pieces_of(r, width, second=False):
         xsecs = _body_of_three_shapes().xsecs
         xsecs[0].width, xsecs[0].shape, xsecs[1].shape = width + r, 1.5 + r, 8 - 3 * r
-        if width == 0:
-            xsecs[1].width = 0 * r
+        if width == 0:  # Both zero at r = 0: r is that of the first, or of the second
+            xsecs[0].width, xsecs[1].width = (0 * r, r) if second else (r, 0 * r)
         return asb.Fuselage(xsecs=xsecs).subdivide_sections(3)
 
     readers = [
@@ -685,11 +689,13 @@ def test_pieces_between_shapes_have_derivatives(library, request):
 
     ### (Not of the perimeter, whose line has a kink where it opens, nor of the distance of a point on the sheet)
     opening = [*readers[:3], lambda f: np.sum(f.signed_distance(points[:2]) * onp.array([1.0, -2.0]))]
-    for reader in opening:
-        def g(r):  # Both widths zero at r = 0
-            return reader(pieces_of(r, 0.0))
+    ### By the second width, the volume and the distance (before, 1.02899 for the volume's 1.03310: the pieces toward the
+    ### point took a shape from shares of 0 / 0). (Not the skin's moments: there, the skin of the whole opens from a line)
+    for second, reader in [*((False, r) for r in opening), (True, opening[0]), (True, opening[-1])]:
+        def g(r):
+            return reader(pieces_of(r, 0.0, second))
 
-        assert value(gradient_of(g, 0.0, like=like)) == pytest.approx((g(h) - g(0.0)) / h, rel=1e-4, abs=1e-6)
+        assert value(gradient_of(g, 0.0, like=like)) == pytest.approx((g(h) - g(0.0)) / h, rel=1e-5, abs=1e-6)
 
 
 def test_projected_area_is_smooth_where_a_fuselage_turns_through_the_plane():

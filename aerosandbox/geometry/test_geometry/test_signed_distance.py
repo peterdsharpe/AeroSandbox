@@ -538,6 +538,100 @@ def test_fuselages_of_stars_boxes_and_sheets():
     assert onp.all(sheet.signed_distance(beside) > 0)
 
 
+@pytest.mark.parametrize("shape", [0.5, 0.7, 0.9])
+def test_near_the_tips_of_stars(shape):
+    """
+    Near the tips of stars (shapes below 1), no distance is more than that to the point of the surface beside it, and the
+    pieces' is the whole's (see below). Before, up to 1.1e7, 4.3e5 and 4.1e9 m here: at a tip, the closest point is at the end of
+    the bracket of Newton's method on one side of it, where the distance is not stationary, and the last step in the
+    inputs' library (`_closest()`) left the bracket along the other side's Taylor series. So it did beside a star of no
+    width next to a blend of two shapes: 3.7e3 m for 0.38.
+    """
+    F = asb.FuselageXSec
+    whole = asb.Fuselage(
+        xsecs=[
+            F([0, 0, 0], width=0.3, height=0.3, shape=shape),
+            F([1, 0, 0.1], width=0.8, height=0.6, shape=shape),
+            F([2.2, 0, 0.2], width=0.9, height=0.7, shape=1.5 * shape),
+            F([3.2, 0, 0.1], width=0.4, height=0.4, shape=shape),
+        ]
+    )
+    pieces = whole.subdivide_sections(24)
+    angles = onp.concatenate([onp.linspace(-0.05, 0.05, 11) + a for a in onp.arange(4) * onp.pi / 2])
+    rng = onp.random.default_rng(3)
+    on, points = [], []
+    for xsec in pieces.xsecs[2:-2:2]:
+        ring = onp.stack(xsec.get_3D_coordinates(angles), axis=1)
+        on.append(ring)
+        points.append(ring + (ring - xsec.xyz_c) * rng.uniform(-0.3, 0.3, (len(angles), 1)))
+    on, points = onp.concatenate(on), onp.concatenate(points)
+    d = whole.signed_distance(points)
+    assert onp.all(onp.abs(d) <= onp.linalg.norm(points - on, axis=1) + 1e-12)
+    ### (Within 5e-5: near the tips inside, the search of the whole misses the closest point by that, in 5 of 1540 here)
+    assert pieces.signed_distance(points) == pytest.approx(d, abs=1e-4)
+    sheet = asb.Fuselage(
+        xsecs=[
+            F([0, 0, 0], radius=0),
+            F([1.0, 0.05, 0.02], width=0.97, height=0.72, shape=8.92),
+            F([2.0, -0.05, 0.1], width=0.0, height=0.31, shape=shape),
+            F([2.8, 0, 0], radius=0),
+        ]
+    )
+    points = onp.random.default_rng(0).normal(0, 0.4, (2000, 3)) + [1.4, 0, 0]
+    assert sheet.subdivide_sections(3).signed_distance(points) == pytest.approx(sheet.signed_distance(points), abs=1e-9)
+
+
+def _inside_slices(fuselage, points, n=4000):
+    """Whether points are inside a fuselage whose cross-sections are normal to x: inside its outline at their x."""
+    angles = onp.linspace(0, 2 * onp.pi, n, endpoint=False)
+    rings = [onp.stack(x.get_3D_coordinates(angles), axis=1)[:, 1:] for x in fuselage.xsecs]
+    x = [float(x.xyz_c[0]) for x in fuselage.xsecs]
+    inside = onp.zeros(len(points), bool)
+    for i in range(len(x) - 1):
+        here = onp.flatnonzero((points[:, 0] > x[i]) & (points[:, 0] < x[i + 1]))
+        t = ((points[here, 0] - x[i]) / (x[i + 1] - x[i]))[:, None, None]
+        a = (1 - t) * rings[i] + t * rings[i + 1]  # (point, angle, 2)
+        b = onp.roll(a, -1, axis=1)
+        y, z = points[here, 1:2], points[here, 2:3]
+        crosses = (a[..., 1] > z) != (b[..., 1] > z)
+        at = a[..., 0] + (z - a[..., 1]) * (b[..., 0] - a[..., 0]) / onp.where(b[..., 1] == a[..., 1], 1, b[..., 1] - a[..., 1])
+        inside[here] = onp.sum(crosses & (y < at), axis=1) % 2 == 1
+    return inside
+
+
+def test_sign_of_fuselages_by_themselves():
+    """
+    A point is inside a fuselage if it is inside the outline of the surface in its plane (`_inside()`), not by the
+    normal at its closest point: so also near the tips of stars, the edges between sections, the rims of ends and
+    beside sheets. Here, of random bodies of shapes from 0.5 to 30, with sheets and points, near their surface and
+    farther away: the sign is that of the outlines, polygons of 4000 points (so, but within 1e-4 of the surface).
+    Before, 44 of 20,000 were wrong, at up to 0.03 m from the surface (0.7% of points from 0.003 to 0.3 m in 100
+    random bodies).
+    """
+    F = asb.FuselageXSec
+    rng = onp.random.default_rng(7)
+    for _ in range(8):
+        n = int(rng.integers(2, 6))
+        x = onp.cumsum(rng.uniform(0.4, 1.5, n))
+        xsecs = [
+            F(
+                [x[i], rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.2)],
+                width=rng.uniform(0.1, 1.2) * (rng.random() > 0.15),
+                height=rng.uniform(0.1, 1.2),
+                shape=float(onp.exp(rng.uniform(onp.log(0.5), onp.log(30)))),
+            )
+            for i in range(n)
+        ]
+        fuselage = asb.Fuselage(xsecs=[F([0, 0, 0], radius=0), *xsecs, F([x[-1] + 0.8, 0, 0], radius=0)])
+        mesh = onp.asarray(fuselage.mesh_body(tangential_resolution=80)[0])
+        near = mesh[rng.integers(0, len(mesh), 2500)]
+        points = near + rng.normal(0, 1, (2500, 1)) * rng.choice([0.01, 0.2], (2500, 1)) * rng.normal(0, 1, (2500, 3))
+        for part in (fuselage, fuselage.subdivide_sections(3)):
+            d = part.signed_distance(points)
+            clear = onp.abs(d) > 1e-4
+            assert onp.all((d < 0)[clear] == _inside_slices(fuselage, points)[clear])
+
+
 def test_tilted_cross_sections():
     """Cross-sections that are not normal to the axis: a point just outside is outside."""
     body = asb.Fuselage(

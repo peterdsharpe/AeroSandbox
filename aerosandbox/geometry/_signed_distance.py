@@ -6,8 +6,9 @@ the same parameter on two neighbors (as in `mesh_body()`), with flat faces at it
 that to the closest point of this surface, exactly. It is found in two stages:
 
 1. With the values of the inputs only, in NumPy: each point is compared with samples of each patch of the surface,
-   Newton's method finds the closest point on each patch, and the closest one of all counts. The sign comes from the
-   normal of the surface there, or at an edge, from the sum of the normals of the patches that meet there.
+   Newton's method finds the closest point on each patch, and the closest one of all counts. The sign: of a fuselage,
+   whether the point is inside the outline of the surface in its plane (`_inside()`); of a wing, from the normal of the
+   surface there, or at an edge, from the sum of the normals of the patches that meet there.
 2. With the inputs themselves, in their library: one more step of Newton's method from that point. It does not change
    the value, but gives it the first and second derivatives of the true distance, by the implicit function theorem.
    So the search in 1. needs no derivatives.
@@ -470,10 +471,9 @@ class _BlendedSuperellipses(_Superellipses):
     `_Superellipses`: u = y_a u_a + y_b u_b and v = z_a v_a + z_b v_b, each superellipse's point at the same parameter,
     that of the same angle. Data (..., [shape a, chart, sign, R, shape b, y_a, y_b, z_a, z_b]), the first four as in
     `_Superellipses` (R the largest of the shapes of both ends), and of `xsec_data()`, the `blend`. `blend` (shapes a,
-    shapes b, y_a, y_b, z_a, z_b), each (cross-section,): for the search, in values, the shares of each superellipse
-    in the width and the height, with axes of half the width and height; for the last step (`_Loft.exact`), in the
-    library of the inputs, half their widths and heights, with axes of unit length, which are linear in the inputs as
-    shares are not where a width is zero. `shapes`: one for each cross-section, for the curve of a smooth loft, which
+    shapes b, y_a, y_b, z_a, z_b), each (cross-section,): half the width and the height of each
+    superellipse, with axes of unit length (linear in the inputs, as shares of the sizes are not where a size is zero).
+    `shapes`: one for each cross-section, for the curve of a smooth loft, which
     has no blends beside it.
     """
 
@@ -584,6 +584,16 @@ _COLUMNS = 6  # Of `_search()`'s answer before the one-hot ones
 # Geometry's numbers: the samples of its patches, the most recently used last
 _sample_cache = {}
 _sample_lock = threading.Lock()
+
+
+def _stationary(slope, curvature, scale):
+    """
+    Whether the distance is stationary in a parameter where Newton's method stopped, with this slope and curvature: whether
+    one more step, as `_closest()` takes, is within 4 times `scale`, where the method converged. Else the closest point
+    is at the end of its bracket (as at the tip of a cusp or a corner, where the method runs on each side), where the
+    parameter does not move: the step would leave the bracket, along the Taylor series of the other side.
+    """
+    return onp.abs(slope) <= 4 * scale * curvature
 
 
 def _orientations(origins, u_axes, v_axes):
@@ -807,6 +817,7 @@ def _straight_candidates(
     h_tt = onp.sum(along**2, -1)
     curvature = h_pp - onp.where((t > 0) & (t < 1), h_pt**2 / nonzero(h_tt), 0)
     moves &= curvature > onp.sqrt(eps[0]) * onp.sum(tangent**2, -1)
+    moves &= _stationary(onp.sum(offset * tangent, -1), curvature, _CONVERGED * (hi_c - lo_c))
     ### Where the parameter's speed is zero (as at the leading edge of a plate, or at the trailing edge in the angle of
     ### the airfoils' charts), the tangent goes as the second derivative, backward at the end of the parameter's range;
     ### at a cross-section of zero size, as at its side
@@ -841,6 +852,144 @@ def _straight_candidates(
 
     found = i_point, i_section, i_piece, param, t, a + w * along, normal, mirrored, moves
     return found if slack is None else (*found, onp.sqrt(d2), samples, spacing)
+
+
+def _inside(data, points, origins, u_axes, v_axes, has_length, curve=None, curve_values=()):
+    """
+    Whether points are inside a fuselage, each by itself: not by the normal at its closest point,
+    which says nothing at tips, edges, rims and sheets. Inside a section, a point is in the plane of the cross-section
+    at some fraction t along it: of the outline (1 - t) P0 + t P1 of the outlines of its ends, whose plane goes through
+    (1 - t) O0 + t O1 with the axes (1 - t) U0 + t U1 and (1 - t) V0 + t V1, so t is a root of their determinant with
+    the point, a cubic. (Of a curved section, of its cross-section at t, `_curve_frames()`.) It is inside if it is inside
+    that outline: |u|^n + |v|^n < 1 in its axes for a superellipse, or the outline's own function of a blend of
+    superellipses (`_inside_blend()`). Not in any such plane, as beyond the ends, it is outside.
+    Where the outlines along a straight section are not planar (its ends' axes turn, between different shapes),
+    None: the sign is then that of the normals (see `_search()`).
+    """
+    ### Of each cross-section, from its `data` (`xsec_data()` of `_Superellipses` or `_BlendedSuperellipses`), its
+    ### superellipses: shape, and the factors of the axes in the width and in the height
+    if data.shape[-1] > 1:
+        a, b, y_a, y_b, z_a, z_b = data[:, 0, :6].T
+        terms = [(a, y_a, z_a), (b, y_b, z_b)]
+    else:
+        terms = [(data[:, 0, 0], onp.ones(len(origins)), onp.ones(len(origins)))]
+    curved = onp.zeros(len(origins) - 1, bool) if curve is None else curve.curved
+    plans = []
+    for i in onp.flatnonzero(has_length):
+        if curved[i]:
+            plans.append((i, None, False))
+            continue
+        groups = {}  # Of each shape: its axes' parts at both ends
+        for end, k in ((0, i), (1, i + 1)):
+            for shape, y, z in terms:
+                if (y[k] == 0 and z[k] == 0) or not (onp.any(u_axes[k]) or onp.any(v_axes[k])):  # No part of it
+                    continue
+                parts = groups.setdefault(float(shape[k]), onp.zeros((2, 2, 3)))
+                parts[end] += y[k] * u_axes[k], z[k] * v_axes[k]
+        if not groups:  # Of no size: no volume
+            continue
+        ### Whether each axis keeps its direction along the section, of the width and of the height: then the outlines
+        ### are planar for any shapes, in planes of one normal; else, only of one shape
+        parallel = True
+        for axis in (0, 1):
+            vectors = onp.array([p[end, axis] for p in groups.values() for end in (0, 1)])
+            direction = vectors[onp.argmax(onp.linalg.norm(vectors, axis=-1))]
+            parallel &= not (onp.any(onp.linalg.norm(onp.cross(vectors, direction), axis=-1) > 1e-12 * onp.linalg.norm(
+                direction) * onp.linalg.norm(vectors, axis=-1)) or onp.any(vectors @ direction < 0))
+        if len(groups) > 1 and not parallel:
+            return None
+        plans.append((i, groups, parallel))
+
+    def frames(i, groups, t):
+        """The origin and the axes of the cross-section at t of section i, and its superellipses' shapes and shares."""
+        if groups is None:
+            coefficients, values, data = curve_values
+            c, v, _ = _gather_curve(curve, coefficients, values, data, onp.full(len(t), i), onp.zeros(len(t), int))
+            origin, u_axis, v_axis, share = _curve_frames(curve, c, v, t)
+            shape = data[i, 0, 0] + 0 * t if share is None else share[0]
+            return origin[0], u_axis[0], v_axis[0], [(shape, 1.0, 1.0)]
+        w = t[:, None]
+        origin = (1 - w) * origins[i] + w * origins[i + 1]
+        u_axis, v_axis = (sum((1 - w) * p[0, axis] + w * p[1, axis] for p in groups.values()) for axis in (0, 1))
+        size_u, size_v = (onp.linalg.norm(x, axis=-1) for x in (u_axis, v_axis))
+        shares = [
+            (shape, *(onp.linalg.norm((1 - w) * p[0, axis] + w * p[1, axis], axis=-1) / nonzero(size) for axis, size in
+                      ((0, size_u), (1, size_v))))
+            for shape, p in groups.items()
+        ]
+        return origin, u_axis, v_axis, shares
+
+    def height(i, groups, q, t):
+        """
+        How far points q are from the planes at t along their normal, (...,) for q (..., 3) and t (...). (The normal
+        from just inside the ends: where an end is a point or a sheet, its own is zero.)
+        """
+        origin = frames(i, groups, t)[0]
+        _, u_axis, v_axis, _ = frames(i, groups, onp.clip(t, 1e-9, 1 - 1e-9))
+        normal = onp.cross(u_axis, v_axis)
+        return onp.sum((q - origin) * normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True)), -1)
+
+    inside = onp.zeros(len(points), bool)
+    samples = onp.linspace(0, 1, 17)
+    for i, groups, parallel in plans:
+        if parallel:  # Planes of one normal: t is linear
+            normal = onp.cross(*(sum(p[end, axis] for p in groups.values() for end in (0, 1)) for axis in (0, 1)))
+            span = normal @ (origins[i + 1] - origins[i])
+            if span == 0:
+                continue
+            t = (points - origins[i]) @ normal / span
+            k_point = onp.flatnonzero((t >= 0) & (t <= 1))
+            t = t[k_point]
+        else:
+            ### The height at each sample, and the intervals where it changes its sign
+            f = height(i, groups, points[:, None, :], samples)
+            k_point, k = onp.nonzero(f[:, :-1] * f[:, 1:] < 0)
+            low, high, f_low = samples[k], samples[k + 1], f[k_point, k]
+            for _ in range(52):  # By bisection, to the precision of t
+                middle = (low + high) / 2
+                f_middle = height(i, groups, points[k_point], middle)
+                left = f_middle * f_low > 0
+                low, f_low = onp.where(left, middle, low), onp.where(left, f_middle, f_low)
+                high = onp.where(left, high, middle)
+            at_sample, j = onp.nonzero(f == 0)  # (And where a sample is a root)
+            k_point = onp.concatenate([k_point, at_sample])
+            t = onp.concatenate([(low + high) / 2, samples[j]])
+        if len(k_point) == 0:
+            continue
+        q = points[k_point]
+        o, u, v, shares = frames(i, groups, t)
+        ### The point's coordinates in the axes
+        r = q - o
+        g11, g12, g22 = onp.sum(u * u, -1), onp.sum(u * v, -1), onp.sum(v * v, -1)
+        r1, r2 = onp.sum(u * r, -1), onp.sum(v * r, -1)
+        det = g11 * g22 - g12**2
+        has_area = det > 0
+        det = onp.where(has_area, det, 1.0)
+        x, y = onp.abs((g22 * r1 - g12 * r2) / det), onp.abs((g11 * r2 - g12 * r1) / det)
+        if len(shares) == 1:
+            n = shares[0][0]
+            within = x**n + y**n < 1
+        else:
+            within = _inside_blend(shares, x, y)
+        inside[k_point[has_area & within]] = True
+    return inside
+
+
+def _inside_blend(shares, x, y):
+    """
+    Whether points (x, y >= 0) are inside the outline of a blend of superellipses, in its axes: x = sum of y_k
+    cos(a)^(2/n_k), y = sum of z_k sin(a)^(2/n_k), for `shares` [(n_k, y_k, z_k), ...] that sum to 1 in each axis.
+    Along the outline, x falls and y rises with the angle a from 0 to pi/2: the angle where its x is the point's, by
+    bisection, and there, whether the point's y is below the outline's.
+    """
+    low, high = onp.zeros_like(x), onp.full_like(x, onp.pi / 2)
+    for _ in range(52):
+        middle = (low + high) / 2
+        c = onp.cos(middle)
+        beyond = sum(share_y * c ** (2 / n) for n, share_y, _ in shares) > x
+        low, high = onp.where(beyond, middle, low), onp.where(beyond, high, middle)
+    s = onp.sin((low + high) / 2)
+    return (x < 1) & (y < sum(share_z * s ** (2 / n) for n, _, share_z in shares))
 
 
 def _search(
@@ -1022,79 +1171,85 @@ def _search(
         best_closest = onp.where(is_face[:, None], on_face, best_closest)
     to_point = points - best_closest
 
-    ### The sign, from the normal of whatever is closest. Where several are as close (at an edge), from the sum of
-    ### their normals: outside a convex edge, the way to the point is a sum of them with positive factors; inside a
-    ### concave one, with negative ones. (Two opposite normals, as of a flat plate, have nothing inside.)
-    ### (Only those that are as close at the same point: as close at other points, as at the middle of a tube, have
-    ### the same sign as the closest.)
-    same_point = (
-        onp.linalg.norm(
-            closest.reshape(len(points), -1, 3) - best_closest[:, None], axis=-1
+    ### The sign: of a fuselage, whether the point is inside, by itself (`_inside()`)
+    inside = _inside(data, points, origins, u_axes, v_axes, has_length, curve, curve_values) if isinstance(
+        curves, _Superellipses) else None
+    if inside is not None:
+        sign = onp.where(inside, -1.0, 1.0)
+    else:
+        ### The sign, from the normal of whatever is closest. Where several are as close (at an edge), from the sum of
+        ### their normals: outside a convex edge, the way to the point is a sum of them with positive factors; inside a
+        ### concave one, with negative ones. (Two opposite normals, as of a flat plate, have nothing inside.)
+        ### (Only those that are as close at the same point: as close at other points, as at the middle of a tube, have
+        ### the same sign as the closest.)
+        same_point = (
+            onp.linalg.norm(
+                closest.reshape(len(points), -1, 3) - best_closest[:, None], axis=-1
+            )
+            <= tie[:, None]
         )
-        <= tie[:, None]
-    )
-    tied = ((flat <= (smallest + tie)[:, None]) & same_point)[..., None]
-    tied_normals = onp.where(tied, normal.reshape(len(points), -1, 3), 0)
-    if curves.smooth:  # The pieces of a curve are one surface: where they meet, their normals count once
-        tied_normals = tied_normals.reshape(len(points), n_sections, n_pieces, 3)
-        counts = onp.maximum(
-            onp.sum(tied.reshape(len(points), n_sections, n_pieces), -1), 1
+        tied = ((flat <= (smallest + tie)[:, None]) & same_point)[..., None]
+        tied_normals = onp.where(tied, normal.reshape(len(points), -1, 3), 0)
+        if curves.smooth:  # The pieces of a curve are one surface: where they meet, their normals count once
+            tied_normals = tied_normals.reshape(len(points), n_sections, n_pieces, 3)
+            counts = onp.maximum(
+                onp.sum(tied.reshape(len(points), n_sections, n_pieces), -1), 1
+            )
+            tied_normals = onp.sum(tied_normals, 2) / counts[..., None]
+        pseudo = onp.sum(tied_normals, axis=1)
+        pseudo = pseudo + onp.nansum(
+            onp.where(tied, mirrored.reshape(len(points), -1, 3), 0), axis=1
         )
-        tied_normals = onp.sum(tied_normals, 2) / counts[..., None]
-    pseudo = onp.sum(tied_normals, axis=1)
-    pseudo = pseudo + onp.nansum(
-        onp.where(tied, mirrored.reshape(len(points), -1, 3), 0), axis=1
-    )
-    t_best = t.reshape(len(points), -1)[rows, best]
-    section = best // n_pieces
-    xsec_of_edge = onp.where(
-        t_best == 0, section, onp.where(t_best == 1, section + 1, -1)
-    )
-    for j, (i, n, over) in enumerate(faces):
-        on_plane = onp.abs(onp.sum((best_closest - origins[i]) * n, -1)) <= tie
-        meets = ((face_distances[:, j] <= smallest + tie) & on_plane) | (
-            xsec_of_edge == i
-        )  # Also where it meets the side
-        pseudo = pseudo + onp.where(meets[:, None], n, 0)
-    ### (Where normals cancel, as of a plate, less than their rounding errors counts as zero: outside)
-    noise = (
-        1e-9
-        * onp.linalg.norm(to_point, axis=-1)
-        * (onp.sum(tied[..., 0], -1) + len(faces))
-    )
-    sign = onp.where(onp.sum(to_point * pseudo, -1) < -noise, -1.0, 1.0)
-    ### An edge at a cross-section without area (the tip of a cone, the line where a fuselage or a plate ends) is
-    ### closest only from outside: it is a convex edge of the body
-    has_area = onp.array(
-        [
-            onp.linalg.norm(onp.cross(u_axes[i], v_axes[i])) > 0
-            and areas[i]
-            for i in range(n_xsecs)
-        ]
-    )
-    at_point = ((t_best == 0) & ~has_area[section]) | (
-        (t_best == 1) & ~has_area[section + 1]
-    )
-    sign = onp.where(at_point & ~is_face, 1.0, sign)
-    ### So is the tip of a cusp (`_Superellipses.cusps()`), where the normals of its two sides cancel
-    if hasattr(curves, "cusps"):
-        k = np.shape(first)[-1]
-        cusp = curves.cusps(
-            first.reshape(-1, k)[best], second.reshape(-1, k)[best], param.reshape(len(points), -1)[rows, best], t_best
+        t_best = t.reshape(len(points), -1)[rows, best]
+        section = best // n_pieces
+        xsec_of_edge = onp.where(
+            t_best == 0, section, onp.where(t_best == 1, section + 1, -1)
         )
-        sign = onp.where(cusp & ~is_face, 1.0, sign)
-    ### A section without volume (a sheet, as between two cross-sections of no width, or of no width and a point) has
-    ### no inside: its area vector is zero all along it, of its ends and of its mixed terms
-    no_volume = onp.array(
-        [
-            not (has_area[i] or has_area[i + 1])
-            and onp.linalg.norm(onp.cross(u_axes[i], v_axes[i + 1])) == 0
-            and onp.linalg.norm(onp.cross(u_axes[i + 1], v_axes[i])) == 0
-            for i in range(n_sections)
-        ],
-        bool,
-    )
-    sign = onp.where(no_volume[section] & ~is_face, 1.0, sign)
+        for j, (i, n, over) in enumerate(faces):
+            on_plane = onp.abs(onp.sum((best_closest - origins[i]) * n, -1)) <= tie
+            meets = ((face_distances[:, j] <= smallest + tie) & on_plane) | (
+                xsec_of_edge == i
+            )  # Also where it meets the side
+            pseudo = pseudo + onp.where(meets[:, None], n, 0)
+        ### (Where normals cancel, as of a plate, less than their rounding errors counts as zero: outside)
+        noise = (
+            1e-9
+            * onp.linalg.norm(to_point, axis=-1)
+            * (onp.sum(tied[..., 0], -1) + len(faces))
+        )
+        sign = onp.where(onp.sum(to_point * pseudo, -1) < -noise, -1.0, 1.0)
+        ### An edge at a cross-section without area (the tip of a cone, the line where a fuselage or a plate ends) is
+        ### closest only from outside: it is a convex edge of the body
+        has_area = onp.array(
+            [
+                onp.linalg.norm(onp.cross(u_axes[i], v_axes[i])) > 0
+                and areas[i]
+                for i in range(n_xsecs)
+            ]
+        )
+        at_point = ((t_best == 0) & ~has_area[section]) | (
+            (t_best == 1) & ~has_area[section + 1]
+        )
+        sign = onp.where(at_point & ~is_face, 1.0, sign)
+        ### So is the tip of a cusp (`_Superellipses.cusps()`), where the normals of its two sides cancel
+        if hasattr(curves, "cusps"):
+            k = np.shape(first)[-1]
+            cusp = curves.cusps(
+                first.reshape(-1, k)[best], second.reshape(-1, k)[best], param.reshape(len(points), -1)[rows, best], t_best
+            )
+            sign = onp.where(cusp & ~is_face, 1.0, sign)
+        ### A section without volume (a sheet, as between two cross-sections of no width, or of no width and a point) has
+        ### no inside: its area vector is zero all along it, of its ends and of its mixed terms
+        no_volume = onp.array(
+            [
+                not (has_area[i] or has_area[i + 1])
+                and onp.linalg.norm(onp.cross(u_axes[i], v_axes[i + 1])) == 0
+                and onp.linalg.norm(onp.cross(u_axes[i + 1], v_axes[i])) == 0
+                for i in range(n_sections)
+            ],
+            bool,
+        )
+        sign = onp.where(no_volume[section] & ~is_face, 1.0, sign)
 
     ### The answer, as numbers
     lo_flat = onp.broadcast_to(lo, (n_sections, n_pieces)).reshape(-1)
@@ -1311,14 +1466,10 @@ def signed_distance_to_loft(points, loft, split_ends=False):
     width = _COLUMNS + n_patches + len(loft.origins)
     info = _with_values(search, (np.shape(flat)[0], width), inputs)
     data = first if curve is None or curve.per_section else loft.curves.xsec_data()  # (Of the search, for the curve)
-    curves = loft.curves
-    if loft.exact is not None:  # The last step with its own axes and curves, of the same patches and parameters
-        curves, u_axes, v_axes = loft.exact
-        arrays = [loft.origins, u_axes, v_axes, loft.normals, *curves.ends()]
     if curve is None:
-        distance = _closest(curves, flat, info, *arrays)
+        distance = _closest(loft.curves, flat, info, *arrays)
     else:
-        distance = _closest(curves, flat, info, *arrays, curve=curve, curve_arrays=(*curve_arrays, data))
+        distance = _closest(loft.curves, flat, info, *arrays, curve=curve, curve_arrays=(*curve_arrays, data))
     if not split_ends:
         return np.reshape(distance, shape)
 
@@ -1532,13 +1683,10 @@ class _Loft:
     `origin + u * u_axis + v * v_axis`. `normals` (cross-section, 3): of the planes, along the loft. `curves`: an
     `_Airfoils` or `_Superellipses`. `has_length` (section,): False for a step. `is_open`: whether the loft goes on
     before its first cross-section, as a wing does in its mirror image. `curve`: for a smooth loft, a `_Curve`.
-    `exact`: None, or the curves and axes (`curves`, `u_axes`, `v_axes`) of the same patches at the same parameters, for
-    the last step of `_closest()` in the library of the inputs, where those of the search have the wrong derivatives
-    (see `_BlendedSuperellipses`).
     """
 
     def __init__(
-        self, origins, u_axes, v_axes, normals, curves, has_length, is_open=False, curve=None, exact=None
+        self, origins, u_axes, v_axes, normals, curves, has_length, is_open=False, curve=None
     ):
         self.origins, self.u_axes, self.v_axes, self.normals = (
             origins,
@@ -1551,7 +1699,7 @@ class _Loft:
             onp.asarray(has_length, bool),
             is_open,
         )
-        self.curve, self.exact = curve, exact
+        self.curve = curve
 
 
 def _patch_points(curves, frames_a, frames_b, data_a, data_b, param):
@@ -2228,9 +2376,11 @@ def _curved_candidates(
     h_pt = onp.sum(Pp * Pt, -1) + onp.sum(offset * Ppt, -1)
     h_tt = onp.sum(Pt**2, -1) + onp.sum(offset * Ptt, -1)
     t_moves = h_tt > onp.sqrt(eps[0]) * onp.sum(Pt**2, -1)
+    t_moves &= _stationary(onp.sum(offset * Pt, -1), h_tt, _CONVERGED * (hi_t - lo_t))
     free_t = (t > 0) & (t < 1) & t_moves
     curvature = h_pp - onp.where(free_t, h_pt**2 / nonzero(h_tt), 0)
     moves = (onp.sum(Pp**2, -1) > 0) & (curvature > onp.sqrt(eps[0]) * onp.sum(Pp**2, -1))
+    moves &= _stationary(onp.sum(offset * Pp, -1), curvature, _CONVERGED * (hi_c - lo_c))
     tangent = Pp
     at_end = (param >= samples[rows, i_piece, _SAMPLES - 1])[:, None]  # (Backward there, as in `_straight_candidates()`)
     for other in (onp.where(at_end, -Ppp, Ppp), Ppt):  # Where the parameter's speed is zero; at a cross-section of zero size
