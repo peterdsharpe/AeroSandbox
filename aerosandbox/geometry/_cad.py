@@ -8,7 +8,8 @@ AeroSandbox's surface; or `"spline"`, AeroSandbox's surface itself, smooth for C
 outline (a side, between its corners), one B-spline surface ruled between the cubic Hermite curves of the airfoils at
 the same angle a of `_chart`, so at the same x/c (the same knots on every cross-section, so that the ruled surface joins
 points of the same parameter), closed by the trailing edge's face and flat ends: its volume is `wing.volume()` to about
-1e-9 (1e-7 for Kulfan airfoils), but where it thickens a trailing edge, which it measures and returns. A smooth loft is
+1e-9 (1e-7 for Kulfan airfoils), but where it thickens a trailing edge, which it measures and returns. A fuselage's
+surface is built the same way, of B-splines through its outlines at the same angle (`fuselage_surface()`). A smooth loft is
 built from its straight pieces (`subdivide_sections()`), as the analyses see it.
 
 Mirror images are mirrored geometry (`Shape.mirror()`), never a mirrored `Location`, which makes an inside-out solid.
@@ -129,22 +130,6 @@ def flat_text(runs: list[tuple[int, int]]) -> str:
     where = ", ".join(f"from cross-section {a} to {b}" for a, b in runs)
     return (f"it has no thickness {where}: a sheet, such as a plate or a sail, so its CAD there is that sheet, not a "
             f"solid. To build it as a solid, give its airfoils the thickness of what it is made of")
-
-
-def _loft(sections: list) -> "cq.Solid":
-    """The ruled loft through wires, of which the first and the last may be points instead (a `cq.Vector`)."""
-    import cadquery as cq
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex  # ty: ignore[missing-module-member]
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections  # ty: ignore[missing-module-member]
-
-    builder = BRepOffsetAPI_ThruSections(True, True)
-    for section in sections:
-        if isinstance(section, cq.Vector):
-            builder.AddVertex(BRepBuilderAPI_MakeVertex(section.toPnt()).Vertex())
-        else:
-            builder.AddWire(section.wrapped)
-    builder.Build()
-    return cq.Solid(builder.Shape())
 
 
 def _solid_of(faces: list) -> "cq.Solid":
@@ -502,74 +487,109 @@ def _report_thickening(wing: "Wing", airfoils: list, result: OuterSurface, measu
     result.volume_change_mm3 = 1e9 * (half(thick) - half(wing))
 
 
-def _on_blend(xsec, directions: onp.ndarray) -> onp.ndarray:
+def _interpolated(points: onp.ndarray, parameters: onp.ndarray):
     """
-    Points of the outline of a blend of superellipses (see `FuselageXSec._blend`), in units of half its width and
-    height: at the angles of `get_3D_coordinates()` where the sharper of the two has these directions (n, 2), in those
-    units. So the corners of both, at the axes and at the diagonals, are points, and so are those of a superellipse.
+    The cubic B-spline curve through points [mm] at these parameters, OpenCASCADE's interpolation: its knots are the
+    parameters, the same for any points, and its poles are linear in the points. So between two such curves, the ruled
+    surface of their poles joins the points of the same parameter.
     """
-    shapes, shares_y, shares_z = ([float(x) for x in terms] for terms in xsec._terms())
-    powers = onp.abs(directions) ** (max(shapes) / 2)  # Of the cosine and the sine of the angle
-    cosine, sine = (powers / onp.linalg.norm(powers, axis=1, keepdims=True)).T
-    y = sum(f * cosine ** (2 / s) for s, f in zip(shapes, shares_y))
-    z = sum(f * sine ** (2 / s) for s, f in zip(shapes, shares_z))
-    return onp.sign(directions) * onp.stack([y, z], axis=1)
+    from OCP.GeomAPI import GeomAPI_Interpolate  # ty: ignore[missing-module-member]
+    from OCP.gp import gp_Pnt  # ty: ignore[missing-module-member]
+    from OCP.TColgp import TColgp_HArray1OfPnt  # ty: ignore[missing-module-member]
+    from OCP.TColStd import TColStd_HArray1OfReal  # ty: ignore[missing-module-member]
+
+    array, knots = TColgp_HArray1OfPnt(1, len(points)), TColStd_HArray1OfReal(1, len(points))
+    for i, (p, s) in enumerate(zip(points, parameters), start=1):
+        array.SetValue(i, gp_Pnt(*map(float, p)))
+        knots.SetValue(i, float(s))
+    interpolation = GeomAPI_Interpolate(array, knots, False, 0.0)  # (Points may crowd, where a shape differs from the sharpest)
+    interpolation.Perform()
+    return interpolation.Curve()
+
+
+def _at_point(curve, point: onp.ndarray):
+    """A B-spline curve of the knots of `curve`, all of whose poles are at `point` [mm]: a pointed end."""
+    from OCP.Geom import Geom_BSplineCurve  # ty: ignore[missing-module-member]
+    from OCP.gp import gp_Pnt  # ty: ignore[missing-module-member]
+    from OCP.TColgp import TColgp_Array1OfPnt  # ty: ignore[missing-module-member]
+
+    poles = TColgp_Array1OfPnt(1, curve.NbPoles())
+    for i in range(1, curve.NbPoles() + 1):
+        poles.SetValue(i, gp_Pnt(*map(float, point)))
+    return Geom_BSplineCurve(poles, curve.Knots(), curve.Multiplicities(), curve.Degree())
 
 
 def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurface:
     """
-    The B-rep of a fuselage's outer surface, in mm: a ruled loft of splines through points of its superellipses (or of
-    their blends, `_on_blend()`), 2 degrees apart seen from the center, split at their corners (see `Airplane.generate_cadquery_geometry()`).
-    A pointed end (no width and no height) is a vertex, where the loft ends; other cross-sections whose width or height
-    is below `fuselage_tol` [m] are enlarged to it.
+    The B-rep of a fuselage's outer surface, in mm: AeroSandbox's surface itself, as a wing's "spline" surface is (see
+    the module). For each piece of the outlines (between the corners where superellipses can have them: the axes, and
+    the diagonals), one B-spline surface ruled between the cubic B-splines through the outlines' points at the same
+    angle of `get_3D_coordinates()`, the same on every cross-section (1 degree apart as seen from the center of the
+    sharpest superellipse, whose points are then evenly spread), closed by flat ends. So it is the straight surface
+    between the cross-sections, also of blends of two superellipses (the pieces of `subdivide_sections()` between two
+    shapes), within the splines' error between their points: its volume is `fuse.volume()` to about 1e-5 (2e-6 to 2e-5
+    measured, 5e-9 for circles). A smooth
+    loft is built from its straight pieces (`subdivide_sections()`), as the analyses see it. (Before 5.0, OpenCASCADE's
+    loft of splines through each outline joined them by its own parameter: 2.3% less volume from a shape of 1.5 to
+    8.) A pointed end (no width and no height) is a point of the surface; other cross-sections whose width or height is
+    below `fuselage_tol` [m] are enlarged to it.
     """
     import copy
 
-    import aerosandbox.numpy as np
     from aerosandbox.geometry._common import numbers_only
+    from aerosandbox.geometry.fuselage import _outline
 
     numbers_only(fuse, "The CAD of a fuselage")
     with optional_package("cad"):
-        import cadquery as cq
+        import cadquery  # noqa: F401
+    if fuse.loft == "smooth" or fuse._curve is not None:
+        from aerosandbox.geometry._loft import PIECES
 
-    def spline(points):
-        return cq.Edge.makeSpline([cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points])
+        fuse = fuse.subdivide_sections(PIECES)
 
     # Where superellipses can have corners [deg]: a diamond (`shape=1`) on the axes, and a box on the diagonals.
-    # A loft needs the same edges at all cross-sections.
     shapes = [float(s) for xsec in fuse.xsecs for s in xsec._terms()[0]]  # Of both superellipses of a blend
     corners = []
     if min(shapes) < 2:
         corners += [0, 90, 180, 270]
     if max(shapes) > 2:
         corners += [45, 135, 225, 315]
-    corners = sorted(corners) or [90]
+    corners = sorted(corners) or [0, 90, 180, 270]  # (Pieces that are open curves, also of an ellipse)
     corners.append(corners[0] + 360)
+    # The angles of each piece: where the sharpest superellipse points in directions 1 degree apart
+    sharpest = max(shapes)
+    pieces = []
+    for a, b in itertools.pairwise(corners):
+        directions = onp.radians(onp.linspace(a, b, b - a + 1))
+        d = onp.stack([onp.cos(directions), onp.sin(directions)], axis=1)
+        d = d / onp.max(onp.abs(d), axis=1, keepdims=True)
+        powers = onp.abs(d) ** (sharpest / 2)
+        pieces.append((directions, onp.sign(d) * powers / onp.linalg.norm(powers, axis=1, keepdims=True)))
 
-    xsec_wires = []
-    for j, (xsec, yg, zg) in enumerate(zip(fuse.xsecs, *fuse._compute_frames()[1:])):
+    n = len(fuse.xsecs)
+    frames = fuse._compute_frames()
+    curves: list[list] = [[] for _ in range(n)]
+    points_at: dict[int, onp.ndarray] = {}
+    for j, (xsec, yg, zg) in enumerate(zip(fuse.xsecs, *frames[1:])):
         height, width = float(xsec.height), float(xsec.width)
-        if max(height, width) <= SHARP and j in (0, len(fuse.xsecs) - 1):  # A pointed end
-            xsec_wires.append(cq.Vector(*(1000 * onp.asarray(xsec.xyz_c, dtype=float))))
+        center = 1000 * onp.asarray(xsec.xyz_c, dtype=float)
+        if max(height, width) <= SHARP and j in (0, n - 1):  # A pointed end
+            points_at[j] = center
             continue
         if height < fuselage_tol or width < fuselage_tol:  # Effectively a point: big enough to loft
             xsec = copy.deepcopy(xsec)
             xsec.height, xsec.width = max(height, fuselage_tol), max(width, fuselage_tol)
-
-        # The points are 2 degrees apart, seen from the center. (With equal steps of the `theta` in
-        # `get_3D_coordinates()`, almost all would be at the corners of a box.)
-        edges = []
-        for a, b in itertools.pairwise(corners):
-            angles = np.linspace(a, b, (b - a) // 2 + 1)
-            yz = np.stack([np.cosd(angles), np.sind(angles)], axis=1)
-            yz = yz / np.max(np.abs(yz), axis=1, keepdims=True)
-            if xsec._blend is None:
-                radius = np.sum(np.abs(yz) ** xsec.shape, axis=1) ** (-1 / xsec.shape)
-                yz = yz * radius[:, None]
-            else:
-                yz = _on_blend(xsec, yz)
-            yz = yz * np.array([xsec.width, xsec.height]) / 2
-            edges.append(spline(xsec.xyz_c + yz @ np.stack([yg, zg], axis=0)))
-        xsec_wires.append(cq.Wire.assembleEdges(edges))
-
-    return OuterSurface(solids=[_loft(xsec_wires).clean()], tolerance_mm=None)
+        terms = tuple([float(x) for x in t] for t in xsec._terms())
+        for directions, (cosine, sine) in ((p[0], p[1].T) for p in pieces):
+            y, z = _outline(terms, cosine, sine)
+            points = center + 1000 * (onp.outer(y, onp.asarray(yg, float)) + onp.outer(z, onp.asarray(zg, float)))
+            curves[j].append(_interpolated(points, directions))
+    reference = next(j for j in range(n) if j not in points_at)
+    for j, point in points_at.items():
+        curves[j] = [_at_point(curve, point) for curve in curves[reference]]
+    no_area = onp.array([j in points_at for j in range(n)])
+    try:
+        solid = _spline_solid(curves, list(range(n)), no_area)
+    except _BRepError as error:
+        raise _BRepError(f"Fuselage '{fuse.name}': {error}") from None
+    return OuterSurface(solids=[solid], tolerance_mm=None)

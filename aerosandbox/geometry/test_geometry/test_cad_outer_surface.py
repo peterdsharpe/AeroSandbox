@@ -124,7 +124,8 @@ def test_generate_cadquery_geometry_unchanged():
     The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a), but the wings': their spline
     surfaces are the airfoils' curves joined at the same x/c (see `_chart`), as `volume()` is (the main wing's 2.7e-4
     less than OpenCASCADE's loft of them, with its flap's hinge a corner; the fin's 7e-9).
-    The fuselage's pointed ends are vertices since 2027-01-01, where they were ellipses 0.1 mm across (31422 mm^3 more).
+    The fuselage's pointed ends are vertices since 2027-01-01, where they were ellipses 0.1 mm across (31422 mm^3 more);
+    since 2027-01-02 it is its straight surface, of B-splines at the same angle, 4.6e-9 below `volume()` (before, 3.4e-9).
     """
     assembly = make_airplane().generate_cadquery_geometry()
     volumes = {}
@@ -136,7 +137,7 @@ def test_generate_cadquery_geometry_unchanged():
             "Main": 126960947.03642753,
             "Main_1": 126960947.03642753,
             "Fin": 11189694.447051914,
-            "fuselage": 753982234.2690854,
+            "fuselage": 753982233.3802962,
         },
         rel=1e-9,
     )
