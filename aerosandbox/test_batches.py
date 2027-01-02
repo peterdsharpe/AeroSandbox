@@ -15,7 +15,9 @@ A batch given as a pandas Series must work as an array does. A list is one vecto
 give a wrong or an empty result (as `0 * [0.5]` is `[]`).
 
 The test checks every row in numbers, lists and pandas, but the `slow` ones, and the rows of `IN_SUITE` also in an
-`Opti` and with PyTorch.
+`Opti` and with PyTorch, and those of `IN_SUITE_32` with PyTorch in single precision, which the results and their
+derivatives in forward mode must keep.
+Tensors need derivatives, as for a gradient, so that a formula that passes them through NumPy raises an error.
 Run as a script, `python -m aerosandbox.test_batches [names...]`, it checks all rows in numbers, in an `Opti`, with
 PyTorch (in double and single precision), with JAX, as lists and as pandas, and prints a table.
 """
@@ -141,6 +143,15 @@ def members(obj: Any, names: str, *calls: tuple) -> dict[str, Any]:
         out[name] = getattr(obj, name)(*args)
     return out
 
+
+def relative_to_the_loudest(noise: dict[str, Any]) -> dict[str, Any]:
+    """
+    The results of `RotorNoise`, with the tones' levels as mean squares relative to the loudest tone: in single precision,
+    a tone's error is relative to that one (see "tone_SPL" there), so a tone 70 dB below it keeps few digits. (In all
+    libraries, so that they compare the same.)
+    """
+    levels = noise["tone_SPL"]
+    return noise | {"tone_SPL": 10 ** ((levels - np.max(levels, axis=-1, keepdims=True)) / 10)}
 
 
 def section_results(section: Any, names: str, bending_moment: Any) -> dict[str, Any]:
@@ -276,8 +287,8 @@ ROWS: list[Row] = [
     # Propulsion and power
     row("BladeElementMomentum", lambda velocity, rpm: asb.BladeElementMomentum(propeller(), op(velocity), rpm).run(),
         velocity=10.0, rpm=6000.0, tolerance=1e-6),
-    row("RotorNoise", lambda observer_positions: asb.RotorNoise(
-        asb.BladeElementMomentum(propeller(), op(0.0), 6000.0), observer_positions, n_harmonics=3).run(),
+    row("RotorNoise", lambda observer_positions: relative_to_the_loudest(asb.RotorNoise(
+        asb.BladeElementMomentum(propeller(), op(0.0), 6000.0), observer_positions, n_harmonics=3).run()),
         observer_positions=onp.array([2.0, 0.0, -1.0]), tolerance=1e-6),
     row("PropellerSlipstream", lambda points: asb.PropellerSlipstream(propeller(), op(10.0),
         asb.BladeElementMomentum(propeller(), op(10.0), 6000.0).run())(points), points=onp.array([0.2, 0.05, 0.0]),
@@ -554,7 +565,7 @@ ROWS: list[Row] = [
     *[row(f"geometry.nosecone_shapes.{f}", x_over_L=0.3) for f in ("haack_series", "karman", "LV_haack", "tangent")],
     row("Wing", lambda points: wing().signed_distance(points), points=onp.array([0.3, 1.0, 0.1])),
     row("Wing", lambda span_fraction: wing().section_at(span_fraction)[0].coordinates, span_fraction=(0.5, 0.3, 0.7),
-        errors={"span_fraction": "cuts one section"}, libraries=("numpy", "torch", "jax")),
+        errors={"span_fraction": "cuts one section"}, libraries=("numpy",)),  # Numbers only, as for a rib: see its test
     row("Fuselage", lambda points: fuselage().signed_distance(points), points=onp.array([1.0, 0.2, 0.1])),
     row("Airplane", lambda points: airplane().signed_distance(points), points=onp.array([1.0, 0.2, 0.1])),
     row("Propeller", lambda points: propeller().signed_distance(points), points=onp.array([0.0, 0.05, 0.0])),
@@ -584,7 +595,10 @@ ROWS: list[Row] = [
     row("numpy.solve_ivp", lambda y0: np.solve_ivp(lambda t, y: -y, (0.0, 1.0), y0, t_eval=onp.linspace(0, 1, 3)).y,
         y0=onp.array([1.0]), tolerance=1e-3, errors={"y0": "1-dimensional"}),
     row("numpy.cumulative_trapezoid", y=onp.array([1.0, 2.0, 4.0, 3.0])),
-    row("numpy.integrate_discrete_intervals", f=onp.array([1.0, 2.0, 4.0, 3.0])),
+    row("numpy.integrate_discrete_intervals", lambda f: np.integrate_discrete_intervals(f, onp.arange(4.0)),
+        f=onp.array([1.0, 2.0, 4.0, 3.0])),
+    row("numpy.integrate_discrete_intervals", f=onp.array([1.0, 2.0, 4.0, 3.0]),
+        errors={"f": "without `x`"}),  # Without `x`, version 4 integrated the columns
     row("numpy.integrate_discrete_squared_curvature", f=onp.array([1.0, 2.0, 4.0, 3.0, 1.0])),
     row("numpy.finite_difference_coefficients", lambda x0: np.finite_difference_coefficients(
         onp.array([-1.0, 0.0, 1.0]), x0), x0=0.2),
@@ -792,7 +806,7 @@ def to_library(value: Any, library: str, opti: Any, batched: bool = False) -> An
     if library.startswith("torch"):
         import torch
 
-        return torch.tensor(value, dtype=torch.float32 if library == "torch32" else torch.float64)
+        return torch.tensor(value, dtype=torch.float32 if library == "torch32" else torch.float64, requires_grad=True)
     if library == "jax":
         return pytest.importorskip("jax.numpy").asarray(value)
     return float(value) if value.ndim == 0 else value
@@ -928,7 +942,42 @@ def check(row_: Row, library: str, quick: bool = False) -> list[tuple[str, str, 
             results.append((case, "error", "no error: " + "; ".join(problems)[:300] if problems else "no error, and right"))
         else:
             results.append((case, "wrong" if problems else "ok", "; ".join(problems)[:400]))
+    if library == "torch32":
+        results.append(forward_derivatives(row_))
     return results
+
+
+def forward_derivatives(row_: Row) -> tuple[str, str, str]:
+    """
+    The derivatives of a single call by its first batched argument in forward mode, `torch.func.jacfwd()`, in single
+    precision: they must keep it. The inputs are AeroSandbox's tensors, `np.adopt(x)`, as the guide "Gradients with
+    PyTorch and JAX" says for this mode (PyTorch gives a plain tensor of no axes derivatives in double precision).
+    """
+    import torch
+
+    names = list(row_.batch)
+    arguments = {n: np.adopt(to_library(row_.batch[n][0], "torch32", None)) for n in names}
+
+    def tensors_in(x: Any) -> list:
+        if isinstance(x, asb.AeroSandboxObject):
+            x = [v for k, v in vars(x).items() if not k.startswith("_")]
+        if isinstance(x, dict):
+            x = list(x.values())
+        if isinstance(x, (list, tuple)):
+            return [t for v in x for t in tensors_in(v)]
+        return [x] if isinstance(x, torch.Tensor) and x.is_floating_point() else []
+
+    def total(x):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            leaves = tensors_in(row_.call(**(arguments | {names[0]: x})))
+        return torch.stack([torch.nan_to_num(t).sum() for t in leaves]) if leaves else torch.zeros(1)
+
+    try:
+        dtype = torch.func.jacfwd(total)(arguments[names[0]]).dtype
+    except Exception as e:
+        return "jacfwd", "error", f"{type(e).__name__}: {' '.join(str(e).split())}"
+    return ("jacfwd", "ok", "") if dtype == torch.float32 else ("jacfwd", "wrong", f"forward derivatives in {dtype}")
 
 
 def broadcasts(a: tuple, b: tuple) -> bool:
@@ -989,11 +1038,17 @@ IN_SUITE = (  # Rows that the test also checks in an `Opti` and with PyTorch, on
 )
 
 
-@pytest.mark.parametrize("library", ["Opti", "torch"])
+IN_SUITE_32 = (  # And in single precision: rows whose results were of double precision, one of each kind of repair
+    "library.aerodynamics.high_lift.high_lift_airfoil", "Airfoil", "structures.CantileverBeam", "numpy.quad",
+)
+
+
+@pytest.mark.parametrize("library", ["Opti", "torch", "torch32"])
 def test_batches_in_other_libraries(library):  # All rows in one test: PyTorch loads once
-    if library == "torch":
+    if library.startswith("torch"):
         pytest.importorskip("torch")
-    failed = [(r.name, *c) for r in ROWS if r.name in IN_SUITE for c in check(r, library, quick=True) if c[1] != "ok"]
+    names = IN_SUITE_32 if library == "torch32" else IN_SUITE
+    failed = [(r.name, *c) for r in ROWS if r.name in names for c in check(r, library, quick=True) if c[1] != "ok"]
     assert not failed, failed
 
 

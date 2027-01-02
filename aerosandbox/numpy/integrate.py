@@ -8,6 +8,7 @@ from typing import Any, Callable, Literal, Sequence
 from aerosandbox._renamed import with_guide
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
+    adopt,
     convert_like,
     get_value,
     gradient_of,
@@ -485,10 +486,10 @@ def quad(
     shape = () if is_one else _onp.broadcast_shapes(_onp.shape(a), _onp.shape(b))
     if shape:  # Arrays of limits: each interval alone, with the results in their shape
         n = int(_onp.prod(shape))
-        a, b = (_onp.reshape(x * _onp.ones(shape), -1) for x in (a, b))
+        a, b = (_onp.reshape(adopt(x) * _onp.ones(shape), -1) for x in (a, b))
         each = [quad(func, a[i], b[i], args, **dict(kwargs)) for i in range(n)]
-        if not each:  # An empty batch
-            return _onp.zeros(shape), _onp.zeros(shape)
+        if not each:  # An empty batch, of the library and precision of the limits
+            return _onp.reshape(_onp.zeros_like(b - a), shape), _onp.zeros(shape)
         return (
             _onp.reshape(_onp.stack([integral for integral, _ in each]), shape),
             _onp.reshape(_onp.array([float(error) for _, error in each]), shape),
