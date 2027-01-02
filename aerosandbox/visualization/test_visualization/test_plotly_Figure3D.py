@@ -11,11 +11,13 @@ from aerosandbox.visualization.plotly_Figure3D import (
 
 def test_reflect_over_XZ_plane():
     assert list(reflect_over_XZ_plane((1, 2, 3))) == [1, -2, 3]
-    points = reflect_over_XZ_plane([[1, 2, 3], [4, 5, 6]])
+    points = reflect_over_XZ_plane(np.array([[1, 2, 3], [4, 5, 6]]))
     np.testing.assert_array_equal(points, [[1, -2, 3], [4, -5, 6]])
-    for points in ([(1, 2), (3, 4)], np.ones((2, 3, 3))):
-        with pytest.raises(ValueError, match="Nx3"):
-            reflect_over_XZ_plane(points)
+    assert reflect_over_XZ_plane(np.ones((2, 3, 3)))[..., 1] == pytest.approx(-np.ones((2, 3)))  # A batch of points
+    with pytest.raises(ValueError, match=r"of shape \(\.\.\., 3\)"):
+        reflect_over_XZ_plane([(1, 2), (3, 4)])
+    with pytest.raises(ValueError, match="a list of lists of three"):  # Points, or the rows x, y and z?
+        reflect_over_XZ_plane([[1, 2, 3], [4, 5, 6], [7, 8, 9]])
 
 
 def test_lines_and_streamlines():

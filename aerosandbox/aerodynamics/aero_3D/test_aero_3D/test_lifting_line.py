@@ -2037,3 +2037,5 @@ def test_explain_with_the_residuals_constrained_outside():
     assert held["states"] == 0
     assert sum(t["push"] for t in held["terms"]) == pytest.approx(0, abs=1e-8)
     assert any("residuals" in t["term"] for t in held["terms"])
+    with pytest.raises(RuntimeError, match=r"unsolved: vortex_strengths \(nonlinear_lifting_line\.py:\d+\)"):
+        opti.analyze()  # It would hold them, whose equations are the user's, at their guesses

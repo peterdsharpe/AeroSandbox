@@ -279,6 +279,9 @@ def differentiate_root(
     in both modes and under `jax.jit()`: the derivatives come from the equations at the root, and those of the
     derivatives again, as far as they are taken. So `get_residual` may run again whenever derivatives are taken: it must
     change nothing, and give the same results then (a variable of its closure that changes later would change them).
+    Nor may it refer to what stores the root, or results of it, such as the analysis that computes it: the results hold
+    `get_residual` through PyTorch's graph, which Python's garbage collector does not see, so both would stay in memory
+    for good. Let it refer to a copy of that made before, or only to the values that it needs.
     For unknowns of an `Opti`, this takes Newton steps with a fixed Jacobian, one for each order that is exact: two, as an
     optimizer needs, and one more for each `gradient_of()` or `jacobian_of()` that runs, such as for stability
     derivatives. `root` may also be unknowns whose values come from a solver wherever an `Opti` evaluates

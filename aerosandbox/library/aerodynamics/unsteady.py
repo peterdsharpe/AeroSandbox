@@ -56,14 +56,9 @@ def calculate_reduced_time(
     if np.shape(velocity) == ():
         return 2 * velocity * time / chord
     else:
-        if np.size(velocity) != np.size(time):
+        if np.shape(velocity)[-1:] != np.shape(time)[-1:]:
             raise ValueError("The velocity history and time must have the same length")
-        reduced_time = np.zeros_like(time, dtype=float)
-        for i in range(len(time) - 1):
-            reduced_time[i + 1] = reduced_time[i] + (
-                velocity[i + 1] + velocity[i]
-            ) / 2 * (time[i + 1] - time[i])
-        return 2 / chord * reduced_time
+        return 2 / np.asarray(chord)[..., None] * np.cumulative_trapezoid(velocity, time, initial=0)  # A batch first
 
 
 def wagners_function(reduced_time: Vectorizable):
@@ -179,6 +174,15 @@ def indicial_gust_response(
     )
 
 
+def _check_history(reduced_time: Vectorizable, function: str) -> None:
+    """Raise an error for a `reduced_time` that is not one time history, a vector."""
+    if np.ndim(reduced_time) != 1:
+        raise ValueError(
+            f"`{function}()` takes one time history: `reduced_time` must be a vector, not of shape {np.shape(reduced_time)}. "
+            "For several, call it for each."
+        )
+
+
 def _duhamel_integral(integrand: Callable[[float, float], float], s: float) -> float:
     """
     Integrate `integrand(sigma, s)` over sigma, from 0 to s.
@@ -232,8 +236,10 @@ def calculate_lift_due_to_transverse_gust(
     Returns
     -------
     lift_coefficient : np.ndarray
-        The lift coefficient history of the flat plate.
+        The lift coefficient history of the flat plate, along the last axis: a batch of `plate_velocity` comes
+        first.
     """
+    _check_history(reduced_time, "calculate_lift_due_to_transverse_gust")
     if isinstance(angle_of_attack_deg, np.ndarray):
         raise TypeError(
             "Please provide either a Callable or a float for the angle of attack"
@@ -266,14 +272,14 @@ def calculate_lift_due_to_transverse_gust(
         integrated_value = _duhamel_integral(integrand, s)
         lift_coefficient.append(2 * np.pi * integrated_value / plate_velocity)
 
-    return np.array(lift_coefficient)
+    return np.stack(lift_coefficient, axis=-1)
 
 
 @renamed_arguments
 def calculate_lift_due_to_pitching_profile(
     reduced_time: np.ndarray,
     *,
-    angle_of_attack_deg: Callable[[float], float] | float,
+    angle_of_attack_deg: Callable[[float], float] | Vectorizable,
 ):
     """
     Calculate the Duhamel superposition integral of Wagner's problem.
@@ -285,9 +291,9 @@ def calculate_lift_due_to_pitching_profile(
     ----------
     reduced_time : np.ndarray
         Reduced time, equal to the number of semichords travelled. See function reduced_time.
-    angle_of_attack_deg : Callable[[float], float] | float
-        The angle of attack as a function of reduced time of the flat plate [deg]. Must be a
-        Callable that takes reduced time and returns angle of attack.
+    angle_of_attack_deg : Callable[[float], float] | Vectorizable
+        The angle of attack as a function of reduced time of the flat plate [deg], or a constant one: a number, or an
+        array of them for a batch.
 
         Note: this is the angle of attack at the three-quarter chord. If the plate pitches about
         its midchord by an angle theta(s), the rotation adds to it there: use theta + theta' / 2,
@@ -296,9 +302,19 @@ def calculate_lift_due_to_pitching_profile(
     Returns
     -------
     lift_coefficient : np.ndarray
-        The lift coefficient history of the flat plate.
+        The lift coefficient history of the flat plate, along the last axis: a batch of constant angles comes first.
     """
 
+    _check_history(reduced_time, "calculate_lift_due_to_pitching_profile")
+    if not callable(angle_of_attack_deg) and np.ndim(angle_of_attack_deg) != 0:  # A batch of constant angles
+        shape = np.shape(angle_of_attack_deg)
+        each = [
+            calculate_lift_due_to_pitching_profile(reduced_time, angle_of_attack_deg=angle)
+            for angle in np.reshape(angle_of_attack_deg, -1)
+        ]
+        if not each:  # An empty batch
+            return 0 * np.reshape(angle_of_attack_deg, shape + (1,)) * reduced_time
+        return np.reshape(np.stack(each), shape + (len(reduced_time),))
     if not (reduced_time >= 0).all():
         raise ValueError("Please use positive time. Negative time not supported")
 
@@ -359,7 +375,8 @@ def added_mass_due_to_pitching(
         The lift coefficient history of the flat plate.
     """
 
-    AoA = np.array([np.deg2rad(angle_of_attack_deg(s)) for s in reduced_time])
+    _check_history(reduced_time, "added_mass_due_to_pitching")
+    AoA = np.deg2rad(np.stack([np.asarray(angle_of_attack_deg(s)) for s in reduced_time]))
     da_ds = np.gradient(AoA, reduced_time)
 
     # TODO: generalize to all unsteady motion
@@ -468,8 +485,8 @@ def airplane_response_to_gust(
     Wing bending and pitching are not modeled. They can raise or lower the loads, so this does
     not replace the dynamic analysis that 14 CFR 25.341 requires for transports.
 
-    Each input is a single number, or a variable of an optimization. To compare several gusts or
-    airplanes, call this function for each, as in the example.
+    Each input is a number, or a variable of an optimization, or an array of them for a batch of gusts or airplanes,
+    which broadcast together: each case has its own grid of time, and the results have the batch first, (..., 301).
 
     Parameters
     ----------
@@ -525,21 +542,24 @@ def airplane_response_to_gust(
     if gust_gradient_distance is None:
         gust_gradient_distance = 12.5 * mean_geometric_chord
 
-    for name, value in {
-        "mass": mass,
-        "wing_area": wing_area,
-        "mean_geometric_chord": mean_geometric_chord,
-        "CLa": CLa,
-        "velocity": velocity,
-        "gust_velocity": gust_velocity,
-        "gust_gradient_distance": gust_gradient_distance,
-        "density": density,
-    }.items():
-        if np.shape(value) != ():
-            raise ValueError(
-                f"`{name}` must be a single number, but has a shape of {np.shape(value)}. "
-                f"To compare several values, call this function for each."
-            )
+    inputs = dict(
+        mass=mass,
+        wing_area=wing_area,
+        mean_geometric_chord=mean_geometric_chord,
+        CLa=CLa,
+        velocity=velocity,
+        gust_velocity=gust_velocity,
+        gust_gradient_distance=gust_gradient_distance,
+        density=density,
+    )
+    shape = np.broadcast_shapes(*map(np.shape, inputs.values()))
+    if shape:  # A batch: each case on its own grid of time, with the results in the shape of the batch
+        from aerosandbox.common import _stack, _unflatten
+
+        n = int(np.prod(shape))
+        flat = {k: np.reshape(np.broadcast_to(v, shape), n) for k, v in inputs.items()}
+        each = [airplane_response_to_gust(**{k: v[i] for k, v in flat.items()}) for i in range(n)]
+        return _unflatten(_stack(each), n, shape)
 
     mass_ratio = 2 * mass / (density * mean_geometric_chord * CLa * wing_area)
     H = (
@@ -588,7 +608,7 @@ def airplane_response_to_gust(
     }
 
 
-def top_hat_gust(reduced_time: float) -> float:
+def top_hat_gust(reduced_time: Vectorizable) -> Vectorizable:
     """
     Compute the velocity of a canonical example gust, as a function of reduced time.
 
@@ -600,15 +620,12 @@ def top_hat_gust(reduced_time: float) -> float:
     -------
     gust_velocity : float
     """
-    if 5 <= reduced_time <= 10:
-        gust_velocity = 1
-    else:
-        gust_velocity = 0
-
-    return gust_velocity
+    if isinstance(reduced_time, (int, float)):  # One number, at once
+        return 1.0 if 5 <= reduced_time <= 10 else 0.0
+    return np.where((reduced_time >= 5) & (reduced_time <= 10), 1.0, 0.0)
 
 
-def sine_squared_gust(reduced_time: float) -> float:
+def sine_squared_gust(reduced_time: Vectorizable) -> Vectorizable:
     """
     Compute the velocity of a canonical gust used by the FAA, as a function of reduced time.
 
@@ -629,18 +646,13 @@ def sine_squared_gust(reduced_time: float) -> float:
     start = 5
     finish = 10
     gust_width_to_chord_ratio = 5
-    if start <= reduced_time <= finish:
-        gust_velocity = (
-            gust_strength
-            * np.sin((np.pi * reduced_time) / gust_width_to_chord_ratio) ** 2
-        )
-    else:
-        gust_velocity = 0
-
-    return gust_velocity
+    gust_velocity = gust_strength * np.sin((np.pi * reduced_time) / gust_width_to_chord_ratio) ** 2
+    if isinstance(reduced_time, (int, float)):  # One number, at once
+        return gust_velocity if start <= reduced_time <= finish else 0.0
+    return np.where((reduced_time >= start) & (reduced_time <= finish), gust_velocity, 0.0)
 
 
-def gaussian_pitch_deg(reduced_time: float) -> float:
+def gaussian_pitch_deg(reduced_time: Vectorizable) -> Vectorizable:
     """
     Compute the angle of attack of a pitch maneuver resembling a Gaussian curve.
 
@@ -656,7 +668,7 @@ def gaussian_pitch_deg(reduced_time: float) -> float:
     return -25 * np.exp(-(((reduced_time - 7.5) / 3) ** 2))
 
 
-def linear_ramp_pitch_deg(reduced_time: float) -> float:
+def linear_ramp_pitch_deg(reduced_time: Vectorizable) -> Vectorizable:
     """
     Compute the angle of attack of a pitch maneuver resembling a linear ramp.
 
@@ -669,12 +681,9 @@ def linear_ramp_pitch_deg(reduced_time: float) -> float:
     angle_of_attack_deg : float
         In degrees.
     """
-    if reduced_time < 7.5:
-        angle_of_attack_deg = -3.3 * reduced_time
-    else:
-        angle_of_attack_deg = 2 * reduced_time - 40
-
-    return angle_of_attack_deg
+    if isinstance(reduced_time, (int, float)):  # One number, at once
+        return -3.3 * reduced_time if reduced_time < 7.5 else 2 * reduced_time - 40
+    return np.where(reduced_time < 7.5, -3.3 * reduced_time, 2 * reduced_time - 40)
 
 
 __getattr__ = module_getattr(globals())  # Names the new names of renamed functions

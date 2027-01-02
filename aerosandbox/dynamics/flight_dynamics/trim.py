@@ -11,10 +11,12 @@ from aerosandbox.common import (
     ImplicitAnalysis,
     _find_in,
     _get_numbers,
+    _has_pandas,
     _is_captured,
     _solve_at_reference,
     _solve_later,
     _unflatten,
+    _without_pandas,
 )
 from aerosandbox.numpy._dispatch import check_at_solution, jacobian_of
 from aerosandbox.numpy.calculus import _find_root_near
@@ -304,6 +306,13 @@ class Trim(ImplicitAnalysis):
             ):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
 
+        # Columns of pandas, as arrays: the analyses index them by position, and pandas can't hold their derivatives
+        if _has_pandas(op_point):
+            op_point = op_point._map_inputs(_without_pandas)
+        if any(hasattr(v, "to_numpy") for v in vars(mass_props).values()):
+            mass_props = mass_props.copy()
+            mass_props.__dict__.update({k: _without_pandas(v) for k, v in vars(mass_props).items()})
+
         ##### Initialize
         self.mass_props = mass_props
         self.controls = list(controls)
@@ -464,9 +473,12 @@ class Trim(ImplicitAnalysis):
             else:
                 x, jacobian = solve(_get_numbers(inputs))
 
-            # On a copy, since derivatives may run it again later (see `np.differentiate_root()`). Then the state of the root
+            # On a copy, since derivatives may run it again later (see `np.differentiate_root()`), of a copy of the trim as it
+            # is now, which stores no results: they would keep it alive through PyTorch's graph. Then the state of the root
+            given = copy.copy(self)
+
             def get_errors_of_copy(x):
-                return copy.copy(self)._get_errors_at(airplane, op_point, x)
+                return copy.copy(given)._get_errors_at(airplane, op_point, x)
 
             get_errors(np.differentiate_root(get_errors_of_copy, x, jacobian=jacobian))
             return

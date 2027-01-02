@@ -72,7 +72,8 @@ def black_box(
         also be their number, or be left out.
 
         If all arguments and the output are scalars, you can still call the wrapped function with
-        a vector: this calls the function for each element.
+        arrays of any shapes that broadcast together: this calls the function for each element,
+        and the result has their shape.
     n_out : int, optional
         The number of (scalar) outputs that the function returns. If more than 1, the wrapped
         function returns them as one vector.
@@ -738,7 +739,19 @@ def black_box(
             wrapped.sparsity = found if wrapped.sparsity is None else wrapped.sparsity | found
         return traced[key](*inputs)
 
-    wrapped = _with_signature(function, signature, lengths, call, n_out == 1)
+    def call_for_each(inputs: list) -> Vectorizable:
+        """For a function of scalars, the elements of arrays of any shapes that broadcast together, in their shape."""
+        if n_out != 1 or any(length != 1 for length in lengths):
+            return call(inputs)
+        batch = _numpy.broadcast_shapes(*(np.shape(x) for x in inputs))
+        if 0 in batch:  # An empty batch: no calls
+            return _numpy.zeros(batch)
+        if len(batch) <= 1 and batch != (1,):
+            return call(inputs)
+        flat = [np.reshape(np.broadcast_to(x, batch), -1) for x in inputs]
+        return np.reshape(call(flat), batch)
+
+    wrapped = _with_signature(function, signature, lengths, call_for_each, n_out == 1)
     wrapped.wrapped_function = wrapped_function
     wrapped.wrapper_class = BlackBox
     wrapped.sparsity = pattern
