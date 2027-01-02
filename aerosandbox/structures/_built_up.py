@@ -359,8 +359,11 @@ class _BuiltUp:
     GJ: Any
     _walls: Any
 
-    def __init__(self, surface: _Surface, chord, members: list, *, n_points: int = 8, decisions=None, slopes=None):
+    def __init__(
+        self, surface: _Surface, chord, members: list, *, n_points: int = 8, decisions=None, slopes=None, moving: bool = False
+    ):
         self.surface, self.chord, self.members = surface, chord, list(members)
+        self.moving = moving  # Whether an optimizer moves the airfoil (spare starts for its covers' inflections)
         # Along the stations' line, per length: the leading edge's move aft and the chord's change (...,) each, the pitch
         # of the ribs [m] (None: none); None: straight, without ribs
         self.slopes = slopes
@@ -1285,8 +1288,8 @@ class _BuiltUp:
         of the pieces, compression, its critical stress, shear and torque per unit loads (as the rows of strength); and
         `at(theta, slopes=True)`: of compression over its critical stress, its first and second derivatives in theta
         (exact but at the nose, where the rows' normal turns along the chord), and shear, its two derivatives and torque;
-        and `inflections` (..., P, K), starts where the side's curvature passes zero, or (of an airfoil that moves) where
-        a pair of such points is born (None: none).
+        and `inflections` (..., P, K), starts where the pieces' curvature passes zero, or (of an airfoil that moves)
+        where a pair of such points is born (None: none).
         """
         here = side_pieces
         _, _, _, _, E, G = self._layers[k]
@@ -1337,54 +1340,51 @@ class _BuiltUp:
         zero = 0 * (a + np.asarray(A)[..., None] + np.asarray(ratio)[..., None])[..., None]  # (..., P, 1)
         # Where its curvature passes zero (an inflection, as on a cambered airfoil's lower side), its critical stress
         # falls to the flat panel's within a short length, so its index may peak there more sharply than samples see:
-        # those points of this side of the airfoil (at phi along its whole chord, x = (1 - cos phi) / 2), by Newton's
-        # method from the samples' changes of sign, as `_read_at()`, each piece from all of them (those off it at its ends).
-        # Where the airfoil moves, a pair of them is born where the curvature is least, |z''| of one sign: from each
-        # such point, two spare starts, which move apart to the pair's points once it is born. How many, held: each
-        # inflection one, each least |z''| two (so a pair born, or two that meet, is the same count; more warn)
-        def bends(phi, surface):
-            x = (1 - np.cos(phi)) / 2
-            _, _, q, q1, q2 = surface.at(np.fmin(np.fmax(x, 1e-12), 1 - 1e-12), upper[:1], order=4)
-            dx, ddx = np.sin(phi) / 2, np.cos(phi) / 2
-            return q, q1 * dx, q2 * dx**2 + q1 * ddx  # z'' and its derivatives in phi
+        # those points, by Newton's method from the samples' changes of sign, as `_read_at()`. Where an optimizer moves
+        # the airfoil, a pair of them may be born where the curvature is least (|z''| of one sign): from each such point,
+        # two spare starts, which part to the pair's points once it is born. How many, held (more warn): each inflection
+        # one, and of an airfoil that moves each least |z''| two (so a pair born, or two that meet, count the same)
+        def bends(theta, a, b, surface):  # z'' and its first two derivatives in theta
+            x = ex(a) + ex(b - a) * (1 - np.cos(theta)) / 2
+            _, _, q, q1, q2 = surface.at(np.fmin(np.fmax(x, 1e-12), 1 - 1e-12), upper, order=4)
+            dx, ddx = ex(b - a) * np.sin(theta) / 2, ex(b - a) * np.cos(theta) / 2
+            return q, q1 * dx, q2 * dx**2 + q1 * ddx
 
         def inflections():
             with onp.errstate(all="ignore"):
-                q = onp.asarray(bends(_SAMPLES[None, :], self._surface_values())[0], dtype=float)[..., 0, :]
-            crossing, least = _zeros(q)[1], _least(q)
-            counts = onp.sum(crossing > 0, axis=-1) + 2 * onp.sum(least > 0, axis=-1)
-            return tuple(_AtMost(int(n)) for n in onp.ravel(counts)), crossing, least  # (Fewer at the solution: as safe)
+                q = onp.asarray(bends(_SAMPLES, _values(a), _values(b), self._surface_values())[0], dtype=float)
+            crossing = _zeros(q)[1]
+            least = _least(q) if self.moving else onp.zeros((*q.shape[:-1], 0))
+            count = onp.sum(crossing > 0, axis=-1) + 2 * onp.sum(least > 0, axis=-1)
+            return _AtMost(int(count.max(initial=0))), crossing, least  # (Fewer at the solution: as safe)
 
         _, crossing, least = self._decide(inflections)
-        phis = []
+        thetas = []
         if crossing.shape[-1]:
-            phi = _trailing(crossing, np.ndim(a))[..., None, :]
+            theta = _trailing(crossing, np.ndim(a) + 1)
             for _ in range(2):
-                q, dq, _ = bends(phi, self.surface)
-                phi = np.fmin(np.fmax(phi - q * dq / (dq**2 + 1e-24), 0.0), onp.pi)
-            phis.append(phi)
-        if least.shape[-1] and np.library_of(self.surface.P["upper"]) == "unsolved":  # (Of an airfoil that moves)
-            phi = _trailing(least, np.ndim(a))[..., None, :]
-            used = onp.asarray(phi > 0, dtype=float)
-            phi = onp.where(phi > 0, phi, onp.pi / 2)  # (Of a station with fewer: the rest stay there)
-            for _ in range(2):  # To the least |z''|: where z''' is 0
-                _, dq, ddq = bends(phi, self.surface)
-                phi = np.fmin(np.fmax(phi - used * dq * ddq / (ddq**2 + 1e-24), 0.0), onp.pi)
-            q, _, ddq = bends(phi, self.surface)
+                q, dq, _ = bends(theta, a, b, self.surface)
+                theta = np.fmin(np.fmax(theta - q * dq / (dq**2 + 1e-24), 0.0), onp.pi)
+            thetas.append(theta)
+        if least.shape[-1]:
+            theta = _trailing(least, np.ndim(a) + 1)
+            used = onp.asarray(theta > 0, dtype=float)
+            theta = onp.where(theta > 0, theta, onp.pi / 2)  # (Of a piece with fewer: the rest stay there)
+            for _ in range(2):  # To the least |z''|, where z''' is 0
+                _, dq, ddq = bends(theta, a, b, self.surface)
+                theta = np.fmin(np.fmax(theta - used * dq * ddq / (ddq**2 + 1e-24), 0.0), onp.pi)
+            q, _, ddq = bends(theta, a, b, self.surface)
             # Half the distance between the pair's points, of z'' as a parabola there (where it has not reached 0: none)
             half = np.sqrt(np.fmax(-2 * q * ddq / (ddq**2 + 1e-24), 0.0) * used + 1e-6)
             half = half / np.sqrt(1 + (half / _MOST) ** 2)
-            phi, half, used = np.concatenate([phi - half, phi + half], axis=-1), np.concatenate([half, half], axis=-1), onp.concatenate([used, used], axis=-1)
-            for _ in range(2):  # Each to its point of the pair, in steps of at most half of it (none where it has none)
-                q, dq, _ = bends(phi, self.surface)
+            theta = np.concatenate([theta - half, theta + half], axis=-1)
+            half, used = np.concatenate([half, half], axis=-1), onp.concatenate([used, used], axis=-1)
+            for _ in range(2):  # Each to its point of the pair, in steps of at most that half distance
+                q, dq, _ = bends(theta, a, b, self.surface)
                 step = -used * q * dq / (dq**2 + 1e-24)
-                phi = np.fmin(np.fmax(phi + step / np.sqrt(1 + (step / half) ** 2), 0.0), onp.pi)
-            phis.append(phi)
-        inflection = None
-        if phis:  # At each piece's theta (at its ends where they are off it)
-            x = (1 - np.cos(np.concatenate(phis, axis=-1))) / 2
-            cos = 1 - 2 * (x - ex(a)) / ex(b - a)
-            inflection = np.arccos(np.fmin(np.fmax(cos, -1 + 1e-12), 1 - 1e-12))
+                theta = np.fmin(np.fmax(theta + step / np.sqrt(1 + (step / half) ** 2), 0.0), onp.pi)
+            thetas.append(theta)
+        inflection = np.concatenate(thetas, axis=-1) if thetas else None
         walls = [self.wall_pieces.index(q) for q in here]
         share = G / self._walls["Gt"][..., walls]  # Of the wall's shear flow, the cover's layer's (..., P)
         q0 = 0.0 * share if flows is None else flows["q"][..., walls]
@@ -1718,6 +1718,7 @@ def _section(kulfan: tuple, chord, members: list, *, n_points: int = 8, slopes=N
     arrays = [*kulfan, chord, *(slopes or ()), *[getattr(m, f) for m in members for f in m.__dataclass_fields__]]
     arrays = [a for x in arrays for a in (x if isinstance(x, tuple) else (x,)) if a is not None and not isinstance(a, str)]
     unknown = [x for x in arrays if np.library_of(x) == "unsolved"]
+    moving = np.library_of(kulfan) == "unsolved"  # The airfoil
     if not unknown:
         s = _BuiltUp(surface, chord, members, n_points=n_points, slopes=slopes)
         return _results(s)
@@ -1737,12 +1738,12 @@ def _section(kulfan: tuple, chord, members: list, *, n_points: int = 8, slopes=N
         ]  # fmt: skip
         with onp.errstate(all="ignore"):
             twin = _BuiltUp(_Surface(*map(put, kulfan)), put(chord), twin_members, n_points=n_points,
-                            slopes=None if slopes is None else put(tuple(slopes)))
+                            slopes=None if slopes is None else put(tuple(slopes)), moving=moving)
             _results(twin)
         return tuple(twin.decisions)
 
     decisions = hold(decide, *unknown, message="where the members of a wing's section lie along its chord", same=_same)
-    return _results(_BuiltUp(surface, chord, members, n_points=n_points, decisions=decisions, slopes=slopes))
+    return _results(_BuiltUp(surface, chord, members, n_points=n_points, decisions=decisions, slopes=slopes, moving=moving))
 
 
 ##### Along the span
@@ -2149,7 +2150,7 @@ def _buckled(row: dict, M, V, T, steps: int = 3):
     The index of a cover's buckling (the row of `_BuiltUp._buckling()`) under loads M, V, T (..., n_stations), at points
     of its pieces (..., n_stations, n): their ends, and where it is largest along them, by Newton's method up the index
     (each step by its slope over the size of its curvature, at most `_MOST`: Newton's step near a maximum; with
-    derivatives through the steps) from `_HILLS`, evenly along each piece, and from the side's inflections and the
+    derivatives through the steps) from `_HILLS`, evenly along each piece, and from the pieces' inflections and the
     spare starts for those that a moving airfoil brings (`_BuiltUp._buckling()`). No choice is held but their number:
     each hill of the index lies within reach of a start, wherever the design moves it (a start held where the values
     had a peak missed one that the optimizer found: 2.3% over the rows).
