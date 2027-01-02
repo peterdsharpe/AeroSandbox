@@ -1125,7 +1125,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             A Nx3 of the induced velocity at those points. Given in geometry axes.
         """
         _get_single_operating_point(self.op_point, "The velocity field of NonlinearLiftingLine")
-        _run_again_if_changed(self)
+        _run_again_if_changed(self, "vortex_strengths")
         if vortex_strengths is None:
             vortex_strengths = self.vortex_strengths
 
@@ -1255,7 +1255,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             The figure.
         """
         _get_single_operating_point(self.op_point, "NonlinearLiftingLine.draw()")
-        _run_again_if_changed(self)
+        _run_again_if_changed(self, "vortex_strengths")
         if show_kwargs is None:
             show_kwargs = {}
 

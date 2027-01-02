@@ -62,7 +62,7 @@ class _Streamlines:
             The points of the streamlines, an array of shape (..., n_steps, 3) for seed points of shape (..., 3), in
             geometry axes [m].
         """
-        _run_again_if_changed(self)
+        _run_again_if_changed(self, "vortex_strengths")
         if self.verbose:
             print("Calculating streamlines...")
         if length is None:

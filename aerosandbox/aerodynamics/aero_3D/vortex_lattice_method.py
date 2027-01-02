@@ -106,9 +106,10 @@ def _flow_from_behind(analysis_name: str, *values: onp.ndarray) -> str | None:
     if behind.shape[1] > 1:
         where += f" in {onp.sum(onp.any(behind, axis=0))} of {behind.shape[1]} operating points"
     return (
-        f"{analysis_name}: {where}, the air meets the trailing edge first, as at an angle of attack or sideslip beyond "
-        "90 degrees. A vortex lattice gives the lift of forward flight there, of the wrong sign, so its results are "
-        "wrong. `LiftingLine`, `NonlinearLiftingLine` and `AeroBuildup` model this flow."
+        f"{analysis_name}: {where}, the air meets the trailing edge first, as beyond 90 degrees of angle of attack or "
+        "sideslip, or on the retreating side of a fast rotation. A vortex lattice gives the lift of forward flight there, "
+        "of the wrong sign, so its results are wrong. `LiftingLine`, `NonlinearLiftingLine` and `AeroBuildup` model this "
+        "flow."
     )
 
 
@@ -133,8 +134,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
     It leaves out stall (the lift keeps rising with the angle of attack), fuselages, propulsors and
     wave drag. `AeroBuildup` and `LiftingLine` include stall, fuselages and wave drag.
-    Nor does it model air that meets the trailing edges first, as at an angle of attack or sideslip beyond 90 degrees:
-    there it gives the lift of forward flight, of the wrong sign, and warns.
+    Nor does it model air that meets the trailing edges first, as beyond 90 degrees of angle of attack or sideslip, or on
+    the retreating side of a fast rotation: there it gives the lift of forward flight, of the wrong sign, and warns.
 
     Compressibility is included with the Prandtl-Glauert equation, as in AVL. This holds for thin
     wings without shock waves: above a Mach number of about 0.7 (more if the wing is swept), the
@@ -1501,7 +1502,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         op_point = _get_single_operating_point(
             self.op_point, "The velocity field of VortexLatticeMethod"
         )
-        _run_again_if_changed(self)
+        _run_again_if_changed(self, "vortex_strengths")
         return np.concatenate(
             [
                 influence @ _as_column(self.vortex_strengths)
@@ -1604,7 +1605,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             The figure.
         """
         _get_single_operating_point(self.op_point, "VortexLatticeMethod.draw()")
-        _run_again_if_changed(self)
+        _run_again_if_changed(self, "vortex_strengths")
 
         if show_kwargs is None:
             show_kwargs = {}

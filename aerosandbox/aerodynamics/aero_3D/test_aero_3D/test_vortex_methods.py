@@ -1018,6 +1018,49 @@ def test_queries_after_a_change_of_the_inputs(AnalysisClass):
         analysis.op_point.alpha_deg = 8.0  # Another number
         assert analysis.get_velocity_at_points(point) == pytest.approx(expected[1], rel=1e-12)
 
+    # A copy answers from the results that it holds, whose inputs are its own
+    copied = analysis.copy()
+    strengths = copied.vortex_strengths
+    assert copied.get_spanwise_loads()["root_bending_moment"] == pytest.approx(expected[0], rel=1e-12)
+    assert copied.vortex_strengths is strengths
+
+    # A tensor changed in place, as by an optimizer's step
+    torch = pytest.importorskip("torch")
+    alpha = torch.tensor(4.0, dtype=torch.float64, requires_grad=True)
+    analysis = analyze(AnalysisClass, airplane, alpha_deg=alpha)
+    analysis.run()
+    with torch.no_grad():
+        alpha += 4
+    loads = analysis.get_spanwise_loads()
+    assert float(loads["root_bending_moment"]) == pytest.approx(expected[0], rel=1e-10)
+
+
+def test_queries_in_an_optimization():
+    """
+    In an `Opti`, where a run of `NonlinearLiftingLine` adds its unknowns and equations, a query never runs it again: with
+    the inputs of the run, it reads its results; after a change, it raises an error that says to call `run()`; and the
+    solution's copy, `sol(analysis)`, gives the loads at the solution, as numbers.
+    """
+    airplane = make_airplane()
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3.0)
+    analysis = analyze(asb.NonlinearLiftingLine, airplane, alpha_deg=alpha)
+    aero = analysis.run()
+    opti.subject_to(aero["CL"] == 0.5)
+    sizes = opti.nx, opti.ng
+    analysis.get_spanwise_loads()
+    assert (opti.nx, opti.ng) == sizes
+    sol = opti.solve(verbose=False)
+    loads = sol(analysis).get_spanwise_loads()
+    assert (opti.nx, opti.ng) == sizes
+    assert np.is_number(loads["root_bending_moment"])
+    fresh = analyze(asb.NonlinearLiftingLine, airplane, alpha_deg=sol(alpha)).get_spanwise_loads()
+    assert loads["root_bending_moment"] == pytest.approx(fresh["root_bending_moment"], rel=1e-6)
+    analysis.op_point.velocity = 25
+    with pytest.raises(RuntimeError, match="call `run\\(\\)`"):
+        analysis.get_spanwise_loads()
+    assert (opti.nx, opti.ng) == sizes
+
 
 @pytest.mark.parametrize("Analysis", [asb.AeroBuildup, *ANALYSES])
 def test_reference_points_of_a_batch(Analysis):
