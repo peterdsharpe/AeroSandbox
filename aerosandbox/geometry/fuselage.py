@@ -1121,6 +1121,15 @@ class Fuselage(AeroSandboxObject):
         Splits each section into N=`ratio` smaller subsections by inserting new cross-sections
         (xsecs) as needed.
 
+        Where two cross-sections have the same axes (width and height in the same directions), the new ones between them
+        lie on the straight surface between them, so the pieces have the same surface, volume, mass and distance as the
+        whole (to rounding). (Where the axes turn, the new ones are planar, in the axes between, and the surface of the
+        pieces differs from the whole's, as a wing's does where its twist changes.) Between two of different shapes, the
+        straight surface's cross-sections are not superellipses: each new one blends the two, each with its share of the
+        width and of the height there, in all that reads it (its `shape` is the superellipse through its corners, which
+        OpenVSP files get; setting `shape` makes it that superellipse). Such a blend can't be a cross-section of a
+        smooth loft, whose surface is superellipses, beside a part that curves: there, it raises a `ValueError`.
+
         This can allow for finer aerodynamic resolution of sectional properties in certain
         analyses.
 
