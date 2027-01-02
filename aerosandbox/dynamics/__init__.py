@@ -12,8 +12,10 @@ from aerosandbox.dynamics.rigid_body import (
     DynamicsRigidBody3DBodyQuaternion as DynamicsRigidBody3DBodyQuaternion,
 )
 from aerosandbox.dynamics.flight_dynamics import (
+    added_mass as added_mass,
     get_characteristic_polynomials as get_characteristic_polynomials,
     get_linearized_dynamics as get_linearized_dynamics,
     get_modes as get_modes,
+    LinearizedFlight as LinearizedFlight,
     Trim as Trim,
 )

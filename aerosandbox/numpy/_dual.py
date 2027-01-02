@@ -934,3 +934,8 @@ def tangent_of(x, n_directions: int):
     if type(x) is Dual:
         return np.asarray(x.tangent)
     return np.zeros((n_directions,) + np.shape(x))
+
+
+def call_later(f, shapes: tuple, inputs: list) -> tuple:
+    """The results of `f` for the values of the inputs, without derivatives."""
+    return tuple(f(*[np.asarray(values(x), float) for x in inputs]))

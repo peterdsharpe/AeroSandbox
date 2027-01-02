@@ -393,8 +393,16 @@ _FORMULA = object()  # A choice that `hold()` made without values, as a formula
 class _Choices:
     """The choices of `hold()` in a run of `hold_at()`: made at the reference, then the same ones in the trace."""
 
-    def __init__(self, made: list[tuple[str, Any]] | None = None) -> None:
+    def __init__(self, made: list[tuple[str, Any]] | None = None, *, by_message: bool = False) -> None:
         self.made = [] if made is None else made
+        # For the later runs of a residual (see `_same_choices()`): the n-th choice of a message is the n-th of its first run
+        # with that message, whatever came between. A message comes as often as in the first run, or not at all, where a
+        # cache skips what made it, such as the direction of a wing: one left out between others is an error
+        self.by_message = by_message
+        self.places: dict[str, list[int]] = {}
+        for i, (kind, _) in enumerate(self.made if by_message else ()):
+            self.places.setdefault(kind, []).append(i)
+        self.counts: dict[str, int] = {}
         self.recording = made is None  # At the reference, where arrays of JAX and PyTorch have values only for `hold()`
         self.next = 0
 
@@ -411,11 +419,28 @@ class _Choices:
             is_formula = not has_values and library_of(decision) is not None
             self.made.append((message, _FORMULA if is_formula else decision))
             return decide(*args) if is_formula else decision
+        if self.by_message:
+            n = self.counts.get(message, 0)
+            places = self.places.get(message, [])
+            if n == len(places):
+                raise RuntimeError(f"A residual chose {message!r} more often than in its first run, so it is another function.")
+            self.counts[message] = n + 1
+            decision = self.made[places[n]][1]
+            return decide(*args) if decision is _FORMULA else decision
         if self.next == len(self.made) or self.made[self.next][0] != message:
             raise RuntimeError(f"`hold_at()`: the function chose {message!r}, which it did not choose at the reference.")
         decision = self.made[self.next][1]
         self.next += 1
         return decide(*args) if decision is _FORMULA else decision
+
+    def check_all_made(self) -> None:
+        """For `by_message`: raise an error if a later run of a residual left out some choices of a message, but not all."""
+        for message, places in self.places.items():
+            if 0 < self.counts.get(message, 0) < len(places):
+                raise RuntimeError(
+                    f"A residual chose {message!r} {self.counts.get(message, 0)} times, and {len(places)} times in its first "
+                    "run: it must make the same choices whenever it runs (see `np.differentiate_root()`)."
+                )
 
 
 _reference: contextvars.ContextVar[_Choices | None] = contextvars.ContextVar("reference", default=None)
@@ -582,6 +607,69 @@ def needs_derivatives(x) -> bool:
     return _module(library_of(x)).needs_derivatives(x)
 
 
+def root(get_residual, value, matrix, solve, *, first: "_FirstRun | None" = None):
+    """
+    Return `value`, a root of `get_residual()` that a solver found with numbers, as an array of the library of the arrays
+    that the residual depends on (PyTorch or JAX), with the derivatives by them that follow from the implicit function
+    theorem, exact at each order. `solve(b, matrix, transposed)` solves linear equations with the Jacobian of the residual
+    by the root there, or its transpose, whose numbers `matrix` holds (or `None`). The residual may run again when
+    derivatives are taken, so it must change nothing; it then makes the choices of `hold()` of its first run. `first`, a
+    `_FirstRun` at `value`, is that run, if it has run.
+    """
+    if first is None:
+        first = _FirstRun(get_residual, value)
+    return _module(library_of(first.residual)).root(first, value, matrix, solve)
+
+
+class _FirstRun:
+    """
+    The first run of a residual at a root, for `root()`: its result, the residual whose later runs make the choices of
+    `hold()` that this one made (see `_same_choices()`), and, with PyTorch, the tensors that it takes from elsewhere.
+    """
+
+    def __init__(self, get_residual: Callable, x) -> None:
+        self.get_residual = _same_choices(get_residual)
+        self.found = None
+        if "torch" in sys.modules:  # Then it may depend on tensors, also through a closure
+            self.residual, self.found = _module("torch").run_finding_inputs(self.get_residual, x)
+        else:
+            self.residual = self.get_residual(x)
+
+
+def _same_choices(get_residual: Callable) -> Callable:
+    """
+    `get_residual`, whose later runs make the choices of `hold()` that its first made, where `hold_at()` holds them: as in a
+    backward pass, which comes after the function that `hold_at()` wraps (and in PyTorch's own thread for a GPU), or where
+    JAX traces it again.
+    """
+    first: list[Any] = []  # Whether there was a reference, and the choices of the first run
+
+    def run(x):
+        if first:
+            choices = _Choices(list(first[1]), by_message=True) if first[0] else None
+            token = _reference.set(choices)
+            try:
+                residual = get_residual(x)
+            finally:
+                _reference.reset(token)
+            if choices is not None:
+                choices.check_all_made()
+            return residual
+        choices = _reference.get()
+        count = (lambda: len(choices.made) if choices.recording else choices.next) if choices is not None else (lambda: 0)
+        start = count()
+        residual = get_residual(x)
+        first[:] = [choices is not None, [] if choices is None else choices.made[start : count()]]
+        return residual
+
+    return run
+
+
+def solver_of_sparse(rows, columns, entries, like):
+    """`solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers, for arrays like `like`."""
+    return _module(library_of(like)).solver_of_sparse(rows, columns, entries, like)
+
+
 def gradient_of(f, x, *, like=None):
     """
     Return the derivatives of the number `f(x)` by `x`, in the shape of `x`. They have derivatives, too.
@@ -590,6 +678,16 @@ def gradient_of(f, x, *, like=None):
     array, pass that as `like`, for its library and precision.
 
     If `f` works on each element of a vector, `np.gradient_of(lambda x: np.sum(f(x)), x)` gives the slope at each one.
+
+    Through an analysis that solves equations, such as `asb.NonlinearLiftingLine`, `asb.Trim`, or a function that solves
+    an `Opti` of its own, this is the total derivative: the solution moves along, by the implicit function theorem. The
+    analysis then solves its own problem, also with `opti=`, instead of adding its equations to yours: at each point
+    where the derivative is evaluated, as at each iteration of your solve, where it starts from its solution before
+    (and from its own initial guess at the first of each of your solves). So each evaluation costs about one solve of
+    that analysis: for values alone, let its equations join your problem with `opti=`. The derivatives are exact up to
+    the second order, as a solver needs, and one order more for each `np.gradient_of()` that runs (for tensors of
+    PyTorch and arrays of JAX, each order). A derivative checker (`derivative_test`) that steps by 1e-8 sees the
+    tolerance of the solve inside, not wrong derivatives.
     """
     like = x if like is None else like
     library = library_of(like)
@@ -674,10 +772,15 @@ def convert_like(x, like):
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     """
-    Return arrays with these shapes: the results of `f` for the values of the inputs, which `jax.jit()` or
-    `jax.vmap()` traces now. When the traced function runs, JAX calls `f` with NumPy arrays.
+    Return arrays with these shapes: the results of `f` for the values of the inputs, without derivatives, such as the
+    solution of a solver of numbers. Where `jax.jit()` or `jax.vmap()` traces the inputs now, JAX calls `f` with NumPy
+    arrays when the traced function runs; for unknowns of an `Opti`, the engine calls it wherever it evaluates them, as at
+    each iterate of a solve.
     """
-    return _module(library_of(inputs)).call_later(f, shapes, inputs)
+    library = library_of(inputs)
+    if library is None:
+        return tuple(f(*inputs))
+    return _module(library).call_later(f, shapes, inputs)
 
 
 def solve_sparse(rows, columns, entries, b):

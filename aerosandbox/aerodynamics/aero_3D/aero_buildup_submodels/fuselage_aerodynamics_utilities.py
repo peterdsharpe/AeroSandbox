@@ -178,17 +178,44 @@ def munk_apparent_mass_factor(fineness_ratio: Vectorizable) -> Vectorizable:
     Parameters
     ----------
     fineness_ratio : Vectorizable
-        The length of the body divided by its maximum diameter [-]. It is clipped to a range of 1.01 to 1000. The kinks
-        are at bodies about as thick as long, near a sphere where the formula fails, and 1000 times longer than thick,
-        where `1 - e` gets too small for floats: outside of the range of fuselages.
+        The length of the body divided by its maximum diameter [-]. Below 1, the body is an oblate spheroid, shorter
+        along its axis than across it, whose factor is negative. The factor is analytic in the fineness ratio, also at a
+        sphere (1), where it is 0. A fineness ratio of 0 or less counts as a sphere.
 
     Returns
     -------
     Vectorizable
         The factor [-], from 0 for a sphere to 1 for an infinitely slender body.
     """
-    e = (1 - 1 / np.clip(fineness_ratio, 1.01, 1000) ** 2) ** 0.5  # Eccentricity
-    log_term = np.log((1 + e) / (1 - e))
-    alpha_0 = 2 * (1 - e**2) / e**3 * (log_term / 2 - e)
-    beta_0 = 1 / e**2 - (1 - e**2) / (2 * e**3) * log_term
+    _, alpha_0, beta_0, _ = _spheroid_coefficients(fineness_ratio)
     return beta_0 / (2 - beta_0) - alpha_0 / (2 - alpha_0)
+
+
+_N_TERMS = 52  # Of the series of `_spheroid_coefficients()` for |x| < 1/2: the first left out is below 2^-52 / 100
+
+
+def _spheroid_coefficients(fineness_ratio: Vectorizable) -> tuple[Vectorizable, Vectorizable, Vectorizable, Vectorizable]:
+    """
+    Of a spheroid of this fineness ratio f, its length along its axis over its diameter (prolate above 1, oblate below 1):
+    x = 1 - 1 / f^2, the square of the eccentricity of a prolate one; Lamb's alpha_0 and beta_0 (Art. 114), from which its
+    added masses follow, k1 = alpha_0 / (2 - alpha_0) along its axis and k2 = beta_0 / (2 - beta_0) across it (Art. 373);
+    and (beta_0 - alpha_0) / x. All are analytic in f: with S(x), the sum of x^k / (2 k + 3) over k >= 0, alpha_0 =
+    2 (1 - x) S and beta_0 = 1 - (1 - x) S. Near a sphere, where |x| < 1/2, this series gives them to rounding, and beyond
+    S = (artanh(s) - s) / s^3 with s = sqrt(x) (prolate; artanh(s) = ln(f (1 + s)), without a difference that loses
+    digits for long bodies), or (t - arctan(t)) / t^3 with t = sqrt(-x) (oblate), so that the two join to rounding.
+    """
+    f = np.where(fineness_ratio > 0, fineness_ratio, 1.0)
+    x = 1 - 1 / f**2
+    is_near = np.abs(x) < 0.5
+    near = np.where(is_near, x, 0.0)  # (Each formula gets inputs where it holds, also where it is not chosen)
+    S_near, T_near = 0 * near, 0 * near  # T is the sum of x^k / (2 k + 5): (S - 1/3) / x
+    for k in reversed(range(_N_TERMS)):
+        S_near, T_near = S_near * near + 1 / (2 * k + 3), T_near * near + 1 / (2 * k + 5)
+    is_prolate = x >= 0.5
+    s = np.sqrt(np.where(is_prolate, x, 0.75))
+    S_prolate = (np.log(np.where(is_prolate, f, 2.0) * (1 + s)) - s) / s**3
+    t = np.sqrt(np.where(x <= -0.5, -x, 0.75))
+    S_far = np.where(is_prolate, S_prolate, (t - np.arctan(t)) / t**3)
+    S = np.where(is_near, S_near, S_far)
+    T = np.where(is_near, T_near, (S_far - 1 / 3) / np.where(is_near, 1.0, x))
+    return x, 2 * (1 - x) * S, 1 - (1 - x) * S, 3 * (S - T)

@@ -2,10 +2,11 @@ from aerosandbox._optional_packages import optional_package
 from aerosandbox._callers import _user_stacklevel
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox._renamed import OldMember
-from aerosandbox.common import _Default, _runs_on_batches, _find_in
+from aerosandbox.common import _Default, _runs_on_batches, _find_in, _is_captured, _solve_at_reference, _solve_later
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike, Scalar
-from aerosandbox.numpy._dispatch import jacobian_of, scan
+from aerosandbox.numpy._dispatch import call_later, jacobian_of
+from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
@@ -30,7 +31,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _is_vectorized,
     _relative_to,
 )
-from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads, _get_numbers_of_field
 from aerosandbox.aerodynamics.aero_3D._results import _ComponentLoads, get_loads
 from aerosandbox.aerodynamics.aero_3D._streamlines import _Streamlines
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
@@ -46,6 +47,8 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
+import copy
+import functools
 import warnings
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
@@ -709,6 +712,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         def unflat(x):
             return np.reshape(x, (n_points, -1)) if is_batch else x
 
+        # Not `self` in the functions of the residual: it stores the root, which would keep it alive through PyTorch's graph
+        # (see `np.differentiate_root()`)
+        settings = dict(model_size=self.model_size, n_crit=self.n_crit, xtr_upper=self.xtr_upper, xtr_lower=self.xtr_lower)
+
         def get_section_aerodynamics(alphas):
             aero = _get_swept_section_aerodynamics(
                 airfoil_stack,
@@ -717,10 +724,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                 Re=flat(Res),
                 mach=flat(machs),
                 control_surfaces=stacked_control_surfaces,
-                model_size=self.model_size,
-                n_crit=self.n_crit,
-                xtr_upper=self.xtr_upper,
-                xtr_lower=self.xtr_lower,
+                **settings,
             )
             return {key: unflat(value) for key, value in aero.items()}
 
@@ -815,12 +819,6 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                         lambda x: np.sum(get_section_CLs(x)), alphas, like=CLs
                     )
                 )
-            elif np.is_symbolic(CLs):
-                # From the same run of the sections: the derivatives that the optimizer takes of them anyway. The steps
-                # themselves have no derivatives (see below).
-                CLas = np.stop_derivatives(
-                    np.gradient_of(lambda x: np.sum(get_section_CLs(x)), np.stop_derivatives(alphas))
-                )
             else:
                 CLas = None
                 if np.is_number(CLs) and has_exact_slopes[0]:
@@ -841,13 +839,62 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                 alpha_influences,
             )
 
-        def get_jacobian(CLas, alpha_influences):
+        def get_jacobian(CLas, alpha_influences, CL_per_vortex_strength=CL_per_vortex_strength):
             diagonal = (
                 np.expand_dims(CL_per_vortex_strength, -1) * np.eye(len(chords))
                 if is_batch
                 else np.diag(CL_per_vortex_strength)
             )
             return diagonal - np.expand_dims(CLas, -1) * alpha_influences
+
+        def take_steps(get_residuals, get_jacobian, thin_airfoil_CLas, vortex_strengths):
+            """Solve with numbers from these strengths. Return the solution, its slopes, and whether it is solved."""
+            for step in range(80):
+                # Each operating point takes its own steps, as in a run of its own, until it is solved
+                residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
+                largest_residual = np.max(np.abs(residuals), axis=-1, keepdims=True)
+                is_solved = largest_residual < 1e-10
+                if np.all(is_solved):
+                    return vortex_strengths, CLas, True
+                # Past stall, the slope is zero or negative. A small positive one keeps the steps
+                # short. Close to a solution, the true slope is needed to stay there.
+                CLas = np.where(
+                    largest_residual > 1e-3,
+                    np.maximum(CLas, 0.15 * thin_airfoil_CLas),
+                    CLas,
+                )
+                change = _solve(get_jacobian(CLas, alpha_influences), residuals)
+                # The few cases that are left after 50 steps jump back and forth across a solution, such as at
+                # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
+                vortex_strengths = np.where(
+                    is_solved,
+                    vortex_strengths,
+                    vortex_strengths - (change if step < 50 else change / 2),
+                )
+            return vortex_strengths, CLas, False
+
+        def check_convergence(CL_errors, in_solve: bool = False) -> None:
+            """
+            Warn if the lift coefficients, by how much they are off at each operating point, are not solved: in a solve, raise.
+
+            Steps that stop between their tolerance (1e-10) and 0.02, as where they jump back and forth across a kink of a
+            lift curve at a low Reynolds number, count as solved, with numbers as in an optimization: that is within
+            the accuracy of the sections' lift, and a point of an optimization so keeps its values, as a run with numbers
+            does.
+            """
+            CL_error = np.max(CL_errors)
+            if CL_error > 0.02:
+                where = ""
+                if is_batch:
+                    points = np.flatnonzero(np.get_value(CL_errors) > 0.02)
+                    where = f" at {len(points)} of {n_points} operating points (at {points[:10].tolist()} of the flat batch)"
+                message = (
+                    f"LiftingLine did not converge{where}: the lift coefficient of a wing section is off by {CL_error:.2g}.\n"
+                    "This happens past stall, where lifting-line theory may have several solutions, or none."
+                )
+                if in_solve:  # This point of an optimization has no values, see `np.call_later()`
+                    raise ValueError(message)
+                warnings.warn(message + "\nTreat these results as rough estimates.", stacklevel=_user_stacklevel())
 
         thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
         vortex_strengths = self._initial_vortex_strengths
@@ -860,72 +907,107 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             held = _refuse_held_tensors(self, get_section_aerodynamics(get_alphas(0 * V_normal)[0]))
             is_symbolic = np.is_symbolic(held)
             has_tensors = not is_symbolic and np.library_of(held) is not None
-        if has_tensors:  # Take the steps with numbers
+
+        def run_with_numbers(numbers):
+            """The strengths from a run of a copy with numbers, for traced arrays. (Its warnings could not show there.)"""
+            numbers.verbose = False
+            numbers.added_velocity = _get_numbers_of_field(self.added_velocity)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                numbers.run()
+            return (np.asarray(numbers.vortex_strengths, float),)
+
+        if is_symbolic and _find_in(self, lambda x: np.library_of(x) == "jax" or None):
+            # Traced by `jax.jit()` or `jax.vmap()`: a run with numbers, when the traced function runs. (Of a copy, which
+            # keeps the attributes that it has now: the arrays set below are no inputs)
+            (vortex_strengths,) = _solve_later(copy.copy(self), run_with_numbers, (np.shape(V_normal),))
+        elif is_symbolic and _find_in(self, lambda x: np.library_of(x) == "torch" or None):
+            # Traced by `torch.vmap()`, or a CUDA graph is captured: always the same steps (see `_find_root_near()`), from
+            # the solution at the reference of `np.hold_at()` if there is one, else from that of thin airfoils, and NaN
+            # where they do not converge. Their unknowns are the lift coefficients, whose size is 1.
+            if _is_captured(self):
+                (start,) = _solve_at_reference(self, run_with_numbers, "LiftingLine")
+            else:
+                residuals, _, alpha_influences = get_residuals(0 * V_normal)
+                start = -_solve(get_jacobian(thin_airfoil_CLas, alpha_influences), residuals)
+            _, CLas, alpha_influences = get_residuals(start)
+            lift = _find_root_near(
+                lambda CLs: CLs - get_section_CLs(get_alphas(CLs / CL_per_vortex_strength)[0]),
+                CL_per_vortex_strength * start,
+                np.expand_dims(CL_per_vortex_strength, -1) * np.linalg.inv(get_jacobian(CLas, alpha_influences)),
+                scale=1,
+            )
+            vortex_strengths = lift / CL_per_vortex_strength
+        elif is_symbolic:
+            # The strengths from the steps with numbers, at each point where the optimizer evaluates the problem (see
+            # `np.call_later()`), on one function of the engine, made once: of the residuals, slopes and influences at
+            # any strengths, and of all the unknowns that they depend on, also those that a function such as the
+            # `section_model` holds. `np.differentiate_root()` below gives the strengths their exact derivatives.
+            from aerosandbox.optimization._block import newest_runs
+            from aerosandbox.optimization.opti import _get_engine
+
+            strengths = _unsolved.make_input(np.zeros(np.shape(V_normal)), "vortex_strengths")
+            alphas, alpha_influences = get_alphas(strengths)
+            parts = [
+                CL_per_vortex_strength * strengths - get_section_CLs(alphas),
+                np.gradient_of(lambda x: np.sum(get_section_CLs(x)), alphas),
+                alpha_influences,
+                CL_per_vortex_strength,
+                thin_airfoil_CLas,
+            ]
+            unknowns = [node for node in _unsolved.in_order(parts) if node.fn is None and node.library is None]
+            unknowns.remove(strengths.node)
+            kept = {}  # The function of the engine
+
+            def solve(*values):
+                at = dict(zip(unknowns, values))
+
+                def get_parts(vortex_strengths):
+                    return _get_engine().evaluate(parts, {**at, strengths.node: vortex_strengths}, kept)
+
+                residuals, _, alpha_influences, CL_per_vortex_strength, thin_airfoil_CLas = get_parts(
+                    np.zeros(np.shape(V_normal))
+                )
+                jacobian = functools.partial(get_jacobian, CL_per_vortex_strength=CL_per_vortex_strength)
+                solution, _, is_solved = take_steps(
+                    lambda x: get_parts(x)[:3],
+                    jacobian,
+                    thin_airfoil_CLas,
+                    -_solve(jacobian(thin_airfoil_CLas, alpha_influences), residuals),
+                )
+                if not is_solved:
+                    check_convergence(np.max(np.abs(get_parts(solution)[0]), axis=-1), newest_runs.calls is not None)
+                return (solution,)
+
+            (vortex_strengths,) = call_later(
+                solve, (np.shape(V_normal),), [_unsolved.Unsolved(node) for node in unknowns]
+            )
+        elif has_tensors:  # Take the steps with numbers
             numbers = self._get_numbers()
             numbers.verbose = False
             numbers.run()
             vortex_strengths = numbers.vortex_strengths
-        elif vortex_strengths is None:
-            residuals, _, alpha_influences = get_residuals(0 * V_normal)
-            vortex_strengths = -_solve(
-                get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
-            )
-        if is_symbolic:
-            # 12 steps, through `scan()`, so that JAX traces one step and not 12. For an `Opti`, this is the same loop
-            # in Python. Each step is the large-residual step below.
-            def take_step(carry, _):
-                residuals, CLas, alpha_influences = get_residuals(carry[0])
-                CLas = np.maximum(CLas, 0.15 * thin_airfoil_CLas)
-                change = _solve(get_jacobian(CLas, alpha_influences), residuals)
-                return (carry[0] - change, CLas), None
-
-            slopes = thin_airfoil_CLas  # Of the shape of the steps' slopes, as `scan()` needs
-            if is_batch:
-                slopes = np.broadcast_to(slopes, np.shape(vortex_strengths))
-            (vortex_strengths, CLas), _ = scan(
-                take_step, (vortex_strengths, slopes), length=12
-            )
-        for step in range(0 if has_tensors or is_symbolic else 80):
-            # Each operating point takes its own steps, as in a run of its own, until it is solved
-            residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
-            largest_residual = np.max(np.abs(residuals), axis=-1, keepdims=True)
-            is_solved = largest_residual < 1e-10
-            if np.all(is_solved):
-                break
-            # Past stall, the slope is zero or negative. A small positive one keeps the steps
-            # short. Close to a solution, the true slope is needed to stay there.
-            CLas = np.where(
-                largest_residual > 1e-3,
-                np.maximum(CLas, 0.15 * thin_airfoil_CLas),
-                CLas,
-            )
-            change = _solve(get_jacobian(CLas, alpha_influences), residuals)
-            # The few cases that are left after 50 steps jump back and forth across a solution, such as at
-            # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
-            vortex_strengths = np.where(
-                is_solved,
-                vortex_strengths,
-                vortex_strengths - (change if step < 50 else change / 2),
-            )
+        else:
+            if vortex_strengths is None:
+                residuals, _, alpha_influences = get_residuals(0 * V_normal)
+                vortex_strengths = -_solve(
+                    get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
+                )
+            vortex_strengths, CLas, _ = take_steps(get_residuals, get_jacobian, thin_airfoil_CLas, vortex_strengths)
         # The slopes at the solution: exact with numbers, unless an airfoil's own method needs them
-        self._section_CL_slopes = None if has_tensors else CLas
+        self._section_CL_slopes = None if has_tensors or is_symbolic else CLas
 
         if has_tensors or is_symbolic:
-            # Don't differentiate through these steps, which would be slow, but take the derivatives from
-            # the equations that they solve. For this, add Newton steps whose value is zero, but not
-            # their derivatives: one for right first derivatives, another for the second ones, and with
-            # variables one more for each derivative that is being taken, such as a stability derivative,
-            # whose second derivatives an optimizer needs. Their Jacobian must be exact for that.
+            # Don't differentiate through the solve, which would be slow, but take the derivatives from the
+            # equations that it solves, with `np.differentiate_root()`: its Jacobian must be exact for that.
             vortex_strengths = np.stop_derivatives(vortex_strengths)
-            _, CLas, alpha_influences = get_residuals(vortex_strengths)
             if is_symbolic:
-                alphas = np.stop_derivatives(get_alphas(vortex_strengths)[0])
-                CLas = np.gradient_of(lambda x: np.sum(get_section_CLs(x)), alphas)
-            elif np.library_of(CLas) not in (
-                "torch",
-                "jax",
-            ):  # Numbers with derivatives
-                CLas = numbers._section_CL_slopes
+                alphas, alpha_influences = get_alphas(vortex_strengths)
+                CLas = np.gradient_of(lambda x: np.sum(get_section_CLs(x)), np.stop_derivatives(alphas))
+            else:
+                _, CLas, alpha_influences = get_residuals(vortex_strengths)
+                if np.library_of(CLas) not in ("torch", "jax"):  # Numbers with derivatives
+                    CLas = numbers._section_CL_slopes
             jacobian = get_jacobian(CLas, alpha_influences)
             if is_batch:  # One matrix of all, as CasADi has no arrays of 3 axes
                 jacobian = np.reshape(
@@ -934,14 +1016,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
                 )
             else:
                 jacobian = np.stop_derivatives(jacobian)
-            for _ in range(_unsolved.n_newton_steps() if is_symbolic else 2):
-                # The residuals of `get_residuals()`, without its slopes
-                alphas, _ = get_alphas(vortex_strengths)
-                CLs = get_section_CLs(alphas)
-                residuals = CL_per_vortex_strength * vortex_strengths - CLs
-                vortex_strengths = vortex_strengths - _solve(
-                    jacobian, residuals - np.stop_derivatives(residuals)
-                )
+
+            def get_residuals_only(vortex_strengths):  # Those of `get_residuals()`, without its slopes
+                return CL_per_vortex_strength * vortex_strengths - get_section_CLs(get_alphas(vortex_strengths)[0])
+
+            vortex_strengths = np.differentiate_root(get_residuals_only, vortex_strengths, jacobian=jacobian)
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects
@@ -951,22 +1030,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         CMs = section_aero["CM"]
 
         if not np.is_symbolic(vortex_strengths) and not self._is_guess:
-            CL_errors = np.max(
-                np.abs(CL_per_vortex_strength * vortex_strengths - section_aero["CL"]),
-                axis=-1,
-            )
-            CL_error = np.max(CL_errors)
-            if CL_error > 0.02:
-                where = ""
-                if is_batch:
-                    points = np.flatnonzero(np.get_value(CL_errors) > 0.02)
-                    where = f" at {len(points)} of {n_points} operating points (at {points[:10].tolist()} of the flat batch)"
-                warnings.warn(
-                    f"LiftingLine did not converge{where}: the lift coefficient of a wing section is off by {CL_error:.2g}.\n"
-                    "This happens past stall, where lifting-line theory may have several solutions, or none.\n"
-                    "Treat these results as rough estimates.",
-                    stacklevel=_user_stacklevel(),
+            check_convergence(
+                np.max(
+                    np.abs(CL_per_vortex_strength * vortex_strengths - section_aero["CL"]),
+                    axis=-1,
                 )
+            )
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
