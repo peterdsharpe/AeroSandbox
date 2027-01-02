@@ -1115,6 +1115,48 @@ def test_batches_in_other_libraries(library):  # All rows in one test: PyTorch l
     assert not failed, failed
 
 
+@pytest.mark.parametrize("name", ["LiftingLine", "VortexLatticeMethod", "AeroBuildup"])
+def test_stability_derivatives_of_a_batch_of_tensors(name):
+    """
+    As for one point at a time: batches of as many points as derivatives and of others, of two axes, of the atmosphere
+    and the rates, and with deflections. PyTorch's derivatives come from a batch of points in front of these (see
+    `_StabilityDerivatives._get_derivatives()`), which once took the batch's own points.
+    """
+    torch = pytest.importorskip("torch")
+    cls, options = getattr(asb, name), {"VortexLatticeMethod": dict(spanwise_resolution=3, chordwise_resolution=3)}
+    t = functools.partial(torch.tensor, dtype=torch.float64)
+    two = dict(alpha=True, beta=False, p=False, q=True, r=False)
+    cases = [  # The operating point, the elevator's deflection, and which derivatives
+        (dict(velocity=t([30.0, 40.0]), alpha_deg=3.0, beta_deg=2.0), 0.0, two),
+        (dict(velocity=t([[30.0], [40.0]]), alpha_deg=t([2.0, 4.0]), beta_deg=2.0), 0.0, {}),
+        (dict(atmosphere=asb.Atmosphere(altitude=t([0.0, 2000.0])), velocity=30.0, alpha_deg=3.0, q=t([0.0, 0.1])), 0.0,
+         dict(alpha=True, beta=True, p=False, q=False, r=False)),
+        (dict(velocity=t([25.0, 40.0]), alpha_deg=3.0, beta_deg=2.0, p=0.05), t([0.0, 10.0]), {}),
+    ]  # fmt: skip
+    for inputs, deflection, flags in cases:
+
+        def run(inputs, deflection):
+            airplane = tailed().with_control_deflections(deflections_deg={"Elevator": deflection})
+            return cls(airplane, asb.OperatingPoint(**inputs), **options.get(name, {})).run_with_stability_derivatives(
+                **flags
+            )
+
+        results = run(inputs, deflection)
+        shape = np.shape(results["CL"])
+        for index in onp.ndindex(shape):
+
+            def at(x):
+                if isinstance(x, asb.Atmosphere):
+                    return asb.Atmosphere(altitude=at(x.altitude))
+                return torch.broadcast_to(x, shape)[index] if isinstance(x, torch.Tensor) else x
+
+            expected = run({k: at(v) for k, v in inputs.items()}, at(deflection))
+            for key in ("CL", "CLa", "Cma", "CYb", "Cnb", "Clp", "Cmq", "Cnr", "x_np"):
+                if key in expected:
+                    assert float(results[key][index]) == pytest.approx(float(expected[key]), rel=1e-9, abs=1e-12), (
+                        inputs, flags, index, key)
+
+
 def table(names: list[str], libraries: tuple[str, ...] = LIBRARIES) -> str:
     lines = ["| Callable | Library | Status | Cases that fail |", "|---|---|---|---|"]
     for row_ in ROWS:
