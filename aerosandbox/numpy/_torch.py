@@ -1919,16 +1919,25 @@ def _slogdet(a):
         change = _lu_solve(lu, pivots, a - a.detach(), False)
         power = change
         for k in range(1, levels + 1):
-            logabsdet = logabsdet + (-1) ** (k + 1) / k * power.diagonal(0, -2, -1).sum(-1)
-            power = power @ change
+            power = power if k == 1 else power @ change
+            logabsdet = logabsdet + ((-1) ** (k + 1) / k * power.diagonal(0, -2, -1).sum(-1)).real
     return torch.return_types.linalg_slogdet((adopt(sign), adopt(logabsdet)))  # ty: ignore[missing-attribute]  # It has, at run time
 
 
 def _det(a):
+    # Where it takes `_slogdet()`, the gradient at a singular matrix is not finite (PyTorch's own, from the adjugate, is)
     if _may_factor_wrongly(a):
         sign, logabsdet = _slogdet(a)
         return sign * torch.exp(logabsdet)
     return torch.linalg.det(a)
+
+
+def _cond(x, p=None):
+    if p in (None, 2, -2) or not _may_factor_wrongly(x):
+        return torch.linalg.cond(x, p)
+    inverse = _solve_by_factors(x, _identity(x), False)  # (PyTorch's own `cond()` takes the inverse)
+    value = torch.linalg.matrix_norm(x, p) * torch.linalg.matrix_norm(inverse, p)
+    return torch.where(torch.isfinite(inverse).all((-2, -1)), value, torch.inf)  # A singular matrix's, as in PyTorch and NumPy
 
 
 def _may_factor_wrongly(a, *others) -> bool:
@@ -1942,7 +1951,7 @@ def _may_factor_wrongly(a, *others) -> bool:
     `lu_solve()` of a batch with right factors. This can go once AeroSandbox needs a PyTorch that is repaired
     (pytorch/pytorch#204649, not merged in January 2027).
     """
-    if torch.get_num_threads() == 1:
+    if torch.get_num_threads() == 1 or not torch.backends.mkl.is_available():
         return False
     with torch._C.DisableTorchFunctionSubclass():  # (Else each attribute goes through `Array.__torch_function__()`)
         return (
@@ -2027,13 +2036,13 @@ class _SolveByFactors(torch.autograd.Function):
         gradient_of_b = _SolveByFactors.apply(a, gradient, lu, pivots, not ctx.adjoint)
         gradient_of_a = None
         if ctx.needs_input_grad[0]:
-            gradient_of_a = -(x @ gradient_of_b.mT if ctx.adjoint else gradient_of_b @ x.mT).sum_to_size(a.shape)
+            gradient_of_a = -(x @ gradient_of_b.mH if ctx.adjoint else gradient_of_b @ x.mH).sum_to_size(a.shape)
         return gradient_of_a, gradient_of_b, None, None, None
 
     @staticmethod
     def jvp(ctx, tangent_of_a, tangent_of_b, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
         a, x, lu, pivots = ctx.saved_tensors
-        change = 0 if tangent_of_a is None else -((tangent_of_a.mT if ctx.adjoint else tangent_of_a) @ x)
+        change = 0 if tangent_of_a is None else -((tangent_of_a.mH if ctx.adjoint else tangent_of_a) @ x)
         return _SolveByFactors.apply(a, change if tangent_of_b is None else change + tangent_of_b, lu, pivots, ctx.adjoint)
 
     @staticmethod
@@ -2050,7 +2059,7 @@ class _LogDeterminant(torch.autograd.Function):
         with torch._C.DisableTorchFunctionSubclass():
             diagonal = lu.diagonal(0, -2, -1)
             swaps = (pivots != torch.arange(1, a.shape[-1] + 1, dtype=pivots.dtype)).sum(-1)
-            sign = torch.sign(diagonal).prod(-1) * (1 - 2 * (swaps % 2)).to(a.dtype)
+            sign = torch.sgn(diagonal).prod(-1) * (1 - 2 * (swaps % 2)).to(a.dtype)
             return sign, diagonal.abs().log().sum(-1)
 
     @staticmethod
@@ -2067,7 +2076,7 @@ class _LogDeterminant(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, tangent, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
         a, lu, pivots = ctx.saved_tensors
-        return None, _SolveByFactors.apply(a, tangent, lu, pivots, False).diagonal(0, -2, -1).sum(-1)
+        return None, _SolveByFactors.apply(a, tangent, lu, pivots, False).diagonal(0, -2, -1).sum(-1).real
 
     @staticmethod
     def vmap(info, in_dims, a, lu, pivots):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
@@ -2211,11 +2220,7 @@ _OF_ONE_ARRAY = dict(
         "linalg.det": _det,
         "linalg.slogdet": _slogdet,
         "linalg.matrix_power": lambda a, n: torch.linalg.matrix_power(_inv(a) if n < 0 else a, abs(n)),
-        "linalg.cond": lambda x, p=None: (
-            torch.linalg.matrix_norm(x, p) * torch.linalg.matrix_norm(_inv(x), p)
-            if p not in (None, 2, -2) and _may_factor_wrongly(x)  # Else PyTorch's inverse
-            else torch.linalg.cond(x, p)
-        ),
+        "linalg.cond": _cond,
         "linalg.cholesky": lambda a, *, upper=False: torch.linalg.cholesky_ex(
             a, upper=upper, check_errors=not _is_captured(a)
         )[0],
