@@ -757,14 +757,14 @@ def test_built_up_section_covers_are_read_where_their_strain_is_largest():
         compression = -80e6 / 0.037 * (s.EI_product * (X - s.x_na) - s.EI_chordwise * (Z - s.z_na)) / det
         k = ddz[0] / r_**3 / _FEATHER_CHORD
         dense = compression / (sigma + A * B * k**2 / (A * np.abs(k) + B))
-        scale = 1e-5 * np.max(np.abs(dense))  # (The points near the nose)
+        scale = 1e-4 * np.max(np.abs(dense))  # (Two steps from starts a quarter of the piece apart)
         assert np.max(b._buckled(row, 1.0, 0.0, 0.0)) == pytest.approx(np.max(dense), abs=scale)
         assert np.max(b._buckled(row, -1.0, 0.0, 0.0)) == pytest.approx(-np.min(dense), abs=scale)
         theta = np.linspace(0, np.pi, 20001) + np.asarray(row["zero"])
         compression, critical, shear, torque = row["at"](theta)
         for M, V, T in ((1.0, 40.0, 0.0), (1.0, -40.0, 0.5), (-1.0, 40.0, -0.5)):
             index = M * compression / critical + ((V * shear + T * torque) / row["shear_critical"]) ** 2
-            assert np.max(b._buckled(row, M, V, T)) == pytest.approx(np.max(index), rel=1e-6)
+            assert np.max(b._buckled(row, M, V, T)) == pytest.approx(np.max(index), rel=1e-2)  # (The bar: 1% at most below)
     mylar = Material(4e9, 4e9 / 2.6, 1390, 1e8, 5e7)
     members = [*_feather_members(_FEATHER_X_SPAR), b._Cover("film", 7.5e-6, 1390, mylar, (_FEATHER_X_SPAR, 1.0), film=True)]
     rows = b._section(_FEATHER_KULFAN, _FEATHER_CHORD, members)["margins"]

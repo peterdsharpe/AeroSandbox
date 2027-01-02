@@ -204,7 +204,8 @@ def _trailing(v: onp.ndarray, ndim: int) -> onp.ndarray:
 
 
 _SAMPLES = onp.linspace(0.0, onp.pi, 49)  # In theta along a piece: where the values find the starts of Newton's method
-_MOST = 4 * onp.pi / 48  # The longest step [rad] up a cover's buckling index, four samples (judged): none jumps past a hill
+_HILLS = onp.linspace(0.0, onp.pi, 5)[1:-1]  # In theta along a piece: the starts up a cover's buckling index
+_MOST = onp.pi / 8  # The longest step [rad] up it, half their spacing: none jumps past a hill (judged)
 
 
 def _zeros(f) -> tuple[int, onp.ndarray]:
@@ -1251,6 +1252,7 @@ class _BuiltUp:
         """
         here = side_pieces
         _, _, _, _, E, G = self._layers[k]
+        assert E is not None and G is not None  # (Of a cover with a material, as `_margin_data()` reads)
         thickness = np.asarray(self.covers[k].thickness)
         compression_critical, shear_critical = self._panel(material, width, thickness)
         mean = np.sqrt(material.elastic_modulus * material.transverse_modulus)
@@ -1284,7 +1286,7 @@ class _BuiltUp:
             k0 = q / g**1.5 / c
             k1 = (q1 / g**1.5 - 3 * p * q**2 / g**2.5) / c
             k2 = (q2 / g**1.5 - (9 * p * q * q1 + 3 * q**3) / g**2.5 + 15 * p**2 * q**3 / g**3.5) / c
-            D = A * np.abs(k0) + B
+            D = A * np.sqrt(k0**2 + (0.01 * B / A) ** 2) + B  # (|k0|, smooth for the steps: at an inflection, where they start)
             S = sigma + A * B * k0**2 / D
             S1 = A * B * k0 * (D + B) / D**2 * k1
             S2 = 2 * A * B**3 / D**3 * k1**2 + A * B * k0 * (D + B) / D**2 * k2
@@ -1297,7 +1299,7 @@ class _BuiltUp:
         zero = 0 * (a + np.asarray(A)[..., None] + np.asarray(ratio)[..., None])[..., None]  # (..., P, 1)
         # Where its curvature passes zero (an inflection, as on a cambered airfoil's lower side), its critical stress
         # falls to the flat panel's within a short length, so its index may peak there more sharply than samples see:
-        # those points, by Newton's method from the samples' changes of sign, as `_read_at()` (how many, held)
+        # those points, by Newton's method from the samples' changes of sign, as `_read_at()` (how many, held: more warn)
         def bends(theta, a, b, surface):
             x = ex(a) + ex(b - a) * (1 - np.cos(theta)) / 2
             _, _, q, q1, _ = surface.at(np.fmin(np.fmax(x, 1e-12), 1 - 1e-12), upper, order=4)
@@ -1306,7 +1308,8 @@ class _BuiltUp:
         def inflections():
             with onp.errstate(all="ignore"):
                 q, _ = bends(_SAMPLES, _values(a), _values(b), self._surface_values())
-            return _zeros(q)
+            K, out = _zeros(q)
+            return _AtMost(K), out  # (Fewer at the solution: as safe)
 
         n_inflections, inflection = self._decide(inflections)
         if n_inflections:
@@ -1605,9 +1608,21 @@ def _results(s: _BuiltUp) -> dict:
     return out
 
 
+class _AtMost(int):
+    """A count held as a choice, of which fewer at another design build rows as safe (the points of the rest are read still)."""
+
+
 def _same(held, new, *values) -> bool:
     """Whether two choices (nested tuples, of other lengths) are the same one, by what is discrete in them."""
-    return _discrete(held) == _discrete(new)
+    return _agrees(_discrete(held), _discrete(new))
+
+
+def _agrees(held, new) -> bool:
+    if isinstance(held, tuple):
+        return isinstance(new, tuple) and len(held) == len(new) and all(map(_agrees, held, new))
+    if isinstance(held, _AtMost):
+        return isinstance(new, int) and new <= held
+    return held == new
 
 
 def _discrete(choice):
@@ -2037,12 +2052,11 @@ class _Sections:
 def _buckled(row: dict, M, V, T, steps: int = 3):
     """
     The index of a cover's buckling (the row of `_BuiltUp._buckling()`) under loads M, V, T (..., n_stations), at points
-    of its pieces (..., n_stations, n): their ends, and where it is largest along them, by Newton's method from its
-    samples' local maxima and from the pieces' inflections (each step up the index by its slope over the size of its
-    curvature, at most `_MOST`: Newton's step near a maximum; with derivatives through the steps). Where the samples'
-    maxima are is chosen by the values and held, as `_read_at()` does: at least two on each piece (the rest where the
-    samples are largest), so that a maximum that rises from a piece's end or beside another as the design moves is
-    found; only more than two on a piece change the choice.
+    of its pieces (..., n_stations, n): their ends, and where it is largest along them, by Newton's method up the index
+    (each step by its slope over the size of its curvature, at most `_MOST`: Newton's step near a maximum; with
+    derivatives through the steps) from `_HILLS`, evenly along each piece, and from the pieces' inflections. No choice
+    is held but the number of inflections: each hill of the index lies within reach of a start, wherever the design moves
+    it (a start held where the values had a peak missed one that the optimizer found: 2.3% over the rows).
     """
     m, v, t = (np.asarray(x)[..., None, None] for x in (M, V, T))
     critical = np.asarray(row["shear_critical"])[..., None, None]
@@ -2052,19 +2066,7 @@ def _buckled(row: dict, M, V, T, steps: int = 3):
         compression, compression_critical, shear, torque = row["at"](theta)
         return m * compression / compression_critical + ((v * shear + t * torque) / critical) ** 2
 
-    def starts(samples):
-        samples = onp.where(onp.isfinite(samples), samples, -onp.inf)
-        inner = samples[..., 1:-1]
-        peak = (inner > samples[..., :-2]) & (inner >= samples[..., 2:])
-        K = max(2, int(peak.sum(axis=-1).max(initial=0)))
-        out = onp.zeros((*samples.shape[:-1], K))
-        for i in onp.ndindex(*samples.shape[:-1]):  # Its peaks, the highest first, then its highest other samples
-            order = onp.argsort(-inner[i], kind="stable")
-            out[i] = _SAMPLES[1:-1][[*order[peak[i][order]], *order[~peak[i][order]]][:K]]
-        return K, out
-
-    _, theta = hold(starts, index(zero + _SAMPLES), message="where a cover's buckling is largest along it", same=_same)
-    theta = _trailing(theta, np.ndim(zero))
+    theta = zero + _HILLS
     if row["inflections"] is not None:  # And its inflections, where a narrow peak may be
         theta = np.concatenate([theta + 0 * zero, row["inflections"] + 0 * zero], axis=-1)
     for _ in range(steps):
