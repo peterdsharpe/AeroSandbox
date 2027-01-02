@@ -175,6 +175,7 @@ def limited_tangents(h2: Sequence[Scalar], curved: Sequence[bool], i: int, value
         value = linear * r**3
         if slopes is None:
             return value, None
+        assert dd_i is not None and dd_k is not None and d_linear is not None
         dD = dd_i * h_k + dd_k * h_i
         dN = 4 * h_i * h_k * (dd_i * d_k + d_i * dd_k)
         dr = np.where(positive, dN / nonzero(D**2) - 2 * N * dD / nonzero(D**3), 0.0)
@@ -205,9 +206,9 @@ def limited_tangents(h2: Sequence[Scalar], curved: Sequence[bool], i: int, value
     if start is None and end is None:  # Both ends of the part: the line
         start = end = (d_i, dd_i)
     elif start is None:  # The parabola, with the other end's tangent
-        start = (2 * d_i - end[0], None if slopes is None else 2 * dd_i - end[1])
+        start = (2 * d_i - end[0], None if dd_i is None else 2 * dd_i - end[1])
     elif end is None:
-        end = (2 * d_i - start[0], None if slopes is None else 2 * dd_i - start[1])
+        end = (2 * d_i - start[0], None if dd_i is None else 2 * dd_i - start[1])
     return [start, end]
 
 

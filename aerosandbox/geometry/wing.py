@@ -1477,7 +1477,7 @@ class Wing(AeroSandboxObject):
             ### `_get_airfoil_of_curve()` and `_moments_of_curve()` have them
             items, omegas, sigmas = table[i]
             f = _curve_shares(omegas, sigmas, t)
-            outline = 0.0
+            outline: Any = 0.0
             for s, share_k in zip(items, f):
                 if isinstance(s, _Tangent):
                     from aerosandbox.geometry._chart import has_nose, outline as outline_of, union_knots
@@ -1486,7 +1486,7 @@ class Wing(AeroSandboxObject):
                     shape = outline_of(s.chart, union_knots(charts, 0), union_knots(charts, 1), has_nose(charts))
                 else:
                     shape = coordinates[s]
-                outline = outline + share_k[:, None, None] * shape
+                outline = outline + np.reshape(share_k, (-1, 1, 1)) * shape
             cut = origin[:, None] + outline[..., :1] * u_axis[:, None] + outline[..., 1:] * v_axis[:, None]
             return cut, u_axis, v_axis
 

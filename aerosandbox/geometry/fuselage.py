@@ -1368,7 +1368,8 @@ def _limited_pair(loft_curve: tuple, i: int, shapes) -> list:
     """The limited tangents of the shapes at both ends of section i (`_loft.limited_curve()`), as arrays."""
     from aerosandbox.geometry._loft import limited_tangents
 
-    pair = [x for x, _ in limited_tangents(*loft_curve, i, lambda j: shapes[j])]
+    h2, curved = loft_curve
+    pair = [x for x, _ in limited_tangents(h2, curved, i, lambda j: shapes[j])]
     return [np.array(x, float) if onp.isscalar(x) else x for x in pair]
 
 

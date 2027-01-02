@@ -1229,7 +1229,7 @@ def signed_distance_to_loft(points, loft, split_ends=False):
         return 0 * points if split_ends else 0 * points[..., 0]  # (In the library of the points)
 
     curve = loft.curve
-    curve_arrays = ()
+    curve_arrays: tuple = ()
     if curve is not None:  # Its coefficients, values, and the data of the tangents of a wing (`_Curve.shape_slots`)
         tangents = curve.tangent_data if curve.tangent_data is not None else loft.curves.xsec_data()[:0]
         curve_arrays = (curve.coefficients, curve.values, tangents)
@@ -2222,7 +2222,10 @@ def _curved_candidates(
     moves = (onp.sum(Pp**2, -1) > 0) & (curvature > onp.sqrt(eps[0]) * onp.sum(Pp**2, -1))
     tangent = Pp
     at_end = (param >= samples[rows, i_piece, _SAMPLES - 1])[:, None]  # (Backward there, as in `_straight_candidates()`)
-    for other in (onp.where(at_end, -Ppp, Ppp), Ppt):  # Where the parameter's speed is zero; at a cross-section of zero size
+    ### Where the parameter's speed is zero; where the curve is a point at a cross-section (of zero size, or the trailing
+    ### edge of a sharp airfoil), the way P_p grows from there, backward at the end of the section (as at t = 1 it
+    ### shrinks to zero)
+    for other in (onp.where(at_end, -Ppp, Ppp), onp.where((t >= 1)[:, None], -Ppt, Ppt)):
         tangent = onp.where(onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, other)
     ### Oriented once for each patch, by which way its section runs through the planes of its cross-sections
     ### (`_orientations()`): the normal of a smooth surface turns continuously, so where its inner skin runs backward
