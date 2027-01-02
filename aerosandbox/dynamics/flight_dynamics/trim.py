@@ -11,7 +11,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_diff
 from aerosandbox.common import (
     ImplicitAnalysis,
     _find_in,
-    _get_numbers,
+    _solve_with_numbers,
     _has_pandas,
     _is_captured,
     _runs_on_batches,
@@ -487,7 +487,7 @@ class Trim(ImplicitAnalysis):
                 m = len(unknowns)
                 x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
             else:
-                x, jacobian = solve(_get_numbers(inputs))
+                x, jacobian = _solve_with_numbers(inputs, solve)
 
             # On a copy, since derivatives may run it again later (see `np.differentiate_root()`), of a copy of the trim as it
             # is now, which stores no results: they would keep it alive through PyTorch's graph. Then the state of the root
@@ -1053,14 +1053,18 @@ class Trim(ImplicitAnalysis):
         **The forces don't lag behind the state.** The analysis takes each state as a steady flow: with the rates, but
         not the rates of change of the angles. So two things are left out that move the modes: the lift of each wing
         builds up over a few chords of travel after a change (Wagner's function), and the tail meets the wing's downwash
-        late, by the time that the air takes from the wing to the tail (the Cm_alpha_dot of textbooks). With both, in
-        linear models of five airplanes, from a light airplane of 635 kg to a glider of 67 g, the short period moved by
-        19 to 62% (on the powered airplanes more damped, mostly by the late downwash), the roll mode became 11 to 27%
-        faster, on the glider 6 to 16% slower, and the Dutch roll moved by 2 to 6%, but on the glider by 23 to 88%, less
-        damped, and close to neutral at its least-sink speed. The phugoid's damping fell by 0.002 to 0.03 1/s (on the
-        glider by 0.04 to 0.21): with the thrust held, the barely damped phugoids of the light airplane at 27 and
-        35 m/s and of a trainer of 1.5 m at 11 m/s (-0.003 to -0.009 1/s) then grow slightly (up to +0.012 1/s); at
-        constant power, no mode changed its sign.
+        late, by the time that the air takes from the wing to the tail. The second is the Cm_alpha_dot of textbooks,
+        -2 a_t V_H (l_t / c) d(epsilon)/d(alpha): about -3.4 for a light airplane of 635 kg, and -4 to -7 for model
+        airplanes of 0.9 to 3 m. `asb.get_linearized_dynamics()` and `asb.get_modes()` take it as "Cmadot" (and
+        "CLadot"); this doesn't. With both, in linear models of four powered airplanes (that light airplane, a motor
+        glider of 3 m, and trainers of 1.5 and 0.9 m), the short period moved by 22 to 69%, more damped (mostly by the
+        late downwash: 15 to 52% with it alone), the roll mode became 11 to 27% faster, and the Dutch roll 2 to 6% more
+        damped. So for these, the modes here err on the safe side. The phugoid does not: its damping fell by 0.001 to
+        0.007 1/s, so that the light airplane's at 27 m/s with the thrust held (-0.003 1/s) grows slightly
+        (+0.0015 1/s). At constant power, no mode changed its sign. On a very light glider, the downwash takes longer
+        to reach the tail than its fastest modes take to die out: on one of 67 g, about 0.2 s, against 0.04 to 0.08 s
+        for its roll and short period. There, no correction of these modes by a number such as Cm_alpha_dot holds, and
+        how far the two move them is not known.
 
         Returns
         -------
