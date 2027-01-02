@@ -405,31 +405,36 @@ def test_library_under_torch_compile():
     """
     Functions of AeroSandbox give under `torch.compile()` what they give without it, where PyTorch 2.16 raised an error
     of its own (`x = np.asarray(x)` of a tensor that it was given, with a graph break after it; an array of objects;
-    `np.reshape(a, -1)` and a read-only view of an array of NumPy, which it also makes writable), or gave wrong values
-    without one (`a[..., ::-1]` of an array of NumPy with three axes; `locals()` after a graph break); and where
-    `torch.func.grad()` in `np.gradient_of()` could not trace NumPy.
+    `np.reshape(a, -1)` and a read-only array of NumPy, as `Wing.volume()` keeps, which it also makes writable), or
+    gave wrong values without one (`a[..., ::-1]` of an array of NumPy with three axes; `a @ x` and `a[i]` of an array
+    `a` of NumPy and a tensor; `locals()` after a graph break); and where `torch.func.grad()` in `np.gradient_of()`
+    could not trace NumPy.
     """
     if not torch._dynamo.is_dynamo_supported():
         pytest.skip("torch.compile() does not work with this Python")
     from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_coordinates
+    from aerosandbox.geometry import wing as wing_module
     from aerosandbox.library.propulsion_electric import mass_wires
+    from aerosandbox.test_batches import airfoil
 
     def wires(length):
         torch._dynamo.graph_break()
         return mass_wires(length, max_current=100, allowable_voltage_drop=1, return_dict=True)
 
     x = onp.array([0.0, 0.3, 1.0])
-    read_only = onp.arange(4.0)
-    read_only.flags.writeable = False
+    foil = airfoil()
+    wing = asb.Wing(xsecs=[asb.WingXSec(chord=1.0, airfoil=foil), asb.WingXSec(xyz_le=[0.2, 4, 0.3], chord=0.5, airfoil=foil)])
+    matrix = onp.array([[1.0, 2.0], [3.0, 4.0]])
     cases = {
         "np.asarray(f)": lambda f: np.integrate_discrete_intervals(f, x),
         "array of objects": lambda x0: np.finite_difference_coefficients(x, x0, 2),
         "np.reshape(a, -1)": lambda v: np.adopt(v) * np.reshape(onp.ones((2, 2)), -1),
-        "read-only view": lambda v: np.adopt(v) * read_only[1:],
+        "read-only cache": lambda v: np.adopt(v) * wing.volume(),
         "a[..., ::-1]": lambda v: np.adopt(v) * get_kulfan_coordinates(
-            onp.full((2, 3, 8), -0.2), onp.full((2, 3, 8), 0.2), n_points_per_side=10
+            onp.full((2, 1, 3), -0.2), onp.full((2, 1, 3), 0.2), n_points_per_side=5
         ),
         "locals()": wires,
+        "a @ x, a[i]": lambda v: matrix @ (np.adopt(v) * x[:2]) + matrix[np.adopt(torch.tensor([1, 0]))][0],
         "np.gradient_of()": lambda v: np.gradient_of(lambda x: x**3 * v, np.adopt(v)),
     }
     inputs = {"np.asarray(f)": torch.tensor([1.0, 2.0, 4.0], dtype=torch.float64)}
@@ -444,4 +449,4 @@ def test_library_under_torch_compile():
                 have = got[k]
                 torch.testing.assert_close(have, v, msg=f"{case}: {k}")
                 assert isinstance(have, torch.Tensor) and have.requires_grad == v.requires_grad, (case, k)
-    assert not read_only.flags.writeable
+    assert not any(a.flags.writeable for a in wing_module._CACHE.values())

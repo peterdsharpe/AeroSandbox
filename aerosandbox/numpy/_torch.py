@@ -196,22 +196,13 @@ def _refuse_in_graph(what: str, advice: str = "") -> NoReturn:
 
 def _send_setitem_here() -> None:
     """
-    Make `torch.compile()` follow `Array` where it would skip it, without a word. It writes `x[...] = new` by PyTorch's
-    rules, where NumPy's differ, as for `x[0, :, i]`: so this sends it to `Array.__torch_function__()`, as it sends
-    `x[...]`, and as PyTorch does without compiling. And it computes a function of NumPy of an `Array`, such as
-    `numpy.expand_dims(x, 0)` in `np.linspace()`, by NumPy's own rules, with an array of NumPy as result: so this sends
-    it to the function of AeroSandbox, as `Array.__array_function__()` does. It would leave `y` as it was in `y += x`
-    of an array `y` of NumPy, where NumPy fills it with NaN: so that raises an error. For a negative step in the index of an
-    array of NumPy, as in `a[..., ::-1]` or `a[5:2:-1]`, it takes other axes or elements than NumPy, without an error: so
-    this reverses the axis first. It makes a read-only array of NumPy writable for good, or raises an error for it: so it
-    gets a copy (`_writable_copy()`). It raises an error for `type(x)` of a part of a constant (such as NeuralFoil's
-    models): so that has no guard. All change private classes of PyTorch 2.16 (`torch._dynamo`, `torch._numpy`), once,
-    and only for an `Array`, an array of NumPy or a constant; the replaced methods are the attributes `original` of the
-    new ones. (Reported for `x[...] = new`: https://github.com/pytorch/pytorch/issues/212295; once that is repaired in the
-    oldest PyTorch allowed, that part can go.) A version where these differ warns, once. Importing `torch._dynamo` takes seconds, which
-    `torch.compile()` does as it is called: so this runs then (`_prepare_arrays_first()`), or as AeroSandbox loads what it knows of
-    PyTorch, if `torch._dynamo` is loaded already; so before anything is traced. Else, for a way to `torch._dynamo` other
-    than `torch.compile()`, at the first operation of an `Array` that it traces (`_dynamo_marked_constant`).
+    Make `torch.compile()` follow `Array` where it would skip it, without a word, and repair faults of PyTorch 2.16 that
+    AeroSandbox's code meets: the changes of `_change_dynamo()`. They change private classes of PyTorch (`torch._dynamo`),
+    once, and act only on an `Array`, or while it traces code of AeroSandbox; users' own compiled code keeps PyTorch's
+    rules. Importing `torch._dynamo` takes seconds, which `torch.compile()` does as it is called: so this runs then
+    (`_prepare_arrays_first()`), or as AeroSandbox loads what it knows of PyTorch, if `torch._dynamo` is loaded already; so
+    before anything is traced. Else, for a way to `torch._dynamo` other than `torch.compile()`, at the first operation of
+    an `Array` that it traces (`_dynamo_marked_constant`).
     """
     global _to_numpy, eagerly
     with _sending:
@@ -226,143 +217,233 @@ _sending = threading.Lock()
 
 
 def _change_dynamo() -> None:
+    """
+    Change the methods of `torch._dynamo` in the table below, each where PyTorch's code is as AeroSandbox knows it (in
+    2.16); the replaced method is the attribute `original` of the new one. A version where one differs keeps that one as
+    it is, and warns once (`_warn_unchanged()`). Once PyTorch repairs a fault in its oldest version allowed, its row can go.
+    """
     try:
         from torch import _numpy as tnp
         from torch._dynamo import symbolic_convert
-        from torch._dynamo.variables import ConstantVariable, VariableTracker, misc
-        from torch._dynamo.variables.builder import SourcelessBuilder, VariableBuilder
         from torch._dynamo.source import is_constant_source
+        from torch._dynamo.utils import numpy_operator_wrapper, proxy_args_kwargs
+        from torch._dynamo.variables import ConstantVariable, misc
+        from torch._dynamo.variables.builder import SourcelessBuilder, VariableBuilder, wrap_fx_proxy_cls
         from torch._dynamo.variables.builtin import BuiltinVariable, TypeVariable
-        from torch._dynamo.variables.lists import BaseListVariable
+        from torch._dynamo.variables.lists import BaseListVariable, SliceVariable
         from torch._dynamo.variables.tensor import NumpyNdarrayVariable
         from torch._dynamo.variables.torch_function import TensorWithTFOverrideVariable as Variable
         from torch._dynamo.variables.torch_function import can_dispatch_torch_function, dispatch_torch_function
     except ImportError:
-        return _cannot_follow_writes()
-    # `_method_under_compile()` tells an operator by this
-    operators = getattr(BuiltinVariable, "_handle_insert_op_in_graph", None)
-    if operators is None or "dispatch_torch_function" not in _names_in(operators):
-        return _cannot_follow_writes()
-    store = _names_in(symbolic_convert.InstructionTranslatorBase.STORE_SUBSCR)
-    original = getattr(Variable, "mp_ass_subscript_impl", None)
-    setitem = getattr(symbolic_convert, "generic_setitem", None)
-    numpy_function = getattr(getattr(misc, "NumpyVariable", None), "call_function", None)
-    if (
-        original is None
-        or list(inspect.signature(operators).parameters) != ["self", "tx", "args", "kwargs"]
-        or numpy_function is None
-        or "generic_setitem" not in store
-        or setitem is None
-        or "mp_ass_subscript_impl" not in _names_in(setitem)
-        or list(inspect.signature(original).parameters) != ["self", "tx", "key", "value"]
-        or list(inspect.signature(numpy_function).parameters) != ["self", "tx", "args", "kwargs"]
-    ):
-        return _cannot_follow_writes()
-
-    def mp_ass_subscript_impl(self, tx, key, value):
-        if value is None or not issubclass(self.class_type, Array) or not can_dispatch_torch_function(
-            tx, (self, key, value), {}
-        ):
-            return original(self, tx, key, value)
-        dispatch_torch_function(tx, SourcelessBuilder.create(tx, torch.Tensor.__setitem__), (self, key, value), {})
-        return ConstantVariable.create(None)
+        return _warn_unchanged(["all of them"])
 
     def has_array(x) -> bool:  # Also in a list, as for `numpy.stack([x, y])`
         if isinstance(x, BaseListVariable):
             return any(has_array(i) for i in x.items)
         return isinstance(x, Variable) and issubclass(x.class_type, Array)
 
+    def setitem(original):
+        def mp_ass_subscript_impl(self, tx, key, value):
+            if value is None or not issubclass(self.class_type, Array) or not can_dispatch_torch_function(
+                tx, (self, key, value), {}
+            ):
+                return original(self, tx, key, value)
+            dispatch_torch_function(tx, SourcelessBuilder.create(tx, torch.Tensor.__setitem__), (self, key, value), {})
+            return ConstantVariable.create(None)
+
+        return mp_ass_subscript_impl
+
     in_place = {getattr(operator, f"i{name}") for name in "add sub mul truediv floordiv mod pow matmul and or xor".split()}
 
-    def insert_op_in_graph(self, tx, args, kwargs):
-        # For `y += x` of an array `y` of NumPy, it would call `x.__iadd__(y)`
-        if self.fn in in_place and isinstance(args[0], NumpyNdarrayVariable) and any(map(has_array, args[1:])):
-            raise TypeError(
-                "`y += x`, of an array `y` of NumPy and an array `x` of AeroSandbox, would leave `y` as it was under "
-                "`torch.compile()`; without it, NumPy fills `y` with NaN, since it can't hold the derivatives of `x`. "
-                "Write `y = y + x`."
-            )
-        return operators(self, tx, args, kwargs)
+    def in_place_of_numpy(original):
+        def _insert_op_in_graph(self, tx, args, kwargs):
+            if self.fn in in_place and isinstance(args[0], NumpyNdarrayVariable) and any(map(has_array, args[1:])):
+                raise TypeError(
+                    "`y += x`, of an array `y` of NumPy and an array `x` of AeroSandbox, would leave `y` as it was under "
+                    "`torch.compile()`; without it, NumPy fills `y` with NaN, since it can't hold the derivatives of `x`. "
+                    "Write `y = y + x`."
+                )
+            return original(self, tx, args, kwargs)
 
-    def call_function(self, tx, args, kwargs):
-        if any(has_array(x) for x in [*args, *kwargs.values()]):
-            name = _name_of(self.value)
-            ours = name in _FUNCTIONS or self.value in COMPOSITES or isinstance(self.value, np.ufunc)
-            if ours and "out" not in kwargs and _function_at(name) is self.value:
-                name = ConstantVariable.create(name)
-                return SourcelessBuilder.create(tx, call).call_function(tx, [name, *args], kwargs)
-        shape = args[1] if self.value is np.reshape and len(args) == 2 and args[1].is_python_constant() else None
-        if shape is not None and type(shape.as_python_constant()) is int:
-            # `np.reshape(a, -1)` of an array of NumPy: PyTorch 2.16 traces only a shape given as a tuple
-            args = [args[0], ConstantVariable.create((shape.as_python_constant(),))]
-        return numpy_function(self, tx, args, kwargs)  # As `Array.__array_function__()`: NumPy's own
+        return _insert_op_in_graph
 
-    mp_ass_subscript_impl.original = original  # ty: ignore[missing-attribute]
-    call_function.original = numpy_function  # ty: ignore[missing-attribute]
-    Variable.mp_ass_subscript_impl = mp_ass_subscript_impl
-    misc.NumpyVariable.call_function = call_function
-    insert_op_in_graph.original = operators  # ty: ignore[missing-attribute]
-    BuiltinVariable._handle_insert_op_in_graph = insert_op_in_graph
+    def numpy_first(original):
+        def _insert_op_in_graph(self, tx, args, kwargs):
+            is_pair = len(args) == 2 and type(args[0]) is NumpyNdarrayVariable and not isinstance(args[1], BaseListVariable)
+            if self.fn in (operator.matmul, operator.getitem) and is_pair and has_array(args[1]):
+                if self.fn is operator.matmul:  # As `Array.__array_ufunc__()` does
+                    name = ConstantVariable.create("matmul")
+                    return SourcelessBuilder.create(tx, call).call_function(tx, [name, *args], {})
+                wrapper = numpy_operator_wrapper(operator.getitem)  # As NumPy does
+                proxy = tx.output.create_proxy("call_function", wrapper, *proxy_args_kwargs(args, {}))
+                return wrap_fx_proxy_cls(NumpyNdarrayVariable, tx, proxy)
+            return original(self, tx, args, kwargs)
 
-    getitem = tnp.ndarray.__getitem__
-    if any(getattr(code, "co_name", None) == "neg_step" for code in getitem.__code__.co_consts):
+        return _insert_op_in_graph
 
-        def __getitem__(self, index):
-            # PyTorch 2.16 reverses axis i for a negative step at place i of the index, also after `...` or `None`, as
-            # in `a[..., ::-1]`, and takes other elements than NumPy for one with a start or stop, as `a[5:2:-1]`: so
-            # this reverses each such axis first, and takes the same elements by a positive step
-            key = index if type(index) is tuple else (index,)
-            if not any(type(s) is slice and s.step is not None and s.step < 0 for s in key):
-                return getitem(self, index)
-            # The axes that each part of the index takes: a mask as many as it has
-            is_mask = ["bool" in str(getattr(s, "dtype", "")) for s in key]
-            sizes = [0 if s is None or s is Ellipsis else getattr(s, "ndim", 1) if m else 1 for s, m in zip(key, is_mask)]
-            ellipsis = next((i for i, s in enumerate(key) if s is Ellipsis), len(key))
-            tensor, new = self.tensor, []
-            for i, s in enumerate(key):
-                if type(s) is slice and s.step is not None and s.step < 0:
-                    axis = sum(sizes[:i]) if i < ellipsis else -sum(sizes[i:])
-                    tensor, n = torch.flip(tensor, (axis,)), tensor.shape[axis]
-                    if s.start is None and s.stop is None:
-                        s = slice(None, None, -s.step)
-                    else:
-                        start, stop, step = s.indices(int(n))
-                        s = slice(n - 1 - start, n - 1 - stop, -step)
-                new.append(s)
-            return getitem(tnp.ndarray(tensor), tuple(new) if type(index) is tuple else new[0])
+    def numpy_functions(original):
+        def call_function(self, tx, args, kwargs):
+            if any(has_array(x) for x in [*args, *kwargs.values()]):
+                name = _name_of(self.value)
+                ours = name in _FUNCTIONS or self.value in COMPOSITES or isinstance(self.value, np.ufunc)
+                if ours and "out" not in kwargs and _function_at(name) is self.value:
+                    name = ConstantVariable.create(name)
+                    return SourcelessBuilder.create(tx, call).call_function(tx, [name, *args], kwargs)
+            return original(self, tx, args, kwargs)  # As `Array.__array_function__()`: NumPy's own
 
-        __getitem__.original = getitem  # ty: ignore[missing-attribute]
-        tnp.ndarray.__getitem__ = __getitem__
+        return call_function
 
-    wrap_array = VariableBuilder.wrap_numpy_ndarray
-    if {"writeable", "nditer"} <= _names_in(wrap_array):
+    def reshape_by_a_number(original):
+        def call_function(self, tx, args, kwargs):
+            shape = args[1] if self.value is np.reshape and len(args) == 2 and args[1].is_python_constant() else None
+            if shape is not None and type(shape.as_python_constant()) is int and _in_aerosandbox(tx):
+                args = [args[0], ConstantVariable.create((shape.as_python_constant(),))]
+            return original(self, tx, args, kwargs)
 
+        return call_function
+
+    def negative_steps(original):
+        def _insert_op_in_graph(self, tx, args, kwargs):
+            numpy_only = all(type(x) is not Variable for x in [*args, *kwargs.values()])
+            if self.fn is operator.getitem and type(args[0]) is NumpyNdarrayVariable and numpy_only and not kwargs:
+                if len(args) == 2 and has_negative_step(args[1]) and _in_aerosandbox(tx):
+                    wrapper = numpy_operator_wrapper(_getitem_of_numpy)
+                    proxy = tx.output.create_proxy("call_function", wrapper, *proxy_args_kwargs(args, {}))
+                    return wrap_fx_proxy_cls(NumpyNdarrayVariable, tx, proxy)
+            return original(self, tx, args, kwargs)
+
+        return _insert_op_in_graph
+
+    def has_negative_step(key) -> bool:
+        parts = key.items if isinstance(key, BaseListVariable) else [key]
+        constants = [
+            p.as_python_constant() for p in parts if isinstance(p, (SliceVariable, ConstantVariable)) and p.is_python_constant()
+        ]
+        constants = [s for c in constants for s in (c if type(c) is tuple else (c,))]
+        return any(type(s) is slice and type(s.step) is int and s.step < 0 for s in constants)
+
+    def read_only(original):
         def wrap_numpy_ndarray(self, value):
-            # PyTorch 2.16 makes a read-only array of NumPy that the traced code reads writable for good, and raises an
-            # error for one that it can't make so (of `np.frombuffer()`, or a view of a read-only array); AeroSandbox's
-            # own are read-only, so that nobody changes what others share. A copy with the same strides instead, whose
-            # values it takes only as an example: the graph reads the array itself.
-            if isinstance(value, np.ndarray) and not value.flags.writeable:
+            # A copy with the same strides, whose values it takes only as an example: the graph reads the array itself
+            if isinstance(value, np.ndarray) and not value.flags.writeable and _in_aerosandbox(self.tx):
                 value = _writable_copy(value)
-            return wrap_array(self, value)
+            return original(self, value)
 
-        wrap_numpy_ndarray.original = wrap_array  # ty: ignore[missing-attribute]
-        VariableBuilder.wrap_numpy_ndarray = wrap_numpy_ndarray
+        return wrap_numpy_ndarray
 
-    # PyTorch 2.16 raises NotImplementedError for `type(x)` of a part of a constant, the result of a function marked so
-    # (`_dynamo_marked_constant`), as NeuralFoil's models are: for its guard, which a constant needs not
-    for kind, make in [
-        (TypeVariable, lambda cls, value, source: cls(source=source)),
-        (BuiltinVariable, lambda cls, value, source: cls(value, source=source)),
-    ]:
-        create = kind.__dict__["create_with_source"].__func__
-        if _names_in(create) == {"install_guard", "make_guard", "GuardBuilder", "BUILTIN_MATCH"}:
+    def constant_type(make):
+        def change(original):
+            def create_with_source(cls, value, source):
+                if is_constant_source(source) and _in_aerosandbox(getattr(symbolic_convert.tls, "current_tx", None)):
+                    return make(cls, value, source)
+                return original(cls, value, source)
 
-            def create_with_source(cls, value, source, create=create, make=make):
-                return make(cls, value, source) if is_constant_source(source) else create(cls, value, source)
+            return create_with_source
 
-            create_with_source.original = create  # ty: ignore[missing-attribute]
-            kind.create_with_source = classmethod(create_with_source)  # ty: ignore[invalid-assignment]
+        return change
+
+    def parameters(*names: str) -> Callable:
+        return lambda f: list(inspect.signature(f).parameters) == list(names)
+
+    store = _names_in(symbolic_convert.InstructionTranslatorBase.STORE_SUBSCR)
+    generic_setitem = getattr(symbolic_convert, "generic_setitem", None)
+    operators = parameters("self", "tx", "args", "kwargs")
+    guard = {"install_guard", "make_guard", "GuardBuilder", "BUILTIN_MATCH"}
+    # Whose method, its name, whether PyTorch's code is as AeroSandbox knows it, the new method of the original, and why
+    changes = [
+        # PyTorch writes `x[...] = new` of a subclass by its own rules, not by its `__setitem__()`, as for `x[0, :, i]`
+        # (https://github.com/pytorch/pytorch/issues/212295)
+        (Variable, "mp_ass_subscript_impl", lambda f: "generic_setitem" in store and generic_setitem is not None
+         and "mp_ass_subscript_impl" in _names_in(generic_setitem) and parameters("self", "tx", "key", "value")(f),
+         setitem, "`x[...] = new` of an array of AeroSandbox by NumPy's rules"),
+        # `y += x` of an array `y` of NumPy and an `Array` would call `x.__iadd__(y)`, where NumPy gives NaN
+        (BuiltinVariable, "_handle_insert_op_in_graph", lambda f: operators(f) and "dispatch_torch_function" in
+         _names_in(f), in_place_of_numpy, "an error for `y += x` of an array `y` of NumPy and an array of AeroSandbox"),
+        # `a @ x` and `a[x]` of an array `a` of NumPy and a tensor `x` become `x @ a` and `x[a]`: PyTorch swaps the
+        # operands of the operators that have no reflected method of tensors (see drafts/pytorch-ndarray-first.md)
+        (BuiltinVariable, "_handle_insert_op_in_graph", lambda f: operators(f) and "BUILTIN_TO_TENSOR_RFN_MAP" in
+         _names_in(f), numpy_first, "`a @ x` and `a[x]` of an array `a` of NumPy and an array `x` of AeroSandbox"),
+        # A function of NumPy of an `Array`, as `numpy.expand_dims(x, 0)` in `np.linspace()`, by NumPy's rules, as
+        # `Array.__array_function__()` does
+        (getattr(misc, "NumpyVariable", None), "call_function", operators, numpy_functions,
+         "functions of NumPy of arrays of AeroSandbox by AeroSandbox's functions"),
+        # `np.reshape(a, -1)` of an array of NumPy raises: PyTorch traces only a shape given as a tuple
+        (getattr(misc, "NumpyVariable", None), "call_function", operators, reshape_by_a_number,
+         "`np.reshape(a, -1)` of an array of NumPy"),
+        # A negative step in the index of an array of NumPy takes the axis by its place in the index, as in `a[..., ::-1]`,
+        # and other elements than NumPy with a start or stop, as in `a[5:2:-1]`, without an error
+        (BuiltinVariable, "_handle_insert_op_in_graph", lambda f: operators(f) and "numpy_operator_wrapper" in _names_in(f)
+         and _has_neg_step(tnp.ndarray.__getitem__), negative_steps, "negative steps in the index of an array of NumPy"),
+        # A read-only array of NumPy becomes writable for good, or raises an error where it can't (of `np.frombuffer()`, or
+        # a view of a read-only array): AeroSandbox's own are read-only, so that nobody changes what others share
+        (VariableBuilder, "wrap_numpy_ndarray", lambda f: {"writeable", "nditer"} <= _names_in(f), read_only,
+         "read-only arrays of NumPy"),
+        # `type(x)` of a part of a constant (the result of a function marked so, as NeuralFoil's models) raises
+        # NotImplementedError for its guard, which a constant needs not
+        *[(kind, "create_with_source", lambda f: _names_in(f) == guard and hasattr(symbolic_convert, "tls"), constant_type(make),
+           "`type(x)` of a part of a constant") for kind, make in [
+            (TypeVariable, lambda cls, value, source: cls(source=source)),
+            (BuiltinVariable, lambda cls, value, source: cls(value, source=source)),
+        ]],
+    ]
+    unchanged, changed = [], {}
+    for owner, name, is_known, change, what in changes:
+        static = inspect.getattr_static(owner, name, None)
+        pytorchs = getattr(static, "__func__", static)
+        while hasattr(pytorchs, "original"):  # (As before a reload of this module)
+            pytorchs = pytorchs.original
+        if pytorchs is None or not is_known(pytorchs):
+            unchanged.append(what)
+            continue
+        original = changed.get((owner, name), pytorchs)  # Another row may have changed it already
+        new = changed[owner, name] = change(original)
+        new.original = original
+        setattr(owner, name, classmethod(new) if isinstance(static, classmethod) else new)
+    if unchanged:
+        _warn_unchanged(list(dict.fromkeys(unchanged)))
+
+
+def _in_aerosandbox(tx) -> bool:
+    """Whether `torch.compile()` traces code of AeroSandbox, or code that it calls: the faults of PyTorch that it repairs."""
+    tx = tx and tx.output.current_tx  # The innermost function that it traces
+    while tx is not None:
+        if tx.f_globals.get("__name__", "").partition(".")[0] == "aerosandbox":
+            return True
+        tx = tx.parent
+    return False
+
+
+def _has_neg_step(getitem) -> bool:
+    """Whether `__getitem__()` of `torch._numpy` reverses an axis for a negative step by its own rule (in PyTorch 2.16)."""
+    return any(getattr(code, "co_name", None) == "neg_step" for code in getitem.__code__.co_consts)
+
+
+def _getitem_of_numpy(a, index):
+    """
+    `a[index]` of an array of NumPy, as `torch.compile()` traces one (`torch._numpy.ndarray`), by NumPy's rules, with a
+    negative step in the index: PyTorch 2.16 reverses axis i for one at place i of the index, also after `...` or
+    `None`, and takes other elements for one with a start or stop. So this reverses each such axis first, and takes the
+    same elements by a positive step.
+    """
+    from torch import _numpy as tnp
+
+    key = index if type(index) is tuple else (index,)
+    # The axes that each part of the index takes: a mask as many as it has
+    is_mask = ["bool" in str(getattr(s, "dtype", "")) for s in key]
+    sizes = [0 if s is None or s is Ellipsis else getattr(s, "ndim", 1) if m else 1 for s, m in zip(key, is_mask)]
+    ellipsis = next((i for i, s in enumerate(key) if s is Ellipsis), len(key))
+    tensor, new = a.tensor, []
+    for i, s in enumerate(key):
+        if type(s) is slice and s.step is not None and s.step < 0:
+            axis = sum(sizes[:i]) if i < ellipsis else -sum(sizes[i:])
+            tensor, n = torch.flip(tensor, (axis,)), tensor.shape[axis]
+            if s.start is None and s.stop is None:
+                s = slice(None, None, -s.step)
+            else:
+                start, stop, step = s.indices(int(n))
+                s = slice(n - 1 - start, n - 1 - stop, -step)
+        new.append(s)
+    return tnp.ndarray(tensor)[tuple(new) if type(index) is tuple else new[0]]
 
 
 def _writable_copy(a: np.ndarray) -> np.ndarray:
@@ -382,14 +463,13 @@ def _names_in(function) -> set[str]:
     return {*function.__code__.co_names, *[name for f in inner for name in f.__code__.co_names]}
 
 
-def _cannot_follow_writes() -> None:
+def _warn_unchanged(what: list[str]) -> None:
     import warnings
 
     warnings.warn(
-        f"AeroSandbox does not know how this version of PyTorch ({torch.__version__}) compiles `x[...] = new` and the "
-        "operators of its arrays: under `torch.compile()`, they can follow PyTorch's rules, not NumPy's, without an "
-        "error, as `x[0, :, i] = new` does, which PyTorch writes transposed. PyTorch 2.16 is checked. "
-        "Use it, or `torch.compiler.disable()` for a function that writes into an array.",
+        f"AeroSandbox does not know how this version of PyTorch ({torch.__version__}) compiles these, so under "
+        f"`torch.compile()` they follow PyTorch's rules, which can differ from NumPy's without an error: {'; '.join(what)}. "
+        "PyTorch 2.16 is checked. Use it, or `torch.compiler.disable()` for a function that does these.",
         stacklevel=2,
     )
 
