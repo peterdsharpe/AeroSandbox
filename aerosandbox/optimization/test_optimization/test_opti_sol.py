@@ -541,14 +541,16 @@ def test_requirements_of_a_sweep_are_checked_once_each_and_a_check_that_fails_si
     x = opti.variable(init_guess=1.0)
     opti.minimize((x - 2) ** 2)
 
-    def boom(V):  # Raises with numbers, at `at` too
+    def boom(V):  # Raises with numbers, at `at` too: there, where the solve holds it, the check can't tell
         if not np.is_symbolic(x):
             raise RuntimeError("boom")
         return x * V
 
     opti.require("boom", boom, upper=5, at=onp.array([1.0]), check_over=onp.linspace(1, 2, 3), why="w", source="wish")
-    with pytest.warns(UserWarning, match=r"The requirement 'boom' \(wish: w\) could not be checked after the solve: RuntimeError"):
-        opti.solve(verbose=False)
+    with pytest.warns(UserWarning, match=r"'boom' can't be judged at the solution: at `at`, where the solve holds it, its "
+                      r"function fails with the solution's numbers \(RuntimeError: boom\)"):  # fmt: skip
+        sol = opti.solve(verbose=False)
+    assert "NOT KNOWN" in repr(sol.requirements())
 
 
 def test_requirements_with_any_bounds_and_points():
@@ -714,6 +716,24 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
     quantity = sol._checked[1][0]
     trims = asb.Trim(sol(airplane), asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])), sol(mass_props), controls=["Elevator"])
     assert onp.isnan(quantity[0]) and quantity[1:] == pytest.approx(trims.static_margin, abs=1e-6)
+
+    # Where it fails with the solution's numbers at a point of `at`, where the solve holds it (as a trim that the solve
+    # found beyond the stall, and the numbers don't), the check can't compare there: NOT KNOWN, with the reason, no error
+    opti, x_cg, airplane, mass_props = make_trimmed_glider(None)
+
+    def fails_with_numbers(op):
+        if np.is_number(x_cg) and onp.any(op.velocity == 8.0):
+            raise asb.Trim.TrimError("Found no trim for 1 of 2 operating point(s)")
+        return asb.Trim(airplane, op, mass_props, controls=["Elevator"]).static_margin
+
+    opti.require("numbers", fails_with_numbers, lower=0.05, at=asb.OperatingPoint(velocity=onp.array([8.0, 14.0])),
+                 check_over=asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])))  # fmt: skip
+    with pytest.warns(UserWarning, match="'numbers' can't be judged at the solution: at `at`, where the solve holds it"):
+        sol = opti.solve(verbose=False)
+    row = sol.requirements().rows[1]
+    assert not row["known"] and not row["met"] and "NOT KNOWN" in repr(sol.requirements())
+    assert row["reason"].startswith("not known: at `at`, where the solve holds it, its function fails with the solution's "
+                                    "numbers (at point 0: TrimError: Found no trim")  # fmt: skip
 
 
 def test_analyze_holds_the_design_and_solves_its_trims():

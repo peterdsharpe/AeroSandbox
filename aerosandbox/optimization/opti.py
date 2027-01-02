@@ -64,7 +64,7 @@ from aerosandbox.optimization._engine import (
     load_casadi_engine,
     plan_scaling,
 )
-from aerosandbox.optimization._requirements import RequirementsReport, point_at, point_inputs, points_count
+from aerosandbox.optimization._requirements import RequirementsReport, join_points, point_at, point_inputs, points_count
 from aerosandbox.optimization._starts import format_scope, has_location, parse_label, remap, unique_names
 from aerosandbox.tools import _inspect_tools as inspect_tools
 
@@ -2212,13 +2212,16 @@ class Opti:
             [Optional] The points where it is checked after each solve that converges, of the same kind as `at`,
             such as a fine grid of speeds. Nothing of it joins the problem: after the solve, `f` runs there with
             numbers, the values of the solution, so a `Trim` in it trims the solved design with numbers. That costs
-            about one more evaluation of `f` at all of its points, with numbers, and one at `at` to cross-check it (a
-            sweep's, once for each run, at its end); `sol.requirements()` then shows it and runs nothing again. If not
+            about one more evaluation of `f` with numbers, at all of its points and at `at` at once, to cross-check it
+            (apart, where the points don't join into one batch, or `f` fails at one of them; a sweep's, once for each
+            run, at its end); `sol.requirements()` then shows it and runs nothing again. If not
             given, nothing runs after the solve, and the report checks the points `at`, from the solution itself. What `f` refers to is kept as it is at this call, so a
             loop may change its variables afterwards; `f` runs on copies, so what it changes there stays unchanged.
             The report checks that `f`, run with numbers at `at`, gives the solve's values there, and raises an
             error if not, unless choices that the model held from the initial guess differ at the solution and
             explain it: then it checks with the choices made there, and says which (see `OptiSol.requirements()`).
+            Where `f` fails with the numbers at points of `at`, as a trim that the solve found beyond the stall where
+            the numbers find none, it can't compare there: the requirement is NOT KNOWN, with the reason.
 
             `f` gets the numbers through its closure, its defaults, its globals, and the objects, lists,
             dictionaries and `functools.partial` arguments in these, such as an airplane or
@@ -3570,7 +3573,7 @@ class Opti:
         import warnings
 
         missed: dict[str, list[tuple[str | None, dict]]] = {}
-        unknown: dict[str, list[str | None]] = {}  # Those whose check can't tell (see `OptiSol._run_with_numbers()`)
+        unknown: dict[str, list[tuple[str | None, dict]]] = {}  # Those whose check can't tell (`_run_with_numbers()`)
         failed: list[tuple[str | None, Exception]] = []
         for label, sol in runs:
             if sol is None or not sol.success:
@@ -3582,7 +3585,7 @@ class Opti:
                 continue
             for r, row in zip(sol._requirements, rows):
                 if r.check_over is not None and not row["known"]:
-                    unknown.setdefault(row["name"], []).append(label)
+                    unknown.setdefault(row["name"], []).append((label, row))
                 elif r.check_over is not None and not row["met"]:
                     missed.setdefault(row["name"], []).append((label, row))
         if failed:
@@ -3599,8 +3602,19 @@ class Opti:
                 f"{which} could not be checked after the solve{where}: {type(error).__name__}: {message}",
                 stacklevel=_user_stacklevel(),
             )
-        for name, labels in unknown.items():
-            where = "" if len(runs) == 1 else f" ({len(labels)} of {len(runs)} {what or 'runs'})"
+        for name, found in unknown.items():
+            where = "" if len(runs) == 1 else f" ({len(found)} of {len(runs)} {what or 'runs'})"
+            reason = found[0][1]["reason"] or ""
+            if not reason.startswith(f"{_NOT_KNOWN}: the solve held it"):  # As where its function fails at `at`
+                text = reason.removeprefix(f"{_NOT_KNOWN}: ")
+                warnings.warn(
+                    f"The requirement {name!r} can't be judged at the solution{where}: {text}. "
+                    "There, the solve may have found another solution of the equations than the numbers do, such as a "
+                    "trim beyond the stall (limit `trim.op_point.alpha_deg` there): look at that point. "
+                    "`print(sol.requirements())` shows each requirement.",
+                    stacklevel=_user_stacklevel(),
+                )
+                continue
             warnings.warn(
                 f"The requirement {name!r} can't be judged at the solution{where}: the solve held it with choices made at "
                 "the initial guess, which differ there, and its check can't tell these from something that its function "
@@ -7771,14 +7785,29 @@ class OptiSol:
         return {name: float(value) for name, value in zip(terms, self._get_numbers(list(terms.values())))}
 
     def _get_constraints(self) -> list[np.ndarray]:
-        """Return the values of all constraints, and of their lower and upper limits."""
-        constraints = self._problem.constraints
-        parts = [
-            [c.g for c in constraints],
-            [c.lower for c in constraints],
-            [c.upper for c in constraints],
-        ]
-        return [_onp.asarray(_flatten(part)) for part in self._get_numbers(parts)]  # Numbers
+        """Return the values of all constraints, and of their lower and upper limits: copies, computed once."""
+
+        def get() -> list[np.ndarray]:
+            constraints = self._problem.constraints
+            parts = [
+                [c.g for c in constraints],
+                [c.lower for c in constraints],
+                [c.upper for c in constraints],
+            ]
+            return [_onp.asarray(_flatten(part)) for part in self._get_numbers(parts)]  # Numbers
+
+        return [x.copy() for x in self._at_this_point("constraints", get)]
+
+    def _at_this_point(self, name: str, compute: Callable[[], _R]) -> _R:
+        """
+        What `compute()` gives at this point, of its problem, computed once: such as the values of the constraints and
+        their Jacobian, which each report needs, as `explain()` of each variable for `save(reports=True)`.
+        """
+        problem, values = self._problem, self._values
+        kept = vars(self).setdefault("_of_this_point", {})
+        if name not in kept or kept[name][0] is not problem or kept[name][1] is not values:
+            kept[name] = (problem, values, compute())
+        return kept[name][2]
 
     def _limit_sensitivities(self, problem: Problem[_Constraint]) -> list[dict[str, Any]]:
         """
@@ -8081,6 +8110,8 @@ class OptiSol:
         function at `at` again with the solve's choices: if that gives the solve's values, the report checks with the
         choices made here, and its "reason" names those choices and says to solve again from this point; if it can't
         run with them for sure (a choice it can't match), "known" and "met" are False ("NOT KNOWN"), with the reason.
+        So are they where the function fails with these numbers at points of `at`, where the solve holds it: the check
+        can't compare there, and the reason says where and why.
         Else it raises an error, since the function reads something that changed. Elsewhere, the problem's
         own analyses there (such as its `Trim`s) haven't converged, so the report only notes it. After a solve that
         converges, this check has run already (see `Opti.require()`): the report shows that check, and runs nothing
@@ -8323,6 +8354,16 @@ class OptiSol:
             # where the problem's equations do, such as those of its own `Trim`s, also where inequalities don't, as at a
             # design that `analyze()` holds: not at a failed solve's point.
             note, known = None, True  # Known: whether the check can tell if it is met
+
+            def join_notes(*notes: str | None) -> str | None:
+                if failed is not None:  # First: it is why "known" is False
+                    notes = (
+                        f"{_NOT_KNOWN}: at `at`, where the solve holds it, its function fails with the solution's numbers "
+                        f"({failed}), so the check can't compare it with the solve there",
+                        *notes,
+                    )
+                return "; ".join(filter(None, notes)) or None
+
             g, lower, upper = self._get_constraints()
             equal = lower == upper
             with _onp.errstate(invalid="ignore"):
@@ -8330,9 +8371,60 @@ class OptiSol:
             if requirement.at is not None and not is_feasible:
                 note = "not cross-checked: the solve's values at `at` don't satisfy its equations, so the numbers can't be"
                 note += " compared with them"
-            if requirement.at is not None and is_feasible:
-                again = _onp.asarray(point(f(point(requirement.at))), dtype=float)
+
+            def run_at(points: Any) -> tuple[Any, str | None]:
+                """`f` at some points, and why it fails where it does: if it fails, at each point alone (NaN there)."""
+                try:
+                    return point(f(points)), None
+                except (_AddsToProblem, _unsolved.NoValueYet):
+                    raise
+                except Exception as error:
+                    reason = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
+                    n = points_count(points)
+                    if n is None or n < 2:
+                        return _onp.nan, reason
+                values: list = []
+                reason = None
+                for i in range(n):  # Each as a batch of one
+                    try:
+                        value = _onp.asarray(point(f(point_at(points, i, n))), dtype=float)
+                        values.append(value.reshape(1) if value.ndim == 0 else value)
+                    except (_AddsToProblem, _unsolved.NoValueYet):
+                        raise
+                    except Exception as error:
+                        values.append(None)
+                        if reason is None:
+                            message = str(error).splitlines()[0] if str(error) else ""
+                            reason = f"at point {i}: {type(error).__name__}: {message}"
+                shape = next((_onp.shape(v) for v in values if v is not None), (1,))
+                values = [_onp.full(shape, _onp.nan) if v is None else v for v in values]
+                return _onp.concatenate(values, axis=-1), reason  # The points' axis is the last, as they broadcast
+
+            at, over = requirement.at, requirement.check_over
+            is_all = over is None or at is over or (
+                isinstance(at, _onp.ndarray) and isinstance(over, _onp.ndarray) and _onp.array_equal(at, over)
+            )  # Held at every point checked (`at=check_over`): nothing to run again
+            together = None  # Its values at `at` and at `check_over`, from one run at both, where they join
+
+            failed = None  # Why it fails at points of `at`, where the solve holds it
+            if at is not None and is_feasible:
                 solved = _onp.asarray(point(requirement.quantity), dtype=float)
+                joined = None if is_all else join_points(point(at), points)
+                if joined is not None and solved.ndim:
+                    try:
+                        both = _onp.asarray(point(f(joined)), dtype=float)
+                    except (_AddsToProblem, _unsolved.NoValueYet):
+                        raise
+                    except Exception:  # Then at each apart, whose errors say where
+                        both = None
+                    n, m = points_count(point(at)), points_count(points)
+                    if both is not None and n and m and solved.shape[-1] == n:
+                        if both.shape == solved.shape[:-1] + (n + m,):
+                            together = both[..., :n], both[..., n:]  # Its points' axis is the last, as they broadcast
+                found, failed = (together[0], None) if together is not None else run_at(point(at))
+                again = _onp.asarray(found, dtype=float)
+                if failed is not None and again.shape != solved.shape:  # It failed at all of them
+                    again = _onp.full(solved.shape, _onp.nan)
                 size = _onp.fmax(1.0 if requirement.scale is None else _onp.abs(point(requirement.scale)), _onp.abs(solved))
 
                 def agrees(values: _onp.ndarray) -> bool:  # With the solve's values at `at`
@@ -8342,7 +8434,11 @@ class OptiSol:
                         differs | (_onp.isnan(values) != _onp.isnan(solved))
                     )
 
-                if not agrees(again):
+                compared = again
+                if failed is not None:  # There, the check can't compare: it is not known, and the others are compared
+                    known = False
+                    compared = _onp.where(_onp.isnan(again) & ~_onp.isnan(solved), solved, again)
+                if not agrees(compared):
                     # Built on choices made at the initial guess that differ here, or it reads something that changed: with
                     # the choices that the solve held, it gives the solve's values only in the first case
                     changed = self._other_choices(requirement)
@@ -8384,36 +8480,10 @@ class OptiSol:
                             "it with these choices, solve again from this solution: build the problem with the initial "
                             "guesses taken from it, and `opti.set_initial(sol, initialize_duals=True)`."
                         )
-                at, over = requirement.at, requirement.check_over
-                if over is None or at is over or (
-                    isinstance(at, _onp.ndarray) and isinstance(over, _onp.ndarray) and _onp.array_equal(at, over)
-                ):
-                    return again, note, known  # Held at every point checked (`at=check_over`): nothing to run again
-            try:
-                return point(f(points)), note, known
-            except (_AddsToProblem, _unsolved.NoValueYet):
-                raise
-            except Exception as error:
-                reason = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
-                n = points_count(points)
-                if n is None or n < 2:
-                    return _onp.nan, "; ".join(filter(None, [reason, note])), known
-            values: list = []
-            reason = None
-            for i in range(n):  # Each as a batch of one
-                try:
-                    value = _onp.asarray(point(f(point_at(points, i, n))), dtype=float)
-                    values.append(value.reshape(1) if value.ndim == 0 else value)
-                except (_AddsToProblem, _unsolved.NoValueYet):
-                    raise
-                except Exception as error:
-                    values.append(None)
-                    if reason is None:
-                        message = str(error).splitlines()[0] if str(error) else ""
-                        reason = f"at point {i}: {type(error).__name__}: {message}"
-            shape = next((_onp.shape(v) for v in values if v is not None), (1,))
-            values = [_onp.full(shape, _onp.nan) if v is None else v for v in values]
-            return _onp.concatenate(values), "; ".join(filter(None, [reason, note])), known
+                if is_all:
+                    return again, join_notes(note), known
+            values, reason = (together[1], None) if together is not None else run_at(points)
+            return values, join_notes(reason, note), known
         finally:
             opti._adding_refused_by = None
 
@@ -9049,13 +9119,16 @@ class OptiSol:
             raise ValueError("`variable` is among the `states`: these follow along, so nothing can push them.")
 
         ### The derivatives, and the equations that the states follow
-        if problem is opti._problem_so_far:
-            entry_rows, entry_columns, rows_at = opti._jacobian_at()
-        else:
-            rows = _flatten([problem.f, *(c.g for c in constraints)])
-            entry_rows, entry_columns, rows_at = engine.jacobian_at(rows, symbols)
+        def get_jacobian() -> tuple:  # Of the objective and the constraints, as entries: the same for each variable
+            if problem is opti._problem_so_far:
+                entry_rows, entry_columns, rows_at = opti._jacobian_at()
+            else:
+                rows = _flatten([problem.f, *(c.g for c in constraints)])
+                entry_rows, entry_columns, rows_at = engine.jacobian_at(rows, symbols)
+            return entry_rows, entry_columns, rows_at(self._values)[1]
+
+        entry_rows, entry_columns, entries = self._at_this_point("jacobian", get_jacobian)
         m = sum(c.g.size for c in constraints)
-        _, entries = rows_at(self._values)
         jacobian = sparse.csr_matrix((entries, (entry_rows, entry_columns)), shape=(m + 1, int(ends[-1])))
         objective, g = jacobian[:1], jacobian[1:]
         dual = _onp.concatenate([_onp.zeros(0), *(_onp.ravel(self._values[c.dual.node]) for c in constraints)])
