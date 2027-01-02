@@ -5,6 +5,7 @@ So do the results of all analyses that contain a solver, see also `test_pytorch.
 """
 
 import gc
+import math
 import warnings
 import weakref
 from typing import Any, Callable
@@ -479,6 +480,111 @@ def test_gradient_of_through_a_solver(name):
     sol = opti.solve(verbose=False)
     gc.collect()
     assert sol(in_problem) == pytest.approx(slope, rel=1e-6)
+
+
+def as_the_solver_sees_it(g, x, points: list[float]) -> onp.ndarray:
+    """
+    The value of `g`, and its first and second derivatives by the variable `x` (of scale 1), as CasADi gives them to a
+    solver, at each of the points: [point, order]. Inputs that stand for their values, as of stability derivatives, have them.
+    """
+    import casadi as cas
+    from aerosandbox.optimization._casadi_engine import _inputs, to_casadi
+
+    expression = to_casadi(g)
+    [symbol] = cas.symvar(to_casadi(x))
+    others = [s for s in cas.symvar(expression) if not cas.is_equal(s, symbol)]
+    second, first = cas.hessian(expression, symbol)
+    f = cas.Function("f", [symbol, *others], [cas.vertcat(expression, first, second)])
+    values = [onp.ravel(_inputs[hash(s)].value) for s in others]
+    return onp.array([onp.ravel(f(point, *values)) for point in points])
+
+
+def root_of_cubic(x):
+    """y with y^3 + y = x, as an analysis gives it: from a solver of numbers, with derivatives from the equation."""
+    from aerosandbox.numpy._dispatch import call_later
+
+    def solve(x):
+        y = 1.0
+        for _ in range(50):
+            y -= (y**3 + y - x) / (3 * y**2 + 1)
+        return (y,)
+
+    [y] = call_later(solve, ((),), [x])
+    return np.differentiate_root(lambda y: y**3 + y - x, y)
+
+
+def derivatives_of_root_of_cubic(x: float) -> onp.ndarray:
+    """y and its derivatives by x, of orders 1 to 6, from the series of y = y0 + u: (3 y0^2 + 1) u + 3 y0 u^2 + u^3 = t."""
+    y0 = float(root_of_cubic(x))
+    u = onp.zeros(7)
+    for _ in range(7):  # Each pass makes one more coefficient exact
+        u2 = onp.convolve(u, u)[:7]
+        u = (onp.eye(7)[1] - 3 * y0 * u2 - onp.convolve(u2, u)[:7]) / (3 * y0**2 + 1)
+    return (u + onp.eye(7)[0] * y0) * [math.factorial(k) for k in range(7)]
+
+
+def test_derivatives_of_derivatives_of_a_root():
+    """
+    `opti.jacobian()` of a root, one, two and three deep, gives the solver exact values, first and second derivatives. An
+    order was missing, without an error: of the first, the second derivative (the third of y) was -0.0234 in place of
+    0.0820; of the second, the first derivative, so the optimum below moved; three deep, the value.
+    """
+    exact = derivatives_of_root_of_cubic(2.0)  # 1, 1/4, -3/32, 21/256, -225/2048, ...
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2.0, scale=1)
+    g = root_of_cubic(x)
+    jacobians = []
+    for order in (1, 2, 3):
+        g = opti.jacobian(g, x)
+        jacobians.append(g)
+        assert as_the_solver_sees_it(g, x, [2.0])[0] == pytest.approx(exact[order : order + 3], rel=1e-12), order
+
+    # Where y'''(x) + 2 (x - 2) = 0
+    opti.minimize(jacobians[1] + (x - 2) ** 2)
+    optimum = opti.solve(verbose=False)(x)
+    expected = 2.0
+    for _ in range(20):
+        derivatives = derivatives_of_root_of_cubic(expected)
+        expected -= (derivatives[3] + 2 * (expected - 2)) / (derivatives[4] + 2)
+    assert optimum == pytest.approx(expected, rel=1e-9)
+
+
+def lift_slope_of_lifting_line(mach):
+    airplane = asb.Airplane(wings=[make_wing()])
+    analysis = asb.LiftingLine(
+        airplane, asb.OperatingPoint(velocity=340 * mach, alpha_deg=4), spanwise_resolution=2, model_size="xsmall"
+    )
+    return analysis.run_with_stability_derivatives(alpha=True, beta=False, p=False, q=False, r=False)["CLa"]
+
+
+def slope_of(f):
+    return lambda x: np.gradient_of(f, x)
+
+
+IN_AN_OPTI = {
+    "LiftingLine": SOLVERS["LiftingLine"],
+    "its stability derivatives": (lift_slope_of_lifting_line, 0.1, 1e-4),
+    # Those that join the problem of their inputs, as variables and constraints, solve apart inside `np.gradient_of()`
+    "Trim": (slope_of(trimmed_angle_of_attack), 15.0, 1e-3),
+    "NonlinearLiftingLine": (slope_of(lift_of_nonlinear_lifting_line), 4.0, 1e-3),
+    "BladeElementMomentum": (slope_of(thrust_of_propeller), 4000.0, 1.0),
+    "ImplicitAnalysis of a user": (slope_of(lambda p: _Root(p).b), 3.0, 1e-4),
+    "a function that solves an Opti": (slope_of(lambda x: optimize([x, 2.1, 0.7])), 1.3, 1e-4),
+}
+
+
+@pytest.mark.parametrize("name", IN_AN_OPTI)
+def test_derivatives_of_a_solved_result_in_an_opti(name):
+    """
+    `opti.jacobian()` of the result of each analysis that solves equations, in an `Opti`, gives the solver exact second
+    derivatives: central differences of the exact first ones. An order was missing.
+    """
+    f, x0, step = IN_AN_OPTI[name]
+    opti = asb.Opti()
+    x = opti.variable(init_guess=x0, scale=1)
+    g = opti.jacobian(f(x), x)
+    (_, first, second), (_, below, _), (_, above, _) = as_the_solver_sees_it(g, x, [x0, x0 - step, x0 + step])
+    assert second == pytest.approx((above - below) / (2 * step), rel=1e-4, abs=1e-6 * abs(first))
 
 
 def _analyses_alive() -> int:

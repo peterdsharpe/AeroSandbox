@@ -284,8 +284,9 @@ def differentiate_root(
     for good. Let it refer to a copy of that made before, or only to the values that it needs.
     For unknowns of an `Opti`, this takes Newton steps with a fixed Jacobian, one for each order that is exact: two, as an
     optimizer needs, and one more for each `gradient_of()` or `jacobian_of()` that runs, such as for stability
-    derivatives. `root` may also be unknowns whose values come from a solver wherever an `Opti` evaluates
-    them, as `np.call_later()` gives them; then so may `jacobian`.
+    derivatives. A derivative of an expression that uses the root, such as `opti.jacobian()`, takes one more step for
+    itself, so that derivatives of each order are exact there, too. `root` may also be unknowns whose values come from a
+    solver wherever an `Opti` evaluates them, as `np.call_later()` gives them; then so may `jacobian`.
 
     Parameters
     ----------
@@ -322,11 +323,18 @@ def differentiate_root(
     if jacobian is not None and library_of(jacobian) != "unsolved":  # (Unknowns of `call_later()` have none)
         jacobian = stop_derivatives(jacobian)
     inverse = 1 / slopes if jacobian is None else _onp.linalg.inv(jacobian)
-    for _ in range(_unsolved.n_newton_steps() if library == "unsolved" else 2):
-        residual = get_residual(root)
-        change = residual - stop_derivatives(residual)
-        if jacobian is None:
-            root = root - inverse * change
-        else:
-            root = root - (inverse @ change[..., None])[..., 0]
-    return _onp.asarray(root)
+    start = root
+
+    def take_steps(n: int):
+        root = start
+        for _ in range(n):
+            residual = get_residual(root)
+            change = residual - stop_derivatives(residual)
+            if jacobian is None:
+                root = root - inverse * change
+            else:
+                root = root - (inverse @ change[..., None])[..., 0]
+        # With k more steps, for a derivative of an expression that uses it, such as by `opti.jacobian()`
+        return _unsolved.redo_later(root, lambda k, _: take_steps(n + k))
+
+    return _onp.asarray(take_steps(_unsolved.n_newton_steps() if library == "unsolved" else 2))
