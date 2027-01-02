@@ -630,8 +630,16 @@ def _crossing_text(crossing: _Crossing, lengths: str = "") -> str:
     return f"from x/c = {start} to {end}, by up to {100 * crossing.depth:.2g}% of the chord{lengths}, deepest at x/c = {at}"
 
 
-def _crossing_warning(airfoil: str, where: str, cure: Literal["weights", "coordinates", "variables"]) -> str:
-    """The warning that `airfoil`, such as "The airfoil 'x'", crosses there (`_crossing_text()`), and what to do."""
+def _crossing_warning(airfoil: str, where: str, cure: Literal["weights", "coordinates", "fit", "variables"]) -> str:
+    """
+    The warning that `airfoil`, such as "The airfoil 'x'", crosses there (`_crossing_text()`), and what to do. The cure
+    "fit" is for coordinates that don't cross, whose Kulfan fit does.
+    """
+    if cure == "fit":
+        return (
+            f"{airfoil}: its Kulfan fit, which NeuralFoil analyzes, crosses {where}, though its coordinates don't: "
+            "give more points of its curve."
+        )
     return (
         f"{airfoil} has its lower side above its upper side {where}. The analyses' numbers for such a shape mean nothing. "
         + {
@@ -642,10 +650,14 @@ def _crossing_warning(airfoil: str, where: str, cure: Literal["weights", "coordi
     )
 
 
-def _cure_of(airfoil: Airfoil, kulfan: "KulfanAirfoil") -> Literal["weights", "coordinates", "variables"]:
-    """What gave the shape `kulfan` of `airfoil`, which a crossing's warning says to check."""
+def _cure_of(airfoil: Airfoil, kulfan: "KulfanAirfoil") -> Literal["weights", "coordinates", "fit", "variables"]:
+    """
+    What gave the shape `kulfan` of `airfoil`, which a crossing's warning says to check: "fit" for coordinates of numbers
+    that don't cross themselves (`_coordinates_cross()`), so that only their Kulfan fit can.
+    """
     if airfoil is not kulfan:
-        return "coordinates"
+        is_checked = np.is_number(airfoil._known_coordinates())
+        return "fit" if is_checked and _coordinates_cross(airfoil) is None else "coordinates"
     return "variables" if np.library_of(kulfan._shape_arrays()) == "unsolved" else "weights"
 
 

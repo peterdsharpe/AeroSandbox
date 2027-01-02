@@ -534,6 +534,79 @@ def test_jax_jit_with_a_reference_holds_the_far_form_as_an_opti_does(request):
         assert onp.asarray(held(jax.numpy.asarray(at))) == pytest.approx(expected, rel=1e-12, abs=1e-14), x
 
 
+def _tip_fins(sweep, washout, root_chord, tip_chord, cant=0.0, fin_chord=None, station=0.0, height=0.11):
+    """A swept, twisted flying wing of semispan 0.6 with fins on its tips, their roots at the tip's leading edge: the twist
+    lowers the tip's quarter chord under the fin's root, so the weight of their chain, and the fin's root sheet, move."""
+    af = asb.Airfoil("naca0010")
+    f = [0.0, 0.2, 0.45, 0.7, 0.95, 1.0]
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[s * 0.6 * np.tand(sweep), s * 0.6, 0], chord=root_chord + s * (tip_chord - root_chord), twist_deg=-washout * s, airfoil=af)
+        for s in f
+    ])
+    x = 0.6 * np.tand(sweep) + station * tip_chord
+    fins = asb.Wing(name="Fins", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[x, 0.6, 0], chord=tip_chord if fin_chord is None else fin_chord, airfoil=af),
+        asb.WingXSec(xyz_le=[x + 0.07, 0.6 + height * np.sind(cant), height * np.cosd(cant)], chord=0.08, airfoil=af),
+    ])
+    return asb.Airplane(wings=[wing, fins], xyz_ref=[0.1, 0, 0], s_ref=0.3, c_ref=0.27, b_ref=1.2)
+
+
+def _two_fins(s):
+    """A wing, and a symmetric fin behind it at y = s: the fin and its mirror image 2 s apart"""
+    af = asb.Airfoil("naca0010")
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=p, chord=c, airfoil=af) for p, c in [([0, 0, 0], 0.3), ([0.05, 1.0, 0.05], 0.2)]])
+    fins = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=p, chord=c, airfoil=af) for p, c in [([1.0, s, 0], 0.15), ([1.1, s, 0.3], 0.1)]])
+    return asb.Airplane(wings=[wing, fins], xyz_ref=[0.1, 0, 0], s_ref=0.5, c_ref=0.25, b_ref=2)
+
+
+def _two_tails(z):
+    """A wing, a tail, and a second tail z above it"""
+    af = asb.Airfoil("naca0010")
+    surfaces = [([0, 0, 0], [0.05, 1.0, 0.05], 0.3, 0.2), ([1.0, 0, 0.1], [1.05, 0.35, 0.1], 0.15, 0.1), ([1.2, 0, 0.1 + z], [1.25, 0.3, 0.1 + z], 0.12, 0.1)]
+    return asb.Airplane(
+        wings=[asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=a, chord=c, airfoil=af), asb.WingXSec(xyz_le=b, chord=d, airfoil=af)]) for a, b, c, d in surfaces],
+        xyz_ref=[0.1, 0, 0], s_ref=0.5, c_ref=0.25, b_ref=2,
+    )
+
+
+_DESIGN_AT_START, _DESIGN_AT_SOLUTION = dict(sweep=15.05, washout=2.48, root_chord=0.3328, tip_chord=0.2019), dict(sweep=21.85, washout=4.325, root_chord=0.3496, tip_chord=0.1503)
+
+
+@pytest.mark.parametrize(
+    "make, start, solution",
+    [
+        pytest.param(_tip_fins, {**_DESIGN_AT_START, "cant": 0.0, "fin_chord": 0.2, "station": 0.0}, {**_DESIGN_AT_SOLUTION, "cant": 20.0, "fin_chord": 0.12, "station": 0.1}, id="tip fins"),
+        pytest.param(_tip_fins, {**_DESIGN_AT_START, "height": 0.003}, {**_DESIGN_AT_SOLUTION, "height": 0.11}, id="winglet that grows"),
+        pytest.param(_two_fins, {"s": 3.0}, {"s": 0.05}, id="two fins that approach"),
+        pytest.param(_two_tails, {"z": 2.0}, {"z": 0.03}, id="two tails that approach"),
+    ],
+)
+def test_optimization_that_brings_far_sheets_close_gives_the_results_with_numbers(make, start, solution):
+    """
+    In an optimization whose solution brings pairs of the wake's sheets close that are far apart at its initial guess,
+    the results at the solution are those with numbers there. Pairs far apart at the initial guess took the series of
+    `trefftz_wake._mean_ln_between_sheets` alone, held, where it diverges at the solution: the tip fins' CD was 0.49 off
+    (the twist moved the fin's root sheet, whose length grew 18 times), the fins that approach 0.17 off, the tails 2.4e-7.
+    Now every pair takes the blend, which is the series where that is all of it: the same as with numbers, bit for bit.
+    """
+    import warnings
+
+    import numpy as onp
+
+    keys = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=3, beta_deg=2)
+    opti = asb.Opti()
+    variables = {k: opti.variable(init_guess=v) for k, v in start.items()}
+    opti.subject_to([variables[k] == solution[k] for k in variables])
+    aero = asb.AeroBuildup(make(**variables), op_point).run()
+    with warnings.catch_warnings():  # (The Opti may warn that another held structure differs at the solution: conservative)
+        warnings.simplefilter("ignore")
+        sol = opti.solve(verbose=False)
+    numbers = asb.AeroBuildup(make(**{k: float(sol(v)) for k, v in variables.items()}), op_point).run()
+    expected = onp.array([float(numbers[k]) for k in keys])
+    assert onp.array([float(sol(aero[k])) for k in keys]) == pytest.approx(expected, rel=1e-8, abs=1e-9)
+
+
 def make_c_wing_at_a_pole(h):
     """A C-wing whose upper part, of twice the chord, lies h above its tip: its lifting line has a pole near h = 8e-4."""
     points = [[0, 0, 0], [0, 3.99, 0.05 * 3.99 / 4], [0, 4, 0.05], [0, 4, 0.05 + h], [0, 2, 0.05 + h]]
