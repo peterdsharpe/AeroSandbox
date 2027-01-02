@@ -441,7 +441,7 @@ def test_gear_load_factor():
         with pytest.raises(TypeError, match="give `gear_load_factor` alone"):
             function(1.0, 1000, n_gear=2, gear_load_factor=4)
         with pytest.raises(TypeError, match="give .*`n_gear`.* by name"):
-            function(1.0, 1000, 2)  # A 4.6 call by position
+            function(1.0, 1000, 2)  # ty: ignore[too-many-positional-arguments]  # A call of 4.6 by position, on purpose
 
 
 def test_fixed_gear_is_lighter_by_1_4_percent_of_takeoff_mass():
@@ -484,7 +484,7 @@ def test_general_aviation_hydraulics():
     # put the width in feet where the weight in pounds belongs, and gave a mass near zero, with a warning.)
     assert raymer_ga.mass_hydraulics(None, op_point, 2450 * u.lbm) == raymer_ga.mass_hydraulics(1.07, op_point, **kwargs)
     with pytest.raises(TypeError, match="design_mass_TOGW"):
-        raymer_ga.mass_hydraulics(1.07, op_point)
+        raymer_ga.mass_hydraulics(1.07, op_point)  # ty: ignore[missing-argument]  # On purpose
 
 
 def test_general_aviation_lifting_surfaces():

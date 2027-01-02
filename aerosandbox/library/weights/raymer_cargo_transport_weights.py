@@ -21,16 +21,18 @@ this module). Without such an airplane, a factor of about 1.25 on the sum is a f
 """
 
 import warnings
+from collections.abc import Sequence
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
+from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox._callers import _user_stacklevel
 from aerosandbox._renamed import guide_once, renamed_arguments, with_guide
 from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
 
 
-def _thinnest(thickness_to_chord_ratios: list) -> float:
+def _thinnest(thickness_to_chord_ratios: Sequence[Vectorizable] | Array) -> Vectorizable:
     """
     Return a smooth minimum of thickness-to-chord ratios: their mean, weighted by exp(-t / s), with s = 1% of their
     mean. It is exact when all are equal, whatever their number, and lies between the thinnest and the mean: within a

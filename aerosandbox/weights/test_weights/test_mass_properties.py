@@ -66,7 +66,7 @@ def test_sums_with_no_mass():
     """
     empty = asb.MassProperties(mass=0)
     body = asb.MassProperties(mass=2, x_cg=1, Ixx=1, Iyy=2, Izz=3)
-    assert sum([empty, empty, body]).allclose(body)
+    assert (empty + empty + body).allclose(body)
     assert sum([asb.MassProperties()], start=asb.MassProperties()).mass == 0
     nothing = body - body
     assert (nothing.mass, nothing.x_cg, nothing.Iyy) == (0, 1, 0)
