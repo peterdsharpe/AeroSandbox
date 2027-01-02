@@ -10,6 +10,8 @@ import csv
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aerosandbox._files import _to_write
+
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
 
@@ -69,7 +71,7 @@ class BillOfMaterials:
 
     def to_csv(self, path: str | Path) -> None:
         """Write the table as CSV."""
-        with open(path, "w", newline="", encoding="utf-8") as file:
+        with open(_to_write(path), "w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=_COLUMNS)
             writer.writeheader()
             writer.writerows(self.rows)

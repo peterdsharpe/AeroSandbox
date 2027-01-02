@@ -36,7 +36,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
 from aerosandbox.common import _are_known_to_be_equal
 from aerosandbox.geometry._common import nonzero, square_root
 from aerosandbox.geometry import Wing
-from aerosandbox.numpy._dispatch import _precision, hold, is_at_reference
+from aerosandbox.numpy._dispatch import _precision, hold, is_at_reference, is_replaying
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
 N_PER_SIDE = 8  # Panels per side of a wing (per section, for a wing that folds)
@@ -240,7 +240,7 @@ def _is_zero_here(weight: ArrayLike, *, layout: bool = False) -> bool:
     if _are_known_to_be_equal(weight, 0.0):
         return True
     library = np.library_of(weight)
-    if library is None:  # Numbers: what `hold()` decides from them
+    if library is None and not is_replaying():  # Numbers: what `hold()` decides from them
         return bool(onp.all(onp.asarray(weight, dtype=float) == 0.0))
     if library == "unsolved" and not _has_values(weight):
         return False
@@ -275,7 +275,7 @@ def _between(weights: Array, varies: onp.ndarray) -> onp.ndarray:
             return tuple(bool(x) for x in varies)
         return tuple(bool(x) for x in (onp.asarray(v, dtype=float).reshape(-1) != 0.0) | (varies & moves))
 
-    if np.library_of(w) is None:
+    if np.library_of(w) is None and not is_replaying():
         return onp.array(decide(w))
     if np.library_of(w) == "unsolved" and not _has_values(w):
         return onp.array(decide(w))
@@ -859,7 +859,7 @@ def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarra
     pi, as the crossing test takes it to lie on the side h > 0. |z|^2 is floored at floor2 (sheets that share an end).
 
     Pairs far apart take the series below alone (`form` "series"; "both" blends it with the closed form, as all pairs
-    did before): a structure, held (`_far_sheets`), where the series is all of the value.
+    did before), where the series is all of the value (`_far_sheets`): only where nothing moves the sheets.
     """
     if form == "held":
         far = _far_sheets(a, b, floor2, rows, columns)
@@ -919,35 +919,28 @@ def _mean_ln_between_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarra
 
 def _far_sheets(a: Array, b: Array, floor2: Scalar, rows: onp.ndarray, columns: onp.ndarray) -> onp.ndarray:
     """
-    Of the pairs of sheets of `_mean_ln_between_sheets`, those that take its series alone: a structure, held
-    (`np._dispatch.hold()`), where the blend is all series, rho = (L1 + L2) / (2 |Z|) <= `_FAR`[0]. Its terms reach
-    rounding up to `_FAR`[1], twice that, so a solve may bring such a pair twice as close. The `Opti` warns after a solve
-    where the series of a pair would miss its value by more than the solver's tolerance (`_TOLERANCE` of `Opti.solve()`):
-    its terms after the last, m >= 8, are each at most rho^2m / 2m, so they add up to at most rho^16 / (16 (1 - rho^2)).
-    Below that, no result can show it. Without values (a bare symbol of CasADi): none.
+    Of the pairs of sheets of `_mean_ln_between_sheets`, those that take its series alone: of arrays that no solve or
+    call moves (numbers, tensors), where the blend is all series, rho = (L1 + L2) / (2 |Z|) <= `_FAR`[0], with the same
+    value as the blend, bit for bit. Where one may (the unknowns of an `Opti`, a call of
+    `jax.jit(np.hold_at(f, *reference))`), none: every pair takes the blend, the formula itself, since a solve may bring a
+    pair far apart at its initial guess as close as it likes (a fin's root sheet, moved by its weight on the wing's tip,
+    grew 18 times, to rho 1.63, where the series diverges: the static margin held was 0.0864, with numbers 0.0969).
+    Without values (a bare symbol of CasADi): none.
     """
+    if np.library_of((a, b, floor2)) == "unsolved":
+        return onp.zeros(len(rows), dtype=bool)
+    at_reference = is_at_reference()  # (Held there as a choice, so that the trace after it finds it in its place)
 
-    def rho(a, b, floor2) -> onp.ndarray:
+    def decide(a, b, floor2) -> onp.ndarray:
+        if at_reference or np.library_of((a, b, floor2)) is not None:
+            return onp.zeros(len(rows), dtype=bool)
         length = onp.sqrt((b[:, 1] - a[:, 1]) ** 2 + (b[:, 2] - a[:, 2]) ** 2 + floor2)
         middle = (a + b) / 2
         Z = onp.hypot(middle[rows, 1] - middle[columns, 1], middle[rows, 2] - middle[columns, 2])
         with onp.errstate(divide="ignore"):
-            return (length[rows] + length[columns]) / (2 * Z)
+            return (length[rows] + length[columns]) / (2 * Z) <= _FAR[0]
 
-    def decide(a, b, floor2) -> onp.ndarray:
-        if np.library_of(a) is not None or np.library_of(b) is not None or np.library_of(floor2) is not None:
-            return onp.zeros(len(rows), dtype=bool)
-        return rho(a, b, floor2) <= _FAR[0]
-
-    def same(held: onp.ndarray, new: onp.ndarray, a, b, floor2) -> bool:
-        from aerosandbox.optimization.opti import _TOLERANCE
-
-        r2, m = onp.minimum(rho(a, b, floor2) ** 2, 1.0), int(onp.max(_SERIES_J + _SERIES_K)) + 1
-        with onp.errstate(divide="ignore"):
-            error = r2**m / (2 * m * (1 - r2))  # (Infinite where the series no longer converges)
-        return bool(onp.all(~held | (error <= _TOLERANCE)))
-
-    return hold(decide, a, b, floor2, same=same, message="which pairs of sheets in AeroBuildup's wake are far apart, for their series alone")
+    return hold(decide, a, b, floor2, message="which pairs of sheets in AeroBuildup's wake are far apart, for their series alone")
 
 
 def _ln_series(Zr: Array, Zi: Array, Z2: Array, dr: Array, di: Array, L2: Array, n: int) -> Array:

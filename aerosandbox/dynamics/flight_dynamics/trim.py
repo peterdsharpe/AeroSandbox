@@ -987,6 +987,13 @@ class Trim(ImplicitAnalysis):
         (`alpha_step_deg=2`), 0.023 to 0.050. There, `AeroBuildup`'s margins can also be off by several percent of the
         chord (its known faults): check them with `analysis=asb.NonlinearLiftingLine`.
 
+        The same can hold above 10^5, where a side's transition runs fast along the chord, as at the edges of a
+        laminar airfoil's drag bucket. By NeuralFoil at Reynolds numbers of 120,000 to 280,000, the SD7037's lower side
+        turns turbulent at its trailing edge at -1 degrees and near its leading edge at -2.5, and its lift slope there
+        swings between 0.09 and 0.24 per degree: a glider trimmed there at 12, 13 and 15 m/s has local margins of 0.097, 0.185 and 0.072, where
+        the lattice gives 0.11 to 0.14 and `alpha_step_deg=2` 0.123, 0.125 and 0.101. An optimizer that holds the
+        local margin at a few speeds finds where it dips: hold the secant.
+
         This runs the aerodynamics analysis again. The local margin does not work with `asb.AeroelasticAnalysis`, which
         has no derivatives; the secant does.
 
