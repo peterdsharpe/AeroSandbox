@@ -1,7 +1,7 @@
 import functools
 import math
 import operator
-from typing import TYPE_CHECKING, Callable, NamedTuple
+from typing import TYPE_CHECKING, Callable, Literal, NamedTuple
 
 import aerosandbox.numpy as np
 import numpy as onp
@@ -147,21 +147,262 @@ def _get_groups_formula(groups: tuple[tuple[_Form, ...], ...], *inputs: Vectoriz
     return result
 
 
+# The geometries of `_get_geometry()`: how many of the inputs are coordinates, and how many inputs they give
+_Geometry = Literal["trailing", "sheet", "bound"]
+_SIZES: dict[str, tuple[int, int]] = {"trailing": (9, 1), "sheet": (12, 2), "bound": (9, 1)}
+
+
+def _get_geometry(geometry: _Geometry, x: list) -> list:
+    """
+    The inputs of the forms that the coordinates x give, of arrays that broadcast (of NumPy, or of `aerosandbox.numpy`):
+    - "trailing": x = (point, vertex, unit direction of the leg), each as (x, y, z): the squared distance of the point from
+      the line of the leg, |(point - vertex) x direction|^2, as `_calculate_induced_velocity_horseshoe()` has it;
+    - "sheet": the same, then the start of the sheet core (x, y, z): also how far the point is behind the start along the
+      wake, (point - start) . direction;
+    - "bound": x = (point, left vertex, right vertex): the squared distance of the point from the bound leg.
+    """
+    if geometry == "bound":
+        a = [x[i] - x[3 + i] for i in range(3)]
+        leg = [a[i] - (x[i] - x[6 + i]) for i in range(3)]
+        a_dot_leg = a[0] * leg[0] + a[1] * leg[1] + a[2] * leg[2]
+        leg_squared = leg[0] ** 2 + leg[1] ** 2 + leg[2] ** 2
+        library = np if np.library_of([*a, *leg]) is not None else onp
+        t = library.clip(a_dot_leg / library.where(leg_squared > 0, leg_squared, 1), 0, 1)
+        return [library.maximum(a[0] ** 2 + a[1] ** 2 + a[2] ** 2 - 2 * t * a_dot_leg + t**2 * leg_squared, 0)]
+    # (point - vertex) x u as point x u - vertex x u, and the distance behind the start likewise, so that of a point [m, 1]
+    # and a vertex [1, n], only their difference takes the work of a matrix [m, n]
+    u = x[6:9]
+
+    def cross(p: list) -> list:
+        return [p[1] * u[2] - p[2] * u[1], p[2] * u[0] - p[0] * u[2], p[0] * u[1] - p[1] * u[0]]
+
+    c = [a - b for a, b in zip(cross(x[0:3]), cross(x[3:6]))]
+    distance_squared = c[0] * c[0] + c[1] * c[1] + c[2] * c[2]
+    if geometry == "trailing":
+        return [distance_squared]
+    along, start_along = (x[i] * u[0] + x[i + 1] * u[1] + x[i + 2] * u[2] for i in (0, 9))
+    return [distance_squared, along - start_along]
+
+
+def _with_geometry(geometry: _Geometry | None, inputs: list) -> list:
+    """The inputs of the forms: those that the coordinates give (see `_get_geometry()`), then the others."""
+    if geometry is None:
+        return list(inputs)
+    return [*_get_geometry(geometry, list(inputs[: _SIZES[geometry][0]])), *inputs[_SIZES[geometry][0] :]]
+
+
+def _jet_product(x: list, y: list) -> list:
+    """The product of two jets [value, d1, ...], each part [..., input, ...], by Leibniz's rule."""
+    v, w = x[0], y[0]
+    result = [v * w]
+    if len(x) > 1:
+        result.append(x[1] * w[..., None] + v[..., None] * y[1])
+    if len(x) > 2:
+        outer = x[1][..., :, None] * y[1][..., None, :]
+        result.append(x[2] * w[..., None, None] + v[..., None, None] * y[2] + outer + onp.swapaxes(outer, -1, -2))
+    if len(x) > 3:
+        result.append(
+            x[3] * w[..., None, None, None] + v[..., None, None, None] * y[3] + _three(x[2], y[1]) + _three(y[2], x[1])
+        )
+    return result
+
+
+def _three(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
+    """a_ij b_k + a_ik b_j + a_jk b_i, over the last axes of a [..., i, j] and b [..., i]."""
+    return (
+        a[..., :, :, None] * b[..., None, None, :]
+        + a[..., :, None, :] * b[..., None, :, None]
+        + a[..., None, :, :] * b[..., :, None, None]
+    )
+
+
+def _jet_of(x: list, f: list) -> list:
+    """The jet of f(x), from the value and the derivatives f [f, f', f'', f'''] of f at x, by the chain rule."""
+    result = [f[0]]
+    if len(x) > 1:
+        result.append(f[1][..., None] * x[1])
+    if len(x) > 2:
+        result.append(f[1][..., None, None] * x[2] + f[2][..., None, None] * x[1][..., :, None] * x[1][..., None, :])
+    if len(x) > 3:
+        cube = x[1][..., :, None, None] * x[1][..., None, :, None] * x[1][..., None, None, :]
+        result.append(f[1][..., None, None, None] * x[3] + f[2][..., None, None, None] * _three(x[2], x[1]) + f[3][..., None, None, None] * cube)
+    return result
+
+
+def _jet_where(mask: onp.ndarray, x: list, value: onp.ndarray | float) -> list:
+    """The jet x where `mask`, else the constant `value`."""
+    return [onp.where(mask, x[0], value), *(p * mask.reshape(mask.shape + (1,) * (p.ndim - mask.ndim)) for p in x[1:])]
+
+
+def _jet_sum(x: list) -> list:
+    """The sum of a jet's components, along the axis after the rows."""
+    return [p.sum(axis=1) for p in x]
+
+
+def _jet_minus(x: list, y: list) -> list:
+    return [p - q for p, q in zip(x, y)]
+
+
+def _get_geometry_jets(geometry: _Geometry, x: list[onp.ndarray], seeds: onp.ndarray, order: int) -> list[list]:
+    """
+    The jets [value [row], d1 [row, active input], ...] up to `order` of the inputs of `_get_geometry()`, from the
+    coordinates x [row] at some rows, along the active inputs, of which `seeds` [input, active input] says which each is.
+    """
+    n_rows, n_active = len(x[0]), seeds.shape[1]
+    zeros = [onp.zeros((n_rows, 3, *[n_active] * k)) for k in range(2, order + 1)]
+
+    def vector(start: int, minus: int | None = None) -> list:
+        """The jet of the coordinates (x, y, z) from `start` on, minus those from `minus` on: [row, component, ...]."""
+        value = onp.stack([x[start + i] for i in range(3)], axis=1)
+        d1 = seeds[start : start + 3]
+        if minus is not None:
+            value, d1 = value - onp.stack([x[minus + i] for i in range(3)], axis=1), d1 - seeds[minus : minus + 3]
+        return [value, onp.broadcast_to(d1, (n_rows, 3, n_active)), *zeros]
+
+    if geometry == "bound":
+        a = vector(0, 3)
+        leg = _jet_minus(a, vector(0, 6))
+        a_dot_leg, leg_squared = _jet_sum(_jet_product(a, leg)), _jet_sum(_jet_product(leg, leg))
+        length = _jet_where(leg_squared[0] > 0, leg_squared, 1.0)
+        inverse = 1 / length[0]
+        t = _jet_product(a_dot_leg, _jet_of(length, [inverse, -inverse**2, 2 * inverse**3, -6 * inverse**4]))
+        t = _jet_where((t[0] > 0) & (t[0] < 1), t, onp.clip(t[0], 0, 1))
+        along = _jet_product(t, a_dot_leg)
+        distance_squared = _jet_minus(
+            _jet_sum(_jet_product(a, a)), _jet_minus([2 * p for p in along], _jet_product(_jet_product(t, t), leg_squared))
+        )
+        return [_jet_where(distance_squared[0] > 0, distance_squared, 0.0)]
+    w, u = vector(0, 3), vector(6)
+    first, second = [1, 2, 0], [2, 0, 1]
+    cross = _jet_minus(
+        _jet_product([p[:, first] for p in w], [p[:, second] for p in u]),
+        _jet_product([p[:, second] for p in w], [p[:, first] for p in u]),
+    )
+    jets = [_jet_sum(_jet_product(cross, cross))]
+    if geometry == "sheet":
+        jets.append(_jet_sum(_jet_product(vector(0, 9), u)))
+    return jets
+
+
+def _cross(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
+    """a x b for each row of a and b [row, 3]."""
+    return onp.cross(a, b)
+
+
+def _skew(a: onp.ndarray) -> onp.ndarray:
+    """The matrices [row, 3, 3] with a^ b = a x b, for each row of a [row, 3]."""
+    zero = onp.zeros(len(a))
+    return onp.stack(
+        [zero, -a[:, 2], a[:, 1], a[:, 2], zero, -a[:, 0], -a[:, 1], a[:, 0], zero], axis=1
+    ).reshape(-1, 3, 3)
+
+
+def _get_trailing_slopes(geometry: _Geometry, x: list[onp.ndarray], seeds: onp.ndarray) -> tuple:
+    """
+    The first and second derivatives [row, input of the forms, active input, ...] of the inputs of `_get_geometry()` of a
+    "trailing" or "sheet" core, as `_get_geometry_jets()` gives them, in closed forms, with fewer steps: with w = point -
+    vertex and c = w x u, |c|^2 has the slopes 2 u x c by w and 2 c x w by the direction u, and the second derivatives
+    2 (|u|^2 I - u u^T), 2 (|w|^2 I - w w^T), and 2 (u^ w^ - c^) by w and u (with a^ b = a x b); the distance behind the
+    start, e . u with e = point - start, has the slopes u and e, and the second derivatives I by e and u.
+    """
+    def of(start: int) -> onp.ndarray:
+        return onp.stack([x[start + i] for i in range(3)], axis=1)
+
+    w, u, eye = of(0) - of(3), of(6), onp.eye(3)
+    c = _cross(w, u)
+    Z = onp.vstack([seeds[0:3] - seeds[3:6], seeds[6:9]])  # (w, u) along the active inputs
+    H = onp.empty((len(w), 6, 6))
+    H[:, :3, :3] = 2 * (onp.einsum("ri,ri->r", u, u)[:, None, None] * eye - u[:, :, None] * u[:, None, :])
+    H[:, 3:, 3:] = 2 * (onp.einsum("ri,ri->r", w, w)[:, None, None] * eye - w[:, :, None] * w[:, None, :])
+    H[:, :3, 3:] = 2 * (_skew(u) @ _skew(w) - _skew(c))
+    H[:, 3:, :3] = onp.swapaxes(H[:, :3, 3:], 1, 2)
+    D1 = [(2 * onp.concatenate([_cross(u, c), _cross(c, w)], axis=1)) @ Z]
+    D2 = [Z.T @ H @ Z]
+    if geometry == "sheet":
+        Z = onp.vstack([seeds[0:3] - seeds[9:12], seeds[6:9]])  # (e, u)
+        D1.append(onp.concatenate([u, of(0) - of(9)], axis=1) @ Z)
+        D2.append(onp.broadcast_to(Z.T @ onp.block([[0 * eye, eye], [eye, 0 * eye]]) @ Z, D2[0].shape))
+    return onp.stack(D1, axis=1), onp.stack(D2, axis=1)
+
+
+def _get_jets_of(
+    inputs: list[onp.ndarray],
+    shape: tuple[int, ...],
+    groups: tuple[tuple[_Form, ...], ...],
+    geometry: _Geometry | None,
+    active: tuple,
+    order: int,
+) -> tuple:
+    """
+    `_get_jets()` of inputs whose first ones are coordinates of a `geometry` (see `_get_geometry()`), else of the inputs
+    themselves: its derivatives are along the `active` ones of these, by the chain rule through `_get_geometry_jets()`, at
+    the rows only.
+    """
+    if geometry is None:
+        return _get_jets(inputs, shape, groups, active, order)
+    n_coordinates, n_given = _SIZES[geometry]
+    # The inputs of the forms that depend on the active ones
+    is_active = onp.asarray(active, int)[None, :] == onp.arange(len(inputs))[:, None]  # [input, active input]
+    seeds = onp.vstack([onp.zeros((n_given, len(active))), is_active[n_coordinates:]])  # Of the inputs of the forms
+    given = tuple(range(n_given)) if is_active[:n_coordinates].any() else ()
+    forms_active = (*given, *(n_given + i - n_coordinates for i in active if i >= n_coordinates))
+    Y, derivatives, rows = _get_jets(_with_geometry(geometry, inputs), shape, groups, forms_active, order)
+    if order == 0:
+        return Y, derivatives, rows
+    if len(rows) == 0:
+        return Y, [onp.zeros((0, *[len(active)] * k, 1)) for k in range(1, order + 1)], rows
+    index = onp.unravel_index(rows, shape)
+    x = [
+        onp.broadcast_to(c[tuple(j if size > 1 else 0 for j, size in zip(index, c.shape))], rows.shape)
+        for c in inputs[:n_coordinates]
+    ]
+    # The jets of the inputs of the forms along the active inputs: [row, active input of the forms, active input, ...]
+    J: list = [None] * order
+    if given and order <= 2 and geometry != "bound":  # (In fewer steps)
+        J = list(_get_trailing_slopes(geometry, x, is_active[:n_coordinates].astype(float)))
+    elif given:
+        jets = _get_geometry_jets(geometry, x, is_active[:n_coordinates].astype(float), order)
+        J = [onp.stack([jet[k] for jet in jets], axis=1) for k in range(1, order + 1)]
+    rest = seeds[[i for i in forms_active if i >= n_given]]
+    J[0] = onp.concatenate([*([J[0]] if given else []), onp.broadcast_to(rest, (len(rows), *rest.shape))], axis=1)
+    for k in range(1, order):
+        tail = onp.zeros((len(rows), len(rest), *[len(active)] * (k + 1)))
+        J[k] = onp.concatenate([*([J[k]] if given else []), tail], axis=1)
+    D = [d[..., 0] for d in derivatives]  # By the inputs of the forms
+    results = [onp.einsum("ry,rya->ra", D[0], J[0])]
+    if order > 1:
+        results.append(
+            onp.swapaxes(J[0], 1, 2) @ D[1] @ J[0] + onp.einsum("ry,ryab->rab", D[0], J[1])
+        )
+    if order > 2:
+        T = onp.einsum("ryz,ryab,rzc->rabc", D[1], J[1], J[0])
+        results.append(
+            onp.einsum("ryzw,rya,rzb,rwc->rabc", D[2], J[0], J[0], J[0], optimize=True)
+            + T + onp.swapaxes(T, 2, 3) + onp.transpose(T, (0, 3, 1, 2))
+            + onp.einsum("ry,ryabc->rabc", D[0], J[2])
+        )
+    return Y, [d[..., None] for d in results], rows
+
+
 def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list[Vectorizable]) -> Vectorizable:
     """The factor of `_get_solid_core_factor()` for unknowns, see `_get_cores_of_unknowns()`."""
     return _get_cores_of_unknowns(_of_radii(len(scales)), [distance_squared, *scales])
 
 
-def _get_cores_of_unknowns(groups: tuple[tuple[_Form, ...], ...], inputs: list[Vectorizable]) -> Vectorizable:
+def _get_cores_of_unknowns(
+    groups: tuple[tuple[_Form, ...], ...], inputs: list[Vectorizable], geometry: _Geometry | None = None
+) -> Vectorizable:
     """
     The factor of `_get_jets()` for unknowns: one step for all entries. For a matrix, as of the points and the vortices of a
     vortex method, each input keeps the entries of its own shape (see `_block.apply_on_grid()`), so that a radius for each
-    point takes one number, not one for each vortex. Else each entry has inputs of its own.
+    point takes one number, not one for each vortex. Else each entry has inputs of its own. With a `geometry`, the first
+    inputs are coordinates, from which the step takes the distances itself (see `_get_geometry()`): so a point and a
+    vertex take their own numbers, and no matrix of distances is differentiated in the graph.
     """
     inputs = [np.adopt(x) for x in inputs]  # (Matrices of CasADi, too)
     shape = onp.broadcast_shapes(*map(np.shape, inputs))
     if len(shape) == 2:
-        return _get_operation(groups, True)(
+        return _get_operation(groups, True, geometry)(
             *[np.reshape(x, (1,) * (2 - np.ndim(x)) + tuple(np.shape(x))) for x in inputs]
         )
 
@@ -171,7 +412,7 @@ def _get_cores_of_unknowns(groups: tuple[tuple[_Form, ...], ...], inputs: list[V
             return x
         return np.ravel(x if np.shape(x) == shape else np.broadcast_to(x, shape))
 
-    factor = _get_operation(groups, False)(*map(entries, inputs))
+    factor = _get_operation(groups, False, geometry)(*map(entries, inputs))
     return np.reshape(factor, shape)
 
 
@@ -440,7 +681,8 @@ class _SolidCore(NamedTuple):
     The factors of `_get_jets()` for some groups of forms, as a model for `aerosandbox.optimization._block`: each point is
     one entry, with its inputs, and the factor as its output. On a grid, the inputs keep their own shapes
     (`run_on_grid()`). `_get_solid_core_factor()` is a single group (`_of_radii()`), the sheet core another one
-    (`_times_sheet_core_factor()`).
+    (`_times_sheet_core_factor()`). With a `geometry`, the first inputs are coordinates, which give the first inputs of
+    the forms (see `_get_geometry()`).
 
     As a formula, its derivatives in an optimization cost more than the rest of a vortex method: several smooth steps
     for every pair of a point and a vortex, though almost all of them are outside of all cores. Here, those are exactly
@@ -449,6 +691,7 @@ class _SolidCore(NamedTuple):
     """
 
     groups: tuple[tuple[_Form, ...], ...]
+    geometry: _Geometry | None = None
     name = "solid_core_factor"
     n_outputs = 1
     max_points = None  # (A point has a few numbers only.)
@@ -456,15 +699,17 @@ class _SolidCore(NamedTuple):
 
     @property
     def n_inputs(self) -> int:
-        return 1 + max(i for group in self.groups for form in group for i in form if i is not None)
+        n_coordinates, n_given = _SIZES[self.geometry] if self.geometry else (0, 0)
+        return 1 + max(i for group in self.groups for form in group for i in form if i is not None) + n_coordinates - n_given
 
     def run(self, X: bytes, n: int, active: tuple) -> tuple:
-        Y, (D1, D2), rows = _get_jets(list(onp.frombuffer(X).reshape(-1, n)), (n,), self.groups, active, order=2)
+        inputs = list(onp.frombuffer(X).reshape(-1, n))
+        Y, (D1, D2), rows = _get_jets_of(inputs, (n,), self.groups, self.geometry, active, order=2)
         return (Y, D1, rows), _Curvatures(D2)
 
     def run_on_grid(self, inputs: list[onp.ndarray], grid: tuple[int, ...], active: tuple) -> tuple:
         """`run()`, for inputs [m, n] that broadcast to the grid, and rows that are the numbers of its points."""
-        Y, (D1, D2), rows = _get_jets(inputs, grid, self.groups, active, order=2)
+        Y, (D1, D2), rows = _get_jets_of(inputs, grid, self.groups, self.geometry, active, order=2)
         return (Y, D1, rows), _Curvatures(D2)
 
     def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
@@ -472,26 +717,30 @@ class _SolidCore(NamedTuple):
         The factors [point, 1], their derivatives [row, active input, ..., active input, 1] of order 1 to 3, and the
         rows.
         """
-        Y, derivatives, rows = _get_jets(list(onp.frombuffer(X).reshape(-1, n)), (n,), self.groups, active, order=3)
+        inputs = list(onp.frombuffer(X).reshape(-1, n))
+        Y, derivatives, rows = _get_jets_of(inputs, (n,), self.groups, self.geometry, active, order=3)
         return Y, *derivatives, rows
+
+    def formula(self, *inputs: Vectorizable) -> Vectorizable:
+        """The factors as a formula of `aerosandbox.numpy`."""
+        return _get_groups_formula(self.groups, *_with_geometry(self.geometry, list(inputs)))
 
     def formulas(self, columns: list["cas.MX"]) -> "cas.MX":
         import casadi as cas
 
-        return cas.MX(_get_groups_formula(self.groups, *map(np.adopt, columns)))
+        return cas.MX(self.formula(*map(np.adopt, columns)))
 
 
-def _compute_factor(groups: tuple[tuple[_Form, ...], ...], *inputs: Vectorizable) -> onp.ndarray:
+def _compute_factor(model: _SolidCore, *inputs: Vectorizable) -> onp.ndarray:
     """The factors for numbers, of inputs that broadcast to one shape (see `_get_cores_of_unknowns()`)."""
     shape = onp.broadcast_shapes(*map(onp.shape, inputs))
     grid = shape or (1,)
     arrays = [onp.asarray(x, float).reshape((1,) * (len(grid) - onp.ndim(x)) + onp.shape(x)) for x in inputs]
-    return onp.array(_get_jets(arrays, grid, groups, (), order=0)[0].reshape(shape))  # (Its own memory, writable)
+    factor = _get_jets_of(arrays, grid, model.groups, model.geometry, (), order=0)[0]
+    return onp.array(factor.reshape(shape))  # (Its own memory, writable)
 
 
-def _to_casadi(
-    groups: tuple[tuple[_Form, ...], ...], on_grid: bool, *inputs: "cas.MX | cas.DM | onp.ndarray | float"
-) -> "cas.MX":
+def _to_casadi(model: _SolidCore, on_grid: bool, *inputs: "cas.MX | cas.DM | onp.ndarray | float") -> "cas.MX":
     """
     The factors as one block, in an optimization: on a grid, of the inputs' own entries (see `_block.apply_on_grid()`).
     Other graphs of CasADi get the formula, so that users can still expand their own functions to SX, generate C code from
@@ -504,19 +753,20 @@ def _to_casadi(
     if not _block.is_in_optimization(list(inputs)):
         # (A matrix of CasADi of one row or column becomes a vector, which would not broadcast on a grid)
         arrays = [np.reshape(np.adopt(x), x.shape) if on_grid and hasattr(x, "shape") else np.adopt(x) for x in inputs]
-        return cas.MX(_get_groups_formula(groups, *arrays))
+        return cas.MX(model.formula(*arrays))
     apply = _block.apply_on_grid if on_grid else _block.apply
-    return apply(_SolidCore(groups), list(inputs))
+    return apply(model, list(inputs))
 
 
 @functools.cache
-def _get_operation(groups: tuple[tuple[_Form, ...], ...], on_grid: bool) -> Operation:
+def _get_operation(groups: tuple[tuple[_Form, ...], ...], on_grid: bool, geometry: _Geometry | None = None) -> Operation:
     """The step of the factors of `_get_jets()` for these groups, on a grid or for each entry (see `_to_casadi()`)."""
+    model = _SolidCore(groups, geometry)
     return Operation(
         "solid_core_factor",
-        functools.partial(_compute_factor, groups),
-        functools.partial(_to_casadi, groups, on_grid),
-        functools.partial(_get_groups_formula, groups),
+        functools.partial(_compute_factor, model),
+        functools.partial(_to_casadi, model, on_grid),
+        model.formula,
     )
 
 
@@ -543,6 +793,7 @@ def _times_sheet_core_factor(
     radius: Vectorizable,
     weight: Vectorizable,
     field: tuple[Vectorizable, Vectorizable, Vectorizable],
+    vertex: tuple[Vectorizable, Vectorizable, Vectorizable],
     start: tuple[Vectorizable, Vectorizable, Vectorizable],
     length: Vectorizable,
     direction: tuple[Vectorizable, Vectorizable, Vectorizable],
@@ -552,8 +803,8 @@ def _times_sheet_core_factor(
 ) -> Vectorizable:
     """
     `values` times the factor of a sheet core (see `_SheetCore`), and that of a solid core of `solid_core_radius` if given
-    (`_times_solid_core_factor()`; for unknowns, both in one step), for trailing legs along the unit `direction`, at the
-    points `field`: 1 - (1 - S(distance_squared / radius^2)) (1 - S(1 - behind / length)) (1 - S(1 - weight)), with the
+    (`_times_solid_core_factor()`; for unknowns, both in one step), for trailing legs from `vertex` along the unit
+    `direction`, at the points `field`: 1 - (1 - S(distance_squared / radius^2)) (1 - S(1 - behind / length)) (1 - S(1 - weight)), with the
     smooth step S of `_smooth_step()` and `behind` the distance of the point behind `start` along the wake. It is 1
     outside of the core, ahead of `start`, and where the weight is 0; its value at a weight of 1 and from `length` behind
     `start` on is that of the core alone, as `_get_solid_core_factor()`. For numbers, it is computed only for the legs
@@ -565,24 +816,25 @@ def _times_sheet_core_factor(
         return _times_sheet_core_factor_of_numbers(
             onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches, reached
         )
-    inputs = [values, distance_squared, radius, weight, *field, *start, length, *direction]
-    is_unsolved = np.library_of(inputs) == "unsolved"
-    if solid_core_radius is not None and not is_unsolved:
+    inputs = [values, distance_squared, radius, weight, *field, *vertex, *start, length, *direction]
+    if np.library_of(inputs) == "unsolved":
+        # One step, which takes the squared distance and the distance behind the start itself, from the coordinates (see
+        # `_get_geometry()`), so that of its inputs, only the weight is a matrix. The distance behind the start comes in
+        # as behind * (-1 / length) + 1, and 1 - weight as weight * -1 + 1. The solid core's group comes first, as its
+        # step came before.
+        radii = () if solid_core_radius is None else solid_core_radius
+        radii = radii if isinstance(radii, tuple) else (radii,)
+        k = 2 + len(radii)
+        solid = (tuple((0, 2 + i, None) for i in range(len(radii))),) if radii else ()
+        groups = (*solid, ((0, k, None), (1, k + 1, k + 4), (k + 2, k + 3, k + 4)))
+        sheet = [1 / np.multiply(radius, radius), -1 / length, weight, -1.0, 1.0]
+        coordinates = [*field, *vertex, *direction, *start]
+        return values * _get_cores_of_unknowns(groups, [*coordinates, *map(_get_scale, radii), *sheet], "sheet")
+    if solid_core_radius is not None:
         values = _times_solid_core_factor(values, distance_squared, solid_core_radius)
     # How far behind the start the point is, from the distances of the points (rows) and of the starts (columns) along
     # the wake, of which only their difference takes the work of a matrix
     along, start_along = (functools.reduce(_add, [np.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start))
-    if is_unsolved:
-        # One step, whose inputs keep their own shapes (see `_get_cores_of_unknowns()`): of the arguments below, only the
-        # squared distance and the weight are matrices. The distance behind the start is along * (-1 / length) + (1 +
-        # start_along / length), and 1 - weight is weight * -1 + 1. The solid core's group comes first, as its step
-        # came before.
-        radii = () if solid_core_radius is None else solid_core_radius
-        radii = radii if isinstance(radii, tuple) else (radii,)
-        k = 1 + len(radii)
-        groups = (*(_of_radii(len(radii)) if radii else ()), ((0, k, None), (k + 1, k + 2, k + 3), (k + 4, k + 5, k + 6)))
-        sheet = [1 / np.multiply(radius, radius), along, -1 / length, 1 + start_along / length, weight, -1.0, 1.0]
-        return values * _get_cores_of_unknowns(groups, [distance_squared, *map(_get_scale, radii), *sheet])
     q = [
         np.multiply(distance_squared, 1 / np.multiply(radius, radius)),
         np.add(1 + start_along / length, -along * (1 / length)),
@@ -1066,7 +1318,14 @@ def _calculate_induced_velocity_horseshoe(
 
     term2 = norm_a_inv * get_trailing_term(norm_a, a_dot_u, squares_a, trailing_vortex_core_radius)
     term3 = norm_b_inv * get_trailing_term(norm_b, b_dot_u, squares_b, trailing_vortex_core_radius)
-    if bound_solid_core_radius is not None:
+    field, left, right = (x_field, y_field, z_field), (x_left, y_left, z_left), (x_right, y_right, z_right)
+    # For unknowns, the cores are steps that take the distances themselves from the coordinates (see `_get_geometry()`)
+    is_unsolved = np.library_of([*field, *left, *right, *u, solid_core_radius, bound_solid_core_radius]) == "unsolved"
+    if bound_solid_core_radius is not None and is_unsolved:
+        radii = bound_solid_core_radius if isinstance(bound_solid_core_radius, tuple) else (bound_solid_core_radius,)
+        inputs = [*field, *left, *right, *map(_get_scale, radii)]
+        term1 = term1 * _get_cores_of_unknowns(_of_radii(len(radii)), inputs, "bound")
+    elif bound_solid_core_radius is not None:
         # Find the distance to the closest point of the bound leg. This is a fraction t of the leg away from its left
         # end.
         # From the leg itself, its squared length cancels nothing. |a|^2 - 2 a.b + |b|^2 cancels to noise, 0 or below,
@@ -1084,16 +1343,20 @@ def _calculate_induced_velocity_horseshoe(
             bound_solid_core_radius,
         )
     if sheet_core is not None:  # With the solid core
-        field = (x_field, y_field, z_field)
         s = sheet_core
         term2 = _times_sheet_core_factor(
-            term2, squares_a, s.left_radius, s.weight, field, s.left_start, s.left_length, u, s.left_reaches, s.reached,
-            solid_core_radius,
+            term2, squares_a, s.left_radius, s.weight, field, left, s.left_start, s.left_length, u, s.left_reaches,
+            s.reached, solid_core_radius,
         )
         term3 = _times_sheet_core_factor(
-            term3, squares_b, s.right_radius, s.weight, field, s.right_start, s.right_length, u, s.right_reaches,
+            term3, squares_b, s.right_radius, s.weight, field, right, s.right_start, s.right_length, u, s.right_reaches,
             s.reached, solid_core_radius,
         )  # fmt: skip
+    elif solid_core_radius is not None and is_unsolved:
+        radii = solid_core_radius if isinstance(solid_core_radius, tuple) else (solid_core_radius,)
+        groups, scales = _of_radii(len(radii)), list(map(_get_scale, radii))
+        term2 = term2 * _get_cores_of_unknowns(groups, [*field, *left, *u, *scales], "trailing")
+        term3 = term3 * _get_cores_of_unknowns(groups, [*field, *right, *u, *scales], "trailing")
     elif solid_core_radius is not None:
         term2 = _times_solid_core_factor(term2, squares_a, solid_core_radius)
         term3 = _times_solid_core_factor(term3, squares_b, solid_core_radius)

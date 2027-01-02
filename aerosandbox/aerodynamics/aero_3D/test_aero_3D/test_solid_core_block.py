@@ -86,6 +86,37 @@ def grid(x):
     return cas.vec(cas.MX(module._get_cores_of_unknowns(groups, inputs)))
 
 
+def geometries(x):
+    """
+    The cores of a vortex method from the coordinates, on a grid of 3 points and 4 horseshoes, as the kernel takes them
+    for unknowns: the solid core of the trailing legs, with a sheet core, and of the bound legs, with a direction that
+    moves too, and a weight of numbers.
+    """
+
+    def row(v):
+        return np.reshape(np.adopt(v), (1, -1))
+
+    def column(v):
+        return np.reshape(np.adopt(v), (-1, 1))
+
+    field = [column(x[3 * i : 3 * i + 3]) for i in range(3)]
+    left = [row(x[9 + 4 * i : 13 + 4 * i]) for i in range(3)]
+    right = [left[0] + 0.1, left[1] + 0.5, left[2]]
+    direction = [np.adopt(x[21 + i]) for i in range(3)]
+    scales, bound_scales = [column(x[24:27]), 30.0], [column(x[27:30]), 40.0]
+    start = [left[0] + 0.3, left[1], left[2]]
+    weight = onp.array([[0.0, 0.6, 0.7, 1.0]] * 3) * onp.array([[1.0], [0.9], [0.0]])
+    sheet = [row(x[30:34]), -1 / row(x[34:38]), weight, -1.0, 1.0]
+    solid, k = ((0, 2, None), (0, 3, None)), 4
+    groups = (solid, ((0, k, None), (1, k + 1, k + 4), (k + 2, k + 3, k + 4)))
+    factors = [
+        module._get_cores_of_unknowns(groups, [*field, *left, *direction, *start, *scales, *sheet], "sheet"),
+        module._get_cores_of_unknowns(module._of_radii(2), [*field, *right, *direction, *scales], "trailing"),
+        module._get_cores_of_unknowns(module._of_radii(2), [*field, *left, *right, *bound_scales], "bound"),
+    ]
+    return cas.vertcat(*(cas.vec(cas.MX(f)) for f in factors))
+
+
 def grid_slopes(x):
     """The same along a direction, whose derivatives are those of the block at all points."""
     return cas.jtimes(grid(x), x, cas.DM(onp.linspace(1, 2, x.numel())))
@@ -96,7 +127,7 @@ def use_formula(monkeypatch):
     monkeypatch.setattr(
         module,
         "_get_cores_of_unknowns",
-        lambda groups, inputs: module._get_groups_formula(groups, *map(np.adopt, inputs)),
+        lambda groups, inputs, geometry=None: module._SolidCore(groups, geometry).formula(*map(np.adopt, inputs)),
     )
 
 
@@ -107,6 +138,12 @@ CASES = {
     slopes: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3)]),
     grid: onp.concatenate([Q, onp.ones(len(Q)), [0.7, 1.3], [0.2, 0.5], onp.ones(len(Q))]),
     grid_slopes: onp.concatenate([Q, onp.ones(len(Q)), [0.7, 1.3], [0.2, 0.5], onp.ones(len(Q))]),
+    # Points (x, y, z: 1.2, 0.52, 0.05; 2.5, 1.03, -0.02; 0.1, 0.75, 0.01) near the legs of vertices at y = 0, 0.5, 1,
+    # 1.5 (x 0, 0.05, 0.1, 0; z 0, 0, 0.02, 0), a direction, radii of 0.15 and 0.18 (scales), starts and lengths
+    geometries: onp.concatenate(
+        [[1.2, 2.5, 0.1, 0.52, 1.03, 0.75, 0.05, -0.02, 0.01], [0, 0.05, 0.1, 0, 0, 0.5, 1.0, 1.5, 0, 0, 0.02, 0],
+         [1.0, 0.03, 0.02], [1 / 0.15**2] * 3, [1 / 0.18**2] * 3, [1 / 0.2**2] * 4, [1.0, 2.0, 0.8, 1.5]]
+    ),  # fmt: skip
 }
 
 
@@ -134,7 +171,7 @@ def test_block_equals_formula(monkeypatch, get_factors):
 
 
 @pytest.mark.usefixtures("no_runs")
-@pytest.mark.parametrize("get_factors", [several_radii, pairs, grid], ids=lambda f: f.__name__)
+@pytest.mark.parametrize("get_factors", [several_radii, pairs, grid, geometries], ids=lambda f: f.__name__)
 def test_rows_only(monkeypatch, get_factors):
     """The block takes the derivatives at the rows of `_get_jets()` only: the same as with them at all points."""
     results, _ = differentiate(get_factors, CASES[get_factors])
