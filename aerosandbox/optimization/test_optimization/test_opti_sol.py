@@ -594,7 +594,7 @@ def test_requirements_with_any_bounds_and_points():
     table = report.to_pandas()
     assert isinstance(table, pd.DataFrame) and list(table["name"]) == report["name"] and "reason" in table
 
-    wrong: list[dict[str, Any]] = [{}, {"lower": 0, "equal": 1}, {"upper": 1, "equal": 1}]
+    wrong: list[dict[str, Any]] = [{}, {"lower": 0, "equal_to": 1}, {"upper": 1, "equal_to": 1}]
     for bounds in wrong:
         with pytest.raises(TypeError, match="lower="):
             opti.require("bad", lambda: x, **bounds)
@@ -605,7 +605,7 @@ def test_requirements_with_any_bounds_and_points():
     opti.require("x", lambda: x, equal_to=1)
     row = opti.solve(verbose=False).requirements().rows[0]
     assert row["margin"] == pytest.approx(0, abs=1e-7)
-    assert row["multiplier"] == pytest.approx(4)  # -d(objective) / d(equal) = -2 (1 - 3)
+    assert row["multiplier"] == pytest.approx(4)  # -d(objective) / d(equal_to) = -2 (1 - 3)
 
     # The tolerance is that of the solve that made the point, not of a later one
     loose = opti.solve(verbose=False, options={"ipopt.constr_viol_tol": 1e-2})
