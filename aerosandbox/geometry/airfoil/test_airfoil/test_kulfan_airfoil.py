@@ -206,6 +206,27 @@ def test_blend_by_a_traced_fraction(AirfoilClass):
     assert slope == pytest.approx(other.max_camber(), rel=1e-3)
 
 
+@pytest.mark.parametrize("a, b, fraction", [
+    ("naca0012", "s1223", 0.3), ("naca4412", "sd7037", 0.5), ("naca0012", "naca6412", 0.8), ("e387", "naca0008", 0.25),
+])
+def test_blend_by_a_variable_has_the_aerodynamics_of_a_blend_by_a_number(a, b, fraction):
+    """
+    In the airfoils' own axes, as a wing takes it. Its Kulfan shape sits in their normalized axes, and it kept their
+    blended turn, nose down: the lift was 2.2% less for naca0012 and naca6412 at 0.8, 1.4% for naca4412 and sd7037.
+    """
+    airfoil, other = asb.Airfoil(a), asb.Airfoil(b)
+    number = airfoil.blend_with_another_airfoil(other, fraction).get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"]
+    opti = asb.Opti()
+    f = opti.variable(init_guess=fraction)
+    opti.subject_to(f == fraction)
+    opti.minimize((f - fraction) ** 2)
+    blend = airfoil.blend_with_another_airfoil(other, f)
+    CL = blend.get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"]
+    sol = opti.solve(verbose=False)
+    assert sol(CL) == pytest.approx(number, rel=4e-3)
+    assert sol(blend).get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"] == pytest.approx(sol(CL), rel=1e-9)
+
+
 def test_what_a_KulfanAirfoil_cannot_do():
     kulfan = asb.KulfanAirfoil("naca4412")
     with pytest.raises(ValueError, match="x-direction"):

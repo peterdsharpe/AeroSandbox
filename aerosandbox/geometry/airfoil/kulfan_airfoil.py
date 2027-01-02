@@ -1012,7 +1012,8 @@ class KulfanAirfoil(Airfoil):
             )
 
     def _normalize_to_kulfan_airfoil(self) -> dict[str, Any]:
-        return self.normalize(return_dict=True)
+        # As `normalize(return_dict=True)`, but itself: the callers don't change it (see `Airfoil`)
+        return {"airfoil": self, "x_translation": 0.0, "y_translation": 0.0, "scale_factor": 1.0, "rotation_angle_deg": 0.0}
 
     def draw(self, *args, draw_markers=False, **kwargs):
         """
@@ -2150,8 +2151,13 @@ class _VariableBlend(KulfanAirfoil):
     A blend of two airfoils, by a fraction that depends on optimization variables.
 
     Coordinates can't be variables, so this is a KulfanAirfoil. For analyses, it also keeps what the Kulfan parameters
-    of the two airfoils leave out: the exact camber and thickness, and the angle of the chord line.
+    of the two airfoils leave out: the exact camber and thickness, and the angle of the chord line. Its aerodynamics are
+    in the airfoils' own axes, as those of an `Airfoil` and of a blend by a number: its Kulfan shape sits in the blend of
+    their normalized axes, turned by the blend of their turns, which `_normalize_to_kulfan_airfoil()` gives with the shape
+    as it sits (`_BlendShape`), as the analyses take it.
     """
+
+    get_aero_from_neuralfoil = Airfoil.get_aero_from_neuralfoil  # Of its shape as it sits, turned back
 
     _private_data = ("_airfoils", "_blend_fraction", "_blend")
 
@@ -2206,12 +2212,44 @@ class _VariableBlend(KulfanAirfoil):
         is_kulfan = isinstance(a, KulfanAirfoil) and isinstance(b, KulfanAirfoil)
         return is_kulfan and a.N1 == b.N1 and a.N2 == b.N2
 
+    def _get_lift_with_derivatives(
+        self,
+        alpha_deg: np.ndarray,
+        Re: np.ndarray,
+        mach: np.ndarray,
+        model_size: ModelSize = "medium",
+        n_crit=9.0,
+        xtr_upper=1.0,
+        xtr_lower=1.0,
+        control_surfaces: list | None = None,
+        order: int = 2,
+    ) -> tuple:
+        """As `KulfanAirfoil._get_lift_with_derivatives()`, in the airfoils' own axes, as `get_aero_from_neuralfoil()`."""
+        n = self._normalize_to_kulfan_airfoil()
+        return n["airfoil"]._get_lift_with_derivatives(
+            alpha_deg + n["rotation_angle_deg"], Re / n["scale_factor"], mach, model_size, n_crit, xtr_upper, xtr_lower,
+            control_surfaces, order,
+        )
+
     def _normalize_to_kulfan_airfoil(self) -> dict:
         a, b = (af._normalize_to_kulfan_airfoil() for af in self._airfoils)
+        shape = object.__new__(_BlendShape)
+        shape.__dict__.update(self.__dict__)
         return {
-            key: self if key == "airfoil" else self._blend_values(a[key], b[key])
+            key: shape if key == "airfoil" else self._blend_values(a[key], b[key])
             for key in a
         }
+
+
+class _BlendShape(_VariableBlend):
+    """
+    The Kulfan shape of a `_VariableBlend` as it sits, in the blend of its airfoils' normalized axes: its normalized
+    airfoil, whose aerodynamics are those of a `KulfanAirfoil`. All else is the blend's.
+    """
+
+    get_aero_from_neuralfoil = KulfanAirfoil.get_aero_from_neuralfoil
+    _get_lift_with_derivatives = KulfanAirfoil._get_lift_with_derivatives
+    _normalize_to_kulfan_airfoil = KulfanAirfoil._normalize_to_kulfan_airfoil
 
 
 def _get_line(airfoil: Airfoil) -> tuple | None:
