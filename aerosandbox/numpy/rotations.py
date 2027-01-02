@@ -267,7 +267,7 @@ def rotation_matrix_from_euler_angles(
         return rot
 
 
-def is_valid_rotation_matrix(a: Array, tol: float = 1e-9) -> bool:
+def is_valid_rotation_matrix(a: Array, tol: float = 1e-9) -> bool | Array:
     """Check whether a matrix satisfies the properties of a rotation matrix.
 
     Tests for:
@@ -279,28 +279,18 @@ def is_valid_rotation_matrix(a: Array, tol: float = 1e-9) -> bool:
     Parameters
     ----------
     a : Array
-        The matrix to test.
+        The matrix to test, or a batch of them, of shape (..., n, n).
     tol : float, optional
-        Tolerance for floating-point comparisons. Default is 1e-9.
+        Tolerance for floating-point comparisons. Default is 1e-9, for double precision: in single precision, give
+        about 1e-6.
 
     Returns
     -------
     bool
-        True if the matrix is a valid rotation matrix, False otherwise.
+        True if the matrix is a valid rotation matrix, False otherwise. For a batch, an array of these, of shape (...).
     """
-
-    def approx_equal(x, y):
-        return (x > y - tol) and (x < y + tol)
-
-    det = _onp.linalg.det(a)
-    is_volume_preserving_and_right_handed = approx_equal(det, 1)
-
-    eye_approx = a.T @ a
-    eye = _onp.eye(a.shape[0])
-    is_orthogonality_preserving = True
-    for i in range(eye.shape[0]):
-        for j in range(eye.shape[1]):
-            if not approx_equal(eye_approx[i, j], eye[i, j]):
-                is_orthogonality_preserving = False
-
-    return is_volume_preserving_and_right_handed and is_orthogonality_preserving
+    is_volume_preserving_and_right_handed = _onp.abs(_onp.linalg.det(a) - 1) < tol
+    eye_approx = _onp.swapaxes(a, -1, -2) @ a
+    is_orthogonality_preserving = _onp.all(_onp.abs(eye_approx - _onp.eye(_onp.shape(a)[-1])) < tol, axis=(-2, -1))
+    valid = is_volume_preserving_and_right_handed & is_orthogonality_preserving
+    return bool(valid) if _onp.ndim(a) == 2 else valid

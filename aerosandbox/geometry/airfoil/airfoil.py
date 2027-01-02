@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar, overload
+from typing import Any, Callable, Literal, ParamSpec, TypeAlias, TypeVar, cast, overload
 import copy
 import functools
 import inspect
@@ -51,9 +51,9 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
         np.adopt(np.array(x) if isinstance(x, (list, tuple)) else x) for x in inputs
     ]
     for x in vectors:
-        if isinstance(x, np.ndarray) and (
-            np.size(x) == 0 or max(x.shape, default=1) < np.size(x)
-        ):
+        if np.ndim(x) > 0 and np.size(x) == 0:
+            raise ValueError(f"An empty batch, of shape {x.shape}: NeuralFoil needs at least one operating point.")
+        if isinstance(x, np.ndarray) and max(x.shape, default=1) < np.size(x):
             raise ValueError(
                 f"This can only be a scalar, or a vector with one value for each operating point, but it is an array of "
                 f"shape {x.shape}. (In `AeroBuildup`, this holds for arrays in the airplane, such as deflections.)"
@@ -71,19 +71,23 @@ def _takes_batches(method: Callable[_P, _R]) -> Callable[_P, _R]:
 
     names = ("alpha_deg", "Re", "mach", "n_crit", "xtr_upper", "xtr_lower")
     signature = inspect.signature(method)
+    defaults = {name: signature.parameters[name].default for name in names}
 
     @functools.wraps(method)
     def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        inputs = signature.bind(*args, **kwargs)
-        inputs.apply_defaults()
-        values = {name: inputs.arguments[name] for name in names}
-        surfaces = inputs.arguments.get("control_surfaces") or []
+        arguments = cast(dict[str, Any], kwargs)
+        if len(args) > 1:  # Else only `self`, as the methods take the rest by name: without the time of `bind()`
+            arguments = signature.bind(*args, **kwargs).arguments
+        values = {name: arguments.get(name, defaults[name]) for name in names}
+        surfaces = arguments.get("control_surfaces") or []
         numbers = [(surface, a) for surface in surfaces for a in ("deflection_deg", "hinge_point")]
         shape = np.broadcast_shapes(
             *map(np.shape, values.values()), *(np.shape(getattr(s, a)) for s, a in numbers)
         )
         if len(shape) <= 1:
             return method(*args, **kwargs)
+        inputs = signature.bind(*args, **kwargs)
+        inputs.apply_defaults()
         n = int(np.prod(shape))
 
         def flat(x):
@@ -113,6 +117,16 @@ def _coordinates_of_name(name: str) -> np.ndarray | None:
             return get_UIUC_coordinates(name=name)
         except FileNotFoundError:
             return None
+
+
+def _one_shape(note: str = "", **values) -> None:
+    """Raise an error for an argument that is an array, of a method that makes one airfoil: it would be a batch of them."""
+    for name, value in values.items():
+        if np.ndim(value) != 0:
+            raise ValueError(
+                f"An airfoil is one shape: `{name}` must be a number, not an array of shape {np.shape(value)}. For several, "
+                f"make one airfoil for each, or run a function of one airfoil with `torch.vmap()` or `jax.vmap()`.{note}"
+            )
 
 
 def _blend_name(a: str, b: str, fraction) -> str:
@@ -988,13 +1002,11 @@ class Airfoil(Polygon):
 
         ### Move the moment reference from the airfoil's quarter-chord point to (0.25, 0)
         # Lift and drag act along the wind axes, so first convert them to this airfoil's axes
-        CN = raw_aero["CL"] * np.cosd(alpha_deg) + raw_aero["CD"] * np.sind(alpha_deg)
-        CA = raw_aero["CD"] * np.cosd(alpha_deg) - raw_aero["CL"] * np.sind(alpha_deg)
-        raw_aero["CM"] = raw_aero["CM"] + scale * (
-            CA * y_translation_qc - CN * x_translation_qc
-        )
-
-        return _float_results(raw_aero)
+        cos, sin = np.cosd(alpha_deg), np.sind(alpha_deg)
+        CN = raw_aero["CL"] * cos + raw_aero["CD"] * sin
+        CA = raw_aero["CD"] * cos - raw_aero["CL"] * sin
+        CM = raw_aero["CM"] + scale * (CA * y_translation_qc - CN * x_translation_qc)
+        return raw_aero | _float_results({"CM": CM})  # The others are converted already
 
     @renamed_arguments
     def plot_polars(
@@ -1712,6 +1724,11 @@ class Airfoil(Polygon):
         Airfoil
             An Airfoil object with the new control deflection.
         """
+        _one_shape(
+            " (For a wing, `AeroBuildup` takes arrays of the deflections of its control surfaces.)",
+            deflection_deg=deflection_deg,
+            hinge_point_x=hinge_point_x,
+        )
         if modify_coordinates:
             # Find the hinge point
             hinge_point_y = np.where(
@@ -1945,6 +1962,7 @@ class Airfoil(Polygon):
         Airfoil
             A copy of the Airfoil with appropriate scaling applied.
         """
+        _one_shape(scale_x=scale_x, scale_y=scale_y)
         coordinates = np.stack([self.x(), self.y()], axis=1)
 
         if not (np.is_number(scale_x) and scale_x >= 0):
@@ -1989,6 +2007,7 @@ class Airfoil(Polygon):
         Airfoil
             The translated Airfoil.
         """
+        _one_shape(translate_x=translate_x, translate_y=translate_y)
         x = self.x() + translate_x
         y = self.y() + translate_y
 
@@ -2016,6 +2035,7 @@ class Airfoil(Polygon):
         Airfoil
             The rotated Airfoil.
         """
+        _one_shape(angle=angle, x_center=x_center, y_center=y_center)
 
         coordinates = np.copy(self._known_coordinates())
 
@@ -2067,6 +2087,7 @@ class Airfoil(Polygon):
         Airfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
+        _one_shape(blend_fraction=blend_fraction)
         if (
             np.library_of(blend_fraction) == "unsolved"
         ):  # Coordinates can't be variables

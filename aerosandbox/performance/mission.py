@@ -1,9 +1,11 @@
 from collections.abc import Callable
 from typing import Any
 
+import numpy as onp
+
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere import Atmosphere
-from aerosandbox.common import AeroSandboxObject, _map_tensors
+from aerosandbox.common import AeroSandboxObject, _map_tensors, _stack, _unflatten
 from aerosandbox.numpy._dispatch import _precision
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance.operating_point import OperatingPoint
@@ -326,7 +328,8 @@ class Mission(AeroSandboxObject):
         points_per_segment: int = 21,
     ) -> dict[str, Any]:
         """
-        Fly the mission. This is one flight: for several masses or distances, use a loop.
+        Fly the mission. Arrays, such as several masses, or speeds of a segment, are a batch of missions: each result
+        has the shape of the batch, followed by its own axes, as the points of "history". They are flown one at a time.
 
         Give the mass at one end:
 
@@ -398,6 +401,31 @@ class Mission(AeroSandboxObject):
         """
         mass_initial, mass_final = np.adopt(mass_initial), np.adopt(mass_final)
         energy, distance = np.adopt(energy), np.adopt(distance)
+
+        ### Arrays, of the inputs here or of the segments, are a batch of missions: one at a time
+        given = (mass_initial, mass_final, energy, distance, self.altitude)
+        values = [v for v in given if v is not None] + [
+            x for segment in self.segments for value in segment.values() if not isinstance(value, str) and value is not None
+            for x in (value if isinstance(value, (tuple, list)) else [value])
+        ]
+        batch = onp.broadcast_shapes(*(np.shape(v) for v in values))
+        if batch:
+            n = int(onp.prod(batch))
+
+            def element(value, i):  # The i-th mission's value
+                if value is None or isinstance(value, str):
+                    return value
+                if isinstance(value, (tuple, list)):
+                    return type(value)(element(v, i) for v in value)
+                return np.reshape(np.broadcast_to(value, batch), -1)[i]
+
+            each = []
+            for i in range(n):
+                mission = self.copy()
+                mission.altitude = element(self.altitude, i)
+                mission.segments = [{k: element(v, i) for k, v in segment.items()} for segment in self.segments]
+                each.append(mission.run(*(element(v, i) for v in given[:4]), points_per_segment=points_per_segment))
+            return _unflatten(_stack(each), n, batch)
 
         ### Check that the inputs fit the segments
         if len(self.segments) == 0:

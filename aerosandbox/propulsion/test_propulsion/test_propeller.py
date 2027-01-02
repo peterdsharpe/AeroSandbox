@@ -131,8 +131,9 @@ def test_propeller_blades(rotation):
     assert propeller._hub() is None and len(propeller.mesh_body()[0]) == 3 * n
     propeller.xsecs[0].radius = r0
     # draw() and the three-view show the blades; a plain propulsor stays a disk
-    airplane = asb.Airplane(propulsors=[propeller, asb.Propulsor(xyz_c=[1, 0, 0], radius=0.1)])
-    assert airplane.draw(show=False).n_cells == len(faces) + 29
+    if importlib.util.find_spec("pyvista") is not None:
+        airplane = asb.Airplane(propulsors=[propeller, asb.Propulsor(xyz_c=[1, 0, 0], radius=0.1)])
+        assert airplane.draw(show=False).n_cells == len(faces) + 29
     if importlib.util.find_spec("cadquery") is not None:  # In the CAD, hub and blades are one valid solid
         import cadquery as cq
 
