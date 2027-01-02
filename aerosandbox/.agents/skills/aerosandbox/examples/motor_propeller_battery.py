@@ -120,7 +120,7 @@ for diameter, pitch in product(diameters, pitches):
         # Either cruise or climb can be the harder case.
         if max(motor["current"]) > max_current:
             continue
-        energy = motor["electrical power"][0] / esc_efficiency * battery_hours  # Wh
+        energy = motor["electrical_power"][0] / esc_efficiency * battery_hours  # Wh
         pairs.append(
             {
                 "name": name,
@@ -178,18 +178,18 @@ for label, values, digits in [
     ("Thrust [N]", final["thrust"], 2),
     ("Propeller [rpm]", final["rpm"], 0),
     ("Torque [N m]", final["torque"], 3),
-    ("Motor voltage [V]", final["motor voltage"], 1),
-    ("Motor current [A]", final["motor current"], 1),
+    ("Motor voltage [V]", final["motor_voltage"], 1),
+    ("Motor current [A]", final["motor_current"], 1),
     ("Throttle", final["throttle"], 2),
-    ("Power from battery [W]", final["battery power"], 1),
-    ("Propeller efficiency", final["propeller efficiency"], 3),
-    ("Motor efficiency", final["motor efficiency"], 3),
-    ("Overall efficiency", final["overall efficiency"], 3),
+    ("Power from battery [W]", final["battery_power"], 1),
+    ("Propeller efficiency", final["propeller_efficiency"], 3),
+    ("Motor efficiency", final["motor_efficiency"], 3),
+    ("Overall efficiency", final["overall_efficiency"], 3),
 ]:
     print(f"{label:25}{values[0]:10.{digits}f}{values[1]:9.{digits}f}")
 
 ### Check: a textbook estimate, 80% of the efficiency of an ideal propeller
-shaft_power = final["shaft power"][0]
+shaft_power = final["shaft_power"][0]
 shaft_power_estimate = propeller_shaft_power_from_thrust(
     thrust_force=thrusts[0],
     area_propulsive=np.pi / 4 * diameter**2,

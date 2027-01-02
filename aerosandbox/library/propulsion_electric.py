@@ -1,5 +1,6 @@
 import warnings
 from aerosandbox._callers import _user_stacklevel
+from aerosandbox._renamed import old_keywords, with_guide
 
 import aerosandbox.numpy as np
 from typing import Any, Literal
@@ -14,6 +15,25 @@ from aerosandbox.tools import units as u
 from aerosandbox.optimization.opti import Opti, _get_opti
 from aerosandbox.performance.operating_point import OperatingPoint
 from aerosandbox.propulsion import BladeElementMomentum, Propeller
+
+
+class _MotorResults(_Results):
+    """
+    The results of the motor's functions, whose keys had spaces before version 5, such as "shaft power": such a key raises
+    a `KeyError` that names the new one, "shaft_power".
+    """
+
+    _guide = ""  # The docstrings list the keys
+
+    def _is_renamed(self, key) -> bool:
+        return super()._is_renamed(key) or (
+            isinstance(key, str) and " " in key and dict.__contains__(self, key.replace(" ", "_"))
+        )
+
+    def __missing__(self, key):
+        if isinstance(key, str) and " " in key and dict.__contains__(self, key.replace(" ", "_")):
+            raise with_guide(KeyError(f"{key!r} is now {key.replace(' ', '_')!r}."))
+        return super().__missing__(key)
 
 
 def motor_electric_performance(
@@ -64,10 +84,10 @@ def motor_electric_performance(
         - "current"
         - "rpm"
         - "torque"
-        - "shaft power"
-        - "electrical power"
+        - "shaft_power"
+        - "electrical_power"
         - "efficiency"
-        - "waste heat"
+        - "waste_heat"
 
         And values are corresponding quantities in SI units, except "rpm" [revolutions per minute].
 
@@ -118,16 +138,16 @@ def motor_electric_performance(
     efficiency = shaft_power / electrical_power
     waste_heat = np.fabs(electrical_power - shaft_power)
 
-    return {
+    return _MotorResults({
         "voltage": voltage,
         "current": current,
         "rpm": rpm,
         "torque": torque,
-        "shaft power": shaft_power,
-        "electrical power": electrical_power,
+        "shaft_power": shaft_power,
+        "electrical_power": electrical_power,
         "efficiency": efficiency,
-        "waste heat": waste_heat,
-    }
+        "waste_heat": waste_heat,
+    })
 
 
 def motor_propeller_battery_performance(
@@ -206,17 +226,17 @@ def motor_propeller_battery_performance(
         - "torque" : [N m]
         - "throttle" : if it is more than 1, the battery's voltage is too low for the wanted
           thrust. Without `opti`, this gives a warning.
-        - "motor voltage", "motor current" : [volts], [amps]
-        - "battery voltage" : under load [volts]
-        - "battery current" : [amps]
-        - "shaft power" : from the motor to the propeller [W]
-        - "battery power" : power that the battery's cells give, including the losses in the
+        - "motor_voltage", "motor_current" : [volts], [amps]
+        - "battery_voltage" : under load [volts]
+        - "battery_current" : [amps]
+        - "shaft_power" : from the motor to the propeller [W]
+        - "battery_power" : power that the battery's cells give, including the losses in the
           battery's own resistance [W]
-        - "propeller efficiency" : (thrust * airspeed) / shaft power. Zero in hover. As with all
+        - "propeller_efficiency" : (thrust * airspeed) / shaft power. Zero in hover. As with all
           efficiencies here, it means nothing if the propeller brakes or windmills.
-        - "motor efficiency" : shaft power / electrical power of the motor
-        - "battery efficiency" : voltage under load / voltage without load
-        - "overall efficiency" : (thrust * airspeed) / battery power. Zero in hover.
+        - "motor_efficiency" : shaft power / electrical power of the motor
+        - "battery_efficiency" : voltage under load / voltage without load
+        - "overall_efficiency" : (thrust * airspeed) / battery power. Zero in hover.
         - "propeller" : all outputs of `asb.BladeElementMomentum.run()`
 
     Examples
@@ -236,7 +256,7 @@ def motor_propeller_battery_performance(
     ...     no_load_current=0.5,
     ...     thrust=1.2 * 9.81 / 4,
     ... )
-    >>> hover_power = 4 * performance["battery power"]
+    >>> hover_power = 4 * performance["battery_power"]
     """
     if (throttle is None) == (thrust is None):
         raise ValueError("You must give exactly one of `throttle` and `thrust`.")
@@ -391,37 +411,38 @@ def motor_propeller_battery_performance(
     battery_power = battery_voltage * battery_current
     overall_efficiency = (
         propeller_performance["efficiency"]
-        * motor_performance["shaft power"]
+        * motor_performance["shaft_power"]
         / battery_power
     )
 
-    return {
+    return _MotorResults({
         "rpm": rpm,
         "thrust": propeller_performance["thrust"],
         "torque": propeller_performance["torque"],
         "throttle": throttle,
-        "motor voltage": motor_voltage,
-        "motor current": motor_current,
-        "battery voltage": battery_voltage_under_load,
-        "battery current": battery_current,
-        "shaft power": motor_performance["shaft power"],
-        "battery power": battery_power,
-        "propeller efficiency": propeller_performance["efficiency"],
-        "motor efficiency": motor_performance["efficiency"],
-        "battery efficiency": battery_voltage_under_load / battery_voltage,
-        "overall efficiency": overall_efficiency,
+        "motor_voltage": motor_voltage,
+        "motor_current": motor_current,
+        "battery_voltage": battery_voltage_under_load,
+        "battery_current": battery_current,
+        "shaft_power": motor_performance["shaft_power"],
+        "battery_power": battery_power,
+        "propeller_efficiency": propeller_performance["efficiency"],
+        "motor_efficiency": motor_performance["efficiency"],
+        "battery_efficiency": battery_voltage_under_load / battery_voltage,
+        "overall_efficiency": overall_efficiency,
         "propeller": propeller_performance,
-    }
+    })
 
 
+@old_keywords(motor_kv="kv", motor_no_load_current="no_load_current", motor_resistance="resistance")
 def electric_propeller_propulsion_analysis(
     total_thrust: float,
     n_engines: int,
     propeller_diameter: float,
     op_point: OperatingPoint,
-    motor_kv: float,
-    motor_no_load_current: float,
-    motor_resistance: float,
+    kv: float,
+    no_load_current: float,
+    resistance: float,
     wire_resistance: float,
     battery_voltage: float,
     propeller_tip_mach: float = 0.50,
@@ -446,12 +467,13 @@ def electric_propeller_propulsion_analysis(
         Diameter of each of the propellers [m].
     op_point : OperatingPoint
         The cruise operating point. Must be an AeroSandbox OperatingPoint object.
-    motor_kv : float
-        Motor voltage constant [rpm/volt].
-    motor_no_load_current : float
-        Motor no-load current [amps].
-    motor_resistance : float
-        Motor resistance [ohms].
+    kv : float
+        Motor voltage constant [rpm/volt]. Its name before version 5, `motor_kv`, works until version 6, with a
+        `DeprecationWarning`.
+    no_load_current : float
+        Motor no-load current [amps]. Before version 5: `motor_no_load_current`, likewise.
+    resistance : float
+        Motor resistance [ohms]. Before version 5: `motor_resistance`, likewise.
     wire_resistance : float
         Round-trip resistance of the wires connecting the ESC to the battery [ohms].
     battery_voltage : float
@@ -568,12 +590,12 @@ def electric_propeller_propulsion_analysis(
     motor_parameters_per_motor = motor_electric_performance(
         rpm=motor_rpm,
         torque=motor_torque_per_motor,
-        kv=motor_kv,
-        no_load_current=motor_no_load_current,
-        resistance=motor_resistance,
+        kv=kv,
+        no_load_current=no_load_current,
+        resistance=resistance,
     )
 
-    motor_electrical_power = motor_parameters_per_motor["electrical power"] * n_engines
+    motor_electrical_power = motor_parameters_per_motor["electrical_power"] * n_engines
 
     motor_efficiency = shaft_power / motor_electrical_power
 
@@ -664,8 +686,9 @@ def motor_resistance_from_no_load_current(no_load_current):
     return 0.0467 * no_load_current**-1.892
 
 
+@old_keywords(kv_rpm_volt="kv")
 def motor_electric_constants(
-    kv_rpm_volt: Vectorizable,
+    kv: Vectorizable,
     max_torque: Vectorizable,
 ) -> dict[str, Vectorizable]:
     """
@@ -685,8 +708,9 @@ def motor_electric_constants(
 
     Parameters
     ----------
-    kv_rpm_volt : Vectorizable
-        Voltage constant of the motor [rpm/volt].
+    kv : Vectorizable
+        Voltage constant of the motor [rpm/volt]. Its name before version 5, `kv_rpm_volt`, works until version 6,
+        with a `DeprecationWarning`.
     max_torque : Vectorizable
         Maximum torque of the motor (i.e., at its short-term maximum current) [N m]. This stands for
         the size of the motor.
@@ -701,10 +725,10 @@ def motor_electric_constants(
 
         * "no_load_current": No-load current [amps]
     """
-    max_current = max_torque * kv_rpm_volt * np.pi / 30
+    max_current = max_torque * kv * np.pi / 30
 
     return {
-        "resistance": 8171 * kv_rpm_volt**-2 * max_torque**-1.467,
+        "resistance": 8171 * kv**-2 * max_torque**-1.467,
         "no_load_current": 0.02444 * max_current,
     }
 
@@ -771,9 +795,10 @@ def mass_battery_pack(
     )
 
 
+@old_keywords(kv_rpm_volt="kv")
 def mass_motor_electric(
     max_power,
-    kv_rpm_volt=None,  # This is in rpm/volt, not rads/sec/volt!
+    kv=None,  # This is in rpm/volt, not rads/sec/volt!
     voltage=None,
     method: Literal["ndarc", "hobbyking", "burton", "astroflight"] = "hobbyking",
 ):
@@ -790,15 +815,16 @@ def mass_motor_electric(
     -------
     A motor that gives 600 W at 25 rpm/V and 50 V, and so has a torque of 4.6 N m:
 
-    >>> mass_motor_electric(max_power=600, kv_rpm_volt=25, voltage=50, method="ndarc")  # 0.66 kg
+    >>> mass_motor_electric(max_power=600, kv=25, voltage=50, method="ndarc")  # 0.66 kg
 
     Parameters
     ----------
     max_power : float
         Maximum power [W]. This is the short-term maximum that makers quote, and not the power that
         the motor can sustain.
-    kv_rpm_volt : float
+    kv : float
         Voltage constant of the motor, measured in rpm/volt, not rads/sec/volt! [rpm/volt]
+        Its name before version 5, `kv_rpm_volt`, works until version 6, with a `DeprecationWarning`.
         Only the "ndarc" and "astroflight" methods use this. "ndarc" requires it; the default for
         "astroflight" is 1000.
     voltage : float
@@ -836,10 +862,10 @@ def mass_motor_electric(
         Estimated motor mass [kg].
     """
     if method in ("burton", "hobbyking") and not (
-        kv_rpm_volt is None and voltage is None
+        kv is None and voltage is None
     ):
         warnings.warn(
-            f"`mass_motor_electric(method={method!r})` ignores `kv_rpm_volt` and `voltage`; it only "
+            f"`mass_motor_electric(method={method!r})` ignores `kv` and `voltage`; it only "
             "uses `max_power`. To size a motor by its torque, use `method='ndarc'`.",
             stacklevel=_user_stacklevel(),
         )
@@ -856,28 +882,28 @@ def mass_motor_electric(
         )
         return 10 ** (0.8205 * np.log10(max_power) - 3.155)  # More sophisticated model
     elif method == "ndarc":
-        if kv_rpm_volt is None or voltage is None:
+        if kv is None or voltage is None:
             raise ValueError(
-                "`method='ndarc'` needs both `kv_rpm_volt` and `voltage`, to compute the torque."
+                "`method='ndarc'` needs both `kv` and `voltage`, to compute the torque."
             )
-        max_torque = max_power / voltage * (30 / np.pi / kv_rpm_volt)
+        max_torque = max_power / voltage * (30 / np.pi / kv)
         return 0.5382 * (max_torque / (u.lbf * u.foot)) ** 0.8129 * u.lbm
     elif method == "astroflight":
-        if kv_rpm_volt is None:
-            kv_rpm_volt = 1000
+        if kv is None:
+            kv = 1000
         if voltage is None:
             voltage = 20
         declare_domain(
             "mass_motor_electric(method='astroflight')",
             {
                 "max_power": (max_power, 1500, 15000),
-                "kv_rpm_volt": (kv_rpm_volt, 32, 1355),
+                "kv": (kv, 32, 1355),
             },
             source="Gates, et. al., 'Combined Trajectory, Propulsion, and Battery Mass Optimization for Solar-Regen...'",
         )
         max_current = max_power / voltage
         return (
-            2.464 * max_current / kv_rpm_volt + 0.368
+            2.464 * max_current / kv + 0.368
         )  # Even more sophisticated model
     else:
         raise ValueError(f"Bad value of `method`: {method!r}")

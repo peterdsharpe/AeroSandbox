@@ -18,8 +18,9 @@ bases' tables add to:
   `_stored`, and an argument or attribute by the old name raises an error that says what to write.
 
 The hooks that use the tables: `AeroSandboxObject` (arguments, attributes, pickles), `_Results` (keys),
-`_data_format.loads()` (files of earlier versions), `renamed_arguments` (functions and methods), and `module_getattr`
-(names of a module, also those that moved or are gone). `by_position_error()` is the error for options given by position.
+`_data_format.loads()` (files of earlier versions), `renamed_arguments` (functions and methods), `old_keywords`
+(other old names of a function's arguments, which work until version 6), and `module_getattr` (names of a module, also
+those that moved or are gone). `by_position_error()` is the error for options given by position.
 A member of version 4 that is private since 5.0 keeps its old name as an `OldMember` in its class.
 
 An error that a script written for AeroSandbox 4 is likely to meet ends with a note that says where the guide to version 5
@@ -303,6 +304,34 @@ def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
         return f(*args, **kwargs)
 
     return wrapper
+
+
+def old_keywords(**renamed: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """
+    Make a function take the old names of its arguments, `old="new"`, with a `DeprecationWarning`, until version 6, as
+    `new_name()` does for a class. They are not in its signature, which stays that of the function.
+    """
+
+    def decorate(f: Callable[_P, _R]) -> Callable[_P, _R]:
+        owner = f"{getattr(f, '__qualname__', f)}()"
+
+        @functools.wraps(f)
+        def wrapper(*args: Any, **kwargs: Any) -> _R:
+            for old in [k for k in kwargs if k in renamed]:
+                new = renamed[old]
+                if new in kwargs:
+                    raise with_guide(TypeError(f"{owner}: give `{new}` alone: `{old}` is its old name."))
+                warnings.warn(
+                    f"{owner}: the argument `{old}` is now `{new}`. The old name works until version 6." + guide_once(),
+                    DeprecationWarning,
+                    stacklevel=_user_stacklevel(),
+                )
+                kwargs[new] = kwargs.pop(old)
+            return f(*args, **kwargs)
+
+        return wrapper
+
+    return decorate
 
 
 def module_getattr(

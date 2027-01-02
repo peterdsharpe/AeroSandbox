@@ -29,7 +29,7 @@ def test_mass_motor_electric_fits():
     assert mass_motor_electric(1000) == pytest.approx(0.20253496, rel=1e-6)
     assert mass_motor_electric(1000, method="hobbyking") == mass_motor_electric(1000)
     assert mass_motor_electric(
-        1000, kv_rpm_volt=200, voltage=40, method="astroflight"
+        1000, kv=200, voltage=40, method="astroflight"
     ) == pytest.approx(2.464 * 25 / 200 + 0.368)
     assert mass_motor_electric(1000, method="astroflight") == pytest.approx(
         2.464 * 50 / 1000 + 0.368
@@ -58,9 +58,9 @@ def test_electric_propeller_propulsion_analysis_by_hand():
         n_engines=2,
         propeller_diameter=diameter,
         op_point=asb.OperatingPoint(atmosphere, velocity=V),
-        motor_kv=100,
-        motor_no_load_current=1,
-        motor_resistance=0.05,
+        kv=100,
+        no_load_current=1,
+        resistance=0.05,
         wire_resistance=0.4,
         battery_voltage=battery_voltage,
         gearbox_ratio=3,
@@ -163,7 +163,7 @@ def test_motor_propeller_battery_against_motor_test():
         thrust=thrust,
     )
     np.testing.assert_allclose(performance["rpm"], [2600, 4600], rtol=0.10)
-    np.testing.assert_allclose(performance["battery current"], [1.2, 5.7], rtol=0.21)
+    np.testing.assert_allclose(performance["battery_current"], [1.2, 5.7], rtol=0.21)
 
 
 def test_motor_propeller_battery_consistency():
@@ -183,16 +183,18 @@ def test_motor_propeller_battery_consistency():
     )
     np.testing.assert_allclose(b["throttle"], 0.7, rtol=1e-6)
     np.testing.assert_allclose(b["rpm"], a["rpm"], rtol=1e-6)
-    np.testing.assert_allclose(b["battery power"], a["battery power"], rtol=1e-6)
+    np.testing.assert_allclose(b["battery_power"], a["battery_power"], rtol=1e-6)
+    with pytest.raises(KeyError, match="'battery power' is now 'battery_power'"):  # Its key before version 5
+        a.get("battery power")
 
-    np.testing.assert_allclose(a["motor voltage"], 0.7 * a["battery voltage"])
+    np.testing.assert_allclose(a["motor_voltage"], 0.7 * a["battery_voltage"])
     np.testing.assert_allclose(
-        a["battery power"],
-        a["shaft power"] / a["motor efficiency"] / 0.9 / a["battery efficiency"],
+        a["battery_power"],
+        a["shaft_power"] / a["motor_efficiency"] / 0.9 / a["battery_efficiency"],
     )
     np.testing.assert_allclose(
-        a["overall efficiency"][1:],
-        (a["thrust"] * np.array([0, 15]) / a["battery power"])[1:],
+        a["overall_efficiency"][1:],
+        (a["thrust"] * np.array([0, 15]) / a["battery_power"])[1:],
     )
 
 
@@ -215,7 +217,7 @@ def test_motor_propeller_battery_in_opti():
         propeller, op_point, throttle=throttle, **motor_and_battery
     )
     opti.subject_to([performance["thrust"] == 2, pitch < diameter])
-    opti.minimize(performance["battery power"] / 50)
+    opti.minimize(performance["battery_power"] / 50)
     sol = opti.solve(verbose=False)
 
     def analyze(diameter, pitch):
@@ -230,13 +232,13 @@ def test_motor_propeller_battery_in_opti():
 
     check = analyze(sol(diameter), sol(pitch))
     assert check["throttle"] == pytest.approx(sol(throttle), rel=1e-5)
-    assert check["battery power"] == pytest.approx(
-        sol(performance["battery power"]), rel=1e-5
+    assert check["battery_power"] == pytest.approx(
+        sol(performance["battery_power"]), rel=1e-5
     )
     # Propellers of a slightly different size, at the same thrust, take more power.
     for a, b in [(1, 0.95), (1, 1.05), (0.95, 1), (1.05, 1)]:
         neighbor = analyze(a * sol(diameter), b * sol(pitch))
-        assert neighbor["battery power"] > check["battery power"]
+        assert neighbor["battery_power"] > check["battery_power"]
 
 
 def test_motor_propeller_battery_bad_inputs():
@@ -291,9 +293,9 @@ def test_gearbox_ratio_is_a_reduction():
             n_engines=2,
             propeller_diameter=2.0,
             op_point=asb.OperatingPoint(velocity=50),
-            motor_kv=100,
-            motor_no_load_current=1,
-            motor_resistance=0.05,
+            kv=100,
+            no_load_current=1,
+            resistance=0.05,
             wire_resistance=0.01,
             battery_voltage=400,
             **gearbox_ratio,
@@ -316,9 +318,9 @@ def test_electric_propeller_propulsion_analysis_in_hover():
         n_engines=4,
         propeller_diameter=0.6,
         op_point=asb.OperatingPoint(velocity=0.0),
-        motor_kv=200,
-        motor_no_load_current=1,
-        motor_resistance=0.05,
+        kv=200,
+        no_load_current=1,
+        resistance=0.05,
         wire_resistance=0.01,
         battery_voltage=40,
     )
@@ -350,7 +352,7 @@ def test_motor_sizing_from_torque_against_real_motors(
     voltage = 50.0
     max_power = torque * kv * np.pi / 30 * voltage
     mass_ratio = (
-        mass_motor_electric(max_power, kv_rpm_volt=kv, voltage=voltage, method="ndarc")
+        mass_motor_electric(max_power, kv=kv, voltage=voltage, method="ndarc")
         / mass
     )
     assert 1 / 1.8 < mass_ratio < 1.8
@@ -365,22 +367,22 @@ def test_mass_motor_electric_ndarc():
     W = 0.5382 Q^0.8129, in pounds and foot-pounds. At 100 ft-lb, this is 22.7 lb.
     """
     omega = 300.0  # rad/s
-    kwargs = {"kv_rpm_volt": 10, "voltage": omega * 30 / np.pi / 10, "method": "ndarc"}
+    kwargs = {"kv": 10, "voltage": omega * 30 / np.pi / 10, "method": "ndarc"}
     mass = mass_motor_electric(100 * u.foot * u.lbf * omega, **kwargs)
     assert mass == pytest.approx(0.5382 * 100**0.8129 * u.lbm)
     assert mass / u.lbm == pytest.approx(22.7, abs=0.1)
 
     # A motor that turns at half the speed needs twice the torque for the same power.
-    kwargs["kv_rpm_volt"] /= 2
+    kwargs["kv"] /= 2
     slow = mass_motor_electric(100 * u.foot * u.lbf * omega, **kwargs)
     assert slow == pytest.approx(2**0.8129 * mass)
 
 
 def test_mass_motor_electric_ignored_inputs():
-    """The methods that only use the power used to ignore `kv_rpm_volt` without a word."""
+    """The methods that only use the power used to ignore `kv` without a word."""
     for method in ["hobbyking", "burton"]:
         with pytest.warns(UserWarning, match="ndarc"):
-            mass_motor_electric(600, kv_rpm_volt=25, method=method)
+            mass_motor_electric(600, kv=25, method=method)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -388,7 +390,7 @@ def test_mass_motor_electric_ignored_inputs():
         mass_motor_electric(600, method="astroflight")
 
     with pytest.raises(ValueError, match="voltage"):
-        mass_motor_electric(600, kv_rpm_volt=25, method="ndarc")
+        mass_motor_electric(600, kv=25, method="ndarc")
 
 
 def test_motor_electric_performance():
@@ -401,7 +403,30 @@ def test_motor_electric_performance():
     assert result["rpm"] == pytest.approx(9000)
     assert result["torque"] == pytest.approx(0.18621, rel=1e-4)
     assert result["efficiency"] == pytest.approx(0.9 * 19.5 / 20)
-    assert result["waste heat"] == pytest.approx(200 * (1 - 0.8775))
+    assert result["waste_heat"] == pytest.approx(200 * (1 - 0.8775))
+
+    # Names before version 5: a key with spaces raises an error that names the new one, and the old names of the
+    # motor's constants work, with a warning
+    with pytest.raises(KeyError, match="'waste heat' is now 'waste_heat'"):
+        result["waste heat"]
+    with pytest.raises(KeyError, match="'shaft_power'"):
+        "shaft power" in result
+    with pytest.warns(DeprecationWarning, match="`kv_rpm_volt` is now `kv`"):
+        constants = motor_electric_constants(kv_rpm_volt=300, max_torque=1.5)  # ty: ignore[missing-argument, unknown-argument]
+    assert constants == motor_electric_constants(300, 1.5)
+    with pytest.warns(DeprecationWarning, match="`kv_rpm_volt` is now `kv`"):
+        mass = mass_motor_electric(1000, kv_rpm_volt=200, voltage=40, method="astroflight")  # ty: ignore[unknown-argument]
+    assert mass == pytest.approx(2.464 * 25 / 200 + 0.368)
+    op_point = asb.OperatingPoint(velocity=10.0)
+    new = electric_propeller_propulsion_analysis(100.0, 2, 0.6, op_point, 200, 1, 0.05, 0.01, 40)
+    with pytest.warns(DeprecationWarning, match="`motor_kv` is now `kv`"):
+        old = electric_propeller_propulsion_analysis(  # ty: ignore[missing-argument]
+            100.0, 2, 0.6, op_point, motor_kv=200, motor_no_load_current=1, motor_resistance=0.05,  # ty: ignore[unknown-argument]
+            wire_resistance=0.01, battery_voltage=40,
+        )  # fmt: skip
+    assert old["battery_power"] == new["battery_power"]
+    with pytest.raises(KeyError, match="'electrical_power'"):
+        new["motor_parameters_per_motor"]["electrical power"]
 
     # Any two inputs give the same operating point.
     for inputs in [
