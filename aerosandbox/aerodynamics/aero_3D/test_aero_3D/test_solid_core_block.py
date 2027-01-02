@@ -12,7 +12,6 @@ from aerosandbox.aerodynamics.aero_3D.singularities import (
     uniform_strength_horseshoe_singularities as module,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
-    _get_factor_formula,
     _get_solid_core_factor,
 )
 from aerosandbox.optimization import _block
@@ -64,10 +63,72 @@ def slopes(x):
     return cas.jtimes(cas.veccat(one_radius(x)), x, cas.DM(onp.linspace(1, 2, x.numel())))
 
 
+def grid(x):
+    """
+    Two groups on a grid of 2 points and n vortices, as the solid core and the sheet core of a vortex method: inputs of
+    each pair, of each vortex, of each point, and numbers. The first group's radii cross; in the second, the distance
+    behind a start and a weight.
+    """
+    n = len(Q)
+
+    def row(v):
+        return np.reshape(np.adopt(v), (1, -1))
+
+    def column(v):
+        return np.reshape(np.adopt(v), (-1, 1))
+
+    distance_squared = row(x[:n]) * onp.array([[1.0], [0.8]])
+    scales, scales_of_points = row(x[n : 2 * n]), column(x[2 * n : 2 * n + 2])
+    along, starts = column(x[2 * n + 2 : 2 * n + 4]), onp.linspace(0.1, 1.4, n)[None, :]
+    weight = row(x[:n]) * onp.array([[1.0], [0.5]])
+    groups = (((0, 1, None), (0, 2, None)), ((3, 4, 5), (6, 7, 8)))
+    inputs = [distance_squared, scales, scales_of_points, along, -row(x[2 * n + 4 :]), starts, weight, -1.0, 1.0]
+    return cas.vec(cas.MX(module._get_cores_of_unknowns(groups, inputs)))
+
+
+def geometries(x):
+    """
+    The cores of a vortex method from the coordinates, on a grid of 3 points and 4 horseshoes, as the kernel takes them
+    for unknowns: the solid core of the trailing legs, with a sheet core, and of the bound legs, with a direction that
+    moves too (and one of numbers), and a weight of numbers.
+    """
+
+    def row(v):
+        return np.reshape(np.adopt(v), (1, -1))
+
+    def column(v):
+        return np.reshape(np.adopt(v), (-1, 1))
+
+    field = [column(x[3 * i : 3 * i + 3]) for i in range(3)]
+    left = [row(x[9 + 4 * i : 13 + 4 * i]) for i in range(3)]
+    right = [left[0] + 0.1, left[1] + 0.5, left[2]]
+    direction = [np.adopt(x[21 + i]) for i in range(3)]
+    scales, bound_scales = [column(x[24:27]), 30.0], [column(x[27:30]), 40.0]
+    start = [left[0] + 0.3, left[1], left[2]]
+    weight = onp.array([[0.0, 0.6, 0.7, 1.0]] * 3) * onp.array([[1.0], [0.9], [0.0]])
+    sheet = [row(x[30:34]), -1 / row(x[34:38]), weight, -1.0, 1.0]
+    solid, k = ((0, 2, None), (0, 3, None)), 4
+    groups = (solid, ((0, k, None), (1, k + 1, k + 4), (k + 2, k + 3, k + 4)))
+    factors = [
+        module._get_cores_of_unknowns(groups, [*field, *left, *direction, *start, *scales, *sheet], "sheet"),
+        module._get_cores_of_unknowns(module._of_radii(2), [*field, *right, *direction, *scales], "trailing"),
+        module._get_cores_of_unknowns(module._of_radii(2), [*field, *left, *right, *bound_scales], "bound"),
+        module._get_cores_of_unknowns(module._of_radii(2), [*field, *left, 1.0, 0.03, 0.02, *scales], "trailing"),
+    ]
+    return cas.vertcat(*(cas.vec(cas.MX(f)) for f in factors))
+
+
+def grid_slopes(x):
+    """The same along a direction, whose derivatives are those of the block at all points."""
+    return cas.jtimes(grid(x), x, cas.DM(onp.linspace(1, 2, x.numel())))
+
+
 def use_formula(monkeypatch):
     """Make the factor a formula in optimizations, too, as it was."""
     monkeypatch.setattr(
-        module, "_get_factor_of_unknowns", lambda d2, scales: _get_factor_formula(np.adopt(d2), *scales)
+        module,
+        "_get_cores_of_unknowns",
+        lambda groups, inputs, geometry=None: module._SolidCore(groups, geometry).formula(*map(np.adopt, inputs)),
     )
 
 
@@ -76,6 +137,14 @@ CASES = {
     several_radii: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3), [0.4]]),
     pairs: onp.concatenate([Q, [0.09, 0.3, 0.6]]),
     slopes: onp.concatenate([Q * 0.3**2, onp.full(len(Q), 0.3)]),
+    grid: onp.concatenate([Q, onp.ones(len(Q)), [0.7, 1.3], [0.2, 0.5], onp.ones(len(Q))]),
+    grid_slopes: onp.concatenate([Q, onp.ones(len(Q)), [0.7, 1.3], [0.2, 0.5], onp.ones(len(Q))]),
+    # Points (x, y, z: 1.2, 0.52, 0.05; 2.5, 1.03, -0.02; 0.1, 0.75, 0.01) near the legs of vertices at y = 0, 0.5, 1,
+    # 1.5 (x 0, 0.05, 0.1, 0; z 0, 0, 0.02, 0), a direction, radii of 0.15 and 0.18 (scales), starts and lengths
+    geometries: onp.concatenate(
+        [[1.2, 2.5, 0.1, 0.52, 1.03, 0.75, 0.05, -0.02, 0.01], [0, 0.05, 0.1, 0, 0, 0.5, 1.0, 1.5, 0, 0, 0.02, 0],
+         [1.0, 0.03, 0.02], [1 / 0.15**2] * 3, [1 / 0.18**2] * 3, [1 / 0.2**2] * 4, [1.0, 2.0, 0.8, 1.5]]
+    ),  # fmt: skip
 }
 
 
@@ -103,11 +172,11 @@ def test_block_equals_formula(monkeypatch, get_factors):
 
 
 @pytest.mark.usefixtures("no_runs")
-@pytest.mark.parametrize("get_factors", [several_radii, pairs], ids=lambda f: f.__name__)
+@pytest.mark.parametrize("get_factors", [several_radii, pairs, grid, geometries], ids=lambda f: f.__name__)
 def test_rows_only(monkeypatch, get_factors):
     """The block takes the derivatives at the rows of `_get_jets()` only: the same as with them at all points."""
     results, _ = differentiate(get_factors, CASES[get_factors])
-    run, tensors = module._SolidCore.run, module._SolidCore.tensors
+    run, run_on_grid, tensors = module._SolidCore.run, module._SolidCore.run_on_grid, module._SolidCore.tensors
 
     def at_points(D, rows, n):
         result = onp.zeros((n, *D.shape[1:]))
@@ -122,12 +191,22 @@ def test_rows_only(monkeypatch, get_factors):
 
         return (Y, at_points(D1, rows, n)), SimpleNamespace(nbytes=0, hessian=hessian)
 
+    def dense_run_on_grid(self, inputs, shape, active):
+        (Y, D1, rows), sweep = run_on_grid(self, inputs, shape, active)
+        n = len(Y)
+
+        def hessian(g):
+            return at_points(sweep.hessian(g[rows]), rows, n)
+
+        return (Y, at_points(D1, rows, n)), SimpleNamespace(nbytes=0, hessian=hessian)
+
     def dense_tensors(self, X, n, active):
         Y, *derivatives, rows = tensors(self, X, n, active)
         return Y, *(at_points(D, rows, n) for D in derivatives)
 
     monkeypatch.setattr(module._SolidCore, "sparse", False)
     monkeypatch.setattr(module._SolidCore, "run", dense_run)
+    monkeypatch.setattr(module._SolidCore, "run_on_grid", dense_run_on_grid)
     monkeypatch.setattr(module._SolidCore, "tensors", dense_tensors)
     _block.forget_runs()
     for result, expected in zip(results, differentiate(get_factors, CASES[get_factors])[0]):
@@ -148,7 +227,7 @@ def test_sparse_has_no_jets(monkeypatch):
     """The jets of a model are at all points, so a sparse one may have none."""
     monkeypatch.setattr(module._SolidCore, "jets", lambda *args: None, raising=False)
     with pytest.raises(TypeError, match="sparse"):
-        _block._Block("f", False, 0, 3, module._SolidCore(1), (0,))
+        _block._Block("f", False, 0, 3, module._SolidCore(module._of_radii(1)), (0,))
 
 
 def test_tail_in_the_cores(monkeypatch):
@@ -180,8 +259,8 @@ def test_tail_in_the_cores(monkeypatch):
 
     get_jets, n_in_cores = module._get_jets, []
 
-    def count(X, n, active, order):
-        results = get_jets(X, n, active, order)
+    def count(inputs, shape, groups, active, order):
+        results = get_jets(inputs, shape, groups, active, order)
         n_in_cores.append(len(results[2]))
         return results
 
@@ -230,7 +309,7 @@ def test_runs_of_one_point(monkeypatch):
 
     assert _block.count_calls(cas.vertcat(factors, 2 * factors, cas.sin(factors))) == 1
     monkeypatch.setattr(runs, "calls", 2)
-    model = module._SolidCore(1)
+    model = module._SolidCore(module._of_radii(1))
     for X in (b"a", b"b", b"a", b"c", b"d"):
         runs.at(X, 1, model, (0,)).setdefault("run", ((X,), "sweep"))
     assert {key[0]: results["run"][1] for key, results in (runs.before | runs.inputs).items()} == {

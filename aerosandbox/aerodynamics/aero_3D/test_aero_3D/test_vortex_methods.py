@@ -1,5 +1,6 @@
 """Tests what `VortexLatticeMethod`, `LiftingLine` and `NonlinearLiftingLine` have in common."""
 
+import warnings
 from typing import Any
 
 import pytest
@@ -1057,3 +1058,65 @@ def test_a_batch_of_one_runs_on_a_copy(Analysis, monkeypatch):
     assert is_as_given and all(is_as_given)
     assert set(vars(analysis)) == set(vars(single))  # What the runs set
     assert all(vars(analysis)[k] is given[k] for k in ("op_point", "xyz_ref", "airplane"))
+
+
+@pytest.mark.parametrize("AnalysisClass", ANALYSES)
+def test_no_vortex_core(AnalysisClass):
+    """
+    Without a core (`vortex_core_radius=0`), as in 4.6, the results are those of the default core of 1e-8 m, and no
+    warning: a control point on the bound vortex of its own strip feels none of it, as with any core. (It gave NaN.)
+    """
+    airplane = _make_wing_and_tail(4, tail_height=0.3)
+
+    def get_CL(**options):
+        return AnalysisClass(airplane, asb.OperatingPoint(velocity=20, alpha_deg=4), spanwise_resolution=4, **options).run()["CL"]
+
+    default = get_CL()
+    for radius in (0, 0.0):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert get_CL(vortex_core_radius=radius) == pytest.approx(default, rel=1e-9)
+
+
+def _make_two_wings(section_y: float, tail: tuple, spanwise_resolution: int = 2) -> asb.Airplane:
+    """A wing with a cross-section at `section_y`, and another wing (x, z, chord, half span) of two strips."""
+    airfoil = asb.Airfoil("naca0012")
+    x, z, chord, half_span = tail
+    return asb.Airplane(
+        wings=[
+            asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, y, 0], 1, airfoil=airfoil) for y in (0, section_y, 4)]),
+            asb.Wing(symmetric=True, xsecs=[asb.WingXSec([x, y, z], chord, airfoil=airfoil) for y in (0, half_span)]),
+        ]
+    )
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
+def test_control_point_on_a_trailing_vortex_of_another_wing(AnalysisClass):
+    """
+    A tail at the height of the wing, with a control point exactly on a trailing vortex of the wing, from a cross-section
+    there: the same results as with that cross-section 1 mm away, since the vortex's core between wings smooths it out.
+    """
+    tail = (4, 0, 0.5, 1.5)
+    analysis = analyze(AnalysisClass, _make_two_wings(1.0, tail), alpha_deg=5)
+    analysis.run()
+    points = analysis.collocation_points if AnalysisClass is asb.VortexLatticeMethod else analysis.vortex_centers
+    y = float(next(p[1] for p in points if p[0] > 3 and p[1] > 0))  # A control point of the tail
+
+    on, beside = (analyze(AnalysisClass, _make_two_wings(s, tail), alpha_deg=5).run() for s in (y, y + 1e-3))
+    for name in ("CL", "CD", "Cm"):
+        assert np.isfinite(on[name])
+        assert on[name] == pytest.approx(beside[name], rel=1e-3)
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
+def test_wing_1_mm_above_another(AnalysisClass):
+    """Two wings 1 mm apart, one above the other: finite results, which change smoothly with the gap."""
+    airfoil = asb.Airfoil("naca0012")
+
+    def get_CL(gap):
+        wings = [asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, y, z], 1, airfoil=airfoil) for y in (0, 2, 4)]) for z in (0, gap)]
+        return analyze(AnalysisClass, asb.Airplane(wings=wings), alpha_deg=5).run()["CL"]
+
+    CLs = [get_CL(gap) for gap in (1e-3, 1.1e-3, 1.2e-3)]
+    assert np.all(np.isfinite(CLs))
+    assert CLs[1] == pytest.approx((CLs[0] + CLs[2]) / 2, rel=1e-3)
