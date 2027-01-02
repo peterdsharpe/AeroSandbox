@@ -10,7 +10,7 @@ from aerosandbox._files import _path, _to_write
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
-from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold
+from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, untraced
 from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
@@ -126,6 +126,15 @@ def _get_numbers(x):
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
 
     return _map_arrays(get_number, x, ("torch", "jax", "dual"))
+
+
+def _solve_with_numbers(x, solve: Callable):
+    """
+    Return `solve(_get_numbers(x))`. Under `torch.compile()`, the solve runs as it is, not traced (`_dispatch.untraced()`): it
+    needs no graph, and PyTorch 2.16 would trace its steps of NumPy again for each new shape, as NeuralFoil's for each
+    number of points, and raises errors of its own there.
+    """
+    return untraced(lambda: solve(_get_numbers(x)))
 
 
 def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
@@ -283,8 +292,8 @@ def _stack(trees: list, join: Callable[[list], Any] = np.stack):
         result.__dict__ = {
             k: v
             if len(trees) > 1
+            and not isinstance(v, (list, tuple, dict))  # (Before `np.ndim()`, which a ragged one fails, as a `Trim`'s `_flight_path`)
             and np.ndim(v) == 0
-            and not isinstance(v, (list, tuple, dict))
             and all(_are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
             else _stack([vars(tree)[k] for tree in trees], join)
             for k, v in vars(first).items()
@@ -1118,6 +1127,15 @@ class _Default(Generic[_T]):
         obj.__dict__[self.name] = value
 
 
+@functools.cache
+def _followed_inputs(cls: type) -> tuple[str, ...]:
+    """The inputs of a class that follow another value where not given (`_Default`, not compared as given)."""
+    return tuple(
+        k for k in dir(cls)
+        if type(default := inspect.getattr_static(cls, k, None)) is _Default and not default.compared_as_given
+    )  # fmt: skip
+
+
 class _NoValue(AttributeError, ValueError):
     """
     A property has no value, as the reference area of an airplane without wings: an `AttributeError`, so that `hasattr()`
@@ -1363,10 +1381,11 @@ class AeroSandboxObject(ABC):
             # The metadata is about the file that an object was saved to, not about the object, the flight path that a
             # `Trim` notes on its operating point is about the trim, and the `Opti` of an analysis is where it is solved,
             # which files, pickles and copies of one solved alone do not keep. An input that was not given counts as the
-            # value that it follows (see `_Default`).
+            # value that it follows (see `_Default`), also where an object of an earlier version (a file, a pickle) lacks it
+            keys = [*obj.__dict__, *(k for k in _followed_inputs(type(obj)) if k not in obj.__dict__)]
             return {
-                k: getattr(obj, k) if follows_a_value(obj, k) else v
-                for k, v in obj.__dict__.items()
+                k: getattr(obj, k) if follows_a_value(obj, k) else obj.__dict__[k]
+                for k in keys
                 if k not in ("_asb_metadata", "_flight_path", "_opti")
             }
 
