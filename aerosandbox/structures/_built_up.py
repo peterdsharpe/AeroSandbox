@@ -157,6 +157,20 @@ def _running_at(n: int, theta):
     return np.stack(integrals[:n], axis=-1) @ (_legendre_inverse(n) * (onp.pi / 2))
 
 
+def _interpolant_at(n: int, theta) -> tuple:
+    """
+    The weights (..., n) that give, of values at the points of `_quadrature(n)`, their polynomial at `theta` (...) and
+    its derivative in theta (by Legendre's recurrences, as `_running_at()`).
+    """
+    xi = 2 * theta / onp.pi - 1
+    P, dP = [1.0 + 0 * xi, xi], [0 * xi, 1.0 + 0 * xi]
+    for k in range(1, n - 1):
+        P.append(((2 * k + 1) * xi * P[k] - k * P[k - 1]) / (k + 1))
+        dP.append(dP[k - 1] + (2 * k + 1) * P[k])
+    inverse = _legendre_inverse(n)
+    return np.stack(P[:n], axis=-1) @ inverse, np.stack(dP[:n], axis=-1) @ (inverse * (2 / onp.pi))
+
+
 ##### The section
 
 
@@ -187,6 +201,27 @@ def _trailing(v: onp.ndarray, ndim: int) -> onp.ndarray:
     while v.ndim > ndim and v.shape[0] == 1:
         v = v[0]
     return v
+
+
+_SAMPLES = onp.linspace(0.0, onp.pi, 49)  # In theta along a piece: where the values find the starts of Newton's method
+_HILLS = onp.linspace(0.0, onp.pi, 5)[1:-1]  # In theta along a piece: the starts up a cover's buckling index
+_MOST = onp.pi / 8  # The longest step [rad] up it, half their spacing: none jumps past a hill (judged)
+
+
+def _zeros(f) -> tuple[int, onp.ndarray]:
+    """
+    Of a function's values (..., at `_SAMPLES`), where its sign changes, by lines between the samples: the most on any
+    piece, K, and theta (..., K) (where a piece has fewer: the rest at its start, where Newton's steps stay).
+    """
+    f = onp.asarray(f, dtype=float)
+    change = (onp.sign(f[..., :-1]) * onp.sign(f[..., 1:]) < 0) & onp.isfinite(f[..., :-1] * f[..., 1:])
+    K = int(change.sum(axis=-1).max(initial=0))
+    out = onp.zeros((*f.shape[:-1], K))
+    for index in onp.ndindex(*f.shape[:-1]):
+        k = onp.flatnonzero(change[index])[:K]
+        u = f[index][k] / (f[index][k] - f[index][k + 1])
+        out[index][: len(k)] = _SAMPLES[k] + (_SAMPLES[1] - _SAMPLES[0]) * u
+    return K, out
 
 
 def _turned(material, grain_deg: float):
@@ -223,8 +258,8 @@ def _rotated(material, grain_deg: float) -> tuple[Any, Any]:
 def _kulfan_polynomials(n: int) -> onp.ndarray:
     """
     For Kulfan weights of order n (n + 1 weights, N1 = 0.5, N2 = 1): a side is sqrt(x) P(x) + leading_edge_weight *
-    x (1 - x)^(n + 1.5) + slope * x. Returns the matrices (3, n + 1, n + 2) that give the coefficients (ascending) of P,
-    P' and P'' from the weights.
+    x (1 - x)^(n + 1.5) + slope * x. Returns the matrices (5, n + 1, n + 2) that give the coefficients (ascending) of P
+    and its first four derivatives from the weights.
     """
     from scipy.special import comb
 
@@ -234,7 +269,7 @@ def _kulfan_polynomials(n: int) -> onp.ndarray:
         for j in range(m + 1):
             M[i + j, i] = comb(n, i) * comb(m, j) * (-1) ** j
     D = onp.diag(onp.arange(1.0, n + 2), 1)  # Of p', from p's coefficients
-    return onp.stack([(onp.linalg.matrix_power(D, k) @ M).T for k in range(3)])
+    return onp.stack([(onp.linalg.matrix_power(D, k) @ M).T for k in range(5)])
 
 
 class _Surface:
@@ -249,18 +284,21 @@ class _Surface:
             raise ValueError("The upper and lower sides need as many Kulfan weights each.")
         self.n = n
         M = _kulfan_polynomials(n)
-        # Coefficients of P, P', P'' of each side (..., 3, n + 2)
+        # Coefficients of P, P', P'' of each side (..., 3, n + 2), and of P''', P'''' (for `at(order=4)`)
         self.P = {side: np.stack([w @ M[k] for k in range(3)], axis=-2) for side, w in (("upper", upper_weights), ("lower", lower_weights))}
+        self._P_more = {side: np.stack([w @ M[k] for k in (3, 4)], axis=-2) for side, w in (("upper", upper_weights), ("lower", lower_weights))}
         self.leading_edge_weight = leading_edge_weight
         self.TE_thickness = TE_thickness
 
-    def at(self, x, upper: onp.ndarray):
+    def at(self, x, upper: onp.ndarray, order: Literal[2, 4] = 2) -> list:
         """
         At x/c `x` (..., P, G), strictly between 0 and 1, on the upper side where `upper` (P,) is True: z, z', z''
-        (..., P, G). The leading axes of x broadcast against the stations' (those of the weights).
+        (..., P, G), and with `order=4` z''' and z'''' too. The leading axes of x broadcast against the stations' (those
+        of the weights).
         """
         K = self.n + 2
-        coefficients = np.where(upper[:, None, None], self.P["upper"][..., None, :, :], self.P["lower"][..., None, :, :])
+        P = self.P if order == 2 else {s: np.concatenate([self.P[s], self._P_more[s]], axis=-2) for s in self.P}
+        coefficients = np.where(upper[:, None, None], P["upper"][..., None, :, :], P["lower"][..., None, :, :])
         xx = x[..., None, :]  # (..., P, 1, G)
         p = coefficients[..., K - 1 : K] * (0 * xx + 1)  # (..., P, 3, G), by Horner's rule
         for k in range(K - 2, -1, -1):
@@ -276,7 +314,15 @@ class _Surface:
         z = sx * P0 + le * x * y1 * y + slope * x
         dz = P0 / (2 * sx) + sx * P1 + le * (y1 * y - m * x * y1) + slope
         ddz = -P0 / (4 * sx**3) + P1 / sx + sx * P2 + le * (m * (m - 1) * x * y2 - 2 * m * y1)
-        return z, dz, ddz
+        if order == 2:
+            return [z, dz, ddz]
+        P3, P4 = p[..., 3, :], p[..., 4, :]
+        y3, y4 = np.sqrt(y) ** (2 * self.n - 3), np.sqrt(y) ** (2 * self.n - 5)  # y^(m - 3), y^(m - 4)
+        m3 = m * (m - 1) * (m - 2)
+        dddz = 3 * P0 / (8 * sx**5) - 3 * P1 / (4 * sx**3) + 3 * P2 / (2 * sx) + sx * P3 + le * (3 * m * (m - 1) * y2 - m3 * x * y3)
+        ddddz = (-15 * P0 / (16 * sx**7) + 3 * P1 / (2 * sx**5) - 3 * P2 / (2 * sx**3) + 2 * P3 / sx + sx * P4
+                 + le * (m3 * (m - 3) * x * y4 - 4 * m3 * y3))  # fmt: skip
+        return [z, dz, ddz, dddz, ddddz]
 
 
 class _BuiltUp:
@@ -1144,24 +1190,9 @@ class _BuiltUp:
 
         def starts():
             values = [_values(v) for v in (a, b, self.chord, ratio, self.x_na, self.z_na, depth)]
-            surface = object.__new__(_Surface)
-            surface.n, surface.P = self.surface.n, {k: _values(v) for k, v in self.surface.P.items()}
-            surface.leading_edge_weight, surface.TE_thickness = _values(self.surface.leading_edge_weight), _values(self.surface.TE_thickness)
-            theta = onp.linspace(0.0, onp.pi, 49)
             with onp.errstate(all="ignore"):
-                kinds = functions(theta, *values, surface)
-            found = []
-            for f, _ in kinds:
-                f = onp.asarray(f, dtype=float)
-                change = (onp.sign(f[..., :-1]) * onp.sign(f[..., 1:]) < 0) & onp.isfinite(f[..., :-1] * f[..., 1:])
-                K = int(change.sum(axis=-1).max(initial=0))
-                out = onp.zeros((*f.shape[:-1], K))  # Where a piece has fewer: its start, where the steps stay
-                for index in onp.ndindex(*f.shape[:-1]):
-                    k = onp.flatnonzero(change[index])[:K]
-                    u = f[index][k] / (f[index][k] - f[index][k + 1])
-                    out[index][: len(k)] = theta[k] + (theta[1] - theta[0]) * u
-                found += [K, out]
-            return tuple(found)
+                kinds = functions(_SAMPLES, *values, self._surface_values())
+            return tuple(found for f, _ in kinds for found in _zeros(f))
 
         n_parallel, parallel, n_crossing, crossing = self._decide(starts)
         parallel, crossing = (_trailing(v, np.ndim(a) + 1) for v in (parallel, crossing))
@@ -1176,6 +1207,143 @@ class _BuiltUp:
                 theta = np.fmin(np.fmax(theta - f * df / (df**2 + 1e-24), 0.0), onp.pi)
             thetas.append(theta + zero)
         return np.concatenate(thetas, axis=-1), n_parallel, n_crossing
+
+    def _surface_values(self) -> _Surface:
+        """The surface of the values (as `_values()`), for decisions."""
+        surface = object.__new__(_Surface)
+        surface.n = self.surface.n
+        surface.P, surface._P_more = ({k: _values(v) for k, v in P.items()} for P in (self.surface.P, self.surface._P_more))
+        surface.leading_edge_weight, surface.TE_thickness = _values(self.surface.leading_edge_weight), _values(self.surface.TE_thickness)
+        return surface
+
+    def _points_at(self, theta, pieces=None):
+        """
+        At points theta (..., P, n) of the pieces (indices; None: all): x/c, z/c, z', z'', the inward normal and the
+        fiber's factor (1 / cos^2 of its angle to the stations' line), for the covers' rows.
+        """
+        ex = lambda v: np.asarray(v)[..., None]  # noqa: E731
+        a, b = self._piece_ends if pieces is None else (v[..., pieces] for v in self._piece_ends)
+        upper, sign, at = (self.is_upper, self.sign, self.pieces) if pieces is None else (self.is_upper[pieces], self.sign[pieces], [self.pieces[q] for q in pieces])
+        x = np.fmin(np.fmax(ex(a) + ex(b - a) * (1 - np.cos(theta)) / 2, 1e-12), 1 - 1e-12)  # (Not at 1, where sqrt(1 - x) has no derivative)
+        zs, dzs, ddzs = self.surface.at(x, upper)
+        rs = np.sqrt(1 + dzs**2)
+        nose = onp.array([[float(i == 0 and k == 0) for k in range(np.shape(theta)[-1])] for _, i in at])  # There the normal is along the chord
+        nx, nz = nose + (1 - nose) * sign * dzs / rs, -(1 - nose) * sign / rs
+        fiber = 1.0
+        if self.slopes is not None:
+            d_le, d_chord = (np.asarray(v)[..., None, None] for v in self.slopes[:2])
+            fiber = 1 + (d_le + x * d_chord) ** 2 + (zs * d_chord) ** 2  # fiber_cut squared
+        return x, zs, dzs, ddzs, nx, nz, fiber
+
+    def _buckling(self, name: str, k: int, side_pieces: list, material, width, flows, twist) -> dict:
+        """
+        The row of a cover's buckling on one side (its pieces `side_pieces`, `width` wide in all), between its edges
+        there and the ribs, curved where it is, in compression and in shear (the membrane's) together: compression over
+        its critical stress, plus the square of shear over its. Its critical stress in compression grows with the local
+        curvature k, as sigma + A B k^2 / (A |k| + B) (Timoshenko and Gere 11.4 for a slight curvature, A k^2 = E b^2 k^2
+        / (4 pi^2); Bruhn C9 for more, B |k|: 0.3 of the orthotropic cylinder's stress, for imperfections; C1 where the
+        curvature is 0): the local curvature, as a curved panel buckles in waves of about sqrt(R t), far shorter than
+        it. So a flatter point of less compression may buckle first, and the shear peaks elsewhere again: the index is
+        read where it is largest for the loads, by `_buckled()`. The row gives `at(theta)`: at points theta (..., P, n)
+        of the pieces, compression, its critical stress, shear and torque per unit loads (as the rows of strength); and
+        `at(theta, slopes=True)`: of compression over its critical stress, its first and second derivatives in theta
+        (exact but at the nose, where the rows' normal turns along the chord), and shear, its two derivatives and torque;
+        and `inflections` (..., P, K), where the pieces' curvature passes zero (None: nowhere).
+        """
+        here = side_pieces
+        _, _, _, _, E, G = self._layers[k]
+        assert E is not None and G is not None  # (Of a cover with a material, as `_margin_data()` reads)
+        thickness = np.asarray(self.covers[k].thickness)
+        compression_critical, shear_critical = self._panel(material, width, thickness)
+        mean = np.sqrt(material.elastic_modulus * material.transverse_modulus)
+        A = mean * np.asarray(width) ** 2 / (4 * onp.pi**2)  # Its increment E b^2 k^2 / (4 pi^2) at a slight curvature k
+        B = 0.3 * thickness * mean / onp.sqrt(3) + 0 * A
+        sigma = compression_critical + 0 * A
+        c = np.asarray(self.chord)
+        ratio = -self.EI_product / self.EI_chordwise  # a_x / a_z, as in `_read_at()`
+        det = self.EI * self.EI_chordwise - self.EI_product**2
+        a_x, a_z = self.EI_product / det, -self.EI_chordwise / det  # As in `_margin_data()`
+        a, b = (v[..., here] for v in self._piece_ends)
+        upper, sign = self.is_upper[here], self.sign[here]
+        slopes = (0.0, 0.0) if self.slopes is None else self.slopes[:2]
+        ex, ex2 = (lambda v: np.asarray(v)[..., None]), (lambda v: np.asarray(v)[..., None, None])  # noqa: E731
+
+        def shape(theta, a, b, c, ratio, x_na, z_na, A, B, sigma, depth, d_le, d_chord, surface):
+            """Of compression over its critical stress, r = u / W (times sigma, of order 1): r, r' in x, and d(r')/d(theta)."""
+            x = ex(a) + ex(b - a) * (1 - np.cos(theta)) / 2
+            z, p, q, q1, q2 = surface.at(np.fmin(np.fmax(x, 1e-12), 1 - 1e-12), upper, order=4)
+            c, A, B, d_le, d_chord, sigma, ratio = (ex2(v) for v in (c, A, B, d_le, d_chord, sigma, ratio))
+            g = 1 + p**2
+            # The compression per c a_z (u) at the cover's depth (its mid-line, moved in along the normal by depth / c
+            # of the chord) and its fiber's factor (F, as the rows' `fiber`), with derivatives in x
+            s = sign * ex(depth) / c
+            u = ratio * (x + s * p / g**0.5 - ex2(x_na) / c) + z - s / g**0.5 - ex2(z_na) / c
+            u1 = ratio * (1 + s * q / g**1.5) + p + s * p * q / g**1.5
+            u2 = ratio * s * (q1 / g**1.5 - 3 * p * q**2 / g**2.5) + q + s * ((q**2 + p * q1) / g**1.5 - 3 * p**2 * q**2 / g**2.5)
+            lean = d_le + x * d_chord
+            F, F1, F2 = 1 + lean**2 + (z * d_chord) ** 2, 2 * d_chord * (lean + d_chord * z * p), 2 * d_chord**2 * (1 + p**2 + z * q)
+            # The critical stress at the curvature k (signed) [1/m], with derivatives in x
+            k0 = q / g**1.5 / c
+            k1 = (q1 / g**1.5 - 3 * p * q**2 / g**2.5) / c
+            k2 = (q2 / g**1.5 - (9 * p * q * q1 + 3 * q**3) / g**2.5 + 15 * p**2 * q**3 / g**3.5) / c
+            D = A * np.sqrt(k0**2 + (0.01 * B / A) ** 2) + B  # (|k0|, smooth for the steps: at an inflection, where they start)
+            S = sigma + A * B * k0**2 / D
+            S1 = A * B * k0 * (D + B) / D**2 * k1
+            S2 = 2 * A * B**3 / D**3 * k1**2 + A * B * k0 * (D + B) / D**2 * k2
+            W, W1, W2 = F * S / sigma, (F1 * S + F * S1) / sigma, (F2 * S + 2 * F1 * S1 + F * S2) / sigma
+            r1 = (u1 * W - u * W1) / W**2
+            return u / W, r1, ((u2 * W - u * W2) / W**2 - 2 * r1 * W1 / W) * ex(b - a) * np.sin(theta) / 2
+
+        args = (a, b, c, ratio, self.x_na, self.z_na, A, B, sigma, self.depth[k][..., here], *slopes)
+
+        zero = 0 * (a + np.asarray(A)[..., None] + np.asarray(ratio)[..., None])[..., None]  # (..., P, 1)
+        # Where its curvature passes zero (an inflection, as on a cambered airfoil's lower side), its critical stress
+        # falls to the flat panel's within a short length, so its index may peak there more sharply than samples see:
+        # those points, by Newton's method from the samples' changes of sign, as `_read_at()` (how many, held: more warn)
+        def bends(theta, a, b, surface):
+            x = ex(a) + ex(b - a) * (1 - np.cos(theta)) / 2
+            _, _, q, q1, _ = surface.at(np.fmin(np.fmax(x, 1e-12), 1 - 1e-12), upper, order=4)
+            return q, q1 * ex(b - a) * np.sin(theta) / 2
+
+        def inflections():
+            with onp.errstate(all="ignore"):
+                q, _ = bends(_SAMPLES, _values(a), _values(b), self._surface_values())
+            K, out = _zeros(q)
+            return _AtMost(K), out  # (Fewer at the solution: as safe)
+
+        n_inflections, inflection = self._decide(inflections)
+        if n_inflections:
+            inflection = _trailing(inflection, np.ndim(a) + 1)
+            for _ in range(2):
+                q, dq = bends(inflection, a, b, self.surface)
+                inflection = np.fmin(np.fmax(inflection - q * dq / (dq**2 + 1e-24), 0.0), onp.pi)
+        walls = [self.wall_pieces.index(q) for q in here]
+        share = G / self._walls["Gt"][..., walls]  # Of the wall's shear flow, the cover's layer's (..., P)
+        q0 = 0.0 * share if flows is None else flows["q"][..., walls]
+        integrand = None if flows is None else flows["running"]["integrand"][..., walls, :]  # (..., P, n_points)
+        closed = 0.0 * share if twist is None else share * twist[..., walls] / ex(self.GJ)
+        d = ex(self.depth[k][..., here])
+        rho = -E * c * a_z / sigma  # Compression over its critical stress, per unit moment, per r
+
+        def at(theta, slopes: bool = False):
+            flow = 0.0 if integrand is None else np.sum(_running_at(self.n_points, theta) * integrand[..., None, :], axis=-1)
+            shear = ex(share) * (ex(q0) + flow) + 0 * theta
+            torque = ex(closed) + 0 * theta
+            if not slopes:
+                x, z, dz, ddz, nx, nz, fiber = self._points_at(theta, here)
+                compression = -E / fiber * (ex2(a_x) * (ex2(c) * x + d * nx - ex2(self.x_na)) + ex2(a_z) * (ex2(c) * z + d * nz - ex2(self.z_na)))
+                curvature = ddz / (1 + dz**2) ** 1.5 / ex2(c)  # [1/m]
+                critical = ex2(sigma) + ex2(A * B) * curvature**2 / (ex2(A) * np.abs(curvature) + ex2(B))
+                return compression, critical, shear, torque
+            _, r1, dr1 = shape(theta, *args, self.surface)
+            dx, ddx = ex(b - a) * np.sin(theta) / 2, ex(b - a) * np.cos(theta) / 2
+            value, slope = (0.0, 0.0) if integrand is None else _interpolant_at(self.n_points, theta)
+            shear1, shear2 = ((0.0 * theta, 0.0 * theta) if integrand is None else
+                              (ex(share) * np.sum(w * integrand[..., None, :], axis=-1) for w in (value, slope)))  # fmt: skip
+            return ex2(rho) * r1 * dx, ex2(rho) * (dr1 * dx + r1 * ddx), shear, shear1, shear2, torque
+
+        return dict(member=name, mode="buckling", source="long plate, NASA TN D-8257 (1976); Timoshenko and Gere 11.4; Bruhn C9",
+                    points=True, shear_critical=shear_critical, zero=zero, at=at, inflections=inflection + zero if n_inflections else None)  # fmt: skip
 
     def _margin_data(self) -> list[dict]:
         """
@@ -1268,24 +1436,15 @@ class _BuiltUp:
         if not read:
             return rows
         # Each piece's points where its rows are largest (`_read_at()`): its ends, then where it runs parallel to the
-        # neutral axis (strength), then where the walls' mid-line crosses it (shear); buckling at all of them
+        # neutral axis (strength), then where the walls' mid-line crosses it (shear); buckling at its own (below)
         theta, n_parallel, n_crossing = self._read_at()
         K = 2 + n_parallel + n_crossing
-        kinds = dict(strength=[slice(0, 2 + n_parallel)], shear=[slice(0, 2), slice(2 + n_parallel, K)], buckling=[slice(0, K)])
-        a, b = self._piece_ends
+        kinds = dict(strength=[slice(0, 2 + n_parallel)], shear=[slice(0, 2), slice(2 + n_parallel, K)])
         c = np.asarray(self.chord)
         ex = lambda v: np.asarray(v)[..., None]  # noqa: E731
         ex2 = lambda v: np.asarray(v)[..., None, None]  # noqa: E731
-        x = np.fmin(np.fmax(ex(a) + ex(b - a) * (1 - np.cos(theta)) / 2, 1e-12), 1 - 1e-12)  # (Not at 1, where sqrt(1 - x) has no derivative)
-        zs, dzs, ddzs = self.surface.at(x, self.is_upper)
-        rs = np.sqrt(1 + dzs**2)
-        nose = onp.array([[float(i == 0 and k == 0) for k in range(K)] for _, i in self.pieces])  # There the normal is along the chord
-        nx, nz = nose + (1 - nose) * self.sign * dzs / rs, -(1 - nose) * self.sign / rs
-        fiber = 1.0
-        if self.slopes is not None:
-            d_le, d_chord = (ex2(v) for v in self.slopes[:2])
-            fiber = 1 + (d_le + x * d_chord) ** 2 + (zs * d_chord) ** 2  # fiber_cut squared
-        k2 = ddzs**2 / (1 + dzs**2) ** 3 / ex2(c) ** 2  # The curvature squared [1/m^2]
+
+        x, zs, _, _, nx, nz, fiber = self._points_at(theta)
         running = None
         if flows is not None and self.wall_pieces:  # The running flow of a unit shear at each point of each wall piece
             basis = _running_at(self.n_points, theta[..., self.wall_pieces, :])  # (..., Ew, K, G)
@@ -1323,21 +1482,10 @@ class _BuiltUp:
                 rows.append(dict(member=name, mode="shear strength", source="thin-walled shear flow", shear=cat(shear, "shear"),
                                  torque=(membrane + cat(face, "shear"), membrane - cat(face, "shear")),
                                  strength=material.shear_strength, points=True))  # fmt: skip
-                # Buckling between its edges on this side and between the ribs, curved where it is (Timoshenko and Gere
-                # 11.4 for a slight curvature, Bruhn C9 for more: 0.3 of the orthotropic cylinder's stress, for
-                # imperfections; the two combined as A B k^2 / (A k + B), C1 where the curvature is 0), in compression,
-                # and in shear (the membrane's) together with it
+                # Buckling between its edges on this side and between the ribs: read where its index is largest for the
+                # loads (`_buckling()`, `_buckled()`)
                 width = np.sum(np.sum(ds[..., here, :], axis=-1), axis=-1)
-                compression_critical, shear_critical = self._panel(material, width, thickness)
-                mean = np.sqrt(material.elastic_modulus * material.transverse_modulus)
-                A = mean * ex(width) ** 2 / (4 * onp.pi**2)  # Its increment E b^2 k^2 / (4 pi^2) at a slight curvature k
-                B = 0.3 * ex(thickness) * mean / onp.sqrt(3)
-                curvature = cat({q: k2[..., q, :] for q in here}, "buckling")
-                curved = A * B * curvature / (A * np.sqrt(curvature) + B)
-                rows.append(dict(member=name, mode="buckling", source="long plate, NASA TN D-8257 (1976); Timoshenko and Gere 11.4; Bruhn C9",
-                                 compression=-cat(by_piece, "buckling"), critical=ex(compression_critical) + curved,
-                                 shear=cat(shear, "buckling"), torque=cat(closed, "buckling"),
-                                 shear_critical=ex(shear_critical), points=True))  # fmt: skip
+                rows.append(self._buckling(name, k, here, material, width, flows, twist))
         return rows
 
     def _panel(self, material, width, thickness) -> tuple:
@@ -1347,8 +1495,8 @@ class _BuiltUp:
         compression along the span (Timoshenko and Gere, Theory of Elastic Stability, 2nd ed., section 9.11,
         orthotropic), in m half-waves between the ribs, m that of the least stress but at least 1, as a real number (so
         the long plate's stress where the ribs are far apart: C1, and at most 1/8 below the whole numbers' least); and
-        in shear, of the long plates along the span and across it (NASA TN D-8257 (1976)), the larger, smoothly and on
-        the safe side (no choice).
+        in shear, the finite plate's k = 5.35 + 4 (short / long)^2 (Timoshenko and Gere 9.7: 9.34 square, 6.6 at 2:1),
+        with the long plates along the span and across it (NASA TN D-8257 (1976)) for the grain's stiffnesses.
         """
         a = self.pitch
         long_plate = material._get_plate_buckling_stresses(width=width, thickness=thickness)
@@ -1365,11 +1513,14 @@ class _BuiltUp:
         across = Material(material.transverse_modulus, material.shear_modulus, material.density, material.axial_strength,
                           material.shear_strength, transverse_modulus=material.elastic_modulus,
                           poissons_ratio=material.poissons_ratio * material.transverse_modulus / material.elastic_modulus)  # fmt: skip
-        # In shear, either long plate is a lower bound of the panel between its edges and the ribs: the long one along the
-        # span, `width` wide, and the one across it, `pitch` wide; of the two, their power mean of order 16, smooth, and
-        # between 0.958 times the larger and the larger (so on the safe side, without a choice)
+        # In shear, of the long plates along the span (`width` wide, 5.35 / width^2 where isotropic) and across it
+        # (`pitch` wide, 5.35 / pitch^2), the panel's two forms 5.35 / b^2 + 4 / a^2 (b the shorter side): along + 4 /
+        # 5.35 across, and across + 4 / 5.35 along. The right one is the larger; of the two, their power mean of order
+        # 16, smooth, equal to them where they are equal (the square bay) and at least 0.958 times the larger (so on the
+        # safe side, without a choice)
         ratio = across._get_plate_buckling_stresses(width=a, thickness=thickness)["shear"] / long_plate["shear"]
-        return compression, long_plate["shear"] * ((1 + ratio**16) / 2) ** (1 / 16)
+        along_form, across_form = 1 + 4 / 5.35 * ratio, ratio + 4 / 5.35
+        return compression, long_plate["shear"] * ((along_form**16 + across_form**16) / 2) ** (1 / 16)
 
     def _shear_center(self):
         """Where a vertical shear twists the section not at all [m from the leading edge]."""
@@ -1457,9 +1608,21 @@ def _results(s: _BuiltUp) -> dict:
     return out
 
 
+class _AtMost(int):
+    """A count held as a choice, of which fewer at another design build rows as safe (the points of the rest are read still)."""
+
+
 def _same(held, new, *values) -> bool:
     """Whether two choices (nested tuples, of other lengths) are the same one, by what is discrete in them."""
-    return _discrete(held) == _discrete(new)
+    return _agrees(_discrete(held), _discrete(new))
+
+
+def _agrees(held, new) -> bool:
+    if isinstance(held, tuple):
+        return isinstance(new, tuple) and len(held) == len(new) and all(map(_agrees, held, new))
+    if isinstance(held, _AtMost):
+        return isinstance(new, int) and new <= held
+    return held == new
 
 
 def _discrete(choice):
@@ -1793,8 +1956,9 @@ class _Sections:
         # A member with stiffness on an open wall (a film, a sheet on one side), such as Feather's carbon trailing-edge
         # strip: the wall hands its force on only over a length along the span, so near the root and where members end
         # the wing is softer than EI and twists less, and its caps and skins carry other forces (lane "walls": Feather's
-        # tip bends 3.7 mm, not 2.5; its root's caps 20% off, one in sign). Said where the section without it has 5%
-        # less EI (or more), at once or at a solution: a share that counts next to the spread of the materials' stiffness
+        # tip bends 3.7 mm, not 2.5; its root's caps 20% off, one in sign). Said where the section without it has 10%
+        # less EI (or more), at once or at a solution: below it (a wing of spruce caps and a web, balsa edges and film:
+        # 6%), the margins near the root are off by up to that share, within the spread of the wood's own stiffness
         hung = r["hung"]
         if hung is not None:
             from aerosandbox.numpy._dispatch import check_at_solution
@@ -1804,7 +1968,7 @@ class _Sections:
             def lagging(y, EI, without, force=None):
                 share = onp.abs(1 - without / EI)
                 k = int(onp.argmax(share))
-                if not share.flat[k] > 0.05:
+                if not share.flat[k] > 0.1:
                     return None
                 one = len(names) == 1
                 y_, EI_, without_ = (float(onp.ravel(onp.broadcast_to(v, share.shape))[k]) for v in (y, EI, without))
@@ -1816,7 +1980,8 @@ class _Sections:
                     f"count {'it' if one else 'them'} in full: at {y_:.3g} m along the spar, EI {EI_:.3g} N m^2, where "
                     f"without {'it' if one else 'them'} {without_:.3g}{force_}. So near the root and where members end, "
                     "the wing bends more than a beam of `EI`, the forces of its caps and skins (and their margins) are "
-                    "off, some in sign, and it twists less than the sections say. A model of the walls along the span has "
+                    "off (the more, the larger that share; some may change sign), and it twists less than the sections say. A "
+                    "model of the walls along the span has "
                     "this; or close the wall there (a sheet or film on the other side too, or a web at the member)."
                 )  # fmt: skip
 
@@ -1984,6 +2149,37 @@ class _Sections:
         return divergence_margin(self, airplane, op_point)
 
 
+def _buckled(row: dict, M, V, T, steps: int = 3):
+    """
+    The index of a cover's buckling (the row of `_BuiltUp._buckling()`) under loads M, V, T (..., n_stations), at points
+    of its pieces (..., n_stations, n): their ends, and where it is largest along them, by Newton's method up the index
+    (each step by its slope over the size of its curvature, at most `_MOST`: Newton's step near a maximum; with
+    derivatives through the steps) from `_HILLS`, evenly along each piece, and from the pieces' inflections. No choice
+    is held but the number of inflections: each hill of the index lies within reach of a start, wherever the design moves
+    it (a start held where the values had a peak missed one that the optimizer found: 2.3% over the rows).
+    """
+    m, v, t = (np.asarray(x)[..., None, None] for x in (M, V, T))
+    critical = np.asarray(row["shear_critical"])[..., None, None]
+    zero = row["zero"] + 0 * (m + v + t)
+
+    def index(theta):
+        compression, compression_critical, shear, torque = row["at"](theta)
+        return m * compression / compression_critical + ((v * shear + t * torque) / critical) ** 2
+
+    theta = zero + _HILLS
+    if row["inflections"] is not None:  # And its inflections, where a narrow peak may be
+        theta = np.concatenate([theta + 0 * zero, row["inflections"] + 0 * zero], axis=-1)
+    for _ in range(steps):
+        rho1, rho2, shear, shear1, shear2, torque = row["at"](theta + zero, slopes=True)
+        tau = v * shear + t * torque
+        slope = m * rho1 + 2 * tau * v * shear1 / critical**2
+        curvature = m * rho2 + 2 * ((v * shear1) ** 2 + tau * v * shear2) / critical**2
+        step = slope / np.sqrt(curvature**2 + (slope / _MOST) ** 2 + 1e-24)  # Newton's near a maximum, at most _MOST
+        theta = np.fmin(np.fmax(theta + step, 0.0), onp.pi)
+    found = index(np.concatenate([zero + onp.array([0.0, onp.pi]), theta + zero], axis=-1))
+    return np.concatenate([found[..., i, :] for i in range(np.shape(found)[-2])], axis=-1)
+
+
 class _Margins:
     """
     The margins of a structure's members along the span, under loads (see `_Sections.margins()`): for each mode of each
@@ -2015,6 +2211,8 @@ class _Margins:
                 index, signs = m * row["force"] / row["critical"], False
             elif mode == "fits between the caps":
                 index, signs = 1 - row["room"] / row["depth"], False
+            elif "at" in row:  # A cover's buckling: where it is largest for these loads
+                index, signs = _buckled(row, M, V, T), False
             else:  # Buckling: compression, bending in its plane and shear together (NASA TN D-8257, Eq. 28)
                 tau = v * row["shear"] + t * row["torque"]
                 index = m * row["compression"] / row["critical"] + (tau / row["shear_critical"]) ** 2

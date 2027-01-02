@@ -711,7 +711,7 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
         sol = opti.solve(verbose=False)
     row = sol.requirements().rows[1]
     assert row["name"] == "looped" and row["reason"].startswith("at point 0: TrimError: Found no trim")
-    quantity, _ = sol._checked[1]
+    quantity = sol._checked[1][0]
     trims = asb.Trim(sol(airplane), asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])), sol(mass_props), controls=["Elevator"])
     assert onp.isnan(quantity[0]) and quantity[1:] == pytest.approx(trims.static_margin, abs=1e-6)
 
@@ -848,3 +848,112 @@ def test_requirements_check_what_the_solve_enforced():
     checked_then = opti.solve(verbose=False)
     factors["k"] = 3.0
     assert checked_then.requirements()["met"][-1]
+
+
+def test_requirements_check_with_the_choices_of_the_solution_where_one_held_from_the_initial_guess_differs(monkeypatch):
+    """
+    The solve's values are built on a choice made at the initial guess, which differs at the solution: the report checks
+    with the choices made there, names the one that differs and what to do, and blames no closure.
+    """
+    from aerosandbox.numpy._dispatch import hold
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0, lower=-1, upper=3)
+
+    def load(V):  # Twice as much beyond 1, which the model decides at the initial guess
+        beyond = hold(lambda v: bool(v > 1), x, message="whether x is beyond 1")
+        return V * (2 * x if beyond else x)
+
+    opti.maximize(x)
+    opti.require("load", load, upper=2, at=onp.array([1.0]), check_over=onp.array([0.5, 1.0]))
+    opti.require("load at 1", load, upper=2, at=onp.array([1.0]))  # Without `check_over`: at `at`, with numbers
+    with pytest.warns(UserWarning) as record:
+        sol = opti.solve(verbose=False)
+    texts = [str(w.message) for w in record]
+    assert any("initial guess" in t and "whether x is beyond 1" in t for t in texts)
+    assert any("'load'" in t and "missed with the choices that the model makes at the solution" in t for t in texts), texts
+    assert not any("could not be checked" in t or "between those where the solve holds" in t for t in texts)
+    assert sol(x) == pytest.approx(2)
+    report = sol.requirements()
+    assert report["met"][:2] == [False, False] and report["margin"][:2] == pytest.approx([-2, -2], abs=1e-6)
+    for reason in report["reason"][:2]:
+        assert "(whether x is beyond 1)" in reason and "2 in the solve and 4 here" in reason and "set_initial(sol" in reason
+    assert "load at 1: checked with the choices made here" in str(report)
+
+    # A choice that differs and, besides, an input changed since `require()`: with the solve's own choices, replayed at
+    # `at`, the function still gives other values, so the report blames what it reads, and says "met" nowhere
+    factors = {"k": 1.0}
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0, lower=-1, upper=3)
+
+    def stale(V):
+        beyond = hold(lambda v: bool(v > 1), x, message="whether x is beyond 1")
+        return factors["k"] * V * (2 * x if beyond else x)
+
+    opti.maximize(x)
+    opti.require("stale", stale, upper=2, at=onp.array([1.0]), check_over=onp.array([0.5, 1.0]))
+    factors["k"] = 0.25
+    with pytest.warns(UserWarning, match="'stale' could not be checked after the solve: ValueError"):
+        sol = opti.solve(verbose=False)
+    with pytest.raises(ValueError, match=r"other values at `at`.*with the choices of the solve it still gives 0.5"):
+        sol.requirements()
+
+    # Two choices of one kind, of other arrays: each takes its own (the nearest of the same shapes)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0, lower=-1, upper=3)
+
+    def twins(V):
+        first = hold(lambda v: bool(v > 0.4), x, message="whether it is beyond 0.4")  # False at the start, True at 0.5
+        second = hold(lambda v: bool(v > 0.4), 1 - x, message="whether it is beyond 0.4")  # True at both
+        return V * (x * (2 if first else 1) + (0.1 if second else 0))
+
+    opti.maximize(x)
+    opti.require("twins", twins, upper=0.6, at=onp.array([1.0]), check_over=onp.array([0.5, 1.0]))
+    with pytest.warns(UserWarning, match="'twins' .* is missed with the choices that the model makes at the solution"):
+        sol = opti.solve(verbose=False)
+    assert sol(x) == pytest.approx(0.5) and sol.requirements()["margin"][0] == pytest.approx(-0.5, abs=1e-6)
+
+    # A choice of the same kind that `hold()` made by numbers in `require()`, of a constant, is not held: the check gives
+    # it its own choice again, by its values, not the nearest held one (which would give 3 in place of 1)
+    five = onp.array(5.0)
+
+    def constant(V):
+        beyond = hold(lambda v: bool(v > 1), x, message="whether x is beyond 1")
+        third = hold(lambda v: bool(v > 1), five, message="whether x is beyond 1")  # True, by numbers
+        return factors["k"] * V * x * (2 if beyond else 1) * (1 if third else 3)
+
+    for upper, k in [(100, 1.0), (2, 1 / 3)]:  # Nothing stale: met; a stale input: it raises (not "met", by +0.67)
+        factors["k"] = 1.0
+        opti = asb.Opti()
+        x = opti.variable(init_guess=0.0, lower=-1, upper=2)
+        opti.maximize(x)
+        opti.require("constant", constant, upper=upper, at=onp.array([1.0]), check_over=onp.array([0.5, 1.0]))
+        factors["k"] = k
+        if k == 1:
+            with pytest.warns(UserWarning) as record:
+                sol = opti.solve(verbose=False)
+            assert not any("could not be checked" in str(w.message) for w in record)
+            row = sol.requirements().rows[0]
+            assert row["met"] and row["margin"] == pytest.approx(96, abs=1e-5) and "(whether x is beyond 1)" in row["reason"]
+        else:
+            with pytest.warns(UserWarning, match="'constant' could not be checked after the solve: ValueError"):
+                sol = opti.solve(verbose=False)
+            with pytest.raises(ValueError, match=r"other values at `at`.*with the choices of the solve it still gives"):
+                sol.requirements()
+
+    # Where the check can't run the function with the solve's choices for sure (as where AeroBuildup's structure follows
+    # them), it can't tell the choice from a changed input: "known" is False, and so is "met", so that a script that asks
+    # `if not report.missed:` does not pass it; it says so, and what to do
+    monkeypatch.setattr(asb.OptiSol, "_run_with_held_choices", lambda self, f, point, requirement: (None, False))
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0, lower=-1, upper=3)
+    opti.maximize(x)
+    opti.require("load", load, upper=2, at=onp.array([1.0]), check_over=onp.array([0.5, 1.0]))
+    with pytest.warns(UserWarning, match="'load' can't be judged at the solution"):
+        sol = opti.solve(verbose=False)
+    report = sol.requirements()
+    assert report["met"][0] is False and report["known"][0] is False and report.missed == ["load"]
+    assert report["reason"][0].startswith("not known: ") and report["known"][1:] == [True] * (len(report) - 1)
+    table = report.to_pandas()
+    assert table["met"].dtype == bool and table[~table["met"]]["name"].tolist() == ["load"]
+    assert "NOT KNOWN" in str(report) and "0 of 1 missed, 1 not known" in str(report) and "set_initial(sol" in str(report)

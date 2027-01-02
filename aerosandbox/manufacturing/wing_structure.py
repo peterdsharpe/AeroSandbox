@@ -1912,16 +1912,20 @@ class WingStructure(AeroSandboxObject):
         EI_zz - EI_xz^2 / EI_xx about the level axes through its neutral axis (Feather's D-box: 1.7 N m^2, where about
         the level axis it has 3.0); `EI_chordwise` is the other way round. Stresses count the product term, too; a beam
         of `EI` alone leaves out the coupling of the two bendings. Each cover is read at points along it, so its largest
-        strain is where it is: at the ends of each of its pieces and where it runs parallel to the neutral axis, and its
-        shear where the walls cross that axis.
+        strain is where it is: at the ends of each of its pieces and where it runs parallel to the neutral axis, its
+        shear where the walls cross that axis, and its compression in buckling where it is largest for the critical
+        stress there, which grows with the local curvature (so a flatter point of less compression may buckle first).
 
         The margins check each cap's and strip's strength at its corners (in tension and in compression, by
         `compressive_strength` where the material has one) and a cap's buckling on its web; each web's strength, its
         shear strength, and its buckling under compression, bending in its plane and shear together; each cover's
         strength, shear strength and buckling (compression and shear together, between its edges and the ribs,
-        curved); a spar tube's strength and shear strength. Not checked: crippling, the ribs (crushing), bonds, a
-        post-buckled skin, and films, whose tension is not modeled (a film wrinkles at once under compression or shear;
-        it carries its share of the torsion only while it stays taut).
+        curved: on each piece, its largest compression for its critical stress with its largest shear, so on the safe
+        side where they peak apart); a spar tube's strength and shear strength. Not checked: crippling, the ribs
+        (crushing), bonds, a post-buckled skin, a skin's strength under its stress along the span and its shear
+        together (each is checked alone, so a skin near both limits at one place may fail within its margins), and
+        films, whose tension is not modeled (a film wrinkles at once under compression or shear; it carries its share
+        of the torsion only while it stays taut).
 
         These are the numbers of section theory, far from the root. The root holds the sections' warping, so that near
         it the wing twists less, and about another axis (by lane "walls", 13% of the twist per torque for Feather's wing,
@@ -1929,13 +1933,20 @@ class WingStructure(AeroSandboxObject):
         a little, too. A member with stiffness that hangs on an open wall (a film, or a sheet on one side), as that
         strip, passes its force to the rest only over a length along the span: near the root and where members end, the
         wing is softer than `EI` (Feather's tip bends 3.7 mm, where a beam of `EI` bends 2.5), the forces of its caps and
-        skins are off (its root's caps by 20%, the lower one in sign), and it twists less. Where such members make 5% of
-        EI or more (the section without them), a warning names them, with the numbers. The model of the walls along the
-        span has all of this: `deflections(loads)` (the wing's deflection, twist and members' forces) and
-        `divergence_margin(airplane, op_point)`. Where a member with stiffness has no wall or web
-        that carries its shear, no section stands for the wing's twist: a warning says so, and `GJ`,
-        `shear_center_x_over_c` and `margins()` raise a `ValueError` (a number would mislead), while EI and the mass
-        stand.
+        skins are off (its root's caps by 20%, the lower one in sign), and it twists less. Where such members make 10%
+        of EI or more (the section without them), a warning names them, with the numbers. Below that, as on a wing of
+        spruce caps and a web with balsa edges under film (6%), the margins near the root are off by up to that share,
+        within the spread of the wood's own stiffness. The model of the walls along the span has all of this:
+        `deflections(loads)` (the wing's deflection, twist and members' forces) and `divergence_margin(airplane,
+        op_point)`. Where a member with stiffness has no wall or web that carries its shear, no section stands for the wing's twist: a
+        warning says so, and `GJ`, `shear_center_x_over_c` and `margins()` raise a `ValueError` (a number would
+        mislead), while EI and the mass stand.
+
+        Use it to size spars, D-boxes and skins in early design, and for the sign of a wing's twist under load and its
+        divergence. Don't use it for: the root, and where members end, of a wing whose members hang on open walls (see
+        above); the twist of a wing that is both tapered and swept by 45 degrees or more (GJ about 6% high); crippling,
+        ribs, bonds, a skin after it buckles, films in tension, or a skin's combined stress and shear; or any final
+        stress report, which needs a model of the walls along the span, or finite elements, and tests.
         """
         from aerosandbox.structures._built_up import _Sections
 

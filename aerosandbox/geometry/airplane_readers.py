@@ -13,6 +13,7 @@ from aerosandbox._callers import _user_stacklevel
 import re
 import warnings
 from pathlib import Path
+from aerosandbox._files import _path
 from typing import Any, Mapping, TYPE_CHECKING
 from xml.parsers import expat
 
@@ -254,7 +255,7 @@ def read_AVL_mass(path: Path | str) -> "MassProperties":
     """
     Read an AVL `.mass` file. See `asb.MassProperties.from_AVL()`.
     """
-    notes = _Notes(Path(path))
+    notes = _Notes(_path(path))
     units, items = _parse_AVL_mass(notes)
     if np.sum(items[:, 0]) == 0:
         raise ValueError(f"{path}: this file has no masses.")
@@ -286,7 +287,7 @@ def read_AVL(
     # MAKESURF, SDUPL and MAKEBODY in amake.f. (AVL 3.40)
     from aerosandbox.aerodynamics.aero_3D.avl import AVL
 
-    path = Path(path)
+    path = _path(path)
     notes = _Notes(path)
     lines = _read_AVL_lines(path)
     index = 0  # Of the next line, in `lines`
@@ -1029,7 +1030,7 @@ def read_XFLR5(
     # The format, and how XFLR5 builds the airplane from it, are from the source code of XFLR5 v6:
     # XMLPlaneReader (xmlplanereader.cpp), Wing::createSurfaces() (wing.cpp), Surface::setTwist()
     # (surface.cpp), and Plane::createSurfaces() and Plane::computeBodyAxisInertia() (plane.cpp).
-    path = Path(path)
+    path = _path(path)
     notes = _Notes(path)
     root = _read_XML(path)
     if [element.tag for element in root.children] != ["explane"]:

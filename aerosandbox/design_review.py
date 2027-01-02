@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 # What is surely wrong, or makes the numbers doubtful, comes first, the shape before what follows from it; the rest by
 # its amount relative to the part's own size
 _FIRST: tuple[_ReviewCheck, ...] = ("sides cross", "almost no chord", "chord beyond the span", "references", "unstable",
-                                    "analyses disagree", "outside the skin")  # fmt: skip
+                                    "needs more throw than it has", "analyses disagree", "outside the skin")  # fmt: skip
 _LINES = 45  # At most, printed
 
 # A change smaller than this part of a wing's largest chord is too small to show in its table (four digits), so it is
@@ -67,6 +67,7 @@ _MEANING = {
     "Sizes": "the sizes of the sections are not shown",
     "Second opinion": "its lift, drag and stability are not shown",
     "Modes": "its modes are not shown",
+    "Throw": "how far its control surfaces can still move is not shown",
 }
 _OP_INPUTS = ("velocity", "alpha_deg", "beta_deg", "p", "q", "r")  # Of `OperatingPoint`, and its atmosphere's altitude
 _MASS_INPUTS = ("mass", "x_cg", "y_cg", "z_cg", "Ixx", "Iyy", "Izz", "Ixy", "Iyz", "Ixz")
@@ -160,7 +161,14 @@ def review(
     - "hinge bends": a control surface's hinge line that bends in the plane of the wing.
     - "sharp nose", "wavy side": a nose radius, relative to a NACA airfoil's of the same thickness, or a wave of a side,
       beyond all but 0.1% of the airfoils of the database.
-    - "outside the skin": an `asb.Volume` (a space inside the airplane) that sticks out into the air.
+    - "outside the skin": an `asb.Volume` (a space inside the airplane) that sticks out into the air. The parts of a
+      wing's structure (a `mfg.WingStructure`'s, and those of its kinds hung in a wing's `parts`) are left to
+      `aerosandbox.manufacturing.check()`, which judges each by its kind, such as a rib's jig tabs.
+    - "needs more throw than it has": a control surface deflected beyond its `deflection_limits_deg`, on either side,
+      with the others on its hinge added (see `ControlSurface`), as in a trimmed airplane (`trim.airplane`, whose
+      deflections are those of the trim, in each state), by more than the text shows (0.05 deg), by the rule of
+      `asb.Trim`'s warning, once for each hinge of a wing, of the surface on it nearest a limit. The review shows how far
+      each surface with limits can still move, in the state where it can least.
     - "references": the coefficients refer by default to the first wing (no `main_wing`, and not all of `s_ref`,
       `c_ref` and `b_ref` given), and another wing is more than twice as large, as a canard. The tail volumes are then
       left out.
@@ -181,8 +189,8 @@ def review(
     is in `sol.requirements()`, `sol.sensitivity_report()` and `sol.validity_report()`. What a process can make is
     checked by `aerosandbox.manufacturing.check()`.
 
-    A part of the review that fails says what the reader misses, keeps the error in `review["errors"]`, and warns (a
-    `RuntimeWarning`), so that `warnings.simplefilter("error")` raises it.
+    A part of the review that fails says what the reader misses, keeps the error as text (such as "ValueError: ...") in
+    `review["errors"]`, and warns (a `RuntimeWarning`), so that `warnings.simplefilter("error")` raises it.
 
     What it costs (`review["seconds"]`; measured on a wing, tail and fin of 3, 3 and 2 cross-sections, and on a glider
     of 15): the geometry alone, without `op_point`, about 5 ms, or up to 13 ms where an airfoil is new (each is measured
@@ -235,6 +243,11 @@ def review(
         * "least_confidence": NeuralFoil's least "value", and where: "wing", "path", "xsecs" and "states" as in
           `Finding.data`; {} where no analysis gives it.
         * "modes": as `get_modes()` gives them, by the first analysis; {} without `mass_props`.
+        * "throw": by the name of each control surface with `deflection_limits_deg`, its "deflection_deg" in each state,
+          its "deflection_limits_deg" (least, greatest), and "left_deg", how far its hinge can still move to the nearer
+          one, the least of its sides (the mirrored side of one that is not symmetric deflects the other way), negative
+          beyond it; {} where no surface has limits. Of a name on several wings, the deflection and the limits are
+          those of the side with the least throw left.
         * "sizes": by the name of each wing, of each cross-section: "from_root" along the span, "chord", "twist_deg",
           "thickest" and its "thickest_x_over_c", "thinnest" (between 5% and 95% of the chord) and its
           "thinnest_x_over_c", "nose_radius", "trailing_edge_thickness", "pinched" (how much narrower than a straight
@@ -243,7 +256,7 @@ def review(
           and "tail_volume_vertical" (None where not given); so `pandas.DataFrame(review["sizes"]["Wing"])` is a table of
           the cross-sections. By the name of each fuselage, its "length" and "widest".
         * "seconds": what each part took: "geometry", "findings", "sizes", "second_opinion" (with each analysis's, by
-          its name) and "modes".
+          its name), "throw" and "modes".
         * "errors": of what failed, such as "ValueError: ...", by the names of the parts of "seconds" and of the
           analyses.
         * "text": the whole review, all findings and all sizes, where the printout cuts them short.
@@ -447,7 +460,10 @@ def _is_of(analysis: Callable[..., Any], kind: type) -> bool:
 
 @dataclass
 class _States:
-    """The states of flight and loading: `op_point` and `mass_props` broadcast together, and flattened."""
+    """
+    The states of flight and loading: `op_point`, `mass_props` and the airplane's own batch (its deflections, as a
+    `Trim` of a batch sets them, and without `mass_props` its `xyz_ref`) broadcast together, and flattened.
+    """
 
     n: int
     shape: tuple[int, ...]  # Of their batch, broadcast; () for one state
@@ -456,12 +472,25 @@ class _States:
     description: str  # Such as "6 states: 10 to 14 m/s, 0.6 to 0.8 kg, CG at x = 70 mm"
     names: list[str]  # Of each state, by the numbers in which they differ, such as "14 m/s, 0.8 kg"
     short: list[str]  # The same, by only those that the others don't determine, such as "14 m/s" where alpha follows speed
+    deflections: dict[int, onp.ndarray]  # Of each control surface of a batch (its place in `_control_surfaces()`): (n,)
+    xyz_ref: onp.ndarray | None  # (n, 3): the airplane's, in each state; None with `mass_props`
 
 
-def _get_states(op: "OperatingPoint | None", mass: "MassProperties | None") -> _States:
+def _xyz_of(xyz_ref) -> list:
+    """The x, y and z of a point, or of a batch of points: (..., 3), or a list of three arrays."""
+    return list(xyz_ref) if isinstance(xyz_ref, (list, tuple)) else [onp.asarray(xyz_ref, dtype=float)[..., i] for i in range(3)]
+
+
+def _get_states(op: "OperatingPoint | None", mass: "MassProperties | None", airplane: "Airplane") -> _States:
     shapes = [op._batch_shape()] if op is not None else []
     if mass is not None:
         shapes += [onp.shape(getattr(mass, k)) for k in _MASS_INPUTS]
+    surfaces = airplane._control_surfaces()
+    batched = {i: s for i, s in enumerate(surfaces) if onp.ndim(s.deflection_deg) > 0}
+    shapes += [onp.shape(s.deflection_deg) for s in batched.values()]
+    xyz = _xyz_of(airplane.xyz_ref)
+    if mass is None:  # (Else each analysis is about the centers of gravity)
+        shapes += [onp.shape(v) for v in xyz]
     shape = onp.broadcast_shapes(*shapes)
     n = int(onp.prod(shape))
 
@@ -480,6 +509,11 @@ def _get_states(op: "OperatingPoint | None", mass: "MassProperties | None") -> _
         for k in _MASS_INPUTS:
             setattr(mass_n, k, flat(getattr(mass, k)))
         inputs += [(k, getattr(mass_n, k)) for k in ("mass", "x_cg", "y_cg", "z_cg")]
+    deflections = {i: flat(s.deflection_deg) for i, s in batched.items()}
+    named: dict[str, onp.ndarray] = {}  # One of each name, as `Trim` sets them
+    for i, d in deflections.items():
+        named.setdefault(f"{batched[i].name} [deg]", d)
+    inputs += list(named.items())
 
     def show(what: str, values: onp.ndarray) -> str:
         lo, hi = float(onp.min(values)), float(onp.max(values))
@@ -489,6 +523,8 @@ def _get_states(op: "OperatingPoint | None", mass: "MassProperties | None") -> _
             unit, k = ("kg", 1.0) if hi >= 1 else ("g", 1e3)
             return f"{_digits(k * lo, 4)} {unit}" if lo == hi else f"{_digits(k * lo, 4)} to {_digits(k * hi, 4)} {unit}"
         span = _digits(lo, 3) if lo == hi else f"{_digits(lo, 3)} to {_digits(hi, 3)}"
+        if what.endswith(" [deg]"):  # A deflection
+            return f"{what[:-6]} {span} deg"
         return {"velocity": f"{span} m/s", "alpha_deg": f"alpha {span} deg", "beta_deg": f"beta {span} deg",
                 "p": f"p {span} rad/s", "q": f"q {span} rad/s", "r": f"r {span} rad/s",
                 "altitude": f"{span} m altitude"}[what]  # fmt: skip
@@ -506,7 +542,8 @@ def _get_states(op: "OperatingPoint | None", mass: "MassProperties | None") -> _
                 continue
         kept.append((w, v))
     short = [", ".join(show(w, v[i : i + 1]) for w, v in kept) or f"state {i}" for i in range(n)]
-    return _States(n, tuple(shape), op_n, mass_n, description, names, short)
+    xyz_n = None if mass is not None else onp.stack([flat(v) for v in xyz], axis=-1)
+    return _States(n, tuple(shape), op_n, mass_n, description, names, short, deflections, xyz_n)
 
 
 class _Reviewer:
@@ -529,11 +566,12 @@ class _Reviewer:
         self.mass_props = mass_props
         self.analyses = tuple(analyses)
         self.names = _analysis_names(self.analyses)
-        self.states = _get_states(op_point, mass_props) if op_point is not None or mass_props is not None else None
+        self.states = (_get_states(op_point, mass_props, airplane) if op_point is not None or mass_props is not None
+                       else None)  # fmt: skip
         self.seconds: dict[str, float] = {}
         self.errors: dict[str, str] = {}  # Of the parts that failed: "ValueError: ..."
         self.data: dict[str, Any] = {"sizes": {}, "analyses": {}, "spread": {}, "not_trimmed": None,
-                                     "least_confidence": {}, "modes": {}}  # fmt: skip
+                                     "least_confidence": {}, "modes": {}, "throw": {}}  # fmt: skip
         self._first: dict[str, onp.ndarray] | None = None  # The first analysis's results, for the modes
         self._first_names: list[str] = []  # The analyses that gave results
         self._components: Any = None  # Its wings' results, where it gives them (`AeroBuildup`)
@@ -549,7 +587,7 @@ class _Reviewer:
         # The findings first, whose places the table of sizes shows; it prints last
         for title, key, make in (("Worth a look", "findings", self._geometry_findings), ("Sizes", "sizes", self._sizes),
                                  ("Second opinion", "second_opinion", self._second_opinion),
-                                 ("Modes", "modes", self._modes)):  # fmt: skip
+                                 ("Throw", "throw", self._throw), ("Modes", "modes", self._modes)):  # fmt: skip
             start = time.perf_counter()
             failed = measured if key in ("findings", "sizes") else None
             section: _Printed | None = None
@@ -594,16 +632,22 @@ class _Reviewer:
     ### The geometry
     def _measure(self) -> None:
         """The numbers of each wing's sections, for the sizes and the findings."""
-        self._wings = list(self.airplane.wings)  # Placed copies: each call of `airplane.wings` makes new ones
-        # Where each part is in the tree as given, which a program can change: its path of indices in `parts`
-        self._paths: dict[int, tuple[int, ...]] = {}
+        from aerosandbox.geometry.wing import Wing
 
-        def walk(parts, at: tuple[int, ...]) -> None:
+        self._wings = list(self.airplane.wings)  # Placed copies: each call of `airplane.wings` makes new ones
+        # Where each part is in the tree as given, which a program can change: its path of indices in `parts`; and the
+        # parts hung in a wing's `parts`
+        self._paths: dict[int, tuple[int, ...]] = {}
+        self._in_wings: set[int] = set()
+
+        def walk(parts, at: tuple[int, ...], in_wing: bool) -> None:
             for i, part in enumerate(parts):
                 self._paths[id(part)] = (*at, i)
-                walk(getattr(part, "parts", ()), (*at, i))
+                if in_wing:
+                    self._in_wings.add(id(part))
+                walk(getattr(part, "parts", ()), (*at, i), in_wing or isinstance(part, Wing))
 
-        walk(self.airplane.parts, ())
+        walk(self.airplane.parts, (), False)
         self._wing_paths = [self._path(wing) for wing in self._wings]
         self._wing_names = _names(self._wings, "wings")
         self._geometry: list[dict] = []
@@ -615,7 +659,7 @@ class _Reviewer:
             s = onp.concatenate([[0.0], onp.cumsum(onp.linalg.norm(onp.diff(quarter[:, 1:], axis=0), axis=1))])
             # Along the span from the root: for a wing that is not mirrored, such as a fin, the end nearer the
             # airplane's reference point, whichever way its sections run
-            ref = onp.asarray(self.airplane.xyz_ref, dtype=float)[1:]
+            ref = onp.array([_f(v) for v in _xyz_of(self.airplane.xyz_ref)])[1:]  # (Of the first state of a batch)
             if not wing.symmetric and onp.linalg.norm(quarter[-1, 1:] - ref) < onp.linalg.norm(quarter[0, 1:] - ref):
                 s = s[-1] - s
             sizes = [_section_sizes(x.airfoil, c) for x, c in zip(wing.xsecs, chords)]
@@ -639,6 +683,17 @@ class _Reviewer:
         from aerosandbox.geometry.parts import _source
 
         return self._paths.get(id(placed), self._paths.get(id(_source(placed))))
+
+    def _of_structure(self, volume) -> bool:
+        """Whether a placed volume as given is of a structure's kinds, hung in a wing's `parts`: a part of the wing's
+        structure, as `mfg.check()` judges it."""
+        from aerosandbox.geometry.parts import _source
+
+        if id(_source(volume)) not in self._in_wings:
+            return False
+        from aerosandbox.manufacturing.checks import _STRUCTURE
+
+        return volume.group in _STRUCTURE
 
     def _sizes(self) -> _Printed:
         section = _Printed("Sizes [mm, deg]: from root along the span; thickest, and at x/c; thinnest between 5% and 95% of "
@@ -855,16 +910,23 @@ class _Reviewer:
                                             data={"wing": 0, "path": self._wing_paths[0], "largest_wing": largest,
                                                   "largest_path": self._wing_paths[largest], "areas": [first_area, area],
                                                   "defaults": list(keys)}))  # fmt: skip
-        # Volumes are spaces that the air never sees: one outside the skin is in the air, and no analysis counts its drag
-        for j, volume in enumerate(self.airplane.volumes):
-            points, _ = volume.mesh()
-            points = onp.asarray(points, dtype=float)
-            out_by = _f(onp.max(onp.asarray(self.airplane.signed_distance(points), dtype=float)))
+        # Volumes are spaces that the air never sees: one outside the skin is in the air, and no analysis counts its drag.
+        # The parts of a wing's structure are `mfg.check()`'s to judge, by their kinds, against their wing (a rib's jig
+        # tabs reach down to the building board, and come off before covering): those that a structure builds, which are
+        # not built here, and those of its kinds hung in a wing. The others' points at once, in one call.
+        from aerosandbox.geometry.parts import Volume
+
+        volumes = [v for v in self.airplane._placed().parts if isinstance(v, Volume) and not self._of_structure(v)]
+        meshes = [onp.asarray(v.mesh()[0], dtype=float) for v in volumes]
+        distances = onp.split(onp.asarray(self.airplane.signed_distance(onp.concatenate(meshes)), dtype=float),
+                              onp.cumsum([len(m) for m in meshes])[:-1]) if meshes else []  # fmt: skip
+        for volume, points, distance in zip(volumes, meshes, distances):
+            out_by = _f(onp.max(distance))
             size = _f(onp.ptp(points, axis=0).max())
             if out_by > _RESOLUTION * size:
                 section.findings.append(Finding(volume.name, "outside the skin", f"out of the skin by {_mm(out_by)} mm, in "
                                                 f"the air, where no analysis counts its drag", 1e3 * out_by, "mm",
-                                                size=out_by / size, data={"volume": j, "path": self._path(volume),
+                                                size=out_by / size, data={"path": self._path(volume),
                                                                           "out_by": out_by}))  # fmt: skip
         return section
 
@@ -912,18 +974,12 @@ class _Reviewer:
         n, op_n, mass_n = states.n, states.op_point, states.mass_props
         airplane = self.airplane
         if mass_n is None:  # About `airplane.xyz_ref`, which is not a center of gravity: no stability is judged
-            cgs = onp.broadcast_to(onp.asarray(airplane.xyz_ref, dtype=float), (n, 3))
+            assert states.xyz_ref is not None
+            cgs = states.xyz_ref
         else:  # Each analysis about the center of gravity of each state, in one run
             cgs = onp.stack([mass_n.x_cg, mass_n.y_cg, mass_n.z_cg], axis=-1)
         self._cgs = cgs
-
-        def about(index: onp.ndarray) -> "Airplane":
-            """The airplane about the centers of gravity of these states: [x, y, z] of arrays, a batch of points."""
-            if mass_n is None:
-                return airplane
-            moved = copy.copy(airplane)
-            moved.xyz_ref = [cgs[index, 0], cgs[index, 1], cgs[index, 2]]
-            return moved
+        about = self._airplane_at
         names = self.names
         first = names[0]
         results: dict[str, dict[str, onp.ndarray]] = {}
@@ -1067,6 +1123,23 @@ class _Reviewer:
             self.data["not_trimmed"] = self._shaped(self._untrimmed[0])
         return section
 
+    def _airplane_at(self, index: onp.ndarray) -> "Airplane":
+        """
+        The airplane in these states: about their centers of gravity (`self._cgs`: [x, y, z] of arrays, a batch of
+        points), with their deflections where the airplane has a batch of them.
+        """
+        states = self.states
+        assert states is not None
+        one_point = all(onp.ndim(v) == 0 for v in _xyz_of(self.airplane.xyz_ref))
+        if self.mass_props is None and one_point and not states.deflections:
+            return self.airplane
+        if states.deflections:
+            moved = self.airplane._with_deflections({i: d[index] for i, d in states.deflections.items()})
+        else:
+            moved = copy.copy(self.airplane)
+        moved.xyz_ref = [self._cgs[index, 0], self._cgs[index, 1], self._cgs[index, 2]]
+        return moved
+
     def _least_confident(self) -> str:
         """Where NeuralFoil's confidence is least, by the first analysis's strips: the wing's section beside it."""
         components, states = self._components, self.states
@@ -1175,7 +1248,7 @@ class _Reviewer:
         """What the part that adds most to a coefficient adds, by the first analysis without it, and the part's name."""
         from aerosandbox.geometry.airplane import Airplane
 
-        states, airplane = self.states, self.airplane
+        states, airplane = self.states, self._airplane_at(onp.array([state]))
         assert states is not None and states.op_point is not None
         one = states.op_point._map_inputs(lambda x: x[state : state + 1])
         wings, fuselages = list(airplane.wings), list(airplane.fuselages)
@@ -1189,6 +1262,83 @@ class _Reviewer:
             adds.append((own[coefficient][state] - _f(self._run(self.analyses[0], without, one, rates=False)[coefficient]), name))
         return max(adds, key=lambda a: abs(a[0]), default=None)
 
+    def _throw(self) -> _Printed | None:
+        """
+        How far each control surface with `deflection_limits_deg` can still move from its deflection, on either side, in
+        each state (the airplane's deflections, as a `Trim` sets them), its hinge with the others on it; "needs more throw
+        than it has" where it is beyond a limit by more than the text shows, by the rule of `Trim`'s warning. Of a name on
+        several wings, the side with the least throw left; one finding for each hinge (and those that share a surface
+        with it).
+        """
+        from aerosandbox.dynamics.flight_dynamics.trim import (_THROW_DIGIT, _by_hinges, _limited_sides, _on_its_hinge,
+                                                            _throw_left)
+
+        limited = _limited_sides(self.airplane)
+        if not limited:
+            return None
+        sides = [about for about, _ in limited]
+        states = self.states
+        values = [onp.asarray(x, dtype=float) for _, side in limited for x in side]
+        shape = onp.broadcast_shapes(*[v.shape for v in values])
+        by_state = states is not None and onp.broadcast_shapes(shape, states.shape) == states.shape
+        if by_state:  # The airplane's deflections, in the states of `op_point` and `mass_props`
+            assert states is not None
+            shape, names = states.shape, states.short
+            values = [onp.broadcast_to(v, shape) for v in values]
+        else:
+            names = [f"state {i}" for i in range(int(onp.prod(shape)))]
+        _, throws = _throw_left(sides, *values)
+        n = int(onp.prod(shape))
+        section = _Printed("Throw [deg]: each control surface's deflection, and how far it can still move to the nearer "
+                           "of its deflection_limits_deg")  # fmt: skip
+
+        def shaped(x: onp.ndarray) -> Any:
+            x = onp.reshape(x, shape)
+            return x.item() if x.ndim == 0 else x
+
+        for name, throw in throws.items():
+            left = throw["left"]
+            w = int(onp.nanargmin(left)) if onp.isfinite(left).any() else 0
+            k = int(throw["side"][w])  # The side with the least throw left: its limits
+            own = onp.broadcast_to(values[4 * k], shape).reshape(-1)
+            least, greatest = (_f(values[4 * k + i]) for i in (2, 3))
+            self.data["throw"][name] = {"deflection_deg": shaped(own), "deflection_limits_deg": (least, greatest),
+                                        "left_deg": shaped(left)}  # fmt: skip
+            d, where = _on_its_hinge(sides[k], throw["own"][w], throw["deflection"][w], quote=False)
+            lo, hi = onp.nanmin(own), onp.nanmax(own)
+            deflection = f"{lo:.1f}" if f"{lo:.1f}" == f"{hi:.1f}" else f"{lo:.1f} to {hi:.1f}"
+            at = "" if n == 1 or onp.nanmin(left) == onp.nanmax(left) else f" at {names[w]}"
+            amount = f"{left[w]:.1f} left" if left[w] >= -_THROW_DIGIT else f"{-left[w]:.1f} beyond"
+            section.lines.append(f"  {name}: {deflection}, within {least:.1f} to {greatest:.1f}: {amount}{where}{at}")
+        _, of_wings = _throw_left(sides, *values, per_wing=True)
+        # One finding for each hinge of a wing (and those that share a surface with it), of its surface nearest a limit
+        for left, group, pick in _by_hinges(sides, of_wings, per_wing=True):
+            beyond = left < -_THROW_DIGIT
+            if not beyond.any():
+                continue
+            w = int(onp.argmin(left))
+            (name, wing), throw = group[pick[w]], of_wings[group[pick[w]]]
+            k = int(throw["side"][w])
+            least, greatest = (_f(values[4 * k + i]) for i in (2, 3))
+            d, where = _on_its_hinge(sides[k], throw["own"][w], throw["deflection"][w], quote=False)
+            order = onp.flatnonzero(beyond)[onp.argsort(left[beyond], kind="stable")]
+            xsecs = [i for i, x in enumerate(self._wings[wing].xsecs[:-1]) if any(s.name == name for s in x.control_surfaces)]
+            count = int(beyond.sum())
+            place = "" if n == 1 else f", at {names[w]} (1 of {n} states)"
+            if count > 1:  # Where it is farthest, unless it is as far in each
+                farthest = "" if onp.ptp(left[beyond]) == 0 else f", the farthest at {names[w]}"
+                place = f", in {count} of {n} states{farthest}"
+            limit = throw["limit"][w]
+            section.findings.append(Finding(
+                self._wing_names[wing], "needs more throw than it has",
+                f"{name} needs more throw than it has: {d}{where}, beyond its "
+                f"{'least' if throw['is_least'][w] else 'greatest'} deflection of {limit:.1f} (deflection_limits_deg){place}",
+                -float(left[w]), "deg", -float(left[w]) / (greatest - least),
+                {"wing": wing, "path": self._wing_paths[wing], "xsecs": xsecs, "surface": name,
+                 "states": [tuple(int(j) for j in onp.unravel_index(i, shape)) for i in order],
+                 "deflection_deg": float(throw["deflection"][w]), "limit_deg": float(limit)}))  # fmt: skip
+        return section
+
     def _modes(self) -> _Printed | None:
         if self.op_point is None or self.mass_props is None or self._first is None:
             return None
@@ -1197,7 +1347,7 @@ class _Reviewer:
         states = self.states
         assert states is not None and states.op_point is not None and states.mass_props is not None
         n = states.n
-        modes = get_modes(self.airplane, states.op_point, states.mass_props, self._first)
+        modes = get_modes(self._airplane_at(onp.arange(n)), states.op_point, states.mass_props, self._first)
         section = _Printed(f"Modes by {self.names[0]}, as in straight, level flight (in a climb or a turn the spiral can "
                           f"differ, even in sign)")  # fmt: skip
         if self._untrimmed is not None and self._untrimmed[0].any():

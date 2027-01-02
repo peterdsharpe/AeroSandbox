@@ -1,6 +1,7 @@
 import warnings
 from aerosandbox._callers import _user_stacklevel
 from pathlib import Path
+from aerosandbox._files import _to_write
 from typing import TYPE_CHECKING
 
 import numpy as onp
@@ -417,8 +418,9 @@ class ClosedSurface:
         filename : Path | str
             The name of the file. VTP files also have the part of each triangle, as cell data "part".
         """
+        filename = _to_write(filename)
         points = np.get_value(self.points)
-        if Path(filename).suffix.lower() == ".vtp":
+        if filename.suffix.lower() == ".vtp":
             with optional_package():
                 import pyvista as pv
             mesh = pv.PolyData.from_regular_faces(points, self.faces)
