@@ -848,6 +848,8 @@ def test_black_box_messages_name_lambdas_by_their_place():
         f"the lambda at line {line}, column {column} of test_black_box.py" for column in (19, 32)
     ]
     assert _name_of(_rosenbrock) == "`_rosenbrock`"
+    cell = eval(compile("lambda x: x", "/tmp/ipykernel_12/3021438459.py", "eval"))
+    assert _name_of(cell).endswith(" of a notebook cell")
 
 
 def test_a_failed_solve_with_differenced_second_derivatives_says_what_to_try():

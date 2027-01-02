@@ -889,7 +889,8 @@ def _name_of(function: Callable) -> str:
         keyword = linecache.getline(code.co_filename, line).rfind("lambda", 0, column)
         column = keyword if keyword >= 0 else column
     where = f"line {line}" + (f", column {column + 1}" if column is not None else "")
-    return f"the lambda at {where} of {os.path.basename(code.co_filename)}"
+    is_cell = "ipykernel_" in code.co_filename or code.co_filename.startswith("<ipython")  # Whose file name says nothing
+    return f"the lambda at {where} of {'a notebook cell' if is_cell else os.path.basename(code.co_filename)}"
 
 
 def _with_signature(function, signature, lengths, call, is_elementwise=False, is_batch=False):
