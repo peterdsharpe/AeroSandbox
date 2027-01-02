@@ -448,6 +448,18 @@ def test_pieces_lie_on_the_straight_surface(tmp_path):
     for other in (asb.load(tmp_path / "pieces.asb"), pieces.copy()):
         assert other.xsecs[2]._blend == pytest.approx(piece._blend)
         assert other.volume() == pytest.approx(fuselage.volume(), rel=1e-14)
+    ### An optimization of a size, and its solution
+    opti = asb.Opti()
+    width = opti.variable(init_guess=1.2, lower=0.5)
+    xsecs = _body_of_three_shapes().xsecs
+    xsecs[1].width = width
+    pieces = asb.Fuselage(xsecs=xsecs).subdivide_sections(2)
+    opti.subject_to(pieces.volume() >= 1.1 * fuselage.volume())
+    opti.minimize(width)
+    solved = opti.solve(verbose=False)(pieces)
+    assert np.is_number(solved.xsecs[1]._blend[2])
+    assert solved.volume() == pytest.approx(1.1 * fuselage.volume(), rel=1e-8)
+    assert solved.xsecs[1].xsec_area() == pytest.approx(solved.subdivide_sections(2).xsecs[2].xsec_area(), rel=1e-14)
 
 
 def test_wetted_area_of_closed_forms():

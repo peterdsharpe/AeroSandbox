@@ -306,49 +306,64 @@ def _integrals(keys: list, u0: Any, u1: Any) -> list:
     return values
 
 
-def _blend_integrals(keys: list, ends: list) -> list:
+@functools.cache
+def _blend_structure() -> tuple:
     """
-    `_integrals()` of outlines that blend two superellipses each (see `blend_area_factor()`), for the `keys` of
-    `_structure(with_kind=True)`: `ends` has, for each end of the sections, ((u, u') of its two superellipses, their
-    shares (a, a') in c, and (b, b') in e). As each function of an end is the sum of its two superellipses' with these
-    shares, an integral is the sum, over which of them each function takes, of the integrals of `_integrals()`.
+    How the integrals of `_structure(with_kind=True)` follow for outlines that blend two superellipses each (see
+    `blend_area_factor()`): each function of an end is the sum of its two superellipses' with their shares, so each
+    integral is a sum, over which of them each function takes, of shares' products times integrals of `_integrals()`.
+    As matrices: for each term, the powers of the 8 shares (`_blend_integrals()`), and the one integral; for each
+    integral, the counts of the u's of the 4 superellipses (2 per end) in m and n, and which one the derivative has;
+    and the factors of the terms in each key.
     """
-    known: dict = {}
-
-    def power(x: Any, k: int) -> Any:
-        return 1.0 if k == 0 else x if k == 1 else x**k
-
-    def integral(slot: int, m_counts: tuple, n_counts: tuple) -> Any:  # Slot 2 end + j: the superellipse j of an end
-        key = (slot, m_counts, n_counts)
-        if key not in known:
-            us = [ends[s // 2][0][s % 2] for s in range(4)]
-            m = sum(c * u for c, u in zip(m_counts, us) if c)
-            n = sum((c * u for c, u in zip(n_counts, us) if c), 0.0)
-            ratio = 1.0 if sum(m_counts) == 1 else us[slot] / m  # (m = u of the derivative: 1)
-            known[key] = 4 * ratio * gamma_ratio(m, n)
-        return known[key]
-
-    values = []
-    for kind, end, m0, m1, n0, n1 in keys:
+    keys, _ = _structure(True)
+    integrals: dict = {}
+    terms = []  # (key, powers of the shares, integral, factor)
+    for k, (kind, end, m0, m1, n0, n1) in enumerate(keys):
         # The plain functions: (end, kind, how many), of the derivative's kind and of the other
         groups = [(0, kind, m0 - (end == 0)), (1, kind, m1 - (end == 1)), (0, 1 - kind, n0), (1, 1 - kind, n1)]
-        value: Any = 0.0
         for j in range(2):  # The superellipse of the derivative
             for picks in itertools.product(*(range(c + 1) for _, _, c in groups)):  # How many take the second
-                weight = ends[end][1 + kind][j]
-                m_counts, n_counts = [0] * 4, [0] * 4
-                m_counts[2 * end + j] += 1
-                for (e, k, c), i in zip(groups, picks):
-                    if c == 0:
-                        continue
-                    shares = ends[e][1 + k]
-                    weight = weight * (math.comb(c, i) * power(shares[0], c - i) * power(shares[1], i))
-                    counts = m_counts if k == kind else n_counts
+                powers, m, n = [0] * 8, [0] * 4, [0] * 4  # Shares: 4 end + 2 kind + which; u's: 2 end + which
+                powers[4 * end + 2 * kind + j] += 1
+                m[2 * end + j] += 1
+                factor = 1.0
+                for (e, kind_, c), i in zip(groups, picks):
+                    factor *= math.comb(c, i)
+                    powers[4 * e + 2 * kind_] += c - i
+                    powers[4 * e + 2 * kind_ + 1] += i
+                    counts = m if kind_ == kind else n
                     counts[2 * e] += c - i
                     counts[2 * e + 1] += i
-                value = value + weight * integral(2 * end + j, tuple(m_counts), tuple(n_counts))
-        values.append(value)
-    return values
+                integral = integrals.setdefault((2 * end + j, tuple(m), tuple(n)), len(integrals))
+                terms.append((k, powers, integral, factor))
+    found = list(integrals)
+    m_counts, n_counts = (onp.array([[x[i][s] for x in found] for s in range(4)], dtype=float) for i in (1, 2))
+    slots = onp.array([[float(x[0] == s) for x in found] for s in range(4)])  # (u, integral)
+    powers = onp.array([t[1] for t in terms])  # (term, share)
+    choose = [onp.stack([(powers[:, b] == p).astype(float) for p in range(5)]) for b in range(8)]  # (power, term)
+    of_integral = onp.zeros((len(found), len(terms)))
+    of_integral[[t[2] for t in terms], onp.arange(len(terms))] = 1.0
+    in_key = onp.zeros((len(terms), len(keys)))
+    in_key[onp.arange(len(terms)), [t[0] for t in terms]] = [t[3] for t in terms]
+    return m_counts, n_counts, slots, choose, of_integral, in_key
+
+
+def _blend_integrals(ends: list) -> Any:
+    """
+    The values of the integrals of `_structure(with_kind=True)` for outlines that blend two superellipses each, as an
+    array (section, integral): `ends` has, for each end of the sections, ((u, u') of its two superellipses, their shares
+    (a, a') in c, and (b, b') in e), each with a value for each section. See `_blend_structure()`.
+    """
+    m_counts, n_counts, slots, choose, of_integral, in_key = _blend_structure()
+    us = np.stack([u for end in ends for u in end[0]], axis=1)  # (section, 4)
+    m, n, u = us @ m_counts, us @ n_counts, us @ slots
+    values = 4 * (u / m) * gamma_ratio(m, n)  # (section, integral); u / m is 1 where m is u alone
+    weights = 1.0
+    for b, share in enumerate(share for end in ends for shares in end[1:] for share in shares):
+        powers = np.stack([share**p if p else 1 + 0 * share for p in range(5)], axis=1)  # (section, power)
+        weights = weights * (powers @ choose[b])
+    return (weights * (values @ of_integral)) @ in_key
 
 
 def _coefficients_of_numbers(shape_0: float, shape_1: float) -> onp.ndarray:
@@ -400,7 +415,7 @@ def straight_loft_moments(
             for s in (shapes_a, shapes_b)
         )
         ends = [((u_a[k], u_b[k]), (1 - y[k], y[k]), (1 - z[k], z[k])) for k in (slice(None, -1), slice(1, None))]
-        values = np.stack(_blend_integrals(keys, ends), axis=1)  # (section, integral)
+        values = _blend_integrals(ends)  # (section, integral)
         out = sum(g[i][:, None] * (values @ table[:, i, :]) for i in range(len(_TRIPLES)))
     elif np.is_number(shapes):
         coefficients = onp.stack(

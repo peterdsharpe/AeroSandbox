@@ -1158,7 +1158,14 @@ class Fuselage(AeroSandboxObject):
         curve = self._curve_of_loft()
         stacked.xyz_normal = normals
 
+        def quick_share(part, total, limit):  # `share()`, at once for numbers
+            if type(total) in (float, onp.float64):
+                return part / total if total != 0 else limit
+            return share(part, total, limit)
+
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
+            # Between different shapes, the outlines of the straight surface are blends of both
+            plan = None if curve is not None and curve[1][i] else _blend_plan(xsec_a, xsec_b)
             for s in length_fractions_along_section:
                 if s == 0:
                     new_xsecs.append(xsec_a)
@@ -1185,7 +1192,7 @@ class Fuselage(AeroSandboxObject):
                     - np.log(1 + b_share * (corner_ratio - 1)) / np.log(2)
                 )
 
-                piece = FuselageXSec(
+                piece = (FuselageXSec if plan is None else _FuselageXSecOfLoft)(
                     xyz_c=xsec_a.xyz_c * a_weight + xsec_b.xyz_c * b_weight,
                     xyz_normal=normals[i] * a_weight + normals[i + 1] * b_weight,
                     width=width,
@@ -1196,10 +1203,16 @@ class Fuselage(AeroSandboxObject):
                     else ups[i] * a_weight + ups[i + 1] * b_weight,
                     analysis_specific_options=xsec_a.analysis_specific_options,
                 )
-                # Between different shapes, its outline is that of the straight surface: the blend of both
-                piece_blend = _blend_between(xsec_a, xsec_b, b_weight)
-                if piece_blend is not None:
-                    piece._blend = piece_blend
+                if plan is not None:  # Each shape with its share of the width and height (of sizes of zero: as if equal)
+                    shape_a, shape_b, (y_a, z_a), (y_b, z_b) = plan
+                    in_width = xsec_a.width * a_weight * y_a + xsec_b.width * b_weight * y_b
+                    in_height = xsec_a.height * a_weight * z_a + xsec_b.height * b_weight * z_b
+                    piece._blend = (
+                        shape_a,
+                        shape_b,
+                        quick_share(in_width, width, a_weight * y_a + b_weight * y_b),
+                        quick_share(in_height, height, a_weight * z_a + b_weight * z_b),
+                    )
                 new_xsecs.append(piece)
 
         new_xsecs.append(self.xsecs[-1])
@@ -1432,16 +1445,19 @@ def _mixed_factors(xsecs: "FuselageXSec") -> tuple:
     return mixed(slice(None, -1), slice(1, None)), mixed(slice(1, None), slice(None, -1))
 
 
-def _blend_between(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec", fraction) -> tuple | None:
+def _blend_plan(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec") -> tuple | None:
     """
-    The `_blend` of the cross-section at `fraction` of the way from `xsec_a` to `xsec_b`, on the straight surface
-    between them: the superellipses of both, each with its share of the width and of the height there. None if that is
-    one superellipse, of one shape that both have; a `ValueError` if it would blend more than two.
+    For the cross-sections between `xsec_a` and `xsec_b` on the straight surface (see `Fuselage.subdivide_sections()`):
+    the two superellipses that it blends, and the share of the second in the width and in the height of each of the
+    two cross-sections, as (shape, shape, (y_a, z_a), (y_b, z_b)). None if it is one superellipse, of a shape that both
+    have; a `ValueError` if it would blend more than two.
     """
 
     def same(a, b) -> bool:  # Known to be one: not of tensors of the same value, which have derivatives of their own
         if a is b:
             return True
+        if type(a) is float and type(b) is float:
+            return a == b
         if np.is_number(a) and np.is_number(b):
             return bool(onp.all(onp.asarray(a) == onp.asarray(b)))
         if np.library_of(a) == "unsolved" or np.library_of(b) == "unsolved":
@@ -1449,18 +1465,19 @@ def _blend_between(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec", fraction) -> 
             return known is not None and not onp.any(known)
         return False
 
-    shapes, y, z, limits = [], [], [], []  # The last: the shares where the sizes are equal, for sizes of zero
-    for xsec, weight in ((xsec_a, 1 - fraction), (xsec_b, fraction)):
+    if xsec_a._blend is None and xsec_b._blend is None and same(xsec_a.shape, xsec_b.shape):
+        return None
+    shapes: list = []
+    shares = []  # Of each cross-section: its share of each shape, in the width and in the height
+    for xsec in (xsec_a, xsec_b):
+        own = {}
         for shape, share_y, share_z in zip(*xsec._terms()):
             i = next((i for i, s in enumerate(shapes) if same(s, shape)), len(shapes))
             if i == len(shapes):
                 shapes.append(shape)
-                y.append(0.0)
-                z.append(0.0)
-                limits.append([0.0, 0.0])
-            y[i] = y[i] + weight * xsec.width * share_y
-            z[i] = z[i] + weight * xsec.height * share_z
-            limits[i] = [limits[i][0] + weight * share_y, limits[i][1] + weight * share_z]
+            y, z = own.get(i, (0.0, 0.0))
+            own[i] = (y + share_y, z + share_z)
+        shares.append(own)
     if len(shapes) == 1:
         return None
     if len(shapes) > 2:
@@ -1470,7 +1487,7 @@ def _blend_between(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec", fraction) -> 
             "other cross-sections. Set the `shape` of it, which makes it a superellipse, or subdivide the fuselage "
             "that it came from."
         )
-    return shapes[0], shapes[1], share(y[1], y[0] + y[1], limits[1][0]), share(z[1], z[0] + z[1], limits[1][1])
+    return shapes[0], shapes[1], *(own.get(1, (0.0, 0.0)) for own in shares)
 
 
 def _compute_frame_from_normal(
@@ -1675,14 +1692,9 @@ class FuselageXSec(AeroSandboxObject):
     # surface between them: (shape a, shape b, share y, share z), for the outline y = width/2 ((1 - share y) c_a + share y
     # c_b), z = height/2 ((1 - share z) e_a + share z e_b), where c and e are the superellipse's cos^(2/shape) and
     # sin^(2/shape) of the angle (see `get_3D_coordinates()`). Its `shape` is then the superellipse through the corners
-    # of that outline, which OpenVSP files get; setting `shape` makes it that superellipse. None for a superellipse.
+    # of that outline, which OpenVSP files get; setting `shape` makes it that superellipse (see `_FuselageXSecOfLoft`).
+    # None for a superellipse.
     _blend: tuple | None = None
-    _private_data = ("_blend",)  # What files hold of these; see `AeroSandboxObject`
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        super().__setattr__(name, value)
-        if name == "shape" and "_blend" in vars(self):  # A shape of its own: a superellipse
-            del self.__dict__["_blend"]
 
     def __repr__(self) -> str:
         shape = self.shape if self._blend is None else f"blend of {self._blend[0]} and {self._blend[1]}"
@@ -1932,6 +1944,20 @@ class FuselageXSec(AeroSandboxObject):
         new_xsec = self.copy()
         new_xsec.xyz_c = new_xsec.xyz_c + np.array(xyz)
         return new_xsec
+
+
+class _FuselageXSecOfLoft(FuselageXSec):
+    """
+    A cross-section that `Fuselage.subdivide_sections()` makes on the straight surface between two of different shapes:
+    its outline blends their superellipses (see `FuselageXSec._blend`). Setting its `shape` makes it that superellipse.
+    """
+
+    _private_data = ("_blend",)  # What files hold of these; see `AeroSandboxObject`
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name == "shape":  # A shape of its own: a superellipse
+            self.__dict__.pop("_blend", None)
 
 
 if __name__ == "__main__":
