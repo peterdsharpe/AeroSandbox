@@ -709,6 +709,41 @@ def test_trims_in_a_loop_start_from_a_record_of_other_speeds(tmp_path, capsys):
     assert new_sol(new_trims[1.4].op_point.alpha_deg) == pytest.approx(sol(trims[1.4].op_point.alpha_deg), rel=1e-6)
 
 
+def test_a_trim_made_after_a_start_starts_at_its_solution():
+    """
+    The advice of the warning of held choices, with a `Trim`: `opti.set_initial(sol, initialize_duals=True)` as the first
+    line starts the trim's unknowns at the solution as they are made, where the model then makes its choices. The call
+    raised an error; after the build, the unknowns moved only after their choices.
+    """
+
+    def build(start=None):
+        opti = asb.Opti()
+        if start is not None:
+            opti.set_initial(start, initialize_duals=True)
+        x_cg = opti.variable(init_guess=0.05, name="x_cg")
+        opti.subject_to(x_cg == 0.1)
+        trim = asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=15),
+            mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg, Iyy=0.12),
+            controls=["Elevator"],
+            analysis=SimpleAero,
+            opti=opti,
+        )
+        return opti, trim
+
+    opti, trim = build()
+    sol = opti.solve(verbose=False)
+    again, trim_again = build(sol)
+    start = again.initial()
+    for get in (lambda t: t.op_point.alpha_deg, lambda t: t.deflections_deg["Elevator"]):
+        assert start(get(trim_again)) == sol(get(trim))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol_again = again.solve(verbose=False)
+    assert sol_again(trim_again.op_point.alpha_deg) == pytest.approx(sol(trim.op_point.alpha_deg), rel=1e-6)
+
+
 class AeroWithStall(asb.AeroBuildup):
     """A fast model of random airplanes, one for each operating point; `selected` chooses them."""
 
@@ -1577,6 +1612,239 @@ def test_get_modes_at_the_op_point_of_a_trim_warns_of_a_climb_or_a_turn_only_whe
     bank = opti.variable(init_guess=10.0, lower=0.0)
     opti.minimize(bank)
     assert caught(trim_with(controls=controls, bank_angle_deg=bank, opti=opti), opti) == []
+
+
+def test_turbulence_of_the_standard():
+    """
+    The gusts' filters give MIL-F-8785C's Dryden spectra and RMS values, with its scale lengths and intensities: low
+    (30 m), between (450 m) and high (1000 m) above the ground, and below its lowest height (1 m, as at 3 m).
+    """
+    from scipy import integrate, linalg
+
+    from aerosandbox.dynamics.flight_dynamics.linearized_flight import _dryden
+
+    V, b, sigma_w, feet = 20.0, 3.0, 0.8, 0.3048
+    for height, L_uv, L_w, sigma_uv in [
+        (30.0, 30 / (0.177 + 0.000823 * 30 / feet) ** 1.2, 30.0, sigma_w / (0.177 + 0.000823 * 30 / feet) ** 0.4),
+        (450.0, (1000 + 750 * (450 / feet - 1000) / 1000) * feet, (1000 + 750 * (450 / feet - 1000) / 1000) * feet, sigma_w),
+        (1000.0, 1750 * feet, 1750 * feet, sigma_w),
+        (1.0, 3.048 / (0.177 + 0.00823) ** 1.2, 3.048, sigma_w / (0.177 + 0.00823) ** 0.4),
+    ]:
+        A, B, C = [onp.asarray(x, float) for x in _dryden(sigma_w, height, V, b)]
+        spectra = [  # One-sided, of the wavenumber Omega [rad/m] (3.7.1.2, 3.7.5)
+            lambda O: sigma_uv**2 * 2 * L_uv / onp.pi / (1 + (L_uv * O) ** 2),
+            lambda O: sigma_uv**2 * L_uv / onp.pi * (1 + 3 * (L_uv * O) ** 2) / (1 + (L_uv * O) ** 2) ** 2,
+            lambda O: sigma_w**2 * L_w / onp.pi * (1 + 3 * (L_w * O) ** 2) / (1 + (L_w * O) ** 2) ** 2,
+            lambda O: sigma_w**2 / L_w * 0.8 * (onp.pi * L_w / (4 * b)) ** (1 / 3) / (1 + (4 * b * O / onp.pi) ** 2),
+        ]
+        spectra += [
+            lambda O: O**2 / (1 + (4 * b * O / onp.pi) ** 2) * spectra[2](O),
+            lambda O: O**2 / (1 + (3 * b * O / onp.pi) ** 2) * spectra[1](O),
+        ]
+        X = linalg.solve_continuous_lyapunov(A, -B @ B.T)
+        rms = onp.sqrt(onp.diag(C @ X @ C.T))
+        expected = [integrate.quad(s, 0, onp.inf, limit=200)[0] ** 0.5 for s in spectra]
+        assert rms == pytest.approx(expected, rel=1e-6)
+        assert rms[:3] == pytest.approx([sigma_uv, sigma_uv, sigma_w], rel=1e-12)
+        for omega in (0.02, 0.5, 20.0):  # In time, at the speed: |H|^2 / pi = Phi(omega / V) / V
+            H = C @ onp.linalg.solve(1j * omega * onp.eye(8) - A, B)
+            assert onp.sum(onp.abs(H) ** 2, axis=1) / onp.pi == pytest.approx([s(omega / V) / V for s in spectra], rel=1e-9)
+        # q_g from the gradient of w_g along the flight path: -(j Omega) / (1 + j 4b Omega / pi) times w_g, as the air's rate
+        omega = 0.7
+        H = C @ onp.linalg.solve(1j * omega * onp.eye(8) - A, B)
+        assert H[4] == pytest.approx(-1j * omega / V / (1 + 1j * 4 * b * omega / (onp.pi * V)) * H[2], rel=1e-12)
+
+
+def test_turbulence_response_is_that_of_the_linear_flight_in_the_gusts():
+    """
+    In a climb: the same as the rigid body with the analysis at the air's velocity and rates (the airplane's less the
+    gusts', whose axes are along the flight path, horizontal, and down, turned into body axes by the attitude),
+    linearized by central differences with its pitch and bank held, and hands off, with its covariance simulated step
+    by step until it holds still.
+    """
+    from scipy import linalg
+
+    from aerosandbox.dynamics.flight_dynamics.linearized_flight import _dryden
+
+    airplane = make_airplane()
+    airplane.parts[0].xsecs[-1].xyz_le = np.array([0.04, 1, 0.1])  # Of a dihedral effect that holds the spiral
+    trim = asb.Trim(airplane, asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator"], flight_path_angle_deg=8.0,
+                    analysis=DihedralAero)  # fmt: skip
+    sigma_w, height = 0.5, 20.0
+    added = asb.added_mass(trim.airplane, xyz_ref=mass_props.xyz_cg)
+    thrust = trim.thrust * onp.array(trim.op_point.convert_axes(1.0, 0.0, 0.0, "wind", "body"), dtype=float)
+
+    def rates_and_results(x, gust):
+        phi, theta = x[6], x[7]
+        to_body = onp.array([  # From north, east and down, at a heading of 0
+            [onp.cos(theta), 0, -onp.sin(theta)],
+            [onp.sin(phi) * onp.sin(theta), onp.cos(phi), onp.sin(phi) * onp.cos(theta)],
+            [onp.cos(phi) * onp.sin(theta), -onp.sin(phi), onp.cos(phi) * onp.cos(theta)],
+        ])  # fmt: skip
+        air = onp.concatenate([x[:3] - to_body @ gust[:3], x[3:6] - to_body @ gust[3:]])
+        flow = asb.DynamicsRigidBody3DBodyEuler(**dict(zip(STATES, air))).op_point
+        aero = DihedralAero(trim.airplane, flow, xyz_ref=mass_props.xyz_cg).run()
+        dyn = asb.DynamicsRigidBody3DBodyEuler(mass_props, **dict(zip(STATES, x)), added_mass=added)
+        dyn.add_force(*flow.convert_axes(-aero["D"], aero["Y"], -aero["L"], "wind", "body"), axes="body")
+        dyn.add_moment(aero["l_b"], aero["m_b"], aero["n_b"], axes="body")
+        dyn.add_force(*thrust, axes="body")
+        dyn.add_gravity_force()
+        rates = onp.array([dyn.state_derivatives()[k] for k in STATES], dtype=float)
+        speed = onp.linalg.norm(air[:3])
+        specific_force = rates[2] + x[3] * x[1] - x[4] * x[0] - 9.81 * onp.cos(phi) * onp.cos(theta)
+        results = [onp.degrees(onp.arctan2(air[2], air[0])), onp.degrees(onp.arcsin(air[1] / speed)),
+                   -specific_force / 9.81]  # fmt: skip
+        return onp.concatenate([rates, results])
+
+    x0, zero = onp.array(trim._get_state(), dtype=float), onp.zeros(6)
+    by_state = onp.stack([(rates_and_results(x0 + h * e, zero) - rates_and_results(x0 - h * e, zero)) / (2 * h)
+                          for h, e in zip([1e-4] * 6 + [1e-6] * 2, onp.eye(8))], axis=1)  # fmt: skip
+    by_gust = onp.stack([(rates_and_results(x0, 1e-4 * e) - rates_and_results(x0, -1e-4 * e)) / 2e-4 for e in onp.eye(6)], 1)
+    A_gusts, B_gusts, C_gusts = [onp.asarray(x, float) for x in _dryden(sigma_w, height, 14.0, trim.airplane.b_ref)]
+    lin = trim.linearize()
+    for hands_off, moving in [(False, [0, 1, 2, 3, 4, 5]), (True, list(range(8)))]:  # Or but phi and theta, held
+        n = len(moving) + 8
+        A = onp.block([[by_state[:8][onp.ix_(moving, moving)], (by_gust[:8] @ C_gusts)[moving]],
+                       [onp.zeros((8, len(moving))), A_gusts]])  # fmt: skip
+        B = onp.vstack([onp.zeros((len(moving), 4)), B_gusts])
+        C = onp.hstack([by_state[8:, moving], by_gust[8:] @ C_gusts])
+        step = 0.01  # s; exact, as the noise's covariance over each step is
+        A_step = linalg.expm(A * step)
+        Z = linalg.expm(onp.block([[-A, B @ B.T], [onp.zeros((n, n)), A.T]]) * step)
+        covariance, A_steps = Z[n:, n:].T @ Z[:n, n:], A_step  # Of one step
+        for _ in range(18):  # Of twice as many steps: those so far, and as many after them
+            covariance, A_steps = covariance + A_steps @ covariance @ A_steps.T, A_steps @ A_steps
+        rms = onp.sqrt(onp.diag(C @ covariance @ C.T))
+        gusts = lin.turbulence_response(sigma_w, height, hands_off=hands_off)
+        assert list(gusts) == ["alpha_deg", "beta_deg", "load_factor"]
+        assert [gusts[k] for k in gusts] == pytest.approx(rms, rel=1e-5)
+
+
+class GliderAero(SimpleAero):
+    """`SimpleAero`, whose least sink is at a lift coefficient of 0.77, below its stall."""
+
+    CDi = 0.1
+
+
+def test_turbulence_response_holds_a_margin_to_the_stall_in_an_optimization():
+    """The least sink of a glider with a margin of 4 RMS values to the stall: at a higher speed, where it just holds."""
+
+    def least_sink(margin: float | None):
+        opti = asb.Opti()
+        speed = opti.variable(init_guess=12.0, lower=5.0)
+        glide = asb.Trim(make_airplane(), asb.OperatingPoint(velocity=speed), mass_props, ["Elevator"], thrust=0,
+                         analysis=GliderAero)  # fmt: skip
+        opti.minimize(-speed * np.sind(glide.flight_path_angle_deg))
+        gusts = glide.linearize().turbulence_response(sigma_w=1.0, height_above_ground=20.0)
+        if margin is not None:
+            opti.subject_to(margin - glide.op_point.alpha_deg >= 4 * gusts["alpha_deg"])
+        sol = opti.solve(verbose=False)
+        return sol(speed), sol(glide.op_point.alpha_deg), sol(gusts["alpha_deg"])
+
+    speed, alpha, rms = least_sink(None)
+    alpha_stall = alpha + 2 * rms  # So that 4 RMS values do not fit there
+    held_speed, held_alpha, held_rms = least_sink(alpha_stall)
+    assert held_speed > 1.05 * speed
+    assert alpha_stall - held_alpha == pytest.approx(4 * held_rms, rel=1e-6)
+    glide = asb.Trim(make_airplane(), asb.OperatingPoint(velocity=held_speed), mass_props, ["Elevator"], thrust=0,
+                     analysis=GliderAero)  # fmt: skip
+    gusts = glide.linearize().turbulence_response(sigma_w=1.0, height_above_ground=20.0)
+    assert gusts["alpha_deg"] == pytest.approx(held_rms, rel=1e-7)  # By numbers, at the solution
+
+
+def test_turbulence_response_in_the_steepest_climb():
+    """
+    The steepest climb under a thrust limit, at a speed of the optimizer's choice, where the spiral grows: a margin of 4
+    RMS values to the stall takes a few tenths of a degree of it, and nothing warns or turns NaN on the way (hands off,
+    the RMS grew without bound as the slow modes neared neutral).
+    """
+    airplane = make_airplane()
+    airplane.parts[0].xsecs[-1].xyz_le = np.array([0.04, 1, 0.06])  # Of a spiral that grows in a climb
+
+    def steepest(alpha_stall: float | None):
+        opti = asb.Opti()
+        speed = opti.variable(init_guess=14.0, lower=8.0)
+        climb = opti.variable(init_guess=2.0, lower=-5.0, upper=30.0)
+        trim = asb.Trim(airplane, asb.OperatingPoint(velocity=speed), mass_props, ["Elevator"],
+                        flight_path_angle_deg=climb, analysis=DihedralAero)  # fmt: skip
+        opti.maximize(climb)
+        opti.subject_to(trim.thrust <= 4.0)
+        gusts = trim.linearize().turbulence_response(sigma_w=1.0, height_above_ground=20.0)
+        if alpha_stall is not None:
+            opti.subject_to(alpha_stall - trim.op_point.alpha_deg >= 4 * gusts["alpha_deg"])
+        with warnings.catch_warnings(record=True) as records:
+            warnings.simplefilter("always")
+            sol = opti.solve(verbose=False)
+        assert [str(record.message) for record in records if "unstable" in str(record.message)] == []
+        lin = asb.Trim(airplane, asb.OperatingPoint(velocity=sol(speed)), mass_props, ["Elevator"],
+                       flight_path_angle_deg=sol(climb), analysis=DihedralAero).linearize()  # fmt: skip
+        return sol(climb), sol(trim.op_point.alpha_deg), sol(gusts["alpha_deg"]), lin.modes()["spiral"]["eigenvalue_real"]
+
+    climb, alpha, rms, spiral = steepest(None)
+    held_climb, held_alpha, held_rms, held_spiral = steepest(alpha + 2 * rms + 4 * rms)  # Where 4 RMS values just fit
+    assert spiral > 0 and held_spiral > 0
+    assert held_climb == pytest.approx(climb, abs=1e-4) and held_rms == pytest.approx(rms, rel=1e-4)
+    tight_climb, tight_alpha, tight_rms, _ = steepest(alpha + 2 * rms)  # Where they don't
+    assert 0.05 < climb - tight_climb < 1.0
+    assert alpha + 2 * rms - tight_alpha == pytest.approx(4 * tight_rms, rel=1e-6)
+
+
+class PitchUnstableAero(DihedralAero):
+    """`DihedralAero`, with its neutral point ahead of the center of gravity, so that its short period diverges."""
+
+    x_np = 0.02
+
+
+def test_turbulence_response_of_a_batch_and_of_unstable_trims():
+    """
+    A batch equals single calls. Where the spiral grows, nothing is NaN and nothing warns, as the pitch and bank are
+    held; hands off, all is NaN, with one warning that names the spiral. Where the airplane is unstable in pitch, in
+    straight flight the angle of attack and the load factor are NaN, and the sideslip isn't; one warning names it.
+    Errors for odd arguments. A batch of banks, of which one is a turn, as single calls.
+    """
+    speeds, sigmas = onp.array([11.0, 14.0, 17.0]), onp.array([[0.3], [1.0]])
+    airplane = make_airplane()
+    airplane.parts[0].xsecs[-1].xyz_le = np.array([0.04, 1, 0.1])  # Of a dihedral effect that holds the spiral
+    lin = asb.Trim(airplane, asb.OperatingPoint(velocity=speeds), mass_props, ["Elevator"], analysis=DihedralAero).linearize()
+    batch = lin.turbulence_response(sigmas, 50.0)
+    for i, j in [(0, 0), (1, 2)]:
+        single = asb.Trim(airplane, asb.OperatingPoint(velocity=speeds[j]), mass_props, ["Elevator"],
+                          analysis=DihedralAero).linearize().turbulence_response(sigmas[i, 0], 50.0)  # fmt: skip
+        for name, value in single.items():
+            assert onp.shape(batch[name]) == (2, 3) and batch[name][i, j] == pytest.approx(value, rel=1e-9)
+    for sigma_w, height, error in [
+        (-0.1, 50.0, "sigma_w is the RMS of the vertical gust, 0 m/s or more, but it is -0.1"),
+        (1.0, onp.array([10.0, 0.0, 5.0]), "height_above_ground is the height above the ground, above 0 m, but it is 0"),
+        (onp.array([0.5, 1.0]), 50.0, "sigma_w of shape (2,) doesn't broadcast with the trim's batch of shape (3,)"),
+    ]:
+        with pytest.raises(ValueError, match=re.escape(error)):
+            lin.turbulence_response(sigma_w, height)
+
+    def flight(bank, climb, analysis=DihedralAero, hands_off=False):
+        airplane = make_airplane()
+        airplane.parts[0].xsecs[-1].xyz_le = np.array([0.04, 1, 0.06])  # Of a spiral that grows
+        trim = asb.Trim(airplane, asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator", "Aileron", "Rudder"],
+                        bank_angle_deg=bank, flight_path_angle_deg=climb, analysis=analysis)  # fmt: skip
+        with warnings.catch_warnings(record=True) as records:
+            warnings.simplefilter("always")
+            gusts = trim.linearize().turbulence_response(sigma_w=0.5, height_above_ground=100.0, hands_off=hands_off)
+        return gusts, [str(record.message) for record in records if "unstable" in str(record.message)]
+
+    straight, messages = flight(0.0, 0.0)  # A spiral of +0.01/s
+    climbing, more = flight(0.0, 10.0)  # A spiral of +0.12/s
+    assert messages == more == [] and not onp.isnan(list(straight.values()) + list(climbing.values())).any()
+    assert climbing["alpha_deg"] == pytest.approx(straight["alpha_deg"], rel=0.1)
+    unstable, [message] = flight(0.0, 0.0, PitchUnstableAero)
+    assert message.startswith("The airplane is unstable in pitch at this trim (+")
+    assert "`turbulence_response()` has no RMS of alpha_deg and load_factor (NaN)" in message
+    assert [onp.isnan(value) for value in unstable.values()] == [True, False, True]
+    free, [message] = flight(0.0, 0.0, hands_off=True)  # Hands off, the spiral grows
+    assert message.startswith("The airplane is unstable at this trim (the spiral, +0.01 1/s, doubles in ")
+    assert "`turbulence_response(hands_off=True)` has no RMS (NaN)" in message and all(onp.isnan(list(free.values())))
+    batch, _ = flight(onp.array([0.0, 10.0]), 0.0)
+    turning, _ = flight(10.0, 0.0)
+    for name, value in straight.items():
+        assert batch[name] == pytest.approx([value, turning[name]], rel=1e-9)
 
 
 @pytest.mark.parametrize("kind", ["jacobian", "torch", "plain"])
