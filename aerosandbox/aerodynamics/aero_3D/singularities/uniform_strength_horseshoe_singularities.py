@@ -559,14 +559,16 @@ def _times_sheet_core_factor(
     `start` on is that of the core alone, as `_get_solid_core_factor()`. For numbers, it is computed only for the legs
     that `reaches`, at the points `reached` (see `_get_reaches()`), and there only where a point is within the core.
     """
+    if reaches is not None and onp.ndim(values) == 2:  # Numbers, see `_get_reaches()`
+        if solid_core_radius is not None:
+            values = _times_solid_core_factor(values, distance_squared, solid_core_radius)
+        return _times_sheet_core_factor_of_numbers(
+            onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches, reached
+        )
     inputs = [values, distance_squared, radius, weight, *field, *start, length, *direction]
     is_unsolved = np.library_of(inputs) == "unsolved"
     if solid_core_radius is not None and not is_unsolved:
         values = _times_solid_core_factor(values, distance_squared, solid_core_radius)
-    if reaches is not None and onp.ndim(values) == 2:  # Numbers, see `_get_reaches()`
-        return _times_sheet_core_factor_of_numbers(
-            onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches, reached
-        )
     # How far behind the start the point is, from the distances of the points (rows) and of the starts (columns) along
     # the wake, of which only their difference takes the work of a matrix
     along, start_along = (functools.reduce(_add, [np.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start))
