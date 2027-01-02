@@ -11,7 +11,7 @@ from aerosandbox.common import (
     ImplicitAnalysis,
     _are_known_to_be_equal,
     _find_in,
-    _get_numbers,
+    _solve_with_numbers,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
 from aerosandbox._callers import _user_stacklevel
@@ -629,7 +629,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 elif is_traced:  # The numbers are known only when the compiled function runs: NaN without a solution
                     (root,) = _solve_later(self, solve, ((n_stations, n_points),))
                 else:
-                    (root,) = solve(_get_numbers(self))
+                    (root,) = _solve_with_numbers(self, solve)
                 phi = np.differentiate_root(get_residual, root)
             flow = get_flow(phi)
             if not is_traced and not np.all(flow["dot_product"] >= 0):

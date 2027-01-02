@@ -470,7 +470,7 @@ def _web_square(wing, structure: _Ribs, rails, f, name, others, datum_z, thickne
     """
     import shapely
 
-    from aerosandbox.manufacturing.wing_structure import _size
+    from aerosandbox.manufacturing.wing_structure import _size, _thickness
 
     build = next((b for b in structure.builds if b.webs), None)
     if build is None:
@@ -478,7 +478,7 @@ def _web_square(wing, structure: _Ribs, rails, f, name, others, datum_z, thickne
     origin, axes, lower = _section(wing, f)
     _meets(name, f, origin, axes, thickness, others)
     st = build.station(f)
-    t = _size(build.webs[0].stock, "thickness")
+    t = _thickness(build.webs[0])
     bottom, top = (build._stack_inner(st, build.caps[0], s, f, t) for s in ("lower", "upper"))
     along = (top - bottom) / onp.linalg.norm(top - bottom)
     height = float((top - along * _RELIEF)[1])  # 1 mm under the upper cap

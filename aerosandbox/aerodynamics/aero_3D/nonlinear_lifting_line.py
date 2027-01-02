@@ -10,6 +10,7 @@ from aerosandbox.common import (
     _find_in,
     _get_numbers,
     _is_differentiated,
+    _solve_with_numbers,
     _map_arrays,
     _map_tensors,
 )
@@ -1005,7 +1006,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             )
             jacobian = jacobian_of(lambda s: get_residuals(held, s), strengths)
         else:
-            numbers, strengths, jacobian = solve(_get_numbers(self))
+            numbers, strengths, jacobian = _solve_with_numbers(self, solve)
         # `run()` gives them their derivatives
         self._given_vortex_strengths, self._jacobian_of_given = strengths, jacobian
         try:

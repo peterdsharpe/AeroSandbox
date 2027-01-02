@@ -90,9 +90,10 @@ def finite_difference_coefficients(
     ### Implement algorithm; notation from paper in docstring.
     N = length(x) - 1
 
-    delta = _onp.zeros(shape=(derivative_degree + 1, N + 1, N + 1), dtype="O")
+    # Of any numbers, in lists (not an array of objects, which `torch.compile()` can't trace)
+    delta = [[[0] * (N + 1) for _ in range(N + 1)] for _ in range(derivative_degree + 1)]
 
-    delta[0, 0, 0] = 1
+    delta[0][0][0] = 1
     c1 = 1
     for n in range(
         1, N + 1
@@ -104,21 +105,21 @@ def finite_difference_coefficients(
             # if n <= M: # Omitted because d is initialized to zero.
             #     d[n, n - 1, v] = 0
             for m in range(min(n, derivative_degree) + 1):
-                delta[m, n, v] = (
-                    (x[n] - x0) * delta[m, n - 1, v] - m * delta[m - 1, n - 1, v]
+                delta[m][n][v] = (
+                    (x[n] - x0) * delta[m][n - 1][v] - m * delta[m - 1][n - 1][v]
                 ) / c3
         for m in range(min(n, derivative_degree) + 1):
-            delta[m, n, n] = (
+            delta[m][n][n] = (
                 c1
                 / c2
                 * (
-                    m * delta[m - 1, n - 1, n - 1]
-                    - (x[n - 1] - x0) * delta[m, n - 1, n - 1]
+                    m * delta[m - 1][n - 1][n - 1]
+                    - (x[n - 1] - x0) * delta[m][n - 1][n - 1]
                 )
             )
         c1 = c2
 
-    coefficients = delta[derivative_degree, -1, :]
+    coefficients = delta[derivative_degree][-1]
     if isinstance(x0, (int, float)) or _onp.ndim(x0) == 0:  # The same as before, at once
         return asarray([*coefficients])
     # One coefficient for each grid point, along the last axis: for an array of `x0`, a batch first

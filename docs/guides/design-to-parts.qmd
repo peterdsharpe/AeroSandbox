@@ -25,12 +25,18 @@ from pathlib import Path
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.manufacturing as mfg
+from aerosandbox.structures import Material
 
 folder = Path(tempfile.mkdtemp())  # Or a folder of your own
 
 balsa = mfg.STOCKS["balsa sheet 1/16 in, medium"]  # 1.6 mm, for the ribs
-thin = mfg.STOCKS["balsa sheet 1/32 in, medium"]  # 0.8 mm, for the D-box and the web
-carbon = mfg.STOCKS["carbon strip 0.3 x 3 mm"]
+thin = mfg.STOCKS["balsa sheet 1/32 in, medium"].copy()  # 0.8 mm, for the D-box and the web
+carbon = mfg.STOCKS["carbon strip 0.3 x 3 mm"].copy()
+# Their stiffness and strength, for the sections below (typical numbers: test yours), on copies of the shared stocks
+thin.material = Material(elastic_modulus=3.5e9, shear_modulus=0.15e9, density=160, axial_strength=12e6,
+                         shear_strength=1.5e6, transverse_modulus=0.05e9)  # Medium balsa, along the grain
+carbon.material = Material(elastic_modulus=140e9, shear_modulus=5e9, density=1550, axial_strength=1.2e9,
+                           shear_strength=50e6)  # Pultruded
 square = mfg.STOCKS["balsa strip 3 x 3 mm, medium"]  # For the leading edge
 flat = mfg.Stock("balsa strip 1.5 x 6 mm", "strip", density=160, thickness=1.5e-3,
                  width=6e-3, sold_as=0.914, grain="length", family="wood")  # Of your own numbers
@@ -121,6 +127,38 @@ parts = glider.volumes
 print(f"{len(parts)} parts, both halves")
 print(sorted({part.group for part in parts}))
 ```
+
+## The same items as sections: stiffness and mass {#sec-mfg-sections}
+
+The sizing model above is a guess at the structure's mass. The items themselves give it, and the stiffness too: `structure.sections(wing)` evaluates the wing's built-up section at stations along its spar, normal to it, smoothly, so that the chord, the Kulfan weights of the airfoils, a cap's place, a layer's end and the `thickness=` of a `mfg.Skin` or `mfg.ShearWeb` can all be unknowns of the optimization. It is experimental, as all of `mfg`. A member counts its stiffness where its stock has a `material`, as the D-box's, the web's and the caps' have (above); the stocks of `mfg.STOCKS` have none, and count their mass only.
+
+```{python}
+sections = structure.sections(sol(wing))  # Of the solved wing; inside an optimization, of `wing`
+print(f"At the root: EI {sections.EI[0]:.1f} N m^2, GJ {sections.GJ[0]:.2f} N m^2, "
+      f"shear center at {sections.shear_center_x_over_c[0]:.3f} of the chord")
+groups = mfg.bill_of_materials(glider).mass_by_group()
+print(f"Members along the span: {sections.mass() * 1000:.2f} g; the parts: "
+      f"{sum(groups[g] for g in ('spar_cap', 'shear_web', 'skin', 'film', 'leading_edge', 'trailing_edge')) * 1000:.2f} g")
+```
+
+The ribs and the aileron's spars are not in `mass()`. The shear center lies ahead of the web, inside the D-box: that is the wing's elastic axis, for `AeroelasticAnalysis(axis_x_over_c=)`. A stiff member on a soft wall, such as a carbon trailing-edge strip on film, pulls the shear center aft (to 0.38 of the chord on Feather), and near the root, which holds the section's warping, the wing then twists less and about another axis, which only a model of the walls along the span gives. For loads along the spar, at the stations (`sections.y` runs along it, and a lift per span is `sections.cos_sweep` times that per length along it), `sections.margins(bending_moment=, shear=, torque=)` gives each member's margins, by mode, with its source; in an optimization, `opti.subject_to(margins.constraints())` holds them, and `sizing()` says, of a solution, what sizes each member and where. The torque is about the structure's line, the caps' x/c, as the bending moment and the shear are along it. Here, a pull-up at 5 g, its lift spread evenly along the span at the quarter chord, 0.05 of the chord ahead of the caps:
+
+```{python}
+y, c = sections.y, sections.chord * sections.cos_sweep  # Along the spar, and the chord of the section normal to it
+w = 5 * sol(mass) * 9.81 / sol(wing).span() * sections.cos_sweep  # Lift per length along the spar, of each half [N/m]
+
+
+def from_tip(f):  # The integral of f along the spar, from each station to the tip
+    return np.trapezoid(f, y) - np.cumulative_trapezoid(f, y, initial=0)
+
+
+shear = from_tip(w)
+torque = from_tip(w * (0.3 - 0.25) * c)  # Lift ahead of the line twists the nose up
+margins = sections.margins(bending_moment=from_tip(shear), shear=shear, torque=torque)
+print(margins.sizing())
+```
+
+The D-box's top sheet would buckle at the root, between the ribs: with `mfg.Skin(thin, chord=(0, 0.31), thickness=t)` and `t` an unknown, these margins as constraints size it. `sizing()` is also a list of rows, one for each member, to read in code.
 
 ## Check that the parts fit {#sec-mfg-check}
 
