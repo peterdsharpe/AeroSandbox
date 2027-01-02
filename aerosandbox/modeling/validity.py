@@ -25,7 +25,7 @@ class _Domain:
 
     model: str
     name: str
-    x: Any  # The input, if it is a number; None if it is the unknown that the record is kept by
+    x: Any  # The input: a number or an unsolved array; None if it is the unknown that the record is kept by
     lower: float
     upper: float
     source: str
@@ -47,8 +47,10 @@ class _Confidence:
 
 # A declaration is kept on the node of the unknown that it is of (`Node._domains`, unset on all others, so that it costs
 # nothing there): (model, input, number or None, lower, upper, source, the caller's code, its line). A number given with
-# unknowns is kept on the node of the first. `validity_report()` finds them by its walk through the problem's graph, and
-# NeuralFoil's steps there too, with no declaration at all.
+# unknowns is kept on the node of the first. Where the model's result is at hand (`_declare()`), it is kept on the node of
+# that instead, with the input's node or number in place of None: the problem then uses it only if it uses the result.
+# `validity_report()` finds them by its walk through the problem's graph, and NeuralFoil's steps there too, with no
+# declaration at all.
 
 _ROOT = Path(__file__).parent.parent  # AeroSandbox's own folder
 _INF = float("inf")
@@ -70,7 +72,8 @@ def declare_domain(
     Call it in the model, with the model's inputs. With numbers, this does nothing. With the variables or parameters of an
     `Opti`, the problem keeps the declaration, with the line that called the model, and after a solve,
     `OptiSol.validity_report()` says how far outside of these ranges the solution uses the model. This changes no result,
-    and adds nothing to what the solver sees.
+    and adds nothing to what the solver sees. The problem keeps the declaration with the inputs, so the report lists the
+    model wherever the problem uses these inputs, also where it does not use the model's result.
 
     Parameters
     ----------
@@ -95,27 +98,44 @@ def declare_domain(
     >>> round(sol.validity_report()["domains"][0]["distance"], 2)  # 1e6 is about one width of the range above 5e5
     1.0
     """
+    _declare(model, inputs, source, sys._getframe(2))  # (This function, the model, its caller)
+
+
+def _declare(
+    model: str,
+    inputs: dict[str, tuple[Any, float, float]],
+    source: str,
+    caller: Any,
+    output: Any = None,
+) -> None:
+    """
+    `declare_domain()`, with the frame that called the model, and the model's result if it is at hand: then the record
+    is kept on the result's node, so that `validity_report()` lists the model only where the problem uses its result.
+    """
     for x, _, _ in inputs.values():
         if type(x) is Unsolved:
             break
     else:
         return  # Numbers: nothing to do
-    caller = sys._getframe(2)  # (This function, the model, its caller)
+    if output is not None and type(output) is not Unsolved:
+        return  # A result that does not depend on the unknowns: no problem can use the model through it
     filename, line = caller.f_code.co_filename, caller.f_lineno  # (Strings and numbers: a node still pickles)
-    first = x.node  # The first unknown, which also keeps the numbers
+    first = x.node if output is None else output.node  # Where the records are kept
     for name, (x, lower, upper) in inputs.items():  # (One pass: this is all that a declaration costs)
         if not -_INF < lower < upper < _INF:
             raise ValueError(
                 f"The range of {name!r} of {model!r} is from {lower} to {upper}, but it must be from a finite number to a "
                 "larger one."
             )
-        if type(x) is Unsolved:
+        if output is not None:  # (The input's node, not the array: a node compares by identity, below)
+            node, record = first, (model, name, x.node if type(x) is Unsolved else x, lower, upper, source, filename, line)
+        elif type(x) is Unsolved:
             node, record = x.node, (model, name, None, lower, upper, source, filename, line)
         else:
             node, record = first, (model, name, x, lower, upper, source, filename, line)
         records = getattr(node, "_domains", None)  # (Without raising, which takes longer)
         if records is None:
-            node._domains = (record,)  # (A tuple of numbers and strings, which the garbage collector leaves alone)
+            node._domains = (record,)  # (Of numbers and strings, and the input's node with `_declare(output=)`)
         elif records[-1] != record:  # (The same call again, as of a loop, adds nothing)
             node._domains = (*records, record)
 
@@ -239,6 +259,8 @@ def _of_problem(sol: OptiSol) -> list[tuple[Node, "_Domain | _Confidence"]]:
             if record[0] == _NEURALFOIL:  # (See `_declare_neuralfoil()`)
                 continue
             model, name, x, lower, upper, source, filename, line = record
+            if type(x) is Node:  # (See `_declare()`)
+                x = Unsolved(x)
             if _is_own_file(filename):
                 location, through = via(node)
             else:

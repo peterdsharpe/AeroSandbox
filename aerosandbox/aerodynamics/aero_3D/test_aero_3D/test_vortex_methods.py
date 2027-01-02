@@ -415,7 +415,7 @@ def test_draw(AnalysisClass, backend):
         figure = analysis.draw(backend=backend, show=False, streamlines=streamlines)
     else:
         analysis.streamlines = np.moveaxis(streamlines, -1, -2)
-        figure = analysis.draw(backend=backend, show=False)
+        figure = analysis.draw(backend=backend, show=False, colorbar_label="My label")  # Kept, also without `c`
     n_panels = len(analysis.vortex_strengths)
     if backend == "pyvista":
         panels, *streamlines = figure.meshes
@@ -426,6 +426,7 @@ def test_draw(AnalysisClass, backend):
         ]
     else:
         panels, _, streamlines = figure.data
+        assert panels.colorbar.title.text == "My label"
         # Four corners each
         assert panels.intensity == pytest.approx(
             np.repeat(analysis.vortex_strengths, 4)
@@ -545,6 +546,23 @@ def test_wing_with_a_high_aspect_ratio_acts_like_its_airfoil(AnalysisClass):
     assert aero["CD"] == pytest.approx(expected["CD"] + 1.5 * CDi, abs=0.5 * CDi)
     assert aero["Cm"] == pytest.approx(expected["CM"], rel=0.02)
 
+    # A pitch rate about the quarter chord curves the flow along the chord, as a camber would. By thin-airfoil theory,
+    # this changes the moment by -pi / 4 per unit of q c / (2 V), times Prandtl and Glauert's 1 / beta (here softened,
+    # as in NeuralFoil's moment), besides the airfoil's own moment at the angle of 3/4 of the chord, which is left out
+    # here. (It used to be the only change.)
+    xsecs = [asb.WingXSec([-0.25, y, 0], chord=1, airfoil=AirfoilWithoutMoment("naca4412")) for y in (0, span)]
+    for velocity in (20, 170):
+        analysis = analyze(
+            AnalysisClass,
+            asb.Airplane(wings=[asb.Wing(xsecs=xsecs)], xyz_ref=[0, span / 2, 0]),
+            spanwise_resolution=8,
+            velocity=velocity,
+            alpha_deg=0,
+        )
+        aero = analysis.run_with_stability_derivatives(alpha=False, beta=False, p=False, r=False)
+        beta = np.sqrt(1 - analysis.op_point.mach() ** 2)
+        assert aero["Cmq"] == pytest.approx(-np.pi / 4 / beta, rel=0.015)
+
 
 def get_loads(aero: dict) -> np.ndarray:
     return np.concatenate([np.ravel(aero["F_g"]), np.ravel(aero["M_g"])])
@@ -583,15 +601,19 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         if AnalysisClass is asb.VortexLatticeMethod
         else {}
     )
-    expected = get_loads(
-        analyze(AnalysisClass, airplane, **{**state, **changed}, **options).run()
-    )
+    in_changed_freestream = analyze(AnalysisClass, airplane, **{**state, **changed}, **options).run()
+    expected = get_loads(in_changed_freestream)
     aero = analyze(
         AnalysisClass, airplane, **state, added_velocity=uniform(change), **options
     ).run()
     assert get_loads(aero) == pytest.approx(
         expected, rel=1e-12, abs=1e-12 * np.max(np.abs(expected))
     )
+    # Both parts of the drag are taken along the wind that each strip meets, that of the changed freestream here; `D`
+    # along the wind axis of `op_point`, so it also holds the field's tilt of the lift
+    for key in ("D_induced", "D_profile"):
+        assert aero[key] == pytest.approx(in_changed_freestream[key], rel=1e-10)
+    assert aero["D"] != pytest.approx(aero["D_induced"] + aero["D_profile"], rel=1e-3)
 
     # A batch: each operating point with the same field
     batch = analyze(
@@ -602,7 +624,7 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         **options,
     )
     in_batch = batch.run()
-    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn", "D_induced", "D_profile"):
         assert in_batch[key][0] == pytest.approx(aero[key], rel=1e-10)
 
     # Without moments of the sections, whose force in rotation the field does not give (see
@@ -611,16 +633,31 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         for xsec in wing.xsecs:
             xsec.airfoil = AirfoilWithoutMoment(xsec.airfoil.name)
     rates = {"p": 0.3, "q": -0.2, "r": 0.25}
-    expected = get_loads(analyze(AnalysisClass, airplane, **state, **rates).run())
+    rotating = analyze(AnalysisClass, airplane, **state, **rates)
+    expected = get_loads(rotating.run())
     rotation = -np.array([-rates["p"], rates["q"], -rates["r"]])
-    aero = analyze(
+    in_field = analyze(
         AnalysisClass,
         airplane,
         **state,
         added_velocity=lambda points: np.cross(rotation, points - airplane.xyz_ref),
-    ).run()
+    )
+    aero = in_field.run()
     # In the vortex lattice, the drag from the wake is along the wind that each panel meets, with the field.
     tolerance = 1e-3 if AnalysisClass is asb.VortexLatticeMethod else 1e-12
+    if AnalysisClass is not asb.VortexLatticeMethod:
+        # The lifting lines' sections keep the moment of the flow's curvature along the chord, whose force along each
+        # strip's flow only a rotation gives: all else is the same
+        couple_forces = rotating.forces_geometry - in_field.forces_geometry
+        u = in_field.freestream_velocities
+        assert np.cross(couple_forces, u) == pytest.approx(
+            0, abs=1e-12 * np.max(np.abs(rotating.forces_geometry)) * np.max(np.abs(u))
+        )
+        assert np.max(np.abs(couple_forces)) > 1e-6 * np.max(np.abs(rotating.forces_geometry))
+        arms = in_field.vortex_centers - np.array(airplane.xyz_ref)
+        expected = expected - np.concatenate(
+            [np.sum(couple_forces, axis=0), np.sum(np.cross(arms, couple_forces), axis=0)]
+        )
     assert get_loads(aero) == pytest.approx(
         expected, rel=tolerance, abs=tolerance * np.max(np.abs(expected))
     )
@@ -941,8 +978,88 @@ def test_options_are_given_by_name(Analysis, fourth):
         Analysis(airplane, op_point, None, True)
     if hasattr(Analysis, "run_with_stability_derivatives"):
         analysis = Analysis(airplane, op_point, None)
-        with pytest.raises(TypeError, match="give `alpha`, `beta`, `p`, `q`, `r` by name"):
+        with pytest.raises(TypeError, match="give `alpha`, `beta`, `p`, `q`, `r`, `u` by name"):
             analysis.run_with_stability_derivatives(True, False)
+
+
+@pytest.mark.parametrize("Analysis", ANALYSES)
+def test_run_symmetric_if_possible_is_deprecated(Analysis):
+    """It never did anything: False works until version 6, with a warning, and True raises, as in 4.6, naming the class."""
+    airplane, op_point = make_airplane(), asb.OperatingPoint(velocity=20)
+    with pytest.warns(DeprecationWarning, match="leave it out"):
+        Analysis(airplane, op_point, run_symmetric_if_possible=False)
+    with pytest.raises(NotImplementedError, match=f"^{Analysis.__name__}\\(\\): .* Leave it out"):
+        Analysis(airplane, op_point, run_symmetric_if_possible=True)
+
+
+@pytest.mark.parametrize("AnalysisClass", ANALYSES)
+def test_queries_after_a_change_of_the_inputs(AnalysisClass):
+    """
+    What reads the results of the last run, such as `get_spanwise_loads()` and the velocity field, runs again once an
+    input changed since, also one inside the operating point, and only then.
+    """
+    airplane, point = make_airplane(), np.array([[0.5, 0.3, 0.1]])
+    fresh = analyze(AnalysisClass, airplane, alpha_deg=8)
+    expected = fresh.get_spanwise_loads()["root_bending_moment"], fresh.get_velocity_at_points(point)
+    for change in (
+        lambda analysis: setattr(analysis, "op_point", asb.OperatingPoint(velocity=20, alpha_deg=8)),
+        lambda analysis: setattr(analysis.op_point, "alpha_deg", 8),
+    ):
+        analysis = analyze(AnalysisClass, airplane, alpha_deg=4)
+        analysis.run()
+        strengths = analysis.vortex_strengths
+        before = analysis.get_spanwise_loads()["root_bending_moment"]
+        analysis.get_velocity_at_points(point)
+        assert analysis.vortex_strengths is strengths  # The same run
+        change(analysis)
+        loads = analysis.get_spanwise_loads()
+        assert loads["root_bending_moment"] == pytest.approx(expected[0], rel=1e-12)
+        assert loads["root_bending_moment"] != pytest.approx(before, rel=0.1)
+        analysis.op_point.alpha_deg = 8.0  # Another number
+        assert analysis.get_velocity_at_points(point) == pytest.approx(expected[1], rel=1e-12)
+
+    # A copy answers from the results that it holds, whose inputs are its own
+    copied = analysis.copy()
+    strengths = copied.vortex_strengths
+    assert copied.get_spanwise_loads()["root_bending_moment"] == pytest.approx(expected[0], rel=1e-12)
+    assert copied.vortex_strengths is strengths
+
+    # A tensor changed in place, as by an optimizer's step
+    torch = pytest.importorskip("torch")
+    alpha = torch.tensor(4.0, dtype=torch.float64, requires_grad=True)
+    analysis = analyze(AnalysisClass, airplane, alpha_deg=alpha)
+    analysis.run()
+    with torch.no_grad():
+        alpha += 4
+    loads = analysis.get_spanwise_loads()
+    assert float(loads["root_bending_moment"]) == pytest.approx(expected[0], rel=1e-10)
+
+
+def test_queries_in_an_optimization():
+    """
+    In an `Opti`, where a run of `NonlinearLiftingLine` adds its unknowns and equations, a query never runs it again: with
+    the inputs of the run, it reads its results; after a change, it raises an error that says to call `run()`; and the
+    solution's copy, `sol(analysis)`, gives the loads at the solution, as numbers.
+    """
+    airplane = make_airplane()
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3.0)
+    analysis = analyze(asb.NonlinearLiftingLine, airplane, alpha_deg=alpha)
+    aero = analysis.run()
+    opti.subject_to(aero["CL"] == 0.5)
+    sizes = opti.nx, opti.ng
+    analysis.get_spanwise_loads()
+    assert (opti.nx, opti.ng) == sizes
+    sol = opti.solve(verbose=False)
+    loads = sol(analysis).get_spanwise_loads()
+    assert (opti.nx, opti.ng) == sizes
+    assert np.is_number(loads["root_bending_moment"])
+    fresh = analyze(asb.NonlinearLiftingLine, airplane, alpha_deg=sol(alpha)).get_spanwise_loads()
+    assert loads["root_bending_moment"] == pytest.approx(fresh["root_bending_moment"], rel=1e-6)
+    analysis.op_point.velocity = 25
+    with pytest.raises(RuntimeError, match="call `run\\(\\)`"):
+        analysis.get_spanwise_loads()
+    assert (opti.nx, opti.ng) == sizes
 
 
 @pytest.mark.parametrize("Analysis", [asb.AeroBuildup, *ANALYSES])

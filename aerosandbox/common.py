@@ -10,15 +10,18 @@ from aerosandbox._files import _path, _to_write
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
-from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, untraced
+from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, read_batch, untraced
 from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+import contextlib
 import contextvars
 import copy
 import functools
 import inspect
+import numpy as _numpy
+import operator
 from typing import Any, Callable, Generic, Iterable, Iterator, NamedTuple, Self, TypeVar, overload
 from os import PathLike
 from pathlib import Path
@@ -53,6 +56,12 @@ _RENAMED_RESULTS = {
     "Xnp": "'x_np'",
 }
 
+# The pitching moment of an airfoil is "CM", and that of an airplane "Cm": the key of one asked of the other, and the hint
+_SIBLING_KEYS = {
+    "CM": ("Cm", "the pitching moment of an airplane is 'Cm' ('CM' is that of an airfoil, and 'Cl' is the rolling moment)"),
+    "Cm": ("CM", "the pitching moment of an airfoil is 'CM' ('Cm' is that of an airplane)"),
+}
+
 
 class _Results(dict):
     """
@@ -61,6 +70,7 @@ class _Results(dict):
     """
 
     _old_keys: dict[str, str] = _RENAMED_RESULTS  # Keys of earlier versions, and what to write instead
+    _guide = " See the guide 'Results of the analyses'."  # Where the keys are listed
 
     def _is_renamed(self, key) -> bool:
         return not dict.__contains__(self, key) and (
@@ -81,13 +91,24 @@ class _Results(dict):
     def __missing__(self, key):
         if key in self._old_keys:
             raise _renamed.with_guide(
-                KeyError(f"{key!r} is now {self._old_keys[key]}. See the guide 'Results of the analyses'.")
+                KeyError(f"{key!r} is now {self._old_keys[key]}.{self._guide}")
             )
         if _renamed.RENAMED.get(key) in self:
             raise _renamed.with_guide(
                 KeyError(_renamed.message("results", key, _renamed.RENAMED[key], "key"))
             )
+        sibling = _SIBLING_KEYS.get(key)
+        if sibling is not None and dict.__contains__(self, sibling[0]):
+            raise KeyError(f"{key!r}: {sibling[1]}.")
         raise KeyError(key)
+
+
+def _inputs_left_out(*inputs: str) -> dict[str, str]:
+    """
+    For the `_old_keys` of the results of a function that returned all of its local variables before version 5: its
+    inputs, which raise a `KeyError` that says to use the value given.
+    """
+    return dict.fromkeys(inputs, "left out, as it is an input: use the value that you gave")
 
 
 def _map_tensors(f: Callable, x):
@@ -120,7 +141,8 @@ def _get_numbers(x):
     def get_number(x):
         if np.library_of(x) == "torch" and np.is_symbolic(x):
             raise NotImplementedError(
-                "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
+                "This needs the numbers of its inputs, which a batch of `torch.vmap()` does not give here. Use a loop, or "
+                "`torch.stack([f(x) for x in xs])`."
             )
         value = np.get_value(x)
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
@@ -140,21 +162,22 @@ def _solve_with_numbers(x, solve: Callable):
 def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
     """
     Return `solve(_get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
-    `jax.vmap()` traces now, or with unknowns of an outer problem, such as of `np.gradient_of()` or of another `Opti`
-    (unsolved arrays): JAX calls `solve` with the numbers when the traced function runs, and an `Opti` wherever it
-    evaluates them, as at each of its iterates (see `np.call_later()`). So the results have no derivatives: give them
-    their derivatives with `np.differentiate_root()`. For JAX, a solve that raises a ValueError or a RuntimeError, as for
-    inputs that are not finite, gives NaN, since an error can't be raised there.
+    `jax.vmap()` traces now, with tensors in a batch of `torch.vmap()`, or with unknowns of an outer problem, such as of
+    `np.gradient_of()` or of another `Opti` (unsolved arrays): JAX calls `solve` with the numbers when the traced function
+    runs, PyTorch with those of each case of the batch, one after the other, and an `Opti` wherever it evaluates them, as
+    at each of its iterates (see `np.call_later()`). So the results have no derivatives: give them their derivatives with
+    `np.differentiate_root()`. For JAX, a solve that raises a ValueError or a RuntimeError, as for inputs that are not
+    finite, gives NaN, since an error can't be raised there.
     """
     library = _find_in(x, np.library_of)
-    kind = ("unsolved",) if library == "unsolved" else ("jax",)
+    kind = ("unsolved",) if library == "unsolved" else ("torch",) if library == "torch" else ("jax",)
     arrays = []
     _map_arrays(lambda a: arrays.append(a) or a, x, kind)
 
     def solve_with_numbers(*values):
         values = iter(values)
         numbers = _get_numbers(_map_arrays(lambda _: next(values), x, kind))
-        if kind == ("unsolved",):  # Errors stay errors, see `np.call_later()`
+        if kind != ("jax",):  # Errors stay errors, see `np.call_later()`
             return solve(numbers)
         try:
             return solve(numbers)
@@ -162,6 +185,26 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
             return tuple(np.full(shape, np.nan) for shape in shapes)
 
     return call_later(solve_with_numbers, shapes, arrays)
+
+
+def _solve_cases_left(x, root, solve: Callable, has_numbers: Callable[[], bool] = lambda: True):
+    """
+    Return `root`, from a fixed number of steps for the whole batch of `torch.vmap()` at once (see `_find_root_near()`),
+    where they converged; in a case where they gave NaN, the first result of `solve(_get_numbers(x))`, a solve with the
+    numbers of that case alone, as in a loop (see `_solve_later()`), if `has_numbers()`: else NaN stays. A batch whose steps
+    all converged costs one read of the values.
+    """
+    cases = read_batch(root)
+    if cases is None or not np.any(np.isnan(cases)) or not has_numbers():
+        return root
+
+    def solve_if_left(numbers):
+        x, root = numbers
+        if np.all(np.isfinite(root)):  # The steps converged
+            return (root,)
+        return (np.asarray(solve(x)[0], float),)
+
+    return _solve_later((x, root), solve_if_left, (np.shape(root),))[0]
 
 
 def _is_captured(x) -> bool:
@@ -264,11 +307,17 @@ def _are_known_to_be_equal(a, b) -> bool:
     if a is b:
         return True
     if type(a) in _NUMBERS and type(b) in _NUMBERS:  # The common case, at once: the same as below
-        return bool(a == b)
+        return bool(a == b) or (a != a and b != b)
     contents = [x.__dict__ if isinstance(x, AeroSandboxObject) else x for x in (a, b)]
     if not np.is_number(contents) or np.shape(a) != np.shape(b):
         return False
-    return bool(np.all(a == b))
+    return _all_equal(a, b)
+
+
+def _all_equal(a, b) -> bool:
+    """`np.all(a == b)`, but NaN equals NaN: both are the same value, as in a copy of an object, or in its file."""
+    equal = a == b
+    return bool(np.all(equal)) or bool(np.all(equal | ((a != a) & (b != b))))
 
 
 def _stack(trees: list, join: Callable[[list], Any] = np.stack):
@@ -464,6 +513,22 @@ def _takes_deflections(analysis) -> bool:
     )
 
 
+def _broadcast_batches(owner: str, shapes: Sequence[tuple[str, tuple[int, ...]]]) -> tuple[int, ...]:
+    """
+    Return the shape of a batch of parts whose batches have these shapes, by the names of the parts, broadcast together as
+    in NumPy; else raise an error of `owner` that names the parts.
+    """
+    try:
+        return _numpy.broadcast_shapes(*(shape for _, shape in shapes))
+    except ValueError:
+        raise ValueError(
+            f"{owner}: the batches of "
+            + ", ".join(f"{name} {tuple(shape)}" for name, shape in shapes if tuple(shape) != ())
+            + " don't broadcast together. Batches follow NumPy's rule of broadcasting: for every pair of them, use "
+            "shapes such as (4, 1) and (3,)."
+        ) from None
+
+
 class _Batch:
     """
     The batch of an analysis: its operating point, its moment reference point `xyz_ref` (if it has one), and the
@@ -489,20 +554,14 @@ class _Batch:
         self.deflections: dict[int, Any] = {
             i: surface.deflection_deg for i, surface in enumerate(surfaces) if np.ndim(surface.deflection_deg) > 0
         }
-        shapes = {
-            "the operating point": self.shape_of_op_point,
-            **({} if self.xyz_ref is None else {"`xyz_ref`": _shape_of_vectors(self.xyz_ref)}),
-            **{f"the deflection of {surfaces[i].name!r}": np.shape(v) for i, v in self.deflections.items()},
-        }
-        try:
-            self.shape = np.broadcast_shapes(*shapes.values())
-        except ValueError:
-            raise ValueError(
-                f"{type(analysis).__name__}: the batches of "
-                + ", ".join(f"{name} {shape}" for name, shape in shapes.items())
-                + " don't broadcast together. Batches follow NumPy's rule of broadcasting: for every pair of them, use "
-                "shapes such as (4, 1) and (3,)."
-            ) from None
+        self.shape = _broadcast_batches(
+            type(analysis).__name__,
+            [
+                ("the operating point", self.shape_of_op_point),
+                *([] if self.xyz_ref is None else [("`xyz_ref`", _shape_of_vectors(self.xyz_ref))]),
+                *((f"the deflection of {surfaces[i].name!r}", np.shape(v)) for i, v in self.deflections.items()),
+            ],
+        )
         self.n = int(np.prod(self.shape))
 
     def is_as_given(self, batch_axes: int) -> bool:
@@ -637,14 +696,18 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
                     "as its results have the shapes that a run gives."
                 )
             _check_arrays_in_airplane(self, shape)
+            _last_runs.pop(id(self), None)  # Until it ran (what it keeps from a batch is of no run at its inputs, but of one)
             if batch.is_as_given(batch_axes(self)):
-                return method(self, *args, **kwargs)
+                results = method(self, *args, **kwargs)
+                _record_run(self)
+                return results
 
             def run(analysis):
                 return method(analysis, *args, **kwargs)
 
             if n == 1:
                 results = _stack([batch.run_at_its_point(run)])
+                _record_run(self)
             elif batch_axes(self) == 0:
                 results = _stack([run(batch.part(i)) for i in range(n)])
             elif not batch.deflections or _takes_deflections(self):
@@ -678,11 +741,115 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
     return decorate
 
 
+# The inputs of each analysis at its last run, by `id()`, whose results it keeps for later queries (see `_record_run()`)
+_last_runs: dict[int, tuple[weakref.ref, list]] = {}
+# The analyses whose inputs were checked, inside a method that reads what they kept many times (see `_inputs_held()`)
+_held: contextvars.ContextVar[frozenset[int]] = contextvars.ContextVar("held", default=frozenset())
+
+
+def _add_inputs(x: Any, inputs: list) -> None:
+    """
+    Add to `inputs` what is in `x`, for `_record_run()`: each object, number and name in it, and in those of the objects in
+    it, but for their results (`_results`) and the contents of read-only parts, which can't change (see `_read_only`). A
+    tensor of PyTorch comes with the counter of its changes in place, `_version`, as an optimizer's step makes them.
+    """
+    inputs.append(x)
+    torch = sys.modules.get("torch")
+    if torch is not None and isinstance(x, torch.Tensor):
+        inputs.append(x._version)
+    elif isinstance(x, AeroSandboxObject):
+        if not _is_read_only(x):
+            _add_attributes(x, inputs)
+    elif isinstance(x, dict):
+        for key, value in x.items():
+            inputs.append(key)
+            _add_inputs(value, inputs)
+    elif isinstance(x, (list, tuple)):
+        for value in x:
+            _add_inputs(value, inputs)
+
+
+def _add_attributes(obj: "AeroSandboxObject", inputs: list) -> None:
+    """Add to `inputs` the names and values of the attributes of an object but its results, for `_record_run()`."""
+    results = _get_result_attributes(type(obj))
+    for name, value in vars(obj).items():
+        if name not in results:
+            inputs.append(name)
+            _add_inputs(value, inputs)
+
+
+def _record_run(analysis: "AeroSandboxObject") -> None:
+    """
+    Record the inputs of an analysis that ran, after the run: those that its results, which it keeps as attributes
+    (`_results`), follow from. `_run_again_if_changed()` compares them by identity (numbers and names by value), which sees
+    each input set since, also in the objects that it holds, such as `analysis.op_point.alpha_deg = 8`, and a tensor
+    changed in place. Not seen: an element of an array changed in place, such as `op_point.alpha_deg[0] = 8`, nor a value
+    that a function such as `added_velocity` captures.
+    """
+    key = id(analysis)
+    inputs: list = []
+    _add_attributes(analysis, inputs)
+    _last_runs[key] = (weakref.ref(analysis, lambda reference: _last_runs.pop(key, None)), inputs)
+
+
+def _are_the_same(a: Any, b: Any) -> bool:
+    """Whether two inputs of `_record_run()` are the same: the same object, or equal numbers or names."""
+    return a is b or (type(a) is type(b) and type(a) in (int, float, str) and a == b)
+
+
+def _run_again_if_changed(analysis: Any, *results: str) -> None:
+    """
+    Run an analysis again, for a method that reads what it kept from its last run, such as `get_spanwise_loads()`, if an
+    input changed since (see `_record_run()`): what follows from its inputs is of its inputs. One without a record of its
+    run, as a copy, a solution (`sol(analysis)`), a pickle or a loaded file, answers from its `results` if it has them all,
+    as their inputs are its own, and is recorded then; else it runs. Where a run would add unknowns and equations to an
+    `Opti` again, as that of an `ImplicitAnalysis` in a problem, a changed input raises an error that says to call `run()`.
+    """
+    if id(analysis) in _held.get():
+        return
+    entry = _last_runs.get(id(analysis))
+    if entry is None or entry[0]() is not analysis:
+        if all(hasattr(analysis, name) for name in results):
+            _record_run(analysis)
+        else:
+            analysis.run()
+        return
+    inputs: list = []
+    _add_attributes(analysis, inputs)
+    if len(inputs) == len(entry[1]) and all(map(_are_the_same, inputs, entry[1])):
+        return
+    if isinstance(analysis, ImplicitAnalysis) and (
+        analysis.opti_provided
+        or any(_get_opti(x) is not None for x in inputs if not isinstance(x, (AeroSandboxObject, dict, list, tuple)))
+    ):
+        raise RuntimeError(
+            f"{type(analysis).__name__}: an input changed since its last `run()`, whose results this reads. Here a run adds "
+            "its unknowns and equations to the `Opti`, so call `run()` yourself after the change, once, and use what it "
+            "returns."
+        )
+    analysis.run()
+
+
+@contextlib.contextmanager
+def _inputs_held(analysis: Any) -> Generator[None]:
+    """
+    Skip `_run_again_if_changed()` of an analysis inside: for a method that checked it, and then reads what the analysis
+    kept many times, as the steps of a streamline do, while its inputs stay as they are.
+    """
+    token = _held.set(_held.get() | {id(analysis)})
+    try:
+        yield
+    finally:
+        _held.reset(token)
+
+
 @functools.lru_cache
 def _get_argument_names(cls: type) -> tuple[list[str], bool]:
     """Get the names of the arguments of a class, and whether it also takes others (`**kwargs`)."""
-    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside.
-    signature = inspect.signature(cls.__init__, follow_wrapped=False)
+    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside: but through
+    # `_renamed.old_arguments()`, since `__new__` checks the old names of the table itself.
+    init = inspect.unwrap(cls.__init__, stop=lambda f: not getattr(f, "_takes_old_names", False))
+    signature = inspect.signature(init, follow_wrapped=False)
     parameters = list(signature.parameters.values())[1:]  # Without `self`
     names = [
         p.name for p in parameters if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
@@ -693,12 +860,19 @@ def _get_argument_names(cls: type) -> tuple[list[str], bool]:
 @functools.cache
 def _get_renamed(cls: type) -> dict[str, str]:
     """
-    Return the old names of the attributes of a class, with the names that they are stored by: those of its angles in
-    degrees, among its arguments, methods, and properties, and those of its table `_old_names` (see `aerosandbox._renamed`).
+    Return the old names of the attributes of a class, with the names that they are stored by: those of the angles in
+    degrees of AeroSandbox's own classes among it and its bases (their arguments, methods, properties, and results), which
+    had the old names in AeroSandbox 4, and those of its table `_old_names` (see `aerosandbox._renamed`). A user's own
+    class may use an old name for anything, such as `alpha` in radians besides its own `alpha_deg`.
     """
-    names = set(inspect.signature(cls.__init__).parameters)
+    names = set()
+    for c in cls.__mro__:
+        if _is_own_module(c.__module__):
+            names.update(vars(c), vars(c).get("_results", ()))
+            if "__init__" in vars(c):
+                names.update(inspect.signature(vars(c)["__init__"]).parameters)
     table = {old: new if isinstance(new, str) else new[0] for old, new in _renamed.old_names(cls).items()}
-    return {**_renamed.renamed_in(names.union(*map(vars, cls.__mro__))), **table}
+    return {**_renamed.renamed_in(names), **table}
 
 
 def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeError:
@@ -779,34 +953,17 @@ def _get_result_attributes(cls: type) -> frozenset[str]:
     return frozenset(name for c in cls.__mro__ for name in vars(c).get("_results", ()))
 
 
-def _floats(x):
+def _as_leaf(x):
     """
-    Return `x` with floats in place of its integers, also those of NumPy and their arrays, and in lists, tuples and
-    dictionaries; booleans stay. A container without integers stays the same object.
+    Return a number of an object as a leaf of its tree: an integer, also one of NumPy or an array of them, as a float, so
+    that JAX and PyTorch can take derivatives by it, as by the other numbers, and `jax.jit()` compiles once for `chord=1`
+    and `chord=1.5`. The object itself keeps the integer, as given, for a count such as `range(self.n)`.
     """
-    if isinstance(x, (bool, np.bool_)):
-        return x
-    if isinstance(x, (int, np.integer)):
+    if isinstance(x, (int, np.integer)):  # Not a boolean, which is no leaf
         return float(x)
     if type(x) is np.ndarray and x.dtype.kind in "iu":
         return x.astype(float)
-    if isinstance(x, (list, tuple, dict)):
-        items = list(x.values() if isinstance(x, dict) else x)
-        new = [_floats(item) for item in items]
-        if all(a is b for a, b in zip(new, items)):
-            return x
-        if isinstance(x, dict):
-            return type(x)(zip(x.keys(), new))
-        return type(x)(*new) if hasattr(x, "_fields") else type(x)(new)
     return x
-
-
-def _to_store(cls: type, name: str, value):
-    """
-    Return the value that an object of a class stores for an attribute: integers become floats, so that JAX and PyTorch
-    can take derivatives by them, as by the other numbers of an object, except in the attributes of `_decides_the_model`.
-    """
-    return value if name in _get_fixed_attributes(cls) else _floats(value)
 
 
 class _FixedArray:
@@ -850,7 +1007,7 @@ def _split(x, numbers: list, is_fixed: bool = False):
     if is_fixed:
         return _FixedArray(x) if type(x) is np.ndarray else x
     if isinstance(x, AeroSandboxObject) or _is_number(x):
-        numbers.append(x)
+        numbers.append(_as_leaf(x))
         return _NUMBER
     return x
 
@@ -962,9 +1119,10 @@ def _from_tree(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
     for name, value in _join(layout, iter(numbers)).items():
         # As given, also integers, such as the axes that `vmap` takes for each number; tensors as `__setattr__()` does
         object.__setattr__(obj, name, np.adopt(value))
-    if not all(isinstance(x, AeroSandboxObject) or _is_number(x) for x in numbers):
-        # JAX and PyTorch also put other things in the places of the numbers, such as None, to find what is where. Then,
-        # the object keeps its layout, so that it is the same tree.
+    if not all(isinstance(x, AeroSandboxObject) or (_is_number(x) and _as_leaf(x) is x) for x in numbers):
+        # JAX and PyTorch also put other things in the places of the numbers, such as None, to find what is where, or
+        # integers, such as the axes of `vmap()`. Then, the object keeps its layout, so that it is the same tree, with
+        # the same leaves.
         obj.__dict__[_LAYOUT] = layout
     return obj
 
@@ -1311,13 +1469,10 @@ class AeroSandboxObject(ABC):
 
     def __setattr__(self, name: str, value: Any) -> None:
         """
-        Set an attribute, but store arrays of PyTorch and CasADi as ones that work together with NumPy's.
-
-        Integers become floats; see `_to_store()`.
+        Set an attribute, but store arrays of PyTorch and CasADi as ones that work together with NumPy's. Numbers stay as
+        given, integers too; the leaves of the tree of an object are floats (see `_as_leaf()`).
         """
-        if name == "__dict__":  # As in `x.__dict__ = sol(x.__dict__)`
-            value = {k: _to_store(type(self), k, v) for k, v in value.items()}
-        else:
+        if name != "__dict__":  # As in `x.__dict__ = sol(x.__dict__)`, which is stored as it is
             if _is_read_only(self):
                 raise _renamed.with_guide(
                     AttributeError(f"Cannot set `{name}` of this {type(self).__name__}: {_READ_ONLY_MESSAGE}")
@@ -1330,7 +1485,7 @@ class AeroSandboxObject(ABC):
             if name in _renamed.OLD_NAMES:
                 # Else, `xsec.twist = 3` would add an attribute that nothing reads
                 name = self._new_name(name)
-            value = np.adopt(_to_store(type(self), name, value))
+            value = np.adopt(value)
         super().__setattr__(name, value)
 
     def __dir__(self) -> list[str]:
@@ -1365,9 +1520,13 @@ class AeroSandboxObject(ABC):
         return name
 
     def _check_renamed(self, name: str) -> None:
-        """Raise an `AttributeError` if this is the old name of an angle in degrees of this object."""
+        """
+        Raise an `AttributeError` if this is the old name of an angle in degrees of this object (see `_get_renamed()`), or
+        one of AeroSandbox's own objects stores its new name, as `Trim` stores `deflections_deg`. A user's own class may
+        store both names.
+        """
         new = _renamed.RENAMED[name]
-        if new in self.__dict__ or name in _get_renamed(type(self)):
+        if name in _get_renamed(type(self)) or (new in self.__dict__ and _is_own_module(type(self).__module__)):
             raise _renamed.with_guide(
                 AttributeError(_renamed.message(type(self).__name__, name, new, "attribute"), name=name, obj=self)
             )
@@ -1391,7 +1550,8 @@ class AeroSandboxObject(ABC):
         This provides a more sensible default for classes that represent
         physical objects than checking for memory equivalence. Comparison is
         done by checking if the two objects are of the same type and have
-        identical ``__dict__`` contents.
+        identical ``__dict__`` contents. A NaN equals a NaN in the same place,
+        and the ``opti`` of an analysis, which files do not keep, is left out.
 
         Parameters
         ----------
@@ -1419,7 +1579,7 @@ class AeroSandboxObject(ABC):
             if type(a) is type(b) and isinstance(a, (list, tuple)):
                 return len(a) == len(b) and all(are_equal(x, y) for x, y in zip(a, b))
             try:
-                return bool(np.all(a == b))
+                return _all_equal(a, b)
             except (ValueError, TypeError):
                 # For example, NumPy raises a ValueError when comparing arrays
                 # with non-broadcastable shapes; such attributes are not equal.
@@ -1430,14 +1590,15 @@ class AeroSandboxObject(ABC):
             return type(default) is _Default and not default.compared_as_given
 
         def get_attributes(obj) -> dict[str, Any]:
-            # The metadata is about the file that an object was saved to, not about the object, and the flight path that
-            # a `Trim` notes on its operating point is about the trim. An input that was not given counts as the value
-            # that it follows (see `_Default`), also where an object of an earlier version (a file, a pickle) lacks it
+            # The metadata is about the file that an object was saved to, not about the object, the flight path that a
+            # `Trim` notes on its operating point is about the trim, and the `Opti` of an analysis is where it is solved,
+            # which files, pickles and copies of one solved alone do not keep. An input that was not given counts as the
+            # value that it follows (see `_Default`), also where an object of an earlier version (a file, a pickle) lacks it
             keys = [*obj.__dict__, *(k for k in _followed_inputs(type(obj)) if k not in obj.__dict__)]
             return {
                 k: getattr(obj, k) if follows_a_value(obj, k) else obj.__dict__[k]
                 for k in keys
-                if k not in ("_asb_metadata", "_flight_path")
+                if k not in ("_asb_metadata", "_flight_path", "_opti")
             }
 
         return are_equal(get_attributes(self), get_attributes(other))
@@ -1577,7 +1738,7 @@ class AeroSandboxObject(ABC):
             Use ``copy()``.
         """
         warnings.warn(
-            "`x.deepcopy()` is now the same as `x.copy()`, and works until version 6. Use `x.copy()`." + _renamed.guide_once(),
+            "`x.deepcopy()` is now the same as `x.copy()`, and works until version 6. Use `x.copy()`." + _renamed.guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -1603,7 +1764,7 @@ class AeroSandboxObject(ABC):
         import warnings
 
         warnings.warn(
-            "`x.substitute_solution(sol)` is deprecated, and works until version 6. Use `x = sol(x)`." + _renamed.guide_once(),
+            "`x.substitute_solution(sol)` is deprecated, and works until version 6. Use `x = sol(x)`." + _renamed.guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -1611,6 +1772,133 @@ class AeroSandboxObject(ABC):
         if not inplace:
             return solved
         self.__dict__ = solved.__dict__
+
+
+class _Batched(AeroSandboxObject):
+    """
+    An object whose inputs can be arrays, for a batch of items: their shapes broadcast together, as in NumPy, into the
+    shape of the batch (in `torch.vmap()` and `jax.vmap()`, that of each case). `[i]` selects items as NumPy does in an
+    array of that shape, and `len()` and iteration go along its first axis. An object without a batch is one item, as a
+    0-d array: `[...]` and `[()]` give it, and so do `[0]` and `[-1]`; any other index raises an `IndexError`.
+    """
+
+    # The inputs whose values have axes of their own after those of the batch, such as a matrix for each item: how many
+    _own_axes: dict[str, int] = {}
+
+    @abstractmethod
+    def _inputs(self) -> list[tuple[Any, str]]:
+        """The inputs that can have a value for each item of the batch: (object, attribute name)."""
+
+    def _shapes(self) -> tuple[list[tuple[Any, str]], list, list[tuple[tuple[int, ...], tuple[int, ...]]]]:
+        """The inputs, their values, and the shape of the batch of each and that of its own axes."""
+        inputs = self._inputs()
+        values = [getattr(obj, name) for obj, name in inputs]
+        shapes = []
+        for (obj, name), value in zip(inputs, values):
+            shape = value.shape if type(value) is np.ndarray else () if type(value) is float else np.shape(value)
+            n = max(len(shape) - obj._own_axes.get(name, 0), 0)
+            shapes.append((shape[:n], shape[n:]))
+        return inputs, values, shapes
+
+    def _batch_shape(self, of: tuple | None = None) -> tuple[int, ...]:
+        """Return the shape of the batch: that of all inputs together, by NumPy's rule of broadcasting."""
+        inputs, _, shapes = self._shapes() if of is None else of
+        batches = [batch for batch, _ in shapes]
+        distinct = set(batches) - {()}
+        if len(distinct) <= 1:  # Quicker than NumPy, for the usual batch
+            return tuple(distinct.pop()) if distinct else ()
+        return _broadcast_batches(type(self).__name__, [(f"`{name}`", shape) for (_, name), shape in zip(inputs, batches)])
+
+    def _map(self, f: Callable[[Any, tuple[int, ...], tuple[int, ...]], Any], of: tuple | None = None) -> Self:
+        """Return a copy, with `f(x, batch, own)` for each input `x`, the shape of its batch, and that of its own axes."""
+        inputs, values, shapes = self._shapes() if of is None else of
+        new_values = [f(value, batch, own) for value, (batch, own) in zip(values, shapes)]
+        # The copy takes the new NumPy arrays in place of the old ones, which it doesn't copy; the rest are set after
+        copies: dict[int, Any] = {id(v): w for v, w in zip(values, new_values) if w is not v and type(v) is np.ndarray}
+        _make(type(self))  # Registers the classes with JAX and PyTorch if they were imported since
+        new = _copy(self, copies)
+        for (obj, name), value, new_value in zip(inputs, values, new_values):
+            if new_value is not value and type(value) is not np.ndarray:
+                setattr(copies[id(obj)], name, new_value)
+        return new
+
+    def _map_inputs(self, f: Callable[[Any], Any], *, scalars: bool = False) -> Self:
+        """Return a copy, with `f(x)` for each input `x` that has a batch. Scalars stay as they are, unless `scalars`."""
+        return self._map(lambda x, batch, own: f(x) if scalars or batch else x)
+
+    def __getitem__(self, index: Any) -> Self:
+        """
+        Return the items at an index, as NumPy selects them in an array of the batch's shape; e.g.,:
+
+        >>> op_point = asb.OperatingPoint(velocity=20, alpha_deg=np.linspace(-5, 10, 16))
+        >>> first_op_point = op_point[0]
+        """
+        return self._at(index, self._shapes())
+
+    def _at(self, index: Any, of: tuple) -> Self:
+        """The items at an index, with the inputs, values and shapes of `_shapes()`."""
+        shape = self._batch_shape(of)
+        if shape == ():
+            try:
+                if (
+                    index is ...
+                    or type(index) is tuple and not index
+                    or not isinstance(index, (bool, np.bool_)) and operator.index(index) in (0, -1)
+                ):
+                    return self.copy()
+            except TypeError:
+                pass
+            raise IndexError(
+                f"This {type(self).__name__} is a single item, as its inputs are scalars: `[0]`, `[-1]`, `[...]` and "
+                f"`[()]` give it, but not `[{index!r}]`."
+            )
+        index = index if isinstance(index, tuple) else (index,)
+        _check_index(index, shape)
+
+        def select(x, batch, own):
+            if not batch:
+                return x
+            if type(x) is not np.ndarray:  # Also pandas, whose index would be its labels
+                x = np.broadcast_to(x, shape + own)
+            elif batch != shape:
+                x = _numpy.broadcast_to(x, shape + own)
+            item = x[index + (slice(None),) * len(own)]
+            # A part of the array, which must not change with it: a copy, also of an `Opti`'s, whose parts see later writes
+            if type(item) is np.ndarray:
+                return item if item.flags.owndata else item.copy()
+            return item.copy() if np.library_of(item) == "unsolved" else item
+
+        return self._map(select, of)
+
+    def __len__(self) -> int:
+        """The length of the first axis of the batch, or 1 for an object without a batch."""
+        shape = self._batch_shape()
+        return shape[0] if shape else 1
+
+    def __iter__(self) -> Iterator[Self]:
+        """The items along the first axis of the batch, as `[i]` gives them; an object without a batch is one item."""
+        of = self._shapes()
+        shape = self._batch_shape(of)
+        return (self._at(i, of) for i in range(shape[0] if shape else 1))
+
+
+def _check_index(index: tuple, shape: tuple[int, ...]) -> None:
+    """
+    Raise NumPy's `IndexError` for an index outside of a batch of this shape, where JAX would take the nearest item. An
+    index of tensors or other arrays, such as a traced one in `jax.jit()`, is left to their library.
+    """
+    if len(index) == 1 and type(index[0]) is int:  # The usual one, quickly
+        if not -shape[0] <= index[0] < shape[0]:
+            raise IndexError(f"index {index[0]} is out of bounds for axis 0 with size {shape[0]}")
+        return
+    plain = (int, bool, slice, type(None), type(...), np.integer, np.bool_)
+    if all(
+        isinstance(i, plain)
+        or type(i) is np.ndarray
+        or type(i) is list and all(isinstance(j, (int, np.integer, np.bool_)) for j in i)
+        for i in index
+    ):
+        _numpy.broadcast_to(False, shape)[index]
 
 
 @_renamed.renamed_arguments  # Names `allow_pickle` in its error for a 4.x call that gives it by position
@@ -1815,6 +2103,11 @@ class ExplicitAnalysis(AeroSandboxObject):
     ``default_analysis_specific_options``. The decorators with which AeroSandbox's own
     analyses take batches of operating points are private.
 
+    Its attributes are stored as given, integers too. Under ``jax.jit()``, ``vmap()``,
+    ``grad()`` and ``torch.func`` of the analysis itself, its integers are traced too,
+    so a count that ``range()`` or a shape needs fails there: make the analysis inside
+    the transformed function instead.
+
     This class provides the "analysis-specific options" feature, which allows
     geometry objects to be tagged with flags that change how different analyses
     act on them.
@@ -1926,7 +2219,10 @@ class ImplicitAnalysis(AeroSandboxObject):
        ``__init__()`` declares is solved for, from the equations that it adds there. These unknowns are states, as
        those of ``Trim``: ``explain()`` lets them follow their equations, and ``Opti.analyze()`` solves for them with
        the design held. So declare there only what its own equations determine, as many equations as unknowns.
-    5. **Derivatives** through it, by PyTorch and JAX, come from its equations, with nothing more to write.
+    5. **Derivatives** through it, by PyTorch and JAX, come from its equations, with nothing more to write. Under
+       ``jax.jit()``, ``vmap()``, ``grad()`` and ``torch.func`` of the analysis itself, its integers are traced too, so
+       a count that ``range()`` or a shape needs fails there: make the analysis inside the transformed function
+       instead.
     6. **Copies.** ``copy()`` and ``copy.copy()`` work always; ``copy.deepcopy()`` and ``pickle``, once it is solved
        alone. In a problem, its ``Opti`` can't be copied: ``copy()`` gives a copy in the same problem, and the others
        raise a ``TypeError`` that says so. A file: ``save(allow_pickle=True)`` writes one of your own class, once it
@@ -2021,6 +2317,9 @@ class ImplicitAnalysis(AeroSandboxObject):
                 self.__dict__ = sol(self.__dict__)
                 _forget_opti(self, opti)  # Its results are numbers now: no `Opti`, so that it can be copied and pickled
 
+        # Its own module, not that of `__init__`: else, `dill` pickles it, in the class of a script, with a copy of the
+        # globals of this module, and fails (`save(allow_pickle=True)`)
+        init_wrapped.__module__ = __name__
         return init_wrapped
 
     def __getstate__(self) -> dict:

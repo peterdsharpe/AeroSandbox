@@ -41,7 +41,9 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     A value that is an array is one cell; where a record has no value, as of an output that another record has, the
     cell is missing (NaN or None, as pandas has it: `isna()` finds it). A row is a start, by its variables:
     `opti.set_initial(table.loc[i])`, or with the duals too, from its file:
-    `opti.set_initial(table.loc[i, ("run", "path")], initialize_duals=True)`.
+    `opti.set_initial(table.loc[i, ("run", "path")], initialize_duals=True)`. A record of a failed run, as of a sweep's
+    `sweep[i]` kept by `on_failure="last"` or `"best"`, holds the point where that solve ended, so that it is a start too,
+    where `sweep(x)` gives NaN: `table[table["stats", "success"].eq(True)]` leaves these out.
 
     Experimental: its names, arguments and results may change in any 5.x release.
 

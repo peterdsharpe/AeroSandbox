@@ -10,7 +10,7 @@ execute:
 import _common  # The look of the figures
 ```
 
-There are two ways to estimate the mass of a part: equations fitted to existing airplanes, or its shape and the density of its material. `asb.MassProperties` then adds up the parts to the mass, center of gravity, and moments of inertia of the whole airplane. For five real airplanes, the equations are 7 to 22% off in the empty mass, unless you calibrate them with a similar airplane.
+There are two ways to estimate the mass of a part: equations fitted to existing airplanes, or its shape and the density of its material. `asb.MassProperties` then adds up the parts to the mass, center of gravity, and moments of inertia of the whole airplane. For five real airplanes, the equations are 6 to 21% off in the empty mass, unless you calibrate them with a similar airplane.
 
 The example is a two-seat training airplane similar to a Cessna 152, which weighs about 490 kg empty.
 
@@ -169,17 +169,17 @@ Improve the estimates of the heaviest parts first (@fig-weight-buildup): a small
 
 ### How accurate is this?
 
-The estimate for the trainer is `{python} f"{empty_mass / 490 - 1:.0%}"` too high. For airliners, the sum is 7 to 22% too low, although some parts are too heavy:
+The estimate for the trainer is `{python} f"{empty_mass / 490 - 1:.0%}"` too high. For airliners, the sum is 6 to 21% too low, although some parts are too heavy:
 
 | Estimated / published | DC-9-30 | 737-200 | DC-10-10 | 747-100 |
 |:---|---:|---:|---:|---:|
-| **Empty mass** | **0.84** | **0.81** | **0.78** | **0.93** |
+| **Empty mass** | **0.84** | **0.82** | **0.79** | **0.94** |
 | Wing | 0.77 | 0.74 | 1.02 | 1.19 |
-| Landing gear | 1.09 | 1.15 | 1.16 | 1.25 |
+| Landing gear | 1.22 | 1.29 | 1.30 | 1.40 |
 | Nacelles (engine housings) | 1.29 | 1.29 | 0.80 | 0.88 |
 | Furnishings and seats | 0.53 | 0.54 | 0.36 | 0.42 |
 | Propulsion, without engines | 0.27 | 0.37 | 0.21 | 0.27 |
-| Hydraulics | 0.31 | 0.26 | 0.09 | 0.09 |
+| Hydraulics | 0.20 | 0.17 | 0.06 | 0.06 |
 
 : Masses from `raymer_cargo_transport_weights`, divided by the published ones (from Stanford's course AA241). {#tbl-airliner-weights}
 
@@ -194,7 +194,8 @@ One reason: a published *operating empty weight* contains things that the equati
 #| code-summary: "Show the calculation with Torenbeek's method"
 from aerosandbox.library.weights import torenbeek_weights as torenbeek
 
-# All control surfaces count as flaps here, so leave out the ailerons
+# The flaps, which Torenbeek counts: the control surfaces at the trailing edge that
+# deflect alike on both sides
 wing.xsecs[0].control_surfaces = [
     asb.ControlSurface(name="Flap", hinge_point=0.75)
 ]

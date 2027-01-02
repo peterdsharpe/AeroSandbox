@@ -261,10 +261,10 @@ def is_casadi_type(x, recursive: bool = True) -> bool:
     """Return whether `x` is, or contains, an unknown of an `Opti`. In new code, use `is_symbolic()`."""
     import warnings
 
-    from aerosandbox._renamed import guide_once
+    from aerosandbox._renamed import guide
 
     warnings.warn(
-        "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide_once(),
+        "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -537,12 +537,12 @@ def is_at_reference() -> bool:
 
 def hold_at(f: Callable, *reference: Any) -> Callable:
     """
-    Return `f`, whose discrete choices (`hold()`) are made at the arguments `reference` where its arrays have no values, and
-    held, as an `Opti` makes them at its initial guess: while JAX traces it, as by `jax.jit(hold_at(f, *reference))`, or
-    while PyTorch captures it in a CUDA graph, as `torch.cuda.make_graphed_callables(hold_at(f, *reference), reference)`
-    does. There, without a reference these choices are formulas, or every case of a structure, as of a wing's
-    halves: exact, but slower. `AeroBuildup` raises an error then (`decides_by_values()`). Called with values, `f`
-    decides by them, as without `hold_at()`.
+    Return `f`, whose discrete choices, such as which way a wing runs, are made at the arguments `reference` where its
+    arrays have no values, and held, as an `Opti` makes them at its initial guess: while JAX traces it, as by
+    `jax.jit(hold_at(f, *reference))`, or while PyTorch captures it in a CUDA graph, as
+    `torch.cuda.make_graphed_callables(hold_at(f, *reference), reference)` does. There, without a reference these choices
+    are formulas, or every case of a structure, as of a wing's halves: exact, but slower. `AeroBuildup` raises an error
+    then. Called with values, `f` decides by them, as without `hold_at()`.
     Experimental: its names, arguments and results may change in any 5.x release.
 
     `reference` are arguments like those of the calls (the same trees of arrays, which take their types). `f` runs once
@@ -669,10 +669,12 @@ def stop_derivatives(x):
 
 def needs_derivatives(x) -> bool:
     """
-    Return whether somebody can ask for the derivatives of what is computed from this array of PyTorch or JAX.
+    Return whether somebody can ask for the derivatives of what is computed from this array of PyTorch or JAX: False for
+    numbers and NumPy's arrays, and True for the unknowns of an `Opti`.
     Experimental: its names, arguments and results may change in any 5.x release.
     """
-    return _module(library_of(x)).needs_derivatives(x)
+    library = library_of(x)
+    return library == "unsolved" or (library is not None and _module(library).needs_derivatives(x))
 
 
 def root(get_residual, value, matrix, solve, *, first: "_FirstRun | None" = None):

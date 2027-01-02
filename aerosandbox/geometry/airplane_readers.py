@@ -361,7 +361,7 @@ def read_AVL(
         notes.add(
             line,
             "the ground plane (iZsym) is not a part of the airplane. To model it, use "
-            f"`asb.AVL(..., ground_effect=True, ground_effect_height={z_ground * unit:g})`."
+            f"`asb.AVL(..., ground_effect_height={z_ground * unit:g})`."
             if z_symmetry > 0
             else "AeroSandbox has no antisymmetric flow about a horizontal plane (iZsym = -1); this is "
             "ignored.",

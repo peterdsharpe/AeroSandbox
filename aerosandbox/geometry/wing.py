@@ -4479,7 +4479,7 @@ def _have_the_same_points(airfoils: list[Airfoil]) -> bool:
     """
     Whether airfoils of coordinates (not Kulfan airfoils, which blend their weights) have equal points, whatever their
     names, in every library: such as copies of tensors that a tree gives each cross-section, where a NumPy airfoil was
-    one object. Numbers by their values; others decided on their values and held (`np.hold()`). Where JAX or PyTorch
+    one object. Numbers by their values; others decided on their values and held (`np._dispatch.hold()`). Where JAX or PyTorch
     trace them, they have none: False, so they are repaneled, as airfoils that differ, which `jax.jit()` cannot trace
     (`Airfoil.LE_index` raises).
     """

@@ -233,6 +233,8 @@ if abs(_rib) < 0.005:
 
 The model's mass of the ribs is `{python} _rib_text`, and it leaves out the web, the edge stock, the spars at the hinge, and the film. Correct the model, and size again: the parts tell you how good the model is. A model that also gives the wing a mass of its own counts it twice; `compare_mass()` says so in its `note`.
 
+Give a group as an `asb.MassProperties` instead of a mass, as for a battery or a servo, and `compare_mass()` also checks where it is: how far its parts move the airplane's center of gravity along x from where the model has it, at most 1% of the mean chord (`cg_tolerance=0.01`: one point of static margin), and how much they change its inertias (by their mass and place alone, for a group that the model gives as a point mass); a last row, `"total"`, compares the model's own groups with all the parts.
+
 ## CAD: STEP and STL {#sec-mfg-cad}
 
 ```{python}
@@ -377,3 +379,5 @@ print(f"Foam block: {block['length'] * 1000:.0f} x {block['span'] * 1000:.0f} x 
 ```
 
 The wire follows the wing's own rulings, so it passes through both kerfed outlines exactly. For a smooth loft, or a panel over several cross-sections, `cut.ruled_error` gives how far the cut is from the wing's surface, and `cut.notes` says so above 0.05 mm.
+
+For the other half, cut its mirror image: a `Wing` of the same cross-sections with y negated (`symmetric=False`), drawn toward -y. Its root is at the left tower too, and it lies upside down on the machine, which its files say.

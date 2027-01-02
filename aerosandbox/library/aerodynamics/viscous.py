@@ -1,4 +1,4 @@
-from aerosandbox._renamed import renamed_arguments
+from aerosandbox._renamed import old_keywords, renamed_arguments
 from aerosandbox._callers import _user_stacklevel
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
@@ -417,8 +417,9 @@ def Cd_profile_e216(*, alpha_deg, Re_c):
     return Cd
 
 
+@old_keywords(Cl="CL")
 @renamed_arguments
-def Cd_wave_e216(Cl, mach, *, sweep_deg=0.0):
+def Cd_wave_e216(CL, mach, *, sweep_deg=0.0):
     r"""
     Compute the wave drag coefficient of an Eppler 216 airfoil, using a curve fit.
 
@@ -427,8 +428,8 @@ def Cd_wave_e216(Cl, mach, *, sweep_deg=0.0):
 
     Parameters
     ----------
-    Cl
-        Lift coefficient
+    CL
+        Lift coefficient. Before version 5, this was `Cl`, which works until version 6.
     mach
         Mach number
     sweep_deg
@@ -448,7 +449,7 @@ def Cd_wave_e216(Cl, mach, *, sweep_deg=0.0):
     )
     mach = np.fmax(mach, 0)
     mach_perpendicular = mach * np.cosd(sweep_deg)  # Relation from FVA Eq. 8.176
-    Cl_perpendicular = Cl / np.cosd(sweep_deg) ** 2  # Relation from FVA Eq. 8.177
+    CL_perpendicular = CL / np.cosd(sweep_deg) ** 2  # Relation from FVA Eq. 8.177
     return (
         np.fmax(
             mach_perpendicular
@@ -457,13 +458,13 @@ def Cd_wave_e216(Cl, mach, *, sweep_deg=0.0):
                 + -1.5483144040727698e-01
                 * np.sqrt(
                     2.1305118052118968e-01
-                    + (Cl_perpendicular - 7.8812272501525316e-01) ** 2
+                    + (CL_perpendicular - 7.8812272501525316e-01) ** 2
                 )
-                + 3.3888938102072169e-03 * Cl_perpendicular
+                + 3.3888938102072169e-03 * CL_perpendicular
             ),
             0,
         )
-        * (1.5298928303149546e00 + 5.2389999717540392e-01 * Cl_perpendicular)
+        * (1.5298928303149546e00 + 5.2389999717540392e-01 * CL_perpendicular)
     ) ** 2
 
 
@@ -573,8 +574,9 @@ def Cd_profile_rae2822(*, alpha_deg, Re_c):
     return Cd
 
 
+@old_keywords(Cl="CL")
 @renamed_arguments
-def Cd_wave_rae2822(Cl, mach, *, sweep_deg=0.0):
+def Cd_wave_rae2822(CL, mach, *, sweep_deg=0.0):
     r"""
     Compute the wave drag coefficient of a RAE2822 airfoil, using a curve fit.
 
@@ -583,8 +585,8 @@ def Cd_wave_rae2822(Cl, mach, *, sweep_deg=0.0):
 
     Parameters
     ----------
-    Cl
-        Lift coefficient
+    CL
+        Lift coefficient. Before version 5, this was `Cl`, which works until version 6.
     mach
         Mach number
     sweep_deg
@@ -604,7 +606,7 @@ def Cd_wave_rae2822(Cl, mach, *, sweep_deg=0.0):
     )
     mach = np.fmax(mach, 0)
     mach_perpendicular = mach * np.cosd(sweep_deg)  # Relation from FVA Eq. 8.176
-    Cl_perpendicular = Cl / np.cosd(sweep_deg) ** 2  # Relation from FVA Eq. 8.177
+    CL_perpendicular = CL / np.cosd(sweep_deg) ** 2  # Relation from FVA Eq. 8.177
     return (
         np.fmax(
             mach_perpendicular
@@ -613,7 +615,7 @@ def Cd_wave_rae2822(Cl, mach, *, sweep_deg=0.0):
                 - 2.0552787101770234e-01
                 * np.sqrt(
                     1.1259268018737063e00
-                    + (Cl_perpendicular - 1.9538856688443659e-01) ** 2
+                    + (CL_perpendicular - 1.9538856688443659e-01) ** 2
                 )
             ),
             0,

@@ -330,6 +330,36 @@ def test_runs_of_one_point(monkeypatch):
         assert runs.eager == (X != b"c" or call == "derivatives")  # b's values, without a Jacobian, went at c
 
 
+def test_grid_patterns():
+    """
+    A block on a grid depends on the entries that each point takes, at that point only, for inputs of all four shapes (an
+    inactive one takes none), with the outputs as CasADi stores them. Its patterns come from the grid's structure, without
+    Python's memory for the pairs of points and entries (listing them took 25 s of a lattice's 34 s set-up).
+    """
+    import tracemalloc
+
+    active = (0, 1, 2, 3)
+
+    def patterns(grid):
+        shapes = (grid, (grid[0], 1), (1, grid[1]), (1, 1), (grid[0], 1))
+        model = _block._Grid(SimpleNamespace(name="m", n_inputs=5, n_outputs=2), grid, shapes, hash((grid, shapes)))
+        values, gradient = (_block._GridBlock("m", g, 0, grid[0] * grid[1], model, active) for g in (False, True))
+        return model, [values.get_jac_sparsity(0, 0, False), *(gradient.get_jac_sparsity(0, i, False) for i in range(3))]
+
+    model, found = patterns((3, 4))
+    takes = onp.zeros((12, model.size))  # [point, entry]
+    onp.put_along_axis(takes, model.indices(onp.arange(12), active), 1.0, axis=1)
+    expected = [onp.tile(takes, (2, 1)), takes.T @ takes, onp.zeros((model.size, 24)), onp.tile(takes.T, (1, 2))]
+    for pattern, dense in zip(found, expected):
+        onp.testing.assert_array_equal(cas.DM(pattern, 1).full(), (dense != 0).astype(float))
+
+    tracemalloc.start()
+    _, found = patterns((100, 101))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert found[1].nnz() > 2 * 100 * 101 and peak < 64 * 1024  # (A list of the pairs took 2 MB)
+
+
 def test_counts_from_one_function():
     """A solve makes one function of its problem for both counts of `_block`, with the objective as one more output."""
     x = cas.Opti().variable(2)

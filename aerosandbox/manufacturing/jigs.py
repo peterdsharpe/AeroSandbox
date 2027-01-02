@@ -150,7 +150,7 @@ class Jigs:
 
 def for_structure(
     airplane: "Airplane",
-    wing: str,
+    wing: "str | Wing",
     *,
     datum_z: float | None = None,
     cradles_at: Sequence[float] | onp.ndarray = (),
@@ -234,8 +234,8 @@ def for_structure(
     ----------
     airplane : Airplane
         The airplane, numbers of one airplane (after a solve, `sol(airplane)`).
-    wing : str
-        The name of the wing, one of the airplane's.
+    wing : str | Wing
+        The wing, one of the airplane's, or its name.
     datum_z : float | None
         The board's height [m], the plane z = `datum_z` of the wing's axes (as for `mfg.JigTabs`): below the wing's
         lower surface at every station. Default: that of the structure's tabs, which it must equal if given (one
@@ -597,9 +597,10 @@ def _too_high(name: str, span_fraction: float) -> str:
     )
 
 
-def _find(parts, name: str) -> tuple:
-    """The wing of this name in a tree as given, where it sits in airplane axes (a pose, or None), and whether it has a
-    mirror image: as `aerosandbox.geometry.parts._place()` places it."""
+def _find(parts, wing: "str | Wing") -> tuple:
+    """The wing, or the wing of this name, in a tree as given, where it sits in airplane axes (a pose, or None), and
+    whether it has a mirror image: as `aerosandbox.geometry.parts._place()` places it."""
+    from aerosandbox.geometry.airplane import _index_of_wing
     from aerosandbox.geometry.parts import _compose, _symmetric_as_given
     from aerosandbox.geometry.wing import Wing
 
@@ -610,14 +611,12 @@ def _find(parts, name: str) -> tuple:
             here = pose if getattr(part, "frame", None) is None else _compose(pose, part.frame._pose(parent))
             symmetric = _symmetric_as_given(part)
             mirrored = mirror if symmetric is None else bool(symmetric)
-            if isinstance(part, Wing) and part.name == name:
+            if isinstance(part, Wing):
                 found.append((part, here, mirrored))
             visit(getattr(part, "parts", ()), part, here, mirrored)
 
     visit(parts, None, None, False)
-    if len(found) != 1:
-        raise ValueError(f"The airplane must have one wing named {name!r}, but has {len(found)}.")
-    return found[0]
+    return found[_index_of_wing([part for part, *_ in found], wing)]
 
 
 def _section(wing: "Wing", span_fraction: float, shift: float = 0.0) -> tuple[onp.ndarray, onp.ndarray, onp.ndarray]:

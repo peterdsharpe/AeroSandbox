@@ -1,5 +1,4 @@
-import copy
-from aerosandbox.common import AeroSandboxObject, _user_stacklevel
+from aerosandbox.common import _Batched, _user_stacklevel
 from aerosandbox.modeling.validity import declare_domain
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere._isa_atmo_functions import (
@@ -31,7 +30,7 @@ effective_collision_diameter = 0.365e-9
 
 
 ### Define the Atmosphere class
-class Atmosphere(AeroSandboxObject):
+class Atmosphere(_Batched):
     r"""
     Model an atmosphere, computing atmospheric properties as a function of altitude.
 
@@ -116,65 +115,9 @@ class Atmosphere(AeroSandboxObject):
 
         return f"Atmosphere ({altitude_string}, method: '{self.method}')"
 
-    def __getitem__(self, index) -> "Atmosphere":
-        """
-        Index one item from each attribute of an Atmosphere instance.
-
-        Returns a new Atmosphere instance.
-
-        Parameters
-        ----------
-        index
-            The index that is being called; e.g.,:
-
-            >>> atmosphere = Atmosphere(altitude=np.linspace(0, 10e3, 11))
-            >>> first_atmosphere = atmosphere[0]
-
-        Returns
-        -------
-        Atmosphere
-            A new Atmosphere instance, where each attribute is subscripted at the given value,
-            if possible.
-        """
-        self_length = len(self)
-
-        def get_item_of_attribute(a):
-            if hasattr(a, "__len__") and hasattr(a, "__getitem__"):
-                if len(a) == 1:
-                    return a[0]
-                elif len(a) == self_length:
-                    return a[index]
-                else:
-                    try:
-                        return a[index]
-                    except IndexError:
-                        raise IndexError(
-                            f"A state variable could not be indexed; it has length {len(a)} while the "
-                            f"parent has length {self_length}."
-                        )
-            else:
-                return a
-
-        new_instance = copy.copy(self)
-        for name in self._vectorized_attributes:
-            setattr(new_instance, name, get_item_of_attribute(getattr(self, name)))
-
-        return new_instance
-
-    def __len__(self):
-        length = 1
-        for name in self._vectorized_attributes:
-            lv = np.length(getattr(self, name))
-            if lv != 1:
-                if length == 1:
-                    length = lv
-                elif length == lv:
-                    pass
-                else:
-                    raise ValueError(
-                        "State variables are appear vectorized, but of different lengths!"
-                    )
-        return length
+    def _inputs(self) -> list[tuple[object, str]]:
+        """Return the inputs that can have one value for each item of a batch: (object, attribute name)."""
+        return [(self, name) for name in self._vectorized_attributes]
 
     def __array__(self, dtype="O"):
         """

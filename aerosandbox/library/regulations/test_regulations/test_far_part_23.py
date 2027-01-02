@@ -475,6 +475,8 @@ def test_limit_load_factors_match_regulation():
         assert limit_load_factors(weight * u.lbm, category) == pytest.approx(
             (positive, -negative_fraction * positive)
         )
+    for category in ["normal", "utility", "acrobatic", "commuter"]:  # A batch in gives a batch out, in all categories
+        assert all(np.shape(n) == (2,) for n in limit_load_factors(np.array([1000.0, 3000.0]), category))
     with pytest.raises(ValueError, match="category"):
         limit_load_factors(1000, "experimental")  # ty: ignore[invalid-argument-type]  # Not a category, on purpose
 

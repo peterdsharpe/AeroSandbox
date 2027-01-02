@@ -40,10 +40,10 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import _Batch, _Results, _user_stacklevel, _get_numbers
+from aerosandbox.common import _Batch, _Results, _run_again_if_changed, _user_stacklevel, _get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
-from aerosandbox.geometry.parts import _source
+from aerosandbox.geometry.airplane import _index_of_wing
 from aerosandbox.library.aerodynamics.high_lift import (
     _ALPHAS_FOR_CL_MAX,
     _ClMaxMethod,
@@ -1044,7 +1044,7 @@ class _SpanwiseLoads:
 
     def get_spanwise_loads(
         self,
-        wing: Wing | int = 0,
+        wing: Wing | str | int = 0,
         side: Literal["right", "left"] = "right",
         axis_x_over_c: float = 0.25,
         include_stall_margin: bool = False,
@@ -1053,13 +1053,17 @@ class _SpanwiseLoads:
         Compute the loads along the span of a wing: local lift coefficients, lift per meter of span,
         shear, bending moment, torque, and more.
 
-        Runs the analysis first, if it has not been run yet. If you change the analysis afterwards,
-        such as its `op_point`, call `run()` again before this.
+        Uses the results of the last `run()`, and runs the analysis first if it has not run since its inputs were set,
+        such as by `analysis.op_point = ...`, `analysis.op_point.alpha_deg = 8`, or an optimizer's step on a tensor of PyTorch.
+        Not seen, so call `run()` then: an element of an array changed in place, such as `op_point.alpha_deg[0] = 8`, and a
+        value that a function such as `added_velocity` captures. A copy, a solution (`sol(analysis)`), a pickle or a file
+        answers from the results that it holds. In an `Opti`, where a run of `NonlinearLiftingLine` adds unknowns and
+        equations, a changed input raises an error that says to call `run()`.
 
         Parameters
         ----------
-        wing : Wing | int
-            The wing: one of `airplane.wings`, or its index in that list.
+        wing : Wing | str | int
+            The wing: one of `airplane.wings` (or the wing as given), its name, or its index in that list.
         side : str
             Which half of a symmetric wing, "right" or "left". If the wing is not symmetric, this has
             no effect, and the loads run from its first cross-section (here, the "root") to its last.
@@ -1166,6 +1170,7 @@ class _SpanwiseLoads:
                 )
 
             if n == 1:
+                _run_again_if_changed(self, "forces_geometry", "_strip_centers")  # Then its copy at the point has its results
                 of_points = [
                     (
                         0,
@@ -1195,20 +1200,12 @@ class _SpanwiseLoads:
                 }
             )
 
-        # An analysis that was run and saved before AeroSandbox 4.3.0 has no `_strip_centers`.
-        if not (hasattr(self, "forces_geometry") and hasattr(self, "_strip_centers")):
-            self.run()
+        _run_again_if_changed(self, "forces_geometry", "_strip_centers")
 
         ### Find the strips
         wings = self.airplane.wings
-        if isinstance(wing, Wing):
-            # Also a wing as given, or another copy of it, such as from `airplane.wings`
-            matches = [i for i, w in enumerate(wings) if _source(w) is _source(wing)]
-            if not matches:
-                raise ValueError(
-                    "This wing is not in `airplane.wings` of the analysis. Pass one of these, or its index."
-                )
-            wing = matches[0]
+        if isinstance(wing, (Wing, str)):  # Also a wing as given, or another copy of it, such as from `airplane.wings`
+            wing = _index_of_wing(wings, wing, index=True)
         wing = range(len(wings))[wing]  # Allows negative indices, and checks the range
         if side not in ("right", "left"):
             raise ValueError(f'`side` must be "right" or "left", but it is {side!r}.')

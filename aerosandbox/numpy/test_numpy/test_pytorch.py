@@ -224,7 +224,7 @@ case([5], "AirfoilInviscid")(
         AirfoilInviscid(
             airfoil=asb.Airfoil("naca2412").repanel(30),
             op_point=asb.OperatingPoint(velocity=1, alpha_deg=x[0]),
-        ).Cl
+        ).CL
     )
 )
 
@@ -585,7 +585,7 @@ MASS_PROPS = asb.MassProperties(mass=300, x_cg=0.35, Ixx=400, Iyy=500, Izz=800)
 def flight_dynamics_modes(x):
     airplane, op_point = make_airplane(x), asb.OperatingPoint(velocity=40, alpha_deg=3)
     analysis = asb.AeroBuildup(airplane, op_point, model_size="xsmall")
-    aero = analysis.run_with_stability_derivatives()
+    aero = analysis.run_with_stability_derivatives(u=True)
     return get_modes(airplane, op_point, MASS_PROPS, aero=aero)
 
 
@@ -792,6 +792,8 @@ def weights_of_raymer_general_aviation(x):
         lib.mass_hstab(tail, x[2], 5, op_point),
         lib.mass_vstab(tail, x[2], 5, op_point),
         lib.mass_fuselage(fuselage, x[2], 5, 12, op_point, 3),
+        # Unpressurized, the default: the derivatives by the size of the fuselage were 0 * infinity
+        lib.mass_fuselage(make_fuselage(x[1] / 8, 0.1), x[2], 5, 12, op_point, 3),
         lib.mass_main_landing_gear(x[0] / 9, x[2]),
         lib.mass_nose_landing_gear(x[0] / 9, x[2]),
         lib.mass_fuel_system(x[1], 2, 1),
@@ -825,6 +827,7 @@ def weights_of_torenbeek(x):
     return [
         lib.mass_wing_simple(wing, x[2], 5, 800),
         lib.mass_wing(wing, x[2], 5, 800, 80, 40),
+        lib.mass_wing(wing, x[2], 5, 800, 80, 40, flap_area=0.0),  # No flaps: the derivatives by the span were NaN
         lib.mass_wing_high_lift_devices(wing, 40),
         lib.mass_fuselage_simple(airplane.fuselages[0], 80, 3),
         lib.mass_propeller(x[1], x[2], 3),
@@ -961,7 +964,7 @@ add_function(propulsion_electric.mass_wires, [3, 20, 0.5])
 add_function(propulsion_electric.mass_battery_pack, [500])
 add_function(propulsion_propeller.mass_gearbox, [1e4, 8000, 2000])
 add_function(propulsion_propeller.propeller_shaft_power_from_thrust, [100, 1, 15, 1.2])
-add_function(propulsion_small_solid_rocket.expansion_ratio_from_pressure, [5e6, 1e5, 1.2, 0.1])  # fmt: skip
+add_function(propulsion_small_solid_rocket.expansion_ratio_from_pressure, [5e6, 1e5, 1.2])  # fmt: skip
 add_function(propulsion_small_solid_rocket.thrust_coefficient, [5e6, 1e5, 1.2])
 add_function(costs.jet_transport_direct_operating_cost_analysis, [7e4, 6e4, 4e4, 8e7], 2, 1e5, 1e7, 150, 7200, 5000, 1500)  # fmt: skip
 add_function(far_part_23.gust_load_factors, [1000, 15, 1.5, 5, 60, 15])
@@ -1314,10 +1317,11 @@ def test_constants_on_a_gpu():
 def test_first_cuda_graph_of_a_process():
     """cuSOLVER can't start while a graph is captured, so the call before starts it, also one that solves with numbers."""
     code = """
-import torch, aerosandbox as asb
+import torch, aerosandbox as asb, aerosandbox.numpy as np
 wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, y, 0], 0.2, airfoil=asb.Airfoil("naca2412")) for y in (0, 1)])
 def get_lift(alpha):
     return asb.LiftingLine(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=15, alpha_deg=alpha)).run()["CL"]
+get_lift = np.hold_at(get_lift, torch.tensor(3.0, device="cuda"))  # Its solver starts from the solution there
 alpha, graph = torch.tensor(3.0, device="cuda"), torch.cuda.CUDAGraph()
 get_lift(alpha)
 with torch.cuda.graph(graph):
@@ -1328,6 +1332,65 @@ assert abs(CL.item() - get_lift(alpha).item()) < 1e-5
 """
     run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
+
+
+def test_linear_algebra_of_batches_with_several_threads():
+    """
+    Once `torch.set_num_threads()` has been called, with more than one, PyTorch 2.16 factors a batch of matrices of 150 rows
+    or more wrongly on a processor (pytorch/pytorch#142815): solutions, inverses and determinants, and their derivatives in
+    each transform, also those of a single matrix, came out wrong by up to 1e28 without an error, or the solve raised.
+    """
+    code = """
+import torch
+from torch.func import grad, hessian, jacfwd, jacrev, vmap
+import aerosandbox.numpy as np
+torch.set_num_threads(4)
+g = torch.Generator().manual_seed(0)
+n = 200
+a = torch.randn(4, n, n, generator=g, dtype=torch.float64) / n**0.5 + 2 * torch.eye(n, dtype=torch.float64)
+a = a[:, torch.randperm(n, generator=g)]
+b, c = torch.randn(2, 4, n, generator=g, dtype=torch.float64)
+def solve(a, b):
+    return np.linalg.solve(a, b[..., None])[..., 0]
+def of_t(t):
+    return a[0] + t[0] * a[1] + t[1] * a[2].T
+def energy(t):
+    return (solve(of_t(t), b[0]) * c[0]).sum()
+def gradient_of_a_batch():
+    x = a.clone().requires_grad_()
+    return torch.autograd.grad((solve(x, b) * c).sum(), x)[0]
+t = torch.tensor([0.1, -0.2], dtype=torch.float64)
+ac = a + 1j * torch.randn(4, n, n, generator=g, dtype=torch.float64) / n**0.5
+bc = b.to(ac.dtype)
+singular = a.clone()
+singular[1, :, 0] = 0
+ways = [
+    lambda: solve(a, b),
+    lambda: np.linalg.inv(a),
+    lambda: np.linalg.slogdet(a)[1],
+    lambda: np.linalg.det(a / 2),
+    gradient_of_a_batch,
+    lambda: vmap(vmap(solve))(a.reshape(2, 2, n, n), b.reshape(2, 2, n)),
+    lambda: vmap(grad(lambda a, b: (solve(a, b) * c[0]).sum()))(a, b),
+    lambda: jacrev(lambda b: solve(a[0], b))(b[0]),
+    lambda: jacfwd(lambda t: solve(of_t(t), b[0]))(t),
+    lambda: hessian(energy)(t),
+    lambda: jacrev(jacfwd(jacrev(energy)))(t),
+    lambda: vmap(grad(lambda a: np.linalg.slogdet(a)[1]))(a),
+    lambda: solve(ac, bc),
+    lambda: np.linalg.slogdet(ac)[0],
+    lambda: (lambda x: torch.autograd.grad(solve(x, bc).abs().sum(), x)[0])(ac.clone().requires_grad_()),
+    lambda: np.linalg.cond(singular, 1),
+]
+results = [[f() for f in ways] for _ in range(2)]
+torch.set_num_threads(1)  # Right
+for i, f in enumerate(ways):
+    expected = f()
+    for result in results:
+        assert torch.allclose(result[i], expected, rtol=1e-10, atol=1e-10 * float(expected[torch.isfinite(expected)].abs().max())), i
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr[-2000:]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")
@@ -1403,6 +1466,14 @@ def test_single_and_double_precision_together():
     assert (a @ b).dtype == (b.T @ a.T).dtype == torch.float64
 
 
+def test_counts_of_numpy_as_shapes_and_axes():
+    """A shape or an axis given as a NumPy integer, as NumPy takes it: these raised 'object is not iterable'."""
+    x = torch.arange(6.0)
+    assert np.reshape(x, onp.int64(6)).shape == (6,)
+    assert np.moveaxis(np.reshape(x, (2, 3)), onp.int64(0), onp.int64(1)).shape == (3, 2)
+    assert np.broadcast_to(torch.ones(()), onp.int64(3)).shape == (3,)
+
+
 @pytest.mark.parametrize("i", range(4))
 def test_second_derivatives_through_a_solver(i):
     """A propeller's inflow comes from a solver, so its derivatives do, too."""
@@ -1419,6 +1490,43 @@ def test_second_derivatives_through_a_solver(i):
     h = 1e-4 * x0[i]
     difference = (get_slope(x0[i] + h)[0] - get_slope(x0[i] - h)[0]).item() / (2 * h)
     assert second.item() == pytest.approx(difference, rel=1e-4)
+
+
+@pytest.mark.parametrize("analysis, runs", [(asb.LiftingLine, 2), (asb.NonlinearLiftingLine, 5)])
+def test_stability_derivatives_take_few_runs(analysis, runs, monkeypatch):
+    """
+    With tensors and their gradient, LiftingLine gets all five stability derivatives from one run on a batch of points,
+    and its results from one more. NonlinearLiftingLine runs once for each, and its residual, which runs again for the
+    derivatives of derivatives, is that of the vortex strengths alone, without the mesh and its influences (they took 5
+    and 15 runs of those).
+    """
+    original, found = analysis._compute_lifting_line_influences, []
+
+    def counted(self, **kwargs):
+        influences = original(self, **kwargs)
+        found.append(np.library_of(influences) == "torch")
+        return influences
+
+    monkeypatch.setattr(analysis, "_compute_lifting_line_influences", counted)
+    function, x0 = CASES[f"{analysis.__name__}, stability derivatives"]
+    x = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
+    torch.autograd.grad(torch.stack([torch.sum(a) for a in function(list(x))]).sum(), x)
+    assert sum(found) == runs
+
+
+@pytest.mark.parametrize("name", ["AeroBuildup", "VortexLatticeMethod", "LiftingLine", "NonlinearLiftingLine"])
+def test_stability_derivatives_by_tensors_of_a_field(name):
+    """Tensors only in `added_velocity`, a function that holds them: as with a tensor in the operating point, too. (They
+    took numbers with derivatives there, which raised.)"""
+    results = []
+    for velocity in (40.0, torch.tensor(40.0, dtype=torch.float64)):
+        x = torch.tensor([3, 1, 0.8, 0.5], dtype=torch.float64, requires_grad=True)
+        aero = getattr(asb, name)(
+            make_airplane(AIRPLANE), asb.OperatingPoint(velocity=velocity, alpha_deg=3, beta_deg=2), added_velocity=make_gust(x)
+        ).run_with_stability_derivatives(p=False, r=False)
+        y = torch.stack([aero[key] for key in ("CLa", "Cma", "Cnb", "CLq")])
+        results.append(torch.cat([y, torch.autograd.grad(y.sum(), x)[0]]).detach().numpy())
+    assert results[0] == pytest.approx(results[1], rel=1e-12, abs=1e-14)
 
 
 if __name__ == "__main__":

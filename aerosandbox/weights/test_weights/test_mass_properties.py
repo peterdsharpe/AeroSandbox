@@ -57,6 +57,53 @@ def test_adding_and_subtracting():
         front + 1
 
 
+def test_sums_with_no_mass():
+    """
+    A sum of two parts of no mass, as of two empty tanks, has its center of gravity at the mean of theirs: the limit
+    where both masses vanish alike. So an airplane with a batch of fuel masses that starts at 0 has finite values and
+    derivatives in any order of addition, with numbers, arrays and tensors, and with an `Opti`'s unknowns of the
+    places. (It was a ZeroDivisionError, or NaN.) Masses of opposite sign, whose sum has no center of gravity, and
+    unknown masses have the plain formula.
+    """
+    empty = asb.MassProperties(mass=0, x_cg=3)
+    body = asb.MassProperties(mass=2, x_cg=1, Ixx=1, Iyy=2, Izz=3)
+    assert (empty + empty + body).allclose(body)
+    assert (empty + asb.MassProperties(mass=0.0, x_cg=4, Iyy=1)).x_cg == 3.5
+    assert sum([asb.MassProperties()], start=asb.MassProperties()).mass == 0
+    assert (body + asb.MassProperties(mass=3, x_cg=0.7)).x_cg == (2 * 1 + 3 * 0.7) / 5  # Exactly
+    other = asb.MassProperties(mass=2, x_cg=3)
+    for wrong in [lambda: body - body, lambda: (body - other) + other]:
+        with pytest.raises(ZeroDivisionError):
+            wrong()
+    others = asb.MassProperties(mass=onp.array([1.0, 2.0]), x_cg=3)
+    opti = asb.Opti()
+    place, mass = opti.variable(1.0), opti.variable(0.0, lower=0)
+    with onp.errstate(invalid="ignore", divide="ignore"):
+        assert onp.isnan(((body - others) + others).x_cg).tolist() == [False, True]
+        known = empty + asb.MassProperties(mass=onp.zeros(2), x_cg=place)  # Known masses, an unknown place
+        assert asb.numpy.get_value(known.x_cg).tolist() == [2.0, 2.0]  # At the initial guess
+        unknown = empty + asb.MassProperties(mass=mass, x_cg=place)  # The plain formula, NaN at the initial guess
+        assert onp.isnan(asb.numpy.get_value(unknown.x_cg))
+
+    def airplane(fuel):
+        tanks = [asb.MassProperties(mass=fuel / 2, x_cg=2.2, y_cg=y, z_cg=0.1) for y in (-3, 3)]
+        return sum([*tanks, asb.MassProperties(mass=500, x_cg=2.0, Ixx=1000, Iyy=2000, Izz=2500)])
+
+    fuel = onp.array([0.0, 50.0])
+    full = airplane(fuel)
+    assert full.x_cg == pytest.approx((1000 + fuel * 2.2) / (500 + fuel))
+    assert full.Ixx == pytest.approx(1000 + fuel * 9.01 - (500 + fuel) * full.z_cg**2)
+
+    # The derivatives by the fuel at none, of the center of gravity and of the inertia: the tanks are 0.2 m aft and 3 m
+    # to the side
+    expected = [0.2 / 500, 9.01]
+    torch = pytest.importorskip("torch")
+    x = torch.tensor([0.0, 0.0], dtype=torch.float64, requires_grad=True)
+    for name, slope in zip(("x_cg", "Ixx"), expected):
+        (gradient,) = torch.autograd.grad(getattr(airplane(x), name).sum(), x)
+        assert gradient.numpy() == pytest.approx([slope, slope])
+
+
 def test_arrays_and_casadi():
     """The same numbers, whether the inputs are arrays or CasADi variables."""
 
@@ -143,7 +190,7 @@ def test_len_error_message_for_mismatched_vectorized_lengths():
         mass=onp.array([1.0, 2.0, 3.0]),
         x_cg=onp.array([0.0, 1.0]),
     )
-    with pytest.raises(ValueError, match="State variables appear vectorized"):
+    with pytest.raises(ValueError, match="don.t broadcast together"):
         len(mp)
 
 
@@ -196,6 +243,15 @@ def test_impossible_bodies():
         assert not mp.is_physically_possible()
         with pytest.raises(ValueError, match="not physically possible"):
             mp.generate_possible_set_of_point_masses()
+
+    # Also of tensors (it raised)
+    torch = pytest.importorskip("torch")
+    mass = torch.tensor([1.0, 2.0], dtype=torch.float64, requires_grad=True)
+    both = asb.MassProperties(mass=mass, x_cg=mass, Ixx=1.0, Iyy=1.0, Izz=1.0) + asb.MassProperties(
+        mass=3.0, x_cg=2.0, Ixx=1.0, Iyy=1.0, Izz=1.0
+    )
+    assert both.is_physically_possible()
+    assert not (-both).is_physically_possible()
 
 
 def test_iteration():
@@ -313,6 +369,8 @@ def test_inertia_tensors_of_a_batch_have_the_batch_first():
         assert get(batch) == pytest.approx(onp.array([get(m) for m in singles]))
         assert onp.shape(get(singles[0])) == (3, 3)
     assert onp.shape(batch.get_inertia_tensor_about_point(x=onp.zeros((2, 1)))) == (2, 4, 3, 3)
+    with pytest.raises(TypeError, match="components x, y and z"):  # Was about a list minus a float
+        batch.get_inertia_tensor_about_point([1.0, 2.0, -3.0])
     assert isinstance(batch.xyz_cg, tuple)
     # A batch is physically possible if each of its objects is (was an error)
     assert asb.MassProperties(mass=1.0, Ixx=onp.array([2.0, 3.0]), Iyy=5.0, Izz=6.0).is_physically_possible()

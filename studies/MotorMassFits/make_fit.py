@@ -81,7 +81,7 @@ for name, data in {"motors.csv": df, "EMRAX": emrax}.items():
     kv, torque = data["kv [rpm/V]"].values, data["Max torque [N m]"].values
     constants = motor_electric_constants(kv, torque)
     mass = mass_motor_electric(
-        max_power=torque * kv * np.pi / 30, kv_rpm_volt=kv, voltage=1, method="ndarc"
+        max_power=torque * kv * np.pi / 30, kv=kv, voltage=1, method="ndarc"
     )
     report(f"{name}: mass, model / data", mass / data["Mass [kg]"].values)
     report(

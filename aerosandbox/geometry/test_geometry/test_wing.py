@@ -1182,7 +1182,7 @@ def test_control_surface_deflection_limits(tmp_path):
     files (and files without them load), and a deflection outside them raises nothing."""
     assert ControlSurface("flap").deflection_limits_deg is None
     aileron = ControlSurface("aileron", symmetric=False, deflection_limits_deg=(-25, 15))
-    assert aileron.deflection_limits_deg == (-25, 15) and "deflection_limits_deg=(-25.0, 15.0)" in repr(aileron)
+    assert aileron.deflection_limits_deg == (-25, 15) and "deflection_limits_deg=(-25, 15)" in repr(aileron)
     for wrong, error in [((15, -25), ValueError), ((5, 5), ValueError), (20, TypeError), ((-5, "20"), TypeError)]:
         with pytest.raises(error, match="deflection_limits_deg"):
             ControlSurface(deflection_limits_deg=wrong)  # ty: ignore[invalid-argument-type]

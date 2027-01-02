@@ -2,6 +2,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 import aerosandbox.tools.units as u
+from aerosandbox._renamed import renamed_arguments
 
 
 def _where(condition, value_if_true, value_if_false):
@@ -17,6 +18,7 @@ def _check_n_engines(n_engines) -> None:
             raise ValueError("`n_engines` must be an integer >= 1")
 
 
+@renamed_arguments
 def field_length_analysis_torenbeek(
     design_mass_TOGW: Vectorizable,
     thrust_at_liftoff: Vectorizable,
@@ -25,6 +27,7 @@ def field_length_analysis_torenbeek(
     s_ref: Vectorizable,
     n_engines: int,
     atmosphere: asb.Atmosphere | None = None,
+    *,
     CD_zero_lift: Vectorizable = 0.03,
     obstacle_height: Vectorizable = 35 * u.foot,
     friction_coefficient: Vectorizable = 0.02,
@@ -310,6 +313,7 @@ def field_length_analysis_torenbeek(
     }
 
 
+@renamed_arguments
 def field_length_analysis(
     design_mass_TOGW: Vectorizable,
     thrust_at_liftoff: Vectorizable,
@@ -319,6 +323,7 @@ def field_length_analysis(
     n_engines: int,
     V_engine_failure_balanced_field_length: Vectorizable,
     atmosphere: asb.Atmosphere | None = None,
+    *,
     CD_zero_lift: Vectorizable = 0.03,
     obstacle_height: Vectorizable = 35 * u.foot,
     friction_coefficient: Vectorizable = 0.02,

@@ -5,9 +5,9 @@ from matplotlib import ticker as mt
 from matplotlib.axis import Axis
 from mpl_toolkits.mplot3d import axis3d
 from typing import IO, Any, cast
-from aerosandbox.tools.pretty_plots.labellines import labelLines
+from aerosandbox.tools._pretty_plots.labellines import labelLines
 import aerosandbox.numpy as np
-from aerosandbox.tools.pretty_plots.threedim import ax_is_3d
+from aerosandbox.tools._pretty_plots.threedim import ax_is_3d
 from functools import partial
 from pathlib import Path
 from aerosandbox.tools import string_formatting as sf

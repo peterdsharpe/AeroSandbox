@@ -1838,45 +1838,12 @@ def _with_values(f, shape, inputs):
         return Operation("signed_distance_search", compute, to_casadi)(
             *[np.reshape(x, (-1,)) for x in inputs]
         )
-    if np.is_symbolic(inputs):
-        if library == "jax":
-            from aerosandbox.numpy._dispatch import call_later
+    if np.is_symbolic(inputs):  # Traced by JAX, or in a batch of `torch.vmap()`: for each case
+        from aerosandbox.numpy._dispatch import call_later
 
-            return call_later(lambda *values: (f(*values),), (shape,), list(inputs))[0]
-        return _for_each_case(f, inputs)
+        return call_later(lambda *values: (f(*values),), (shape,), list(inputs))[0]
     values = [onp.asarray(np.get_value(x), float) for x in inputs]
     return convert_like(f(*values), inputs)
-
-
-def _for_each_case(f, inputs):
-    """Under `torch.vmap()`: run `f` for each case of the batch, and return the results as a batch, too."""
-    import torch
-    from torch._C import _functorch
-
-    from aerosandbox.numpy._torch import get_cases
-
-    all_cases = [get_cases(x) if isinstance(x, torch.Tensor) else [x] for x in inputs]
-    cases = [c for c in all_cases if c is not None]
-    if len(cases) < len(all_cases):
-        raise NotImplementedError(
-            "`signed_distance()` searches for the nearest point by the values of its inputs, which nobody can read while a "
-            "CUDA graph is captured. Call it outside of the graph."
-        )
-    batched = [x for x in inputs if np.is_symbolic(x)]
-    level = _functorch.maybe_get_level(batched[0])
-    if any(np.is_symbolic(_functorch.get_unwrapped(x)) for x in batched):
-        raise NotImplementedError(
-            "`signed_distance()` works under one `torch.vmap()`, not under several."
-        )
-    n = max(len(c) for c in cases)
-    results = onp.stack(
-        [f(*[c[i if len(c) > 1 else 0] for c in cases]) for i in range(n)]
-    )
-    floating = [x.dtype for x in batched if x.is_floating_point()]
-    tensor = torch.as_tensor(
-        results, dtype=floating[0] if floating else torch.get_default_dtype()
-    )
-    return np.adopt(_functorch._add_batch_dim(tensor, 0, level))
 
 
 _kept_callbacks = []  # CasADi takes no reference to the Python objects of its callbacks
