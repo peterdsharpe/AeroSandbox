@@ -1722,16 +1722,9 @@ def _solve(a, b):
         return _solve(a, b[:, None])[..., 0]
     if not _is_captured(a):
         b = b.expand(torch.broadcast_shapes(a.shape[:-2], b.shape[:-2]) + b.shape[-2:])
-        threads = torch.get_num_threads()
-        if threads == 1 or a.device.type != "cpu" or not (a.ndim > 2 or _in_vmap(a)) or _compiling():
-            return torch.linalg.solve_ex(a, b, check_errors=not is_symbolic(a))[0]
-        # On a processor, with more than one thread, PyTorch 2.16 leaves the pivots of the LU factors of a batch of matrices
-        # of 200 rows or more unwritten, without an error (`lu_factor_ex()`), so that the solve raises: one thread factors
-        torch.set_num_threads(1)
-        try:
-            return torch.linalg.solve_ex(a, b, check_errors=not is_symbolic(a))[0]
-        finally:
-            torch.set_num_threads(threads)
+        if _may_factor_wrongly(a, b):
+            return _solve_each(a.expand(b.shape[:-2] + a.shape[-2:]), b, not is_symbolic(a))
+        return torch.linalg.solve_ex(a, b, check_errors=not is_symbolic(a))[0]
     # PyTorch reads whether `a` is singular, here or in the derivatives, and none of its functions leaves that out in all of
     # them but the inverse. With this step of refinement, the result is as accurate as that of `torch.linalg.solve()` (in
     # single precision, up to a condition number of about 1e5), and its derivatives of any order are exact.
@@ -1741,7 +1734,141 @@ def _solve(a, b):
 
 
 def _inv(a):
+    if _may_factor_wrongly(a):
+        return _solve_each(a, _identity(a), not is_symbolic(a))
     return torch.linalg.inv_ex(a, check_errors=not is_symbolic(a))[0]
+
+
+def _slogdet(a):
+    if not _may_factor_wrongly(a):
+        return torch.linalg.slogdet(a)
+    levels = _forward_levels()
+    sign, logabsdet = _LogDeterminantOfEach.apply(a.detach() if levels else a)
+    if levels:  # Its derivatives from the series of log(det(I + E)), E = a0^-1 (a - a0) = 0, as many orders as there are levels
+        change = _SolveEach.apply(a.detach(), a - a.detach(), True)
+        power = change
+        for k in range(1, levels + 1):
+            logabsdet = logabsdet + (-1) ** (k + 1) / k * power.diagonal(0, -2, -1).sum(-1)
+            power = power @ change
+    return torch.return_types.linalg_slogdet((adopt(sign), adopt(logabsdet)))
+
+
+def _solve_each(a, b, check_errors: bool):
+    x = _SolveEach.apply(a, b, check_errors)
+    levels = _forward_levels()
+    if levels:
+        # Newton steps with the inverse as numbers, of which each makes one more order exact, as in `root()`: PyTorch gives
+        # `jvp()` no derivatives in forward mode
+        inverse = _SolveEach.apply(a.detach(), _identity(a), check_errors)
+        for _ in range(levels):
+            residual = a @ x - b
+            x = x - inverse @ (residual - residual.detach())
+    return adopt(x)
+
+
+def _identity(a):
+    return torch.eye(a.shape[-1], dtype=a.dtype, device=a.device).expand(a.shape)
+
+
+def _det(a):
+    if _may_factor_wrongly(a):
+        sign, logabsdet = _slogdet(a)
+        return sign * torch.exp(logabsdet)
+    return torch.linalg.det(a)
+
+
+def _may_factor_wrongly(*tensors) -> bool:
+    """
+    Whether PyTorch's LU factors of `tensors` can be wrong without an error: of a batch on a processor with several threads,
+    in a batch or with derivatives (a transform's or those of `torch.autograd`, whose formulas can factor a batch, as
+    `torch.func.jacrev()` does). Once `torch.set_num_threads()` has been called with any number, MKL's `getrf` runs with
+    several threads on each thread of the batch's loop in PyTorch 2.0 to 2.16: for matrices of about 150 rows or more, the
+    factors, the solution, the inverse and the determinant come out wrong, or the solve raises, or it hangs
+    (https://github.com/pytorch/pytorch/issues/142815). A single matrix is right. This can go once AeroSandbox needs a
+    PyTorch with that repaired (pytorch/pytorch#204649, not merged in January 2027).
+    """
+    a = tensors[0]
+    return (
+        a.device.type == "cpu"
+        and torch.get_num_threads() > 1
+        and not _compiling()
+        and any(x.ndim > 2 or needs_derivatives(x) or _in_vmap(x) for x in tensors)
+    )
+
+
+def _each_matrix(x: torch.Tensor) -> torch.Tensor:
+    return x.reshape(-1, *x.shape[-2:])
+
+
+class _SolveEach(torch.autograd.Function):
+    """
+    `torch.linalg.solve(a, b)` of a batch (`a` and `b` of the same batch's shape), one matrix after the other (see
+    `_may_factor_wrongly()`). Its derivatives come from itself, in each transform of `torch.func`, of any order in reverse
+    mode; `_solve_each()` makes those of forward mode exact.
+    """
+
+    @staticmethod
+    def forward(a, b, check_errors):
+        with torch._C.DisableTorchFunctionSubclass():
+            cases = [torch.linalg.solve_ex(m, v, check_errors=check_errors)[0] for m, v in zip(_each_matrix(a), _each_matrix(b))]
+            return torch.stack(cases).reshape(b.shape) if cases else torch.linalg.solve_ex(a, b, check_errors=check_errors)[0]
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.check_errors = inputs[2]
+        ctx.save_for_backward(inputs[0], output)
+        ctx.save_for_forward(inputs[0], output)
+
+    @staticmethod
+    def backward(ctx, gradient):
+        a, x = ctx.saved_tensors
+        gradient_of_b = _SolveEach.apply(a.mT, gradient, ctx.check_errors)
+        return -gradient_of_b @ x.mT if ctx.needs_input_grad[0] else None, gradient_of_b, None
+
+    @staticmethod
+    def jvp(ctx, tangent_of_a, tangent_of_b, _):
+        a, x = ctx.saved_tensors
+        change = -(tangent_of_a @ x) if tangent_of_a is not None else 0
+        change = change + tangent_of_b if tangent_of_b is not None else change
+        return _SolveEach.apply(a, change, ctx.check_errors)
+
+    @staticmethod
+    def vmap(info, in_dims, a, b, check_errors):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        a, b = (x.expand(info.batch_size, *x.shape) if d is None else x.movedim(d, 0) for x, d in zip((a, b), in_dims))
+        return _SolveEach.apply(a, b, check_errors), 0
+
+
+class _LogDeterminantOfEach(torch.autograd.Function):
+    """`torch.linalg.slogdet(a)` of a batch, one matrix after the other (see `_SolveEach`)."""
+
+    @staticmethod
+    def forward(a):
+        with torch._C.DisableTorchFunctionSubclass():
+            cases = [torch.stack(tuple(torch.linalg.slogdet(m))) for m in _each_matrix(a)]
+            if not cases:
+                return tuple(torch.linalg.slogdet(a))
+            sign, logabsdet = torch.stack(cases, -1).reshape(2, *a.shape[:-2])
+            return sign, logabsdet
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.mark_non_differentiable(output[0])
+        ctx.save_for_backward(inputs[0])
+        ctx.save_for_forward(inputs[0])
+
+    @staticmethod
+    def backward(ctx, _, gradient):
+        [a] = ctx.saved_tensors
+        return gradient[..., None, None] * _SolveEach.apply(a, _identity(a), True).mT
+
+    @staticmethod
+    def jvp(ctx, tangent):
+        [a] = ctx.saved_tensors
+        return None, _SolveEach.apply(a, tangent, True).diagonal(0, -2, -1).sum(-1)
+
+    @staticmethod
+    def vmap(info, in_dims, a):  # ty: ignore[incompatible-method-override]
+        return _LogDeterminantOfEach.apply(a.movedim(in_dims[0], 0)), (0, 0)
 
 
 def _svd(a, full_matrices=True, compute_uv=True):
@@ -1870,6 +1997,14 @@ _OF_ONE_ARRAY = dict(
         "linalg.pinv": lambda a, rcond=None: torch.linalg.pinv(a, rtol=rcond),
         "linalg.svd": _svd,
         "linalg.inv": _inv,
+        "linalg.det": _det,
+        "linalg.slogdet": _slogdet,
+        "linalg.matrix_power": lambda a, n: torch.linalg.matrix_power(_inv(a) if n < 0 else a, abs(n)),
+        "linalg.cond": lambda x, p=None: (
+            torch.linalg.matrix_norm(x, p) * torch.linalg.matrix_norm(_inv(x), p)
+            if p not in (None, 2, -2) and _may_factor_wrongly(x)  # Else PyTorch's inverse
+            else torch.linalg.cond(x, p)
+        ),
         "linalg.cholesky": lambda a, *, upper=False: torch.linalg.cholesky_ex(
             a, upper=upper, check_errors=not _is_captured(a)
         )[0],
@@ -1877,8 +2012,8 @@ _OF_ONE_ARRAY = dict(
     **_take_from_torch(
         "absolute arccos arccosh arcsin arcsinh arctan arctanh argwhere atleast_1d atleast_2d atleast_3d ceil cos cosh "
         "deg2rad exp exp2 expm1 fix floor isfinite isinf isnan log log10 log1p log2 logical_not negative rad2deg reciprocal "
-        "signbit sin sinc sinh sqrt square swapaxes tan tanh trunc linalg.cond linalg.det linalg.eigh "
-        "linalg.eigvals linalg.eigvalsh linalg.matrix_power linalg.matrix_rank linalg.qr linalg.slogdet "
+        "signbit sin sinc sinh sqrt square swapaxes tan tanh trunc linalg.eigh "
+        "linalg.eigvals linalg.eigvalsh linalg.matrix_rank linalg.qr "
         "linalg.svdvals"
     ),
     **{

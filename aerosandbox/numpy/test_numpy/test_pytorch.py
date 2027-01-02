@@ -1331,6 +1331,57 @@ assert abs(CL.item() - get_lift(alpha).item()) < 1e-5
     assert run.returncode == 0, run.stderr
 
 
+def test_linear_algebra_of_batches_with_several_threads():
+    """
+    Once `torch.set_num_threads()` has been called, with more than one, PyTorch 2.16 factors a batch of matrices of 150 rows
+    or more wrongly on a processor (pytorch/pytorch#142815): solutions, inverses and determinants, and their derivatives in
+    each transform, also those of a single matrix, came out wrong by up to 1e28 without an error, or the solve raised.
+    """
+    code = """
+import torch
+from torch.func import grad, hessian, jacfwd, jacrev, vmap
+import aerosandbox.numpy as np
+torch.set_num_threads(4)
+g = torch.Generator().manual_seed(0)
+n = 200
+a = torch.randn(4, n, n, generator=g, dtype=torch.float64) / n**0.5 + 2 * torch.eye(n, dtype=torch.float64)
+a = a[:, torch.randperm(n, generator=g)]
+b, c = torch.randn(2, 4, n, generator=g, dtype=torch.float64)
+def solve(a, b):
+    return np.linalg.solve(a, b[..., None])[..., 0]
+def of_t(t):
+    return a[0] + t[0] * a[1] + t[1] * a[2].T
+def energy(t):
+    return (solve(of_t(t), b[0]) * c[0]).sum()
+def gradient_of_a_batch():
+    x = a.clone().requires_grad_()
+    return torch.autograd.grad((solve(x, b) * c).sum(), x)[0]
+t = torch.tensor([0.1, -0.2], dtype=torch.float64)
+ways = [
+    lambda: solve(a, b),
+    lambda: np.linalg.inv(a),
+    lambda: np.linalg.slogdet(a)[1],
+    lambda: np.linalg.det(a / 2),
+    gradient_of_a_batch,
+    lambda: vmap(vmap(solve))(a.reshape(2, 2, n, n), b.reshape(2, 2, n)),
+    lambda: vmap(grad(lambda a, b: (solve(a, b) * c[0]).sum()))(a, b),
+    lambda: jacrev(lambda b: solve(a[0], b))(b[0]),
+    lambda: jacfwd(lambda t: solve(of_t(t), b[0]))(t),
+    lambda: hessian(energy)(t),
+    lambda: jacrev(jacfwd(jacrev(energy)))(t),
+    lambda: vmap(grad(lambda a: np.linalg.slogdet(a)[1]))(a),
+]
+results = [[f() for f in ways] for _ in range(2)]
+torch.set_num_threads(1)  # Right
+for i, f in enumerate(ways):
+    expected = f()
+    for result in results:
+        assert torch.allclose(result[i], expected, rtol=1e-10, atol=1e-10 * float(expected.abs().max())), i
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr[-2000:]
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")
 def test_python_ends_well_after_the_gradient_of_a_solution_on_a_gpu():
     """SciPy's factors belong to the thread that made them: from `backward()`'s, they leaked, and the exit code was 120."""
