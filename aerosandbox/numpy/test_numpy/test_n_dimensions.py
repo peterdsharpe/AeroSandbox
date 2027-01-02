@@ -48,6 +48,7 @@ CASES = {
     "reshape": (lambda np, x: x.reshape(-1, 4), T),
     "reshape, order=F": (lambda np, x: x.reshape(4, 6, order="F"), T),
     "transpose": (lambda np, x: np.transpose(x, (1, 2, 0)), T),
+    "transpose, as a method": (lambda np, x: x.transpose(1, 2, 0) * x.transpose((1, 2, 0)) + x.transpose().sum(), T),
     "methods, such as x.mT": (_use_methods, T),
     "swapaxes": (lambda np, x: np.swapaxes(x, 0, 1), T),
     "broadcast, new axes at both ends": (
