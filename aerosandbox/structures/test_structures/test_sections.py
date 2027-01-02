@@ -630,6 +630,71 @@ def test_built_up_section_against_finite_elements(case, reference):
         assert s["mass_per_length"] == pytest.approx(reference["mass"], rel=0.002)
 
 
+def test_built_up_section_shear_and_torque_against_finite_elements():
+    """
+    The naca2412 D-box of the finite-element reference above: its skins' shear stress along their mid-lines under a shear
+    of 1 N up at the web (x/c 0.3) and a torque of 0.2 N m about it, nose up and nose down, and without it, at points of
+    each skin; as the margins read it (the buckling row's stresses at any point), the torque taken about the shear center.
+    The reference: Trefftz's flexure and Saint-Venant's warping on the exact polygons, one twist rate for the torque that
+    the loads leave about the shear center (lane "sections", 2027-01-02). With the torque's flow of the wrong sign, the
+    two signs of the torque swapped their stresses (5948 and 986 Pa at the upper nose).
+    """
+    import numpy as onp
+
+    from aerosandbox.structures import _built_up as b
+
+    reference = {  # [Pa] along the wall, aft on either side; of (V, T)
+        ("upper", 0.02): (5947.9, -985.7, 2481.1), ("upper", 0.1): (4067.5, -2863.9, 601.8),
+        ("upper", 0.2): (777.6, -6154.7, -2688.6), ("upper", 0.28): (-2099.0, -9031.8, -5565.4),
+        ("lower", 0.02): (-5888.0, 1044.4, -2421.8), ("lower", 0.1): (-4004.2, 2927.5, -538.3),
+        ("lower", 0.2): (-830.9, 6100.1, 2634.6), ("lower", 0.28): (2012.2, 8944.3, 5478.3),
+    }  # fmt: skip
+    airfoil = asb.KulfanAirfoil("naca2412")
+    kulfan = (airfoil.upper_weights, airfoil.lower_weights, airfoil.leading_edge_weight, airfoil.TE_thickness)
+    members = [b._Cover("skin", 1e-3, 2810, aluminum, (0.0, 0.3)), b._Web("web", 0.3, 1e-3, aluminum, 2810, 0.0)]
+    s = b._section(kulfan, 1.0, members)
+    section = s["section"]
+    a, bb = (onp.asarray(v) for v in section._piece_ends)
+    for side in ("upper", "lower"):
+        row = next(r for r in s["margins"] if r["member"] == f"skin ({side})" and r["mode"] == "buckling")
+        here = [q for q, (sd, _) in enumerate(section.pieces) if sd == side]
+        for (side_, x), taus in reference.items():
+            if side_ != side:
+                continue
+            q = next(i for i, p in enumerate(here) if a[p] <= x <= bb[p])
+            theta = onp.zeros((len(here), 1))
+            theta[q, 0] = onp.arccos(1 - 2 * (x - a[here[q]]) / (bb[here[q]] - a[here[q]]))
+            _, _, shear, torque = row["at"](theta)
+            for (V, T), tau in zip(((1.0, 0.2), (1.0, -0.2), (1.0, 0.0)), taus):
+                T_sc = T - V * (0.3 - s["x_shear_center"])  # As `margins()` takes it (the line at the web)
+                here_tau = V * float(onp.asarray(shear)[q, 0]) + T_sc * float(onp.asarray(torque)[q, 0])
+                assert abs(here_tau) == pytest.approx(abs(tau), rel=0.03, abs=100), (side, x, V, T)
+
+
+def test_built_up_section_is_cut_where_its_inset_crosses_itself():
+    """
+    At a thin tip (Feather's root airfoil at 91 mm, as the walls' tests' planform) a D-box of 0.7 mm is deeper than its
+    nose's radius, so its inset would cross itself there, and its points' arcs turned negative (negative EA and shear
+    flexibility, which made the walls' model indefinite). It is cut there, as the parts' faces are: no arc below 0, and
+    EI, GJ and the shear center smooth in the thickness where the cut begins (at about 0.64 mm).
+    """
+    import numpy as onp
+
+    from aerosandbox.structures import _built_up as b
+
+    thicknesses = onp.linspace(0.55e-3, 0.75e-3, 21)
+    values = []
+    for t in thicknesses:
+        s = b._section(_FEATHER_KULFAN, 0.0913, _feather_members(_FEATHER_X_SPAR, t_skin=t))
+        section = s["section"]
+        assert min(float(onp.min(onp.asarray(ds))) for _, _, ds, _, _, _ in section._layers) >= 0
+        assert float(onp.min(onp.asarray(section._walls["ds"]))) >= 0
+        values.append([s["EI"], s["GJ"], s["x_shear_center"]])
+    values = onp.asarray(values, dtype=float)
+    first, second = onp.diff(values, axis=0), onp.diff(values, 2, axis=0)
+    assert onp.all(onp.abs(second) <= 0.2 * onp.max(onp.abs(first), axis=0))  # (No kink: a kink's is as large as a step)
+
+
 def test_built_up_section_derivatives():
     """Exact derivatives by the spar's place, the skin's thickness and the chord, against central differences."""
     from aerosandbox.numpy._dispatch import jacobian_of
