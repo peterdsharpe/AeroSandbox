@@ -1310,6 +1310,15 @@ def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
         warnings.simplefilter("error")
         mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Film(FILM)]).sections(wing)
         mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Skin(balsa, chord=(0, 0.3))]).sections(wing)
+        # Edge stock of no material counts its mass only, and has no margins
+        secs = mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Skin(balsa, chord=(0, 0.3)), mfg.TrailingEdge(SQUARE)]).sections(wing)
+        assert "trailing edge" not in {row["member"] for row in secs.margins(bending_moment=1.0).rows}
+    # Where the airfoil is thinner than the caps and covers stacked (Feather's at 0.45 c: 1 mm), no web fits: an
+    # optimizer of the shear center went there (GJ 10% low, the shear center 2.8% of the chord ahead of the finite elements)
+    feather = _wing(asb.KulfanAirfoil(**_FEATHER), chords=(0.21, 0.21))
+    thin = mfg.Stock("balsa 1/64", "sheet", 160, thickness=0.0254 / 64, material=balsa.material)
+    with pytest.warns(UserWarning, match=r"its shear web has no room between the caps at [\d.]+ m along the spar \(they overlap by 0\.\d+ mm\)"):
+        mfg.WingStructure(items=[mfg.SparCap(0.45, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(thin, chord=(0, 0.45))]).sections(feather)
 
 
 def test_structure_sections_size_a_wing_whose_layers_end_where_they_want():

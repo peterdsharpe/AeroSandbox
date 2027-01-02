@@ -1079,7 +1079,8 @@ class _BuiltUp:
             if w is not None:  # Its buckling into the web: a beam on an elastic foundation
                 web = self._webs[w]
                 E_vertical = _turned(web["web"].material, web["web"].grain_deg).transverse_modulus
-                k = E_vertical * web["t"] / (web["h"] / 2)  # The foundation's modulus: the web's half-height [N/m^2]
+                # The foundation's modulus: the web's half-height [N/m^2] (no less than its thickness, where the caps touch)
+                k = E_vertical * web["t"] / (np.fmax(web["h"], web["t"]) / 2)
                 rows.append(dict(member=name, mode="buckling on the web", source="Hetenyi, Beams on Elastic Foundation (1946)",
                                  force=-cap["E"] * cap["A"] * strain(cap["X"], cap["Z"]),
                                  critical=2 * np.sqrt(k * cap["E"] * cap["own"])))  # fmt: skip
@@ -1110,6 +1111,8 @@ class _BuiltUp:
             rows.append(dict(member=tube["tube"].name, mode="shear strength", source="Saint-Venant torsion", shear=0.0,
                              torque=tube["G"] * R / self.GJ, strength=material.shear_strength))  # fmt: skip
         for stock in self._stock:
+            if stock["E"] is None:
+                continue
             X, Z, w, t = stock["X"], stock["Z"], stock["w"], stock["t"]
             corners = [(X + u * w / 2, Z + v * t / 2) for u in (-1.0, 1.0) for v in (-1.0, 1.0)]
             rows.append(strength(stock["item"].name, stock["item"].material, at(stock["E_stress"], strain(*points(*corners)))))
@@ -1616,6 +1619,25 @@ class _Sections:
                 "counts the member in full, and the mass stands."
             )  # fmt: skip
             warnings.warn(self._unheld, stacklevel=3)
+        # Where the caps and covers are stacked thicker than the airfoil, no web fits between the caps, and the section's
+        # walls cross: its GJ and shear center are then off (an optimizer that moved the shear center forward found
+        # one: GJ 10% low, the shear center 2.8% of the chord ahead of a finite-element reference). Said at once, or at a
+        # solution
+        webs = [(n[1], r[n]) for n in r if isinstance(n, tuple) and n[0] == "web" and n[2] == "h"]
+        if webs:
+            from aerosandbox.numpy._dispatch import check_at_solution
+
+            def no_room(y, *heights):
+                found = [(web, float(onp.min(h)), float(onp.ravel(onp.broadcast_to(y, onp.shape(h)))[onp.argmin(h)]))
+                         for (web, _), h in zip(webs, heights) if onp.min(h) < 0]  # fmt: skip
+                return None if not found else "; ".join(
+                    f"The structure '{name}': its {web} has no room between the caps at {y_:.3g} m along the spar (they "
+                    f"overlap by {-h * 1e3:.2g} mm): the caps and covers there are thicker than the airfoil, so the sections' "
+                    "walls cross, and their GJ and shear center are off. Move the spar where the airfoil is thicker, or "
+                    "hold the margins ('fits between the caps')" for web, h, y_ in found
+                ) + "."  # fmt: skip
+
+            check_at_solution(no_room, self.y, *[h for _, h in webs])
         self._results = r
         self._chord_n = self.chord * cos  # The squeezed sections' chord, normal to the line
         for key in ("EI", "EI_chordwise", "mass_per_length"):
