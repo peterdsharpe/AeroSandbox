@@ -63,6 +63,7 @@ class _Results(dict):
     """
 
     _old_keys: dict[str, str] = _RENAMED_RESULTS  # Keys of earlier versions, and what to write instead
+    _guide = " See the guide 'Results of the analyses'."  # Where the keys are listed
 
     def _is_renamed(self, key) -> bool:
         return not dict.__contains__(self, key) and (
@@ -83,13 +84,21 @@ class _Results(dict):
     def __missing__(self, key):
         if key in self._old_keys:
             raise _renamed.with_guide(
-                KeyError(f"{key!r} is now {self._old_keys[key]}. See the guide 'Results of the analyses'.")
+                KeyError(f"{key!r} is now {self._old_keys[key]}.{self._guide}")
             )
         if _renamed.RENAMED.get(key) in self:
             raise _renamed.with_guide(
                 KeyError(_renamed.message("results", key, _renamed.RENAMED[key], "key"))
             )
         raise KeyError(key)
+
+
+def _inputs_left_out(*inputs: str) -> dict[str, str]:
+    """
+    For the `_old_keys` of the results of a function that returned all of its local variables before version 5: its
+    inputs, which raise a `KeyError` that says to use the value given.
+    """
+    return dict.fromkeys(inputs, "left out, as it is an input: use the value that you gave")
 
 
 def _map_tensors(f: Callable, x):
