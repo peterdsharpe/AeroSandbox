@@ -479,19 +479,23 @@ def test_records_keep_their_reports(tmp_path):
 
 
 def test_reports_are_kept_with_their_solution(tmp_path, monkeypatch):
-    """A report asked for once is kept, by its arguments, so that `save(reports=True)` makes none of them again."""
+    """The last report of each method is kept, with its arguments, so that `save(reports=True)` makes none of them again."""
     opti = asb.Opti()
     w = opti.variable(init_guess=1, lower=0.1, name="width")
     h = opti.variable(init_guess=1, lower=0.1)
     opti.minimize(w + h)
     opti.subject_to(w * h >= 4, name="area")
     sol = opti.solve(verbose=False)
+    # Of other arguments, another report, which replaces it: a loop over `of=` keeps one
+    first = sol.sensitivity_report()
+    results = [w * 1.0, w * 2.0]
+    of = [sol.sensitivity_report(of=[r]) for r in results]
+    assert first is not of[0] and "of" in of[0] and sol.sensitivity_report(of=[results[1]]) is of[1]
+    assert sol.sensitivity_report() is not first and len(sol._kept_reports) == 1
+    assert sol.requirements(feasibility_tolerance=1e-2) is not sol.requirements() and sol.explain(h) is not sol.explain(w)
     reports = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
     asked = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
     assert all(a is b for a, b in zip(asked, reports))
-    # Of other arguments, another report
-    assert sol.sensitivity_report(of=[w * h]) is not reports[1] and "of" in sol.sensitivity_report(of=[w * h])
-    assert sol.requirements(feasibility_tolerance=1e-2) is not reports[0] and sol.explain(h) is not reports[3]
 
     def again(*args, **kwargs):
         raise AssertionError("made again")
@@ -523,3 +527,16 @@ def test_records_key_each_unnamed_limit_by_its_code_and_location(tmp_path):
     same_code = sorted((c for c in binding.columns if c.startswith("x[2] <= lim (test_opti_save_load.py:")), key=lambda c: int(c.rsplit(":", 1)[1].rstrip(")")))
     assert [binding.loc[0, c] for c in same_code] == [True, False]
     assert binding.loc[0, "floor"]
+
+
+def test_files_go_into_folders_that_are_made_where_missing(tmp_path):
+    """`sol.save("runs/v3.npz")` on a first run makes "runs", and so do checkpoints and the other files by a path."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    opti.minimize((x - 2) ** 2)
+    sol = opti.solve(verbose=False, checkpoint=tmp_path / "checkpoints" / "run.npz")
+    sol.save(tmp_path / "runs" / "v3.npz")
+    assert (tmp_path / "runs" / "v3.npz").is_file() and (tmp_path / "checkpoints" / "run.npz").is_file()
+    asb.Airfoil("naca2412").write_dat(tmp_path / "airfoils" / "naca2412.dat")
+    asb.MassProperties(mass=1.0).export_AVL_mass_file(tmp_path / "avl" / "plane.mass")
+    assert (tmp_path / "airfoils" / "naca2412.dat").is_file() and (tmp_path / "avl" / "plane.mass").is_file()

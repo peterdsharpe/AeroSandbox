@@ -1,4 +1,5 @@
 import itertools
+from aerosandbox._files import _to_write
 from aerosandbox._callers import _user_stacklevel
 import re
 import subprocess
@@ -966,7 +967,7 @@ class AVL(ExplicitAnalysis):
             )
 
         if filepath is not None:
-            with open(filepath, "w+") as f:
+            with open(_to_write(filepath), "w+") as f:
                 f.write(avl_file)
 
         return avl_file
@@ -1029,7 +1030,7 @@ class AVL(ExplicitAnalysis):
         string = "\n".join(contents)
 
         if filepath is not None:
-            with open(filepath, "w+") as f:
+            with open(_to_write(filepath), "w+") as f:
                 f.write(string)
 
         return string

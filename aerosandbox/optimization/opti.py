@@ -38,10 +38,11 @@ import weakref
 import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox._callers import _is_own_module
+from aerosandbox._files import _to_write
 from aerosandbox._renamed import (
     OldMember, by_position_error, check_old_members, guide_once, with_guide, without_old_members,
 )
-from aerosandbox.numpy import _unsolved
+from aerosandbox.numpy import _dispatch, _unsolved
 from aerosandbox.numpy._dispatch import (
     call_later,
     convert_like,
@@ -79,6 +80,8 @@ def _get_engine() -> type[Engine]:
 _HELD_GUIDE = "https://peterdsharpe.github.io/AeroSandbox/guides/before-you-trust-an-optimum.html#sec-held-choices"
 # The beginning of the reason of a requirement whose solve held choices that differ at the solution (`requirements()`)
 _HELD_NOTE = "checked with the choices made here"
+# Of a requirement whose check can't tell a choice that differs at the solution from something else: its "met" is None
+_NOT_KNOWN = "not known"
 
 
 def _numbers_text(x: Any) -> str:
@@ -395,19 +398,22 @@ def _restores_parameters(
 
 def _kept(method: Callable[Concatenate["OptiSol", _P], _R]) -> Callable[Concatenate["OptiSol", _P], _R]:
     """
-    Keep a report of a point with it, by its arguments, so that asking for it again, as `save(reports=True)` does, costs
-    nothing. Arguments that can't be compared (`_unsolved._key()`) make it again.
+    Keep the last report of a method with its point, and its arguments, so that asking for it again with the same ones, as
+    `save(reports=True)` does, costs nothing; one of other arguments replaces it, so a loop over `of=` keeps one. Arguments
+    that can't be compared (`_unsolved._key()`) keep none.
     """
     name = cast(types.FunctionType, method).__name__
 
     @functools.wraps(method)
     def kept(self: "OptiSol", *args: _P.args, **kwargs: _P.kwargs) -> _R:
-        key = (name, _unsolved._key((args, kwargs)))
-        if key != (name, _unsolved._key((args, kwargs))):
-            return method(self, *args, **kwargs)
-        if key not in self._kept_reports:
-            self._kept_reports[key] = method(self, *args, **kwargs)
-        return self._kept_reports[key]
+        key = _unsolved._key((args, kwargs))
+        last = self._kept_reports.get(name)
+        if last is not None and last[0] == key:
+            return last[1]
+        report = method(self, *args, **kwargs)
+        if key == _unsolved._key((args, kwargs)):  # (Else of arguments that can't be compared)
+            self._kept_reports[name] = key, report
+        return report
 
     return kept
 
@@ -880,7 +886,7 @@ def _write_npz(path: Path, arrays: dict[str, Any]) -> OSError | None:
     an interrupted write or a crash leaves the old one. Returns the error if it can't replace the file, such as on Windows
     while another program has the old file open, and then leaves the old one.
     """
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # Of this process: others may write the same file
+    temporary = _to_write(path).with_name(f"{path.name}.{os.getpid()}.tmp")  # Of this process: others may write the same file
     try:
         with open(temporary, "wb") as file:
             _onp.savez(file, **arrays)
@@ -3552,6 +3558,7 @@ class Opti:
         import warnings
 
         missed: dict[str, list[tuple[str | None, dict]]] = {}
+        unknown: dict[str, list[str | None]] = {}  # Those whose check can't tell (see `OptiSol._run_with_numbers()`)
         failed: list[tuple[str | None, Exception]] = []
         for label, sol in runs:
             if sol is None or not sol.success:
@@ -3562,7 +3569,9 @@ class Opti:
                 failed.append((label, error))
                 continue
             for r, row in zip(sol._requirements, rows):
-                if r.check_over is not None and not row["met"]:
+                if r.check_over is not None and row["met"] is None:
+                    unknown.setdefault(row["name"], []).append(label)
+                elif r.check_over is not None and not row["met"]:
                     missed.setdefault(row["name"], []).append((label, row))
         if failed:
             label, error = failed[0]
@@ -3576,6 +3585,16 @@ class Opti:
                 which = f"The requirement {r.name!r}" + (f" ({reason})" if reason else "")
             warnings.warn(
                 f"{which} could not be checked after the solve{where}: {type(error).__name__}: {message}",
+                stacklevel=_user_stacklevel(),
+            )
+        for name, labels in unknown.items():
+            where = "" if len(runs) == 1 else f" ({len(labels)} of {len(runs)} {what or 'runs'})"
+            warnings.warn(
+                f"The requirement {name!r} can't be judged at the solution{where}: the solve held it with choices made at "
+                "the initial guess, which differ there, and its check can't tell these from something that its function "
+                "reads and that changed since `require()`. Solve again from the solution: build the problem with the "
+                "initial guesses taken from it, and `opti.set_initial(sol, initialize_duals=True)`. "
+                "`print(sol.requirements())` names the choices.",
                 stacklevel=_user_stacklevel(),
             )
         if not missed:
@@ -6356,7 +6375,7 @@ class Opti:
             for category, variables in self.variables_categorized.items()
         }
         # Write the dictionary to file
-        with open(self.cache_filename, "w+") as f:
+        with open(_to_write(self.cache_filename), "w+") as f:
             json.dump(solution_dict, fp=f, indent=4)
 
         return solution_dict
@@ -6996,7 +7015,7 @@ class OptiSol:
         self._problem_then = opti._problem_so_far
         self._requirements = list(opti._requirements)
         self._checked: dict[int, tuple] = {}  # By requirement: its quantity at `check_over`, and why it is missing
-        self._kept_reports: dict[tuple, Any] = {}  # The reports asked for, by their arguments: see `_kept()`
+        self._kept_reports: dict[str, tuple] = {}  # The last report of each method, with its arguments: see `_kept()`
         # The solver's own tolerance of violations, of the solve that made this point (for `requirements()`)
         options = cast(dict, (opti._engine_settings or {}).get("options") or {})
         self._feasibility_tolerance = float(options.get("ipopt.constr_viol_tol", 1e-4))
@@ -7341,7 +7360,8 @@ class OptiSol:
           "validity", each the report's text ("text") and data, and "explain", those of `explain()` of each variable with a `name`, by its label (or
           "error", the error that the report raised).
 
-        It is written as checkpoints are: at once, so that a crash leaves the old file. If the file can't be replaced, as
+        It is written as checkpoints are: at once, so that a crash leaves the old file. A folder of its path that is
+        missing is made, as "runs" of `sol.save("runs/v3.npz")` on a first run. If the file can't be replaced, as
         on Windows while another program has it open, this raises the error, and the old file stays. Save a solution
         before you add variables or constraints to its problem: afterwards, this raises an error.
 
@@ -7361,8 +7381,8 @@ class OptiSol:
         reports : bool
             [Optional] Whether to store the reports too, as data and text: `requirements()`, `sensitivity_report()`,
             `validity_report()`, and `explain()` of each variable with a `name`, so that `asb.load_records()` gives
-            them back on another machine, without the model. They take as long as these calls do, but for those asked for
-            before: a report is kept with its solution.
+            them back on another machine, without the model. They take as long as these calls do, but for the last one of
+            each method, if asked for before with the same arguments: it is kept with its solution.
 
         Examples
         --------
@@ -7992,7 +8012,10 @@ class OptiSol:
 
             * "neuralfoil": A list with one dictionary for each line of code that ran NeuralFoil, the lowest confidence
               first, with the keys "confidence" (the lowest of its analyses), "airfoil", "alpha_deg", "Re" and "mach"
-              (those of that analysis, as you gave them), "location" and "via". The report finds NeuralFoil's steps in
+              (those of that analysis, as you gave them), "location", "via" and "asked_for". Those of the states as
+              flown come first; "asked_for" says what else an analysis asks NeuralFoil for, where it is not None, such
+              as the lift slope that `AeroBuildup` takes from +-5 deg, or the maximum lift of `Cl_max_airfoil()`: the
+              text shows these apart, and only where they are less sure than every state flown. The report finds NeuralFoil's steps in
               the graph of the problem.
 
         Examples
@@ -8022,13 +8045,15 @@ class OptiSol:
         function fails, it runs at each point alone, and the points where it fails are missed, with the reason. It
         works at any point, such as a failed solve's or `opti.initial()`. Where the point satisfies the problem's equations, it also
         checks that each function, run with numbers at `at`, gives the solve's values there. If not, and the solve's
-        values are built on choices that the model held from the initial guess and that differ here, the
-        report checks with the choices made here, and its "reason" names those choices and says to solve again from
-        this point; else it raises an error, since the function reads something that changed. Elsewhere, the problem's
+        values are built on choices that the model held from the initial guess and that differ here, it runs the
+        function at `at` again with the solve's choices: if that gives the solve's values, the report checks with the
+        choices made here, and its "reason" names those choices and says to solve again from this point; if it can't
+        run with them for sure (a choice it can't match), "met" is None ("NOT KNOWN"), with that reason. Else it raises
+        an error, since the function reads something that changed. Elsewhere, the problem's
         own analyses there (such as its `Trim`s) haven't converged, so the report only notes it. After a solve that
         converges, this check has run already (see `Opti.require()`): the report shows that check, and runs nothing
         again. A requirement without `check_over` is checked at `at` from the solution itself, or with numbers where
-        such a choice differs here. The report is kept with this point: asking again gives it at no cost.
+        such a choice differs here. The last report is kept with this point: asking again with the same arguments gives it at no cost.
         Experimental: its names, arguments and results may change in any 5.x release.
 
         Parameters
@@ -8149,7 +8174,7 @@ class OptiSol:
                 {
                     "name": r.name,
                     "kind": "requirement",
-                    "met": bool(scaled[worst] >= -tolerance),
+                    "met": None if f"{_NOT_KNOWN}: " in (reason or "") else bool(scaled[worst] >= -tolerance),
                     "margin": float(margin.flat[worst]),
                     "worst_point": point or None,
                     "worst_index": _get_index(worst, shape) if shape else None,
@@ -8185,6 +8210,58 @@ class OptiSol:
         ]
         return opti._changed_held(held, self)[0] if held else []
 
+    def _run_with_held_choices(self, f: Callable, point: "OptiSol", at: Any) -> tuple[_onp.ndarray | None, bool]:
+        """
+        A requirement's function `f` (rebound to `point`'s numbers) at `at`, with the choices that the solve held in place
+        of those that the numbers make (`np._dispatch.replaying()`): each `hold()` takes the held choice of the same
+        kind whose arrays, at this point, have the same shapes and the nearest values, as the trim's iterations do near
+        the solution. Also whether each choice was found for sure: else (none of its shapes, or two nearest that choose
+        otherwise, or a run that fails) its values, or None, prove nothing.
+        """
+        held = []  # (what it chooses, the values of its arrays here, the choice)
+        for (message, *_), (_, args, choice, *_) in self.opti._held.items():
+            if choice is _CHECK:
+                continue
+            try:
+                held.append((message, [_onp.asarray(v, dtype=float) for v in point(list(args))], choice))
+            except (_unsolved.NoValueYet, RuntimeError, NotImplementedError, TypeError, ValueError):
+                continue  # Of an analysis that the problem does not contain
+        kinds = {message for message, _, _ in held}
+        sure = True
+
+        def replay(message: str, values: list) -> Any:
+            nonlocal sure
+            if message not in kinds:  # Not held in the solve: made by the numbers there, too
+                return _dispatch.NOT_HELD
+            try:
+                values = [_onp.asarray(v, dtype=float) for v in values]
+            except (TypeError, ValueError):
+                sure = False
+                return _dispatch.NOT_HELD
+            found: list = []  # (distance, choice)
+            for kind, arrays, choice in held:
+                if kind == message and [a.shape for a in arrays] == [v.shape for v in values]:
+                    with _onp.errstate(invalid="ignore"):
+                        distance = max((float(_onp.nanmax(_onp.abs(v - a) / (1 + _onp.abs(a)), initial=0)) for a, v in
+                                        zip(arrays, values)), default=0.0)  # fmt: skip
+                    found.append((distance, choice))
+            if not found:
+                sure = False
+                return _dispatch.NOT_HELD
+            nearest = min(d for d, _ in found)
+            choices = [c for d, c in found if d <= nearest]
+            if any(not _are_equal(choices[0], c) for c in choices[1:]):
+                sure = False  # Two as near, which choose otherwise
+            return choices[0]
+
+        try:
+            with _dispatch.replaying(replay):
+                return _onp.asarray(point(f(point(at))), dtype=float), sure
+        except (_AddsToProblem, _unsolved.NoValueYet):
+            raise
+        except Exception:
+            return None, False
+
     def _run_with_numbers(self, requirement: _Requirement, points: Any) -> tuple[Any, str | None]:
         """
         Return a requirement's quantity at some points, and why it is missing where it is (NaN there): its function run
@@ -8214,13 +8291,30 @@ class OptiSol:
                 again = _onp.asarray(point(f(point(requirement.at))), dtype=float)
                 solved = _onp.asarray(point(requirement.quantity), dtype=float)
                 size = _onp.fmax(1.0 if requirement.scale is None else _onp.abs(point(requirement.scale)), _onp.abs(solved))
-                with _onp.errstate(invalid="ignore"):
-                    differs = _onp.abs(again - solved) > self._feasibility_tolerance * size
-                if _onp.shape(again) != _onp.shape(solved) or _onp.any(differs | (_onp.isnan(again) != _onp.isnan(solved))):
-                    # Built on choices made at the initial guess that differ here, or else it reads something else
+
+                def agrees(values: _onp.ndarray) -> bool:  # With the solve's values at `at`
+                    with _onp.errstate(invalid="ignore"):
+                        differs = _onp.abs(values - solved) > self._feasibility_tolerance * size
+                    return _onp.shape(values) == _onp.shape(solved) and not _onp.any(
+                        differs | (_onp.isnan(values) != _onp.isnan(solved))
+                    )
+
+                if not agrees(again):
+                    # Built on choices made at the initial guess that differ here, or it reads something that changed: with
+                    # the choices that the solve held, it gives the solve's values only in the first case
                     changed = self._other_choices(requirement)
-                    if not changed:
-                        raise ValueError(
+                    held, sure = self._run_with_held_choices(f, point, requirement.at) if changed else (None, True)
+                    if changed and not sure and (held is None or not agrees(held)):  # Nothing proven either way
+                        note = (
+                            f"{_NOT_KNOWN}: the solve held it with choices made at the initial guess, which differ here "
+                            f"({'; '.join(changed)}), and at `at` it is {_numbers_text(solved)} in the solve and "
+                            f"{_numbers_text(again)} here, but the check could not run it with the solve's choices, so it "
+                            "can't tell these from something that its function reads and that changed since `require()`. "
+                            "Solve again from this solution: build the problem with the initial guesses taken from it, and "
+                            "`opti.set_initial(sol, initialize_duals=True)`; there, the check holds."
+                        )
+                    elif held is None or not agrees(held):
+                        message = (
                             f"Requirement {requirement.name!r}: run with the solution's numbers, its function gives other "
                             f"values at `at` than the solve has there ({again} instead of {solved}), so it would check "
                             "another quantity. Either something that it reads changed since `require()`, such as an "
@@ -8229,13 +8323,23 @@ class OptiSol:
                             "through its closure, its defaults (`lambda op, k=k: ...`) or its globals, and don't change "
                             "these afterwards."
                         )
-                    note = (
-                        f"{_HELD_NOTE}: the solve held it with choices made at the initial guess, which differ here "
-                        f"({'; '.join(changed)}), so at `at` it is {_numbers_text(solved)} in the solve and "
-                        f"{_numbers_text(again)} here. To hold it with these choices, solve again from this solution: "
-                        "build the problem with the initial guesses taken from it, and "
-                        "`opti.set_initial(sol, initialize_duals=True)`."
-                    )
+                        if changed:
+                            message += (
+                                " Choices that the model held from the initial guess differ here, too ("
+                                + "; ".join(changed)
+                                + "), but with the choices of the solve it still gives "
+                                + ("no values" if held is None else _numbers_text(held))
+                                + ", so it reads something else."
+                            )
+                        raise ValueError(message)
+                    else:
+                        note = (
+                            f"{_HELD_NOTE}: the solve held it with choices made at the initial guess, which differ here "
+                            f"({'; '.join(changed)}), so at `at` it is {_numbers_text(solved)} in the solve and "
+                            f"{_numbers_text(again)} here (with the solve's choices, it gives the solve's values). To hold "
+                            "it with these choices, solve again from this solution: build the problem with the initial "
+                            "guesses taken from it, and `opti.set_initial(sol, initialize_duals=True)`."
+                        )
                 at, over = requirement.at, requirement.check_over
                 if over is None or at is over or (
                     isinstance(at, _onp.ndarray) and isinstance(over, _onp.ndarray) and _onp.array_equal(at, over)
@@ -8480,6 +8584,7 @@ class OptiSol:
         the sensitivities, and for their limits. With `of`, or with an objective of named terms, it
         takes one linear solve with the equations that hold at the optimum, as `sensitivity(of=...)`
         does.
+        The last report is kept with the solution: asking again with the same `of` gives it at no cost.
 
         Parameters
         ----------
@@ -8793,6 +8898,7 @@ class OptiSol:
         alone would gain the objective per unit that the variable grows, in units of the objective per unit of the
         variable. A positive one pushes it up, a negative one down, and the variable is where they cancel. It takes no
         solve, and only exact derivatives.
+        The last report is kept with the solution: asking again of the same variable gives it at no cost.
 
         At a point that is not a converged optimum (a failed solve's, which `opti.explain()` gives, or `opti.initial()`),
         the multipliers are fitted to this condition by bounded least squares instead of the solver's: equality

@@ -36,7 +36,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
 from aerosandbox.common import _are_known_to_be_equal
 from aerosandbox.geometry._common import nonzero, square_root
 from aerosandbox.geometry import Wing
-from aerosandbox.numpy._dispatch import _precision, hold, is_at_reference
+from aerosandbox.numpy._dispatch import _precision, hold, is_at_reference, is_replaying
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
 N_PER_SIDE = 8  # Panels per side of a wing (per section, for a wing that folds)
@@ -240,7 +240,7 @@ def _is_zero_here(weight: ArrayLike, *, layout: bool = False) -> bool:
     if _are_known_to_be_equal(weight, 0.0):
         return True
     library = np.library_of(weight)
-    if library is None:  # Numbers: what `hold()` decides from them
+    if library is None and not is_replaying():  # Numbers: what `hold()` decides from them
         return bool(onp.all(onp.asarray(weight, dtype=float) == 0.0))
     if library == "unsolved" and not _has_values(weight):
         return False
@@ -275,7 +275,7 @@ def _between(weights: Array, varies: onp.ndarray) -> onp.ndarray:
             return tuple(bool(x) for x in varies)
         return tuple(bool(x) for x in (onp.asarray(v, dtype=float).reshape(-1) != 0.0) | (varies & moves))
 
-    if np.library_of(w) is None:
+    if np.library_of(w) is None and not is_replaying():
         return onp.array(decide(w))
     if np.library_of(w) == "unsolved" and not _has_values(w):
         return onp.array(decide(w))

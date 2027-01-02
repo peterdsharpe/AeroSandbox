@@ -844,7 +844,8 @@ def run(row_: Row, library: str, arguments: dict[str, Any], batched=()) -> dict[
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         result = row_.call(**{k: to_library(v, library, opti, k in batched) for k, v in arguments.items()})
-        if opti is not None:  # Solved if the call added unknowns, as an implicit analysis does
+        if opti is not None:  # Checked (it must not fail on any problem), and solved if the call added unknowns
+            opti.check()
             result = opti.solve(verbose=False)(result) if opti.nx > 0 else opti.value(result)
     return get_leaves(result, lists=library == "list")
 

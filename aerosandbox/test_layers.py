@@ -17,6 +17,7 @@ LAYERS = {
     "numpy": 0,
     "tools": 0,
     "_callers": 0,
+    "_files": 0,
     "_optional_packages": 0,
     "_renamed": 0,
     "_findings": 0,  # The one type of a finding, of `mfg.check()` and `asb.review()`

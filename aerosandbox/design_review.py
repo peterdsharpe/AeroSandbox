@@ -497,7 +497,10 @@ def _get_states(op: "OperatingPoint | None", mass: "MassProperties | None", airp
             setattr(mass_n, k, flat(getattr(mass, k)))
         inputs += [(k, getattr(mass_n, k)) for k in ("mass", "x_cg", "y_cg", "z_cg")]
     deflections = {i: flat(s.deflection_deg) for i, s in batched.items()}
-    inputs += [(f"{batched[i].name} [deg]", d) for i, d in deflections.items()]
+    named: dict[str, onp.ndarray] = {}  # One of each name, as `Trim` sets them
+    for i, d in deflections.items():
+        named.setdefault(f"{batched[i].name} [deg]", d)
+    inputs += list(named.items())
 
     def show(what: str, values: onp.ndarray) -> str:
         lo, hi = float(onp.min(values)), float(onp.max(values))

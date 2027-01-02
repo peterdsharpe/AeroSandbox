@@ -1,4 +1,5 @@
 import matplotlib.pyplot as plt
+from aerosandbox._files import _to_write
 from aerosandbox._callers import _user_stacklevel
 from matplotlib import ticker as mt
 from matplotlib.axis import Axis
@@ -485,7 +486,7 @@ def show_plot(
             savefig: list[str | Path] = [savefig]
 
         for savefig_i in savefig:
-            plt.savefig(savefig_i, dpi=dpi, transparent=savefig_transparent)
+            plt.savefig(_to_write(savefig_i), dpi=dpi, transparent=savefig_transparent)
 
     if show:
         plt.show()

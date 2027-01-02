@@ -6,6 +6,7 @@ objects inherit from, including `AeroSandboxObject`, `ExplicitAnalysis`, and
 these objects.
 """
 
+from aerosandbox._files import _to_write
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
@@ -1457,7 +1458,7 @@ class AeroSandboxObject(ABC):
         if verbose:
             print(f"Saving {str(self)} to:\n\t{filename}...")
 
-        filename.write_bytes(contents)
+        _to_write(filename).write_bytes(contents)
 
     def copy(self) -> Self:
         """

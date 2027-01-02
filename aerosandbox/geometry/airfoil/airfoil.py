@@ -1,3 +1,4 @@
+from aerosandbox._files import _to_write
 import aerosandbox.numpy as np
 from aerosandbox.common import (
     _fits,
@@ -2146,7 +2147,7 @@ class Airfoil(Polygon):
         string = "\n".join(contents)
 
         if filepath is not None:
-            with open(filepath, "w+") as f:
+            with open(_to_write(filepath), "w+") as f:
                 f.write(string)
 
         return string

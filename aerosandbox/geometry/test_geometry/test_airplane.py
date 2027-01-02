@@ -793,7 +793,7 @@ def test_review_of_a_trimmed_batch_takes_the_deflections_of_each_state():
     analyses = (asb.AeroBuildup, asb.LiftingLine)
     review = asb.review(trim.airplane, trim.op_point, mass_props, analyses=analyses)
     assert review["errors"] == {} and review["states"]["shape"] == (2, 1)
-    assert "Elevator" in str(review).splitlines()[0]  # The states differ in it
+    assert str(review).splitlines()[0].count("Elevator") == 1  # The states differ in it: once, of two cross-sections
     cm = review["analyses"]["AeroBuildup"]["Cm"]
     assert np.shape(cm) == (2, 1) and np.abs(cm).max() < 1e-4  # Trimmed in each state, by its own deflection
     for i in range(2):  # Each state as the review of it alone

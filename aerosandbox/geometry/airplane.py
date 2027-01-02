@@ -1,5 +1,6 @@
 import functools
 import itertools
+from aerosandbox._files import _to_write
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
 from aerosandbox._renamed import renamed_arguments
@@ -1804,7 +1805,7 @@ class Airplane(AeroSandboxObject):
             minimum_airfoil_TE_thickness=minimum_airfoil_TE_thickness,
             split_leading_edge=split_leading_edge,
         )
-        assembly.export(str(filename))
+        assembly.export(str(_to_write(filename)))
 
     @classmethod
     def from_AVL(
@@ -2302,7 +2303,7 @@ class Airplane(AeroSandboxObject):
 
         xml_string = ET.tostring(root, encoding="UTF-8", xml_declaration=True).decode()
 
-        with open(filename, "w+") as f:
+        with open(_to_write(filename), "w+") as f:
             f.write(xml_string)
 
         return xml_string
@@ -2331,7 +2332,7 @@ class Airplane(AeroSandboxObject):
         """
         from aerosandbox.geometry.openvsp_io._vsp3 import write_vsp3
 
-        write_vsp3(self, filename)
+        write_vsp3(self, _to_write(filename))
 
     def export_OpenVSP_vspscript(
         self,
@@ -2368,7 +2369,7 @@ class Airplane(AeroSandboxObject):
 
         vspscript_code = generate_airplane(self)
 
-        with open(filename, "w+") as f:
+        with open(_to_write(filename), "w+") as f:
             f.write(vspscript_code)
 
         return vspscript_code

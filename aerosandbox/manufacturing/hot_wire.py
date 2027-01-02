@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal, Sequence
 
 import numpy as onp
 
+from aerosandbox._files import _to_write
 from aerosandbox.geometry._common import numbers_only
 from aerosandbox.geometry.polygon import Polygon
 
@@ -439,7 +440,7 @@ class HotWireCut:
         """
         path = Path(path)
         rows = self.path() * 1e3
-        with open(path, "w", encoding="utf-8") as f:
+        with open(_to_write(path), "w", encoding="utf-8") as f:
             f.writelines(f"# {line}\n" for line in self._header())
             f.write("XL,YL,XR,YR\n")
             f.writelines(",".join(f"{v:.4f}" for v in row) + "\n" for row in rows)
@@ -472,7 +473,7 @@ class HotWireCut:
         lines += [move("G0", [0, top, 0, top]), move("G0", above), move("G0", rows[0]), "G93 (inverse time)"]
         lines += [move("G1", row, f" F{feed / length:.6g}") for row, length in zip(rows[1:], lengths) if length > 0]
         lines += ["G94 (units per minute)", move("G0", above), move("G0", [0, top, 0, top]), "M2"]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _to_write(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
 
 

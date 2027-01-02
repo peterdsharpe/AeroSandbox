@@ -335,6 +335,11 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     if values is None:
         libraries = map(library_of, args)
         values = [_module(i).value_to_hold(x) if i in ("jax", "torch") else get_value(x) for i, x in zip(libraries, args)]
+    replay = _replay.get()
+    if replay is not None and library not in ("jax", "torch"):  # The choice that a solve held, in a check with numbers
+        decision = replay(message, values)
+        if decision is not NOT_HELD:
+            return decision
     choices = _reference.get()
     if choices is not None and library in ("jax", "torch"):  # (Of numbers, by their values, also where a cache skips them)
         return choices.make(decide, args, values, message)
@@ -444,6 +449,29 @@ class _Choices:
 
 
 _reference: contextvars.ContextVar[_Choices | None] = contextvars.ContextVar("reference", default=None)
+# Within `replaying()`: the choices of `hold()` of numbers, by what is chosen and the values it is chosen from
+_replay: contextvars.ContextVar[Callable[[str, list], Any] | None] = contextvars.ContextVar("replay", default=None)
+NOT_HELD = object()  # What `replay()` gives for a choice that it has not: `hold()` then decides by the values
+
+
+@contextlib.contextmanager
+def replaying(replay: Callable[[str, list], Any]) -> Generator[None, None, None]:
+    """
+    Within it, `hold()` of numbers (and of arrays of no `Opti`) gives `replay(message, values)`, the choice that another
+    run made, unless that is `NOT_HELD`: so that a run with numbers takes the choices that a solve held, as
+    `OptiSol.requirements()` checks its function with them. Shortcuts for numbers that skip `hold()` ask
+    `is_replaying()`.
+    """
+    token = _replay.set(replay)
+    try:
+        yield
+    finally:
+        _replay.reset(token)
+
+
+def is_replaying() -> bool:
+    """Whether `hold()` gives the choices of another run now (`replaying()`): a shortcut for numbers must call it."""
+    return _replay.get() is not None
 _decides_by_values: contextvars.ContextVar[str | None] = contextvars.ContextVar("decides_by_values", default=None)
 
 

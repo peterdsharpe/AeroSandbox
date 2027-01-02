@@ -105,7 +105,8 @@ class RequirementsReport:
     * "name": the requirement's name, or the constraint's `name`, or its code; for a bound, the variable and
       "(lower bound)" or "(upper bound)".
     * "kind": "requirement", "constraint" or "bound".
-    * "met": whether it holds at every point, to the solver's feasibility tolerance (see `OptiSol.requirements()`).
+    * "met": whether it holds at every point, to the solver's feasibility tolerance (see `OptiSol.requirements()`); None
+      where that is not known (see "reason").
     * "margin": how far the worst point is inside the limit, in the units of the quantity (of the constraint as
       written): negative if it is missed, by that much; NaN where the quantity is missing. For `equal`, minus the
       largest distance.
@@ -117,7 +118,8 @@ class RequirementsReport:
       there is no trim: the first point's error; a note if the numbers could not be cross-checked with the
       solve's values at `at`, at a point whose equations don't hold; and, where the solve's values are built on
       choices that the model held from the initial guess and that differ at this point, which, and what to do (it
-      begins "checked with the choices made here"). Otherwise None.
+      begins "checked with the choices made here", or "not known" where the check can't tell them from something
+      else that changed: then "met" is None). Otherwise None.
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
       where it isn't binding. For a requirement, d(objective) / d(lower) and -d(objective) / d(upper), which are
@@ -152,7 +154,7 @@ class RequirementsReport:
     @property
     def missed(self) -> list[str]:
         """The names of the requirements and constraints that are missed."""
-        return [row["name"] for row in self.rows if not row["met"]]
+        return [row["name"] for row in self.rows if row["met"] is False]
 
     def to_pandas(self):
         """Return the table as a pandas DataFrame, one row per requirement or constraint."""
@@ -165,11 +167,12 @@ class RequirementsReport:
 
         requirements = [row for row in self.rows if row["kind"] == "requirement"]
         binding = [row for row in self.rows if row["kind"] != "requirement"]
-        missed = sum(not row["met"] for row in requirements)
+        missed = sum(row["met"] is False for row in requirements)
+        unknown = sum(row["met"] is None for row in requirements)
         if not requirements:
             lines = ["No requirements."]
-        elif missed:
-            lines = [f"Requirements: {missed} of {len(requirements)} missed"]
+        elif missed or unknown:
+            lines = [f"Requirements: {missed} of {len(requirements)} missed" + (f", {unknown} not known" if unknown else "")]
         else:
             lines = [f"Requirements: all {len(requirements)} met"]
 
@@ -189,7 +192,7 @@ class RequirementsReport:
         if requirements:
             rows = [("", "", "margin", "worst point", "multiplier", "sensitivity", *source, "")]
             for row in requirements:
-                status = "met" if row["met"] else "MISSED"
+                status = "NOT KNOWN" if row["met"] is None else "met" if row["met"] else "MISSED"
                 rows.append(
                     (f"  {row['name']}", status, _text(row["margin"]), worst(row), _text(row["multiplier"]), sensitivity(row),
                      *[row.get("source") or ""] * has_source, row["location"])
