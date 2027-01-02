@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import aerosandbox.numpy as np
 from aerosandbox._callers import _user_stacklevel
 from aerosandbox._renamed import guide, with_guide
+from aerosandbox.common import _inputs_held, _run_again_if_changed
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import Airplane
@@ -61,6 +62,7 @@ class _Streamlines:
             The points of the streamlines, an array of shape (..., n_steps, 3) for seed points of shape (..., 3), in
             geometry axes [m].
         """
+        _run_again_if_changed(self, "vortex_strengths")
         if self.verbose:
             print("Calculating streamlines...")
         if length is None:
@@ -87,12 +89,13 @@ class _Streamlines:
         points = [np.reshape(seed_points, (-1, 3))]
         if np.shape(points[0])[0] == 0:  # No seed points, so no velocities to evaluate
             points *= n_steps
-        for _ in range(len(points), n_steps):
-            V = self.get_velocity_at_points(points[-1])
-            points.append(
-                points[-1]
-                + length / n_steps * V / np.reshape(np.linalg.norm(V, axis=1), (-1, 1))
-            )
+        with _inputs_held(self):  # Checked above
+            for _ in range(len(points), n_steps):
+                V = self.get_velocity_at_points(points[-1])
+                points.append(
+                    points[-1]
+                    + length / n_steps * V / np.reshape(np.linalg.norm(V, axis=1), (-1, 1))
+                )
         streamlines = np.reshape(
             np.stack(points, axis=-2), (*np.shape(seed_points)[:-1], n_steps, 3)
         )

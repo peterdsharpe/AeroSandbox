@@ -10,13 +10,13 @@ from typing import Any, Literal, Sequence, overload
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike
-from aerosandbox._renamed import OldMember, with_guide
+from aerosandbox._renamed import OldMember
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
 )
 from aerosandbox.common import ExplicitAnalysis, _Default, _Results, _refuse_derivatives, _runs_on_batches
-from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _get_single_reference_point
+from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _check_ground_effect, _get_single_reference_point
 from aerosandbox.geometry import Airplane, ControlSurface, Fuselage, Wing, WingXSec
 from aerosandbox.performance import OperatingPoint
 
@@ -122,7 +122,7 @@ class AVL(ExplicitAnalysis):
         verbose: bool = False,
         timeout: float | int | None = 5,
         working_directory: Path | str | None = None,
-        ground_effect: bool = False,
+        ground_effect: bool | None = None,
         ground_effect_height: float | None = None,
     ):
         """
@@ -168,14 +168,13 @@ class AVL(ExplicitAnalysis):
             Controls which working directory is used for the AVL input and output files. By
             default, this is set to a TemporaryDirectory that is deleted after the run. However,
             you can set it to somewhere local for debugging purposes.
-        ground_effect : bool
-            If True, models ground effect by mirroring the airplane about a ground plane (using
-            AVL's Z-symmetry), located at a z-location given by `ground_effect_height`, as in
-            `VortexLatticeMethod`.
+        ground_effect : bool | None
+            Deprecated, and works until version 6 with `ground_effect_height`: leave it out, as the height alone turns
+            the ground on.
         ground_effect_height : float | None
-            The z-location of the ground plane, in geometry axes [m]. For example, use -3 if the origin of
-            the airplane's geometry is 3 meters above the ground. Needed if `ground_effect` is True, and
-            only then.
+            The z-location of the ground plane, in geometry axes [m], which models ground effect by mirroring the
+            airplane about it (using AVL's Z-symmetry), as in `VortexLatticeMethod`. For example, use -3 if the origin
+            of the airplane's geometry is 3 meters above the ground. By default, there is no ground.
         """
         super().__init__()
 
@@ -187,17 +186,8 @@ class AVL(ExplicitAnalysis):
         self.verbose = verbose
         self.timeout = timeout
         self.working_directory = working_directory
-        self.ground_effect = ground_effect
+        self.ground_effect = _check_ground_effect(type(self).__name__, ground_effect, ground_effect_height)
         self.ground_effect_height = ground_effect_height
-
-        if ground_effect_height is not None and not ground_effect:
-            raise with_guide(ValueError("`ground_effect_height` needs `ground_effect=True`."))
-        if ground_effect and ground_effect_height is None:  # Version 4 put the ground at z = 0
-            error = ValueError(
-                "With `ground_effect=True`, give the z-location of the ground, in geometry axes, as "
-                "`ground_effect_height`."
-            )
-            raise with_guide(error)
 
     def __repr__(self):
         return (

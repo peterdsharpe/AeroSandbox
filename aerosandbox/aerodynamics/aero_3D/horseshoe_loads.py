@@ -1,10 +1,13 @@
+import warnings
 from collections.abc import Callable
-from typing import Literal
+from typing import Any, Literal
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     _get_solid_core_factor,
 )
+from aerosandbox._callers import _user_stacklevel
+from aerosandbox._renamed import guide, with_guide
 from aerosandbox.common import _as_vector_array
 from aerosandbox.performance import OperatingPoint
 
@@ -37,6 +40,56 @@ def _wide(quantity, op_point: OperatingPoint) -> np.ndarray:
 def _is_vectorized(op_point: OperatingPoint) -> bool:
     """Return whether an operating point is a batch, with arrays. For these, results are arrays, too."""
     return op_point._batch_shape() != ()
+
+
+def _check_run_symmetric(owner: str, run_symmetric_if_possible: bool | None) -> None:
+    """Check the deprecated `run_symmetric_if_possible` of an analysis: False works until version 6, True never did."""
+    if run_symmetric_if_possible is None:
+        return
+    if run_symmetric_if_possible:
+        raise with_guide(
+            NotImplementedError(
+                f"{owner}(): `run_symmetric_if_possible=True` was never implemented (it raised in version 4, too). "
+                "Leave it out."
+            )
+        )
+    warnings.warn(
+        f"{owner}(): `run_symmetric_if_possible` is deprecated and has no effect. It works until version 6: leave it "
+        "out." + guide(),
+        DeprecationWarning,
+        stacklevel=_user_stacklevel(),
+    )
+
+
+def _check_ground_effect(owner: str, ground_effect: bool | None, ground_effect_height: Any) -> bool:
+    """
+    Return whether an analysis (`VortexLatticeMethod`, `AVL`) has a ground: `ground_effect_height` alone turns it on. The
+    deprecated `ground_effect` works until version 6 where it agrees with the height, and raises where it does not.
+    """
+    has_ground = ground_effect_height is not None
+    if ground_effect is None:
+        return has_ground
+    if ground_effect and not has_ground:  # Version 4 put the ground at z = 0
+        raise with_guide(
+            ValueError(
+                f"{owner}(): with `ground_effect=True`, give the z-location of the ground, in geometry axes, as "
+                "`ground_effect_height`, and leave out `ground_effect`: the height alone turns the ground on."
+            )
+        )
+    if not ground_effect and has_ground:
+        raise with_guide(
+            ValueError(
+                f"{owner}(): `ground_effect=False` and a `ground_effect_height` disagree. For a ground, give only "
+                "`ground_effect_height`, which turns it on; for none, leave out both."
+            )
+        )
+    warnings.warn(
+        f"{owner}(): `ground_effect` is deprecated, and works until version 6: leave it out, as "
+        "`ground_effect_height` alone turns the ground on." + guide(),
+        DeprecationWarning,
+        stacklevel=_user_stacklevel(),
+    )
+    return has_ground
 
 
 def _get_single_operating_point(
