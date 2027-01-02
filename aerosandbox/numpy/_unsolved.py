@@ -24,6 +24,7 @@ import threading
 import types
 import warnings
 import weakref
+from collections.abc import Generator
 from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn, Self
 
 import numpy as np
@@ -766,7 +767,7 @@ def check_fresh(x) -> None:
 
 
 @contextlib.contextmanager
-def old_steps() -> Iterator[None]:
+def old_steps() -> Generator[None, None, None]:
     """Within this, steps made before a write that use its parts can be taken apart again (see `_old_steps`)."""
     _old_steps[0] += 1
     try:
