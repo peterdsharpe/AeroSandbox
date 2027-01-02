@@ -28,10 +28,36 @@ def test_elliptic_fuselage():
     assert xsecs[0].equivalent_radius("perimeter") == pytest.approx(
         perimeter / (2 * np.pi), rel=3e-3
     )
-    for method in (fuselage.area_projected, xsecs[0].equivalent_radius):
-        with pytest.raises(ValueError, match="Bad value"):
-            method("other")  # ty: ignore[invalid-argument-type]  # Not an option, on purpose
+    # The planes by the names of `Wing.area()`, too
+    assert [fuselage.area_projected(p) for p in ("xy", "top", "xz", "side")] == pytest.approx([1.6, 1.6, 2.4, 2.4])
+    assert fuselage.x_centroid_projected("side") == pytest.approx(3)
+    with pytest.raises(ValueError, match=r"must be one of \('XY', 'xy', 'top', 'XZ', 'xz', 'side'\)"):
+        fuselage.area_projected("other")  # ty: ignore[invalid-argument-type]  # Not an option, on purpose
+    with pytest.raises(ValueError, match="Bad value"):
+        xsecs[0].equivalent_radius("other")  # ty: ignore[invalid-argument-type]  # Not an option, on purpose
     assert "Pod" in repr(fuselage)
+
+    # With `symmetric=True`, a nacelle on each side: its measures count both, as a wing's, and its fineness ratio is
+    # that of one; the airplane, which has the two as parts of their own, counts each once
+    nacelle = [((0, 0.02), 0.05), ((0.3, 0.08), 0.2), ((1.2, 0.1), 0.18), ((1.6, 0.02), 0.05)]
+    for loft in ("straight", "smooth"):
+        one, pair = (
+            asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 2, z], radius=r) for (x, z), r in nacelle], loft=loft,
+                         symmetric=symmetric)
+            for symmetric in (None, True)
+        )  # fmt: skip
+        placed = asb.Airplane(fuselages=[pair]).fuselages
+        for measure in ("volume", "area_wetted", "area_projected", "area_base"):
+            assert getattr(pair, measure)() == pytest.approx(sum(getattr(f, measure)() for f in placed)), measure
+            assert getattr(pair, measure)() == pytest.approx(2 * getattr(one, measure)()), measure
+        assert pair.fineness_ratio() == pytest.approx(one.fineness_ratio())
+        assert pair.x_centroid_projected() == pytest.approx(one.x_centroid_projected())
+        both = pair.mass_properties(density=1, areal_density=1)
+        total = sum(f.mass_properties(density=1, areal_density=1) for f in placed)
+        keys = ("mass", "x_cg", "y_cg", "z_cg", "Ixx", "Iyy", "Izz", "Ixy", "Iyz", "Ixz")
+        assert [float(getattr(both, k)) for k in keys] == pytest.approx([float(getattr(total, k)) for k in keys])
+        assert float(both.y_cg) == 0
+        assert asb.Airplane(fuselages=[pair]).mass_properties(density=1).mass == pytest.approx(2 * one.volume())
 
 
 @pytest.mark.parametrize(
@@ -675,6 +701,10 @@ def test_pieces_between_shapes_have_derivatives(library, request):
     def value(x):
         return float(np.get_value(x))
 
+    ### (Not of the perimeter, whose line has a kink where it opens, nor of the distance of a point on the sheet)
+    opening = [*readers[:3], lambda f: np.sum(f.signed_distance(points[:2]) * onp.array([1.0, -2.0]))]
+    if library == "jax":  # Eager JAX compiles each operation (70 s for all): the volume and the distance only, as the
+        readers, opening = [readers[0], readers[-1]], [opening[0], opening[-1]]  # others run the same formulas in all libraries
     h, k = 1e-6, 1e-4
     for reader in readers:
         def f(r):
@@ -687,8 +717,6 @@ def test_pieces_between_shapes_have_derivatives(library, request):
         second = value(gradient_of(first, 0.1, like=like))
         assert second == pytest.approx((value(first(0.1 + k)) - value(first(0.1 - k))) / (2 * k), rel=1e-5, abs=1e-6)
 
-    ### (Not of the perimeter, whose line has a kink where it opens, nor of the distance of a point on the sheet)
-    opening = [*readers[:3], lambda f: np.sum(f.signed_distance(points[:2]) * onp.array([1.0, -2.0]))]
     ### By the second width, the volume and the distance (before, 1.02899 for the volume's 1.03310: the pieces toward the
     ### point took a shape from shares of 0 / 0). (Not the skin's moments: there, the skin of the whole opens from a line)
     for second, reader in [*((False, r) for r in opening), (True, opening[0]), (True, opening[-1])]:

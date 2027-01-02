@@ -125,6 +125,9 @@ class Fuselage(AeroSandboxObject):
             Whether the fuselage also has a mirror image about the airplane's XZ plane: a nacelle on each side. None
             (the default): as its parent part (a nacelle on a symmetric wing has one), which at the root of an airplane
             means no.
+            With `True`, its `volume()`, `area_wetted()`, `area_projected()`, `area_base()` and `mass_properties()`
+            include the mirror image, as a symmetric wing's measures do; `fineness_ratio()` is that of one body. The
+            airplane's totals count each once: `airplane.fuselages` has the two as placed copies of their own.
         loft : Literal["straight", "smooth"]
             The surface between the cross-sections.
 
@@ -385,12 +388,13 @@ class Fuselage(AeroSandboxObject):
                 + blend(w, radii) ** 2
             )
 
-        return np.sum(self._integrate_on_curve(areas, skin))
+        area = np.sum(self._integrate_on_curve(areas, skin))
+        return 2 * area if self.symmetric else area
 
     @on_pieces
     def area_projected(
         self,
-        type: Literal["XY", "XZ"] = "XY",
+        type: Literal["XY", "xy", "top", "XZ", "xz", "side"] = "XY",
     ) -> Scalar:
         """
         Return the area of the fuselage as projected onto one of the principal planes.
@@ -405,22 +409,23 @@ class Fuselage(AeroSandboxObject):
 
         Parameters
         ----------
-        type : Literal["XY", "XZ"]
+        type : Literal["XY", "xy", "top", "XZ", "xz", "side"]
             A string, which determines which principal plane to use for projection. One of:
 
-            * "XY", in which case the projected area is onto the XY plane (i.e., top-down)
+            * "XY" (or "xy", "top"), in which case the projected area is onto the XY plane (i.e., top-down)
 
-            * "XZ", in which case the projected area is onto the XZ plane (i.e., side-view)
+            * "XZ" (or "xz", "side"), in which case the projected area is onto the XZ plane (i.e., side-view)
 
         Returns
         -------
         float
             The projected area.
         """
-        return self._projected_area_and_x_moment(type)[0]
+        area = self._projected_area_and_x_moment(type)[0]
+        return 2 * area if self.symmetric else area
 
     def _projected_area_and_x_moment(
-        self, type: Literal["XY", "XZ"]
+        self, type: Literal["XY", "xy", "top", "XZ", "xz", "side"]
     ) -> tuple[float, float]:
         """
         Compute the area projected onto a principal plane, and its first moment about x = 0.
@@ -440,7 +445,7 @@ class Fuselage(AeroSandboxObject):
 
         Parameters
         ----------
-        type : Literal["XY", "XZ"]
+        type : Literal["XY", "xy", "top", "XZ", "xz", "side"]
             The plane to project onto; see `area_projected()`.
 
         Returns
@@ -448,12 +453,10 @@ class Fuselage(AeroSandboxObject):
         tuple[float, float]
             A tuple of (area, x_moment).
         """
-        if type == "XY":
-            normal = 2
-        elif type == "XZ":
-            normal = 1
-        else:
-            raise ValueError("Bad value of `type`!")
+        normals = {"XY": 2, "xy": 2, "top": 2, "XZ": 1, "xz": 1, "side": 1}
+        if type not in normals:
+            raise ValueError(f"`type` must be one of {tuple(normals)}, not {type!r}.")
+        normal = normals[type]
 
         xsecs = self._stack_xsecs()
         x = xsecs.xyz_c[:, 0]
@@ -498,7 +501,8 @@ class Fuselage(AeroSandboxObject):
         float
             The area of the base of the fuselage.
         """
-        return self.xsecs[-1].xsec_area()
+        area = self.xsecs[-1].xsec_area()
+        return 2 * area if self.symmetric else area
 
     def fineness_ratio(
         self,
@@ -527,12 +531,13 @@ class Fuselage(AeroSandboxObject):
         float
             An approximate value of the fuselage's fineness ratio.
         """
+        volume = self.volume() / (2 if self.symmetric else 1)  # Of one body
         if assumed_shape == "cylinder":
-            return np.sqrt(self.length() ** 3 / self.volume() * np.pi / 4)
+            return np.sqrt(self.length() ** 3 / volume * np.pi / 4)
         elif assumed_shape in ("sears-haack", "sears_haack"):
             length = self.length()
 
-            r_max = np.sqrt(self.volume() / length / (3 * np.pi**2 / 16))
+            r_max = np.sqrt(volume / length / (3 * np.pi**2 / 16))
             return length / (2 * r_max)
         else:
             raise ValueError(f"Invalid assumed_shape {assumed_shape!r}")
@@ -598,7 +603,9 @@ class Fuselage(AeroSandboxObject):
         # The volume is positive in total, no matter whether the xsecs are given from nose to tail
         # or from tail to nose, and whether their normal vectors point forward or backward.
         sign = np.where(volume < 0, -1, 1)
-        return sign * (sectional_volumes if per_section else volume)
+        if per_section:  # Of one body, as a wing's
+            return sign * sectional_volumes
+        return sign * volume * (2 if self.symmetric else 1)
 
     @on_curve
     def mass_properties(
@@ -651,7 +658,11 @@ class Fuselage(AeroSandboxObject):
         >>> battery = asb.MassProperties(mass=0.3, x_cg=0.15)
         >>> shell + battery
         """
-        from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_from_moments, _moments_of_polyline
+        from aerosandbox.weights.mass_properties_of_shapes import (
+            _mass_properties_from_moments,
+            _moments_of_polyline,
+            _with_mirror_image,
+        )
 
         has_inside = not (np.is_number(density) and np.all(density == 0))
         has_area = not (np.is_number(areal_density) and np.all(areal_density == 0))
@@ -670,7 +681,8 @@ class Fuselage(AeroSandboxObject):
                 totals = self._moments_of_straight_sections(np.array(straight))[0]
                 totals = [t + sum(m[k] for m in moments.values()) for k, t in enumerate(totals)]
                 sign = np.where(totals[0] < 0, -1, 1)  # Positive, however the cross-sections run
-                parts.append(_mass_properties_from_moments([density * sign * f for f in totals], self.xsecs[0].xyz_c))
+                inside = _mass_properties_from_moments([density * sign * f for f in totals], self.xsecs[0].xyz_c)
+                parts.append(_with_mirror_image(inside) if self.symmetric else inside)  # The pieces mirror their own
             if not parts or has_skin:
                 parts.append(self.subdivide_sections(PIECES).mass_properties(
                     density=0.0, areal_density=areal_density, linear_density=linear_density
@@ -699,7 +711,8 @@ class Fuselage(AeroSandboxObject):
                 f"{name} has a mass of zero, and so no center of gravity. Give a nonzero `density` "
                 "(if it has a volume), `areal_density`, or `linear_density`."
             )
-        return _mass_properties_from_moments(totals, self.xsecs[0].xyz_c)
+        mass_props = _mass_properties_from_moments(totals, self.xsecs[0].xyz_c)
+        return _with_mirror_image(mass_props) if self.symmetric else mass_props
 
     def _loft_axes(self) -> tuple:
         """
@@ -847,19 +860,19 @@ class Fuselage(AeroSandboxObject):
     @on_pieces
     def x_centroid_projected(
         self,
-        type: Literal["XY", "XZ"] = "XY",
+        type: Literal["XY", "xy", "top", "XZ", "xz", "side"] = "XY",
     ) -> Scalar:
         """
         Return the x_g coordinate of the centroid of the planform area.
 
         Parameters
         ----------
-        type : Literal["XY", "XZ"]
+        type : Literal["XY", "xy", "top", "XZ", "xz", "side"]
             A string, which determines which principal plane to use for projection. One of:
 
-            * "XY", in which case the projected area is onto the XY plane (i.e., top-down)
+            * "XY" (or "xy", "top"), in which case the projected area is onto the XY plane (i.e., top-down)
 
-            * "XZ", in which case the projected area is onto the XZ plane (i.e., side-view)
+            * "XZ" (or "xz", "side"), in which case the projected area is onto the XZ plane (i.e., side-view)
 
         Returns
         -------
@@ -1246,6 +1259,7 @@ class Fuselage(AeroSandboxObject):
             xsecs=new_xsecs,
             color=source.color,
             analysis_specific_options=source.analysis_specific_options,
+            symmetric=vars(source).get("symmetric"),  # As given, so that its measures count the mirror image, too
         )
 
     def _curve_of_loft(self) -> tuple | None:

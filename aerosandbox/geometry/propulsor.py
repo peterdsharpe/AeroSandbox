@@ -97,6 +97,9 @@ class Propulsor(AeroSandboxObject):
         symmetric : bool | None
             Whether the propulsor also has a mirror image about the airplane's XZ plane. None (the default): as its
             parent part (a rotor on a nacelle on a symmetric wing has one), which at the root of an airplane means no.
+            With `True`, `xsec_area()`, `xsec_perimeter()` and `volume()` include the mirror image, as a symmetric
+            wing's measures do. The airplane's totals count each once: `airplane.propulsors` has the two as parts of
+            their own.
         """
         ### Set defaults
         if xyz_c is None:
@@ -148,29 +151,32 @@ class Propulsor(AeroSandboxObject):
 
     def xsec_area(self) -> float:
         """
-        Return the cross-sectional area of the propulsor, in m^2.
+        Return the cross-sectional area of the propulsor (its disk area), in m^2; if `symmetric`, with that of its
+        mirror image.
 
         Returns
         -------
         float
             The cross-sectional area of the propulsor. [m^2]
         """
-        return np.pi * self.radius**2
+        area = np.pi * self.radius**2
+        return 2 * area if self.symmetric else area
 
     def xsec_perimeter(self) -> float:
         """
-        Return the cross-sectional perimeter of the propulsor, in m.
+        Return the cross-sectional perimeter of the propulsor, in m; if `symmetric`, with that of its mirror image.
 
         Returns
         -------
         float
             The cross-sectional perimeter of the propulsor. [m]
         """
-        return 2 * np.pi * self.radius
+        perimeter = 2 * np.pi * self.radius
+        return 2 * perimeter if self.symmetric else perimeter
 
     def volume(self) -> float:
         """
-        Return the volume of the propulsor, in m^3.
+        Return the volume of the propulsor, in m^3; if `symmetric`, with that of its mirror image.
 
         Returns
         -------

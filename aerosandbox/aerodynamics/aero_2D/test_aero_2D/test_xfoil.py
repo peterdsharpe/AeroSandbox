@@ -131,6 +131,9 @@ def test_order_of_runs(method, inputs, start_at, expected):
     commands = capture_run_commands(xf)
     getattr(xf, method)(**{argument[method]: inputs}, start_at=start_at)
 
+    with pytest.raises(TypeError, match="give `start_at` by name"):  # As 4.6's `cl(cl, start_at)` did by position
+        getattr(xf, method)(inputs, start_at)
+
     prefix = {"alpha": "a ", "cl": "cl "}[method]
     scheduled = [
         float(line.removeprefix(prefix)) if line.startswith(prefix) else line

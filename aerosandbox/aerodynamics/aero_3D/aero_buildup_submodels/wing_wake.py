@@ -114,9 +114,9 @@ class WingWake:
         self.chords = np.reshape(self.chords * np.ones((n_sides, 1)), -1)
 
         self.has_bridge = wing.symmetric
-        # The root is the end nearer the plane of symmetry, decided from values and held (`Wing._root_is_last()`), so that
-        # the wing gives the same results drawn on either side, from either end
-        root_is_last = np.get_value(wing._root_is_last()) == 1
+        # The root is the end nearer the plane of symmetry, decided from values and held (`Wing._nearer_end_is_last()`), so
+        # that the wing gives the same results drawn on either side, from either end
+        root_is_last = np.get_value(wing._nearer_end_is_last()) == 1
         if self.has_bridge:
             # Another vortex bridges the gap between the left and the right root, if there is one
             root = quarter_chords[-1:] if root_is_last else quarter_chords[:1]
@@ -128,7 +128,7 @@ class WingWake:
         ### Find the strengths of the vortices, for a unit circulation of each section.
         # The positions of their centers along the span, from the wing's middle
         if wing.symmetric:
-            inner = wing._root_y()
+            inner = wing._centerline_gap()
             half_span = inner + total_span
         else:
             inner = -total_span / 2

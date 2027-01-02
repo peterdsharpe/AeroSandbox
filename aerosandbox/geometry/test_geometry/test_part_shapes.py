@@ -234,7 +234,8 @@ def test_mirror_twins_and_stock():
 
     v = [adaptive_volume(_volume_solid(x), 1e-7) for x in (left, right)]
     assert v[0] > 0 and v[1] == pytest.approx(v[0], rel=1e-9)
-    assert v[0] == pytest.approx(rib.volume() * 1e9, rel=1e-7)
+    assert v[0] == pytest.approx(left.volume() * 1e9, rel=1e-7)
+    assert rib.volume() == pytest.approx(2 * left.volume())  # The rib by itself measures both sides
 
 
 def test_numbers_only():

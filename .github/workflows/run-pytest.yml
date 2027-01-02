@@ -30,15 +30,21 @@ jobs:
           - { name: package and examples, options: --no-dev, arguments: aerosandbox examples }
           - { name: tutorials, options: --extra full, arguments: tutorial --nbval-lax --nbval-cell-timeout 360 }
         include:
+          # In two halves, as the whole takes half an hour on the two processors that GitHub gives
           - python-version: '3.14'
             os: ubuntu-latest
-            tests: { name: "package with all extras, AVL and XFoil", options: --extra full, arguments: aerosandbox docs/test_reference.py }
+            tests: { name: "numerics and geometry with all extras", options: --extra full, arguments: aerosandbox/numpy aerosandbox/optimization aerosandbox/geometry }
+            smf: true
+            torch_and_jax: true
+          - python-version: '3.14'
+            os: ubuntu-latest
+            tests: { name: "the rest with all extras, AVL and XFoil", options: --extra full, arguments: aerosandbox docs/test_reference.py --ignore=aerosandbox/numpy --ignore=aerosandbox/optimization --ignore=aerosandbox/geometry }
             programs: true
             smf: true
             torch_and_jax: true
           # Without smf-solver, so with MUMPS, as on processors excluded by the dependency marker. All other jobs use smf-solver
           - { python-version: '3.14', os: windows-latest, without_smf: true, tests: { name: package, options: --no-dev --no-sync, arguments: aerosandbox } }
-          # CadQuery's tests (`importorskip("cadquery")`) run on Linux in "package with all extras", here on Windows
+          # CadQuery's tests (`importorskip("cadquery")`) run on Linux in "numerics and geometry with all extras", here on Windows
           - { python-version: '3.14', os: windows-latest, tests: { name: CAD, options: --no-dev --extra cad, arguments: aerosandbox/geometry } }
           - { python-version: '3.14', os: windows-latest, smf: true, tests: { name: optimization with smf-solver, options: --no-dev, arguments: aerosandbox/optimization aerosandbox/dynamics aerosandbox/structures aerosandbox/numpy/test_numpy/test_integrate.py aerosandbox/aerodynamics/aero_3D/test_aero_3D/test_aero_buildup aerosandbox/aerodynamics/aero_2D/test_aero_2D/test_neuralfoil_optimization.py } }
 
