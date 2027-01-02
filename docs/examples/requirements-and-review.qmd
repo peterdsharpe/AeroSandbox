@@ -1,0 +1,98 @@
+---
+title: "Requirements at every speed, and a review before you show it"
+description: "Hold a glider's static margin and elevator throw at every speed and loading, by two aerodynamic methods, and check the design with AeroSandbox's reports and design review before anyone sees it: a complete, tested Python script."
+execute:
+  warning: false
+---
+
+[]{#sec-example-requirements-and-review}
+
+```{python}
+#| echo: false
+import functools
+
+import _common
+from _common import np, plt
+
+import aerosandbox as asb
+
+ex, printed = _common.run_example("requirements_and_review.py")
+sol, d = ex.sol, ex.d
+airplane, loadings = sol(d["airplane"]), sol(d["loadings"])
+speeds = np.linspace(6, 13, 15)
+margins = {
+    name: asb.Trim(airplane, asb.OperatingPoint(velocity=speeds), loadings, controls=["Elevator"], thrust=0,
+                   analysis=analysis).get_static_margin(alpha_step_deg=2)
+    for name, analysis in [("AeroBuildup", asb.AeroBuildup),
+                           ("LiftingLine", functools.partial(asb.LiftingLine, spanwise_resolution=1))]
+}
+elevator = asb.Trim(airplane, ex.checked, loadings, controls=["Elevator"], thrust=0).deflections_deg["Elevator"]
+least = {name: np.min(m) for name, m in margins.items()}
+```
+
+An optimizer goes where the model is wrong, and a requirement that holds at one speed can be missed at the next. This script sizes the tail of a small glider and places its center of gravity for the least sink rate, and holds each requirement where it must hold: a static margin of at least 8% at every speed from `{python} f"{ex.checked.velocity[0]:.0f}"` to `{python} f"{ex.checked.velocity[-1]:.0f}"` m/s, as flown and with a 100 g camera in the nose, by two methods, and an elevator within the servo's throw of ±12 degrees. The glider sinks at `{python} f"{1000 * sol(d['sink_rate']):.0f}"` mm/s, with a tail chord of `{python} f"{1000 * sol(d['tail_chord']):.0f}"` mm and the center of gravity `{python} f"{1000 * sol(d['x_cg']):.0f}"` mm behind the wing's leading edge.
+
+```{python}
+#| echo: false
+#| label: fig-example-requirements-and-review
+#| fig-cap: "The static margin of the solution by each method, as flown (solid) and with the camera in the nose (dashed). The dots are where the solve holds it; after the solve, the script checks it at four speeds."
+fig, ax = plt.subplots(figsize=(8, 4.6))
+for (name, m), color in zip(margins.items(), [_common.SERIES[0], _common.SERIES[3]]):
+    held = np.asarray(ex.held[f"static margin by {name}"], dtype=float)
+    for loading, style in [(0, "-"), (1, "--")]:
+        ax.plot(speeds, 100 * m[loading], style, color=color)
+        ax.plot(held, 100 * np.interp(held, speeds, m[loading]), "o", color=color)
+    _common.label_line(ax, 11, 100 * np.interp(11, speeds, m[0]), name, color, dy=-1.5 if name == "AeroBuildup" else 1.5)
+ax.axhline(8, color=_common.TEXT_SECONDARY, linewidth=0.8)
+ax.text(6.1, 8.3, "Required: 8%", color=_common.TEXT_SECONDARY)
+ax.set_xlabel("Speed [m/s]")
+ax.set_ylabel("Static margin [% of the mean chord]")
+ax.set_title("Both methods, both loadings, every speed: the least margin sets the design")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (9.5, 100 * least["AeroBuildup"] - 2, "AeroBuildup", "C0"), (9.5, 100 * least["LiftingLine"] + 4, "lifting line", "C3"))
+```
+
+## What the script does
+
+1. **It names every limit,** with why it is there and where it comes from (`why=`, `source=`), so that the reports can say what each one costs.
+2. **It holds each requirement by two methods at once.** `AeroBuildup` is quick, so the solve holds it at every speed checked. A coarse `LiftingLine` is the second opinion; it costs about fifteen times as much for each point, so the solve holds it at one speed only. After the solve, `sol.requirements()` checks both at every speed. Had it found the lifting line's margin missed, the script would hold it there too, and solve again. The least margin by AeroBuildup is `{python} f"{least['AeroBuildup']:.1%}"`, and by the lifting line `{python} f"{least['LiftingLine']:.1%}"`: here AeroBuildup's sets the design.
+3. **It keeps a record** of each run with its reports, and prints them from there.
+4. **It reads the reports and the review** before anyone sees the design, and answers each finding.
+5. **It finds the modes in a climb** under power, where they differ from those of level flight.
+
+## What the reports say
+
+- **The slowest speed checked binds.** The glider would sink less if it flew slower than `{python} f"{ex.checked.velocity[0]:.0f}"` m/s, but no requirement is checked there. To fly slower, check slower speeds, down to the stall, and then let the speed go lower.
+- **The elevator reaches the servo's throw** at the slowest speed with the camera in the nose: `{python} f"{elevator[1, 0]:.1f}"` degrees. A larger throw or a larger tail would let the glider carry the camera slower.
+- **The spiral diverges in a climb** of 15 degrees under power: it doubles in `{python} f"{np.log(2) / ex.spiral:.0f}"` s, where in level flight it is stable. The pilot has to hold the bank in the climb.
+
+## The script
+
+Copy it from here, or download [`requirements_and_review.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/requirements_and_review.py). It needs AeroSandbox 5.0 or newer: `pip install --upgrade aerosandbox`.
+
+```{python}
+#| echo: false
+#| output: asis
+_common.show_script("requirements_and_review.py")
+```
+
+It prints these reports, without the figure above:
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## Use it for your own airplane
+
+1. **List every requirement first,** with the speeds and the loadings where it must hold: both ends of the range of the center of gravity, the launch, the climb.
+2. **Hold a quick method at every point, and a second one at a few.** If the check finds the second missed, hold it at every point too.
+3. **Answer every line of the reports and of the review** before you trust the design. A limit that binds, or a finding, is either a fault of the model or a trade to show.
+
+For what each report says, see [Before you trust an optimum](../guides/before-you-trust-an-optimum.qmd).

@@ -24,7 +24,7 @@ Then ask for what you want, with your numbers:
 An agent's model can be wrong although its code runs and its text sounds right. Ask three questions:
 
 - **What does the model leave out?** An optimizer often picks the design for which the model is wrong. [The wing that was too good to be true](../tutorials/wing-optimization.html) shows how that looks.
-- **Does a second method agree?** For example, `AeroBuildup` and `VortexLatticeMethod`. The scripts of the skill all end with such a check, and [pages here](../examples/index.qmd) explain eleven of them.
+- **Does a second method agree?** For example, `AeroBuildup` and `VortexLatticeMethod`. The scripts of the skill all end with such a check, and [pages here](../examples/index.qmd) explain all twelve.
 - **Which inputs are assumptions?** Ask for the list, and for what changes if they are wrong.
 
 ## This site for agents
