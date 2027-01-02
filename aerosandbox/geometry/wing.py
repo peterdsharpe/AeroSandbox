@@ -2840,11 +2840,12 @@ class Wing(AeroSandboxObject):
         left = left[0] if left else right._mirrored()
         right = copy.copy(right)
         right.symmetric = False
-        y = np.abs(np.get_value(stack_attribute(right.xsecs, "xyz_le")[:, 1]))
-        tolerance = 1e-3 * np.max(np.get_value(stack_attribute(right.xsecs, "chord")))
-        if np.all(y < tolerance):  # A fin on the XZ plane, whose halves are the same
+        on_plane = _lies_on_plane_of_symmetry(
+            *(np.get_value(stack_attribute(right.xsecs, name)) for name in ("xyz_le", "chord"))
+        )
+        if np.all(on_plane):  # A fin on the XZ plane, whose halves are the same
             return [right]
-        if y[0] >= tolerance:
+        if not on_plane[0]:
             return [right, left]
         root = right.xsecs[0].copy()
         root.xyz_le = root.xyz_le * np.array([1, 0, 1])
@@ -3023,14 +3024,14 @@ class Wing(AeroSandboxObject):
             root, section = 0, sections[0]
             at_root = index <= section
 
-        def decide(y, chords, span_y):
-            tolerance = 1e-3 * np.max(chords)
-            on_plane = self._seam is not None or (np.abs(y[root]) < tolerance) & ~np.all(np.abs(y) < tolerance)
+        def decide(xyz_le, chords, span_y):
+            on_plane = _lies_on_plane_of_symmetry(xyz_le, chords)
+            on_plane = self._seam is not None or on_plane[root] & ~np.all(on_plane)
             return on_plane & (span_y != 0)  # Not where the section is vertical
 
         cut = hold(
             decide,
-            stack_attribute(self.xsecs, "xyz_le")[:, 1],
+            stack_attribute(self.xsecs, "xyz_le"),
             stack_attribute(self.xsecs, "chord"),
             directions[section, 1],
             message=f"whether the root of the wing '{self.name}' lies on the plane of symmetry, where its skin meets its "
@@ -3158,18 +3159,17 @@ class Wing(AeroSandboxObject):
             return (directions, has_span), frames
         skin = self._with_carried_planes(xyz_le, *frames)
         if self.symmetric or self._seam is not None:  # `_root_cut()`, its decision of numbers
-            ends_on_plane = onp.abs(xyz_le[[0, -1], 1]) < 1e-3 * chords.max()  # `_root_is_last()`
+            on_planes = _lies_on_plane_of_symmetry(xyz_le, chords)  # `_root_is_last()`, `_root_cut()`
             if self._seam is not None:  # The cross-sections cut, start:stop, as `_root_cut()` gives them
                 root, section = self._seam, sections[sections >= self._seam][0]
                 start, stop = int(root), int(section) + 1  # (an int, as `_root_cut()` gives it)
-            elif ends_on_plane[1] and not ends_on_plane[0]:
+            elif on_planes[-1] and not on_planes[0]:
                 root, section = n - 1, sections[-1]
                 start, stop = section + 1, n
             else:
                 root, section = 0, sections[0]
                 start, stop = 0, section + 1
-            y, tolerance = xyz_le[:, 1], 1e-3 * chords.max()
-            on_plane = self._seam is not None or (abs(y[root]) < tolerance) & ~(onp.abs(y) < tolerance).all()
+            on_plane = self._seam is not None or on_planes[root] & ~on_planes.all()
             if on_plane & (directions[section, 1] != 0):  # Cut: as `_skin_frames()` does it
                 if self._seam is None:
                     x_root, z_root, span = skin[1], skin[3], skin[2][root]
@@ -3810,13 +3810,13 @@ class Wing(AeroSandboxObject):
         if not self.symmetric or len(self.xsecs) < 2:
             return 0.0
 
-        def decide(y, chords):
-            on_plane = np.abs(y) < 1e-3 * np.max(chords)  # As `_root_cut()` decides it
+        def decide(xyz_le, chords):
+            on_plane = _lies_on_plane_of_symmetry(xyz_le, chords)  # As `_root_cut()` decides it
             return np.where(on_plane[-1] & ~on_plane[0], 1.0, 0.0)
 
         is_last = hold(
             decide,
-            stack_attribute(self.xsecs, "xyz_le")[:, 1],
+            stack_attribute(self.xsecs, "xyz_le"),
             stack_attribute(self.xsecs, "chord"),
             message=f"which end of the wing '{self.name}' is its root: the last only if it alone lies on the plane of "
             "symmetry",
@@ -4431,6 +4431,16 @@ _XZ, _NORMAL = onp.array([1.0, 0.0, 1.0]), onp.array([[0.0, 1.0, 0.0]])
 _MIRROR = onp.array([1.0, -1.0, 1.0])
 _CHECKING_PIECES = contextvars.ContextVar("checking pieces", default=False)  # Of `Wing._warn_of_cut_planes()`
 _NO_PLANE = onp.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])  # Of `Wing._with_carried_planes()`: the frame's own
+
+
+def _lies_on_plane_of_symmetry(xyz_le, chords):
+    """
+    Whether each of these leading edges (cross-section, xyz) of a symmetric wing lies on its plane of symmetry: its y
+    within 0.1% of the largest of these chords of it, as rounding in a file leaves it. There `_root_cut()` cuts a root
+    onto the plane, so that the halves meet; `_root_is_last()`, `_get_bodies()` and `_frames_of_numbers()` decide by the
+    same. In the library of the inputs.
+    """
+    return np.abs(xyz_le[:, 1]) < 1e-3 * np.max(chords)
 
 
 def _twist_axes_of_numbers(yg: onp.ndarray, twist: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray]:
