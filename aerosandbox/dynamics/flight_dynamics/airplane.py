@@ -873,6 +873,8 @@ def get_modes(
         "Cnr". The others, such as "CLa" and "CLu", are optional, but the modes are more accurate with
         them. See `get_linearized_dynamics()` for the full list, and for what is assumed if
         they are not given.
+        From secants by the angles (`run_with_stability_derivatives(alpha_step_deg=2)`), the modes are those of
+        motions of about that size, not of the small motions that decide whether a mode grows.
     g : float
         Gravitational acceleration. [m/s^2]
 

@@ -192,8 +192,8 @@ class _StabilityDerivatives:
         about the operating point, of the same keys: 'Cma' is (Cm(alpha + step) - Cm(alpha - step)) / (2 step), per
         radian. Below a Reynolds number of about 300,000, the airfoils' lift curves bend where transition runs along
         the chord, and a local 'x_np' follows each bend: a secant says how the airplane meets a gust of that size, and
-        is the one to hold in an optimization (see `Trim.get_static_margin()`). Both angles of each secant take one
-        more run of the analysis, without derivatives, for the whole batch.
+        is the one to hold in an optimization (see `Trim.get_static_margin()`). The secants take one more run of the
+        analysis, without derivatives: of twice the batch, or with both steps, of four times it.
 
         Parameters
         ----------

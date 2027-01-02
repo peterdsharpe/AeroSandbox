@@ -65,7 +65,7 @@ print(review["modes"]["spiral"]["eigenvalue_real"])  # As trim.linearize().modes
 print(review["sizes"]["Wing"]["chord"])  # [m], one value for each cross-section
 ```
 
-The keys of the analyses are those of their own results ("CL", "CD", "Cm", "x_np", "Cnb", "Clb", and "static_margin" and "alpha_deg"); `review["spread"]` has the spread between them, `review["not_trimmed"]` the states that are not trimmed, `review["seconds"]` what each part took, and `review["text"]` the whole printout, where it is cut short. What was not computed is `{}` where it is a dictionary, and `None` where it is an array or a number, such as the lattice's `"CD"`, whose drag is induced only. The docstring of `asb.review()` lists them all.
+The keys of the analyses are those of their own results ("CL", "CD", "Cm", "x_np", "Cnb", "Clb", and "static_margin" and "alpha_deg"), and "static_margin_secant", the static margin over ±2° of angle of attack, which the table shows in a row of its own where it decides otherwise than the local one; `review["spread"]` has the spread between them, `review["not_trimmed"]` the states that are not trimmed, `review["seconds"]` what each part took, and `review["text"]` the whole printout, where it is cut short. What was not computed is `{}` where it is a dictionary, and `None` where it is an array or a number, such as the lattice's `"CD"`, whose drag is induced only. The docstring of `asb.review()` lists them all.
 
 ## After an optimization {#sec-review-optimum}
 

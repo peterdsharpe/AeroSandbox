@@ -221,6 +221,8 @@ def review(
     cross-sections a wing, 0.3 s for one state of the glider of 15 (9% and 13% of the review with its second opinion).
     With the lattice as the first analysis, they take about 11 of its runs, since its geometry scales with the Mach
     number, which the speed changes: 4.7 s for one state of that glider.
+    With `mass_props`, the static margin over +-2 degrees adds one run of each analysis without derivatives, at both
+    angles of all states: 0.35 to 0.47 s for three states of a glider of 3 cross-sections a wing (with the modes).
 
     Parameters
     ----------

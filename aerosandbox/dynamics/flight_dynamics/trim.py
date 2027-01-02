@@ -114,8 +114,8 @@ class Trim(ImplicitAnalysis):
         The airplane in trim: with the control deflections, and with the center of gravity as
         its `xyz_ref`.
     static_margin : float | np.ndarray
-        The static margin in trim, as a fraction of the mean chord. Positive is stable. Over a
-        range of angles of attack: `get_static_margin(alpha_step_deg=...)`.
+        The static margin in trim, as a fraction of the mean chord, local. Positive is stable. Over a
+        range of angles of attack, as to hold in an optimization: `get_static_margin(alpha_step_deg=2)`.
 
     Examples
     --------
@@ -1006,7 +1006,7 @@ class Trim(ImplicitAnalysis):
 
         Hold the secant in an optimization. Below a Reynolds number of about 300,000, the airfoils' lift curves bend
         where transition runs along the chord, and the local margin follows each bend: an optimizer finds where it dips.
-        On the airplane of the tests (`make_reviewed_airplane()`, 0.8 kg), trimmed at 12.75 m/s, the local margin is
+        On a glider of the tests (3 m of span, 0.8 kg, NACA 2412 and 0010), trimmed at 12.75 m/s, the local margin is
         0.64 and the one over +-2 degrees 0.43 (the vortex lattice gives 0.39). Above about 3 million they agree to
         0.005. The guide "Trim and dynamic modes" shows both over speed. Where the lift `alpha_step_deg` above the trim is
         less than in trim, beyond the maximum lift, this warns: the range then includes the stall.
