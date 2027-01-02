@@ -5,9 +5,10 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 
+# Of few points: eager JAX compiles several operations for each point of a traced airfoil (naca2412's 199 took 165 s)
 AIRFOILS = {
-    "one": lambda i: asb.Airfoil("naca2412"),  # Equal, as separate objects (which JAX's trees always are)
-    "mixed": lambda i: asb.Airfoil(["sd7037", "e423", "sd7037"][i]),  # Different spacing
+    "one": lambda i: asb.Airfoil("naca2412").repanel(12),  # Equal, as separate objects (which JAX's trees always are)
+    "mixed": lambda i: [asb.Airfoil("sd7037").repanel(9), asb.Airfoil("e423").repanel(13)][i % 2],  # Different spacing
 }
 
 

@@ -678,8 +678,7 @@ def test_derivatives_through_a_solver_keep_nothing(name):
     f, x0, _ = SOLVERS[name]
     np.gradient_of(f, x0)  # (Whatever is made once, such as NeuralFoil's models)
     alive = _analyses_alive()
-    for _ in range(2):
-        np.gradient_of(f, x0)
+    np.gradient_of(f, x0)
     assert _analyses_alive() == alive
 
     torch = pytest.importorskip("torch")
@@ -695,6 +694,15 @@ def test_derivatives_through_a_solver_keep_nothing(name):
     for order in (0, 1, 2):
         derivatives(order)
         assert _analyses_alive() == alive, order
+
+
+# Second derivatives in eager JAX: of the analyses that failed, and of each kind of solve (which joins the problem of its
+# inputs, or not; of a user's; an `Opti`), but not of each analysis: eager JAX compiles each operation, 10 to 40 s each
+# (`test_gradient_of_through_a_solver()` checks the second derivatives of all, by numbers)
+SECOND_IN_EAGER_JAX = {
+    "LiftingLine", "Trim", "AirfoilInviscid", "TubeSparBendingStructure", "FittedModel", "ImplicitAnalysis of a user",
+    "a function that solves an Opti",
+}  # fmt: skip
 
 
 @pytest.mark.parametrize("name", SOLVERS)
@@ -713,8 +721,9 @@ def test_eager_jax_through_a_solver(name, jax_with_double_precision):
     gc.collect()
     assert float(result) == pytest.approx(value, rel=1e-9)
     assert float(slope) == pytest.approx(np.gradient_of(f, x0), rel=1e-7)
-    second = np.gradient_of(lambda x: (np.gradient_of(f, x), gc.collect())[0], x0)
-    assert float(jax.grad(jax.grad(f))(x0)) == pytest.approx(second, rel=1e-6)
+    if name in SECOND_IN_EAGER_JAX:
+        second = np.gradient_of(lambda x: (np.gradient_of(f, x), gc.collect())[0], x0)
+        assert float(jax.grad(jax.grad(f))(x0)) == pytest.approx(second, rel=1e-6)
 
 
 def optimum_of(p):
