@@ -12,7 +12,6 @@ flight path. Not covered: the structure, the motor and propeller, turns, and gus
 """
 
 import functools
-import tempfile
 from pathlib import Path
 
 import aerosandbox as asb
@@ -102,7 +101,7 @@ def design(held, start=None):
 
 
 ##### Solve; hold each requirement that the check finds missed at all speeds checked, and solve again
-runs = Path(tempfile.mkdtemp())  # The records of the runs: or a folder of your own, such as "runs"
+runs = Path("runs")  # The records of the runs
 sol, d = design(held)
 sol.save(runs / "first.npz")
 missed = {row["name"]: row for row in sol.requirements().rows if row["name"] in held and not row["met"]}
@@ -112,21 +111,23 @@ for name, row in missed.items():  # A speed added often moves the dip elsewhere:
 if missed:
     sol, d = design(held | {name: checked.velocity for name in missed}, start=runs / "first.npz")
 
-##### Before anyone sees it: a record of the run with its reports, and the review
+##### Before anyone sees it: the reports, the review, and a record of the run with its reports
+print(sol.requirements())  # Each requirement met, MISSED or NOT KNOWN over the speeds checked, where least
+print(sol.sensitivity_report())  # What each limit costs in sink rate: a stock size or a judged margin
+print(sol.validity_report())  # Models used outside of their data, and NeuralFoil's lowest confidence
+airplane, light = sol(d["airplane"]), sol(d["light"])
+glide = asb.Trim(airplane, sol(d["glide"].op_point), light, controls=["Elevator"], thrust=0)  # With numbers
+review = asb.review(glide.airplane, glide.op_point, light)
+print(review)  # Worth a look, three analyses at the same lift, modes by get_modes(), and sizes in mm
 sink_rate, tail_chord, x_cg = d["sink_rate"], d["tail_chord"], d["x_cg"]
 sol.save(runs / "final.npz", reports=True, outputs={"sink rate": sink_rate, "tail chord": tail_chord})
-reports = asb.load_records(runs / "final.npz")["reports"].iloc[0]  # Each as sol.requirements() and the like print it
-print(reports["requirements"])  # Each requirement met or missed over the speeds checked, where least, its multiplier
-print(reports["sensitivity"])  # What each limit costs in sink rate: a stock size or a judged margin
-print(reports["validity"])  # Models used outside of their data, and NeuralFoil's lowest confidence
-review = asb.review(sol(d["glide"].airplane), sol(d["glide"].op_point), sol(d["light"]))  # Trimmed, as flown
-print(review)  # Worth a look, three analyses at the same lift, modes, and sizes in mm
 
-##### The climb under power: its modes from the equations of a climb, not of level flight
-climb = asb.Trim(sol(d["airplane"]), asb.OperatingPoint(velocity=9.0), sol(d["light"]), controls=["Elevator"],
-                 flight_path_angle_deg=15)
+##### The modes by linearize(), which also takes how the forces change with the speed: in the glide, and in a climb
+gliding = glide.linearize().modes()
+climb = asb.Trim(airplane, asb.OperatingPoint(velocity=9.0), light, controls=["Elevator"], flight_path_angle_deg=15)
 spiral = climb.linearize().modes()["spiral"]["eigenvalue_real"]  # 1/s; positive if it diverges
 print(f"Sink {1000 * sol(sink_rate):.0f} mm/s at {sol(d['speed']):.1f} m/s; tail chord {1000 * sol(tail_chord):.0f} "
       f"mm, span {1000 * sol(d['tail_span']):.0f} mm; center of gravity {1000 * sol(x_cg):.0f} mm behind the leading edge")
+print(f"In the glide: phugoid {gliding['phugoid']['eigenvalue_real']:+.3f} 1/s, "
+      f"spiral {gliding['spiral']['eigenvalue_real']:+.3f} 1/s (negative: it dies out)")
 print(f"Spiral in a climb of 15 degrees at 9 m/s: {spiral:+.3f} 1/s ({'diverges' if spiral > 0 else 'stable'})")
-print(f"Level flight's modes, from the review: spiral {review['modes']['spiral']['eigenvalue_real']:+.3f} 1/s")

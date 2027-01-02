@@ -41,8 +41,9 @@ def test_every_script_is_tested():
 
 
 @pytest.mark.parametrize("script", EXPECTED)
-def test_example(script, monkeypatch):
+def test_example(script, monkeypatch, tmp_path):
     monkeypatch.setattr(plt, "show", lambda: None)
+    monkeypatch.chdir(tmp_path)  # What a script writes, such as its records, goes there
     variables = runpy.run_path(str(FOLDER / script), run_name="__main__")
     plt.close("all")
 

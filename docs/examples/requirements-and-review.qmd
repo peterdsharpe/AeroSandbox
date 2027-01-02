@@ -71,15 +71,15 @@ _common.card(ax, (9.5, 4, "AeroBuildup", "C0"), (9.5, 100 * least["LiftingLine"]
 
 1. **It names every limit,** with why it is there and where it comes from (`why=`, `source=`), so that the reports can say what each one costs.
 2. **It holds each requirement at a few speeds, and checks it at many.** The first solve holds AeroBuildup's margin and the elevator at `{python} speeds_text(first_held)` m/s. A coarse `LiftingLine` is the second opinion: a point costs it ten to twenty times as much as AeroBuildup, so the solve holds it at `{python} f"{ex.held['static margin by LiftingLine'][0]:.0f}"` m/s only. After the solve, `sol.requirements()` checks all three at the `{python} len(speeds)` speeds. It finds AeroBuildup's margin missed between the speeds held: `{python} f"{miss_margin:.1%}"` at `{python} f"{miss_speed:.1f}"` m/s. So the script holds that requirement at all `{python} len(speeds)` speeds, and solves again from the first solution. Then every requirement is met at every speed checked: the least margin is `{python} f"{least['AeroBuildup']:.1%}"` by AeroBuildup and `{python} f"{least['LiftingLine']:.1%}"` by the lifting line.
-3. **It keeps a record** of each run with its reports, and prints the reports from there.
+3. **It keeps a record** of each run in the folder `runs`, the last one with its reports.
 4. **It reads the reports and the review** before anyone sees the design.
-5. **It finds the modes in a climb** of 15 degrees, where they differ from those of level flight.
+5. **It finds the modes** with `linearize()`, which also takes how the forces change with the speed: in the glide, and in a climb of 15 degrees, where they differ.
 
 ## What the reports say
 
 - **The slowest speed checked binds.** The glider would sink less if it flew slower than `{python} f"{speeds[0]:.0f}"` m/s, but no requirement is checked there. To fly slower, check slower speeds, down to the stall, and then let the speed go lower.
 - **The elevator reaches the servo's throw** at the slowest speed with the camera in the nose: `{python} f"{elevator[1, 0]:.1f}"` degrees, trailing edge up. A larger throw or a larger tail would let the glider carry the camera at slower speeds.
-- **The spiral diverges in a climb** of 15 degrees: it doubles in `{python} f"{np.log(2) / ex.spiral:.0f}"` s, where in level flight it is stable. The pilot has to hold the bank in the climb.
+- **The spiral diverges in a climb** of 15 degrees: it doubles in `{python} f"{np.log(2) / ex.spiral:.0f}"` s, where in the glide it dies out. The pilot has to hold the bank in the climb.
 
 ## The script
 
