@@ -3,13 +3,13 @@ A built-up wing along its span as thin walls: the model of `_Sections.deflection
 
 The sections of `WingStructure.sections()` give the walls: the graph of the walls that carry shear (its nodes and each
 wall piece's Gauss points, where the section integrates), the webs, the caps and edge stock as booms, and the tubes.
-Each contour point warps along the span on its own (u); each station's section is rigid in its plane (v aft, w up,
-theta nose up, at the structure's line); all are linear between the stations. The energy: the walls' and booms' E A
+Each contour point warps along the span on its own (u); each station's section, in a streamwise plane (the ribs'), is
+rigid in its plane (v aft, w up, theta nose up, about the root's leading edge); all are linear between the stations. The energy: the walls' and booms' E A
 (du/dy along their fibres)^2 at the section's own Gauss points (so a plane section has the section's EA and EI), each
 wall element's G t gamma^2 (gamma the shear strain of the rigid motions and the warping, with each fibre's slope where the
 wing tapers or sweeps), and the open walls' and caps' own Saint-Venant torsion. A boom hangs on its node by a link of
-its own material's shear stiffness across its width. At the root, the members joined across the plane of symmetry have
-their warping held, and all sections' rigid motions, at the plane normal to the line through its root point.
+its own material's shear stiffness across its width. At the root, the plane of symmetry, the members joined across
+it have their warping held (films hold nothing), and the section is held.
 
 Lane "walls" (2 January 2027) checked this idealization against a shell model with real ribs and Feather's own wall
 code (fe.py): divergence within 5% on metal boxes with flat ribs, within 1% on Feather's wing as built.
@@ -39,12 +39,12 @@ def _norm(a, b):
 
 class _Walls:
     """
-    The walls of sections `secs` (`_Sections`), the members named in `cut_names` free at the root: the stiffness as groups of
+    The walls of sections `secs` (`_Sections`) in streamwise planes, of their section `s` there (`_BuiltUp`), the members
+    named in `cut_names` free at the root: the stiffness as groups of
     terms, and the places (stations at one place share their unknowns: where a layer ends).
     """
 
-    def __init__(self, secs, cut_names=()):
-        s = secs._results["section"]
+    def __init__(self, secs, s, cut_names=()):
         # A section of unknowns made its choices again from a list, now used up: which node a member lies at, as it chose
         # them, by the values at the initial guess
         replay, s._replay = s._replay, None
@@ -61,10 +61,11 @@ class _Walls:
         self.first = onp.array([int(onp.flatnonzero(places == p)[0]) for p in range(self.P)])  # A station of each place
         e0 = onp.flatnonzero(onp.diff(places) > 0)  # Each element from station e0 to e0 + 1, of their own properties
         self.e0 = e0
-        y = self.y = secs.y
+        y = self.y = secs.eta * secs._span  # Along the span, in the y-z plane (as the sections' `eta`)
         dy = (y[..., e0 + 1] - y[..., e0])[..., None]  # (..., ne, 1)
-        chord_n = secs._chord_n
-        shift = -secs._f0 * chord_n  # The line at X = 0
+        chord_n = secs.chord
+        shift = secs._le[0] - secs._le[0][..., :1]  # Aft from the root's leading edge
+        self.section, self.shift = s, shift
         full = lambda v: v + 0 * chord_n  # noqa: E731  (..., S)
         X, Z = [], []  # Of each contour point (..., S)
         members: dict[int, set] = {}  # Of each point: the names of the members it belongs to
@@ -521,78 +522,74 @@ def _sparse_solve(rows, columns, free, N, values):
     return Operation("walls_solve", compute, to_casadi)
 
 
-##### The structure's frame, and loads on it
+
+##### Where loads lie on the structure
 
 
 def _dot(a, b):
     return np.sum(a * b, axis=-1)
 
 
-def _unit(a):
-    return a / np.sqrt(_dot(a, a))[..., None]
-
-
-class _Frame:
+class _Span:
     """
-    The structure's line, from the point at its x/c on the wing's root cross-section to that on the tip's, and the axes
-    of its sections: aft in the wing's plane (the root chord's, normal to the line) and up (the root airfoil's upper side).
-    A wing that runs the other way round (to the left) is its mirror image (`reflect`).
+    The wing's span in the y-z plane (through its cross-sections' quarter chords, as `Wing.span()`): where a point lies
+    along it, how far aft of the root's leading edge, and how far up from it (normal to the span in the y-z plane), and
+    the forces at a point aft and up. A wing that runs to the left, or loads of the other half of a symmetric wing, are
+    taken in their mirror image.
     """
 
     def __init__(self, secs):
         wing = secs._wing
-        points = wing._compute_points(secs._f0, 0.0)
-        xg, _, zg = wing._compute_frames()
-        mirror = onp.array([1.0, -1.0, 1.0])
-        root, tip = points[0], points[-1]
-        line = _unit(tip - root)
-        aft = _unit(xg[0] - _dot(xg[0], line) * line)
-        up = _unit(zg[0] - _dot(zg[0], line) * line - _dot(zg[0], aft) * aft)
-        self.reflect = hold(lambda u, a, l: bool(onp.dot(onp.cross(u, a), l) < 0), up, aft, line,
-                            message=f"which way the wing '{wing.name}' of the structure '{secs.name}' runs, for its walls")  # fmt: skip
-        if self.reflect:
-            points, root, line, aft, up = points * mirror, root * mirror, line * mirror, aft * mirror, up * mirror
-        self.root, self.line, self.aft, self.up = root, line, aft, up
-        # The strips' own nose-up axis, normal to the flight direction (as `get_spanwise_loads()` takes its torques)
-        self.span = _unit(line - line[..., 0:1] * onp.array([1.0, 0.0, 0.0]))
-        # Straight: the line's points at the cross-sections off the line from the root to the tip by at most 1e-3 of its length
-        off = points - root - _dot(points - root, line)[..., None] * line
-        length = np.sqrt(_dot(tip - root, tip - root))
+        quarter = wing._compute_points(0.25, 0.0)
+        yz = quarter[..., 1:]
+        steps = yz[1:] - yz[:-1]
+        self.lengths = np.sqrt(_dot(steps, steps))
+        along = [0.0 * self.lengths[0]]
+        for k in range(len(wing.xsecs) - 1):
+            along.append(along[-1] + self.lengths[k])
+        self.start, self.along, self.name = yz[:-1], np.stack(along, axis=-1), wing.name
+        self.direction = steps / self.lengths[..., None]
+        self.x0 = secs._le[0][..., 0]
+        self.left = hold(lambda d: bool(onp.sum(d[..., 0]) < 0), steps, message=f"whether the wing '{wing.name}' runs to the left")
+        if self.left:
+            self.start, self.direction = self.start * onp.array([-1.0, 1.0]), self.direction * onp.array([-1.0, 1.0])
+        self.up = np.stack([-self.direction[..., 1], self.direction[..., 0]], axis=-1)  # Normal to the span, in the y-z plane
 
-        def kinked(off, length):
-            worst = onp.max(onp.sqrt(onp.sum(off**2, axis=-1)))
-            if worst <= 1e-3 * onp.max(length):
-                return None
-            k = int(onp.argmax(onp.sqrt(onp.sum(off**2, axis=-1))))
-            return (f"The structure '{secs.name}': its line (at x/c {float(onp.mean(_values(secs._f0))):.3g} of the wing "
-                    f"'{wing.name}') is not straight: at cross-section {k} it lies {worst * 1e3:.3g} mm off the line from the root "
-                    "to the tip (a kink of sweep or dihedral). The walls along the span take a straight line: there bending "
-                    "turns into twist by the angle of the kink, which they leave out. Give the wing a straight spar line, or "
-                    "use the sections' `EI`, `GJ` and `shear_center_x_over_c` in a beam that has the kink.")  # fmt: skip
+    def bay(self, s):
+        """Of places `s` along the span (numbers or unknowns): the index of the bay of each (held)."""
+        def find(s, along):
+            k = onp.searchsorted(onp.asarray(along, dtype=float)[1:-1], onp.asarray(s, dtype=float), side="right")
+            return tuple(int(i) for i in onp.ravel(k))
 
-        found = kinked(*(onp.asarray(_values(v)) for v in (off, length)))
-        if found:
-            raise ValueError(found)
+        return onp.array(hold(find, s, self.along, message=f"in which bay of the wing '{self.name}' a load lies"), dtype=int)
 
     def local(self, points, forces=None):
-        """Points (..., 3) in the wing's axes, and forces: along the line, aft and up from its root (and the forces')."""
-        mirror = onp.array([1.0, -1.0, 1.0])
-        d = points - self.root
-        # Of the other half (as `get_spanwise_loads(side="left")`): its mirror image
-        other = hold(lambda d, l: bool(onp.mean(onp.sum(d * l, axis=-1)) < 0), d * (mirror if self.reflect else 1.0), self.line,
-                     message="which half of a wing loads are of, for its walls")  # fmt: skip
-        flip = (mirror if self.reflect else 1.0) * (mirror if other else 1.0)
-        d = (points * flip - self.root)
-        out = [_dot(d, self.line), _dot(d, self.aft), _dot(d, self.up)]
+        """Points (N, 3) in the wing's axes: along the span, aft and up (and the forces (..., N, 3): aft and up)."""
+        yz = points[..., 1:]
+        other = hold(lambda yz, start: bool(onp.mean(yz[..., 0]) * (-1 if onp.mean(start[..., 0]) < 0 else 1) < -1e-12), yz, self.start,
+                     message="which half of a symmetric wing the loads are of")  # fmt: skip
+        flip = onp.array([-1.0, 1.0]) if other != self.left else 1.0
+        yz = yz * flip
+
+        def nearest(yz, start, direction, lengths):  # The bay that each point lies over (least distance to its segment)
+            d = yz[:, None, :] - start[None]
+            t = onp.clip(onp.sum(d * direction[None], axis=-1), 0, lengths[None])
+            off = onp.linalg.norm(d - t[..., None] * direction[None], axis=-1)
+            return tuple(int(k) for k in onp.argmin(off, axis=-1))
+
+        k = onp.array(hold(nearest, yz, self.start, self.direction, self.lengths, message=f"in which bay of the wing '{self.name}' each load lies"), dtype=int)
+        d = yz - self.start[k]
+        s = self.along[k] + _dot(d, self.direction[k])
+        out = [s, points[..., 0] - self.x0, _dot(d, self.up[k])]
         if forces is not None:
-            out += [_dot(forces * flip, self.aft), _dot(forces * flip, self.up)]
+            out += [forces[..., 0], _dot(forces[..., 1:] * flip, self.up[k])]
         return out
 
 
 def _hats(yq, yp):
     """
-    The weights (N, P) of linear interpolation at yq (N,) between the places yp (P,), and of its slope: nothing inboard of
-    the root (that goes into the clamp), and the tip's outboard of it. Which interval each lies in: held.
+    The weights (N, P) of linear interpolation at yq (N,) between the places yp (P,): nothing inboard of the root (that
+    goes into the clamp), and the tip's outboard of it. Which interval each lies in: held.
     """
     P = np.shape(yp)[-1]
 
@@ -602,44 +599,36 @@ def _hats(yq, yp):
     k = onp.array(hold(interval, yq, yp, message="between which stations of a structure each load lies"), dtype=int)
     inside = (k >= 0) & (k < P - 1)
     lo, hi = onp.clip(k, 0, P - 2), onp.clip(k + 1, 1, P - 1)
-    h = yp[..., hi] - yp[..., lo]
-    t = (yq - yp[..., lo]) / h
+    t = (yq - yp[..., lo]) / (yp[..., hi] - yp[..., lo])
     eye = onp.eye(P)
-    W = (inside * (1 - t))[..., None] * eye[lo] + (inside * t)[..., None] * eye[hi] + (k == P - 1)[:, None] * eye[P - 1]
-    dW = (inside / h)[..., None] * (eye[hi] - eye[lo])
-    return W, dW
+    return (inside * (1 - t))[..., None] * eye[lo] + (inside * t)[..., None] * eye[hi] + (k == P - 1)[:, None] * eye[P - 1]
 
 
-def _generalized(walls, frame, yp, points, forces, couples=None):
-    """The forces (..., N, 3) at points (N, 3), and nose-up couples (..., N) about the strips' axes: at the places (..., P, 3)."""
-    yq, xq, zq, Fx, Fz = frame.local(points, forces)
-    W, dW = _hats(yq, yp)
-    torque = -xq * Fz + zq * Fx
-    bend = 0.0
-    if couples is not None:
-        torque = torque + couples * _dot(frame.span, frame.line)
-        bend = couples * _dot(frame.span, frame.aft)
-    return np.stack([Fx @ W, Fz @ W + (bend @ dW if couples is not None else 0.0), torque @ W], axis=-1)
+def _generalized(walls, span, points, forces, couples=None):
+    """
+    The forces (..., N, 3) at points (N, 3) in the wing's axes, and nose-up couples (..., N) about the span: at the places'
+    chordwise, upward and nose-up unknowns (..., P, 3). The force along the span is left out.
+    """
+    yq, xq, zq, Fx, Fz = span.local(points, forces)
+    W = _hats(yq, walls.y[..., walls.first])
+    torque = -xq * Fz + zq * Fx + (0.0 if couples is None else couples)
+    return np.stack([Fx @ W, Fz @ W, torque @ W], axis=-1)
 
 
-def _weight(walls, frame, secs, load_factor):
-    """The sections' weight times the load factor, at their centers of gravity: at the places (..., P, 3)."""
-    e0 = walls.e0
-    y = secs.y
+def _weight(walls, span, load_factor):
+    """The structure's weight times the load factor, at its centers of gravity: at the places (..., P, 3)."""
+    s, e0, y = walls.section, walls.e0, walls.y
     dy = y[..., e0 + 1] - y[..., e0]
     S = np.shape(y)[-1]
     ends = onp.zeros((len(e0), S))
     ends[onp.arange(len(e0)), e0] = 0.5
-    starts = onp.zeros((len(e0), S))
-    starts[onp.arange(len(e0)), e0 + 1] = 0.5
-    weights = dy @ (ends + starts)  # Of each station, for a load per length linear along each element
-    down = onp.array([0.0, 0.0, -1.0]) * (onp.array([1.0, -1.0, 1.0]) if frame.reflect else 1.0)
-    w = np.asarray(load_factor)[..., None] * _GRAVITY * secs.mass_per_length  # [N/m], (..., S)
-    fx, fz = w * _dot(down, frame.aft), w * _dot(down, frame.up)
-    r = secs._results
-    x, z = r["x_cg"] - secs._f0 * secs._chord_n, r["z_cg"]
+    ends[onp.arange(len(e0)), e0 + 1] += 0.5
+    weights = dy @ ends  # Of each station, for a load per length linear along each element
+    up = span.up[span.bay(y)]  # The sections' up, of their bays
+    f = -np.asarray(load_factor)[..., None] * _GRAVITY * s.mass_per_length  # [N/m] down, (..., S)
+    fz = f * up[..., 1]  # (Gravity's part along the span is left out; none of it is aft)
     at = onp.eye(walls.P)[walls.places]  # (S, P)
-    return np.stack([(fx * weights) @ at, (fz * weights) @ at, ((-x * fz + z * fx) * weights) @ at], axis=-1)
+    return np.stack([0 * fz @ at, (fz * weights) @ at, ((-(s.x_cg + walls.shift) * fz) * weights) @ at], axis=-1)
 
 
 ##### The results
@@ -647,14 +636,15 @@ def _weight(walls, frame, secs, load_factor):
 
 class _Deflections:
     """
-    How a wing's structure bends and twists under loads (see `_Sections.deflections()`): at the stations `y` [m] along its
-    line, each (..., n_stations), the load cases first: `deflection` [m] up, `twist` [rad] nose up (of the streamwise
-    chord, as `twist_deg`), and `forces`, each member's axial force [N] along its fibres (tension positive), by name.
+    How a wing's structure bends and twists under loads (see `_Sections.deflections()`): at the sections' stations `y` [m]
+    along its line, each (..., n_stations), the load cases first: `deflection` [m] up, `twist` [rad] nose up (of the
+    streamwise chord, as `twist_deg`), and `forces`, each member's axial force [N] along its fibres (tension positive), by
+    name.
     """
 
     def __init__(self, name, y, deflection, twist, forces, axis):
         self.y, self.deflection, self.twist, self.forces = y, deflection, twist, forces
-        self._name, self._axis = name, axis  # Where a lift as these loads' twists each station about itself not at all [x/c]
+        self._name, self._axis = name, axis  # Where a lift as these loads' twists each station not at all [x/c]
 
     def __repr__(self) -> str:
         values = [self.y, self.deflection, self.twist, self._axis, *self.forces.values()]
@@ -686,35 +676,33 @@ def deflections(secs, loads: dict, load_factor=None) -> _Deflections:
         if key not in loads:
             raise ValueError(f"`deflections()` takes the dictionary of `get_spanwise_loads()` as it comes; this one has no '{key}'.")
     walls = secs._walls_model()
-    frame = _Frame(secs)
-    yp = secs.y[..., walls.first]
+    span = _Span(secs)
     points = np.stack([np.asarray(loads[k]) for k in ("x", "y", "z")], axis=-1)
     width = np.asarray(loads["width"])
-    F = _generalized(walls, frame, yp, points, np.asarray(loads["F_g_per_span"]) * width[..., None], np.asarray(loads["torque_per_span"]) * width)
+    forces = np.asarray(loads["F_g_per_span"]) * width[..., None]
+    F = _generalized(walls, span, points, forces, np.asarray(loads["torque_per_span"]) * width)
     if load_factor is not None:
-        F = F + _weight(walls, frame, secs, load_factor)
-    # Where this lift twists the wing about: the same lifts at the line, and a chord aft of it (the torque they add)
-    _, _, _, _, Fz = frame.local(points, np.asarray(loads["F_g_per_span"]) * width[..., None])
-    yq = frame.local(points)[0]
-    W, _ = _hats(yq, yp)
-    chord = (W @ secs._chord_n[..., walls.first])
+        F = F + _weight(walls, span, load_factor)
+    # Where this lift twists the wing about: the same lifts at the structure's line, and the torque of a chord more aft
+    yq, _, _, _, Fz = span.local(points, forces)
+    W = _hats(yq, walls.y[..., walls.first])
+    first = walls.first
+    line = (secs._f0 * secs.chord + walls.shift)[..., first]  # Aft of the root's leading edge, at the places
     zero = 0 * (Fz @ W)
-    lift = np.stack([zero, Fz @ W, zero], axis=-1)
-    aft = np.stack([zero, zero, (-chord * Fz) @ W], axis=-1)
+    lift = np.stack([zero, Fz @ W, (-(W @ line) * Fz) @ W], axis=-1)
+    aft = np.stack([zero, zero, (-(W @ secs.chord[..., first]) * Fz) @ W], axis=-1)
     u = walls.solve(np.stack([F, lift + 0 * F, aft + 0 * F], axis=0))
-    n = walls.n
-    at = walls.places
-    v, w, th = (u[..., at, n + i] for i in range(3))
-    slope = walls._at_stations((w[..., walls.e0 + 1] - w[..., walls.e0]) / (secs.y[..., walls.e0 + 1] - secs.y[..., walls.e0]))
-    twist = th[0] * _dot(frame.span, frame.line) + slope[0] * _dot(frame.span, frame.aft)
+    n, at = walls.n, walls.places
+    w, th = (u[..., at, n + i] for i in (1, 2))
     with onp.errstate(divide="ignore", invalid="ignore"):  # (0 / 0 at the root, which holds it)
         axis = secs._f0 - th[1] / th[2]
-    return _Deflections(secs.name, secs.y, w[0], twist, walls.member_forces(u[0]), axis)
+    x_line = secs._f0 * secs.chord + walls.shift
+    return _Deflections(secs.name, secs.y, w[0] - x_line * th[0], th[0], walls.member_forces(u[0]), axis)
 
 
 ##### Divergence
 
-_STEPS = 20  # Of the power iteration: a real leading eigenvalue 1.3 times the next gives it to 1e-5 (lane "walls")
+_STEPS = 20  # Of the power iteration: where q M's leading eigenvalue is near 1, it gives it to 1e-5 (lane "walls")
 
 
 def _feedback(secs, airplane, op_point):
@@ -722,8 +710,8 @@ def _feedback(secs, airplane, op_point):
     M (n, n) [1/Pa]: the change of each strip's angle [rad] of the wing's right half per unit dynamic pressure and per
     radian of each strip's angle (both halves alike), by the vortex lattice and the walls; the strips' span fractions.
     """
-    from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _components
     from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method
+    from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _components
 
     found = [i for i, w in enumerate(airplane.wings) if w is secs._wing]
     if not found:
@@ -733,7 +721,7 @@ def _feedback(secs, airplane, op_point):
                          f"'{secs.name}': give `divergence_margin()` the airplane with the wing of its sections.")  # fmt: skip
     index = found[0]
     walls = secs._walls_model()
-    frame = _Frame(secs)
+    span = _Span(secs)
     vlm = vortex_lattice_method.VortexLatticeMethod(airplane=airplane, op_point=op_point)
     vlm._make_lattice()
     AIC = sum(influence * normal for influence, normal in zip(
@@ -748,18 +736,14 @@ def _feedback(secs, airplane, op_point):
             normal[a * per : b * per] = onp.repeat(onp.eye(n), per, axis=0)
     strengths = np.linalg.solve(AIC, -normal)[panels]  # Per radian of each strip and per unit airspeed
     forces = 2 * np.cross(onp.array([1.0, 0.0, 0.0]), vlm.vortex_bound_leg[panels])  # Per unit dynamic pressure
-    yp = secs.y[..., walls.first]
-    F = _generalized(walls, frame, yp, vlm.vortex_centers[panels], np.swapaxes(strengths, 0, 1)[..., None] * forces)  # (n, P, 3)
+    F = _generalized(walls, span, vlm.vortex_centers[panels], np.swapaxes(strengths, 0, 1)[..., None] * forces)  # (n, P, 3)
     u = walls.solve(F)
-    # Each strip's angle: the mean over its panels' collocation points of the sections' rotation about its axis
-    yq = frame.local(vlm.collocation_points[panels])[0]
-    W, dW = _hats(yq, yp)
+    # Each strip's angle: the mean over its panels' collocation points of its sections' twist
+    yq = span.local(vlm.collocation_points[panels])[0]
+    W = _hats(yq, walls.y[..., walls.first])
     mean = onp.kron(onp.eye(n), onp.ones((1, per)) / per)  # (n, n per)
-    twist = mean @ W * _dot(frame.span, frame.line)
-    bend = mean @ dW * _dot(frame.span, frame.aft)
-    wn = walls.n
-    M = u[..., wn + 2] @ np.swapaxes(twist, 0, 1) + u[..., wn + 1] @ np.swapaxes(bend, 0, 1)  # (columns, rows)
-    eta = onp.asarray(_values(yq), dtype=float).reshape(n, per).mean(axis=-1) / max(float(onp.max(_values(yp))), 1e-300)
+    M = u[..., walls.n + 2] @ np.swapaxes(mean @ W, 0, 1)  # (columns, rows)
+    eta = onp.asarray(_values(yq), dtype=float).reshape(n, per).mean(axis=-1) / max(float(onp.max(_values(walls.y))), 1e-300)
     return np.swapaxes(M, 0, 1), eta
 
 

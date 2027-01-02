@@ -1666,7 +1666,7 @@ class _Sections:
             return out
 
         stack = lambda values: np.stack([v + 0 * total for v in values], axis=-1)  # noqa: E731
-        per_station: dict[str, list] = {key: [] for key in ("chord", "y", "cos", "tan", "d_chord", "le")}
+        per_station: dict[str, list] = {key: [] for key in ("chord", "y", "cos", "tan", "d_chord", "d_le", "le")}
         weights: list[list] = [[], [], [], []]  # Of the Kulfan parameters, at each station
         for e, p in zip(eta, probe):
             v = [(e - eta_x[k]) / (eta_x[k + 1] - eta_x[k]) for k in range(n_x - 1)]
@@ -1674,7 +1674,7 @@ class _Sections:
             per_station["le"].append([pick(p, [xsecs[k].xyz_le[j] + (xsecs[k + 1].xyz_le[j] - xsecs[k].xyz_le[j]) * v[k]
                                               for k in range(n_x - 1)]) for j in range(3)])  # fmt: skip
             per_station["y"].append(pick(p, [bays[k]["start"] + (e - eta_x[k]) * total / bays[k]["cos"] for k in range(n_x - 1)]))
-            for key in ("cos", "tan", "d_chord"):
+            for key in ("cos", "tan", "d_chord", "d_le"):
                 per_station[key].append(pick(p, [bay[key] for bay in bays]))
             for j in range(4):
                 parts = [np.asarray(kulfans[k][j]) + (np.asarray(kulfans[k + 1][j]) - np.asarray(kulfans[k][j])) * v[k] for k in range(n_x - 1)]
@@ -1712,39 +1712,50 @@ class _Sections:
         def lean(x_over_c):
             return 1 + rate * (along(x_over_c) - f0)
 
-        self._members = []
-        for m in members:
-            if isinstance(m, _Stack):
-                j0 = ends.index((m, 0))
-                have = self._present[:, j0 : j0 + len(m.layers)].astype(float)  # (stations, layers)
-                size = onp.array([float(layer[0]) for layer in m.layers])
-                rho = onp.array([float(layer[2]) for layer in m.layers])
-                f = cut(m.x_over_c)
-                if m.rods:  # Side by side, each as high as the first
-                    slots = onp.array([(k + 1) // 2 * (1 if k % 2 else -1) for k in range(len(m.layers))], dtype=float)
-                    count, area = have.sum(axis=1), have @ (onp.pi / 4 * size**2)
-                    density = (have @ (onp.pi / 4 * size**2 * rho)) / onp.where(area > 0, area, 1.0)
-                    member = _Cap(m.name, along(m.x_over_c), onp.where(count > 0, size[0], 0.0), count * size[0] * f, m.material,
-                                  onp.where(area > 0, density, rho[0]), m.side, area=area * f,
-                                  own_inertia=have @ (onp.pi / 64 * size**4) * f,
-                                  offset=size[0] * f * (have @ slots) / onp.maximum(count, 1), own_torsion=have @ (onp.pi / 32 * size**4),
-                                  cut=f, lean=lean(m.x_over_c))  # fmt: skip
+        def prepared(cut, lean):  # The members in the stations' planes, of the angle at which each crosses them
+            out = []
+            for m in members:
+                if isinstance(m, _Stack):
+                    j0 = ends.index((m, 0))
+                    have = self._present[:, j0 : j0 + len(m.layers)].astype(float)  # (stations, layers)
+                    size = onp.array([float(layer[0]) for layer in m.layers])
+                    rho = onp.array([float(layer[2]) for layer in m.layers])
+                    f = cut(m.x_over_c)
+                    if m.rods:  # Side by side, each as high as the first
+                        slots = onp.array([(k + 1) // 2 * (1 if k % 2 else -1) for k in range(len(m.layers))], dtype=float)
+                        count, area = have.sum(axis=1), have @ (onp.pi / 4 * size**2)
+                        density = (have @ (onp.pi / 4 * size**2 * rho)) / onp.where(area > 0, area, 1.0)
+                        member = _Cap(m.name, along(m.x_over_c), onp.where(count > 0, size[0], 0.0), count * size[0] * f, m.material,
+                                      onp.where(area > 0, density, rho[0]), m.side, area=area * f,
+                                      own_inertia=have @ (onp.pi / 64 * size**4) * f,
+                                      offset=size[0] * f * (have @ slots) / onp.maximum(count, 1), own_torsion=have @ (onp.pi / 32 * size**4),
+                                      cut=f, lean=lean(m.x_over_c))  # fmt: skip
+                    else:
+                        height = have @ size
+                        density = (have @ (size * rho)) / onp.where(height > 0, height, 1.0)
+                        member = _Cap(m.name, along(m.x_over_c), height, along(m.width) * f, m.material,
+                                      onp.where(height > 0, density, rho[0]), m.side, cut=f, lean=lean(m.x_over_c))  # fmt: skip
+                elif isinstance(m, _Web):
+                    member = dataclasses.replace(m, x_over_c=along(m.x_over_c), thickness=along(m.thickness) * cut(m.x_over_c),
+                                                 cut=cut(m.x_over_c), lean=lean(m.x_over_c))  # fmt: skip
+                elif isinstance(m, _EdgeStock):
+                    edge = 0.0 if m.where == "leading" else 1.0
+                    member = dataclasses.replace(m, width=along(m.width) * cut(edge), cut=cut(edge), lean=lean(edge))
+                elif isinstance(m, _Tube):
+                    member = dataclasses.replace(m, x_over_c=along(m.x_over_c), cut=cut(m.x_over_c), lean=lean(m.x_over_c))
                 else:
-                    height = have @ size
-                    density = (have @ (size * rho)) / onp.where(height > 0, height, 1.0)
-                    member = _Cap(m.name, along(m.x_over_c), height, along(m.width) * f, m.material,
-                                  onp.where(height > 0, density, rho[0]), m.side, cut=f, lean=lean(m.x_over_c))  # fmt: skip
-            elif isinstance(m, _Web):
-                member = dataclasses.replace(m, x_over_c=along(m.x_over_c), thickness=along(m.thickness) * cut(m.x_over_c),
-                                             cut=cut(m.x_over_c), lean=lean(m.x_over_c))  # fmt: skip
-            elif isinstance(m, _EdgeStock):
-                edge = 0.0 if m.where == "leading" else 1.0
-                member = dataclasses.replace(m, width=along(m.width) * cut(edge), cut=cut(edge), lean=lean(edge))
-            elif isinstance(m, _Tube):
-                member = dataclasses.replace(m, x_over_c=along(m.x_over_c), cut=cut(m.x_over_c), lean=lean(m.x_over_c))
-            else:
-                member = dataclasses.replace(m, thickness=along(m.thickness), chord=tuple(map(along, m.chord)))
-            self._members.append(member)
+                    member = dataclasses.replace(m, thickness=along(m.thickness), chord=tuple(map(along, m.chord)))
+                out.append(member)
+            return out
+
+        self._members = prepared(cut, lean)
+        # The same members cut by streamwise planes at the same stations, for the walls along the span (`deflections()`):
+        # the planes of the ribs, of which the plane of symmetry is one
+        d_le = stack(per_station["d_le"])
+        self._streamwise = (
+            tuple(np.stack(weights[j], axis=-2) for j in range(2)) + tuple(stack(weights[j]) for j in (2, 3)),
+            prepared(lambda x_over_c: np.sqrt(1 + (d_le + along(x_over_c) * d_chord) ** 2), lambda x_over_c: 1.0), d_le, d_chord,
+        )
         self._kulfan = kulfan
         # The ribs' pitch at each station along the line [m] (streamwise ribs, so their distance along the span over
         # the cosine of the sweep), of the ribs' bay where it lies, by the values, as the planform's
@@ -1893,7 +1904,9 @@ class _Sections:
             from aerosandbox.structures._walls import _Walls
 
             self._check_held()
-            self._walls_along = _Walls(self, self._cut_at_root)
+            kulfan, members, d_le, d_chord = self._streamwise
+            section = _section(kulfan, self.chord, members, slopes=(d_le, d_chord, None))["section"]
+            self._walls_along = _Walls(self, section, self._cut_at_root)
         return self._walls_along
 
     def deflections(self, loads: dict, *, load_factor=None):
@@ -1905,9 +1918,9 @@ class _Sections:
 
         Experimental: its names, arguments and results may change in any 5.x release.
 
-        The root, at the plane normal to the line through its root point, holds every member, but those named in
-        `WingStructure(cut_at_root=)`, from warping. The line must be straight (a `ValueError` says where it is not).
-        Linear: small deflections, and the loads of the wing as it is drawn. Against a shell model with real ribs and
+        The walls' sections are the planes of the ribs, in the flight direction, rigid in their planes: the root is the
+        plane of symmetry (the wing's first cross-section, where it is not symmetric), which holds every member but films
+        and those named in `WingStructure(cut_at_root=)` from warping, and a kink of sweep has no approximation. Linear: small deflections, and the loads of the wing as it is drawn. Against a shell model with real ribs and
         Feather's own wall code (lane "walls", 2027-01-02): the twist within 5% on metal boxes with flat ribs (where ribs
         let the section distort, the wing twists up to 5% more than this), within 1% on Feather's film-covered wing;
         on wings whose ribs have no caps, the tails of the ribs bend with the film, which this model leaves out (check
@@ -1947,8 +1960,8 @@ class _Sections:
 
         The air loads are the vortex lattice's (`VortexLatticeMethod` of `airplane`, at the Mach number of `op_point`),
         linear in each strip's angle, as `AeroelasticAnalysis` takes them; inviscid, so on the safe side of airfoils at
-        low Reynolds numbers, whose lift slope is smaller. The wing's stiffness is that of `deflections()`: the twist and
-        the bending along its line, which sweep turns into twist. The speed comes from 20 steps of a shifted power
+        low Reynolds numbers, whose lift slope is smaller. The wing's stiffness is that of `deflections()`: the twist of its
+        streamwise sections, to which a swept wing's bending adds. The speed comes from 20 steps of a shifted power
         iteration, m <- m + q M m from the wing's first bending shape, with exact derivatives: exact where a real
         eigenvalue leads. Where a pair of complex eigenvalues leads (as with stiff members cut at the root, or a spar far
         forward), the margin may be another number: of numbers, and at a solution, a warning then gives the exact one,
