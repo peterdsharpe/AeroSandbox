@@ -321,7 +321,7 @@ def old_keywords(**renamed: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R
                 if new in kwargs:
                     raise with_guide(TypeError(f"{owner}: give `{new}` alone: `{old}` is its old name."))
                 warnings.warn(
-                    f"{owner}: the argument `{old}` is now `{new}`. The old name works until version 6." + guide_once(),
+                    f"{owner}: the argument `{old}` is now `{new}`. The old name works until version 6." + guide(),
                     DeprecationWarning,
                     stacklevel=_user_stacklevel(),
                 )

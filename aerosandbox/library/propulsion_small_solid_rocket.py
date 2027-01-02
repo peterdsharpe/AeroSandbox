@@ -4,7 +4,7 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox._callers import _user_stacklevel
-from aerosandbox._renamed import guide_once, module_getattr
+from aerosandbox._renamed import guide, module_getattr
 from aerosandbox.numpy._dispatch import _module, check_at_solution
 from aerosandbox.modeling.validity import declare_domain
 
@@ -240,7 +240,7 @@ def expansion_ratio_from_pressure(
     if oxamide_fraction is not None:
         warnings.warn(
             "`expansion_ratio_from_pressure()`: `oxamide_fraction` has no effect since version 5.0, and is deprecated: "
-            "leave it out. It is accepted until version 6." + guide_once(),
+            "leave it out. It is accepted until version 6." + guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
