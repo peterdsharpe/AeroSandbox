@@ -942,7 +942,8 @@ def test_analyses_warn_of_an_airfoil_whose_coordinates_are_not_x_over_c(analysis
     """
     Of chord 2: the wing reads them as x/c, and NeuralFoil's Reynolds number by them, so the numbers are wrong (in
     AeroBuildup, Cm -0.353 against -0.263; in the lattice, CL 0.229 against 0.667). The database's airfoils are within
-    1.0% of x/c (vr8b, the farthest), and silent.
+    1.0% of x/c (vr8b, the farthest), and silent, as is a flap deflected 45 degrees from 60% (a chord of 0.94 by
+    `normalize()`, which would turn its chord line); a shorter chord names `ControlSurface` too.
     """
     def run(airfoil: asb.Airfoil) -> None:
         wing = _wing([0.2, 0.2], [0, 1], airfoil=airfoil)
@@ -951,9 +952,13 @@ def test_analyses_warn_of_an_airfoil_whose_coordinates_are_not_x_over_c(analysis
     with pytest.warns(UserWarning, match=r"The airfoil 'naca4412' of the wing 'w' has a chord of 2 and its leading edge at "
                       r"x = \S+ in its coordinates, which a wing reads as x/c, .* give the wing `airfoil.normalize\(\)`"):
         run(asb.Airfoil("naca4412").scale(2, 2))
+    with pytest.warns(UserWarning, match=r"a chord of 0.7 .* `airfoil.normalize\(\)` instead, or, if a flap of it is "
+                      r"deflected, .* as a `ControlSurface`"):
+        run(asb.Airfoil("naca4412").scale(0.7, 0.7))
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="The airfoil .* reads as x/c")
         run(asb.Airfoil("vr8b"))
+        run(asb.Airfoil("naca4412").add_control_surface(deflection_deg=45, hinge_point_x=0.6))
 
 
 def test_the_cure_of_a_neck_cures_it():

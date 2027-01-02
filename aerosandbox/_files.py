@@ -34,5 +34,5 @@ def _npz(path: Path) -> Path:
 
 
 def _npz_to_read(path: Path) -> Path:
-    """The record or checkpoint that `path` names: the file itself, else the one with ".npz" added, as they are saved."""
-    return path if path.is_file() or not _npz(path).is_file() else _npz(path)
+    """The record or checkpoint that `path` names: the one with ".npz" added, as they are saved, else the file itself."""
+    return _npz(path) if _npz(path).is_file() else path

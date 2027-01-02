@@ -2091,34 +2091,35 @@ class KulfanAirfoil(Airfoil):
         """
         Blend this airfoil with another airfoil, by blending their Kulfan parameters.
 
+        The result is a KulfanAirfoil whose parameters are linear in `blend_fraction`, for a number, an optimization
+        variable, a tensor of PyTorch and an array of JAX alike, so all that is derived from it (coordinates, control
+        surfaces, the trailing edge, NeuralFoil, wings) agrees.
+
         Parameters
         ----------
         airfoil : KulfanAirfoil | Airfoil
-            The other airfoil to blend with. If it is a coordinate-parameterized Airfoil (or a blend of one), the
-            blend's Kulfan parameters are those of its normalized fit, as `to_kulfan_airfoil()`, and its aerodynamics
-            and its shape in a wing are in the airfoils' own axes, as those of the Airfoil: a blend fraction of 1
-            gives the Airfoil's lift, where the fit's axes are turned (0.18 degrees for the NACA 4412: 2.1% less lift at
-            4 degrees). Its coordinates, `to_airfoil()` and the methods that give a new airfoil of them, such as
-            `set_TE_thickness()` and `add_control_surface()`, are of the parameters, in the fit's axes.
+            The other airfoil to blend with. If this is a coordinate-parameterized Airfoil, it is first converted to a
+            KulfanAirfoil with `to_kulfan_airfoil()`, whose shape sits in the axes of `normalize()`: a blend fraction
+            of 1 gives that fit, turned against the Airfoil if its coordinates draw another chord line (0.18 degrees
+            nose down for the NACA 4412: 2.1% less lift at 4 degrees). For a blend in the Airfoil's own axes, call
+            `airfoil.blend_with_another_airfoil(self, 1 - blend_fraction)`.
         blend_fraction : Scalar
-            The fraction of the other airfoil to use when blending. Defaults to 0.5 (50%). A number or an
-            optimization variable gives the same blend.
+            The fraction of the other airfoil to use when blending. Defaults to 0.5 (50%).
 
         Returns
         -------
         KulfanAirfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
-        if not isinstance(airfoil, Airfoil):
-            raise TypeError(
-                "The `airfoil` argument should be either a `KulfanAirfoil` or an `Airfoil`.\n"
-                f'You gave an object of type "{type(airfoil)}".'
-            )
+        if not isinstance(airfoil, KulfanAirfoil):
+            try:
+                airfoil = airfoil.to_kulfan_airfoil()
+            except AttributeError:
+                raise TypeError(
+                    "The `airfoil` argument should be either a `KulfanAirfoil` or an `Airfoil`.\n"
+                    f'You gave an object of type "{type(airfoil)}".'
+                )
         _one_shape(blend_fraction=blend_fraction)
-        if np.library_of(blend_fraction) == "unsolved" or not all(
-            af._normalize_to_kulfan_airfoil()["airfoil"] is af for af in (self, airfoil)
-        ):  # Of airfoils of coordinates, or blends of them, in their own axes (see `_VariableBlend`)
-            return _VariableBlend(self, airfoil, blend_fraction)
 
         blend_fraction = np.adopt(blend_fraction)  # A tensor, as one with NumPy's arrays
         foil_a = self
@@ -2129,7 +2130,7 @@ class KulfanAirfoil(Airfoil):
         ### Determine parameters for the blended airfoil
         name = _blend_name(self.name, airfoil.name, blend_fraction)
 
-        return KulfanAirfoil(
+        blend = KulfanAirfoil(
             name=name,
             lower_weights=a_fraction * foil_a.lower_weights
             + b_fraction * foil_b.lower_weights,
@@ -2148,11 +2149,15 @@ class KulfanAirfoil(Airfoil):
             if foil_a.N2 == foil_b.N2
             else foil_a.N2 + b_fraction * (foil_b.N2 - foil_a.N2),
         )
+        if np.library_of(blend_fraction) == "unsolved":  # NeuralFoil then differentiates by the fraction only
+            blend._blend = _blend_lines(_get_line(foil_a), _get_line(foil_b), blend_fraction)
+        return blend
 
 
 class _VariableBlend(KulfanAirfoil):
     """
-    A blend of two airfoils, by a fraction that depends on optimization variables.
+    A blend of two airfoils in their own axes: that of `Airfoil.blend_with_another_airfoil()` by a fraction that depends
+    on optimization variables, and of the analyses between two cross-sections of a wing, by any fraction.
 
     Coordinates can't be variables, so this is a KulfanAirfoil. For analyses, it also keeps what the Kulfan parameters
     of the two airfoils leave out: the exact camber and thickness, and the angle of the chord line. Its aerodynamics are
@@ -2173,7 +2178,7 @@ class _VariableBlend(KulfanAirfoil):
         )
         self._blend = _blend_lines(_get_line(a), _get_line(b), blend_fraction)
         super().__init__(
-            name=_blend_name(a.name, b.name, blend_fraction),
+            name=f"Blend of {a.name} and {b.name}",
             **{
                 key: self._blend_values(getattr(kulfan_a, key), getattr(kulfan_b, key))
                 for key in kulfan_a.kulfan_parameters

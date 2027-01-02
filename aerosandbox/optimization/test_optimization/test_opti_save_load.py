@@ -354,7 +354,8 @@ def test_a_record_is_a_start(tmp_path):
     other, *_ = make_record_problem()
     other.set_initial(table.loc[0])  # The row as it is
     assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
-    other, *_ = make_record_problem()
+    (tmp_path / "run").write_bytes((tmp_path / "another.npz").read_bytes())  # A file by the name, as saved before
+    other, *_ = make_record_problem()  # ".npz" was added: the one saved with it is read
     other.set_initial(path, initialize_duals=True)
     assert onp.array_equal(other.initial()(other.x), sol(opti.x))
     assert onp.array_equal(other.initial()(other.lam_g), sol(opti.lam_g))
