@@ -10,19 +10,18 @@ from typing import Any, Literal, overload
 # Chapter 8: "Airplane Weight and Balance"
 
 
-@renamed_arguments
 def _flap_area(wing: asb.Wing) -> float:
     """
-    The area of a wing's flaps: of its control surfaces that deflect alike on both sides, as in
-    `Wing.control_surface_area()`, but without those that deflect oppositely, as ailerons.
+    The area of a wing's trailing-edge flaps: of its control surfaces at the trailing edge that deflect alike on both
+    sides, as in `Wing.control_surface_area()`, but without those that deflect oppositely, as ailerons, and without
+    slats and other surfaces at the leading edge.
     """
     areas = wing.area(include_centerline_distance=False, per_section=True)
     area = 0.0
     for xsec, section_area in zip(wing.xsecs[:-1], areas):
         for surface in xsec.control_surfaces:
-            if surface.symmetric:
-                fraction = 1 - surface.hinge_point if surface.trailing_edge else surface.hinge_point
-                area += np.maximum(fraction, 0) * section_area
+            if surface.symmetric and surface.trailing_edge:
+                area += np.maximum(1 - surface.hinge_point, 0) * section_area
     return 2 * area if wing.symmetric else area
 
 
@@ -125,8 +124,9 @@ def mass_wing_high_lift_devices(
           flaps with separately moving vanes or auxiliary flaps
     flap_area : float | None
         The area of the trailing-edge flaps [m^2], of both sides. If None, that of the wing's
-        control surfaces that deflect alike on both sides (`symmetric=True`), without those that
-        deflect oppositely, as ailerons.
+        control surfaces at the trailing edge that deflect alike on both sides (`symmetric=True`),
+        without those that deflect oppositely, as ailerons. Slats and other leading-edge devices
+        are not counted, nor given a mass here.
 
     Returns
     -------
@@ -505,7 +505,7 @@ def mass_wing(
         The maximum deflection angle of the flaps [deg].
     flap_area : float | None
         The area of the trailing-edge flaps [m^2]; see `mass_wing_high_lift_devices()`. If None,
-        that of the wing's control surfaces that deflect alike on both sides.
+        that of the wing's control surfaces at the trailing edge that deflect alike on both sides.
     k_f1, k_f2 : float
         Torenbeek's factors for the kind of flaps; see `mass_wing_high_lift_devices()`.
     strut_y_location : float | None

@@ -59,18 +59,31 @@ def test_adding_and_subtracting():
 
 def test_sums_with_no_mass():
     """
-    A sum whose total mass is zero, as of two empty tanks, has its center of gravity at the mean of theirs: the limit
+    A sum of two parts of no mass, as of two empty tanks, has its center of gravity at the mean of theirs: the limit
     where both masses vanish alike. So an airplane with a batch of fuel masses that starts at 0 has finite values and
-    derivatives in any order of addition, with numbers, arrays, variables and tensors. (It was a ZeroDivisionError, or
-    NaN.) Other sums are as they were.
+    derivatives in any order of addition, with numbers, arrays and tensors, and with an `Opti`'s unknowns of the
+    places. (It was a ZeroDivisionError, or NaN.) Masses of opposite sign, whose sum has no center of gravity, and
+    unknown masses have the plain formula.
     """
-    empty = asb.MassProperties(mass=0)
+    empty = asb.MassProperties(mass=0, x_cg=3)
     body = asb.MassProperties(mass=2, x_cg=1, Ixx=1, Iyy=2, Izz=3)
     assert (empty + empty + body).allclose(body)
+    assert (empty + asb.MassProperties(mass=0.0, x_cg=4, Iyy=1)).x_cg == 3.5
     assert sum([asb.MassProperties()], start=asb.MassProperties()).mass == 0
-    nothing = body - body
-    assert (nothing.mass, nothing.x_cg, nothing.Iyy) == (0, 1, 0)
     assert (body + asb.MassProperties(mass=3, x_cg=0.7)).x_cg == (2 * 1 + 3 * 0.7) / 5  # Exactly
+    other = asb.MassProperties(mass=2, x_cg=3)
+    for wrong in [lambda: body - body, lambda: (body - other) + other]:
+        with pytest.raises(ZeroDivisionError):
+            wrong()
+    others = asb.MassProperties(mass=onp.array([1.0, 2.0]), x_cg=3)
+    opti = asb.Opti()
+    place, mass = opti.variable(1.0), opti.variable(0.0, lower=0)
+    with onp.errstate(invalid="ignore", divide="ignore"):
+        assert onp.isnan(((body - others) + others).x_cg).tolist() == [False, True]
+        known = empty + asb.MassProperties(mass=onp.zeros(2), x_cg=place)  # Known masses, an unknown place
+        assert asb.numpy.get_value(known.x_cg).tolist() == [2.0, 2.0]  # At the initial guess
+        unknown = empty + asb.MassProperties(mass=mass, x_cg=place)  # The plain formula, NaN at the initial guess
+        assert onp.isnan(asb.numpy.get_value(unknown.x_cg))
 
     def airplane(fuel):
         tanks = [asb.MassProperties(mass=fuel / 2, x_cg=2.2, y_cg=y, z_cg=0.1) for y in (-3, 3)]
@@ -84,9 +97,6 @@ def test_sums_with_no_mass():
     # The derivatives by the fuel at none, of the center of gravity and of the inertia: the tanks are 0.2 m aft and 3 m
     # to the side
     expected = [0.2 / 500, 9.01]
-    x = cas.MX.sym("fuel")
-    function = cas.Function("f", [x], [cas.jacobian(getattr(airplane(x), name), x) for name in ("x_cg", "Ixx")])
-    assert [float(slope) for slope in function(0.0)] == pytest.approx(expected)
     torch = pytest.importorskip("torch")
     x = torch.tensor([0.0, 0.0], dtype=torch.float64, requires_grad=True)
     for name, slope in zip(("x_cg", "Ixx"), expected):

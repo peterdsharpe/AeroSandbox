@@ -8,12 +8,12 @@ below compares them with published weight statements (of Stanford's course AA241
 Weight Statements"), as (mass from this module) / (published mass):
 
                              DC-9-30     737-200    DC-10-10     747-100
-    Empty mass                  0.84        0.81        0.78        0.93
+    Empty mass                  0.85        0.82        0.79        0.94
     Wing                        0.77        0.74        1.02        1.19
     Furnishings and seats       0.53        0.54        0.36        0.42
     Hydraulics                  0.31        0.26        0.09        0.09
     Propulsion, less engines    0.27        0.37        0.21        0.27
-    Landing gear                1.09        1.15        1.16        1.25
+    Landing gear                1.22        1.29        1.30        1.40
     Nacelles                    1.29        1.29        0.80        0.88
 
 So, for an airplane like one that exists, scale the sum by (its published empty mass) / (its sum from
@@ -28,7 +28,7 @@ import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox._callers import _user_stacklevel
-from aerosandbox._renamed import guide_once, renamed_arguments, with_guide
+from aerosandbox._renamed import guide, renamed_arguments, with_guide
 from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
 
 
@@ -47,6 +47,13 @@ def _thinnest(thickness_to_chord_ratios: Sequence[Vectorizable] | Array) -> Vect
     return np.sum(weights * t) / np.sum(weights)
 
 
+class _Typical(float):
+    """A default of a number, told apart from the same number given, such as Raymer's typical gear load factor."""
+
+
+_TYPICAL_GEAR_LOAD_FACTOR = _Typical(3.0)
+
+
 def _gear_load_factor(owner: str, n_gear: float | None, gear_load_factor: float) -> float:
     """
     The gear load factor of a function of landing gear: `gear_load_factor`, or `n_gear`, its name before version 5.0,
@@ -54,12 +61,12 @@ def _gear_load_factor(owner: str, n_gear: float | None, gear_load_factor: float)
     """
     if n_gear is None:
         return gear_load_factor
-    if gear_load_factor != 3.0:
+    if type(gear_load_factor) is not _Typical:  # Given, also as 3.0
         raise with_guide(TypeError(f"{owner}: give `gear_load_factor` alone: `n_gear` is its old name."))
     warnings.warn(
         f"{owner}: `n_gear` is now `gear_load_factor`. It was never a number of gears, but Raymer's load factor of "
         "the gear at touchdown, which is 3.0 by default since version 5.0 (his typical value). The old name works "
-        "until version 6." + guide_once(),
+        "until version 6." + guide(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -366,7 +373,7 @@ def mass_main_landing_gear(
     n_wheels: int = 12,
     n_shock_struts: int = 4,
     use_advanced_composites: bool = False,
-    gear_load_factor: float = 3.0,
+    gear_load_factor: float = _TYPICAL_GEAR_LOAD_FACTOR,
 ) -> float:
     """
     Compute the mass of the main landing gear for a cargo/transport aircraft, according to
@@ -384,7 +391,8 @@ def mass_main_landing_gear(
         Whether the main landing gear is capable of kneeling.
     n_gear : float | None
         Deprecated: the name of `gear_load_factor` before version 5.0, which said that it was the
-        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`.
+        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`; given
+        together with `gear_load_factor`, even 3, it raises a `TypeError`.
     n_wheels : int
         Number of wheels in total on the main landing gear.
     n_shock_struts : int
@@ -431,7 +439,7 @@ def mass_nose_landing_gear(
     n_gear: float | None = None,
     n_wheels: int = 2,
     use_advanced_composites: bool = False,
-    gear_load_factor: float = 3.0,
+    gear_load_factor: float = _TYPICAL_GEAR_LOAD_FACTOR,
 ) -> float:
     """
     Compute the mass of the nose landing gear for a cargo/transport aircraft, according to
@@ -447,7 +455,8 @@ def mass_nose_landing_gear(
         Whether the nose landing gear is capable of kneeling.
     n_gear : float | None
         Deprecated: the name of `gear_load_factor` before version 5.0, which said that it was the
-        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`.
+        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`; given
+        together with `gear_load_factor`, even 3, it raises a `TypeError`.
     n_wheels : int
         Number of wheels in total on the nose landing gear.
     use_advanced_composites : bool

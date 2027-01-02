@@ -2,7 +2,11 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox._renamed import renamed_arguments
-from aerosandbox.library.weights.raymer_cargo_transport_weights import _gear_load_factor, _thinnest
+from aerosandbox.library.weights.raymer_cargo_transport_weights import (
+    _TYPICAL_GEAR_LOAD_FACTOR,
+    _gear_load_factor,
+    _thinnest,
+)
 from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
 
 
@@ -278,7 +282,7 @@ def mass_main_landing_gear(
     n_gear: float | None = None,
     is_retractable: bool = True,
     use_advanced_composites: bool = False,
-    gear_load_factor: float = 3.0,
+    gear_load_factor: float = _TYPICAL_GEAR_LOAD_FACTOR,
 ) -> float:
     """
     Compute the mass of the main landing gear of a general aviation aircraft, according to
@@ -292,7 +296,8 @@ def mass_main_landing_gear(
         The design takeoff gross weight of the entire aircraft [kg].
     n_gear : float | None
         Deprecated: the name of `gear_load_factor` before version 5.0, which said that it was the
-        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`.
+        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`; given
+        together with `gear_load_factor`, even 3, it raises a `TypeError`.
     is_retractable : bool
         Whether the main landing gear is retractable or not.
     use_advanced_composites : bool
@@ -330,7 +335,7 @@ def mass_nose_landing_gear(
     n_gear: float | None = None,
     is_retractable: bool = True,
     use_advanced_composites: bool = False,
-    gear_load_factor: float = 3.0,
+    gear_load_factor: float = _TYPICAL_GEAR_LOAD_FACTOR,
 ) -> float:
     """
     Compute the mass of the nose landing gear of a general aviation aircraft, according to
@@ -344,7 +349,8 @@ def mass_nose_landing_gear(
         The design takeoff gross weight of the entire aircraft [kg].
     n_gear : float | None
         Deprecated: the name of `gear_load_factor` before version 5.0, which said that it was the
-        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`.
+        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`; given
+        together with `gear_load_factor`, even 3, it raises a `TypeError`.
     is_retractable : bool
         Whether the nose landing gear is retractable or not.
     use_advanced_composites : bool

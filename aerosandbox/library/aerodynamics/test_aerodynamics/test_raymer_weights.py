@@ -438,8 +438,9 @@ def test_gear_load_factor():
             old = function(1.0, 1000, n_gear=n_gear)
         assert function(1.0, 1000) / old == pytest.approx((3 / n_gear) ** exponent)
         assert old == function(1.0, 1000, gear_load_factor=n_gear)
-        with pytest.raises(TypeError, match="give `gear_load_factor` alone"):
-            function(1.0, 1000, n_gear=2, gear_load_factor=4)
+        for gear_load_factor in (4, 3.0):  # Given with the old name, it raises, also as the default
+            with pytest.raises(TypeError, match="give `gear_load_factor` alone"):
+                function(1.0, 1000, n_gear=2, gear_load_factor=gear_load_factor)
         with pytest.raises(TypeError, match="give .*`n_gear`.* by name"):
             function(1.0, 1000, 2)  # ty: ignore[too-many-positional-arguments]  # A call of 4.6 by position, on purpose
 
