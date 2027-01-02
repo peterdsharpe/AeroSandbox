@@ -125,6 +125,9 @@ def test_jigs_cradles_stand_on_the_datum_and_follow_the_lower_surface():
     stations = [0.1, _break(wing), 0.9]
     jigs = mfg.jigs.for_structure(asb.Airplane(parts=[wing]), "Wing", datum_z=DATUM, cradles_at=stations)
     placed = jigs.airplane.volumes  # One set, for each half in turn: no mirror images
+    # The wing by itself, as by its name
+    by_wing = mfg.jigs.for_structure(asb.Airplane(parts=[wing]), wing, datum_z=DATUM, cradles_at=stations[:1])
+    assert by_wing.airplane.volumes[0].mesh()[0] == pytest.approx(placed[0].mesh()[0])
     assert [v.name for v in placed] == ["cradle 1", "cradle 2", "cradle 3"] and {v.group for v in placed} == {"cradle"}
     for cradle, f in zip(placed, stations):
         points = cradle.mesh()[0]
@@ -602,7 +605,7 @@ def test_jigs_take_numbers_and_a_board_below_the_wing():
     airplane = asb.Airplane(parts=[_wing()])
     with pytest.raises(ValueError, match="lower `datum_z`"):
         mfg.jigs.for_structure(airplane, "Wing", datum_z=0.0, cradles_at=[0.1])
-    with pytest.raises(ValueError, match="one wing named 'Tail'"):
+    with pytest.raises(ValueError, match=r"`wing` must be one wing.*named 'Tail'.*\['Wing'\]"):  # The names
         mfg.jigs.for_structure(airplane, "Tail", datum_z=DATUM)
     opti = asb.Opti()
     wing = _wing()

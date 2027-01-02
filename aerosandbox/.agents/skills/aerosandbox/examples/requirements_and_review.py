@@ -19,13 +19,12 @@ import aerosandbox.numpy as np
 
 wing_airfoil = asb.Airfoil("sd7037")
 tail_airfoil = asb.Airfoil("naca0009")
+# Where the check after the solve looks at each requirement: it trims all these points at once, about 0.3 s a
+# requirement and a few hundredths more a point. A point held costs more: the solve holds each first at a few, the slow
+# analysis at one, where its check finds its margin least
 checked = asb.OperatingPoint(velocity=np.linspace(6, 13, 11))  # m/s: from the slowest glide to the launch
-# Where the check after the solve looks, and where the solve holds each requirement first. A point checked costs
-# AeroBuildup about 0.03 s, the LiftingLine 0.4 s, and a point held costs more
-check_over = {"static margin by AeroBuildup": checked, "elevator": checked,
-              "static margin by LiftingLine": asb.OperatingPoint(velocity=checked.velocity[::5])}  # 6, 9.5, 13
-held = {"static margin by AeroBuildup": checked.velocity[::5], "elevator": checked.velocity[::5],
-        "static margin by LiftingLine": [9.0]}
+held = {"static margin by AeroBuildup": checked.velocity[::5], "elevator": checked.velocity[::5],  # 6, 9.5, 13
+        "static margin by LiftingLine": [10.2]}
 
 
 def design(held, start=None):
@@ -92,9 +91,9 @@ def design(held, start=None):
     second = functools.partial(asb.LiftingLine, spanwise_resolution=1)  # A second opinion, coarse to be quick
     for name, analysis in [("AeroBuildup", asb.AeroBuildup), ("LiftingLine", second)]:
         name = f"static margin by {name}"
-        opti.require(name, static_margin(analysis), lower=0.08, at=at(name), check_over=check_over[name],
+        opti.require(name, static_margin(analysis), lower=0.08, at=at(name), check_over=checked,
                      why="holds its pitch in gusts, hands off", source="judged")
-    opti.require("elevator", elevator, lower=-12, upper=12, at=at("elevator"), check_over=check_over["elevator"],
+    opti.require("elevator", elevator, lower=-12, upper=12, at=at("elevator"), check_over=checked,
                  why="the servo's throw", source="stock")
     if start is not None:
         opti.set_initial(start)  # Each variable by its name, from the record of a run before
@@ -111,7 +110,7 @@ for name, row in missed.items():  # A speed added often moves the dip elsewhere:
     where = ", ".join(f"{key} {value:.3g}" for key, value in (row["worst_point"] or {}).items())
     print(f"{name}: missed between the speeds held, worst at {where or 'a point'}, by {-row['margin']:.2g}")
 if missed:
-    sol, d = design(held | {name: check_over[name].velocity for name in missed}, start=runs / "first.npz")
+    sol, d = design(held | {name: checked.velocity for name in missed}, start=runs / "first.npz")
 
 ##### Before anyone sees it: the reports, the review, and a record of the run with its reports
 print(sol.requirements())  # Each requirement met, MISSED or NOT KNOWN over the speeds checked, where least

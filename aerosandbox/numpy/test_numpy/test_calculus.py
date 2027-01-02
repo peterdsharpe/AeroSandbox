@@ -89,6 +89,7 @@ def test_jacobian_by_forward_mode():
             np.linalg.inv(M * x[2, 2]), np.linalg.det(M + x[0, 1]), np.linalg.norm(x), np.cross(x[:, :3], A[:, :3]),
             np.where(x > 1, x**2, 3.0), np.clip(x, 0.8, 1.2), np.interp(x, [0.5, 1.0, 1.5], [1.0, 2.0, 5.0]),
             np.sort(x, axis=0), np.array([[x[0, 0], 1.0], [x[1, 1], x[2, 3]]]), np.dot(x[0], B), np.einsum("ij,j->i", x, B),
+            np.sinc(x), onp.maximum.accumulate(x, axis=1), onp.minimum.accumulate(x), onp.multiply.reduce(x, axis=(0, 1)),
         ]  # fmt: skip
         return np.concatenate([np.ravel(part) for part in parts])
 
@@ -105,6 +106,30 @@ def test_jacobian_by_forward_mode():
         )
         difference = (f(x + change) - f(x - change)) / (2 * step)
         assert jacobian[(...,) + i] == pytest.approx(difference, rel=1e-6, abs=1e-6)
+
+
+def test_a_part_taken_before_a_write_raises_in_forward_mode():
+    """
+    As for unknowns, numbers with derivatives (as a function of `added_velocity` gets them in the stability derivatives)
+    raise where a part taken before a write into its array, `x[i] = ...` or `x += ...`, is used: NumPy would change it.
+    """
+    from aerosandbox.numpy._dispatch import jacobian_of
+    from aerosandbox.numpy._unsolved import StalePartError
+
+    def fill(x, keep):
+        field = np.stack([x, 2 * x])
+        kept, other, same = field[0], field[1, :1], field
+        field[0, 1] = 5 * x[2]
+        field += 1
+        parts = [kept] if keep == "row" else [other] if keep == "other" else [field[0], field[1], same[0]]
+        return np.concatenate(parts)
+
+    for keep in ("row", "other"):
+        with pytest.raises(StalePartError, match="taken before a write"):
+            jacobian_of(lambda x: fill(x, keep), onp.ones(3))
+    row = onp.eye(3) * [1, 0, 1] + [[0, 0, 0], [0, 0, 5], [0, 0, 0]]
+    expected = onp.concatenate([row, 2 * onp.eye(3), row])  # (`same` is the array before `+=`, after the write)
+    assert jacobian_of(lambda x: fill(x, "after"), onp.ones(3)) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("library", ["numbers", "Opti", "torch", "torch.vmap", "jax"])

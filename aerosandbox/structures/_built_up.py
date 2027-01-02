@@ -481,10 +481,22 @@ class _BuiltUp:
         self.turn = self.turn + (turn - np.sum(self.turn, axis=-1))[..., None] * onp.eye(self.n_points)[0]
         self.piece_turn = turn
 
-    def _at_depth(self, depth):
-        """Points (X, Z) and arc weights ds [m] of a line `depth` (..., P) inside the surface."""
-        d = depth[..., None]
-        ds = self.dL * np.asarray(self.chord)[..., None, None] + self.sign * d * self.turn
+    def _at_depth(self, depth, thickness):
+        """
+        Points (X, Z) of a layer's mid-line `depth` (..., P) inside the surface, and its arc weights ds [m] (..., P, G):
+        of a layer `thickness` (..., P) thick, the mean over its thickness of its lines' arcs, c dL + sign u turn at
+        depth u, each no less than 0. So round a nose sharper than its depth, where its inset would cross itself, the
+        layer is cut there, as the parts' faces are (its lines end where the normals meet), smoothly in the thickness.
+        """
+        d, t = depth[..., None], np.fmax(np.asarray(thickness)[..., None], 1e-12)
+        arc, bend = self.dL * np.asarray(self.chord)[..., None, None], self.sign * self.turn
+        most = arc / np.fmax(-bend, 1e-6)  # The depth where the normals meet (where the inset bends outward: none)
+
+        def inset(u):  # The integral of the arc from the surface to depth u
+            m = np.fmin(u, most)
+            return arc * m + bend * m**2 / 2
+
+        ds = (inset(d + t / 2) - inset(d - t / 2)) / t
         return self.X0 + d * self.nx, self.Z0 + d * self.nz, ds
 
     def _point(self, side: str, x, depth):
@@ -560,7 +572,7 @@ class _BuiltUp:
         self._layers = []  # Each cover: X, Z, ds, t (..., P, G), E, G
         self._E_stress = []  # Each cover's modulus for its stress along its fibers (..., P, G), per strain along the line
         for k, cover in enumerate(self.covers):
-            X, Z, ds = self._at_depth(self.depth[k])
+            X, Z, ds = self._at_depth(self.depth[k], np.asarray(cover.thickness)[..., None] + 0 * self.depth[k])
             t = np.asarray(cover.thickness)[..., None, None] * self.mask[k][:, None]
             E, G = _rotated(cover.material, cover.grain_deg) if cover.material is not None else (None, None)
             add(E, np.asarray(cover.density)[..., None, None], t * ds * self.cut, X, Z, axes=(-2, -1), name=cover.name,
@@ -679,19 +691,23 @@ class _BuiltUp:
         room = depth = None
         if leading:  # x = s^2, the gap about c (w_upper - w_lower) s there
             P = self.surface.P
-            # Where the airfoil is thickest, by Newton's method up its thickness from the thickest of samples of the
-            # values (a start): the stock lies no farther aft, so that where it has no room, it lies where it comes
-            # nearest to fitting, as where it just fits, and its misfit there says by how much (its margin)
+            # Where it comes nearest to fitting (its misfit largest), by Newton's method up the misfit (its slopes by
+            # differences) from the largest of samples of the values (a start): the stock lies no farther aft, so that
+            # where it has no room, it lies there, as where it just fits, and its misfit there says by how much (its
+            # margin). (The thickest point of the airfoil is not it: at a thin tip with thick covers, far from it)
+            s0 = (t + du + dl) / (c * (P["upper"][..., 0, 0] - P["lower"][..., 0, 0]))
+            misfit(np.fmin(s0, 0.9) ** 2)  # (Its side held, where the search starts)
             samples = onp.linspace(0.02, 0.8, 40)
             with onp.errstate(all="ignore"):
-                zu, zl = (self._surface_values().at(samples[None, :], onp.array([s]))[0][..., 0, :] for s in (True, False))
-            widest = _trailing(samples[onp.argmax(zu - zl, axis=-1)], onp.ndim(c))
+                found = onp.stack(onp.broadcast_arrays(*[_values(misfit(v + 0 * c)[0]) for v in samples]), axis=-1)
+            widest = _trailing(samples[onp.argmax(onp.where(onp.isfinite(found), found, -onp.inf), axis=-1)], onp.ndim(c)) + 0 * c
+            h = 1e-4
             for _ in range(3):
-                (_, dzu, ddzu), (_, dzl, ddzl) = (self.surface.at(widest[..., None, None], onp.array([s]), order=2) for s in (True, False))
-                slope, bend = (dzu - dzl)[..., 0, 0], (ddzu - ddzl)[..., 0, 0]
+                g0, g1, g2 = (misfit(widest + v)[0] for v in (-h, 0.0, h))
+                slope, bend = (g2 - g0) / (2 * h), (g2 - 2 * g1 + g0) / h**2
                 widest = np.fmin(np.fmax(widest + slope / np.sqrt(bend**2 + (slope / 0.1) ** 2 + 1e-24), 0.01), 0.9)
             s_most = np.sqrt(widest)
-            s = np.fmin((t + du + dl) / (c * (P["upper"][..., 0, 0] - P["lower"][..., 0, 0])), s_most)
+            s = np.fmin(s0, s_most)
             for _ in range(steps):
                 g, slope, X = misfit(s**2)
                 step = 2 * s * slope
@@ -827,13 +843,15 @@ class _BuiltUp:
         if p:
             Gt: Any = 0.0
             weighted: Any = 0.0
+            arcs: Any = 0.0
             for k, (X, Z, ds, t, E, G) in enumerate(self._layers):
                 if G is not None:
                     Gt = Gt + G * t[..., p, 0]
                     weighted = weighted + G * t[..., p, 0] * self.depth[k][..., p]
+                    arcs = arcs + G * t[..., p, :] * ds[..., p, :]
             depth = weighted / Gt
             d = depth[..., None]
-            walls["ds"] = self.dL[..., p, :] * np.asarray(self.chord)[..., None, None] + self.sign[p] * d * self.turn[..., p, :]
+            walls["ds"] = arcs / Gt[..., None]  # Its layers' arcs, G t weighted (each cut where its inset crosses itself)
             walls["depth"] = depth
             walls["X"] = self.X0[..., p, :] + d * self.nx[..., p, :]
             walls["Z"] = self.Z0[..., p, :] + d * self.nz[..., p, :]
@@ -914,6 +932,9 @@ class _BuiltUp:
         for tube in self._tubes:
             GJ = GJ + tube["G"] * tube["J"]
         self.GJ = GJ
+        # The closed flows per unit torque about the shear center, nose up [N/m per N m], for the margins: those per unit
+        # twist rate turn as r x t does (x aft, z up: a force up aft of a point turns the nose down), so negated
+        self._torque_flows = None if self._twist_flows is None else -self._twist_flows / np.asarray(GJ)[..., None]
 
     def _loop_matrix(self, F):
         L = self.C.shape[1]
@@ -1339,7 +1360,7 @@ class _BuiltUp:
         share = G / self._walls["Gt"][..., walls]  # Of the wall's shear flow, the cover's layer's (..., P)
         q0 = 0.0 * share if flows is None else flows["q"][..., walls]
         integrand = None if flows is None else flows["running"]["integrand"][..., walls, :]  # (..., P, n_points)
-        closed = 0.0 * share if twist is None else share * twist[..., walls] / ex(self.GJ)
+        closed = 0.0 * share if twist is None else share * twist[..., walls]
         d = ex(self.depth[k][..., here])
         rho = -E * c * a_z / sigma  # Compression over its critical stress, per unit moment, per r
 
@@ -1392,7 +1413,7 @@ class _BuiltUp:
             return dict(member=name, mode="strength", source=source, stress=stress, points=True,
                         tension=material.axial_strength, compression=material.compressive_strength)  # fmt: skip
 
-        flows, twist = getattr(self, "_unit_flows", None), self._twist_flows
+        flows, twist = getattr(self, "_unit_flows", None), self._torque_flows
         rows: list[dict] = []
         n_walls = len(self.wall_pieces)
         for (i, side), cap in self._caps.items():
@@ -1421,7 +1442,7 @@ class _BuiltUp:
             top, bottom = strain(web["X"], web["top"]), strain(web["X"], web["bottom"])
             rows.append(strength(name, material, at(web["E_stress"], np.stack([top, bottom], axis=-1))))
             # Its shear stress: of a shear, and of a torque, the closed flow and its own torsion, G t twist rate, on both faces
-            closed, face = q_T / t / self.GJ, web["G"] * t / self.GJ
+            closed, face = q_T / t, web["G"] * t / self.GJ
             rows.append(dict(member=name, mode="shear strength", source="thin-walled shear flow", shear=q_V / t,
                              torque=(closed + face, closed - face), strength=material.shear_strength))
             compression, shear_critical = self._panel(material, h, t)
@@ -1496,7 +1517,7 @@ class _BuiltUp:
                     j = self.wall_pieces.index(q)
                     share = G / ex(self._walls["Gt"][..., j])
                     shear[q] = 0.0 * x[..., q, :] if running is None or flows is None else share * (ex(flows["q"][..., j]) + running[..., j, :])
-                    closed[q] = 0.0 * x[..., q, :] + (0.0 if twist is None else share * ex(twist[..., j]) / ex(self.GJ))
+                    closed[q] = 0.0 * x[..., q, :] + (0.0 if twist is None else share * ex(twist[..., j]))
                     face[q] = 0.0 * x[..., q, :] + G * ex(thickness_of[j]) / ex(self.GJ)
                 membrane = cat(closed, "shear")
                 rows.append(dict(member=name, mode="shear strength", source="thin-walled shear flow", shear=cat(shear, "shear"),
@@ -2078,6 +2099,13 @@ class _Sections:
         # -tan(dihedral) times the moment of the mass per span about the chord line there
         return 2 * (total - self._root_dihedral * mz[..., 0] / self.cos_sweep[..., 0])
 
+    def _torque_about_shear_center(self, shear, torque):
+        """
+        Of a shear (up) at the line and a torque about it (nose up), the torque about the shear center (nose up), where
+        the margins' rows take it, as a shear there twists the section not at all: a shear aft of it turns the nose down.
+        """
+        return torque - shear * self._line_offset
+
     def margins(self, *, bending_moment=0.0, shear=0.0, torque=0.0) -> "_Margins":
         """
         The margins of each member at the stations, under the loads that the structure must carry there (times a factor
@@ -2139,8 +2167,7 @@ class _Margins:
         self.y = sections.y
         self.rows: list[dict] = []
         self._held: list = []  # What `constraints()` holds at most 1, of each row: the two-sided modes as squares
-        # The rows take the torque about the shear center, where a shear twists the section not at all
-        T = T - V * sections._line_offset
+        T = sections._torque_about_shear_center(V, T)
         for row in sections._results["margins"]:
             mode = row["mode"]
             m, v, t = (np.asarray(x)[..., None] if row.get("points") else x for x in (M, V, T))

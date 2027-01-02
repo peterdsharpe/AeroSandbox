@@ -87,6 +87,21 @@ def test_pytorch(function):
     if function is optimize:  # `torch.func` takes another way
         hessian = torch.autograd.functional.hessian(function, p)
         assert torch.allclose(torch.func.hessian(function)(p), hessian)
+    if function is integrate:  # Its steps depend on the values
+        return
+
+    ### `torch.vmap()` solves for each case, as a loop, also in a batch of batches
+    points = p.detach() * torch.tensor([[1.0], [0.98], [1.03]], dtype=torch.float64)
+    expected = torch.stack([torch.func.grad(function)(point) for point in points])
+    assert torch.allclose(torch.vmap(torch.func.grad(function))(points), expected, rtol=1e-9, atol=1e-12)
+    if function is solve_equations:
+        nested = torch.vmap(torch.vmap(torch.func.grad(function)))(torch.stack([points, points.flip(0)]))
+        assert torch.allclose(nested, torch.stack([expected, expected.flip(0)]), rtol=1e-9, atol=1e-12)
+    if function is optimize:  # Forward mode over the sparse solves of each case, with active limits, against reverse mode
+        loop = torch.stack([torch.func.jacrev(torch.func.jacrev(function))(point) for point in points])
+        for transform in (torch.func.hessian, lambda f: torch.func.jacfwd(torch.func.jacfwd(f))):
+            assert torch.allclose(torch.vmap(transform(function))(points), loop, rtol=1e-8, atol=1e-10)
+            assert torch.allclose(transform(function)(points[0]), loop[0], rtol=1e-8, atol=1e-10)
 
 
 @pytest.mark.parametrize("method", ["RK23", "RK45", "DOP853", "Radau", "BDF"])
@@ -202,9 +217,9 @@ def test_tensors_that_change():
     assert not without_derivatives(x).requires_grad
 
 
-def test_initial_guess_that_jax_traces():
-    """It decides which one of two optima the solver finds."""
-    jax = pytest.importorskip("jax")
+def test_initial_guess_that_is_traced():
+    """It decides which one of two optima the solver finds, also for each case of a batch."""
+    jax, torch = pytest.importorskip("jax"), pytest.importorskip("torch")
 
     def solve(guess):
         opti = asb.Opti()
@@ -216,6 +231,8 @@ def test_initial_guess_that_jax_traces():
     guesses = jax.numpy.array([0.8, -0.8])
     results = jax.jit(jax.vmap(solve))(guesses)
     assert results == pytest.approx(onp.array([0.987, -1.012]), abs=1e-3)
+    loop = [solve(0.8), solve(-0.8)]
+    assert torch.vmap(solve)(torch.tensor([0.8, -0.8], dtype=torch.float64)).numpy() == pytest.approx(loop, rel=1e-12)
 
 
 def test_opti_value_where_jax_traces():
@@ -420,7 +437,7 @@ def thrust_of_propeller(rpm):
 def lift_of_airfoil(alpha):
     return asb.AirfoilInviscid(
         airfoil=asb.Airfoil("naca4408").repanel(30), op_point=asb.OperatingPoint(velocity=1, alpha_deg=alpha)
-    ).Cl
+    ).CL
 
 
 def fitted_slope(scale):

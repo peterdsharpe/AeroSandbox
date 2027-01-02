@@ -1,4 +1,6 @@
 import pytest
+
+import aerosandbox.numpy as np
 from aerosandbox.library.regulations.far_part_25 import limit_load_factors
 from aerosandbox.tools import units as u
 
@@ -18,6 +20,13 @@ def test_limit_load_factors_match_regulation(weight_lb, expected):
     positive, negative = limit_load_factors(weight_lb * u.lbm)
     assert positive == pytest.approx(expected, abs=0.001)
     assert negative == -1
+
+
+def test_limit_load_factors_of_a_batch():
+    """Both load factors have the shape of the batch of masses (the negative one was a number)."""
+    positive, negative = limit_load_factors(np.array([5000.0, 79000.0]))
+    assert positive == pytest.approx([3.2416, 2.5], abs=1e-4)
+    assert np.shape(negative) == (2,) and np.all(negative == -1)
 
 
 if __name__ == "__main__":

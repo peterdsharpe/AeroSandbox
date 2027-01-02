@@ -73,6 +73,7 @@ def test_save_solution(tmp_path):
     [
         (["Wing"], {"Wing"}),
         ("Wing", {"Wing"}),  # It used to look for the categories "W", "i", ...
+        ("Wing Tail", set()),  # One category alone: it used to freeze those whose names are part of it, too
         (["Tail", "Uncategorized"], {"Tail", "Uncategorized"}),
         ("all", {"Wing", "Tail", "Uncategorized"}),
         ([], set()),
@@ -101,6 +102,7 @@ def test_frozen_variables_from_cache(cache_filename, categories, frozen):
 
 
 def test_manually_frozen_variables_keep_their_value(cache_filename):
+    """So does a value given to a solve, over the cache's (which used to win without a word)."""
     opti = asb.Opti(
         cache_filename=cache_filename,
         freeze=["Tail"],
@@ -110,6 +112,13 @@ def test_manually_frozen_variables_keep_their_value(cache_filename):
     x = opti.variable(init_guess=0)
     opti.minimize((x - tail) ** 2)
     assert opti.solve(verbose=False)(x) == pytest.approx(3)
+
+    opti = asb.Opti(cache_filename=cache_filename, freeze=["Tail"], load_frozen_variables_from_cache=True)
+    tail = opti.variable(init_guess=3, category="Tail")
+    x = opti.variable(init_guess=0)
+    opti.minimize((x - tail) ** 2)
+    assert opti.solve(verbose=False)(x) == pytest.approx(4)  # The cache's
+    assert opti.solve({tail: 6}, verbose=False)(x) == pytest.approx(6)
 
 
 @pytest.mark.parametrize(
@@ -648,6 +657,15 @@ def test_reports_are_kept_with_their_solution(tmp_path, monkeypatch):
     reports = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
     asked = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
     assert all(a is b for a, b in zip(asked, reports))
+    # What the reports need of the point, the constraints there and their Jacobian, is computed once for all of them
+    computed, at_this_point = [], asb.OptiSol._at_this_point
+    monkeypatch.setattr(asb.OptiSol, "_at_this_point",
+                        lambda self, name, get: at_this_point(self, name, lambda: computed.append(name) or get()))  # fmt: skip
+    fresh = opti.solve(verbose=False)
+    computed.clear()
+    assert repr(fresh.explain(h)) == repr(sol.explain(h)) and repr(fresh.explain(w)) == repr(reports[3])
+    fresh.requirements()
+    assert computed.count("jacobian") == 1 and computed.count("constraints") <= 1
 
     def again(*args, **kwargs):
         raise AssertionError("made again")

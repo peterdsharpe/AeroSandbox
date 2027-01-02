@@ -70,7 +70,7 @@ def test_lift_histories_match_unsteady_library(stretching):
         (
             optimal.pitching_lift,
             calculate_lift_due_to_pitching_profile(
-                reduced_time, angle_of_attack_deg=pitch
+                reduced_time, alpha_deg=pitch
             ),
         ),
     ]:

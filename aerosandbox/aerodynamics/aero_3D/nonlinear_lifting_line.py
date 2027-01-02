@@ -7,6 +7,7 @@ from aerosandbox.common import (
     _is_captured,
     _runs_on_batches,
     _solve_at_reference,
+    _solve_later,
     _find_in,
     _get_numbers,
     _is_differentiated,
@@ -983,16 +984,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         return _map_arrays(total, results, ("dual",))
 
     def _run_by_numbers(self) -> dict[str, Any] | None:
-        """`run()` for numbers with derivatives and for tensors whose values are known (not in `jax.jit()`), which solve with
-        numbers, or at a reference, as for a CUDA graph; None otherwise."""
+        """`run()` for numbers with derivatives, for tensors, and for arrays of JAX whose values are known (not in `jax.jit()`
+        or `jax.vmap()`), which solve with numbers: for each case of a batch of `torch.vmap()`, or at a reference, as for a
+        CUDA graph. None otherwise."""
         library = _find_in(self, np.library_of)
         if library == "dual":
             return self._run_on_numbers_with_derivatives()
-        if library in ("torch", "jax") and not _find_in(
-            self, lambda x: np.is_symbolic(x) or None
-        ):
-            return self._run_on_tensors()
-        if library == "torch" and _is_captured(self):
+        if library == "torch" or (library == "jax" and not _find_in(self, lambda x: np.is_symbolic(x) or None)):
             return self._run_on_tensors()
         return None
 
@@ -1031,6 +1029,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 lambda s: get_residuals(held, s), start, np.linalg.inv(jacobian), scale=speed * np.max(numbers.chords)
             )
             jacobian = jacobian_of(lambda s: get_residuals(held, s), strengths)
+        elif _find_in(self, lambda x: np.is_symbolic(x) or None):  # In `torch.vmap()`: a solve for each case
+            n = sum(
+                self.spanwise_resolution * sum(map(wing._section_has_span, range(len(wing.xsecs) - 1))) * (1 + wing.symmetric)
+                for wing in self.airplane.wings
+            )  # Panels, one strip each
+            numbers, (strengths, jacobian) = None, _solve_later(self, lambda numbers: solve(numbers)[1:], ((n,), (n, n)))
         else:
             numbers, strengths, jacobian = _solve_with_numbers(self, solve)
         # `run()` gives them their derivatives
@@ -1039,9 +1043,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             results = self.run()
         finally:
             del self._given_vortex_strengths, self._jacobian_of_given
-        self.__dict__.update(
-            {k: v for k, v in vars(numbers).items() if k in ("_opti", "sol", "solve")}
-        )
+        if numbers is not None:
+            self.__dict__.update({k: v for k, v in vars(numbers).items() if k in ("_opti", "sol", "solve")})
         return results
 
     def _run_at(
@@ -1343,7 +1346,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
 
             ### Draw the streamlines
             if draw_streamlines:
-                import aerosandbox.tools.pretty_plots as p
+                import aerosandbox.tools._pretty_plots as p
 
                 for line in lines:
                     plotter.add_mesh(

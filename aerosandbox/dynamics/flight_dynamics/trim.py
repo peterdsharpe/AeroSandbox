@@ -14,6 +14,7 @@ from aerosandbox.common import (
     _solve_with_numbers,
     _has_pandas,
     _is_captured,
+    _made_about_reference,
     _runs_on_batches,
     _solve_at_reference,
     _solve_later,
@@ -27,6 +28,7 @@ from aerosandbox.geometry import Airplane
 from aerosandbox.modeling.black_box import _recording_jacobians
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
+from aerosandbox.performance.operating_point import _is_same
 from aerosandbox.weights import MassProperties
 
 if TYPE_CHECKING:
@@ -176,8 +178,8 @@ class Trim(ImplicitAnalysis):
         If no `opti` is given, this raises a `Trim.TrimError` (a RuntimeError) if there is no trim,
         for example since the airplane flies too slowly, or since a control surface is too small.
         Its `trim` holds the trims of the other operating points, with NaN for those without one.
-        (The points of a batch are trimmed together: their trims agree with those of single points
-        within the tolerance of the solver, about 1e-5 degrees.)
+        (The points of a batch are trimmed together, each as it is trimmed alone: their trims are those of single
+        points, to rounding.)
         A trim that only exists beyond stall may not be found. In an optimization, a trim can end beyond stall, where a
         second angle of attack gives the same lift: limit `trim.op_point.alpha_deg` at the slowest speed.
 
@@ -187,15 +189,19 @@ class Trim(ImplicitAnalysis):
             The airplane to trim.
         op_point : OperatingPoint
             Gives the velocity and the atmosphere. Can contain arrays, to trim at many speeds or
-            altitudes at once. Its sideslip angle is used if there are fewer than two controls.
-            Its angle of attack and angular rates are not used, since they follow from the trim.
+            altitudes at once. Its sideslip angle is used if there are fewer than two controls, or with
+            `bank_angle_deg=None`; else the trim finds it. Its angle of attack is not used, and its angular rates are
+            set by the trim (those of a turn), since they follow from it. A sideslip angle or rates that the trim would
+            so replace, given and not 0 (beyond 1e-6 deg or deg/s), or a variable of the optimization, raise an error,
+            unless they are still those that a trim found (of `trim.op_point`, also at another speed).
 
             The batch can have any shape, such as (N, M) for a grid of speeds and altitudes: the
             arrays of `op_point`, of `mass_props`, of `bank_angle_deg`, `flight_path_angle_deg` and `thrust`, and the
             deflections of the airplane's other control surfaces (such as a flap of shape (2, 1), from
             `airplane.with_control_deflections()`) broadcast together, as in NumPy. Each result then has the shape of
             the batch, and vectors, such as `aero["F_g"]`, have their x, y, z after it. Scalars give results without batch axes, and a batch of one keeps its axis.
-            Analyses other than `asb.AeroBuildup` run once for each point of the batch.
+            `asb.AeroBuildup`, `asb.VortexLatticeMethod` and `asb.LiftingLine` run once for the whole batch, with the
+            deflections of the trim, which differ from point to point; other analyses once for each point of it.
         mass_props : MassProperties
             The airplane's mass properties, in geometry axes. The moments are taken about its
             center of gravity, not about `airplane.xyz_ref`.
@@ -227,14 +233,17 @@ class Trim(ImplicitAnalysis):
             finer model of a small airplane, `functools.partial(asb.AeroBuildup, model_size="medium")`. `Trim` calls it as
             `analysis(airplane=..., op_point=...)`, and reads from the dict that its `run()` returns
             "L", "D" and "Y" (the forces along the wind axes) [N], and "l_b", "m_b" and "n_b" (the
-            moments about the body axes, at the analysis's `xyz_ref`) [N m]. `get_static_margin()`
+            moments about the body axes, about the center of gravity) [N m]. It gives the center of gravity as
+            `airplane.xyz_ref`; an analysis with an `xyz_ref` of its own, as from a `functools.partial`, it makes again
+            with `xyz_ref=` the center of gravity, so that its moments and its rotation are about it. `get_static_margin()`
             also reads "CL" and "Cm" with `alpha_step_deg`, and else calls
             `run_with_stability_derivatives(alpha=True, beta=False, p=False, q=False, r=False)` and
             reads "CLa" and "Cma". Its derivatives are taken through the analysis, so one of yours
             should use `aerosandbox.numpy`; one that needs numbers gets differences, with a
-            warning. Analyses other than `asb.AeroBuildup` and its subclasses run once for each
-            operating point. `asb.AVL` and `asb.NonlinearLiftingLine` do not work with `opti`, and
-            are slow here: a trim can take minutes.
+            warning. `asb.AeroBuildup` and its subclasses, and analyses whose `run()` takes a batch as those of AeroSandbox
+            do, run once for the batch; others, such as `asb.AVL` and `asb.NonlinearLiftingLine`, which solve one point
+            at a time, and one of yours, once for each operating point. `asb.AVL` and `asb.NonlinearLiftingLine` do
+            not work with `opti`, and are slow here: a trim can take minutes.
         g : float
             Gravitational acceleration. [m/s^2]
         propulsors : dict[str, Vectorizable] | None
@@ -322,6 +331,28 @@ class Trim(ImplicitAnalysis):
         if any(hasattr(v, "to_numpy") for v in vars(mass_props).values()):
             mass_props = mass_props.copy()
             mass_props.__dict__.update({k: _without_pandas(v) for k, v in vars(mass_props).items()})
+
+        # What the trim finds of the operating point replaces what it gives: a sideslip angle or angular rates known not
+        # to be 0, beyond rounding, or a variable of the problem that is no trim's, would be lost without a word. Not
+        # those still of the trim whose operating point this is (`_flight_path`), also in copies, at another speed, in
+        # files, from `sol()` or an index of its batch.
+        kept = op_point._of_trim()
+        kept = {} if kept is None else dict(zip((name for _, name in op_point._inputs()), kept.inputs))
+        replaced = ["p", "q", "r"] + (["beta_deg"] if len(controls) >= 2 and given_bank_deg is not None else [])
+        for name in replaced:
+            value = getattr(op_point, name)
+            # 1e-6 deg or deg/s: far below what changes a load, far above the rounding of a trim's numbers
+            tolerance = 1e-6 if name == "beta_deg" else _onp.radians(1e-6)
+            if name in kept and _is_among(value, kept[name], tolerance):
+                continue
+            if np.is_symbolic(value):
+                variables = {v.array.node: v for v in self.opti._variables if v.array is not None}
+                variable = variables.get(getattr(value, "node", None))
+                is_lost = variable is not None and not variable.is_state
+            else:
+                is_lost = bool(_onp.any(_onp.abs(_onp.asarray(np.get_value(value), dtype=float)) > tolerance))
+            if is_lost:
+                raise ValueError(_replaced_input(name, value, list(controls)))
 
         ##### Initialize
         self.mass_props = mass_props
@@ -432,7 +463,8 @@ class Trim(ImplicitAnalysis):
         # The Levenberg-Marquardt method, for all operating points at once, but with separate steps
         # and damping for each, so that one without a trim does not hold up the others. A point that
         # is done stays as it is. Between rejected steps, Broyden's method updates the Jacobian,
-        # which saves runs of the analysis.
+        # which saves runs of the analysis; after one, the point gets its exact Jacobian. So each point takes the
+        # steps that it takes alone, and a point without a trim changes no other: the batch shares only the runs.
         x = _onp.zeros((n, len(unknowns)))
         if library in ("torch", "jax", "unsolved", "dual"):
             # Solve with numbers, and then differentiate the equations. (Unknowns here are of an outer problem, such as of
@@ -483,7 +515,7 @@ class Trim(ImplicitAnalysis):
                 x = _find_root_near(get_errors, start, _onp.linalg.inv(jacobian), scale=180 / _onp.pi)  # [deg]
                 # One change of each unknown for all points, which do not depend on one another
                 jacobian = jacobian_of(lambda change: get_errors(x + change), _onp.zeros(len(unknowns)), like=x)
-            elif library == "unsolved":
+            elif library == "unsolved" or _find_in(inputs, lambda x: np.is_symbolic(x) or None):  # Or in `torch.vmap()`
                 m = len(unknowns)
                 x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
             else:
@@ -550,7 +582,7 @@ class Trim(ImplicitAnalysis):
             is_rejected = is_active & ~is_better
             if _onp.any(is_rejected):
                 jacobian = _onp.where(
-                    is_active[:, None, None], get_jacobian(x, errors), jacobian
+                    is_rejected[:, None, None], get_jacobian(x, errors), jacobian
                 )
 
         # One Newton step from where the loop stopped. The loop stops on the size of the errors, which can leave an
@@ -929,11 +961,11 @@ class Trim(ImplicitAnalysis):
         op_point: OperatingPoint | None = None,
     ) -> dict[str, Any]:
         """
-        Run the aerodynamics analysis, at the trim or at `op_point`: once for each operating point, if it does not take
-        arrays.
+        Run the aerodynamics analysis, at the trim or at `op_point`: once for the batch, if its `run()` takes one (as
+        `_runs_on_batches()` lets it), else once for each operating point.
         """
         op_point = self.op_point if op_point is None else op_point
-        analysis = self.analysis(airplane=self.airplane, op_point=op_point)
+        analysis = _made_about_reference(self.analysis, self.airplane, op_point)  # About the center of gravity
 
         if self.opti_provided and isinstance(analysis, (AVL, NonlinearLiftingLine)):
             raise ValueError(
@@ -943,7 +975,10 @@ class Trim(ImplicitAnalysis):
 
         shape = self._get_batch_shape(op_point)
         n = int(_onp.prod(shape))
-        is_vectorized = isinstance(analysis, AeroBuildup)
+        # Those of AeroSandbox but `AVL` and `NonlinearLiftingLine`, which solve one point at a time; subclasses of
+        # `AeroBuildup`, whose own `run()` takes arrays
+        takes_batches = getattr(type(analysis).run, "_batch_axes", lambda _: 0)(analysis) > 0
+        is_vectorized = isinstance(analysis, AeroBuildup) or takes_batches
         if n == 1 or (is_vectorized and len(shape) == 1):
             return run(analysis)
         if is_vectorized:  # The batch, as the analyses take one (`_runs_on_batches()`)
@@ -951,7 +986,7 @@ class Trim(ImplicitAnalysis):
         # The others, a user's too, are made for each point, as `analysis(airplane=..., op_point=...)`
         each = types.SimpleNamespace(airplane=self.airplane, op_point=op_point)
         return _runs_on_batches(one_at_a_time=True)(
-            lambda point: run(self.analysis(airplane=point.airplane, op_point=point.op_point))
+            lambda point: run(_made_about_reference(self.analysis, point.airplane, point.op_point))
         )(each)
 
     @property
@@ -1420,4 +1455,41 @@ def _what_is_left_over(names: list[str], *values) -> str | None:
         f"The trim leaves {' and '.join(found)} unbalanced: no equation holds it, since `controls` names too few "
         "controls, so this is no steady flight in that direction. (`trim.aero` holds the loads of the air alone.) "
         "Name more controls, such as an aileron and a rudder: three balance the side force, too."
+    )
+
+
+def _is_among(value: Any, kept: Any, tolerance: float) -> bool:
+    """
+    Whether an input of an operating point is still what a `Trim` found there (`kept`, see `OperatingPoint._of_trim()`):
+    the same object, or numbers each among its numbers, as in a copy, a file, `sol()` or an index of its batch, to
+    `tolerance` or to 1e-6 of their size (which float32 keeps).
+    """
+    if _is_same(value, kept):
+        return True
+    if np.is_symbolic(value) or np.is_symbolic(kept):
+        return False
+    values, found = (_onp.asarray(np.get_value(x), dtype=float) for x in (value, kept))
+    close = _onp.isclose(_onp.reshape(values, (-1, 1)), _onp.reshape(found, (1, -1)), rtol=1e-6, atol=tolerance)
+    return bool(_onp.all(_onp.any(close, axis=1)))
+
+
+def _replaced_input(name: str, value: Any, controls: list[str]) -> str:
+    """The error for an input of the operating point that a `Trim` finds itself, and that is given and not 0."""
+    unit = " deg" if name == "beta_deg" else " rad/s"
+    if np.is_symbolic(value):
+        shown = "a variable of the optimization"
+    else:
+        values = _onp.asarray(np.get_value(value), dtype=float)
+        shown = (f"{values.item():.4g}" if values.size == 1 else _onp.array2string(values, precision=4, threshold=6)) + unit
+    if name == "beta_deg":
+        return (
+            f"The operating point has `beta_deg` = {shown}, but with {len(controls)} `controls` {controls} and a bank "
+            "angle given, the trim finds the sideslip angle itself, so this one would be lost. To trim at this sideslip "
+            "angle, as in a slip to land in a crosswind, give three `controls` (an elevator, an aileron and a rudder) "
+            "with `bank_angle_deg=None, turning=False`: then the bank angle is found instead. Else give `beta_deg=0`."
+        )
+    return (
+        f"The operating point has `{name}` = {shown}, but a trim sets the angular rates itself: those of a steady "
+        f"turn at its `bank_angle_deg`, or none in straight flight, so this one would be lost. Give `{name}=0`, or the "
+        "operating point of a trim, `trim.op_point`, which keeps those that it found."
     )

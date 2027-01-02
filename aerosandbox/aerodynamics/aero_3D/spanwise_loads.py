@@ -14,7 +14,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _get_airfoils_of_strips,
     _has_own_aerodynamics,
-    _stack_control_surfaces,
+    _stack_control_surfaces_of_points,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _add_velocity_field,
@@ -41,7 +41,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 from aerosandbox.common import _Batch, _Results, _user_stacklevel, _get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
-from aerosandbox.geometry.parts import _source
+from aerosandbox.geometry.airplane import _index_of_wing
 from aerosandbox.library.aerodynamics.high_lift import (
     _ALPHAS_FOR_CL_MAX,
     _ClMaxMethod,
@@ -978,7 +978,7 @@ class _SpanwiseLoads:
 
     def get_spanwise_loads(
         self,
-        wing: Wing | int = 0,
+        wing: Wing | str | int = 0,
         side: Literal["right", "left"] = "right",
         axis_x_over_c: float = 0.25,
         include_stall_margin: bool = False,
@@ -992,8 +992,8 @@ class _SpanwiseLoads:
 
         Parameters
         ----------
-        wing : Wing | int
-            The wing: one of `airplane.wings`, or its index in that list.
+        wing : Wing | str | int
+            The wing: one of `airplane.wings` (or the wing as given), its name, or its index in that list.
         side : str
             Which half of a symmetric wing, "right" or "left". If the wing is not symmetric, this has
             no effect, and the loads run from its first cross-section (here, the "root") to its last.
@@ -1118,14 +1118,8 @@ class _SpanwiseLoads:
 
         ### Find the strips
         wings = self.airplane.wings
-        if isinstance(wing, Wing):
-            # Also a wing as given, or another copy of it, such as from `airplane.wings`
-            matches = [i for i, w in enumerate(wings) if _source(w) is _source(wing)]
-            if not matches:
-                raise ValueError(
-                    "This wing is not in `airplane.wings` of the analysis. Pass one of these, or its index."
-                )
-            wing = matches[0]
+        if isinstance(wing, (Wing, str)):  # Also a wing as given, or another copy of it, such as from `airplane.wings`
+            wing = _index_of_wing(wings, wing, index=True)
         wing = range(len(wings))[wing]  # Allows negative indices, and checks the range
         if side not in ("right", "left"):
             raise ValueError(f'`side` must be "right" or "left", but it is {side!r}.')
@@ -1448,9 +1442,7 @@ class _SpanwiseLoads:
         ).take(
             np.tile(np.arange(n), n_cases)
         )
-        stacked_control_surfaces = _stack_control_surfaces(
-            control_surfaces[strips.start : strips.stop] * n_cases
-        )
+        stacked_control_surfaces = _stack_control_surfaces_of_points(control_surfaces[strips.start : strips.stop], n_cases)
         for (
             surf
         ) in stacked_control_surfaces:  # Along the chord, a deflection is smaller

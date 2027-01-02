@@ -1,11 +1,21 @@
 """Known values for the small modules of the library."""
 
+import inspect
+
 import pytest
 
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
+from aerosandbox.library import costs, field_lengths
 from aerosandbox.library.airfoils import diamond_airfoil
 from aerosandbox.library.landing_gear import tire_size
+from aerosandbox.library.weights import (
+    nicolai_weights_light_metal_utility,
+    raymer_cargo_transport_weights,
+    raymer_general_aviation_weights,
+    raymer_miscellaneous,
+    torenbeek_weights,
+)
 
 
 @pytest.mark.parametrize(
@@ -80,3 +90,38 @@ def test_names_that_are_gone_say_what_to_write():
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_options_are_given_by_name():
+    """
+    The functions of weights, costs and field lengths take what defines the problem by position, and options by name: a
+    call by position of 4.6 that gives an option raises an error that names it. (Siblings had different options at the
+    same position: `mass_fuel_system(1.0, 2, 1)` of the transport weights took the 1, in the order of those of light
+    airplanes, the number of engines, as the fraction of fuel in integral tanks.)
+    """
+    # Arguments with a default that define the problem: the kind of seat, of airplane, and the air
+    by_position = {"kind", "aircraft_type", "atmosphere"}
+    modules = [
+        nicolai_weights_light_metal_utility,
+        raymer_cargo_transport_weights,
+        raymer_general_aviation_weights,
+        raymer_miscellaneous,
+        torenbeek_weights,
+        costs,
+        field_lengths,
+    ]
+    functions = [
+        f
+        for module in modules
+        for name, f in vars(module).items()
+        if inspect.isfunction(f) and f.__module__ == module.__name__ and not name.startswith("_")
+    ]
+    assert len(functions) > 40
+    for f in functions:
+        parameters = inspect.signature(f).parameters.values()
+        positional = [p for p in parameters if p.kind == p.POSITIONAL_OR_KEYWORD]
+        options = [p.name for p in positional if p.default is not p.empty and p.name not in by_position]
+        assert not options, (f.__qualname__, options)
+        if any(p.kind == p.KEYWORD_ONLY for p in parameters):
+            with pytest.raises(TypeError, match="by name, such as"):
+                f(*[None] * (len(positional) + 1))

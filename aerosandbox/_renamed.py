@@ -5,9 +5,8 @@ AeroSandbox 5.0 names each angle in degrees with `_deg`: `alpha_deg`, `twist_deg
 without a suffix is SI, so radians for an angle. An argument, attribute, result, method, or function by an old name
 raises an error that names the new one, also in a method that overrides one of AeroSandbox's. Arguments in degrees are
 given by name only, never by position, so that each call names the unit, and a later version could take angles in
-radians without changing what an old call means. The exceptions: a method of an external program named for its one
-angle, such as `XFoil.alpha(5)`, since the program defines that angle in degrees, so its unit can't change; and the
-`approach_angle_deg` of `library.field_lengths`, which version 4 already took by position, under this name.
+radians without changing what an old call means. The exception: a method of an external program named for its one
+angle, such as `XFoil.alpha(5)`, since the program defines that angle in degrees, so its unit can't change.
 
 One table, `RENAMED`, holds the old names of angles. An entry applies to a class, function, results, or module only
 where that has the new name, so `alpha` stays valid where it is a transparency, and `deflection` where it is in metres.
@@ -81,7 +80,7 @@ RENAMED = {
     "flap_deflection_angle": "flap_deflection_angle_deg",
     "sweep": "sweep_deg",
     "phi": "phi_deg",
-    "angle_of_attack": "angle_of_attack_deg",
+    "angle_of_attack": "alpha_deg",
     "bank_angle": "bank_angle_deg",
     "flight_path_angle": "flight_path_angle_deg",
     "mset_alpha": "mset_alpha_deg",
@@ -169,6 +168,7 @@ def old_arguments(init: Callable[..., None]) -> Callable[..., None]:
                 kwargs[new] = kwargs.pop(old)
         init(self, *args, **kwargs)
 
+    setattr(wrapper, "_takes_old_names", True)  # For `common._get_argument_names()`, which looks through it
     return wrapper
 
 
@@ -293,7 +293,7 @@ def check_override(owner: str, method, base) -> None:
 
 def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
     """Make a function or method raise errors that name the new names of its arguments in degrees; see above."""
-    rules = get_rules(f)
+    rules = get_rules.__wrapped__(f)  # Once, and not in the cache, which would keep a function made in a function
     owner = f"{getattr(f, '__qualname__', f)}()"
 
     @functools.wraps(f)

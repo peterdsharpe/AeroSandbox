@@ -8,25 +8,32 @@ below compares them with published weight statements (of Stanford's course AA241
 Weight Statements"), as (mass from this module) / (published mass):
 
                              DC-9-30     737-200    DC-10-10     747-100
-    Empty mass                  0.84        0.81        0.78        0.93
+    Empty mass                  0.85        0.82        0.79        0.94
     Wing                        0.77        0.74        1.02        1.19
     Furnishings and seats       0.53        0.54        0.36        0.42
     Hydraulics                  0.31        0.26        0.09        0.09
     Propulsion, less engines    0.27        0.37        0.21        0.27
-    Landing gear                1.09        1.15        1.16        1.25
+    Landing gear                1.22        1.29        1.30        1.40
     Nacelles                    1.29        1.29        0.80        0.88
 
 So, for an airplane like one that exists, scale the sum by (its published empty mass) / (its sum from
 this module). Without such an airplane, a factor of about 1.25 on the sum is a fair first guess.
 """
 
+import warnings
+from collections.abc import Sequence
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
+from aerosandbox.numpy.typing import Array, Vectorizable
+from aerosandbox._callers import _user_stacklevel
+from aerosandbox._renamed import guide, renamed_arguments, with_guide
 from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
+from aerosandbox.geometry.airplane import _index_of_wing
 
 
-def _thinnest(thickness_to_chord_ratios: list) -> float:
+def _thinnest(thickness_to_chord_ratios: Sequence[Vectorizable] | Array) -> Vectorizable:
     """
     Return a smooth minimum of thickness-to-chord ratios: their mean, weighted by exp(-t / s), with s = 1% of their
     mean. It is exact when all are equal, whatever their number, and lies between the thinnest and the mean: within a
@@ -35,8 +42,36 @@ def _thinnest(thickness_to_chord_ratios: list) -> float:
     """
     t = np.array(thickness_to_chord_ratios)
     mean = np.mean(t)
-    weights = np.exp((mean - t) / (0.01 * mean))  # At most exp(100), for the thinnest
+    exponents = (mean - t) / (0.01 * mean)  # Up to 100, for the thinnest
+    # Less the largest, which cancels in the ratio, so that none overflows, also in single precision
+    weights = np.exp(exponents - np.max(exponents))
     return np.sum(weights * t) / np.sum(weights)
+
+
+class _Typical(float):
+    """A default of a number, told apart from the same number given, such as Raymer's typical gear load factor."""
+
+
+_TYPICAL_GEAR_LOAD_FACTOR = _Typical(3.0)
+
+
+def _gear_load_factor(owner: str, n_gear: float | None, gear_load_factor: float) -> float:
+    """
+    The gear load factor of a function of landing gear: `gear_load_factor`, or `n_gear`, its name before version 5.0,
+    with a `DeprecationWarning`. That name was documented as the number of gears, with defaults of 2 and 1.
+    """
+    if n_gear is None:
+        return gear_load_factor
+    if type(gear_load_factor) is not _Typical:  # Given, also as 3.0
+        raise with_guide(TypeError(f"{owner}: give `gear_load_factor` alone: `n_gear` is its old name."))
+    warnings.warn(
+        f"{owner}: `n_gear` is now `gear_load_factor`. It was never a number of gears, but Raymer's load factor of "
+        "the gear at touchdown, which is 3.0 by default since version 5.0 (his typical value). The old name works "
+        "until version 6." + guide(),
+        DeprecationWarning,
+        stacklevel=_user_stacklevel(),
+    )
+    return n_gear
 
 
 def _has_control_surfaces(wing: asb.Wing) -> bool:
@@ -44,10 +79,12 @@ def _has_control_surfaces(wing: asb.Wing) -> bool:
     return any(len(xsec.control_surfaces) > 0 for xsec in wing.xsecs[:-1])
 
 
+@renamed_arguments
 def mass_wing(
     wing: asb.Wing,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
+    *,
     use_advanced_composites: bool = False,
     thickness_to_chord: float | None = None,
     control_surface_area: float | None = None,
@@ -110,12 +147,14 @@ def mass_wing(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_hstab(
     hstab: asb.Wing,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     wing_to_hstab_distance: float,
     fuselage_width_at_hstab_intersection: float,
+    *,
     aircraft_y_radius_of_gyration: float | None = None,
     use_advanced_composites: bool = False,
 ) -> float:
@@ -179,11 +218,13 @@ def mass_hstab(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_vstab(
     vstab: asb.Wing,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     wing_to_vstab_distance: float,
+    *,
     is_t_tail: bool = False,
     aircraft_z_radius_of_gyration: float | None = None,
     use_advanced_composites: bool = False,
@@ -246,12 +287,14 @@ def mass_vstab(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_fuselage(
     fuselage: asb.Fuselage,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     L_over_D: float,
     main_wing: asb.Wing | None,
+    *,
     n_cargo_doors: int = 1,
     has_aft_clamshell_door: bool = False,
     landing_gear_mounted_on_fuselage: bool = False,
@@ -320,16 +363,18 @@ def mass_fuselage(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_main_landing_gear(
     main_gear_length: float,
     landing_speed: float,
     design_mass_TOGW: float,
+    *,
     is_kneeling: bool = False,
-    n_gear: int = 2,
+    n_gear: float | None = None,
     n_wheels: int = 12,
     n_shock_struts: int = 4,
     use_advanced_composites: bool = False,
-    gear_load_factor: float | None = None,
+    gear_load_factor: float = _TYPICAL_GEAR_LOAD_FACTOR,
 ) -> float:
     """
     Compute the mass of the main landing gear for a cargo/transport aircraft, according to
@@ -345,8 +390,10 @@ def mass_main_landing_gear(
         The design take-off gross weight of the entire airplane [kg].
     is_kneeling : bool
         Whether the main landing gear is capable of kneeling.
-    n_gear : int
-        Number of landing gear.
+    n_gear : float | None
+        Deprecated: the name of `gear_load_factor` before version 5.0, which said that it was the
+        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`; given
+        together with `gear_load_factor`, even 3, it raises a `TypeError`.
     n_wheels : int
         Number of wheels in total on the main landing gear.
     n_shock_struts : int
@@ -354,10 +401,10 @@ def mass_main_landing_gear(
     use_advanced_composites : bool
         Whether to use advanced composites for the landing gear. If True, the landing gear mass
         is modified accordingly.
-    gear_load_factor : float | None
+    gear_load_factor : float
         Limit load factor of the landing gear at touchdown [-]. Raymer's equations multiply it by
-        1.5 to get the ultimate landing load factor, and he gives typical values of about 3 for
-        light airplanes and transports. If None, this uses `n_gear`, which gives a lighter gear.
+        1.5 to get the ultimate landing load factor. By default, his typical value of 3, for light
+        airplanes and transports.
 
     Returns
     -------
@@ -367,8 +414,7 @@ def mass_main_landing_gear(
 
     K_mp = 1.126 if is_kneeling else 1
 
-    if gear_load_factor is None:
-        gear_load_factor = n_gear
+    gear_load_factor = _gear_load_factor("mass_main_landing_gear()", n_gear, gear_load_factor)
 
     ultimate_landing_load_factor = gear_load_factor * 1.5
 
@@ -385,14 +431,16 @@ def mass_main_landing_gear(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_nose_landing_gear(
     nose_gear_length: float,
     design_mass_TOGW: float,
+    *,
     is_kneeling: bool = False,
-    n_gear: int = 1,
+    n_gear: float | None = None,
     n_wheels: int = 2,
     use_advanced_composites: bool = False,
-    gear_load_factor: float | None = None,
+    gear_load_factor: float = _TYPICAL_GEAR_LOAD_FACTOR,
 ) -> float:
     """
     Compute the mass of the nose landing gear for a cargo/transport aircraft, according to
@@ -406,17 +454,19 @@ def mass_nose_landing_gear(
         The design take-off gross weight of the entire airplane [kg].
     is_kneeling : bool
         Whether the nose landing gear is capable of kneeling.
-    n_gear : int
-        Number of nose landing gear.
+    n_gear : float | None
+        Deprecated: the name of `gear_load_factor` before version 5.0, which said that it was the
+        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`; given
+        together with `gear_load_factor`, even 3, it raises a `TypeError`.
     n_wheels : int
         Number of wheels in total on the nose landing gear.
     use_advanced_composites : bool
         Whether to use advanced composites for the landing gear. If True, the landing gear mass
         is modified accordingly.
-    gear_load_factor : float | None
+    gear_load_factor : float
         Limit load factor of the landing gear at touchdown [-]. Raymer's equations multiply it by
-        1.5 to get the ultimate landing load factor, and he gives typical values of about 3 for
-        light airplanes and transports. If None, this uses `n_gear`, which gives a lighter gear.
+        1.5 to get the ultimate landing load factor. By default, his typical value of 3, for light
+        airplanes and transports.
 
     Returns
     -------
@@ -425,8 +475,7 @@ def mass_nose_landing_gear(
     """
     K_np = 1.15 if is_kneeling else 1
 
-    if gear_load_factor is None:
-        gear_load_factor = n_gear
+    gear_load_factor = _gear_load_factor("mass_nose_landing_gear()", n_gear, gear_load_factor)
 
     ultimate_landing_load_factor = gear_load_factor * 1.5
 
@@ -441,6 +490,7 @@ def mass_nose_landing_gear(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_nacelles(
     nacelle_length: float,
     nacelle_width: float,
@@ -448,6 +498,7 @@ def mass_nacelles(
     ultimate_load_factor: float,
     mass_per_engine: float,
     n_engines: int,
+    *,
     is_pylon_mounted: bool = False,
     engines_have_propellers: bool = False,
     engines_have_thrust_reversers: bool = False,
@@ -561,9 +612,11 @@ def mass_starter(
     return (49.19 * (mass_per_engine / u.lbm * n_engines / 1000) ** 0.541) * u.lbm
 
 
+@renamed_arguments
 def mass_fuel_system(
     fuel_volume: float,
     n_tanks: int,
+    *,
     fraction_in_integral_tanks: float = 0.5,
 ) -> float:
     """
@@ -606,9 +659,11 @@ def _n_functions_performed_by_controls(airplane: asb.Airplane) -> int:
     return n_functions if n_functions > 0 else 4
 
 
+@renamed_arguments
 def mass_flight_controls(
     airplane: asb.Airplane,
     aircraft_Iyy: float,
+    *,
     fraction_of_mechanical_controls: int = 0,
 ) -> float:
     """
@@ -674,11 +729,13 @@ def mass_APU(
     return 2.2 * mass_APU_uninstalled
 
 
+@renamed_arguments
 def mass_instruments(
     fuselage: asb.Fuselage,
     main_wing: asb.Wing,
     n_engines: int,
     n_crew: int | float,
+    *,
     engine_is_reciprocating: bool = False,
     engine_is_turboprop: bool = False,
 ):
@@ -723,7 +780,7 @@ def mass_instruments(
 def mass_hydraulics(
     airplane: asb.Airplane,
     fuselage: asb.Fuselage,
-    main_wing: asb.Wing,
+    main_wing: "asb.Wing | str",
 ):
     """
     Compute the mass of the hydraulic system for a cargo/transport aircraft, according to
@@ -738,14 +795,16 @@ def mass_hydraulics(
         The airplane to calculate the mass of the hydraulic system for.
     fuselage : asb.Fuselage
         The fuselage of the airplane.
-    main_wing : asb.Wing
-        The main wing of the airplane.
+    main_wing : asb.Wing | str
+        The main wing of the airplane, or its name.
 
     Returns
     -------
     float
         The mass of the hydraulic system [kg].
     """
+    if isinstance(main_wing, str):
+        main_wing = airplane.wings[_index_of_wing(airplane.wings, main_wing, "main_wing")]
     return (
         0.2673
         * _n_functions_performed_by_controls(airplane)

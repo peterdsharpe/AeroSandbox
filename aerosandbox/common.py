@@ -10,7 +10,7 @@ from aerosandbox._files import _path, _to_write
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
-from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, untraced
+from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, read_batch, untraced
 from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
@@ -55,6 +55,12 @@ _RENAMED_RESULTS = {
     "Xnp": "'x_np'",
 }
 
+# The pitching moment of an airfoil is "CM", and that of an airplane "Cm": the key of one asked of the other, and the hint
+_SIBLING_KEYS = {
+    "CM": ("Cm", "the pitching moment of an airplane is 'Cm' ('CM' is that of an airfoil, and 'Cl' is the rolling moment)"),
+    "Cm": ("CM", "the pitching moment of an airfoil is 'CM' ('Cm' is that of an airplane)"),
+}
+
 
 class _Results(dict):
     """
@@ -90,6 +96,9 @@ class _Results(dict):
             raise _renamed.with_guide(
                 KeyError(_renamed.message("results", key, _renamed.RENAMED[key], "key"))
             )
+        sibling = _SIBLING_KEYS.get(key)
+        if sibling is not None and dict.__contains__(self, sibling[0]):
+            raise KeyError(f"{key!r}: {sibling[1]}.")
         raise KeyError(key)
 
 
@@ -131,7 +140,8 @@ def _get_numbers(x):
     def get_number(x):
         if np.library_of(x) == "torch" and np.is_symbolic(x):
             raise NotImplementedError(
-                "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
+                "This needs the numbers of its inputs, which a batch of `torch.vmap()` does not give here. Use a loop, or "
+                "`torch.stack([f(x) for x in xs])`."
             )
         value = np.get_value(x)
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
@@ -151,21 +161,22 @@ def _solve_with_numbers(x, solve: Callable):
 def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
     """
     Return `solve(_get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
-    `jax.vmap()` traces now, or with unknowns of an outer problem, such as of `np.gradient_of()` or of another `Opti`
-    (unsolved arrays): JAX calls `solve` with the numbers when the traced function runs, and an `Opti` wherever it
-    evaluates them, as at each of its iterates (see `np.call_later()`). So the results have no derivatives: give them
-    their derivatives with `np.differentiate_root()`. For JAX, a solve that raises a ValueError or a RuntimeError, as for
-    inputs that are not finite, gives NaN, since an error can't be raised there.
+    `jax.vmap()` traces now, with tensors in a batch of `torch.vmap()`, or with unknowns of an outer problem, such as of
+    `np.gradient_of()` or of another `Opti` (unsolved arrays): JAX calls `solve` with the numbers when the traced function
+    runs, PyTorch with those of each case of the batch, one after the other, and an `Opti` wherever it evaluates them, as
+    at each of its iterates (see `np.call_later()`). So the results have no derivatives: give them their derivatives with
+    `np.differentiate_root()`. For JAX, a solve that raises a ValueError or a RuntimeError, as for inputs that are not
+    finite, gives NaN, since an error can't be raised there.
     """
     library = _find_in(x, np.library_of)
-    kind = ("unsolved",) if library == "unsolved" else ("jax",)
+    kind = ("unsolved",) if library == "unsolved" else ("torch",) if library == "torch" else ("jax",)
     arrays = []
     _map_arrays(lambda a: arrays.append(a) or a, x, kind)
 
     def solve_with_numbers(*values):
         values = iter(values)
         numbers = _get_numbers(_map_arrays(lambda _: next(values), x, kind))
-        if kind == ("unsolved",):  # Errors stay errors, see `np.call_later()`
+        if kind != ("jax",):  # Errors stay errors, see `np.call_later()`
             return solve(numbers)
         try:
             return solve(numbers)
@@ -173,6 +184,26 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
             return tuple(np.full(shape, np.nan) for shape in shapes)
 
     return call_later(solve_with_numbers, shapes, arrays)
+
+
+def _solve_cases_left(x, root, solve: Callable, has_numbers: Callable[[], bool] = lambda: True):
+    """
+    Return `root`, from a fixed number of steps for the whole batch of `torch.vmap()` at once (see `_find_root_near()`),
+    where they converged; in a case where they gave NaN, the first result of `solve(_get_numbers(x))`, a solve with the
+    numbers of that case alone, as in a loop (see `_solve_later()`), if `has_numbers()`: else NaN stays. A batch whose steps
+    all converged costs one read of the values.
+    """
+    cases = read_batch(root)
+    if cases is None or not np.any(np.isnan(cases)) or not has_numbers():
+        return root
+
+    def solve_if_left(numbers):
+        x, root = numbers
+        if np.all(np.isfinite(root)):  # The steps converged
+            return (root,)
+        return (np.asarray(solve(x)[0], float),)
+
+    return _solve_later((x, root), solve_if_left, (np.shape(root),))[0]
 
 
 def _is_captured(x) -> bool:
@@ -399,6 +430,36 @@ def _vector_components(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = 
     return list(xyz) if isinstance(xyz, (list, tuple)) else [xyz[..., i] for i in range(3)]
 
 
+def _made_about_reference(analysis: Callable[..., Any], airplane: Any, op_point: Any) -> Any:
+    """
+    Make `analysis(airplane=airplane, op_point=op_point)` with its moments and its rotation about `airplane.xyz_ref`, the
+    center of gravity of a `Trim` or a review: where it has an `xyz_ref` of its own, such as one that
+    `functools.partial(asb.AeroBuildup, xyz_ref=...)` gives, it is made again with `xyz_ref=airplane.xyz_ref`, which beats
+    the partial's. Nothing more where they are the same, or where it has none (a user's, taken about the airplane's).
+    A partial's own is read from it, so that the analysis is made once.
+    """
+    reference = airplane.xyz_ref
+    own = analysis.keywords.get("xyz_ref") if isinstance(analysis, functools.partial) else None
+    made = None if own is not None else analysis(airplane=airplane, op_point=op_point)
+    if made is not None:
+        own = getattr(made, "xyz_ref", None)
+    if own is None or own is reference or all(
+        _are_known_to_be_equal(a, b) for a, b in zip(_vector_components(own), _vector_components(reference))
+    ):
+        return analysis(airplane=airplane, op_point=op_point) if made is None else made
+    try:
+        parameters = inspect.signature(analysis).parameters.values()
+    except (TypeError, ValueError):  # No signature to read: it is tried
+        parameters = None
+    if parameters is not None and not any(p.name == "xyz_ref" or p.kind is p.VAR_KEYWORD for p in parameters):
+        raise ValueError(
+            f"{type(made).__name__} takes its moments about an `xyz_ref` of its own, but here they are needed about the "
+            "center of gravity, which it gets as `airplane.xyz_ref`, and it takes no `xyz_ref=` to move them there. "
+            "Leave `xyz_ref` out of the analysis, such as out of its `functools.partial`."
+        )
+    return analysis(airplane=airplane, op_point=op_point, xyz_ref=reference)
+
+
 def _as_vector_array(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True):
     """Vectors (see `_check_vectors()`) as an array of shape (..., 3)."""
     xyz = _without_pandas(xyz)
@@ -438,6 +499,17 @@ def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
                 "vectors, such as `np.ravel()` of `np.broadcast_arrays(alpha, hinge_point)`, and reshape the results, or "
                 "make a loop over the airplanes."
             )
+
+
+def _takes_deflections(analysis) -> bool:
+    """
+    Whether an analysis takes the deflections of control surfaces that are arrays as one vector of the flat batch, with
+    the operating points (`_takes_batches_of_deflections`), as one that takes arrays of all its geometry does
+    (`_takes_batches_of_geometry`, as `AeroBuildup`). The others get one vector for each setting (see `_Batch.groups()`).
+    """
+    return getattr(analysis, "_takes_batches_of_deflections", False) or getattr(
+        analysis, "_takes_batches_of_geometry", False
+    )
 
 
 class _Batch:
@@ -487,7 +559,12 @@ class _Batch:
             self.shape == self.shape_of_op_point
             and len(self.shape) <= batch_axes
             and not self.of_pandas
-            and (not self.deflections or getattr(self.analysis, "_takes_batches_of_geometry", False))
+            # (Of an analysis that takes only deflections, a batch of one runs at its point: see `run_at_its_point()`)
+            and (
+                not self.deflections
+                or getattr(self.analysis, "_takes_batches_of_geometry", False)
+                or (self.n > 1 and _takes_deflections(self.analysis))
+            )
         )
 
     @functools.cached_property
@@ -591,7 +668,8 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
     The method itself takes a vector of operating points, with one reference point, or one for each (then `xyz_ref` is a
     list of vectors x, y and z), or with `one_at_a_time=True`, a single one, and a loop does the rest. `one_at_a_time`
     can also be a function of the analysis, for options with which the method can't take a vector. Deflections that are
-    arrays go as a vector to an analysis with `_takes_batches_of_geometry`; to the others, as one vector for each setting.
+    arrays go as a vector to an analysis that takes them (see `_takes_deflections()`); to the others, as one vector for
+    each setting.
     Its results for the whole batch go only into what it returns, not into the attributes of the analysis. But those of
     such a batch of one go there, too, as for `get_spanwise_loads()` (see `_Batch.run_at_its_point()`).
     """
@@ -617,7 +695,7 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
                 results = _stack([batch.run_at_its_point(run)])
             elif batch_axes(self) == 0:
                 results = _stack([run(batch.part(i)) for i in range(n)])
-            elif not batch.deflections or getattr(self, "_takes_batches_of_geometry", False):
+            elif not batch.deflections or _takes_deflections(self):
                 results = run(batch.part(slice(None)))
             else:
                 groups = batch.groups()
@@ -651,8 +729,10 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
 @functools.lru_cache
 def _get_argument_names(cls: type) -> tuple[list[str], bool]:
     """Get the names of the arguments of a class, and whether it also takes others (`**kwargs`)."""
-    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside.
-    signature = inspect.signature(cls.__init__, follow_wrapped=False)
+    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside: but through
+    # `_renamed.old_arguments()`, since `__new__` checks the old names of the table itself.
+    init = inspect.unwrap(cls.__init__, stop=lambda f: not getattr(f, "_takes_old_names", False))
+    signature = inspect.signature(init, follow_wrapped=False)
     parameters = list(signature.parameters.values())[1:]  # Without `self`
     names = [
         p.name for p in parameters if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)

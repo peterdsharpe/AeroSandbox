@@ -237,15 +237,15 @@ ROWS: list[Row] = [
     row(f"{U}calculate_lift_due_to_transverse_gust", lambda plate_velocity, chord: get_object(
         f"{U}calculate_lift_due_to_transverse_gust")(onp.linspace(0, 10, 11), get_object(f"{U}top_hat_gust"),
         plate_velocity, chord=chord), plate_velocity=20.0, chord=1.0),
-    row(f"{U}calculate_lift_due_to_pitching_profile", lambda angle_of_attack_deg: get_object(
+    row(f"{U}calculate_lift_due_to_pitching_profile", lambda alpha_deg: get_object(
         f"{U}calculate_lift_due_to_pitching_profile")(onp.linspace(0, 10, 11),
-        angle_of_attack_deg=angle_of_attack_deg), angle_of_attack_deg=5.0),
+        alpha_deg=alpha_deg), alpha_deg=5.0),
     row(f"{U}pitching_through_transverse_gust", lambda plate_velocity, chord: get_object(
         f"{U}pitching_through_transverse_gust")(onp.linspace(0, 10, 11), get_object(f"{U}sine_squared_gust"),
-        plate_velocity, angle_of_attack_deg=get_object(f"{U}gaussian_pitch_deg"), chord=chord),
+        plate_velocity, alpha_deg=get_object(f"{U}gaussian_pitch_deg"), chord=chord),
         plate_velocity=20.0, chord=1.0),
     row(f"{U}added_mass_due_to_pitching", lambda scale: get_object(f"{U}added_mass_due_to_pitching")(
-        np.asarray(scale)[..., None] * onp.linspace(0, 10, 11), angle_of_attack_deg=get_object(f"{U}linear_ramp_pitch_deg")), scale=1.0,
+        np.asarray(scale)[..., None] * onp.linspace(0, 10, 11), alpha_deg=get_object(f"{U}linear_ramp_pitch_deg")), scale=1.0,
         errors={"scale": "one time history"}),
     row(f"{U}calculate_reduced_time", lambda time, chord: get_object(f"{U}calculate_reduced_time")(time, 20.0, chord),
         time=0.5, chord=1.0),
@@ -253,7 +253,7 @@ ROWS: list[Row] = [
         onp.linspace(0, 1, 5), onp.array([20.0, 21, 23, 22, 20]), chord), chord=1.0),  # A history of the velocity
     row(f"{U}wagners_function", reduced_time=2.0),
     row(f"{U}kussners_function", reduced_time=2.0),
-    row(f"{U}indicial_pitch_response", reduced_time=2.0, angle_of_attack_deg=5.0),
+    row(f"{U}indicial_pitch_response", reduced_time=2.0, alpha_deg=5.0),
     row(f"{U}indicial_gust_response", reduced_time=2.0, gust_velocity=5.0, plate_velocity=20.0),
     *[row(f"{U}{f}", reduced_time=3.0) for f in ("top_hat_gust", "sine_squared_gust", "gaussian_pitch_deg",
                                                "linear_ramp_pitch_deg")],
@@ -361,9 +361,9 @@ ROWS: list[Row] = [
         displacement_thickness_pressure=1e-3, displacement_thickness_suction=2e-3,
         boundary_layer_thickness_pressure=4e-3, boundary_layer_thickness_suction=6e-3, distance=1.2),
         frequency=1000.0, velocity=30.0),
-    row("library.aeroacoustics.naca0012_boundary_layer_thicknesses", lambda reynolds_number, alpha_deg: get_object(
-        "library.aeroacoustics.naca0012_boundary_layer_thicknesses")(reynolds_number, alpha_deg=alpha_deg, chord=0.2,
-        tripped=True), reynolds_number=5e5, alpha_deg=3.0),
+    row("library.aeroacoustics.naca0012_boundary_layer_thicknesses", lambda Re, alpha_deg: get_object(
+        "library.aeroacoustics.naca0012_boundary_layer_thicknesses")(Re, alpha_deg=alpha_deg, chord=0.2,
+        tripped=True), Re=5e5, alpha_deg=3.0),
     row("library.aeroacoustics.a_weighting_dB", frequency=1000.0),
     row("library.aeroacoustics.third_octave_band_weights", lambda frequency: get_object(
         "library.aeroacoustics.third_octave_band_weights")(frequency, onp.array([500.0, 1000.0, 2000.0])),

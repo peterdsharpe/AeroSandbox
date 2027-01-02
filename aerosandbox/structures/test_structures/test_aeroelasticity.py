@@ -238,6 +238,14 @@ def test_smooth_wing_gets_the_strips_it_asks_for():
         old = asb.AeroelasticAnalysis(airplane, op_point, spanwise_resolution=2, **kwargs)
     assert old.min_strips_per_wing == 2
     assert old._make_beam().n == asb.AeroelasticAnalysis(airplane, op_point, min_strips_per_wing=2, **kwargs)._make_beam().n
+    # The flexible wing by itself or its name, as everywhere, or by its index, as in 4.6
+    main, tail = make_wing(5, 1), make_wing(1, 0.5).translate([3, 0, 0])
+    tail.name = "Tail"
+    tailed = asb.Airplane(wings=[tail, main], main_wing=main)
+    for wing in (main, "Untitled", tailed.wings[1]):
+        assert asb.AeroelasticAnalysis(tailed, op_point, wing=wing, **kwargs).wing == 1
+    with pytest.raises(ValueError, match=r"`wing` must be one wing.*or by its index in `airplane.wings`.*\['Tail', 'Untitled'\]"):
+        asb.AeroelasticAnalysis(tailed, op_point, wing="Wing", **kwargs)
     # Files and pickles of 4.6 store it by its old name
     text = _data_format.dumps(old, {}).replace('"min_strips_per_wing"', '"spanwise_resolution"')
     assert '"spanwise_resolution"' in text

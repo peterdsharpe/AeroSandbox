@@ -2,11 +2,13 @@ from aerosandbox import _renamed
 from aerosandbox.common import _Batched, _Results
 from aerosandbox import Atmosphere
 import aerosandbox.numpy as np
-from typing import Literal, Sequence
+from typing import Any, Literal, NamedTuple, Sequence
 from aerosandbox.tools.string_formatting import trim_string
 import inspect
 import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox._callers import _user_stacklevel
+import warnings
 
 # The axes of `OperatingPoint.convert_axes()`
 _Axes = Literal["geometry", "body", "wind", "stability"]
@@ -24,12 +26,37 @@ def _is_same(x, snapshot) -> bool:
     return np.library_of(x) is None and _onp.array_equal(_onp.asarray(x, dtype=float), snapshot, equal_nan=True)
 
 
+class _OfTrim(NamedTuple):
+    """
+    What an operating point keeps of the `Trim` whose results it holds (`OperatingPoint._flight_path`, as a tuple, which
+    files hold; `_of_trim()` reads it): its flight path angle [deg], and the moment of the thrust of its `propulsors`
+    about the center of gravity [N m] in body axes (x, y, z), or None, each with snapshots of what it holds for (see
+    `_snapshot()`).
+    """
+
+    flight_path_angle_deg: Any
+    inputs: list  # Of the operating point, as `_inputs()`
+    thrust_moment: list | None = None
+    thrust_inputs: Sequence = ()  # As `_thrust_inputs()`
+
+
 def _thrust_inputs(airplane, mass_props) -> list:
     """
     What the moment of a `Trim`'s thrust about the center of gravity depends on, but its operating point: the mass and
     the center of gravity, and where each propulsor of the airplane is and points.
     """
     return [mass_props.mass, *mass_props.xyz_cg, *(x for p in airplane.propulsors for x in (p.xyz_c, p.xyz_normal))]
+
+
+def _warn_by_position(what: str) -> None:
+    """The warning for a state of an `OperatingPoint` by position."""
+    warnings.warn(
+        f"`OperatingPoint`: {what} is deprecated, and works until version 6, since a 5.x release may add state "
+        "variables: give them by name, as in `op_point.get_new_instance_with_state({\"velocity\": 30})`, and read them "
+        "from `op_point.state`." + _renamed.guide(),
+        DeprecationWarning,
+        stacklevel=_user_stacklevel(),
+    )
 
 
 class OperatingPoint(_Batched):
@@ -140,21 +167,25 @@ class OperatingPoint(_Batched):
         """
         of = [] if thrust_moment is None else [_snapshot(x) for x in _thrust_inputs(airplane, mass_props)]
         inputs = [_snapshot(getattr(obj, name)) for obj, name in self._inputs()]
-        self._flight_path = (angle_deg, inputs, thrust_moment, of)
+        self._flight_path = tuple(_OfTrim(angle_deg, inputs, thrust_moment, of))  # A tuple, which files hold
+
+    def _of_trim(self) -> _OfTrim | None:
+        """What `_set_flight_path_angle_deg()` kept, if anything, by name."""
+        kept = getattr(self, "_flight_path", None)
+        return None if kept is None else _OfTrim(*kept)
 
     def _get_flight_path_angle_deg(self) -> Vectorizable | None:
         """
         The flight path angle [deg] that `_set_flight_path_angle_deg()` kept, if each input is still the same: the same
         values of numbers and NumPy arrays, or the same variable of an `Opti` or tensor. Else, and if none was kept, None.
         """
-        kept = getattr(self, "_flight_path", None)
+        kept = self._of_trim()
         if kept is None:
             return None
-        angle_deg, snapshots = kept[:2]
         inputs = [getattr(obj, name) for obj, name in self._inputs()]
-        if len(inputs) != len(snapshots) or not all(map(_is_same, inputs, snapshots)):
+        if len(inputs) != len(kept.inputs) or not all(map(_is_same, inputs, kept.inputs)):
             return None
-        return angle_deg
+        return kept.flight_path_angle_deg
 
     def _get_thrust_moment(self, airplane, mass_props) -> list | None:
         """
@@ -162,13 +193,13 @@ class OperatingPoint(_Batched):
         `_set_flight_path_angle_deg()` kept, if this operating point, the propulsors of `airplane`, and the mass and the
         center of gravity of `mass_props` are still those of the trim. Else, and if none was kept, None.
         """
-        kept = getattr(self, "_flight_path", ())
-        if len(kept) < 4 or kept[2] is None or self._get_flight_path_angle_deg() is None:
+        kept = self._of_trim()
+        if kept is None or kept.thrust_moment is None or self._get_flight_path_angle_deg() is None:
             return None
         inputs = _thrust_inputs(airplane, mass_props)
-        if len(inputs) != len(kept[3]) or not all(map(_is_same, inputs, kept[3])):
+        if len(inputs) != len(kept.thrust_inputs) or not all(map(_is_same, inputs, kept.thrust_inputs)):
             return None
-        return kept[2]
+        return kept.thrust_moment
 
     def get_new_instance_with_state(
         self,
@@ -180,14 +211,18 @@ class OperatingPoint(_Batched):
         Parameters
         ----------
         new_state : dict[str, Vectorizable] | Sequence | np.ndarray | None
-            The new state to be used for the new instance. Ideally, this is represented as a
-            Dict in identical format to the `state` of a OperatingPoint instance.
+            The new state to be used for the new instance: a dictionary of some or all of the keys of `state`, such as
+            `{"velocity": 30}`. A sequence in the order of `state` is deprecated, and works until version 6: a 5.x
+            release may add state variables.
 
         Returns
         -------
         OperatingPoint
             A new instance of this same OperatingPoint class.
         """
+
+        if new_state is not None and (isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys")):
+            _warn_by_position("a sequence in `get_new_instance_with_state()`")
 
         ### Get a list of all the inputs that the class constructor wants to see
         init_signature = inspect.signature(self.__class__.__init__)
@@ -200,6 +235,8 @@ class OperatingPoint(_Batched):
 
         ### Overwrite the state variables in the new instance with those from the input
         new_op_point._set_state(new_state=new_state)
+        if getattr(self, "_flight_path", None) is not None:  # That it is a `Trim`'s (see `_get_flight_path_angle_deg()`)
+            new_op_point._flight_path = self._flight_path
 
         ### Return the new instance
         return new_op_point
@@ -230,7 +267,7 @@ class OperatingPoint(_Batched):
 
         if isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys"):
             # Assume it's an iterable that has been sorted, and pack it into a dict-like.
-            state = self.pack_state(new_state)
+            state = self._pack_state(new_state)
         else:
             state = new_state
 
@@ -250,8 +287,8 @@ class OperatingPoint(_Batched):
         """
         'Unpack' a Dict-like state into an array-like that represents the OperatingPoint state.
 
-        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
-        give them by name, not by position.
+        Deprecated, and works until version 6: a 5.x release may add state variables whose defaults leave the
+        results unchanged, so read them by name, from `state`.
 
         Parameters
         ----------
@@ -263,6 +300,7 @@ class OperatingPoint(_Batched):
         tuple[Atmosphere | Vectorizable, ...]
             The array representation of the state that you gave.
         """
+        _warn_by_position("`unpack_state()`")
         if dict_like_state is None:
             dict_like_state = self.state
         return tuple(dict_like_state.values())
@@ -273,8 +311,8 @@ class OperatingPoint(_Batched):
         """
         'Pack' an array into a Dict that represents the state of the OperatingPoint.
 
-        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
-        give them by name, not by position.
+        Deprecated, and works until version 6: a 5.x release may add state variables whose defaults leave the
+        results unchanged, so give them by name, as in `get_new_instance_with_state({"velocity": 30})`.
 
         Parameters
         ----------
@@ -287,6 +325,13 @@ class OperatingPoint(_Batched):
         dict[str, Atmosphere | Vectorizable]
             The Dict representation of the state that you gave.
         """
+        _warn_by_position("`pack_state()`")
+        return self._pack_state(array_like_state)
+
+    def _pack_state(
+        self, array_like_state: Sequence | np.ndarray | None = None
+    ) -> dict[str, Atmosphere | Vectorizable]:
+        """`pack_state()`, without its warning."""
         if array_like_state is None:
             return self.state
         if not len(self.state.keys()) == len(array_like_state):
