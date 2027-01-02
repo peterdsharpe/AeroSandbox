@@ -143,7 +143,7 @@ batch = _pytree.tree_map(lambda *x: torch.tensor(np.stack(x)), *airplanes)
 print(torch.vmap(get_drag)(batch))
 ```
 
-The numbers and arrays of an airplane are the leaves of its tree. Objects store integers as floats, so `chord=1` has a derivative, too. A part that the airplane uses twice, such as one airfoil in two cross-sections, appears twice in a gradient: its derivative is the sum of the two entries. What decides the model stays fixed, and so must be the same in all airplanes of a batch: names, flags such as `symmetric`, functions, options such as `spanwise_resolution`, and the exponents `N1` and `N2` of a `KulfanAirfoil`.
+The numbers and arrays of an airplane are the leaves of its tree. Integers are floats there, so `chord=1` has a derivative, too; the airplane itself keeps them as given. Under `jax.jit()`, `vmap()`, `grad()` and `torch.func` of the object itself, its integers are traced too, so a count that `range()` or a shape needs fails there: make the object inside the transformed function instead. A part that the airplane uses twice, such as one airfoil in two cross-sections, appears twice in a gradient: its derivative is the sum of the two entries. What decides the model stays fixed, and so must be the same in all airplanes of a batch: names, flags such as `symmetric`, functions, options such as `spanwise_resolution`, and the exponents `N1` and `N2` of a `KulfanAirfoil`.
 
 With JAX, `jax.grad()`, `jax.vmap()`, and `jax.jit()` work the same way, and take an airplane of plain numbers as it is. A function of an airplane that `jax.jit()` compiled runs again for another airplane of the same layout, without compiling again.
 
@@ -166,9 +166,10 @@ Where we know that a step cannot run in a batch, it raises an error. Here is wha
 | Meshes, areas, spans, volumes | yes | yes |
 | Mass properties, `KulfanAirfoil` shapes, NeuralFoil | yes | not checked |
 | `AeroBuildup`, `VortexLatticeMethod` | yes | yes |
-| `AeroBuildup` with several operating points or `run_with_stability_derivatives()`, `LiftingLine`, dynamic modes | yes | not checked |
-| `Trim`, `NonlinearLiftingLine` (they contain a solver) | error: use a loop | yes, one airplane after the other |
-| `AirfoilInviscid` (it contains a solver) | error: use a loop | not checked |
+| `AeroBuildup` with several operating points or `run_with_stability_derivatives()`, dynamic modes | yes | not checked |
+| `LiftingLine` | yes: a fixed number of steps for all airplanes at once; an airplane where they don't converge, as past the stall, then solves alone. NaN stays there only with an `added_velocity` that holds tensors of the batch, and in a CUDA graph | yes, one airplane after the other |
+| `Trim`, `NonlinearLiftingLine`, `BladeElementMomentum` (they contain a solver) | yes, one airplane after the other | yes, one airplane after the other |
+| `AirfoilInviscid`, and functions that solve an `Opti` | yes, one airplane after the other | yes, one airplane after the other |
 | `Airfoil.repanel()` of coordinates that differ | error | not checked |
 | `XFoil`, `AVL`, `MSES` (other programs) | error | error |
 
@@ -221,7 +222,7 @@ On an NVIDIA GB300, a batch of 1,000 airplanes took 0.05 seconds like this, with
 
 ## What does not run in a batch {#sec-many-processes}
 
-For the analyses with a solver, and for the other programs, use a loop, and spread it over the cores of your processor with several processes. In a script:
+The analyses with a solver run in a batch, too: `torch.vmap()` solves for one airplane after the other, with its numbers, as a loop does, and takes the derivatives from the equations at the solutions, once for the whole batch. A solve that fails raises its error, with a note of the airplane in the batch. So the solves take most of the time, on one core of the processor (on one core of ours, 20 trims with their gradients took 3.8 seconds, instead of 20 in a loop). For the other programs, use a loop. To spread either over the cores of your processor, use several processes. In a script:
 
 ```python
 from concurrent.futures import ProcessPoolExecutor

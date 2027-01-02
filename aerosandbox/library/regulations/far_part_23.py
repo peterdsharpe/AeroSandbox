@@ -1,6 +1,7 @@
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox.tools._drawing_style import _drawing_style
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.numpy.typing import Vectorizable
@@ -84,10 +85,10 @@ def limit_load_factors(
             "positive limit load factors: that of the weight or 3.8",
         )
     elif category == "utility":
-        positive_load_factor = 4.4
+        positive_load_factor = 4.4 * np.ones_like(design_mass_TOGW)  # Of the shape of a batch, as in the others
 
     elif category == "acrobatic":
-        positive_load_factor = 6.0
+        positive_load_factor = 6.0 * np.ones_like(design_mass_TOGW)
 
     else:
         raise ValueError(
@@ -620,6 +621,7 @@ def flight_envelope(
     }
 
 
+@_drawing_style()
 def plot_flight_envelope(
     envelope: dict[str, Any],
     show: bool = True,
@@ -644,7 +646,7 @@ def plot_flight_envelope(
         `asb.tools.pretty_plots.show_plot()`.
     """
     import matplotlib.pyplot as plt
-    import aerosandbox.tools.pretty_plots as p
+    import aerosandbox.tools._pretty_plots as p
 
     V_S, V_S_negative = envelope["V_S"], envelope["V_S_negative"]
     V_C, V_D = envelope["V_C"], envelope["V_D"]

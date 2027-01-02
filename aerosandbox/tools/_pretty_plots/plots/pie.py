@@ -1,3 +1,4 @@
+import matplotlib.axes
 import matplotlib.pyplot as plt
 import numpy as np
 from typing import Callable, Literal
@@ -19,7 +20,7 @@ def pie(
     y_max_labels: float = 1.3,
     arm_length=20,
     arm_radius=5,
-):
+) -> "matplotlib.axes.Axes":
     # TODO docs
     """
     Draw a "pretty" pie (donut) chart on the current axes, with labels connected by arms.
@@ -52,6 +53,11 @@ def pie(
     arm_radius
         The corner radius of the arms connecting labels to slices, used in the arrow connection
         style.
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        The axes drawn on: the current ones.
     """
     ax = plt.gca()
     n_wedges = len(values)
@@ -153,6 +159,8 @@ def pie(
             va="center",
             fontsize=16,
         )
+
+    return ax
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ So do the results of all analyses that contain a solver, see also `test_pytorch.
 """
 
 import gc
+import math
 import warnings
 import weakref
 from typing import Any, Callable
@@ -15,6 +16,7 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _unsolved
+from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
 
@@ -87,6 +89,21 @@ def test_pytorch(function):
     if function is optimize:  # `torch.func` takes another way
         hessian = torch.autograd.functional.hessian(function, p)
         assert torch.allclose(torch.func.hessian(function)(p), hessian)
+    if function is integrate:  # Its steps depend on the values
+        return
+
+    ### `torch.vmap()` solves for each case, as a loop, also in a batch of batches
+    points = p.detach() * torch.tensor([[1.0], [0.98], [1.03]], dtype=torch.float64)
+    expected = torch.stack([torch.func.grad(function)(point) for point in points])
+    assert torch.allclose(torch.vmap(torch.func.grad(function))(points), expected, rtol=1e-9, atol=1e-12)
+    if function is solve_equations:
+        nested = torch.vmap(torch.vmap(torch.func.grad(function)))(torch.stack([points, points.flip(0)]))
+        assert torch.allclose(nested, torch.stack([expected, expected.flip(0)]), rtol=1e-9, atol=1e-12)
+    if function is optimize:  # Forward mode over the sparse solves of each case, with active limits, against reverse mode
+        loop = torch.stack([torch.func.jacrev(torch.func.jacrev(function))(point) for point in points])
+        for transform in (torch.func.hessian, lambda f: torch.func.jacfwd(torch.func.jacfwd(f))):
+            assert torch.allclose(torch.vmap(transform(function))(points), loop, rtol=1e-8, atol=1e-10)
+            assert torch.allclose(transform(function)(points[0]), loop[0], rtol=1e-8, atol=1e-10)
 
 
 @pytest.mark.parametrize("method", ["RK23", "RK45", "DOP853", "Radau", "BDF"])
@@ -202,9 +219,9 @@ def test_tensors_that_change():
     assert not without_derivatives(x).requires_grad
 
 
-def test_initial_guess_that_jax_traces():
-    """It decides which one of two optima the solver finds."""
-    jax = pytest.importorskip("jax")
+def test_initial_guess_that_is_traced():
+    """It decides which one of two optima the solver finds, also for each case of a batch."""
+    jax, torch = pytest.importorskip("jax"), pytest.importorskip("torch")
 
     def solve(guess):
         opti = asb.Opti()
@@ -216,6 +233,8 @@ def test_initial_guess_that_jax_traces():
     guesses = jax.numpy.array([0.8, -0.8])
     results = jax.jit(jax.vmap(solve))(guesses)
     assert results == pytest.approx(onp.array([0.987, -1.012]), abs=1e-3)
+    loop = [solve(0.8), solve(-0.8)]
+    assert torch.vmap(solve)(torch.tensor([0.8, -0.8], dtype=torch.float64)).numpy() == pytest.approx(loop, rel=1e-12)
 
 
 def test_opti_value_where_jax_traces():
@@ -420,7 +439,7 @@ def thrust_of_propeller(rpm):
 def lift_of_airfoil(alpha):
     return asb.AirfoilInviscid(
         airfoil=asb.Airfoil("naca4408").repanel(30), op_point=asb.OperatingPoint(velocity=1, alpha_deg=alpha)
-    ).Cl
+    ).CL
 
 
 def fitted_slope(scale):
@@ -479,6 +498,145 @@ def test_gradient_of_through_a_solver(name):
     sol = opti.solve(verbose=False)
     gc.collect()
     assert sol(in_problem) == pytest.approx(slope, rel=1e-6)
+
+
+def as_the_solver_sees_it(g, x, points: list[float]) -> onp.ndarray:
+    """
+    The value of `g`, and its first and second derivatives by the variable `x` (of scale 1), as CasADi gives them to a
+    solver, at each of the points: [point, order]. Inputs that stand for their values, as of stability derivatives, have them.
+    """
+    import casadi as cas
+    from aerosandbox.optimization._casadi_engine import _inputs, to_casadi
+
+    expression = to_casadi(g)
+    [symbol] = cas.symvar(to_casadi(x))
+    others = [s for s in cas.symvar(expression) if not cas.is_equal(s, symbol)]
+    second, first = cas.hessian(expression, symbol)
+    f = cas.Function("f", [symbol, *others], [cas.vertcat(expression, first, second)])
+    values = [onp.ravel(_inputs[hash(s)].value) for s in others]
+    return onp.array([onp.ravel(f(point, *values)) for point in points])
+
+
+def root_of_cubic(x):
+    """y with y^3 + y = x, as an analysis gives it: from a solver of numbers, with derivatives from the equation."""
+    from aerosandbox.numpy._dispatch import call_later
+
+    def solve(x):
+        y = 1.0
+        for _ in range(50):
+            y -= (y**3 + y - x) / (3 * y**2 + 1)
+        return (y,)
+
+    [y] = call_later(solve, ((),), [x])
+    return np.differentiate_root(lambda y: y**3 + y - x, y)
+
+
+def derivatives_of_root_of_cubic(x: float) -> onp.ndarray:
+    """y and its derivatives by x, of orders 1 to 6, from the series of y = y0 + u: (3 y0^2 + 1) u + 3 y0 u^2 + u^3 = t."""
+    y0 = float(root_of_cubic(x))
+    u = onp.zeros(7)
+    for _ in range(7):  # Each pass makes one more coefficient exact
+        u2 = onp.convolve(u, u)[:7]
+        u = (onp.eye(7)[1] - 3 * y0 * u2 - onp.convolve(u2, u)[:7]) / (3 * y0**2 + 1)
+    return (u + onp.eye(7)[0] * y0) * [math.factorial(k) for k in range(7)]
+
+
+def test_a_root_in_an_expanded_problem():
+    """`opti.solve(expand=True)` of a root gives the same optimum: in CasADi's scalar form, its Hessian is NaN."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2.0)
+    opti.minimize((root_of_cubic(x) - 1.2) ** 2)
+    expected = opti.solve(verbose=False)(x)
+    assert opti.solve(verbose=False, expand=True)(x) == pytest.approx(expected, rel=1e-6)
+
+
+def test_derivatives_of_derivatives_of_a_root():
+    """
+    `opti.jacobian()` of a root, one, two and three deep, gives the solver exact values, first and second derivatives. An
+    order was missing, without an error: of the first, the second derivative (the third of y) was -0.0234 in place of
+    0.0820; of the second, the first derivative, so the optimum below moved; three deep, the value.
+    """
+    exact = derivatives_of_root_of_cubic(2.0)  # 1, 1/4, -3/32, 21/256, -225/2048, ...
+    opti = asb.Opti()
+    x = opti.variable(init_guess=2.0, scale=1)
+    g = root_of_cubic(x)
+    jacobians = []
+    for order in (1, 2, 3):
+        g = opti.jacobian(g, x)
+        jacobians.append(g)
+        assert as_the_solver_sees_it(g, x, [2.0])[0] == pytest.approx(exact[order : order + 3], rel=1e-12), order
+
+    # Where y'''(x) + 2 (x - 2) = 0
+    opti.minimize(jacobians[1] + (x - 2) ** 2)
+    optimum = opti.solve(verbose=False)(x)
+    expected = 2.0
+    for _ in range(20):
+        derivatives = derivatives_of_root_of_cubic(expected)
+        expected -= (derivatives[3] + 2 * (expected - 2)) / (derivatives[4] + 2)
+    assert optimum == pytest.approx(expected, rel=1e-9)
+
+    # A root made inside a derivative, of a root captured from outside: G(x) = y'(x + y(x)) = 1 / (3 y(u)^2 + 1) at u =
+    # x + y(x). Its second derivative was 7.8% off under `opti.jacobian()`: the inner root's own steps used the captured
+    # root as it was
+    def compose(c, s):  # The series of c(s(t)), for s(0) = 0
+        result, power = onp.zeros(7), onp.eye(7)[0]
+        for coefficient in c:
+            result, power = result + coefficient * power, onp.convolve(power, s)[:7]
+        return result
+
+    factorials = onp.array([math.factorial(k) for k in range(7)])
+    r = derivatives_of_root_of_cubic(2.0) / factorials
+    y = compose(derivatives_of_root_of_cubic(2.0 + r[0]) / factorials, r - onp.eye(7)[0] * r[0] + onp.eye(7)[1])
+    denominator, G = 3 * onp.convolve(y, y)[:7] + onp.eye(7)[0], onp.zeros(7)
+    for _ in range(7):
+        G = (onp.eye(7)[0] - onp.convolve(denominator - denominator[0] * onp.eye(7)[0], G)[:7]) / denominator[0]
+    exact = G * factorials
+    for differentiate in (np.gradient_of, jacobian_of):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=2.0, scale=1)
+        captured = root_of_cubic(x)
+        g = differentiate(lambda p: root_of_cubic(p + captured), x)
+        for order in (0, 1, 2):
+            assert as_the_solver_sees_it(g, x, [2.0])[0] == pytest.approx(exact[order : order + 3], rel=1e-12), order
+            g = opti.jacobian(g, x)
+
+
+def lift_slope_of_lifting_line(mach):
+    airplane = asb.Airplane(wings=[make_wing()])
+    analysis = asb.LiftingLine(
+        airplane, asb.OperatingPoint(velocity=340 * mach, alpha_deg=4), spanwise_resolution=2, model_size="xsmall"
+    )
+    return analysis.run_with_stability_derivatives(alpha=True, beta=False, p=False, q=False, r=False)["CLa"]
+
+
+def slope_of(f):
+    return lambda x: np.gradient_of(f, x)
+
+
+IN_AN_OPTI = {
+    "LiftingLine": SOLVERS["LiftingLine"],
+    "its stability derivatives": (lift_slope_of_lifting_line, 0.1, 1e-4),
+    # Those that join the problem of their inputs, as variables and constraints, solve apart inside `np.gradient_of()`
+    "Trim": (slope_of(trimmed_angle_of_attack), 15.0, 1e-3),
+    "NonlinearLiftingLine": (slope_of(lift_of_nonlinear_lifting_line), 4.0, 1e-3),
+    "BladeElementMomentum": (slope_of(thrust_of_propeller), 4000.0, 1.0),
+    "ImplicitAnalysis of a user": (slope_of(lambda p: _Root(p).b), 3.0, 1e-4),
+    "a function that solves an Opti": (slope_of(lambda x: optimize([x, 2.1, 0.7])), 1.3, 1e-4),
+}
+
+
+@pytest.mark.parametrize("name", IN_AN_OPTI)
+def test_derivatives_of_a_solved_result_in_an_opti(name):
+    """
+    `opti.jacobian()` of the result of each analysis that solves equations, in an `Opti`, gives the solver exact second
+    derivatives: central differences of the exact first ones. An order was missing.
+    """
+    f, x0, step = IN_AN_OPTI[name]
+    opti = asb.Opti()
+    x = opti.variable(init_guess=x0, scale=1)
+    g = opti.jacobian(f(x), x)
+    (_, first, second), (_, below, _), (_, above, _) = as_the_solver_sees_it(g, x, [x0, x0 - step, x0 + step])
+    assert second == pytest.approx((above - below) / (2 * step), rel=1e-4, abs=1e-6 * abs(first))
 
 
 def _analyses_alive() -> int:

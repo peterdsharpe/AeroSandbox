@@ -27,6 +27,14 @@ def test_manual_products():
     assert np.dot(x, y, manual=True) == np.linalg.inner(x, y, manual=True) == 35
     assert np.linalg.outer(x, y, manual=True) == [[4, 5, 7], [8, 10, 14], [12, 15, 21]]
     assert np.cross(x, y, manual=True) == (-1, 5, -3)
+    # The names of version 4 work until version 6
+    with pytest.warns(DeprecationWarning, match="`x` is now `a`"):
+        assert np.inner(x=x, y=y) == 35  # ty: ignore[missing-argument, unknown-argument]  # On purpose
+    with pytest.warns(DeprecationWarning, match="`y` is now `b`"):
+        assert np.outer(x, y=y, manual=True) == np.outer(x, y, manual=True)  # ty: ignore[no-matching-overload]  # On purpose
+    for product in (np.inner, np.outer):  # `manual` by position, as version 4 took it
+        with pytest.raises(TypeError, match="give `manual` by name"):
+            product(x, y, True)  # ty: ignore[too-many-positional-arguments, no-matching-overload]  # On purpose
 
 
 def test_norms_that_unknowns_do_not_have():

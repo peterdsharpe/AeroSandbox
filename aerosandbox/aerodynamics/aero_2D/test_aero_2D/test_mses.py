@@ -81,8 +81,10 @@ def test_sweep_with_an_unconverged_point(run_mses, capsys):
     assert capsys.readouterr().out == ""
     assert list(result["mach"]) == [0.6, 0.5, 0.4]
     assert list(result["alpha_deg"]) == [1, 3, 4]
-    assert list(result["xtr_top"]) == [0.3] * 3
-    assert list(result["xtr_bot"]) == [0.9] * 3
+    assert list(result["Top_Xtr"]) == [0.3] * 3  # As in the results of XFoil
+    assert list(result["Bot_Xtr"]) == [0.9] * 3
+    with pytest.raises(KeyError, match="'xtr_top' is now 'Top_Xtr'"):  # The key of version 4
+        result["xtr_top"]
 
 
 def test_trips(run_mses):

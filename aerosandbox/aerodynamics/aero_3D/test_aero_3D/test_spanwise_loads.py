@@ -327,11 +327,16 @@ def test_gradients_with_symbols_of_casadi():
 
 def test_errors():
     airplane = make_airplane()
+    airplane.parts[1].name = "Tail"
     analysis = analyze(
         asb.VortexLatticeMethod, airplane, asb.OperatingPoint(velocity=20)
     )
-    with pytest.raises(ValueError, match="airplane.wings"):
+    # A wing by itself, its name, or its index; an error lists the names
+    assert analysis.get_spanwise_loads("Tail")["CL"] == pytest.approx(analysis.get_spanwise_loads(1)["CL"])
+    with pytest.raises(ValueError, match="`wing` must be one wing of the airplane.*0 of its wings are this one"):
         analysis.get_spanwise_loads(airplane.wings[0].copy())
+    with pytest.raises(ValueError, match=r"2 of its wings are named 'Untitled'.*\['Untitled', 'Tail', 'Untitled'\]"):
+        analysis.get_spanwise_loads("Untitled")
     with pytest.raises(ValueError, match="side"):
         analysis.get_spanwise_loads(0, side="port")
     with pytest.raises(IndexError):

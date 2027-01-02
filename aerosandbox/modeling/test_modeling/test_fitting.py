@@ -1,5 +1,6 @@
 from typing import Literal
 
+import aerosandbox as asb
 import aerosandbox.numpy as np
 import pytest
 
@@ -104,6 +105,18 @@ def test_polynomial():
         fit.goodness_of_fit("nope")  # ty: ignore[invalid-argument-type]  # Not a measure, on purpose
 
 
+def test_measures_of_a_weighted_fit_are_weighted():
+    """25 zeros and 25 ones, weighted 1 and 3: the best constant is their weighted mean, 0.75, whose weighted R^2 is 0
+    (it was -0.25, unweighted), and whose errors of 0.75 and 0.25 weigh 1 and 3."""
+    y = np.concatenate([np.zeros(25), np.ones(25)])
+    fit = FittedModel(constant, np.arange(50.0), y, {"c": 0.5}, weights=1 + 2 * (y > 0), verbose=False)
+    assert fit.parameters["c"] == pytest.approx(0.75, abs=1e-6)
+    assert fit.goodness_of_fit("R^2") == pytest.approx(0, abs=1e-6)
+    assert fit.goodness_of_fit("mae") == pytest.approx((0.75 + 3 * 0.25) / 4, rel=1e-6)
+    assert fit.goodness_of_fit("rms") == pytest.approx(((0.75**2 + 3 * 0.25**2) / 4) ** 0.5, rel=1e-6)
+    assert fit.goodness_of_fit("Linf") == pytest.approx(0.75, rel=1e-6)  # Whatever the weight
+
+
 def test_multidimensional_power_law():
     x, y = (
         a.flatten() for a in np.meshgrid(np.logspace(0, 3, 7), np.logspace(0, 2, 5))
@@ -175,6 +188,19 @@ def test_pandas_series_as_x_data():
     )
     assert fit.parameters["b"] == pytest.approx(2, abs=1e-5)
 
+    # A table in, by the names of its columns, as fitted; this raised a `TypeError` that asked for a dict
+    table = pd.DataFrame({"u": np.linspace(0, 1, 10), "v": np.linspace(1, 2, 10)})
+    fit = FittedModel(
+        lambda x, p: p["a"] * x["u"] + x["v"],
+        table,  # ty: ignore[invalid-argument-type]  # A table of pandas, as the docstring allows
+        2 * table["u"] + table["v"],
+        {"a": 0},
+        verbose=False,
+    )
+    assert np.asarray(fit(table.iloc[:3])) == pytest.approx(3 * np.linspace(0, 1, 10)[:3] + 1, abs=1e-5)
+    model = asb.InterpolatedModel({"u": np.linspace(0, 1, 5), "v": np.linspace(1, 2, 4)}, np.ones((5, 4)))
+    assert np.asarray(model(table.iloc[:3])) == pytest.approx(np.ones(3))
+
 
 @pytest.mark.parametrize("x_data", [X, {"x1": X}], ids=["array", "dict"])
 def test_model_that_changes_its_input(x_data):
@@ -222,3 +248,16 @@ def test_invalid_inputs(options, message):
     x = np.where(X == 2, np.nan, X)
     with pytest.raises(ValueError, match="x_data.*NaN"):
         FittedModel(constant, x, Y, {"c": 0}, verbose=False)
+
+
+def test_fits_in_a_batch_of_vmap():
+    """
+    Under `torch.vmap()`, each case is fitted with its own numbers, as in a loop, and the checks of the data read the values
+    of each case: they read NaN, and said that the weights "contain NaN". A negative weight in one case still raises.
+    """
+    torch = pytest.importorskip("torch")
+    weights = torch.tensor([[1.0, 0, 0, 3, 0], [1.0, 1, 1, 1, 1]])
+    fits = torch.vmap(lambda w, y: torch.as_tensor(fit_constant(y, weights=w)))(weights, torch.tensor(np.stack([Y, 2 * Y])))
+    assert fits.tolist() == pytest.approx([1.5, 8], abs=1e-4)
+    with pytest.raises(ValueError, match="negative"):
+        torch.vmap(lambda w: torch.as_tensor(fit_constant(weights=w)))(torch.tensor([[1.0] * 5, [-1.0, 1, 1, 1, 1]]))

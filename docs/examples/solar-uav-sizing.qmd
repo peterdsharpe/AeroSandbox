@@ -265,7 +265,7 @@ masses["Solar cells"] = 0.45 * solar_area + power_solar.mass_MPPT(power_in[0] / 
 masses["Pod"] = 0.10 * (masses["Payload"] + masses["Battery"])
 
 motor = electric.mass_motor_electric(  # one of two, with power for gusts and climbs
-    shaft_power, kv_rpm_volt=10, voltage=100, method="ndarc"
+    shaft_power, kv=10, voltage=100, method="ndarc"
 )
 propeller = mass_hpa_propeller(diameter=2.5, max_power=shaft_power)
 masses["Motors, propellers"] = (

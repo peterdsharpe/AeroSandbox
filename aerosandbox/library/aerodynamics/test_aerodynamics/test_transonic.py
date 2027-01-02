@@ -91,7 +91,7 @@ def test_wave_drag():
     1.22 times this at Mach 1.1, and 0.8 times this at high Mach numbers (Raymer).
     """
     M_crit = 0.95 - 0.12 - 0.05 - (0.1 / 80) ** (1 / 3)
-    kwargs = {"Cl": 0.5, "t_over_c": 0.12, "sweep_deg": 0, "kappa_A": 0.95}
+    kwargs = {"CL": 0.5, "t_over_c": 0.12, "sweep_deg": 0, "kappa_A": 0.95}
     assert transonic.Cd_wave_Korn(mach=0.6, **kwargs) == 0
     assert transonic.Cd_wave_Korn(mach=0.8, **kwargs) == pytest.approx(
         20 * (0.8 - M_crit) ** 4, rel=0.01
@@ -101,6 +101,9 @@ def test_wave_drag():
     assert transonic.Cd_wave_Korn(mach=0.85, **kwargs) == pytest.approx(
         20 * (0.85 - 0.7523) ** 4, rel=0.01
     )
+    # The name of version 4, `Cl`, as that of `mach_crit_Korn()`, works until version 6
+    with pytest.warns(DeprecationWarning, match="`Cl` is now `CL`"):
+        assert transonic.Cd_wave_Korn(Cl=0.5, t_over_c=0.12, mach=0.8) == transonic.Cd_wave_Korn(0.5, 0.12, 0.8)  # ty: ignore[missing-argument, unknown-argument]  # On purpose
 
     for mach, ratio in [(0.6, 0), (1.05, 1), (1.1, 1.22), (1.2, 1), (5, 0.8)]:
         assert transonic.approximate_CD_wave(

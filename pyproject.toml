@@ -38,7 +38,7 @@ classifiers = [
 # The oldest versions that pass the tests; `test-newest-dependencies.yml` runs them with these, too
 dependencies = [
     "casadi>=3.8.1",  # 3.7 crashes Python on Apple processors in large problems: casadi/casadi#4374
-    "dill>=0.3.6",
+    "dill>=0.3.7",
     "matplotlib>=3.8.4",
     # 0.4.5 has the steps of NeuralFoil's block (`neuralfoil._casadi_block`),
     # which 5.0's block runs; 0.4.8 has a confidence that leads an optimizer

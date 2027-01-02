@@ -88,7 +88,7 @@ requires-dist = [
     { name = "array-api-compat", marker = "extra == 'test'", specifier = ">=1.16.0" },
     { name = "cadquery", marker = "extra == 'cad'", specifier = ">=2.6.0" },
     { name = "casadi", specifier = ">=3.8.1" },
-    { name = "dill", specifier = ">=0.3.6" },
+    { name = "dill", specifier = ">=0.3.7" },
     { name = "ezdxf", marker = "extra == 'cad'", specifier = ">=1.4.0" },
     { name = "ezdxf", marker = "extra == 'test'", specifier = ">=1.4.0" },
     { name = "manifold3d", marker = "extra == 'cad'", specifier = ">=3.1.0" },

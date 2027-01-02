@@ -52,6 +52,14 @@ class Array(torch.Tensor):
 
     # For masks and indices: the type of the floats that they were made from
     precision: torch.dtype | None = None
+    # So that pandas defers to these operators in `series * x`, which take the series as a NumPy array (`_operator`)
+    __pandas_priority__ = 5000
+
+    def __divmod__(self, other):  # (PyTorch's tensors have no `divmod()`)
+        return self // other, self % other
+
+    def __rdivmod__(self, other):
+        return other // self, other % self
 
     @classmethod
     def __torch_function__(cls, func, types, args: tuple = (), kwargs=None):
@@ -554,8 +562,10 @@ for _name in _OPERATORS.split():
     ):
         # (NumPy's own arrays are of no library: `torch.compile()` cannot trace how `library_of()` finds that the first time)
         is_numpy = isinstance(other, (np.ndarray, np.generic))
-        if type(other) not in _TENSORS_AND_NUMBERS and not is_numpy and library_of(other) == "unsolved":
-            return NotImplemented
+        if type(other) not in _TENSORS_AND_NUMBERS and not is_numpy:
+            if library_of(other) == "unsolved":
+                return NotImplemented
+            is_numpy = type(other).__module__.partition(".")[0] == "pandas"  # A series or a data frame, by its values
         with torch._C.DisableTorchFunctionSubclass():
             if is_numpy:
                 other = _tensor(other, self)
@@ -574,9 +584,10 @@ for _name in _OPERATORS.split():
 _REFLECTED = {f"__{name}__": f"__r{name}__" for name in _OPERATORS.split() if f"r{name}" in _OPERATORS.split()} | {
     "__lt__": "__gt__", "__gt__": "__lt__", "__le__": "__ge__", "__ge__": "__le__", "__eq__": "__eq__", "__ne__": "__ne__"
 }
-_IN_PLACE = "add sub mul truediv pow"
+_IN_PLACE = "add sub mul truediv pow floordiv mod and or xor lshift rshift"
 for _name in _IN_PLACE.split():
-    # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
+    # `x += y`, `x //= y` and the others make a new tensor, as for a NumPy number, and as `x @= y` does. In PyTorch, they
+    # would also change all other names of `x`.
     setattr(Array, f"__i{_name}__", getattr(Array, f"__{_name}__"))
 
 _READS = {
@@ -615,7 +626,8 @@ def _functions_of_operators() -> dict[object, str]:
     with _Record():
         for name in [*_OPERATORS.split(), *[f"i{name}" for name in _IN_PLACE.split()]]:
             is_reversed = name.startswith("r")
-            x = torch.ones(1, dtype=torch.long if name in ("and", "or") else torch.float64)
+            is_of_bits = name.removeprefix("i") in ("and", "or", "xor", "lshift", "rshift")
+            x = torch.ones(1, dtype=torch.long if is_of_bits else torch.float64)
             operation = getattr(operator, name[is_reversed:] + "_" * (name in ("and", "or")))
             operation(*((1, x) if is_reversed else (x.clone(), x)))
             methods.setdefault(seen[-1], f"__{name}__")
@@ -1003,6 +1015,8 @@ def run_at_reference(f: Callable, reference: tuple, args: tuple) -> None:
 
 
 def needs_derivatives(x) -> bool:
+    while torch._C._functorch.is_batchedtensor(x):  # A batch of `torch.vmap()` has the derivatives of its cases
+        x = torch._C._functorch.get_unwrapped(x)
     return (
         (torch.is_grad_enabled() and x.requires_grad)
         or torch._C._functorch.is_functorch_wrapped_tensor(x)
@@ -1011,6 +1025,8 @@ def needs_derivatives(x) -> bool:
 
 
 def change_precision(x, dtype=None):
+    if dtype is not None and not isinstance(dtype, torch.dtype):  # As NumPy takes it, such as "float32" (a device to `to()`)
+        dtype = getattr(torch, np.dtype(dtype).name)
     return x.to(dtype or torch.float64) if x.is_floating_point() else x
 
 
@@ -1046,7 +1062,7 @@ def gradient(f, x: torch.Tensor) -> Array:
 
 
 def _gradient(f, x: torch.Tensor) -> Array:
-    return adopt(torch.func.grad(lambda x: f(adopt(x)))(x))
+    return adopt(_made_here(torch.func.grad(lambda x: f(adopt(x)))(x)))
 
 
 def jacobian(f, x: torch.Tensor, has_aux: bool = False):
@@ -1062,13 +1078,13 @@ def _jacobian(f, x: torch.Tensor, has_aux: bool = False):
         differentiate = torch.func.jacfwd if in_transform else torch.func.jacrev
         # (Their results are plain tensors, whose operators keep none of the rules of `Array`)
         if not has_aux:
-            return adopt(differentiate(lambda x: f(adopt(x)))(x))
+            return adopt(_made_here(differentiate(lambda x: f(adopt(x)))(x)))
         split, join = split_aux(
             lambda x: f(adopt(x)),
             _pytree.tree_flatten,
             lambda layout, leaves: _pytree.tree_unflatten(leaves, layout),
         )
-        jacobian, arrays = differentiate(split, has_aux=True)(x)
+        jacobian, arrays = _made_here(differentiate(split, has_aux=True)(x))
         return adopt(jacobian), join([adopt(a) for a in arrays])
     # PyTorch's own forward mode, one input at a time. (With `jacfwd()`, derivatives of single precision get double.)
     columns, aux = [], None
@@ -1087,25 +1103,42 @@ def _jacobian(f, x: torch.Tensor, has_aux: bool = False):
     return (jacobian, aux) if has_aux else jacobian
 
 
-vectorize = torch.vmap
+def vectorize(f):
+    vectorized = torch.vmap(f)
+    return lambda *args, **kwargs: _made_here(vectorized(*args, **kwargs))
+
+
+def _made_here(result):
+    """
+    `result`, of a transform of PyTorch, such as `torch.func.grad()`, with its tensors known as made here to the `_Inputs`
+    that runs now: no function of PyTorch that it sees gives them, since the transform unwraps them itself, and they would
+    count as tensors from elsewhere, inputs of a root, whose tangents may be NaN where nothing depends on them.
+    """
+    for mode in _modes.active:
+        if isinstance(mode, _Inputs):
+            mode.add_made(_tensors_in(result, []))
+    return result
 
 
 class _Solve(torch.autograd.Function):
     """
-    Solve linear equations with a sparse matrix that SciPy factorized.
+    Solve linear equations with a sparse matrix that SciPy factorized: `get_factors(numbers)` gives the factors of the
+    matrix with the entries that the tensor `entries` holds, or of its own matrix if `entries` is None. In a batch of
+    `torch.vmap()` whose cases have entries of their own, it solves for one case after the other.
 
     The solution is linear in `b`, so its derivatives are the solutions for the derivatives of `b`. For `b == 0`, this needs
     no factors, so that an error comes only if somebody needs derivatives.
     """
 
     @staticmethod
-    def forward(b, get_factors, trans):
+    def forward(b, entries, get_factors, trans):
         if _is_captured(b):
             _refuse_in_graph("The derivative of what a solver found")
         if not b.any():
             return torch.zeros_like(b)
         columns = b.detach().cpu().numpy().astype(float).reshape(len(b), -1)
-        x = get_factors().solve(columns, trans).reshape(b.shape)
+        numbers = None if entries is None else np.asarray(_read_value(entries), float)
+        x = get_factors(numbers).solve(columns, trans).reshape(b.shape)
         return torch.as_tensor(x, dtype=b.dtype, device=b.device)
 
     @staticmethod
@@ -1114,17 +1147,23 @@ class _Solve(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, gradient):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
-        get_factors, trans = ctx.settings
-        x = _Solve.apply(gradient, get_factors, "N" if trans == "T" else "T")
-        return x, None, None
+        entries, get_factors, trans = ctx.settings
+        x = _Solve.apply(gradient, entries, get_factors, "N" if trans == "T" else "T")
+        return x, None, None, None
 
     @staticmethod
     def jvp(ctx, tangent, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
         return _Solve.apply(tangent, *ctx.settings)
 
     @staticmethod
-    def vmap(info, in_dims, b, *settings):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
-        return _Solve.apply(b.movedim(in_dims[0], -1), *settings), b.ndim - 1
+    def vmap(info, in_dims, b, entries, get_factors, trans):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        if in_dims[1] is None:  # One matrix: the cases are columns of one solve
+            return _Solve.apply(b.movedim(in_dims[0], -1), entries, get_factors, trans), b.ndim - 1
+        cases = [
+            _Solve.apply(b if in_dims[0] is None else b.select(in_dims[0], i), entries.select(in_dims[1], i), get_factors, trans)
+            for i in range(info.batch_size)
+        ]
+        return torch.stack(cases), 0
 
 
 class _Modes(threading.local):
@@ -1192,6 +1231,10 @@ class _Inputs(_Mode):
         # Tensors of transforms that begin inside, such as `torch.vmap()`, are made there
         level = torch._C._functorch.maybe_current_level()
         self.level = -1 if level is None else level
+
+    def add_made(self, tensors: list) -> None:
+        self.made.update(map(id, tensors))
+        self.kept += tensors
 
     def adopt(self, x):
         alias = _adopt(x)
@@ -1474,34 +1517,101 @@ def _root(first, value, matrix, solve) -> Array:
 
 
 def solver_of_sparse(rows, columns, entries, like):
-    """`solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers, factorized once."""
-    get_factors = functools.cache(lambda: factorize(rows, columns, entries if isinstance(entries, np.ndarray) else get_value(entries)))
+    """
+    `solve(b, matrix, transposed)` for `root()`, with a sparse matrix of numbers, factorized once; in a batch of
+    `torch.vmap()` whose cases have entries of their own, once for each case.
+    """
+    if isinstance(entries, torch.Tensor) and _in_vmap(entries):  # Then `matrix` holds them too, see `_solver_of_cases()`
+        return _solver_of_cases(rows, columns, entries, like)
+    get_factors = functools.cache(lambda _: factorize(rows, columns, entries if isinstance(entries, np.ndarray) else get_value(entries)))
     if any(x.device.type != "cpu" and needs_derivatives(x) for x in _tensors_in(like, [])):  # As in `solve_sparse()`
         with contextlib.suppress(ValueError):
-            get_factors()
-    return lambda b, matrix, transposed: adopt(_Solve.apply(b, get_factors, "T" if transposed else "N"))
+            get_factors(None)
+    return lambda b, matrix, transposed: adopt(_Solve.apply(b, None, get_factors, "T" if transposed else "N"))
+
+
+def _solver_of_cases(rows, columns, entries: torch.Tensor, like):
+    """
+    `solver_of_sparse()` for entries of each case of a batch of `torch.vmap()`, whose matrices it factorizes once each. The
+    solve takes the entries from `matrix`, not from here: a derivative of `root()` may run outside of this batch, as in
+    `torch.func.grad()` of a `torch.vmap()`, where PyTorch gives it those that it saved, in a batch of its own.
+    """
+    factors = {}  # By the entries
+
+    def get_factors(numbers: np.ndarray):
+        key = numbers.tobytes()
+        if key not in factors:
+            factors[key] = factorize(rows, columns, numbers)
+        return factors[key]
+
+    if any(x.device.type != "cpu" and needs_derivatives(x) for x in _tensors_in(like, [])):  # As in `solve_sparse()`
+        cases = read_cases(entries)
+        with contextlib.suppress(ValueError):
+            for case in () if cases is None else cases:  # (None while a CUDA graph is captured)
+                get_factors(np.asarray(case, float))
+    return lambda b, matrix, transposed: adopt(_Solve.apply(b, matrix, get_factors, "T" if transposed else "N"))
 
 
 def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
-    get_factors = functools.cache(lambda: factorize(rows, columns, entries))
+    get_factors = functools.cache(lambda _: factorize(rows, columns, entries))
     if b.device.type != "cpu" and needs_derivatives(b):
         # `backward()` runs in a thread of PyTorch's own there. SciPy never frees factors that another thread made than the
         # one that drops them, and Python then ends with exit code 120 (https://github.com/scipy/scipy/issues/15921)
         with contextlib.suppress(ValueError):  # Who needs the derivatives gets this error
-            get_factors()
-    return adopt(_Solve.apply(b, get_factors, "N"))
+            get_factors(None)
+    return adopt(_Solve.apply(b, None, get_factors, "N"))
 
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     inputs = [x if isinstance(x, torch.Tensor) else np.asarray(x, float) for x in inputs]
-    is_captured = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
-    if is_captured or any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
+    tensors = [x for x in inputs if isinstance(x, torch.Tensor)]
+    is_captured = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing() or any(map(_is_captured, tensors))
+    if not is_captured and any(map(_in_vmap, tensors)):  # Each case with its numbers
+        inputs = [x.detach() if isinstance(x, torch.Tensor) else x for x in inputs]
+        return tuple(adopt(x) for x in _ForEachCase.apply(f, shapes, *inputs))
+    if is_captured or any(map(is_symbolic, tensors)):
         raise NotImplementedError(
-            "A solver needs the values of its inputs, which `torch.vmap()` and the capture of a CUDA graph do not have. Use a "
-            "loop, or `torch.stack([f(x) for x in xs])`."
+            "This step needs the values of its inputs, as a solver does, which nobody can read while a CUDA graph is "
+            "captured. Call it outside of the graph."
         )
     results = f(*[np.asarray(get_value(x), float) if isinstance(x, torch.Tensor) else x for x in inputs])
     return tuple(convert_like(np.asarray(r, float), inputs) for r in results)
+
+
+class _ForEachCase(torch.autograd.Function):
+    """
+    The results of `f(*values)`, arrays of the `shapes`, for the values of the inputs, without derivatives (see
+    `call_later()`). In a batch of `torch.vmap()`, `f` runs for each case, one after the other, with its numbers, as in a
+    loop, and the results are stacked; in batches of batches, for each case of each. An error of `f` stays that error, with
+    a note of the case.
+    """
+
+    @staticmethod
+    def forward(f, shapes, *inputs):
+        results = [np.asarray(r, float) for r in f(*[np.asarray(_read_value(x), float) if isinstance(x, torch.Tensor) else x for x in inputs])]
+        if [r.shape for r in results] != [tuple(s) for s in shapes]:  # As JAX checks them
+            raise ValueError(f"`call_later()`: results of the shapes {[r.shape for r in results]}, not {list(shapes)}.")
+        return tuple(convert_like(r, inputs).as_subclass(torch.Tensor) for r in results)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.mark_non_differentiable(*output)
+
+    @staticmethod
+    def vmap(info, in_dims, f, shapes, *inputs):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        cases = []
+        for i in range(info.batch_size):
+            try:
+                cases.append(_ForEachCase.apply(f, shapes, *[x if d is None else x.select(d, i) for x, d in zip(inputs, in_dims[2:])]))
+            except Exception as error:
+                error.add_note(
+                    f"In case {i} of the {info.batch_size} that `torch.vmap()` ran together: its whole batch, or one chunk with "
+                    "`chunk_size=`."
+                )
+                raise
+        if not cases:  # An empty batch
+            return tuple(convert_like(np.zeros((0, *s)), inputs).as_subclass(torch.Tensor) for s in shapes), (0,) * len(shapes)
+        return tuple(torch.stack(results) for results in zip(*cases)), (0,) * len(shapes)
 
 
 def convert_like(x, like) -> Array:
@@ -1557,20 +1667,50 @@ def _convert(x, dtype):
     return x.to(kinds[np.dtype(dtype).kind])
 
 
-def _reduction(function):
-    def reduce(a, axis=None, *, keepdims=False):
+# The sums of the means
+_MEANS: dict[Callable, Callable] = {torch.mean: torch.sum, torch.nanmean: torch.nansum}
+
+
+def _reduction(function: Callable, start: float | None = None, combine: Callable | None = None) -> Callable:
+    """
+    NumPy's reduction by `function`, with NumPy's arguments. Those that take `initial` combine it with the result by
+    `combine`; `start` is the result of no elements, for `where`.
+    """
+
+    def reduce(a, axis=None, dtype=None, out=None, keepdims=False, initial=None, where=True):
+        if out is not None:
+            raise TypeError("NumPy's functions cannot write the result of a tensor into `out=`. Use what they return.")
+        if initial is not None and combine is None:
+            raise TypeError("This function of NumPy takes no `initial=`.")
         if a.dtype == torch.bool and function not in (torch.any, torch.all, torch.amax, torch.amin):  # As NumPy
             a = a.long()
-        if function is torch.mean and not a.is_floating_point():
-            a = _convert(a, float)
+        a = _convert(a, float if dtype is None and function in _MEANS and not a.is_floating_point() else dtype)
+        if where is not True:
+            mask = torch.broadcast_to(_tensor(where, a).bool(), a.shape)
+            if function in _MEANS:  # The sum of the elements taken, by their number (for `nanmean`, those not NaN)
+                total = _reduction(_MEANS[function])(torch.where(mask, a, 0), axis, None, None, keepdims)
+                taken = mask & ~a.isnan() if function is torch.nanmean else mask
+                return total / _reduction(torch.sum)(taken, axis, None, None, keepdims)
+            if start is None and initial is None:  # As NumPy
+                raise ValueError("A maximum or minimum with `where=` needs `initial=`.")
+            a = torch.where(mask, a, _tensor(initial if start is None else start, a))
         if axis is None:
             result = function(a)
-            return result.reshape([1] * a.ndim) if keepdims else result
-        if axis == ():
-            return function(a[None], 0)
-        return function(a, axis, keepdim=keepdims)
+            result = result.reshape([1] * a.ndim) if keepdims else result
+        elif axis == ():
+            result = function(a[None], 0)
+        else:
+            result = function(a, axis, keepdim=keepdims)
+        return result if initial is None or combine is None else combine(result, _tensor(initial, result))
 
     return reduce
+
+
+def _without_dtype(reduce: Callable) -> Callable:
+    """The reductions of NumPy that take no `dtype`, as by position."""
+    return lambda a, axis=None, out=None, keepdims=False, initial=None, where=True: reduce(
+        a, axis, None, out, keepdims, initial, where
+    )
 
 
 def _cumprod(x, axis):
@@ -1593,15 +1733,20 @@ def _prod(x, axis=None, keepdim=False):
     if _is_captured(x) and x.is_floating_point() and x.numel() > 0:  # Its derivatives read whether a factor is zero
         if axis is None or x.ndim == 0:
             x, axis = x.reshape(-1), 0
-        for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
-            last = _cumprod(x, int(i)).narrow(int(i), -1, 1)
-            x = last if keepdim else last.squeeze(int(i))
+        for i in reversed(_axes(axis, x.ndim)):
+            last = _cumprod(x, i).narrow(i, -1, 1)
+            x = last if keepdim else last.squeeze(i)
         return x
     if axis is None:
         return torch.prod(x)
-    for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
-        x = torch.prod(x, int(i), keepdim)
+    for i in reversed(_axes(axis, x.ndim)):
+        x = torch.prod(x, i, keepdim)
     return x
+
+
+def _axes(axis, ndim: int) -> list[int]:
+    """The axes `axis` (one or several) of an array of `ndim` axes, from 0 up, each once: in Python, untraced."""
+    return sorted({int(i) % max(ndim, 1) for i in ((axis,) if isinstance(axis, (int, np.integer)) else axis)})
 
 
 def _along_axis(function, default=-1):
@@ -1663,7 +1808,7 @@ def _transpose(x, axes=None):
 
 
 def _reshape(x, shape, order="C"):
-    shape = (shape,) if isinstance(shape, int) else tuple(int(i) for i in shape)
+    shape = (operator.index(shape),) if isinstance(shape, (int, np.integer)) else tuple(int(i) for i in shape)
     if order != "F":
         return x.reshape(shape)
     return _transpose(_transpose(x).reshape(shape[::-1]))
@@ -1679,6 +1824,24 @@ def _unique(x, return_inverse=False):
     return (values, inverse) if return_inverse else values
 
 
+def _power(x1: torch.Tensor, x2) -> torch.Tensor:
+    """
+    `np.power()`: a number as the exponent stays a number, as in `x ** 2`, whose derivatives have no term by the exponent.
+    (As a tensor, PyTorch 2.16 gives NaN for derivatives in forward mode of a gradient where `x <= 0`: of an integer without
+    axes under `torch.vmap()`, and of a float at 0, as in the Lagrangian of an `Opti` with `(x - p) ** 2`.) Integers to
+    negative integer powers raise, as in NumPy (PyTorch gives `1 // x`).
+    """
+    if isinstance(x2, (int, float, np.number)) or isinstance(x2, np.ndarray) and x2.ndim == 0:
+        x2 = x2.item() if isinstance(x2, (np.ndarray, np.number)) else x2
+        is_negative = isinstance(x2, int) and x2 < 0
+    else:
+        x2 = _tensor(x2, x1)
+        is_negative = not x2.is_floating_point() and not x1.is_floating_point() and bool((x2 < 0).any())
+    if is_negative and not x1.is_floating_point():
+        raise ValueError("Integers to negative integer powers are not allowed.")
+    return torch.pow(x1, x2)
+
+
 def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
     if axis is not None:
         axisa = axisb = axisc = axis
@@ -1687,7 +1850,7 @@ def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
 
 
 def _norm(x, ord=None, axis=None, keepdims=False):
-    return torch.linalg.norm(x, ord=ord, dim=axis, keepdim=keepdims)
+    return torch.linalg.norm(_convert(x, float), ord=ord, dim=axis, keepdim=keepdims)
 
 
 def _split(ary, indices_or_sections, axis=0, split=np.split):
@@ -1695,9 +1858,18 @@ def _split(ary, indices_or_sections, axis=0, split=np.split):
     return list(torch.split(ary, [len(piece) for piece in pieces], axis))
 
 
-def _quantile(a, q, axis=None, *, keepdims=False):
+def _quantile(a, q, axis=None, *, keepdims=False, function=torch.quantile):
+    a = _convert(a, float)  # Integers too, as NumPy
     q = q.to(a) if isinstance(q, torch.Tensor) else _constant(np.asarray(q, dtype=float), a.device, a.dtype)
-    return torch.quantile(a, q, axis, keepdims)
+    axes = None if axis is None else _axes(axis, a.ndim)
+    if axes is None or len(axes) == 1:
+        return function(a, q, None if axes is None else axes[0], keepdims)
+    # Several axes, which PyTorch does not take: move them to the end, as one
+    kept = [i for i in range(a.ndim) if i not in axes]
+    result = function(a.permute(*kept, *axes).reshape(*[a.shape[i] for i in kept], -1), q, -1)
+    if keepdims:
+        result = result.reshape(*q.shape, *[1 if i in axes else n for i, n in enumerate(a.shape)])
+    return result
 
 
 def _isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
@@ -1705,7 +1877,7 @@ def _isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
 
 
 def _vector_norm(x, *, axis=None, keepdims=False, ord=2):
-    return torch.linalg.vector_norm(x, ord=ord, dim=axis, keepdim=keepdims)
+    return torch.linalg.vector_norm(_convert(x, float), ord=ord, dim=axis, keepdim=keepdims)
 
 
 def _solve(a, b):
@@ -1720,6 +1892,8 @@ def _solve(a, b):
         return _solve(a, b[:, None])[..., 0]
     if not _is_captured(a):
         b = b.expand(torch.broadcast_shapes(a.shape[:-2], b.shape[:-2]) + b.shape[-2:])
+        if _may_factor_wrongly(a, b):
+            return _solve_by_factors(a[(None,) * (b.ndim - a.ndim)], b, not is_symbolic(a))
         return torch.linalg.solve_ex(a, b, check_errors=not is_symbolic(a))[0]
     # PyTorch reads whether `a` is singular, here or in the derivatives, and none of its functions leaves that out in all of
     # them but the inverse. With this step of refinement, the result is as accurate as that of `torch.linalg.solve()` (in
@@ -1730,7 +1904,174 @@ def _solve(a, b):
 
 
 def _inv(a):
+    if _may_factor_wrongly(a):
+        return _solve_by_factors(a, _identity(a), not is_symbolic(a))
     return torch.linalg.inv_ex(a, check_errors=not is_symbolic(a))[0]
+
+
+def _slogdet(a):
+    if not _may_factor_wrongly(a):
+        return torch.linalg.slogdet(a)
+    levels = _forward_levels()
+    lu, pivots = _Factors.apply(a.detach(), False)
+    sign, logabsdet = _LogDeterminant.apply(a.detach() if levels else a, lu, pivots)
+    if levels:  # Its derivatives from the series of log(det(I + E)), E = a0^-1 (a - a0) = 0, as many orders as there are levels
+        change = _lu_solve(lu, pivots, a - a.detach(), False)
+        power = change
+        for k in range(1, levels + 1):
+            logabsdet = logabsdet + (-1) ** (k + 1) / k * power.diagonal(0, -2, -1).sum(-1)
+            power = power @ change
+    return torch.return_types.linalg_slogdet((adopt(sign), adopt(logabsdet)))  # ty: ignore[missing-attribute]  # It has, at run time
+
+
+def _det(a):
+    if _may_factor_wrongly(a):
+        sign, logabsdet = _slogdet(a)
+        return sign * torch.exp(logabsdet)
+    return torch.linalg.det(a)
+
+
+def _may_factor_wrongly(a, *others) -> bool:
+    """
+    Whether PyTorch's LU factors of `a` can be wrong without an error: of matrices of 128 rows or more on a processor with
+    several threads, in a batch, or where a batch can come, in a transform or with derivatives (whose formulas, as those of
+    `torch.func.jacrev()`, can factor a batch). Once `torch.set_num_threads()` has been called, with any number (so never in
+    AeroSandbox), MKL's `getrf` runs with several threads on each thread of the batch's loop in PyTorch 2.0 to 2.16: for
+    matrices of 150 rows or more, the factors, and so the solution, the inverse and the determinant, come out wrong, or the
+    solve raises, or it hangs (https://github.com/pytorch/pytorch/issues/142815). A single matrix is right, and so is
+    `lu_solve()` of a batch with right factors. This can go once AeroSandbox needs a PyTorch that is repaired
+    (pytorch/pytorch#204649, not merged in January 2027).
+    """
+    if torch.get_num_threads() == 1:
+        return False
+    with torch._C.DisableTorchFunctionSubclass():  # (Else each attribute goes through `Array.__torch_function__()`)
+        return (
+            a.shape[-1] >= 128
+            and a.device.type == "cpu"
+            and not _compiling()
+            and any(x.ndim > 2 or needs_derivatives(x) or _in_vmap(x) for x in (a, *others))
+        )
+
+
+def _solve_by_factors(a, b, check_errors: bool):
+    """`torch.linalg.solve(a, b)`, for `a` and `b` of the same number of dimensions (see `_may_factor_wrongly()`)."""
+    lu, pivots = _Factors.apply(a.detach(), check_errors)
+    x = _SolveByFactors.apply(a, b, lu, pivots, False)
+    # Newton steps with the factors as numbers, of which each makes one more order exact, as in `root()`: PyTorch gives
+    # `jvp()` no derivatives in forward mode
+    for _ in range(_forward_levels()):
+        residual = a @ x - b
+        x = x - _lu_solve(lu, pivots, residual - residual.detach(), False)
+    return adopt(x)
+
+
+def _identity(a):
+    return torch.eye(a.shape[-1], dtype=a.dtype, device=a.device).expand(a.shape)
+
+
+def _lu_solve(lu, pivots, b, adjoint: bool):
+    batch = torch.broadcast_shapes(lu.shape[:-2], b.shape[:-2])
+    lu, pivots, b = lu.expand(batch + lu.shape[-2:]), pivots.expand(batch + pivots.shape[-1:]), b.expand(batch + b.shape[-2:])
+    return torch.linalg.lu_solve(lu, pivots, b, adjoint=adjoint)
+
+
+def _to_front(x, d):
+    return x.unsqueeze(0) if d is None else x.movedim(d, 0)
+
+
+class _Factors(torch.autograd.Function):
+    """
+    The LU factors of `a`, without derivatives, one matrix after the other, also in a batch of `torch.vmap()` (see
+    `_may_factor_wrongly()`).
+    """
+
+    @staticmethod
+    def forward(a, check_errors):
+        with torch._C.DisableTorchFunctionSubclass():
+            if a.ndim == 2 or not a.numel():
+                return torch.linalg.lu_factor_ex(a, check_errors=check_errors)[:2]
+            each = [torch.linalg.lu_factor_ex(m, check_errors=check_errors)[:2] for m in a.reshape(-1, *a.shape[-2:])]
+            return torch.stack([lu for lu, _ in each]).reshape(a.shape), torch.stack([p for _, p in each]).reshape(a.shape[:-1])
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.mark_non_differentiable(*output)
+
+    @staticmethod
+    def vmap(info, in_dims, a, check_errors):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        return _Factors.apply(a.movedim(in_dims[0], 0), check_errors), (0, 0)
+
+
+class _SolveByFactors(torch.autograd.Function):
+    """
+    x = a^-1 b, or a^-T b if `adjoint`, by one `lu_solve()` of a batch with the factors `lu` and `pivots` of `a` (see
+    `_may_factor_wrongly()`). `a` and `b` have the same number of dimensions, and their batches broadcast. Its derivatives
+    come from itself with the same factors, in each transform of `torch.func`, of any order in reverse mode;
+    `_solve_by_factors()` makes those of forward mode exact.
+    """
+
+    @staticmethod
+    def forward(a, b, lu, pivots, adjoint):
+        with torch._C.DisableTorchFunctionSubclass():
+            return _lu_solve(lu, pivots, b, adjoint)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.adjoint = inputs[4]
+        ctx.save_for_backward(inputs[0], output, *inputs[2:4])
+        ctx.save_for_forward(inputs[0], output, *inputs[2:4])
+
+    @staticmethod
+    def backward(ctx, gradient):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        a, x, lu, pivots = ctx.saved_tensors
+        gradient_of_b = _SolveByFactors.apply(a, gradient, lu, pivots, not ctx.adjoint)
+        gradient_of_a = None
+        if ctx.needs_input_grad[0]:
+            gradient_of_a = -(x @ gradient_of_b.mT if ctx.adjoint else gradient_of_b @ x.mT).sum_to_size(a.shape)
+        return gradient_of_a, gradient_of_b, None, None, None
+
+    @staticmethod
+    def jvp(ctx, tangent_of_a, tangent_of_b, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        a, x, lu, pivots = ctx.saved_tensors
+        change = 0 if tangent_of_a is None else -((tangent_of_a.mT if ctx.adjoint else tangent_of_a) @ x)
+        return _SolveByFactors.apply(a, change if tangent_of_b is None else change + tangent_of_b, lu, pivots, ctx.adjoint)
+
+    @staticmethod
+    def vmap(info, in_dims, a, b, lu, pivots, adjoint):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        # What has no batch gets an axis of one: its batch broadcasts
+        return _SolveByFactors.apply(*map(_to_front, (a, b, lu, pivots), in_dims[:4]), adjoint), 0
+
+
+class _LogDeterminant(torch.autograd.Function):
+    """`torch.linalg.slogdet(a)` from the factors `lu` and `pivots` of `a` (see `_SolveByFactors`)."""
+
+    @staticmethod
+    def forward(a, lu, pivots):
+        with torch._C.DisableTorchFunctionSubclass():
+            diagonal = lu.diagonal(0, -2, -1)
+            swaps = (pivots != torch.arange(1, a.shape[-1] + 1, dtype=pivots.dtype)).sum(-1)
+            sign = torch.sign(diagonal).prod(-1) * (1 - 2 * (swaps % 2)).to(a.dtype)
+            return sign, diagonal.abs().log().sum(-1)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.mark_non_differentiable(output[0])
+        ctx.save_for_backward(*inputs)
+        ctx.save_for_forward(*inputs)
+
+    @staticmethod
+    def backward(ctx, _, gradient):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        a, lu, pivots = ctx.saved_tensors
+        return gradient[..., None, None] * _SolveByFactors.apply(a, _identity(a), lu, pivots, True), None, None
+
+    @staticmethod
+    def jvp(ctx, tangent, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        a, lu, pivots = ctx.saved_tensors
+        return None, _SolveByFactors.apply(a, tangent, lu, pivots, False).diagonal(0, -2, -1).sum(-1)
+
+    @staticmethod
+    def vmap(info, in_dims, a, lu, pivots):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
+        return _LogDeterminant.apply(*map(_to_front, (a, lu, pivots), in_dims)), (0, 0)
 
 
 def _svd(a, full_matrices=True, compute_uv=True):
@@ -1770,6 +2111,7 @@ def _take_from_torch(names: str) -> dict:
 
 # Those of one array. Their other arguments are shapes, axes, or options.
 _OF_ONE_ARRAY = dict(
+    power=_power,  # (Its exponent is converted there)
     array=lambda a, dtype=None: _convert(a, dtype).clone(),
     asarray=lambda a, dtype=None: _convert(a, dtype),
     asanyarray=lambda a: a,
@@ -1798,11 +2140,11 @@ _OF_ONE_ARRAY = dict(
     ),
     transpose=_transpose,
     matrix_transpose=lambda x: x.mT,
-    moveaxis=lambda a, source, destination: torch.movedim(
-        a, *[i if isinstance(i, int) else tuple(i) for i in (source, destination)]
+    moveaxis=lambda a, source, destination: torch.movedim(  # ty: ignore[no-matching-overload]  # Both ints, or both tuples
+        a, *[operator.index(i) if isinstance(i, (int, np.integer)) else tuple(i) for i in (source, destination)]
     ),
     broadcast_to=lambda array, shape: torch.broadcast_to(
-        array, (shape,) if isinstance(shape, int) else tuple(shape)
+        array, (operator.index(shape),) if isinstance(shape, (int, np.integer)) else tuple(shape)
     ),
     unstack=lambda x, *, axis=0: torch.unbind(x, axis),
     split=_split,
@@ -1811,17 +2153,17 @@ _OF_ONE_ARRAY = dict(
     vsplit=_split,
     dsplit=functools.partial(_split, axis=2),
     # Reductions
-    sum=_reduction(torch.sum),
+    sum=_reduction(torch.sum, 0, torch.add),
     mean=_reduction(torch.mean),
     nanmean=_reduction(torch.nanmean),
-    nansum=_reduction(torch.nansum),
-    prod=_reduction(_prod),
-    any=_reduction(torch.any),
-    all=_reduction(torch.all),
-    max=_reduction(torch.amax),
-    amax=_reduction(torch.amax),
-    min=_reduction(torch.amin),
-    amin=_reduction(torch.amin),
+    nansum=_reduction(torch.nansum, 0, torch.add),
+    prod=_reduction(_prod, 1, torch.mul),
+    any=_without_dtype(_reduction(torch.any, False)),
+    all=_without_dtype(_reduction(torch.all, True)),
+    max=_without_dtype(_reduction(torch.amax, None, torch.maximum)),
+    amax=_without_dtype(_reduction(torch.amax, None, torch.maximum)),
+    min=_without_dtype(_reduction(torch.amin, None, torch.minimum)),
+    amin=_without_dtype(_reduction(torch.amin, None, torch.minimum)),
     argmax=lambda a, axis=None, *, keepdims=False: torch.argmax(a, axis, keepdims),
     argmin=lambda a, axis=None, *, keepdims=False: torch.argmin(a, axis, keepdims),
     cumsum=_along_axis(torch.cumsum, default=None),
@@ -1834,6 +2176,13 @@ _OF_ONE_ARRAY = dict(
     ),
     median=lambda a, axis=None, *, keepdims=False: _quantile(
         a, 0.5, axis, keepdims=keepdims
+    ),
+    nanquantile=functools.partial(_quantile, function=torch.nanquantile),
+    nanpercentile=lambda a, q, axis=None, *, keepdims=False: _quantile(
+        a, np.divide(q, 100), axis, keepdims=keepdims, function=torch.nanquantile
+    ),
+    nanmedian=lambda a, axis=None, *, keepdims=False: _quantile(
+        a, 0.5, axis, keepdims=keepdims, function=torch.nanquantile
     ),
     # Elements
     fabs=torch.abs,
@@ -1859,6 +2208,14 @@ _OF_ONE_ARRAY = dict(
         "linalg.pinv": lambda a, rcond=None: torch.linalg.pinv(a, rtol=rcond),
         "linalg.svd": _svd,
         "linalg.inv": _inv,
+        "linalg.det": _det,
+        "linalg.slogdet": _slogdet,
+        "linalg.matrix_power": lambda a, n: torch.linalg.matrix_power(_inv(a) if n < 0 else a, abs(n)),
+        "linalg.cond": lambda x, p=None: (
+            torch.linalg.matrix_norm(x, p) * torch.linalg.matrix_norm(_inv(x), p)
+            if p not in (None, 2, -2) and _may_factor_wrongly(x)  # Else PyTorch's inverse
+            else torch.linalg.cond(x, p)
+        ),
         "linalg.cholesky": lambda a, *, upper=False: torch.linalg.cholesky_ex(
             a, upper=upper, check_errors=not _is_captured(a)
         )[0],
@@ -1866,8 +2223,8 @@ _OF_ONE_ARRAY = dict(
     **_take_from_torch(
         "absolute arccos arccosh arcsin arcsinh arctan arctanh argwhere atleast_1d atleast_2d atleast_3d ceil cos cosh "
         "deg2rad exp exp2 expm1 fix floor isfinite isinf isnan log log10 log1p log2 logical_not negative rad2deg reciprocal "
-        "signbit sin sinc sinh sqrt square swapaxes tan tanh trunc linalg.cond linalg.det linalg.eigh "
-        "linalg.eigvals linalg.eigvalsh linalg.matrix_power linalg.matrix_rank linalg.qr linalg.slogdet "
+        "signbit sin sinc sinh sqrt square swapaxes tan tanh trunc linalg.eigh "
+        "linalg.eigvals linalg.eigvalsh linalg.matrix_rank linalg.qr "
         "linalg.svdvals"
     ),
     **{
@@ -1896,7 +2253,6 @@ _OF_ARRAYS = dict(
     clip=lambda a, a_min=None, a_max=None, *, min=None, max=None: torch.clamp(
         a, a_min if min is None else min, a_max if max is None else max
     ),
-    power=torch.pow,
     equal=torch.eq,
     where=lambda condition, *xy: torch.where(condition.bool(), *xy),
     interp=_interp,
