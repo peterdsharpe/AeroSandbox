@@ -178,10 +178,16 @@ class Wing(AeroSandboxObject):
               curves. At an end, the curve is the parabola through the end and its neighbour, with the tangent there.
 
               The leading edge and the chord vector (chord and twist as chord * [cos(twist), sin(twist)], in the
-              section's axes) follow the curve, and the airfoils are blended between the two sections by a smooth
-              step, 3u^2 - 2u^3 of the fraction u between them, each airfoil with its weight times its chord (as a
-              straight loft blends with 1 - u and u): C1, and never beyond the two airfoils (the 4 weights of the
-              curve, which can be negative, gave sides that crossed where the trailing edges' thicknesses differ).The analyses, meshes, drawings and exports see the
+              section's axes) follow the curve. Between two sections, the airfoils follow cubic Hermite curves too: at each
+              x/c of a side pair, their camber and half thickness times the chord (as a straight loft joins them by
+              1 - u and u), with limited tangents: at a section, the loft's own tangent times (4 a b / (a + b)^2)^3 of
+              the slopes a and b on both sides, zero where they differ in sign (`_loft.limited_tangents()`), divided
+              by the same curve of the chords. So a steady taper (airfoils of 18, 15, 12, 9%) stays steady, a straight
+              part stays straight, and the camber and thickness never leave those of the two airfoils at their
+              points (so the sides can't cross); the surface is C1 along the span and in the airfoils' numbers (but
+              where both slopes are zero, as between equal airfoils of one chord, where no such limit is
+              differentiable). Kulfan airfoils so too, at each x/c; for the analyses, the pieces of Kulfan airfoils
+              are the Kulfan airfoils of their parameters with the same tangents. The analyses, meshes, drawings and exports see the
               straight pieces of `subdivide_sections()`, at 4 pieces per interval (4 are within 1e-6 of 16 in the
               drag of `AeroBuildup`); an analysis with a `spanwise_resolution` gets that many per interval of the
               curve, but at least 4: with 2 or 3, it gets 4 per interval, in its own spacing (such as
@@ -194,7 +200,7 @@ class Wing(AeroSandboxObject):
               curve as theirs; in a straight interval (next to a crease), for the ruled surface of `loft="straight"`,
               which its pieces do not approach where the twist or the chord changes along it (by up to about 1e-3
               of the chord). Where the airfoils differ, its cross-sections blend their curves with the shares of the
-              pieces' airfoils (each airfoil's smooth step times its chord), at the same x/c of each side, as
+              pieces' airfoils (the two airfoils and their tangents, each with its share), at the same x/c of each side, as
               everything joins airfoils (see "Between two airfoils" below). Where the surface crosses itself (a bend
               tighter than the airfoil's half thickness), inside and outside are not defined, nor is the sign there.
 
@@ -2172,7 +2178,12 @@ class Wing(AeroSandboxObject):
 
         Splits each section into N=`ratio` smaller sub-sections by inserting new cross-sections
         (xsecs) as needed. For a smooth loft, the new cross-sections lie on its curve, and the new wing has straight
-        pieces between them (`loft="straight"`). Control surfaces stay on their sections: each piece has those of
+        pieces between them (`loft="straight"`). Of a straight wing whose twist changes along a section between two
+        different airfoils, the new cross-sections lie off its ruled surface, by about 1e-3 of the chord where the twist
+        changes by 20 degrees (from naca0012 to e423): the ruling of each x/c joins the two airfoils' points as each
+        cross-section turns them, so the section between is the sum of the two airfoils turned by different angles,
+        which no `WingXSec` (one airfoil, at one chord and one twist) holds. (Of one airfoil, the turned sums are that
+        airfoil, turned: there they lie on it.) Control surfaces stay on their sections: each piece has those of
         the section that it is a part of. A placed smooth wing (in `airplane.wings`) is the 4 pieces of each section
         of the curve; it splits each section of the curve into `ratio` pieces, but at least 4, so that an analysis's
         `spanwise_resolution` counts per section as given.

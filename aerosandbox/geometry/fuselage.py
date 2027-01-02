@@ -147,8 +147,9 @@ class Fuselage(AeroSandboxObject):
 
               The center, the normal, the up direction (`xyz_up`, if a section has one), the width and the height
               follow the curve, and the normal and the up direction are then made orthonormal. The exponent `shape`
-              goes from one section to the next by a smooth step, 3 u^2 - 2 u^3, flat at each section: C1, and never
-              beyond the two (the curve can be, and where a shape jumps, it would pass 1 or 0). The
+              follows a cubic Hermite curve with limited tangents (`_loft.limited_curve()`, as a smooth wing's airfoils):
+              C1, a steady change stays steady, and it never leaves the two (the curve of the other numbers can, and
+              where a shape jumps, it would pass 1 or 0; a smooth step, flat at each section, made a staircase). The
               analyses, meshes, drawings and exports see the straight pieces of `subdivide_sections()`, at 4 pieces
               per interval. `volume()` and `area_wetted()` integrate along the curve itself, converged to rounding (by
               Gauss quadrature with 16 points per interval), and so does `mass_properties()` for the inside, exactly

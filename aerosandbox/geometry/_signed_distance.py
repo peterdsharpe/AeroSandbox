@@ -362,9 +362,16 @@ class _Airfoils:
 
     def _evaluate(self, data, angle):
         k, m = np.shape(self.exponents)[1], self.intervals
-        x, dx, ddx = _monomials(data[..., :k], self.exponents, angle)
-        y, dy, ddy = _monomials(data[..., k : 2 * k], self.exponents, angle)
-        if m == 0:
+        searching = isinstance(data, onp.ndarray) and not np.is_symbolic(angle)
+        if searching:  # (In the search, only the terms that any has: of a tangent's chart, x's two)
+            axes = tuple(range(data.ndim - 1))
+            terms = onp.flatnonzero(onp.any(data[..., :k] != 0, axis=axes) | onp.any(data[..., k : 2 * k] != 0, axis=axes))
+            x, dx, ddx = _monomials(data[..., terms], self.exponents[:, terms], angle)
+            y, dy, ddy = _monomials(data[..., k + terms], self.exponents[:, terms], angle)
+        else:
+            x, dx, ddx = _monomials(data[..., :k], self.exponents, angle)
+            y, dy, ddy = _monomials(data[..., k : 2 * k], self.exponents, angle)
+        if m == 0 or (searching and not onp.any(data[..., 2 * k + 4 * m :] != 0)):  # (No polynomials on intervals)
             return x, dx, ddx, y, dy, ddy
         ### The polynomials on the intervals, in a or in f = sin(angle / 2) ** 2, with f' = sin(angle) / 2 and f'' = cos(angle) / 2
         column = lambda i: data[..., 2 * k + i * m : 2 * k + (i + 1) * m]  # noqa: E731
