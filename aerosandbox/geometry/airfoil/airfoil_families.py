@@ -7,7 +7,7 @@ import re
 import os
 from typing import TYPE_CHECKING, Literal
 
-from aerosandbox.numpy.typing import Array, Scalar, Vector
+from aerosandbox.numpy.typing import Array, Scalar, Vector, Vectorizable
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airfoil import Airfoil
@@ -23,9 +23,9 @@ def _simplify_name(name: str) -> str:
 def get_NACA_coordinates(
     name: str | None = None,
     n_points_per_side: int = _default_n_points_per_side,
-    max_camber: float | None = None,
-    camber_loc: float | None = None,
-    thickness: float | None = None,
+    max_camber: Vectorizable | None = None,
+    camber_loc: Vectorizable | None = None,
+    thickness: Vectorizable | None = None,
 ) -> np.ndarray:
     """
     Return the coordinates of a 4-series NACA airfoil.
@@ -51,7 +51,8 @@ def get_NACA_coordinates(
     Returns
     -------
     np.ndarray
-        The coordinates of the airfoil as an Nx2 ndarray [x, y].
+        The coordinates of the airfoil as an Nx2 ndarray [x, y]. Arrays of `max_camber`, `camber_loc` and
+        `thickness` broadcast together to a batch of airfoils, of shape `(..., N, 2)`.
     """
     ### Validate inputs
     name_specified = name is not None
@@ -96,6 +97,13 @@ def get_NACA_coordinates(
     # from here on out
 
     # Make uncambered coordinates
+    # Arrays of parameters are a batch of airfoils, each with its points along the last axes
+    is_batch = False
+    if not all(isinstance(p, (int, float)) for p in (max_camber, camber_loc, thickness)):  # Arrays of their library
+        max_camber, camber_loc, thickness = (np.asarray(p) for p in (max_camber, camber_loc, thickness))
+        is_batch = any(np.ndim(p) != 0 for p in (max_camber, camber_loc, thickness))
+        if is_batch:
+            max_camber, camber_loc, thickness = (p[..., None] for p in (max_camber, camber_loc, thickness))
     x_t = np.cosspace(0, 1, n_points_per_side)  # Generate some cosine-spaced points
     y_t = (
         5
@@ -109,8 +117,13 @@ def get_NACA_coordinates(
         )
     )
 
-    if camber_loc == 0:
-        camber_loc = 0.5  # prevents divide by zero errors for things like naca0012's.
+    # Prevents divide by zero errors for things like naca0012's
+    if isinstance(camber_loc, (int, float)):
+        camber_loc = 0.5 if camber_loc == 0 else camber_loc
+    elif is_batch or np.is_symbolic(camber_loc):
+        camber_loc = np.where(camber_loc == 0, 0.5, camber_loc)
+    elif camber_loc == 0:
+        camber_loc = 0.5
 
     # Get camber
     y_c = np.where(
@@ -136,15 +149,15 @@ def get_NACA_coordinates(
     y_L = y_c - y_t * np.cos(theta)
 
     # Flip upper surface so it's back to front
-    x_U, y_U = x_U[::-1], y_U[::-1]
+    x_U, y_U = x_U[..., ::-1], y_U[..., ::-1]
 
     # Trim 1 point from lower surface so there's no overlap
-    x_L, y_L = x_L[1:], y_L[1:]
+    x_L, y_L = x_L[..., 1:], y_L[..., 1:]
 
-    x = np.concatenate((x_U, x_L))
-    y = np.concatenate((y_U, y_L))
+    x = np.concatenate((x_U, x_L), axis=-1)
+    y = np.concatenate((y_U, y_L), axis=-1)
 
-    return np.stack((x, y), axis=1)
+    return np.stack((x, y), axis=-1)
 
 
 def get_kulfan_coordinates(
@@ -179,7 +192,8 @@ def get_kulfan_coordinates(
     Parameters
     ----------
     lower_weights : Vector
-        The Kulfan weights to use for the lower surface.
+        The Kulfan weights to use for the lower surface. Arrays of weights with leading axes, and of the other
+        parameters, broadcast together to a batch of airfoils, whose coordinates are of shape `(..., N, 2)`.
     upper_weights : Vector
         The Kulfan weights to use for the upper surface.
     leading_edge_weight : Scalar
@@ -272,27 +286,14 @@ def get_kulfan_coordinates(
     C = (x) ** N1 * (1 - x) ** N2
 
     def shape_function(w):
-        # Shape function (Bernstein polynomials)
-        N = np.length(w) - 1  # Order of Bernstein polynomials
+        # Shape function (Bernstein polynomials), for weights along the last axis: leading axes are a batch
+        n = np.shape(w)[-1]  # One more than the order of the Bernstein polynomials
+        i = np.arange(n)[:, None]
 
         import scipy.special  # Slow to load, so only when used
 
-        K = scipy.special.comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
-
-        dims = (np.length(w), np.length(x))
-
-        def wide(vector):
-            return np.tile(np.reshape(vector, (1, dims[1])), (dims[0], 1))
-
-        def tall(vector):
-            return np.tile(np.reshape(vector, (dims[0], 1)), (1, dims[1]))
-
-        S_matrix = (
-            tall(K)
-            * wide(x) ** tall(np.arange(N + 1))
-            * wide(1 - x) ** tall(N - np.arange(N + 1))
-        )  # Bernstein polynomial coefficients * weight matrix
-        S_x = np.sum(tall(w) * S_matrix, axis=0)
+        S_matrix = scipy.special.comb(n - 1, i) * x**i * (1 - x) ** (n - 1 - i)  # (n, len(x))
+        S_x = np.sum(np.asarray(w)[..., :, None] * S_matrix, axis=-2)
 
         # Calculate y output
         y = C * S_x
@@ -302,16 +303,21 @@ def get_kulfan_coordinates(
     y_upper = shape_function(upper_weights)
 
     # Add trailing-edge (TE) thickness
-    y_lower -= x * TE_thickness / 2
-    y_upper += x * TE_thickness / 2
+    TE_thickness, leading_edge_weight = (np.asarray(p)[..., None] for p in (TE_thickness, leading_edge_weight))
+    y_lower = y_lower - x * TE_thickness / 2
+    y_upper = y_upper + x * TE_thickness / 2
 
     # Add Kulfan's leading-edge-modification (LEM)
-    y_lower += leading_edge_weight * (x) * (1 - x) ** (np.length(lower_weights) + 0.5)
-    y_upper += leading_edge_weight * (x) * (1 - x) ** (np.length(upper_weights) + 0.5)
+    y_lower = y_lower + leading_edge_weight * (x) * (1 - x) ** (np.shape(lower_weights)[-1] + 0.5)
+    y_upper = y_upper + leading_edge_weight * (x) * (1 - x) ** (np.shape(upper_weights)[-1] + 0.5)
 
+    batch = np.broadcast_shapes(np.shape(y_upper)[:-1], np.shape(y_lower)[:-1])  # Of the weights of either side
+    y_upper, y_lower = (y if np.shape(y)[:-1] == batch else y * np.ones(batch + np.shape(y)[-1:]) for y in (y_upper, y_lower))
+    y = np.concatenate((y_upper[..., ::-1], y_lower[..., 1:]), axis=-1)
     x = np.concatenate((x[::-1], x[1:]))
-    y = np.concatenate((y_upper[::-1], y_lower[1:]))
-    coordinates = np.stack((x, y), axis=1)
+    if np.ndim(y) > 1:  # The same x for each airfoil of a batch
+        x = x * np.ones(np.shape(y))
+    coordinates = np.stack((x, y), axis=-1)
 
     return coordinates
 
