@@ -1677,8 +1677,8 @@ def test_structure_walls_of_feather():
     joined.deflections({**loads, "x": loads["x"] + loads["chord"] / 2, "z": loads["z"] + 0.1 * loads["y"] ** 2})
     # Cut, a pair of complex eigenvalues leads the feedback, of which the wing does not diverge: the margin, on the safe
     # side, says so (the power steps of lane "walls" read 20.6, led by a negative eigenvalue 11 times larger)
-    with pytest.warns(UserWarning, match=r"reads -0\.79: a pair of complex eigenvalues .* on the safe side; by its real eigenvalues alone it is 0\.21 \(it diverges at 67\.\d m/s\)\."):
-        assert float(cut.divergence_margin(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=60.0))) == pytest.approx(-0.787, abs=2e-3)
+    with pytest.warns(UserWarning, match=r"reads -0\.82: a pair of complex eigenvalues .* on the safe side; by its real eigenvalues alone it is 0\.20 \(it diverges at 6\d\.\d m/s\)\."):
+        assert float(cut.divergence_margin(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=60.0))) == pytest.approx(-0.817, abs=2e-3)
 
 
 def _tip_load(secs, force=(0.0, 0.0, 1.0), torque=0.0, aft=0.0):

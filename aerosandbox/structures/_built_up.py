@@ -2286,7 +2286,7 @@ class _Sections:
 
         Where a pair of complex eigenvalues leads, the wing does not diverge by them, and the margin, 1 - q times their
         real part, is on the safe side of the wing's own, that of its real eigenvalues alone: Feather's wing with its
-        trailing-edge strip cut at the root reads -0.79 at 60 m/s, where its real eigenvalues give 0.21 (it diverges at 67
+        trailing-edge strip cut at the root reads -0.82 at 60 m/s, where its real eigenvalues give 0.20 (it diverges at 67
         m/s). A warning says so where that matters (the margin below 0, or at a solution of an `Opti` below 0.5) and the two
         differ by more than 0.02. Where the lead passes from such a pair to a real eigenvalue as the design changes, the
         margin need not grow with the stiffness, so a sizing may have several local optima: on that wing with a 1 mm
