@@ -663,8 +663,8 @@ class _BuiltUp:
         The center (X, Z) [m] of edge stock `w` wide and `t` thick, as far forward (aft) as it fits between the covers'
         insides, centered between them at its center, as the parts: its face where the gap there, less what its center's
         middle lies off the face's (to the side held), is t. By Newton's method from the gap's own form at the edge (in
-        sqrt(x/c) at the nose, where it is linear). Of leading-edge stock also its room where the airfoil is thickest
-        (the gap less what it needs there; negative where it has none) and the airfoil's depth there; else None.
+        sqrt(x/c) at the nose, where it is linear). Of leading-edge stock also its room where it comes nearest to
+        fitting (the gap less what it needs there; negative where it has none) and the airfoil's depth there; else None.
         """
         c = np.asarray(self.chord)
         end = 0.0 if leading else 1.0
@@ -1463,7 +1463,7 @@ class _BuiltUp:
             rows.append(dict(member=tube["tube"].name, mode="shear strength", source="Saint-Venant torsion", shear=0.0,
                              torque=(tube["G"] * R / self.GJ,), strength=material.shear_strength))  # fmt: skip
         for stock in self._stock:
-            if stock["room"] is not None:  # As a web's: 1 less its room where the airfoil is thickest over the depth there
+            if stock["room"] is not None:  # As a web's: 1 less its room where it fits best, over the depth
                 rows.append(dict(member=stock["item"].name, mode="fits between the covers", source="geometry", room=stock["room"], depth=stock["depth"]))
             if stock["E"] is None:
                 continue
@@ -2031,7 +2031,7 @@ class _Sections:
 
             check_at_solution(no_room, self.y, *[h for _, h in webs])
         stock = [(n[1], r[n], r["stock", n[1], "thickness"]) for n in r if isinstance(n, tuple) and n[0] == "stock" and n[2] == "room"]
-        if stock:  # Edge stock thicker than the gap between the covers even where the airfoil is thickest
+        if stock:  # Edge stock thicker than the gap between the covers even where it comes nearest to fitting
             from aerosandbox.numpy._dispatch import check_at_solution
 
             def no_room_for_stock(y, *rooms):  # (Within a millionth of its thickness, as a solver holds its margin: fits)
@@ -2040,10 +2040,10 @@ class _Sections:
                          for (item, _, _), g, t in zip(stock, rooms, thicknesses) if onp.any(g < -1e-6 * t)]  # fmt: skip
                 return None if not found else "; ".join(
                     f"The structure '{name}': its {item} has no room between the covers at {y_:.3g} m along the spar: it "
-                    f"is {-g * 1e3:.2g} mm thicker than the gap between them even where the airfoil is thickest, so the "
-                    "sections put it there, into the covers, and their stiffness and mass there are off. Make the covers "
-                    "or the stock thinner there, or the airfoil thicker; in an optimization, hold the margins ('fits "
-                    "between the covers')" for item, g, y_ in found
+                    f"is {-g * 1e3:.2g} mm thicker than the gap between them even where it comes nearest to "
+                    "fitting, so the sections put it there, into the covers, and their stiffness and mass there are "
+                    "off. Make the covers or the stock thinner there, or the airfoil thicker; in an optimization, hold "
+                    "the margins ('fits between the covers')" for item, g, y_ in found
                 ) + "."  # fmt: skip
 
             if all(np.library_of(g) is None for _, g, _ in stock):  # Numbers: an error (that section cannot be built)
@@ -2116,7 +2116,41 @@ class _Sections:
         `CantileverBeam(y=sections.y, ...)` gives them for a force per length along it: lift per span times
         `sections.cos_sweep`. A torque T_f about another line at x/c f, as `AeroelasticAnalysis` gives about its axis,
         is T_f + shear (f_line - f) c about this one, c = chord * cos_sweep the section's chord. The rows take it about the
-        shear center themselves.
+        shear center themselves. It takes no bending fore and aft (drag, a launch's pull in the wing's plane), so
+        checks none.
+
+        `get_spanwise_loads()` gives its 'torque' and 'bending_moment' about the span and the x-axis, which are not the
+        line's on a swept wing (at 30 degrees, the bending moment 14% low, the torque -7.39 N m where it is -0.12): turn
+        its moment to the line, as here (of the right half, the default; of the left half, the negatives of both).
+
+        Examples
+        --------
+        >>> from aerosandbox.structures import Material
+        >>> sheet = mfg.Stock("balsa sheet 0.8 mm", "sheet", density=160, thickness=0.8e-3, material=Material(
+        >>>     elastic_modulus=3.5e9, shear_modulus=0.15e9, density=160, axial_strength=12e6, shear_strength=1.5e6))
+        >>> strip = mfg.Stock("carbon strip 0.3 x 3 mm", "strip", density=1550, thickness=0.3e-3, width=3e-3,
+        >>>     material=Material(elastic_modulus=140e9, shear_modulus=5e9, density=1550, axial_strength=1.2e9,
+        >>>                       shear_strength=50e6))
+        >>> structure = mfg.WingStructure(items=[
+        >>>     mfg.SparCap(0.3, [mfg.Layer(strip)]), mfg.ShearWeb(sheet), mfg.Skin(sheet, chord=(0, 0.31))])
+        >>> sections = structure.sections(wing)
+        >>> loads = asb.VortexLatticeMethod(airplane, op_point).get_spanwise_loads(wing, axis_x_over_c=0.3)  # The line
+        >>> xyz = np.stack([loads["x"], loads["y"], loads["z"]], axis=-1)  # Along the line
+        >>> line = np.gradient(xyz, axis=0)
+        >>> line = line / np.linalg.norm(line, axis=-1, keepdims=True)  # Its direction, outboard
+        >>> normal = np.array([1.0, 0.0, 0.0]) - line[:, :1] * line
+        >>> normal = normal / np.linalg.norm(normal, axis=-1, keepdims=True)  # Normal to it, in the wing's plane
+        >>> cos_sweep = np.linalg.norm(line[:, 1:], axis=-1)
+        >>> y = loads["distance_from_root"][0] / cos_sweep[0] + np.cumulative_trapezoid(
+        >>>     1 / cos_sweep, loads["distance_from_root"], initial=0)  # Along the line, as `sections.y` [m]
+        >>> def at_stations(f):  # Past the first and the last strip, the nearest strip's
+        >>>     return np.interp(sections.y, y, f)
+        >>> margins = sections.margins(
+        >>>     bending_moment=at_stations(np.sum(loads["internal_M_g"] * normal, axis=-1)),  # Tip up
+        >>>     shear=at_stations(loads["shear"]),
+        >>>     torque=at_stations(np.sum(loads["internal_M_g"] * line, axis=-1)),  # Nose up
+        >>> )
+        >>> print(margins.sizing())
         """
         self._check_held()
         return _Margins(self, bending_moment, shear, torque)
