@@ -2000,11 +2000,6 @@ def _load_smf() -> dict:
         smf_solver = importlib.import_module("smf_solver")
     except ImportError:
         return {}
-    # smf reads these once, when it first factors a matrix. With more threads, the number of iterations changes from run to run.
-    # Its cache of analyses can make a result depend on what the process solved before; in 4,000 solves, it changed none, and
-    # saved no time.
-    os.environ.setdefault("SMF_NUM_THREADS", "1")
-    os.environ.setdefault("SMF_ANALYSIS_CACHE", "0")
     # A try, since IPOPT may not load the library, or may have HSL built in, without the option `hsllib`. (Without an options
     # file `ipopt.opt` of the working directory, which the problems' own solves don't read either.)
     x = cas.MX.sym("x")
@@ -2042,7 +2037,22 @@ def _get_smf_options() -> dict:
     global _smf_options
     with _smf_lock:
         if _smf_options is None:
-            _smf_options = _load_smf()
+            # smf reads these once, when it first factors a matrix: in the trial of `_load_smf()`. Then the user's environment,
+            # which subprocesses inherit, is as it was. With more threads, the number of iterations changes from run to run.
+            # Its cache of analyses can make a result depend on what the process solved before; in 4,000 solves, it changed
+            # none, and saved no time.
+            settings = {"SMF_NUM_THREADS": "1", "SMF_ANALYSIS_CACHE": "0"}
+            before = {name: os.environ.get(name) for name in settings}
+            try:
+                for name, value in settings.items():
+                    os.environ.setdefault(name, value)
+                _smf_options = _load_smf()
+            finally:
+                for name, value in before.items():
+                    if value is None:
+                        os.environ.pop(name, None)
+                    else:
+                        os.environ[name] = value
         return _smf_options
 
 

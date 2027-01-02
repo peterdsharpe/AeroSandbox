@@ -194,7 +194,7 @@ With approximated second derivatives (`exact_hessian=False`), a large model ofte
 | Argument | What it does |
 |---|--------|
 | `acceptable` | Stop at an "acceptable" point: once a number of `iterations` in a row met looser tolerances. Its keys are `tolerance`, `iterations`, `objective_change` and `violation`. `sol.status` is then `"acceptable"` (IPOPT's `Solved_To_Acceptable_Level`), which counts as a success. |
-| `on_failure="best"` | If the solve fails, return the iterate with the least objective among those whose largest violation is at most `feasibility_tolerance` (by default IPOPT's own, 10⁻⁴), unless the last one is as good. `sol.stats()["best_iteration"]` says which iterate it is. |
+| `on_failure="best"` | If the solve fails, return the iterate with the least objective among those whose largest violation is at most `feasibility_tolerance` (by default IPOPT's own, 10⁻⁴), unless the last one is as good. `sol.best_iteration` says which iterate it is (None for the last one). |
 | `checkpoint`, `checkpoint_every` | Save every 25th iterate (or every `checkpoint_every`-th) and the last one, by variable and with the dual variables, to a file that `numpy.load()` reads. `opti.set_initial(path)` starts a later solve from it, for example after the computer ran out of memory. |
 | `warm_start` | Start from a solution, with its dual variables, and move the start off the limits by only 10⁻⁹, so that the solver stays near it instead of first moving away from them. |
 

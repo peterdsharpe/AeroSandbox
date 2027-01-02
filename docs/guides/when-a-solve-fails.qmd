@@ -106,7 +106,7 @@ print(f"Span:      {sol(span):.2f} m")
 
 ## See where the solver stopped {#sec-faq-debug}
 
-After a failed solve, the last point that the solver tried is still there. `opti.value()` evaluates any expression at this point, also an airplane or a dictionary, as `sol()` does, and `opti.status` gives the status. `opti.violation`, `opti.show_infeasibilities()`, `opti.explain()` and `opti.validity_report()` are those of this point, too. We solve again with the original 25 m/s:
+After a failed solve, the last point that the solver tried is still there. `opti.value()` evaluates any expression at this point, also an airplane or a dictionary, as `sol()` does, and `opti.status` gives the status. `opti.violation`, `opti.infeasibilities()`, `opti.show_infeasibilities()`, `opti.explain()` and `opti.validity_report()` are those of this point, too. We solve again with the original 25 m/s:
 
 ```{python}
 try:
