@@ -671,6 +671,30 @@ def test_built_up_section_shear_and_torque_against_finite_elements():
                 assert abs(here_tau) == pytest.approx(abs(tau), rel=0.03, abs=100), (side, x, V, T)
 
 
+def test_built_up_section_is_cut_where_its_inset_crosses_itself():
+    """
+    At a thin tip (Feather's root airfoil at 91 mm, as the walls' tests' planform) a D-box of 0.7 mm is deeper than its
+    nose's radius, so its inset would cross itself there, and its points' arcs turned negative (negative EA and shear
+    flexibility, which made the walls' model indefinite). It is cut there, as the parts' faces are: no arc below 0, and
+    EI, GJ and the shear center smooth in the thickness where the cut begins (at about 0.64 mm).
+    """
+    import numpy as onp
+
+    from aerosandbox.structures import _built_up as b
+
+    thicknesses = onp.linspace(0.55e-3, 0.75e-3, 21)
+    values = []
+    for t in thicknesses:
+        s = b._section(_FEATHER_KULFAN, 0.0913, _feather_members(_FEATHER_X_SPAR, t_skin=t))
+        section = s["section"]
+        assert min(float(onp.min(onp.asarray(ds))) for _, _, ds, _, _, _ in section._layers) >= 0
+        assert float(onp.min(onp.asarray(section._walls["ds"]))) >= 0
+        values.append([s["EI"], s["GJ"], s["x_shear_center"]])
+    values = onp.asarray(values, dtype=float)
+    first, second = onp.diff(values, axis=0), onp.diff(values, 2, axis=0)
+    assert onp.all(onp.abs(second) <= 0.2 * onp.max(onp.abs(first), axis=0))  # (No kink: a kink's is as large as a step)
+
+
 def test_built_up_section_derivatives():
     """Exact derivatives by the spar's place, the skin's thickness and the chord, against central differences."""
     from aerosandbox.numpy._dispatch import jacobian_of
