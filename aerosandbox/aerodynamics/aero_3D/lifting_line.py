@@ -334,7 +334,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
 
-        _private_data = ("_F_g_inviscid",)  # What files hold; see `AeroSandboxObject`
+        _private_data = ("_F_g_inviscid", "_D_along_winds")  # What files hold; see `AeroSandboxObject`
 
         s_ref: float  # Reference area [m^2]
         c_ref: float  # Reference chord [m]
@@ -346,6 +346,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         )  # The moment about `xyz_ref` in geometry axes [Nm], of shape (..., 3)
         # Of all wings together: the force of the vortices alone [N], of shape (..., 3), whose drag is the induced drag
         _F_g_inviscid: np.ndarray | None = None
+        # Of all wings together, with `added_velocity`: the drag of the vortices' forces and that of the rest [N], each
+        # strip's along the wind that it meets (see `run()`)
+        _D_along_winds: tuple | None = None
 
         def __repr__(self):
             F_w = self.F_w
@@ -400,6 +403,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             - 'D_profile', the rest of the drag [N]: friction, pressure and waves. In rotation, it includes the drag
               on the sections' moments, and can be negative.
             - 'CD_induced', 'CD_profile', their coefficients [-]
+            With `added_velocity`, the wings' parts of both are taken along the wind that each strip meets, of the
+            freestream and the field, and 'D' along the airplane's wind axis: so 'D' also holds the field's tilt of the
+            forces, and differs from 'D_induced' + 'D_profile' by that.
 
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
@@ -453,9 +459,15 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         # The induced drag, as in `NonlinearLiftingLine`: the drag of the vortices' forces (near field), with the fuselages'
         other_results = {}
         F_inviscid = getattr(wing_aero, "_F_g_inviscid", None)  # (None from a subclass's own `_wing_aerodynamics()`)
+        along_winds = getattr(wing_aero, "_D_along_winds", None)
         if F_inviscid is not None:
             F_w = self.op_point.convert_axes(*np.unstack(F_inviscid, axis=-1), from_axes="geometry", to_axes="wind")
-            other_results["D_induced"] = -F_w[0] + sum(comp._D_induced for comp in fuselage_aero_components)
+            D_induced_of_wings = -F_w[0] if along_winds is None else along_winds[0]
+            other_results["D_induced"] = D_induced_of_wings + sum(comp._D_induced for comp in fuselage_aero_components)
+            if along_winds is not None:  # With `added_velocity`: so `D` also holds the field's tilt of the wings' forces
+                other_results["D_profile"] = along_winds[1] + sum(
+                    comp.D - comp._D_induced for comp in fuselage_aero_components
+                )
 
         results = get_loads(
             self.op_point,
@@ -466,7 +478,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             wing_aero_components=wing_aero_components,
             fuselage_aero_components=fuselage_aero_components,
         )
-        if F_inviscid is not None:  # The rest: friction, pressure and waves, of the sections and the fuselages
+        if F_inviscid is not None and along_winds is None:  # The rest: friction, pressure and waves, of sections and fuselages
             results["D_profile"] = results["D"] - results["D_induced"]
             results["CD_profile"] = results["CD"] - results["CD_induced"]
         return results
@@ -1169,6 +1181,17 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             + moment_pitching_geometry
         )
 
+        # With `added_velocity`, the drag of each strip's forces along the wind that it meets, of the freestream and the
+        # field. (The rotation tilts these winds too, but its tilt of the lift stays in the induced drag, as it was.)
+        drags_along_winds = None
+        if self.added_velocity is not None:
+            winds = freestream_velocities - rotation_freestream_velocities
+            directions = winds / np.expand_dims((np.sum(winds**2, axis=-1) + 1e-30) ** 0.5, -1)
+            drags_along_winds = tuple(
+                np.sum(np.sum(forces * directions, axis=-1), axis=-1)
+                for forces in (forces_inviscid_geometry, forces_profile_geometry)
+            )
+
         # The whole load on each panel, for `get_spanwise_loads()`
         self.forces_geometry = forces_inviscid_geometry + forces_profile_geometry
         self.moments_geometry = (
@@ -1185,6 +1208,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             F_g=force_total_geometry,
             M_g=moment_total_geometry,
             _F_g_inviscid=force_inviscid_geometry,
+            _D_along_winds=drags_along_winds,
         )
 
     def get_induced_velocity_at_points(

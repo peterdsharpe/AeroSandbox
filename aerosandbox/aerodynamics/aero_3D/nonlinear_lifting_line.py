@@ -320,6 +320,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             - 'D' : the drag force [N]. Definitionally, this is in wind axes.
             - 'D_induced' and 'D_profile' : its two parts [N]. In rotation, 'D_profile' includes the drag on the
               sections' moments, and can be negative.
+              With `added_velocity`, both are taken along the wind that each strip meets, of the freestream and the
+              field, and 'D' along the airplane's wind axis: so 'D' also holds the field's tilt of the forces, and
+              differs from their sum by that.
             - 'l_b', the rolling moment, in body axes [Nm]. Positive is roll-right.
             - 'm_b', the pitching moment, in body axes [Nm]. Positive is pitch-up.
             - 'n_b', the yawing moment, in body axes [Nm]. Positive is nose-right.
@@ -866,6 +869,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         D = -force_total_wind[0]
         Di = -force_inviscid_wind[0]
         Dp = -force_profile_wind[0]
+        if self.added_velocity is not None:  # Each strip's along the wind that it meets (see `LiftingLine`)
+            winds = freestream_velocities - rotation_freestream_velocities
+            directions = winds / _as_column((np.sum(winds**2, axis=1) + 1e-30) ** 0.5)
+            Di, Dp = (
+                np.sum(np.sum(forces * directions, axis=1))
+                for forces in (forces_inviscid_geometry, forces_profile_geometry)
+            )
         Y = force_total_wind[1]
         l_b = moment_total_body[0]
         m_b = moment_total_body[1]
