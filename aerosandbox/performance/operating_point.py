@@ -34,11 +34,6 @@ def _thrust_inputs(airplane, mass_props) -> list:
     return [mass_props.mass, *mass_props.xyz_cg, *(x for p in airplane.propulsors for x in (p.xyz_c, p.xyz_normal))]
 
 
-def _is_sequence(state) -> bool:
-    """Whether a state is given by position, not as a dictionary."""
-    return state is not None and (isinstance(state, (Sequence, np.ndarray)) or not hasattr(state, "keys"))
-
-
 def _warn_by_position(what: str) -> None:
     """The warning for a state of an `OperatingPoint` by position."""
     warnings.warn(
@@ -208,7 +203,7 @@ class OperatingPoint(AeroSandboxObject):
             A new instance of this same OperatingPoint class.
         """
 
-        if _is_sequence(new_state):
+        if new_state is not None and (isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys")):
             _warn_by_position("a sequence in `get_new_instance_with_state()`")
 
         ### Get a list of all the inputs that the class constructor wants to see
@@ -250,7 +245,7 @@ class OperatingPoint(AeroSandboxObject):
         if new_state is None:
             new_state = {}
 
-        if _is_sequence(new_state):
+        if isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys"):
             # Assume it's an iterable that has been sorted, and pack it into a dict-like.
             state = self._pack_state(new_state)
         else:

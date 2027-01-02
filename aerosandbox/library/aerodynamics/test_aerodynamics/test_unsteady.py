@@ -42,7 +42,7 @@ def test_indicial_gust_response(angle_of_attack, chord):
         2 * np.pi * np.arctan(0.1) * cos * kussners_function(reduced_time - (1 - cos))
     )
     with pytest.raises(TypeError, match="`angle_of_attack` is now `alpha_deg`"):  # The name of version 4
-        indicial_gust_response(reduced_time, gust_velocity=1.0, plate_velocity=10.0, angle_of_attack=5)
+        indicial_gust_response(reduced_time, gust_velocity=1.0, plate_velocity=10.0, angle_of_attack=5)  # ty: ignore[unknown-argument]  # On purpose
 
 
 def test_transverse_gust_lift_is_chord_invariant():

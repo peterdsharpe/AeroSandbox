@@ -34,7 +34,7 @@ import inspect
 import types
 import warnings
 from pathlib import Path
-from typing import Any, Callable, Iterable, ParamSpec, Sequence, TypeVar
+from typing import Any, Callable, Iterable, ParamSpec, Sequence, TypeVar, cast
 
 from aerosandbox._callers import _user_stacklevel
 
@@ -163,7 +163,7 @@ def old_argument_names(**new_names: str) -> Callable[[Callable[_P, _R]], Callabl
         owner = f"{getattr(f, '__qualname__', f)}()"
 
         @functools.wraps(f)
-        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        def wrapper(*args: Any, **kwargs: Any) -> _R:
             if kwargs:
                 for old, new in new_names.items():
                     if old in kwargs:
@@ -178,7 +178,7 @@ def old_argument_names(**new_names: str) -> Callable[[Callable[_P, _R]], Callabl
                         kwargs[new] = kwargs.pop(old)
             return f(*args, **kwargs)
 
-        return wrapper
+        return cast(Callable[_P, _R], wrapper)
 
     return decorator
 

@@ -29,9 +29,9 @@ def test_manual_products():
     assert np.cross(x, y, manual=True) == (-1, 5, -3)
     # The names of version 4 work until version 6
     with pytest.warns(DeprecationWarning, match="`x` is now `a`"):
-        assert np.inner(x=x, y=y) == 35
+        assert np.inner(x=x, y=y) == 35  # ty: ignore[missing-argument, unknown-argument]  # On purpose
     with pytest.warns(DeprecationWarning, match="`y` is now `b`"):
-        assert np.outer(x, y=y, manual=True) == np.outer(x, y, manual=True)
+        assert np.outer(x, y=y, manual=True) == np.outer(x, y, manual=True)  # ty: ignore[no-matching-overload]  # On purpose
 
 
 def test_norms_that_unknowns_do_not_have():

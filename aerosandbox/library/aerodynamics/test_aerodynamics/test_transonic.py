@@ -103,7 +103,7 @@ def test_wave_drag():
     )
     # The name of version 4, `Cl`, as that of `mach_crit_Korn()`, works until version 6
     with pytest.warns(DeprecationWarning, match="`Cl` is now `CL`"):
-        assert transonic.Cd_wave_Korn(Cl=0.5, t_over_c=0.12, mach=0.8) == transonic.Cd_wave_Korn(0.5, 0.12, 0.8)
+        assert transonic.Cd_wave_Korn(Cl=0.5, t_over_c=0.12, mach=0.8) == transonic.Cd_wave_Korn(0.5, 0.12, 0.8)  # ty: ignore[missing-argument, unknown-argument]  # On purpose
 
     for mach, ratio in [(0.6, 0), (1.05, 1), (1.1, 1.22), (1.2, 1), (5, 0.8)]:
         assert transonic.approximate_CD_wave(

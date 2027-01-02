@@ -179,8 +179,8 @@ class Airplane(AeroSandboxObject):
         self.analysis_specific_options = analysis_specific_options
 
         if main_wing is not None:  # Its name, which the reference values follow, also in copies and files
-            wings = self._read(Wing)
-            main_wing = wings[_index_of_wing(wings, main_wing, "main_wing")].name
+            placed = self._read(Wing)
+            main_wing = placed[_index_of_wing(placed, main_wing, "main_wing")].name
         self.main_wing = main_wing
         for key, value in (("s_ref", s_ref), ("c_ref", c_ref), ("b_ref", b_ref)):
             if value is not None:

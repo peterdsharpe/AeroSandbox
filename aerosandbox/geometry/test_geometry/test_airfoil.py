@@ -338,7 +338,7 @@ def test_add_control_surface_with_polar_functions():
 
     # With modify_polars=False, the polar functions should be carried over unmodified.
     afd2 = af.add_control_surface(deflection_deg=10, modify_polars=False)
-    assert afd2.CL_function(2, 1e6) == pytest.approx(0.1 * 2)
+    assert afd2.CL_function(2, 1e6) == pytest.approx(0.1 * 2)  # ty: ignore[missing-argument, too-many-positional-arguments]  # A function of your own
 
 
 @pytest.mark.parametrize("name", ["naca0012", "airfoil without coordinates"])

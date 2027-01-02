@@ -120,9 +120,9 @@ def test_polars_from_XFoil_data():
     assert af.CM_function(alpha_deg=alpha, Re=Re) == pytest.approx(CM, abs=0.01)
     # The angle in degrees by name, as everywhere; `alpha` was its name in version 4
     with pytest.raises(TypeError, match="`alpha` is now `alpha_deg`"):
-        af.CD_function(alpha=2, Re=1e6)
+        af.CD_function(alpha=2, Re=1e6)  # ty: ignore[missing-argument, unknown-argument]  # On purpose
     with pytest.raises(TypeError, match="give `alpha_deg`, `Re`, `mach` by name"):
-        af.CM_function(2, 1e6)
+        af.CM_function(2, 1e6)  # ty: ignore[missing-argument, too-many-positional-arguments]  # On purpose
 
     # Upside down, and after a full turn
     alpha = np.array([2.0, 8.0, 45.0, 90.0])

@@ -452,12 +452,12 @@ def test_arguments_by_the_names_of_airfoil():
     airfoil = kulfan.to_airfoil(n_points_per_side=50)
     assert airfoil.n_points() == 99  # The leading edge once
     with pytest.warns(DeprecationWarning, match="`n_coordinates_per_side` is now `n_points_per_side`"):
-        assert np.all(kulfan.to_airfoil(n_coordinates_per_side=50).coordinates == airfoil.coordinates)
+        assert np.all(kulfan.to_airfoil(n_coordinates_per_side=50).coordinates == airfoil.coordinates)  # ty: ignore[unknown-argument]  # On purpose
     for a in (kulfan, airfoil):
         with pytest.warns(DeprecationWarning, match="`softness` has no effect"):
             assert a.LE_radius(softness=0.1) == a.LE_radius()
     with pytest.warns(DeprecationWarning, match="`relative_softness` is now `softness`"):
-        assert kulfan.LE_radius(relative_softness=0.1) == kulfan.LE_radius()
+        assert kulfan.LE_radius(relative_softness=0.1) == kulfan.LE_radius()  # ty: ignore[unknown-argument]  # On purpose
 
 
 def test_warning_filters_stay_as_they_are():
