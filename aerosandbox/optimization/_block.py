@@ -614,6 +614,21 @@ def _places_of(model: _Grid, active: tuple) -> np.ndarray:
     return model.indices(np.arange(model.grid[0] * model.grid[1]), active)
 
 
+@functools.lru_cache(maxsize=64)
+def _spreads_of(model: _Grid) -> tuple[cas.Sparsity, ...]:
+    """
+    For each input, which of its entries each point takes, [point, entry], from the grid's structure: the point (r, c) of
+    a grid M x N takes the entry (r or 0, c or 0) of an input of shape (m, n), so the pattern is the Kronecker product of
+    an identity M x M (or a column of M ones, if m is 1) with an identity N x N (or a column of N ones, if n is 1).
+    """
+    (M, N), spreads = model.grid, []
+    for m, n in model.shapes:
+        along_rows = cas.Sparsity.diag(M) if m > 1 else cas.Sparsity.dense(M, 1)
+        along_columns = cas.Sparsity.diag(N) if n > 1 else cas.Sparsity.dense(N, 1)
+        spreads.append(cas.kron(along_rows, along_columns))
+    return tuple(spreads)
+
+
 class _GridBlock(_Block):
     """
     A block of a model at the points of a grid (`_Grid`, see `apply_on_grid()`). Its input X is one column of the entries of
@@ -635,20 +650,17 @@ class _GridBlock(_Block):
         if self.n_directions > 0:
             return self._graph.jac_sparsity(oind, iind)
         n, model, active = self.key
-        points = np.arange(n)
-        entries = _places_of(model, active)  # [point, active input]
-        outputs = points[:, None] + n * np.arange(model.n_outputs)  # [point, output], as CasADi stores them
-        if not self.is_gradient:
-            pairs, shape = (outputs[:, None, :], entries[:, :, None]), (outputs.size, model.size)
-        elif iind == 0:  # The entries at the same point
-            pairs, shape = (entries[:, :, None], entries[:, None, :]), (model.size, model.size)
-        elif iind == 1:
-            return cas.Sparsity(model.size, outputs.size)
-        else:
-            pairs, shape = (entries[:, :, None], outputs[:, None, :]), (model.size, outputs.size)
-        rows, columns = np.broadcast_arrays(*pairs)
-        places = np.unique(rows.ravel() * shape[1] + columns.ravel())
-        return cas.Sparsity.triplet(*shape, (places // shape[1]).tolist(), (places % shape[1]).tolist())
+        if self.is_gradient and iind == 1:
+            return cas.Sparsity(model.size, n * model.n_outputs)
+        # Which entries of X each point takes, [point, entry], from the grid's structure, not from a list of the pairs
+        takes = cas.horzcat(
+            *[s if i in active else cas.Sparsity(*s.shape) for i, s in enumerate(_spreads_of(model))]
+        )
+        if not self.is_gradient:  # Each output at a point, as CasADi stores them, by the entries there
+            return cas.repmat(takes, model.n_outputs, 1)
+        if iind == 0:  # The entries at the same point
+            return cas.mtimes(takes.T, takes)
+        return cas.repmat(takes.T, 1, model.n_outputs)
 
     @functools.cached_property
     def _graph(self) -> cas.Function:
@@ -658,11 +670,7 @@ class _GridBlock(_Block):
         """
         n, model, active = self.key
         inputs = [cas.MX.sym("x", s) for s in self._inputs]
-        places = model.indices(np.arange(n), range(model.n_inputs))  # [point, input]
-        spread = cas.DM(
-            cas.Sparsity.triplet(places.size, model.size, np.arange(places.size).tolist(), places.ravel("F").tolist()),
-            1.0,
-        )
+        spread = cas.DM(cas.diagcat(*_spreads_of(model)), 1.0)  # [(input, point), entry]
         X = cas.MX.sym("x", model.size)
         block = _get_block(model.name, False, 0, n, model.model, active)
         f = cas.Function("values", [X], [block(cas.reshape(cas.mtimes(spread, X), n, model.n_inputs))])
