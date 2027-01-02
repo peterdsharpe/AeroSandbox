@@ -213,47 +213,47 @@ def _B_max(b):
     )
 
 
-def _a0(reynolds_number):
+def _a0(Re):
     """RP-1218 eq. 38: where the shape A is -20 dB."""
     return _joined(
-        np.log10(reynolds_number),
-        [0.57, -9.57e-13 * (reynolds_number - 8.57e5) ** 2 + 1.13, 1.13],
+        np.log10(Re),
+        [0.57, -9.57e-13 * (Re - 8.57e5) ** 2 + 1.13, 1.13],
         [np.log10(9.52e4), np.log10(8.57e5)],
         _WIDTHS["a0"],
     )
 
 
-def _b0(reynolds_number):
+def _b0(Re):
     """RP-1218 eq. 44: where the shape B is -20 dB."""
     return _joined(
-        np.log10(reynolds_number),
-        [0.30, -4.48e-13 * (reynolds_number - 8.57e5) ** 2 + 0.56, 0.56],
+        np.log10(Re),
+        [0.30, -4.48e-13 * (Re - 8.57e5) ** 2 + 0.56, 0.56],
         [np.log10(9.52e4), np.log10(8.57e5)],
         _WIDTHS["b0"],
     )
 
 
-def _A(a, reynolds_number):
+def _A(a, Re):
     """RP-1218 eqs. 39 and 40: the shape A, interpolated between A_min and A_max at the chord Reynolds number."""
-    a0 = _a0(reynolds_number)
+    a0 = _a0(Re)
     A_min_a0 = _A_min(a0)
     ratio = (-20 - A_min_a0) / (_A_max(a0) - A_min_a0)
     A_min = _A_min(a)
     return A_min + ratio * (_A_max(a) - A_min)
 
 
-def _B(b, reynolds_number):
+def _B(b, Re):
     """RP-1218 eqs. 45 and 46."""
-    b0 = _b0(reynolds_number)
+    b0 = _b0(Re)
     B_min_b0 = _B_min(b0)
     ratio = (-20 - B_min_b0) / (_B_max(b0) - B_min_b0)
     B_min = _B_min(b)
     return B_min + ratio * (_B_max(b) - B_min)
 
 
-def _K1(reynolds_number):
+def _K1(Re):
     """RP-1218 eq. 47 [dB]."""
-    x = np.log10(reynolds_number)
+    x = np.log10(Re)
     return _joined(
         x,
         [-4.31 * x + 156.3, -9.0 * x + 181.6, 128.5],
@@ -293,9 +293,9 @@ def _alpha0_deg(mach):
 ### Laminar-boundary-layer vortex-shedding noise, RP-1218 eqs. 53 to 60
 
 
-def _log10_St1_prime(reynolds_number):
+def _log10_St1_prime(Re):
     """RP-1218 eq. 55."""
-    x = np.log10(reynolds_number)
+    x = np.log10(Re)
     return _joined(
         x,
         [np.log10(0.18), np.log10(0.001756) + 0.3931 * x, np.log10(0.28)],
@@ -669,7 +669,7 @@ def airfoil_self_noise(
     ...     airfoil_self_noise, naca0012_boundary_layer_thicknesses, third_octave_band_centers)
     >>> f = third_octave_band_centers(1000, 10000)
     >>> bl = naca0012_boundary_layer_thicknesses(
-    ...     reynolds_number=71.3 * 0.3048 / 1.4529e-5, alpha_deg=0, chord=0.3048, tripped=True)
+    ...     Re=71.3 * 0.3048 / 1.4529e-5, alpha_deg=0, chord=0.3048, tripped=True)
     >>> spl = airfoil_self_noise(
     ...     f, velocity=71.3, chord=0.3048, span=0.4572, alpha_deg=0, **bl, distance=1.22)
     >>> np.round(spl["total"][[0, 5, 10]], 1)
@@ -765,7 +765,7 @@ def _airfoil_self_noise(
         trailing_edge_thickness = np.adopt(trailing_edge_thickness)
         trailing_edge_angle_deg = np.adopt(trailing_edge_angle_deg)
     mach = velocity / speed_of_sound
-    reynolds_number = velocity * chord / kinematic_viscosity
+    Re = velocity * chord / kinematic_viscosity
     alpha0_deg = _alpha0_deg(mach)
     if (
         np.is_number(alpha_deg)
@@ -801,7 +801,7 @@ def _airfoil_self_noise(
         log10_St1 = np.log10(0.02) - 0.6 * np.log10(mach)
         log10_St2 = log10_St1 + _log10_St2_over_St1(alpha)
         log10_St1_mean = np.log10((10**log10_St1 + 10**log10_St2) / 2)
-        K1 = _K1(reynolds_number)
+        K1 = _K1(Re)
 
         def side(delta_star, log10_St_peak, delta_K1):
             return (
@@ -813,7 +813,7 @@ def _airfoil_self_noise(
                     (
                         _A(
                             np.log10(frequency * delta_star / velocity) - log10_St_peak,
-                            reynolds_number,
+                            Re,
                         )
                         + K1
                         - 3
@@ -862,14 +862,14 @@ def _airfoil_self_noise(
             delta_star_s
             * scale
             * directivity_high
-            * 10 ** ((_B(log10_St_suction_over_St2, reynolds_number) + K1) / 10)
+            * 10 ** ((_B(log10_St_suction_over_St2, Re) + K1) / 10)
             * K2_minus_K1_energy
         )
         separation_stalled = (
             delta_star_s
             * scale
             * directivity_low
-            * 10 ** ((_A(log10_St_suction_over_St2, 3 * reynolds_number) + K1) / 10)
+            * 10 ** ((_A(log10_St_suction_over_St2, 3 * Re) + K1) / 10)
             * K2_minus_K1_energy
         )
         stalled = _smoothstep((alpha - alpha0_deg) / _REGIME_BLEND_DEG + 0.5)
@@ -882,7 +882,7 @@ def _airfoil_self_noise(
 
         ### Laminar boundary layer, vortex shedding: eqs. 53 to 60
         if not tripped:
-            log10_St_peak = _log10_St1_prime(reynolds_number) - 0.04 * alpha
+            log10_St_peak = _log10_St1_prime(Re) - 0.04 * alpha
             mean_squares["laminar_vortex_shedding"] = (
                 delta_p
                 * scale
@@ -891,7 +891,7 @@ def _airfoil_self_noise(
                 ** (
                     (
                         _G1(np.log10(frequency * delta_p / velocity) - log10_St_peak)
-                        + _G2(np.log10(reynolds_number) - _log10_Rc0(alpha))
+                        + _G2(np.log10(Re) - _log10_Rc0(alpha))
                         + 171.04
                         - 3.03 * alpha
                     )
@@ -960,7 +960,7 @@ def _airfoil_self_noise(
 
 
 def naca0012_boundary_layer_thicknesses(
-    reynolds_number: ArrayLike,
+    Re: ArrayLike,
     *,
     alpha_deg: ArrayLike,
     chord: ArrayLike,
@@ -979,7 +979,7 @@ def naca0012_boundary_layer_thicknesses(
 
     Parameters
     ----------
-    reynolds_number : ArrayLike
+    Re : ArrayLike
         The chord Reynolds number.
     alpha_deg : ArrayLike
         The effective angle of attack alpha* [deg].
@@ -1001,10 +1001,10 @@ def naca0012_boundary_layer_thicknesses(
     >>> round(float(bl["displacement_thickness_suction"]) * 1000, 3)  # [mm]
     2.662
     """
-    reynolds_number, alpha_deg, chord = map(
-        np.adopt, (reynolds_number, alpha_deg, chord)
+    Re, alpha_deg, chord = map(
+        np.adopt, (Re, alpha_deg, chord)
     )
-    x = np.log10(reynolds_number)
+    x = np.log10(Re)
     if tripped:
         log10_delta0 = 1.892 - 0.9045 * x + 0.0596 * x**2
         log10_delta_star0 = _joined(

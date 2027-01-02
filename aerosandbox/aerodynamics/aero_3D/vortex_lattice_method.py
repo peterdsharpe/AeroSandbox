@@ -9,7 +9,9 @@ from aerosandbox.numpy._dispatch import convert_like, hold
 from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
-    calculate_induced_velocity_horseshoe,
+    _SheetCore,
+    _calculate_induced_velocity_horseshoe,
+    _get_reaches,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
@@ -69,6 +71,18 @@ def _as_row(array):
     return np.reshape(array, (1, -1))
 
 
+def _join_panels(values: list) -> np.ndarray:
+    """
+    Join quantities of panels, such as their deflections: vectors, or for a vector of K points of the batch, K x N
+    arrays. If any is one of these, all are, with the vectors the same for each point.
+    """
+    rows = [x for x in values if np.ndim(x) == 2]
+    if rows:
+        ones = np.ones((np.shape(rows[0])[0], 1))
+        values = [x if np.ndim(x) == 2 else ones * x for x in values]
+    return np.concatenate(values, axis=-1)
+
+
 class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitAnalysis):
     """
     A vortex lattice method, which gives the lift distribution and the induced drag of wings.
@@ -120,6 +134,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("chordwise_resolution", "is_trailing_edge")
     # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
+    # Deflections only turn the normals of the panels: a vector of them gives a set of normals for each point
+    _takes_batches_of_deflections = True
+
     _results = (
         "_halves", "_joints", "_left_wake_vertices", "_panels_per_strip", "_right_wake_vertices", "_strip_centers",
         "_strip_nodes", "_strips", "_turned_over", "_wing_indices", "areas", "back_left_vertices", "back_right_vertices",
@@ -213,11 +230,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the chordwise
             panels are spaced.
         vortex_core_radius : float
-            The regularization radius of each vortex core [m]. Keep it very small: the core of a trailing
-            vortex widens downstream (to sqrt(2 * x * r) at a distance x behind the bound vortex), so even 1% of
-            the chord gives wrong results, and induced velocities far downstream, as in a Trefftz plane, come out
-            smeared: for a wing of 4 m half-span, the drag from velocities 1,000 half-spans behind it is 0.8% low
-            with the default radius, and 8% low with 1e-6 m.
+            The radius of each vortex core [m]. Within it, at a distance d from the line of a vortex, its velocity falls
+            by d^2 / (d^2 + r^2), as in a Scully vortex, and the core is as wide all along the vortex. It only keeps the
+            velocity finite where a point lies on a vortex: keep it much smaller than the narrowest strip. 0 works
+            too, but for points on the line of a vortex.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction. The latter gives a more accurate lift: with
@@ -343,7 +359,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             + "\n)"
         )
 
-    @_runs_on_batches()
+    @_runs_on_batches(one_at_a_time=lambda self: self.align_trailing_vortices_with_wind)  # Its wake follows each point
     @_prepares_airplane
     def run(self) -> dict[str, Any]:
         """
@@ -381,7 +397,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
             If the operating point is vectorized (e.g., `alpha_deg=np.linspace(-5, 10, 50)`), each
             quantity is an array, with one value for each operating point. This is much faster than a
-            loop, since operating points with the same Mach number share one influence matrix.
+            loop, since operating points with the same Mach number share one influence matrix. With
+            `align_trailing_vortices_with_wind=True`, whose wake follows each point, it runs once for each point.
         """
         _check_sections(self.airplane.wings, self.op_point)
         self._make_lattice()
@@ -493,7 +510,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         middle_left_vertices = np.concatenate(middle_left_vertices)
         middle_right_vertices = np.concatenate(middle_right_vertices)
         is_trailing_edge = np.concatenate(is_trailing_edge)
-        control_surface_deflections = np.concatenate(control_surface_deflections)
+        control_surface_deflections = _join_panels(control_surface_deflections)
 
         ### Compute panel statistics
         diag1 = front_right_vertices - back_left_vertices
@@ -558,9 +575,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         # line. Positive deflections move the trailing edge down.
         aft_directions = np.cross(spanwise_directions, normal_directions)
         aft_directions = aft_directions / _as_column(np.linalg.norm(aft_directions, axis=1))
-        normal_directions = normal_directions * _as_column(
-            np.cos(control_surface_deflections)
-        ) + aft_directions * _as_column(np.sin(control_surface_deflections))
+        # (For a vector of deflections, K x N, one set of normals for each point: K x N x 3)
+        normal_directions = normal_directions * np.expand_dims(
+            np.cos(control_surface_deflections), -1
+        ) + aft_directions * np.expand_dims(np.sin(control_surface_deflections), -1)
 
         ### Save things to the instance for later access
         self.front_left_vertices = front_left_vertices
@@ -698,7 +716,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         if self.verbose:
             print("Calculating the freestream influence...")
 
-        normals = _components(self.normal_directions)
+        # Of a vector of K deflections of the batch, a set of normals for each point: each component N x K
+        is_turned = np.ndim(self.normal_directions) == 3
+        normals = (
+            [np.transpose(self.normal_directions[..., i]) for i in range(3)]
+            if is_turned
+            else _components(self.normal_directions)
+        )
 
         # The values of `added_velocity` at the collocation points and at the vortex centers, once for all uses
         added_at_collocation_points, added_at_vortex_centers = (
@@ -753,17 +777,35 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         for mach, columns in groups:
             if self.verbose:
                 print("Calculating the collocation influence matrix...")
-            AIC = sum(
-                influence * normal
-                for influence, normal in zip(
-                    self._compute_influences_on_panels(self.collocation_points, mach),
-                    normals,
+            influences_on_panels = self._compute_influences_on_panels(self.collocation_points, mach)
+            # The deflections turn the normals: one matrix of these influences for each of their settings, which the
+            # points of a setting share (each point its own, where the deflections aren't numbers)
+            which = onp.zeros(len(columns), dtype=int)
+            if is_turned:
+                points = columns % n_points
+                deflections = self.control_surface_deflections[points]
+                which = (
+                    onp.reshape(onp.unique(deflections, axis=0, return_inverse=True)[1], -1)
+                    if np.is_number(deflections)
+                    else onp.arange(len(columns))
                 )
-            )
+            parts, order = [], []
+            for setting in range(int(onp.max(which)) + 1):
+                these = onp.flatnonzero(which == setting)
+                if is_turned:
+                    k = points[these[0]]
+                    setting_normals = [normal[:, k : k + 1] for normal in normals]
+                else:
+                    setting_normals = normals
+                AIC = sum(influence * normal for influence, normal in zip(influences_on_panels, setting_normals))
 
-            if self.verbose:
-                print("Calculating vortex strengths...")
-            strengths = np.linalg.solve(AIC, -freestream_influences[:, columns])
+                if self.verbose:
+                    print("Calculating vortex strengths...")
+                parts.append(np.linalg.solve(AIC, -freestream_influences[:, columns[these]]))
+                order.append(these)
+            strengths = (
+                parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)[:, onp.argsort(onp.concatenate(order))]
+            )
 
             # Calculate the induced velocity at the center of each bound leg, and the part of it that
             # the same wing (or one that is joined to it) induces
@@ -1017,7 +1059,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         mach : float
             The Mach number of the freestream [-].
         vortex_cores : _BoundVortexCores | None
-            The arguments of `calculate_induced_velocity_horseshoe()` that set the vortex cores. By default, only the
+            The arguments of `_calculate_induced_velocity_horseshoe()` that set the vortex cores. By default, only the
             `vortex_core_radius` of the analysis.
         mirror_images : tuple[onp.ndarray, onp.ndarray] | None
             For one point of each panel, placed alike on both halves of a symmetric wing: from `_get_mirror_images()`.
@@ -1046,8 +1088,20 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         left, right = self.left_vortex_vertices, self.right_vortex_vertices
 
-        def compute_rows(z, rows, columns):
-            u, v, w = calculate_induced_velocity_horseshoe(
+        def with_sheet_core(z):
+            """The cores for the points at the heights `z`: the sheet core's start of the wake in the coordinates
+            (x / B, y, z) of the kernel below, and for numbers, the legs whose cores reach the points."""
+            core = cores.get("sheet_core")
+            if not isinstance(core, _SheetCore):
+                return cores
+            (x, y, z_start), (x_right, y_right, z_right) = core.left_start, core.right_start
+            core = core._replace(left_start=(x / B, y, z_start), right_start=(x_right / B, y_right, z_right))
+            field = (_as_column(points[:, 0]) / B, _as_column(points[:, 1]), _as_column(z))
+            vertices = [(_as_row(v[:, 0]) / B, _as_row(v[:, 1]), _as_row(v[:, 2])) for v in (left, right)]
+            return {**cores, "sheet_core": _get_reaches(core, field, *vertices, wake, self._wing_indices)}
+
+        def compute_rows(z, rows, columns, cores_z):
+            u, v, w = _calculate_induced_velocity_horseshoe(
                 x_field=_as_column(points[rows, 0]) / B,
                 y_field=_as_column(points[rows, 1]),
                 z_field=_as_column(z[rows]),
@@ -1059,16 +1113,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                 z_right=_as_row(right[columns, 2]),
                 trailing_vortex_direction=wake,
                 gamma=1.0,
-                **{name: _take(radius, rows, columns) for name, radius in cores.items()},
+                **{name: _take(radius, rows, columns) for name, radius in cores_z.items()},
             )
             return [u / B, v, w]
 
         def compute(z):
             inputs = [z, points, left, right, mach, *cores.values()]
+            cores_z = with_sheet_core(z)
 
             def compute_block(rows, columns):
                 if np.is_symbolic(inputs):
-                    return compute_rows(z, rows, columns)
+                    return compute_rows(z, rows, columns, cores_z)
                 # In blocks that fit into the processor's cache, this takes about half the time
                 n_columns = len(range(*columns.indices(len(left)))) if isinstance(columns, slice) else len(columns)
                 n_rows = max(1, 20_000 // n_columns)
@@ -1077,7 +1132,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                     chunks = [slice(i, min(i + n_rows, stop)) for i in range(start, stop, n_rows)]
                 else:
                     chunks = [rows[i : i + n_rows] for i in range(0, len(rows), n_rows)]
-                blocks = [compute_rows(z, chunk, columns) for chunk in chunks]
+                blocks = [compute_rows(z, chunk, columns, cores_z) for chunk in chunks]
                 return [np.concatenate(component) for component in zip(*blocks)]
 
             gather = np.library_of(inputs) != "jax"
@@ -1190,7 +1245,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         but not the leading or the trailing edge; the nodes between it and these (or the node of another hinge) move in
         proportion, linearly in the hinge's x. So a deflection acts on whole panels, and the results have no kink as a
         hinge moves (Peter Sharpe's ruling, 2026-12-27). Where a hinge is on a node, nothing moves. Which node moves is
-        decided at the initial guess of an optimization, and held (`np.hold()`), and for arrays that JAX traces, by the
+        decided at the initial guess of an optimization, and held (`np._dispatch.hold()`), and for arrays that JAX traces, by the
         same formula, with the index traced. Without an `Opti`, it is decided anew at each run, so the results step
         where the nearest node changes, halfway between two nodes: with 10 panels, by up to about 0.7% in CL and 2% in
         Cm near the trailing edge, within the mesh's own error (80 panels differ from 10 by 3 to 5% in CL, up to 11% in
@@ -1376,7 +1431,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         -------
         np.ndarray
             The deflection of each panel [radians], in the face order of
-            `Wing.mesh_thin_surface()`.
+            `Wing.mesh_thin_surface()`. For deflections that are a vector of K points of the batch, K x N.
         """
         deflections = []
         for side in [1, -1] if wing.symmetric else [1]:  # Right side, then left side
@@ -1386,12 +1441,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                     wing.xsecs[i].control_surfaces, fractions
                 ):
                     sign = 1 if surf.symmetric else side
+                    angle = np.radians(surf.deflection_deg)
+                    if np.ndim(angle) > 0:  # A vector of the batch: a row for each point
+                        angle = _as_column(angle)
                     strip_deflections = strip_deflections + (
-                        sign * np.radians(surf.deflection_deg) * fraction_on_surface
+                        sign * angle * fraction_on_surface
                     )
                 deflections.append(strip_deflections)
 
-        return np.concatenate(deflections)
+        return _join_panels(deflections)
 
     def get_induced_velocity_at_points(
         self,
@@ -1522,7 +1580,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         if c is None:
             c = np.reshape(self.vortex_strengths, -1)
-            colorbar_label = "Vortex Strengths"
+            colorbar_label = "Vortex Strengths" if colorbar_label is None else colorbar_label
 
         lines = (
             self._get_streamlines_to_draw(streamlines, recalculate_streamlines)
@@ -1593,7 +1651,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
             ### Draw the streamlines
             if draw_streamlines:
-                import aerosandbox.tools.pretty_plots as p
+                import aerosandbox.tools._pretty_plots as p
 
                 for line in lines:
                     plotter.add_mesh(

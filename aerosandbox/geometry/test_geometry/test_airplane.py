@@ -1,3 +1,4 @@
+import functools
 import importlib.util
 import sys
 import warnings
@@ -96,6 +97,12 @@ def test_reference_values_follow_the_main_wing(tmp_path):
     for name in ("Fin", "Wing"):
         with pytest.raises(ValueError, match=r"one wing.*\['Tail', 'Wing', 'Wing'\]"):
             Airplane(wings=[tail, wing, wing], main_wing=name)
+    # The wing itself, of which the airplane keeps the name
+    assert Airplane(wings=[tail, wing], main_wing=wing).main_wing == "Wing"
+    with pytest.raises(ValueError, match=r"one wing.*\['Tail'\]"):
+        Airplane(wings=[tail], main_wing=wing)
+    with pytest.raises(ValueError, match=r"keeps its main wing by its name.*2 of its wings are named 'Untitled'\. Give each"):
+        Airplane(wings=[make_wing(1, 1), big := make_wing(5, 1)], main_wing=big)  # Two, left "Untitled"
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -292,7 +299,7 @@ def test_XFLR5_export_geometry(tmp_path, twin_fins):
             **kwargs,
         )
 
-    mainwing = make_tapered_wing(
+    main_wing = make_tapered_wing(
         ([0.1, 0.2, 0.3], 1, 4),
         ([0.2, 2, 0.6], 0.8, 1),
         ([0.5, 3, 1.4], 0.5, -3),
@@ -310,8 +317,8 @@ def test_XFLR5_export_geometry(tmp_path, twin_fins):
         # The root has no twist, as XFLR5 always puts its quarter-chord point at y = 0.
         fin = make_tapered_wing(([4, 0, 0.1], 0.5, 0), ([4.2, 0.2, 0.8], 0.3, 5))
 
-    xml = Airplane("Fish & <Chips>", wings=[mainwing, elevator, fin]).export_XFLR5_xml(
-        tmp_path / "airplane.xml", mainwing=mainwing, elevator=elevator, fin=fin
+    xml = Airplane("Fish & <Chips>", wings=[main_wing, elevator, fin]).export_XFLR5_xml(
+        tmp_path / "airplane.xml", main_wing=main_wing, elevator=elevator, fin=fin
     )
     plane = ET.fromstring(xml).find("Plane")
     assert plane is not None
@@ -319,7 +326,7 @@ def test_XFLR5_export_geometry(tmp_path, twin_fins):
     wing_xmls = plane.findall("wing")
     assert (wing_xmls[2].findtext("isDoubleFin") == "true") == twin_fins
 
-    for wing, wing_xml in zip([mainwing, elevator, fin], wing_xmls):
+    for wing, wing_xml in zip([main_wing, elevator, fin], wing_xmls):
         expected = [
             [wing._compute_xyz_of_WingXSec(i, x_nondim=x, z_nondim=0) for x in (0, 1)]
             for i in range(len(wing.xsecs))
@@ -352,7 +359,7 @@ def test_XFLR5_export_of_a_vertical_wing_with_twist(tmp_path):
     airplane = asb.Airplane(wings=[main_wing, fin])
     with pytest.raises(ValueError, match="'Fin', as the wing is vertical"):
         airplane.export_XFLR5_xml(tmp_path / "airplane.xml")
-    airplane.export_XFLR5_xml(tmp_path / "airplane.xml", mainwing=main_wing, fin=fin)
+    airplane.export_XFLR5_xml(tmp_path / "airplane.xml", main_wing=main_wing, fin=fin)
 
 
 def test_XFLR5_export_chooses_the_roles_of_wings(tmp_path):
@@ -360,8 +367,8 @@ def test_XFLR5_export_chooses_the_roles_of_wings(tmp_path):
     wings = [make_wing(1, 1, name=name, symmetric=True) for name in "ABCD"]
     path = tmp_path / "airplane.xml"
 
-    def export(wings, main_wing=None, **kwargs):
-        airplane = Airplane(wings=wings, main_wing=main_wing)
+    def export(wings, main=None, **kwargs):
+        airplane = Airplane(wings=wings, main_wing=main)
         text = airplane.export_XFLR5_xml(path, **kwargs)
         assert path.read_text() == text
         plane = ET.fromstring(text).find("Plane")
@@ -379,22 +386,28 @@ def test_XFLR5_export_chooses_the_roles_of_wings(tmp_path):
             roles = export(wings[:n])
         assert roles == dict(zip(("MAINWING", "ELEVATOR", "FIN"), "ABC"[:n]))
     with pytest.warns(UserWarning, match="No wings were specified"):
-        roles = export(wings[:3], main_wing="B")
+        roles = export(wings[:3], main="B")
     assert roles == {"MAINWING": "B", "ELEVATOR": "A", "FIN": "C"}
 
     a, b, c, d = wings
-    assert export(wings[:3], mainwing=c, elevator=a, fin=b) == dict(
+    assert export(wings[:3], main_wing=c, elevator=a, fin=b) == dict(
         MAINWING="C", ELEVATOR="A", FIN="B"
     )
+    with pytest.warns(DeprecationWarning, match="`mainwing` is now `main_wing`"):  # The name of version 4
+        assert export(wings[:3], mainwing=c, elevator=a, fin=b) == dict(MAINWING="C", ELEVATOR="A", FIN="B")
+    # A wing by its name, as everywhere
+    assert export(wings[:3], main_wing="C", elevator=a, fin="B") == dict(MAINWING="C", ELEVATOR="A", FIN="B")
+    with pytest.raises(ValueError, match=r"`fin` must be one wing.*named 'D'.*\['A', 'B', 'C'\]"):
+        export(wings[:3], main_wing="C", elevator=a, fin="D")
     with pytest.raises(ValueError, match="all wings must be specified"):
-        export(wings[:3], mainwing=a)
+        export(wings[:3], main_wing=a)
     with (
         pytest.warns(UserWarning, match="No wings were specified"),
         pytest.raises(ValueError, match="too many"),
     ):
         export(wings)
     with pytest.raises(NotImplementedError, match="Fuselage"):
-        export([a], mainwing=a, include_fuselages=True)
+        export([a], main_wing=a, include_fuselages=True)
 
 
 def test_XFLR5_export_warns_about_wings_that_XFLR5_mirrors(tmp_path):
@@ -817,14 +830,19 @@ def test_review_of_a_trimmed_batch_takes_the_deflections_of_each_state():
             assert review["analyses"][name]["CL"][i, 0] == pytest.approx(alone["analyses"][name]["CL"], rel=1e-6)
         assert review["modes"]["short_period"]["damping_ratio"][i, 0] == pytest.approx(
             alone["modes"]["short_period"]["damping_ratio"], rel=1e-6)
+    # An analysis with a reference point of its own is made again about each center of gravity: the same moments, modes
+    moved = asb.review(trim.airplane, trim.op_point, mass_props,
+                       analyses=(functools.partial(asb.AeroBuildup, xyz_ref=[0, 0, 0]), asb.LiftingLine))  # fmt: skip
+    assert moved["analyses"]["AeroBuildup"]["Cm"] == pytest.approx(cm, abs=1e-9)
+    assert moved["modes"]["short_period"]["damping_ratio"] == pytest.approx(review["modes"]["short_period"]["damping_ratio"], rel=1e-8)
 
 
 @pytest.mark.filterwarnings("error:.*design review")
 def test_review_modes_are_those_of_linearize():
     """
-    The review's modes are those of `trim.linearize().modes()` at a trim, to rounding, where `get_modes()` (level flight,
-    coefficients that don't change with the speed) gets a sign wrong: the phugoid of a glider at a low Reynolds number,
-    and the spiral of a batch of steep climbs.
+    The review's modes are those of `trim.linearize().modes()` at a trim, to the tolerance of its solver, where `get_modes()` gets a sign
+    wrong: the phugoid of a glider at a low Reynolds number without the derivatives by the speed (`u=True` has them), and
+    the spiral of a batch of steep climbs (level flight).
     """
     has_torch = importlib.util.find_spec("torch") is not None
     if has_torch:  # Before the objects that its tensors meet
@@ -833,7 +851,7 @@ def test_review_modes_are_those_of_linearize():
     def same_modes(review, trim):
         for mode, values in trim.linearize().modes().items():
             for key, value in values.items():
-                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-8, nan_ok=True)
+                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-6, nan_ok=True)
 
     # The glider of design-studies.qmd at 14 m/s (Re 240,000): the SD7037's moment changes with the speed, Cmu -0.019
     foil, tail_foil = asb.KulfanAirfoil("sd7037"), asb.KulfanAirfoil("naca0008")
@@ -851,10 +869,12 @@ def test_review_modes_are_those_of_linearize():
     review = asb.review(glide.airplane, glide.op_point, mass_props, analyses=(asb.AeroBuildup,))
     same_modes(review, glide)
     assert review["modes"]["phugoid"]["eigenvalue_real"] > 0.1  # It grows (+0.18 1/s in a flight in time)
-    aero = asb.AeroBuildup(glide.airplane, glide.op_point).run_with_stability_derivatives()
-    with warnings.catch_warnings():  # (Of the equations of level flight in a descent, where it sees a sign change)
-        warnings.simplefilter("ignore")
-        assert asb.get_modes(glide.airplane, glide.op_point, mass_props, aero)["phugoid"]["eigenvalue_real"] < 0
+    for u, grows in [(False, False), (True, True)]:
+        aero = asb.AeroBuildup(glide.airplane, glide.op_point).run_with_stability_derivatives(u=u)
+        with warnings.catch_warnings():  # (Of the equations of level flight in a descent, and of no "Cmu")
+            warnings.simplefilter("ignore")
+            phugoid = asb.get_modes(glide.airplane, glide.op_point, mass_props, aero)["phugoid"]
+        assert (phugoid["eigenvalue_real"] > 0.1) == grows
     assert "Modes by AeroBuildup, straight and descending at " in str(review)
 
     # Steep climbs, (2,) speeds by (2, 1) loadings: the spiral grows, where the equations of level flight say that it
@@ -945,6 +965,7 @@ def test_review_counts_the_moment_of_a_trims_thrust(tmp_path):
         faster = trim.op_point.copy()
         faster.velocity = 15.0
         assert faster._get_thrust_moment(trim.airplane, one) is None
+        assert "about the CG without its Trim's thrust: the op_point changed since" in str(review_of(moved, faster))
         for mass_props in (asb.MassProperties(mass=1.1, x_cg=0.05), asb.MassProperties(mass=1.0, x_cg=0.06)):
             assert trim.op_point._get_thrust_moment(trim.airplane, mass_props) is None
         other = trim.airplane.copy()

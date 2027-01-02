@@ -1,10 +1,11 @@
 import warnings
+import numpy as _onp
 from typing import Iterable, overload
 
 from tqdm import tqdm
 
 import aerosandbox.numpy as np
-from aerosandbox.tools.pretty_plots._utilities.natural_univariate_spline import (
+from aerosandbox.tools._pretty_plots._utilities.natural_univariate_spline import (
     NaturalUnivariateSpline as Spline,
     _SplineDegree,
 )
@@ -306,7 +307,7 @@ def bootstrap_fits(
 
     else:
         ### Determine which x-points to resample at
-        if isinstance(fit_points, int):
+        if isinstance(fit_points, (int, _onp.integer)):
             x_fit = np.linspace(np.min(x), np.max(x), fit_points)
         else:
             x_fit = np.array(fit_points)

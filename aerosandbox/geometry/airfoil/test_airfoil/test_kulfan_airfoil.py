@@ -25,7 +25,7 @@ def test_fit_has_the_shape_of_the_airfoil(name):
 def test_geometry_agrees_with_coordinates(TE_thickness):
     """All that is known in closed form from the weights, also with a blunt trailing edge."""
     kulfan = asb.KulfanAirfoil("naca4412").set_TE_thickness(TE_thickness)
-    airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)
+    airfoil = kulfan.to_airfoil(n_points_per_side=400)
     assert kulfan.TE_thickness == TE_thickness
     assert airfoil.TE_thickness == pytest.approx(TE_thickness, abs=1e-12)
     assert kulfan.TE_angle_deg() == pytest.approx(airfoil.TE_angle_deg(), abs=0.01)
@@ -151,7 +151,7 @@ def test_maxima_at_as_many_samples_as_terms_in_an_optimization(exponent):
 
 def test_operations_agree_with_those_on_coordinates():
     kulfan = asb.KulfanAirfoil("naca4412").set_TE_thickness(0.01)
-    airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)
+    airfoil = kulfan.to_airfoil(n_points_per_side=400)
     for changed, expected in [
         (kulfan.scale(1, 0.5), airfoil.scale(1, 0.5)),
         (kulfan.scale(1, -2), airfoil.scale(1, -2)),
@@ -444,6 +444,24 @@ def test_LE_radius_matches_published_values(name, LE_radius):
     """See Abbott & von Doenhoff, "Theory of Wing Sections", Appendix II."""
     kaf = asb.KulfanAirfoil(name)
     assert kaf.LE_radius() == pytest.approx(LE_radius, rel=0.1)
+
+
+def test_arguments_by_the_names_of_airfoil():
+    """`to_airfoil()` and `LE_radius()` take the names of `Airfoil`'s methods; those of version 4 work until version 6."""
+    kulfan = asb.KulfanAirfoil("naca4412")
+    airfoil = kulfan.to_airfoil(n_points_per_side=50)
+    assert airfoil.n_points() == 99  # The leading edge once
+    with pytest.warns(DeprecationWarning, match="`n_coordinates_per_side` is now `n_points_per_side`"):
+        assert np.all(kulfan.to_airfoil(n_coordinates_per_side=50).coordinates == airfoil.coordinates)  # ty: ignore[unknown-argument]  # On purpose
+    for a in (kulfan, airfoil):
+        with pytest.warns(DeprecationWarning, match="`softness` has no effect"):
+            assert a.LE_radius(softness=0.1) == a.LE_radius()
+    # Its old name gives the one warning whose cure works, not first a rename to `softness`, which warns again
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert kulfan.LE_radius(relative_softness=0.1) == kulfan.LE_radius()
+    assert [w.category for w in caught] == [DeprecationWarning]
+    assert "`relative_softness` has no effect" in str(caught[0].message)
 
 
 def test_warning_filters_stay_as_they_are():

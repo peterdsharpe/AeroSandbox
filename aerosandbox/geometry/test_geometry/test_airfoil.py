@@ -320,13 +320,13 @@ def test_add_control_surface_with_polar_functions():
     with pytest.warns(DeprecationWarning, match="work until version 6.*subclass of `Airfoil`") as record:
         af = Airfoil(
             "naca0012",
-            CL_function=lambda alpha, Re, mach=0, deflection=0: 0.1 * alpha,
+            CL_function=lambda Re, alpha, mach=0, deflection=0: 0.1 * alpha,  # Called by name, as in 4.6
             CD_function=lambda alpha, Re, mach=0, deflection=0: 0.01,
-            CM_function=lambda alpha, Re, mach=0, deflection=0: 0.001 * alpha,
+            CM_function=lambda *, alpha, Re, mach=0: 0.001 * alpha,
         )
     assert record[0].filename == __file__  # Python only shows it if it is in user code
 
-    kwargs = {"alpha": 2, "Re": 1e6, "mach": 0}
+    kwargs = {"alpha_deg": 2, "Re": 1e6, "mach": 0}  # Those of add_control_surface() by name, as generate_polars()'
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         afd = af.add_control_surface(deflection_deg=10, hinge_point_x=0.7)
@@ -338,7 +338,7 @@ def test_add_control_surface_with_polar_functions():
 
     # With modify_polars=False, the polar functions should be carried over unmodified.
     afd2 = af.add_control_surface(deflection_deg=10, modify_polars=False)
-    assert afd2.CL_function(**kwargs) == pytest.approx(0.1 * 2)
+    assert afd2.CL_function(alpha=2, Re=1e6) == pytest.approx(0.1 * 2)  # ty: ignore[missing-argument, unknown-argument]  # A function of your own
 
 
 @pytest.mark.parametrize("name", ["naca0012", "airfoil without coordinates"])
@@ -358,15 +358,15 @@ def test_add_control_surface_with_polar_functions_on_grids(name):
 
     alpha, Re = np.meshgrid(np.array([0.0, 2.0, 4.0]), np.array([3e5, 1e6]))
     for function in [afd.CL_function, afd.CD_function, afd.CM_function]:
-        on_grid = function(alpha=alpha, Re=Re, mach=0)
+        on_grid = function(alpha_deg=alpha, Re=Re, mach=0)
         assert on_grid.shape == (2, 3)
-        assert on_grid[1, 2] == pytest.approx(function(alpha=4.0, Re=1e6, mach=0))
+        assert on_grid[1, 2] == pytest.approx(function(alpha_deg=4.0, Re=1e6, mach=0))
 
-        broadcast = function(alpha=alpha[:1, :], Re=Re[:, :1], mach=0)
+        broadcast = function(alpha_deg=alpha[:1, :], Re=Re[:, :1], mach=0)
         assert broadcast == pytest.approx(on_grid)
 
     # XFoil 6.99 gives a change of +0.679 for the NACA 0012.
-    assert afd.CL_function(alpha=2, Re=1e6, mach=0) == pytest.approx(0.879, abs=0.05)
+    assert afd.CL_function(alpha_deg=2, Re=1e6, mach=0) == pytest.approx(0.879, abs=0.05)
 
 
 def test_optimize_through_control_surface_deflections():
@@ -752,6 +752,11 @@ def test_lift_at_zero_mach_is_that_of_neuralfoil():
     )
     assert aero["CL"] == pytest.approx(raw["CL"].item(), rel=1e-4)
     assert aero["CM"] == pytest.approx(raw["CM"].item(), rel=1e-4)
+    # The pitching moment of an airfoil is "CM"; asked by the key of the 3D results, the error says so
+    for a in (aero, asb.Airfoil("naca4412").get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)):
+        with pytest.raises(KeyError, match="pitching moment of an airfoil is 'CM'"):
+            a["Cm"]
+        assert "Cm" not in a
 
 
 def test_model_sizes_are_neuralfoils():
@@ -985,6 +990,7 @@ def test_draw(backend, AirfoilClass):
     airfoil = AirfoilClass("naca4412")
     figure = airfoil.draw(backend=backend, draw_mcl=True, show=False)
     if backend == "matplotlib":
+        assert figure is plt.gca()  # The axes, as other draws give (it used to return None)
         outline, camber_line = [line.get_xydata() for line in plt.gca().lines]
     else:
         outline, camber_line = [np.stack([t.x, t.y], axis=1) for t in figure.data]

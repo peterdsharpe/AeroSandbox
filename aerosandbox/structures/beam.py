@@ -85,7 +85,8 @@ class CantileverBeam(AeroSandboxObject):
 
     Examples
     --------
-    Size a carbon tube for 1000 N of lift at a load factor of 4, with a motor halfway:
+    Size a carbon tube for 1000 N of lift at a load factor of 4, with a motor halfway, so that it bends within the
+    theory, by at most 10% of its length:
 
     >>> from aerosandbox.structures import CantileverBeam, TubeSection, laminate
     >>> opti = asb.Opti()
@@ -108,6 +109,7 @@ class CantileverBeam(AeroSandboxObject):
     >>>     bending_moment=1.5 * beam.bending_moment, shear=1.5 * beam.shear
     >>> )
     >>> opti.subject_to([index <= 1 for index in failure_indices.values()])
+    >>> opti.subject_to(beam.heave[-1] <= 0.1 * 5)
     >>> opti.minimize(np.trapezoid(section.mass_per_length, y))
     >>> sol = opti.solve()
     >>> beam, section = sol(beam), sol(section)

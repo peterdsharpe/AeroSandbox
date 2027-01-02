@@ -20,6 +20,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.common import _Results
 
 
 @pytest.fixture(scope="module")
@@ -211,6 +212,16 @@ def test_values_of_containers(solved):
     assert sol(Frozen(y)).value == pytest.approx(3)
     assert sol(np.array([y, None], dtype=object))[0] == pytest.approx(3)
     assert sol(Pair(a=y, b=1)).a == pytest.approx(3)
+    # The results of an analysis stay results, whose keys of version 4 raise the error that names the new ones, also those
+    # of a sweep (they became plain dictionaries, where `"CDi" in results` was False)
+    opti = asb.Opti()
+    p, z = opti.parameter(1.0), opti.variable(init_guess=0)
+    opti.minimize((z - p) ** 2)
+    sweep = opti.solve_sweep({p: onp.array([1.0, 2.0])}, verbose=False)
+    for results, CL in ((sol(_Results({"CL": y})), 3), (sweep(_Results({"CL": z})), [1, 2])):
+        assert type(results) is _Results and results["CL"] == pytest.approx(CL)
+        with pytest.raises(KeyError, match="'CDi' is now 'CD_induced'"):
+            "CDi" in results
 
     # The arguments of a `functools.partial`, as of `analysis=functools.partial(asb.AeroBuildup, xtr_lower=x)`, also
     # nested; the partial itself stays as it is
@@ -360,6 +371,46 @@ def test_show_infeasibilities(capsys):
         expected = [2e3, 5e3] if log_transform else [5e3, 2e3]
         assert [float(v.split(" < ")[0]) for v in violations] == pytest.approx(expected)
         assert [float(v.split(" < ")[1]) for v in violations] == pytest.approx([1, 1])
+
+
+def test_infeasibilities(capsys):
+    """
+    A report that prints as `show_infeasibilities()`, with each element's margin: of the problem's constraints, with their
+    scales, or of comparisons asked for, also those that the problem leaves out, named by a dictionary's keys.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.array([0.0, 5.0]), lower=-10)
+    limit = x <= 2
+    opti.subject_to(limit, scale=10)
+    opti.minimize(np.sum(x))
+    start = opti.initial()
+    report = start.infeasibilities()
+    start.show_infeasibilities()
+    assert repr(report) + "\n" == capsys.readouterr().out  # As printed
+    bound, row = report["constraints"]
+    assert bound["margin"] == pytest.approx([10, 15]) and bound["violation"] == pytest.approx([0, 0])
+    assert row.keys() == {"constraint", "location", "element", "margin", "violation", "scaled"} and row["constraint"] == "limit"
+    assert row["margin"] == pytest.approx([2, -3]) and row["violation"] == pytest.approx([0, 3])
+    assert row["scaled"] == pytest.approx([0, 0.3]) and row["element"] == 1 and report["tolerance"] == 1e-3
+    # Comparisons asked for, in one evaluation: that of the problem as it has it, another by its key
+    asked = start.infeasibilities({"limit": limit, "spare": x[0] >= x[1] - 1}, tol=10)
+    assert [r["constraint"] for r in asked["constraints"]] == ["limit", "spare"]
+    assert asked["constraints"][0]["scaled"] == pytest.approx([0, 0.3]) and asked["constraints"][1]["margin"] == pytest.approx(-4)
+    assert repr(asked) == "No constraint is violated by more than 10."
+    # Those of a list or tuple that the problem leaves out, by their place
+    listed = start.infeasibilities((x[1] == 1, x[0] >= 1))["constraints"]
+    assert [r["constraint"] for r in listed] == ["of[0]", "of[1]"] and listed[0]["margin"] == pytest.approx(-4)  # Minus the distance
+    line = sys._getframe().f_lineno
+    assert listed[0]["location"] == f"test_opti_sol.py:{line - 2}"
+    # The same of `opti` after a failed solve, at its last point
+    with pytest.warns(UserWarning, match="failed"):
+        failed = opti.solve(verbose=False, max_iter=0, on_failure="last")
+    (of_opti,) = opti.infeasibilities([x[0] >= 1])["constraints"]
+    assert of_opti["location"] == f"test_opti_sol.py:{sys._getframe().f_lineno - 1}"
+    assert of_opti["margin"] == pytest.approx(failed.infeasibilities([x[0] >= 1])["constraints"][0]["margin"])
+    assert opti.best_iteration is failed.best_iteration is None
+    with pytest.raises(TypeError, match="takes comparisons"):
+        start.infeasibilities(x)
 
 
 def test_violation():
@@ -541,14 +592,16 @@ def test_requirements_of_a_sweep_are_checked_once_each_and_a_check_that_fails_si
     x = opti.variable(init_guess=1.0)
     opti.minimize((x - 2) ** 2)
 
-    def boom(V):  # Raises with numbers, at `at` too
+    def boom(V):  # Raises with numbers, at `at` too: there, where the solve holds it, the check can't tell
         if not np.is_symbolic(x):
             raise RuntimeError("boom")
         return x * V
 
     opti.require("boom", boom, upper=5, at=onp.array([1.0]), check_over=onp.linspace(1, 2, 3), why="w", source="wish")
-    with pytest.warns(UserWarning, match=r"The requirement 'boom' \(wish: w\) could not be checked after the solve: RuntimeError"):
-        opti.solve(verbose=False)
+    with pytest.warns(UserWarning, match=r"'boom' can't be judged at the solution: at `at`, where the solve holds it, its "
+                      r"function fails with the solution's numbers \(RuntimeError: boom\)"):  # fmt: skip
+        sol = opti.solve(verbose=False)
+    assert "NOT KNOWN" in repr(sol.requirements())
 
 
 def test_requirements_with_any_bounds_and_points():
@@ -583,7 +636,7 @@ def test_requirements_with_any_bounds_and_points():
     table = report.to_pandas()
     assert isinstance(table, pd.DataFrame) and list(table["name"]) == report["name"] and "reason" in table
 
-    wrong: list[dict[str, Any]] = [{}, {"lower": 0, "equal": 1}, {"upper": 1, "equal": 1}]
+    wrong: list[dict[str, Any]] = [{}, {"lower": 0, "equal_to": 1}, {"upper": 1, "equal_to": 1}]
     for bounds in wrong:
         with pytest.raises(TypeError, match="lower="):
             opti.require("bad", lambda: x, **bounds)
@@ -591,10 +644,10 @@ def test_requirements_with_any_bounds_and_points():
     opti = asb.Opti()
     x = opti.variable(init_guess=0.0)
     opti.minimize((x - 3) ** 2)
-    opti.require("x", lambda: x, equal=1)
+    opti.require("x", lambda: x, equal_to=1)
     row = opti.solve(verbose=False).requirements().rows[0]
     assert row["margin"] == pytest.approx(0, abs=1e-7)
-    assert row["multiplier"] == pytest.approx(4)  # -d(objective) / d(equal) = -2 (1 - 3)
+    assert row["multiplier"] == pytest.approx(4)  # -d(objective) / d(equal_to) = -2 (1 - 3)
 
     # The tolerance is that of the solve that made the point, not of a later one
     loose = opti.solve(verbose=False, options={"ipopt.constr_viol_tol": 1e-2})
@@ -715,6 +768,52 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
     trims = asb.Trim(sol(airplane), asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])), sol(mass_props), controls=["Elevator"])
     assert onp.isnan(quantity[0]) and quantity[1:] == pytest.approx(trims.static_margin, abs=1e-6)
 
+    # Where it fails with the solution's numbers at a point of `at`, where the solve holds it (as a trim that the solve
+    # found beyond the stall, and the numbers don't), the check can't compare there: NOT KNOWN, with the reason, no error
+    opti, x_cg, airplane, mass_props = make_trimmed_glider(None)
+
+    def fails_with_numbers(op):
+        if np.is_number(x_cg) and onp.any(op.velocity == 8.0):
+            raise asb.Trim.TrimError("Found no trim for 1 of 2 operating point(s)")
+        return asb.Trim(airplane, op, mass_props, controls=["Elevator"]).static_margin
+
+    opti.require("numbers", fails_with_numbers, lower=0.05, at=asb.OperatingPoint(velocity=onp.array([8.0, 14.0])),
+                 check_over=asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])))  # fmt: skip
+    with pytest.warns(UserWarning, match="'numbers' can't be judged at the solution: at `at`, where the solve holds it"):
+        sol = opti.solve(verbose=False)
+    row = sol.requirements().rows[1]
+    assert not row["known"] and not row["met"] and "NOT KNOWN" in repr(sol.requirements())
+    assert row["reason"].startswith("not known: at `at`, where the solve holds it, its function fails with the solution's "
+                                    "numbers (at point 0: TrimError: Found no trim")  # fmt: skip
+    # Missed at a point where it gives a value, 25 m/s: MISSED there, with why it is not known at 8 m/s. After the run
+    # at `at` and `check_over` together fails, the points of `check_over` run one by one, not all at once first
+    opti, x_cg, airplane, mass_props = make_trimmed_glider(None)
+    runs = []
+    record = runs.append  # (The check runs copies of what the function refers to, but a builtin as it is)
+
+    def missed_at_25(op):
+        if np.is_number(x_cg):
+            record(tuple(onp.atleast_1d(op.velocity)))
+        return fails_with_numbers(op) - onp.where(op.velocity > 20, 1.0, 0.0)
+
+    opti.require("numbers", missed_at_25, lower=0.05, at=asb.OperatingPoint(velocity=onp.array([8.0, 14.0])),
+                 check_over=asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])))  # fmt: skip
+    with pytest.warns(UserWarning, match=r"'numbers' \(worst at velocity=25, by [\d.]+\) is missed at points of `check_over`"
+                      r".*Elsewhere, 'numbers' is not known: at `at`, where the solve holds it"):  # fmt: skip
+        sol = opti.solve(verbose=False)
+    row = sol.requirements().rows[1]
+    assert row["known"] and not row["met"] and row["worst_point"] == {"velocity": 25.0}
+    assert "MISSED" in repr(sol.requirements()) and row["reason"].startswith("not known: at `at`")
+    assert (8.0, 14.0, 25.0) not in runs and (25.0,) in runs
+    # A point checked without a trim, 2 m/s, is missed there, as where the function fails at no point of `at`
+    opti, x_cg, airplane, mass_props = make_trimmed_glider(None)
+    opti.require("numbers", fails_with_numbers, lower=0.05, at=asb.OperatingPoint(velocity=onp.array([8.0, 14.0])),
+                 check_over=asb.OperatingPoint(velocity=onp.array([2.0, 8.0, 14.0, 25.0])))  # fmt: skip
+    with pytest.warns(UserWarning, match=r"'numbers' \(worst at velocity=2, with no value there\) is missed"):
+        sol = opti.solve(verbose=False)
+    row = sol.requirements().rows[1]
+    assert row["known"] and not row["met"] and row["worst_point"] == {"velocity": 2.0} and onp.isnan(row["margin"])
+
 
 def test_analyze_holds_the_design_and_solves_its_trims():
     """
@@ -756,6 +855,13 @@ def test_analyze_holds_the_design_and_solves_its_trims():
         slow.analyze()
     notes = "\n".join(error.value.__notes__)
     assert re.search(r"slow/ at trim.py:\d+: missed by", notes) and "fast/" not in notes  # Only what is missed
+
+    # Without unknowns of analyses, the design is the point, as a solve that converged at once (it used to have no status)
+    plain = asb.Opti()
+    y = plain.variable(init_guess=3)
+    plain.minimize(y**2)
+    point = plain.analyze()
+    assert point(y) == 3 and point.success and point.status == "converged" and point.iterations == 0
 
 
 def test_requirements_trim_with_an_analysis_that_is_a_partial_over_a_variable():

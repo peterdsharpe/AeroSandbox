@@ -28,7 +28,7 @@ light = propulsion_electric.motor_propeller_battery_performance(  # A quarter of
 
 []{#sec-apw-propulsion}
 
-A 9-inch propeller that pulls a small airplane with 2 N at 15 m/s needs about `{python} f"{opening['shaft power']:.0f}"` W at its shaft, and `{python} f"{opening['battery power']:.0f}"` W from the battery. You can calculate such numbers from the diameter alone, from the shape of the blades, or for a propeller together with its motor and battery:
+A 9-inch propeller that pulls a small airplane with 2 N at 15 m/s needs about `{python} f"{opening['shaft_power']:.0f}"` W at its shaft, and `{python} f"{opening['battery_power']:.0f}"` W from the battery. You can calculate such numbers from the diameter alone, from the shape of the blades, or for a propeller together with its motor and battery:
 
 | Function or class | What it calculates |
 | ----- | ------ |
@@ -99,7 +99,7 @@ ax.set_title("Large, lightly loaded propellers waste less power")
 plt.show()
 ```
 
-This is why human-powered airplanes and heavy drones have such large propellers (@fig-prop-eta). At high speed, the size matters less. The factor of 0.8 is only a guess: from the blades, we get `{python} f"{opening['shaft power']:.0f}"` W, so here it is `{python} f"{0.8 * shaft_power / opening['shaft power']:.2f}"`. For a small propeller at a low disk loading, it is lower: at a quarter of the thrust, the blades of this propeller give an efficiency of `{python} f"{light['propeller efficiency']:.0%}"`, where the factor 0.8 gives `{python} f"{0.5 * 15 / propeller_shaft_power_from_thrust(0.5, disk_area, 15, 1.225):.0%}"`: their friction stays, while the thrust shrinks. So for small, lightly loaded propellers, as of model airplanes, take the power from the blades.
+This is why human-powered airplanes and heavy drones have such large propellers (@fig-prop-eta). At high speed, the size matters less. The factor of 0.8 is only a guess: from the blades, we get `{python} f"{opening['shaft_power']:.0f}"` W, so here it is `{python} f"{0.8 * shaft_power / opening['shaft_power']:.2f}"`. For a small propeller at a low disk loading, it is lower: at a quarter of the thrust, the blades of this propeller give an efficiency of `{python} f"{light['propeller_efficiency']:.0%}"`, where the factor 0.8 gives `{python} f"{0.5 * 15 / propeller_shaft_power_from_thrust(0.5, disk_area, 15, 1.225):.0%}"`: their friction stays, while the thrust shrinks. So for small, lightly loaded propellers, as of model airplanes, take the power from the blades.
 
 ## Thrust and power from the blades
 
@@ -164,10 +164,10 @@ match = motor_propeller_battery_performance(
 )
 print(f"Rotation speed:       {match['rpm']:.0f} rpm")
 print(f"Throttle:             {match['throttle']:.0%}")
-print(f"Battery current:      {match['battery current']:.1f} A")
-print(f"Battery power:        {match['battery power']:.0f} W")
-print(f"Propeller efficiency: {match['propeller efficiency']:.0%}")
-print(f"Motor efficiency:     {match['motor efficiency']:.0%}")
+print(f"Battery current:      {match['battery_current']:.1f} A")
+print(f"Battery power:        {match['battery_power']:.0f} W")
+print(f"Propeller efficiency: {match['propeller_efficiency']:.0%}")
+print(f"Motor efficiency:     {match['motor_efficiency']:.0%}")
 ```
 
 Or give the throttle, and get the thrust, here at 8 m/s:
@@ -185,9 +185,9 @@ print(f"Thrust at 60% throttle: {climb['thrust']:.1f} N")
 #| code-fold: true
 #| code-summary: "Show plotting code"
 steps = {
-    "from the battery cells": match["battery power"],
-    "into the controller": match["motor voltage"] * match["motor current"],
-    "at the propeller shaft": match["shaft power"],
+    "from the battery cells": match["battery_power"],
+    "into the controller": match["motor_voltage"] * match["motor_current"],
+    "at the propeller shaft": match["shaft_power"],
     "thrust × airspeed": match["thrust"] * airspeed,
 }
 colors = ["0.82", "0.82", "0.82", "C0"]
@@ -200,7 +200,7 @@ ax.invert_yaxis()
 ax.set_yticks([])
 ax.grid(axis="y", visible=False)
 ax.set_xlabel("Power [W]")
-efficiency = match["overall efficiency"]
+efficiency = match["overall_efficiency"]
 ax.set_title(f"{efficiency:.0%} of the battery's power moves the airplane")
 plt.show()
 ```
@@ -225,9 +225,9 @@ for diameter, pitch in [(9, 6), (11, 8), (13, 10), (13, 6)]:
     )
     print(
         f"{diameter}x{pitch}: "
-        f"propeller {result['propeller efficiency']:.0%}, "
-        f"motor {result['motor efficiency']:.0%}, "
-        f"battery power {result['battery power']:.0f} W"
+        f"propeller {result['propeller_efficiency']:.0%}, "
+        f"motor {result['motor_efficiency']:.0%}, "
+        f"battery power {result['battery_power']:.0f} W"
     )
 ```
 
@@ -267,8 +267,8 @@ def fly(cell_model, state_of_charge):
                 "battery_resistance": n_series * at_rest["series_resistance"],
             },
         )
-        cell = cell_model.performance(pack["battery current"], **states, **installation)
-        rc_voltage = pack["battery current"] * cell["rc_resistances"][0]
+        cell = cell_model.performance(pack["battery_current"], **states, **installation)
+        rc_voltage = pack["battery_current"] * cell["rc_resistances"][0]
     return pack, cell
 
 
@@ -317,7 +317,7 @@ max_torque = max_power / voltage / (kv * np.pi / 30)  # N m
 
 by_power = mass_motor_electric(max_power)
 by_torque = mass_motor_electric(
-    max_power, kv_rpm_volt=kv, voltage=voltage, method="ndarc"
+    max_power, kv=kv, voltage=voltage, method="ndarc"
 )
 constants = motor_electric_constants(kv, max_torque=max_torque)
 

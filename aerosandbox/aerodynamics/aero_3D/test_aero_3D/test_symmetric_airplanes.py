@@ -100,10 +100,10 @@ def make_airplane(as_halves=False) -> asb.Airplane:
     )
 
 
-def make_analysis(Analysis, airplane, states):
+def make_analysis(Analysis, airplane, states, velocity=20):
     """An analysis of the airplane at an array of states, the rows of `states`, with a coarse mesh."""
     op_point = asb.OperatingPoint(
-        velocity=20,
+        velocity=velocity,
         **{
             name: states[:, i]
             for i, name in enumerate(["alpha_deg", "beta_deg", "p", "q", "r"])
@@ -167,8 +167,13 @@ def get_condition(Analysis) -> float:
 
 
 @pytest.mark.parametrize("Analysis", ANALYSES)
-def test_symmetric_airplane(Analysis, in_library):
+def test_symmetric_airplane(Analysis, in_library, request):
     rounding = ROUNDING * get_condition(Analysis)
+    if request.node.callspec.params["in_library"] == "jax":
+        # Compiled by XLA, mirror images of the same operations can round differently (as in its fused, vectorized
+        # loops), and the smooth steps of the vortices' solid cores, steep in places, pass that on where the wake of a wing
+        # reaches another: up to 2.1e-12 of the largest coefficient seen, in NonlinearLiftingLine (not without those cores)
+        rounding = max(rounding, 1e-11)
     coefficients, derivatives = split(
         in_library(get_coefficients(Analysis, make_airplane()), STATES)
     )
@@ -252,3 +257,22 @@ def test_stability_derivatives_of_a_batch_in_an_optimization():
     assert onp.stack([sol(aero[key]) for key in keys]) == pytest.approx(
         expected, rel=0, abs=1e-6 * onp.max(onp.abs(expected))
     )
+
+
+@pytest.mark.parametrize("Analysis", ANALYSES)
+def test_derivatives_by_the_speed(Analysis, in_library):
+    """
+    With `u=True`, the derivatives by u / V are V times those by the speed, at the same angles, atmosphere and rates
+    [rad/s], in every library: here, central differences of `run()` in NumPy, in a sideslip, roll, pitch and yaw. With
+    the other derivatives, as a batch of changes in PyTorch.
+    """
+    airplane, state, coefficients = make_airplane(), onp.array([[3.0, 4.0, 0.3, 0.1, 0.2]]), LONGITUDINAL + LATERAL
+
+    def by_the_speed(velocity):
+        aero = make_analysis(Analysis, airplane, state, velocity).run_with_stability_derivatives(p=False, r=False, u=True)
+        return np.concatenate([aero[k + "u"] for k in coefficients])
+
+    step = 1e-5
+    at = [make_analysis(Analysis, airplane, state, 20.0 * (1 + sign * step)).run() for sign in (1, -1)]
+    expected = onp.concatenate([(at[0][k] - at[1][k]) / (2 * step) for k in coefficients])
+    assert in_library(by_the_speed, 20.0) == pytest.approx(expected, rel=0, abs=1e-6 * onp.max(onp.abs(expected)))

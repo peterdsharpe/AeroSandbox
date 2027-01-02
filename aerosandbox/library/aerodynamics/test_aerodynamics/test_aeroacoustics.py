@@ -145,7 +145,7 @@ def test_uci_data():
         path, encoding="utf-8"
     ).T
     bl = aa.naca0012_boundary_layer_thicknesses(
-        velocity * chord / NU, alpha_deg=alpha, chord=chord, tripped=True
+        Re=velocity * chord / NU, alpha_deg=alpha, chord=chord, tripped=True  # `Re`, as everywhere
     )
     assert bl["displacement_thickness_suction"] == pytest.approx(
         delta_star_suction, rel=0.0025

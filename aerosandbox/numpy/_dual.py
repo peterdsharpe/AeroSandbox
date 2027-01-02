@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
-from aerosandbox.numpy import _dispatch
+from aerosandbox.numpy import _dispatch, _unsolved
 from aerosandbox.numpy._dispatch import _libraries
 from aerosandbox.numpy._unsolved import (
     ACCUMULATIONS,
@@ -56,9 +56,9 @@ class Dual(_Operators):
         if method == "reduce" and ufunc in REDUCTIONS:
             kwargs.setdefault("axis", 0)
             return REDUCTIONS[ufunc](*inputs, **kwargs)
-        if method == "accumulate" and ufunc in ACCUMULATIONS:
+        if method == "accumulate" and ufunc in _ACCUMULATIONS:
             kwargs.setdefault("axis", 0)
-            return ACCUMULATIONS[ufunc](*inputs, **kwargs)
+            return _ACCUMULATIONS[ufunc](*inputs, **kwargs)
         if method != "__call__":
             raise TypeError(
                 f"np.{ufunc.__name__}.{method}() has no derivatives here. Write it with other functions."
@@ -66,6 +66,8 @@ class Dual(_Operators):
         return apply_ufunc(ufunc, inputs, kwargs)
 
     def __array_function__(self, func, types, args, kwargs):
+        if _unsolved._written:
+            _check(args)
         rule = FUNCTIONS.get(func)
         if rule is not None:
             return rule(*args, **kwargs)
@@ -108,6 +110,8 @@ class Dual(_Operators):
         return f"Dual({self.value!r}, tangent={self.tangent!r})"
 
     def __getitem__(self, i):
+        if _unsolved._written:
+            _unsolved.check_value(self.value)
         if type(i) is tuple and any(type(j) is Dual for j in i) or type(i) is Dual:
             i = values(i)
         value = self.value[i]
@@ -120,8 +124,16 @@ class Dual(_Operators):
         return Dual(value, self.tangent[(slice(None), *index)])
 
     def __setitem__(self, i, new):
-        # Like an unsolved array, this owns its elements: views of it keep theirs.
+        # Like an unsolved array, this owns its elements: parts taken before raise where they are used (see
+        # `_unsolved._written`), as tangents are shared by identity (`x + 1`), so they can't follow a write in place.
         i = values(i)
+        old = self.value
+        if type(old) is np.ndarray and id(old.base) in _unsolved._written:
+            raise TypeError(
+                "This array is a part of another one, and with NumPy's arrays, this would change both. Set the "
+                "elements of the other one, as in `A[0, 1] = 5` instead of `A[0][1] = 5`, or make a copy first: "
+                "`np.array(x)`."
+            )
         value = np.array(self.value, dtype=float)
         value[i] = values(new)
         numbers = np.arange(value.size).reshape(value.shape)[i]
@@ -130,6 +142,8 @@ class Dual(_Operators):
             _lift(new.tangent, np.ndim(numbers)) if type(new) is Dual else 0.0
         )
         self.value, self.tangent = value, tangent.reshape(self.tangent.shape)
+        if type(old) is np.ndarray and old.base is None:  # (Not of a part, whose value is a view: as `row += 1`)
+            _unsolved.note_write(old, value, i)
 
     def fill(self, value):
         self[...] = value
@@ -215,6 +229,18 @@ def values(x: Any) -> Any:
     if isinstance(x, (list, tuple, dict)):
         return tree(lambda i: i.value if type(i) is Dual else i, x)
     return x
+
+
+def _check(args) -> None:
+    """Raise an error if an array in `args` is a part taken before a write changed it (see `_unsolved._written`)."""
+    for x in args:
+        if type(x) is Dual:
+            _unsolved.check_value(x.value)
+        elif isinstance(x, (list, tuple)):
+            _check(x)
+
+
+_unsolved._OWN_FILES.add(__file__)
 
 
 def _lift(tangent, ndim: int):
@@ -361,6 +387,8 @@ def _slope(rule, *args):
 
 
 def apply_ufunc(ufunc, inputs, kwargs):
+    if _unsolved._written:
+        _check(inputs)
     rules = UFUNCS.get(ufunc)
     if rules is None:
         return _apply_other_ufunc(ufunc, inputs, kwargs)
@@ -422,12 +450,26 @@ def _operator(ufunc, reflected=False):
     return lambda self, other: apply_ufunc(ufunc, (self, other), {})
 
 
+def _in_place(ufunc):
+    """`x += y` and the others: a new array, as for unsolved ones, that writes all of `x` (see `__setitem__`)."""
+
+    def operate(self, other):
+        result = apply_ufunc(ufunc, (self, other), {})
+        old = self.value
+        if type(old) is np.ndarray and old.base is None:
+            _unsolved.note_write(old, values(result), ...)
+            self.value = old.copy()  # So that another name of it, as `y` in `y = x; x += 1`, gives new parts later
+        return result
+
+    return operate
+
+
 for _name, _ufunc in dict(
     add=np.add, sub=np.subtract, mul=np.multiply, truediv=np.divide, pow=np.power
 ).items():
     setattr(Dual, f"__{_name}__", _operator(_ufunc))
     setattr(Dual, f"__r{_name}__", _operator(_ufunc, reflected=True))
-    setattr(Dual, f"__i{_name}__", _operator(_ufunc))
+    setattr(Dual, f"__i{_name}__", _in_place(_ufunc))
 
 
 def matmul(a, b):
@@ -516,6 +558,10 @@ def _extreme(choose):
 def _prod(a, axis=None, dtype=None, out=None, keepdims=False):
     if axis is None:
         return _prod(np.ravel(a), 0, keepdims=keepdims)
+    if isinstance(axis, (tuple, list)):  # One axis after the other, the last first: the others keep their numbers
+        for i in sorted(np.atleast_1d(axis) % np.ndim(values(a)), reverse=True):
+            a = _prod(a, int(i), keepdims=keepdims)
+        return a
     x = np.moveaxis(a, axis, -1)
     # The product of all others, for each element: of those before it and of those after it
     ones = np.ones(x.shape[:-1] + (1,))
@@ -560,6 +606,30 @@ def _cumprod(a, axis=None, dtype=None, out=None):
             x.tangent[..., i : i + 1] * np.cumprod(others, axis=-1)[None, ..., i:]
         )
     return _moveaxis(Dual(y, tangent), -1, axis)
+
+
+def _accumulate(ufunc):
+    """`ufunc.accumulate()`: one element after the other, by the rule of `ufunc`."""
+
+    def accumulate(x, axis=0, dtype=None, out=None):
+        x = np.moveaxis(as_array(x), axis, 0)
+        results = [x[0]]
+        for item in x[1:]:
+            results.append(ufunc(results[-1], item))
+        return np.moveaxis(np.stack(results), 0, axis)
+
+    return accumulate
+
+
+# (Those of `_unsolved.py` for the maximum and minimum call `np.maximum.accumulate()` again, which would come back here)
+_ACCUMULATIONS = {**ACCUMULATIONS, np.maximum: _accumulate(np.maximum), np.minimum: _accumulate(np.minimum)}
+
+
+def _sinc(x):
+    value = np.sinc(x.value)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        slope = np.where(x.value == 0, 0.0, (np.cos(np.pi * x.value) - value) / x.value)
+    return Dual(value, x.tangent * slope)
 
 
 def _where(condition, x=None, y=None):
@@ -756,6 +826,7 @@ FUNCTIONS = {
     np.concat: _concatenate, np.squeeze: _same_order(np.squeeze), np.expand_dims: _same_order(np.expand_dims),
     np.copy: _same_order(np.copy), np.linalg.solve: _solve, np.linalg.inv: _inv, np.linalg.det: _det,
     np.interp: _interp, np.sort: _sort, np.matmul: matmul,
+    np.sinc: _sinc,
 }  # fmt: skip
 VALUES_ONLY = {
     *ONLY_SHAPE, *INDICES, np.isclose, np.allclose, np.array_equal, np.count_nonzero, np.isin, np.searchsorted,

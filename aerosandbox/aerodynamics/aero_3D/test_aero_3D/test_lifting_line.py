@@ -312,6 +312,8 @@ def test_forces_of_wings_and_fuselage_add_up():
         aero.get("wing_aero", [])
     with pytest.raises(KeyError, match="'wing_aero' is now 'wing_aero_components'"):
         _ = "wing_aero" in aero  # No silent False for code written for 4.x
+    with pytest.raises(KeyError, match="pitching moment of an airplane is 'Cm'"):  # "CM" of an airfoil
+        aero["CM"]
     assert "wing_aero_components" in aero and "not a result" not in aero
     for key in ("L", "D", "Y", "l_b", "m_b", "n_b", "F_g", "F_b", "F_w", "M_g", "M_b", "M_w"):  # fmt: skip
         of_wings = sum(np.array(getattr(wing, key)) for wing in wings)
@@ -816,6 +818,34 @@ def test_lifting_line_with_flow_from_any_direction(alpha, beta):
     assert aero["CD"] > 0
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_flow_along_the_span(AnalysisClass):
+    """
+    Within 5 degrees of a flow along the span, the strips' airfoils see almost no flow, at a Reynolds number of almost 0,
+    and their drag is far too high (at 90 degrees of sideslip, CD 6.7, against 0.009 at 80 degrees and 0.005 at 0): the
+    analyses warn there, and not at 80 degrees. `NonlinearLiftingLine` gave 1.4e7 without a warning, from NeuralFoil at a
+    Reynolds number of 0.
+    """
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[asb.WingXSec([0, y, 0], chord=1, airfoil=asb.Airfoil("naca0012")) for y in (0, 4)],
+    )
+
+    def run(beta):
+        return AnalysisClass(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20, beta_deg=beta)).run()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run(80)
+    for beta in (89, 90, -90):
+        with pytest.warns(UserWarning, match="within 5 degrees of their lifting line"):
+            aero = run(beta)
+        assert 0 < aero["CD"] < 10
+    if AnalysisClass is asb.LiftingLine:  # A batch: strips and points are counted apart
+        with pytest.warns(UserWarning, match=r"at (\d+) of \1 strips in 1 of 2 operating points"):
+            run(np.array([0, 90]))
+
+
 def test_lifting_line_without_airspeed():
     """At the start of a takeoff run, the forces are zero."""
     wing_aero = asb.LiftingLine(
@@ -1139,12 +1169,16 @@ def test_offset_between_the_lifting_lines_of_an_h_tail():
     assert get_Cm(0.1, tail_semispan=1.201) == pytest.approx(get_Cm(0.1), rel=0.01)
 
 
-def test_strut_to_the_tip_of_a_wing():
-    """At a small angle, the lifting lines must keep their distance, also if the wings meet end to end."""
+@pytest.mark.parametrize("Analysis", [asb.LiftingLine, asb.VortexLatticeMethod])
+def test_strut_to_the_tip_of_a_wing(Analysis):
+    """
+    At a small angle, the lifting lines must keep their distance, also if the wings meet end to end. There, the tip vortices
+    of the two are resolved: the core of the wake of one where it reaches another wing does not blur them.
+    """
 
     def get_CL(distance_from_tip, spanwise_resolution=4):
         y = 4 - distance_from_tip
-        return asb.LiftingLine(
+        return Analysis(
             airplane=asb.Airplane(
                 wings=[
                     asb.Wing(

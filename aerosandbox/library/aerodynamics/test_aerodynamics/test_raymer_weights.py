@@ -138,6 +138,8 @@ def test_cargo_transport_mass_hydraulics():
     # W_hydraulics = 0.2673 * 2 * (129.5 + 112.6)^0.937
     #              = 91.59 lb = 41.54 kg
     assert mass == pytest.approx(91.587 * u.lbm, rel=1e-3)
+    # The main wing by its name, as everywhere
+    assert raymer_ct.mass_hydraulics(airplane, fuselage, main_wing=main_wing.name) == pytest.approx(mass, rel=1e-12)
 
 
 def test_general_aviation_mass_main_landing_gear():
@@ -148,19 +150,16 @@ def test_general_aviation_mass_main_landing_gear():
     the gear length in feet. Regression test for the length being divided by
     12 twice (i.e., inches / 144).
 
-    C172-class inputs: W = 2450 lb, L_m = 26 in. Note that the current code
-    computes N_l = n_gear * 1.5 = 3 (with the default n_gear=2) and uses the
-    design TOGW for W_l; the hand computation below uses those same values.
+    C172-class inputs: W = 2450 lb, L_m = 26 in, and N_l = 1.5 * 3 with Raymer's typical gear load
+    factor of 3, the default, and the design TOGW for W_l.
     """
     mass = raymer_ga.mass_main_landing_gear(
         main_gear_length=26 * u.inch,
         design_mass_TOGW=2450 * u.lbm,
     )
 
-    ### Hand computation, in Raymer's units (lb, in):
-    # W_main_landing_gear = 0.095 * (3 * 2450)^0.768 * (26 / 12)^0.409
-    #                     = 121.44 lb = 55.09 kg
-    assert mass == pytest.approx(121.443 * u.lbm, rel=1e-3)
+    ### Hand computation, in Raymer's units (lb, in)
+    assert mass == pytest.approx(0.095 * (4.5 * 2450) ** 0.768 * (26 / 12) ** 0.409 * u.lbm)
 
 
 def test_general_aviation_mass_nose_landing_gear():
@@ -170,19 +169,16 @@ def test_general_aviation_mass_nose_landing_gear():
     where "L_n = extended nose gear length, in." - so (L_n / 12) is the gear
     length in feet. Regression test for the length being divided by 12 twice.
 
-    C172-class inputs: W = 2450 lb, L_n = 20 in. Note that the current code
-    computes N_l = n_gear * 1.5 = 1.5 (with the default n_gear=1) and uses the
-    design TOGW for W_l; the hand computation below uses those same values.
+    C172-class inputs: W = 2450 lb, L_n = 20 in, and N_l = 1.5 * 3 with Raymer's typical gear load
+    factor of 3, the default, and the design TOGW for W_l.
     """
     mass = raymer_ga.mass_nose_landing_gear(
         nose_gear_length=20 * u.inch,
         design_mass_TOGW=2450 * u.lbm,
     )
 
-    ### Hand computation, in Raymer's units (lb, in):
-    # W_nose_landing_gear = 0.125 * (1.5 * 2450)^0.566 * (20 / 12)^0.845
-    #                     = 20.059 lb = 9.099 kg
-    assert mass == pytest.approx(20.059 * u.lbm, rel=1e-3)
+    ### Hand computation, in Raymer's units (lb, in)
+    assert mass == pytest.approx(0.125 * (4.5 * 2450) ** 0.566 * (20 / 12) ** 0.845 * u.lbm)
 
 
 def make_wing(
@@ -360,6 +356,11 @@ def test_thickness_to_chord():
     assert left == pytest.approx(right, rel=1e-2)
     assert abs(right) > 0.1 * mass(0)
 
+    # In single precision, too: the weights of the thinnest reach exp(100), beyond what it holds (which gave NaN)
+    torch = pytest.importorskip("torch")
+    thicknesses = torch.tensor([0.15, 0.15, 0.15, 0.01], dtype=torch.float32)
+    assert float(raymer_ct._thinnest(thicknesses)) == pytest.approx(0.01, rel=1e-5)
+
 
 def test_cargo_transport_wing_against_weight_statement():
     """
@@ -410,11 +411,8 @@ def test_gear_load_factor():
         * u.lbm
     )
     assert raymer_ct.mass_main_landing_gear(
-        *main_gear, n_wheels=8, n_shock_struts=2, gear_load_factor=3
-    ) == pytest.approx(expected)
-    assert raymer_ct.mass_main_landing_gear(
         *main_gear, n_wheels=8, n_shock_struts=2
-    ) == pytest.approx(expected * (2 / 3) ** 0.25)
+    ) == pytest.approx(expected)
 
     # Raymer Eq. 15.30: a nose gear of 80 in with 2 (default) or 4 wheels
     nose_gear = (80 * u.inch, 95e3 * u.lbm)
@@ -431,15 +429,22 @@ def test_gear_load_factor():
             0.032 * 95e3**0.646 * 4.5**0.2 * 80**0.5 * n_wheels**0.45 * u.lbm
         )
 
+    # `n_gear`, the name of 4.6, was documented as the number of gears, with defaults of 2 and 1, but is the gear load
+    # factor: it works as there, with a warning. By default, 4.6 gave gears lighter by 10% to 46%.
     for function, exponent, n_gear in [
         (raymer_ct.mass_nose_landing_gear, 0.2, 1),
         (raymer_ga.mass_nose_landing_gear, 0.566, 1),
         (raymer_ga.mass_main_landing_gear, 0.768, 2),
     ]:
-        assert function(1.0, 1000, gear_load_factor=3) / function(
-            1.0, 1000
-        ) == pytest.approx((3 / n_gear) ** exponent)
-        assert function(1.0, 1000, n_gear=3) == function(1.0, 1000, gear_load_factor=3)
+        with pytest.warns(DeprecationWarning, match="`n_gear` is now `gear_load_factor`"):
+            old = function(1.0, 1000, n_gear=n_gear)
+        assert function(1.0, 1000) / old == pytest.approx((3 / n_gear) ** exponent)
+        assert old == function(1.0, 1000, gear_load_factor=n_gear)
+        for gear_load_factor in (4, 3.0):  # Given with the old name, it raises, also as the default
+            with pytest.raises(TypeError, match="give `gear_load_factor` alone"):
+                function(1.0, 1000, n_gear=2, gear_load_factor=gear_load_factor)
+        with pytest.raises(TypeError, match="give .*`n_gear`.* by name"):
+            function(1.0, 1000, 2)  # ty: ignore[too-many-positional-arguments]  # A call of 4.6 by position, on purpose
 
 
 def test_fixed_gear_is_lighter_by_1_4_percent_of_takeoff_mass():
@@ -478,8 +483,11 @@ def test_general_aviation_hydraulics():
             raymer_ga.mass_hydraulics(1.07, op_point, K_h=K_h, **kwargs), rel=0.2
         )
 
-    with pytest.warns(UserWarning, match="design_mass_TOGW"):
-        assert raymer_ga.mass_hydraulics(1.07, op_point) < 0.2
+    # The width of the fuselage is ignored; the takeoff mass, which the equation needs, is required. (Without it, 4.6
+    # put the width in feet where the weight in pounds belongs, and gave a mass near zero, with a warning.)
+    assert raymer_ga.mass_hydraulics(None, op_point, 2450 * u.lbm) == raymer_ga.mass_hydraulics(1.07, op_point, **kwargs)
+    with pytest.raises(TypeError, match="design_mass_TOGW"):
+        raymer_ga.mass_hydraulics(1.07, op_point)  # ty: ignore[missing-argument]  # On purpose
 
 
 def test_general_aviation_lifting_surfaces():
@@ -512,6 +520,19 @@ def test_general_aviation_lifting_surfaces():
     ) / u.lbm == pytest.approx(
         0.073 * WN**0.376 * 30**0.122 * 36**0.873 * 12**-0.49 * 4**0.357, rel=2e-3
     )
+
+    # Without fuel in the wing, the factor of the fuel is 1, with a derivative of 0, also for each case of a batch (which
+    # raised) and for tensors (which lost their derivatives)
+    def wing_mass(fuel):
+        return raymer_ga.mass_wing(wing, *loading, fuel, op_point, thickness_to_chord=0.12)
+
+    fuel = np.array([0, 300 * u.lbm])
+    assert wing_mass(fuel) == pytest.approx([wing_mass(0), wing_mass(300 * u.lbm)])
+    assert wing_mass(0) == pytest.approx(0.036 * 174**0.758 * 7**0.6 * 30**0.006 * 12**-0.3 * WN**0.49 * u.lbm, rel=2e-3)
+    torch = pytest.importorskip("torch")
+    fuel = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
+    (gradient,) = torch.autograd.grad(wing_mass(fuel), fuel)
+    assert gradient == 0
 
 
 def test_general_aviation_fuselage():
@@ -556,6 +577,9 @@ def test_general_aviation_systems():
     ) / lb == pytest.approx(
         0.053 * 129.5**1.536 * (174 * 7) ** (0.371 / 2) * 1.425**0.80, rel=1e-3
     )
+    assert raymer_ga.mass_flight_controls(
+        airplane, 2500 * lb, ultimate_load_factor=5.7, main_wing=wing.name
+    ) == pytest.approx(raymer_ga.mass_flight_controls(airplane, 2500 * lb, ultimate_load_factor=5.7), rel=1e-12)
     assert raymer_ga.mass_avionics(40 * lb) / lb == pytest.approx(2.117 * 40**0.933)
     assert raymer_ga.mass_electrical(40 * lb, 60 * lb) / lb == pytest.approx(
         12.57 * 100**0.51
@@ -643,7 +667,7 @@ def test_cargo_transport_systems():
         (raymer_ct.mass_engine_controls(2, 50 * u.foot), 5 * 2 + 0.80 * 100),
         (raymer_ct.mass_starter(2, 5000 * lb), 49.19 * 10**0.541),
         (
-            raymer_ct.mass_fuel_system(6875 * u.gallon, 3, 1.0),
+            raymer_ct.mass_fuel_system(6875 * u.gallon, 3, fraction_in_integral_tanks=1.0),
             2.405 * 6875**0.606 * 0.5 * 3**0.5,
         ),
         (raymer_ct.mass_APU(200 * lb), 440),

@@ -11,6 +11,16 @@ import tempfile
 from textwrap import dedent
 
 
+class _MSESResults(_Results):
+    """The results of `MSES.run()`: the transitions of earlier versions raise a `KeyError` that names the new keys."""
+
+    _old_keys = {
+        **_Results._old_keys,
+        "xtr_top": "'Top_Xtr', as in the results of `XFoil`",
+        "xtr_bot": "'Bot_Xtr', as in the results of `XFoil`",
+    }
+
+
 class MSES(ExplicitAnalysis):
     """
     An interface to MSES, MSET, and MPLOT, a 2D airfoil analysis system.
@@ -254,8 +264,9 @@ class MSES(ExplicitAnalysis):
         dict
             A dictionary with the MSES results, where each value is a numpy array with one
             entry per converged run. Keys are parsed from the MPLOT output and include "mach",
-            "alpha_deg", "CL", "CD", etc. Runs that do not converge are not included. If no runs
-            converge, an empty dictionary is returned.
+            "alpha_deg", "CL", "CD", and "Top_Xtr" and "Bot_Xtr", where the flow becomes turbulent on the upper and
+            lower side, as a fraction of the chord, as in the results of `XFoil`. Runs that do not converge are not
+            included. If no runs converge, an empty dictionary is returned.
         """
         _refuse_derivatives("MSES", self, alpha_deg, Re, mach)
 
@@ -416,8 +427,8 @@ class MSES(ExplicitAnalysis):
                     print(mplot_run.stderr)
 
                 raw_output = (
-                    mplot_run.stdout.replace("top Xtr", "xtr_top")
-                    .replace("bot Xtr", "xtr_bot")
+                    mplot_run.stdout.replace("top Xtr", "Top_Xtr")
+                    .replace("bot Xtr", "Bot_Xtr")
                     .replace("at x,y", "x_ac")
                 )
 
@@ -437,12 +448,12 @@ class MSES(ExplicitAnalysis):
             }
 
             if len(runs_output) == 0:  # No runs converged
-                return _Results(runs_output)
+                return _MSESResults(runs_output)
 
             # runs_output["mach"] = runs_output.pop("Ma")
             runs_output = {"mach": runs_output.pop("Ma"), **runs_output}
 
-            return _Results(runs_output)
+            return _MSESResults(runs_output)
 
 
 if __name__ == "__main__":

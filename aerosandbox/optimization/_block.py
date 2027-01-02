@@ -26,6 +26,12 @@ A model is hashable, and has:
   which depend on X: then `run` returns ((Y, J, rows), sweep) and `tensors` (Y, D1, D2, D3, rows), with J and D1 to D3
   at the rows only, [row, ...], and `sweep.hessian(g)` takes g [row, output] and gives [row, active input, active input].
   The derivatives of the block are computed at the rows only. Such a model has no `jets` (its block raises an error).
+
+`apply_on_grid()` adds a model at the points of a grid M x N, as of the points and the vortices of a vortex method, whose
+inputs broadcast to it: each has the entries of its own shape only, (M, N), (M, 1), (1, N) or (1, 1), so that a vector costs
+the work and the memory of its own entries in the graph and its derivatives, not of the grid's. Such a model has
+`run_on_grid(inputs, grid, active)`, which takes these arrays [m, n] and returns what `run()` does, with the rows as indices of
+the grid's points in NumPy's order (see `_GridBlock`).
 """
 
 import contextvars
@@ -35,7 +41,7 @@ import math
 import re
 import threading
 import weakref
-from typing import cast
+from typing import Any, NamedTuple, cast
 
 import casadi as cas
 import numpy as np
@@ -366,7 +372,7 @@ class _Block(cas.Callback):
             raise TypeError(f"{model.name} is sparse and has jets, which `_block` does not take at its rows only.")
 
         # CasADi also passes the result to its derivatives. They don't need it, so its sparsity is empty there.
-        X = cas.Sparsity.dense(n, model.n_inputs)
+        X = cas.Sparsity.dense(*self._input_shape(n, model))
         Y = cas.Sparsity.dense(n, model.n_outputs)
         no_X, no_Y = cas.Sparsity(*X.shape), cas.Sparsity(*Y.shape)
         inputs, output, no_output = [X], Y, no_Y
@@ -381,6 +387,15 @@ class _Block(cas.Callback):
         _live[hash(self)] = self
 
     has_forward = has_jac_sparsity = has_eval_buffer = lambda self, *args: True
+
+    @staticmethod
+    def _input_shape(n, model) -> tuple[int, int]:
+        """The shape of the inputs X."""
+        return n, model.n_inputs
+
+    def _of_directions(self, name, n_directions, kind) -> cas.Function:
+        """A derivative of a block with directions, "forward" or "reverse" (see `_Contraction`)."""
+        return _Contraction.of(name, self, n_directions, self, kind)
 
     def has_reverse(self, nadj):
         return nadj == 1 or self.is_gradient or self.n_directions > 0
@@ -406,20 +421,20 @@ class _Block(cas.Callback):
 
     def get_forward(self, nfwd, name, inames, onames, opts):
         if self.n_directions > 0:
-            return _Contraction.of(name, self, nfwd, self, "forward")
-        return _get_block(name, self.is_gradient, nfwd, *self.key)
+            return self._of_directions(name, nfwd, "forward")
+        return _get_block(name, self.is_gradient, nfwd, *self.key, kind=type(self))
 
     def get_reverse(self, nadj, name, inames, onames, opts):
         if self.n_directions > 0:
-            return _Contraction.of(name, self, nadj, self, "reverse")
+            return self._of_directions(name, nadj, "reverse")
         if not self.is_gradient:
-            return _get_block(name, True, 0, *self.key)
+            return _get_block(name, True, 0, *self.key, kind=type(self))
 
         # Second derivatives are symmetric, so these are changes along directions again: of the gradient and of the values
         forward = self.forward(nadj)
         inputs = [cas.MX.sym("x", forward.sparsity_in(i)) for i in range(5)]
         X, _, g, _, dX = inputs
-        values = _get_block(self.key[1].name, False, 0, *self.key)
+        values = _get_block(self.key[1].name, False, 0, *self.key, kind=type(self))
         dY = values.forward(nadj)(X, 0, dX)
         results = [forward(X, 0, g, 0, dX, 0, 0), cas.MX(*dY.shape), dY]
         return cas.Function(name, inputs, results)
@@ -505,6 +520,201 @@ class _Block(cas.Callback):
                 result = at_points(_einsum("nio,din->don", J, read(2, n_inputs)[:, active]))
             else:
                 result = Y.T
+        np.frombuffer(res[0])[:] = result.ravel()
+        return 0
+
+
+def apply_on_grid(model, inputs: list) -> cas.MX:
+    """
+    Return the outputs [point, output] of a model at the points of a grid M x N, in NumPy's order (row by row), for inputs
+    that broadcast to it: matrices of CasADi, arrays or numbers of the shapes (M, N), (M, 1), (1, N) or (1, 1). Each takes
+    its own entries only (see `_GridBlock`). Only the inputs that are `cas.MX` have derivatives.
+    """
+    shapes = tuple(
+        (1,) * (2 - len(shape)) + tuple(shape)
+        for shape in (x.shape if isinstance(x, (cas.MX, cas.DM)) else np.shape(x) for x in inputs)
+    )
+    grid = max(shape[0] for shape in shapes), max(shape[1] for shape in shapes)
+    if any(shape[i] not in (1, grid[i]) for shape in shapes for i in range(2)):
+        raise ValueError(f"The inputs of {model.name} have the shapes {shapes}, which do not broadcast to one grid.")
+
+    def column(x, shape):
+        """The entries of an input, row by row, as one column."""
+        if type(x) is cas.MX:
+            return x if shape[1] == 1 else cas.vec(x if shape[0] == 1 else x.T)
+        return cas.DM(np.ravel(x.full() if isinstance(x, cas.DM) else np.asarray(x, float)).tolist())
+
+    X = cas.vertcat(*map(column, inputs, shapes))
+    active = tuple(i for i, x in enumerate(inputs) if type(x) is cas.MX)
+    return _get_block(model.name, False, 0, grid[0] * grid[1], _Grid(model, grid, shapes, hash((model, grid, shapes))), active, kind=_GridBlock)(X)
+
+
+class _Grid(NamedTuple):
+    """
+    A model at the points of a grid, as `apply_on_grid()` gives it to a block: the inputs X are the entries of each input of
+    the model, of its shape in `shapes`, row by row, one input after the other. Its `run()` is the model's `run_on_grid()`.
+    """
+
+    model: Any
+    grid: tuple[int, int]
+    shapes: tuple[tuple[int, ...], ...]
+    digest: int  # The hash of the others, found once: each call of a block looks its results up by it
+    max_points = None
+
+    def __hash__(self) -> int:
+        return self.digest
+
+    @property
+    def name(self) -> str:
+        return self.model.name
+
+    @property
+    def n_inputs(self) -> int:
+        return self.model.n_inputs
+
+    @property
+    def n_outputs(self) -> int:
+        return self.model.n_outputs
+
+    @property
+    def sparse(self) -> bool:
+        return getattr(self.model, "sparse", False)
+
+    @property
+    def size(self) -> int:
+        """The number of entries of X."""
+        return _starts_of(self.shapes)[-1]
+
+    def run(self, X: bytes, n: int, active: tuple) -> tuple:
+        entries, starts = np.frombuffer(X), _starts_of(self.shapes)
+        inputs = [entries[start:end].reshape(shape) for start, end, shape in zip(starts, starts[1:], self.shapes)]
+        return self.model.run_on_grid(inputs, self.grid, active)
+
+    def indices(self, points: np.ndarray, inputs) -> np.ndarray:
+        """The places in X of some inputs at some points of the grid (their numbers in NumPy's order): [point, input]."""
+        rows, columns = np.divmod(points, self.grid[1])
+        starts = _starts_of(self.shapes)
+        places = [
+            np.full(points.shape, starts[i]) + (rows * n if m > 1 else 0) + (columns if n > 1 else 0)
+            for i in inputs
+            for m, n in [self.shapes[i]]
+        ]
+        return np.stack(places, axis=-1) if places else np.zeros((*points.shape, 0), int)
+
+
+@functools.lru_cache(maxsize=64)
+def _starts_of(shapes: tuple[tuple[int, ...], ...]) -> tuple[int, ...]:
+    """Where the entries of each input start in X, and where the last one ends."""
+    return tuple(itertools.accumulate((math.prod(shape) for shape in shapes), initial=0))
+
+
+@functools.lru_cache(maxsize=64)
+def _places_of(model: _Grid, active: tuple) -> np.ndarray:
+    """`model.indices()` of the active inputs at all points, [point, active input], found once for the blocks of a model."""
+    return model.indices(np.arange(model.grid[0] * model.grid[1]), active)
+
+
+@functools.lru_cache(maxsize=64)
+def _spreads_of(model: _Grid) -> tuple[cas.Sparsity, ...]:
+    """
+    For each input, which of its entries each point takes, [point, entry], from the grid's structure: the point (r, c) of
+    a grid M x N takes the entry (r or 0, c or 0) of an input of shape (m, n), so the pattern is the Kronecker product of
+    an identity M x M (or a column of M ones, if m is 1) with an identity N x N (or a column of N ones, if n is 1).
+    """
+    (M, N), spreads = model.grid, []
+    for m, n in model.shapes:
+        along_rows = cas.Sparsity.diag(M) if m > 1 else cas.Sparsity.dense(M, 1)
+        along_columns = cas.Sparsity.diag(N) if n > 1 else cas.Sparsity.dense(N, 1)
+        spreads.append(cas.kron(along_rows, along_columns))
+    return tuple(spreads)
+
+
+class _GridBlock(_Block):
+    """
+    A block of a model at the points of a grid (`_Grid`, see `apply_on_grid()`). Its input X is one column of the entries of
+    all inputs, each of its own shape, so that a vector takes the work of its own entries only, in the graph and in its
+    derivatives. The derivatives at a point go to the entries of the inputs there; a gradient sums them over the points
+    that share an entry, with the rows of a sparse model only. Only the outputs have an entry for each point. Its
+    derivatives with directions, as a stability derivative needs them, are those of the block at all points, with the
+    inputs broadcast to them (see `_graph`).
+    """
+
+    @staticmethod
+    def _input_shape(n, model) -> tuple[int, int]:
+        return model.size, 1
+
+    def _of_directions(self, name, n_directions, kind) -> cas.Function:
+        return _derivative_graph(self, n_directions, kind == "forward")
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        if self.n_directions > 0:
+            return self._graph.jac_sparsity(oind, iind)
+        n, model, active = self.key
+        if self.is_gradient and iind == 1:
+            return cas.Sparsity(model.size, n * model.n_outputs)
+        # Which entries of X each point takes, [point, entry], from the grid's structure, not from a list of the pairs
+        takes = cas.horzcat(
+            *[s if i in active else cas.Sparsity(*s.shape) for i, s in enumerate(_spreads_of(model))]
+        )
+        if not self.is_gradient:  # Each output at a point, as CasADi stores them, by the entries there
+            return cas.repmat(takes, model.n_outputs, 1)
+        if iind == 0:  # The entries at the same point
+            return cas.mtimes(takes.T, takes)
+        return cas.repmat(takes.T, 1, model.n_outputs)
+
+    @functools.cached_property
+    def _graph(self) -> cas.Function:
+        """
+        The same function as a graph of CasADi: the block of the model at all points, with the inputs broadcast to them by a
+        sparse matrix, for the higher derivatives.
+        """
+        n, model, active = self.key
+        inputs = [cas.MX.sym("x", s) for s in self._inputs]
+        spread = cas.DM(cas.diagcat(*_spreads_of(model)), 1.0)  # [(input, point), entry]
+        X = cas.MX.sym("x", model.size)
+        block = _get_block(model.name, False, 0, n, model.model, active)
+        f = cas.Function("values", [X], [block(cas.reshape(cas.mtimes(spread, X), n, model.n_inputs))])
+        f = f.reverse(1) if self.is_gradient else f
+        result = f.forward(self.n_directions)(*inputs)
+        return cas.Function(self.name(), inputs, [cas.densify(result)])
+
+    def eval_buffer(self, arg, res):
+        """Read the inputs and write the result in the memory of CasADi, where matrices are stored column by column."""
+        n, model, active = self.key
+        n_outputs, size, k = model.n_outputs, model.size, max(self.n_directions, 1)
+        with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
+            X = bytes(arg[0])
+            is_values = not self.is_gradient and self.n_directions == 0
+            newest_runs.at(X, *self.key, "values" if is_values else "derivatives")
+            needs_sweep = self.is_gradient and self.n_directions > 0
+            (Y, J, *rows), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
+            if is_values:
+                np.frombuffer(res[0]).reshape(n_outputs, n)[:] = Y.T  # (Without a copy of ones that take no memory)
+                return 0
+            rows = rows[-1] if model.sparse else np.arange(n)  # The points with derivatives
+            if rows.size == 0:  # All derivatives are 0
+                np.frombuffer(res[0])[:] = 0
+                return 0
+            entries = _places_of(model, active)[rows]  # [row, active input]
+
+            def read(i):
+                """Weights of the outputs, at the rows: [direction, output, row]."""
+                return np.frombuffer(arg[i]).reshape(-1, n_outputs, n)[..., rows]
+
+            if self.is_gradient:
+                g, changes = read(2), 0
+                if self.n_directions > 0:
+                    dX = np.frombuffer(arg[4]).reshape(k, size)[:, entries]  # [direction, row, active input]
+                    changes = _einsum("rij,drj->dri", sweep.hessian(g[0].T), dX)
+                    g = read(6)  # From here on, the changes of g
+                weights = changes + _einsum("rio,dor->dri", J, g)  # [direction, row, active input]
+                # The sum over the points that share an entry, for each direction
+                places = entries + size * np.arange(k)[:, None, None]
+                result = np.bincount(places.ravel(), np.ravel(weights), minlength=k * size)
+            else:
+                dX = np.frombuffer(arg[2]).reshape(k, size)[:, entries]
+                result = np.zeros((k, n_outputs, n))
+                result[..., rows] = _einsum("rio,dri->dor", J, dX)
         np.frombuffer(res[0])[:] = result.ravel()
         return 0
 

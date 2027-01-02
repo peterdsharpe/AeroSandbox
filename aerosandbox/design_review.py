@@ -24,6 +24,7 @@ import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox._findings import Finding, _ReviewCheck
 from aerosandbox._report import _Report
+from aerosandbox.common import _made_about_reference
 
 # Imported by `aerosandbox` before this module anyway: the defaults cost no import
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
@@ -222,7 +223,8 @@ def review(
     analyses : Sequence[Callable[..., Any]]
         The analyses of the second opinion, the first as the reference: classes such as `asb.AeroBuildup`, or
         `functools.partial(asb.AeroBuildup, model_size="medium")` to set their options, as `asb.Trim` takes them. Each
-        is called as `analysis(airplane=..., op_point=...)`, with `airplane.xyz_ref` at the centers of gravity, and its
+        is called as `analysis(airplane=..., op_point=...)`, with `airplane.xyz_ref` at the centers of gravity (one with an
+        `xyz_ref` of its own, as from a `functools.partial`, is made again with `xyz_ref=` these), and its
         `run_with_stability_derivatives()` gives "CL", "CLa", "x_np", "Cnb", "Clb" and others. The modes come from the
         first, whose `run()` they differentiate. Names are shown from the class; two of one class with the
         options in which they differ. The lattice has the lifting line's strips: 4 per section, 10 chordwise.
@@ -950,7 +952,7 @@ class _Reviewer:
     ### The analyses
     def _run(self, analysis: Callable[..., Any], airplane: "Airplane", op_point: "OperatingPoint", rates: bool,
              beta: bool = True) -> dict:  # fmt: skip
-        return analysis(airplane=airplane, op_point=op_point).run_with_stability_derivatives(
+        return _made_about_reference(analysis, airplane, op_point).run_with_stability_derivatives(  # About the CG
             alpha=True, beta=beta, p=rates, q=rates, r=rates
         )
 
@@ -1427,7 +1429,7 @@ class _Reviewer:
             bank = onp.degrees(onp.arcsin(onp.clip(speed * turn[2] / (g * np.cosd(gamma)), -1, 1)))
             down = (-np.sind(gamma), np.cosd(gamma) * np.sind(bank), np.cosd(gamma) * np.cosd(bank))
             try:
-                A, B = _linearize(about, op, mass, lambda changes, flow: analysis(airplane=about, op_point=flow).run(),
+                A, B = _linearize(about, op, mass, lambda changes, flow: _made_about_reference(analysis, about, flow).run(),
                                   down=down, shape=(n,), g=g)  # fmt: skip
             except NoValueYet:
                 pass
@@ -1453,8 +1455,8 @@ class _Reviewer:
                     path += " (from its Trim)"
                 turning = f"turning at a bank of {angles(bank)} deg" if onp.any(onp.abs(bank) >= 0.05) else "straight"
                 return modes, power["phugoid"], f"{turning} and {path}, with the air's added mass"
-        # Numbers only: the modes of level flight from the stability derivatives, with those by rates
-        aero = _arrays(self._run(analysis, about, op, rates=True), n)
+        # Numbers only: the modes of level flight from the stability derivatives, with those by rates and the speed
+        aero = _arrays(analysis(airplane=about, op_point=op).run_with_stability_derivatives(u=True), n)
         modes = get_modes(about, op, mass, aero, g=g)
         return modes, None, ("as in straight, level flight (in a climb or a turn the spiral can differ, even in sign), "
                              "from its stability derivatives, since it gives no exact derivatives")  # fmt: skip
@@ -1473,6 +1475,10 @@ class _Reviewer:
             w = int(onp.nanargmax(onp.where(untrimmed, onp.abs(off), onp.nan)))
             where = "" if n == 1 else f" in {untrimmed.sum()} of {n} states, the most at {states.short[w]}"
             thrust = " with its Trim's thrust" if onp.any(self._thrust_moments()[:, w] != 0) else ""
+            kept = self.op_point._of_trim()
+            if not thrust and kept is not None and kept.thrust_moment is not None:  # Kept, but no longer of these states
+                changed = "the op_point" if self.op_point._get_flight_path_angle_deg() is None else "the propulsors or the mass"
+                thrust = f" without its Trim's thrust: {changed} changed since"
             turns = onp.any(self._rotation_moments()[:, w] != 0)
             need = thrust + ("," if thrust and turns else "") + (" beyond what its rotation needs" if turns else "")
             differ = f", more than the analyses differ ({spread[w]:.3f})" if len(self._first_names) > 1 else ""

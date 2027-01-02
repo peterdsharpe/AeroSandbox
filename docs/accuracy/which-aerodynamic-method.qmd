@@ -38,7 +38,7 @@ This table collects the validation of AeroSandbox: comparisons with measurements
 | Static margin, without fuselages | [AVL, 36 airplanes](../guides/stability-derivatives.qmd#good-to-know) | 3% of the chord (median), 10% (largest) |
 | Yaw stability `Cnb`, with a fuselage | [measurements of four airplanes](../guides/stability-derivatives.qmd#good-to-know) | 53% too low to 28% too high |
 | **Drag of a whole airplane** | **nothing** | **not known, see below** |
-| Empty mass | [four airliners, and a light airplane](../guides/weights-and-mass-properties.qmd) | 22% too low to 13% too high |
+| Empty mass | [four airliners, and a light airplane](../guides/weights-and-mass-properties.qmd) | 21% too low to 13% too high |
 | Propeller: thrust and power | [wind tunnel, up to 77 propellers](../guides/propellers-and-motors.qmd) | 4 to 20% (median), better if you know the blade |
 | Turbofan in cruise | [data of real engines](../guides/jet-and-piston-engines.qmd) | 14% in thrust, 9% in fuel consumption (scatter) |
 | Distances on the runway | [Cessna 172S](../guides/high-lift-and-post-stall.qmd#takeoff-and-landing-distance) | takeoff within 6%, landing 13 to 48% too long |
