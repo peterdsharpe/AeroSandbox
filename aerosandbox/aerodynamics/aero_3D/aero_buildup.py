@@ -10,6 +10,7 @@ from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal, _vector_components
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
+from aerosandbox.modeling.validity import _asking_for
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
 from aerosandbox.geometry.fuselage import _mixed_areas
 from aerosandbox.geometry._common import (
@@ -1940,30 +1941,32 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         n_groups, n_slopes = len(strips.zero_lift_strips), len(strips.slope_strips)
         n_at_zero = n_groups * n_zero_lift
         Re_of_slopes = Re_of_groups(strips.slope_group, strips.slope_chord)
-        airfoil_aero = _analyze_airfoils(
-            strips.airfoils,
-            indices=np.concatenate(
-                [np.repeat(strips.zero_lift_strips, n_zero_lift), np.tile(np.repeat(strips.slope_strips, n_zero_lift), 2)]
-            ).astype(int),
-            alpha_deg=np.concatenate(
-                [np.zeros(n_at_zero), np.repeat(np.array([-secant_deg, secant_deg]), n_slopes * n_zero_lift)]
-            ),
-            Re=np.concatenate(
-                [Re_of_groups(strips.zero_lift_group, strips.zero_lift_chord), Re_of_slopes, Re_of_slopes]
-                if n_groups > 0
-                else [Re_of_slopes, Re_of_slopes]
-            ),
-            mach=np.zeros(n_at_zero + 2 * n_slopes * n_zero_lift),
-            control_surfaces=_stack_control_surfaces(
-                [strips.control_surfaces[i] for i in strips.zero_lift_strips] + [[]] * (2 * n_slopes),
-                n_zero_lift,
-            ),
-            model_size=self.model_size,
-            set_sizes=(n_at_zero, n_slopes * n_zero_lift, n_slopes * n_zero_lift),
-            n_crit=self.n_crit,
-            xtr_upper=self.xtr_upper,
-            xtr_lower=self.xtr_lower,
-        )
+        slope = f"the lift slope of AeroBuildup's sections (a secant over +-{secant_deg:g} deg) and their zero lift"
+        with _asking_for(slope):  # Not of a state flown, for `validity_report()`
+            airfoil_aero = _analyze_airfoils(
+                strips.airfoils,
+                indices=np.concatenate(
+                    [np.repeat(strips.zero_lift_strips, n_zero_lift), np.tile(np.repeat(strips.slope_strips, n_zero_lift), 2)]
+                ).astype(int),
+                alpha_deg=np.concatenate(
+                    [np.zeros(n_at_zero), np.repeat(np.array([-secant_deg, secant_deg]), n_slopes * n_zero_lift)]
+                ),
+                Re=np.concatenate(
+                    [Re_of_groups(strips.zero_lift_group, strips.zero_lift_chord), Re_of_slopes, Re_of_slopes]
+                    if n_groups > 0
+                    else [Re_of_slopes, Re_of_slopes]
+                ),
+                mach=np.zeros(n_at_zero + 2 * n_slopes * n_zero_lift),
+                control_surfaces=_stack_control_surfaces(
+                    [strips.control_surfaces[i] for i in strips.zero_lift_strips] + [[]] * (2 * n_slopes),
+                    n_zero_lift,
+                ),
+                model_size=self.model_size,
+                set_sizes=(n_at_zero, n_slopes * n_zero_lift, n_slopes * n_zero_lift),
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
+            )
         CL_at_zero = np.zeros(n_zero_lift)  # For strips without camber
         if n_groups > 0:
             CL_at_zero = np.concatenate([airfoil_aero["CL"][:n_at_zero], CL_at_zero])

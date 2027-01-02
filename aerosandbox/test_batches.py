@@ -5,8 +5,9 @@ stays `(1,)`; what can't be a batch raises one clear error.
 
 Each row of `ROWS` is a public callable of the API reference, with a sample call whose batched arguments have three
 values each. The test calls it with arrays of these values: each batched argument alone as `(3,)`, the first also as
-`(1,)` and `(3, 1)`, the first two across as `(3, 1)` and `(2,)`, and all together as `(3,)`. Each result must have the
-shape of the batch followed by that of the single call, and equal the single calls element by element. A row with
+`(1,)` and `(3, 1)`, the first two across as `(3, 1)` and `(2,)`, and as `(3, 1)` and `(3,)` (all pairs too), and all
+together as `(3,)`. Each result must have the shape of the batch followed by that of the single call, and equal the
+single calls element by element. A row with
 `errors` expects, for a batch of those arguments, an error that says why it can't be one. A public callable without a
 row needs a reason in `NO_ROW`, so that new functions keep the rule.
 
@@ -843,7 +844,8 @@ def run(row_: Row, library: str, arguments: dict[str, Any], batched=()) -> dict[
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         result = row_.call(**{k: to_library(v, library, opti, k in batched) for k, v in arguments.items()})
-        if opti is not None:  # Solved if the call added unknowns, as an implicit analysis does
+        if opti is not None:  # Checked (it must not fail on any problem), and solved if the call added unknowns
+            opti.check()
             result = opti.solve(verbose=False)(result) if opti.nx > 0 else opti.value(result)
     return get_leaves(result, lists=library == "list")
 
@@ -851,8 +853,10 @@ def run(row_: Row, library: str, arguments: dict[str, Any], batched=()) -> dict[
 def get_cases(names: list[str], quick: bool = False, kinds: bool = False) -> list[tuple[str, dict[str, onp.ndarray]]]:
     """
     The batches to try, by name: for each batched argument, the indices of its values, of the shape of its batch. Quick:
-    a batch of one, and two axes, of the first two arguments across (the test; the script tries all). For lists and
-    pandas (`kinds`), batches of one axis: of one, of each argument alone (not quick), and of all.
+    a batch of one, and two axes, of the first two arguments across (the test; the script tries all), of sizes that
+    differ and of equal ones, since a column and a vector of one length are all pairs too, which an `Opti` refuses in
+    the user's code. For lists and pandas (`kinds`), batches of one axis: of one, of each argument alone (not quick),
+    and of all.
     """
     if not names:
         return []
@@ -862,17 +866,21 @@ def get_cases(names: list[str], quick: bool = False, kinds: bool = False) -> lis
         alone = [] if quick or len(names) == 1 else [(f"{n} (3,)", {n: onp.arange(3)}) for n in names]
         return [(f"{first} (1,)", {first: onp.arange(1)}), *alone, *every]
     if quick:
-        two = {first: onp.arange(2)[:, None]} | ({names[1]: onp.arange(3)} if len(names) > 1 else {})
-        return [(f"{first} (1,)", {first: onp.arange(1)}), (" and ".join(f"{n} {i.shape}" for n, i in two.items()), two)]
+        twos = [{first: onp.arange(2)[:, None]} | ({names[1]: onp.arange(m)} if len(names) > 1 else {}) for m in (3, 2)]
+        twos = twos if len(names) > 1 else twos[:1]
+        return [(f"{first} (1,)", {first: onp.arange(1)}),
+                *[(" and ".join(f"{n} {i.shape}" for n, i in two.items()), two) for two in twos]]  # fmt: skip
     cases = [("()", {})]
     cases += [(f"{n} (3,)", {n: onp.arange(3)}) for n in names]
     cases += [(f"{first} (1,)", {first: onp.arange(1)}), (f"{first} (3, 1)", {first: onp.arange(3)[:, None]})]
     if len(names) > 1:
-        cases += [(f"{first} (3, 1), {names[1]} (2,)", {first: onp.arange(3)[:, None], names[1]: onp.arange(2)})]
+        cases += [(f"{first} (3, 1), {names[1]} ({m},)", {first: onp.arange(3)[:, None], names[1]: onp.arange(m)})
+                  for m in (2, 3)]  # fmt: skip
         cases += [("all (3,)", {n: onp.arange(3) for n in names})]
     return cases + [(f"{first} (0,)", {first: onp.zeros(0, int)})]  # Empty: an empty result, or an error that says so
 
 
+GUARD = "all pairs of their elements"  # Of the error of `_unsolved._check_shapes()`
 SINGLES: dict[tuple, dict[str, onp.ndarray]] = {}  # The results of single calls, by row and indices of the values
 
 
@@ -907,6 +915,9 @@ def check(row_: Row, library: str, quick: bool = False) -> list[tuple[str, str, 
             message = f"{type(e).__name__}: {' '.join(str(e).split())}"
             status = "ok" if expected_error and any(t in str(e) for t in expected_error) else "error"
             status = "ok" if 0 in shape and "empty" in str(e) else status
+            # A call of the array layer is the user's own step: a column and a vector of one length are refused in an
+            # `Opti`, as version 4 took them element by element (`_unsolved._check_shapes()`); all else takes them
+            status = "ok" if library == "Opti" and row_.name.startswith("numpy.") and GUARD in str(e) else status
             status = "raises" if library == "list" and status == "error" else status
             results.append((case, status, message))
             continue
@@ -1038,7 +1049,7 @@ IN_SUITE = (  # Rows that the test also checks in an `Opti` and with PyTorch, on
     "Atmosphere", "OperatingPoint", "VortexLatticeMethod", "library.aerodynamics.high_lift.high_lift_airfoil",
     f"{U}calculate_lift_due_to_transverse_gust", "KulfanAirfoil", "geometry.airfoil.airfoil_families.get_NACA_coordinates",
     "mass_properties_of_rod", "DynamicsRigidBody3DBodyEuler", "numpy.integrate_discrete_intervals",
-    "numpy.finite_difference_coefficients", "numpy.interpolate_cubic",
+    "numpy.finite_difference_coefficients", "numpy.interpolate_cubic", "Trim",
 )
 
 
