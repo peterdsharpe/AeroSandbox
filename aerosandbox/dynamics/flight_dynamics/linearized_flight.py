@@ -64,7 +64,9 @@ class LinearizedFlight(AeroSandboxObject):
         So they hold in climbs and descents, turns, and with a thrust line off the center of gravity, where
         `get_modes()`, whose equations are those of straight and level flight, can be wrong: in a climb, it can give
         the spiral's sign wrong. They also count the added mass of the air, which `get_modes()` leaves out: with it, the
-        roll mode of a light airplane is 11% slower, and its short period oscillates 13% more slowly.
+        roll mode of a light airplane is 11% slower, and its short period oscillates 13% more slowly. They leave out that
+        the air's density changes with the height, which makes the phugoid of a transport at 11 km faster and less damped
+        than they say (see `Trim.linearize()`).
 
         In straight flight without sideslip, the longitudinal states (u, w, q, theta) and the lateral ones (v, p, r,
         phi) do not act on each other, so each has a characteristic polynomial of its own, whose roots are named by

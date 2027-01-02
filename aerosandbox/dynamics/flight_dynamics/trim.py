@@ -1037,8 +1037,10 @@ class Trim(ImplicitAnalysis):
         speed by the states, as in the example.
 
         What else it leaves out: without `propulsors`, the thrust acts along the trim's flight path, through the center
-        of gravity, and turns with the airplane. The air's density and the heading do
-        not change, nor do the forces lag behind the state (the lift of a wing builds up over some chords of travel).
+        of gravity, and turns with the airplane. The air's density does not change with the height, which matters for a
+        slow phugoid: for a transport at 11 km and Mach 0.78, 0.0073 Hz with a damping ratio of 0.06, where a flight in time
+        through the atmosphere gives 0.0089 Hz and about 0.02. Nor does the heading change, nor do the forces lag behind
+        the state (the lift of a wing builds up over some chords of travel).
         The analysis takes each state as a steady flow: with the rates, but not the rates of change of the angles.
 
         Returns

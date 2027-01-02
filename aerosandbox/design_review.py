@@ -208,6 +208,8 @@ def review(
     its own). Ask for less with `analyses=(asb.AeroBuildup,)`: no second opinion, about 0.04 s on top of the geometry.
     With `mass_props`, the modes add about one more run of the first analysis: 0.07 s for four speeds of a glider of 2
     cross-sections a wing, 0.3 s for one state of the glider of 15 (9% and 13% of the review with its second opinion).
+    With the lattice as the first analysis, they take about 11 of its runs, since its geometry scales with the Mach
+    number, which the speed changes: 4.7 s for one state of that glider.
 
     Parameters
     ----------
@@ -249,7 +251,8 @@ def review(
           `mass_props`), "Cnb", "Clb", and "analysis_confidence" (None where the analysis doesn't give it); {} without
           `op_point`.
         * "spread": the same keys, the largest value less the smallest of the analyses that give it.
-        * "not_trimmed": where the first analysis's Cm about the CG is more than the analyses differ; None without
+        * "not_trimmed": where a moment of the first analysis about the CG (Cl, Cm or Cn, less what the steady rotation of a
+          turn needs) is more than the analyses differ; None without
           `mass_props`.
         * "least_confidence": NeuralFoil's least "value", and where: "wing", "path", "xsecs" and "states" as in
           `Finding.data`; {} where no analysis gives it.
@@ -587,7 +590,9 @@ class _Reviewer:
         self._first: dict[str, onp.ndarray] | None = None  # The first analysis's results, for the modes
         self._first_names: list[str] = []  # The analyses that gave results
         self._components: Any = None  # Its wings' results, where it gives them (`AeroBuildup`)
-        self._untrimmed: tuple[onp.ndarray, onp.ndarray, onp.ndarray] | None = None  # Where; the first's Cm; the spread
+        # Where the state is not trimmed; of each state, its worst moment ("Cl", "Cm" or "Cn"), the first's value of it less
+        # what the rotation needs, and the spread of the analyses
+        self._untrimmed: tuple[onp.ndarray, onp.ndarray, onp.ndarray, onp.ndarray] | None = None
         sections: list[_Printed] = []
         start = time.perf_counter()
         try:
@@ -1125,15 +1130,40 @@ class _Reviewer:
             self.data["least_confidence"] = {"value": float(onp.nanmin(confidence))}  # And where, by `_least_confident()`
             section.lines.append(f"  NeuralFoil's least confidence in its results ({first}): {onp.nanmin(confidence):.2f}"
                                  + self._least_confident())  # fmt: skip
-        # Trimmed as far as the analyses tell: the first's Cm no larger than their spread (and than the table shows)
-        cm = onp.array([values[name]["Cm"] for name in names])
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)  # All-NaN states
-            spread = onp.nan_to_num(onp.nanmax(cm, axis=0) - onp.nanmin(cm, axis=0))
-        self._untrimmed = (onp.abs(cm[0]) > onp.maximum(spread, _CM_DIGIT), cm[0], spread)
+        # Trimmed as far as the analyses tell: each moment of the first, less what the steady rotation needs (as in a turn:
+        # omega x (I omega), as `Trim` balances it), no larger than their spread (and than the table shows)
+        need = self._rotation_moments() if judged else onp.zeros((3, n))
+        excess = []  # Of each axis: how many times beyond its spread; the moment less the need; the spread
+        for k, key in enumerate(("Cl", "Cm", "Cn")):
+            c = onp.array([results[name].get(key, nan) for name in names])
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)  # All-NaN states
+                spread = onp.nan_to_num(onp.nanmax(c, axis=0) - onp.nanmin(c, axis=0))
+            off = c[0] - need[k]
+            excess.append((onp.nan_to_num(onp.abs(off) / onp.maximum(spread, _CM_DIGIT)), off, spread))
+        axis = onp.argmax([e[0] for e in excess], axis=0)  # The worst, in each state
+        states_n = onp.arange(n)
+        ratio, off, spread = (onp.array([e[i] for e in excess])[axis, states_n] for i in range(3))
+        self._untrimmed = (ratio > 1, onp.array(["Cl", "Cm", "Cn"])[axis], off, spread)
         if judged:  # About the centers of gravity
             self.data["not_trimmed"] = self._shaped(self._untrimmed[0])
         return section
+
+    def _rotation_moments(self) -> onp.ndarray:
+        """
+        The moments (3, n), as coefficients Cl, Cm, Cn, that the steady rotation of each state needs about its center of
+        gravity, omega x (I omega) in body axes, as `Trim` balances them: 0 without rates.
+        """
+        states = self.states
+        assert states is not None and states.op_point is not None and states.mass_props is not None
+        op, mass = states.op_point, states.mass_props
+        p, q, r = (onp.broadcast_to(onp.asarray(x, dtype=float), (states.n,)) for x in (op.p, op.q, op.r))
+        H_x = mass.Ixx * p - mass.Ixy * q + mass.Ixz * r
+        H_y = -mass.Ixy * p + mass.Iyy * q - mass.Iyz * r
+        H_z = mass.Ixz * p - mass.Iyz * q + mass.Izz * r
+        qS = onp.asarray(op.dynamic_pressure(), dtype=float) * _f(self.airplane.s_ref)
+        b, c = _f(self.airplane.b_ref), _f(self.airplane.c_ref)
+        return onp.array([(q * H_z - r * H_y) / (qS * b), (r * H_x - p * H_z) / (qS * c), (p * H_y - q * H_x) / (qS * b)])
 
     def _airplane_at(self, index: onp.ndarray) -> "Airplane":
         """
@@ -1400,7 +1430,10 @@ class _Reviewer:
                 path = ("level" if level else f"climbing at {angles(gamma)} deg" if onp.all(gamma >= 0) else
                         f"descending at {angles(-gamma)} deg" if onp.all(gamma <= 0) else
                         f"at a flight path angle of {angles(gamma)} deg")  # fmt: skip
-                path += " (for a climb, review the op_point of its Trim)" if level else " (from its Trim)"
+                if angle is None:  # No `Trim` kept its flight path
+                    path += " (for a climb or a glide, review the op_point of its Trim)"
+                elif not level:
+                    path += " (from its Trim)"
                 turning = f"turning at a bank of {angles(bank)} deg" if onp.any(onp.abs(bank) >= 0.05) else "straight"
                 return modes, power["phugoid"], f"{turning} and {path}, with the air's added mass"
         # Numbers only: the modes of level flight from the stability derivatives, with those by rates
@@ -1419,12 +1452,14 @@ class _Reviewer:
         modes, power, title = self._get_modes()
         section = _Printed(f"Modes by {self.names[0]}, {title}")
         if self._untrimmed is not None and self._untrimmed[0].any():
-            untrimmed, cm, spread = self._untrimmed
-            w = int(onp.nanargmax(onp.where(untrimmed, onp.abs(cm), onp.nan)))
+            untrimmed, keys, off, spread = self._untrimmed
+            w = int(onp.nanargmax(onp.where(untrimmed, onp.abs(off), onp.nan)))
             where = "" if n == 1 else f" in {untrimmed.sum()} of {n} states, the most at {states.short[w]}"
+            turns = onp.any(self._rotation_moments()[:, w] != 0)
+            need = " beyond what its rotation needs" if turns else ""
             differ = f", more than the analyses differ ({spread[w]:.3f})" if len(self._first_names) > 1 else ""
-            section.lines.append(f"  Not trimmed{where}: Cm {cm[w]:.3f} about the CG{differ}. Trim first (asb.Trim), then "
-                                 "review trim.op_point.")  # fmt: skip
+            section.lines.append(f"  Not trimmed{where}: {keys[w]} {off[w]:.3f} about the CG{need}{differ}. Trim first "
+                                 "(asb.Trim), then review trim.op_point.")  # fmt: skip
 
         def arr(x) -> onp.ndarray:
             return onp.broadcast_to(onp.ravel(onp.asarray(x, dtype=float)), (n,))

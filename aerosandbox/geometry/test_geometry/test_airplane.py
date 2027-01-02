@@ -1,3 +1,4 @@
+import importlib.util
 import sys
 import warnings
 from typing import Any
@@ -825,11 +826,14 @@ def test_review_modes_are_those_of_linearize():
     coefficients that don't change with the speed) gets a sign wrong: the phugoid of a glider at a low Reynolds number,
     and the spiral of a batch of steep climbs.
     """
+    has_torch = importlib.util.find_spec("torch") is not None
+    if has_torch:  # Before the objects that its tensors meet
+        import torch
 
     def same_modes(review, trim):
         for mode, values in trim.linearize().modes().items():
             for key, value in values.items():
-                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-9, nan_ok=True)
+                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-8, nan_ok=True)
 
     # The glider of design-studies.qmd at 14 m/s (Re 240,000): the SD7037's moment changes with the speed, Cmu -0.019
     foil, tail_foil = asb.KulfanAirfoil("sd7037"), asb.KulfanAirfoil("naca0008")
@@ -868,6 +872,25 @@ def test_review_modes_are_those_of_linearize():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         assert np.sum(asb.get_modes(climb.airplane, climb.op_point, loadings, aero)["spiral"]["eigenvalue_real"] < 0) == 3
+
+    # A Trim of a tensor's speed keeps its climb, though the review reads the tensors as numbers
+    one = asb.MassProperties(mass=1.0, x_cg=0.05, Ixx=0.1, Iyy=0.1, Izz=0.2)
+    if has_torch:
+        tensor = asb.Trim(airplane, asb.OperatingPoint(velocity=torch.tensor(14.0, dtype=torch.float64)), one, ["Elevator"],
+                          flight_path_angle_deg=20.0)  # fmt: skip
+        review = asb.review(tensor.airplane, tensor.op_point, one, analyses=(asb.AeroBuildup,))
+        same_modes(review, tensor)  # Its modes, by PyTorch
+        assert "climbing at 20 deg (from its Trim)" in str(review)
+
+    # A steady turn, trimmed in all three axes: trimmed, though its moments balance the rotation's. (Its modes are the
+    # factors that Newton's method splits, to about 1e-8 1/s.)
+    airplane.parts[0].xsecs[1].control_surfaces = [asb.ControlSurface(name="Aileron", symmetric=False)]
+    airplane.parts[2].xsecs[0].control_surfaces = [asb.ControlSurface(name="Rudder")]
+    turn = asb.Trim(airplane, asb.OperatingPoint(velocity=14.0), one, ["Elevator", "Aileron", "Rudder"], bank_angle_deg=45.0)
+    review = asb.review(turn.airplane, turn.op_point, one, analyses=(asb.AeroBuildup,))
+    same_modes(review, turn)
+    assert review["not_trimmed"] is False and "Not trimmed" not in str(review)
+    assert "turning at a bank of 45 deg and level, with" in str(review)  # A Trim's own level flight: no hint
 
 
 def test_review_says_what_a_failed_analysis_leaves_out():
