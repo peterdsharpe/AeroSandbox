@@ -588,7 +588,9 @@ def _unstable(A, bank, sideslip, *, tolerance: float, is_nan: bool, hands_off: b
         return eigenvalues[_onp.argmax(eigenvalues.real)]
 
     rate = fastest(list(range(8)) if hands_off else [0, 1, 2, 3, 4, 5]).real
-    time = f"doubles in {_onp.log(2) / rate:.2g} s" if rate > 0 else "it stays"
+    doubling = _onp.log(2) / rate if rate > 0 else _onp.inf
+    time = f"doubles in {doubling:.2g} s" if doubling < 100 else f"doubles in {doubling:.0f} s"
+    time = "it stays" if doubling == _onp.inf else time
     where = "" if unstable.size == 1 else f" at {_onp.sum(unstable)} of its {unstable.size} points"
     nan = " (NaN)" if is_nan else ""
     if hands_off:  # By the name of its mode, where it has one
