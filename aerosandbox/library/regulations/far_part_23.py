@@ -437,8 +437,8 @@ def flight_envelope(
           moves of the mass, the wing area and CL_max by up to 60%, by 0.12 g at the 90th
           percentile, and by up to 6.9 g), which makes the structure heavier than it needs to be.
           So the solve warns if a branch is another one at the solution. Then build the problem
-          again with the solution as the initial guess: the branches are decided when
-          `flight_envelope()` runs, so `opti.set_initial(sol)` alone does not change them.
+          again, with `opti.set_initial(sol)` before `flight_envelope()` runs: the branches are
+          decided there, so `opti.set_initial(sol)` after it does not change them.
         - "V_n_max", "V_n_min": the lowest airspeed at which each of these occurs [m/s EAS].
           These jump when another case becomes critical, so don't constrain them in an
           optimization.
