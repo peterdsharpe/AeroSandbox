@@ -1488,7 +1488,7 @@ class KulfanAirfoil(Airfoil):
             "CD_wave": CD_wave,  # Included in "CD"
         }
         if self._only_forces:
-            return _float_results(aero)
+            return _Results(_float_results(aero))
 
         if include_360_deg_effects:  # Transition after stall, left out above when only the forces are returned
             tanh_of_sin = np.tanh(10 * sin_alpha)
@@ -1512,7 +1512,7 @@ class KulfanAirfoil(Airfoil):
                 aero |= {
                     f"{side}_bl_{name}_{i}": value for i, value in enumerate(profile)
                 }
-        return _float_results(aero)
+        return _Results(_float_results(aero))
 
     def upper_coordinates(
         self,

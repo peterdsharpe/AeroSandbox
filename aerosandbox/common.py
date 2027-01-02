@@ -53,6 +53,12 @@ _RENAMED_RESULTS = {
     "Xnp": "'x_np'",
 }
 
+# The pitching moment of an airfoil is "CM", and that of an airplane "Cm": the key of one asked of the other, and the hint
+_SIBLING_KEYS = {
+    "CM": ("Cm", "the pitching moment of an airplane is 'Cm' ('CM' is that of an airfoil, and 'Cl' is the rolling moment)"),
+    "Cm": ("CM", "the pitching moment of an airfoil is 'CM' ('Cm' is that of an airplane)"),
+}
+
 
 class _Results(dict):
     """
@@ -87,6 +93,9 @@ class _Results(dict):
             raise _renamed.with_guide(
                 KeyError(_renamed.message("results", key, _renamed.RENAMED[key], "key"))
             )
+        sibling = _SIBLING_KEYS.get(key)
+        if sibling is not None and dict.__contains__(self, sibling[0]):
+            raise KeyError(f"{key!r}: {sibling[1]}.")
         raise KeyError(key)
 
 

@@ -752,6 +752,11 @@ def test_lift_at_zero_mach_is_that_of_neuralfoil():
     )
     assert aero["CL"] == pytest.approx(raw["CL"].item(), rel=1e-4)
     assert aero["CM"] == pytest.approx(raw["CM"].item(), rel=1e-4)
+    # The pitching moment of an airfoil is "CM"; asked by the key of the 3D results, the error says so
+    for a in (aero, asb.Airfoil("naca4412").get_aero_from_neuralfoil(alpha_deg=3, Re=1e6)):
+        with pytest.raises(KeyError, match="pitching moment of an airfoil is 'CM'"):
+            a["Cm"]
+        assert "Cm" not in a
 
 
 def test_model_sizes_are_neuralfoils():

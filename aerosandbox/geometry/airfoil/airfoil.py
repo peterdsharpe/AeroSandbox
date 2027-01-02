@@ -1045,7 +1045,7 @@ class Airfoil(Polygon):
         CN = raw_aero["CL"] * cos + raw_aero["CD"] * sin
         CA = raw_aero["CD"] * cos - raw_aero["CL"] * sin
         CM = raw_aero["CM"] + scale * (CA * y_translation_qc - CN * x_translation_qc)
-        return raw_aero | _float_results({"CM": CM})  # The others are converted already
+        return _Results(raw_aero | _float_results({"CM": CM}))  # The others are converted already
 
     @renamed_arguments
     def plot_polars(
