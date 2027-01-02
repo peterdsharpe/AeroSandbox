@@ -190,7 +190,7 @@ def test_len_error_message_for_mismatched_vectorized_lengths():
         mass=onp.array([1.0, 2.0, 3.0]),
         x_cg=onp.array([0.0, 1.0]),
     )
-    with pytest.raises(ValueError, match="don.t go together"):
+    with pytest.raises(ValueError, match="don.t broadcast together"):
         len(mp)
 
 

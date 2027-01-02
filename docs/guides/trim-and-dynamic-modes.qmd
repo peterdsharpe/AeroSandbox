@@ -305,12 +305,12 @@ plt.show()
 
 In level flight, the spiral and the phugoid die out at all these speeds. In the climb, the spiral grows below about 37 m/s. When the airplane turns in a climb, its nose points above the horizon, so turning about the vertical also rolls it out of the turn (p = −r tan γ, with γ the flight path angle). The roll damping resists that roll, and so pushes the bank steeper: this alone makes the spiral grow. The phugoid of the climb dies out here only because the propeller's thrust falls as the speed grows: with the thrust held, as in `lin.modes()`, it would grow below about 43 m/s.
 
-**With stability derivatives instead of a trim**, such as from a textbook or a flight test, `asb.get_modes(airplane, op_point, mass_props, aero)` gives the same modes, but from the equations of level flight, without the air that moves with the airplane. For this climb, it says that the spiral dies out, and warns of it: the op_point of a `Trim` knows its climb.
+**With stability derivatives instead of a trim**, such as from a textbook or a flight test, `asb.get_modes(airplane, op_point, mass_props, aero)` gives the same modes, but from the equations of level flight, without the air that moves with the airplane. For this climb, it says that the spiral dies out, and warns of it: the op_point of a `Trim` knows its climb. From an analysis, take those by the speed too, with `u=True`: without them, the phugoid of a model airplane can oscillate several times too fast, and `get_modes()` warns.
 
 ```{python}
 aero = asb.AeroBuildup(
     airplane=climb.airplane, op_point=climb.op_point
-).run_with_stability_derivatives()
+).run_with_stability_derivatives(u=True)
 level_equations = asb.get_modes(climb.airplane, climb.op_point, mass_props, aero)
 print(f"Spiral: {level_equations['spiral']['eigenvalue_real']:.4f} 1/s, against {modes['spiral']['eigenvalue_real']:.4f} 1/s")
 ```

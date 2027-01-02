@@ -1,6 +1,7 @@
 import sys
 import numpy as _onp
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import read_batch
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.optimization.opti import Opti
 from typing import Callable, Literal, Mapping, Sequence
@@ -199,10 +200,16 @@ class FittedModel(SurrogateModel):
             weights = flatten(weights)
         sum_weights = np.sum(weights)
         def value_of(x):
-            """The values of data, for checks: also of tensors and unknowns, but none where JAX traces them (NaN)."""
+            """
+            The values of data, for checks: also of tensors and unknowns, those of each case of a batch of `vmap()`, but none
+            where JAX traces them (NaN).
+            """
+            cases = read_batch(x)
+            if cases is not None:
+                return cases
             return np.full(np.shape(x), 1.0) if np.library_of(x) == "jax" and np.is_symbolic(x) else np.get_value(x)
 
-        if value_of(sum_weights) <= 0:
+        if np.any(value_of(sum_weights) <= 0):
             raise ValueError("The weights must sum to a positive number!")
         if np.any(value_of(weights) < 0):
             raise ValueError(
@@ -310,7 +317,7 @@ class FittedModel(SurrogateModel):
                         for x_series, x_series_original in zip(x_data, x_data_original)
                     ]
                 )
-        if not x_data_is_unchanged:
+        if not np.all(value_of(x_data_is_unchanged)):
             raise TypeError(
                 "model(x_data, parameter_guesses) did in-place operations on x, which is not allowed!"
             )
@@ -374,7 +381,7 @@ class FittedModel(SurrogateModel):
         sol = opti.solve(verbose=verbose)
 
         if put_residuals_in_logspace and np.any(
-            np.logical_and(weights > 0, sol(y_model) <= 0)
+            np.logical_and(value_of(weights) > 0, value_of(sol(y_model)) <= 0)
         ):
             raise ValueError(
                 "You can't fit a model with residuals in logspace if its outputs are not entirely positive! "

@@ -1448,6 +1448,10 @@ def test_a_batch_of_any_shape():
     alpha = error.value.trim.op_point.alpha_deg
     assert onp.all(onp.isnan(alpha[:, 0])) and not onp.any(onp.isnan(alpha[:, 1]))
 
+    ### Batches that don't broadcast: an error that names them, as those of the analyses, not NumPy's bare one
+    with pytest.raises(ValueError, match=r"^Trim: the batches of the operating point \(3,\), the mass properties \(2,\) don"):
+        trim_at(velocity, onp.array([1.2, 1.8]), analysis=SimpleAero)
+
 
 def test_a_batch_of_the_airplanes_own_deflections():
     """
@@ -1538,9 +1542,14 @@ def undo_added_mass(lin):
     return mix @ lin.A
 
 
-def test_linearize_in_level_flight_gives_the_equations_of_get_linearized_dynamics():
-    """In level flight, without the added mass, and in stability axes, the same matrices for the same derivatives."""
-    trim = asb.Trim(make_airplane(), asb.OperatingPoint(velocity=13.0), mass_props, ["Elevator"], analysis=SimpleAero)
+@pytest.mark.parametrize("analysis", [SimpleAero, asb.AeroBuildup])
+def test_linearize_in_level_flight_gives_the_equations_of_get_linearized_dynamics(analysis):
+    """
+    In level flight, without the added mass, and in stability axes, the same matrices for the same derivatives: with
+    those by the speed, of `u=True`, also where the coefficients change with it, as AeroBuildup's at a Reynolds number of
+    190,000 (without them, the phugoid oscillates several times too fast).
+    """
+    trim = asb.Trim(make_airplane(), asb.OperatingPoint(velocity=13.0), mass_props, ["Elevator"], analysis=analysis)
     A = undo_added_mass(trim.linearize())
     c, s = np.cosd(trim.op_point.alpha_deg), np.sind(trim.op_point.alpha_deg)
     # From [u, v, w, p, q, r, phi, theta] to [u, w, q, theta] and [v, p, r, phi] in stability axes. A bank phi of the
@@ -1549,7 +1558,7 @@ def test_linearize_in_level_flight_gives_the_equations_of_get_linearized_dynamic
     T[0, [0, 2]], T[1, [0, 2]], T[2, 4], T[3, 7] = (c, s), (-s, c), 1, 1
     T[4, 1], T[5, [3, 5]], T[6, [3, 5]], T[7, 6] = 1, (c, s), (-s, c), c
     A = T @ A @ onp.linalg.inv(T)
-    aero = SimpleAero(trim.airplane, trim.op_point, xyz_ref=mass_props.xyz_cg).run_with_stability_derivatives()
+    aero = analysis(trim.airplane, trim.op_point, xyz_ref=mass_props.xyz_cg).run_with_stability_derivatives(u=True)
     expected = asb.get_linearized_dynamics(trim.airplane, trim.op_point, mass_props, aero)
     for block, name in [((slice(0, 4), slice(0, 4)), "A_longitudinal"), ((slice(4, 8), slice(4, 8)), "A_lateral")]:
         assert A[block] == pytest.approx(expected[name], rel=1e-9, abs=1e-9 * onp.abs(expected[name]).max())

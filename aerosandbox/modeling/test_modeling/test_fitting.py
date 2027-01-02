@@ -248,3 +248,16 @@ def test_invalid_inputs(options, message):
     x = np.where(X == 2, np.nan, X)
     with pytest.raises(ValueError, match="x_data.*NaN"):
         FittedModel(constant, x, Y, {"c": 0}, verbose=False)
+
+
+def test_fits_in_a_batch_of_vmap():
+    """
+    Under `torch.vmap()`, each case is fitted with its own numbers, as in a loop, and the checks of the data read the values
+    of each case: they read NaN, and said that the weights "contain NaN". A negative weight in one case still raises.
+    """
+    torch = pytest.importorskip("torch")
+    weights = torch.tensor([[1.0, 0, 0, 3, 0], [1.0, 1, 1, 1, 1]])
+    fits = torch.vmap(lambda w, y: torch.as_tensor(fit_constant(y, weights=w)))(weights, torch.tensor(np.stack([Y, 2 * Y])))
+    assert fits.tolist() == pytest.approx([1.5, 8], abs=1e-4)
+    with pytest.raises(ValueError, match="negative"):
+        torch.vmap(lambda w: torch.as_tensor(fit_constant(weights=w)))(torch.tensor([[1.0] * 5, [-1.0, 1, 1, 1, 1]]))

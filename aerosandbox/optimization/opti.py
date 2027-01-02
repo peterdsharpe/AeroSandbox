@@ -485,6 +485,20 @@ def _get_axis(axis: int | None, *arrays) -> int:
     return -1
 
 
+def _jacobian_by_parts(y: Unsolved, parts: list[Unsolved], slope: Any, shape: tuple) -> Unsolved | np.ndarray:
+    """
+    `opti.jacobian()` of `y` by the inputs `parts`, one after the other, with the derivatives divided by `slope` (of the
+    variable by them), in the shape `shape`. A derivative is exact to one order less than what it is taken of: so first,
+    the roots in `y` get one more Newton step (see `_unsolved.more_exact()`), and the result notes how to do so again.
+    """
+    [y] = _unsolved.more_exact([y])
+    rows, columns, entries = _get_engine().jacobian(np.reshape(y, -1), parts)
+    numbers = _onp.full((y.size, sum(part.size for part in parts)), len(rows))  # The others are zero
+    numbers[rows, columns] = _onp.arange(len(rows))
+    result = _unsolved.name_origins(np.reshape(np.append(entries, 0)[numbers] / slope, shape), y, parts)
+    return _unsolved.redo_later(result, lambda *_: _jacobian_by_parts(y, parts, slope, shape))
+
+
 @overload
 def _spread(x: Unsolved, shape: tuple) -> Unsolved: ...
 @overload
@@ -6532,7 +6546,9 @@ class Opti:
     def jacobian(self, y: Vectorizable, x: Unsolved) -> Unsolved | np.ndarray:
         """
         Return the derivatives of an expression `y` by `x`, in the shape of `y` and then that of `x`. This is an expression
-        too, which `sol()` evaluates, and which constraints and objectives can use.
+        too, which `sol()` evaluates, and which constraints and objectives can use. Its derivatives are exact, of each
+        order, also where `y` contains the solution of equations, such as of `np.differentiate_root()`: these take one more
+        Newton step for it.
 
         Parameters
         ----------
@@ -6601,10 +6617,7 @@ class Opti:
         shape = np.shape(y) + np.shape(x)
         if type(y) is not Unsolved:
             return np.zeros(shape)
-        rows, columns, entries = _get_engine().jacobian(np.reshape(y, -1), parts)
-        numbers = _onp.full((y.size, sum(part.size for part in parts)), len(rows))  # The others are zero
-        numbers[rows, columns] = _onp.arange(len(rows))
-        return _unsolved.name_origins(np.reshape(np.append(entries, 0)[numbers] / slope, shape), y, parts)
+        return _jacobian_by_parts(y, parts, slope, shape)
 
     def _save_solution(self):
         """
@@ -7913,10 +7926,17 @@ class OptiSol:
             # (Entries from `call_later()` go with the root, which keeps them for its derivatives: see `solver_of_sparse()`)
             solution = root(get_residuals, solution, entries_there if np.library_of(entries_there) else None, solve)
         else:  # Unknowns of an outer problem: one Newton step for each order that an optimizer needs (see `n_newton_steps()`)
-            for _ in range(_unsolved.n_newton_steps()):
-                residuals = get_residuals(solution)
-                changes = residuals - np.stop_derivatives(residuals)
-                solution = solution - solve_sparse(rows, columns, entries_there, changes)
+            start = solution
+
+            def take_steps(n: int):
+                solution = start
+                for _ in range(n):
+                    residuals = get_residuals(solution)
+                    changes = residuals - np.stop_derivatives(residuals)
+                    solution = solution - solve_sparse(rows, columns, entries_there, changes)
+                return _unsolved.redo_later(solution, lambda k, _: take_steps(n + k), start)  # See `np.differentiate_root()`
+
+            solution = take_steps(_unsolved.n_newton_steps())
         return {**tensors, **outer, **split(unknowns, solution)}
 
     def _total_derivatives(

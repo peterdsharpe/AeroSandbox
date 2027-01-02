@@ -1936,8 +1936,7 @@ class KulfanAirfoil(Airfoil):
             powers = x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
         return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2, powers
 
-    @old_keywords(relative_softness="softness")
-    def LE_radius(self, softness: float | None = None):
+    def LE_radius(self, softness: float | None = None, *, relative_softness: float | None = None):
         """
         Return the leading-edge radius of the airfoil, as a fraction of chord.
 
@@ -1948,10 +1947,12 @@ class KulfanAirfoil(Airfoil):
         Parameters
         ----------
         softness : float | None
-            Has no effect, and works until version 6: leave it out. Before version 5, this was
-            `relative_softness`.
+            Has no effect, and works until version 6: leave it out.
+        relative_softness : float | None
+            The name of `softness` before version 5: has no effect, and works until version 6: leave it out.
         """
         _warn_if_softness(softness)
+        _warn_if_softness(relative_softness, "relative_softness")
         return ((self.upper_weights[0] - self.lower_weights[0]) / 2) ** 2 / 2
 
     def TE_angle_deg(self):

@@ -184,6 +184,7 @@ class _StabilityDerivatives:
         p: bool = True,
         q: bool = True,
         r: bool = True,
+        u: bool = False,
     ) -> dict[str, Any]:
         """
         Compute the aerodynamic forces and moments on the airplane, and the stability derivatives.
@@ -207,6 +208,13 @@ class _StabilityDerivatives:
         r : bool
             If True, compute the stability derivatives with respect to the body-axis yaw rate
             (r).
+        u : bool
+            If True, compute the stability derivatives with respect to the speed, as u / V: at
+            the same angles of attack and sideslip, the same atmosphere (so the Mach and Reynolds
+            numbers change with the speed), and the same rates p, q and r [rad/s]. These are what
+            `asb.get_modes()` needs for the phugoid: at low Reynolds numbers, or near Mach 1,
+            the coefficients change with the speed. Off by default: in `VortexLatticeMethod`,
+            whose influences change with the Mach number, it takes about 6 times as long.
 
         Returns
         -------
@@ -235,6 +243,13 @@ class _StabilityDerivatives:
             The derivatives with respect to the rates are nondimensional: 'CLp' and 'CLr' are with
             respect to p * b_ref / (2 * velocity) and r * b_ref / (2 * velocity), and 'CLq' is with
             respect to q * c_ref / (2 * velocity).
+
+            With `u=True`, 'CLu', 'CDu', 'CYu', 'Clu', 'Cmu' and 'Cnu' are the derivatives with
+            respect to u / V, the u derivatives of Etkin and Reid, "Dynamics of Flight", 3rd ed.,
+            1996, chapter 5: V times the derivative with respect to the speed. They leave out the change of the
+            dynamic pressure, which the equations of motion add (the 2 * CD of X_u). The rates stay
+            the same, as in the equations of motion, whose states they are: so where they are not
+            zero, 'CLu' includes -q * c_ref / (2 * velocity) * 'CLq', and the like.
         """
         is_exact = self._has_exact_derivatives()
         dtype = None if is_exact else _find_in(self, _get_single_precision)
@@ -242,7 +257,7 @@ class _StabilityDerivatives:
             analysis = _map_tensors(np.change_precision, self)
             if _find_in(analysis, _get_single_precision) is None:
                 results = analysis.run_with_stability_derivatives(
-                    alpha=alpha, beta=beta, p=p, q=q, r=r
+                    alpha=alpha, beta=beta, p=p, q=q, r=r, u=u
                 )
                 results, attributes = _map_tensors(
                     lambda x: np.change_precision(x, dtype), [results, vars(analysis)]
@@ -250,16 +265,17 @@ class _StabilityDerivatives:
                 self.__dict__ = attributes | self.__dict__  # Those that `run()` sets
                 return results
 
-        is_needed = {"alpha_deg": alpha, "beta_deg": beta, "p": p, "q": q, "r": r}
+        is_needed = {"alpha_deg": alpha, "beta_deg": beta, "p": p, "q": q, "r": r, "velocity": u}
         airplane = self.airplane
         # One radian of each. For the rates, this is the change of angle that they cause at b_ref / 2 or
-        # c_ref / 2 from the center of rotation.
+        # c_ref / 2 from the center of rotation. For the speed, a change of u / V by 1.
         radians = {
             "alpha_deg": np.degrees(1),
             "beta_deg": np.degrees(1),
             "p": 2 * self.op_point.velocity / airplane.b_ref,  # [rad/s]
             "q": 2 * self.op_point.velocity / airplane.c_ref,
             "r": 2 * self.op_point.velocity / airplane.b_ref,
+            "velocity": self.op_point.velocity,  # [m/s]
         }
         radians = {name: radian for name, radian in radians.items() if is_needed[name]}
         coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
@@ -277,8 +293,8 @@ class _StabilityDerivatives:
         )
 
         for name in radians:
-            for coefficient in coefficients:  # Such as "CLa"
-                results[coefficient + name[0]] = derivatives[name][coefficient]
+            for coefficient in coefficients:  # Such as "CLa", and "CLu" of the velocity
+                results[coefficient + ("u" if name == "velocity" else name[0])] = derivatives[name][coefficient]
 
             if name in ("alpha_deg", "beta_deg"):
                 key, moment, force, length = {
@@ -460,7 +476,8 @@ class _StabilityDerivatives:
                 results = analysis.run()
                 return np.stack([results[key] for key in coefficients])
 
-            y, (results, attributes) = get_coefficients(np.zeros(k))
+            # No changes, in the tensor's precision: those of NumPy would make a speed of 40, and so all results, float64
+            y, (results, attributes) = get_coefficients(convert_like(np.zeros(k), tensor))
             jacobian = np.moveaxis(jacobian_of(get_batch, np.zeros(()), like=tensor), 1, -1)
             self.__dict__.update(attributes)
             return results, {

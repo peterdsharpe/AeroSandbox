@@ -78,9 +78,11 @@ def _has_steps_with_one_number(expression: cas.MX) -> bool:
 def _expand_but_opaque_steps(outputs: list[cas.MX], inputs: list[cas.MX]) -> list[cas.MX] | None:
     """
     `outputs`, as a graph of `inputs` in which all is in CasADi's scalar form (SX) but the steps that have none: linear
-    solves (as of `np.linalg.solve()`), functions of Python (`black_box()`, NeuralFoil) and functions that contain them.
-    These stay as they are, and what comes before, between and after them is expanded (the option `expand` of
-    `opti.solve()`), with the same values and derivatives. None if there are no such steps: CasADi expands all.
+    solves (as of `np.linalg.solve()`), functions of Python (`black_box()`, NeuralFoil, solvers), `stop_derivatives()`, and
+    functions that contain them. (CasADi can write a Python function of one number and a `stop_derivatives()` as scalar steps,
+    but those have second derivatives of NaN.) These stay as they are, and what comes before, between and after them is
+    expanded (the option `expand` of `opti.solve()`), with the same values and derivatives. None if there are no such steps:
+    CasADi expands all.
     """
     f = cas.Function("f", inputs, outputs)
     opaque: dict[int, bool] = {}  # For each function that a step calls: whether it can't be expanded
@@ -90,9 +92,10 @@ def _expand_but_opaque_steps(outputs: list[cas.MX], inputs: list[cas.MX]) -> lis
             return True
         function = step.which_function()
         if hash(function) not in opaque:
+            inner = [function, *function.find_functions()]
             try:
                 function.expand()
-                opaque[hash(function)] = False
+                opaque[hash(function)] = any(g.name() == STOP or g.class_name() == "CallbackInternal" for g in inner)
             except RuntimeError:
                 opaque[hash(function)] = True
         return opaque[hash(function)]
@@ -1535,11 +1538,14 @@ _kept: "weakref.WeakKeyDictionary[u.Node, list]" = weakref.WeakKeyDictionary()  
 ##### Graphs for functions of `aerosandbox.numpy`
 
 
+STOP = "stop_derivatives"  # The name of the function below
+
+
 def stop_derivatives(x: cas.MX) -> cas.MX:
     """Return the same values, but with zero derivatives."""
     # `cas.stop_diff(x, 1)` alone would evaluate everything that `x` depends on once more
     symbol = cas.MX.sym("x", *x.shape)
-    return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
+    return cas.Function(STOP, [symbol], [cas.stop_diff(symbol, 1)])(x)
 
 
 class _Later(cas.Callback):
