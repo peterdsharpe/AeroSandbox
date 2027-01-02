@@ -713,3 +713,42 @@ def test_tensors_through_derivatives_of_unknowns_inside(jax_with_double_precisio
         assert torch.func.grad(torch.func.grad(f))(torch.tensor(3.0, dtype=torch.float64)).item() == pytest.approx(second, rel=1e-7)
         assert float(jax.grad(jax.grad(f))(3.0)) == pytest.approx(second, rel=1e-7)
         assert float(jax.jit(jax.grad(f))(3.0)) == pytest.approx(first, rel=1e-7)
+
+
+def test_a_root_inside_a_root_that_holds_a_choice(jax_with_double_precision):
+    """
+    Under `jax.jit(hold_at)`, a root inside the residual of another, whose residual makes a choice, replays it: its first
+    run, within a later run of the outer residual, kept no choices, and its own later run raised "chose 'M' more often".
+    """
+    from aerosandbox.numpy._dispatch import hold
+
+    jax = jax_with_double_precision
+
+    def solve(residual, derivative, start, x):  # With numbers, also where JAX traces: 200 Newton steps
+        def newton(a):
+            y = start
+            for _ in range(200):
+                y -= residual(y, float(a)) / derivative(y, float(a))
+            return onp.asarray(y)
+
+        if isinstance(x, (jax.Array, jax.core.Tracer)):
+            return jax.pure_callback(newton, jax.ShapeDtypeStruct((), jax.numpy.float64), jax.lax.stop_gradient(x))
+        return newton(np.get_value(x))
+
+    def inner(q):  # y^3 + y = |q|
+        root = solve(lambda y, q: y**3 + y - abs(q), lambda y, q: 3 * y**2 + 1, 0.5, q)
+        return np.differentiate_root(lambda y: y**3 + y - q * hold(np.sign, q, message="M"), root)
+
+    def inner_numbers(q):
+        y = 0.5
+        for _ in range(60):
+            y -= (y**3 + y - abs(q)) / (3 * y**2 + 1)
+        return y
+
+    def outer(p):  # x + inner(x p) = 1
+        root = solve(lambda x, p: x + inner_numbers(x * p) - 1, lambda x, p: 1.3, 0.5, p)
+        return np.differentiate_root(lambda x: x + inner(x * p) - 1, root)
+
+    f = jax.jit(np.hold_at(outer, jax.numpy.array(2.0)))
+    assert float(jax.grad(f)(2.0)) == pytest.approx(float(jax.grad(outer)(2.0)), rel=1e-9)
+    assert float(jax.grad(jax.grad(f))(2.0)) == pytest.approx(0.05754883766, rel=1e-8)

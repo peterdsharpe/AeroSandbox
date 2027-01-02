@@ -405,6 +405,8 @@ class _Choices:
         self.counts: dict[str, int] = {}
         self.recording = made is None  # At the reference, where arrays of JAX and PyTorch have values only for `hold()`
         self.next = 0
+        # Each choice of this run, made or replayed, in its order: a root inside takes its part, for its own later runs
+        self.taken: list[tuple[str, Any]] = []
 
     def make(self, decide: Callable, args: tuple, values: list, message: str) -> Any:
         if self.recording:
@@ -418,6 +420,7 @@ class _Choices:
             # from their values (`_get_cases()`)
             is_formula = not has_values and library_of(decision) is not None
             self.made.append((message, _FORMULA if is_formula else decision))
+            self.taken.append(self.made[-1])
             return decide(*args) if is_formula else decision
         if self.by_message:
             n = self.counts.get(message, 0)
@@ -426,11 +429,13 @@ class _Choices:
                 raise RuntimeError(f"A residual chose {message!r} more often than in its first run, so it is another function.")
             self.counts[message] = n + 1
             decision = self.made[places[n]][1]
+            self.taken.append((message, decision))
             return decide(*args) if decision is _FORMULA else decision
         if self.next == len(self.made) or self.made[self.next][0] != message:
             raise RuntimeError(f"`hold_at()`: the function chose {message!r}, which it did not choose at the reference.")
         decision = self.made[self.next][1]
         self.next += 1
+        self.taken.append((message, decision))
         return decide(*args) if decision is _FORMULA else decision
 
     def check_all_made(self) -> None:
@@ -656,10 +661,9 @@ def _same_choices(get_residual: Callable) -> Callable:
                 choices.check_all_made()
             return residual
         choices = _reference.get()
-        count = (lambda: len(choices.made) if choices.recording else choices.next) if choices is not None else (lambda: 0)
-        start = count()
+        start = 0 if choices is None else len(choices.taken)
         residual = get_residual(x)
-        first[:] = [choices is not None, [] if choices is None else choices.made[start : count()]]
+        first[:] = [choices is not None, [] if choices is None else choices.taken[start:]]
         return residual
 
     return run
