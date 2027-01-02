@@ -310,9 +310,12 @@ class _StabilityDerivatives:
         tuple[dict[str, Any], dict[str, dict[str, Any]]]
             The results of `run()`, and for each attribute, the derivatives of the coefficients by it.
         """
-        tensor = _find_in(self, lambda x: x if np.library_of(x) else None)
+        # The arrays that a field of `added_velocity` holds show only in its values
+        field = getattr(self, "added_velocity", None)
+        inputs = [self] if field is None else [self, field(np.zeros((1, 3)))]
+        tensor = _find_in(inputs, lambda x: x if np.library_of(x) else None)
         # With `opti=`, the analysis adds variables of its own to the problem. With unknowns, tensors are parameters of it
-        if _library_in(self) == "unsolved" or getattr(self, "opti_provided", False):
+        if _library_in(inputs) == "unsolved" or getattr(self, "opti_provided", False):
             return self._run_with_derivatives_in_optimization(coefficients, radians)
         if tensor is not None:
             return self._get_derivatives(coefficients, radians, tensor)

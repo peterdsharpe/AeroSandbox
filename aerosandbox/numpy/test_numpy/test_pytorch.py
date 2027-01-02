@@ -1443,5 +1443,20 @@ def test_stability_derivatives_take_few_runs(analysis, runs, monkeypatch):
     assert sum(found) == runs
 
 
+@pytest.mark.parametrize("name", ["AeroBuildup", "VortexLatticeMethod", "LiftingLine", "NonlinearLiftingLine"])
+def test_stability_derivatives_by_tensors_of_a_field(name):
+    """Tensors only in `added_velocity`, a function that holds them: as with a tensor in the operating point, too. (They
+    took numbers with derivatives there, which raised.)"""
+    results = []
+    for velocity in (40.0, torch.tensor(40.0, dtype=torch.float64)):
+        x = torch.tensor([3, 1, 0.8, 0.5], dtype=torch.float64, requires_grad=True)
+        aero = getattr(asb, name)(
+            make_airplane(AIRPLANE), asb.OperatingPoint(velocity=velocity, alpha_deg=3, beta_deg=2), added_velocity=make_gust(x)
+        ).run_with_stability_derivatives(p=False, r=False)
+        y = torch.stack([aero[key] for key in ("CLa", "Cma", "Cnb", "CLq")])
+        results.append(torch.cat([y, torch.autograd.grad(y.sum(), x)[0]]).detach().numpy())
+    assert results[0] == pytest.approx(results[1], rel=1e-12, abs=1e-14)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])
