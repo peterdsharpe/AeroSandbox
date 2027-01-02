@@ -119,8 +119,9 @@ class _PointsChart(_Chart):
             ### Points that start (or end) at the nose, round the loop: from the trailing edge (the most x) on, as 4.6 read
             ### them (its points once: a loop that is closed has its first point again at the end)
             n = len(values) - int(len(values) > 1 and bool(onp.all(values[0] == values[-1])))
-            k = int(onp.argmax(values[:n, 0]))
-            order = onp.concatenate([onp.arange(k, n), onp.arange(0, k + 1)])
+            k = n - 1 - int(onp.argmax(values[:n, 0][::-1]))  # The last of the most x: an open trailing edge's upper point
+            step = onp.abs(values[k] - values[k - 1])  # From the point before: a side, or the face of an open edge
+            order = onp.concatenate([onp.arange(k, n), onp.arange(0, k + int(step[0] >= step[1]))])
             values, coordinates = values[order], coordinates[order]
         least = onp.flatnonzero(values[:, 0] == values[:, 0].min())
         first, last = int(least[0]), int(least[-1])  # Where points next to each other have the least x (as e297)

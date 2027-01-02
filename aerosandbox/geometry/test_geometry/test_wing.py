@@ -2612,3 +2612,10 @@ def test_one_surface_splits_and_fits():
             volumes.append(wing.volume())
         change = 2 * 0.5**2 * onp.mean(onp.subtract(areas(kulfans), areas(airfoils)))
         assert volumes[1] - volumes[0] == pytest.approx(change, abs=1e-15)
+
+
+def test_volume_of_one_cross_section():
+    """A wing of one cross-section has no volume, as in 4.6 (it gave None)."""
+    wing = Wing(xsecs=[WingXSec([0, 0, 0], 1.0, airfoil=Airfoil("naca0012"))])
+    assert wing.volume() == 0
+    assert len(wing.volume(per_section=True)) == 0

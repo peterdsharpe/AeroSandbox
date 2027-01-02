@@ -1080,6 +1080,8 @@ class Wing(AeroSandboxObject):
             The 4 straight pieces per section of a smooth loft that `mesh_body()` draws have 6e-4 less on a winglet of 4
             cross-sections.
         """
+        if len(self.xsecs) < 2:  # No section, no volume (as 4.6)
+            return np.zeros(0) if per_section else 0.0
         if self.loft == "smooth":  # On its pieces
             self._check_folds("its volume would be wrong")
         moments = self._moments_of_curve() if self.loft == "smooth" else {}

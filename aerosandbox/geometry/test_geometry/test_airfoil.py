@@ -398,6 +398,11 @@ def test_chart_of_points_in_other_orders():
     rolled = _chart.chart_of(Airfoil("from the nose", coordinates=onp.roll(points[:-1], -nose, axis=0)))
     for side in (0, 1):
         assert rolled.evaluate(side, a)[1] == pytest.approx(_chart.chart_of(Airfoil("sd7037")).evaluate(side, a)[1], abs=1e-15)
+    opened = points.copy()  # An open trailing edge, both its points at the most x: from the upper one, as given
+    opened[0, 1], opened[-1, 1] = opened[0, 1] + 0.006, opened[-1, 1] - 0.006
+    rolled = _chart.chart_of(Airfoil("open, from the nose", coordinates=onp.roll(opened, -nose, axis=0)))
+    for side in (0, 1):
+        assert rolled.evaluate(side, a)[1] == pytest.approx(_chart.chart_of(Airfoil("open", coordinates=opened)).evaluate(side, a)[1], abs=1e-15)
     lednicer = onp.concatenate([points[nose::-1], points[nose:]])  # Each side from the nose
     with pytest.raises(ValueError, match="from the upper trailing edge over the leading edge"):
         _chart.chart_of(Airfoil("Lednicer", coordinates=lednicer))
