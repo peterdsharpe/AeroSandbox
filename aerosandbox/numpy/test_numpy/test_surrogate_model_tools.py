@@ -35,6 +35,14 @@ def test_softmax_limits():
         np.softmax_scalefree(1, 2, relative_hardness=-1)
     with pytest.warns(DeprecationWarning, match="`threshold` has no effect"):
         assert np.softplus(x, threshold=0) == pytest.approx(np.softplus(x))
+    # `softplus()` and `swish()` name their sharpness as `softmax()` does; `beta`, by position too, is the old `hardness`
+    with pytest.warns(DeprecationWarning, match="`beta` is now `hardness`"):
+        assert np.softplus(x, 3) == pytest.approx(np.softplus(x, hardness=3))
+    assert np.softplus(x, hardness=3) == pytest.approx(np.softplus(x, softness=1 / 3))
+    with pytest.warns(DeprecationWarning, match="`beta` is now `hardness`"):
+        assert np.swish(x, beta=3) == pytest.approx(np.swish(x, softness=1 / 3))
+    with pytest.raises(ValueError, match="`hardness` must be positive"):
+        np.swish(x, hardness=0)
 
     # What `np.max()` gives for infinite values (they were NaN), and NaN stays NaN; lists, as in `softmin()`
     with onp.errstate(invalid="ignore"):
@@ -112,16 +120,16 @@ def test_sigmoid_types():
     """All documented sigmoid_type options should be accepted (regression
     test: 'logistic' used to raise ValueError due to `== ("tanh" or
     "logistic")`)."""
-    for sigmoid_type in ["tanh", "logistic", "arctan", "polynomial"]:
+    for sigmoid_type in ["tanh", "arctan", "polynomial"]:
         assert np.sigmoid(0, sigmoid_type=sigmoid_type) == pytest.approx(0.5)
         assert np.sigmoid(1e9, sigmoid_type=sigmoid_type) == pytest.approx(1, abs=1e-6)
         assert np.sigmoid(-1e9, sigmoid_type=sigmoid_type) == pytest.approx(0, abs=1e-6)
 
-    # "tanh" and "logistic" are documented as the same thing.
+    # "logistic" is a deprecated name of "tanh", the same curve: 1 / (1 + exp(-2x)), not the logistic function of x
     x = np.linspace(-3, 3, 7)
-    assert np.sigmoid(x, sigmoid_type="logistic") == pytest.approx(
-        np.sigmoid(x, sigmoid_type="tanh")
-    )
+    with pytest.warns(DeprecationWarning, match="now \"tanh\""):
+        assert np.sigmoid(x, sigmoid_type="logistic") == pytest.approx(np.sigmoid(x, sigmoid_type="tanh"))
+    assert np.sigmoid(x) == pytest.approx(1 / (1 + np.exp(-2 * x)))
 
     assert np.sigmoid(np.array([-99, 0, 99]), normalization_range=(2, 6)) == (
         pytest.approx([2, 4, 6])

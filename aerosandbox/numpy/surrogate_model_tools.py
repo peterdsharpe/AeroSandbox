@@ -278,29 +278,65 @@ def softmin_scalefree(
     )
 
 
+def _sharpness(
+    owner: str, softness: float | None, hardness: float | None, beta: float | None
+) -> tuple[float | None, float | None]:
+    """Return the `softness` and `hardness` of a smooth function that also took `beta`, the old name of `hardness`, with
+    a `DeprecationWarning` for it; raise an error for both, or for one that is not positive."""
+    if beta is not None:
+        from aerosandbox._renamed import guide_once
+
+        warnings.warn(
+            f"np.{owner}(): the argument `beta` is now `hardness`, by name, as in `np.softmax()`; or give its inverse, "
+            "`softness`, in the units of `x`. The old name works until version 6." + guide_once(),
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
+        if hardness is not None:
+            raise ValueError(f"np.{owner}(): give `hardness`, not both `hardness` and `beta`, its old name.")
+        _check_positive(beta, "beta")
+        hardness = beta
+    if hardness is not None:
+        if softness is not None:
+            raise ValueError("You must provide exactly one of `hardness` or `softness`.")
+        _check_positive(hardness, "hardness")
+    elif softness is not None:
+        _check_positive(softness, "softness")
+    return softness, hardness
+
+
 def softplus(
     x: Vectorizable,
-    beta=1,
+    beta: float | None = None,
     threshold: float | None = None,
+    *,
+    softness: float | None = None,
+    hardness: float | None = None,
 ):
     """Compute the softplus function element-wise.
 
-    A smooth approximation of the ReLU function:
+    A smooth approximation of ``max(x, 0)``, the ReLU function:
 
-        softplus(x) = (1/beta) * log(1 + exp(beta * x))
+        softplus(x) = softness * log(1 + exp(x / softness))
 
-    Often used as an activation function in neural networks.
+    It is above ``max(x, 0)`` everywhere, by at most ``softness * log(2)``, at ``x = 0``. Often used as an activation
+    function in neural networks.
 
     Parameters
     ----------
     x : Vectorizable
         The input value(s).
     beta : float, optional
-        Controls the "softness" of the function. Higher values make the
-        function approach ReLU. Default is 1.
+        Deprecated: the old name of ``hardness``. It works, with a `DeprecationWarning`, until version 6.
     threshold : float, optional
         Deprecated: has no effect, since the result never overflows. It
         works, with a `DeprecationWarning`, until version 6.
+    softness : float, optional
+        Softness parameter, in the units of ``x``. Lower values make the result closer to ``max(x, 0)``. Default is 1.
+        By name only.
+    hardness : float, optional
+        Hardness parameter (inverse of softness). Higher values make the result closer to ``max(x, 0)``. Must not
+        specify both ``softness`` and ``hardness``. By name only.
 
     Returns
     -------
@@ -314,7 +350,12 @@ def softplus(
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
-    return 1 / beta * _np.logaddexp(0, beta * x)
+    softness, hardness = _sharpness("softplus", softness, hardness, beta)
+    if softness is not None:
+        return softness * _np.logaddexp(0, x / softness)
+    if hardness is not None:
+        return 1 / hardness * _np.logaddexp(0, hardness * x)
+    return _np.logaddexp(0, x)
 
 
 def sigmoid(
@@ -332,12 +373,15 @@ def sigmoid(
     ----------
     x
         The input value(s).
-    sigmoid_type : {"tanh", "logistic", "arctan", "polynomial"}, optional
+    sigmoid_type : {"tanh", "arctan", "polynomial"}, optional
         Type of sigmoid function to use. Can be one of:
 
-        - "tanh" or "logistic" (same thing)
+        - "tanh": ``tanh(x)``, which is ``1 / (1 + exp(-2x))`` with N = (0, 1): the logistic function of ``2x``
         - "arctan"
         - "polynomial"
+
+        "logistic" is a deprecated name of "tanh", the same curve, ``1 / (1 + exp(-2x))``, not the logistic function
+        ``1 / (1 + exp(-x))``. It works, with a `DeprecationWarning`, until version 6.
     normalization_range : tuple[float | int, float | int], optional
         Range in which to normalize the sigmoid, shorthanded here in the
         documentation as "N". This parameter is given as a two-element tuple
@@ -367,9 +411,19 @@ def sigmoid(
     Vectorizable
         The value of the sigmoid.
     """
+    if sigmoid_type == "logistic":
+        from aerosandbox._renamed import guide_once
+
+        warnings.warn(
+            'np.sigmoid(): `sigmoid_type="logistic"` is now "tanh", the same curve, 1 / (1 + exp(-2x)) from 0 to 1, '
+            "which is not the logistic function 1 / (1 + exp(-x)). The old name works until version 6." + guide_once(),
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
+        sigmoid_type = "tanh"
+
     ### Sigmoid equations given here under the (-1, 1) normalization:
-    if sigmoid_type in ("tanh", "logistic"):
-        # Note: tanh(x) is simply a scaled and shifted version of a logistic curve.
+    if sigmoid_type == "tanh":
         s = _np.tanh(x)
     elif sigmoid_type == "arctan":
         s = 2 / _np.pi * _np.arctan(_np.pi / 2 * x)
@@ -378,7 +432,7 @@ def sigmoid(
     else:
         raise ValueError(
             f"{sigmoid_type=!r} is not a valid option. "
-            f"Valid options are: 'tanh', 'logistic', 'arctan', 'polynomial'."
+            f"Valid options are: 'tanh', 'arctan', 'polynomial'."
         )
 
     ### Normalize
@@ -391,14 +445,17 @@ def sigmoid(
 
 def swish(
     x: float | _np.ndarray,
-    beta: float = 1.0,
+    beta: float | None = None,
+    *,
+    softness: float | None = None,
+    hardness: float | None = None,
 ):
     """Compute the swish function element-wise.
 
     A smooth approximation of the ReLU function, applied element-wise to an
     array ``x``:
 
-        Swish(x) = x / (1 + exp(-beta * x)) = x * logistic(beta * x) = x * (0.5 + 0.5 * tanh(beta*x/2))
+        Swish(x) = x / (1 + exp(-x / softness)) = x * (0.5 + 0.5 * tanh(x / (2 * softness)))
 
     Often used as an activation function in neural networks.
 
@@ -407,16 +464,23 @@ def swish(
     x : float | ndarray
         The input value(s).
     beta : float, optional
-        A parameter that controls the "softness" of the function. Higher values
-        of beta make the function approach ReLU. Default is 1.0.
+        Deprecated: the old name of ``hardness``. It works, with a `DeprecationWarning`, until version 6.
+    softness : float, optional
+        Softness parameter, in the units of ``x``. Lower values make the result closer to ``max(x, 0)``. Default is 1.
+        By name only.
+    hardness : float, optional
+        Hardness parameter (inverse of softness). Higher values make the result closer to ``max(x, 0)``. Must not
+        specify both ``softness`` and ``hardness``. By name only.
 
     Returns
     -------
     float | ndarray
         The value of the swish function.
     """
+    softness, hardness = _sharpness("swish", softness, hardness, beta)
+    scaled = x / softness if softness is not None else hardness * x if hardness is not None else x
     # The form with exp() overflows for large negative inputs, which breaks the gradient.
-    return x * (0.5 + 0.5 * _np.tanh(beta * x / 2))
+    return x * (0.5 + 0.5 * _np.tanh(scaled / 2))
 
 
 def blend(
