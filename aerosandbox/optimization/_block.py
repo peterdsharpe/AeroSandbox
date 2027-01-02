@@ -546,7 +546,7 @@ def apply_on_grid(model, inputs: list) -> cas.MX:
 
     X = cas.vertcat(*map(column, inputs, shapes))
     active = tuple(i for i, x in enumerate(inputs) if type(x) is cas.MX)
-    return _get_block(model.name, False, 0, grid[0] * grid[1], _Grid(model, grid, shapes), active, kind=_GridBlock)(X)
+    return _get_block(model.name, False, 0, grid[0] * grid[1], _Grid(model, grid, shapes, hash((model, grid, shapes))), active, kind=_GridBlock)(X)
 
 
 class _Grid(NamedTuple):
@@ -558,7 +558,11 @@ class _Grid(NamedTuple):
     model: Any
     grid: tuple[int, int]
     shapes: tuple[tuple[int, ...], ...]
+    digest: int  # The hash of the others, found once: each call of a block looks its results up by it
     max_points = None
+
+    def __hash__(self) -> int:
+        return self.digest
 
     @property
     def name(self) -> str:
@@ -677,7 +681,7 @@ class _GridBlock(_Block):
             needs_sweep = self.is_gradient and self.n_directions > 0
             (Y, J, *rows), sweep = newest_runs.get(X, *self.key, needs_sweep=needs_sweep)
             if is_values:
-                np.frombuffer(res[0])[:] = Y.T.ravel()
+                np.frombuffer(res[0]).reshape(n_outputs, n)[:] = Y.T  # (Without a copy of ones that take no memory)
                 return 0
             rows = rows[-1] if model.sparse else np.arange(n)  # The points with derivatives
             if rows.size == 0:  # All derivatives are 0

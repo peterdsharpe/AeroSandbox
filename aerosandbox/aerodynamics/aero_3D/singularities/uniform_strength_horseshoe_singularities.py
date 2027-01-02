@@ -244,23 +244,23 @@ def _get_jets(
         return taken[i]
 
     rows = points[rows]
-    value = None
-    for group in qs:
+    q = onp.stack([q for group_qs in qs for q in group_qs])  # [form, row]
+    factors = 1 - _smooth_step(q)  # Each 1 - S(q), for all forms at once
+    value, k = None, 0
+    for group in groups:
         product = 1
-        for q in group:
-            product = product * (1 - _smooth_step(q))
+        for _ in group:
+            product = product * factors[k]
+            k += 1
         value = 1 - product if value is None else value * (1 - product)
     Y[rows] = value
     if order == 0 or len(rows) == 0:
         return Y[:, None], no_slopes, rows
 
-
     is_active = onp.asarray(active, int)[None, :] == onp.arange(len(inputs))[:, None]  # [input, active input]
     ### The derivatives of 1 - S(q) by q, where q is inside the core, for all forms at once: with S = 1 / (1 + exp(-u)),
     # u = 1 / (1 - q) - 1 / q, those of S by u are S(1 - S), S(1 - S)(1 - 2S) and S(1 - S)(1 - 6S(1 - S)).
-    q = onp.stack([q for group_qs in qs for q in group_qs])  # [form, row]
     inside = (q > _EDGE) & (q < 1 - _EDGE)
-    factors = 1 - _smooth_step(q)
     q = onp.where(inside, q, 0.5)
     lower, upper = onp.exp(-1 / q), onp.exp(-1 / (1 - q))
     S, one_minus_S = lower / (lower + upper), upper / (lower + upper)
