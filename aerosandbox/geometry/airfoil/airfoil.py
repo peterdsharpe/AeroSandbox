@@ -12,6 +12,7 @@ from aerosandbox._renamed import renamed_arguments
 from aerosandbox.numpy._dispatch import hold
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
 from aerosandbox.geometry.polygon import Polygon
+from aerosandbox.tools._drawing_style import _drawing_style
 from aerosandbox.modeling.validity import _given
 from aerosandbox.geometry.airfoil.airfoil_families import (
     _add_leading_edge,
@@ -1048,6 +1049,7 @@ class Airfoil(Polygon):
         return _Results(raw_aero | _float_results({"CM": CM}))  # The others are converted already
 
     @renamed_arguments
+    @_drawing_style()
     def plot_polars(
         self,
         *,
@@ -1077,7 +1079,7 @@ class Airfoil(Polygon):
             Colors to use for each Reynolds number series. If None, a default colormap is used.
         """
         import matplotlib.pyplot as plt
-        import aerosandbox.tools.pretty_plots as p
+        import aerosandbox.tools._pretty_plots as p
 
         fig, ax = plt.subplots(2, 2, figsize=(8, 7))
         plt.sca(ax[0, 0])
@@ -1307,23 +1309,24 @@ class Airfoil(Polygon):
             y_mcl = self.local_camber(x_mcl)
 
         if backend == "matplotlib":
-            import matplotlib.pyplot as plt
-            import aerosandbox.tools.pretty_plots as p
+            with _drawing_style():
+                import matplotlib.pyplot as plt
+                import aerosandbox.tools._pretty_plots as p
 
-            ax = plt.gca()
-            color = "#280887"
-            plt.plot(x, y, ".-" if draw_markers else "-", zorder=11, color=color)
-            plt.fill(x, y, zorder=10, color=color, alpha=0.2)
-            if draw_mcl:
-                plt.plot(x_mcl, y_mcl, "-", zorder=4, color=color, alpha=0.4)
-            plt.axis("equal")
-            if show:
-                p.show_plot(
-                    title=f"{self.name} Airfoil",
-                    xlabel=r"$x/c$",
-                    ylabel=r"$y/c$",
-                )
-            return ax
+                ax = plt.gca()
+                color = "#280887"
+                plt.plot(x, y, ".-" if draw_markers else "-", zorder=11, color=color)
+                plt.fill(x, y, zorder=10, color=color, alpha=0.2)
+                if draw_mcl:
+                    plt.plot(x_mcl, y_mcl, "-", zorder=4, color=color, alpha=0.4)
+                plt.axis("equal")
+                if show:
+                    p.show_plot(
+                        title=f"{self.name} Airfoil",
+                        xlabel=r"$x/c$",
+                        ylabel=r"$y/c$",
+                    )
+                return ax
 
         else:  # "plotly"
             from aerosandbox.visualization.plotly import go
@@ -2569,7 +2572,7 @@ if __name__ == "__main__":
     af = Airfoil("dae11")
 
     import matplotlib.pyplot as plt
-    import aerosandbox.tools.pretty_plots as p
+    import aerosandbox.tools._pretty_plots as p
 
     fig, ax = plt.subplots(4, 2, figsize=(6.4, 6.4), dpi=200)
 

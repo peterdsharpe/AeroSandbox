@@ -178,6 +178,12 @@ airplane.draw_three_view()  # Version 4: a shaded 3D rendering. Version 5: the d
 airplane.draw_three_view(style="3d")  # The shaded 3D rendering in version 5 (or style="wireframe")
 ```
 
+**Drawings leave Matplotlib's settings as they were.** In version 4, the first drawing of AeroSandbox with Matplotlib (such as `airfoil.draw()` or `airplane.draw(backend="matplotlib")`) gave all later plots of the script its style, fonts, grid and a dpi of 200. Now the drawing has that style, and your plots keep your settings. For the style in your own plots, import `aerosandbox.tools.pretty_plots`, which sets it, or call `set_style()` from it.
+
+```python
+import aerosandbox.tools.pretty_plots as p  # Version 5: your plots in AeroSandbox's style, as the first drawing gave in version 4
+```
+
 **A wing whose cross-sections run toward −y is no longer upside down.** In version 4, a wing turned its twist about the axis from each cross-section to the next. So a wing with `symmetric=False` given from its root to a tip on the left had its twist, its camber and its flaps upside down: the same panel with `twist_deg=3` lifted down. Now positive twist is nose-up, the camber is up, and positive deflections move the trailing edge down, whatever the order. Each wing's axes point the way that it runs from its first cross-section to its last, or the opposite way if that is toward −y (for a fin, downward). A left wing is then the left half of a symmetric one, and a fin drawn downward is the same fin drawn upward. If your script gave a left wing the opposite twist, an upside-down airfoil, or the opposite deflection to make up for it, remove that. A wing whose direction passes through vertical, such as a fin whose cant passes 90 degrees, turns over there.
 
 ```python

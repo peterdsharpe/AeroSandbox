@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.tools._drawing_style import _drawing_style
 from aerosandbox.numpy.integrate_discrete import integrate_discrete_intervals
 from aerosandbox.numpy._unsolved import NoValueYet
 from typing import Callable
@@ -442,6 +443,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             )
         ) + sum(self.point_forces.values())
 
+    @_drawing_style()
     def draw(self, show: bool = True, *, axs: "np.ndarray | None" = None) -> "np.ndarray":
         """
         Plot the spanwise distributions of the beam's key quantities.
@@ -463,7 +465,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         """
         import numpy as onp
         import matplotlib.pyplot as plt
-        import aerosandbox.tools.pretty_plots as p
+        import aerosandbox.tools._pretty_plots as p
         from aerosandbox.tools.string_formatting import eng_string
 
         plot_quantities = {

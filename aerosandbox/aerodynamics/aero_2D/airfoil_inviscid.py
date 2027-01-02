@@ -1,6 +1,7 @@
 import itertools
 import warnings
 from typing import TYPE_CHECKING
+from aerosandbox.tools._drawing_style import _drawing_style
 
 from aerosandbox.common import ImplicitAnalysis, _has_pandas, _user_stacklevel, _without_pandas
 from aerosandbox.geometry import Airfoil
@@ -326,6 +327,7 @@ class AirfoilInviscid(ImplicitAnalysis):
             sum(a.CL * chord for a, chord in zip(self.airfoils, chords)) / chords[0]
         )
 
+    @_drawing_style()
     def draw_streamlines(
         self, res=200, show=True, *, ax: "matplotlib.axes.Axes | None" = None
     ) -> "matplotlib.axes.Axes":
@@ -348,7 +350,7 @@ class AirfoilInviscid(ImplicitAnalysis):
             The axes drawn on.
         """
         import matplotlib.pyplot as plt
-        import aerosandbox.tools.pretty_plots as p
+        import aerosandbox.tools._pretty_plots as p
 
         if ax is None:
             _, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)

@@ -3,6 +3,8 @@ Checks that the plots show the right data, with the right labels, and not how th
 """
 
 import io
+import subprocess
+import sys
 from typing import Any
 
 import matplotlib as mpl
@@ -10,9 +12,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+import seaborn as sns
 from matplotlib.patches import Wedge
 from matplotlib.ticker import MaxNLocator, MultipleLocator
-from matplotlib.text import Annotation
+from matplotlib.font_manager import findfont
+from matplotlib.text import Annotation, Text
 
 import aerosandbox.tools.pretty_plots as p
 
@@ -262,6 +266,112 @@ def test_set_style_reapplies_defaults():
         assert mpl.rcParams["axes.grid"] is True
         assert mpl.rcParams["figure.dpi"] == 200
         assert mpl.rcParams["contour.negative_linestyle"] == "solid"
+        styled = dict(mpl.rcParams)
+        mpl.rcParams.update(mpl.rcParamsDefault)  # The same as seaborn's theme, of which its settings are computed once
+        sns.set_theme(palette=p.palettes["categorical"])
+        mpl.rcParams.update({"figure.dpi": 200, "axes.formatter.useoffset": False, "contour.negative_linestyle": "solid"})
+        assert dict(mpl.rcParams) == styled
+
+
+def _drawings() -> dict[str, Any]:
+    """Each public drawing method of the package that draws with Matplotlib in AeroSandbox's style, as a call."""
+    import aerosandbox as asb
+    from aerosandbox.library.regulations.far_part_23 import flight_envelope, plot_flight_envelope
+    from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
+
+    airfoil = asb.Airfoil("naca2412")
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=airfoil),
+                                           asb.WingXSec(xyz_le=[0.2, 3, 0.2], chord=0.5, airfoil=airfoil)])
+    airplane = asb.Airplane(wings=[wing])
+    polars = asb.Airfoil("naca2412")
+    polars.CL_function = polars.CD_function = polars.CM_function = lambda alpha, Re, mach: 0.01 * alpha
+    opti = asb.Opti()
+    beam = TubeSparBendingStructure(opti=opti, length=5, diameter_function=0.1, wall_thickness_function=1e-3,
+                                    force_per_length=100.0, n_points=10)
+    beam = opti.solve(verbose=False)(beam)
+    inviscid = asb.AirfoilInviscid(airfoil=airfoil.repanel(30), op_point=asb.OperatingPoint(velocity=1, alpha_deg=5))
+    envelope = flight_envelope(mass=1000, wing_area=15, mean_geometric_chord=1.5, CL_max=1.5, CL_min=-0.8, CLa=5.5,
+                               V_cruise_EAS=60, V_dive_EAS=80)
+    return {
+        "Airfoil.draw": lambda: airfoil.draw(show=False),
+        "Airfoil.plot_polars": lambda: polars.plot_polars(Res=[1e6], show=False),
+        "Airplane.draw": lambda: airplane.draw(backend="matplotlib", show=False),
+        "Airplane.draw_wireframe": lambda: airplane.draw_wireframe(show=False),
+        "Airplane.draw_three_view": lambda: airplane.draw_three_view(style="3d", show=False),
+        "TubeSparBendingStructure.draw": lambda: beam.draw(show=False),
+        "AirfoilInviscid.draw_streamlines": lambda: inviscid.draw_streamlines(res=20, show=False),
+        "plot_flight_envelope": lambda: plot_flight_envelope(envelope, show=False),
+    }
+
+
+@pytest.mark.parametrize("name", [
+    "Airfoil.draw", "Airfoil.plot_polars", "Airplane.draw", "Airplane.draw_wireframe", "Airplane.draw_three_view",
+    "TubeSparBendingStructure.draw", "AirfoilInviscid.draw_streamlines", "plot_flight_envelope",
+])
+def test_drawings_leave_the_users_settings(name, monkeypatch):
+    """
+    A drawing is in AeroSandbox's style, also what is drawn later (ticks and fonts, at `savefig()`), and puts the user's
+    settings back after; the user's own import of `pretty_plots`, even after a drawing, still sets the style.
+    """
+    import sys
+
+    import aerosandbox.tools
+
+    draw = _drawings()[name]
+    monkeypatch.delitem(sys.modules, "aerosandbox.tools.pretty_plots")  # A script that has not imported it
+    monkeypatch.delattr(aerosandbox.tools, "pretty_plots")
+    plt.close("all")
+    with mpl.rc_context():
+        mpl.rcParams.update(mpl.rcParamsDefault)
+        mpl.rcParams.update({"font.size": 20, "grid.color": "red", "figure.dpi": 50, "font.family": "serif"})
+        before = dict(mpl.rcParams)
+        draw()
+        assert dict(mpl.rcParams) == before
+        figure = plt.gcf()
+        assert figure.dpi == 200
+        figure.savefig(io.BytesIO())
+        ax = figure.axes[0]
+        if not hasattr(ax, "zaxis"):  # 3D axes draw their grids by their own settings
+            assert [tick.gridline.get_color() for tick in ax.xaxis.get_major_ticks()] == ["white"] * len(
+                ax.xaxis.get_major_ticks())
+        assert not [text for text in figure.findobj(Text) if "Serif" in findfont(text.get_fontproperties())]
+        import aerosandbox.tools.pretty_plots  # noqa: F401
+
+        assert mpl.rcParams["figure.dpi"] == 200
+    plt.close("all")
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "import aerosandbox.tools.pretty_plots.labellines as ll; labelLines = ll.labelLines",
+        "from aerosandbox.tools.pretty_plots.labellines import labelLines",
+    ],
+)
+def test_paths_of_4x_after_a_drawing(form):
+    """
+    In a fresh process, after a drawing: the paths of 4.x to the modules of `pretty_plots` give the same objects, and
+    set the style; the statistics tools that use them set nothing when imported.
+    """
+    script = f"""
+import pickle
+import matplotlib as mpl
+import aerosandbox as asb
+import aerosandbox.tools.statistics.time_series_uncertainty_quantification
+dpi = mpl.rcParams["figure.dpi"]
+asb.Airfoil("naca0012").draw(show=False)
+assert mpl.rcParams["figure.dpi"] == dpi != 200, "a style was left"
+{form}
+from aerosandbox.tools import pretty_plots as p
+import aerosandbox.tools._pretty_plots.labellines as private
+assert labelLines is p.labellines.labelLines is private.labelLines
+import aerosandbox.tools.pretty_plots.threedim
+assert aerosandbox.tools.pretty_plots.threedim.figure3d is p.figure3d
+assert pickle.loads(pickle.dumps(p.set_style)) is p.set_style
+assert mpl.rcParams["figure.dpi"] == 200, "the import set no style"
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 ### Pie charts
@@ -440,7 +550,7 @@ def test_plot_with_bootstrapped_uncertainty(log_scale):
 
 @pytest.mark.parametrize("argument", ["ext", "bbox", "check_finite"])
 def test_spline_deprecated_arguments(argument):
-    from aerosandbox.tools.pretty_plots._utilities.natural_univariate_spline import (
+    from aerosandbox.tools._pretty_plots._utilities.natural_univariate_spline import (
         NaturalUnivariateSpline,
     )
 
@@ -531,7 +641,7 @@ def test_contour_z_log_scale(decades):
 def test_quickplot(monkeypatch):
     """It gets the labels of the axes from the code that calls it."""
     go = pytest.importorskip("plotly.graph_objects")
-    from aerosandbox.tools.pretty_plots.quickplot import qp
+    from aerosandbox.tools.pretty_plots import qp
 
     figures = []
     monkeypatch.setattr(go.Figure, "show", lambda self, **kwargs: figures.append(self))

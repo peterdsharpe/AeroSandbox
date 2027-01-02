@@ -4,6 +4,7 @@ from aerosandbox._files import _to_write
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
 from aerosandbox._renamed import old_keywords, renamed_arguments
+from aerosandbox.tools._drawing_style import _drawing_style
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, TypeGuard, cast, overload
 import aerosandbox.numpy as np
 import numpy as onp
@@ -629,115 +630,116 @@ class Airplane(AeroSandboxObject):
             return default if color is None else color
 
         if backend == "matplotlib":
-            import matplotlib.pyplot as plt
-            import aerosandbox.tools.pretty_plots as p
-            from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+            with _drawing_style():
+                import matplotlib.pyplot as plt
+                import aerosandbox.tools._pretty_plots as p
+                from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-            if ax is None:
-                _, ax = p.figure3d(figsize=(8, 8), computed_zorder=False)
+                if ax is None:
+                    _, ax = p.figure3d(figsize=(8, 8), computed_zorder=False)
 
-            else:
-                if not p.ax_is_3d(ax):
-                    raise ValueError("`ax` must be a 3D axis.")
+                else:
+                    if not p.ax_is_3d(ax):
+                        raise ValueError("`ax` must be a 3D axis.")
 
-            plt.sca(ax)
+                plt.sca(ax)
 
-            ### Set the view angle
-            if use_preset_view_angle is not None:
-                p.set_preset_3d_view_angle(use_preset_view_angle)
+                ### Set the view angle
+                if use_preset_view_angle is not None:
+                    p.set_preset_3d_view_angle(use_preset_view_angle)
 
-            ### Set the background panes' color and alpha
-            _style_panes(ax, set_background_pane_color, set_background_pane_alpha)
+                ### Set the background panes' color and alpha
+                _style_panes(ax, set_background_pane_color, set_background_pane_alpha)
 
-            points, faces = mesh_utils.stack_meshes(*meshes)
-            if len(faces) > 0:
-                face_colors = [
-                    get_color(component, default="lightgray")
-                    for component, (_, component_faces) in zip(
-                        [*airplane.wings, *airplane.fuselages], meshes
-                    )
-                    for _ in component_faces
-                ]
-                ax.add_collection(
-                    Poly3DCollection(
-                        points[faces],
-                        facecolors=face_colors,
-                        edgecolors=(0, 0, 0, 0.1),
-                        linewidths=0.5,
-                        alpha=0.8,
-                        shade=True,
-                    ),
-                )
-
-            for prop, (prop_points, prop_faces) in zip(airplane.propulsors, propulsor_meshes):
-                if _has_blades(prop):  # Its blades, as the wings
+                points, faces = mesh_utils.stack_meshes(*meshes)
+                if len(faces) > 0:
+                    face_colors = [
+                        get_color(component, default="lightgray")
+                        for component, (_, component_faces) in zip(
+                            [*airplane.wings, *airplane.fuselages], meshes
+                        )
+                        for _ in component_faces
+                    ]
                     ax.add_collection(
                         Poly3DCollection(
-                            prop_points[prop_faces],
-                            facecolors=get_color(prop, default="darkgray"),
+                            points[faces],
+                            facecolors=face_colors,
                             edgecolors=(0, 0, 0, 0.1),
                             linewidths=0.5,
                             alpha=0.8,
                             shade=True,
+                        ),
+                    )
+
+                for prop, (prop_points, prop_faces) in zip(airplane.propulsors, propulsor_meshes):
+                    if _has_blades(prop):  # Its blades, as the wings
+                        ax.add_collection(
+                            Poly3DCollection(
+                                prop_points[prop_faces],
+                                facecolors=get_color(prop, default="darkgray"),
+                                edgecolors=(0, 0, 0, 0.1),
+                                linewidths=0.5,
+                                alpha=0.8,
+                                shade=True,
+                                zorder=4,
+                            )
+                        )
+                        continue
+                    ### End faces, and the sides in between (if any)
+                    theta = np.linspace(0, 2 * np.pi, 60 + 1)
+                    ends = [
+                        np.stack(prop.get_disk_3D_coordinates(theta, l), axis=1)
+                        for l in ([0] if prop.length == 0 else [0, 1])
+                    ]
+                    polygons = [end[:-1] for end in ends]
+                    if len(ends) == 2:
+                        a, b = ends
+                        polygons.extend(np.stack([a[:-1], a[1:], b[1:], b[:-1]], axis=1))
+
+                    ax.add_collection(
+                        Poly3DCollection(
+                            polygons,
+                            facecolors=get_color(prop, default="darkgray"),
+                            edgecolors=(0, 0, 0, 0.2),
+                            linewidths=0.5,
+                            alpha=0.35,
+                            shade=True,
                             zorder=4,
                         )
                     )
-                    continue
-                ### End faces, and the sides in between (if any)
-                theta = np.linspace(0, 2 * np.pi, 60 + 1)
-                ends = [
-                    np.stack(prop.get_disk_3D_coordinates(theta, l), axis=1)
-                    for l in ([0] if prop.length == 0 else [0, 1])
-                ]
-                polygons = [end[:-1] for end in ends]
-                if len(ends) == 2:
-                    a, b = ends
-                    polygons.extend(np.stack([a[:-1], a[1:], b[1:], b[:-1]], axis=1))
 
-                ax.add_collection(
-                    Poly3DCollection(
-                        polygons,
-                        facecolors=get_color(prop, default="darkgray"),
-                        edgecolors=(0, 0, 0, 0.2),
-                        linewidths=0.5,
-                        alpha=0.35,
-                        shade=True,
-                        zorder=4,
+                for volume, (points, faces) in zip(airplane.volumes, volume_meshes):
+                    ax.add_collection(
+                        Poly3DCollection(
+                            points[faces[:, :3]],
+                            facecolors=get_color(volume, default="orange"),
+                            edgecolors=(0, 0, 0, 0.15),
+                            linewidths=0.3,
+                            alpha=0.6,
+                            shade=True,
+                            zorder=5,
+                        )
                     )
-                )
 
-            for volume, (points, faces) in zip(airplane.volumes, volume_meshes):
-                ax.add_collection(
-                    Poly3DCollection(
-                        points[faces[:, :3]],
-                        facecolors=get_color(volume, default="orange"),
-                        edgecolors=(0, 0, 0, 0.15),
-                        linewidths=0.3,
-                        alpha=0.6,
-                        shade=True,
-                        zorder=5,
-                    )
-                )
+                if set_lims:
+                    points, _ = mesh_utils.stack_meshes(*meshes, *propulsor_meshes)
+                    ax.set_xlim(points[:, 0].min(), points[:, 0].max())
+                    ax.set_ylim(points[:, 1].min(), points[:, 1].max())
+                    ax.set_zlim(points[:, 2].min(), points[:, 2].max())
 
-            if set_lims:
-                points, _ = mesh_utils.stack_meshes(*meshes, *propulsor_meshes)
-                ax.set_xlim(points[:, 0].min(), points[:, 0].max())
-                ax.set_ylim(points[:, 1].min(), points[:, 1].max())
-                ax.set_zlim(points[:, 2].min(), points[:, 2].max())
+                if set_equal:
+                    p.equal()
 
-            if set_equal:
-                p.equal()
+                if set_axis_visibility is not None:
+                    if set_axis_visibility:
+                        ax.set_axis_on()
+                    else:
+                        ax.set_axis_off()
 
-            if set_axis_visibility is not None:
-                if set_axis_visibility:
-                    ax.set_axis_on()
-                else:
-                    ax.set_axis_off()
+                if show:
+                    p.show_plot()
 
-            if show:
-                p.show_plot()
-
-            return ax
+                return ax
 
         points, faces = mesh_utils.stack_meshes(
             *meshes, *propulsor_meshes, *volume_meshes
@@ -829,6 +831,7 @@ class Airplane(AeroSandboxObject):
         else:
             raise ValueError("Bad value of `backend`!")
 
+    @_drawing_style()
     def draw_wireframe(
         self,
         ax=None,
@@ -877,7 +880,7 @@ class Airplane(AeroSandboxObject):
             fuselage_longeron_theta = np.linspace(0, 2 * np.pi, 8 + 1)[:-1]
 
         import matplotlib.pyplot as plt
-        import aerosandbox.tools.pretty_plots as p
+        import aerosandbox.tools._pretty_plots as p
 
         if ax is None:
             _, ax = p.figure3d(figsize=(8, 8), computed_zorder=False)
@@ -1218,97 +1221,98 @@ class Airplane(AeroSandboxObject):
             return sheet
         style = "shaded" if style == "3d" else style
 
-        import aerosandbox.tools.pretty_plots as p
+        with _drawing_style():
+            import aerosandbox.tools._pretty_plots as p
 
-        preset_view_angles = np.array(
-            [["XZ", "-YZ"], ["XY", "left_isometric"]], dtype="O"
-        )
-
-        if axs is None:
-            fig, axs = p.figure3d(
-                nrows=preset_view_angles.shape[0],
-                ncols=preset_view_angles.shape[1],
-                figsize=(8, 8),
-                computed_zorder=False,
-                layout="none",  # `subplots_adjust()` below places them
-            )
-        else:
-            if not len(axs.shape) == 2:
-                raise ValueError(
-                    f"`axs` must be a 2D array of axes; instead, it is: {axs}."
-                )
-            if not axs.shape[0] >= preset_view_angles.shape[0]:
-                raise ValueError(
-                    f"`axs` must have at least as many rows as preset_view_angles ({preset_view_angles.shape[0]})."
-                )
-            if not axs.shape[1] >= preset_view_angles.shape[1]:
-                raise ValueError(
-                    f"`axs` must have at least as many columns as preset_view_angles ({preset_view_angles.shape[1]})."
-                )
-
-        for i in range(preset_view_angles.shape[0]):
-            for j in range(preset_view_angles.shape[1]):
-                ax = axs[i, j]
-                preset_view = preset_view_angles[i, j]
-
-                if style == "shaded":
-                    self.draw(
-                        backend="matplotlib",
-                        ax=ax,
-                        set_axis_visibility=(
-                            False if "isometric" in preset_view else None
-                        ),
-                        show=False,
-                    )
-                elif style == "wireframe":
-                    if preset_view == "XZ":
-                        fuselage_longeron_theta = [np.pi / 2, 3 * np.pi / 2]
-                    elif preset_view == "XY":
-                        fuselage_longeron_theta = [0, np.pi]
-                    else:
-                        fuselage_longeron_theta = None
-
-                    self.draw_wireframe(
-                        ax=ax,
-                        set_axis_visibility=(
-                            False if "isometric" in preset_view else None
-                        ),
-                        fuselage_longeron_theta=fuselage_longeron_theta,
-                        show=False,
-                    )
-
-                p.set_preset_3d_view_angle(preset_view)
-                ax.locator_params(nbins=5)  # So that the tick labels do not touch
-
-                if preset_view == "XY" or preset_view == "-XY":
-                    ax.set_zticks([])
-                if preset_view == "XZ" or preset_view == "-XZ":
-                    ax.set_yticks([])
-                if preset_view == "YZ" or preset_view == "-YZ":
-                    ax.set_xticks([])
-
-        axs[1, 0].set_xlabel("$x_g$ [m]", labelpad=8)
-        axs[1, 0].set_ylabel("$y_g$ [m]", labelpad=8)
-        axs[0, 0].set_zlabel("$z_g$ [m]", labelpad=8)
-        axs[0, 0].set_xticklabels([])
-        axs[0, 1].set_yticklabels([])
-        axs[0, 1].set_zticklabels([])
-
-        plt.subplots_adjust(
-            left=-0.08,
-            right=1.08,
-            bottom=-0.08,
-            top=1.08,
-            wspace=-0.38,
-            hspace=-0.38,
-        )
-
-        if show:
-            p.show_plot(
-                tight_layout=False,
+            preset_view_angles = np.array(
+                [["XZ", "-YZ"], ["XY", "left_isometric"]], dtype="O"
             )
 
-        return axs
+            if axs is None:
+                fig, axs = p.figure3d(
+                    nrows=preset_view_angles.shape[0],
+                    ncols=preset_view_angles.shape[1],
+                    figsize=(8, 8),
+                    computed_zorder=False,
+                    layout="none",  # `subplots_adjust()` below places them
+                )
+            else:
+                if not len(axs.shape) == 2:
+                    raise ValueError(
+                        f"`axs` must be a 2D array of axes; instead, it is: {axs}."
+                    )
+                if not axs.shape[0] >= preset_view_angles.shape[0]:
+                    raise ValueError(
+                        f"`axs` must have at least as many rows as preset_view_angles ({preset_view_angles.shape[0]})."
+                    )
+                if not axs.shape[1] >= preset_view_angles.shape[1]:
+                    raise ValueError(
+                        f"`axs` must have at least as many columns as preset_view_angles ({preset_view_angles.shape[1]})."
+                    )
+
+            for i in range(preset_view_angles.shape[0]):
+                for j in range(preset_view_angles.shape[1]):
+                    ax = axs[i, j]
+                    preset_view = preset_view_angles[i, j]
+
+                    if style == "shaded":
+                        self.draw(
+                            backend="matplotlib",
+                            ax=ax,
+                            set_axis_visibility=(
+                                False if "isometric" in preset_view else None
+                            ),
+                            show=False,
+                        )
+                    elif style == "wireframe":
+                        if preset_view == "XZ":
+                            fuselage_longeron_theta = [np.pi / 2, 3 * np.pi / 2]
+                        elif preset_view == "XY":
+                            fuselage_longeron_theta = [0, np.pi]
+                        else:
+                            fuselage_longeron_theta = None
+
+                        self.draw_wireframe(
+                            ax=ax,
+                            set_axis_visibility=(
+                                False if "isometric" in preset_view else None
+                            ),
+                            fuselage_longeron_theta=fuselage_longeron_theta,
+                            show=False,
+                        )
+
+                    p.set_preset_3d_view_angle(preset_view)
+                    ax.locator_params(nbins=5)  # So that the tick labels do not touch
+
+                    if preset_view == "XY" or preset_view == "-XY":
+                        ax.set_zticks([])
+                    if preset_view == "XZ" or preset_view == "-XZ":
+                        ax.set_yticks([])
+                    if preset_view == "YZ" or preset_view == "-YZ":
+                        ax.set_xticks([])
+
+            axs[1, 0].set_xlabel("$x_g$ [m]", labelpad=8)
+            axs[1, 0].set_ylabel("$y_g$ [m]", labelpad=8)
+            axs[0, 0].set_zlabel("$z_g$ [m]", labelpad=8)
+            axs[0, 0].set_xticklabels([])
+            axs[0, 1].set_yticklabels([])
+            axs[0, 1].set_zticklabels([])
+
+            plt.subplots_adjust(
+                left=-0.08,
+                right=1.08,
+                bottom=-0.08,
+                top=1.08,
+                wspace=-0.38,
+                hspace=-0.38,
+            )
+
+            if show:
+                p.show_plot(
+                    tight_layout=False,
+                )
+
+            return axs
 
     def is_entirely_symmetric(self):
         """
