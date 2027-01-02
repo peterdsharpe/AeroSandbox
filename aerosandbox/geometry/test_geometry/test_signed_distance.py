@@ -1133,56 +1133,52 @@ def test_smooth_loft_is_the_limit_of_its_pieces(name):
         assert gaps[0] / gaps[1] == pytest.approx(4, rel=0.15 if name in ("fuselage", "wing") else 0.25)
 
 
-def test_smooth_loft_derivatives():
+@pytest.mark.parametrize("name", list(_SMOOTH_PARTS))
+def test_smooth_loft_derivatives(name):
     """First and second derivatives by the points and the geometry: PyTorch against differences, and JAX, its `jit`,
     and an `Opti` against PyTorch."""
     torch = pytest.importorskip("torch")
-    expected = {}
-    for make in _SMOOTH_PARTS.values():
-        q0 = onp.array([1.0, 0.35 if make in (_smooth_fuselage, _canopy) else 0.25])
-        points = _near(make(q0), 12, seed=1)
-        weights = onp.random.default_rng(2).normal(size=len(points))
+    make = _SMOOTH_PARTS[name]
+    q0 = onp.array([1.0, 0.35 if make in (_smooth_fuselage, _canopy) else 0.25])
+    points = _near(make(q0), 12, seed=1)
+    weights = onp.random.default_rng(2).normal(size=len(points))
 
-        def total(q, p):
-            return np.sum(make(q).signed_distance(p) * weights)
+    def total(q, p):
+        return np.sum(make(q).signed_distance(p) * weights)
 
-        def grads(q, p):
-            q, p = (torch.tensor(x, requires_grad=True) for x in (q, p))
-            by_q, by_p = torch.autograd.grad(torch.as_tensor(total(np.adopt(q), np.adopt(p))), (q, p))
-            return by_q.numpy(), by_p.numpy()
+    def grads(q, p):
+        q, p = (torch.tensor(x, requires_grad=True) for x in (q, p))
+        by_q, by_p = torch.autograd.grad(torch.as_tensor(total(np.adopt(q), np.adopt(p))), (q, p))
+        return by_q.numpy(), by_p.numpy()
 
-        g_q, g_p = grads(q0, points)
-        expected[make] = g_q, points, weights
-        h = 1e-6
-        by_q = [(total(q0 + h * e, points) - total(q0 - h * e, points)) / 2 / h for e in onp.eye(2)]
-        assert g_q == pytest.approx(by_q, abs=1e-7)
-        hessian = torch.autograd.functional.hessian(
-            lambda q: torch.as_tensor(total(np.adopt(q), points)), torch.tensor(q0)
-        ).numpy()
-        by_differences = onp.stack([(grads(q0 + h * e, points)[0] - grads(q0 - h * e, points)[0]) / 2 / h for e in onp.eye(2)])
-        assert hessian == pytest.approx(by_differences, abs=1e-6)
-        part = make(q0)
-        by_p = [(part.signed_distance(points + h * e) - part.signed_distance(points - h * e)) / 2 / h for e in onp.eye(3)]
-        assert g_p == pytest.approx(onp.stack(by_p, axis=-1) * weights[:, None], abs=1e-6)
+    g_q, g_p = grads(q0, points)
+    h = 1e-6
+    by_q = [(total(q0 + h * e, points) - total(q0 - h * e, points)) / 2 / h for e in onp.eye(2)]
+    assert g_q == pytest.approx(by_q, abs=1e-7)
+    hessian = torch.autograd.functional.hessian(
+        lambda q: torch.as_tensor(total(np.adopt(q), points)), torch.tensor(q0)
+    ).numpy()
+    by_differences = onp.stack([(grads(q0 + h * e, points)[0] - grads(q0 - h * e, points)[0]) / 2 / h for e in onp.eye(2)])
+    assert hessian == pytest.approx(by_differences, abs=1e-6)
+    part = make(q0)
+    by_p = [(part.signed_distance(points + h * e) - part.signed_distance(points - h * e)) / 2 / h for e in onp.eye(3)]
+    assert g_p == pytest.approx(onp.stack(by_p, axis=-1) * weights[:, None], abs=1e-6)
 
-        opti = asb.Opti()
-        q = opti.variable(init_guess=q0, scale=1)
-        cas = pytest.importorskip("casadi")
-        expression = opti.casadi(total(q, points))
-        symbol = cas.symvar(opti.casadi(q))[0]
-        f = cas.Function("f", [symbol], [expression, cas.gradient(expression, symbol), cas.hessian(expression, symbol)[0]])
-        value, gradient, hessian_opti = (onp.asarray(x) for x in f(q0))
-        assert value.item() == pytest.approx(total(q0, points), abs=1e-12)
-        assert gradient.ravel() == pytest.approx(g_q, abs=1e-12)
-        assert hessian_opti == pytest.approx(hessian, abs=1e-10)
-    jax = pytest.importorskip("jax")
-    for make in (_smooth_fuselage, _canopy):
+    opti = asb.Opti()
+    q = opti.variable(init_guess=q0, scale=1)
+    cas = pytest.importorskip("casadi")
+    expression = opti.casadi(total(q, points))
+    symbol = cas.symvar(opti.casadi(q))[0]
+    f = cas.Function("f", [symbol], [expression, cas.gradient(expression, symbol), cas.hessian(expression, symbol)[0]])
+    value, gradient, hessian_opti = (onp.asarray(x) for x in f(q0))
+    assert value.item() == pytest.approx(total(q0, points), abs=1e-12)
+    assert gradient.ravel() == pytest.approx(g_q, abs=1e-12)
+    assert hessian_opti == pytest.approx(hessian, abs=1e-10)
+    if make in (_smooth_fuselage, _canopy):
+        jax = pytest.importorskip("jax")
         with jax_in_double_precision():
-            by_torch, points, weights = expected[make]
-            by_jax = jax.jit(jax.grad(lambda q: np.sum(make(q).signed_distance(points) * weights)))(
-                jax.numpy.array([1.0, 0.35])
-            )
-        assert onp.asarray(by_jax) == pytest.approx(by_torch, abs=1e-12)
+            by_jax = jax.jit(jax.grad(lambda q: np.sum(make(q).signed_distance(points) * weights)))(jax.numpy.array(q0))
+        assert onp.asarray(by_jax) == pytest.approx(g_q, abs=1e-12)
 
 
 def test_smooth_loft_split_ends_and_ties():

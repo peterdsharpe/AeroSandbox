@@ -16,9 +16,9 @@ where its slope by x is infinite. Points of two airfoils at the same a lie at th
   the nose of a cambered airfoil is between two points, where the spline passes a = 0 smoothly. The spline is C2 and,
   for the points' x, linear in their z (Peter, 2027-01-02: no limiter of its slopes, which had kinks in the points),
   but at corners that it would round off beyond the points, as a flap's hinge drawn into them (`_corners_of()`, held
-  choices), where it is broken: with no curvature on either side, or a straight line between two points. Over the
+  choices), where it is broken, with no curvature on either side. Over the
   2,174 airfoils of the database, it goes at most 5.0e-4 of the chord beyond two points where the 4 around run
-  monotonically (4.6.2's spline by length: 5.6e-4), and 34 of them have a corner. A side that `Airfoil.repanel()`'s
+  monotonically (4.6.2's spline by length: 5.6e-4), and 15 of them have a corner. A side that `Airfoil.repanel()`'s
   rule finds a polygon (a flat plate, a diamond) has z linear in x between its points, from the point of the least x.
   Points that repeat count once.
 - Where two points (or more, in a row) have the least x (as in e297 and 43 more of the database, whose noses have no
@@ -177,7 +177,7 @@ class _PointsChart(_Chart):
             knots = onp.concatenate([-self._knots[0][::-1], self._knots[1][1:]])
             corners = _corners_of(values, knots, [first - 1, first, first + 1])
             zs = np.concatenate([np.flip(self.z[0], axis=0), self.z[1][1:]])
-            after, before = _spline_slopes(angles, zs, False, *corners)
+            after, before = _spline_slopes(angles, zs, False, corners)
             self.slopes = [-np.flip(before[:n], axis=0), after[n - 1 :]]
             self.slopes_before = [-np.flip(after[:n], axis=0), before[n - 1 :]]
             self._corners = _corner_knots(corners, self._knots, first)
@@ -185,7 +185,7 @@ class _PointsChart(_Chart):
             self.slopes, self.slopes_before, self._corners = [], [], []
             for s, a, zs, k in zip(sides, self.angles, self.z, self._knots):
                 corners = _corners_of(values[s], k, [0, 1], natural_start=True)
-                after, before = _spline_slopes(a, zs, True, *corners)
+                after, before = _spline_slopes(a, zs, True, corners)
                 self.slopes.append(after)
                 self.slopes_before.append(before)
                 self._corners.append(_corner_knots(corners, [k, k], 0)[1])
@@ -242,7 +242,7 @@ class _PointsChart(_Chart):
                     parts.append((2.0 * side_of[i] - 1) * 2 * np.arcsin(((x[i] - x0) / spans[side_of[i]]) ** 0.5))
             theta = np.stack(parts)
         corners = _corners_of(values, theta_values, near)
-        after, before = _spline_slopes(theta, z, False, *corners)
+        after, before = _spline_slopes(theta, z, False, corners)
         ### Each side from its nose (at the vertex, the point of the least x; else the spline at a = 0, inserted), with
         ### the knots, x, z and dz/da after and before each (of the upper side, by a = -theta)
         upper = onp.arange(first if on_upper else first - 1, -1, -1)
@@ -275,8 +275,7 @@ class _PointsChart(_Chart):
             self.slopes_before.append(columns[3])
             self.angles.append(knots if numbers else columns[4])
         self.fractions = [onp.sin(k / 2) ** 2 for k in self._knots]  # (Used for polygons, which these are not)
-        breaks = sorted(set(corners[0]) | set(corners[1]) | {j + 1 for j in corners[1]})
-        self._corners = [onp.union1d(onp.abs(theta_values[[k for k in breaks if side_of[k] == s]]), [0.0, onp.pi])
+        self._corners = [onp.union1d(onp.abs(theta_values[[k for k in corners if side_of[k] == s]]), [0.0, onp.pi])
                          for s in (0, 1)]
 
     def knots(self, side: int) -> onp.ndarray:
@@ -344,31 +343,38 @@ def is_polygon(points: onp.ndarray, upper: bool) -> bool:
 
 
 def _corners_of(points: onp.ndarray, angles: onp.ndarray, smooth: Sequence[int] = (),
-                natural_start: bool = False) -> tuple[list[int], list[int]]:
+                natural_start: bool = False) -> list[int]:
     """
     Where the polygon of points (point, 2), as they run, has a corner that the spline in a through them (at these
-    `angles`, numbers) rounds off beyond the points (held choices, by the values): a point whose curvature (its turn
-    over the mean length of its two lines) is more than twice the mean of its neighbors' (a smooth curve's is about
-    their mean), as a flap's hinge drawn into the points; or a line whose two ends' curvatures are more than twice their
-    outer neighbors' (a corner between two points); and next to which the spline leaves the range of two points where
-    the 4 around run monotonically (so a corner that the spline rounds within its points stays round: of the 2,174
-    airfoils of the database, 29 have one). As (the points, the lines by their first point). `smooth`: points that are
-    none, nor any line's end (those at the nose). `natural_start`: of the spline, as `_spline_slopes()` has it.
+    `angles`, numbers) rounds off beyond the points (held choices, by the values): a point, as a flap's hinge drawn
+    into the points, whose turn departs from the smooth curve's (the mean of the turns two points on either side) by
+    more than those of its neighbors together, and whose neighbors leave more than half of that departure (a bump of
+    one point turns the curve back at its neighbors: naca2412 with a point moved by 1e-4 of the chord had corners
+    otherwise); and next to which the spline leaves the range of two points where the 4 around run monotonically (so
+    a corner that the spline rounds within its points stays round). Of the 2,174 airfoils of the database, 15 have one
+    (17 in all). `smooth`: points that are none (those at the nose). `natural_start`: of the spline, as
+    `_spline_slopes()` has it.
     """
     steps = onp.diff(points, axis=0)
     lengths = onp.hypot(*steps.T)
-    if len(points) < 5 or not onp.all(lengths > 0):
-        return [], []
+    if len(points) < 7 or not onp.all(lengths > 0):
+        return []
     direction = onp.arctan2(steps[:, 1], steps[:, 0])
-    turns = onp.abs((onp.diff(direction) + onp.pi) % (2 * onp.pi) - onp.pi)  # At points 1 .. n - 2
-    c = onp.concatenate([[onp.nan], turns / ((lengths[:-1] + lengths[1:]) / 2), [onp.nan]])
+    turns = (onp.diff(direction) + onp.pi) % (2 * onp.pi) - onp.pi  # At points 1 .. n - 2, counterclockwise positive
+    turn = onp.concatenate([[onp.nan], turns, [onp.nan]])
     skip = set(int(k) for k in smooth)
     n = len(points)
-    at_points = [k for k in range(2, n - 2) if k not in skip and c[k] > c[k - 1] + c[k + 1]]
-    lines = [j for j in range(2, n - 3) if not {j, j + 1} & (skip | set(at_points))
-             and c[j] + c[j + 1] > 2 * (c[j - 1] + c[j + 2])]
-    if not (at_points or lines):
-        return [], []
+    at_points = []
+    for k in range(3, n - 3):
+        if k in skip:
+            continue
+        base = (turn[k - 2] + turn[k + 2]) / 2  # The smooth curve's turn at a point, from those beyond
+        spike = turn[k] - base
+        kept = onp.sign(spike) * (turn[k - 1] + turn[k] + turn[k + 1] - 3 * base)  # Of it, the turn that stays
+        if abs(spike) > abs(turn[k - 1] - base) + abs(turn[k + 1] - base) and kept > abs(spike) / 2:
+            at_points.append(k)
+    if not at_points:
+        return []
     ### Where the spline without breaks leaves the range of an interval's points, with the 4 around monotonic: where
     ### the Hermite cubic of slopes alpha, beta (in units of the interval's own) is not monotonic
     z = points[:, 1]
@@ -383,39 +389,33 @@ def _corners_of(points: onp.ndarray, angles: onp.ndarray, smooth: Sequence[int] 
     monotonic = onp.zeros(n - 1, bool)
     monotonic[1:-1] = (d[:-2] * d[1:-1] > 0) & (d[1:-1] * d[2:] > 0)
     bad = set(onp.flatnonzero(leaves & monotonic).tolist())
-    return [k for k in at_points if {k - 1, k} & bad], [j for j in lines if {j - 1, j, j + 1} & bad]
+    return [k for k in at_points if {k - 1, k} & bad]
 
 
-def _corner_knots(corners: tuple[list[int], list[int]], knots: list, first: int) -> list[onp.ndarray]:
+def _corner_knots(corners: list[int], knots: list, first: int) -> list[onp.ndarray]:
     """
     The angles of each side where the curve's direction may jump: its ends, and the knots of `_corners_of()`'s corners
-    and lines' ends (points as they run, of which `first` is at the nose, the first knot of both sides).
+    (points as they run, of which `first` is at the nose, the first knot of both sides).
     """
-    points, lines = corners
-    breaks = sorted(set(points) | set(lines) | {j + 1 for j in lines})
+    breaks = sorted(set(corners))
     upper = [knots[0][first - k] for k in breaks if k <= first]
     lower = [knots[1][k - first] for k in breaks if k >= first]
     return [onp.union1d(onp.asarray(side, float), [0.0, onp.pi]) for side in (upper, lower)]
 
 
-def _spline_slopes(angles, z, natural_start: bool = False, corners: Sequence[int] = (), lines: Sequence[int] = ()):
+def _spline_slopes(angles, z, natural_start: bool = False, corners: Sequence[int] = ()):
     """
     The slopes dz/da at the knots of the cubic spline through (angles, z) with slope 0 at the end (and the start, unless
     `natural_start`: there, no curvature), as (after, before) each knot: of the interval that starts there, and of the
     one that ends there. They differ only at `corners` (knots where the spline is broken, with no curvature at either
-    side), and at the ends of `lines` (intervals, by their first knot, where z is linear in a). Without these, the
-    curve is linear in z, C2 and the spline's own.
+    side). Without these, the curve is linear in z, C2 and the spline's own.
     """
     numbers = np.is_number(angles) and np.is_number(z)
     n = np.length(z)
-    breaks = sorted({0, n - 1} | set(corners) | {j for j in lines} | {j + 1 for j in lines})
+    breaks = sorted({0, n - 1} | set(corners))
     after: list = [None] * n
     before: list = [None] * n
     for b0, b1 in zip(breaks[:-1], breaks[1:]):
-        if b0 in lines and b1 == b0 + 1:  # A line
-            d = (z[b1] - z[b0]) / (angles[b1] - angles[b0])
-            after[b0], before[b1] = d, d
-            continue
         start = "natural" if (b0 > 0 or natural_start) else "clamped"
         end = "natural" if b1 < n - 1 else "clamped"
         t, y = angles[b0 : b1 + 1], z[b0 : b1 + 1]

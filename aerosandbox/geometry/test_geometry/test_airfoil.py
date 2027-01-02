@@ -351,12 +351,12 @@ def test_chart(airfoil):
     (gradient,) = torch.autograd.grad(area, tensor)
     i, step = len(points) // 3, 1e-6
     areas = []
-    for change in (step, -step, 3 * step, -3 * step):
+    for change in (step, -step, 1000 * step, -1000 * step):
         (s,), w = _chart.samples([_chart.chart_of(Airfoil("changed", points + change * (onp.arange(len(points)) == i)[:, None] * [0, 1]))])
         areas.append(onp.sum(w * s[0] * s[3]))
     assert float(gradient[i, 1]) == pytest.approx((areas[0] - areas[1]) / (2 * step), rel=1e-5, abs=1e-9)
-    if not flap:  # Linear in that z (with the flap's corner, its choice may change)
-        assert (areas[2] - areas[3]) / 3 == pytest.approx(areas[0] - areas[1], rel=1e-7, abs=1e-15)
+    if not flap:  # Linear in that z, also where it moves by 1e-3 (with the flap's corner, its choice may change)
+        assert (areas[2] - areas[3]) / 1000 == pytest.approx(areas[0] - areas[1], rel=1e-6, abs=1e-15)
 
 
 @pytest.mark.parametrize("n", [17, 33])

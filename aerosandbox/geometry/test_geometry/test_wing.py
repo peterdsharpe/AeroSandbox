@@ -2318,7 +2318,7 @@ def test_smooth_wing_is_C1_in_its_airfoils():
     """
     Where a smooth wing's airfoils stop changing one way (here, the trailing edge's thickness of the middle one passes
     that of the first), its tangent there goes through zero: the volume's derivative is continuous, and PyTorch's
-    matches differences on both sides and there.
+    matches differences on both sides and there. Where all are equal, PyTorch gives each partial derivative.
     """
     torch = pytest.importorskip("torch")
     import numpy as onp
@@ -2340,6 +2340,22 @@ def test_smooth_wing_is_C1_in_its_airfoils():
         slopes.append(slope.item())
     assert abs(slopes[2] - slopes[0]) < 0.01 * abs(slopes[1])
     assert abs(slopes[1] - (slopes[0] + slopes[2]) / 2) < 1e-3 * abs(slopes[1])
+    ### Where all are equal (airfoils and chords), both slopes are zero and the tangent is not differentiable, but each
+    ### partial derivative is there, finite: by the trailing edge's thickness of the middle one, and by each chord
+    def volume_of(thickness, chord):
+        airfoils = [asb.KulfanAirfoil("naca0012") for _ in range(3)]
+        for af, t in zip(airfoils, (0.002, thickness, 0.002)):
+            af.TE_thickness = t
+        wing = Wing(loft="smooth", xsecs=[WingXSec(np.stack([0.0 * chord, 1.0 * k + 0 * chord, 0.0 * chord]), c, airfoil=af)
+                                          for k, (af, c) in enumerate(zip(airfoils, (1.0, chord, 1.0)))])  # fmt: skip
+        return wing.volume()
+
+    t, c = (torch.tensor(1.0 * v, dtype=torch.float64, requires_grad=True) for v in (0.002, 1.0))
+    gradient = torch.autograd.grad(torch.as_tensor(volume_of(np.adopt(t), np.adopt(c))), (t, c))
+    h = 1e-7
+    differences = [(volume_of(0.002 + h, 1.0) - volume_of(0.002 - h, 1.0)) / (2 * h),
+                   (volume_of(0.002, 1.0 + h) - volume_of(0.002, 1.0 - h)) / (2 * h)]
+    assert [g.item() for g in gradient] == pytest.approx(differences, rel=1e-6)
 
 
 def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():

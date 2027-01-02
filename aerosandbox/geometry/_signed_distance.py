@@ -1227,19 +1227,20 @@ class _AirfoilOutlines:
         return (*frames, None if share is None else [f[0].reshape(t.shape) for f in share])
 
     def contains(self, index, t, x, y):
-        curves = self.curves
+        curves, n = self.curves, len(index)
         if self.curve is not None:  # The section's own cross-section there, in its axes
             coefficients, values, data = self.curve_values
             sections = self.sections[index]
             share = self._frames(index, t)[3]
-            rows = [_gather_curve(self.curve, coefficients, values, data, sections, onp.full(len(index), piece))[2]
+            rows = [_gather_curve(self.curve, coefficients, values, data, sections, onp.full(n, piece))[2]
                     for piece in (0, 1)]
+            shapes = [r if isinstance(r, list) else [r] for r in rows]
+            weights = [1.0] if share is None else share
 
-            def at(piece, angle):  # The coordinates of the outline's point of a side at the angles
-                shapes = rows[piece] if isinstance(rows[piece], list) else [rows[piece]]
-                weights = [1.0] if share is None else share
-                parts = [curves.evaluate(s, None, 0, angle) for s in (shapes[:1] if share is None else shapes)]
-                return sum(w * p[0] for w, p in zip(weights, parts)), sum(w * p[3] for w, p in zip(weights, parts))
+            def at(piece, angle, some):  # The coordinates of the outline's point of a side at the angles
+                parts = [curves.evaluate(s[some], None, 0, angle) for s in (shapes[piece][:1] if share is None else shapes[piece])]
+                w = [1.0] if share is None else [f[some] for f in weights]
+                return sum(a * p[0] for a, p in zip(w, parts)), sum(a * p[3] for a, p in zip(w, parts))
         else:
             origin, u, v = self.plane(index, t)
             normal = onp.cross(u, v)
@@ -1248,27 +1249,40 @@ class _AirfoilOutlines:
             ends = [(self.sections[index] + end, self.origins[index, end], self.u_ends[index, end], self.v_ends[index, end])
                     for end in (0, 1)]
 
-            def at(piece, angle):  # Where the rulings at the angles cross the plane, in its coordinates
-                a, b = (o + c[0][:, None] * du + c[3][:, None] * dv
-                        for (j, o, du, dv), c in ((e, curves.evaluate(self.data[e[0], piece], None, 0, angle)) for e in ends))
-                fraction = onp.sum(normal * (origin - a), -1) / nonzero(onp.sum(normal * (b - a), -1))
-                r = a + fraction[:, None] * (b - a) - origin
-                r1, r2 = onp.sum(u * r, -1), onp.sum(v * r, -1)
-                return (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
+            def at(piece, angle, some):  # Where the rulings at the angles cross the plane, in its coordinates
+                a, b = (o[some] + c[0][:, None] * du[some] + c[3][:, None] * dv[some]
+                        for (j, o, du, dv), c in ((e, curves.evaluate(self.data[e[0][some], piece], None, 0, angle)) for e in ends))
+                fraction = onp.sum(normal[some] * (origin[some] - a), -1) / nonzero(onp.sum(normal[some] * (b - a), -1))
+                r = a + fraction[:, None] * (b - a) - origin[some]
+                r1, r2 = onp.sum(u[some] * r, -1), onp.sum(v[some] * r, -1)
+                return (g22[some] * r1 - g12[some] * r2) / det[some], (g11[some] * r2 - g12[some] * r1) / det[some]
 
-        zero, pi = onp.zeros(len(index)), onp.full(len(index), onp.pi)
-        crossings = onp.zeros(len(index), int)
+        everything = onp.arange(n)
+        zero, pi = onp.zeros(n), onp.full(n, onp.pi)
+        crossings = onp.zeros(n, int)
         for piece in (0, 1):  # Each side, where its x is the point's
-            (x0, _), (x1, _) = at(piece, zero), at(piece, pi)
-            crosses = (x >= x0) & (x < x1)
-            low, high = zero.copy(), pi.copy()
-            for _ in range(52):  # To the precision of the angle
-                middle = (low + high) / 2
-                short = at(piece, middle)[0] < x
-                low, high = onp.where(short, middle, low), onp.where(short, high, middle)
-            crossings += crosses & (at(piece, (low + high) / 2)[1] > y)
+            (x0, _), (x1, _) = at(piece, zero, everything), at(piece, pi, everything)
+            some = onp.flatnonzero((x >= x0) & (x < x1))
+            if not len(some):
+                continue
+            ### From x = x0 + (x1 - x0) sin^2(a / 2), which it is where the planes are parallel or the section curves (then
+            ### exactly, as the charts' x are), by false position of the Illinois kind between 0 and pi
+            target, x0, x1 = x[some], x0[some], x1[some]
+            angle = 2 * onp.arcsin(onp.sqrt(onp.clip((target - x0) / nonzero(x1 - x0), 0, 1)))
+            low, high, g_low, g_high = zero[some], pi[some], x0 - target, x1 - target
+            side = onp.zeros(len(some))
+            for _ in range(60):
+                g = at(piece, angle, some)[0] - target
+                if onp.all(onp.abs(g) <= 2e-15 * (1 + onp.abs(target))):  # Converged, to rounding
+                    break
+                up = g < 0  # The angle is short of the root
+                g_low = onp.where(up, g, onp.where(side < 0, g_low / 2, g_low))
+                g_high = onp.where(up, onp.where(side > 0, g_high / 2, g_high), g)
+                low, high, side = onp.where(up, angle, low), onp.where(up, high, angle), onp.where(up, 1, -1)
+                angle = onp.clip((low * g_high - high * g_low) / nonzero(g_high - g_low), low, high)
+            crossings[some] += at(piece, angle, some)[1] > y[some]
         for angle in (pi, zero):  # The trailing edge's line, and the nose's (of no length where it is one point)
-            (xu, yu), (xl, yl) = at(0, angle), at(1, angle)
+            (xu, yu), (xl, yl) = at(0, angle, everything), at(1, angle, everything)
             crosses = (x >= onp.minimum(xu, xl)) & (x < onp.maximum(xu, xl))
             yc = yu + (x - xu) * (yl - yu) / nonzero(xl - xu)
             crossings += crosses & (yc > y)
