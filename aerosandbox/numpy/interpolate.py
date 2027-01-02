@@ -15,6 +15,7 @@ from aerosandbox.numpy._dispatch import (
     is_symbolic,
     library_of,
     numpy as _onp,
+    untraced as _untraced,
 )
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._unsolved import Operation as _Operation
@@ -53,9 +54,8 @@ def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int, outputs: in
         raise ValueError("A B-spline needs at least 4 points along each axis.")
     knots = []
     for i, axis in enumerate(grid):
-        spline = _scipy.interpolate.make_interp_spline(
-            axis, coefficients, k=degree, axis=i
-        )
+        # (Untraced by `torch.compile()`: SciPy reads the read-only arrays above, which it would make writable, or raise for)
+        spline = _untraced(_scipy.interpolate.make_interp_spline, axis, coefficients, k=degree, axis=i)
         knots.append(spline.t)
         coefficients = _onp.moveaxis(spline.c, 0, i)
     return tuple(knots), coefficients
