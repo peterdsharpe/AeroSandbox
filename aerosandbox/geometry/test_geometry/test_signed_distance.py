@@ -542,10 +542,12 @@ def test_fuselages_of_stars_boxes_and_sheets():
 def test_near_the_tips_of_stars(shape):
     """
     Near the tips of stars (shapes below 1), no distance is more than that to the point of the surface beside it, and the
-    pieces' is the whole's (see below). Before, up to 1.1e7, 4.3e5 and 4.1e9 m here: at a tip, the closest point is at the end of
+    pieces' is the whole's. Before, up to 1.1e7, 4.3e5 and 4.1e9 m here: at a tip, the closest point is at the end of
     the bracket of Newton's method on one side of it, where the distance is not stationary, and the last step in the
     inputs' library (`_closest()`) left the bracket along the other side's Taylor series. So it did beside a star of no
-    width next to a blend of two shapes: 3.7e3 m for 0.38.
+    width next to a blend of two shapes: 3.7e3 m for 0.38. And inside, the whole's missed the closest point by up to
+    5e-5 m (13 of 1540 here), where it was beyond the sample next to the tip, on its far side (no start of Newton's
+    method was there, as the samples were compared across the tip).
     """
     F = asb.FuselageXSec
     whole = asb.Fuselage(
@@ -567,8 +569,7 @@ def test_near_the_tips_of_stars(shape):
     on, points = onp.concatenate(on), onp.concatenate(points)
     d = whole.signed_distance(points)
     assert onp.all(onp.abs(d) <= onp.linalg.norm(points - on, axis=1) + 1e-12)
-    ### (Within 5e-5: near the tips inside, the search of the whole misses the closest point by that, in 5 of 1540 here)
-    assert pieces.signed_distance(points) == pytest.approx(d, abs=1e-4)
+    assert pieces.signed_distance(points) == pytest.approx(d, abs=1e-9)
     sheet = asb.Fuselage(
         xsecs=[
             F([0, 0, 0], radius=0),
@@ -629,6 +630,43 @@ def test_sign_of_fuselages_by_themselves():
             d = part.signed_distance(points)
             clear = onp.abs(d) > 1e-4
             assert onp.all((d < 0)[clear] == _inside_slices(fuselage, points)[clear])
+
+
+def test_sign_of_tilted_fuselages_along_rays():
+    """
+    Where the cross-sections at the ends of a section tilt against each other between different shapes, its outlines
+    are not planar: the point's plane is that of the blend of the ends' axes, and the outline there is where the
+    rulings cross it (`_StraightOutlines._ruled()`). Along rays through random tilted bodies and their pieces, the sign
+    changes only at the surface: where it flips between two samples 5 mm apart, they are at most 5 mm from it in all.
+    """
+    F = asb.FuselageXSec
+    rng = onp.random.default_rng(11)
+    for _ in range(6):
+        n = int(rng.integers(2, 5))
+        x = onp.cumsum(rng.uniform(0.4, 1.5, n))
+        fuselage = asb.Fuselage(
+            xsecs=[
+                F(
+                    [x[i], rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.2)],
+                    xyz_normal=[1.0, rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3)],
+                    xyz_up=[rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3), 1.0],
+                    width=rng.uniform(0.1, 1.2),
+                    height=rng.uniform(0.1, 1.2),
+                    shape=float(onp.exp(rng.uniform(onp.log(0.5), onp.log(30)))),
+                )
+                for i in range(n)
+            ]
+        )
+        mesh = onp.asarray(fuselage.mesh_body(tangential_resolution=60)[0])
+        starts = mesh[rng.integers(0, len(mesh), 40)] + rng.normal(0, 0.05, (40, 3))
+        directions = rng.normal(0, 1, (40, 3))
+        directions /= onp.linalg.norm(directions, axis=1, keepdims=True)
+        rays = starts[:, None] + 0.005 * onp.arange(300)[:, None] * directions[:, None]
+        for part in (fuselage, fuselage.subdivide_sections(3)):
+            d = part.signed_distance(rays)
+            flips = onp.sign(d[:, 1:]) != onp.sign(d[:, :-1])
+            assert onp.all((onp.abs(d[:, 1:]) + onp.abs(d[:, :-1]))[flips] <= 0.005 * (1 + 1e-6))
+            assert onp.sum(flips) > 10
 
 
 def test_tilted_cross_sections():

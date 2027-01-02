@@ -451,19 +451,6 @@ class _Superellipses:
     def _smallest(self, data):
         return data[..., 0]
 
-    def _largest(self, data):
-        return data[..., 0]
-
-    def cusps(self, data_a, data_b, param, t):
-        """
-        Whether the points of patches at these parameters and t are at a cusp of their outline: at its tip, where
-        the outline there is of shapes below 1 only, whose two sides meet tangentially. (At the tip to 1e-9 of the
-        size, in the chart's coordinate there, which is flat at the tip for the smaller of two shapes.)
-        """
-        a, b = (self._largest(d) < 1 for d in (data_a, data_b))
-        near_a, near_b = (onp.abs(param) ** (d[..., 3] / self._largest(d)) <= 1e-9 for d in (data_a, data_b))
-        return (a & b & near_a & near_b) | (a & near_a & (t == 0)) | (b & near_b & (t == 1))
-
 
 class _BlendedSuperellipses(_Superellipses):
     """
@@ -507,9 +494,6 @@ class _BlendedSuperellipses(_Superellipses):
 
     def _smallest(self, data):
         return onp.minimum(data[..., 0], data[..., 4])
-
-    def _largest(self, data):
-        return onp.maximum(data[..., 0], data[..., 4])
 
     def is_inside(self, data, u, v):
         shape_a, shape_b, y_a, y_b, z_a, z_b = (float(x) for x in data[0, :6])
@@ -682,9 +666,15 @@ def _straight_candidates(
     reach = onp.min(sampled, axis=(1, 2))
     ### Newton's method starts at each sample that is closer than its neighbors (a piece can have several closest
     ### points, such as an airfoil's side near its leading edge), if it can be closer than the closest sample
+    ### (Not across a tip of the curve that is a cusp or a corner, `corners()`: there, the distance along the patch has a
+    ### kink, and the closest point on its far side can be beyond the sample next to it)
+    across = onp.zeros(samples.shape[:2] + (_SAMPLES - 1,), bool)
+    if hasattr(curves, "corners"):
+        tip = curves.corners(first, second)[..., None]
+        across = (samples[..., :-1] < tip) & (samples[..., 1:] > tip)
     local = onp.ones(d2.shape, bool)
-    local[..., 1:] &= d2[..., 1:] <= d2[..., :-1]
-    local[..., :-1] &= d2[..., :-1] <= d2[..., 1:]
+    local[..., 1:] &= (d2[..., 1:] <= d2[..., :-1]) | across
+    local[..., :-1] &= (d2[..., :-1] <= d2[..., 1:]) | across
     if slack is None:
         candidates = (
             local
@@ -854,142 +844,228 @@ def _straight_candidates(
     return found if slack is None else (*found, onp.sqrt(d2), samples, spacing)
 
 
-def _inside(data, points, origins, u_axes, v_axes, has_length, curve=None, curve_values: tuple = ()):
+def _inside(points, outlines: list) -> onp.ndarray:
     """
-    Whether points are inside a fuselage, each by itself: not by the normal at its closest point,
-    which says nothing at tips, edges, rims and sheets. Inside a section, a point is in the plane of the cross-section
-    at some fraction t along it: of the outline (1 - t) P0 + t P1 of the outlines of its ends, whose plane goes through
-    (1 - t) O0 + t O1 with the axes (1 - t) U0 + t U1 and (1 - t) V0 + t V1, so t is a root of their determinant with
-    the point, a cubic. (Of a curved section, of its cross-section at t, `_curve_frames()`.) It is inside if it is inside
-    that outline: |u|^n + |v|^n < 1 in its axes for a superellipse, or the outline's own function of a blend of
-    superellipses (`_inside_blend()`). Not in any such plane, as beyond the ends, it is outside.
-    Where the outlines along a straight section are not planar (its ends' axes turn, between different shapes),
-    None: the sign is then that of the normals (see `_search()`).
+    Whether points (point, 3) are inside a part, each by itself: not by the normal at its closest point, which says
+    nothing at tips, edges, rims and sheets. Inside a section, a point is in the plane of the section's cross-section at
+    some fraction t along it, and it is inside if it is inside the outline of the surface in that plane; beyond the
+    ends, in no such plane, it is outside. (So the sign is exact where the planes of a section do not cross inside it,
+    as they would in a fold.)
+
+    `outlines`: groups of sections, each an object (as `_StraightOutlines`, `_CurvedOutlines`) with
+    - `boxes`: (section, 2, 3) the least and the largest coordinates of each section, or None;
+    - `normals`: (section, 3) the normal of all planes of each section, where they are parallel (t is then linear
+      along the line from `origins[:, 0]` to `origins[:, 1]`, (section, 2, 3)), or None: then t is a root of the
+      height of the point over the plane at t, from 16 intervals, by bisection;
+    - `plane(index, t)`: the origin and the two axes of the plane at t of the sections `index`, (..., 3) each, for
+      `index` and `t` of one shape (...);
+    - `contains(index, t, x, y)`: whether the points of coordinates x and y in those axes are inside the outline there.
     """
-    ### Of each cross-section, from its `data` (`xsec_data()` of `_Superellipses` or `_BlendedSuperellipses`), its
-    ### superellipses: shape, and the factors of the axes in the width and in the height
-    if data.shape[-1] > 1:
-        a, b, y_a, y_b, z_a, z_b = data[:, 0, :6].T
-        terms = [(a, y_a, z_a), (b, y_b, z_b)]
-    else:
-        terms = [(data[:, 0, 0], onp.ones(len(origins)), onp.ones(len(origins)))]
-    curved = onp.zeros(len(origins) - 1, bool) if curve is None else curve.curved
-    plans = []
-    for i in onp.flatnonzero(has_length):
-        if curved[i]:
-            plans.append((i, None, False))
-            continue
-        groups = {}  # Of each shape: its axes' parts at both ends
-        for end, k in ((0, i), (1, i + 1)):
-            for shape, y, z in terms:
-                if (y[k] == 0 and z[k] == 0) or not (onp.any(u_axes[k]) or onp.any(v_axes[k])):  # No part of it
-                    continue
-                parts = groups.setdefault(float(shape[k]), onp.zeros((2, 2, 3)))
-                parts[end] += y[k] * u_axes[k], z[k] * v_axes[k]
-        if not groups:  # Of no size: no volume
-            continue
-        ### Whether each axis keeps its direction along the section, of the width and of the height: then the outlines
-        ### are planar for any shapes, in planes of one normal; else, only of one shape
-        parallel = True
-        for axis in (0, 1):
-            vectors = onp.array([p[end, axis] for p in groups.values() for end in (0, 1)])
-            direction = vectors[onp.argmax(onp.linalg.norm(vectors, axis=-1))]
-            parallel &= not (onp.any(onp.linalg.norm(onp.cross(vectors, direction), axis=-1) > 1e-12 * onp.linalg.norm(
-                direction) * onp.linalg.norm(vectors, axis=-1)) or onp.any(vectors @ direction < 0))
-        if len(groups) > 1 and not parallel:
-            return None
-        plans.append((i, groups, parallel))
-
-    def frames(i, groups, t):
-        """The origin and the axes of the cross-section at t of section i, and its superellipses' shapes and shares."""
-        if groups is None:
-            coefficients, values, data = curve_values
-            c, v, _ = _gather_curve(curve, coefficients, values, data, onp.full(len(t), i), onp.zeros(len(t), int))
-            origin, u_axis, v_axis, share = _curve_frames(curve, c, v, t)
-            shape = data[i, 0, 0] + 0 * t if share is None else share[0]
-            return origin[0], u_axis[0], v_axis[0], [(shape, 1.0, 1.0)]
-        w = t[:, None]
-        origin = (1 - w) * origins[i] + w * origins[i + 1]
-        u_axis, v_axis = (sum((1 - w) * p[0, axis] + w * p[1, axis] for p in groups.values()) for axis in (0, 1))
-        size_u, size_v = (onp.linalg.norm(x, axis=-1) for x in (u_axis, v_axis))
-        shares = [
-            (shape, *(onp.linalg.norm((1 - w) * p[0, axis] + w * p[1, axis], axis=-1) / nonzero(size) for axis, size in
-                      ((0, size_u), (1, size_v))))
-            for shape, p in groups.items()
-        ]
-        return origin, u_axis, v_axis, shares
-
-    def height(i, groups, q, t):
-        """
-        How far points q are from the planes at t along their normal, (...,) for q (..., 3) and t (...). (The normal
-        from just inside the ends: where an end is a point or a sheet, its own is zero.)
-        """
-        origin = frames(i, groups, t)[0]
-        _, u_axis, v_axis, _ = frames(i, groups, onp.clip(t, 1e-9, 1 - 1e-9))
-        normal = onp.cross(u_axis, v_axis)
-        return onp.sum((q - origin) * normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True)), -1)
-
     inside = onp.zeros(len(points), bool)
     samples = onp.linspace(0, 1, 17)
-    for i, groups, parallel in plans:
-        if groups is not None and parallel:  # Planes of one normal: t is linear
-            normal = onp.cross(*(sum(p[end, axis] for p in groups.values() for end in (0, 1)) for axis in (0, 1)))
-            span = normal @ (origins[i + 1] - origins[i])
-            if span == 0:
-                continue
-            t = (points - origins[i]) @ normal / span
-            k_point = onp.flatnonzero((t >= 0) & (t <= 1))
-            t = t[k_point]
+    for group in outlines:
+        if group.boxes is None:
+            near = onp.ones((len(points), len(group.origins)), bool)
         else:
-            ### The height at each sample, and the intervals where it changes its sign
-            f = height(i, groups, points[:, None, :], samples)
-            k_point, k = onp.nonzero(f[:, :-1] * f[:, 1:] < 0)
-            low, high, f_low = samples[k], samples[k + 1], f[k_point, k]
-            for _ in range(52):  # By bisection, to the precision of t
+            size = 1e-9 * (1 + onp.max(onp.abs(group.boxes)))
+            near = onp.all((points[:, None] >= group.boxes[:, 0] - size) & (points[:, None] <= group.boxes[:, 1] + size), -1)
+        if group.normals is not None:  # t is linear
+            span = onp.sum(group.normals * (group.origins[:, 1] - group.origins[:, 0]), -1)
+            i_point, index = onp.nonzero(near & (span != 0))
+            t = onp.sum((points[i_point] - group.origins[index, 0]) * group.normals[index], -1) / span[index]
+            kept = (t >= 0) & (t <= 1)
+            i_point, index, t = i_point[kept], index[kept], t[kept]
+        else:  # t where the height over the plane at t changes its sign
+            i_point, index = onp.nonzero(near)
+            q = points[i_point]
+
+            def height(index, q, t):
+                """(The normal from just inside the ends: where an end is a point or a sheet, its own is zero.)"""
+                origin = group.plane(index, t)[0]
+                _, u, v = group.plane(index, onp.clip(t, 1e-9, 1 - 1e-9))
+                normal = onp.cross(u, v)
+                return onp.sum((q - origin) * normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True)), -1)
+
+            f = height(onp.repeat(index[:, None], len(samples), 1), q[:, None], samples + 0 * index[:, None])
+            pair, k = onp.nonzero(f[:, :-1] * f[:, 1:] < 0)
+            low, high, f_low = samples[k], samples[k + 1], f[pair, k]
+            for _ in range(52):  # To the precision of t
                 middle = (low + high) / 2
-                f_middle = height(i, groups, points[k_point], middle)
+                f_middle = height(index[pair], q[pair], middle)
                 left = f_middle * f_low > 0
                 low, f_low = onp.where(left, middle, low), onp.where(left, f_middle, f_low)
                 high = onp.where(left, high, middle)
             at_sample, j = onp.nonzero(f == 0)  # (And where a sample is a root)
-            k_point = onp.concatenate([k_point, at_sample])
-            t = onp.concatenate([(low + high) / 2, samples[j]])
-        if len(k_point) == 0:
+            pair = onp.concatenate([pair, at_sample])
+            i_point, index, t = i_point[pair], index[pair], onp.concatenate([(low + high) / 2, samples[j]])
+        if len(i_point) == 0:
             continue
-        q = points[k_point]
-        o, u, v, shares = frames(i, groups, t)
-        ### The point's coordinates in the axes
-        r = q - o
+        ### The point's coordinates in the axes of the plane
+        origin, u, v = group.plane(index, t)
+        r = points[i_point] - origin
         g11, g12, g22 = onp.sum(u * u, -1), onp.sum(u * v, -1), onp.sum(v * v, -1)
         r1, r2 = onp.sum(u * r, -1), onp.sum(v * r, -1)
         det = g11 * g22 - g12**2
         has_area = det > 0
         det = onp.where(has_area, det, 1.0)
-        x, y = onp.abs((g22 * r1 - g12 * r2) / det), onp.abs((g11 * r2 - g12 * r1) / det)
-        if len(shares) == 1:
-            n = shares[0][0]
-            within = x**n + y**n < 1
-        else:
-            within = _inside_blend(shares, x, y)
-        inside[k_point[has_area & within]] = True
+        x, y = (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
+        inside[i_point[has_area & group.contains(index, t, x, y)]] = True
     return inside
 
 
-def _inside_blend(shares, x, y):
+def _signed_power(cosine, shape):
+    """sign(cosine) |cosine|^(2 / shape): a superellipse's coordinate at an angle (`FuselageXSec.get_3D_coordinates()`)."""
+    return onp.sign(cosine) * onp.abs(cosine) ** (2 / shape)
+
+
+class _StraightOutlines:
     """
-    Whether points (x, y >= 0) are inside the outline of a blend of superellipses, in its axes: x = sum of y_k
-    cos(a)^(2/n_k), y = sum of z_k sin(a)^(2/n_k), for `shares` [(n_k, y_k, z_k), ...] that sum to 1 in each axis.
-    Along the outline, x falls and y rises with the angle a from 0 to pi/2: the angle where its x is the point's, by
-    bisection, and there, whether the point's y is below the outline's.
+    Straight sections of a fuselage, for `_inside()`: between cross-sections of `data` (cross-section, piece, numbers;
+    `xsec_data()` of `_Superellipses` or `_BlendedSuperellipses`) and axes `u_axes`, `v_axes` (cross-section, 3), the
+    sections `sections`, all with `parallel` axes (each axis keeps its direction along the section, so the planes
+    of each are parallel), or none. Each end's outline is a sum of superellipses' points at the same angle a (its
+    terms, of the axes times factors that are the terms' shares or half sizes): the ruling at a runs from one end's
+    point to the other's. In the plane at t, of the axes (1 - t) U0 + t U1 and (1 - t) V0 + t V1 (the sums of the
+    terms'), the outline is where the rulings cross it: of terms of one shape, the superellipse of that shape in those
+    axes (as the rulings cross all planes at the same t); else, by bisection in the angle: of parallel axes, where its
+    coordinate along the width is the point's (`_blend()`), else where the ruling crosses the plane in the point's
+    direction (`_ruled()`).
     """
-    low, high = onp.zeros_like(x), onp.full_like(x, onp.pi / 2)
-    for _ in range(52):
-        middle = (low + high) / 2
-        c = onp.cos(middle)
-        beyond = sum(share_y * c ** (2 / n) for n, share_y, _ in shares) > x
-        low, high = onp.where(beyond, middle, low), onp.where(beyond, high, middle)
-    s = onp.sin((low + high) / 2)
-    return (x < 1) & (y < sum(share_z * s ** (2 / n) for n, _, share_z in shares))
+
+    def __init__(self, data, origins, u_axes, v_axes, sections, parallel: bool):
+        if data.shape[-1] > 1:  # Blends of two superellipses: shapes, and half sizes of unit axes
+            shapes, y, z = data[:, 0, 0:2], data[:, 0, 2:4], data[:, 0, 4:6]
+        else:
+            shapes, y, z = data[:, 0, :1], onp.ones((len(data), 1)), onp.ones((len(data), 1))
+        ends = onp.stack([sections, sections + 1], -1)  # (section, end)
+        self.origins = origins[ends]
+        self.shapes = shapes[ends]  # (section, end, term)
+        self.u_terms, self.v_terms = y[ends][..., None] * u_axes[ends][:, :, None], z[ends][..., None] * v_axes[ends][:, :, None]
+        self.u_ends, self.v_ends = self.u_terms.sum(2), self.v_terms.sum(2)  # (section, end, 3)
+        extent = onp.abs(self.u_terms).sum(2) + onp.abs(self.v_terms).sum(2)
+        self.boxes = onp.stack([onp.min(self.origins - extent, 1), onp.max(self.origins + extent, 1)], 1)
+        self.normals = None
+        if parallel:
+            normals = onp.cross(self.u_ends.sum(1), self.v_ends.sum(1))
+            self.normals = normals / nonzero(onp.linalg.norm(normals, axis=-1, keepdims=True))
+        ### Whether the terms that have a size are of one shape
+        sized = onp.any(self.u_terms != 0, -1) | onp.any(self.v_terms != 0, -1)
+        first = onp.take_along_axis(self.shapes.reshape(len(sections), -1), onp.argmax(sized.reshape(len(sections), -1),
+                                    -1)[:, None], -1)
+        self.shape = first[:, 0]
+        self.one_shape = onp.all((self.shapes == first[:, :, None]) | ~sized, axis=(1, 2))
+
+    def plane(self, index, t):
+        w = t[..., None]
+        return tuple((1 - w) * x[index, 0] + w * x[index, 1] for x in (self.origins, self.u_ends, self.v_ends))
+
+    def contains(self, index, t, x, y):
+        n = self.shape[index]
+        within = onp.abs(x) ** n + onp.abs(y) ** n < 1
+        blends = onp.flatnonzero(~self.one_shape[index])
+        if len(blends):
+            test = self._blend if self.normals is not None else self._ruled
+            within[blends] = test(index[blends], t[blends], x[blends], y[blends])
+        return within
+
+    def _blend(self, index, t, x, y):
+        """
+        Of parallel axes: whether points of coordinates x, y at t are inside the outline, the sum of the terms'
+        superellipses, each of its share of the axes there. Along it, x falls and y rises with the angle from 0 to
+        pi / 2: the angle where its x is the point's, by bisection, and there, whether the point's y is below it.
+        """
+        w = t[:, None, None]
+        weights = onp.concatenate([1 - w, w], 1)  # (point, end, 1)
+        shapes = self.shapes[index].reshape(len(index), -1)
+        y_shares, z_shares = (
+            (weights * onp.linalg.norm(terms[index], axis=-1)).reshape(len(index), -1) for terms in (self.u_terms, self.v_terms)
+        )
+        y_shares, z_shares = (s / nonzero(s.sum(-1, keepdims=True)) for s in (y_shares, z_shares))
+        x, y = onp.abs(x), onp.abs(y)
+        low, high = onp.zeros_like(x), onp.full_like(x, onp.pi / 2)
+        for _ in range(52):
+            middle = (low + high) / 2
+            beyond = onp.sum(y_shares * onp.cos(middle)[:, None] ** (2 / shapes), -1) > x
+            low, high = onp.where(beyond, middle, low), onp.where(beyond, high, middle)
+        s = onp.sin((low + high) / 2)[:, None]
+        return (x < 1) & (y < onp.sum(z_shares * s ** (2 / shapes), -1))
+
+    def _ruled(self, index, t, x, y):
+        """Whether points of coordinates x, y in the plane at t are inside the outline where the rulings cross it."""
+        origin, u, v = self.plane(index, t)
+        normal = onp.cross(u, v)
+        g11, g12, g22 = onp.sum(u * u, -1), onp.sum(u * v, -1), onp.sum(v * v, -1)
+        det = nonzero(g11 * g22 - g12**2)
+        shapes, u_terms, v_terms, origins = (a[index] for a in (self.shapes, self.u_terms, self.v_terms, self.origins))
+
+        def crossing(angle):  # The coordinates of the point where the ruling at the angle crosses the plane
+            c, s = (_signed_power(f(angle)[:, None, None], shapes) for f in (onp.cos, onp.sin))
+            a, b = (origins + onp.sum(c[..., None] * u_terms + s[..., None] * v_terms, 2)).transpose(1, 0, 2)
+            fraction = onp.sum(normal * (origin - a), -1) / nonzero(onp.sum(normal * (b - a), -1))
+            r = a + fraction[:, None] * (b - a) - origin
+            r1, r2 = onp.sum(u * r, -1), onp.sum(v * r, -1)
+            return (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
+
+        ### The angle whose crossing is in the point's direction: superellipses keep the quadrant of the angle, so it is
+        ### within a quarter turn of the point's angle, and their direction turns with the angle
+        direction = onp.arctan2(y, x)
+        low, high = direction - onp.pi / 2, direction + onp.pi / 2
+        for _ in range(52):
+            middle = (low + high) / 2
+            p, q = crossing(middle)
+            ahead = (onp.arctan2(q, p) - direction + onp.pi) % (2 * onp.pi) - onp.pi > 0
+            low, high = onp.where(ahead, low, middle), onp.where(ahead, middle, high)
+        ### Inside if on the inner side of the chord between the crossings on both sides of that direction, which the
+        ### outline runs along counterclockwise. (Not by the distances from the origin: where the angle can't resolve the
+        ### outline, as along the side of a box, whose direction changes in less than the rounding of the angle, the
+        ### crossing is not in the point's direction.)
+        (p0, q0), (p1, q1) = crossing(low), crossing(high)
+        return (p1 - p0) * (y - q0) - (q1 - q0) * (x - p0) > 0
+
+
+class _CurvedOutlines:
+    """
+    The sections of a smooth fuselage where it curves, for `_inside()`: in the plane of its cross-section at t
+    (`_curve_frames()`), the superellipse of its shape there.
+    """
+
+    boxes = normals = None
+
+    def __init__(self, curve, curve_values, data, sections):
+        self.curve, self.curve_values, self.data, self.sections = curve, curve_values, data, sections
+        self.origins = onp.zeros((len(sections), 2, 3))  # (Only their number counts)
+
+    def _frames(self, index, t):
+        coefficients, values, data = self.curve_values
+        sections = self.sections[index.ravel()]
+        c, v, _ = _gather_curve(self.curve, coefficients, values, data, sections, onp.zeros(len(sections), int))
+        origin, u, w, share = _curve_frames(self.curve, c, v, t.ravel())
+        shape = self.data[sections, 0, 0] if share is None else share[0]
+        return tuple(x[0].reshape(*t.shape, 3) for x in (origin, u, w)), shape.reshape(t.shape)
+
+    def plane(self, index, t):
+        return self._frames(index, t)[0]
+
+    def contains(self, index, t, x, y):
+        n = self._frames(index, t)[1]
+        return onp.abs(x) ** n + onp.abs(y) ** n < 1
+
+
+def _outlines_of_superellipses(data, origins, u_axes, v_axes, has_length, curve=None, curve_values: tuple = ()) -> list:
+    """The sections of a fuselage with a length, as groups of outlines for `_inside()`."""
+    curved = onp.zeros(len(origins) - 1, bool) if curve is None else onp.asarray(curve.curved, bool)
+    straight = onp.flatnonzero(onp.asarray(has_length, bool) & ~curved)
+
+    def same_direction(a, b):
+        return (onp.linalg.norm(onp.cross(a, b), axis=-1) <= 1e-12 * onp.linalg.norm(a, axis=-1) * onp.linalg.norm(
+            b, axis=-1)) & (onp.sum(a * b, -1) >= 0)
+
+    parallel = same_direction(u_axes[straight], u_axes[straight + 1]) & same_direction(v_axes[straight], v_axes[straight + 1])
+    outlines = [_StraightOutlines(data, origins, u_axes, v_axes, straight[p], is_parallel)
+                for p, is_parallel in ((parallel, True), (~parallel, False)) if onp.any(p)]
+    if onp.any(curved & onp.asarray(has_length, bool)):
+        outlines.append(_CurvedOutlines(curve, curve_values, data, onp.flatnonzero(curved & onp.asarray(has_length, bool))))
+    return outlines
 
 
 def _search(
@@ -1172,8 +1248,8 @@ def _search(
     to_point = points - best_closest
 
     ### The sign: of a fuselage, whether the point is inside, by itself (`_inside()`)
-    by_itself = _inside(data, points, origins, u_axes, v_axes, has_length, curve, curve_values) if isinstance(
-        curves, _Superellipses) else None
+    by_itself = _inside(points, _outlines_of_superellipses(
+        data, origins, u_axes, v_axes, has_length, curve, curve_values)) if isinstance(curves, _Superellipses) else None
     if by_itself is not None:
         sign = onp.where(by_itself, -1.0, 1.0)
     else:
@@ -1231,13 +1307,6 @@ def _search(
             (t_best == 1) & ~has_area[section + 1]
         )
         sign = onp.where(at_point & ~is_face, 1.0, sign)
-        ### So is the tip of a cusp (`_Superellipses.cusps()`), where the normals of its two sides cancel
-        if hasattr(curves, "cusps"):
-            k = np.shape(first)[-1]
-            cusp = curves.cusps(
-                first.reshape(-1, k)[best], second.reshape(-1, k)[best], param.reshape(len(points), -1)[rows, best], t_best
-            )
-            sign = onp.where(cusp & ~is_face, 1.0, sign)
         ### A section without volume (a sheet, as between two cross-sections of no width, or of no width and a point) has
         ### no inside: its area vector is zero all along it, of its ends and of its mixed terms
         no_volume = onp.array(

@@ -1182,14 +1182,15 @@ class Fuselage(AeroSandboxObject):
         curve = self._curve_of_loft()
         stacked.xyz_normal = normals
 
+        points = [_is_point(xsec) for xsec in self.xsecs]
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             # Between different shapes, the outlines of the straight surface are blends of both
-            plan = None if curve is not None and curve[1][i] else _blend_plan(xsec_a, xsec_b)
+            plan = None if curve is not None and curve[1][i] else _blend_plan(xsec_a, xsec_b, points[i : i + 2])
             # The points of the surface vary linearly, not the shape. So, each piece's is the superellipse through its
             # corners; where one end is a point, which has no shape, of the other's (also where the other's sizes are zero)
             shape_a, shape_b = xsec_a.shape, xsec_b.shape
-            if _is_point(xsec_a) or _is_point(xsec_b):
-                shape_a = shape_b = shape_b if _is_point(xsec_a) else shape_a
+            if points[i] or points[i + 1]:
+                shape_a = shape_b = shape_b if points[i] else shape_a
             for s in length_fractions_along_section:
                 if s == 0:
                     new_xsecs.append(xsec_a)
@@ -1560,9 +1561,10 @@ def _mixed_areas(xsecs: "FuselageXSec") -> tuple:
     return mixed(slice(None, -1), slice(1, None)), mixed(slice(1, None), slice(None, -1))
 
 
-def _blend_plan(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec") -> tuple | None:
+def _blend_plan(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec", points: Sequence[bool]) -> tuple | None:
     """
-    For the cross-sections between `xsec_a` and `xsec_b` on the straight surface (see `Fuselage.subdivide_sections()`):
+    For the cross-sections between `xsec_a` and `xsec_b` on the straight surface (see `Fuselage.subdivide_sections()`),
+    of which `points` says whether each is a point (`_is_point()`):
     the two superellipses that it blends, and the width and height of the second of them in each of the two
     cross-sections, as (shape, shape, (width a, height a), (width b, height b)). None if it is one superellipse: of a
     shape that both have, or of one of them where the other is a point (whose shape is no part of the surface); a
@@ -1573,9 +1575,9 @@ def _blend_plan(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec") -> tuple | None:
         return None
     shapes: list = []
     sizes = []  # Of each cross-section: the width and the height of each of its superellipses
-    for xsec in (xsec_a, xsec_b):
+    for xsec, point in zip((xsec_a, xsec_b), points):
         own = {}
-        for shape, width, height in zip(*xsec._terms()) if not _is_point(xsec) else ():
+        for shape, width, height in zip(*xsec._terms()) if not point else ():
             i = next((i for i, s in enumerate(shapes) if onp.all(_known_same(s, shape))), len(shapes))
             if i == len(shapes):
                 shapes.append(shape)
