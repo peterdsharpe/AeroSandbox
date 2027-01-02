@@ -1311,7 +1311,7 @@ def _split_middle_section(wing: Wing) -> Wing:
         return wing
     end = wing.xsecs[i + 1].copy()
     end.control_surfaces = []  # These belong to the next section
-    section = Wing(xsecs=[wing.xsecs[i], end]).subdivide_sections(2)
+    section = Wing(xsecs=[wing.xsecs[i], end])._subdivided(2, planes=False)  # (Its skin is not read)
     # The middle's airfoil is the blend that the strips take there, so that both halves get the strips of the section.
     # It is that airfoil itself if the two are known to be equal; arrays of PyTorch and JAX, which a tree copies, are not.
     section.xsecs[1].airfoil = _get_airfoil_between(wing.xsecs[i], end)

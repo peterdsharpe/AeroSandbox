@@ -13,6 +13,7 @@ import aerosandbox.numpy as np
 from aerosandbox.common import _are_known_to_be_equal
 from aerosandbox.geometry._common import share
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, Wing, WingXSec
+from aerosandbox.geometry.wing import _plane_of_symmetry_tolerance
 from aerosandbox.geometry.airfoil.kulfan_airfoil import (
     _CROSSING_TOLERANCE,
     _VariableBlend,
@@ -220,7 +221,7 @@ def _necks(chords: onp.ndarray, ys: onp.ndarray, thickness: onp.ndarray, has_spa
             stations.append([i])
     root = None  # The place that meets its mirror image
     with onp.errstate(invalid="ignore"):
-        tolerance = 1e-3 * onp.max(onp.abs(chords))
+        tolerance = _plane_of_symmetry_tolerance(onp.abs(chords))  # Where `Wing._root_cut()` cuts a root onto the plane
         if symmetric and len(stations) > 1 and not onp.all(onp.abs(ys) < tolerance):
             end = stations[-1] if abs(ys[-1]) < abs(ys[0]) else stations[0]
             root = end if abs(ys[end[0]]) < tolerance else None
@@ -342,7 +343,7 @@ def _get_airfoils_of_strips(wing, ratio: int, spacing_function) -> list[Airfoil]
     root's airfoils along its span: `LiftingLine`'s CL 17% low.)
     """
     if ratio > 1 and getattr(wing, "_curve", None) is not None:
-        wing, ratio = wing.subdivide_sections(ratio, spacing_function), 1
+        wing, ratio = wing._subdivided(ratio, spacing_function, planes=False), 1
     fractions = spacing_function(0, 1, ratio + 1) if ratio > 1 else np.array([0.0, 1.0])
     middles = (fractions[:-1] + fractions[1:]) / 2
     return [
