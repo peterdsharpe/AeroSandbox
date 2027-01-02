@@ -309,6 +309,8 @@ def motor_propeller_battery_performance(
                 max_rpm = max_rpm + 0 * value  # Broadcast to the shape of the inputs
         return max_rpm
 
+    # Whether the inputs' values are known now: not for unknowns, nor where they are traced or captured
+    has_values = opti is None
     if opti is not None:
         initial = motor_propeller_battery_performance(**opti.initial()(inputs))
         with opti._adding_states():  # The speed and its balance, which `opti.analyze()` solves for
@@ -322,20 +324,24 @@ def motor_propeller_battery_performance(
                 == 0
             )
 
-    elif _find_in(inputs, np.library_of) in ("torch", "jax"):
+    elif (library := _find_in(inputs, np.library_of)) in ("torch", "jax", "dual", "unsolved"):
         def solve(inputs):
             return motor_propeller_battery_performance(**inputs)["rpm"]
 
         if _is_captured(inputs):  # In a CUDA graph
+            has_values = False
             start = _solve_at_reference(inputs, solve, "motor_propeller_battery_performance()")
             root = _find_root_near(get_imbalance_at_rpm, start, None, scale=np.max(start))
-        elif _find_in(inputs, lambda x: np.is_symbolic(x) or None):  # In `torch.vmap()` or `jax.vmap()`: for each case
+        elif library == "unsolved" or _find_in(inputs, lambda x: np.is_symbolic(x) or None):
+            # Unknowns of an outer problem, as of `np.gradient_of()`, or in `jax.jit()`, `torch.vmap()` or `jax.vmap()`: for
+            # each case
+            has_values = False
             (root,) = _solve_later(inputs, lambda numbers: (solve(numbers),), (np.shape(get_max_rpm()),))
         else:
             root = _solve_with_numbers(inputs, solve)
         # The root as an array of that library, as the inputs' arrays don't multiply NumPy's
         like = _find_in(inputs, lambda x: x if np.library_of(x) in ("torch", "jax") else None)
-        rpm = np.differentiate_root(get_imbalance_at_rpm, convert_like(root, like))
+        rpm = np.differentiate_root(get_imbalance_at_rpm, root if like is None else convert_like(root, like))
         propeller_performance = BladeElementMomentum(propeller, op_point, rpm).run()
 
     else:
@@ -390,6 +396,9 @@ def motor_propeller_battery_performance(
     motor_voltage = motor_performance["voltage"]
     motor_current = motor_performance["current"]
 
+    # By another name: `get_imbalance()`, which `np.differentiate_root()` may run again, holds `throttle`. Bound to the
+    # throttle found here, the root's steps would hold their own results, and stay in memory for good
+    applied_throttle = throttle
     if throttle is None:
         # Solve: throttle * (battery_voltage - battery_resistance * battery_current) == motor_voltage,
         # where battery_current == throttle * motor_current / esc_efficiency.
@@ -397,14 +406,14 @@ def motor_propeller_battery_performance(
             battery_voltage**2
             - 4 * battery_resistance * motor_current * motor_voltage / esc_efficiency
         )
-        if opti is None and not np.all(discriminant >= 0):
+        if has_values and not np.all(discriminant >= 0):
             raise ValueError(
                 "The battery can't give the power for the wanted thrust (at least at one operating "
                 "point): its voltage is too low, or its resistance too high."
             )
-        throttle = 2 * motor_voltage / (battery_voltage + discriminant**0.5)
+        applied_throttle = 2 * motor_voltage / (battery_voltage + discriminant**0.5)
 
-        if opti is None and np.any(throttle > 1):
+        if has_values and np.any(applied_throttle > 1):
             import warnings
 
             warnings.warn(
@@ -413,7 +422,7 @@ def motor_propeller_battery_performance(
                 stacklevel=_user_stacklevel(),
             )
 
-    battery_current = throttle * motor_current / esc_efficiency
+    battery_current = applied_throttle * motor_current / esc_efficiency
     battery_voltage_under_load = battery_voltage - battery_resistance * battery_current
     battery_power = battery_voltage * battery_current
     overall_efficiency = (
@@ -426,7 +435,7 @@ def motor_propeller_battery_performance(
         "rpm": rpm,
         "thrust": propeller_performance["thrust"],
         "torque": propeller_performance["torque"],
-        "throttle": throttle,
+        "throttle": applied_throttle,
         "motor_voltage": motor_voltage,
         "motor_current": motor_current,
         "battery_voltage": battery_voltage_under_load,
