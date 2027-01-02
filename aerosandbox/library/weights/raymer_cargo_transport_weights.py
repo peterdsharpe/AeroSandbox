@@ -8,10 +8,10 @@ below compares them with published weight statements (of Stanford's course AA241
 Weight Statements"), as (mass from this module) / (published mass):
 
                              DC-9-30     737-200    DC-10-10     747-100
-    Empty mass                  0.85        0.82        0.79        0.94
+    Empty mass                  0.84        0.82        0.79        0.94
     Wing                        0.77        0.74        1.02        1.19
     Furnishings and seats       0.53        0.54        0.36        0.42
-    Hydraulics                  0.31        0.26        0.09        0.09
+    Hydraulics                  0.20        0.17        0.06        0.06
     Propulsion, less engines    0.27        0.37        0.21        0.27
     Landing gear                1.22        1.29        1.30        1.40
     Nacelles                    1.29        1.29        0.80        0.88
