@@ -672,12 +672,17 @@ def get_kulfan_parameters(
         y = coordinates[:, 1]
 
         x_min, x_max, x_TE = (np.get_value(v) for v in (np.min(x), np.max(x), (x[0] + x[-1]) / 2))
-        # With its trailing edge at x = 1, points may lie behind it, as the far corner of a box, whose chord runs from a
-        # corner of its flat nose, the point farthest from the trailing edge
-        if x_min < -0.01 or x_max > 1.01 and abs(x_TE - 1) > 0.01:
+        # With its trailing edge at x = 1, points may lie behind it if the point farthest back is an end of the outline,
+        # as the far corner of a box, whose chord runs from a corner of its flat nose, the point farthest from the
+        # trailing edge. Elsewhere, as the corner of a slanted face, they say that the outline should start there.
+        is_normalized = x_min >= -0.01 and abs(x_TE - 1) <= 0.01
+        is_behind = x_max > 1.01 and not (is_normalized and np.get_value(np.argmax(x)) in (0, n_coordinates - 1))
+        if x_min < -0.01 or is_behind:
+            cure = "Use `normalize_coordinates=True`"
+            if is_normalized:  # But for points behind the trailing edge
+                cure = "Start its outline at its trailing edge, its point farthest back"
             raise ValueError(
-                f"The airfoil goes from x = {x_min:.3g} to x = {x_max:.3g}, but should go from 0 to 1. Use "
-                "`normalize_coordinates=True`."
+                f"The airfoil goes from x = {x_min:.3g} to x = {x_max:.3g}, but should go from 0 to 1. {cure}."
             )
 
         LE_index = np.argmin(x)
@@ -776,10 +781,9 @@ def _straight_edges(points: onp.ndarray, x: onp.ndarray, y: onp.ndarray) -> onp.
     as a polygon:
     - they are all corners, where it turns by more than 45 degrees (`_is_corner()`), but its ends, as of a plate or a
       box given by its corners, whose fits were 231% and 36% thick for 2% and 20%; or
-    - they are no more than the 18 unknowns of the fit, and the fit of them alone leaves the outline by more than its
-      thickness, where the outline, with straight edges, is thicker than 0.1% of the chord (NeuralFoil's tolerance)
-      and its sides don't cross by as much, as for a plate with a flap given by 3 points a side (not a sail of no
-      thickness, whose fit is better: its sides cross so);
+    - the fit of them alone leaves the outline by more than its thickness, where the outline, with straight edges, is
+      thicker than 0.1% of the chord (NeuralFoil's tolerance) and its sides don't cross by as much, as for a plate with
+      a flap given by 3 to 10 points a side (not a sail of no thickness, whose fit is better: its sides cross so);
     and those of a side whose points all lie on lines, three or more in a row (`_in_line()`), but at the corners between
     these and at edges steeper than 45 degrees, as the stations of a plate, a diamond or a flat bottom, or that is one
     edge but steeper ones, as a flat bottom given by its ends. A smooth airfoil, given by at least 4 points a side, is
@@ -799,7 +803,11 @@ def _straight_edges(points: onp.ndarray, x: onp.ndarray, y: onp.ndarray) -> onp.
     )
     if onp.all(is_drawn) or onp.all(_is_corner(points[1:-1] - points[:-2], points[2:] - points[1:-1])):
         return onp.full(len(x) - 1, True)
-    if len(x) > 18:  # More points than the fit has unknowns: they decide it
+
+    # The fit leaves the outline by that much only between points far apart: on edges that span more than 1/16 in
+    # sqrt(x/c) (0.106 or more where it did, of some 20,000 shapes by 3 to 400 points), so it is looked at only there.
+    is_long = onp.abs(onp.diff(onp.sqrt(x))) > 1 / 16
+    if not onp.any(is_long):
         return is_drawn
 
     def modes(x, is_upper):  # Of the weights of each side, the leading-edge weight and the trailing-edge thickness
@@ -809,9 +817,9 @@ def _straight_edges(points: onp.ndarray, x: onp.ndarray, y: onp.ndarray) -> onp.
 
     weights = onp.linalg.lstsq(modes(x, onp.arange(len(x)) < nose), y, rcond=1e-4)[0]
     along = onp.linspace(0, 1, 11)[1:-1]
-    on_edges = [v[:-1, None] + onp.diff(v)[:, None] * along for v in (x, y)]  # 9 points inside each edge
-    fit = onp.reshape(modes(onp.ravel(on_edges[0]), onp.repeat(is_upper, len(along))) @ weights, on_edges[0].shape)
-    off = onp.max(onp.abs(fit - on_edges[1]), initial=0, where=onp.diff(x)[:, None] != 0)
+    on_edges = [v[:-1][is_long, None] + onp.diff(v)[is_long, None] * along for v in (x, y)]  # 9 points inside each
+    fit = modes(onp.ravel(on_edges[0]), onp.repeat(is_upper[is_long], len(along))) @ weights
+    off = onp.max(onp.abs(onp.reshape(fit, on_edges[0].shape) - on_edges[1]))
     xy = onp.stack([x, y])
     sides = (onp.interp(x, *side[:, onp.argsort(side[0], kind="stable")]) for side in (xy[:, nose::-1], xy[:, nose:]))
     thickness = next(sides) - next(sides)

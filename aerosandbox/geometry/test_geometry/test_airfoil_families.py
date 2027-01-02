@@ -237,6 +237,30 @@ def test_fit_of_a_plate_at_any_spacing():
             assert getattr(fit, side)(x) == pytest.approx(getattr(reference, side)(x), abs=0.005), p
 
 
+def test_fit_of_a_flap_given_by_stations_off_their_lines():
+    """
+    A plate 2% thick with a flap of 20 degrees, given by 10 stations a side that are 3e-4 off its lines, so that they
+    don't lie on them to their 4 decimals: their fit leaves the outline by more than its thickness, so it follows the
+    straight edges, as for fewer points. Only up to 18 points were looked at so: it was 3.4% thick, with a lift
+    coefficient of 1.08 at 0 degrees, against 1.22.
+    """
+    import math
+
+    d = 0.25 * math.tan(math.radians(20))
+    corners = np.array([[1, 0.01 - d], [0.75, 0.01], [0, 0.01], [0, -0.01], [0.75, -0.01], [1, -0.01 - d]])
+    stations = np.union1d(np.round((1 - np.cos(np.linspace(0, np.pi, 8))) / 2, 4), [0.5, 0.75])
+    jitter = 3e-4 * (-1.0) ** np.arange(len(stations))
+    sides = [
+        np.stack([stations, np.round(np.interp(stations, [0, 0.75, 1], corners[[2, 1, 0], 1]) + jitter, 4)], 1)[::-1],
+        np.stack([stations, np.round(np.interp(stations, [0, 0.75, 1], corners[3:, 1]) - jitter, 4)], 1),
+    ]
+    fit = Airfoil(coordinates=np.concatenate(sides)).to_kulfan_airfoil()
+    reference = Airfoil(coordinates=on_edges(corners)).to_kulfan_airfoil()
+    x = np.linspace(0, 1, 101)
+    for side in ("upper_coordinates", "lower_coordinates"):
+        assert getattr(fit, side)(x) == pytest.approx(getattr(reference, side)(x), abs=0.005)
+
+
 @pytest.mark.parametrize("n_points", [0, 400])
 def test_closed_trailing_edge(n_points):
     """
@@ -264,6 +288,13 @@ def test_closed_trailing_edge(n_points):
         fits = [Airfoil(coordinates=c).to_kulfan_airfoil() for c in (closed, opened)]
         for side in ("upper_coordinates", "lower_coordinates"):
             assert getattr(fits[0], side)(x) == pytest.approx(getattr(fits[1], side)(x), abs=0.002)
+    # Slanted by 45 degrees or more, the face's upper corner turns by no more than 45 degrees, so the face is no trailing
+    # edge, and its lower corner lies behind the one that the outline ends at. It gave a lift coefficient of -0.48 at 0
+    # degrees without a word.
+    for slant in (45, 60):
+        closed = outline(0.02, slant)
+        with pytest.raises(ValueError, match="Start its outline at its trailing edge"):
+            Airfoil(coordinates=on_edges(closed, n_points) if n_points else closed).to_kulfan_airfoil()
 
 
 def test_polar_of_a_flat_plate():
