@@ -2173,6 +2173,14 @@ class _Sections:
 
         Examples
         --------
+        >>> from aerosandbox.structures import Material
+        >>> sheet = mfg.Stock("balsa sheet 0.8 mm", "sheet", density=160, thickness=0.8e-3, material=Material(
+        >>>     elastic_modulus=3.5e9, shear_modulus=0.15e9, density=160, axial_strength=12e6, shear_strength=1.5e6))
+        >>> strip = mfg.Stock("carbon strip 0.3 x 3 mm", "strip", density=1550, thickness=0.3e-3, width=3e-3,
+        >>>     material=Material(elastic_modulus=140e9, shear_modulus=5e9, density=1550, axial_strength=1.2e9,
+        >>>                       shear_strength=50e6))
+        >>> structure = mfg.WingStructure(items=[
+        >>>     mfg.SparCap(0.3, [mfg.Layer(strip)]), mfg.ShearWeb(sheet), mfg.Skin(sheet, chord=(0, 0.31))])
         >>> loads = asb.VortexLatticeMethod(airplane, op_point).get_spanwise_loads(wing)
         >>> print(structure.sections(wing).margins(loads).sizing())
         """
