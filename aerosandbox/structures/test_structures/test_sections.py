@@ -737,6 +737,34 @@ def test_built_up_section_covers_are_read_where_their_strain_is_largest():
     det = s.EI * s.EI_chordwise - s.EI_product**2
     at_crest = 80e6 / 0.037 * (s.EI_product * (Xc - s.x_na) - s.EI_chordwise * (Zc - s.z_na)) / det
     assert np.min(stress) / at_crest > 2.5
+    # Buckling: its compression over its critical stress, which grows with the local curvature, is largest where 20,001
+    # points have it, on each side and for each sign of the bending moment; under shear and torque too, its index (the
+    # shear peaking elsewhere), against the same points with their own shear
+    r = b._results(s)
+    material = Material(80e6 / 0.037, 80e6, 100, 1e9, 1e9)
+    mean = np.sqrt(material.elastic_modulus * material.transverse_modulus)
+    for side in ("upper", "lower"):
+        row = next(row for row in r["margins"] if row["member"] == f"D-box ({side})" and row["mode"] == "buckling")
+        here = [p for p, (sd, _) in enumerate(s.pieces) if sd == side and s.mask[0, p]]
+        width = float(np.sum(s._layers[0][2][here, :]))
+        sigma = float(s._panel(material, width, 0.0254 / 64)[0])
+        A, B = mean * width**2 / (4 * np.pi**2), 0.3 * 0.0254 / 64 * mean / np.sqrt(3)
+        x = np.concatenate([np.linspace(max(a[p], 1e-14), b_[p], 20001) for p in here])
+        z, dz, ddz = s.surface.at(x[None, :], np.array([side == "upper"]))
+        sign, r_ = (1.0 if side == "upper" else -1.0), np.sqrt(1 + dz[0] ** 2)
+        d = float(s.depth[0][here[0]])
+        X, Z = _FEATHER_CHORD * x + d * sign * dz[0] / r_, _FEATHER_CHORD * z[0] - d * sign / r_
+        compression = -80e6 / 0.037 * (s.EI_product * (X - s.x_na) - s.EI_chordwise * (Z - s.z_na)) / det
+        k = ddz[0] / r_**3 / _FEATHER_CHORD
+        dense = compression / (sigma + A * B * k**2 / (A * np.abs(k) + B))
+        scale = 1e-5 * np.max(np.abs(dense))  # (The points near the nose)
+        assert np.max(b._buckled(row, 1.0, 0.0, 0.0)) == pytest.approx(np.max(dense), abs=scale)
+        assert np.max(b._buckled(row, -1.0, 0.0, 0.0)) == pytest.approx(-np.min(dense), abs=scale)
+        theta = np.linspace(0, np.pi, 20001) + np.asarray(row["zero"])
+        compression, critical, shear, torque = row["at"](theta)
+        for M, V, T in ((1.0, 40.0, 0.0), (1.0, -40.0, 0.5), (-1.0, 40.0, -0.5)):
+            index = M * compression / critical + ((V * shear + T * torque) / row["shear_critical"]) ** 2
+            assert np.max(b._buckled(row, M, V, T)) == pytest.approx(np.max(index), rel=1e-6)
     mylar = Material(4e9, 4e9 / 2.6, 1390, 1e8, 5e7)
     members = [*_feather_members(_FEATHER_X_SPAR), b._Cover("film", 7.5e-6, 1390, mylar, (_FEATHER_X_SPAR, 1.0), film=True)]
     rows = b._section(_FEATHER_KULFAN, _FEATHER_CHORD, members)["margins"]

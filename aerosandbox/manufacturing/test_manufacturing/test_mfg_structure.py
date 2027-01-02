@@ -1380,8 +1380,9 @@ def test_structure_sections_size_a_wing_whose_layers_end_where_they_want():
     assert max(row["failure_index"] for row in sizing) == pytest.approx(1, abs=1e-6)
     assert "skin (upper)" in str(sizing)
     again = margins(structure(e, float(sol(t_skin)), float(sol(t_web))).sections(wing))
-    for row, number in zip(solved.rows, again.rows):
-        assert onp.asarray(number["failure_index"]) == pytest.approx(onp.asarray(row["failure_index"]), rel=1e-6, abs=1e-9)
+    for row, number in zip(solved.rows, again.rows):  # Each margin: of a mode read at points, the largest (their places may differ)
+        largest = [onp.max(onp.asarray(r["failure_index"]), axis=-1) if r["points"] else onp.asarray(r["failure_index"]) for r in (row, number)]
+        assert largest[1] == pytest.approx(largest[0], rel=1e-5, abs=1e-9)
 
 
 def test_structure_sections_take_the_torque_about_their_line():
@@ -1507,3 +1508,34 @@ def test_structure_sections_of_a_strip_on_an_open_wall(aft, reference):
         assert onp.all(onp.diff(secs.shear_center_x_over_c) > -0.01)  # Smooth along the span, no jumps
 
 
+
+
+def test_structure_sections_are_silent_on_a_classic_film_wing():
+    """
+    A classic rib wing (spruce caps with a web, balsa leading and trailing edges, all under Mylar): its edges hang on
+    the film, but the section without them has only 6% less EI, within the wood's own spread, so no warning; Feather's
+    carbon strip on film (64%) warns (`test_structure_sections_of_a_strip_on_an_open_wall`).
+    """
+    import warnings
+
+    from aerosandbox.structures import Material
+
+    balsa = Material(3e9, 0.1e9, 160, 12e6, 1.5e6, transverse_modulus=0.05e9)
+    spruce = Material(10e9, 0.7e9, 450, 60e6, 6e6, transverse_modulus=0.6e9)
+    items = [
+        mfg.SparCap(0.25, [mfg.Layer(mfg.Stock("spruce 3 x 6", "strip", 450, thickness=3e-3, width=6e-3, material=spruce))]),
+        mfg.ShearWeb(mfg.Stock("balsa 0.8", "sheet", 160, thickness=0.8e-3, material=balsa)),
+        mfg.LeadingEdge(mfg.Stock("balsa 6 x 6", "strip", 160, thickness=6e-3, width=6e-3, material=balsa)),
+        mfg.TrailingEdge(mfg.Stock("balsa 3 x 12", "strip", 160, thickness=3e-3, width=12e-3, material=balsa)),
+        mfg.Film(mfg.Stock("Mylar", "film", 1390, thickness=7.5e-6, material=Material(4e9, 4e9 / 2.6, 1390, 1e8, 5e7))),
+    ]
+    foil = asb.Airfoil("sd7037")
+    wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.22, airfoil=foil),
+                                           asb.WingXSec(xyz_le=[0.12, 0.75, 0.06], chord=0.12, airfoil=foil)])  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)  # (Not of the arithmetic inside)
+        secs = mfg.WingStructure(items=items).sections(wing)
+    hung = secs._results["hung"]
+    assert hung["names"] == ("leading edge", "trailing edge")
+    share = onp.max(onp.abs(1 - onp.asarray(hung["EI"]) / onp.asarray(secs.EI)))
+    assert 0.05 < share < 0.1
