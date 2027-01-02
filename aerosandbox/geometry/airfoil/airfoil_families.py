@@ -1,5 +1,6 @@
 import aerosandbox.numpy as np
 from aerosandbox._callers import _user_stacklevel
+from aerosandbox._files import _path
 from aerosandbox.numpy._dispatch import decides_by_values, hold
 import numpy as onp
 import math
@@ -958,6 +959,8 @@ def get_file_coordinates(filepath: str | os.PathLike) -> np.ndarray:
 
     if isinstance(filepath, np.ndarray):
         raise TypeError("`filepath` should be a string or os.PathLike object.")
+    if isinstance(filepath, (str, os.PathLike)):
+        filepath = _path(filepath)
 
     try:
         with open(filepath, "r") as f:

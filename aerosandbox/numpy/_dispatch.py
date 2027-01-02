@@ -332,9 +332,16 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     library = library_of(args)
     is_unsolved = library == "unsolved"
     values = _module("unsolved").start_values(args) if is_unsolved else None
+    if values is not None:  # Tensors in a problem stand for themselves: their values, as below
+        values = [_module(i).value_to_hold(v) if (i := library_of(v)) in ("jax", "torch") else v for v in values]
     if values is None:
         libraries = map(library_of, args)
         values = [_module(i).value_to_hold(x) if i in ("jax", "torch") else get_value(x) for i, x in zip(libraries, args)]
+    replay = _replay.get()
+    if replay is not None and library not in ("jax", "torch"):  # The choice that a solve held, in a check with numbers
+        decision = replay(message, values)
+        if decision is not NOT_HELD:
+            return decision
     choices = _reference.get()
     if choices is not None and library in ("jax", "torch"):  # (Of numbers, by their values, also where a cache skips them)
         return choices.make(decide, args, values, message)
@@ -353,6 +360,8 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     decision = decide(*values)
     if is_unsolved:
         _module("unsolved").hold(decide, args, decision, message, same, built_on_args)
+    elif (record := _record.get()) is not None and library not in ("jax", "torch"):
+        record.append((message, values, decision))  # Decided by numbers, for a later `replaying()` of this run
     return decision
 
 
@@ -405,6 +414,8 @@ class _Choices:
         self.counts: dict[str, int] = {}
         self.recording = made is None  # At the reference, where arrays of JAX and PyTorch have values only for `hold()`
         self.next = 0
+        # Each choice of this run, made or replayed, in its order: a root inside takes its part, for its own later runs
+        self.taken: list[tuple[str, Any]] = []
 
     def make(self, decide: Callable, args: tuple, values: list, message: str) -> Any:
         if self.recording:
@@ -418,6 +429,7 @@ class _Choices:
             # from their values (`_get_cases()`)
             is_formula = not has_values and library_of(decision) is not None
             self.made.append((message, _FORMULA if is_formula else decision))
+            self.taken.append(self.made[-1])
             return decide(*args) if is_formula else decision
         if self.by_message:
             n = self.counts.get(message, 0)
@@ -426,11 +438,13 @@ class _Choices:
                 raise RuntimeError(f"A residual chose {message!r} more often than in its first run, so it is another function.")
             self.counts[message] = n + 1
             decision = self.made[places[n]][1]
+            self.taken.append((message, decision))
             return decide(*args) if decision is _FORMULA else decision
         if self.next == len(self.made) or self.made[self.next][0] != message:
             raise RuntimeError(f"`hold_at()`: the function chose {message!r}, which it did not choose at the reference.")
         decision = self.made[self.next][1]
         self.next += 1
+        self.taken.append((message, decision))
         return decide(*args) if decision is _FORMULA else decision
 
     def check_all_made(self) -> None:
@@ -444,6 +458,48 @@ class _Choices:
 
 
 _reference: contextvars.ContextVar[_Choices | None] = contextvars.ContextVar("reference", default=None)
+# Within `replaying()`: the choices of `hold()` of numbers, by what is chosen and the values it is chosen from
+_replay: contextvars.ContextVar[Callable[[str, list], Any] | None] = contextvars.ContextVar("replay", default=None)
+NOT_HELD = object()  # What `replay()` gives for a choice that it has not: `hold()` then decides by the values
+# Within `recording()`: the choices that `hold()` makes by the values of numbers, as (message, values, choice)
+_record: contextvars.ContextVar[list | None] = contextvars.ContextVar("record", default=None)
+
+
+@contextlib.contextmanager
+def replaying(replay: Callable[[str, list], Any]) -> Generator[None, None, None]:
+    """
+    Within it, `hold()` of numbers (and of arrays of no `Opti`) gives `replay(message, values)`, the choice that another
+    run made, unless that is `NOT_HELD`: so that a run with numbers takes the choices that a solve held, as
+    `OptiSol.requirements()` checks its function with them. Shortcuts for numbers that skip `hold()` ask
+    `is_replaying()`.
+    """
+    token = _replay.set(replay)
+    try:
+        yield
+    finally:
+        _replay.reset(token)
+
+
+@contextlib.contextmanager
+def recording(into: list) -> Generator[None, None, None]:
+    """
+    Within it, each choice that `hold()` makes by the values of numbers, which no `Opti` holds, is appended to `into` as
+    (message, values, choice): so that `replaying()` can give those numbers the choices of this run, as `Opti.require()`
+    records its function's, for the check after the solve.
+    """
+    token = _record.set(into)
+    try:
+        yield
+    finally:
+        _record.reset(token)
+
+
+def is_replaying() -> bool:
+    """
+    Whether `hold()` gives the choices of another run now (`replaying()`), or records them (`recording()`): a shortcut
+    for numbers must call it, so that its choice is one of those.
+    """
+    return _replay.get() is not None or _record.get() is not None
 _decides_by_values: contextvars.ContextVar[str | None] = contextvars.ContextVar("decides_by_values", default=None)
 
 
@@ -656,10 +712,9 @@ def _same_choices(get_residual: Callable) -> Callable:
                 choices.check_all_made()
             return residual
         choices = _reference.get()
-        count = (lambda: len(choices.made) if choices.recording else choices.next) if choices is not None else (lambda: 0)
-        start = count()
+        start = 0 if choices is None else len(choices.taken)
         residual = get_residual(x)
-        first[:] = [choices is not None, [] if choices is None else choices.made[start : count()]]
+        first[:] = [choices is not None, [] if choices is None else choices.taken[start:]]
         return residual
 
     return run
