@@ -1,0 +1,107 @@
+---
+title: "Requirements at every speed, and a review before you show it"
+description: "Hold a glider's static margin and elevator throw at every speed and loading, by two aerodynamic methods, and check the design with AeroSandbox's reports and design review before anyone sees it: a complete, tested Python script."
+execute:
+  warning: false
+---
+
+[]{#sec-example-requirements-and-review}
+
+```{python}
+#| echo: false
+import functools
+
+import _common
+from _common import np, plt
+
+import aerosandbox as asb
+
+ex, printed = _common.run_example("requirements_and_review.py")
+sol, d = ex.sol, ex.d
+airplane, light, loadings = sol(d["airplane"]), sol(d["light"]), sol(d["loadings"])
+speeds = ex.checked.velocity
+margins = {  # Of the final design, as flown, at the speeds checked
+    name: asb.Trim(airplane, ex.checked, light, controls=["Elevator"], thrust=0,
+                   analysis=analysis).get_static_margin(alpha_step_deg=2)
+    for name, analysis in [("AeroBuildup", asb.AeroBuildup),
+                           ("LiftingLine", functools.partial(asb.LiftingLine, spanwise_resolution=1))]
+}
+elevator = asb.Trim(airplane, ex.checked, loadings, controls=["Elevator"], thrust=0).deflections_deg["Elevator"]
+least = {name: np.min(m) for name, m in margins.items()}
+first_held = ex.held["static margin by AeroBuildup"]
+miss = ex.missed["static margin by AeroBuildup"]  # Where the check after the first solve found it least
+miss_speed, miss_margin = miss["worst_point"]["velocity"], 0.08 + miss["margin"]
+
+
+def speeds_text(values):
+    return ", ".join(f"{v:.1f}" for v in values[:-1]) + f" and {values[-1]:.0f}"
+```
+
+An optimizer goes where the model is wrong, and a requirement that holds at one speed can be missed at the next. This script sizes the tail of a small glider and places its center of gravity for the least sink rate. It holds two requirements. One is a **static margin** of at least 8% as flown, without the camera, by two methods, at each of `{python} len(speeds)` speeds from `{python} f"{speeds[0]:.0f}"` to `{python} f"{speeds[-1]:.0f}"` m/s. (The static margin is how far the center of gravity lies ahead of the neutral point, in mean chords: the larger it is, the better the glider holds its pitch by itself.) The other is an elevator within the servo's throw of ±12 degrees at the same speeds, also with a 100 g camera in the nose. The glider sinks at `{python} f"{1000 * sol(d['sink_rate']):.0f}"` mm/s, with a tail chord of `{python} f"{1000 * sol(d['tail_chord']):.0f}"` mm and the center of gravity `{python} f"{1000 * sol(d['x_cg']):.0f}"` mm behind the wing's leading edge.
+
+```{python}
+#| echo: false
+#| label: fig-example-requirements-and-review
+#| fig-cap: "The static margin of the final design by each method, as flown, at the speeds checked. The cross is where the first solve, which held AeroBuildup's margin only at the large dots, missed it."
+fig, ax = plt.subplots(figsize=(8, 4.6))
+for (name, m), color, dy in zip(margins.items(), [_common.SERIES[0], _common.SERIES[3]], [-1.2, 1.0]):
+    ax.plot(speeds, 100 * m, ".-", color=color)
+    _common.label_line(ax, 12, 100 * np.interp(12, speeds, m), name, color, dy=dy)
+ax.plot(first_held, 100 * np.interp(first_held, speeds, margins["AeroBuildup"]), "o", color=_common.SERIES[0], markersize=8)
+ax.plot(miss_speed, 100 * miss_margin, "x", color=_common.TEXT_PRIMARY, markersize=9, markeredgewidth=2)
+ax.annotate(f"First solve: {miss_margin:.1%}", (miss_speed, 100 * miss_margin), xytext=(8, -14),
+            textcoords="offset points", color=_common.TEXT_PRIMARY)
+ax.axhline(8, color=_common.TEXT_SECONDARY, linewidth=0.8)
+ax.text(6.1, 7.2, "Required: 8%", color=_common.TEXT_SECONDARY, va="top")
+ax.set_ylim(0, None)
+ax.set_xlabel("Speed [m/s]")
+ax.set_ylabel("Static margin [% of the mean chord]")
+ax.set_title("Held at every speed checked, the margin is 8% or more by both methods")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (9.5, 4, "AeroBuildup", "C0"), (9.5, 100 * least["LiftingLine"] + 5, "lifting line", "C3"))
+```
+
+## What the script does
+
+1. **It names every limit,** with why it is there and where it comes from (`why=`, `source=`), so that the reports can say what each one costs.
+2. **It holds each requirement at a few speeds, and checks it at many.** The first solve holds AeroBuildup's margin and the elevator at `{python} speeds_text(first_held)` m/s. A coarse `LiftingLine` is the second opinion: a point costs it ten to twenty times as much as AeroBuildup, so the solve holds it at `{python} f"{ex.held['static margin by LiftingLine'][0]:.0f}"` m/s only. After the solve, `sol.requirements()` checks all three at the `{python} len(speeds)` speeds. It finds AeroBuildup's margin missed between the speeds held: `{python} f"{miss_margin:.1%}"` at `{python} f"{miss_speed:.1f}"` m/s. So the script holds that requirement at all `{python} len(speeds)` speeds, and solves again from the first solution. Then every requirement is met at every speed checked: the least margin is `{python} f"{least['AeroBuildup']:.1%}"` by AeroBuildup and `{python} f"{least['LiftingLine']:.1%}"` by the lifting line.
+3. **It keeps a record** of each run in the folder `runs`, the last one with its reports.
+4. **It reads the reports and the review** before anyone sees the design.
+5. **It finds the modes** with `linearize()`, which also takes how the forces change with the speed: in the glide, and in a climb of 15 degrees, where they differ.
+
+## What the reports say
+
+- **The slowest speed checked binds.** The glider would sink less if it flew slower than `{python} f"{speeds[0]:.0f}"` m/s, but no requirement is checked there. To fly slower, check slower speeds, down to the stall, and then let the speed go lower.
+- **The elevator reaches the servo's throw** at the slowest speed with the camera in the nose: `{python} f"{elevator[1, 0]:.1f}"` degrees, trailing edge up. A larger throw or a larger tail would let the glider carry the camera at slower speeds.
+- **The spiral diverges in a climb** of 15 degrees: it doubles in `{python} f"{np.log(2) / ex.spiral:.0f}"` s, where in the glide it dies out. The pilot has to hold the bank in the climb.
+
+## The script
+
+Copy it from here, or download [`requirements_and_review.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/requirements_and_review.py). It needs AeroSandbox 5.0 or newer: `pip install --upgrade aerosandbox`.
+
+```{python}
+#| echo: false
+#| output: asis
+_common.show_script("requirements_and_review.py")
+```
+
+It prints these reports, without the figure above:
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## Use it for your own airplane
+
+1. **List every requirement first,** with the speeds and the loadings where it must hold: both ends of the range of the center of gravity, the launch, the climb.
+2. **Hold a quick method at a few speeds, and a second one at one.** Check both at many speeds. Where the check finds one missed, hold it at every speed checked, and solve again.
+3. **Answer every line of the reports and of the review** before you trust the design. A limit that binds, or a finding, is either a fault of the model or a trade to show.
+
+For what each report says, see [Before you trust an optimum](../guides/before-you-trust-an-optimum.qmd).

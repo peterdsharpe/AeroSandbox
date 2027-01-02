@@ -233,7 +233,7 @@ def write_llms_txt(sections):
 > A Python library to design and optimize airplanes: geometry, aerodynamics, stability, propulsion, weights, structures,
 > and flight paths, all with one gradient-based optimizer. Install it with `pip install "aerosandbox[full]"`.
 
-Before you write code with it, read [its skill for AI agents](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/SKILL.md): one page on which tool fits which task, what each one leaves out, and where to find eleven tested scripts. All public classes and functions are in the [API reference]({SITE}reference/index.md). In Python, `help()` prints the same text.
+Before you write code with it, read [its skill for AI agents](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/SKILL.md): one page on which tool fits which task, what each one leaves out, and where to find twelve tested scripts. All public classes and functions are in the [API reference]({SITE}reference/index.md). In Python, `help()` prints the same text.
 
 To move a script written for AeroSandbox 4, read [Move a script to AeroSandbox 5]({SITE}guides/move-to-version-5.md) first; the package holds it, too, as `aerosandbox/MIGRATING_TO_V5.md`.
 """
