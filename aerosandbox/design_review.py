@@ -676,10 +676,8 @@ class _Reviewer:
             chords = onp.array([_f(x.chord) for x in wing.xsecs])
             quarter = onp.asarray(wing._compute_points(0.25), dtype=float)  # (n, 3)
             s = onp.concatenate([[0.0], onp.cumsum(onp.linalg.norm(onp.diff(quarter[:, 1:], axis=0), axis=1))])
-            # Along the span from the root: for a wing that is not mirrored, such as a fin, the end nearer the
-            # airplane's reference point, whichever way its sections run
-            ref = onp.array([_f(v) for v in _xyz_of(self.airplane.xyz_ref)])[1:]  # (Of the first state of a batch)
-            if not wing.symmetric and onp.linalg.norm(quarter[-1, 1:] - ref) < onp.linalg.norm(quarter[0, 1:] - ref):
+            # Along the span from the root, as the wing takes it: its first cross-section, or the last (`_root_is_last()`)
+            if _f(wing._root_is_last()) == 1:
                 s = s[-1] - s
             sizes = [_section_sizes(x.airfoil, c) for x, c in zip(wing.xsecs, chords)]
             # The wing's own numbers, once, for the sizes and the findings

@@ -139,10 +139,12 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     the wing, and the speeds at which the wing diverges and flutters.
 
     The air loads come from `VortexLatticeMethod`, on the wing in its deformed shape. The wing is a
-    beam along its elastic axis, the line of its sections' shear centers, which is clamped at the wing's
-    first cross-section (at its root, for a symmetric wing given from the tip). For one tube spar, that is
+    beam along its elastic axis, the line of its sections' shear centers. For one tube spar, that is
     the spar; for a D-box it lies well ahead of the web: `WingStructure.sections()` gives it
     (`shear_center_x_over_c`, a fraction of the chord at each station, normal to the spar, per length along it).
+    The beam is clamped at the wing's root: its first cross-section, or its last for a symmetric wing of which only
+    that one lies on the plane of symmetry, as one drawn from its tip to y = 0. So a symmetric wing drawn from its tip
+    with a gap at its root is clamped at its tip, with a warning: draw it from its root.
     It bends and twists under the air loads and its own weight. The wing may be swept: bending then
     also changes the angle of attack.
 
@@ -354,6 +356,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.xtr_lower = xtr_lower
 
         self._make_beam()  # Checks the inputs; each method makes the beam again, from the inputs as they are then
+        airplane.wings[self.wing]._warn_if_root_is_far("`AeroelasticAnalysis` clamps it there.")
 
     def _make_beam(self) -> _Beam:
         """

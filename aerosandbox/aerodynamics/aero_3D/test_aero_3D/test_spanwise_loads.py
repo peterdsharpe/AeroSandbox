@@ -1,5 +1,6 @@
 """Tests `get_spanwise_loads()` of the analyses that divide wings into strips."""
 
+import warnings
 from typing import Any
 
 import casadi as cas
@@ -645,3 +646,44 @@ def test_an_analysis_run_again_with_another_wing(Analysis):
         assert analysis.get_spanwise_loads(axis_x_over_c=0.25)[key] == pytest.approx(
             new.get_spanwise_loads(axis_x_over_c=0.25)[key], rel=1e-9
         ), key
+
+
+def test_loads_of_a_winglet_leaning_either_way():
+    """
+    A winglet's loads are summed from its root, its first cross-section, whichever way it leans (Peter Sharpe's ruling,
+    2027-01-02), without a warning up to 30 deg of lean toward the centerline. (In earlier 5.0 builds, a lean of 0.7 deg
+    that way made its top the root: root_M_g [-23.8, 0.69, 5.97] instead of [10.6, -0.35, -3.70]; now [10.2, -0.23,
+    -3.62].) A symmetric wing drawn from its tip with a gap at its root has its root at its tip by the rule, and warns,
+    also just beyond the 0.1% of the chord within which its last cross-section would lie on the plane and be its root.
+    """
+
+    def loads(dy):
+        tip = [0.5, 5 + dy, 0.8]
+        symmetric_airfoil = asb.Airfoil("naca0012")  # (A cambered one turns over where the cant passes vertical)
+        main = make_wing(([0, 0, 0], 1.0, 0), ([0.2, 5, 0], 0.6, 0), airfoil=symmetric_airfoil)
+        winglet = make_wing(([0.2, 5, 0], 0.6, 0), (tip, 0.3, 0), airfoil=symmetric_airfoil)
+        airplane = asb.Airplane(wings=[main, winglet], s_ref=10, c_ref=0.8, b_ref=10)
+        analysis = asb.VortexLatticeMethod(
+            airplane, asb.OperatingPoint(velocity=30, alpha_deg=5), spanwise_resolution=6, chordwise_resolution=4
+        )
+        return analysis.get_spanwise_loads(wing=1)
+
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        outward, inward = loads(0.01), loads(-0.01)
+        loads(-0.8 * np.tand(29))
+    assert not [w for w in record if "Draw it from its root" in str(w.message)]
+    for gap in (0.3, 1.001e-3 * 1.2):
+        tip_first = make_wing(([0.5, 4.5, 0.6], 0.5, -2), ([0, gap, 0.05], 1.2, 3))
+        tip_first.name = "Tip first"
+        analysis = asb.VortexLatticeMethod(
+            asb.Airplane(wings=[tip_first]), asb.OperatingPoint(velocity=30, alpha_deg=5), spanwise_resolution=2,
+            chordwise_resolution=2,
+        )  # fmt: skip
+        with pytest.warns(UserWarning, match="'Tip first' is its first cross-section.*give its `xsecs` in the other"):
+            analysis.get_spanwise_loads()
+    difference = np.asarray(inward["root_M_g"]) - np.asarray(outward["root_M_g"])
+    assert np.linalg.norm(difference) < 0.05 * np.linalg.norm(np.asarray(outward["root_M_g"]))
+    for values in (outward, inward):  # From the root, where the moment is largest, to the top, where it is none
+        moments = np.linalg.norm(np.asarray(values["internal_M_g"]), axis=-1)
+        assert moments[0] > 0.9 * np.linalg.norm(np.asarray(values["root_M_g"])) and moments[-1] < 0.02 * moments[0]

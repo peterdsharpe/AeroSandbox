@@ -39,8 +39,8 @@ def test_reference_values():
     They are those of the first wing, or else of the first fuselage, seen from above, unless they are given.
 
     The wing is tapered, has dihedral, and starts 0.5 m from the centerline: each side goes 6 m out and 2.5 m up, so it
-    is 6.5 m long. The area and the span follow the dihedral, and the span also has the gap. The mean aerodynamic chord
-    is 14/9 m, and the mean geometric chord would be 1.5 m.
+    is 6.5 m long. The area and the span follow the dihedral, and both have the gap, the area with the mean geometric
+    chord, 1.5 m, so that b_ref^2 / s_ref is the effective aspect ratio. The mean aerodynamic chord is 14/9 m.
     """
     wing = Wing(
         symmetric=True,
@@ -58,9 +58,9 @@ def test_reference_values():
         airplane = Airplane(**kwargs)
         return airplane.s_ref, airplane.c_ref, airplane.b_ref
 
-    assert get_references(wings=[wing, tail], fuselages=[fuselage]) == pytest.approx(
-        (2 * 6.5 * 1.5, 14 / 9, 2 * (6.5 + 0.5))
-    )
+    s_ref, c_ref, b_ref = get_references(wings=[wing, tail], fuselages=[fuselage])
+    assert (s_ref, c_ref, b_ref) == pytest.approx((2 * (6.5 + 0.5) * 1.5, 14 / 9, 2 * (6.5 + 0.5)))
+    assert b_ref**2 / s_ref == pytest.approx(wing.aspect_ratio("effective"))
     assert get_references(fuselages=[fuselage]) == pytest.approx((8, 8, 1))
     given: dict[str, Any] = dict(s_ref=3, c_ref=2, b_ref=1)
     assert get_references(wings=[wing], **given) == (3, 2, 1)

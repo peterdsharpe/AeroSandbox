@@ -604,6 +604,8 @@ def mass_fuselage_simple(
     ----------
     fuselage : asb.Fuselage
         The fuselage object. Should be an AeroSandbox Fuselage object.
+        A fuselage with `symmetric=True` has the wetted area and volume of itself and its mirror image (see
+        `Fuselage`): for one body, pass one of `airplane.fuselages`.
     never_exceed_airspeed : float
         The never-exceed airspeed of the aircraft, in m/s.
     wing_to_tail_distance : float
