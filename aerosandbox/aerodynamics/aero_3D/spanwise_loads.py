@@ -40,7 +40,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import _Batch, _Results, _user_stacklevel, _get_numbers
+from aerosandbox.common import _Batch, _Results, _run_again_if_changed, _user_stacklevel, _get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.airplane import _index_of_wing
@@ -1053,8 +1053,12 @@ class _SpanwiseLoads:
         Compute the loads along the span of a wing: local lift coefficients, lift per meter of span,
         shear, bending moment, torque, and more.
 
-        Runs the analysis first, if it has not been run yet. If you change the analysis afterwards,
-        such as its `op_point`, call `run()` again before this.
+        Uses the results of the last `run()`, and runs the analysis first if it has not run since its inputs were set,
+        such as by `analysis.op_point = ...`, `analysis.op_point.alpha_deg = 8`, or an optimizer's step on a tensor of PyTorch.
+        Not seen, so call `run()` then: an element of an array changed in place, such as `op_point.alpha_deg[0] = 8`, and a
+        value that a function such as `added_velocity` captures. A copy, a solution (`sol(analysis)`), a pickle or a file
+        answers from the results that it holds. In an `Opti`, where a run of `NonlinearLiftingLine` adds unknowns and
+        equations, a changed input raises an error that says to call `run()`.
 
         Parameters
         ----------
@@ -1118,7 +1122,8 @@ class _SpanwiseLoads:
               outboard. A swept spar's torque and bending moment are this moment's components along the
               spar and normal to it in the wing's plane, not 'torque' and 'bending_moment' (at 30 degrees
               of sweep, 'bending_moment' is 14% below the spar's, and 'torque' is -7.39 N m where the
-              spar's is -0.12): see the example.
+              spar's is -0.12): `sections.margins(loads)` and `sections.deflections(loads)` of a
+              `WingStructure` take this dictionary as it comes and turn them.
 
             And at the root, where the reference axis meets the first cross-section, of the shape of the
             batch, (...): 'root_shear', 'root_bending_moment', 'root_torque', and the vectors 'root_F_g'
@@ -1137,19 +1142,6 @@ class _SpanwiseLoads:
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
 
-        The loads about a spar along the reference axis, swept or not, as `WingStructure.sections()` takes them (of
-        the right half, the default; on the left half, the torque and the bending moment are the negatives of these):
-
-        >>> xyz = np.stack([loads["x"], loads["y"], loads["z"]], axis=-1)  # Along the spar
-        >>> line = np.gradient(xyz, axis=0)
-        >>> line = line / np.linalg.norm(line, axis=-1, keepdims=True)  # Its direction, outboard
-        >>> normal = np.array([1.0, 0.0, 0.0]) - line[:, :1] * line
-        >>> normal = normal / np.linalg.norm(normal, axis=-1, keepdims=True)  # Normal to it, in the wing's plane
-        >>> torque = np.sum(loads["internal_M_g"] * line, axis=-1)  # About the spar, nose up [N m]
-        >>> bending_moment = np.sum(loads["internal_M_g"] * normal, axis=-1)  # About the normal, tip up [N m]
-        >>> cos_sweep = np.linalg.norm(line[:, 1:], axis=-1)
-        >>> along_spar = loads["distance_from_root"][0] / cos_sweep[0] + np.cumulative_trapezoid(
-        >>>     1 / cos_sweep, loads["distance_from_root"], initial=0)  # The length along it [m]
         """
         # A batch that `run()` itself doesn't take, as `_runs_on_batches()` splits it: of operating points, reference
         # points and deflections. A batch of one runs at its single point; others run here, on copies: as vectors (one for
@@ -1166,6 +1158,7 @@ class _SpanwiseLoads:
                 )
 
             if n == 1:
+                _run_again_if_changed(self, "forces_geometry", "_strip_centers")  # Then its copy at the point has its results
                 of_points = [
                     (
                         0,
@@ -1195,9 +1188,7 @@ class _SpanwiseLoads:
                 }
             )
 
-        # An analysis that was run and saved before AeroSandbox 4.3.0 has no `_strip_centers`.
-        if not (hasattr(self, "forces_geometry") and hasattr(self, "_strip_centers")):
-            self.run()
+        _run_again_if_changed(self, "forces_geometry", "_strip_centers")
 
         ### Find the strips
         wings = self.airplane.wings

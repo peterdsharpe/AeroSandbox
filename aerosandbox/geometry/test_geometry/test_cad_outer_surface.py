@@ -1,5 +1,6 @@
 """Tests of the shared CAD loft of the outer surface (`aerosandbox.geometry._cad`)."""
 
+import numpy as np
 import pytest
 
 import aerosandbox as asb
@@ -48,33 +49,49 @@ def small_wing() -> asb.Wing:
 
 
 def test_faceted_is_the_straight_loft():
-    """Its volume is `wing.volume()`; the mirror image is a mirrored solid (positive volume, opposite CG y)."""
+    """
+    Its volume is that of the polygons of the airfoils' points on the skin (`wing.volume()` is that of the curves through
+    them, a little more); the mirror image is a mirrored solid (positive volume, opposite CG y).
+    """
+    from aerosandbox.geometry.wing import _faceted_volumes
+
+    def faceted(wing):
+        return float(np.sum(_faceted_volumes(np.asarray(wing._skin_outlines()[0], dtype=float))))
+
     wing = small_wing()
+    assert 0 < wing.volume() / 2 / faceted(wing) - 1 < 1e-3
     surface = wing_surface(wing, "faceted")
     assert surface.tolerance_mm == 0 and surface.thickened == []
     right, left = surface.solids
     assert right.isValid() and left.isValid()
-    assert adaptive_volume(right) * 1e-9 == pytest.approx(wing.volume() / 2, rel=1e-9)
-    assert adaptive_volume(left, 1e-3) * 1e-9 == pytest.approx(wing.volume() / 2, rel=1e-3)
+    assert adaptive_volume(right) * 1e-9 == pytest.approx(faceted(wing), rel=1e-9)
+    assert adaptive_volume(left, 1e-3) * 1e-9 == pytest.approx(faceted(wing), rel=1e-3)
     assert left.Center().y == pytest.approx(-right.Center().y, rel=1e-9) and right.Center().y > 0
     # A sharp trailing edge is a corner of the polygons, and a loft from it to a thick one is valid, too
     wing.xsecs[2].airfoil = wing.xsecs[2].airfoil.set_TE_thickness(0)
     (right, _) = wing_surface(wing, "faceted").solids
     assert right.isValid()
-    assert adaptive_volume(right) * 1e-9 == pytest.approx(wing.volume() / 2, rel=1e-9)
+    assert adaptive_volume(right) * 1e-9 == pytest.approx(faceted(wing), rel=1e-9)
 
 
 def test_spline_reports_its_tolerance_and_thickening():
-    """The splines' largest distance from AeroSandbox's skin [mm]: small, but large where the skin of a root with
-    dihedral is cut by the plane of symmetry and the splines are not."""
+    """
+    The spline surface is AeroSandbox's surface, the airfoils' curves joined at the same x/c (the B-spline surfaces
+    ruled between their cubic Hermite curves), cut at the root by the plane of symmetry as the skin: its volume is
+    `volume()` to 1e-9, and its largest distance from the curves is a rounding error, but where a trailing edge is
+    thickened. (The loft of OpenCASCADE joined the splines by its own parameter, 0.4% less volume where the airfoils
+    differ, and the root of a wing with dihedral reached 6 mm past y = 0.)
+    """
     wing = make_airplane().parts[0]  # With all the airfoils' points (on fewer, the splines bulge more)
     wing.xsecs[1].xyz_le = [0.3, 2, 0]
     surface = wing_surface(wing, "spline")
-    assert surface.tolerance_mm is not None and 0 < surface.tolerance_mm < 0.05
+    assert surface.tolerance_mm is not None and 0 < surface.tolerance_mm < 1e-3
     assert surface.thickened == [] and surface.volume_change_mm3 == 0
+    assert sum(adaptive_volume(s) for s in surface.solids) * 1e-9 == pytest.approx(wing.volume(), rel=1e-9)
     wing = small_wing()
     surface = wing_surface(wing, "spline")
-    assert surface.tolerance_mm is not None and surface.tolerance_mm > 1  # About 6 mm past y = 0, 1.2 mm off the skin
+    assert surface.tolerance_mm is not None and surface.tolerance_mm < 1e-3
+    assert surface.solids[0].BoundingBox().ymin == pytest.approx(0, abs=1e-6)
     assert wing_surface(wing, "spline", measure=False).tolerance_mm is None
     wing.xsecs[2].airfoil = wing.xsecs[2].airfoil.set_TE_thickness(0)
     surface = wing_surface(wing, "spline")
@@ -87,7 +104,7 @@ def test_spline_reports_its_tolerance_and_thickening():
 
 def test_spline_through_a_section_of_no_thickness():
     """Where a thick wing has a cross-section of a chord but no thickness, its spline surface, too, is two solids that
-    end in that edge (ruled faces of splines, as a loft's, where it was faceted), of about the faceted volume."""
+    end in that edge, of the volume of `volume()`."""
     wing = small_wing()
     wing.xsecs[1].airfoil = asb.KulfanAirfoil("plate", lower_weights=[0] * 8, upper_weights=[0] * 8, leading_edge_weight=0, TE_thickness=0)
     for surface in ("faceted", "spline"):
@@ -99,11 +116,19 @@ def test_spline_through_a_section_of_no_thickness():
         else:
             assert {face.geomType() for face in right.Faces()} >= {"BSPLINE"} and len(right.Faces()) < 20
             assert adaptive_volume(right) == pytest.approx(volume, rel=2e-3)
+            assert adaptive_volume(right) * 1e-9 == pytest.approx(wing.volume() / 2, rel=1e-9)
 
 
 def test_generate_cadquery_geometry_unchanged():
-    """The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a), but the fuselage's: its pointed
-    ends are vertices since 2027-01-01, where they were ellipses 0.1 mm across (31422 mm^3 more)."""
+    """
+    The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a), but the wings': their spline
+    surfaces are the airfoils' curves joined at the same x/c (see `_chart`), as `volume()` is (the main wing's 2.7e-4
+    less than OpenCASCADE's loft of them, with its flap's hinge a corner; the fin's 7e-9; since 2027-01-02, the main
+    wing's 5.5e-5 more: the nose of naca2412 is the least x of the parabola through its three points there, and its
+    spline has no limiter).
+    The fuselage's pointed ends are vertices since 2027-01-01, where they were ellipses 0.1 mm across (31422 mm^3 more);
+    since 2027-01-02 it is its straight surface, of B-splines at the same angle, 4.6e-9 below `volume()` (before, 3.4e-9).
+    """
     assembly = make_airplane().generate_cadquery_geometry()
     volumes = {}
     for child in assembly.children:
@@ -111,10 +136,10 @@ def test_generate_cadquery_geometry_unchanged():
         volumes[child.name] = adaptive_volume(child.obj)
     assert volumes == pytest.approx(
         {
-            "Main": 126991157.88082287,
-            "Main_1": 126991157.88082287,
-            "Fin": 11189694.528070532,
-            "fuselage": 753982234.2690854,
+            "Main": 126967916.50207362,
+            "Main_1": 126967916.50207362,
+            "Fin": 11189694.447051914,
+            "fuselage": 753982233.3802962,
         },
         rel=1e-9,
     )

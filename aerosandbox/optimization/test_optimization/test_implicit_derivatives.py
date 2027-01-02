@@ -436,6 +436,22 @@ def thrust_of_propeller(rpm):
     ]
 
 
+def rpm_of_motor_and_propeller(throttle=None, thrust=None):
+    from aerosandbox.library.propulsion_electric import motor_propeller_battery_performance
+
+    propeller = asb.Propeller(
+        n_blades=2,
+        xsecs=[
+            asb.PropellerXSec(radius=r, chord=0.03, twist_deg=2 / r, airfoil=asb.Airfoil("naca4412"))
+            for r in onp.linspace(0.02, 0.15, 4)
+        ],
+    )
+    return motor_propeller_battery_performance(
+        propeller, asb.OperatingPoint(velocity=5), battery_voltage=11.1, kv=920, resistance=0.12, no_load_current=0.5,
+        throttle=throttle, thrust=thrust,
+    )["rpm"]  # fmt: skip
+
+
 def lift_of_airfoil(alpha):
     return asb.AirfoilInviscid(
         airfoil=asb.Airfoil("naca4408").repanel(30), op_point=asb.OperatingPoint(velocity=1, alpha_deg=alpha)
@@ -465,6 +481,8 @@ SOLVERS = {
     "Trim": (trimmed_angle_of_attack, 15.0, 1e-3),
     "AeroelasticAnalysis": (heave_of_aeroelastic_wing, 20.0, 1e-3),
     "BladeElementMomentum": (thrust_of_propeller, 4000.0, 1.0),
+    "motor_propeller_battery_performance(throttle=)": (rpm_of_motor_and_propeller, 0.7, 1e-4),
+    "motor_propeller_battery_performance(thrust=)": (lambda T: rpm_of_motor_and_propeller(thrust=T), 2.0, 1e-3),
     "AirfoilInviscid": (lift_of_airfoil, 3.0, 1e-3),
     "TubeSparBendingStructure": (lambda x: bend_spar([x, 2.1, 0.7]), 1.3, 1e-4),
     "FittedModel": (fitted_slope, 2.0, 1e-3),
@@ -640,8 +658,13 @@ def test_derivatives_of_a_solved_result_in_an_opti(name):
 
 
 def _analyses_alive() -> int:
-    """How many problems and analyses live, after a garbage collection."""
-    gc.collect()
+    """
+    How many problems and analyses live, after garbage collections until one frees nothing: each level of solves within
+    solves is freed one collection later: what the entries of tables with weak keys hold, such as `_unsolved.units` and
+    `_unsolved.taken_of`, goes one collection after their key.
+    """
+    while gc.collect():
+        pass
     return sum(isinstance(x, (asb.Opti, asb.OptiSol, asb.ImplicitAnalysis, asb.ExplicitAnalysis)) for x in gc.get_objects())
 
 
@@ -654,11 +677,9 @@ def test_derivatives_through_a_solver_keep_nothing(name):
     """
     f, x0, _ = SOLVERS[name]
     np.gradient_of(f, x0)  # (Whatever is made once, such as NeuralFoil's models)
-    _analyses_alive()
-    alive = _analyses_alive()  # (After two collections: a step goes one later than its formula)
+    alive = _analyses_alive()
     for _ in range(2):
         np.gradient_of(f, x0)
-    _analyses_alive()
     assert _analyses_alive() == alive
 
     torch = pytest.importorskip("torch")

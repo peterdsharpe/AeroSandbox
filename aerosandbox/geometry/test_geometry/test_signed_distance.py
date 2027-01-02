@@ -315,13 +315,14 @@ def test_wing():
 
 
 def test_airfoil_of_coordinates():
-    """The spline through the coordinates, as in `repanel()`: points along its normals are that far from it."""
+    """The spline through the coordinates, of its chart (`_chart`): points along its normals are that far from it."""
     airfoil = asb.Airfoil("naca2412")
     wing = asb.Wing(
         xsecs=[asb.WingXSec([0, y, 0], 1, twist_deg=0, airfoil=airfoil) for y in (0, 2)]
     )
-    (upper, _), (lower, _) = airfoil._resample_sides(400)
-    ring = onp.concatenate([upper, lower[1:]])
+    from aerosandbox.geometry import _chart
+
+    (ring,) = _chart.spaced([_chart.chart_of(airfoil)], 400)
     tangent = onp.gradient(ring, axis=0)
     normal = onp.stack([tangent[:, 1], -tangent[:, 0]], axis=1)
     normal /= onp.linalg.norm(normal, axis=1, keepdims=True)
@@ -450,6 +451,223 @@ def test_steps_and_zero_chord():
     y = onp.array([0.5, 0.999, 1, 1.2])
     d = wing.signed_distance(onp.stack([0 * y + 0.5, y, 0 * y], axis=1))
     assert onp.all(onp.isfinite(d)) and d[-1] == pytest.approx(0.2, rel=0.05)
+
+
+def test_pieces_of_a_fuselage_between_shapes():
+    """
+    The pieces of `subdivide_sections()` between different shapes lie on the straight surface (their outlines blend both
+    superellipses), so their distance is that of the whole, also cut again, with `split_ends` and for a wide range of
+    shapes. Before, each piece was a superellipse through its corners: 1.1e-2 m apart here; and the distance of the whole
+    was NaN at a point of its surface, where the power of the smaller shape's chart overflowed.
+    """
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([0, 0, 0], width=0.8, height=0.5, shape=0.8),
+            asb.FuselageXSec([1.5, 0, 0.2], width=1.2, height=0.9, shape=12),
+            asb.FuselageXSec([2, 0, 0.2], width=0.9, height=1.0, shape=2),
+            asb.FuselageXSec([3, 0, 0.3], radius=0),
+        ]
+    )
+    mesh_points = onp.asarray(fuselage.mesh_body(tangential_resolution=60)[0])
+    rng = onp.random.default_rng(5)
+    points = mesh_points[rng.integers(0, len(mesh_points), 300)] + rng.normal(0, 0.05, (300, 3))
+    d = fuselage.signed_distance(points)
+    assert 50 < onp.sum(d < 0) < 250
+    for pieces in (fuselage.subdivide_sections(4), fuselage.subdivide_sections(2).subdivide_sections(3)):
+        assert pieces.signed_distance(points) == pytest.approx(d, abs=1e-12)
+    split = fuselage.signed_distance(points, split_ends=True)
+    assert fuselage.subdivide_sections(3).signed_distance(points, split_ends=True) == pytest.approx(split, abs=1e-12)
+    ### Points of the pieces are on the surface
+    on_pieces = onp.asarray(fuselage.subdivide_sections(5).mesh_body(tangential_resolution=40)[0])
+    assert fuselage.signed_distance(on_pieces) == pytest.approx(0, abs=1e-12)
+    fitted = fuselage.subdivide_sections(4)
+    for xsec in fitted.xsecs:
+        xsec.shape = xsec.shape  # Superellipses through the corners, as before
+    assert onp.abs(fitted.signed_distance(points) - d).max() == pytest.approx(1.1e-2, rel=0.1)
+
+
+def test_fuselages_of_stars_boxes_and_sheets():
+    """
+    Between very different shapes (box-like ones of 13 and 7.6, and stars of 0.5 to 0.8, whose tips are cusps), the
+    points of the surface and of its pieces are at a distance of zero, and the pieces' distance is the whole's; beside a
+    sheet (a section between cross-sections of no width, or of no width and a point), nothing is inside. Before: the
+    distance missed points of the surface near the tips of stars by up to 3.7e-3 m (Newton's method ran across a cusp,
+    and the chart of two stars moved at infinite speed there), had the wrong sign beyond them (the normals of a cusp's
+    two sides cancel), and points up to 0.3 m beside a sheet were inside.
+    """
+    F = asb.FuselageXSec
+    tilt = [1.0, -0.111, 0.102]
+    bodies = [
+        [
+            F([1.078, -0.016, -0.179], width=0.476, height=0.228, shape=4.512),
+            F([2.502, -0.167, 0.075], width=0.24, height=0.551, shape=13.098),
+            F([3.344, 0.171, 0.088], width=0.886, height=0.644, shape=0.763),
+            F([3.938, -0.171, -0.132], width=1.073, height=0.807, shape=0.615),
+        ],
+        [
+            F([1.288, 0.163, 0.162], tilt, width=0.941, height=1.084, shape=3.741),
+            F([2.347, -0.106, 0.039], tilt, width=0.788, height=0.919, shape=0.526),
+            F([3.514, -0.002, -0.014], tilt, width=0.35, height=0.906, shape=0.671),
+            F([4.69, 0.176, 0.097], tilt, width=0.505, height=0.888, shape=7.645),
+        ],
+    ]
+    rng = onp.random.default_rng(0)
+    for xsecs in bodies:
+        whole = asb.Fuselage(xsecs=xsecs)
+        pieces = whole.subdivide_sections(3)
+        for part in (whole, pieces):
+            on = onp.asarray(part.mesh_body(tangential_resolution=97)[0])
+            assert whole.signed_distance(on) == pytest.approx(0, abs=1e-9)
+        mesh = onp.asarray(whole.mesh_body(tangential_resolution=60)[0])
+        points = mesh[rng.integers(0, len(mesh), 5000)] + rng.normal(0, 0.05, (5000, 3))
+        assert pieces.signed_distance(points) == pytest.approx(whole.signed_distance(points), abs=1e-9)
+    ### A sheet, from a cross-section of no width to a point
+    up = [0.0, -0.176, 1.0]
+    sheet = asb.Fuselage(
+        xsecs=[
+            F([0, 0, 0], xyz_up=up, radius=0),
+            F([1.401, -0.027, 0.031], xyz_up=up, width=0.813, height=1.155, shape=1.879),
+            F([2.004, -0.07, 0.177], xyz_up=up, width=0, height=0.428, shape=1.231),
+            F([3.004, 0, 0], xyz_up=up, radius=0),
+        ]
+    )
+    t = rng.uniform(0.05, 0.95, (2000, 1))
+    beside = (1 - t) * onp.array([2.004, -0.07, 0.177]) + t * onp.array([3.004, 0, 0])
+    beside[:, 1] += rng.choice([-1, 1], 2000) * rng.uniform(0.01, 0.3, 2000)
+    beside[:, 2] += rng.uniform(-0.1, 0.1, 2000)
+    assert onp.all(sheet.signed_distance(beside) > 0)
+
+
+@pytest.mark.parametrize("shape", [0.5, 0.7, 0.9])
+def test_near_the_tips_of_stars(shape):
+    """
+    Near the tips of stars (shapes below 1), no distance is more than that to the point of the surface beside it, and the
+    pieces' is the whole's. Before, up to 1.1e7, 4.3e5 and 4.1e9 m here: at a tip, the closest point is at the end of
+    the bracket of Newton's method on one side of it, where the distance is not stationary, and the last step in the
+    inputs' library (`_closest()`) left the bracket along the other side's Taylor series. So it did beside a star of no
+    width next to a blend of two shapes: 3.7e3 m for 0.38. And inside, the whole's missed the closest point by up to
+    5e-5 m (13 of 1540 here), where it was beyond the sample next to the tip, on its far side (no start of Newton's
+    method was there, as the samples were compared across the tip).
+    """
+    F = asb.FuselageXSec
+    whole = asb.Fuselage(
+        xsecs=[
+            F([0, 0, 0], width=0.3, height=0.3, shape=shape),
+            F([1, 0, 0.1], width=0.8, height=0.6, shape=shape),
+            F([2.2, 0, 0.2], width=0.9, height=0.7, shape=1.5 * shape),
+            F([3.2, 0, 0.1], width=0.4, height=0.4, shape=shape),
+        ]
+    )
+    pieces = whole.subdivide_sections(24)
+    angles = onp.concatenate([onp.linspace(-0.05, 0.05, 11) + a for a in onp.arange(4) * onp.pi / 2])
+    rng = onp.random.default_rng(3)
+    on, points = [], []
+    for xsec in pieces.xsecs[2:-2:2]:
+        ring = onp.stack(xsec.get_3D_coordinates(angles), axis=1)
+        on.append(ring)
+        points.append(ring + (ring - xsec.xyz_c) * rng.uniform(-0.3, 0.3, (len(angles), 1)))
+    on, points = onp.concatenate(on), onp.concatenate(points)
+    d = whole.signed_distance(points)
+    assert onp.all(onp.abs(d) <= onp.linalg.norm(points - on, axis=1) + 1e-12)
+    assert pieces.signed_distance(points) == pytest.approx(d, abs=1e-9)
+    sheet = asb.Fuselage(
+        xsecs=[
+            F([0, 0, 0], radius=0),
+            F([1.0, 0.05, 0.02], width=0.97, height=0.72, shape=8.92),
+            F([2.0, -0.05, 0.1], width=0.0, height=0.31, shape=shape),
+            F([2.8, 0, 0], radius=0),
+        ]
+    )
+    points = onp.random.default_rng(0).normal(0, 0.4, (2000, 3)) + [1.4, 0, 0]
+    assert sheet.subdivide_sections(3).signed_distance(points) == pytest.approx(sheet.signed_distance(points), abs=1e-9)
+
+
+def _inside_slices(fuselage, points, n=4000):
+    """Whether points are inside a fuselage whose cross-sections are normal to x: inside its outline at their x."""
+    angles = onp.linspace(0, 2 * onp.pi, n, endpoint=False)
+    rings = [onp.stack(x.get_3D_coordinates(angles), axis=1)[:, 1:] for x in fuselage.xsecs]
+    x = [float(x.xyz_c[0]) for x in fuselage.xsecs]
+    inside = onp.zeros(len(points), bool)
+    for i in range(len(x) - 1):
+        here = onp.flatnonzero((points[:, 0] > x[i]) & (points[:, 0] < x[i + 1]))
+        t = ((points[here, 0] - x[i]) / (x[i + 1] - x[i]))[:, None, None]
+        a = (1 - t) * rings[i] + t * rings[i + 1]  # (point, angle, 2)
+        b = onp.roll(a, -1, axis=1)
+        y, z = points[here, 1:2], points[here, 2:3]
+        crosses = (a[..., 1] > z) != (b[..., 1] > z)
+        at = a[..., 0] + (z - a[..., 1]) * (b[..., 0] - a[..., 0]) / onp.where(b[..., 1] == a[..., 1], 1, b[..., 1] - a[..., 1])
+        inside[here] = onp.sum(crosses & (y < at), axis=1) % 2 == 1
+    return inside
+
+
+def test_sign_of_fuselages_by_themselves():
+    """
+    A point is inside a fuselage if it is inside the outline of the surface in its plane (`_inside()`), not by the
+    normal at its closest point: so also near the tips of stars, the edges between sections, the rims of ends and
+    beside sheets. Here, of random bodies of shapes from 0.5 to 30, with sheets and points, near their surface and
+    farther away: the sign is that of the outlines, polygons of 4000 points (so, but within 1e-4 of the surface).
+    Before, 0.7% of points from 0.003 to 0.3 m from the surface of 100 such bodies had the wrong sign.
+    """
+    F = asb.FuselageXSec
+    rng = onp.random.default_rng(7)
+    for _ in range(8):
+        n = int(rng.integers(2, 6))
+        x = onp.cumsum(rng.uniform(0.4, 1.5, n))
+        xsecs = [
+            F(
+                [x[i], rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.2)],
+                width=rng.uniform(0.1, 1.2) * (rng.random() > 0.15),
+                height=rng.uniform(0.1, 1.2),
+                shape=float(onp.exp(rng.uniform(onp.log(0.5), onp.log(30)))),
+            )
+            for i in range(n)
+        ]
+        fuselage = asb.Fuselage(xsecs=[F([0, 0, 0], radius=0), *xsecs, F([x[-1] + 0.8, 0, 0], radius=0)])
+        mesh = onp.asarray(fuselage.mesh_body(tangential_resolution=80)[0])
+        near = mesh[rng.integers(0, len(mesh), 2500)]
+        points = near + rng.normal(0, 1, (2500, 1)) * rng.choice([0.01, 0.2], (2500, 1)) * rng.normal(0, 1, (2500, 3))
+        for part in (fuselage, fuselage.subdivide_sections(3)):
+            d = part.signed_distance(points)
+            clear = onp.abs(d) > 1e-4
+            assert onp.all((d < 0)[clear] == _inside_slices(fuselage, points)[clear])
+
+
+def test_sign_of_tilted_fuselages_along_rays():
+    """
+    Where the cross-sections at the ends of a section tilt against each other between different shapes, its outlines
+    are not planar: the point's plane is that of the blend of the ends' axes, and the outline there is where the
+    rulings cross it (`_StraightOutlines._ruled()`). Along rays through random tilted bodies and their pieces, the sign
+    changes only at the surface: where it flips between two samples 5 mm apart, they are at most 5 mm from it in all.
+    Before (by the normals there), 591 of 4211 flips of rays through 100 such bodies were wrong (in 60 of them), at up
+    to 1.9 m from the surface, and 6346 through their pieces.
+    """
+    F = asb.FuselageXSec
+    rng = onp.random.default_rng(11)
+    for _ in range(8):
+        n = int(rng.integers(2, 5))
+        x = onp.cumsum(rng.uniform(0.4, 1.5, n))
+        xsecs = [
+            F(
+                [x[i], rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.2)],
+                xyz_normal=[1.0, rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3)],
+                xyz_up=[rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3), 1.0] if rng.random() < 0.5 else None,
+                width=rng.uniform(0.1, 1.2) * (rng.random() > 0.15),
+                height=rng.uniform(0.1, 1.2),
+                shape=float(onp.exp(rng.uniform(onp.log(0.5), onp.log(30)))),
+            )
+            for i in range(n)
+        ]
+        fuselage = asb.Fuselage(xsecs=[F([0, 0, 0], radius=0), *xsecs, F([x[-1] + 0.8, 0, 0], radius=0)])
+        mesh = onp.asarray(fuselage.mesh_body(tangential_resolution=60)[0])
+        starts = mesh[rng.integers(0, len(mesh), 40)] + rng.normal(0, 0.05, (40, 3))
+        directions = rng.normal(0, 1, (40, 3))
+        directions /= onp.linalg.norm(directions, axis=1, keepdims=True)
+        rays = starts[:, None] + 0.005 * onp.arange(300)[:, None] * directions[:, None]
+        for part in (fuselage, fuselage.subdivide_sections(3)):
+            d = part.signed_distance(rays)
+            flips = onp.sign(d[:, 1:]) != onp.sign(d[:, :-1])
+            assert onp.all((onp.abs(d[:, 1:]) + onp.abs(d[:, :-1]))[flips] <= 0.005 * (1 + 1e-6))
+            assert onp.any(flips)
 
 
 def test_tilted_cross_sections():
@@ -671,6 +889,13 @@ def test_sign_beside_folds_of_a_subdivided_wing():
 
 def _airplane(q):
     """Dimensions: root chord, tip twist, fuselage width, propeller radius"""
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([0, 0, 0], radius=0.1),
+            asb.FuselageXSec([1, 0, 0], width=q[2], height=0.4, shape=4),
+            asb.FuselageXSec([3, 0, 0.1], radius=0.05),
+        ]
+    )
     return asb.Airplane(
         wings=[
             asb.Wing(
@@ -688,14 +913,9 @@ def _airplane(q):
                 ],
             )
         ],
-        fuselages=[
-            asb.Fuselage(
-                xsecs=[
-                    asb.FuselageXSec([0, 0, 0], radius=0.1),
-                    asb.FuselageXSec([1, 0, 0], width=q[2], height=0.4, shape=2.5),
-                    asb.FuselageXSec([3, 0, 0.1], radius=0.05),
-                ]
-            )
+        fuselages=[  # The pieces of one between shapes, which blend them (see `FuselageXSec._blend`), and one above
+            fuselage.subdivide_sections(2),
+            fuselage.translate([0, 0, 0.6]),
         ],
         propulsors=[asb.Propulsor(xyz_c=[-0.1, 0, 0], radius=q[3])],
     )
@@ -814,7 +1034,10 @@ def test_packing(guess):
 ### Smooth lofts: the curved patches
 
 
-def _smooth_fuselage(q=(1.0, 0.35)):
+_CANOPY = (2.0, 2.0, 3.5, 5.0, 2.5)  # Shapes of a fuselage: round at the nose, boxy behind it, rounder at the tail
+
+
+def _smooth_fuselage(q=(1.0, 0.35), shapes=(2.5,) * 5, creases=()):
     """A pointed nose, and a tail that sweeps up; q: a scale of the sizes, and the height of the tail."""
     rows = ((0, 0, 0.0, 0.0), (0.3, 0.0, 0.4, 0.35), (1.0, 0.02, 0.6, 0.5), (2.0, 0.1, 0.5, 0.45), (2.8, 0.35, 0.15, 0.12))
     return asb.Fuselage(
@@ -824,16 +1047,24 @@ def _smooth_fuselage(q=(1.0, 0.35)):
                 xyz_c=np.stack([x, 0 * q[1], z + (q[1] - 0.35) * (x / 2.8) ** 2]),
                 width=w * q[0],
                 height=h * q[0],
-                shape=2.5,
+                shape=shape,
+                crease=i in creases,
             )
-            for x, z, w, h in rows
+            for i, ((x, z, w, h), shape) in enumerate(zip(rows, shapes))
         ],
     )
 
 
-def _smooth_wing(q=(1.0, 0.25), creases=()):
-    """Tapered, swept, twisted, with a dihedral that grows outboard, and two airfoils; q: a scale of the chords, and
-    the height of the tip."""
+def _canopy(q=(1.0, 0.35), creases=()):
+    return _smooth_fuselage(q, _CANOPY, creases)
+
+
+_COORDINATES = [asb.Airfoil(name) for name in ("naca2412", "naca0012", "naca4415", "naca0009")]
+
+
+def _smooth_wing(q=(1.0, 0.25), creases=(), airfoils=None):
+    """Tapered, swept, twisted, with a dihedral that grows outboard, and two airfoils (or `airfoils`); q: a scale of
+    the chords, and the height of the tip."""
     rows = (([0, 0, 0], 1.2, 2), ([0.15, 1.5, 0.0], 1.0, 1), ([0.3, 2.5, 0.08], 0.8, 0), ([0.5, 3.5, 0.25], 0.5, -2))
     return asb.Wing(
         symmetric=True,
@@ -843,12 +1074,25 @@ def _smooth_wing(q=(1.0, 0.25), creases=()):
                 xyz_le=np.stack([le[0], le[1], le[2] + (q[1] - 0.25) * (le[1] / 3.5) ** 2]),
                 chord=c * q[0],
                 twist_deg=twist,
-                airfoil=asb.KulfanAirfoil("naca0012" if i == 3 else "naca2412"),
+                airfoil=asb.KulfanAirfoil("naca0012" if i == 3 else "naca2412") if airfoils is None else airfoils[i],
                 crease=i in creases,
             )
             for i, (le, c, twist) in enumerate(rows)
         ],
     )
+
+
+def _wing_of_coordinates(q=(1.0, 0.25)):
+    """`_smooth_wing()` with 4 different airfoils of coordinates."""
+    return _smooth_wing(q, airfoils=_COORDINATES)
+
+
+_SMOOTH_PARTS = {
+    "fuselage": _smooth_fuselage,
+    "fuselage of shapes": _canopy,  # Which change along the curve
+    "wing": _smooth_wing,
+    "wing of airfoils of coordinates": _wing_of_coordinates,
+}
 
 
 def _near(part, n, seed=0):
@@ -858,72 +1102,83 @@ def _near(part, n, seed=0):
     return mesh_points[rng.integers(0, len(mesh_points), n)] + rng.normal(0, 0.03, (n, 3))
 
 
-@pytest.mark.parametrize("name", ["fuselage", "wing"])
+@pytest.mark.parametrize("name", [*_SMOOTH_PARTS, "fuselage of shapes, with a crease"])
 def test_smooth_loft_is_the_limit_of_its_pieces(name):
     """
     The straight pieces of a smooth part converge on its distance, as 1 / K^2 (with creases at the ends of a wing:
-    the end frames of its pieces turn with the last piece, as 1 / K), with the same signs.
+    the end frames of its pieces turn with the last piece, as 1 / K), with the same signs (where the pieces are as
+    close as the points are to the surface: else, a wrong sign would make a gap of twice the distance). Also where
+    the shapes of a fuselage change along the curve (with a crease where they differ on both sides, whose straight
+    intervals' pieces blend both shapes, see `FuselageXSec._blend`); and where the airfoils are of coordinates, at 4, 8
+    and 16 pieces (to 3e-5 at 32, as a probe).
     """
-    part = _smooth_fuselage() if name == "fuselage" else _smooth_wing(creases=(0, 3))
-    points = _near(part, 150)
+    if name == "fuselage of shapes, with a crease":
+        part = _canopy(creases=(2,))
+    else:
+        part = _smooth_wing(creases=(0, 3)) if name == "wing" else _SMOOTH_PARTS[name]()
+    n = 150 if name != "wing of airfoils of coordinates" else 60  # (Its distances take longest)
+    points = _near(part, n)
     d = part.signed_distance(points)
-    assert 20 < onp.sum(d < 0) < 130
+    assert 0.1 * n < onp.sum(d < 0) < 0.9 * n
     gaps = []
-    for k in (8, 16):
+    for k in (8, 16) if name != "wing of airfoils of coordinates" else (4, 8, 16):
         d_k = part.subdivide_sections(k).signed_distance(points)
-        assert onp.all(onp.sign(d_k) == onp.sign(d))
         gaps.append(onp.max(onp.abs(d_k - d)))
+    assert onp.all(onp.sign(d_k) == onp.sign(d))
     assert 0 < gaps[1] < 1e-3
-    assert gaps[0] / gaps[1] == pytest.approx(4, rel=0.15)
+    if name == "wing of airfoils of coordinates":
+        assert gaps[0] > gaps[1] > gaps[2]
+        assert gaps[2] < 1e-4
+    else:
+        assert gaps[0] / gaps[1] == pytest.approx(4, rel=0.15 if name in ("fuselage", "wing") else 0.25)
 
 
-def test_smooth_loft_derivatives():
+@pytest.mark.parametrize("name", list(_SMOOTH_PARTS))
+def test_smooth_loft_derivatives(name):
     """First and second derivatives by the points and the geometry: PyTorch against differences, and JAX, its `jit`,
     and an `Opti` against PyTorch."""
     torch = pytest.importorskip("torch")
-    expected = {}
-    for make in (_smooth_fuselage, _smooth_wing):
-        q0 = onp.array([1.0, 0.35 if make is _smooth_fuselage else 0.25])
-        points = _near(make(q0), 12, seed=1)
-        weights = onp.random.default_rng(2).normal(size=len(points))
+    make = _SMOOTH_PARTS[name]
+    q0 = onp.array([1.0, 0.35 if make in (_smooth_fuselage, _canopy) else 0.25])
+    points = _near(make(q0), 6, seed=1)
+    weights = onp.random.default_rng(2).normal(size=len(points))
 
-        def total(q, p):
-            return np.sum(make(q).signed_distance(p) * weights)
+    def total(q, p):
+        return np.sum(make(q).signed_distance(p) * weights)
 
-        def grads(q, p):
-            q, p = (torch.tensor(x, requires_grad=True) for x in (q, p))
-            by_q, by_p = torch.autograd.grad(torch.as_tensor(total(np.adopt(q), np.adopt(p))), (q, p))
-            return by_q.numpy(), by_p.numpy()
+    def grads(q, p):
+        q, p = (torch.tensor(x, requires_grad=True) for x in (q, p))
+        by_q, by_p = torch.autograd.grad(torch.as_tensor(total(np.adopt(q), np.adopt(p))), (q, p))
+        return by_q.numpy(), by_p.numpy()
 
-        g_q, g_p = grads(q0, points)
-        expected[make] = g_q, points, weights
-        h = 1e-6
-        by_q = [(total(q0 + h * e, points) - total(q0 - h * e, points)) / 2 / h for e in onp.eye(2)]
-        assert g_q == pytest.approx(by_q, abs=1e-7)
-        hessian = torch.autograd.functional.hessian(
-            lambda q: torch.as_tensor(total(np.adopt(q), points)), torch.tensor(q0)
-        ).numpy()
-        by_differences = onp.stack([(grads(q0 + h * e, points)[0] - grads(q0 - h * e, points)[0]) / 2 / h for e in onp.eye(2)])
-        assert hessian == pytest.approx(by_differences, abs=1e-6)
-        assert not onp.isnan(g_p).any()
+    g_q, g_p = grads(q0, points)
+    h = 1e-6
+    by_q = [(total(q0 + h * e, points) - total(q0 - h * e, points)) / 2 / h for e in onp.eye(2)]
+    assert g_q == pytest.approx(by_q, abs=1e-7)
+    hessian = torch.autograd.functional.hessian(
+        lambda q: torch.as_tensor(total(np.adopt(q), points)), torch.tensor(q0)
+    ).numpy()
+    by_differences = onp.stack([(grads(q0 + h * e, points)[0] - grads(q0 - h * e, points)[0]) / 2 / h for e in onp.eye(2)])
+    assert hessian == pytest.approx(by_differences, abs=1e-6)
+    part = make(q0)
+    by_p = [(part.signed_distance(points + h * e) - part.signed_distance(points - h * e)) / 2 / h for e in onp.eye(3)]
+    assert g_p == pytest.approx(onp.stack(by_p, axis=-1) * weights[:, None], abs=1e-6)
 
-        opti = asb.Opti()
-        q = opti.variable(init_guess=q0, scale=1)
-        cas = pytest.importorskip("casadi")
-        expression = opti.casadi(total(q, points))
-        symbol = cas.symvar(opti.casadi(q))[0]
-        f = cas.Function("f", [symbol], [expression, cas.gradient(expression, symbol), cas.hessian(expression, symbol)[0]])
-        value, gradient, hessian_opti = (onp.asarray(x) for x in f(q0))
-        assert value.item() == pytest.approx(total(q0, points), abs=1e-12)
-        assert gradient.ravel() == pytest.approx(g_q, abs=1e-12)
-        assert hessian_opti == pytest.approx(hessian, abs=1e-10)
-    jax = pytest.importorskip("jax")
-    with jax_in_double_precision():
-        by_torch, points, weights = expected[_smooth_fuselage]
-        by_jax = jax.jit(jax.grad(lambda q: np.sum(_smooth_fuselage(q).signed_distance(points) * weights)))(
-            jax.numpy.array([1.0, 0.35])
-        )
-    assert onp.asarray(by_jax) == pytest.approx(by_torch, abs=1e-12)
+    opti = asb.Opti()
+    q = opti.variable(init_guess=q0, scale=1)
+    cas = pytest.importorskip("casadi")
+    expression = opti.casadi(total(q, points))
+    symbol = cas.symvar(opti.casadi(q))[0]
+    f = cas.Function("f", [symbol], [expression, cas.gradient(expression, symbol), cas.hessian(expression, symbol)[0]])
+    value, gradient, hessian_opti = (onp.asarray(x) for x in f(q0))
+    assert value.item() == pytest.approx(total(q0, points), abs=1e-12)
+    assert gradient.ravel() == pytest.approx(g_q, abs=1e-12)
+    assert hessian_opti == pytest.approx(hessian, abs=1e-10)
+    if make in (_smooth_fuselage, _canopy):
+        jax = pytest.importorskip("jax")
+        with jax_in_double_precision():
+            by_jax = jax.jit(jax.grad(lambda q: np.sum(make(q).signed_distance(points) * weights)))(jax.numpy.array(q0))
+        assert onp.asarray(by_jax) == pytest.approx(g_q, abs=1e-12)
 
 
 def test_smooth_loft_split_ends_and_ties():
@@ -992,10 +1247,10 @@ def test_smooth_loft_finds_the_closest_point():
         )
         ### Behind a corner of the trailing-edge face, where the surface does not move with p (was 4.7035e-3); and
         ### inside, closest to the inner skin of the bend, which runs backward through the planes of the cross-sections
-        ### there (was +0.060349): the values of a brute-force search of the surface, to which the pieces converge
+        ### there (was +0.060349, and -0.060349 where its airfoils followed the curve): as the pieces converge
         behind, inside = onp.array([[1.0897, -2.0411, 0.0204]]), onp.array([[0.61757223, 1.94008026, 0.00019449]])
         assert c_wing.signed_distance(behind) == pytest.approx([4.4860e-3], abs=2e-7)
-        assert c_wing.signed_distance(inside) == pytest.approx([-0.060349], abs=2e-6)
+        assert c_wing.signed_distance(inside) == pytest.approx([-0.060351], abs=2e-6)
         blended = asb.Wing(
             symmetric=True,
             loft="smooth",
@@ -1047,6 +1302,11 @@ def test_smooth_loft_with_a_curved_root_is_cut_as_its_pieces():
     clear = onp.abs(d_pieces) > 2e-3
     assert onp.all((d < 0)[clear] == (d_pieces < 0)[clear])
     assert wing.volume() == pytest.approx(pieces.volume(), rel=2e-3)
+    ### Given from the tip, the same wing: cut at its root, the last cross-section (was 1.5e-4 more)
+    tip_first = wing._reversed()
+    assert tip_first.volume() == pytest.approx(wing.volume(), rel=1e-13)
+    assert tip_first.mass_properties(density=1).x_cg == pytest.approx(wing.mass_properties(density=1).x_cg, rel=1e-12)
+    assert tip_first.signed_distance(points) == pytest.approx(d, abs=1e-12)
 
 
 def test_smooth_loft_sag_bounds(monkeypatch):
@@ -1061,12 +1321,14 @@ def test_smooth_loft_sag_bounds(monkeypatch):
         return original(points, loft, split_ends)
 
     monkeypatch.setattr(sd, "signed_distance_to_loft", keep)
-    for part in (_smooth_fuselage(), _smooth_wing()):
-        part.signed_distance(onp.zeros((1, 3)))
+    for make in _SMOOTH_PARTS.values():
+        make().signed_distance(onp.zeros((1, 3)))
     for loft in lofts.values():
         curve, curves = loft.curve, loft.curves
         first = curves.ends()[0]
-        data = first if curve.shared else curves.xsec_data()
+        data = first if curve.per_section else curves.xsec_data()
+        if curve.tangent_data is not None:  # And the tangents' (`_Curve.shape_slots`)
+            data = onp.concatenate([data, curve.tangent_data])
         lo, hi = curves.ranges(first)
         bounds = sd._sag_bounds(curve, curves, curve.coefficients, curve.values, data, 4)
         for i in onp.flatnonzero(curve.curved):
@@ -1108,3 +1370,114 @@ def test_smooth_left_wings_in_both_orders():
         pieces = left.subdivide_sections(16).signed_distance(points * [1, -1, 1])
         assert onp.abs(pieces - d).max() < 1e-3
         assert onp.all(onp.sign(pieces) == onp.sign(d))
+
+
+@pytest.mark.parametrize("loft", ["straight", "smooth"])
+@pytest.mark.parametrize("kulfan", [False, True])
+def test_beyond_the_trailing_edge_is_outside(loft, kulfan):
+    """
+    Below, above and behind the trailing edge, points are outside, also where the closest point is the trailing edge's
+    corner, where the curve's parameter (the angle of `_chart`) has no speed: the tangent there is its second
+    derivative, backward at the end of its range. (It was forward, so points under a trailing edge were inside. And
+    in a smooth loft, the airfoils followed the 4 weights of the curve, some negative, so between these three, whose
+    trailing edges differ in thickness, the trailing edge's corners crossed.)
+    """
+    airfoils = [asb.Airfoil(name) for name in ("sd7037", "e423", "naca0012")]
+    if kulfan:
+        airfoils = [a.to_kulfan_airfoil() for a in airfoils]
+    wing = asb.Wing(loft=loft, xsecs=[
+        asb.WingXSec([0.05 * i, i, 0.03 * i * i], 1 - 0.2 * i, airfoil=a) for i, a in enumerate(airfoils)
+    ])
+    x = onp.array([0.99, 0.995, 0.999, 1.0, 1.01])
+    z = onp.array([-0.1, -0.05, -0.02, 0.05, 0.1])
+    X, Z = onp.meshgrid(x, z)
+    points = onp.stack([0.05 * 0.5 + X.ravel() * 0.9, 0.5 + 0 * X.ravel(), 0.03 * 0.25 + Z.ravel()], axis=1)
+    assert onp.all(wing.signed_distance(points) > 0)
+
+
+@pytest.mark.parametrize("airfoil", ["naca2412, its trailing edge opened", "e423"])
+def test_far_behind_the_trailing_edge_is_outside(airfoil):
+    """
+    Points from 0.01 to 1 chord behind the trailing edge of a tapered wing are outside: also where a side turns up
+    sharply at the trailing edge and crosses its face (naca2412 of the database, its end points moved apart by 0.01),
+    where the normals at the closest point faced away from the point (5 of 9 were inside), and beside the root, where the
+    sharp trailing edge meets the end face at a small angle (e423: the sum of the normals there pointed in).
+    """
+    if airfoil == "e423":
+        af = asb.Airfoil("e423")
+    else:
+        points = onp.asarray(asb.Airfoil("naca2412").coordinates, float).copy()
+        points[0, 1], points[-1, 1] = points[0, 1] + 0.005, points[-1, 1] - 0.005
+        af = asb.Airfoil("opened", coordinates=points)
+    wing = asb.Wing(xsecs=[asb.WingXSec([0, y, 0], c, airfoil=af) for y, c in ((0, 1.0), (1, 0.7))])
+    z_te = float(onp.mean(onp.asarray(af.coordinates, float)[[0, -1], 1]))
+    q = onp.array([[c + dx, y, z_te * c + dz] for y, c in ((0.25, 0.925), (0.5, 0.85)) for dx in (0.01, 0.1, 1.0)
+                   for dz in (-0.003, 0.0, 0.003)])  # fmt: skip
+    assert onp.all(wing.signed_distance(q) > 0)
+
+
+def _signs_round_ten_wings(n: int = 200, seed: int = 0):
+    """
+    n random points round each of ten wings, straight and smooth (thin, cusped, blunt, twisted, tip first, pointed tips,
+    one airfoil or several): the sign of `signed_distance()` is that of a fine mesh of the same surface (its rulings, or
+    the pieces of a smooth loft, 32 to an interval), wherever the two can't differ (farther than 3e-4 of the chord from the surface).
+    Half the points are in the box of the wing, a chord wider on each side (points half a meter behind the sharp trailing
+    edge at a root were inside: see `test_far_behind_the_trailing_edge_is_outside`), a third near the surface, a sixth
+    near the trailing edge. (In a smooth loft of airfoils of different trailing edges, points under the trailing edge
+    were inside: see `test_beyond_the_trailing_edge_is_outside`.)
+    """
+    K = asb.KulfanAirfoil
+    blunt = K("naca2412")
+    blunt.TE_thickness = 0.02
+    thin, cusped, sharp = asb.Airfoil("naca0006"), asb.Airfoil("n64012"), asb.Airfoil("sd7037")
+
+    def wing(loft, sections, symmetric=False):  # (x, y, z, chord, twist, airfoil)
+        return asb.Wing(loft=loft, symmetric=symmetric, xsecs=[
+            asb.WingXSec([x, y, z], c, twist_deg=t, airfoil=a) for x, y, z, c, t, a in sections])  # fmt: skip
+
+    e423, naca0012 = asb.Airfoil("e423"), asb.Airfoil("naca0012")
+    wings = [
+        wing("straight", [(0, 0, 0, 1, 2, thin), (0.3, 1.5, 0.1, 0.5, -3, thin)]),
+        wing("smooth", [(0, 0, 0, 1, 0, thin), (0.1, 0.8, 0.05, 0.8, 2, cusped), (0.3, 1.5, 0.3, 0.5, -2, thin)]),
+        wing("straight", [(0, 0, 0, 1, 0, cusped), (0.1, 1, 0.1, 0.6, 0, sharp)], symmetric=True),
+        wing("smooth", [(0.05 * i, i, 0.03 * i * i, 1 - 0.2 * i, 0, a) for i, a in enumerate([sharp, e423, naca0012])]),
+        wing("straight", [(0, 0, 0, 1, 4, blunt), (0.2, 1, 0, 0.7, 0, K("naca0012"))]),
+        wing("smooth", [(0, 0, 0, 1, 4, blunt), (0.1, 0.7, 0.1, 0.8, 0, K("naca0012")), (0.3, 1.4, 0.4, 0.5, -3, blunt)],
+             symmetric=True),
+        wing("straight", [(0, 0, 0, 1, 12, naca0012), (0.3, 1, 0.1, 0.8, -8, e423)]),
+        wing("smooth", [(0.3, 1.5, 0.3, 0.4, -3, e423), (0.1, 0.8, 0.05, 0.8, 3, naca0012), (0, 0, 0, 1, 5, sharp)]),
+        wing("straight", [(0, 0, 0, 1, 0, sharp), (0.5, 1, 0.1, 0.0, 0, naca0012)], symmetric=True),
+        wing("smooth", [(0, 0, 0, 1, 0, K("naca4412")), (0.2, 0.8, 0.05, 0.7, -2, K("naca0008")),
+                        (0.6, 1.3, 0.2, 0.0, -4, K("naca0012"))]),
+    ]  # fmt: skip
+    rng = onp.random.default_rng(seed)
+    for k, shape in enumerate(wings):
+        pieces = shape.subdivide_sections(32) if shape.loft == "smooth" else shape  # Those of a straight wing: below
+        rings = (pieces.mesh_body(chordwise_resolution=100, mesh_symmetric=False)[0]
+                 .reshape(-1, len(pieces.xsecs), 3).transpose(1, 0, 2))  # fmt: skip
+        if shape.loft == "straight":  # Its rulings, 32 to an interval (its pieces are not on them where the twist changes)
+            t = onp.linspace(0, 1, 33)[:-1, None, None]
+            rings = onp.concatenate([*((1 - t) * a + t * b for a, b in zip(rings[:-1], rings[1:])), rings[-1:]])
+        mesh_points, faces = _closed(onp.asarray(rings, dtype=float))
+        lower, upper = mesh_points.min(axis=0), mesh_points.max(axis=0)
+        c = max(float(x.chord) for x in shape.xsecs)
+        points = [
+            rng.uniform(lower - c, upper + c, (n // 2, 3)),  # In the box of the wing, a chord wider on each side
+            mesh_points[rng.integers(0, len(mesh_points), n // 3)] + rng.normal(0, 0.02, (n // 3, 3)),
+            onp.concatenate(rings[:, [0, -1]])[rng.integers(0, 2 * len(rings), n // 6)] + rng.normal(0, 0.01, (n // 6, 3)),
+        ]
+        points = onp.concatenate(points)
+        if shape.symmetric:
+            points[:, 1] = onp.abs(points[:, 1])
+        d = onp.asarray(shape.signed_distance(points), dtype=float)
+        inside = onp.concatenate([_inside_mesh(p, mesh_points, faces) for p in onp.array_split(points, 20)])
+        clear = onp.abs(d) > 3e-4
+        assert clear.mean() > 0.9
+        wrong = onp.flatnonzero(((d < 0) != inside) & clear)
+        assert len(wrong) == 0, (k, points[wrong[:5]], d[wrong[:5]])
+        assert 0.05 < inside.mean() < 0.6
+
+
+def test_sign_round_ten_wings_against_a_fine_mesh():
+    """`_signs_round_ten_wings()`, with 100 points round each wing (and 2,000 once, when it was written)."""
+    _signs_round_ten_wings(100)
