@@ -182,12 +182,6 @@ def _value(x) -> float:
     return float(onp.mean(_values(x)))
 
 
-def _stopped(v):
-    """`np.stop_derivatives()` of an array of any shape."""
-    shape = np.shape(v)
-    return np.reshape(np.stop_derivatives(np.reshape(v, (-1,))), shape)
-
-
 def _trailing(v: onp.ndarray, ndim: int) -> onp.ndarray:
     """An array of values without its leading axes of one beyond `ndim` (which a scalar unknown's value may have)."""
     while v.ndim > ndim and v.shape[0] == 1:
@@ -1123,7 +1117,8 @@ class _BuiltUp:
         mid-line crosses that axis, where the running flow of a shear has its extremes (shear strength). So a row's largest
         value over a piece is at one of its points. These by Newton's method in theta, from where samples of the values
         find them (how many on a piece decided at the start, held; a piece with fewer has the rest at its start), with
-        derivatives by the implicit function theorem. Returns theta and the numbers of the two kinds.
+        derivatives through the steps (by the implicit function theorem, with `np.stop_derivatives()`, IPOPT stalled where
+        the spar moved). Returns theta and the numbers of the two kinds.
         """
         ratio = -self.EI_product / self.EI_chordwise  # a_x / a_z of the strain per bending moment, a_x X + a_z Z + const
         a, b = self._piece_ends
@@ -1179,12 +1174,6 @@ class _BuiltUp:
                 f = np.concatenate([f1[..., :n_parallel], f2[..., n_parallel:]], axis=-1)
                 df = np.concatenate([df1[..., :n_parallel], df2[..., n_parallel:]], axis=-1)
                 theta = np.fmin(np.fmax(theta - f * df / (df**2 + 1e-24), 0.0), onp.pi)
-            # Its derivatives by the implicit function theorem (as `np.differentiate_root()`), not through the steps
-            theta = _stopped(theta)
-            (f1, df1), (f2, df2) = functions(theta, a, b, self.chord, ratio, self.x_na, self.z_na, depth, self.surface)
-            f = np.concatenate([f1[..., :n_parallel], f2[..., n_parallel:]], axis=-1)
-            df = np.concatenate([df1[..., :n_parallel], df2[..., n_parallel:]], axis=-1)
-            theta = theta - (f - _stopped(f)) * _stopped(df / (df**2 + 1e-24))
             thetas.append(theta + zero)
         return np.concatenate(thetas, axis=-1), n_parallel, n_crossing
 
