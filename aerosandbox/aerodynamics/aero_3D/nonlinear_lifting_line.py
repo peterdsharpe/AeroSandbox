@@ -336,7 +336,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             runs once for each of them.
         """
         _check_sections(self.airplane.wings, self.op_point)
-        # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
+        # The vortex strengths of a solution: with derivatives, see `_run_on_numbers_with_derivatives()`, or numbers, whose
+        # derivatives this gives, see `_run_on_tensors()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
         # The arrays of `added_velocity` are within the function: they show in its values, after the mesh.
         by_numbers = solve and given_vortex_strengths is None and not self.opti_provided
@@ -543,6 +544,11 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 velocity_changes_along_half_chord + added_changes_along_half_chord
             )
         airfoil_stack = _AirfoilStack(airfoils, self.section_model, self._get_section_inputs())
+        # Not `self` in `get_sections()`: it is in the residual below, which must not keep the analysis alive (see
+        # `np.differentiate_root()`)
+        atmosphere = self.op_point.atmosphere
+        speed_of_sound, kinematic_viscosity = atmosphere.speed_of_sound(), atmosphere.kinematic_viscosity()
+        settings = dict(model_size=self.model_size, n_crit=self.n_crit, xtr_upper=self.xtr_upper, xtr_lower=self.xtr_lower)
 
         def get_sections(velocities):
             """Of the velocities at the control points: the angles of attack along the chord [degrees], the speeds in the
@@ -554,8 +560,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
             alphas = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
-            machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
-            Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
+            machs = V_perpendicular / speed_of_sound
+            Res = V_perpendicular * chords / kinematic_viscosity
             aero = _get_swept_section_aerodynamics(
                 airfoil_stack,
                 alphas=alphas,
@@ -563,10 +569,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 Re=Res,
                 mach=machs,
                 control_surfaces=_stack_control_surfaces(control_surfaces),
-                model_size=self.model_size,
-                n_crit=self.n_crit,
-                xtr_upper=self.xtr_upper,
-                xtr_lower=self.xtr_lower,
+                **settings,
             )
             return alphas, V_perpendicular, aero
 
@@ -610,6 +613,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 [influence @ _as_column(vortex_strengths) for influence in influences],
                 axis=1,
             )
+
+        def get_residuals(vortex_strengths):
+            _, V_perpendicular, aero = get_sections(get_control_point_velocities(vortex_strengths))
+            return vortex_strengths * 2 / (V_perpendicular * chords * cos_sweeps) - aero["CL"]
+
+        jacobian = getattr(self, "_jacobian_of_given", None)
+        if jacobian is not None:
+            # A solution in numbers, from `_run_on_tensors()`: its derivatives follow from these equations, in which the
+            # mesh and the influences are inputs, not computed again whenever derivatives are taken
+            vortex_strengths = np.differentiate_root(get_residuals, vortex_strengths, jacobian=jacobian)
+            self.vortex_strengths = vortex_strengths
 
         velocities = get_control_point_velocities(vortex_strengths)
 
@@ -993,16 +1007,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             jacobian = jacobian_of(lambda s: get_residuals(held, s), strengths)
         else:
             numbers, strengths, jacobian = _solve_with_numbers(self, solve)
-        # Of a copy, as it is now: this one stores the results, which would keep it alive through PyTorch's graph (see
-        # `np.differentiate_root()`)
-        given = copy.copy(self)
-        self._given_vortex_strengths = np.differentiate_root(
-            lambda s: get_residuals(given, s), strengths, jacobian=jacobian
-        )
+        # `run()` gives them their derivatives
+        self._given_vortex_strengths, self._jacobian_of_given = strengths, jacobian
         try:
             results = self.run()
         finally:
-            del self._given_vortex_strengths
+            del self._given_vortex_strengths, self._jacobian_of_given
         self.__dict__.update(
             {k: v for k, v in vars(numbers).items() if k in ("_opti", "sol", "solve")}
         )
