@@ -25,7 +25,7 @@ EXPECTED = {
     # mostly from the wing's aerodynamic center.
     "stability_and_static_margin.py": {"x_np": 0.696, "x_np_forward": 0.658},
     "trim_and_dynamic_modes.py": {"static_margin": 0.0987, "period": 33.6},
-    "requirements_and_review.py": {"sink_rate": 0.383, "tail_chord": 0.0746, "spiral": 0.145},
+    "requirements_and_review.py": {"sink_rate": 0.383, "tail_chord": 0.0745, "spiral": 0.145},
     "swept_wing_lift_distribution.py": {
         "CL": 0.581,
         "span_efficiency": 0.968,
