@@ -274,6 +274,19 @@ def test_methods_and_numpy_under_torch_compile():
     x = np.adopt(torch.tensor([0.5, 1.5], dtype=torch.float32))
     assert torch.compile(lambda x: np.linspace(x[0], x[1], 3), backend="eager")(x).dtype == torch.float32
 
+    def statistics(u):  # Along one axis and several, as one graph
+        functions = [
+            lambda a: np.quantile(u, 0.3, axis=a), lambda a: np.median(u, axis=a), lambda a: np.nanmedian(u, axis=a),
+            lambda a: np.percentile(u, [30, 60], axis=a), lambda a: np.nanquantile(u, 0.3, axis=a),
+            lambda a: np.prod(u, axis=a),
+        ]  # fmt: skip
+        return [f(axis) for axis in (-1, (0, 1)) for f in functions]
+
+    u = np.adopt(torch.tensor([[[0.5, -1.0], [2.0, onp.nan]], [[3.0, 1.0], [0.0, 4.0]]], dtype=torch.float64))
+    torch._dynamo.reset()
+    for a, b in zip(torch.compile(statistics, backend="eager", fullgraph=True)(u), statistics(u), strict=True):
+        torch.testing.assert_close(a, b, equal_nan=True)
+
 
 def test_operators_of_all_operands_under_torch_compile():
     """

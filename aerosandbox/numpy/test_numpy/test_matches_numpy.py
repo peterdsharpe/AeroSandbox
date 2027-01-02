@@ -26,7 +26,7 @@ import scipy
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.numpy._unsolved import Unsolved
+from aerosandbox.numpy._unsolved import StalePartError, Unsolved
 from aerosandbox.optimization._casadi_engine import WRONG_WITH_ONE_NUMBER, from_casadi, to_casadi
 
 S = ()  # Shapes: a scalar, vectors, and matrices
@@ -404,6 +404,21 @@ CASES = [
     ],
     ("percentile", lambda np, x: np.percentile(x, [30, 80], axis=0), ARRAYS),
     ("nanquantile with NaN", lambda np, x: np.nanquantile(np.log(x - 0.3), [0.3, 0.8], axis=0), ARRAYS),
+    (
+        "nanquantile of as many q as elements",
+        lambda np, x: [np.nanquantile(np.log(x - 0.3), q, axis=0) for q in ([0, 0.2, 0.7, 1], [0.1, 0.5, 0.95])],
+        ARRAYS,
+    ),
+    (
+        "nan-reductions with initial and where",
+        lambda np, x: [
+            np.nansum(np.log(x - 0.3), axis=0, initial=2, where=x > 0.2),
+            np.nanmax(np.log(x - 0.3), axis=0, initial=-5),
+            np.nanmin(np.log(x - 0.3), axis=0, initial=5, where=x < 0.9),
+            np.nanprod(np.log(x - 0.3), axis=0, where=x > 0.2),
+        ],
+        ARRAYS,
+    ),
     *[
         (name, lambda np, x, name=name: getattr(np, name)(5 * x - 2), ONE)
         for name in ("around", "rint", "trunc", "fix", "exp2")
@@ -1126,28 +1141,31 @@ def test_a_part_taken_before_a_write_raises_where_it_is_used():
     A = opti.variable(init_guess=onp.zeros((2, 3)))
     opti.minimize(np.sum((A - 1) ** 2))
     copy, twice, first, other_row, end = A[0].copy(), 2 * A[0], A[0, 0], A[1], A[0, 2:]
-    stale = [A[0], A[:, 1], A.reshape(-1), A.T, np.split(A, 3, axis=1)[1], A[0][1:], next(iter(A))]
+    stale = [A[0], A[:, 1], A.reshape(-1), A.T, np.split(A, 3, axis=1)[1], A[0][1:], next(iter(A)), np.real(A)]
     unused = A[0]  # noqa: F841 (Never used again, so no error)
+    held = asb.OperatingPoint(velocity=A[0])  # sol() of an object that holds one raises, too
     same, alias = 1.0 * A, 1.0 * A  # One formula, one node
     same[0, 0] = 7
     A[0, 1] = 5
     for part in stale:
         for use in (lambda: 2 * part, lambda: np.sum(part), lambda: part[0], lambda: opti.subject_to(part >= 0)):
-            with pytest.raises(TypeError, match="taken before a write"):
+            with pytest.raises(StalePartError, match="taken before a write"):
                 use()
         with pytest.raises(TypeError, match="part of another one"):
             part[0] = 1
     A[0, 1:] = A[0, :-1]  # NumPy reads the right side first; the second write changes `end`
     for i in range(2):
         A[1, i + 1] = A[1, i] + 1
+    kept = A[1, :1]
+    A += 0.0  # Writes all elements, as in NumPy
     row = A[0]  # Taken after the writes
     sol = opti.solve(verbose=False)
     assert sol(row) == pytest.approx([1, 1, 5]) and sol(A[1]) == pytest.approx([1, 2, 3])
     assert sol(copy) == pytest.approx([1, 1, 1]) and sol(twice) == pytest.approx([2, 2, 2])
     assert sol(first) == pytest.approx(1)
     assert sol(same[0]) == pytest.approx([7, 1, 1]) and sol(alias[0]) == pytest.approx([1, 1, 1])
-    for part in (stale[0], end, other_row):
-        with pytest.raises(TypeError, match=r"taken before a write into that one \(.*test_matches_numpy.py, line \d+\)"):
+    for part in (stale[0], end, other_row, kept, held, [held]):
+        with pytest.raises(StalePartError, match=r"before a write into that one \(.*test_matches_numpy.py, line \d+\)"):
             sol(part)
 
 
@@ -1350,6 +1368,20 @@ def test_nan_and_negative_zero():
             on_tensors = onp.concatenate([onp.ravel(np.get_value(r)) for r in tensors])
             assert on_tensors == pytest.approx(expected, nan_ok=True), name
     assert onp.signbit(np.get_value(np.copysign(0.0, x)))[-1]  # (`approx` takes -0.0 for 0.0)
+    # Over zero, as NumPy: CasADi made `y / 0` NaN for a vector and infinity for one number, whatever `y` was
+    column = onp.array([1.0, -2.0, 0.0])
+    other, y = _make_unknown(column)
+    with onp.errstate(all="ignore"):
+        quotients = (lambda y: y / 0, lambda y: y[1] / 0.0, lambda y: y / onp.zeros(3))
+        for f in (*quotients, lambda y: np.var(y[None], axis=1, ddof=3)):
+            graph = cas.Function("f", [other], [to_casadi(f(y), flat=True)])
+            assert graph(column).full().ravel() == pytest.approx(onp.ravel(f(column)), nan_ok=True)
+    # Infinities are kept apart from NaN, but where a maximum (minimum) has infinity (minus infinity) and NaN: infinity
+    infinities = {(onp.inf, -onp.inf, 1.0): [onp.inf, -onp.inf], (-onp.inf, onp.nan): [onp.nan, -onp.inf]}
+    for column, want in infinities.items():
+        other, y = _make_unknown(onp.array(column))
+        graph = cas.Function("f", [other], [cas.vertcat(to_casadi(np.max(y)), to_casadi(np.min(y)))])
+        assert graph(onp.array(column)).full().ravel() == pytest.approx(want, nan_ok=True), column
     with pytest.warns(RuntimeWarning, match="Degrees of freedom <= 0"):  # No more elements than `ddof`: inf, or NaN
         few = [np.var(x[3:], ddof=2), np.std(x[3:] * 0, ddof=3)]
     with pytest.warns(RuntimeWarning, match="Degrees of freedom <= 0"):

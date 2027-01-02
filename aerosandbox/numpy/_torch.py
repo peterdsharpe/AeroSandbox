@@ -1637,15 +1637,20 @@ def _prod(x, axis=None, keepdim=False):
     if _is_captured(x) and x.is_floating_point() and x.numel() > 0:  # Its derivatives read whether a factor is zero
         if axis is None or x.ndim == 0:
             x, axis = x.reshape(-1), 0
-        for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
-            last = _cumprod(x, int(i)).narrow(int(i), -1, 1)
-            x = last if keepdim else last.squeeze(int(i))
+        for i in reversed(_axes(axis, x.ndim)):
+            last = _cumprod(x, i).narrow(i, -1, 1)
+            x = last if keepdim else last.squeeze(i)
         return x
     if axis is None:
         return torch.prod(x)
-    for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
-        x = torch.prod(x, int(i), keepdim)
+    for i in reversed(_axes(axis, x.ndim)):
+        x = torch.prod(x, i, keepdim)
     return x
+
+
+def _axes(axis, ndim: int) -> list[int]:
+    """The axes `axis` (one or several) of an array of `ndim` axes, from 0 up, each once: in Python, untraced."""
+    return sorted({int(i) % max(ndim, 1) for i in ((axis,) if isinstance(axis, (int, np.integer)) else axis)})
 
 
 def _along_axis(function, default=-1):
@@ -1742,7 +1747,7 @@ def _split(ary, indices_or_sections, axis=0, split=np.split):
 def _quantile(a, q, axis=None, *, keepdims=False, function=torch.quantile):
     a = _convert(a, float)  # Integers too, as NumPy
     q = q.to(a) if isinstance(q, torch.Tensor) else _constant(np.asarray(q, dtype=float), a.device, a.dtype)
-    axes = None if axis is None else sorted({int(i) % max(a.ndim, 1) for i in np.atleast_1d(axis)})
+    axes = None if axis is None else _axes(axis, a.ndim)
     if axes is None or len(axes) == 1:
         return function(a, q, None if axes is None else axes[0], keepdims)
     # Several axes, which PyTorch does not take: move them to the end, as one

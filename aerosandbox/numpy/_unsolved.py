@@ -384,11 +384,29 @@ def _operator(operate):
     return call_operator
 
 
+def _in_place(operate):
+    """
+    `x += y` and the others: a new array, as for numbers, so `y = x; x += 1` leaves `y`. With NumPy's arrays, this
+    writes all elements of `x`, so parts of it taken before raise where they are used, as after `x[...] = ...`.
+    """
+
+    @functools.wraps(operate)
+    def call_in_place(self, other):
+        old = self.node
+        result = operate(self, other)
+        # (Not of a part, as `row` in `row = A[0]; row += 1`, a view: `A` stays as it is, as in version 4)
+        if type(result) is Unsolved and type(old.value) is np.ndarray and old.value.base is None:
+            _note_write(old, result.node, ...)
+        return result
+
+    return call_in_place
+
+
 for _name in "add sub mul matmul truediv floordiv mod pow and or xor".split():
     for _prefix in ("", "r"):
         _original = getattr(Unsolved, f"__{_prefix}{_name}__")
         setattr(Unsolved, f"__{_prefix}{_name}__", _operator(_original))
-    setattr(Unsolved, f"__i{_name}__", getattr(Unsolved, f"__{_name}__"))
+    setattr(Unsolved, f"__i{_name}__", _in_place(getattr(Unsolved, f"__{_name}__")))
 for _name in "eq ne lt le gt ge".split():
     setattr(Unsolved, f"__{_name}__", _operator(getattr(Unsolved, f"__{_name}__")))
 
@@ -689,33 +707,39 @@ class _Writes:
 # offset, shape and strides, in elements); the writes into `A`; and when this value was made (a count of the writes).
 _written: dict[int, tuple["weakref.ref[np.ndarray]", tuple, _Writes, int]] = {}
 _clock = itertools.count(1)
-# While above 0, uses of such parts don't raise: steps that AeroSandbox takes apart, which were made before the write
-_old_steps = [0]
+_OWN_FILES = {__file__}  # Of the arrays that note writes: the place of a write is the first frame outside them
+# In each thread: while its `depth` is above 0, uses of such parts don't raise, in steps that AeroSandbox takes apart,
+# which were made before the write
+_old_steps = threading.local()
 
 
 def _note_write(old: Node, new: Node, i) -> None:
     """Note the write of the elements `i` of the array of the node `old`, whose value is `new`'s now, in `_written`."""
-    value = old.value
+    note_write(old.value, new.value, i)
+    old.value = old.value.copy()  # So that what another array of this node takes later (the same formula) is new
+
+
+def note_write(value: np.ndarray, new, i) -> None:
+    """Note in `_written` that a write changed the elements `i` of an array whose value was `value`, now `new`."""
     owner = value.base if isinstance(value.base, np.ndarray) else value
     entry = _written.get(id(owner))
     if entry is None or entry[0]() is not owner:  # The first write into this array
         entry = _note_value(value, None, 0)
     writes, time = entry[2], next(_clock)
-    frame = sys._getframe(2)
-    if frame.f_code.co_filename == __file__ and frame.f_back is not None:  # As in `x.fill()`
+    frame = sys._getframe(1)
+    while frame.f_code.co_filename in _OWN_FILES and frame.f_back is not None:  # As in `x.fill()`
         frame = frame.f_back
     writes.times[i] = writes.last = time
     writes.places[time] = frame.f_code.co_filename, frame.f_lineno
-    old.value = value.copy()  # So that what another array of this node takes later, as the same formula again, is new
-    if type(new.value) is np.ndarray and new.value.shape == value.shape:
-        _note_value(new.value, writes, time)
+    if type(new) is np.ndarray and new.shape == value.shape:
+        _note_value(new, writes, time)
 
 
 def _note_value(value: np.ndarray, writes: _Writes | None, time: int) -> tuple:
     """Note in `_written` that `value` holds the elements of the array of `writes` (else new) from `time` on."""
     owner = value.base if isinstance(value.base, np.ndarray) else value
     size = value.itemsize
-    offset = (value.__array_interface__["data"][0] - owner.__array_interface__["data"][0]) // size
+    offset = 0 if owner is value else (_address(value) - _address(owner)) // size  # (A write's own value is new)
     key = id(owner)
     entry = (
         weakref.ref(owner, lambda _: _written.pop(key, None)),
@@ -725,6 +749,11 @@ def _note_value(value: np.ndarray, writes: _Writes | None, time: int) -> tuple:
     )
     _written[key] = entry
     return entry
+
+
+def _address(x: np.ndarray) -> int:
+    """The address of the first element of an array."""
+    return x.__array_interface__["data"][0]
 
 
 def _in_map(map: np.ndarray, layout: tuple) -> np.ndarray:
@@ -744,19 +773,33 @@ def _is_stale(value) -> tuple[str, int] | None:
     times = np.zeros(owner.size, np.int64)
     _in_map(times, layout)[...] = writes.times
     size = value.itemsize
-    offset = (value.__array_interface__["data"][0] - owner.__array_interface__["data"][0]) // size
+    offset = (_address(value) - _address(owner)) // size
     latest = int(_in_map(times, (offset, value.shape, tuple(s // size for s in value.strides))).max())
     return writes.places[latest] if latest > time else None
 
 
+class StalePartError(Exception):
+    """
+    A part of an array, taken before a write into that array changed its elements, is used (see `_written`). Of no
+    class that the layers above catch around values, such as `TypeError`, so that no `sol(x)` of an object keeps it.
+    """
+
+
 def _check_fresh(node: Node) -> None:
     """Raise an error if this array is a part of another one taken before a write changed it (see `_written`)."""
-    place = _is_stale(node.value)
-    if place is not None and not _old_steps[0]:
-        raise TypeError(
+    check_value(node.value)
+
+
+def check_value(value) -> None:
+    """Raise an error if this value is of a part of another array taken before a write changed it (see `_written`)."""
+    place = _is_stale(value)
+    if place is not None and not getattr(_old_steps, "depth", 0):
+        raise StalePartError(
             f"This array is a part of another one, as `A[0]`, `A.T` or `A.reshape(-1)`, taken before a write into that "
             f"one ({place[0]}, line {place[1]}) changed its elements. With NumPy's arrays, the write would change this "
-            f"one, too. Take the part after the write, or copy it before: `A[0].copy()`."
+            f"one, too. Take the part after the write, or copy it before: `A[0].copy()`. (Two arrays of the same "
+            f"formula, such as `a = x * 1.0` and `b = x * 1.0`, are one here: if you wrote into the other one, copy "
+            f"this part as you take it.)"
         )
 
 
@@ -769,11 +812,11 @@ def check_fresh(x) -> None:
 @contextlib.contextmanager
 def old_steps() -> Generator[None, None, None]:
     """Within this, steps made before a write that use its parts can be taken apart again (see `_old_steps`)."""
-    _old_steps[0] += 1
+    _old_steps.depth = getattr(_old_steps, "depth", 0) + 1
     try:
         yield
     finally:
-        _old_steps[0] -= 1
+        _old_steps.depth -= 1
 
 
 def _record_new(fn, args, kwargs):
@@ -1179,7 +1222,8 @@ def _quantile(a, q, axis=None, keepdims=False, *, ignore_nan=False):
         # So each element gets its weight by its distance to the place of `q` among them.
         count = np.sum(~np.isnan(x), axis=0)
         place = np.reshape(q, np.shape(q) + (1,) * np.ndim(x)) * (count - 1)
-        weights = np.maximum(0, 1 - np.abs(np.reshape(np.arange(n), (n,) + (1,) * len(kept)) - place))
+        numbers = np.reshape(np.arange(n), (1,) * np.ndim(q) + (n,) + (1,) * len(kept))
+        weights = np.maximum(0, 1 - np.abs(numbers - place))
         result = np.sum(weights * np.where(np.isnan(x), 0, x), axis=np.ndim(q))
         result = np.where(count == 0, np.nan, result)
     else:
@@ -1441,13 +1485,17 @@ def _digitize(x, bins, right=False):
     return _searchsorted(bins, x, side)
 
 
-def _ignore_nan(reduce, neutral):
-    def apply(a, axis=None, keepdims=False):
-        result = reduce(np.where(np.isnan(a), neutral, a), axis=axis, keepdims=keepdims)
+def _ignore_nan(reduce, neutral, combine):
+    """NumPy's `reduce` of the elements not NaN, and of `where`; `combine` takes `initial` into the result."""
+
+    def apply(a, axis=None, dtype=None, out=None, keepdims=False, initial=None, where=True):
+        known = _not_nan(a, where)
+        result = reduce(np.where(known, a, neutral), axis=axis, keepdims=keepdims)
+        if initial is not None:
+            return combine(result, initial)
         if np.isfinite(neutral):
             return result
-        is_nothing_left = np.all(np.isnan(a), axis=axis, keepdims=keepdims)
-        return np.where(is_nothing_left, np.nan, result)
+        return np.where(np.any(known, axis=axis, keepdims=keepdims), result, np.nan)  # NaN where all are
 
     return apply
 
@@ -1497,8 +1545,9 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.ptp: lambda a, axis=None, keepdims=False: np.max(a, axis=axis, keepdims=keepdims) - np.min(a, axis=axis, keepdims=keepdims),
     np.apply_along_axis: _apply_along_axis, np.meshgrid: _meshgrid, np.broadcast_arrays: _broadcast_arrays,
     np.compress: lambda condition, a, axis=None: np.take(a, np.flatnonzero(condition), axis=axis),
-    np.nan_to_num: _nan_to_num, np.nansum: _ignore_nan(np.sum, 0), np.nanprod: _ignore_nan(np.prod, 1),
-    np.nanmax: _ignore_nan(np.max, -np.inf), np.nanmin: _ignore_nan(np.min, np.inf),
+    np.nan_to_num: _nan_to_num,
+    np.nansum: _ignore_nan(np.sum, 0, np.add), np.nanprod: _ignore_nan(np.prod, 1, np.multiply),
+    np.nanmax: _ignore_nan(np.max, -np.inf, np.maximum), np.nanmin: _ignore_nan(np.min, np.inf, np.minimum),
     np.nancumsum: lambda a, axis=None: np.cumsum(np.where(np.isnan(a), 0, a), axis=axis),
     np.average: _average, np.convolve: _convolve, np.cov: _cov, np.corrcoef: _corrcoef, np.digitize: _digitize,
     np.vdot: lambda a, b: np.sum(np.ravel(a) * np.ravel(b)),
@@ -1513,7 +1562,9 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.logaddexp2: lambda a, b: _logaddexp(a * np.log(2), b * np.log(2)) / np.log(2),
     np.linalg.matrix_power: _matrix_power, np.linalg.slogdet: _slogdet,
     np.isinf: lambda x: np.abs(x) == np.inf, np.array_equal: lambda a, b: np.shape(a) == np.shape(b) and np.all(a == b),
-    **dict.fromkeys([np.real, np.conjugate], lambda x: x), np.real_if_close: lambda x, tol=100: x, np.block: _block,
+    # (NumPy's `A.real` is `A`, so a part)
+    np.conjugate: lambda x: x, **dict.fromkeys([np.real, np.real_if_close], lambda x, tol=100: x[...]),
+    np.block: _block,
     np.linalg.tensordot: np.tensordot, np.linalg.cross: np.cross, np.linalg.outer: np.outer,
     np.append: lambda a, b, axis=None: np.concatenate([np.ravel(a), np.ravel(b)] if axis is None else [a, b], axis=axis or 0),
     np.logaddexp: _logaddexp, np.log2: lambda x: np.log(x) / np.log(2),
