@@ -688,6 +688,16 @@ class KulfanAirfoil(Airfoil):
     See `aerosandbox.geometry.airfoil.airfoil_families.get_kulfan_coordinates()` for references
     on the Kulfan (CST) parameterization.
 
+    The shape has its leading edge at (0, 0) and its trailing edge at (1, 0). Fitted to coordinates, by
+    `KulfanAirfoil(name)` or `Airfoil.to_kulfan_airfoil()`, it sits in the axes of `Airfoil.normalize()`: its chord runs
+    from the point farthest from the trailing edge to the middle of the trailing edge. If the coordinates draw another
+    chord line, as those of cambered NACA airfoils, which start at the mean line's leading edge, the shape is turned
+    against them, nose down: by 0.09 degrees for the NACA 2412, 0.18 for the 4412, 0.26 for the 6412 and 0.77 for the
+    SC(2)-0714 (a median of 0.03 over 30 airfoils of the database). So at the same angle of attack it has less lift than
+    `Airfoil(name)`, whose analyses keep the chord line of its coordinates: at 4 degrees, 2.1% less for the NACA 4412,
+    also on a wing in AeroBuildup, the lifting lines and the lattice, and 8.7% less for the SC(2)-0714. For the same
+    flow, add `Airfoil(name).normalize(return_dict=True)["rotation_angle_deg"]` to its angle of attack.
+
     Nothing in the parameters keeps the two sides from crossing, where the lower side is above the upper one, which
     no real airfoil does. NeuralFoil then gives an `analysis_confidence` near 0, and in an optimization its slope
     there may be too small to lead out of it. The analyses warn where they cross by more than 0.1% of the chord, also at a
@@ -1002,7 +1012,8 @@ class KulfanAirfoil(Airfoil):
             )
 
     def _normalize_to_kulfan_airfoil(self) -> dict[str, Any]:
-        return self.normalize(return_dict=True)
+        # As `normalize(return_dict=True)`, but itself: the callers don't change it (see `Airfoil`)
+        return {"airfoil": self, "x_translation": 0.0, "y_translation": 0.0, "scale_factor": 1.0, "rotation_angle_deg": 0.0}
 
     def draw(self, *args, draw_markers=False, **kwargs):
         """
@@ -1146,7 +1157,9 @@ class KulfanAirfoil(Airfoil):
             length and the quarter-chord point of the undeflected airfoil. Results are good up to
             about 30 degrees of deflection; beyond, look at "analysis_confidence".
         include_360_deg_effects : bool
-            Whether to blend in post-stall (360-degree) aerodynamic effects.
+            Whether to blend in post-stall (360-degree) aerodynamic effects. Past about 20 degrees either way, the
+            results blend into those of `airfoil_coefficients_post_stall()`: the same for every airfoil, with a moment
+            coefficient of 0.
 
         Returns
         -------
@@ -1599,7 +1612,7 @@ class KulfanAirfoil(Airfoil):
         upper = self.upper_coordinates(x_over_c=x_over_c)
         lower = self.lower_coordinates(x_over_c=x_over_c)
 
-        if np.isscalar(x_over_c):
+        if np.ndim(x_over_c) == 0:  # Also a 0-d array, as `Airfoil.local_camber()`
             return (upper[0, 1] + lower[0, 1]) / 2
         else:
             return (upper[..., 1] + lower[..., 1]) / 2
@@ -1627,7 +1640,7 @@ class KulfanAirfoil(Airfoil):
         upper = self.upper_coordinates(x_over_c=x_over_c)
         lower = self.lower_coordinates(x_over_c=x_over_c)
 
-        if np.isscalar(x_over_c):
+        if np.ndim(x_over_c) == 0:  # Also a 0-d array, as `Airfoil.local_thickness()`
             return upper[0, 1] - lower[0, 1]
         else:
             return upper[..., 1] - lower[..., 1]
@@ -1957,12 +1970,16 @@ class KulfanAirfoil(Airfoil):
 
     def TE_angle_deg(self):
         """
-        Return the trailing edge angle of the airfoil, in degrees.
+        Return the trailing edge angle of the airfoil, in degrees: that between the tangents of the sides there.
+
+        The class function's `(1 - x) ** N2` sets their slopes. With N2 = 1, each side ends at the slope of its last
+        weight. With N2 < 1, the sides end vertical, as a round trailing edge does, so the angle is 180 degrees (if the
+        last weights have the usual signs). With N2 > 1, they end along the chord, but for the trailing-edge thickness.
         """
-        return np.degrees(
-            np.arctan(self.upper_weights[-1] - self.TE_thickness / 2)
-            - np.arctan(self.lower_weights[-1] + self.TE_thickness / 2)
-        )
+        if self.N2 < 1:
+            return np.degrees(np.arctan2(self.upper_weights[-1], 0) - np.arctan2(self.lower_weights[-1], 0))
+        upper, lower = (self.upper_weights[-1], self.lower_weights[-1]) if self.N2 == 1 else (0, 0)
+        return np.degrees(np.arctan(upper - self.TE_thickness / 2) - np.arctan(lower + self.TE_thickness / 2))
 
     def area(self):
         """
@@ -2074,11 +2091,18 @@ class KulfanAirfoil(Airfoil):
         """
         Blend this airfoil with another airfoil, by blending their Kulfan parameters.
 
+        The result is a KulfanAirfoil whose parameters are linear in `blend_fraction`, for a number, an optimization
+        variable, a tensor of PyTorch and an array of JAX alike, so all that is derived from it (coordinates, control
+        surfaces, the trailing edge, NeuralFoil, wings) agrees.
+
         Parameters
         ----------
         airfoil : KulfanAirfoil | Airfoil
-            The other airfoil to blend with. If this is a coordinate-parameterized Airfoil, it
-            is first converted to a KulfanAirfoil.
+            The other airfoil to blend with. If this is a coordinate-parameterized Airfoil, it is first converted to a
+            KulfanAirfoil with `to_kulfan_airfoil()`, whose shape sits in the axes of `normalize()`: a blend fraction
+            of 1 gives that fit, turned against the Airfoil if its coordinates draw another chord line (0.18 degrees
+            nose down for the NACA 4412: 2.1% less lift at 4 degrees). For a blend in the Airfoil's own axes, call
+            `airfoil.blend_with_another_airfoil(self, 1 - blend_fraction)`.
         blend_fraction : Scalar
             The fraction of the other airfoil to use when blending. Defaults to 0.5 (50%).
 
@@ -2087,10 +2111,6 @@ class KulfanAirfoil(Airfoil):
         KulfanAirfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
-        if np.library_of(blend_fraction) == "unsolved":
-            return _VariableBlend(self, airfoil, blend_fraction)
-        _one_shape(blend_fraction=blend_fraction)
-
         if not isinstance(airfoil, KulfanAirfoil):
             try:
                 airfoil = airfoil.to_kulfan_airfoil()
@@ -2099,7 +2119,9 @@ class KulfanAirfoil(Airfoil):
                     "The `airfoil` argument should be either a `KulfanAirfoil` or an `Airfoil`.\n"
                     f'You gave an object of type "{type(airfoil)}".'
                 )
+        _one_shape(blend_fraction=blend_fraction)
 
+        blend_fraction = np.adopt(blend_fraction)  # A tensor, as one with NumPy's arrays
         foil_a = self
         foil_b = airfoil
         a_fraction = 1 - blend_fraction
@@ -2108,7 +2130,7 @@ class KulfanAirfoil(Airfoil):
         ### Determine parameters for the blended airfoil
         name = _blend_name(self.name, airfoil.name, blend_fraction)
 
-        return KulfanAirfoil(
+        blend = KulfanAirfoil(
             name=name,
             lower_weights=a_fraction * foil_a.lower_weights
             + b_fraction * foil_b.lower_weights,
@@ -2127,15 +2149,24 @@ class KulfanAirfoil(Airfoil):
             if foil_a.N2 == foil_b.N2
             else foil_a.N2 + b_fraction * (foil_b.N2 - foil_a.N2),
         )
+        if np.library_of(blend_fraction) == "unsolved":  # NeuralFoil then differentiates by the fraction only
+            blend._blend = _blend_lines(_get_line(foil_a), _get_line(foil_b), blend_fraction)
+        return blend
 
 
 class _VariableBlend(KulfanAirfoil):
     """
-    A blend of two airfoils, by a fraction that depends on optimization variables.
+    A blend of two airfoils in their own axes: that of `Airfoil.blend_with_another_airfoil()` by a fraction that depends
+    on optimization variables, and of the analyses between two cross-sections of a wing, by any fraction.
 
     Coordinates can't be variables, so this is a KulfanAirfoil. For analyses, it also keeps what the Kulfan parameters
-    of the two airfoils leave out: the exact camber and thickness, and the angle of the chord line.
+    of the two airfoils leave out: the exact camber and thickness, and the angle of the chord line. Its aerodynamics are
+    in the airfoils' own axes, as those of an `Airfoil` and of a blend by a number: its Kulfan shape sits in the blend of
+    their normalized axes, turned by the blend of their turns, which `_normalize_to_kulfan_airfoil()` gives with the shape
+    as it sits (`_BlendShape`), as the analyses take it.
     """
+
+    get_aero_from_neuralfoil = Airfoil.get_aero_from_neuralfoil  # Of its shape as it sits, turned back
 
     _private_data = ("_airfoils", "_blend_fraction", "_blend")
 
@@ -2190,12 +2221,44 @@ class _VariableBlend(KulfanAirfoil):
         is_kulfan = isinstance(a, KulfanAirfoil) and isinstance(b, KulfanAirfoil)
         return is_kulfan and a.N1 == b.N1 and a.N2 == b.N2
 
+    def _get_lift_with_derivatives(
+        self,
+        alpha_deg: np.ndarray,
+        Re: np.ndarray,
+        mach: np.ndarray,
+        model_size: ModelSize = "medium",
+        n_crit=9.0,
+        xtr_upper=1.0,
+        xtr_lower=1.0,
+        control_surfaces: list | None = None,
+        order: int = 2,
+    ) -> tuple:
+        """As `KulfanAirfoil._get_lift_with_derivatives()`, in the airfoils' own axes, as `get_aero_from_neuralfoil()`."""
+        n = self._normalize_to_kulfan_airfoil()
+        return n["airfoil"]._get_lift_with_derivatives(
+            alpha_deg + n["rotation_angle_deg"], Re / n["scale_factor"], mach, model_size, n_crit, xtr_upper, xtr_lower,
+            control_surfaces, order,
+        )
+
     def _normalize_to_kulfan_airfoil(self) -> dict:
         a, b = (af._normalize_to_kulfan_airfoil() for af in self._airfoils)
+        shape = object.__new__(_BlendShape)
+        shape.__dict__.update(self.__dict__)
         return {
-            key: self if key == "airfoil" else self._blend_values(a[key], b[key])
+            key: shape if key == "airfoil" else self._blend_values(a[key], b[key])
             for key in a
         }
+
+
+class _BlendShape(_VariableBlend):
+    """
+    The Kulfan shape of a `_VariableBlend` as it sits, in the blend of its airfoils' normalized axes: its normalized
+    airfoil, whose aerodynamics are those of a `KulfanAirfoil`. All else is the blend's.
+    """
+
+    get_aero_from_neuralfoil = KulfanAirfoil.get_aero_from_neuralfoil
+    _get_lift_with_derivatives = KulfanAirfoil._get_lift_with_derivatives
+    _normalize_to_kulfan_airfoil = KulfanAirfoil._normalize_to_kulfan_airfoil
 
 
 def _get_line(airfoil: Airfoil) -> tuple | None:

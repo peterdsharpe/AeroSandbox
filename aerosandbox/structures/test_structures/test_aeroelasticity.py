@@ -1,4 +1,5 @@
 import functools
+import warnings
 
 import pytest
 from scipy.spatial.transform import Rotation
@@ -896,15 +897,17 @@ def test_left_wing_is_the_mirror_image_of_the_right_one():
 def test_symmetric_wing_given_from_the_tip():
     """
     It is clamped at its root, as the same wing given from the root, and its results run from the root, too; on either
-    side. (Before, a wing drawn on the left from its root was clamped at its tip.)
+    side. (In earlier 5.0 builds, a wing drawn on the left from its root was clamped at its tip.) With a gap at its root,
+    the root is its first cross-section, its tip, by the rule: that warns.
     """
 
-    def analyze(order, side=1):
+    def analyze(order, side=1, gap=0.0, run=True):
         wing = asb.Wing(
+            name="Tip first",
             symmetric=True,
             xsecs=[
                 asb.WingXSec(
-                    [0.1 * y, side * y, 0.05 * y], 0.3 - 0.1 * y, twist_deg=2 - y, airfoil=asb.Airfoil("naca4412")
+                    [0.1 * y, side * (y + gap), 0.05 * y], 0.3 - 0.1 * y, twist_deg=2 - y, airfoil=asb.Airfoil("naca4412")
                 )
                 for y in (0, 0.6, 1.2)
             ][::order],
@@ -917,14 +920,24 @@ def test_symmetric_wing_given_from_the_tip():
             axis_x_over_c=0.3,
             min_strips_per_wing=4,
             chordwise_resolution=2,
-        ).run()
+        )
+        if not run:
+            return None
+        aero = aero.run()
         return np.concatenate(
             [np.atleast_1d(aero[k]) for k in ("CL", "heave", "twist_deg", "shear", "bending_moment", "torque")]
         )
 
-    expected = analyze(1)
-    for order, side in [(-1, 1), (1, -1), (-1, -1)]:
-        assert analyze(order, side) == pytest.approx(expected, rel=1e-6, abs=1e-9), (order, side)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        expected = analyze(1)
+        for order, side in [(-1, 1), (1, -1), (-1, -1)]:
+            assert analyze(order, side) == pytest.approx(expected, rel=1e-6, abs=1e-9), (order, side)
+        analyze(1, gap=0.2, run=False)
+    assert not [w for w in record if "Draw it from its root" in str(w.message)]
+    for gap in (0.2, asb.Opti().variable(init_guess=0.2)):  # In an optimization, at the initial guess
+        with pytest.warns(UserWarning, match="'Tip first' is its first cross-section.*`AeroelasticAnalysis` clamps it"):
+            analyze(-1, gap=gap, run=False)
 
 
 def test_a_batch_of_operating_points():

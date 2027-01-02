@@ -522,7 +522,9 @@ class Volume(AeroSandboxObject):
     parts : list
         The parts that follow it.
     symmetric : bool | None
-        Whether it also has a mirror image about the airplane's XZ plane. None (the default): as its parent.
+        Whether it also has a mirror image about the airplane's XZ plane. None (the default): as its parent. With
+        `True`, its `volume()` and `mass_properties()` include the mirror image, as a symmetric wing's do; `mass` is
+        that of each. The airplane's totals count each once: `airplane.volumes` has the two as parts of their own.
     color : str | tuple | None
         Its color in drawings. Default: that of `stock`.
     stock : aerosandbox.manufacturing.Stock | None
@@ -595,12 +597,17 @@ class Volume(AeroSandboxObject):
         return np.sum((points - self._xyz)[..., :, None] * self._axes, axis=-2)
 
     def volume(self):
-        """The volume [m^3]."""
-        return self._get_shape().volume()
+        """The volume [m^3], with that of its mirror image if `symmetric`."""
+        volume = self._get_shape().volume()
+        return 2 * volume if self.symmetric else volume
 
     def mass_properties(self) -> "MassProperties":
-        """The mass, center of gravity and inertia, in airplane axes once placed; see `asb.MassProperties`."""
+        """
+        The mass, center of gravity and inertia, in airplane axes once placed; see `asb.MassProperties`. If `symmetric`,
+        with its mirror image about the XZ plane of these axes.
+        """
         from aerosandbox.weights.mass_properties import MassProperties
+        from aerosandbox.weights.mass_properties_of_shapes import _with_mirror_image
 
         shape = self._get_shape()
         if self.mass is not None:
@@ -619,7 +626,7 @@ class Volume(AeroSandboxObject):
                 _matmul(self._axes, inertia), np.swapaxes(self._axes, -1, -2)
             )
         inertia = mass * inertia
-        return MassProperties(
+        mass_props = MassProperties(
             mass=mass,
             x_cg=center[..., 0],
             y_cg=center[..., 1],
@@ -631,6 +638,7 @@ class Volume(AeroSandboxObject):
             Iyz=inertia[..., 1, 2],
             Ixz=inertia[..., 0, 2],
         )
+        return _with_mirror_image(mass_props) if self.symmetric else mass_props
 
     def mesh(self) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -928,7 +936,12 @@ class SparBox(AeroSandboxObject):
             raise TypeError(
                 f"The volume '{name}' has the shape of a `SparBox`, so it must be a part of a Wing."
             )
-        first, last = (i % len(wing.xsecs) for i in self.xsec_indices)
+        first, last = sorted(i % len(wing.xsecs) for i in self.xsec_indices)  # In either order
+        if first == last:
+            raise ValueError(
+                f"The volume '{name}' is a `SparBox` from the cross-section {first} of the wing to the same one, so it "
+                f"has no volume: `xsec_indices` is {self.xsec_indices}. Give two different cross-sections."
+            )
         x = np.linspace(self.front_x_over_c, self.rear_x_over_c, self.n)
         rings = []
         for i in range(first, last + 1):

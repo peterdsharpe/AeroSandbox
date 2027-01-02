@@ -7,7 +7,7 @@ from aerosandbox.common import (
     _unexpected_arguments_error,
     _user_stacklevel,
 )
-from typing import Any, Callable, Literal, Mapping, Sequence, TypeAlias, TYPE_CHECKING
+from typing import Any, Callable, Literal, Mapping, Sequence, TypeAlias, TYPE_CHECKING, get_args
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from aerosandbox.geometry.airfoil.airfoil import _blend_name
 import numpy as onp
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from aerosandbox.geometry.polygon import Polygon
 
 # The planes, axes and their names that `Wing.span()` measures in
-_SpanType: TypeAlias = Literal["xyz", "xy", "top", "yz", "front", "xz", "side", "x", "y", "z"]
+_SpanType: TypeAlias = Literal["xyz", "xy", "XY", "top", "yz", "YZ", "front", "xz", "XZ", "side", "x", "y", "z"]
 
 
 class Wing(AeroSandboxObject):
@@ -574,19 +574,19 @@ class Wing(AeroSandboxObject):
 
         Parameters
         ----------
-        type : Literal["xyz", "xy", "top", "yz", "front", "xz", "side", "x", "y", "z"]
+        type : Literal["xyz", "xy", "XY", "top", "yz", "YZ", "front", "xz", "XZ", "side", "x", "y", "z"]
             One of the following options, as a string:
 
             * "xyz": First, computes the quarter-chord point of each WingXSec. Then, connects
               these with straight lines. Then, adds up the lengths of these lines.
 
-            * "xy" or "top": Same as "xyz", except it projects each line segment onto the XY
+            * "xy" (or "XY", "top"): Same as "xyz", except it projects each line segment onto the XY
               plane before adding up the lengths.
 
-            * "yz" (default) or "front": Same as "xyz", except it projects each line segment
+            * "yz" (default; or "YZ", "front"): Same as "xyz", except it projects each line segment
               onto the YZ plane (i.e., front view) before adding up the lengths.
 
-            * "xz" or "side": Same as "xyz", except it projects each line segment onto the XZ
+            * "xz" (or "XZ", "side"): Same as "xyz", except it projects each line segment onto the XZ
               plane before adding up the lengths. Rarely needed.
 
             * "x": Same as "xyz", except it only counts the x-components of each line segment
@@ -602,22 +602,23 @@ class Wing(AeroSandboxObject):
             is not coincident with the centerline plane (i.e., XZ plane). Has no effect if the
             wing is not symmetric, as it then has no fictitious center.
 
-            * If True, we compute the y of the root WingXSec's leading edge, i.e., its
-              distance to the centerline plane (along Y), and add it to the span calculation. In
-              other words, the fictitious span connecting the left and right root cross-sections
-              is included (negative where the two halves overlap). A root drawn on the plane adds
-              exactly nothing, whatever its twist and dihedral, which swing its quarter chord off
-              the plane. (The span itself runs along the quarter chords.)
+            * If True, we compute the y of the leading edge of the WingXSec nearer the centerline
+              plane (see the note below), i.e., its distance to the plane (along Y), and add it to the
+              span calculation. In other words, the fictitious span connecting the left and right
+              inner cross-sections is included (negative where the two halves overlap). An end drawn
+              on the plane adds exactly nothing, whatever its twist and dihedral, which swing its
+              quarter chord off the plane. (The span itself runs along the quarter chords.)
 
             * If False, this distance is ignored. In other words, the fictitious span
               connecting the left and right root cross-sections is not included. This is the
               default behavior.
 
-            Note: The root WingXSec is the end nearer the centerline plane: the first one (i.e.,
-            index=0), or the last one (i.e., index=-1) if that is nearer, on either side, as
-            elsewhere for symmetric wings. Its distance counts outward, toward the tip, and is not
-            the least |y| of the cross-sections: that minimum would have a kink where the root
-            crosses the plane in an optimization, where the end that is the root is held.
+            Note: The gap is a distance of the whole wing from the centerline plane, so it is measured
+            at the end nearer the plane, the first WingXSec (i.e., index=0) or the last one (i.e.,
+            index=-1), also where the other end is the root of `taper_ratio()` and the other measures
+            (a wing drawn from its tip, with a gap at its root). It counts outward, toward the far
+            end, and is not the least |y| of the cross-sections: that minimum would have a kink
+            where that end crosses the plane in an optimization, where which end is nearer is held.
         per_section : bool
             A boolean. If False, returns the total span. If True, returns an array of spans for
             each of the `n-1` lofted sections (between the `n` wing cross-sections in
@@ -635,10 +636,10 @@ class Wing(AeroSandboxObject):
             )
 
         # Handle overloaded names
-        aliases: dict[str, _SpanType] = {"top": "xy", "front": "yz", "side": "xz"}
+        aliases: dict[str, _SpanType] = {"top": "xy", "XY": "xy", "front": "yz", "YZ": "yz", "side": "xz", "XZ": "xz"}
+        if type not in (*aliases, "xyz", "xy", "yz", "xz", "x", "y", "z"):
+            raise ValueError(f"`type` must be one of {get_args(_SpanType)}, not {type!r}.")
         type = aliases.get(type, type)
-        if type not in ("xyz", "xy", "yz", "xz", "x", "y", "z"):
-            raise ValueError("Bad value of 'type'!")
 
         quarter_chords = self._compute_points(0.25)
         vectors = quarter_chords[1:] - quarter_chords[:-1]
@@ -654,7 +655,7 @@ class Wing(AeroSandboxObject):
         half_span = np.sum(sectional_spans)
 
         if include_centerline_distance and self.symmetric and len(self.xsecs) > 0:
-            half_span = half_span + self._root_y()
+            half_span = half_span + self._centerline_gap()
 
         if self.symmetric:
             span = 2 * half_span
@@ -667,7 +668,7 @@ class Wing(AeroSandboxObject):
     def area(
         self,
         type: Literal[
-            "planform", "wetted", "xy", "projected", "top", "xz", "side", "yz"
+            "planform", "wetted", "xy", "XY", "projected", "top", "xz", "XZ", "side", "yz", "YZ"
         ] = "planform",
         include_centerline_distance=False,
         *,
@@ -683,7 +684,7 @@ class Wing(AeroSandboxObject):
 
         Parameters
         ----------
-        type : Literal["planform", "wetted", "xy", "projected", "top", "xz", "side", "yz"]
+        type : Literal["planform", "wetted", "xy", "XY", "projected", "top", "xz", "XZ", "side", "yz", "YZ"]
             One of the following options, as a string:
 
             * "planform" (default): First, lofts a quadrilateral mean camber surface between
@@ -696,20 +697,21 @@ class Wing(AeroSandboxObject):
               intuitively, this is because it adds both the "top" and "bottom" surface areas.
               Accounts for airfoil thickness/shape effects.
 
-            * "xy" or "projected" or "top": Same as "planform", but each sectional surface is
-              projected onto the XY plane (i.e., top-down view) before computing the areas.
+            * "xy" (or "XY", "projected", "top"): Same as "planform", but with the span of each section
+              projected onto the XY plane (i.e., top-down view): its extent along y, times its chords, which
+              count whole, so twist does not reduce it.
               Note that if you try to use this method with a vertically-oriented wing, like
               most vertical stabilizers, you will get an area near zero.
 
-            * "xz" or "side": Same as "planform", but each sectional surface is projected onto
-              the XZ plane before computing the areas.
+            * "xz" (or "XZ", "side"): Same as "planform", but with the span of each section projected onto
+              the XZ plane: its extent along z, times its chords.
         include_centerline_distance : bool
             A boolean flag that tells the function what to do if the root chord of a symmetric
             wing is not coincident with the centerline plane (i.e., XZ plane). Has no effect if
             the wing is not symmetric, as it then has no fictitious center.
 
-            * If True, we take the root WingXSec, and its leading edge's distance to the
-              centerline plane (as in `span()`). Then, we imagine that this
+            * If True, we take the WingXSec nearer the centerline plane, and its leading edge's
+              distance to it (as in `span()`, whichever end is the root). Then, we imagine that this
               WingXSec is extruded along the Y
               axis to the centerline plane (assuming a straight extrusion to produce a
               rectangular mid-camber surface). In doing so, we use the wing geometric chord as
@@ -734,13 +736,13 @@ class Wing(AeroSandboxObject):
                 "`include_centerline_distance` and `per_section` cannot both be True!"
             )
 
-        if type == "yz":
+        if type in ("yz", "YZ"):
             raise ValueError("Area of wing projected to the YZ plane is zero.")
         # The type of span that goes with each type of area
         span_types: dict[str, _SpanType] = {"planform": "yz", "wetted": "yz"}
-        span_types |= {"xy": "y", "projected": "y", "top": "y", "xz": "z", "side": "z"}
+        span_types |= {"xy": "y", "XY": "y", "projected": "y", "top": "y", "xz": "z", "XZ": "z", "side": "z"}
         if type not in span_types:
-            raise ValueError("Bad value of `type`!")
+            raise ValueError(f"`type` must be one of {tuple(span_types)}, not {type!r}.")
 
         chords = stack_attribute(self.xsecs, "chord")
         if type == "wetted":
@@ -758,7 +760,7 @@ class Wing(AeroSandboxObject):
         half_area = np.sum(sectional_areas)
 
         if include_centerline_distance and self.symmetric and len(self.xsecs) > 0:
-            half_area = half_area + self.mean_geometric_chord() * self._root_y()
+            half_area = half_area + self.mean_geometric_chord() * self._centerline_gap()
 
         if self.symmetric:  # Returns the total area of both the left and right wing halves on mirrored wings.
             area = 2 * half_area
@@ -941,7 +943,10 @@ class Wing(AeroSandboxObject):
         Positive dihedral is bending up, negative dihedral is bending down.
 
         This is purely measured from root to tip, with no consideration for the dihedral of the
-        individual cross-sections in between.
+        individual cross-sections in between. The root is the first cross-section (see
+        `taper_ratio()`), and y counts outward: on a symmetric wing, away from the plane of symmetry on
+        the side of its tip (so a twin fin canted inward has more than 90 degrees); on a wing with
+        `symmetric=False`, from its root toward its tip (so a left wing has the dihedral of a right one).
 
         If the wing is given from one tip to the other (with `symmetric=False`), its root is where it
         crosses the XZ plane, and this is the mean of both halves.
@@ -966,7 +971,14 @@ class Wing(AeroSandboxObject):
         halves = self._get_roots_and_tips(self._compute_points(x_nondim))
         if len(halves) == 1:
             ((root, tip),) = halves
-            return np.arctan2d(tip[2] - root[2], self._side() * (tip[1] - root[1]))
+            outward = self._side()  # A symmetric wing's: away from the plane of symmetry, on the side of its tip
+            if not self.symmetric:  # From the root toward the tip, so that a left wing's dihedral is that of a right one
+                outward = hold(
+                    lambda y: np.where(y < 0, -1.0, 1.0),
+                    tip[1] - root[1],
+                    message=f"which way the wing '{self.name}' runs in y from its root, for its dihedral",
+                )
+            return np.arctan2d(tip[2] - root[2], outward * (tip[1] - root[1]))
         return sum(
             np.arctan2d(tip[2] - root[2], np.fabs(tip[1] - root[1]))
             for root, tip in halves
@@ -1045,9 +1057,14 @@ class Wing(AeroSandboxObject):
         """
         Compute the taper ratio of the Wing.
 
-        Strictly speaking, only valid for trapezoidal wings. If the wing is given from one tip to the
-        other (with `symmetric=False`), its root is where it crosses the XZ plane, and this is the mean
-        of both halves.
+        Strictly speaking, only valid for trapezoidal wings. The root is the first cross-section, as in
+        AeroSandbox 4, AVL and OpenVSP, so draw a wing from its root. The one exception is a symmetric
+        wing of which only the last cross-section lies on the plane of symmetry (its y within 0.1% of
+        the largest chord), such as one drawn from its tip to a root on y = 0: its root is that last one.
+        The same root gives the mean sweep and dihedral, and the loads at the root in
+        `get_spanwise_loads()`. If the wing is given from one tip to the other (with
+        `symmetric=False`), its root is where it crosses the XZ plane, and this is the mean of both
+        halves.
 
         Returns
         -------
@@ -1165,6 +1182,7 @@ class Wing(AeroSandboxObject):
         from aerosandbox.weights.mass_properties_of_shapes import (
             _mass_properties_from_moments,
             _mass_properties_of_loft,
+            _with_mirror_image,
         )
 
         moments = self._moments_of_curve() if self.loft == "smooth" else {}
@@ -1197,13 +1215,7 @@ class Wing(AeroSandboxObject):
                             ),
                         ))
                 mass_props = sum(parts[1:], parts[0])
-                if self.symmetric:
-                    mirrored = mass_props.copy()
-                    mirrored.y_cg = -mirrored.y_cg
-                    mirrored.Ixy = -mirrored.Ixy
-                    mirrored.Iyz = -mirrored.Iyz
-                    mass_props = mass_props + mirrored
-                parts = [mass_props]
+                parts = [_with_mirror_image(mass_props) if self.symmetric else mass_props]
             if not parts or not all(np.is_number(x) and np.all(x == 0) for x in (areal_density, linear_density)):
                 parts.append(self.subdivide_sections(PIECES).mass_properties(
                     density=0.0, areal_density=areal_density, linear_density=linear_density
@@ -1224,14 +1236,7 @@ class Wing(AeroSandboxObject):
             ),
         )
 
-        if self.symmetric:
-            mirrored = mass_props.copy()
-            mirrored.y_cg = -mirrored.y_cg
-            mirrored.Ixy = -mirrored.Ixy
-            mirrored.Iyz = -mirrored.Iyz
-            mass_props = mass_props + mirrored
-
-        return mass_props
+        return _with_mirror_image(mass_props) if self.symmetric else mass_props
 
     def signed_distance(
         self, points: ArrayLike, *, split_ends: bool = False
@@ -1643,6 +1648,16 @@ class Wing(AeroSandboxObject):
             )
         )
 
+    def _check_control_surface_names(self, names) -> None:
+        """Raise a `ValueError` for names of control surfaces that the wing does not have, which lists those it has."""
+        known = self.get_control_surface_names()
+        unknown = [name for name in names if name not in known]
+        if unknown:
+            raise ValueError(
+                f"The wing '{self.name}' has no control surface with the name {', '.join(repr(n) for n in unknown)}. "
+                f"It has: {', '.join(repr(n) for n in known) or 'none'}."
+            )
+
     @renamed_arguments
     def set_control_surface_deflections(
         self,
@@ -1662,8 +1677,10 @@ class Wing(AeroSandboxObject):
         Returns
         -------
         None
-            Modifies the control surfaces in-place.
+            Modifies the control surfaces in-place. A name that no control surface of the wing has raises a
+            `ValueError`, which lists the names it has.
         """
+        self._check_control_surface_names(deflections_deg)
         for xsec in self.xsecs:
             for control_surface in xsec.control_surfaces:
                 if control_surface.name in deflections_deg.keys():
@@ -1675,7 +1692,7 @@ class Wing(AeroSandboxObject):
     def control_surface_area(
         self,
         by_name: str | None = None,
-        type: Literal["planform", "wetted", "xy", "projected", "top", "xz", "side"] = "planform",
+        type: Literal["planform", "wetted", "xy", "XY", "projected", "top", "xz", "XZ", "side"] = "planform",
     ) -> float:
         """
         Compute the total area of all control surfaces on this wing, optionally filtered by name.
@@ -1695,8 +1712,9 @@ class Wing(AeroSandboxObject):
             If not None, only control surfaces with this name will be included in the area
             calculation.
 
-            Note: control surface names are set in the asb.ControlSurface constructor.
-        type : Literal["planform", "wetted", "xy", "projected", "top", "xz", "side"]
+            Note: control surface names are set in the asb.ControlSurface constructor. A name that
+            no control surface of the wing has raises a `ValueError`, which lists the names it has.
+        type : Literal["planform", "wetted", "xy", "XY", "projected", "top", "xz", "XZ", "side"]
             One of the following options, as a string:
 
             * "planform" (default): First, lofts a quadrilateral mean camber surface between
@@ -1710,19 +1728,22 @@ class Wing(AeroSandboxObject):
               area above; intuitively, this is because it adds both the "top" and "bottom"
               surface areas. Accounts for airfoil thickness/shape effects.
 
-            * "xy" or "projected" or "top": Same as "planform", but each sectional surface is
-              projected onto the XY plane (i.e., top-down view) before computing the areas.
+            * "xy" (or "XY", "projected", "top"): Same as "planform", but with the span of each section
+              projected onto the XY plane (i.e., top-down view): its extent along y, times its chords, which
+              count whole, so twist does not reduce it.
               Note that if you try to use this method with a vertically-oriented wing, like
               most vertical stabilizers, you will get an area near zero.
 
-            * "xz" or "side": Same as "planform", but each sectional surface is projected onto
-              the XZ plane before computing the areas.
+            * "xz" (or "XZ", "side"): Same as "planform", but with the span of each section projected onto
+              the XZ plane: its extent along z, times its chords.
 
         Returns
         -------
         float
             The total control surface area.
         """
+        if by_name is not None:
+            self._check_control_surface_names([by_name])
         sectional_areas = self.area(
             type=type, include_centerline_distance=False, per_section=True
         )
@@ -3003,15 +3024,11 @@ class Wing(AeroSandboxObject):
             return (directions, has_span), frames
         skin = (xyz_le, *frames)
         if self.symmetric or self._seam is not None:  # `_root_cut()`, its decision of numbers
-            nearer = abs(xyz_le[-1, 1]) - abs(xyz_le[0, 1])  # `_root_is_last()`
+            ends_on_plane = onp.abs(xyz_le[[0, -1], 1]) < 1e-3 * chords.max()  # `_root_is_last()`
             if self._seam is not None:  # The cross-sections cut, start:stop, as `_root_cut()` gives them
                 root, section = self._seam, sections[sections >= self._seam][0]
                 start, stop = int(root), int(section) + 1  # (an int, as `_root_cut()` gives it)
-            elif (
-                xyz_le[-1, 2] - xyz_le[0, 2] < 0
-                if abs(nearer) <= 8 * onp.finfo(float).eps * onp.abs(xyz_le).max()
-                else nearer < 0
-            ):
+            elif ends_on_plane[1] and not ends_on_plane[0]:
                 root, section = n - 1, sections[-1]
                 start, stop = section + 1, n
             else:
@@ -3418,8 +3435,8 @@ class Wing(AeroSandboxObject):
             reaches the plane (so where a value steps on the plane, each half has its own), which is
             decided at the initial guess of an optimization and held, as `_has_two_halves()`, so that the
             root is a smooth function of the geometry. Any other wing has one, from its first to its last
-            cross-section, or from the last, for a symmetric wing whose last one is nearer the plane of
-            symmetry (`_root_is_last()`). (If this depends on optimization variables, there are always two,
+            cross-section, or from the last, for a symmetric wing of which only the last one lies on the plane
+            of symmetry (`_root_is_last()`). (If this depends on optimization variables, there are always two,
             which are equal in the second case.)
         """
         first, last = values[0], values[-1]
@@ -3645,14 +3662,67 @@ class Wing(AeroSandboxObject):
         # `_frames_of_numbers()` repeats this for a wing of plain numbers: a change here goes there too
         """
         1.0 if the root of a symmetric wing is its last cross-section, else 0.0 (also for a wing with `symmetric=False`).
-        The root is the end nearer the plane of symmetry, by the y of the leading edges (`_compute_points(0)`, which
-        twist turns about, so that a root drawn on the plane stays on it; the quarter chords swing off it where twist and
-        dihedral meet): so it is the same end of the same wing
-        drawn on either side, from either end. Where both are as near (to the rounding of the inputs), as for a vertical
-        fin, it is the lower end, else the first. Which way the cross-sections run is `_span_sign()`, another matter. In an
-        optimization, the answer comes from the initial guess, and holds while the optimizer moves the geometry (Peter
-        Sharpe's rule, 2026-12-27). Arrays that JAX traces have no values: for them, a formula. A float, unless JAX
-        traces the geometry.
+        The root is the first cross-section, as in AeroSandbox 4, AVL and OpenVSP, but for one case: a symmetric wing of
+        which only the last cross-section lies on the plane of symmetry, as one drawn from its tip to a root on y = 0
+        (Peter Sharpe's ruling, 2027-01-02). A cross-section lies on the plane where the y of its leading edge (which
+        twist turns about) is less than 0.1% of the largest chord from it: where `_root_cut()` cuts a root onto the plane,
+        so that the halves meet. So a wing with a gap at its root, a winglet or a twin fin, in any lean, has its root at
+        its first cross-section. Which way the cross-sections run is `_span_sign()`, another matter. In an optimization,
+        the answer comes from the initial guess, and holds while the optimizer moves the geometry (Peter Sharpe's rule,
+        2026-12-27). Arrays that JAX traces have no values: for them, a formula. A float, unless JAX traces the geometry.
+        """
+        if not self.symmetric or len(self.xsecs) < 2:
+            return 0.0
+
+        def decide(y, chords):
+            on_plane = np.abs(y) < 1e-3 * np.max(chords)  # As `_root_cut()` decides it
+            return np.where(on_plane[-1] & ~on_plane[0], 1.0, 0.0)
+
+        is_last = hold(
+            decide,
+            stack_attribute(self.xsecs, "xyz_le")[:, 1],
+            stack_attribute(self.xsecs, "chord"),
+            message=f"which end of the wing '{self.name}' is its root: the last only if it alone lies on the plane of "
+            "symmetry",
+        )
+        return float(is_last) if np.library_of(is_last) is None else is_last
+
+    def _warn_if_root_is_far(self, what: str) -> None:
+        """
+        Warn, with the wing's name and the cure, where the root of a symmetric wing (`_root_is_last()`) is its first
+        cross-section while its last is much nearer the plane of symmetry: by more than half the length from the first to
+        the last along the quarter-chord line, as for a wing drawn from its tip with a gap at its root, whose root is then
+        its tip. No winglet or fin that leans inward by less than 30 deg reaches it: its last is nearer by the sine of its
+        lean times its length. `what` says what is taken at the first cross-section. Of numbers, and of an `Opti` at its
+        initial guess (`np.get_value()`); arrays that JAX or PyTorch trace have no values here, and no warning.
+        """
+        if not self.symmetric or len(self.xsecs) < 2 or np.get_value(self._root_is_last()) == 1:
+            return
+        y_le = onp.abs(np.get_value(stack_attribute(self.xsecs, "xyz_le"))[[0, -1], 1])
+        if not y_le[0] > y_le[1]:  # Drawn from the end nearer the plane, as most wings: nothing more to measure
+            return
+        points = np.get_value(self._compute_points(0.25))
+        y = onp.abs(points[[0, -1], 1])
+        length = onp.sum(onp.linalg.norm(onp.diff(points, axis=0), axis=1))
+        if y[0] - y[1] > 0.5 * length:
+            import warnings
+
+            warnings.warn(
+                f"The root of the symmetric wing '{self.name}' is its first cross-section, {y[0]:.3g} m from the plane "
+                f"of symmetry, though its last is nearer ({y[1]:.3g} m): its tip, if the wing is drawn from its tip. "
+                f"{what} Draw it from its root: give its `xsecs` in the other order.",
+                stacklevel=_user_stacklevel(),
+            )
+
+    def _nearer_end_is_last(self) -> Scalar:
+        """
+        1.0 if the last cross-section of a symmetric wing is its end nearer the plane of symmetry, else 0.0 (also for a
+        wing with `symmetric=False`): by the y of the leading edges (which twist turns about, so that an end drawn on the
+        plane stays on it), the same end of the same wing drawn on either side, from either end. Where both are as near
+        (to the rounding of the inputs), as for a vertical twin fin, the lower end, else the first. Not the root of the
+        measures and loads (`_root_is_last()`), but where the wing is nearest its mirror image: the gap at the centerline
+        (`_centerline_gap()`). In an optimization, decided at the initial
+        guess and held (Peter Sharpe's rule, 2026-12-27). A float, unless JAX traces the geometry.
         """
         if not self.symmetric or len(self.xsecs) < 2:
             return 0.0
@@ -3668,40 +3738,37 @@ class Wing(AeroSandboxObject):
         is_last = hold(
             decide,
             stack_attribute(self.xsecs, "xyz_le"),
-            message=f"which end of the wing '{self.name}' is its root, the one nearer the plane of symmetry",
+            message=f"which end of the wing '{self.name}' is nearer the plane of symmetry",
         )
         return float(is_last) if np.library_of(is_last) is None else is_last
 
-    def _root_y(self) -> Scalar:
+    def _centerline_gap(self) -> Scalar:
         """
-        The distance from the root of a symmetric wing (`_root_is_last()`) to the XZ plane, outward: the y of the root's
-        leading edge, times the side of the wing (`_side()`); so exactly 0 for a root drawn on the plane, whatever its
-        twist and dihedral. `span()` and `area()` add it with
-        `include_centerline_distance=True`. Negative where the two halves overlap, and smooth where the root crosses
-        y = 0 in an optimization (Peter Sharpe's rule, 2026-12-27: no minimum of |y| over the cross-sections, whose kink
-        an optimizer would meet). The same for the wing drawn on either side, from either end.
-
-        The root is the end nearer the plane of symmetry. So a twin fin canted inward has its root at its top, and the
-        choice flips as its cant passes vertical (held within an optimization). A vertical fin's root is its lower end,
-        so that of a ventral fin, which hangs below, is its tip.
+        The gap between a symmetric wing and its mirror image: the distance from its end nearer the plane of symmetry
+        (`_nearer_end_is_last()`) to the XZ plane, outward: the y of that end's leading edge, times the side of the wing
+        (`_side()`); so exactly 0 for an end drawn on the plane, whatever its twist and dihedral. `span()` and `area()` add
+        it with `include_centerline_distance=True`. A distance of the whole wing from the plane, it is the same whichever
+        end is the root of the measures (`_root_is_last()`), and for the wing drawn on either side, from either end.
+        Negative where the two halves overlap, and smooth where that end crosses y = 0 in an optimization (Peter Sharpe's
+        rule, 2026-12-27: no minimum of |y| over the cross-sections, whose kink an optimizer would meet).
         """
         y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
-        is_last = self._root_is_last()  # Exactly 0 or 1, so this is y[0] or y[-1] to the last bit
+        is_last = self._nearer_end_is_last()  # Exactly 0 or 1, so this is y[0] or y[-1] to the last bit
         return self._side() * ((1 - is_last) * y[0] + is_last * y[-1])
 
     def _side(self) -> Scalar:
         """
-        The side of the plane of symmetry that a symmetric wing is given on: -1.0 if the y of its tip's leading edge
-        (the end that is not its root, `_root_is_last()`) is negative, else 1.0 (also for a wing with
-        `symmetric=False`). Decided and held as `_root_is_last()`. A float, unless JAX traces the geometry.
+        The side of the plane of symmetry that a symmetric wing is given on: -1.0 if the y of the leading edges of its ends
+        add up to less than 0, as where its end farther from the plane has a negative y, else 1.0 (also for a wing with
+        `symmetric=False`). Whichever end is nearer, so that it holds where a winglet's lean passes vertical. Decided at
+        the initial guess of an optimization, and held. A float, unless JAX traces the geometry.
         """
         if not self.symmetric or len(self.xsecs) < 2:
             return 1.0
         y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
-        is_last = self._root_is_last()
         side = hold(
-            lambda tip: np.where(tip < 0, -1.0, 1.0),
-            is_last * y[0] + (1 - is_last) * y[-1],
+            lambda ends: np.where(ends < 0, -1.0, 1.0),
+            y[0] + y[-1],
             message=f"on which side of the plane of symmetry the wing '{self.name}' lies",
         )
         return float(side) if np.library_of(side) is None else side
@@ -4520,8 +4587,10 @@ def _blend_of_loft(
         assert a is not None and b is not None
         return _AirfoilOfLoft(name, a + fraction * (b - a), airfoil_a, airfoil_b, fraction)
     kulfans = isinstance(airfoil_a, KulfanAirfoil) and isinstance(airfoil_b, KulfanAirfoil)
-    if kulfans or np.library_of(fraction) == "unsolved":
+    if kulfans:
         return airfoil_a.blend_with_another_airfoil(airfoil=airfoil_b, blend_fraction=fraction)
+    if np.library_of(fraction) == "unsolved":  # In the airfoils' own axes, as the curve, also where `airfoil_a` is a KulfanAirfoil
+        return Airfoil.blend_with_another_airfoil(airfoil_a, airfoil=airfoil_b, blend_fraction=fraction)
     from aerosandbox.geometry._chart import chart_of, has_nose, outline, union_knots, _BlendChart
 
     charts = [chart_of(airfoil_a), chart_of(airfoil_b)]

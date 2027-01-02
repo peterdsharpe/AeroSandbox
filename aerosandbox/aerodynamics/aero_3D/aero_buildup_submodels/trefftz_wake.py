@@ -2262,7 +2262,7 @@ def _yz_normals(s: dict, symmetric: bool, halves: bool | Scalar = 0.0) -> tuple[
 
 def _root_normal(wing: Wing, s: dict, halves: bool | Scalar = 0.0) -> tuple[Scalar, Scalar]:
     """
-    `_yz_normals` of a wing's strips `s` at its root: of a symmetric wing at its root (`Wing._root_is_last()`, exactly 0
+    `_yz_normals` of a wing's strips `s` at its root: of a symmetric wing at its root (`Wing._nearer_end_is_last()`, 0
     or 1) on its right side; of a fin at its first cross-section; of a wing drawn from tip to tip, by `halves` (its
     weight of having two halves), where it crosses the plane of symmetry. That is the mean of its strips' normals,
     mirrored to the right side, over the sections whose ends lie on opposite sides of the plane and the sections next
@@ -2276,7 +2276,7 @@ def _root_normal(wing: Wing, s: dict, halves: bool | Scalar = 0.0) -> tuple[Scal
         n_y, n_z = _yz_normals(s, True)
         right = onp.flatnonzero(onp.asarray(s["side"]) > 0)
         first, last = right[onp.argmin(xsec[right])], right[onp.argmax(xsec[right])]
-        is_last = wing._root_is_last()
+        is_last = wing._nearer_end_is_last()
         return (1 - is_last) * n_y[first] + is_last * n_y[last], (1 - is_last) * n_z[first] + is_last * n_z[last]
     n_y, n_z = _yz_normals(s, False)
     at = int(onp.flatnonzero(xsec == 0)[0])

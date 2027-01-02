@@ -5,7 +5,7 @@ import json
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from aerosandbox._files import _path
+from aerosandbox._files import _npz, _path
 from typing import TYPE_CHECKING, Any
 
 import numpy as onp
@@ -79,6 +79,8 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     for pattern in paths:
         pattern = _path(pattern)  # "~" is the home folder, as in `sol.save()`
         found = [pattern] if pattern.is_file() else sorted(glob.glob(str(pattern), recursive=True))
+        if not found and pattern.suffix != ".npz":  # A name as given to `sol.save()`, which adds ".npz"
+            found = sorted(glob.glob(str(_npz(pattern)), recursive=True))
         if not found:
             raise FileNotFoundError(f"No file is or matches `{pattern}`.")
         files.extend(Path(file) for file in found)

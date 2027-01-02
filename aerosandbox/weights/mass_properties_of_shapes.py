@@ -440,3 +440,12 @@ def _mass_properties_from_moments(moments: Sequence, origin) -> MassProperties:
         Iyz=mass * y * z - yz,
         Ixz=mass * x * z - xz,
     )
+
+
+def _with_mirror_image(mass_props: MassProperties) -> MassProperties:
+    """The mass properties of a body and of its mirror image about the XZ plane: of a part with `symmetric=True`."""
+    image = mass_props.copy()
+    image.y_cg = -image.y_cg
+    image.Ixy = -image.Ixy
+    image.Iyz = -image.Iyz
+    return mass_props + image

@@ -108,15 +108,17 @@ class Airplane(AeroSandboxObject):
         propulsors : Sequence[Propulsor] | None
             A list of Propulsor objects that are a part of the airplane.
         s_ref : Scalar | None
-            Reference area. If undefined, it is the area of the main wing (see `main_wing`), or
-            without any wings, that of the first fuselage, seen from above. It follows the
-            geometry: if you change the wing, `airplane.s_ref` changes, too.
+            Reference area. If undefined, it is the area of the main wing (see `main_wing`) with the gap at the
+            centerline of a symmetric wing whose root is off y = 0, `area(include_centerline_distance=True)`, as
+            `b_ref`; or without any wings, that of the first fuselage, seen from above. It follows the geometry: if
+            you change the wing, `airplane.s_ref` changes, too. (The gap is a rectangle of the mean geometric chord; the
+            default `c_ref` is that of the wing without the gap.)
         c_ref : Scalar | None
-            Reference chord. If undefined, it is the mean aerodynamic chord of the main wing, and
-            follows the geometry.
+            Reference chord. If undefined, it is the mean aerodynamic chord of the main wing without the gap at the
+            centerline, `mean_aerodynamic_chord()` (while `s_ref` and `b_ref` include it), and follows the geometry.
         b_ref : Scalar | None
-            Reference span. If undefined, it is the span of the main wing, and follows the
-            geometry.
+            Reference span. If undefined, it is the span of the main wing from tip to tip, with the gap,
+            `span(include_centerline_distance=True)`, and follows the geometry.
         analysis_specific_options : dict[type | str, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
@@ -207,7 +209,7 @@ class Airplane(AeroSandboxObject):
         wing = self._get_main_wing()
         if wing is not None:
             references = {
-                "s_ref": wing.area,
+                "s_ref": lambda: wing.area(include_centerline_distance=True),
                 "c_ref": wing.mean_aerodynamic_chord,
                 "b_ref": lambda: wing.span(include_centerline_distance=True),
             }
