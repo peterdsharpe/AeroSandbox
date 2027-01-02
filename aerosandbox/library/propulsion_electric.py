@@ -587,8 +587,8 @@ def electric_propeller_propulsion_analysis(
     ### Overall
     overall_efficiency = air_power / battery_power
 
-    # By name, as `locals()` would: `torch.compile()` of PyTorch 2.16 gives that after a graph break without some of them
-    return dict(
+    # By name: after a graph break, `torch.compile()` of PyTorch 2.16 gives `locals()` without some of them
+    results: dict[str, Any] = dict(
         total_thrust=total_thrust, n_engines=n_engines, propeller_diameter=propeller_diameter, op_point=op_point,
         motor_kv=motor_kv, motor_no_load_current=motor_no_load_current, motor_resistance=motor_resistance,
         wire_resistance=wire_resistance, battery_voltage=battery_voltage, propeller_tip_mach=propeller_tip_mach,
@@ -606,6 +606,7 @@ def electric_propeller_propulsion_analysis(
         esc_electrical_power=esc_electrical_power, wire_power_loss=wire_power_loss, wire_efficiency=wire_efficiency,
         battery_power=battery_power, battery_current=battery_current, overall_efficiency=overall_efficiency,
     )
+    return results
 
 
 def motor_resistance_from_no_load_current(no_load_current):
@@ -1018,7 +1019,7 @@ def mass_wires(
     mass_total = mass_conductor + mass_insulator
 
     if return_dict:
-        # By name, as `locals()` would: `torch.compile()` of PyTorch 2.16 gives that after a graph break without some of them
+        # By name: after a graph break, `torch.compile()` of PyTorch 2.16 gives `locals()` without some of them
         result = dict(
             wire_length=wire_length, max_current=max_current, allowable_voltage_drop=allowable_voltage_drop,
             material=material, insulated=insulated, max_voltage=max_voltage, wire_packing_factor=wire_packing_factor,

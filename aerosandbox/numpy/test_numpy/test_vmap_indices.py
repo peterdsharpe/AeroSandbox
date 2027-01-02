@@ -403,8 +403,8 @@ def test_numpy_and_nested_compiles_under_torch_compile():
 
 def test_library_under_torch_compile():
     """
-    Functions of AeroSandbox give under `torch.compile()` what they give without it, where PyTorch 2.16 raised an error of
-    its own (`x = np.asarray(x)` of a tensor that it was given, with a graph break after it; an array of objects;
+    Functions of AeroSandbox give under `torch.compile()` what they give without it, where PyTorch 2.16 raised an error
+    of its own (`x = np.asarray(x)` of a tensor that it was given, with a graph break after it; an array of objects;
     `np.reshape(a, -1)` of an array of NumPy) or gave `locals()` without some names after a graph break.
     """
     if not torch._dynamo.is_dynamo_supported():
@@ -418,7 +418,7 @@ def test_library_under_torch_compile():
         "np.reshape(a, -1)": lambda v: np.adopt(v) * np.reshape(onp.ones((2, 2)), -1),
         "locals()": lambda t: electric_propeller_propulsion_analysis(
             total_thrust=t, n_engines=2, propeller_diameter=0.5, op_point=asb.OperatingPoint(velocity=20.0),
-            motor_kv=500.0, motor_no_load_current=0.5, motor_resistance=0.05, wire_resistance=0.01, battery_voltage=22.0,
+            motor_kv=500.0, motor_no_load_current=0.5, motor_resistance=0.05, wire_resistance=0.01, battery_voltage=22,
         ),
     }
     inputs = {"np.asarray(f)": torch.tensor([1.0, 2.0, 4.0, 3.0], dtype=torch.float64)}
@@ -431,4 +431,4 @@ def test_library_under_torch_compile():
         for k, v in want.items():
             if isinstance(v, torch.Tensor):
                 torch.testing.assert_close(got[k], v, msg=f"{case}: {k}")
-                assert got[k].requires_grad == v.requires_grad, (case, k)
+                assert isinstance(got[k], torch.Tensor) and got[k].requires_grad == v.requires_grad, (case, k)

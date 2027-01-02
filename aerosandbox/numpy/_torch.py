@@ -331,6 +331,8 @@ def _apply(function, args, kwargs=None):
     if compiling:
         # (It cannot catch the error of PyTorch below.) A mask keeps its precision for what follows, as without it
         result = function(*_masks_as_integers(function, args), **kwargs)
+        if type(result) is torch.Tensor and any([result is x for x in [*args, *kwargs.values()]]):
+            result = result.view_as(result)  # As in `_adopt()`, for `x = np.asarray(x)` of a tensor that it was given
     else:
         try:
             result = function(*args, **kwargs)
@@ -355,8 +357,6 @@ def _apply(function, args, kwargs=None):
     if type(result) is torch.Tensor and not compiling and id(result) not in map(id, args):
         # This is new, so nobody else has it. `as_subclass()` would be one more step to differentiate.
         result.__class__ = Array
-    if compiling and type(result) is torch.Tensor and any([result is x for x in args]):
-        result = result.view_as(result)  # As in `_adopt()`, for `x = np.asarray(x)` of a tensor that it was given
     return _wrap(result, args)
 
 
@@ -374,7 +374,7 @@ for _name in _OPERATORS.split():
     ):
         # (NumPy's own arrays are of no library: `torch.compile()` cannot trace how `library_of()` finds that the first time)
         is_numpy = isinstance(other, (np.ndarray, np.generic))
-        if not is_numpy and type(other) not in _TENSORS_AND_NUMBERS and library_of(other) == "unsolved":
+        if type(other) not in _TENSORS_AND_NUMBERS and not is_numpy and library_of(other) == "unsolved":
             return NotImplemented
         with torch._C.DisableTorchFunctionSubclass():
             if is_numpy:

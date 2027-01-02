@@ -308,7 +308,7 @@ def mass_wing_basic_structure(
     )
 
     if return_dict:
-        # By name, as `locals()` would: `torch.compile()` of PyTorch 2.16 gives that after a graph break without some of them
+        # By name: after a graph break, `torch.compile()` of PyTorch 2.16 gives `locals()` without some of them
         return dict(
             wing=wing, design_mass_TOGW=design_mass_TOGW, ultimate_load_factor=ultimate_load_factor,
             suspended_mass=suspended_mass, never_exceed_airspeed=never_exceed_airspeed,
@@ -489,7 +489,7 @@ def mass_wing(
     )
 
     if return_dict:
-        # By name, as `locals()` would: `torch.compile()` of PyTorch 2.16 gives that after a graph break without some of them
+        # By name: after a graph break, `torch.compile()` of PyTorch 2.16 gives `locals()` without some of them
         return dict(
             wing=wing, design_mass_TOGW=design_mass_TOGW, ultimate_load_factor=ultimate_load_factor,
             suspended_mass=suspended_mass, never_exceed_airspeed=never_exceed_airspeed,
