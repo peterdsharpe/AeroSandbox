@@ -356,6 +356,73 @@ def test_a_record_is_a_start(tmp_path):
         other.set_initial({"span (design.py:1)": 1.0})
 
 
+def test_a_start_before_the_build_is_for_the_variables_made_after_it(tmp_path, capsys):
+    """
+    `set_initial(start)` before the variables are made raised an error. Each one takes its guess from the start as it is
+    made, by its label, in the solver's very numbers, and its `init_guess` sets only its scale; a scope is fitted as
+    from a record; a frozen variable keeps its value. When the solve begins: the duals, the variables that fit only by
+    order, with a warning, what `verbose` prints, and the error if nothing fits, as after the build.
+    """
+
+    def build(opti, speed=1.0):
+        span = opti.variable(init_guess=1.0)
+        with opti.named("case", speed=speed):
+            chord = opti.variable(init_guess=np.ones(3), log_transform=True, name="chord")
+        opti.subject_to(span >= 3 * chord[0])
+        opti.minimize((span - 2) ** 2 + np.sum((chord - np.array([1.0, 2.0, 3.0])) ** 2))
+        return span, chord
+
+    def build_edited(opti):  # The same, on other lines
+        span = opti.variable(init_guess=1.0)
+        with opti.named("case", speed=1.0):
+            chord = opti.variable(init_guess=np.ones(3), log_transform=True, name="chord")
+        opti.subject_to(span >= 3 * chord[0])
+        opti.minimize((span - 2) ** 2 + np.sum((chord - np.array([1.0, 2.0, 3.0])) ** 2))
+        return span, chord
+
+    opti = asb.Opti()
+    span, chord = build(opti)
+    sol = opti.solve(verbose=False)
+    path = tmp_path / "run.npz"
+    sol.save(path)
+
+    new = asb.Opti()
+    new.set_initial(sol, initialize_duals=True)
+    build(new)
+    assert onp.array_equal(new.initial()(new.x), sol(opti.x))  # So the same scales, too
+    new.solve(verbose=False)
+    assert onp.array_equal(new.initial()(new.lam_g), sol(opti.lam_g))
+
+    new = asb.Opti()
+    new.set_initial(path, verbose=True)
+    with new.named("case", speed=1.0):  # Of the label of one in the start
+        frozen = new.variable(init_guess=5.0, shape=3, freeze=True, name="chord")
+    new_span, new_chord = build(new, speed=1.5)
+    start = new.initial()
+    assert onp.all(start(frozen) == 5.0) and start(new_span) == sol(span)
+    assert start(new_chord) == pytest.approx(sol(chord), rel=1e-12)
+    new.solve(verbose=False)
+    text = " ".join(capsys.readouterr().out.split())
+    assert "for the variables made after it: copied 1; interpolated 1: case[speed=1.5]/chord along speed" in text
+
+    new = asb.Opti()
+    new.set_initial(sol)
+    edited_span, _ = build_edited(new)
+    assert new.initial()(edited_span) == 1.0  # Its line moved
+    with pytest.warns(UserWarning, match="taken in the order in which they were made"):
+        new.solve(verbose=False)
+    assert new.initial()(edited_span) == sol(span)
+
+    new = asb.Opti()
+    new.set_initial(sol)
+    z = new.variable(init_guess=1.0)
+    new.minimize(z**2)
+    with pytest.raises(ValueError, match="does not fit"):
+        new.solve(verbose=False)
+    with pytest.raises(ValueError, match="does not fit"):  # After the build, as before
+        new.set_initial(sol)
+
+
 def test_a_record_that_cannot_replace_its_file(tmp_path, monkeypatch):
     """As on Windows, while another program has the file open: the error, the old file, and no temporary one"""
     import os

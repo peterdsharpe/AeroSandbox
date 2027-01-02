@@ -5,6 +5,8 @@ fits the variables of another problem (see `Opti.named()` and `Opti.set_initial(
 
 import ast
 import collections
+import dataclasses
+import json
 import re
 from typing import Any
 
@@ -13,6 +15,43 @@ import numpy as np
 _LOCATION = re.compile(r" \([^()]*:\d+\)(?=(?: #\d+)?$)")  # " (design.py:12)", before a " #2"
 _COORDINATES = re.compile(r"\[([^\[\]/]*)\]/")  # "[speed_ratio=1.7, case='turn']/", of a scope
 _COUNT = re.compile(r" #\d+$")  # Of a label made again, as by a helper or a loop: "... #2"
+
+
+@dataclasses.dataclass
+class PendingStart:
+    """
+    A whole start given to an `Opti` before the variables that it has values for are made (see `Opti.set_initial()`):
+    each such variable takes its guess from it when it is made, and the next solve sets the rest.
+    """
+
+    where: str  # What it is, for messages: a path, "the solution" or "this dictionary"
+    saved: dict[str, np.ndarray]  # As in a checkpoint, by label
+    primals: bool
+    duals: bool
+    verbose: bool
+    n_constraints: int  # How many constraints had their duals from it when it was given
+    fitted_before: int = 0  # Variables that had theirs from it when it was given
+    made: int = 0  # Variables made since (or, if it was given before any fitted, all)
+    fitted: int = 0  # Of these, those that took theirs from it
+    counts: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # Labels made so far
+    taken: set[str] = dataclasses.field(default_factory=set)  # Its labels that a variable took
+    interpolated: list[str] = dataclasses.field(default_factory=list)
+    waiting: list[tuple[Any, np.ndarray]] = dataclasses.field(default_factory=list)  # Without one: (variable, its guess)
+    # By the count of a label made more than once, as by a loop: (variable, the label without its count, its own guess)
+    by_count: list[tuple[Any, str, np.ndarray]] = dataclasses.field(default_factory=list)
+    names: dict[str, None] = dataclasses.field(init=False)  # The labels of its variables, in order
+    axes: dict[str, dict[str, list]] = dataclasses.field(init=False)  # Their named axes, by label
+    repeats: collections.Counter = dataclasses.field(init=False)  # How often each label without its count is there
+
+    def __post_init__(self) -> None:
+        self.names = dict.fromkeys(str(name) for name in self.saved["variables"])
+        self.axes = json.loads(str(self.saved["axes"])) if "axes" in self.saved else {}
+        self.repeats = collections.Counter(without_count(name) for name in self.names)
+
+
+def without_count(label: str) -> str:
+    """A label without its count, " #2", of one made again, as by a helper or a loop."""
+    return _COUNT.sub("", label)
 
 
 def format_scope(name: str, coordinates: dict[str, Any]) -> str:

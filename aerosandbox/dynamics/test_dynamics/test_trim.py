@@ -634,6 +634,41 @@ def test_trims_in_a_loop_start_from_a_record_of_other_speeds(tmp_path, capsys):
     assert new_sol(new_trims[1.4].op_point.alpha_deg) == pytest.approx(sol(trims[1.4].op_point.alpha_deg), rel=1e-6)
 
 
+def test_a_trim_made_after_a_start_starts_at_its_solution():
+    """
+    The advice of the warning of held choices, with a `Trim`: `opti.set_initial(sol, initialize_duals=True)` before the
+    trim is made, here after a variable of the design, starts its unknowns at the solution, where the model makes its
+    choices. The call raised an error; after the build, the unknowns moved only after their choices.
+    """
+
+    def build(start=None):
+        opti = asb.Opti()
+        x_cg = opti.variable(init_guess=0.05, name="x_cg")
+        opti.subject_to(x_cg == 0.1)
+        if start is not None:
+            opti.set_initial(start, initialize_duals=True)
+        trim = asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=15),
+            mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg, Iyy=0.12),
+            controls=["Elevator"],
+            analysis=SimpleAero,
+            opti=opti,
+        )
+        return opti, trim
+
+    opti, trim = build()
+    sol = opti.solve(verbose=False)
+    again, trim_again = build(sol)
+    start = again.initial()
+    for get in (lambda t: t.op_point.alpha_deg, lambda t: t.deflections_deg["Elevator"]):
+        assert start(get(trim_again)) == sol(get(trim))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol_again = again.solve(verbose=False)
+    assert sol_again(trim_again.op_point.alpha_deg) == pytest.approx(sol(trim.op_point.alpha_deg), rel=1e-6)
+
+
 class AeroWithStall(asb.AeroBuildup):
     """A fast model of random airplanes, one for each operating point; `selected` chooses them."""
 

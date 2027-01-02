@@ -1007,6 +1007,43 @@ def test_held_choices_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     assert f"at the solutions from {len(starts)} of the 20 starts ({', '.join(starts)}; optimum 0 of the result)" in message
 
 
+def test_a_start_before_the_build_makes_the_held_choices_there():
+    """
+    The advice of the warning of held choices: build again, with `opti.set_initial(sol, initialize_duals=True)` as the
+    first line. An unknown that an analysis makes in the build, at its own guess, then starts at the solution, so its
+    choice is made there, and the solve warns of nothing. That call raised an error; after the build, it warns again.
+    """
+    from aerosandbox.numpy._dispatch import hold
+
+    def build(start=None):
+        opti = asb.Opti()
+        if start is not None:
+            opti.set_initial(start, initialize_duals=True)
+        x = opti.variable(init_guess=0.0)  # The design, without a name: by its code and line
+        opti.subject_to(x == 3)
+        y = opti.variable(init_guess=0.0)  # As an analysis's unknown, at its own guess
+        opti.subject_to(y == x)
+        k = 2 if hold(lambda v: bool(v > 1), y, message="whether y is beyond 1") else 1
+        opti.minimize((k * y) ** 2)
+        return opti, y
+
+    opti, y = build()
+    with pytest.warns(UserWarning, match=r"as the first line after `opti = asb.Opti\(\)`"):
+        sol = opti.solve(verbose=False)
+    again, y_again = build(sol)
+    assert again.initial()(y_again) == sol(y)  # Where the choice is made
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol_again = again.solve(verbose=False)
+    assert sol_again(y_again) == pytest.approx(3)
+    assert onp.array_equal(again.initial()(again.lam_g), sol(opti.lam_g))
+    late, _ = build()
+    late.set_initial(sol, initialize_duals=True)
+    with pytest.warns(UserWarning) as caught:  # And that of the solution
+        late.solve(verbose=False)
+    assert any("changed after the model made these choices" in str(w.message) for w in caught)
+
+
 def test_checks_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     """
     A check of the results (`np._dispatch.check_at_solution()`) warned once for each run of a sweep where it found
@@ -1931,8 +1968,11 @@ def test_checkpoints(tmp_path):
     third.variable(init_guess=[1.0, 2.0, 3.0])
     with pytest.raises(ValueError, match=r"does not fit.*\(3,\)"):
         third.set_initial(path)
-    with pytest.raises(ValueError, match="does not fit"):
-        asb.Opti().set_initial(path)
+    empty = asb.Opti()
+    empty.set_initial(path)  # For the variables still to come: so it raises when the solve begins
+    empty.minimize(np.sum(empty.variable(init_guess=[1.0, 2.0, 3.0]) ** 2))
+    with pytest.raises(ValueError, match=r"does not fit.*\(3,\)"):
+        empty.solve(verbose=False)
     with pytest.warns(UserWarning, match=r"Some constraints .* `x\[0\] \* x\[1\] >= y \(test_opti.py:\d+\)` as `product`"):
         edited.set_initial(path, initialize_primals=False, initialize_duals=True)
     assert onp.array_equal(edited.initial()(edited.lam_g), onp.load(path)["duals [solver]"])

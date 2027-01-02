@@ -922,10 +922,10 @@ def get_modes(
     ones than those that the eigenvalues carried along. No way of naming them can avoid that. The
     names are then those that the rules give at the solution, or the solve warns that they are
     other ones, for the modes (longitudinal or lateral) that the objective or a constraint uses:
-    then build the problem again in a new `Opti`, with the solution as its initial guess, and solve
-    it again. Modes that the problem does not use change nothing that it solves: for them,
-    `sol(modes)` warns instead, where the names are other ones; compute them again from the
-    solution's numbers, `get_modes(sol(airplane), ...)`.
+    then build the problem again in a new `Opti`, with `opti.set_initial(sol, initialize_duals=True)`
+    as its first line, and solve it again. Modes that the problem does not use change nothing that
+    it solves: for them, `sol(modes)` warns instead, where the names are other ones; compute them
+    again from the solution's numbers, `get_modes(sol(airplane), ...)`.
 
     If the optimizer moves two eigenvalues of different modes until they merge into a complex
     pair, these modes no longer exist as named, and all outputs of the two pairs (of the
