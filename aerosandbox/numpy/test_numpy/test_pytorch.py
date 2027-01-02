@@ -1360,6 +1360,10 @@ def gradient_of_a_batch():
     x = a.clone().requires_grad_()
     return torch.autograd.grad((solve(x, b) * c).sum(), x)[0]
 t = torch.tensor([0.1, -0.2], dtype=torch.float64)
+ac = a + 1j * torch.randn(4, n, n, generator=g, dtype=torch.float64) / n**0.5
+bc = b.to(ac.dtype)
+singular = a.clone()
+singular[1, :, 0] = 0
 ways = [
     lambda: solve(a, b),
     lambda: np.linalg.inv(a),
@@ -1373,13 +1377,17 @@ ways = [
     lambda: hessian(energy)(t),
     lambda: jacrev(jacfwd(jacrev(energy)))(t),
     lambda: vmap(grad(lambda a: np.linalg.slogdet(a)[1]))(a),
+    lambda: solve(ac, bc),
+    lambda: np.linalg.slogdet(ac)[0],
+    lambda: (lambda x: torch.autograd.grad(solve(x, bc).abs().sum(), x)[0])(ac.clone().requires_grad_()),
+    lambda: np.linalg.cond(singular, 1),
 ]
 results = [[f() for f in ways] for _ in range(2)]
 torch.set_num_threads(1)  # Right
 for i, f in enumerate(ways):
     expected = f()
     for result in results:
-        assert torch.allclose(result[i], expected, rtol=1e-10, atol=1e-10 * float(expected.abs().max())), i
+        assert torch.allclose(result[i], expected, rtol=1e-10, atol=1e-10 * float(expected[torch.isfinite(expected)].abs().max())), i
 """
     run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr[-2000:]
