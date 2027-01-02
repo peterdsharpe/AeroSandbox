@@ -149,6 +149,6 @@ def test_old_addresses_of_hidden_names():
     with pytest.warns(DeprecationWarning, match=r"_python\.importing\.lazy_import`"):
         assert pickle.loads(b"caerosandbox.tools.python.importing\nlazy_import\n.") is importing_module.lazy_import
     with pytest.warns(DeprecationWarning, match=r"labellines\.core\._labelLine`"):
-        from aerosandbox.tools.pretty_plots.labellines.core import labelLine  # noqa: F401
+        from aerosandbox.tools.pretty_plots.labellines.core import labelLine  # noqa: F401  # ty: ignore[import-not-found]  # A path of 4.x, made when `pretty_plots` is imported
     with pytest.warns(DeprecationWarning, match=r"_utilities\.natural_univariate_spline\.NaturalUnivariateSpline`"):
-        from aerosandbox.tools.pretty_plots.utilities.natural_univariate_spline import NaturalUnivariateSpline  # noqa: F401
+        from aerosandbox.tools.pretty_plots.utilities.natural_univariate_spline import NaturalUnivariateSpline  # noqa: F401  # ty: ignore[import-not-found]  # A path of 4.x, made when `pretty_plots` is imported

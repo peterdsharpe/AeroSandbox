@@ -49,7 +49,9 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _StabilityDerivatives,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _check_flow_along_lifting_lines,
     _compute_forward_directions,
+    _get_moment_of_curvature,
     _get_swept_section_aerodynamics,
 )
 import copy
@@ -95,6 +97,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
     no work on its pitching moment C. 'D_profile' includes this force, so in rotation it can be negative. At rates
     of q c / (2 V) above about 0.5, as near zero airspeed, the force grows without bound, outside the range of a strip
     model.
+    In a flow within 5 degrees of a lifting line, as along the span of a wing in a sideslip of 90 degrees or of an
+    unswept fin at an angle of attack of 90 degrees, the strips' airfoils see almost no flow and their drag is too high, far
+    too high within about 1 degree: it warns there, as `LiftingLine` does. `AeroBuildup` estimates it better.
 
     It takes a batch of operating points of any shape, and then each result has the shape of the batch. It solves one
     point after the other: `LiftingLine` solves a batch at once, which is much faster.
@@ -316,6 +321,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             - 'D' : the drag force [N]. Definitionally, this is in wind axes.
             - 'D_induced' and 'D_profile' : its two parts [N]. In rotation, 'D_profile' includes the drag on the
               sections' moments, and can be negative.
+              With `added_velocity`, both are taken along the wind that each strip meets, of the freestream and the
+              field, and 'D' along the airplane's wind axis: so 'D' also holds the field's tilt of the forces, and
+              differs from their sum by that.
             - 'l_b', the rolling moment, in body axes [Nm]. Positive is roll-right.
             - 'm_b', the pitching moment, in body axes [Nm]. Positive is pitch-up.
             - 'n_b', the yawing moment, in body axes [Nm]. Positive is nose-right.
@@ -513,12 +521,18 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         )
         # Nx3, represents the freestream velocity at each panel collocation point (c)
         added_changes_along_half_chord = None
+        # And across the chord, perpendicular to the lifting line, for the moment of the flow's curvature
+        half_chords_across = -local_forward_direction * _as_column(chords * cos_sweeps / 2)
+        velocity_changes_across_half_chord = self.op_point.compute_rotation_velocity_geometry_axes(half_chords_across)
         if self.added_velocity is not None:
             added_velocities = self.added_velocity(vortex_centers)
             freestream_velocities = freestream_velocities + added_velocities
             added_changes_along_half_chord = (
                 self.added_velocity(vortex_centers + chord_vectors / 2)
                 - added_velocities
+            )
+            velocity_changes_across_half_chord = velocity_changes_across_half_chord + (
+                self.added_velocity(vortex_centers + half_chords_across) - added_velocities
             )
 
         ### Save things to the instance for later access
@@ -534,8 +548,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 freestream_velocities
             ):  # Variables of the user's problem in the field: its equations go there
                 self.opti, self.opti_provided, self.solve = opti, True, False
+        _check_flow_along_lifting_lines("NonlinearLiftingLine", freestream_velocities, normal_directions, local_forward_direction)
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
-        # the angle of attack at 3/4 of the chord. The same holds for `added_velocity`.
+        # the angle of attack at 3/4 of the chord, and the curvature adds a moment (`_get_moment_of_curvature()`). The
+        # same holds for `added_velocity`.
         velocity_changes_along_half_chord = (
             self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
         )
@@ -543,6 +559,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             velocity_changes_along_half_chord = (
                 velocity_changes_along_half_chord + added_changes_along_half_chord
             )
+        V_normal_changes_across = np.sum(velocity_changes_across_half_chord * normal_directions, axis=1)
         airfoil_stack = _AirfoilStack(airfoils, self.section_model, self._get_section_inputs())
         # Not `self` in `get_sections()`: it is in the residual below, which must not keep the analysis alive (see
         # `np.differentiate_root()`)
@@ -561,7 +578,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
 
             alphas = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
             machs = V_perpendicular / speed_of_sound
-            Res = V_perpendicular * chords / kinematic_viscosity
+            Res = np.maximum(V_perpendicular * chords / kinematic_viscosity, 1)  # NeuralFoil takes its logarithm, as in `LiftingLine`
             aero = _get_swept_section_aerodynamics(
                 airfoil_stack,
                 alphas=alphas,
@@ -571,6 +588,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 control_surfaces=_stack_control_surfaces(control_surfaces),
                 **settings,
             )
+            curvature = _get_moment_of_curvature(V_normal_changes_across, V_normal, V_aft, machs)
+            aero = {**aero, "CM": aero["CM"] + curvature}
             return alphas, V_perpendicular, aero
 
         if by_numbers and self.section_model is not None and _find_in(self, np.library_of) is None:
@@ -871,6 +890,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         D = -force_total_wind[0]
         Di = -force_inviscid_wind[0]
         Dp = -force_profile_wind[0]
+        if self.added_velocity is not None:  # Each strip's along the wind that it meets (see `LiftingLine`)
+            winds = freestream_velocities - rotation_freestream_velocities
+            directions = winds / _as_column((np.sum(winds**2, axis=1) + 1e-30) ** 0.5)
+            Di, Dp = (
+                np.sum(np.sum(forces * directions, axis=1))
+                for forces in (forces_inviscid_geometry, forces_profile_geometry)
+            )
         Y = force_total_wind[1]
         l_b = moment_total_body[0]
         m_b = moment_total_body[1]
@@ -1317,7 +1343,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
 
             ### Draw the streamlines
             if draw_streamlines:
-                import aerosandbox.tools.pretty_plots as p
+                import aerosandbox.tools._pretty_plots as p
 
                 for line in lines:
                     plotter.add_mesh(

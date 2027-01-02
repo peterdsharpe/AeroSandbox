@@ -5,7 +5,7 @@ from typing import Iterable, overload
 from tqdm import tqdm
 
 import aerosandbox.numpy as np
-from aerosandbox.tools.pretty_plots._utilities.natural_univariate_spline import (
+from aerosandbox.tools._pretty_plots._utilities.natural_univariate_spline import (
     NaturalUnivariateSpline as Spline,
     _SplineDegree,
 )

@@ -55,6 +55,12 @@ _RENAMED_RESULTS = {
     "Xnp": "'x_np'",
 }
 
+# The pitching moment of an airfoil is "CM", and that of an airplane "Cm": the key of one asked of the other, and the hint
+_SIBLING_KEYS = {
+    "CM": ("Cm", "the pitching moment of an airplane is 'Cm' ('CM' is that of an airfoil, and 'Cl' is the rolling moment)"),
+    "Cm": ("CM", "the pitching moment of an airfoil is 'CM' ('Cm' is that of an airplane)"),
+}
+
 
 class _Results(dict):
     """
@@ -90,6 +96,9 @@ class _Results(dict):
             raise _renamed.with_guide(
                 KeyError(_renamed.message("results", key, _renamed.RENAMED[key], "key"))
             )
+        sibling = _SIBLING_KEYS.get(key)
+        if sibling is not None and dict.__contains__(self, sibling[0]):
+            raise KeyError(f"{key!r}: {sibling[1]}.")
         raise KeyError(key)
 
 
@@ -651,8 +660,10 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
 @functools.lru_cache
 def _get_argument_names(cls: type) -> tuple[list[str], bool]:
     """Get the names of the arguments of a class, and whether it also takes others (`**kwargs`)."""
-    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside.
-    signature = inspect.signature(cls.__init__, follow_wrapped=False)
+    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside: but through
+    # `_renamed.old_arguments()`, since `__new__` checks the old names of the table itself.
+    init = inspect.unwrap(cls.__init__, stop=lambda f: not getattr(f, "_takes_old_names", False))
+    signature = inspect.signature(init, follow_wrapped=False)
     parameters = list(signature.parameters.values())[1:]  # Without `self`
     names = [
         p.name for p in parameters if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)

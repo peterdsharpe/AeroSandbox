@@ -6,6 +6,7 @@ import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox.library.weights.raymer_cargo_transport_weights import _thinnest
 from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
+from aerosandbox.geometry.airplane import _index_of_wing
 
 
 # From Raymer: "Aircraft Design: A Conceptual Approach", 5th Ed.
@@ -427,7 +428,7 @@ def mass_flight_controls(
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     fuselage: asb.Fuselage | None = None,
-    main_wing: asb.Wing | None = None,
+    main_wing: "asb.Wing | str | None" = None,
 ) -> float:
     """
     Compute the mass of the flight controls for a general aviation aircraft, according to
@@ -445,8 +446,8 @@ def mass_flight_controls(
         The fuselage to use for computing the flight controls mass. If fuselage is None, or if
         there are no fuselages in the airplane object, the flight controls mass will be computed
         without a fuselage.
-    main_wing : asb.Wing | None
-        The main wing to use for computing the flight controls mass. If main_wing is None, this
+    main_wing : asb.Wing | str | None
+        The main wing to use for computing the flight controls mass, or its name. If main_wing is None, this
         is the one that `airplane.main_wing` names, or the only wing. If there are no wings in
         the airplane object, the flight controls mass will be computed without a main wing.
 
@@ -474,6 +475,8 @@ def mass_flight_controls(
         fuselage_length_factor = 1
 
     ### Handle the main wing argument and get the wing span factor
+    if isinstance(main_wing, str):
+        main_wing = airplane.wings[_index_of_wing(airplane.wings, main_wing, "main_wing")]
     if main_wing is None:
         if len(airplane.wings) == 0:
             pass

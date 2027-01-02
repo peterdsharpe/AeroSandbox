@@ -122,7 +122,7 @@ for i in range(2):
         opti=opti,
     )
     sol = opti.solve(verbose=False)
-    CL_frictionless.append(sol(panel_method.Cl) / np.sqrt(1 - mach[i] ** 2))
+    CL_frictionless.append(sol(panel_method.CL) / np.sqrt(1 - mach[i] ** 2))
 lift_lost_to_friction = np.array(CL_frictionless) - CL[:2]
 # The least drag that is possible: smooth flow over both sides of a flat plate.
 CD_plate = 2 * Cf_flat_plate(Re[:2], method="blasius")

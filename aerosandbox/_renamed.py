@@ -81,7 +81,7 @@ RENAMED = {
     "flap_deflection_angle": "flap_deflection_angle_deg",
     "sweep": "sweep_deg",
     "phi": "phi_deg",
-    "angle_of_attack": "angle_of_attack_deg",
+    "angle_of_attack": "alpha_deg",
     "bank_angle": "bank_angle_deg",
     "flight_path_angle": "flight_path_angle_deg",
     "mset_alpha": "mset_alpha_deg",
@@ -169,6 +169,7 @@ def old_arguments(init: Callable[..., None]) -> Callable[..., None]:
                 kwargs[new] = kwargs.pop(old)
         init(self, *args, **kwargs)
 
+    setattr(wrapper, "_takes_old_names", True)  # For `common._get_argument_names()`, which looks through it
     return wrapper
 
 
@@ -293,7 +294,7 @@ def check_override(owner: str, method, base) -> None:
 
 def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
     """Make a function or method raise errors that name the new names of its arguments in degrees; see above."""
-    rules = get_rules(f)
+    rules = get_rules.__wrapped__(f)  # Once, and not in the cache, which would keep a function made in a function
     owner = f"{getattr(f, '__qualname__', f)}()"
 
     @functools.wraps(f)

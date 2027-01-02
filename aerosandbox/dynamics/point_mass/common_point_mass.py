@@ -864,7 +864,7 @@ class _DynamicsPointMassBaseClass(_Batched):
         if backend == "pyvista":
             with optional_package():
                 import pyvista as pv
-            import aerosandbox.tools.pretty_plots as p
+            import aerosandbox.tools._pretty_plots as p
 
             mesh: pv.DataSet | pv.MultiBlock
             if vehicle_model is None:

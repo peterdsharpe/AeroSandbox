@@ -1057,7 +1057,7 @@ def test_XFLR5_round_trip(tmp_path):
         asb.Airplane(name="Round trip", wings=wings).export_XFLR5_xml(
             path,
             mass_props=mass_props,
-            mainwing=wings[0],
+            main_wing=wings[0],
             elevator=wings[1],
             fin=wings[2],
         )

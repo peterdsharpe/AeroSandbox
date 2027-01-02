@@ -338,7 +338,7 @@ def test_quaternion_tumbles_through_the_vertical():
     exact = up @ turn
 
     flight = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(
-        exact[0], mass_props, **rates
+        mass_props, exact[0], **rates
     ).simulate(time, lambda dyn: None)
     assert get_body_axes_in_earth_axes(flight) == pytest.approx(exact, abs=1e-6)
     assert flight.theta[20] == pytest.approx(np.pi / 2, abs=1e-6)
@@ -384,7 +384,10 @@ def test_quaternion_from_euler_angles_and_rotation_matrices():
     by_angles = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(
         phi=phi, theta=theta, psi=psi
     )
-    by_matrix = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(matrices)
+    by_matrix = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(rotation_matrix=matrices)
+    # `mass_props` first, as in `from_euler_angles()`: the other order is an error that says so
+    with pytest.raises(TypeError, match="takes `mass_props` first"):
+        asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(matrices)
     for dyn in (by_angles, by_matrix):
         quaternion = onp.array([dyn.q0, dyn.q1, dyn.q2, dyn.q3])
         assert onp.abs(onp.sum(quaternion * expected, axis=0)) == pytest.approx(1)
@@ -395,15 +398,15 @@ def test_quaternion_from_euler_angles_and_rotation_matrices():
 
     for shape in [(3, 3, 2, 2), (3,), (3, 3, 50)]:  # Only (3, 3) or (N, 3, 3), not the points last
         with pytest.raises(ValueError, match="shape"):
-            asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(onp.ones(shape))
+            asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(rotation_matrix=onp.ones(shape))
     # Three points in the layout of 4.6, with the points last, have the right shape, but are no rotations
     with pytest.raises(ValueError, match="not a rotation"):
-        asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(onp.moveaxis(matrices[:3], 0, -1))
+        asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(rotation_matrix=onp.moveaxis(matrices[:3], 0, -1))
 
     # Half turns about each axis, where q0 = 0
     for i in range(3):
         dyn = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(
-            2 * onp.outer(onp.eye(3)[i], onp.eye(3)[i]) - onp.eye(3)
+            None, 2 * onp.outer(onp.eye(3)[i], onp.eye(3)[i]) - onp.eye(3)
         )
         assert [dyn.q0, dyn.q1, dyn.q2, dyn.q3] == pytest.approx(onp.eye(4)[i + 1])
 
@@ -411,7 +414,7 @@ def test_quaternion_from_euler_angles_and_rotation_matrices():
     psi = np.linspace(0, 4 * np.pi, 101)
     by_angles = asb.DynamicsRigidBody3DBodyQuaternion.from_euler_angles(psi=psi)
     by_matrix = asb.DynamicsRigidBody3DBodyQuaternion.from_rotation_matrix(
-        np.rotation_matrix_from_euler_angles(0 * psi, 0 * psi, psi)
+        rotation_matrix=np.rotation_matrix_from_euler_angles(0 * psi, 0 * psi, psi)
     )
     for name in ("q0", "q3"):
         assert getattr(by_matrix, name) == pytest.approx(getattr(by_angles, name))
