@@ -180,9 +180,10 @@ class LinearizedFlight(AeroSandboxObject):
         and it crosses the stall far more often than a Gaussian with them would: so hold the margin to the stall as a
         multiple of the RMS, as in the example, and read no probability from it. In nonlinear flights of 2.5 minutes,
         100 per case, of that light airplane, trainer and glider, each with two simple pilots who hold pitch and bank
-        (at crossovers of 1 and 0.3 times sqrt(g / b_ref)), alpha_deg was within 6% below and 10% above these values
+        without delay (at crossovers of 1 and 0.3 times sqrt(g / b_ref)), alpha_deg was within 6% below and 10% above these values
         where the margin to the stall's onset was 6 RMS values or more, and load_factor within 10% below and 13% above;
-        only the glider with the faster pilot, whose loop then meets its phugoid, swung up to 1.4 times as far. At a
+        only the glider with the faster pilot, whose loop then meets its phugoid, swung up to 1.4 times as far, and with
+        the slower one, its beta_deg was up to 1.3 times as large. At a
         margin of 7 RMS values or more, none of 3200 flights touched the stall's onset; at 5.5 to 7, at most 6 of 100
         did, and none departed; at 4 to 5.5, 4 to 100 of 100 did, and up to 3 of 100 departed.
 
