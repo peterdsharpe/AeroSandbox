@@ -39,7 +39,9 @@ from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.wing import Wing
+    from aerosandbox.numpy.typing import Vectorizable
     from aerosandbox.manufacturing.materials import Stock
+    from aerosandbox.structures._built_up import _Sections
 
 _GROW = 1e-3  # How far a notch or a cut reaches past what it cuts [m], so that it cuts clean (judged)
 _SLIVER = 1e-8  # Pieces of a cut rib smaller than this [m^2] are left out (judged: 0.01 mm^2)
@@ -81,6 +83,11 @@ def _size(stock: "Stock", name: str) -> float:
     return float(size)
 
 
+def _thickness(item) -> float:
+    """The thickness of a skin, film or shear web [m]: its own, or its stock's."""
+    return _size(item.stock, "thickness") if item.thickness is None else float(item.thickness)
+
+
 class Layer(AeroSandboxObject):
     """
     One layer of a spar cap: a strip (stacked on the one before) or a rod (beside it), from the root to `ends_at`.
@@ -92,10 +99,11 @@ class Layer(AeroSandboxObject):
     stock : Stock
         A strip (its `thickness` and `width`) or a rod (its `diameter`).
     ends_at : float
-        The span fraction where it ends (see `Wing.section_at()`): each layer ends at or before the one before it.
+        The span fraction where it ends (see `Wing.section_at()`): each layer ends at or before the one before it. It may
+        be an unknown of an `Opti` for `WingStructure.sections()`, whose stations move with it.
     """
 
-    def __init__(self, stock: "Stock", ends_at: float = 1.0):
+    def __init__(self, stock: "Stock", ends_at: "Vectorizable" = 1.0):
         self.stock = stock
         self.ends_at = ends_at
 
@@ -189,7 +197,7 @@ class SparCap(AeroSandboxObject):
     Parameters
     ----------
     x_over_c : float
-        Where along the chord its center lies.
+        Where along the chord its center lies (an unknown of an `Opti` too, for `WingStructure.sections()`).
     layers : list[Layer]
         From the skin in: strips stack, rods lie side by side (first in the middle, then aft, forward, ...).
     side : str
@@ -199,12 +207,14 @@ class SparCap(AeroSandboxObject):
     """
 
     def __init__(
-        self, x_over_c: float, layers: Sequence[Layer], *, side: _Sides = "both", width: float | None = None
+        self, x_over_c: "Vectorizable", layers: Sequence[Layer], *, side: _Sides = "both", width: float | None = None
     ):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
-        ends = [layer.ends_at for layer in layers]
-        if not layers or any(b > a for a, b in zip(ends, ends[1:])):
+        from aerosandbox.numpy import is_number
+
+        ends = [layer.ends_at for layer in layers]  # Numbers are checked; unknowns (for `sections()`) are the optimizer's
+        if not layers or any(is_number(a) and is_number(b) and b > a for a, b in zip(ends, ends[1:])):
             raise ValueError("A `SparCap` needs layers, each ending at or before the one before it (from the skin in).")
         self.x_over_c = x_over_c
         self.layers = list(layers)
@@ -273,14 +283,32 @@ class ShearWeb(AeroSandboxObject):
     the end plane, which the end rib's outer face lies on).
 
     Experimental: its names, arguments and results may change in any 5.x release.
+
+    Parameters
+    ----------
+    stock : Stock
+        A sheet.
+    between : str
+        "caps": between the first `SparCap`'s stacks.
+    grain_deg : float
+        The angle of its grain from the span [degrees]: 90 (the default), vertical.
+    thickness : float | None
+        Its thickness [m], which may be an unknown of an `Opti` for `WingStructure.sections()` (the parts take numbers,
+        `sol(structure)`); None (the default): the stock's.
     """
 
-    def __init__(self, stock: "Stock", between: Literal["caps"] = "caps", grain_deg: float = 90.0):
+    thickness = None  # Also for a `ShearWeb` saved before it could be given
+
+    def __init__(
+        self, stock: "Stock", between: Literal["caps"] = "caps", grain_deg: float = 90.0, *, thickness: "Vectorizable | None" = None
+    ):
         if between != "caps":
             raise ValueError('A `ShearWeb` lies between the caps: `between="caps"`.')
         self.stock = stock
         self.between = between
         self.grain_deg = grain_deg
+        if thickness is not None:
+            self.thickness = thickness
 
 
 class Skin(AeroSandboxObject):
@@ -298,12 +326,29 @@ class Skin(AeroSandboxObject):
     in the covers' contact with the ribs.
 
     Experimental: its names, arguments and results may change in any 5.x release.
+
+    Parameters
+    ----------
+    stock : Stock
+        A sheet (a film's: `Film`).
+    chord : tuple[float, float]
+        The stretch it covers, as fractions of the chord (numbers, or unknowns of an `Opti` for
+        `WingStructure.sections()`).
+    side : str
+        "upper", "lower" or "both".
+    grain_deg : float
+        The angle of its grain from the span [degrees].
+    thickness : float | None
+        Its thickness [m], which may be an unknown of an `Opti` for `WingStructure.sections()` (the parts take numbers,
+        `sol(structure)`); None (the default): the stock's.
     """
 
     _group = "skin"
+    thickness = None  # Also for a `Skin` saved before it could be given
 
     def __init__(
-        self, stock: "Stock", *, chord: tuple[float, float] = (0.0, 1.0), side: _Sides = "both", grain_deg: float = 0.0
+        self, stock: "Stock", *, chord: tuple[float, float] = (0.0, 1.0), side: _Sides = "both", grain_deg: float = 0.0,
+        thickness: "Vectorizable | None" = None,
     ):
         if side not in ("upper", "lower", "both"):
             raise ValueError(f'`side` must be "upper", "lower" or "both", not {side!r}.')
@@ -311,6 +356,8 @@ class Skin(AeroSandboxObject):
         self.chord = tuple(chord)
         self.side = side
         self.grain_deg = grain_deg
+        if thickness is not None:
+            self.thickness = thickness
 
 
 class Film(Skin):
@@ -881,10 +928,10 @@ class _Build:
             total, key = 0.0, []
             for c in self.covers:
                 if c is outside_of:
-                    total += _size(c.stock, "thickness") / 2
+                    total += _thickness(c) / 2
                     break
                 if sides[e] and _covers_edge(c, sides[e], middle[e]):
-                    total += _size(c.stock, "thickness")
+                    total += _thickness(c)
                     key.append(id(c))
             distances.append(total * st.factor[edge_of[e]])
             keys.append(tuple(key))
@@ -1228,13 +1275,13 @@ class _Build:
                 sections, normals = [], []
                 for f in (a, b):
                     st = self.station(f, planes.get(round(f, 12)))
-                    bottom = self._stack_inner(st, cap, "lower", b, _size(web.stock, "thickness"))
-                    top = self._stack_inner(st, cap, "upper", b, _size(web.stock, "thickness"))
+                    bottom = self._stack_inner(st, cap, "lower", b, _thickness(web))
+                    top = self._stack_inner(st, cap, "upper", b, _thickness(web))
                     sections.append(st.to_3d(onp.stack([bottom, top])))
                     normals.append(st.normal)
                 pieces = _web_pieces(onp.array(sections), onp.array(normals), web.stock, web.grain_deg)
                 for p, (piece, ends) in enumerate(pieces):
-                    shape = FormedSheet(piece, _size(web.stock, "thickness"), grain_deg=web.grain_deg, normals=ends)
+                    shape = FormedSheet(piece, _thickness(web), grain_deg=web.grain_deg, normals=ends)
                     self._web_shapes.append(shape)
                     name = f"shear web {w + 1}.{j + 1}" + (f" piece {p + 1}" if len(pieces) > 1 else "")
                     groups.setdefault("shear webs", []).append(
@@ -1259,7 +1306,7 @@ class _Build:
                     cuts = [(s, x) for s in ("upper", "lower") for x in (x0, x1)]
                     lines = onp.array([self._stretch(self.station(f), cover, kind, x0, x1, cuts) for f in (a, b)])
                     sections, faces = lines[:, 0], lines[:, 1:].transpose(1, 0, 2, 3)  # The faces: (2, 2, n, 3)
-                    thickness = _size(cover.stock, "thickness")
+                    thickness = _thickness(cover)
                     planks = _planks(sections, cover.stock, cover.grain_deg)
                     for p, (first, last) in enumerate(planks):
                         shape = FormedSheet(
@@ -1300,7 +1347,7 @@ class _Build:
         are cut where they cross.
         """
         _, points, xc, _, distances, edge_of, _ = self.inset(st, cuts, outside_of=cover)
-        half = _size(cover.stock, "thickness") / 2 * st.factor[edge_of]
+        half = _thickness(cover) / 2 * st.factor[edge_of]
         i_le = int(onp.argmin(xc))
         clipped = onp.clip(xc, 0.0, 1.0)  # As `_covers_edge()`
         within = (clipped >= x0 - 1e-12) & (clipped <= x1 + 1e-12)
@@ -1813,6 +1860,134 @@ class WingStructure(AeroSandboxObject):
 
     def __repr__(self) -> str:
         return f"WingStructure '{self.name}' ({len(self.items)} items)"
+
+    def sections(self, wing: "Wing") -> "_Sections":
+        """
+        The built-up sections of this structure on `wing`, at stations along its structural line: stiffness, mass, the
+        shear center and the margins of its members, from the same items as its parts, evaluated smoothly, so that every
+        number may be an unknown of an `Opti` (the airfoils' Kulfan weights, the chords, a cap's `x_over_c`, a layer's
+        `ends_at` and the `thickness` of skins and webs). Members count their stiffness where their stock has a
+        `material`, and their mass in any case.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
+
+        The sections are normal to the structure's line, per length along it, as a beam along the spar and
+        `AeroelasticAnalysis` take them: the line runs at the first `SparCap`'s x/c (else the first `Spar`'s, else the
+        quarter chord), straight between the wing's cross-sections, and each station's section is its airfoil squeezed
+        along the chord by the cosine of the line's sweep (exact for a straight, prismatic wing; tapered, its sheets
+        a little stiffer than the section cut normal to the line: at taper 0.4 and 30 degrees of sweep, EI +1.5% and GJ
+        +4.8%, at 45 degrees +1.5% and +5.7%, at 10 degrees +0.7% and +1.9%, swept forward 30 degrees -1.6% and -4.7%).
+        One convention holds for all of it: `y` is the length along the line, so a lift per span w is a force per length
+        w * cos_sweep along it; bending moments are about the axis normal to the line in the wing's plane, torques about
+        the line itself (nose up); and the x/c of the section (`shear_center_x_over_c`, `mass_x_over_c`) are fractions of
+        the wing's chord, as `AeroelasticAnalysis(axis_x_over_c=, mass_x_over_c=)` takes them. Near a swept root, within about a
+        chord of it, the real normal section crosses into the other half; there the sections go on as if the wing did,
+        as a beam clamped at the line's root. The stations lie along each bay between the wing's cross-sections and the
+        layers' ends, and move with the ends; where a layer ends, there is one station with it and one without.
+
+        Parameters
+        ----------
+        wing : Wing
+            The wing, of numbers or unknowns (the one that the optimizer changes, not a copy placed in an airplane).
+
+        Returns
+        -------
+        The sections, each result of shape (..., n_stations): `y` (the length along the line from the root [m]),
+        `cos_sweep` (of the line), `chord` (the wing's), `EI` and `EI_chordwise` [N m^2], `GJ` [N m^2] about the line,
+        `shear_center_x_over_c` and `mass_x_over_c` (fractions of the chord, as `AeroelasticAnalysis(axis_x_over_c=)`
+        takes its axis), `mass_per_length` [kg/m] along the line; `mass()` [kg], of both halves of a symmetric wing
+        (without the ribs); and `margins(bending_moment=, shear=, torque=)`, the failure index of each mode of each
+        member under loads along the line, whose `constraints()` go to `opti.subject_to()` and whose `sizing()` says,
+        of a solution, what sizes each member and where.
+
+        `EI` is the stiffness in bending up and down of a section free to bend fore and aft, as a wing under lift is:
+        EI_zz - EI_xz^2 / EI_xx about the level axes through its neutral axis (Feather's D-box: 1.7 N m^2, where about
+        the level axis it has 3.0); `EI_chordwise` is the other way round. Stresses count the product term, too; a beam
+        of `EI` alone leaves out the coupling of the two bendings. Each cover is read at points along it, so its largest
+        strain is where it is: at the ends of each of its pieces and where it runs parallel to the neutral axis, its
+        shear where the walls cross that axis, and its compression in buckling where it is largest for the critical
+        stress there, which grows with the local curvature (so a flatter point of less compression may buckle first).
+
+        The margins check each cap's and strip's strength at its corners (in tension and in compression, by
+        `compressive_strength` where the material has one) and a cap's buckling on its web; each web's strength, its
+        shear strength, and its buckling under compression, bending in its plane and shear together; each cover's
+        strength, shear strength and buckling (compression and shear together, between its edges and the ribs,
+        curved: along each piece, where its compression over its critical stress, with the square of its shear over its
+        own, is largest); a spar tube's strength and shear strength; that each web fits between its caps, and the
+        leading-edge stock between the covers (which, where it has no room, the sections put where the airfoil is
+        thickest: with numbers an error, in an optimization its margin says by how much). Not checked: crippling, the
+        ribs (crushing), bonds, a post-buckled skin, a skin's strength under its stress along the span and its shear
+        together (each is checked alone, so a skin near both limits at one place may fail within its margins), and
+        films, whose tension is not modeled (a film wrinkles at once under compression or shear; it carries its share
+        of the torsion only while it stays taut).
+
+        These are the numbers of section theory, far from the root. The root holds the sections' warping, so that near
+        it the wing twists less, and about another axis (by lane "walls", 13% of the twist per torque for Feather's wing,
+        whose carbon trailing-edge strip lies on an open film); a layer's end releases its force, which twists the wing
+        a little, too. A member with stiffness that hangs on an open wall (a film, or a sheet on one side), as that
+        strip, passes its force to the rest only over a length along the span: near the root and where members end, the
+        wing is softer than `EI` (Feather's tip bends 3.7 mm, where a beam of `EI` bends 2.5), the forces of its caps and
+        skins are off (its root's caps by 20%, the lower one in sign), and it twists less. Where such members make 10%
+        of EI or more (the section without them), a warning names them, with the numbers. Below that, as on a wing of
+        spruce caps and a web with balsa edges under film (6%), the margins near the root are off by up to that share,
+        within the spread of the wood's own stiffness. A model of the walls along the span has all of this. Where a
+        member with stiffness has no wall or web that carries its shear, no section stands for the wing's twist: a
+        warning says so, and `GJ`, `shear_center_x_over_c` and `margins()` raise a `ValueError` (a number would
+        mislead), while EI and the mass stand.
+
+        Use it to size spars, D-boxes and skins in early design, and for the sign of a wing's twist under load and its
+        divergence. Don't use it for: the root, and where members end, of a wing whose members hang on open walls (see
+        above); the twist of a wing that is both tapered and swept by 45 degrees or more (GJ about 6% high); crippling,
+        ribs, bonds, a skin after it buckles, films in tension, or a skin's combined stress and shear; concentrated
+        loads and cut-outs (joiners, servo bays, holes for wires), which a section does not see; or any final stress
+        report, which needs a model of the walls along the span, or finite elements, and tests.
+        """
+        from aerosandbox.structures._built_up import _Sections
+
+        ribs = [f for item in self.items if isinstance(item, Ribs) for f in item.stations]
+        return _Sections(wing, self._members(), self.name, ribs=ribs)
+
+    def _members(self) -> list:
+        """Its items as the plain members of `aerosandbox.structures._built_up`, outermost cover first."""
+        from aerosandbox.structures import _built_up as b
+
+        covers = [i for i in self.items if isinstance(i, Film)] + [
+            i for i in self.items if isinstance(i, Skin) and not isinstance(i, Film)
+        ]
+        caps = [i for i in self.items if isinstance(i, SparCap)]
+        kinds = [(covers, lambda i: i._group), (caps, lambda i: "spar cap")]
+        kinds += [([i for i in self.items if type(i) is t], lambda i, n=n: n) for t, n in (
+            (ShearWeb, "shear web"), (LeadingEdge, "leading edge"), (TrailingEdge, "trailing edge"), (Spar, "spar"))]  # fmt: skip
+        names: dict[int, str] = {}
+        for items, kind in kinds:
+            for i in items:
+                same = [j for j in items if kind(j) == kind(i)]
+                names[id(i)] = kind(i) if len(same) == 1 else f"{kind(i)} {same.index(i) + 1}"
+        out: list = []
+        for c in covers:
+            thickness = _size(c.stock, "thickness") if c.thickness is None else c.thickness
+            out.append(b._Cover(names[id(c)], thickness, c.stock.density, c.stock.material, c.chord, c.side, c.grain_deg,
+                                film=isinstance(c, Film) or c.stock.form == "film"))  # (By its stock, also as a `Skin`)
+        for cap in caps:
+            rods = cap._rods()
+            layers = tuple((_size(layer.stock, "diameter" if rods else "thickness"), layer.ends_at, layer.stock.density)
+                           for layer in cap.layers)  # fmt: skip
+            width = None if rods else cap.width if cap.width is not None else _size(cap.layers[0].stock, "width")
+            out.append(b._Stack(names[id(cap)], cap.x_over_c, layers, width, cap.layers[0].stock.material, cap.side, rods))
+        for web in (i for i in self.items if type(i) is ShearWeb):
+            if not caps:
+                raise ValueError(f"The structure '{self.name}' has a `ShearWeb`, which lies between the caps, and no `SparCap`.")
+            thickness = _size(web.stock, "thickness") if web.thickness is None else web.thickness
+            out.append(b._Web(names[id(web)], caps[0].x_over_c, thickness, web.stock.material, web.stock.density, web.grain_deg))
+        for edge in (i for i in self.items if type(i) in (LeadingEdge, TrailingEdge)):
+            out.append(b._EdgeStock(names[id(edge)], _size(edge.stock, "width"), _size(edge.stock, "thickness"),
+                                    edge.stock.material, edge.stock.density,
+                                    "leading" if type(edge) is LeadingEdge else "trailing"))  # fmt: skip
+        for spar in (i for i in self.items if type(i) is Spar):
+            inner = spar.stock.inner_diameter
+            out.append(b._Tube(names[id(spar)], spar.x_over_c, _size(spar.stock, "diameter"), 0.0 if inner is None else inner,
+                               spar.stock.material, spar.stock.density))  # fmt: skip
+        return out
 
     def _placed(self, pose, mirror, parent) -> list:
         """

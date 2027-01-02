@@ -159,14 +159,10 @@ for i, name in enumerate(["solo", "full"]):
               f"{trims.deflections_deg['Elevator'][i, j]:14.1f}{trims.static_margin[i, j]:15.0%}")
 ```
 
-The moments of an analysis are about `xyz_ref`, here the center of gravity of each loading: `mass_props.xyz_cg` is a list `[x, y, z]`, whose `x` has the shape `(2, 1)`. An array of points of shape `(..., 3)` works too. So the modes of each state come from one call of each function:
+The moments are about the center of gravity of each loading, which an analysis takes as its `xyz_ref`: `mass_props.xyz_cg` is a list `[x, y, z]`, whose `x` has the shape `(2, 1)`. An array of points of shape `(..., 3)` works too. So the modes of each state come from one call, whose `A` is `(2, 3, 8, 8)`:
 
 ```{python}
-op_point = trims.op_point  # Of shape (2, 3), with the angles of attack of the trims
-aero = asb.AeroBuildup(
-    trims.airplane, op_point, xyz_ref=loadings.xyz_cg
-).run_with_stability_derivatives()
-modes = asb.get_modes(trims.airplane, op_point, loadings, aero)
+modes = trims.linearize().modes()  # Of shape (2, 3), as the trims
 print("Damping ratio of the short period:\n", np.round(modes["short_period"]["damping_ratio"], 2))
 ```
 

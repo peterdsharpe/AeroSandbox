@@ -278,8 +278,8 @@ def _stack(trees: list, join: Callable[[list], Any] = np.stack):
         result.__dict__ = {
             k: v
             if len(trees) > 1
+            and not isinstance(v, (list, tuple, dict))  # (Before `np.ndim()`, which a ragged one fails, as a `Trim`'s `_flight_path`)
             and np.ndim(v) == 0
-            and not isinstance(v, (list, tuple, dict))
             and all(_are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
             else _stack([vars(tree)[k] for tree in trees], join)
             for k, v in vars(first).items()
@@ -1122,6 +1122,15 @@ class _Default(Generic[_T]):
         obj.__dict__[self.name] = value
 
 
+@functools.cache
+def _followed_inputs(cls: type) -> tuple[str, ...]:
+    """The inputs of a class that follow another value where not given (`_Default`, not compared as given)."""
+    return tuple(
+        k for k in dir(cls)
+        if type(default := inspect.getattr_static(cls, k, None)) is _Default and not default.compared_as_given
+    )  # fmt: skip
+
+
 class _NoValue(AttributeError, ValueError):
     """
     A property has no value, as the reference area of an airplane without wings: an `AttributeError`, so that `hasattr()`
@@ -1368,10 +1377,11 @@ class AeroSandboxObject(ABC):
         def get_attributes(obj) -> dict[str, Any]:
             # The metadata is about the file that an object was saved to, not about the object, and the flight path that
             # a `Trim` notes on its operating point is about the trim. An input that was not given counts as the value
-            # that it follows (see `_Default`).
+            # that it follows (see `_Default`), also where an object of an earlier version (a file, a pickle) lacks it
+            keys = [*obj.__dict__, *(k for k in _followed_inputs(type(obj)) if k not in obj.__dict__)]
             return {
-                k: getattr(obj, k) if follows_a_value(obj, k) else v
-                for k, v in obj.__dict__.items()
+                k: getattr(obj, k) if follows_a_value(obj, k) else obj.__dict__[k]
+                for k in keys
                 if k not in ("_asb_metadata", "_flight_path")
             }
 
