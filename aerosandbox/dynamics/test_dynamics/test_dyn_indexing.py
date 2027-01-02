@@ -84,7 +84,7 @@ def test_state_as_a_vector():
 
 def test_states_of_different_lengths_raise_an_error():
     dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.zeros(3), u_e=np.zeros(4))
-    with pytest.raises(ValueError, match="different lengths"):
+    with pytest.raises(ValueError, match="don.t go together"):
         len(dyn)
 
 

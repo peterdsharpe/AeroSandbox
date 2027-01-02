@@ -1,5 +1,5 @@
 from aerosandbox import _renamed
-from aerosandbox.common import AeroSandboxObject, _Results
+from aerosandbox.common import _Batched, _Results
 from aerosandbox import Atmosphere
 import aerosandbox.numpy as np
 from typing import Literal, Sequence
@@ -24,7 +24,7 @@ def _is_same(x, snapshot) -> bool:
     return np.library_of(x) is None and _onp.array_equal(_onp.asarray(x, dtype=float), snapshot, equal_nan=True)
 
 
-class OperatingPoint(AeroSandboxObject):
+class OperatingPoint(_Batched):
     """
     A flight condition: the atmosphere, and the airspeed, flow angles and rotation rates of the airplane.
 
@@ -295,69 +295,9 @@ class OperatingPoint(AeroSandboxObject):
             ]
         )
 
-    def __getitem__(self, index: int | slice | tuple):
-        """
-        Index the batch of operating points, as NumPy indexes an array of its shape.
-
-        Parameters
-        ----------
-        index : int | slice | tuple
-            The index that is being called; e.g.,:
-            >>> op_point = OperatingPoint(velocity=20, alpha_deg=np.linspace(-5, 10, 16))
-            >>> first_op_point = op_point[0]
-
-        Returns
-        -------
-        OperatingPoint
-            A new OperatingPoint instance, whose inputs are those of the selected operating points.
-        """
-        shape = self._batch_shape()
-        if shape == ():
-            raise IndexError(
-                "This is a single operating point, so it has no index. (All its inputs are scalars.)"
-            )
-        return self._map_inputs(lambda x: np.broadcast_to(x, shape)[index])
-
-    def __len__(self):
-        """The length of the first batch axis, or 1 for a single operating point."""
-        shape = self._batch_shape()
-        return shape[0] if shape else 1
-
     def _inputs(self) -> list[tuple[object, str]]:
         """Return the inputs that can have one value for each operating point of a batch: (object, attribute name)."""
-        return [(self, name) for name in self.state if name != "atmosphere"] + [
-            (self.atmosphere, name) for name in self.atmosphere._vectorized_attributes
-        ]
-
-    def _batch_shape(self) -> tuple[int, ...]:
-        """
-        Return the shape of the batch of operating points: that of all inputs together, by NumPy's rule of broadcasting.
-
-        In `torch.vmap()` and `jax.vmap()`, the shape is that of each case.
-        """
-        shapes = [np.shape(getattr(obj, name)) for obj, name in self._inputs()]
-        try:
-            return np.broadcast_shapes(*shapes)
-        except ValueError:
-            raise ValueError(
-                "The inputs of the operating point have shapes that don't go together: "
-                + ", ".join(
-                    f"{name} {shape}"
-                    for (_, name), shape in zip(self._inputs(), shapes)
-                    if shape != ()
-                )
-                + ". Batches follow NumPy's rule of broadcasting: for every pair of points, use shapes such as (4, 1) and (3,)."
-            ) from None
-
-    def _map_inputs(self, f, *, scalars: bool = False) -> "OperatingPoint":
-        """Return a copy, with `f(x)` for each input `x` that is an array. Scalars stay as they are, unless `scalars`."""
-        op_point = self.copy()
-        op_point.atmosphere = self.atmosphere.copy()
-        for (obj, name), (new_obj, _) in zip(self._inputs(), op_point._inputs()):
-            value = getattr(obj, name)
-            if scalars or np.ndim(value) > 0:
-                setattr(new_obj, name, f(value))
-        return op_point
+        return [(self, name) for name in self.state if name != "atmosphere"] + self.atmosphere._inputs()
 
     def __array__(self, dtype="O", copy=None):
         """

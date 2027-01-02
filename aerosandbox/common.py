@@ -19,6 +19,7 @@ import contextvars
 import copy
 import functools
 import inspect
+import operator
 from typing import Any, Callable, Generic, Iterable, Iterator, NamedTuple, Self, TypeVar, overload
 from os import PathLike
 from pathlib import Path
@@ -1545,6 +1546,89 @@ class AeroSandboxObject(ABC):
         if not inplace:
             return solved
         self.__dict__ = solved.__dict__
+
+
+class _Batched(AeroSandboxObject):
+    """
+    An object whose inputs can be arrays, for a batch of items: their shapes broadcast together, as in NumPy, into the
+    shape of the batch (in `torch.vmap()` and `jax.vmap()`, that of each case). `[i]` selects items as NumPy does in an
+    array of that shape, and `len()` and iteration go along its first axis. An object without a batch is one item: `[0]`
+    and `[-1]` give it, and any other index raises an `IndexError`.
+    """
+
+    # The inputs whose values have axes of their own after those of the batch, such as a matrix for each item: how many
+    _own_axes: dict[str, int] = {}
+
+    @abstractmethod
+    def _inputs(self) -> list[tuple[Any, str]]:
+        """The inputs that can have a value for each item of the batch: (object, attribute name)."""
+
+    def _shapes_of_inputs(self) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
+        """The shape of the batch of each input, and that of its own axes."""
+        shapes = []
+        for obj, name in self._inputs():
+            shape = np.shape(getattr(obj, name))
+            n = max(len(shape) - getattr(obj, "_own_axes", {}).get(name, 0), 0)
+            shapes.append((shape[:n], shape[n:]))
+        return shapes
+
+    def _batch_shape(self) -> tuple[int, ...]:
+        """Return the shape of the batch: that of all inputs together, by NumPy's rule of broadcasting."""
+        shapes = [batch for batch, _ in self._shapes_of_inputs()]
+        try:
+            return np.broadcast_shapes(*shapes)
+        except ValueError:
+            raise ValueError(
+                f"The inputs of the {type(self).__name__} have shapes that don't go together: "
+                + ", ".join(f"{name} {shape}" for (_, name), shape in zip(self._inputs(), shapes) if shape != ())
+                + ". Batches follow NumPy's rule of broadcasting: for every pair of items, use shapes such as (4, 1) and (3,)."
+            ) from None
+
+    def _map(self, f: Callable[[Any, tuple[int, ...], tuple[int, ...]], Any]) -> Self:
+        """Return a copy, with `f(x, batch, own)` for each input `x`, the shape of its batch, and that of its own axes."""
+        new = self.copy()
+        for (obj, name), (new_obj, _), (batch, own) in zip(self._inputs(), new._inputs(), self._shapes_of_inputs()):
+            value = getattr(obj, name)
+            new_value = f(value, batch, own)
+            if new_value is not value:
+                setattr(new_obj, name, new_value)
+        return new
+
+    def _map_inputs(self, f: Callable[[Any], Any], *, scalars: bool = False) -> Self:
+        """Return a copy, with `f(x)` for each input `x` that has a batch. Scalars stay as they are, unless `scalars`."""
+        return self._map(lambda x, batch, own: f(x) if scalars or batch else x)
+
+    def __getitem__(self, index: Any) -> Self:
+        """
+        Return the items at an index, as NumPy selects them in an array of the batch's shape; e.g.,:
+
+        >>> op_point = asb.OperatingPoint(velocity=20, alpha_deg=np.linspace(-5, 10, 16))
+        >>> first_op_point = op_point[0]
+        """
+        shape = self._batch_shape()
+        if shape == ():
+            try:
+                if not isinstance(index, (bool, np.bool_)) and operator.index(index) in (0, -1):
+                    return self.copy()
+            except TypeError:
+                pass
+            raise IndexError(
+                f"This {type(self).__name__} is a single item, as its inputs are scalars: `[0]` and `[-1]` give it, but "
+                f"not `[{index!r}]`."
+            )
+        index = index if isinstance(index, tuple) else (index,)
+        return self._map(
+            lambda x, batch, own: np.broadcast_to(x, shape + own)[index + (slice(None),) * len(own)] if batch else x
+        )
+
+    def __len__(self) -> int:
+        """The length of the first axis of the batch, or 1 for an object without a batch."""
+        shape = self._batch_shape()
+        return shape[0] if shape else 1
+
+    def __iter__(self) -> Iterator[Self]:
+        """The items along the first axis of the batch, as `[i]` gives them; an object without a batch is one item."""
+        return (self[i] for i in range(len(self)))
 
 
 @_renamed.renamed_arguments  # Names `allow_pickle` in its error for a 4.x call that gives it by position
