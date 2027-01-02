@@ -1674,6 +1674,11 @@ class Opti:
             init_guess = np.nan_to_num(np.get_value(np.array(init_guess)), nan=unknown)
         if _is_tensor(scale):
             scale = np.nan_to_num(np.get_value(np.array(scale)), nan=1)
+        refusal = (
+            "The `{}` of a new variable must not depend on an existing Opti variable, also after a solve. For a number "
+            "from a solution, give `sol(expression)` or `opti.value(expression)`; to start all variables from a "
+            "solution, `opti.set_initial(sol)`."
+        )
         if is_unsolved(init_guess):  # It may depend on parameters
             try:
                 init_guess = self._value_now(as_array(init_guess))
@@ -1681,11 +1686,12 @@ class Opti:
                 if freeze and self.freeze_style == "float":
                     guess = as_array(init_guess)
                     return guess if shape is None else _spread(guess, shape)
-                raise TypeError(
-                    "The `init_guess` of a new variable must not depend on an existing Opti variable, also after a "
-                    "solve. For a number from a solution, give `sol(expression)` or `opti.value(expression)`; to start "
-                    "all variables from a solution, `opti.set_initial(sol)`."
-                ) from None
+                raise TypeError(refusal.format("init_guess")) from None
+        if is_unsolved(scale):  # One of parameters stays one, and follows them
+            try:
+                self._value_now(scale)
+            except RuntimeError:
+                raise TypeError(refusal.format("scale")) from None
 
         if n_vars is not None:  # The rule of the old name
             shape = np.shape(init_guess) if init_guess is not None else ()
@@ -2899,6 +2905,11 @@ class Opti:
         return self._point().iterations
 
     @property
+    def best_iteration(self) -> int | None:
+        """`sol.best_iteration` of the point where the solver is or was last (see `value()`)."""
+        return self._point().best_iteration
+
+    @property
     def objective(self) -> Any:
         """`sol.objective` of the point where the solver is or was last (see `value()`), as `opti.value(f)`."""
         return self._point().objective
@@ -2907,6 +2918,11 @@ class Opti:
     def violation(self) -> _Report:
         """`sol.violation` of the point where the solver is or was last (see `value()`): the largest violation."""
         return self._point().violation
+
+    @_options_by_name()
+    def infeasibilities(self, of: Any = None, *, tol: float = 1e-3) -> _Report:
+        """`sol.infeasibilities()` of the point where the solver is or was last (see `value()`)."""
+        return self._point().infeasibilities(of, tol=tol)
 
     @_options_by_name()
     def show_infeasibilities(self, *, tol: float = 1e-3) -> None:
@@ -4344,6 +4360,10 @@ class Opti:
             raise TypeError("`warm_start` was given both directly and in `solve_kwargs`: give it once, directly.")
         # For each run that doesn't continue from the last one
         given_start = warm_start if isinstance(warm_start, OptiSol) else solve_kwargs.pop("warm_start", None)
+        if isinstance(given_start, OptiSol) and given_start.opti is not self:  # Matched to this problem once, not each run
+            with self._keeping_initial():
+                self.set_initial(given_start, initialize_duals=True)
+                given_start = self.initial()
         if return_callable:
             _renamed(
                 "`solve_sweep(..., return_callable=True)`",
@@ -4441,7 +4461,7 @@ class Opti:
                 sols[index] = run(index, f"Run {numbers[index]}/{n_runs}", last)
                 if last_index is not None and not self._score_of(sols[index]) < _onp.inf:
                     checked.add((index, last_index, 0, 0))  # Failed from there already
-                if is_chained and not _failed(sols[index]):
+                if is_chained and sols[index] is not None:  # Also a failed run's point, as on_failure asked, as in 4.6
                     last, last_index = sols[index], index
 
             ### Check each run against its neighbors' designs, until no run changes. With continuation, a failed run also
@@ -9510,7 +9530,8 @@ class OptiSol:
             The constraints: by default, all of this problem's. Else a comparison, as `subject_to()` takes one, such as
             `lift >= weight`, or a list or a dictionary of them, whose keys name them; all are evaluated at once. A
             comparison that is a constraint of the problem is described as the problem has it, with its `scale`; one
-            that is not needs none: so this also gives the margins of limits that the problem leaves out.
+            that is not needs none: so this also gives the margins of limits that the problem leaves out. Such a
+            comparison is named by its key, or in a list or tuple by its place, as "of[1]".
         tol : float
             What the printout shows: the constraints violated by more than this, in their units as written.
 
@@ -9519,13 +9540,15 @@ class OptiSol:
         _Report
             A dictionary that prints as described above, with "constraints", one dictionary for each constraint, in
             their order, and "tolerance" (`tol`). Each has "constraint" (its `name`, or its code, as in
-            `sensitivity_report()`), "location" (where it was declared), "element" (the index of its element that
-            is least inside, in the units of its `scale`, or None for one number), and, each of the constraint's shape:
-            "value" (what is compared with the limits, in the units of the constraint as written: for a `lower` or
-            `upper`, the variable), "lower" and "upper" (the limits, infinite where there is none), "margin" (how far
-            inside the limits: negative where violated; minus the distance for an equality), "violation" (how far
-            outside: 0 where it holds), and "scaled" (the violation in units of the constraint's `scale`). NaN where
-            the constraint is NaN.
+            `sensitivity_report()`; `requirements()` calls it "name"), "location" (where it was declared), "element"
+            (the index of its element that is least inside, in the units of its `scale`, or None for one number), and,
+            each of the constraint's shape, in the units of the constraint as written (for a `lower` or `upper`, of
+            the variable): "margin" (how far inside the limits: negative where violated; minus the distance for an
+            equality), "violation" (how far outside: 0 where it holds), and "scaled" (the violation in units of the
+            constraint's `scale`, as the solver sees it). NaN where the constraint is NaN. These words mean what they
+            mean in `violation`, whose "value", "scaled" and "element" are the "violation", "scaled" and "element" of
+            the constraint where "scaled" is largest, and in `requirements()`, whose "margin" of a constraint is the
+            least one here, at its "worst_index".
         """
         rows, entries = self._infeasibility_rows(self._constraints_of(of), tol)
         text = "\n".join(entry["text"] for entry in entries) or f"No constraint is violated by more than {tol:g}."
@@ -9570,9 +9593,10 @@ class OptiSol:
                 )
             constraint = own.get(comparison.node)
             if constraint is None:
-                declaration = declaration or self.opti._get_declaration(4)  # The line that calls `infeasibilities()`
+                declaration = declaration or self.opti._get_declaration(_user_stacklevel())  # The line of the call
                 constraint = _make_constraint(comparison, declaration)
-                constraint.list_index = i if isinstance(of, (list, tuple)) else None
+                if isinstance(of, (list, tuple)):  # Named by its place, as the line alone can't tell them apart
+                    constraint.name, constraint.list_index = "of", i
             if name is not None:
                 constraint = replace(constraint, name=str(name), scope="", list_index=None)
             constraints.append(constraint)
@@ -9599,7 +9623,7 @@ class OptiSol:
                     "constraint": description,
                     "location": location,
                     "element": _get_index(least - start, c.g.shape) if len(c.g.shape) and end > start else None,
-                    **{key: _onp.reshape(x[start:end], c.g.shape)[()] for key, x in (("value", g), ("lower", lbg), ("upper", ubg), ("margin", margin))},
+                    "margin": _onp.reshape(margin[start:end], c.g.shape)[()],
                     "violation": _onp.reshape(_onp.maximum(violation[start:end], 0), c.g.shape)[()],
                     "scaled": _onp.reshape(_onp.maximum(scaled[start:end], 0), c.g.shape)[()],
                 }

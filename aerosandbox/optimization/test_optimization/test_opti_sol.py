@@ -389,7 +389,7 @@ def test_infeasibilities(capsys):
     assert repr(report) + "\n" == capsys.readouterr().out  # As printed
     bound, row = report["constraints"]
     assert bound["margin"] == pytest.approx([10, 15]) and bound["violation"] == pytest.approx([0, 0])
-    assert row["constraint"] == "limit" and row["value"] == pytest.approx([0, 5]) and row["upper"] == pytest.approx([2, 2])
+    assert row.keys() == {"constraint", "location", "element", "margin", "violation", "scaled"} and row["constraint"] == "limit"
     assert row["margin"] == pytest.approx([2, -3]) and row["violation"] == pytest.approx([0, 3])
     assert row["scaled"] == pytest.approx([0, 0.3]) and row["element"] == 1 and report["tolerance"] == 1e-3
     # Comparisons asked for, in one evaluation: that of the problem as it has it, another by its key
@@ -397,7 +397,18 @@ def test_infeasibilities(capsys):
     assert [r["constraint"] for r in asked["constraints"]] == ["limit", "spare"]
     assert asked["constraints"][0]["scaled"] == pytest.approx([0, 0.3]) and asked["constraints"][1]["margin"] == pytest.approx(-4)
     assert repr(asked) == "No constraint is violated by more than 10."
-    assert start.infeasibilities([x[1] == 1])["constraints"][0]["margin"] == pytest.approx(-4)  # Minus the distance
+    # Those of a list or tuple that the problem leaves out, by their place
+    listed = start.infeasibilities((x[1] == 1, x[0] >= 1))["constraints"]
+    assert [r["constraint"] for r in listed] == ["of[0]", "of[1]"] and listed[0]["margin"] == pytest.approx(-4)  # Minus the distance
+    line = sys._getframe().f_lineno
+    assert listed[0]["location"] == f"test_opti_sol.py:{line - 2}"
+    # The same of `opti` after a failed solve, at its last point
+    with pytest.warns(UserWarning, match="failed"):
+        failed = opti.solve(verbose=False, max_iter=0, on_failure="last")
+    (of_opti,) = opti.infeasibilities([x[0] >= 1])["constraints"]
+    assert of_opti["location"] == f"test_opti_sol.py:{sys._getframe().f_lineno - 1}"
+    assert of_opti["margin"] == pytest.approx(failed.infeasibilities([x[0] >= 1])["constraints"][0]["margin"])
+    assert opti.best_iteration is failed.best_iteration is None
     with pytest.raises(TypeError, match="takes comparisons"):
         start.infeasibilities(x)
 

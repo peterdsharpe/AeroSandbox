@@ -268,8 +268,9 @@ def test_variable_with_invalid_options():
     # A guess from another variable, also after a solve, where it used to take the solution's value
     opti.minimize((x - 2) ** 2)
     opti.solve(verbose=False)
-    with pytest.raises(TypeError, match=r"existing Opti variable, also after a solve.*opti\.value\(expression\)"):
-        opti.variable(init_guess=2 * x)
+    for argument, guess, scale in [("init_guess", 2 * x, None), ("scale", 1, 2 * x)]:  # (A scale gave `NoValueYet`'s words)
+        with pytest.raises(TypeError, match=rf"`{argument}` .*existing Opti variable, also after a solve.*opti\.value\(expression\)"):  # fmt: skip
+            opti.variable(init_guess=guess, scale=scale)
     # No elements, no warning: its scale is 1 (the mean of no guesses used to be NaN)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -2339,6 +2340,18 @@ def test_solve_sweep_with_options():
     assert count_iterations(max_iter=2) == [None] * 3
     n_continued = count_iterations(warm_start=True)
     assert n_continued[0] == n[0] and n_continued[2] < n[2]
+    # A failed run that `on_failure="last"` keeps starts the next one, as in 4.6, so that the runs after it converge
+    other = asb.Opti()
+    bound, y = other.parameter(1.0), other.variable(init_guess=0.1, lower=1e-3)
+    other.subject_to(y >= bound)
+    other.minimize(y**2 + 1 / y)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sweep = other.solve_sweep(
+            {bound: np.linspace(0.5, 3, 6)}, verbose=False, warm_start=True, max_iter=4, on_failure="last"
+        )
+    assert sweep.status.tolist() == ["iteration_limit"] * 2 + ["converged"] * 4
+    assert sweep(y) == pytest.approx([np.nan, np.nan, 1.5, 2, 2.5, 3], nan_ok=True, rel=1e-6)
 
     # The old spellings still work, and warn
     for old, new, message in [
