@@ -4,7 +4,9 @@ The solution of an `Opti` problem has derivatives by the tensors of PyTorch and 
 So do the results of all analyses that contain a solver, see also `test_pytorch.py`.
 """
 
+import gc
 import warnings
+import weakref
 from typing import Any, Callable
 
 import numpy as onp
@@ -461,16 +463,58 @@ def test_gradient_of_through_a_solver(name):
     slope = np.gradient_of(f, x0)
     assert isinstance(slope, (float, onp.ndarray)) and onp.ndim(slope) == 0  # Numbers, also through stability derivatives
     assert slope == pytest.approx((f(x0 + step) - f(x0 - step)) / (2 * step), rel=1e-5)
-    # The second derivative, against differences of the exact first ones
+    # The second derivative, against differences of the exact first ones (with a garbage collection between the two, which
+    # deleted the callbacks of the solves inside that formulas still called, as below)
     curvature = (np.gradient_of(f, x0 + step) - np.gradient_of(f, x0 - step)) / (2 * step)
-    assert np.gradient_of(lambda x: np.gradient_of(f, x), x0) == pytest.approx(curvature, rel=1e-4, abs=1e-9 * abs(slope))
+    second = np.gradient_of(lambda x: (np.gradient_of(f, x), gc.collect())[0], x0)
+    assert second == pytest.approx(curvature, rel=1e-4, abs=1e-9 * abs(slope))
 
+    # A garbage collection between building and solving, and before `sol()`
     opti = asb.Opti()
     x = opti.variable(init_guess=1.02 * x0)
     opti.subject_to(x == x0)
     in_problem = np.gradient_of(f, x)
+    gc.collect()
     sol = opti.solve(verbose=False)
+    gc.collect()
     assert sol(in_problem) == pytest.approx(slope, rel=1e-6)
+
+
+def _analyses_alive() -> int:
+    """How many problems and analyses live, after a garbage collection."""
+    gc.collect()
+    return sum(isinstance(x, (asb.Opti, asb.OptiSol, asb.ImplicitAnalysis, asb.ExplicitAnalysis)) for x in gc.get_objects())
+
+
+@pytest.mark.parametrize("name", SOLVERS)
+def test_derivatives_through_a_solver_keep_nothing(name):
+    """
+    A result through a solver, and its derivatives, keep no problem or analysis alive once they are gone. With PyTorch,
+    each kept its own for good (and 340 MB in 150 gradients), since it stored the result, whose graph held its residual;
+    with `np.gradient_of()`, `Trim` did, whose step held the trim, which held the step.
+    """
+    f, x0, _ = SOLVERS[name]
+    np.gradient_of(f, x0)  # (Whatever is made once, such as NeuralFoil's models)
+    _analyses_alive()
+    alive = _analyses_alive()  # (After two collections: a step goes one later than its formula)
+    for _ in range(2):
+        np.gradient_of(f, x0)
+    _analyses_alive()
+    assert _analyses_alive() == alive
+
+    torch = pytest.importorskip("torch")
+
+    def derivatives(order):
+        p = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
+        y = f(p)
+        for k in range(order):
+            (y,) = torch.autograd.grad(y, p, create_graph=k < order - 1)
+
+    derivatives(1)  # (Whatever is made once, such as NeuralFoil's models)
+    alive = _analyses_alive()
+    for order in (0, 1, 2):
+        derivatives(order)
+        assert _analyses_alive() == alive, order
 
 
 @pytest.mark.parametrize("name", SOLVERS)
@@ -478,16 +522,19 @@ def test_eager_jax_through_a_solver(name, jax_with_double_precision):
     """
     Arrays of JAX with values, as outside of `jax.jit()`: the residual runs with values, and so may decide by them, as
     LiftingLine does by its Mach number. `jax.grad()` of LiftingLine and Trim, and a plain call of LiftingLine, raised
-    errors (the residual was traced as in `jax.jit()`).
+    errors (the residual was traced as in `jax.jit()`). With garbage collections between the steps, which deleted the
+    callbacks of the solves inside `np.gradient_of()` where formulas still called them.
     """
     jax = jax_with_double_precision
     f, x0, _ = SOLVERS[name]
     value = f(x0)
     assert float(f(jax.numpy.asarray(x0))) == pytest.approx(value, rel=1e-9)
     result, slope = jax.value_and_grad(f)(x0)
+    gc.collect()
     assert float(result) == pytest.approx(value, rel=1e-9)
     assert float(slope) == pytest.approx(np.gradient_of(f, x0), rel=1e-7)
-    assert float(jax.grad(jax.grad(f))(x0)) == pytest.approx(np.gradient_of(lambda x: np.gradient_of(f, x), x0), rel=1e-6)
+    second = np.gradient_of(lambda x: (np.gradient_of(f, x), gc.collect())[0], x0)
+    assert float(jax.grad(jax.grad(f))(x0)) == pytest.approx(second, rel=1e-6)
 
 
 def optimum_of(p):
@@ -561,10 +608,10 @@ def test_the_same_outer_problem_twice():
 
 
 def test_the_solves_inside_are_freed():
-    """The problems inside live as long as the steps of the outer graph: a nested `np.gradient_of()` kept one forever."""
-    import gc
-    import weakref
-
+    """
+    The problems inside live as long as what refers to them: a nested `np.gradient_of()` kept one forever, and so did each
+    result of tensors.
+    """
     problems = []
 
     def root(p):
@@ -585,13 +632,34 @@ def test_the_solves_inside_are_freed():
     del opti, x
     gc.collect()
     assert all(problem() is None for problem in problems)
+    torch = pytest.importorskip("torch")
+    # Tensors: with no derivatives, or of the first or the second order, and after 200 gradients, the process holds no more
+    p = torch.tensor(2.0, dtype=torch.float64, requires_grad=True)
+    for order in (0, 1, 2):
+        y = root(p)
+        for k in range(order):
+            (y,) = torch.autograd.grad(y, p, create_graph=k < order - 1)
+        del y
+        gc.collect()
+        assert all(problem() is None for problem in problems), order
+    objects = len(gc.get_objects())
+    for _ in range(200):
+        torch.autograd.grad(root(p), p)
+    gc.collect()
+    assert all(problem() is None for problem in problems)
+    assert len(gc.get_objects()) < objects + 1000  # (An `Opti` alone has more)
 
 
 def test_a_solve_inside_that_fails():
-    """At numbers, its error goes to the user. In a solve, the point has no values, and the solver's error says why."""
+    """
+    At numbers, its error goes to the user. In a solve, the point has no values, and the solver's error says why. Then the
+    problems inside are freed: their errors were kept, and so their frames.
+    """
+    problems = []
 
     def root(x):
         opti = asb.Opti()
+        problems.append(weakref.ref(opti))
         y = opti.variable(init_guess=1.0, lower=0)
         opti.subject_to(y**2 == x)
         return opti.solve(verbose=False, max_iter=50)(y)
@@ -604,3 +672,11 @@ def test_a_solve_inside_that_fails():
     opti.minimize(np.gradient_of(root, x))
     with pytest.raises(asb.Opti.SolveError, match="A solve inside the model failed"):
         opti.solve(verbose=False, max_iter=20)
+    del opti, x
+    gc.collect()
+    assert problems and all(problem() is None for problem in problems)
+    torch = pytest.importorskip("torch")
+    with pytest.raises(asb.Opti.SolveError):
+        root(torch.tensor(-1.0, dtype=torch.float64, requires_grad=True))
+    gc.collect()
+    assert all(problem() is None for problem in problems)

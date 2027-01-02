@@ -1729,6 +1729,7 @@ class Airfoil(Polygon):
             deflection_deg=deflection_deg,
             hinge_point_x=hinge_point_x,
         )
+        deflection_deg, hinge_point_x = np.adopt(deflection_deg), np.adopt(hinge_point_x)
         if modify_coordinates:
             # Find the hinge point
             hinge_point_y = np.where(

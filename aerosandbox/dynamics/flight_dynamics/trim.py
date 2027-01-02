@@ -430,12 +430,14 @@ class Trim(ImplicitAnalysis):
         if library in ("torch", "jax", "unsolved", "dual"):
             # Solve with numbers, and then differentiate the equations. (Unknowns here are of an outer problem, such as of
             # `np.gradient_of()`: they have no `Opti` of their own. Their numbers are known where it evaluates them.)
+            controls = self.controls  # Not `self` in `solve()`, whose step would keep this trim, and itself, alive
+
             def solve(numbers):
                 *inputs, mass_props, given_bank_deg, given_angle_deg, thrust, g, propulsors = numbers
                 trim = Trim(
                     *inputs,
                     mass_props,
-                    self.controls,
+                    controls,
                     bank_angle_deg=given_bank_deg,
                     turning=turning,
                     flight_path_angle_deg=given_angle_deg,
@@ -480,9 +482,12 @@ class Trim(ImplicitAnalysis):
             else:
                 x, jacobian = solve(_get_numbers(inputs))
 
-            # On a copy, since derivatives may run it again later (see `np.differentiate_root()`). Then the state of the root
+            # On a copy, since derivatives may run it again later (see `np.differentiate_root()`), of a copy of the trim as it
+            # is now, which stores no results: they would keep it alive through PyTorch's graph. Then the state of the root
+            given = copy.copy(self)
+
             def get_errors_of_copy(x):
-                return copy.copy(self)._get_errors_at(airplane, op_point, x)
+                return copy.copy(given)._get_errors_at(airplane, op_point, x)
 
             get_errors(np.differentiate_root(get_errors_of_copy, x, jacobian=jacobian))
             return

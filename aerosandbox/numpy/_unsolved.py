@@ -1776,11 +1776,12 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
 class _Failures(threading.local):
     """
     The errors of the steps of `call_later()` that an engine turned into NaN within a solve in this thread, the newest last
-    (up to 10), and how many there were: a solve that fails can say why.
+    (up to 10), and how many there were: a solve that fails can say why. As text: an error would keep the frames of its
+    traceback alive, and so the problem inside.
     """
 
     def __init__(self):
-        self.errors: list[BaseException] = []
+        self.errors: list[str] = []
         self.count = 0
 
 

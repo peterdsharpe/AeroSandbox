@@ -395,9 +395,14 @@ class _Choices:
 
     def __init__(self, made: list[tuple[str, Any]] | None = None, *, by_message: bool = False) -> None:
         self.made = [] if made is None else made
-        # Each choice as the first of its message from the last one on, for the later runs of a residual, which may leave
-        # out choices of its first, where arrays without derivatives were numbers then (see `_same_choices()`)
+        # For the later runs of a residual (see `_same_choices()`): the n-th choice of a message is the n-th of its first run
+        # with that message, whatever came between. A message comes as often as in the first run, or not at all, where a
+        # cache skips what made it, such as the direction of a wing: one left out between others is an error
         self.by_message = by_message
+        self.places: dict[str, list[int]] = {}
+        for i, (kind, _) in enumerate(self.made if by_message else ()):
+            self.places.setdefault(kind, []).append(i)
+        self.counts: dict[str, int] = {}
         self.recording = made is None  # At the reference, where arrays of JAX and PyTorch have values only for `hold()`
         self.next = 0
 
@@ -415,12 +420,27 @@ class _Choices:
             self.made.append((message, _FORMULA if is_formula else decision))
             return decide(*args) if is_formula else decision
         if self.by_message:
-            self.next = next((i for i in range(self.next, len(self.made)) if self.made[i][0] == message), self.next)
+            n = self.counts.get(message, 0)
+            places = self.places.get(message, [])
+            if n == len(places):
+                raise RuntimeError(f"A residual chose {message!r} more often than in its first run, so it is another function.")
+            self.counts[message] = n + 1
+            decision = self.made[places[n]][1]
+            return decide(*args) if decision is _FORMULA else decision
         if self.next == len(self.made) or self.made[self.next][0] != message:
             raise RuntimeError(f"`hold_at()`: the function chose {message!r}, which it did not choose at the reference.")
         decision = self.made[self.next][1]
         self.next += 1
         return decide(*args) if decision is _FORMULA else decision
+
+    def check_all_made(self) -> None:
+        """For `by_message`: raise an error if a later run of a residual left out some choices of a message, but not all."""
+        for message, places in self.places.items():
+            if 0 < self.counts.get(message, 0) < len(places):
+                raise RuntimeError(
+                    f"A residual chose {message!r} {self.counts.get(message, 0)} times, and {len(places)} times in its first "
+                    "run: it must make the same choices whenever it runs (see `np.differentiate_root()`)."
+                )
 
 
 _reference: contextvars.ContextVar[_Choices | None] = contextvars.ContextVar("reference", default=None)
@@ -626,11 +646,15 @@ def _same_choices(get_residual: Callable) -> Callable:
 
     def run(x):
         if first:
-            token = _reference.set(_Choices(list(first[1]), by_message=True) if first[0] else None)
+            choices = _Choices(list(first[1]), by_message=True) if first[0] else None
+            token = _reference.set(choices)
             try:
-                return get_residual(x)
+                residual = get_residual(x)
             finally:
                 _reference.reset(token)
+            if choices is not None:
+                choices.check_all_made()
+            return residual
         choices = _reference.get()
         count = (lambda: len(choices.made) if choices.recording else choices.next) if choices is not None else (lambda: 0)
         start = count()
