@@ -736,7 +736,7 @@ ROWS += [
         asb.OperatingPoint(velocity=1.0, alpha_deg=alpha_deg)).calculate_velocity(x_field, 0.2), x_field=0.4,
         alpha_deg=4.0, libraries=("numpy", "torch")),
     *[row(name, lambda velocity, mass, name=name: get_object(name)(tailed(), op(velocity, alpha_deg=3.0), mass_of(mass),
-        asb.AeroBuildup(tailed(), op(velocity, alpha_deg=3.0)).run_with_stability_derivatives()),
+        asb.AeroBuildup(tailed(), op(velocity, alpha_deg=3.0)).run_with_stability_derivatives(u=True)),
         velocity=30.0, mass=50.0, tolerance=1e-7) for name in ("get_modes", "get_linearized_dynamics")],
 ]
 NOT_QUANTITIES = "takes no quantity that could be a batch"
@@ -1128,7 +1128,7 @@ def test_stability_derivatives_of_a_batch_of_tensors(name):
     two = dict(alpha=True, beta=False, p=False, q=True, r=False)
     cases = [  # The operating point, the elevator's deflection, and which derivatives
         (dict(velocity=t([30.0, 40.0]), alpha_deg=3.0, beta_deg=2.0), 0.0, two),
-        (dict(velocity=t([[30.0], [40.0]]), alpha_deg=t([2.0, 4.0]), beta_deg=2.0), 0.0, {}),
+        (dict(velocity=t([[30.0], [40.0]]), alpha_deg=t([2.0, 4.0]), beta_deg=2.0), 0.0, dict(u=True)),
         (dict(atmosphere=asb.Atmosphere(altitude=t([0.0, 2000.0])), velocity=30.0, alpha_deg=3.0, q=t([0.0, 0.1])), 0.0,
          dict(alpha=True, beta=True, p=False, q=False, r=False)),
         (dict(velocity=t([25.0, 40.0]), alpha_deg=3.0, beta_deg=2.0, p=0.05), t([0.0, 10.0]), {}),
@@ -1151,7 +1151,7 @@ def test_stability_derivatives_of_a_batch_of_tensors(name):
                 return torch.broadcast_to(x, shape)[index] if isinstance(x, torch.Tensor) else x
 
             expected = run({k: at(v) for k, v in inputs.items()}, at(deflection))
-            for key in ("CL", "CLa", "Cma", "CYb", "Cnb", "Clp", "Cmq", "Cnr", "x_np"):
+            for key in ("CL", "CLa", "Cma", "CYb", "Cnb", "Clp", "Cmq", "Cnr", "CLu", "CDu", "Cmu", "x_np"):
                 if key in expected:
                     assert float(results[key][index]) == pytest.approx(float(expected[key]), rel=1e-9, abs=1e-12), (
                         inputs, flags, index, key)
