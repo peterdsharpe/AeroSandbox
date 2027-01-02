@@ -128,12 +128,20 @@ class _Walls:
                 elements.append([chain[q], chain[q + 1], full(arc), full(area), full(Gt), j])
         self.names_of_piece = names_of_piece
         webs = []  # (a, b, E t h, its members' name) for the webs' axial terms
-        for w, (a, b) in zip(s._webs, s.web_nodes):
+        for k_web, (w, (a, b)) in enumerate(zip(s._webs, s.web_nodes)):
             Lw = _norm(X[a] - X[b], Z[a] - Z[b])
+            # Its height between the caps, none where they overlap (the sections warn there: no room), and in series with
+            # its shear, that of the caps it ends on, to their centers
             h = full(w["h"])
+            room = hold(lambda h: tuple(bool(v) for v in onp.ravel(h > 0)), h, message=f"where the {w['web'].name} of the structure '{self.name}' has room")
+            h = np.where(onp.reshape(onp.array(room), onp.shape(_values(h))), h, 0 * h)
+            flexibility = h / (w["G"] * w["t"])
+            for key, cap in s._caps.items():
+                if s._web_of_cap.get(key) == k_web:
+                    flexibility = flexibility + cap["h"] / 2 / (s._cap_of[key[0]].material.shear_modulus * cap["w"])
             E = w["E_stress"] * w["web"].cut ** 2  # Its material's modulus (the fibre rule below counts the slope)
             webs.append((a, b, full(E * w["t"] * h), w["web"].name, full(w["X"] + shift), full(w["top"]), full(w["bottom"])))
-            elements.append([a, b, Lw, X[a] * Z[b] - Z[a] * X[b], full(w["G"] * w["t"]) * Lw / h, None])
+            elements.append([a, b, Lw, X[a] * Z[b] - Z[a] * X[b], Lw / full(flexibility), None])
             members[a].add(w["web"].name), members[b].add(w["web"].name)
         self.webs = webs
         booms = []  # (node, member name, its own point)
@@ -659,7 +667,11 @@ class _Deflections:
         kind = "nose up: wash-in" if twist > 0 else "nose down: wash-out"
         at = [int(onp.argmin(onp.abs(y - f * y[-1]))) for f in (0.1, 0.5, 1.0)]
         axis_k = onp.broadcast_to(axis, w.shape)[k]
-        root = ", ".join(f"{name} {float(onp.broadcast_to(f, w.shape)[k][0]):+.3g} N" for name, f in forces.items())
+        at_root = {name: float(onp.broadcast_to(f, w.shape)[k][0]) for name, f in forces.items()}
+        largest = max((abs(f) for f in at_root.values()), default=0.0)
+        root = ", ".join(f"{name} {f:+.3g} N" for name, f in at_root.items() if abs(f) >= 1e-3 * largest)
+        if any(abs(f) < 1e-3 * largest for f in at_root.values()):
+            root += " (the others below 0.1% of the largest)"
         return "\n".join([
             f"Deflections of the structure '{self._name}' under these loads{which}, along its line from y = 0 to {y[-1]:.3g} m:",
             f"  at the tip: {float(w[k][-1]) * 1e3:.3g} mm up, twisted {twist:+.3g} deg ({kind})",
@@ -707,8 +719,9 @@ _STEPS = 20  # Of the power iteration: where q M's leading eigenvalue is near 1,
 
 def _feedback(secs, airplane, op_point):
     """
-    M (n, n) [1/Pa]: the change of each strip's angle [rad] of the wing's right half per unit dynamic pressure and per
-    radian of each strip's angle (both halves alike), by the vortex lattice and the walls; the strips' span fractions.
+    M (P, P) [1/Pa]: the twist [rad] of the wing's right half at each place per unit dynamic pressure and per radian of
+    twist at each place (both halves alike), by the vortex lattice's lift on its strips and the walls; the places' span
+    fractions.
     """
     from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method
     from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _components
@@ -737,13 +750,14 @@ def _feedback(secs, airplane, op_point):
     strengths = np.linalg.solve(AIC, -normal)[panels]  # Per radian of each strip and per unit airspeed
     forces = 2 * np.cross(onp.array([1.0, 0.0, 0.0]), vlm.vortex_bound_leg[panels])  # Per unit dynamic pressure
     F = _generalized(walls, span, vlm.vortex_centers[panels], np.swapaxes(strengths, 0, 1)[..., None] * forces)  # (n, P, 3)
-    u = walls.solve(F)
-    # Each strip's angle: the mean over its panels' collocation points of its sections' twist
-    yq = span.local(vlm.collocation_points[panels])[0]
-    W = _hats(yq, walls.y[..., walls.first])
-    mean = onp.kron(onp.eye(n), onp.ones((1, per)) / per)  # (n, n per)
-    M = u[..., walls.n + 2] @ np.swapaxes(mean @ W, 0, 1)  # (columns, rows)
-    eta = onp.asarray(_values(yq), dtype=float).reshape(n, per).mean(axis=-1) / max(float(onp.max(_values(walls.y))), 1e-300)
+    # Each strip's angle: the mean over its panels' collocation points of its sections' twist, linear between the places
+    yp = walls.y[..., walls.first]
+    T = onp.kron(onp.eye(n), onp.ones((1, per)) / per) @ _hats(span.local(vlm.collocation_points[panels])[0], yp)  # (n, P)
+    # The forces at the places per radian of twist at each place (P, P, 3), and the twist they make: the feedback on the
+    # places' twist, of the same eigenvalues as that on the strips' (one solve with a column for each place, not each strip)
+    u = walls.solve(np.sum(F[:, None] * T[:, :, None, None], axis=0))
+    M = u[..., walls.n + 2]  # (columns, rows)
+    eta = onp.asarray(_values(yp), dtype=float) / max(float(onp.max(_values(yp))), 1e-300)
     return np.swapaxes(M, 0, 1), eta
 
 

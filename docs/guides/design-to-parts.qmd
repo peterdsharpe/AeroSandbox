@@ -160,6 +160,48 @@ print(margins.sizing())
 
 The D-box's top sheet would buckle at the root, between the ribs: with `mfg.Skin(thin, chord=(0, 0.31), thickness=t)` and `t` an unknown, these margins as constraints size it. `sizing()` is also a list of rows, one for each member, to read in code.
 
+### How the wing bends and twists {#sec-mfg-deflections}
+
+The sections are the wing far from its root. `sections.deflections(loads)` solves the wing as thin walls along the span: each point of the walls warps along the span on its own, the sections are rigid in the planes of the ribs, and the root, the plane of symmetry, holds the members that are joined there. So the wing twists about where its members and its root make it, and each member's force comes from its own strain. It takes the loads of an analysis as `get_spanwise_loads()` gives them, and `load_factor=` adds the structure's own weight, which counts on a light wing: here its members weigh a tenth of the glider. At about 4 g, at twice the glide's speed and the same angle of attack:
+
+```{python}
+at_4_g = asb.OperatingPoint(velocity=14, alpha_deg=sol(alpha))
+loads = asb.LiftingLine(glider, at_4_g).get_spanwise_loads(glider.wings[0])
+print(f"Lift: {2 * np.sum(loads['lift_per_span'] * loads['width']) / (sol(mass) * 9.81):.2f} times the weight")
+d = sections.deflections(loads, load_factor=4)
+print(d)
+```
+
+The cambered airfoil's nose-down moment twists the tip nose down, and the lift, a little aft of the axis, adds to it. The twist is that of the streamwise chord, as `twist_deg` has it: the air sees it. `d.deflection`, `d.twist` and `d.forces["spar cap (upper)"]` are arrays at the stations, the load cases first; with a batch of operating points, each case has its own.
+
+```{python}
+#| label: fig-mfg-deflections
+#| fig-cap: "The glider's wing at 4 g: its deflection and its twist along the spar."
+#| code-fold: true
+import matplotlib.pyplot as plt
+
+fig, (up, turn) = plt.subplots(1, 2, figsize=(8, 2.8))
+up.plot(d.y, d.deflection * 1000)
+up.set_ylabel("Deflection [mm]")
+turn.plot(d.y, np.degrees(d.twist))
+turn.set_ylabel("Twist, nose up [deg]")
+for ax in (up, turn):
+    ax.set_xlabel("Along the spar [m]")
+plt.tight_layout()
+plt.show()
+```
+
+The same model gives the speed at which the wing diverges: `sections.divergence_margin(airplane, op_point)` is 1 - q / q_divergence, smooth, one row for `opti.subject_to(... >= 0)`, with the vortex lattice's air loads. Members not joined across the root, such as a trailing-edge strip that ends there, are `mfg.WingStructure(..., cut_at_root=("trailing edge",))`:
+
+```{python}
+margin = sections.divergence_margin(glider, at_4_g)
+print(f"Divergence margin at 14 m/s: {margin:.3f}")
+```
+
+Above 1: the air loads of a twist turn this wing back, since its axis lies ahead of the quarter chord, where they act. It does not diverge at any speed. A stiff strip at the trailing edge on film pulls the axis aft, and Feather's wing, built so, diverges near 9.5 m/s.
+
+The walls hold to 5% on metal boxes with flat ribs, whose ribs let the section distort a little, and to 1% on Feather's film-covered wing, against a shell model with real ribs. On a wing whose ribs have no caps, the ribs' tails bend with the film, which this model leaves out: check such a wing's flutter.
+
 ## Check that the parts fit {#sec-mfg-check}
 
 `mfg.check()` tests every part against the design's own model, and returns `Findings`: a list of where something does not fit, by how much, in mm.
