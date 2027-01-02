@@ -1,5 +1,6 @@
 import copy
 import functools
+import types
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 import numpy as _onp
@@ -13,9 +14,9 @@ from aerosandbox.common import (
     _solve_with_numbers,
     _has_pandas,
     _is_captured,
+    _runs_on_batches,
     _solve_at_reference,
     _solve_later,
-    _unflatten,
     _without_pandas,
 )
 from aerosandbox.numpy._dispatch import check_at_solution, jacobian_of
@@ -79,6 +80,12 @@ class Trim(ImplicitAnalysis):
     in the equations are simply left over; see `aero`, which holds those of the air only. `Trim` warns of a side force
     that is left over, and where the thrust of `propulsors` has a moment that no control balances, such as with one
     engine out and one control: with numbers at once, in an optimization at its solution.
+
+    A control surface with `deflection_limits_deg` may not reach the deflection that the trim needs: `Trim` warns where
+    one is beyond them (on either side of a surface that is not symmetric, and added to the others on its hinge, such as
+    a flap's), also at once with numbers and in an optimization at its solution, where `sol.validity_report()` lists it. It adds no bounds: to hold a surface within its
+    limits in an optimization, constrain it, as in `opti.subject_to(trim.deflections_deg["Elevator"] >= -25)`.
+    `asb.review(trim.airplane, trim.op_point, mass_props)` shows how far each can still move.
 
     The thrust acts along the flight path, through the center of gravity, or with `propulsors`, along their axes
     through their centers, as from an engine above the wing or with one engine out. In a turn, the moments are not
@@ -185,10 +192,10 @@ class Trim(ImplicitAnalysis):
             Its angle of attack and angular rates are not used, since they follow from the trim.
 
             The batch can have any shape, such as (N, M) for a grid of speeds and altitudes: the
-            arrays of `op_point`, of `mass_props`, and of `bank_angle_deg`,
-            `flight_path_angle_deg`, and `thrust` broadcast together, as in NumPy. Each result then
-            has the shape of the batch, and vectors, such as `aero["F_g"]`, have their x, y, z
-            after it. Scalars give results without batch axes, and a batch of one keeps its axis.
+            arrays of `op_point`, of `mass_props`, of `bank_angle_deg`, `flight_path_angle_deg` and `thrust`, and the
+            deflections of the airplane's other control surfaces (such as a flap of shape (2, 1), from
+            `airplane.with_control_deflections()`) broadcast together, as in NumPy. Each result then has the shape of
+            the batch, and vectors, such as `aero["F_g"]`, have their x, y, z after it. Scalars give results without batch axes, and a batch of one keeps its axis.
             Analyses other than `asb.AeroBuildup` run once for each point of the batch.
         mass_props : MassProperties
             The airplane's mass properties, in geometry axes. The moments are taken about its
@@ -329,7 +336,7 @@ class Trim(ImplicitAnalysis):
         self.g = g
 
         ##### Set up the unknowns
-        shape = self._get_batch_shape(op_point)
+        shape = self._get_batch_shape(op_point, airplane)
         n = int(_onp.prod(shape))
         unknowns = (
             ["alpha_deg", *self.controls]
@@ -363,6 +370,7 @@ class Trim(ImplicitAnalysis):
                 self._set_state(airplane, op_point, solution)
                 self.opti.subject_to([error == 0 for error in self._get_errors()])
                 self._check_what_is_left_over()
+                self._check_throw()
 
         inputs = (
             airplane,
@@ -629,6 +637,7 @@ class Trim(ImplicitAnalysis):
             error.trim = self
             raise error
         self._check_what_is_left_over()
+        self._check_throw()
 
     class TrimError(RuntimeError):
         """
@@ -679,7 +688,7 @@ class Trim(ImplicitAnalysis):
         Set the state for values `x` of the unknowns, and get the errors. Both have one row for each operating point of
         the flat batch.
         """
-        shape = self._get_batch_shape(op_point)
+        shape = self._get_batch_shape(op_point, airplane)
         solution = {
             name: x[0, i] if shape == () else np.reshape(x[:, i], shape)
             for i, name in enumerate(self._unknowns)
@@ -690,14 +699,17 @@ class Trim(ImplicitAnalysis):
             [np.reshape(np.broadcast_to(e, shape), len(x)) for e in errors], axis=1
         )
 
-    def _get_batch_shape(self, op_point: OperatingPoint) -> tuple[int, ...]:
+    def _get_batch_shape(self, op_point: OperatingPoint, airplane: Airplane | None = None) -> tuple[int, ...]:
         """
-        Return the shape of the batch of operating points: those of `op_point`, of the mass properties, and of the bank
-        angle, the flight path angle, the thrust, and the shares of `propulsors` that are given, broadcast together.
+        Return the shape of the batch of operating points: those of `op_point`, of the mass properties, of the bank
+        angle, the flight path angle, the thrust, and the shares of `propulsors` that are given, and of the deflections
+        of the airplane's (`self.airplane` by default) other control surfaces, such as a flap, broadcast together.
         """
         mass = self.mass_props
+        airplane = self.airplane if airplane is None else airplane
         return np.broadcast_shapes(
             op_point._batch_shape(),
+            *[np.shape(s.deflection_deg) for s in airplane._control_surfaces() if s.name not in self.controls],
             *[
                 np.shape(x)
                 for x in (
@@ -786,6 +798,19 @@ class Trim(ImplicitAnalysis):
         if left:
             per_weight = self.op_point.dynamic_pressure() * self.airplane.s_ref / (self.mass_props.mass * self.g)
             check_at_solution(functools.partial(_what_is_left_over, list(left)), *left.values(), per_weight)
+
+    def _check_throw(self) -> None:
+        """
+        Warn where the hinge of a control of the trim is beyond the `deflection_limits_deg` of a surface on it, on either
+        side: with numbers at once, in an `Opti` at its solution. It adds no bounds.
+        """
+        sides = _limited_sides(self.airplane, self.controls)
+        if sides:
+            values = [x for _, side in sides for x in side]
+            check_at_solution(
+                functools.partial(_needs_more_throw, [about for about, _ in sides], self.controls), *values,
+                self.op_point.velocity,
+            )
 
     @staticmethod
     def _check_propulsors(airplane: Airplane, propulsors: Any) -> None:
@@ -913,51 +938,13 @@ class Trim(ImplicitAnalysis):
         is_vectorized = isinstance(analysis, AeroBuildup)
         if n == 1 or (is_vectorized and len(shape) == 1):
             return run(analysis)
-
-        def flatten(x):  # To the flat batch
-            return np.reshape(np.broadcast_to(x, shape), n) if np.ndim(x) else x
-
-        def get_airplane(item=lambda x: x):
-            airplane = self.airplane.with_control_deflections(
-                deflections_deg={
-                    name: item(flatten(x)) for name, x in self.deflections_deg.items()
-                }
-            )
-            airplane.xyz_ref = [item(flatten(x)) for x in self.airplane.xyz_ref]
-            return airplane
-
-        flat_op_point = op_point._map_inputs(flatten)
-        # Arrays in the airplane only go with a vector of operating points
-        if is_vectorized:
-            results = run(
-                self.analysis(airplane=get_airplane(), op_point=flat_op_point)
-            )
-            return _unflatten(results, n, shape)
-
-        results = []
-        for i in range(n):
-            airplane = get_airplane(lambda x: x[i] if np.ndim(x) else x)
-            point = flat_op_point[i] if flat_op_point._batch_shape() else op_point
-            results.append(run(self.analysis(airplane=airplane, op_point=point)))
-
-        def is_numeric(value):  # Not, e.g., the results of single wings
-            return (
-                np.is_symbolic(value)
-                or _onp.asarray(np.get_value(value)).dtype.kind in "fi"
-            ) and np.length(value) in (1, 3)
-
-        def stack(values):
-            if np.ndim(values[0]) == 1:  # A vector, such as "F_g"
-                return np.reshape(np.stack(values), (*shape, -1))
-            return np.reshape(
-                np.array([np.reshape(value, -1)[0] for value in values]), shape
-            )
-
-        return {
-            key: stack([result[key] for result in results])
-            for key, value in results[0].items()
-            if is_numeric(value)
-        }
+        if is_vectorized:  # The batch, as the analyses take one (`_runs_on_batches()`)
+            return _runs_on_batches()(run)(analysis)
+        # The others, a user's too, are made for each point, as `analysis(airplane=..., op_point=...)`
+        each = types.SimpleNamespace(airplane=self.airplane, op_point=op_point)
+        return _runs_on_batches(one_at_a_time=True)(
+            lambda point: run(self.analysis(airplane=point.airplane, op_point=point.op_point))
+        )(each)
 
     @property
     def static_margin(self) -> float | np.ndarray:
@@ -986,6 +973,13 @@ class Trim(ImplicitAnalysis):
         4.5, 5, 5.5 and 6 m/s, its local margin is 0.090, -0.013, -0.108, 0.084 and 0.135, but over +-2 degrees
         (`alpha_step_deg=2`), 0.023 to 0.050. There, `AeroBuildup`'s margins can also be off by several percent of the
         chord (its known faults): check them with `analysis=asb.NonlinearLiftingLine`.
+
+        The same can hold above 10^5, where a side's transition runs fast along the chord, as at the edges of a
+        laminar airfoil's drag bucket. By NeuralFoil at Reynolds numbers of 120,000 to 280,000, the SD7037's lower side
+        turns turbulent at its trailing edge at -1 degrees and near its leading edge at -2.5, and its lift slope there
+        swings between 0.09 and 0.24 per degree: a glider trimmed there at 12, 13 and 15 m/s has local margins of 0.097, 0.185 and 0.072, where
+        the lattice gives 0.11 to 0.14 and `alpha_step_deg=2` 0.123, 0.125 and 0.101. An optimizer that holds the
+        local margin at a few speeds finds where it dips: hold the secant.
 
         This runs the aerodynamics analysis again. The local margin does not work with `asb.AeroelasticAnalysis`, which
         has no derivatives; the secant does.
@@ -1194,6 +1188,160 @@ class Trim(ImplicitAnalysis):
         return np.stack(
             [np.broadcast_to(rates[k], shape) for k in ("u_b", "v_b", "w_b", "p", "q", "r", "phi", "theta")], axis=-1
         )
+
+
+_THROW_DIGIT = 0.05  # [deg] Half the last digit of a deflection as the texts show it: less beyond a limit is at it
+
+# A side of a hinge, for a surface on it with limits: (the surface's name, whether the side is the mirrored one of a
+# symmetric wing, the index of its wing among the airplane's, the names of the other surfaces on the hinge, and the sign
+# of the surface's deflection on that side)
+_Side = tuple[str, bool, int, tuple[str, ...], int]
+
+
+def _limited_sides(airplane: Airplane, names: Sequence[str] | None = None) -> list[tuple[_Side, tuple[Any, ...]]]:
+    """
+    Each side of each hinge that a control surface with `deflection_limits_deg` is on, for each such surface (with
+    `names`, only on the hinges that one of them is on): its `_Side`, and its `deflection_deg`, the hinge's deflection
+    on that side, and its least and its greatest deflection. The limits bound the hinge: the surfaces on one (of a
+    cross-section, at one hinge point of one edge, such as a flap and an aileron, or the elevator and the rudder of a
+    V-tail) add up on each side, as the analyses deflect them, and their sum lies within the limits of each. The wings
+    are those placed in airplane axes (`airplane.wings`), so that one mirrored by its group has its mirrored side.
+    """
+    from aerosandbox.geometry.wing import _hinge_of
+
+    if all(s.deflection_limits_deg is None for s in airplane._control_surfaces()):
+        return []
+    sides = []
+    for w, wing in enumerate(airplane.wings):
+        for xsec in wing.xsecs[:-1]:  # (A surface runs from its cross-section to the next)
+            hinges: dict[tuple, list] = {}
+            for surface in xsec.control_surfaces:
+                hinges.setdefault(_hinge_of(surface), []).append(surface)
+            for hinge in hinges.values():
+                if names is not None and not any(s.name in names for s in hinge):
+                    continue
+                for mirrored in (False, True) if wing.symmetric and not all(s.symmetric for s in hinge) else (False,):
+                    signs = [-1 if mirrored and not s.symmetric else 1 for s in hinge]
+                    total = functools.reduce(lambda a, b: a + b, [k * s.deflection_deg for k, s in zip(signs, hinge)])
+                    for k, s in zip(signs, hinge):
+                        if s.deflection_limits_deg is not None:
+                            others = tuple(dict.fromkeys(o.name for o in hinge if o is not s))
+                            sides.append(((s.name, mirrored, w, others, k), (s.deflection_deg, total, *s.deflection_limits_deg)))
+    return sides
+
+
+def _throw_left(
+    sides: Sequence[_Side], *values, per_wing: bool = False
+) -> tuple[tuple[int, ...], dict[Any, dict[str, Any]]]:
+    """
+    How far each control surface can still move, by name (or with `per_wing`, by its name and the index of its wing),
+    from the numbers of `_limited_sides()` (four for each side), all broadcast together. Returns the shape of their
+    batch and, by name, at each point (flat): "left", the least over its sides and panels of how far its hinge is from
+    the nearer of its limits [deg], negative beyond it; and of the side where that is least, "side" (its index in
+    `sides`), "own" (the surface's `deflection_deg`), "deflection" (the hinge's, on that side), "limit" and "is_least".
+    """
+    arrays = [_onp.asarray(v, dtype=float) for v in values]
+    shape = _onp.broadcast_shapes(*[a.shape for a in arrays])
+    flat = [_onp.broadcast_to(a, shape).reshape(-1) for a in arrays]
+    keys = [(side[0], side[2]) if per_wing else side[0] for side in sides]
+    found: dict[Any, dict[str, Any]] = {}
+    for key in dict.fromkeys(keys):
+        rows = _onp.array([k for k, other in enumerate(keys) if other == key])
+        own, d, least, greatest = (_onp.stack([flat[4 * k + i] for k in rows]) for i in range(4))
+        left = _onp.fmin(d - least, greatest - d)  # (sides, points)
+        worst = _onp.argmin(_onp.where(_onp.isnan(left), _onp.inf, left), axis=0)
+        points = _onp.arange(left.shape[1])
+        is_least = (d - least)[worst, points] <= (greatest - d)[worst, points]
+        found[key] = {
+            "left": left[worst, points],
+            "side": rows[worst],
+            "own": own[worst, points],
+            "deflection": d[worst, points],
+            "limit": _onp.where(is_least, least[worst, points], greatest[worst, points]),
+            "is_least": is_least,
+        }
+    return shape, found
+
+
+def _on_its_hinge(side: _Side, own: float, d: float, quote: bool = True) -> tuple[str, str]:
+    """
+    The deflection of a surface's hinge on a side, as the texts show it: its value, and after it, where that is not the
+    surface's own `deflection_deg` `own`, on which side and with which other surfaces, such as " with 'Flap' on its hinge".
+    """
+    _, mirrored, _, others, sign = side
+    where = " on its mirrored side" if mirrored else ""
+    if f"{d:.1f}" != f"{sign * own:.1f}":
+        where += " with " + " and ".join(repr(o) if quote else o for o in others) + " on its hinge"
+    return f"{d:.1f} deg", where
+
+
+def _by_hinges(
+    sides: Sequence[_Side], throws: dict[Any, dict[str, Any]], first: Sequence[str] = (), per_wing: bool = False
+) -> list[tuple[Any, list[Any], Any]]:
+    """
+    The surfaces of `_throw_left()` (by name, or with `per_wing`, by name and wing), in groups that share hinges (such
+    as the elevator and the rudder of a V-tail), so that each hinge is told once: for each group, at each point, the
+    least throw left of its surfaces, their keys, and the index of the one where it is least. Of surfaces as near their
+    limits, the first: those named in `first` (a trim's controls), then in the order of `sides`.
+    """
+
+    def key(name: str, wing: int) -> Any:
+        return (name, wing) if per_wing else name
+
+    order = {key(name, w): (name not in first, k) for k, (name, _, w, _, _) in reversed(list(enumerate(sides)))}
+    groups: dict[Any, list[Any]] = {}
+    for name, _, w, others, _ in sides:
+        members = [key(name, w), *[key(o, w) for o in others if key(o, w) in order]]
+        joined = sorted({m for x in members for m in groups.get(x, [x])}, key=order.__getitem__)
+        groups.update(dict.fromkeys(joined, joined))
+    found = []
+    for keys in sorted({id(g): g for g in groups.values()}.values(), key=lambda g: order[g[0]]):
+        lefts = _onp.stack([_onp.where(_onp.isnan(throws[k]["left"]), _onp.inf, throws[k]["left"]) for k in keys])
+        pick = _onp.argmin(lefts, axis=0)
+        found.append((lefts[pick, _onp.arange(lefts.shape[1])], keys, pick))
+    return found
+
+
+def _needs_more_throw(sides: Sequence[_Side], controls: Sequence[str], *values) -> str | None:
+    """
+    The warning of `Trim._check_throw()`, from the numbers of `_limited_sides()` and then the velocity; None if each
+    hinge of a control of the trim is within the `deflection_limits_deg` of each surface on it. One sentence for each
+    hinge (and those that share a surface with it), of the surface with the least throw left.
+    """
+    arrays = [_onp.asarray(v, dtype=float) for v in values]
+    shape = _onp.broadcast_shapes(*[a.shape for a in arrays])
+    *values, velocity = [_onp.broadcast_to(a, shape) for a in arrays]
+    _, throws = _throw_left(sides, *values)
+    n = int(_onp.prod(shape))
+    velocity = velocity.reshape(-1)
+    by_index = len(_onp.unique(velocity)) < n  # Where the speed alone doesn't say which point
+    found = []
+    for left, names, pick in _by_hinges(sides, throws, controls):
+        beyond = left < -_THROW_DIGIT
+        if not beyond.any():
+            continue
+        w = int(_onp.argmin(_onp.where(beyond, left, _onp.inf)))
+        name = names[pick[w]]
+        throw = throws[name]
+        side, own = sides[throw["side"][w]], throw["own"][w]
+        d, where = _on_its_hinge(side, own, throw["deflection"][w])
+        at = f"at {d}{where}" if d == f"{own:.1f} deg" else f"at {own:.1f} deg, so {d}{where}"
+        index = _onp.unravel_index(w, shape)
+        point = f"{velocity[w]:.3g} m/s"
+        if by_index:
+            point = f"the index {list(map(int, index)) if len(shape) > 1 else int(index[0])}, {point}"
+        count = int(beyond.sum())
+        place = "" if n == 1 else f", at {point} (1 of {n} operating points)"
+        if count > 1:  # Where it is farthest, unless it is as far in each
+            farthest = "" if _onp.ptp(left[beyond]) == 0 else f", the farthest at {point}"
+            place = f", in {count} of {n} operating points{farthest}"
+        found.append(
+            f"Trim needs {name!r} {at}, beyond its {'least' if throw['is_least'][w] else 'greatest'} deflection of "
+            f"{throw['limit'][w]:.1f} (`deflection_limits_deg`){place}: it can't trim there."
+        )
+    if not found:
+        return None
+    return " ".join(found) + " Fly at another speed, move the center of gravity, or give the surface more area or travel."
 
 
 def _are_mirror_images(a, b) -> bool:

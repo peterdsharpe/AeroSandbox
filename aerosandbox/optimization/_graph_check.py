@@ -676,10 +676,13 @@ def find_repeated(constraints: Sequence, lower: onp.ndarray, upper: onp.ndarray)
         if type(c.g) is not Unsolved or type(c.lower) is not onp.ndarray or type(c.upper) is not onp.ndarray:
             continue
         key, factor, offset = _affine(c.g.node)
-        factor = onp.broadcast_to(factor, (n,)) if onp.size(factor) in (1, n) else None
-        if factor is None or onp.any(factor == 0) or onp.size(offset) not in (1, n):
+        shape = onp.shape(c.g.node.value)
+        try:  # Of the constraint's shape, such as (2, 1) of two loadings, flattened as its limits are
+            factor, offset = (onp.ravel(onp.broadcast_to(x, shape)) for x in (factor, offset))
+        except ValueError:  # Of more elements than the constraint
             continue
-        offset = onp.broadcast_to(offset, (n,))
+        if onp.any(factor == 0):
+            continue
         low, high = (lower[rows] - offset) / factor, (upper[rows] - offset) / factor
         low, high = onp.where(factor > 0, low, high), onp.where(factor > 0, high, low)
         groups.setdefault((key, n), []).append((getattr(c, "role", None) is None, i, low, high, c.lower is c.upper))

@@ -1,3 +1,4 @@
+from aerosandbox._files import _to_write
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable
 from aerosandbox.common import AeroSandboxObject
@@ -349,7 +350,7 @@ class Polygon(AeroSandboxObject):
         )
 
         if filepath is not None:
-            with open(filepath, "w+") as f:
+            with open(_to_write(filepath), "w+") as f:
                 f.write(string)
 
         return string
