@@ -582,18 +582,17 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
     "Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]
 )
 def test_stability_derivatives_of_a_batch_against_a_loop(Analysis):
-    """The exact derivatives of a batch of operating points are those of each point."""
+    """The exact derivatives of a batch of operating points are those of each point, and so are the secants."""
     airplane = make_airplane(P[0])
     alpha, velocity = onp.array([[1.0], [4.0]]), onp.array([10.0, 20, 30])
 
-    def run(**state):
+    def run(steps, **state):
         op_point = asb.OperatingPoint(beta_deg=1.0, q=0.2, **state)
-        return Analysis(airplane, op_point).run_with_stability_derivatives()
+        return Analysis(airplane, op_point).run_with_stability_derivatives(**steps)
 
-    batch = run(alpha_deg=alpha, velocity=velocity)
-    for i, j in onp.ndindex(2, 3):
-        point = run(alpha_deg=alpha[i, 0], velocity=velocity[j])
-        for key in ("CL", "CLa", "Cma", "Cnb", "Clp", "CDq", "Cnr", "x_np"):
-            assert batch[key][i, j] == pytest.approx(point[key], rel=1e-9, abs=1e-12), (
-                key
-            )
+    for steps in ({}, dict(alpha_step_deg=2, beta_step_deg=3)):
+        batch = run(steps, alpha_deg=alpha, velocity=velocity)
+        for i, j in onp.ndindex(2, 3):
+            point = run(steps, alpha_deg=alpha[i, 0], velocity=velocity[j])
+            for key in ("CL", "CLa", "Cma", "Cnb", "Clp", "CDq", "Cnr", "x_np"):
+                assert batch[key][i, j] == pytest.approx(point[key], rel=1e-9, abs=1e-12), key

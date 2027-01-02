@@ -7,7 +7,7 @@ import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
-from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _is_local, _warn_of_differences
 from aerosandbox.common import (
     ImplicitAnalysis,
     _broadcast_batches,
@@ -114,8 +114,8 @@ class Trim(ImplicitAnalysis):
         The airplane in trim: with the control deflections, and with the center of gravity as
         its `xyz_ref`.
     static_margin : float | np.ndarray
-        The static margin in trim, as a fraction of the mean chord. Positive is stable. Over a
-        range of angles of attack: `get_static_margin(alpha_step_deg=...)`.
+        The static margin in trim, as a fraction of the mean chord, local. Positive is stable. Over a
+        range of angles of attack, as to hold in an optimization: `get_static_margin(alpha_step_deg=2)`.
 
     Examples
     --------
@@ -950,13 +950,17 @@ class Trim(ImplicitAnalysis):
         self,
         run: Callable[[Any], dict[str, Any]],
         op_point: OperatingPoint | None = None,
+        airplane: Airplane | None = None,
     ) -> dict[str, Any]:
         """
         Run the aerodynamics analysis, at the trim or at `op_point`: once for the batch, if its `run()` takes one (as
-        `_runs_on_batches()` lets it), else once for each operating point.
+        `_runs_on_batches()` lets it), else once for each operating point. With `airplane`, the batch is that of
+        `op_point` and `airplane` alone, as in `get_static_margin()`.
         """
         op_point = self.op_point if op_point is None else op_point
-        analysis = _made_about_reference(self.analysis, self.airplane, op_point)  # About the center of gravity
+        shape = self._get_batch_shape(op_point) if airplane is None else op_point._batch_shape()
+        airplane = self.airplane if airplane is None else airplane
+        analysis = _made_about_reference(self.analysis, airplane, op_point)  # About the center of gravity
 
         if self.opti_provided and isinstance(analysis, (AVL, NonlinearLiftingLine)):
             raise ValueError(
@@ -964,7 +968,6 @@ class Trim(ImplicitAnalysis):
                 f"Use another `analysis`, or do not pass `opti`."
             )
 
-        shape = self._get_batch_shape(op_point)
         n = int(_onp.prod(shape))
         # Those of AeroSandbox but `AVL` and `NonlinearLiftingLine`, which solve one point at a time; subclasses of
         # `AeroBuildup`, whose own `run()` takes arrays
@@ -975,7 +978,7 @@ class Trim(ImplicitAnalysis):
         if is_vectorized:  # The batch, as the analyses take one (`_runs_on_batches()`)
             return _runs_on_batches()(run)(analysis)
         # The others, a user's too, are made for each point, as `analysis(airplane=..., op_point=...)`
-        each = types.SimpleNamespace(airplane=self.airplane, op_point=op_point)
+        each = types.SimpleNamespace(airplane=airplane, op_point=op_point)
         return _runs_on_batches(one_at_a_time=True)(
             lambda point: run(_made_about_reference(self.analysis, point.airplane, point.op_point))
         )(each)
@@ -995,51 +998,57 @@ class Trim(ImplicitAnalysis):
         """
         Return the static margin in trim, as a fraction of `airplane.c_ref`. Positive is stable.
 
-        By default, this is the local one, -Cma / CLa, from the derivatives of the analysis. With `alpha_step_deg`, it is the secant
-        -(Cm(alpha + step) - Cm(alpha - step)) / (CL(alpha + step) - CL(alpha - step)), from two runs of the analysis at
-        the angles of attack `alpha_step_deg` above and below the trim, with the control deflections, the angular rates
-        and the center of gravity of the trim.
+        By default, this is the local one, -Cma / CLa, from the derivatives of the analysis: what `linearize()` and its
+        modes see. With `alpha_step_deg`, half the range (+-), it is the secant -(Cm(alpha + step) - Cm(alpha - step)) /
+        (CL(alpha + step) - CL(alpha - step)), with the control deflections, the angular rates and the center of gravity
+        of the trim: both angles in one run of the analysis, without derivatives, so with any analysis, also
+        `asb.AeroelasticAnalysis`, which has no local margin.
 
-        Use a secant at transitional Reynolds numbers, below about 10^5, where the laminar separation bubble can make the
-        lift curve jump. There, the local margin describes the jump, not how the airplane responds to a gust. For example,
-        on a glider at a Reynolds number of 51,000, the lift slope of the wing doubles between 2.25 and 3.5 degrees
-        (XFoil, too, gives a jump for its AG13 airfoil, from CL = 0.35 to 0.59 between 2 and 3 degrees). In trim at 4,
-        4.5, 5, 5.5 and 6 m/s, its local margin is 0.090, -0.013, -0.108, 0.084 and 0.135, but over +-2 degrees
-        (`alpha_step_deg=2`), 0.023 to 0.050. There, `AeroBuildup`'s margins can also be off by several percent of the
-        chord (its known faults): check them with `analysis=asb.NonlinearLiftingLine`.
-
-        The same can hold above 10^5, where a side's transition runs fast along the chord, as at the edges of a
-        laminar airfoil's drag bucket. By NeuralFoil at Reynolds numbers of 120,000 to 280,000, the SD7037's lower side
-        turns turbulent at its trailing edge at -1 degrees and near its leading edge at -2.5, and its lift slope there
-        swings between 0.09 and 0.24 per degree: a glider trimmed there at 12, 13 and 15 m/s has local margins of 0.097, 0.185 and 0.072, where
-        the lattice gives 0.11 to 0.14 and `alpha_step_deg=2` 0.123, 0.125 and 0.101. An optimizer that holds the
-        local margin at a few speeds finds where it dips: hold the secant.
-
-        This runs the aerodynamics analysis again. The local margin does not work with `asb.AeroelasticAnalysis`, which
-        has no derivatives; the secant does.
+        Hold the secant in an optimization. Below a Reynolds number of about 300,000, the airfoils' lift curves bend
+        where transition runs along the chord, and the local margin follows each bend: an optimizer finds where it dips.
+        On a glider of the tests (3 m of span, 0.8 kg, NACA 2412 and 0010), trimmed at 12.75 m/s, the local margin is
+        0.64 and the one over +-2 degrees 0.43 (the vortex lattice gives 0.39). Above about 3 million they agree to
+        0.005. The guide "Trim and dynamic modes" shows both over speed. Where the lift `alpha_step_deg` above the trim
+        is less than in trim, beyond the maximum lift, this warns: the range then includes the stall. It doesn't warn
+        where the upper angle is past the maximum lift but still lifts more than the trim: there, the range includes the
+        stall too, and the secant bends with it, unwarned. Check the maximum lift's angle where the trim is near it.
 
         Parameters
         ----------
         alpha_step_deg : Vectorizable | None
-            Half the range of angles of attack, about the trim, over which to take the margin. If None, the local
-            margin. [degrees]
+            Half the range of angles of attack, about the trim, over which to take the margin, such as 2. None (or 0):
+            the local margin. [degrees]
         """
-        if alpha_step_deg is not None:
-            results = []
-            for sign in (-1, 1):
-                op_point = self.op_point.copy()
-                op_point.alpha_deg = self.op_point.alpha_deg + sign * alpha_step_deg
-                results.append(
-                    self._run_analysis(lambda analysis: analysis.run(), op_point)
-                )
-            low, high = results
-            return -(high["Cm"] - low["Cm"]) / (high["CL"] - low["CL"])
+        if not _is_local(alpha_step_deg):  # Both angles in one run: the flat batch of the trim, below and then above it
+            shape = self._get_batch_shape(self.op_point)
+            n = int(_onp.prod(shape))
+
+            def flat(x):
+                return np.reshape(np.broadcast_to(x, shape), n)
+
+            def twice(x):
+                return np.concatenate([flat(x), flat(x)]) if np.ndim(x) > 0 else x
+
+            alpha, step = flat(self.op_point.alpha_deg), flat(alpha_step_deg)
+            op_point = self.op_point._map_inputs(twice)
+            op_point.alpha_deg = np.concatenate([alpha - step, alpha + step])
+            surfaces = self.airplane._control_surfaces()
+            airplane = self.airplane._with_deflections(
+                {i: twice(s.deflection_deg) for i, s in enumerate(surfaces) if np.ndim(s.deflection_deg) > 0}
+            )
+            airplane.xyz_ref = [twice(x) for x in self.airplane.xyz_ref]
+            aero = self._run_analysis(lambda analysis: analysis.run(), op_point, airplane)
+            CL, Cm = aero["CL"], aero["Cm"]
+            check_at_solution(_beyond_maximum_lift, CL[n:], flat(self.aero["CL"]), flat(self.op_point.velocity), step)
+            margin = -(Cm[n:] - Cm[:n]) / (CL[n:] - CL[:n])
+            return margin[0] if shape == () else np.reshape(margin, shape)
 
         def run(analysis):
             if not hasattr(analysis, "run_with_stability_derivatives"):
                 raise NotImplementedError(
-                    f"{type(analysis).__name__} has no derivatives, so there is no static margin. "
-                    f"Use another analysis, such as `asb.LiftingLine`."
+                    f"{type(analysis).__name__} has no derivatives, so there is no local static margin. Take it over a "
+                    f"range of angles of attack, as `get_static_margin(alpha_step_deg=2)` does, or use another "
+                    f"analysis, such as `asb.LiftingLine`."
                 )
             return analysis.run_with_stability_derivatives(
                 alpha=True, beta=False, p=False, q=False, r=False
@@ -1375,6 +1384,34 @@ def _by_hinges(
         pick = _onp.argmin(lefts, axis=0)
         found.append((lefts[pick, _onp.arange(lefts.shape[1])], keys, pick))
     return found
+
+
+def _past_maximum_lift(lift_above: Any, lift: Any) -> _onp.ndarray:
+    """
+    Where a static margin over +-step of angle of attack includes the stall: the lift `lift_above` at the step above the
+    trim (or state) is less than `lift` there, as numbers. Used by `Trim.get_static_margin()` and `asb.review()`.
+    """
+    return _onp.asarray(lift_above, dtype=float) < _onp.asarray(lift, dtype=float)
+
+
+def _beyond_maximum_lift(lift_above: Any, lift: Any, velocity: Any, step: Any) -> str | None:
+    """
+    The warning of `Trim.get_static_margin()` with `alpha_step_deg`, from the CL at the step above the trim, the CL in
+    trim, the velocity and the step, each for the flat batch; None where the lift above the trim is more than in trim.
+    """
+    arrays = (_onp.asarray(x, dtype=float) for x in (lift_above, lift, velocity, step))
+    lift_above, lift, velocity, step = _onp.broadcast_arrays(*arrays)
+    beyond = _past_maximum_lift(lift_above, lift)
+    if not beyond.any():
+        return None
+    w = int(_onp.argmax(beyond))
+    count = int(beyond.sum())
+    more = "" if count == 1 else f" (and at {count - 1} more of the {beyond.size} operating points)"
+    return (
+        f"At {velocity[w]:.3g} m/s{more}, the lift {step[w]:.3g} deg above the trim is less than in trim "
+        f"(CL {lift_above[w]:.3f} against {lift[w]:.3f}): that angle lies beyond the maximum lift, so the static "
+        f"margin over +-{step[w]:.3g} deg includes the stall. Give a smaller `alpha_step_deg`, or fly faster."
+    )
 
 
 def _needs_more_throw(sides: Sequence[_Side], controls: Sequence[str], *values) -> str | None:

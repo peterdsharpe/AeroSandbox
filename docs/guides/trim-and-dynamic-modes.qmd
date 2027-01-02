@@ -86,7 +86,7 @@ for values in zip(
 
 - **Slow flight** needs a high angle of attack, and more up elevator to hold it. A negative deflection is up.
 - **The thrust** equals the drag in level flight. It is lowest near `{python} f"{trim.op_point.velocity[np.argmin(trim.thrust)]:.0f}"` m/s, where the ratio of lift to drag is best.
-- **The static margin** is positive, so this airplane is stable in pitch. It grows at low speed, mostly because the wing is above the center of gravity: at a high angle of attack, the lift tilts forward and pushes the nose down. It comes from the local slopes of the lift and moment curves. At Reynolds numbers below about 100,000, where these curves can jump, take it over a range of angles of attack instead: `trim.get_static_margin(alpha_step_deg=2)` uses the angles 2° below and above the trim.
+- **The static margin** is positive, so this airplane is stable in pitch. It grows at low speed, mostly because the wing is above the center of gravity: at a high angle of attack, the lift tilts forward and pushes the nose down. It comes from the local slopes of the lift and moment curves, as the modes do. `trim.get_static_margin(alpha_step_deg=2)` takes it over the angles 2° below and above the trim instead, as an optimization should hold it (see @sec-secant-margin).
 
 The result is also an airplane: `trim.airplane` has the deflected elevator, and `trim.aero` contains all coefficients.
 
@@ -166,7 +166,7 @@ modes = trims.linearize().modes()  # Of shape (2, 3), as the trims
 print("Damping ratio of the short period:\n", np.round(modes["short_period"]["damping_ratio"], 2))
 ```
 
-**A requirement over all states** is one constraint on the array. This finds how far aft the center of gravity of the full airplane may be, with the pilot alone 16 cm ahead of it, for a static margin of at least 5% at all speeds, with both loadings:
+**A requirement over all states** is one constraint on the array. This finds how far aft the center of gravity of the full airplane may be, with the pilot alone 16 cm ahead of it, for a static margin of at least 5% at all speeds, with both loadings, taken over ±2° of angle of attack, as an optimization should hold it (see @sec-secant-margin):
 
 ```{python}
 opti = asb.Opti()
@@ -176,14 +176,64 @@ loadings = asb.mass_properties_from_radius_of_gyration(
     radius_of_gyration_x=1.3, radius_of_gyration_y=1.4, radius_of_gyration_z=1.7,
 )
 trims = asb.Trim(airplane, speeds, loadings, controls=["Elevator"])
-opti.subject_to(trims.static_margin >= 0.05)
+margins = trims.get_static_margin(alpha_step_deg=2)  # Over ±2° of angle of attack
+opti.subject_to(margins >= 0.05)
 opti.maximize(x_cg)
 sol = opti.solve(verbose=False)
 print(f"Aftmost center of gravity: {sol(x_cg):.2f} m")
-print("Static margins:\n", np.round(sol(trims.static_margin), 3))
+print("Static margins:\n", np.round(sol(margins), 3))
 ```
 
 What differs by its shape is not a batch: a wing that bends otherwise at each speed, a flap of another size, another engine. An airplane is one airplane, so make a list of airplanes and a loop, or use `torch.vmap()` or `jax.vmap()` (see [Thousands of different airplanes at once](many-airplanes.qmd)); the error of an analysis says so. One caution for reference points: an array of shape `(3, 3)` is an error, as version 4 read it as the rows x, y and z, and version 5 as three points. Give three points as `xyz_ref=list(points.T)`.
+
+## The static margin over a range of angles {#sec-secant-margin}
+
+Below a Reynolds number of about 300,000, the static margin depends on how it is taken (@fig-secant-margin).
+
+```{python}
+#| label: fig-secant-margin
+#| fig-cap: "The static margin of a glider of 3 m span and 0.8 kg, trimmed in a glide at each speed by AeroBuildup: local, over ±2° of angle of attack, and by the vortex lattice at the same trims."
+#| code-fold: true
+#| code-summary: "Show the glider and the plotting code"
+wing_airfoil, tail_airfoil = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca0010")
+glider = asb.Airplane(wings=[
+    asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec([0.25 * (0.3 - c), y, 0.05 * y], c, airfoil=wing_airfoil)
+        for y, c in [(0, 0.3), (0.8, 0.25), (1.5, 0.15)]
+    ]),
+    asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec([1.2, 0, 0], 0.15, airfoil=tail_airfoil,
+                     control_surfaces=[asb.ControlSurface("Elevator", symmetric=True)]),
+        asb.WingXSec([1.22, 0.45, 0], 0.1, airfoil=tail_airfoil),
+    ]),
+    asb.Wing(xsecs=[asb.WingXSec([1.2, 0, 0], 0.15, airfoil=tail_airfoil),
+                    asb.WingXSec([1.3, 0, 0.25], 0.08, airfoil=tail_airfoil)]),
+])
+glider_mass = asb.MassProperties(mass=0.8, x_cg=0.08, Iyy=0.05)
+glides = asb.Trim(glider, asb.OperatingPoint(velocity=np.linspace(10, 20, 21)), glider_mass,
+                  controls=["Elevator"], thrust=0)
+local = glides.static_margin
+secant = glides.get_static_margin(alpha_step_deg=2)
+lattice = asb.VortexLatticeMethod(glides.airplane, glides.op_point, xyz_ref=glider_mass.xyz_cg).run_with_stability_derivatives(
+    alpha=True, beta=False, p=False, q=False, r=False)
+lattice_margin = (lattice["x_np"] - glider_mass.x_cg) / glider.c_ref
+high_reynolds = np.max(np.abs(trim.get_static_margin(alpha_step_deg=2) - trim.static_margin))
+
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(7, 3.4), layout="constrained")
+speed = glides.op_point.velocity
+ax.plot(speed, 100 * local, color="C0", label="local")
+ax.plot(speed, 100 * secant, color="C1", label="over ±2°")
+ax.plot(speed, 100 * lattice_margin, color="0.5", linestyle=":", label="vortex lattice")
+ax.set(xlabel="trimmed speed [m/s]", ylabel="static margin [% of c_ref]")
+ax.legend(frameon=False)
+plt.show()
+```
+
+`trim.static_margin` is the local one, -Cma / CLa, from the slopes of the lift and moment curves at the trim: the one that the modes see. Below a Reynolds number of about 300,000, these curves bend within a degree or two, where the transition from laminar to turbulent flow moves along the airfoils' chords, and the local margin follows each bend. On the glider of @fig-secant-margin, of 3 m span and 0.8 kg, it swings from `{python} f"{local.min():.0%}"` to `{python} f"{local.max():.0%}"` between 10 and 20 m/s. Over ±2° of angle of attack, about what light turbulence sweeps on a small airplane, `trim.get_static_margin(alpha_step_deg=2)` stays between `{python} f"{secant.min():.0%}"` and `{python} f"{secant.max():.0%}"`, nearer to the vortex lattice, which has no transition. Both of its angles take one more run of the analysis, without derivatives, so it costs no more than the local one.
+
+**Hold the margin over ±2° in an optimization.** An optimizer that holds the local margin at a few speeds finds the speeds and the shapes where it dips. On the light airplane above, at Reynolds numbers of millions, the two differ by at most `{python} f"{100 * high_reynolds:.1f}"` points of the chord. The same step gives the stability derivatives as secants, with the same keys: `run_with_stability_derivatives(alpha_step_deg=2, beta_step_deg=2)` of any analysis, whose "x_np" is then the neutral point over that range. The rates' derivatives, `linearize()` and its modes stay local, as derivatives are. Where the two margins decide differently, `asb.review()` shows both. To tell whether transition makes the swings, trim again with the transition fixed, as `analysis=functools.partial(asb.AeroBuildup, xtr_upper=0.8, xtr_lower=0.8)` does: on this glider, the swings then shrink to a few points.
 
 ## What happens after a gust? {#sec-dynamics-stack-modes}
 

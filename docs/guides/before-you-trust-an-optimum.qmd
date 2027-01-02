@@ -211,7 +211,7 @@ The report lists only the models whose results the constraints or the objective 
 
 ## A requirement between the points that hold it {#sec-requirements}
 
-A glider's static margin must be at least 5% at every speed it flies. Each speed has its own trim, so the margin is that of a trimmed airplane. We hold it at three speeds, and move the center of gravity as far aft as that allows:
+A glider's static margin must be at least 5% at every speed it flies. Each speed has its own trim, so the margin is that of a trimmed airplane, taken over ±2° of angle of attack: at these Reynolds numbers, the local one follows the bends of the airfoils' lift curves, and an optimizer finds where it dips (see [Trim and dynamic modes](trim-and-dynamic-modes.qmd#sec-secant-margin)). We hold it at three speeds, and move the center of gravity as far aft as that allows:
 
 ```{python}
 wing_airfoil = asb.KulfanAirfoil("sd7037")
@@ -239,9 +239,9 @@ opti.maximize(x_cg)  # As far aft as the static margin allows: the least trim dr
 
 
 def static_margin(op_point):
-    """The static margin of the glider, trimmed at each operating point."""
+    """The static margin of the glider, trimmed at each operating point, over ±2°."""
     trim = asb.Trim(glider, op_point, mass_props, controls=["Elevator"])
-    return trim.static_margin
+    return trim.get_static_margin(alpha_step_deg=2)
 
 
 V0 = 9.0  # m/s

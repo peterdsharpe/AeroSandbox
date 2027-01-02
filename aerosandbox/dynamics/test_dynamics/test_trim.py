@@ -1276,10 +1276,11 @@ def test_the_error_holds_the_trims_without_running_the_analysis_again():
         )
 
 
-def test_static_margin_over_a_range_of_angles_of_attack():
+def test_static_margin_over_a_range_of_angles_of_attack(monkeypatch):
     """
     On a smooth case, it tends to the local margin as the range shrinks. At a low Reynolds number, it is that of two
-    runs of `AeroBuildup` at angles of attack below and above the trim. With `opti=`, it is the same.
+    runs of `AeroBuildup` at angles of attack below and above the trim, in one run for the batch. With `opti=`, it is the
+    same. Where the angle above the trim is beyond the maximum lift, it warns.
     """
     trim = asb.Trim(
         airplane=make_airplane(),
@@ -1312,9 +1313,13 @@ def test_static_margin_over_a_range_of_angles_of_attack():
         for step in (-2, 2)
     ]
     assert trim.airplane.xyz_ref == pytest.approx([0.08, 0, 0.01])
+    runs = []
+    monkeypatch.setattr(asb.AeroBuildup, "run", lambda self, run=asb.AeroBuildup.run: runs.append(1) or run(self))
     assert trim.get_static_margin(alpha_step_deg=2) == pytest.approx(
         -(high["Cm"] - low["Cm"]) / (high["CL"] - low["CL"]), rel=1e-12
     )
+    assert len(runs) == 1
+    monkeypatch.undo()
 
     kwargs = dict(
         airplane=make_airplane(),
@@ -1329,6 +1334,15 @@ def test_static_margin_over_a_range_of_angles_of_attack():
     margin = in_opti.get_static_margin(alpha_step_deg=2)
     expected = asb.Trim(**kwargs).get_static_margin(alpha_step_deg=2)
     assert opti.solve(verbose=False)(margin) == pytest.approx(expected, rel=1e-6)
+
+    ### `SimpleAero`'s lift is greatest at 18 degrees, and at 30 less than at a trim at 10 degrees
+    slow = asb.Trim(**(kwargs | dict(op_point=asb.OperatingPoint(velocity=np.array([9.0, 20.0])), bank_angle_deg=0)))
+    assert slow.op_point.alpha_deg[0] == pytest.approx(10, abs=1.5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        slow.get_static_margin(alpha_step_deg=2)
+    with pytest.warns(UserWarning, match=r"At 9 m/s, the lift 20 deg above the trim is less than in trim .*includes the stall"):
+        slow.get_static_margin(alpha_step_deg=20)
 
 
 class OnePointAero:

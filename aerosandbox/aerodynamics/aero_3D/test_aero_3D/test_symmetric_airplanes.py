@@ -276,3 +276,55 @@ def test_derivatives_by_the_speed(Analysis, in_library):
     at = [make_analysis(Analysis, airplane, state, 20.0 * (1 + sign * step)).run() for sign in (1, -1)]
     expected = onp.concatenate([(at[0][k] - at[1][k]) / (2 * step) for k in coefficients])
     assert in_library(by_the_speed, 20.0) == pytest.approx(expected, rel=0, abs=1e-6 * onp.max(onp.abs(expected)))
+
+
+@pytest.mark.parametrize("Analysis", ANALYSES)
+def test_secants_by_the_angles(Analysis, in_library):
+    """
+    With `alpha_step_deg` and `beta_step_deg`, the derivatives by the angles and the neutral points are secants over the
+    angles +-step, in every library: here, from runs there in NumPy, in a sideslip, roll, pitch and yaw. The results say
+    so; the derivatives by the rates stay local.
+    """
+    airplane, state, coefficients = make_airplane(), onp.array([[3.0, 4.0, 0.3, 0.1, 0.2]]), LONGITUDINAL + LATERAL
+    keys = [k + angle for angle in "ab" for k in coefficients] + ["x_np", "x_np_lateral"]
+
+    def secants(velocity):
+        aero = make_analysis(Analysis, airplane, state, velocity).run_with_stability_derivatives(
+            p=False, r=False, alpha_step_deg=2, beta_step_deg=3
+        )
+        return np.concatenate([aero[k] for k in keys])
+
+    at = {}
+    for i, step in ((0, 2.0), (1, 3.0)):
+        for sign in (1, -1):
+            moved = state.copy()
+            moved[0, i] += sign * step
+            at[i, sign] = make_analysis(Analysis, airplane, moved).run()
+    expected = {k + angle: (at[i, 1][k] - at[i, -1][k]) / (2 * onp.radians(step))
+                for angle, i, step in (("a", 0, 2.0), ("b", 1, 3.0)) for k in coefficients}  # fmt: skip
+    expected["x_np"] = airplane.xyz_ref[0] - expected["Cma"] / expected["CLa"] * airplane.c_ref
+    expected["x_np_lateral"] = airplane.xyz_ref[0] - expected["Cnb"] / expected["CYb"] * airplane.b_ref
+    expected = onp.concatenate([expected[k] for k in keys])
+    assert in_library(secants, 20.0) == pytest.approx(expected, rel=0, abs=1e-6 * onp.max(onp.abs(expected)))
+
+    stepped, local = (make_analysis(Analysis, airplane, state).run_with_stability_derivatives(p=False, r=False, **steps)
+                      for steps in (dict(alpha_step_deg=2, beta_step_deg=3), {}))  # fmt: skip
+    assert (stepped["alpha_step_deg"], stepped["beta_step_deg"]) == (2, 3) and "alpha_step_deg" not in local
+    for key in ("CL", "Cm", "CLq", "Cmq", "Cnq"):
+        assert stepped[key] == pytest.approx(local[key], rel=1e-9, abs=1e-12), key
+    with pytest.raises(ValueError, match="`beta=False` leaves them out"):
+        make_analysis(Analysis, airplane, state).run_with_stability_derivatives(beta=False, beta_step_deg=2)
+    # A step for each operating point, as `Trim.get_static_margin()` takes them: each as its own run with its step
+    states, steps = onp.array([[3.0, 4.0, 0.3, 0.1, 0.2], [5.0, 1.0, 0.0, 0.0, 0.0]]), onp.array([2.0, 3.0])
+    both = make_analysis(Analysis, airplane, states).run_with_stability_derivatives(p=False, r=False, alpha_step_deg=steps)
+    assert both["alpha_step_deg"] is steps  # As given
+    for k in range(2):
+        each = make_analysis(Analysis, airplane, states[k : k + 1]).run_with_stability_derivatives(
+            p=False, r=False, alpha_step_deg=steps[k]
+        )
+        for key in ("CLa", "Cma", "x_np", "Cnb", "Cmq"):
+            assert both[key][k] == pytest.approx(each[key][0], rel=1e-6, abs=1e-9), (key, k)
+    with pytest.raises(ValueError, match="doesn't broadcast to the batch"):
+        make_analysis(Analysis, airplane, states).run_with_stability_derivatives(alpha_step_deg=onp.array([1.0, 2, 3]))
+    with pytest.raises(ValueError, match="can't be mixed"):  # A step of 0 among others would divide by it
+        make_analysis(Analysis, airplane, states).run_with_stability_derivatives(alpha_step_deg=onp.array([0.0, 2]))
