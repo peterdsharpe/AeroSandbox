@@ -430,5 +430,6 @@ def test_library_under_torch_compile():
         assert list(got) == list(want), case
         for k, v in want.items():
             if isinstance(v, torch.Tensor):
-                torch.testing.assert_close(got[k], v, msg=f"{case}: {k}")
-                assert isinstance(got[k], torch.Tensor) and got[k].requires_grad == v.requires_grad, (case, k)
+                have = got[k]
+                torch.testing.assert_close(have, v, msg=f"{case}: {k}")
+                assert isinstance(have, torch.Tensor) and have.requires_grad == v.requires_grad, (case, k)
