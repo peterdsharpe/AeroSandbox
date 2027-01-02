@@ -10,7 +10,7 @@ from aerosandbox._files import _path, _to_write
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
-from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold
+from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, untraced
 from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
@@ -126,6 +126,15 @@ def _get_numbers(x):
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
 
     return _map_arrays(get_number, x, ("torch", "jax", "dual"))
+
+
+def _solve_with_numbers(x, solve: Callable):
+    """
+    Return `solve(_get_numbers(x))`. Under `torch.compile()`, the solve runs as it is, not traced (`_dispatch.untraced()`): it
+    needs no graph, and PyTorch 2.16 would trace its steps of NumPy again for each new shape, as NeuralFoil's for each
+    number of points, and raises errors of its own there.
+    """
+    return untraced(lambda: solve(_get_numbers(x)))
 
 
 def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:

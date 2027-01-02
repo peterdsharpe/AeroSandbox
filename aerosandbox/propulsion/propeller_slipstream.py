@@ -363,7 +363,7 @@ def _key(x, seen: set) -> tuple:
 def _read_only(x):
     """A copy of a number or an array of NumPy, read-only."""
     x = onp.array(x)
-    x.setflags(write=False)
+    x.flags.writeable = False
     return x
 
 
