@@ -1,6 +1,7 @@
 """A wing's structure as parts (`mfg.WingStructure`): insets, notches, layer schedules, formed sheets, splits, masses."""
 
 import importlib.util
+import re
 
 import numpy as onp
 import pytest
@@ -1309,9 +1310,12 @@ def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Film(FILM)]).sections(wing)
-        mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Skin(balsa, chord=(0, 0.3))]).sections(wing)
+        with warnings.catch_warnings():  # (Without a web, the caps on the open D-box's lips hang on it: said apart)
+            warnings.filterwarnings("ignore", message=".*hang on an open wall")
+            mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Skin(balsa, chord=(0, 0.3))]).sections(wing)
         # Edge stock of no material counts its mass only, and has no margins
-        secs = mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.Skin(balsa, chord=(0, 0.3)), mfg.TrailingEdge(SQUARE)]).sections(wing)
+        secs = mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, chord=(0, 0.3)),
+                                        mfg.TrailingEdge(SQUARE)]).sections(wing)
         assert "trailing edge" not in {row["member"] for row in secs.margins(bending_moment=1.0).rows}
     # Where the airfoil is thinner than the caps and covers stacked (Feather's at 0.45 c: 1 mm), no web fits: an
     # optimizer of the shear center went there (GJ 10% low, the shear center 2.8% of the chord ahead of the finite elements)
@@ -1460,7 +1464,9 @@ def _feather_items(aft):
 def test_structure_sections_of_a_strip_on_an_open_wall(aft, reference):
     """
     The shear center of Feather's root section where its strip lies on an open wall, against wall models along the span
-    far from the root, all silent; its warping length (the root holds the warping: 13% of the twist at Feather's half
+    far from the root; where the strip hangs on an open wall (film or a sheet on top), a warning says that near the root
+    the wing is softer and its forces are off, with EI without the strip (Feather: 6.3 N m^2 counted in full, 2.2 without,
+    its force 41% of the cap's), else silent; its warping length (the root holds the warping: 13% of the twist at Feather's half
     span, for a model along the span). No station of Feather's tapered, dihedral wing gives NaN (its trailing edge's stock had 13).
     """
     import warnings
@@ -1469,9 +1475,12 @@ def test_structure_sections_of_a_strip_on_an_open_wall(aft, reference):
     c = 0.20987661344479835
     long = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=c, airfoil=foil),
                                            asb.WingXSec(xyz_le=[0, 40 * c, 0], chord=c, airfoil=foil)])  # fmt: skip
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+    open_wall = aft in ("film on top", "balsa on top")
+    lag = r"its trailing edge hangs on an open wall, .* EI [\d.]+ N m\^2, where without it [\d.]+, and its force there is \d+% of the largest cap's"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         secs = mfg.WingStructure(items=_feather_items(aft)).sections(long)
+    assert [re.search(lag, str(w.message)) is not None for w in caught] == ([True] if open_wall else [])
     assert float(onp.mean(secs.shear_center_x_over_c)) == pytest.approx(onp.mean(reference), abs=0.012)
     if aft == "film on top":  # Its warping length sqrt(E Gamma / GJ), for models along the span: 0.143 m (lane "walls")
         section = secs._results["section"]
@@ -1485,8 +1494,7 @@ def test_structure_sections_of_a_strip_on_an_open_wall(aft, reference):
             asb.WingXSec(xyz_le=[(0.3186 * (chords[0] - ch)), e * half * onp.cos(dihedral), e * half * onp.sin(dihedral)], chord=ch, airfoil=foil)
             for e, ch in zip(eta, chords)
         ])  # fmt: skip
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
+        with pytest.warns(UserWarning, match=lag):
             secs = mfg.WingStructure(items=_feather_items(aft)).sections(wing)
         for value in (secs.GJ, secs.shear_center_x_over_c, secs.EI, secs.mass_per_length):
             assert onp.all(onp.isfinite(value))

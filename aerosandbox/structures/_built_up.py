@@ -1013,6 +1013,53 @@ class _BuiltUp:
                 names.append(stock["item"].name)
         return names
 
+    def _hung(self):
+        """
+        The members with stiffness that hang on an open wall: their node at no web's end and on no closed loop of the
+        walls but films (which, soft, count as open here), so that the rest of the section takes up their force only
+        over a length along the span (shear lag). By name, with the section's EI (free to bend fore and aft) without
+        them, and their largest force per unit bending moment over the largest cap's; None without such members.
+        """
+        if self._walls is None:
+            return None
+        film = [all(c.film for k, c in enumerate(self.covers) if self.mask[k, p] and c.material is not None) for p in self.wall_pieces]
+        pairs = [pair for pair, f in zip(self.edge_nodes, film) if not f] + list(self.web_nodes)
+
+        def joined(a, b, without):  # Whether nodes a and b are joined by the edges but one
+            seen, queue = {a}, [a]
+            for n in queue:
+                for e, (s, t) in enumerate(pairs):
+                    if e != without and n in (s, t) and (other := t if n == s else s) not in seen:
+                        seen.add(other)
+                        queue.append(other)
+            return b in seen
+
+        held = {n for pair in self.web_nodes for n in pair}
+        held |= {n for e, (s, t) in enumerate(pairs) if joined(s, t, e) for n in (s, t)}  # On a loop
+        members = [(self._node_of(side, self._cap_of[i].x_over_c), self._cap_of[i].name + ("" if self._cap_of[i].side != "both" else f" ({side})"), c)
+                   for (i, side), c in self._caps.items()]  # fmt: skip
+        members += [(self._stock_node(s["item"]), s["item"].name, s) for s in self._stock]
+        hung = [(name, m) for node, name, m in members if node is not None and m["E"] is not None and node not in held]
+        if not hung:
+            return None
+        k = [m["E"] * m["A"] for _, m in hung]
+        dx = [m["X"] - self.x_na for _, m in hung]
+        dz = [m["Z"] - self.z_na for _, m in hung]
+        EA = self.EA - sum(k)
+        Sx, Sz = sum(a * b for a, b in zip(k, dx)), sum(a * b for a, b in zip(k, dz))
+        Izz = self.EI - sum(a * b**2 for a, b in zip(k, dz)) - Sz**2 / EA
+        Ixx = self.EI_chordwise - sum(a * b**2 for a, b in zip(k, dx)) - Sx**2 / EA
+        Ixz = self.EI_product - sum(a * b * c for a, b, c in zip(k, dx, dz)) - Sx * Sz / EA
+        det = self.EI * self.EI_chordwise - self.EI_product**2
+
+        def force(m):  # Per unit bending moment [N per N m]
+            return m["E"] * m["A"] * (self.EI_product * (m["X"] - self.x_na) - self.EI_chordwise * (m["Z"] - self.z_na)) / det
+
+        caps = [np.abs(force(c)) for c in self._caps.values() if c["E"] is not None and all(c is not m for _, m in hung)]
+        largest = functools.reduce(np.fmax, caps) if caps else None
+        ratio = None if largest is None else functools.reduce(np.fmax, [np.abs(force(m)) for _, m in hung]) / largest
+        return dict(names=tuple(name for name, _ in hung), EI=Izz - Ixz**2 / Ixx, force=ratio)
+
     def _warping(self):  # For models along the span (the root holds the warping): not read here
         """
         The warping constant E Gamma [N m^4] (..., a station's): the sum of E dA omega^2 over the walls, webs and booms,
@@ -1399,6 +1446,7 @@ def _results(s: _BuiltUp) -> dict:
     out["EI"] = free / s.EI_chordwise if s.stiff else s.EI
     out["EI_chordwise"] = free / s.EI if s.stiff else s.EI_chordwise
     out["without a path"] = tuple(s._without_path())
+    out["hung"] = s._hung()  # Members with stiffness on an open wall (None: none)
     # The graph of the walls that carry shear, for models along the span (private): the nodes of each wall piece and
     # web, their mid-lines, G t and flexibilities, the nodes' places, and the members with stiffness at the nodes
     out["section"] = s  # For models along the span: its walls, flows and warping (`_warping()`)
@@ -1738,6 +1786,37 @@ class _Sections:
         # walls cross: its GJ and shear center are then off (an optimizer that moved the shear center forward found
         # one: GJ 10% low, the shear center 2.8% of the chord ahead of a finite-element reference). Said at once, or at a
         # solution
+        # A member with stiffness on an open wall (a film, a sheet on one side), such as Feather's carbon trailing-edge
+        # strip: the wall hands its force on only over a length along the span, so near the root and where members end
+        # the wing is softer than EI and twists less, and its caps and skins carry other forces (lane "walls": Feather's
+        # tip bends 3.7 mm, not 2.5; its root's caps 20% off, one in sign). Said where the section without it has 5%
+        # less EI (or more), at once or at a solution: a share that counts next to the spread of the materials' stiffness
+        hung = r["hung"]
+        if hung is not None:
+            from aerosandbox.numpy._dispatch import check_at_solution
+
+            names = hung["names"]
+
+            def lagging(y, EI, without, force=None):
+                share = onp.abs(1 - without / EI)
+                k = int(onp.argmax(share))
+                if not share.flat[k] > 0.05:
+                    return None
+                one = len(names) == 1
+                y_, EI_, without_ = (float(onp.ravel(onp.broadcast_to(v, share.shape))[k]) for v in (y, EI, without))
+                force_ = "" if force is None else (f", and {'its force' if one else 'their force'} there is "
+                                                   f"{float(onp.ravel(onp.broadcast_to(force, share.shape))[k]):.0%} of the largest cap's")  # fmt: skip
+                return (
+                    f"The structure '{name}': its {', '.join(names)} {'hangs' if one else 'hang'} on an open wall, which "
+                    f"passes {'its' if one else 'their'} force to the rest only over a length along the span. The sections "
+                    f"count {'it' if one else 'them'} in full: at {y_:.3g} m along the spar, EI {EI_:.3g} N m^2, where "
+                    f"without {'it' if one else 'them'} {without_:.3g}{force_}. So near the root and where members end, "
+                    "the wing bends more than a beam of `EI`, the forces of its caps and skins (and their margins) are "
+                    "off, some in sign, and it twists less than the sections say. A model of the walls along the span has "
+                    "this; or close the wall there (a sheet or film on the other side too, or a web at the member)."
+                )  # fmt: skip
+
+            check_at_solution(lagging, self.y, r["EI"], hung["EI"], *(() if hung["force"] is None else (hung["force"],)))
         webs = [(n[1], r[n]) for n in r if isinstance(n, tuple) and n[0] == "web" and n[2] == "h"]
         if webs:
             from aerosandbox.numpy._dispatch import check_at_solution

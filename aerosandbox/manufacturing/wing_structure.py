@@ -1874,8 +1874,13 @@ class WingStructure(AeroSandboxObject):
         The sections are normal to the structure's line, per length along it, as a beam along the spar and
         `AeroelasticAnalysis` take them: the line runs at the first `SparCap`'s x/c (else the first `Spar`'s, else the
         quarter chord), straight between the wing's cross-sections, and each station's section is its airfoil squeezed
-        along the chord by the cosine of the line's sweep (exact for a straight, prismatic wing). `y` is the length along
-        the line, so a lift per span w is a force per length w * cos_sweep along it. Near a swept root, within about a
+        along the chord by the cosine of the line's sweep (exact for a straight, prismatic wing; tapered, its sheets
+        a little stiffer than the section cut normal to the line: at taper 0.4 and 30 degrees of sweep, EI +1.5% and GJ
+        +4.8%, at 45 degrees +1.5% and +5.7%, at 10 degrees +0.7% and +1.9%, swept forward 30 degrees -1.6% and -4.7%).
+        One convention holds for all of it: `y` is the length along the line, so a lift per span w is a force per length
+        w * cos_sweep along it; bending moments are about the axis normal to the line in the wing's plane, torques about
+        the line itself (nose up); and the x/c of the section (`shear_center_x_over_c`, `mass_x_over_c`) are fractions of
+        the wing's chord, as `AeroelasticAnalysis(axis_x_over_c=, mass_x_over_c=)` takes them. Near a swept root, within about a
         chord of it, the real normal section crosses into the other half; there the sections go on as if the wing did,
         as a beam clamped at the line's root. The stations lie along each bay between the wing's cross-sections and the
         layers' ends, and move with the ends; where a layer ends, there is one station with it and one without.
@@ -1899,7 +1904,8 @@ class WingStructure(AeroSandboxObject):
         EI_zz - EI_xz^2 / EI_xx about the level axes through its neutral axis (Feather's D-box: 1.7 N m^2, where about
         the level axis it has 3.0); `EI_chordwise` is the other way round. Stresses count the product term, too; a beam
         of `EI` alone leaves out the coupling of the two bendings. Each cover is read at points along it, so its largest
-        strain is where it is.
+        strain is where it is: at the ends of each of its pieces and where it runs parallel to the neutral axis, and its
+        shear where the walls cross that axis.
 
         The margins check each cap's and strip's strength at its corners (in tension and in compression, by
         `compressive_strength` where the material has one) and a cap's buckling on its web; each web's strength, its
@@ -1912,7 +1918,12 @@ class WingStructure(AeroSandboxObject):
         These are the numbers of section theory, far from the root. The root holds the sections' warping, so that near
         it the wing twists less, and about another axis (by lane "walls", 13% of the twist per torque for Feather's wing,
         whose carbon trailing-edge strip lies on an open film); a layer's end releases its force, which twists the wing
-        a little, too. A model of the walls along the span has both. Where a member with stiffness has no wall or web
+        a little, too. A member with stiffness that hangs on an open wall (a film, or a sheet on one side), as that
+        strip, passes its force to the rest only over a length along the span: near the root and where members end, the
+        wing is softer than `EI` (Feather's tip bends 3.7 mm, where a beam of `EI` bends 2.5), the forces of its caps and
+        skins are off (its root's caps by 20%, the lower one in sign), and it twists less. Where such members make 5% of
+        EI or more (the section without them), a warning names them, with the numbers. A model of the walls along the
+        span has all of this. Where a member with stiffness has no wall or web
         that carries its shear, no section stands for the wing's twist: a warning says so, and `GJ`,
         `shear_center_x_over_c` and `margins()` raise a `ValueError` (a number would mislead), while EI and the mass
         stand.
