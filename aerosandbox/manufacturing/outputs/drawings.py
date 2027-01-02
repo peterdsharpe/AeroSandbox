@@ -1346,8 +1346,8 @@ class ThreeView:
                     f"(x_np - x_cg) / MAC of '{wings[0].name}', AeroBuildup about the CG",
                     f"static margin {local * 100:.2f}% MAC of {wings[0].name or 'Wing'}{shown}")
                 self._table.append(Dimension("static margin over ±2°", round(secant * 100, 2), "% MAC",
-                                             "-(Cm(alpha + 2) - Cm(alpha - 2)) / (CL(alpha + 2) - CL(alpha - 2)) in MAC of "
-                                             f"'{wings[0].name}', AeroBuildup about the CG", "table"))
+                                             "-(Cm(alpha + 2) - Cm(alpha - 2)) / (CL(alpha + 2) - CL(alpha - 2)) in "
+                                             f"MAC of '{wings[0].name}', AeroBuildup about the CG", "table"))
         return rows
 
     def _static_margins(self, airplane: "Airplane", wings: list["Wing"], cg: onp.ndarray) -> tuple[float, float] | None:
@@ -1357,14 +1357,15 @@ class ThreeView:
         from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
 
         aero = AeroBuildup(airplane=airplane, op_point=self.op_point, xyz_ref=list(cg)).run_with_stability_derivatives(
-            alpha=True, beta=False, p=False, q=False, r=False, alpha_step_deg=2
-        )
-        local = AeroBuildup(airplane=airplane, op_point=self.op_point, xyz_ref=list(cg)).run_with_stability_derivatives(
             alpha=True, beta=False, p=False, q=False, r=False
         )
+        both = self.op_point.copy()  # 2 degrees below and above, in one run
+        both.alpha_deg = self.op_point.alpha_deg + onp.array([-2.0, 2.0])
+        sides = AeroBuildup(airplane=airplane, op_point=both, xyz_ref=list(cg)).run()
+        lift, moment = (onp.asarray(sides[key], dtype=float) for key in ("CL", "Cm"))
         mac = float(wings[0].mean_aerodynamic_chord())
-        local_margin, secant = ((float(onp.asarray(a["x_np"])) - float(cg[0])) / mac for a in (local, aero))
-        return local_margin, secant
+        secant = -(moment[1] - moment[0]) / (lift[1] - lift[0]) * float(airplane.c_ref) / mac
+        return (float(onp.asarray(aero["x_np"])) - float(cg[0])) / mac, secant
 
     def _dimension(
         self, sheet: Sheet, airplane: "Airplane", flat: list["Wing"], tall: list["Wing"], lo: onp.ndarray,

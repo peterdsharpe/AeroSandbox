@@ -50,11 +50,12 @@ _RESOLUTION = 1e-3
 # The analyses of the second opinion are compared at the same lift: to half the last digit of the CL that the table shows
 _CL_TOLERANCE = 0.5e-3
 _CM_DIGIT = 0.5e-4  # Half the last digit of the Cm that the table shows: a smaller Cm is trimmed as far as it shows
-# The static margin over +-2 degrees of angle of attack is shown beside the local one where the two decide differently:
-# where they differ by more than the least margin that the guides and examples hold, or one of them is below it and the
-# other not, or they differ in sign
+# The static margin over +-2 degrees of angle of attack is shown beside the local one where the two decide differently
+# (`_decide_differently()`): where they differ by more than the least margin that the guides and examples hold, or by
+# more than a point of c_ref and fall on different sides of 0 or of that margin
 _ALPHA_STEP_DEG = 2.0
 _LEAST_MARGIN = 0.05
+_MARGINS_ALIKE = 0.01  # Margins as near as this decide alike, whatever sides they fall on: 5.0% and 5.0%
 _SECANT = "static margin over ±2°"  # Its row of the table
 
 # The nose radius of the NACA 4-digit airfoils, r / c = 1.1019 (t / c) ** 2 (Abbott and von Doenhoff, "Theory of Wing
@@ -155,11 +156,11 @@ def review(
     center of gravity, with the static margin in place of the neutral point, and the modes follow. The static margin is
     the local one, from the derivatives, as the modes see it. Where the one over +-2 degrees of angle of attack (as
     `trim.get_static_margin(alpha_step_deg=2)` takes it, the one to hold in an optimization) differs from it by more
-    than 5 points of c_ref, or they fall on different sides of 0 or of 0.05 (the least margin that the guides hold), so
-    that they decide differently, a second row shows it, with a line on where and what to check. `op_point` and
-    `mass_props` may be batches, which broadcast together as in `asb.Trim`: (3,) speeds and (2, 1) masses are six
-    states. Then the review shows each quantity's worst state, named by its numbers, and its range over the states.
-    Tensors of PyTorch and arrays of JAX are read as their numbers.
+    than 5 points of c_ref, or by more than 1 and they fall on different sides of 0 or of 0.05 (the least margin that
+    the guides hold), so that they decide differently, a second row shows it, with a line on where and what to do
+    (margins of 5.0% and 5.0% decide alike). `op_point` and `mass_props` may be batches, which broadcast together as
+    in `asb.Trim`: (3,) speeds and (2, 1) masses are six states. Then the review shows each quantity's worst state,
+    named by its numbers, and its range over the states. Tensors of PyTorch and arrays of JAX are read as their numbers.
 
     The modes are those of `trim.linearize().modes()`, by the same equations, of each state as given: with the added
     mass of the air, the forces by the first analysis as they change with the speed, the angles and the rates, the
@@ -261,10 +262,12 @@ def review(
         * "states": "shape" of their batch, and "names" of each, such as "14 m/s, 0.8 kg", an array of strings in that
           shape (a string where there is no batch); {} without `op_point` and `mass_props`.
         * "analyses": by the name of each analysis, its "alpha_deg" (at the same lift as the first's), "CL", "CD"
-          (None for the lattice, whose drag is induced only), "Cm", "x_np", "static_margin" (local, of "c_ref"; None without
-          `mass_props`), "static_margin_secant" (over +-2 degrees of angle of attack, always computed; None without
-          `mass_props`), "Cnb", "Clb", and "analysis_confidence" (None where the analysis doesn't give it); {} without
-          `op_point`.
+          (None for the lattice, whose drag is induced only), "Cm", "x_np", "static_margin" (local, of "c_ref"; None
+          without `mass_props`), "static_margin_secant" (over +-2 degrees of angle of attack, always computed; None
+          without `mass_props`), "static_margin_secant_past_stall" (where its upper end lifts less than the state: past
+          the maximum lift, so the range includes the stall, as `Trim.get_static_margin()` warns; the table leaves those
+          out; None without `mass_props`), "Cnb", "Clb", and "analysis_confidence" (None where the analysis doesn't
+          give it); {} without `op_point`.
         * "spread": the same keys, the largest value less the smallest of the analyses that give it.
         * "not_trimmed": where a moment of the first analysis about the CG (Cl, Cm or Cn, with that of the thrust of the
           `propulsors` of the `Trim` whose `op_point` it is, less what the steady rotation of a turn needs) is more than
@@ -999,18 +1002,18 @@ class _Reviewer:
         return out, alpha
 
     def _secant(self, analysis: Callable[..., Any], about: Callable[[onp.ndarray], "Airplane"], op: "OperatingPoint",
-                alpha: onp.ndarray) -> onp.ndarray:  # fmt: skip
+                alpha: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray]:  # fmt: skip
         """
         The static margin over +-`_ALPHA_STEP_DEG` of angle of attack about each state's center of gravity, as
-        `Trim.get_static_margin()` takes it: -(Cm(alpha + step) - Cm(alpha - step)) / (CL(alpha + step) - CL(alpha - step)),
-        at the angles `alpha` of this analysis, both in one run of all states.
+        `Trim.get_static_margin()` takes it: -(Cm(alpha + step) - Cm(alpha - step)) / (CL(alpha + step) -
+        CL(alpha - step)), at the angles `alpha` of this analysis, both in one run of all states; and CL(alpha + step).
         """
         n = len(alpha)
         index = onp.concatenate([onp.arange(n), onp.arange(n)])
         moved = op._map_inputs(lambda x: x[index])
         moved.alpha_deg = onp.concatenate([alpha - _ALPHA_STEP_DEG, alpha + _ALPHA_STEP_DEG])
         out = _arrays(_made_about_reference(analysis, about(index), moved).run(), 2 * n)
-        return -(out["Cm"][n:] - out["Cm"][:n]) / (out["CL"][n:] - out["CL"][:n])
+        return -(out["Cm"][n:] - out["Cm"][:n]) / (out["CL"][n:] - out["CL"][:n]), out["CL"][n:]
 
     def _second_opinion(self) -> _Printed | None:
         if self.op_point is None:
@@ -1041,7 +1044,10 @@ class _Reviewer:
                 else:
                     r, alpha = self._at_lift(analysis, about, op_n, results[first]["CL"])
                 if mass_n is not None:
-                    r["secant"] = self._secant(analysis, about, op_n, onp.asarray(alpha, dtype=float))
+                    from aerosandbox.dynamics.flight_dynamics.trim import _past_maximum_lift
+
+                    r["secant"], r["lift_above"] = self._secant(analysis, about, op_n, onp.asarray(alpha, dtype=float))
+                    r["past_stall"] = _past_maximum_lift(r["lift_above"], r["CL"])
             except Exception as error:  # Said in the section, and warned of
                 errors[name] = error
                 self.errors[name] = f"{type(error).__name__}: {error}"
@@ -1091,15 +1097,20 @@ class _Reviewer:
             row = {key: self._shaped(stacked[key][j]) if given(name, key) else None for key in keys}
             confidence = results[name].get("analysis_confidence")
             row["analysis_confidence"] = None if confidence is None else self._shaped(confidence)
+            past = results[name].get("past_stall")
+            row["static_margin_secant_past_stall"] = None if past is None else self._shaped(past)
             self.data["analyses"][name] = row
+        for name in names:  # The table leaves out the margins over +-2 degrees that include the stall
+            if "past_stall" in results[name]:
+                values[name][_SECANT] = onp.where(results[name]["past_stall"], onp.nan, values[name][_SECANT])
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # All-NaN states
             self.data["spread"] = {key: self._shaped(onp.nanmax(v, axis=0) - onp.nanmin(v, axis=0))
                                    if any(given(name, key) for name in names) else None for key, v in stacked.items()}  # fmt: skip
         forms = {"alpha [deg]": "{:.2f}", "CL": "{:.3f}", "CD": "{:.4f}", "Cm": "{:.4f}", "static margin": "{:.1%}",
                  _SECANT: "{:.1%}", "Cn_beta": "{:.4f}", "Cl_beta": "{:.4f}"}  # fmt: skip
-        secant_note = self._secant_note(names, values) if judged else ""
-        if not secant_note:  # Shown only where the two decide differently
+        secant_note, is_shown = self._secant_note(names, values, results) if judged else ("", False)
+        if not is_shown:  # Shown only where the two decide differently
             del forms[_SECANT]
         if not judged:  # In mm, as the table shows it
             forms = {(margin if k == "static margin" else k): v for k, v in forms.items()}
@@ -1187,24 +1198,36 @@ class _Reviewer:
             self.data["not_trimmed"] = self._shaped(self._untrimmed[0])
         return section
 
-    def _secant_note(self, names: list[str], values: dict) -> str:
+    def _secant_note(self, names: list[str], values: dict, results: dict) -> tuple[str, bool]:
         """
         The line under the table where the static margin over +-2 degrees and the local one decide differently in some
-        state, by some analysis (see `_LEAST_MARGIN`): where they differ most, and what to check; else "".
+        state, by some analysis (see `_decide_differently()`): where they differ most, and what to do; and where the
+        upper end of the range is past the maximum lift (`values` leave those out); else "". And whether its row shows.
         """
         states = self.states
         assert states is not None
+        past = onp.array([results[name].get("past_stall", onp.zeros(states.n, dtype=bool)) for name in names])
+        stall = ""
+        if past.any():
+            k, w = onp.unravel_index(int(onp.argmax(past)), past.shape)
+            count = int(past[k].sum())
+            more = "" if count == 1 else f" (and {count - 1} more states)"
+            where = "The" if states.n == 1 else f"At {states.short[w]}{more}, the"
+            lifts = f"CL {results[names[k]]['lift_above'][w]:.3f} at +2°, {results[names[k]]['CL'][w]:.3f} as given"
+            stall = (f"{where} upper end is past the maximum lift ({names[k]}: {lifts}): the {_SECANT} leaves it "
+                     "out.")  # fmt: skip
         local, secant = (onp.array([values[name][key] for name in names]) for key in ("static margin", _SECANT))
         differ = _decide_differently(local, secant)
         if not differ.any():
-            return ""
+            return (f"  {stall}" if stall else ""), False
         gap = onp.where(differ, onp.abs(secant - local), -1.0)
         k, w = onp.unravel_index(int(onp.argmax(gap)), gap.shape)
         where = "" if states.n == 1 else f" at {states.short[w]}"
         return (f"  The {_SECANT} differs from the local one: {secant[k, w]:.1%} against {local[k, w]:.1%}{where} "
-                f"({names[k]}). The curves of lift and moment bend within ±2° there, as where transition moves; the modes "
-                "take the local slopes. Check with trips (`xtr_upper=`, `xtr_lower=`), more speeds, or "
-                "`asb.VortexLatticeMethod`.")  # fmt: skip
+                f"({names[k]}): the curves of lift and moment bend within ±2° there, and the modes take the local "
+                "slopes. In an optimization, hold `trim.get_static_margin(alpha_step_deg=2)`; a trip (`xtr_upper=`, "
+                "`xtr_lower=`) shows whether transition is the cause."
+                + (f" {stall}" if stall else "")), True  # fmt: skip
 
     def _rotation_moments(self) -> onp.ndarray:
         """
@@ -1598,13 +1621,15 @@ class _Reviewer:
 
 def _decide_differently(local: Any, secant: Any) -> Any:
     """
-    Where the local static margin and the one over +-2 degrees decide differently, by `_LEAST_MARGIN`: they differ by more
-    than it, or one is below it and the other not, or they differ in sign; not where either is NaN.
+    Where the local static margin and the one over +-2 degrees decide differently, the rule of `asb.review()`,
+    `mfg.ThreeView` and the review page: they differ by more than `_LEAST_MARGIN` (5 points of c_ref), or by more than
+    `_MARGINS_ALIKE` (1 point) and fall on different sides of 0 or of `_LEAST_MARGIN`; not where either is NaN.
     """
     local, secant = onp.asarray(local, dtype=float), onp.asarray(secant, dtype=float)
     with onp.errstate(invalid="ignore"):
-        differ = ((onp.abs(secant - local) > _LEAST_MARGIN) | ((local < _LEAST_MARGIN) != (secant < _LEAST_MARGIN))
-                  | (onp.sign(local) != onp.sign(secant)))  # fmt: skip
+        gap = onp.abs(secant - local)
+        across = ((local < 0) != (secant < 0)) | ((local < _LEAST_MARGIN) != (secant < _LEAST_MARGIN))
+        differ = (gap > _LEAST_MARGIN) | (across & (gap > _MARGINS_ALIKE))
     return differ & onp.isfinite(local) & onp.isfinite(secant)
 
 

@@ -7,7 +7,7 @@ import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
-from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _is_local, _warn_of_differences
 from aerosandbox.common import (
     ImplicitAnalysis,
     _broadcast_batches,
@@ -1008,8 +1008,10 @@ class Trim(ImplicitAnalysis):
         where transition runs along the chord, and the local margin follows each bend: an optimizer finds where it dips.
         On a glider of the tests (3 m of span, 0.8 kg, NACA 2412 and 0010), trimmed at 12.75 m/s, the local margin is
         0.64 and the one over +-2 degrees 0.43 (the vortex lattice gives 0.39). Above about 3 million they agree to
-        0.005. The guide "Trim and dynamic modes" shows both over speed. Where the lift `alpha_step_deg` above the trim is
-        less than in trim, beyond the maximum lift, this warns: the range then includes the stall.
+        0.005. The guide "Trim and dynamic modes" shows both over speed. Where the lift `alpha_step_deg` above the trim
+        is less than in trim, beyond the maximum lift, this warns: the range then includes the stall. It doesn't warn
+        where the upper angle is past the maximum lift but still lifts more than the trim: there, the range includes the
+        stall too, and the secant bends with it, unwarned. Check the maximum lift's angle where the trim is near it.
 
         Parameters
         ----------
@@ -1017,10 +1019,7 @@ class Trim(ImplicitAnalysis):
             Half the range of angles of attack, about the trim, over which to take the margin, such as 2. None (or 0):
             the local margin. [degrees]
         """
-        is_local = alpha_step_deg is None or (
-            not np.is_symbolic(alpha_step_deg) and _onp.all(_onp.asarray(np.get_value(alpha_step_deg)) == 0)
-        )
-        if not is_local:  # Both angles in one run: the flat batch of the trim, below the trim and then above it
+        if not _is_local(alpha_step_deg):  # Both angles in one run: the flat batch of the trim, below and then above it
             shape = self._get_batch_shape(self.op_point)
             n = int(_onp.prod(shape))
 
@@ -1387,6 +1386,14 @@ def _by_hinges(
     return found
 
 
+def _past_maximum_lift(lift_above: Any, lift: Any) -> _onp.ndarray:
+    """
+    Where a static margin over +-step of angle of attack includes the stall: the lift `lift_above` at the step above the
+    trim (or state) is less than `lift` there, as numbers. Used by `Trim.get_static_margin()` and `asb.review()`.
+    """
+    return _onp.asarray(lift_above, dtype=float) < _onp.asarray(lift, dtype=float)
+
+
 def _beyond_maximum_lift(lift_above: Any, lift: Any, velocity: Any, step: Any) -> str | None:
     """
     The warning of `Trim.get_static_margin()` with `alpha_step_deg`, from the CL at the step above the trim, the CL in
@@ -1394,7 +1401,7 @@ def _beyond_maximum_lift(lift_above: Any, lift: Any, velocity: Any, step: Any) -
     """
     arrays = (_onp.asarray(x, dtype=float) for x in (lift_above, lift, velocity, step))
     lift_above, lift, velocity, step = _onp.broadcast_arrays(*arrays)
-    beyond = lift_above < lift
+    beyond = _past_maximum_lift(lift_above, lift)
     if not beyond.any():
         return None
     w = int(_onp.argmax(beyond))
@@ -1402,8 +1409,8 @@ def _beyond_maximum_lift(lift_above: Any, lift: Any, velocity: Any, step: Any) -
     more = "" if count == 1 else f" (and at {count - 1} more of the {beyond.size} operating points)"
     return (
         f"At {velocity[w]:.3g} m/s{more}, the lift {step[w]:.3g} deg above the trim is less than in trim "
-        f"(CL {lift_above[w]:.3f} against {lift[w]:.3f}): that angle lies beyond the maximum lift, so the static margin "
-        f"over +-{step[w]:.3g} deg includes the stall. Give a smaller `alpha_step_deg`, or fly faster."
+        f"(CL {lift_above[w]:.3f} against {lift[w]:.3f}): that angle lies beyond the maximum lift, so the static "
+        f"margin over +-{step[w]:.3g} deg includes the stall. Give a smaller `alpha_step_deg`, or fly faster."
     )
 
 

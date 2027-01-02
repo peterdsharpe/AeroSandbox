@@ -796,11 +796,8 @@ def test_review_compares_analyses_at_the_same_lift_in_each_state():
                  for step in (-2, 2))  # fmt: skip
     secant = review["analyses"][names[0]]["static_margin_secant"]
     assert np.shape(secant) == (2, 2) and secant[0, 0] == pytest.approx(-(high["Cm"] - low["Cm"]) / (high["CL"] - low["CL"]), rel=1e-9)
-    from aerosandbox.design_review import _decide_differently
-
-    differ = any(_decide_differently(review["analyses"][name]["static_margin"], review["analyses"][name]["static_margin_secant"]).any()
-                 for name in names)  # fmt: skip
-    assert ("static margin over ±2°" in text) == differ
+    assert "static margin over ±2°, of c_ref" in text  # The small glider: 50.7% against 63.7% at 15 m/s, 1 kg
+    assert np.shape(review["analyses"][names[0]]["static_margin_secant_past_stall"]) == (2, 2)
     assert np.shape(review["not_trimmed"]) == (2, 2) and review["not_trimmed"].dtype == bool
     assert "worst at" in text and "m/s, 1.4 kg" in text  # The states by speed and mass: the CG follows the mass
     assert np.shape(review["modes"]["spiral"]["eigenvalue_real"]) == (2, 2)
@@ -819,6 +816,47 @@ def test_review_compares_analyses_at_the_same_lift_in_each_state():
     assert isinstance(review["analyses"]["AeroBuildup"]["static_margin"], float) and isinstance(review["not_trimmed"], bool)
     assert isinstance(review["modes"]["spiral"]["eigenvalue_real"], float) and review["states"]["shape"] == ()
     assert isinstance(review["states"]["names"], str) and review["least_confidence"]["states"] == [()]
+
+
+@pytest.mark.filterwarnings("error:.*design review")
+def test_review_shows_the_margin_over_two_degrees_where_it_decides_otherwise():
+    """
+    The row of the static margin over +-2 degrees, and its line: absent on the trim guide's light airplane with its
+    center of gravity where the optimization of that guide puts it, whose margins read 5.0% both, on either side of
+    0.05; shown on the small glider, whose margins differ by 21 points. A state whose upper angle is past
+    the maximum lift is marked, left out of the row, and said.
+    """
+    naca2412, naca0012 = asb.Airfoil("naca2412"), asb.Airfoil("naca0012")
+    elevator = asb.ControlSurface(name="Elevator", hinge_point=0.6)
+    airplane = Airplane(wings=[
+        Wing(symmetric=True, xsecs=[WingXSec([0, 0, 0], 1.63, airfoil=naca2412), WingXSec([0, 2.13, 0.04], 1.63, airfoil=naca2412),
+                                    WingXSec([0.11, 5.08, 0.09], 1.13, airfoil=naca0012)]),
+        Wing(symmetric=True, xsecs=[WingXSec([4.04, 0, -0.61], 1.12, twist_deg=-2, airfoil=naca0012, control_surfaces=[elevator]),
+                                    WingXSec([4.34, 1.52, -0.61], 0.72, twist_deg=-2, airfoil=naca0012)]),
+        Wing(xsecs=[WingXSec([4.04, 0, -0.30], 1.12, airfoil=naca0012), WingXSec([4.24, 0, 0.91], 0.81, airfoil=naca0012)]),
+    ], fuselages=[asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 0, z], radius=radius, shape=3) for x, z, radius in [
+        (-1.52, -1.22, 0), (-1.50, -1.22, 0.46), (-0.61, -1.17, 0.52), (0, -0.91, 0.82), (1.63, -0.82, 0.70), (5.16, -0.67, 0.09)]])])
+    loadings = asb.mass_properties_from_radius_of_gyration(mass=np.array([[560], [757]]), x_cg=0.5718 + np.array([[-0.16], [0]]), z_cg=-0.6,
+                                                           radius_of_gyration_x=1.3, radius_of_gyration_y=1.4, radius_of_gyration_z=1.7)
+    trims = asb.Trim(airplane, asb.OperatingPoint(velocity=np.array([30, 40, 50])), loadings, controls=["Elevator"])
+    review = asb.review(trims.airplane, trims.op_point, loadings, analyses=(asb.AeroBuildup,))
+    local, secant = (review["analyses"]["AeroBuildup"][key][1, 2] for key in ("static_margin", "static_margin_secant"))
+    assert secant < 0.05 < local < secant + 0.001  # On both sides of 0.05, by less than a point: they decide alike
+    assert "±2°" not in str(review) and not review["analyses"]["AeroBuildup"]["static_margin_secant_past_stall"].any()
+
+    review = asb.review(make_reviewed_airplane(), asb.OperatingPoint(velocity=10.0, alpha_deg=np.array([14.0, 16.0])),
+                        asb.MassProperties(mass=1.0, x_cg=0.05, Ixx=0.1, Iyy=0.1, Izz=0.2), analyses=(asb.AeroBuildup,))  # fmt: skip
+    text, aero = str(review), review["analyses"]["AeroBuildup"]
+    assert aero["static_margin"][0] == pytest.approx(0.64, abs=0.01) and aero["static_margin_secant"][0] == pytest.approx(0.43, abs=0.01)
+    row = next(line for line in text.splitlines() if "static margin over ±2°, of c_ref" in line)
+    assert "43.0%" in row and "alpha 14 deg" in row  # Its row, of the state below the stall alone
+    assert "hold `trim.get_static_margin(alpha_step_deg=2)`; a trip (`xtr_upper=`, `xtr_lower=`) shows whether" in text
+    assert list(aero["static_margin_secant_past_stall"]) == [False, True]
+    assert "At alpha 16 deg, the upper end is past the maximum lift (AeroBuildup: CL 1.360 at +2°, 1.389 as given)" in text
+    from aerosandbox.design_review import _decide_differently  # Its rule, of local and secant margins
+
+    pairs = [(0.0502, 0.05), (0.048, 0.072), (0.64, 0.43), (0.045, 0.054), (-0.005, 0.006), (0.2, 0.24), (0.1, np.nan)]
+    assert list(_decide_differently(*zip(*pairs))) == [False, True, True, False, True, False, False]
 
 
 @pytest.mark.filterwarnings("error:.*design review")

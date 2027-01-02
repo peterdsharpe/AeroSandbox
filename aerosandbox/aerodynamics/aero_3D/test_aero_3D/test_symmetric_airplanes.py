@@ -314,3 +314,15 @@ def test_secants_by_the_angles(Analysis, in_library):
         assert stepped[key] == pytest.approx(local[key], rel=1e-9, abs=1e-12), key
     with pytest.raises(ValueError, match="`beta=False` leaves them out"):
         make_analysis(Analysis, airplane, state).run_with_stability_derivatives(beta=False, beta_step_deg=2)
+    # A step for each operating point, as `Trim.get_static_margin()` takes them: each as its own run with its step
+    states, steps = onp.array([[3.0, 4.0, 0.3, 0.1, 0.2], [5.0, 1.0, 0.0, 0.0, 0.0]]), onp.array([2.0, 3.0])
+    both = make_analysis(Analysis, airplane, states).run_with_stability_derivatives(p=False, r=False, alpha_step_deg=steps)
+    assert both["alpha_step_deg"] is steps  # As given
+    for k in range(2):
+        each = make_analysis(Analysis, airplane, states[k : k + 1]).run_with_stability_derivatives(
+            p=False, r=False, alpha_step_deg=steps[k]
+        )
+        for key in ("CLa", "Cma", "x_np", "Cnb", "Cmq"):
+            assert both[key][k] == pytest.approx(each[key][0], rel=1e-6, abs=1e-9), (key, k)
+    with pytest.raises(ValueError, match="doesn't broadcast to the batch"):
+        make_analysis(Analysis, airplane, states).run_with_stability_derivatives(alpha_step_deg=onp.array([1.0, 2, 3]))
