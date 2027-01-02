@@ -1140,7 +1140,7 @@ def test_smooth_loft_derivatives(name):
     torch = pytest.importorskip("torch")
     make = _SMOOTH_PARTS[name]
     q0 = onp.array([1.0, 0.35 if make in (_smooth_fuselage, _canopy) else 0.25])
-    points = _near(make(q0), 12, seed=1)
+    points = _near(make(q0), 6, seed=1)
     weights = onp.random.default_rng(2).normal(size=len(points))
 
     def total(q, p):

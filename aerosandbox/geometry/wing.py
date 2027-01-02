@@ -186,8 +186,11 @@ class Wing(AeroSandboxObject):
               part stays straight, and the camber and thickness never leave those of the two airfoils at their
               points (so the sides can't cross); the surface is C1 along the span and in the airfoils' numbers (but
               where both slopes are zero, as between equal airfoils of one chord, where no such limit is
-              differentiable). Kulfan airfoils so too, at each x/c; for the analyses, the pieces of Kulfan airfoils
-              are the Kulfan airfoils of their parameters with the same tangents. The analyses, meshes, drawings and exports see the
+              differentiable, but each partial derivative is there and finite). Of Kulfan airfoils (of the same
+              exponents and numbers of weights), the curves are those of their parameters (the camber and thickness of
+              each pair of weights, the leading edge's weight and the trailing edge's thickness, times the chord), so each
+              cross-section is a Kulfan airfoil, for geometry and the analyses alike (its thickness can dip below both
+              airfoils' where they differ much: 1.6% at x/c 0.42 between e423 and naca0012). The analyses, meshes, drawings and exports see the
               straight pieces of `subdivide_sections()`, at 4 pieces per interval (4 are within 1e-6 of 16 in the
               drag of `AeroBuildup`); an analysis with a `spanwise_resolution` gets that many per interval of the
               curve, but at least 4: with 2 or 3, it gets 4 per interval, in its own spacing (such as
@@ -208,9 +211,10 @@ class Wing(AeroSandboxObject):
         leading edge, the point of the least x, to its own trailing edge): 30% of the chord of one runs straight (or
         along the curve of a smooth loft) to 30% of the chord of the next, as AVL and XFLR5 interpolate, as spars, hinge
         lines and ribs are drawn, and as Kulfan airfoils and the analyses blend. Each side of an airfoil of coordinates
-        is the cubic spline through its points in the angle a with x/c = sin^2(a / 2), limited where its points run
-        monotonically so that it never leaves two of them there (a flat plate's or a diamond's side is straight between
-        its points); of a Kulfan airfoil, its formula. `volume()`, `mass_properties()`, `section_at()`, the parts of
+        is the cubic spline through its points in the angle a with x/c = sin^2(a / 2), from its nose at the least x of
+        the parabola through the point of the least x and its neighbors (a cambered nose is between two points),
+        broken at a corner drawn into the points (a flap's hinge) where it would go beyond them; a flat plate's or a
+        diamond's side is straight between its points; of a Kulfan airfoil, its formula. `volume()`, `mass_properties()`, `section_at()`, the parts of
         `aerosandbox.manufacturing`, `signed_distance()`, `mesh_body()`, `closed_surface()`, the CAD and OpenVSP exports
         and `subdivide_sections()` all have this one surface (see `aerosandbox.geometry._chart`). A side that turns back
         in x, such as a hooked nose or a vertical step, has no x/c: such an airfoil can be lofted with itself (scaled,

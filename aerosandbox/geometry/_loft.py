@@ -161,7 +161,8 @@ def limited_tangents(h2: Sequence[Scalar], curved: Sequence[bool], i: int, value
     so the curve between the knots of a chart, is C1 in them too. Homogeneous of degree 1 and odd, so the tangent of
     a number times a fixed factor is the factor times its tangent (equal airfoils stay equal); and, as any such limit
     is, not differentiable where both changes are zero (there, its value is zero, and its derivative along each
-    direction is the limit of that direction). The mean that the brief of 2027-01-02 proposed for even spacing,
+    direction is the limit of that direction: so each partial derivative is there and finite, and PyTorch, JAX and
+    CasADi give it). The mean that the brief of 2027-01-02 proposed for even spacing,
     8 a^2 b^2 / (a + b)^3, is this with the square: C1, but not C2. At an end, the parabola's, as the loft's own.
     """
     d_i = values(i + 1) - values(i)

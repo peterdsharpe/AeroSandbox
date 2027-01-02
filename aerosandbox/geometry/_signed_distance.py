@@ -969,13 +969,21 @@ def _inside(points, outlines: list) -> onp.ndarray:
 
             f = height(onp.repeat(index[:, None], len(samples), 1), q[:, None], samples + 0 * index[:, None])
             pair, k = onp.nonzero(f[:, :-1] * f[:, 1:] < 0)
-            low, high, f_low = samples[k], samples[k + 1], f[pair, k]
-            for _ in range(52):  # To the precision of t
-                middle = (low + high) / 2
+            low, high, f_low, f_high = samples[k], samples[k + 1], f[pair, k], f[pair, k + 1]
+            side = onp.zeros(len(pair))
+            for _ in range(60):  # To the precision of t, by false position of the Illinois kind
+                if onp.all(high - low <= 4e-16):
+                    break
+                middle = onp.clip((low * f_high - high * f_low) / nonzero(f_high - f_low), low, high)
+                middle = onp.where((middle <= low) | (middle >= high), (low + high) / 2, middle)
                 f_middle = height(index[pair], q[pair], middle)
-                left = f_middle * f_low > 0
-                low, f_low = onp.where(left, middle, low), onp.where(left, f_middle, f_low)
-                high = onp.where(left, high, middle)
+                left = f_middle * f_low > 0  # The root is beyond the middle
+                f_high = onp.where(left, onp.where(side > 0, f_high / 2, f_high), f_middle)
+                f_low = onp.where(left, f_middle, onp.where(side < 0, f_low / 2, f_low))
+                low, high = onp.where(left, middle, low), onp.where(left, high, middle)
+                side = onp.where(left, 1, -1)
+                done = f_middle == 0
+                low, high = onp.where(done, middle, low), onp.where(done, middle, high)
             at_sample, j = onp.nonzero(f == 0)  # (And where a sample is a root)
             pair = onp.concatenate([pair, at_sample])
             i_point, index, t = i_point[pair], index[pair], onp.concatenate([(low + high) / 2, samples[j]])
@@ -1138,13 +1146,14 @@ class _CurvedOutlines:
     def __init__(self, curve, curve_values, data, sections):
         self.curve, self.curve_values, self.data, self.sections = curve, curve_values, data, sections
         self.origins = onp.zeros((len(sections), 2, 3))  # (Only their number counts)
+        coefficients, values, curve_data = curve_values  # The numbers of its sections' curves, once
+        self.gathered = _gather_curve(curve, coefficients, values, curve_data, sections, onp.zeros(len(sections), int))
 
     def _frames(self, index, t):
-        coefficients, values, data = self.curve_values
-        sections = self.sections[index.ravel()]
-        c, v, _ = _gather_curve(self.curve, coefficients, values, data, sections, onp.zeros(len(sections), int))
-        origin, u, w, share = _curve_frames(self.curve, c, v, t.ravel())
-        shape = self.data[sections, 0, 0] if share is None else share[0]
+        c, v, _ = self.gathered
+        flat = index.ravel()
+        origin, u, w, share = _curve_frames(self.curve, c[flat], [x[flat] for x in v], t.ravel())
+        shape = self.data[self.sections[flat], 0, 0] if share is None else share[0]
         return tuple(x[0].reshape(*t.shape, 3) for x in (origin, u, w)), shape.reshape(t.shape)
 
     def plane(self, index, t):
@@ -1191,7 +1200,10 @@ class _AirfoilOutlines:
         ends = onp.stack([sections, sections + 1], -1)  # (section, end)
         self.origins, self.u_ends, self.v_ends = origins[ends], u_axes[ends], v_axes[ends]
         self.boxes = self.normals = None
-        if curve is not None:  # Curved: no planes that are known before
+        if curve is not None:  # Curved: no planes that are known before; the numbers of its sections' curves, once
+            coefficients, values, curve_data = curve_values
+            self.gathered = [_gather_curve(curve, coefficients, values, curve_data, sections, onp.full(len(sections), piece))
+                             for piece in (0, 1)]
             return
         if parallel:
             normals = onp.cross(self.u_ends.sum(1), self.v_ends.sum(1))
@@ -1219,22 +1231,18 @@ class _AirfoilOutlines:
 
     def _frames(self, index, t):
         """Of a curved section: the plane at t of the sections `index` (one shape), and its shapes' shares (or None)."""
-        coefficients, values, data = self.curve_values
-        sections = self.sections[index.ravel()]
-        c, v, _ = _gather_curve(self.curve, coefficients, values, data, sections, onp.zeros(len(sections), int))
-        origin, u, w, share = _curve_frames(self.curve, c, v, t.ravel())
+        c, v, _ = self.gathered[0]
+        flat = index.ravel()
+        origin, u, w, share = _curve_frames(self.curve, c[flat], [x[flat] for x in v], t.ravel())
         frames = tuple(x[0].reshape(*t.shape, 3) for x in (origin, u, w))
         return (*frames, None if share is None else [f[0].reshape(t.shape) for f in share])
 
     def contains(self, index, t, x, y):
         curves, n = self.curves, len(index)
         if self.curve is not None:  # The section's own cross-section there, in its axes
-            coefficients, values, data = self.curve_values
-            sections = self.sections[index]
             share = self._frames(index, t)[3]
-            rows = [_gather_curve(self.curve, coefficients, values, data, sections, onp.full(n, piece))[2]
-                    for piece in (0, 1)]
-            shapes = [r if isinstance(r, list) else [r] for r in rows]
+            rows = [g[2] for g in self.gathered]
+            shapes = [[s[index] for s in r] if isinstance(r, list) else [r[index]] for r in rows]
             weights = [1.0] if share is None else share
 
             def at(piece, angle, some):  # The coordinates of the outline's point of a side at the angles
