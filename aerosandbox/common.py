@@ -472,7 +472,12 @@ class _Batch:
             self.shape == self.shape_of_op_point
             and len(self.shape) <= batch_axes
             and not self.of_pandas
-            and (not self.deflections or _takes_deflections(self.analysis))
+            # (Of an analysis that takes only deflections, a batch of one runs at its point: see `run_at_its_point()`)
+            and (
+                not self.deflections
+                or getattr(self.analysis, "_takes_batches_of_geometry", False)
+                or (self.n > 1 and _takes_deflections(self.analysis))
+            )
         )
 
     @functools.cached_property

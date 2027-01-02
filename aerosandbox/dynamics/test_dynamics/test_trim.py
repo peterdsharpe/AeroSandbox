@@ -1067,8 +1067,8 @@ def test_derivatives_of_a_glide_and_of_the_static_margin():
 @pytest.mark.parametrize("thrust", [None, 0.0])
 def test_a_batch_in_which_some_points_have_no_trim(thrust):
     """
-    The error holds the trims of the other points: those without the points that have none, within the solver's
-    tolerance, which leaves angles up to about 1e-5 degrees off.
+    The error holds the trims of the other points: those without the points that have none, to rounding, as each point
+    takes the steps that it takes alone, and one without a trim changes no other.
     """
     kwargs = dict(
         airplane=make_airplane(),
@@ -1101,7 +1101,7 @@ def test_a_batch_in_which_some_points_have_no_trim(thrust):
     for result, expected in zip(get_results(partial), get_results(trim)):
         result = onp.broadcast_to(result, (4,))
         assert result[[0, 2]] == pytest.approx(
-            onp.broadcast_to(expected, (2,)), rel=1e-5, abs=1e-5
+            onp.broadcast_to(expected, (2,)), rel=1e-12, abs=1e-12
         )
         if onp.ndim(expected) > 0:  # Not a flight path angle that is given
             assert onp.all(onp.isnan(result[[1, 3]]))

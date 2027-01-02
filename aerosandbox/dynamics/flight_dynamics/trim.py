@@ -435,7 +435,8 @@ class Trim(ImplicitAnalysis):
         # The Levenberg-Marquardt method, for all operating points at once, but with separate steps
         # and damping for each, so that one without a trim does not hold up the others. A point that
         # is done stays as it is. Between rejected steps, Broyden's method updates the Jacobian,
-        # which saves runs of the analysis.
+        # which saves runs of the analysis; after one, the point gets its exact Jacobian. So each point takes the
+        # steps that it takes alone, and a point without a trim changes no other: the batch shares only the runs.
         x = _onp.zeros((n, len(unknowns)))
         if library in ("torch", "jax", "unsolved", "dual"):
             # Solve with numbers, and then differentiate the equations. (Unknowns here are of an outer problem, such as of
@@ -553,7 +554,7 @@ class Trim(ImplicitAnalysis):
             is_rejected = is_active & ~is_better
             if _onp.any(is_rejected):
                 jacobian = _onp.where(
-                    is_active[:, None, None], get_jacobian(x, errors), jacobian
+                    is_rejected[:, None, None], get_jacobian(x, errors), jacobian
                 )
 
         # One Newton step from where the loop stopped. The loop stops on the size of the errors, which can leave an
