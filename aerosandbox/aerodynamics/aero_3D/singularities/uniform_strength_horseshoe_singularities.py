@@ -336,11 +336,11 @@ def _times_sheet_core_factor(
     `start` on is that of the core alone, as `_get_solid_core_factor()`. For numbers, it is computed only for the legs
     that `reaches` (see `_get_reaches()`), and there only where a point is within the core.
     """
-    inputs = [values, distance_squared, radius, weight, *field, *start, length, *direction]
-    if reaches is not None and np.is_number([values, *inputs]) and onp.ndim(values) == 2:
+    if reaches is not None and onp.ndim(values) == 2:  # Numbers, see `_get_reaches()`
         return _times_sheet_core_factor_of_numbers(
             onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches
         )
+    inputs = [values, distance_squared, radius, weight, *field, *start, length, *direction]
     # How far behind the start the point is, from the distances of the points (rows) and of the starts (columns) along
     # the wake, of which only their difference takes the work of a matrix
     along, start_along = (functools.reduce(_add, [np.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start))
@@ -369,62 +369,63 @@ def _times_sheet_core_factor_of_numbers(
     columns = onp.flatnonzero(reaches)
     if len(columns) == 0:  # (As most often)
         return values
-    shape = values.shape
+    r = onp.asarray(radius)
+    r = r[:, columns] if r.ndim == 2 and r.shape[1] > 1 else r
+    i, j = onp.nonzero(onp.asarray(distance_squared)[:, columns] < (1 - _EDGE) * r * r)  # Elsewhere, the factor is 1
 
-    def take(x):
-        """The entries of `x`, which broadcasts to the shape of `values`, at these columns."""
+    def at(x):
+        """The entries of `x`, which broadcasts to [point, leg], at the points (i) and legs (j of `columns`) in a core."""
         x = onp.asarray(x)
-        return x if x.ndim == 0 else onp.broadcast_to(x, shape)[:, columns]
+        if x.ndim < 2:
+            return onp.broadcast_to(x, values.shape)[i, columns[j]] if x.ndim else x
+        return x[i if len(x) > 1 else 0, columns[j] if x.shape[1] > 1 else 0]
 
     along, start_along = (
         functools.reduce(operator.add, [onp.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start)
     )
-    d2, w = take(distance_squared), take(weight)
-    behind = onp.broadcast_to(along, (shape[0], 1)) - take(start_along)
-    r, length = take(radius), take(length)
-    i, j = onp.nonzero((d2 < (1 - _EDGE) * r * r) & (w > 0) & (behind > 0))  # Elsewhere, the factor is 1
-    if len(i) == 0:
+    keep = (at(weight) > 0) & (at(along) - at(start_along) > 0)  # Elsewhere, too
+    if not onp.any(keep):
         return values
+    i, j = i[keep], j[keep]
     values = values if values.flags.writeable else values.copy()  # (Not so of pandas)
-
-    def at(x):
-        """The entries of `x`, of these columns, at the points within the core."""
-        return x if x.ndim == 0 else onp.broadcast_to(x, d2.shape)[i, j]
-
-    q = onp.stack([d2[i, j] / at(r) ** 2, 1 - behind[i, j] / at(length), 1 - at(w)])
-    steps = _smooth_step(q)
+    q = [at(distance_squared) / at(radius) ** 2, 1 - (at(along) - at(start_along)) / at(length), 1 - at(weight)]
+    steps = _smooth_step(onp.stack(onp.broadcast_arrays(*q)))
     values[i, columns[j]] *= 1 - (1 - steps[0]) * (1 - steps[1]) * (1 - steps[2])
     return values
 
 
 def _get_reaches(
     sheet_core: "_SheetCore",
-    field: tuple[Vectorizable, Vectorizable, Vectorizable],
-    left: tuple[Vectorizable, Vectorizable, Vectorizable],
-    right: tuple[Vectorizable, Vectorizable, Vectorizable],
+    field: tuple[Vectorizable, ...],
+    left: tuple[Vectorizable, ...],
+    right: tuple[Vectorizable, ...],
     direction: Vectorizable,
+    wings: onp.ndarray,
 ) -> "_SheetCore":
     """
     Return `sheet_core` with the legs (at the left vertices `left`, and at the right ones) whose cores can reach a point
-    of another wing among all of the points `field` [point, 1], as it is for these points. A leg can't where the box
-    around a wing's points across the wake is further from it than its radius, or where they all lie ahead of its start.
-    For numbers, this takes work of the order of the points and legs only, once for all of their blocks; else, it is
-    `sheet_core` as it is.
+    of another wing among all of the points `field` [point, 1] (of the wings `wings` [point]), as it is for these points.
+    A leg can't where the box around a wing's points across the wake is further from it than its radius, where they all
+    lie ahead of its start, or where its weight for them is 0. For numbers, this takes work of the order of the points and
+    legs only, once for all of their blocks; else, it is `sheet_core` as it is.
     """
     s = sheet_core
-    inputs = [*field, *left, *right, direction, s.left_radius, s.right_radius, *s.left_start, *s.right_start]
+    inputs = [*field, *left, *right, direction, s.weight, s.left_radius, s.right_radius, *s.left_start, *s.right_start]
     if not np.is_number(inputs):
         return s
     u = onp.asarray(direction, float)
     u = u / onp.linalg.norm(u)
     n_points = max(onp.size(x) for x in field)
     points = onp.stack([onp.broadcast_to(onp.ravel(x), (n_points,)) for x in field], axis=1)
-    along, points_across = points @ u, points - onp.outer(points @ u, u)
-    row_wings, column_wings = onp.ravel(s.row_wings), onp.ravel(s.column_wings)
-    boxes = []  # Of the points of each wing, across the wake, and how far behind they reach
-    for wing in onp.unique(row_wings):
-        rows = row_wings == wing
-        boxes.append((wing, points_across[rows].min(axis=0), points_across[rows].max(axis=0), along[rows].max()))
+    along = points @ u
+    # The boxes across the wake around the points of each run of points of one wing, and how far behind they reach
+    wings = onp.ravel(wings)
+    runs = onp.flatnonzero(onp.concatenate([[True], wings[1:] != wings[:-1]]))
+    across = points - onp.outer(along, u)
+    lowest, highest = onp.minimum.reduceat(across, runs)[:, None], onp.maximum.reduceat(across, runs)[:, None]
+    furthest = onp.maximum.reduceat(along, runs)[:, None]
+    weights = onp.asarray(s.weight)
+    weights = weights[runs] if weights.ndim == 2 and len(weights) > 1 else weights  # [run, leg] (0 for a wing's own)
 
     def of_legs(xyz):
         """[leg, 3], from arrays of one row, or from the first row, where all rows are alike across the wake (as the
@@ -433,13 +434,11 @@ def _get_reaches(
 
     def reach(vertices, radius, start):
         legs = of_legs(vertices)
-        legs_across, start_along = legs - onp.outer(legs @ u, u), of_legs(start) @ u
+        legs_across = (legs - onp.outer(legs @ u, u))[None]
+        outside = onp.maximum(lowest - legs_across, 0) + onp.maximum(legs_across - highest, 0)  # [run, leg, 3]
         limit = (1 - _EDGE) * onp.ravel(radius) ** 2  # (Beyond it, the factor is 1)
-        reaches = onp.zeros(len(legs), bool)
-        for wing, lowest, highest, furthest in boxes:
-            outside = onp.maximum(lowest - legs_across, 0) + onp.maximum(legs_across - highest, 0)
-            reaches |= (column_wings != wing) & (onp.sum(outside**2, axis=1) < limit) & (start_along < furthest)
-        return reaches[None, :]
+        reaches = (onp.sum(outside**2, axis=2) < limit) & (of_legs(start) @ u < furthest) & (weights > 0)
+        return reaches.any(axis=0)[None, :]
 
     return s._replace(
         left_reaches=reach(left, s.left_radius, s.left_start), right_reaches=reach(right, s.right_radius, s.right_start)
@@ -474,9 +473,8 @@ class _SheetCore(NamedTuple):
     reaches another surface downstream (see `_SpanwiseLoads._get_vortex_cores()`). It multiplies the factor of
     `solid_core_radius`, so that the core ends at the larger of the two. It counts by `weight` (0: not at all), times a
     smooth step along the wake, from 0 at `left_start` or `right_start` (x, y, z), where the wake of the leg's strip leaves
-    the wing, to 1 at `left_length` or `right_length` behind it. The weight is 0 for a wing's own points and legs, which
-    `row_wings` and `column_wings` tell apart: the index of the wing of each point [point, 1] and of each leg [1, leg]. For
-    numbers, `_get_reaches()` finds the legs whose cores can reach the points (`left_reaches`, `right_reaches`, [1, leg]).
+    the wing, to 1 at `left_length` or `right_length` behind it. For numbers, `_get_reaches()` finds the legs whose cores
+    can reach the points (`left_reaches`, `right_reaches`, [1, leg]).
     """
 
     left_radius: Vectorizable  # Of the legs at the left vertices
@@ -486,8 +484,6 @@ class _SheetCore(NamedTuple):
     right_start: tuple[Vectorizable, Vectorizable, Vectorizable]
     left_length: Vectorizable
     right_length: Vectorizable
-    row_wings: onp.ndarray
-    column_wings: onp.ndarray
     left_reaches: onp.ndarray | None = None
     right_reaches: onp.ndarray | None = None
 

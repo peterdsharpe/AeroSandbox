@@ -843,8 +843,6 @@ class _SpanwiseLoads:
                 )),  # fmt: skip
                 weight=1 - joints,
                 **self._get_wake_starts(),
-                row_wings=onp.reshape(wing_indices, (-1, 1)),
-                column_wings=onp.reshape(wing_indices, (1, -1)),
             ),
         )
 
@@ -1009,14 +1007,15 @@ class _SpanwiseLoads:
             )
         )
 
-        cores = {
+        cores: _BoundVortexCores = {
             **self._get_vortex_cores(wing_indices, spans),
             "bound_solid_core_radius": bound_core_radii,
         }
         if "sheet_core" in cores:
             field = tuple(np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3))
             cores["sheet_core"] = _get_reaches(
-                cores["sheet_core"], field, tuple(left_vertices), tuple(right_vertices), self._wake_direction
+                cores["sheet_core"], field, tuple(left_vertices), tuple(right_vertices), self._wake_direction,
+                wing_indices,
             )
 
         def compute(rows, columns):

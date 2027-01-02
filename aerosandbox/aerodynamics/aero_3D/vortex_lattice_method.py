@@ -1057,7 +1057,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             core = core._replace(left_start=(x / B, y, z_start), right_start=(x_right / B, y_right, z_right))
             field = (_as_column(points[:, 0]) / B, _as_column(points[:, 1]), _as_column(z))
             vertices = [(_as_row(v[:, 0]) / B, _as_row(v[:, 1]), _as_row(v[:, 2])) for v in (left, right)]
-            return {**cores, "sheet_core": _get_reaches(core, field, *vertices, wake)}
+            return {**cores, "sheet_core": _get_reaches(core, field, *vertices, wake, self._wing_indices)}
 
         def compute_rows(z, rows, columns, cores_z):
             u, v, w = _calculate_induced_velocity_horseshoe(
