@@ -1,3 +1,4 @@
+import importlib.util
 import warnings
 from typing import Literal
 
@@ -2573,11 +2574,12 @@ def test_one_surface_for_all_questions(name):
     ]
     # (A smooth loft's pieces end in the planes of their end segments, not of the curve's tangent there: 3e-4 / K here)
     assert (4 * meshes[1] - meshes[0]) / 3 == pytest.approx(volume, rel=3e-5 if smooth else 1e-5)  # (Corners: slower)
-    surfaces = [
-        asb.Airplane(wings=[wing.subdivide_sections(8 * k) if smooth else wing]).closed_surface(triangles=t).volume()
-        for k, t in ((1, 20_000), (2, 80_000))
-    ]
-    assert (4 * surfaces[1] - surfaces[0]) / 3 == pytest.approx(volume, rel=5e-5)
+    if importlib.util.find_spec("manifold3d") is not None:  # (Not in a basic installation)
+        surfaces = [
+            asb.Airplane(wings=[wing.subdivide_sections(8 * k) if smooth else wing]).closed_surface(triangles=t).volume()
+            for k, t in ((1, 20_000), (2, 80_000))
+        ]
+        assert (4 * surfaces[1] - surfaces[0]) / 3 == pytest.approx(volume, rel=5e-5)
     for fraction in (0.0, 0.3, 0.75):
         polygon, frame = wing.section_at(fraction)
         turn = onp.eye(3) if frame.angle_deg == 0 else Rotation.from_rotvec(
