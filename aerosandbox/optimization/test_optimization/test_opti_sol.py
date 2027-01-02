@@ -848,3 +848,34 @@ def test_requirements_check_what_the_solve_enforced():
     checked_then = opti.solve(verbose=False)
     factors["k"] = 3.0
     assert checked_then.requirements()["met"][-1]
+
+
+def test_requirements_check_with_the_choices_of_the_solution_where_one_held_from_the_initial_guess_differs():
+    """
+    The solve's values are built on a choice made at the initial guess, which differs at the solution: the report checks
+    with the choices made there, names the one that differs and what to do, and blames no closure.
+    """
+    from aerosandbox.numpy._dispatch import hold
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.0, lower=-1, upper=3)
+
+    def load(V):  # Twice as much beyond 1, which the model decides at the initial guess
+        beyond = hold(lambda v: bool(v > 1), x, message="whether x is beyond 1")
+        return V * (2 * x if beyond else x)
+
+    opti.maximize(x)
+    opti.require("load", load, upper=2, at=onp.array([1.0]), check_over=onp.array([0.5, 1.0]))
+    opti.require("load at 1", load, upper=2, at=onp.array([1.0]))  # Without `check_over`: at `at`, with numbers
+    with pytest.warns(UserWarning) as record:
+        sol = opti.solve(verbose=False)
+    texts = [str(w.message) for w in record]
+    assert any("initial guess" in t and "whether x is beyond 1" in t for t in texts)
+    assert any("'load'" in t and "missed with the choices that the model makes at the solution" in t for t in texts), texts
+    assert not any("could not be checked" in t or "between those where the solve holds" in t for t in texts)
+    assert sol(x) == pytest.approx(2)
+    report = sol.requirements()
+    assert report["met"][:2] == [False, False] and report["margin"][:2] == pytest.approx([-2, -2], abs=1e-6)
+    for reason in report["reason"][:2]:
+        assert "(whether x is beyond 1)" in reason and "2 in the solve and 4 here" in reason and "set_initial(sol" in reason
+    assert "load at 1: checked with the choices made here" in str(report)

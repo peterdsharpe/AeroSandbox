@@ -218,3 +218,24 @@ def test_constraints_by_name():
         opti.dual("no such name")
     with pytest.raises(TypeError, match="keys"):
         opti.subject_to({"a": x[0] >= 0}, name="b")
+
+
+def test_bounds_of_a_named_variable_by_its_name_also_from_a_helper():
+    """Its `name=`, not the helper's line of code, in every report; also log-transformed, and frozen."""
+    opti = asb.Opti()
+    init = {"tail chord": 0.1}
+
+    def var(default, **kwargs):  # A helper of the user's, as a script writes it
+        return opti.variable(init_guess=init.get(kwargs["name"], default), **kwargs)
+
+    chord = var(0.2, upper=0.3, lower=0.05, name="tail chord")
+    span = var(1.0, upper=2.0, lower=0.5, name="tail span", log_transform=True)
+    frozen = var(1.0, upper=3.0, name="ballast", freeze=True)
+    opti.minimize(-chord - span + frozen)
+    sol = opti.solve(verbose=False)
+    names = {"tail chord (upper bound)", "tail span (upper bound)"}
+    assert names <= set(sol.requirements()["name"])
+    assert names <= {entry["constraint"] for entry in sol.sensitivity_report()["constraints"]}
+    assert "init.get" not in str(sol.requirements()) + str(sol.sensitivity_report())
+    with pytest.raises(RuntimeError, match=r"`ballast \(upper bound\)`"):
+        opti.solve({frozen: 4.0}, verbose=False)

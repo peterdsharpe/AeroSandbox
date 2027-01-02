@@ -478,6 +478,36 @@ def test_records_keep_their_reports(tmp_path):
     assert table["reports"].loc[1].isna().all()  # Saved without them
 
 
+def test_reports_are_kept_with_their_solution(tmp_path, monkeypatch):
+    """A report asked for once is kept, by its arguments, so that `save(reports=True)` makes none of them again."""
+    opti = asb.Opti()
+    w = opti.variable(init_guess=1, lower=0.1, name="width")
+    h = opti.variable(init_guess=1, lower=0.1)
+    opti.minimize(w + h)
+    opti.subject_to(w * h >= 4, name="area")
+    sol = opti.solve(verbose=False)
+    reports = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
+    asked = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
+    assert all(a is b for a, b in zip(asked, reports))
+    # Of other arguments, another report
+    assert sol.sensitivity_report(of=[w * h]) is not reports[1] and "of" in sol.sensitivity_report(of=[w * h])
+    assert sol.requirements(feasibility_tolerance=1e-2) is not reports[0] and sol.explain(h) is not reports[3]
+
+    def again(*args, **kwargs):
+        raise AssertionError("made again")
+
+    limits, calls = asb.OptiSol._limits, []
+    monkeypatch.setattr(asb.OptiSol, "_limits", lambda self, problem: calls.append(1) or limits(self, problem))
+    monkeypatch.setattr(asb.OptiSol, "_requirement_rows", again)
+    monkeypatch.setattr("aerosandbox.modeling.validity._validity_report", again)
+    sol.save(tmp_path / "run.npz", reports=True)
+    assert len(calls) == 1  # The record's own limits; the sensitivity report's were kept
+    with onp.load(tmp_path / "run.npz") as file:
+        saved = json.loads(str(file["record"]))["reports"]
+    assert saved["requirements"]["text"] == repr(reports[0]) and saved["validity"]["text"] == repr(reports[2])
+    assert saved["explain"]["width"]["text"] == repr(reports[3]) and "error" not in saved["sensitivity"]
+
+
 def test_records_key_each_unnamed_limit_by_its_code_and_location(tmp_path):
     """Two limits of the same code on two lines, of which one binds, are two columns, as variables are; a named one is its name."""
     opti = asb.Opti()
