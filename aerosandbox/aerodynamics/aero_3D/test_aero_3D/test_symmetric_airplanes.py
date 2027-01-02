@@ -326,3 +326,5 @@ def test_secants_by_the_angles(Analysis, in_library):
             assert both[key][k] == pytest.approx(each[key][0], rel=1e-6, abs=1e-9), (key, k)
     with pytest.raises(ValueError, match="doesn't broadcast to the batch"):
         make_analysis(Analysis, airplane, states).run_with_stability_derivatives(alpha_step_deg=onp.array([1.0, 2, 3]))
+    with pytest.raises(ValueError, match="can't be mixed"):  # A step of 0 among others would divide by it
+        make_analysis(Analysis, airplane, states).run_with_stability_derivatives(alpha_step_deg=onp.array([0.0, 2]))

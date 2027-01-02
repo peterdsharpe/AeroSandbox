@@ -156,7 +156,12 @@ def _neutral_point(x_ref: Any, moment: Any, force: Any, length: Any) -> Any:
 
 def _is_local(step: Any) -> bool:
     """Whether a step of the angles, `alpha_step_deg` or `beta_step_deg`, asks for local derivatives: None, or zeros."""
-    return step is None or (not np.is_symbolic(step) and bool(_onp.all(_onp.asarray(np.get_value(step)) == 0)))
+    if step is None or np.is_symbolic(step):
+        return step is None
+    zero = _onp.asarray(np.get_value(step)) == 0
+    if zero.any() and not zero.all():
+        raise ValueError(f"Steps of 0 (local derivatives) and others (secants) can't be mixed in one call: {step!r}.")
+    return bool(zero.all())
 
 
 class _StabilityDerivatives:
