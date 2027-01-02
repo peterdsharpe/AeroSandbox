@@ -25,6 +25,7 @@ closest point (`_curved_candidates()`); the last step in `_closest()` adds the c
 """
 
 import threading
+from typing import Callable
 
 import numpy as onp
 
@@ -1140,6 +1141,17 @@ class _StraightOutlines:
         return (p1 - p0) * (y - q0) - (q1 - q0) * (x - p0) > 0
 
 
+def _frames_on_curve(curve, gathered, index, t) -> tuple:
+    """
+    Of curved sections (`gathered`: of `_gather_curve()`), the planes at t of those `index`, each (..., 3) of the shape
+    of t (origin, u, v), and their shapes' shares as `_curve_frames()` gives them (or None).
+    """
+    c, v, _ = gathered
+    flat = index.ravel()
+    origin, u, w, share = _curve_frames(curve, c[flat], [x[flat] for x in v], t.ravel())
+    return tuple(x[0].reshape(*t.shape, 3) for x in (origin, u, w)), share
+
+
 class _CurvedOutlines:
     """
     The sections of a smooth fuselage where it curves, for `_inside()`: in the plane of its cross-section at t
@@ -1155,11 +1167,9 @@ class _CurvedOutlines:
         self.gathered = _gather_curve(curve, coefficients, values, curve_data, sections, onp.zeros(len(sections), int))
 
     def _frames(self, index, t):
-        c, v, _ = self.gathered
-        flat = index.ravel()
-        origin, u, w, share = _curve_frames(self.curve, c[flat], [x[flat] for x in v], t.ravel())
-        shape = self.data[self.sections[flat], 0, 0] if share is None else share[0]
-        return tuple(x[0].reshape(*t.shape, 3) for x in (origin, u, w)), shape.reshape(t.shape)
+        frames, share = _frames_on_curve(self.curve, self.gathered, index, t)
+        shape = self.data[self.sections[index.ravel()], 0, 0] if share is None else share[0]
+        return frames, shape.reshape(t.shape)
 
     def plane(self, index, t):
         return self._frames(index, t)[0]
@@ -1169,21 +1179,33 @@ class _CurvedOutlines:
         return onp.abs(x) ** n + onp.abs(y) ** n < 1
 
 
-def _outlines_of_superellipses(data, origins, u_axes, v_axes, has_length, curve=None, curve_values: tuple = ()) -> list:
-    """The sections of a fuselage with a length, as groups of outlines for `_inside()`."""
-    curved = onp.zeros(len(origins) - 1, bool) if curve is None else onp.asarray(curve.curved, bool)
-    straight = onp.flatnonzero(onp.asarray(has_length, bool) & ~curved)
+def _groups_of_outlines(straight_group: Callable, curved_group: Callable, u_axes, v_axes, has_length, curve) -> list:
+    """
+    The sections with a length, as groups of outlines for `_inside()`: the straight ones in a group of those whose
+    ends' axes are parallel and one of the rest (`straight_group(sections, parallel)`), the curved ones in one
+    (`curved_group(sections)`).
+    """
+    curved = onp.zeros(len(u_axes) - 1, bool) if curve is None else onp.asarray(curve.curved, bool)
+    spans = onp.asarray(has_length, bool)
+    straight = onp.flatnonzero(spans & ~curved)
 
     def same_direction(a, b):
         return (onp.linalg.norm(onp.cross(a, b), axis=-1) <= 1e-12 * onp.linalg.norm(a, axis=-1) * onp.linalg.norm(
             b, axis=-1)) & (onp.sum(a * b, -1) >= 0)
 
     parallel = same_direction(u_axes[straight], u_axes[straight + 1]) & same_direction(v_axes[straight], v_axes[straight + 1])
-    outlines: list = [_StraightOutlines(data, origins, u_axes, v_axes, straight[p], is_parallel)
-                for p, is_parallel in ((parallel, True), (~parallel, False)) if onp.any(p)]
-    if onp.any(curved & onp.asarray(has_length, bool)):
-        outlines.append(_CurvedOutlines(curve, curve_values, data, onp.flatnonzero(curved & onp.asarray(has_length, bool))))
-    return outlines
+    groups = [straight_group(straight[p], is_parallel) for p, is_parallel in ((parallel, True), (~parallel, False)) if onp.any(p)]
+    if onp.any(curved & spans):
+        groups.append(curved_group(onp.flatnonzero(curved & spans)))
+    return groups
+
+
+def _outlines_of_superellipses(data, origins, u_axes, v_axes, has_length, curve=None, curve_values: tuple = ()) -> list:
+    """The sections of a fuselage with a length, as groups of outlines for `_inside()`."""
+    return _groups_of_outlines(
+        lambda sections, parallel: _StraightOutlines(data, origins, u_axes, v_axes, sections, parallel),
+        lambda sections: _CurvedOutlines(curve, curve_values, data, sections), u_axes, v_axes, has_length, curve,
+    )
 
 
 class _AirfoilOutlines:
@@ -1237,10 +1259,7 @@ class _AirfoilOutlines:
 
     def _frames(self, index, t):
         """Of a curved section: the plane at t of the sections `index` (one shape), and its shapes' shares (or None)."""
-        c, v, _ = self.gathered[0]
-        flat = index.ravel()
-        origin, u, w, share = _curve_frames(self.curve, c[flat], [x[flat] for x in v], t.ravel())
-        frames = tuple(x[0].reshape(*t.shape, 3) for x in (origin, u, w))
+        frames, share = _frames_on_curve(self.curve, self.gathered[0], index, t)
         return (*frames, None if share is None else [f[0].reshape(t.shape) for f in share])
 
     def contains(self, index, t, x, y):
@@ -1309,21 +1328,11 @@ class _AirfoilOutlines:
 
 def _outlines_of_airfoils(curves, data, origins, u_axes, v_axes, has_length, curve=None, curve_values: tuple = ()) -> list:
     """The sections of a wing with a span, as groups of outlines for `_inside()` (`_AirfoilOutlines`)."""
-    curved = onp.zeros(len(origins) - 1, bool) if curve is None else onp.asarray(curve.curved, bool)
-    spans = onp.asarray(has_length, bool)
-    straight = onp.flatnonzero(spans & ~curved)
-
-    def same_direction(a, b):
-        return (onp.linalg.norm(onp.cross(a, b), axis=-1) <= 1e-12 * onp.linalg.norm(a, axis=-1) * onp.linalg.norm(
-            b, axis=-1)) & (onp.sum(a * b, -1) >= 0)
-
-    parallel = same_direction(u_axes[straight], u_axes[straight + 1]) & same_direction(v_axes[straight], v_axes[straight + 1])
-    outlines: list = [_AirfoilOutlines(curves, data, origins, u_axes, v_axes, straight[p], is_parallel)
-                      for p, is_parallel in ((parallel, True), (~parallel, False)) if onp.any(p)]
-    if onp.any(curved & spans):
-        outlines.append(_AirfoilOutlines(curves, data, origins, u_axes, v_axes, onp.flatnonzero(curved & spans), False,
-                                         curve, curve_values))
-    return outlines
+    return _groups_of_outlines(
+        lambda sections, parallel: _AirfoilOutlines(curves, data, origins, u_axes, v_axes, sections, parallel),
+        lambda sections: _AirfoilOutlines(curves, data, origins, u_axes, v_axes, sections, False, curve, curve_values),
+        u_axes, v_axes, has_length, curve,
+    )
 
 
 def _search(

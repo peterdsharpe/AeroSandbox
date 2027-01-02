@@ -529,35 +529,6 @@ class _KulfanChart(_Chart):
         return self.chord * onp.sin(a / 2) ** 2, z, self.chord * onp.sin(a) / 2, dz
 
 
-class _BlendChart(_Chart):
-    """The chart of a blend of two airfoils, with `fraction` of the second: the same blend of theirs at each a."""
-
-    def __init__(self, first: _Chart, second: _Chart, fraction, name: str):
-        self.charts, self.fraction, self.name = (first, second), fraction, name
-        self.turns_back = first.turns_back or second.turns_back
-        self.nose = first.nose or second.nose
-        self.linear = tuple(a or b for a, b in zip(first.linear, second.linear))
-
-    def knots(self, side: int) -> onp.ndarray:
-        return onp.union1d(*(c.knots(side) for c in self.charts))
-
-    def intervals(self, side: int) -> onp.ndarray:
-        return onp.union1d(*(c.intervals(side) for c in self.charts))
-
-    def corners(self, side: int) -> onp.ndarray:
-        return onp.union1d(*(c.corners(side) for c in self.charts))
-
-    def key(self) -> tuple | None:
-        keys = [c.key() for c in self.charts]
-        if None in keys or not np.is_number(self.fraction):
-            return None
-        return ("blend", *keys, onp.asarray(self.fraction, float).tobytes())
-
-    def evaluate(self, side: int, a: onp.ndarray) -> tuple:
-        first, second = (c.evaluate(side, a) for c in self.charts)
-        return tuple(p + self.fraction * (q - p) for p, q in zip(first, second))
-
-
 class _SumChart(_Chart):
     """
     The chart of a cross-section of a smooth wing's curve between two airfoils (`Wing.subdivide_sections()`): the sum of
@@ -588,6 +559,21 @@ class _SumChart(_Chart):
     def evaluate(self, side: int, a: onp.ndarray) -> tuple:
         parts = [c.evaluate(side, a) for c in self.charts]
         return tuple(sum(f * p[k] for f, p in zip(self.shares, parts)) for k in range(4))
+
+
+class _BlendChart(_SumChart):
+    """
+    The chart of a blend of two airfoils, with `fraction` of the second: the same blend of theirs at each a (a
+    `_SumChart` of the two, with shares 1 - fraction and fraction), where a side may turn back (as the two's).
+    """
+
+    def __init__(self, first: _Chart, second: _Chart, fraction, name: str):
+        super().__init__([first, second], [1 - fraction, fraction], name)
+        self.fraction, self.turns_back = fraction, first.turns_back or second.turns_back
+
+    def evaluate(self, side: int, a: onp.ndarray) -> tuple:  # (As a blend: the same numbers to the bit as before)
+        first, second = (c.evaluate(side, a) for c in self.charts)
+        return tuple(p + self.fraction * (q - p) for p, q in zip(first, second))
 
 
 class _TangentChart(_PointsChart):
