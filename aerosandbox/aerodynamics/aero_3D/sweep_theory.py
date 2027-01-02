@@ -474,7 +474,6 @@ def _get_moment_of_curvature(
     normal_changes: np.ndarray,
     V_normal: np.ndarray,
     V_aft: np.ndarray,
-    cos_sweeps: np.ndarray,
     mach: np.ndarray,
 ) -> np.ndarray:
     """
@@ -488,29 +487,32 @@ def _get_moment_of_curvature(
     1 / beta, as the moment of the airfoils is in `KulfanAirfoil.get_aero_from_neuralfoil()`. The change of the angle
     is to first order in the change of the flow, as in thin-airfoil theory, so it is smooth at any angle.
 
+    By simple sweep theory, the section is the one in the plane perpendicular to the lifting line, whose chord is
+    c cos(sweep), and the change is taken across it. The rest of the change along the streamwise chord is along the
+    lifting line: a twist along the span, which the circulation meets. So a pitch rate q changes the angle by
+    q c cos(sweep) / (2 V), where a camber of the same streamwise slope would give 1 / cos^2(sweep) of that.
+
     Parameters
     ----------
     normal_changes : np.ndarray
-        The change of the velocity normal to the sections from 1/4 to 3/4 of their chords [m/s].
+        The change of the velocity normal to the sections from 1/4 to 3/4 of their chords in the plane perpendicular to
+        the lifting line [m/s].
     V_normal, V_aft : np.ndarray
-        The velocity normal to the sections, with that of the vortices, and that toward their trailing edges, in the
-        plane perpendicular to the lifting line [m/s].
-    cos_sweeps : np.ndarray
-        The cosines of the sweep angles.
+        The velocity normal to the sections, with that of the vortices, and that toward their trailing edges, in that
+        plane [m/s].
     mach : np.ndarray
         The Mach numbers of the flow in that plane, which the airfoils get.
 
     Returns
     -------
     np.ndarray
-        The moment coefficients, based on the dynamic pressure of the flow perpendicular to the lifting line, as CM of
-        `_get_swept_section_aerodynamics()`: that of the angle along the chord, arctan2(V_normal * cos_sweeps, V_aft),
-        divided by cos_sweeps.
+        The moment coefficients of the sections in that plane, based on its dynamic pressure, as CM of
+        `_get_swept_section_aerodynamics()`.
     """
     beta_squared_ideal = 1 - mach**2
     beta = (np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / _BETA_SQUARED_AT_MACH_0) ** 0.5
-    alpha_changes_over_cos_sweeps = normal_changes * V_aft / ((V_normal * cos_sweeps) ** 2 + V_aft**2 + 1e-30)
-    return -np.pi / 4 * alpha_changes_over_cos_sweeps / beta
+    alpha_changes = normal_changes * V_aft / (V_normal**2 + V_aft**2 + 1e-30)
+    return -np.pi / 4 * alpha_changes / beta
 
 
 def _check_flow_along_lifting_lines(
@@ -523,7 +525,7 @@ def _check_flow_along_lifting_lines(
     Warn where the flow that a strip meets, `velocities` [m/s], is within 5 degrees of its lifting line, as along the span
     of a wing in a sideslip of 90 degrees (by `np._dispatch.check_at_solution()`: with numbers at once, in an `Opti` at
     its solution). There its airfoil sees almost no flow, at a Reynolds number of almost 0, and its drag coefficient
-    multiplies the dynamic pressure of the whole flow, so the drag is far too high.
+    multiplies the dynamic pressure of the whole flow, so the drag is too high, and far too high within about 1 degree.
     """
     V_perpendicular_squared = (
         np.sum(velocities * normal_directions, axis=-1) ** 2 + np.sum(velocities * forward_directions, axis=-1) ** 2
@@ -540,11 +542,15 @@ def _flow_along_lifting_lines(analysis_name: str, V_perpendicular_squared, V_squ
     along = onp.asarray(V_perpendicular_squared) < onp.sin(onp.radians(5)) ** 2 * onp.asarray(V_squared)
     if not onp.any(along):
         return None
+    along = onp.reshape(along, (-1, along.shape[-1]))  # (points of a batch, strips)
+    where = f"at {onp.sum(onp.any(along, axis=0))} of {along.shape[1]} strips"
+    if len(along) > 1:
+        where += f" in {onp.sum(onp.any(along, axis=1))} of {len(along)} operating points"
     return (
-        f"{analysis_name}: at {onp.sum(along)} of {along.size} strips, the flow is within 5 degrees of their lifting line, "
-        "as along the span of a wing in a sideslip of 90 degrees, or of an unswept fin at an angle of attack of 90 "
-        "degrees. Their airfoils see almost no flow there, so their drag is far too high. `AeroBuildup` estimates it "
-        "better."
+        f"{analysis_name}: {where}, the flow is within 5 degrees of their lifting line, as along the span of a wing "
+        "in a sideslip of 90 degrees, or of an unswept fin at an angle of attack of 90 degrees. Their airfoils see "
+        "almost no flow there, so their drag is too high, and far too high within about 1 degree. `AeroBuildup` "
+        "estimates it better."
     )
 
 

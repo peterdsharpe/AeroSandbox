@@ -109,8 +109,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
     ('D_profile') includes this force, so in rotation it can be negative. At rates of q c / (2 V) above about 0.5, as near
     zero airspeed, the force grows without bound: such flows are outside the range of a strip model.
     In a flow within 5 degrees of a lifting line, as along the span of a wing in a sideslip of 90 degrees or of an
-    unswept fin at an angle of attack of 90 degrees, the strips' airfoils see almost no flow and their drag is far too
-    high: it warns there. `AeroBuildup` estimates it better.
+    unswept fin at an angle of attack of 90 degrees, the strips' airfoils see almost no flow and their drag is too high, far
+    too high within about 1 degree: it warns there. `AeroBuildup` estimates it better.
 
     It takes a batch of operating points of any shape, such as `alpha_deg=np.linspace(-5, 15, 50)`, and then each
     result has the shape of the batch. It solves all points at once, each with its own Newton steps, which give the same
@@ -259,11 +259,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             points, an array of shape (..., 3) in geometry axes [m], and returns the added velocity there, in the same
             shape, in geometry axes [m/s]. (The freestream at a small angle of attack is about [velocity, 0, 0]; an
             upwash has a positive z.) It counts wherever the freestream does, as the rotation of `op_point` does: the
-            angle of attack of each section is that at 3/4 of its chord, its change along the chord adds a moment as a
-            camber would, and its Reynolds number, Mach number and dynamic pressure follow the local velocity. So a uniform field gives the same loads as the
+            angle of attack of each section is that at 3/4 of its chord, its change across the chord (perpendicular to the
+            lifting line) adds a moment as a camber would, and its Reynolds number, Mach number and dynamic pressure follow the local velocity. So a uniform field gives the same loads as the
             same change of the freestream, and the rotation acts like the field
             `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`, except for the force on the sections' moments,
-            which only a rotation of the airplane gives. The trailing vortices keep their direction
+            which only a rotation of the airplane gives, and the split of the drag into 'D_induced' and 'D_profile' (see
+            `run()`). The trailing vortices keep their direction
             (see `align_trailing_vortices_with_wind`), and the fuselages, whose loads come from `AeroBuildup`, meet
             the mean of the field along their axes, as there. The derivatives are exact, also by the variables of an `Opti` and the tensors of PyTorch
             or JAX that the function contains; write it with the functions of `aerosandbox.numpy`, such as
@@ -676,12 +677,18 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         velocity_changes_along_half_chord = (
             op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
         )
+        # And across the chord, perpendicular to the lifting line, for the moment of the flow's curvature
+        half_chords_across = -local_forward_direction * _as_column(chords * cos_sweeps / 2)
+        velocity_changes_across_half_chord = op_point.compute_rotation_velocity_geometry_axes(half_chords_across)
         if self.added_velocity is not None:
             added_velocities = self.added_velocity(vortex_centers)
             freestream_velocities = freestream_velocities + added_velocities
             velocity_changes_along_half_chord = velocity_changes_along_half_chord + (
                 self.added_velocity(vortex_centers + chord_vectors / 2)
                 - added_velocities
+            )
+            velocity_changes_across_half_chord = velocity_changes_across_half_chord + (
+                self.added_velocity(vortex_centers + half_chords_across) - added_velocities
             )
 
         # freestream_influences = np.sum(freestream_velocities * normal_directions, axis=1)
@@ -697,8 +704,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
         # the angle of attack at 3/4 of the chord, and the curvature adds a moment (`_get_moment_of_curvature()`). The
         # same holds for `added_velocity`.
-        V_normal_changes = np.sum(velocity_changes_along_half_chord * normal_directions, axis=-1)
-        V_normal = np.sum(freestream_velocities * normal_directions, axis=-1) + V_normal_changes
+        V_normal = np.sum(
+            (freestream_velocities + velocity_changes_along_half_chord) * normal_directions, axis=-1
+        )
+        V_normal_changes_across = np.sum(velocity_changes_across_half_chord * normal_directions, axis=-1)
         V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=-1)
         V_aft = V_aft + 1e-30  # Not 0 in still air, where the angle has no gradient
         V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
@@ -1046,7 +1055,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         section_aero = get_section_aerodynamics(self.alphas_deg)
         CDs = section_aero["CD"]
         CMs = section_aero["CM"] + _get_moment_of_curvature(
-            V_normal_changes, V_normal + _apply(AIC, vortex_strengths), V_aft, cos_sweeps, machs
+            V_normal_changes_across, V_normal + _apply(AIC, vortex_strengths), V_aft, machs
         )
 
         if not np.is_symbolic(vortex_strengths) and not self._is_guess:

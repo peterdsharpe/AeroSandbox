@@ -839,6 +839,9 @@ def test_flow_along_the_span(AnalysisClass):
         with pytest.warns(UserWarning, match="within 5 degrees of their lifting line"):
             aero = run(beta)
         assert 0 < aero["CD"] < 10
+    if AnalysisClass is asb.LiftingLine:  # A batch: strips and points are counted apart
+        with pytest.warns(UserWarning, match=r"at (\d+) of \1 strips in 1 of 2 operating points"):
+            run(np.array([0, 90]))
 
 
 def test_lifting_line_without_airspeed():

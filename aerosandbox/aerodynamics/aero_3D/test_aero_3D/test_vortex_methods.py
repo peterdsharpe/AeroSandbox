@@ -632,17 +632,31 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         for xsec in wing.xsecs:
             xsec.airfoil = AirfoilWithoutMoment(xsec.airfoil.name)
     rates = {"p": 0.3, "q": -0.2, "r": 0.25}
-    expected = get_loads(analyze(AnalysisClass, airplane, **state, **rates).run())
+    rotating = analyze(AnalysisClass, airplane, **state, **rates)
+    expected = get_loads(rotating.run())
     rotation = -np.array([-rates["p"], rates["q"], -rates["r"]])
-    aero = analyze(
+    in_field = analyze(
         AnalysisClass,
         airplane,
         **state,
         added_velocity=lambda points: np.cross(rotation, points - airplane.xyz_ref),
-    ).run()
-    # In the vortex lattice, the drag from the wake is along the wind that each panel meets, with the field. The lifting
-    # lines' sections keep the moment of the flow's curvature along the chord, whose force only a rotation gives.
-    tolerance = 1e-3 if AnalysisClass is asb.VortexLatticeMethod else 2e-3
+    )
+    aero = in_field.run()
+    # In the vortex lattice, the drag from the wake is along the wind that each panel meets, with the field.
+    tolerance = 1e-3 if AnalysisClass is asb.VortexLatticeMethod else 1e-12
+    if AnalysisClass is not asb.VortexLatticeMethod:
+        # The lifting lines' sections keep the moment of the flow's curvature along the chord, whose force along each
+        # strip's flow only a rotation gives: all else is the same
+        couple_forces = rotating.forces_geometry - in_field.forces_geometry
+        u = in_field.freestream_velocities
+        assert np.cross(couple_forces, u) == pytest.approx(
+            0, abs=1e-12 * np.max(np.abs(rotating.forces_geometry)) * np.max(np.abs(u))
+        )
+        assert np.max(np.abs(couple_forces)) > 1e-6 * np.max(np.abs(rotating.forces_geometry))
+        arms = in_field.vortex_centers - np.array(airplane.xyz_ref)
+        expected = expected - np.concatenate(
+            [np.sum(couple_forces, axis=0), np.sum(np.cross(arms, couple_forces), axis=0)]
+        )
     assert get_loads(aero) == pytest.approx(
         expected, rel=tolerance, abs=tolerance * np.max(np.abs(expected))
     )

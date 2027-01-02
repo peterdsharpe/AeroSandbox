@@ -95,6 +95,35 @@ def test_damping_derivatives(name, avl, AnalysisClass, rel, abs):
         assert aero[key] == pytest.approx(value, rel=rel, abs=abs)
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_damping_of_swept_surfaces(AnalysisClass):
+    """
+    The sections' moment of the flow's curvature comes from its change across the chord perpendicular to the lifting
+    line, so the sweep changes how far the lifting lines' damping is from a fine vortex lattice's by at most 6%: `Cmq` of
+    a wing of aspect ratio 8 and `Cnr` of a fin of aspect ratio 3, about their aerodynamic centers, unswept and with 30
+    degrees of sweep. (`VortexLatticeMethod` with 10 panels along the chord and 16 along each semispan.) Taken along the
+    streamwise chord, it was 1 / cos^2(sweep) too large: the swept surfaces overshot by 6% to 17% more.
+    """
+    lattice = {0: (-0.7118, -0.07000), 30: (-2.7415, -0.16327)}
+    ratios = {}
+    for sweep, (Cmq, Cnr) in lattice.items():
+        wing = make_wing(([0, 0, 0], 1, 0), ([4 * np.tand(sweep), 4, 0], 1, 0))
+        fin = make_wing(([0, 0, 0], 1, 0), ([3 * np.tand(sweep), 0, 3], 1, 0), symmetric=False)
+        wing_aero, fin_aero = [
+            make_analysis(
+                AnalysisClass,
+                asb.Airplane(wings=[w], xyz_ref=w.aerodynamic_center(), s_ref=w.area(), c_ref=1, b_ref=span),
+                op_point=point,
+            ).run_with_stability_derivatives(alpha=False, beta=False, p=False, **{rate: False})
+            for w, span, point, rate in (
+                (wing, 8, op_point, "r"),
+                (fin, 3, asb.OperatingPoint(velocity=20), "q"),
+            )
+        ]
+        ratios[sweep] = np.array([wing_aero["Cmq"] / Cmq, fin_aero["Cnr"] / Cnr])
+    assert ratios[30] == pytest.approx(ratios[0], rel=0.06)
+
+
 @pytest.mark.parametrize(
     "AnalysisClass",
     [asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine],

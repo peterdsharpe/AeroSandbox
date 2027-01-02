@@ -98,8 +98,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
     of q c / (2 V) above about 0.5, as near zero airspeed, the force grows without bound, outside the range of a strip
     model.
     In a flow within 5 degrees of a lifting line, as along the span of a wing in a sideslip of 90 degrees or of an
-    unswept fin at an angle of attack of 90 degrees, the strips' airfoils see almost no flow and their drag is far too
-    high: it warns there, as `LiftingLine` does. `AeroBuildup` estimates it better.
+    unswept fin at an angle of attack of 90 degrees, the strips' airfoils see almost no flow and their drag is too high, far
+    too high within about 1 degree: it warns there, as `LiftingLine` does. `AeroBuildup` estimates it better.
 
     It takes a batch of operating points of any shape, and then each result has the shape of the batch. It solves one
     point after the other: `LiftingLine` solves a batch at once, which is much faster.
@@ -520,12 +520,18 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         )
         # Nx3, represents the freestream velocity at each panel collocation point (c)
         added_changes_along_half_chord = None
+        # And across the chord, perpendicular to the lifting line, for the moment of the flow's curvature
+        half_chords_across = -local_forward_direction * _as_column(chords * cos_sweeps / 2)
+        velocity_changes_across_half_chord = self.op_point.compute_rotation_velocity_geometry_axes(half_chords_across)
         if self.added_velocity is not None:
             added_velocities = self.added_velocity(vortex_centers)
             freestream_velocities = freestream_velocities + added_velocities
             added_changes_along_half_chord = (
                 self.added_velocity(vortex_centers + chord_vectors / 2)
                 - added_velocities
+            )
+            velocity_changes_across_half_chord = velocity_changes_across_half_chord + (
+                self.added_velocity(vortex_centers + half_chords_across) - added_velocities
             )
 
         ### Save things to the instance for later access
@@ -552,13 +558,15 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             velocity_changes_along_half_chord = (
                 velocity_changes_along_half_chord + added_changes_along_half_chord
             )
+        V_normal_changes_across = np.sum(velocity_changes_across_half_chord * normal_directions, axis=1)
         airfoil_stack = _AirfoilStack(airfoils, self.section_model, self._get_section_inputs())
 
         def get_sections(velocities):
             """Of the velocities at the control points: the angles of attack along the chord [degrees], the speeds in the
             plane perpendicular to the lifting line [m/s], and the aerodynamics of the sections."""
-            V_normal_changes = np.sum(velocity_changes_along_half_chord * normal_directions, axis=1)
-            V_normal = np.sum(velocities * normal_directions, axis=1) + V_normal_changes
+            V_normal = np.sum(
+                (velocities + velocity_changes_along_half_chord) * normal_directions, axis=1
+            )
             V_aft = np.sum(velocities * -local_forward_direction, axis=1)
             V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
@@ -579,7 +587,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 xtr_upper=self.xtr_upper,
                 xtr_lower=self.xtr_lower,
             )
-            curvature = _get_moment_of_curvature(V_normal_changes, V_normal, V_aft, cos_sweeps, machs)
+            curvature = _get_moment_of_curvature(V_normal_changes_across, V_normal, V_aft, machs)
             aero = {**aero, "CM": aero["CM"] + curvature}
             return alphas, V_perpendicular, aero
 
