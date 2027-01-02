@@ -3380,7 +3380,7 @@ class Opti:
               last one is as good. This is for solves that wander off a good point, as L-BFGS
               (`exact_hessian=False`) can near an optimum. The solver's own iterates are
               compared, so this evaluates nothing more. If no iterate is feasible, this returns
-              the last one. `sol.stats()["best_iteration"]` says which iterate it is, if not the
+              the last one. `sol.best_iteration` says which iterate it is, if not the
               last; `sol.violation` gives its largest violation, and `opti.value()` is at this
               point, too.
         feasibility_tolerance : float | None
@@ -7544,6 +7544,15 @@ class OptiSol:
     def iterations(self) -> int:
         """How many iterations the solve took."""
         return int(self.stats()["iter_count"])
+
+    @property
+    def best_iteration(self) -> int | None:
+        """
+        The number of the iterate that this point is, where `solve(on_failure="best")` returned an earlier one than the
+        last; None if it is the solver's last iterate.
+        """
+        iteration = self.stats().get("best_iteration")
+        return None if iteration is None else int(iteration)
 
     @property
     def objective(self) -> Any:

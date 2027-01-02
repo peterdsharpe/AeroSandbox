@@ -1883,7 +1883,7 @@ def test_on_failure_best(n, max_iter, tolerance):
 
     with pytest.warns(UserWarning, match=f"Returning the best iterate, of iteration {best}"):
         sol = opti.solve(on_failure="best", feasibility_tolerance=tolerance, **settings)
-    assert sol.stats()["best_iteration"] == best
+    assert sol.best_iteration == sol.stats()["best_iteration"] == best and sol.iterations == max_iter
     assert sol(x) == pytest.approx(iterates[best][2], rel=1e-12)
     assert sol(opti.f) < last(opti.f) or last.violation["scaled"] > (tolerance or 1e-4)
     assert sol.violation["scaled"] <= (tolerance or 1e-4)
@@ -1891,7 +1891,7 @@ def test_on_failure_best(n, max_iter, tolerance):
 
     # A solve that succeeds returns its solution, also with `on_failure="best"`
     sol = opti.solve(verbose=False, on_failure="best")
-    assert sol.success and "best_iteration" not in sol.stats()
+    assert sol.success and sol.best_iteration is None
 
 
 def test_on_failure_best_without_a_feasible_iterate():
@@ -1901,7 +1901,7 @@ def test_on_failure_best_without_a_feasible_iterate():
     opti.minimize(x)
     with pytest.warns(UserWarning, match="no other iterate was feasible"):
         sol = opti.solve(verbose=False, on_failure="best")
-    assert "best_iteration" not in sol.stats() and sol.violation["value"] > 1
+    assert sol.best_iteration is None and sol.violation["value"] > 1
     with pytest.raises(ValueError, match='on_failure="best"'):
         opti.solve(verbose=False, feasibility_tolerance=1e-3)
 
