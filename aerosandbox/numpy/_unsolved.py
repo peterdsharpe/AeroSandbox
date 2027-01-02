@@ -499,10 +499,14 @@ def _values_and_nodes(x, inputs: list) -> tuple:
 
 
 def _check_shapes(values):
-    """Raise an error for a column and a vector of the same length, which CasADi's matrices took element by element."""
+    """
+    Raise an error for a column and a vector of the same length, which CasADi's matrices took element by element: in the
+    user's code, which version 4 may have written so. AeroSandbox's own lines combine batches by NumPy's rule on purpose,
+    such as masses (3, 1) with speeds (3,), as they do with numbers.
+    """
     shapes = [x.shape if type(x) is np.ndarray else np.shape(x) for x in values]
     for column in shapes:
-        if len(column) == 2 and column[1] == 1 < column[0] and column[:1] in shapes:
+        if len(column) == 2 and column[1] == 1 < column[0] and column[:1] in shapes and not _is_own_step():
             n = column[0]
             error = ValueError(
                 f"An array of shape ({n}, 1) and one of shape ({n},) give one of shape ({n}, {n}) in NumPy, with all pairs "
@@ -510,6 +514,24 @@ def _check_shapes(values):
                 "pairs, say so: `x[:, None] - y[None, :]`."
             )
             raise with_guide(error)
+
+
+def _is_own_step() -> bool:
+    """
+    Whether the step that is recorded now is one of AeroSandbox's own lines: the first frame outside its array layer
+    (`aerosandbox.numpy`), NumPy and the standard library is in one of its own modules, not the user's code or a test.
+    """
+    from aerosandbox._callers import _is_own_module
+
+    frame = sys._getframe(2)
+    while frame is not None:
+        name = frame.f_globals.get("__name__", "")
+        top = name.split(".")[0]
+        if not ((_is_own_module(name) and name.startswith("aerosandbox.numpy")) or top == "numpy"
+                or top in sys.stdlib_module_names):  # fmt: skip
+            return _is_own_module(name)
+        frame = frame.f_back
+    return False
 
 
 # All steps that something still refers to, by their function and arguments. Physics asks for the same things many times,
