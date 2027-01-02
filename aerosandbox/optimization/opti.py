@@ -52,6 +52,7 @@ from aerosandbox.numpy._dispatch import (
     root,
     solve_sparse,
     solver_of_sparse,
+    untraced,
 )
 from aerosandbox.numpy._unsolved import Unsolved, as_array, is_unsolved
 from aerosandbox.numpy.integrate_discrete import IntegrationMethod
@@ -7224,7 +7225,8 @@ class OptiSol:
         self._objective_terms = opti._objective_terms
         self._has_derivatives = _has_derivatives
         self._run_later = _run_later
-        self._values_with_derivatives = self._differentiate() if _has_derivatives else {}
+        # (`torch.compile()` runs it as it is: PyTorch 2.16 recurses without end where it traces it)
+        self._values_with_derivatives = untraced(self._differentiate) if _has_derivatives else {}
 
     def __deepcopy__(self, memo: dict) -> "OptiSol":
         return copy.copy(self)  # The keys of the values are the user's arrays

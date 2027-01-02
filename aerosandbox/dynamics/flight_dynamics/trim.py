@@ -11,7 +11,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_diff
 from aerosandbox.common import (
     ImplicitAnalysis,
     _find_in,
-    _get_numbers,
+    _solve_with_numbers,
     _has_pandas,
     _is_captured,
     _made_about_reference,
@@ -505,7 +505,7 @@ class Trim(ImplicitAnalysis):
                 m = len(unknowns)
                 x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
             else:
-                x, jacobian = solve(_get_numbers(inputs))
+                x, jacobian = _solve_with_numbers(inputs, solve)
 
             # On a copy, since derivatives may run it again later (see `np.differentiate_root()`), of a copy of the trim as it
             # is now, which stores no results: they would keep it alive through PyTorch's graph. Then the state of the root
