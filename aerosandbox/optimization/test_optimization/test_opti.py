@@ -1070,7 +1070,8 @@ def test_the_advice_of_held_choices_settles_a_script_in_one_more_run(tmp_path, m
         """
     )
     monkeypatch.chdir(tmp_path)
-    for first, second in [("design.py", "design.py"), ("1234.py", "5678.py")]:
+    (tmp_path / "ipykernel_42").mkdir()  # Where IPython puts the cells of a notebook
+    for first, second in [("design.py", "design.py"), ("ipykernel_42/1234.py", "ipykernel_42/5678.py")]:
         (tmp_path / first).write_text(script.format(start=""))
         with pytest.warns(UserWarning, match=r"as the first line after `opti = asb.Opti\(\)`"):
             heavy = runpy.run_path(str(tmp_path / first))
@@ -1080,6 +1081,11 @@ def test_the_advice_of_held_choices_settles_a_script_in_one_more_run(tmp_path, m
             warnings.simplefilter("error")
             light = runpy.run_path(str(tmp_path / second))
         assert heavy["sol"](heavy["weight"]) - light["sol"](light["weight"]) == pytest.approx(27, abs=1)
+
+    ### A file named like a cell, but outside of such a folder, is a file of its own: this start fits nothing there
+    (tmp_path / "2025.py").write_text(script.format(start='opti.set_initial("run.npz", initialize_duals=True)\n'))
+    with pytest.raises(ValueError, match="does not fit"):
+        runpy.run_path(str(tmp_path / "2025.py"))
 
 
 def test_checks_warn_once_for_all_runs_of_a_sweep_or_a_multistart():

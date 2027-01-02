@@ -398,6 +398,36 @@ def test_a_start_before_the_build_is_for_the_variables_made_after_it(tmp_path):
     new.set_initial({"case[speed=1.0]/chord": [-1.0, 2.5, 3.5]})
     _, logged = build(new)
     assert new.initial()(logged) == pytest.approx([1.0, 2.5, 3.5])
+    with pytest.raises(ValueError, match=r"log-transformed variable case\[speed=1.0\]/chord \(.*\) must be positive, not -1"):
+        new.set_initial(logged, [-1.0, 2.5, 3.5])  # (It gave a guess of NaN)
+
+    ### Two without a name, of the same code in one file, after their lines moved: by their count
+    def pair(opti):
+        x = opti.variable(init_guess=0.0)
+        opti.subject_to(x == 1)
+        first = x
+        x = opti.variable(init_guess=0.0)
+        opti.subject_to(x == 2)
+        opti.minimize((first - x) ** 2)
+        return first, x
+
+    def pair_edited(opti):  # The same, on other lines
+        x = opti.variable(init_guess=0.0)
+        opti.subject_to(x == 1)
+        first = x
+        x = opti.variable(init_guess=0.0)
+        opti.subject_to(x == 2)
+        opti.minimize((first - x) ** 2)
+        return first, x
+
+    one = asb.Opti()
+    pair_variables = pair(one)
+    pair_sol = one.solve(verbose=False)
+    edited = asb.Opti()
+    edited.set_initial(pair_sol, initialize_duals=True)
+    assert [edited.initial()(x) for x in pair_edited(edited)] == [pair_sol(x) for x in pair_variables]
+    edited.solve(verbose=False)
+    assert edited.initial()(edited.lam_g) == pytest.approx(pair_sol(one.lam_g), rel=1e-12)
 
     ### In the middle of a build: as after it for what exists, then for the rest
     def build_in_two(opti, start=None):

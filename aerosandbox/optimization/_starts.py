@@ -9,6 +9,7 @@ import dataclasses
 import json
 import re
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -16,7 +17,9 @@ import numpy as np
 _LOCATION = re.compile(r" \([^()]*:\d+\)(?=(?: #\d+)?$)")  # " (design.py:12)", before a " #2"
 _COORDINATES = re.compile(r"\[([^\[\]/]*)\]/")  # "[speed_ratio=1.7, case='turn']/", of a scope
 _COUNT = re.compile(r" #\d+$")  # Of a label made again, as by a helper or a loop: "... #2"
-_CELL = re.compile(r"\d+\.py|<ipython-input-\d+-[0-9a-f]+>")  # The file of a cell of a notebook (IPython's)
+_CELL = re.compile(r"\d+\.py")  # A cell of a notebook, in the folder of its kernel (`_KERNEL`)
+_KERNEL = re.compile(r"ipykernel_\d+")
+_INPUT = re.compile(r"<ipython-input-\d+-[0-9a-f]+>")  # A cell of an older IPython
 
 
 @dataclasses.dataclass
@@ -48,24 +51,38 @@ class _PendingStart:
         self.by_name = name_index(self.names)
 
 
-def loose_label(label: str) -> str | None:
-    """
-    The label of something without a name, without its line and count, and without the file of a notebook's cell, which
-    is another one each time that the cell runs: "weight (design.py)", "weight (a cell)". None for a label of a name.
-    """
+def is_cell(filename: str | Path) -> bool:
+    """Is this the file of a cell of a notebook (IPython's), which is another one each time that the cell runs?"""
+    path = Path(filename)
+    return _INPUT.fullmatch(path.name) is not None or (
+        _KERNEL.fullmatch(path.parent.name) is not None and _CELL.fullmatch(path.name) is not None
+    )
+
+
+def _code_and_file(label: str) -> tuple[str, str] | None:
+    """The label of something without a name without its location, and the file of that; None for a label of a name."""
     found = _LOCATION.search(label)
-    if found is None:
-        return None
-    file = found.group(0)[2:-1].rsplit(":", 1)[0]
-    return f"{label[: found.start()]} ({'a cell' if _CELL.fullmatch(file) else file})"
+    return None if found is None else (label[: found.start()], found.group(0)[2:-1].rsplit(":", 1)[0])
+
+
+def loose_label(label: str, cell: bool = False) -> str | None:
+    """
+    The label of something without a name, without its line and count: "weight (design.py)"; of a cell of a notebook
+    (`cell`, see `is_cell()`), by its code alone: "weight (a cell)". None for a label of a name.
+    """
+    parts = _code_and_file(label)
+    return None if parts is None else f"{parts[0]} ({'a cell' if cell else parts[1]})"
 
 
 def loose_index(labels: Iterable[str]) -> dict[str, list[str]]:
-    """The labels by `loose_label()`, of those that have one."""
+    """The labels by `loose_label()`, in order, those that may be of a cell also by their code alone."""
     index: dict[str, list[str]] = {}
     for label in labels:
-        if (loose := loose_label(label)) is not None:
-            index.setdefault(loose, []).append(label)
+        if (parts := _code_and_file(label)) is None:
+            continue
+        index.setdefault(f"{parts[0]} ({parts[1]})", []).append(label)
+        if _CELL.fullmatch(parts[1]) or _INPUT.fullmatch(parts[1]):
+            index.setdefault(f"{parts[0]} (a cell)", []).append(label)
     return index
 
 

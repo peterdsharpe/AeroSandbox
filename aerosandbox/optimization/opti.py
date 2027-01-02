@@ -70,6 +70,7 @@ from aerosandbox.optimization._starts import (
     _PendingStart,
     format_scope,
     has_location,
+    is_cell,
     loose_index,
     loose_label,
     parse_label,
@@ -2587,6 +2588,15 @@ class Opti:
         selected = np.ravel(_unsolved.evaluate(x, numbers)).astype(int)
         values = np.full(end, np.nan)
         values[selected] = np.ravel(np.get_value(_spread(value, x.shape)))
+        for variable in self._variables:  # As for `init_guess`: a logarithm of a value of 0 or less is no guess
+            if variable.is_log and variable.array is not None and variable.array.node in numbers:
+                new = values[numbers[variable.array.node]][np.isin(numbers[variable.array.node], selected)]
+                if np.any(new <= 0):
+                    description, location = _describe_variable(variable)
+                    raise ValueError(
+                        f"The initial guess of the log-transformed variable {description} ({location}) must be positive, "
+                        f"not {new[new <= 0].flat[0]:g}."
+                    )
         self._changes_of_start += 1
 
         for node, own_numbers in numbers.items():
@@ -2669,8 +2679,8 @@ class Opti:
         first, or in a script, `sol.save(path)` and then `opti.set_initial(path, initialize_duals=True)` first. The
         variables that exist already take theirs as after the build (below). Each one made afterwards is found by its
         label, also one made more than once by its count ("... #2"), as the same script makes them; one without a name
-        whose line moved, by its code and file, if these are once in the start and the first here (in a notebook, by
-        its code alone); and one with a name or a scope as below. A name is found whatever else changes. Its
+        whose line moved, by its code and file and its count among those of the same (in a notebook, by its code
+        alone), where the start has that many; and one with a name or a scope as below. A name is found whatever else changes. Its
         `init_guess` then sets only its scale; a value of 0 or less is not known for a log-transformed one, and a frozen
         variable keeps its value. When the next solve begins, the constraints made since take their duals, found in the
         same way, and if the start fitted no variable, the solve raises the error below (and so does each one until you
@@ -6333,7 +6343,7 @@ class Opti:
             label, location = self._variable_label(v.name, v.scope, v.declaration)
             label = label if location is None else f"{label} ({location})"
             start.counts[label] += 1
-            start.loose_counts[loose_label(label)] += 1
+            start.loose_counts[loose_label(label, is_cell(v.declaration[0]))] += 1
         self._start = start
         self._warm_start_duals = initialize_duals
 
@@ -6350,20 +6360,21 @@ class Opti:
         """
         The guess of a variable made after a whole start was given (see `set_initial()`): its values in your units, where
         they are known, and the solver's numbers if copied; or None. By its label; else, without a name, by its code and
-        file (see `loose_label()`) where these are once in the start and first here, as after a line moved; else, with a
-        name or a scope, as `set_initial(path)` fits it.
+        file (see `loose_label()`) and its count among those of the same, as after a line moved, where the start has
+        that many; else, with a name or a scope, as `set_initial(path)` fits it.
         """
         label, location = self._variable_label(name, scope, declaration)
         label = label if location is None else f"{label} ({location})"
         start.counts[label] += 1
         label = label if start.counts[label] == 1 else f"{label} #{start.counts[label]}"
-        loose = loose_label(label)
+        loose = loose_label(label, is_cell(declaration[0]))
         start.loose_counts[loose] += 1
         if not start.primals:
             return None
         found = label if label in start.names else None
-        if found is None and loose is not None and start.loose_counts[loose] == 1 and len(start.loose.get(loose, [])) == 1:
-            found = start.loose[loose][0]
+        same_code = start.loose.get(loose, []) if loose is not None else []
+        if found is None and start.loose_counts[loose] <= len(same_code):  # By its count, as far as can be told
+            found = same_code[start.loose_counts[loose] - 1]
         if found is not None and start.variables[found].shape == shape:
             values = start.variables[found]
             known = values > 0 if is_log else _onp.ones(shape, dtype=bool)  # (Of a logarithm: not known)
@@ -6397,11 +6408,15 @@ class Opti:
             duals = dict(zip(map(str, saved["constraints"]), parts))
             loose = loose_index(duals)
             labels = self._constraint_labels()
-            here = collections.Counter(map(loose_label, labels))
-            for label, constraint in list(zip(labels, self._constraints))[start.n_constraints :]:
-                key = loose_label(label)
-                if label not in duals and key is not None and here[key] == 1 and len(loose.get(key, [])) == 1:
-                    label = loose[key][0]
+            keys = [loose_label(label, is_cell(c.declaration[0])) for label, c in zip(labels, self._constraints)]
+            here, seen = collections.Counter(keys), collections.Counter()
+            for i, (label, key, constraint) in enumerate(zip(labels, keys, self._constraints)):
+                seen[key] += 1
+                if i < start.n_constraints:
+                    continue
+                same_code = loose.get(key, []) if key is not None else []
+                if label not in duals and here[key] == len(same_code):  # By its count, where the numbers agree
+                    label = same_code[seen[key] - 1]
                 if label in duals and duals[label].size == constraint.g.size:
                     self.set_initial(constraint.dual, duals[label].reshape(constraint.g.shape))
         self._start = None
