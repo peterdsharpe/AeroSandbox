@@ -1364,7 +1364,7 @@ def _reduction(function: Callable, start: float | None = None, combine: Callable
                 return total / _reduction(torch.sum)(taken, axis, None, None, keepdims)
             if start is None and initial is None:  # As NumPy
                 raise ValueError("A maximum or minimum with `where=` needs `initial=`.")
-            a = torch.where(mask, a, initial if start is None else start)
+            a = torch.where(mask, a, _tensor(initial if start is None else start, a))
         if axis is None:
             result = function(a)
             result = result.reshape([1] * a.ndim) if keepdims else result
