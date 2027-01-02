@@ -711,17 +711,17 @@ def test_trims_in_a_loop_start_from_a_record_of_other_speeds(tmp_path, capsys):
 
 def test_a_trim_made_after_a_start_starts_at_its_solution():
     """
-    The advice of the warning of held choices, with a `Trim`: `opti.set_initial(sol, initialize_duals=True)` before the
-    trim is made, here after a variable of the design, starts its unknowns at the solution, where the model makes its
-    choices. The call raised an error; after the build, the unknowns moved only after their choices.
+    The advice of the warning of held choices, with a `Trim`: `opti.set_initial(sol, initialize_duals=True)` as the first
+    line starts the trim's unknowns at the solution as they are made, where the model then makes its choices. The call
+    raised an error; after the build, the unknowns moved only after their choices.
     """
 
     def build(start=None):
         opti = asb.Opti()
-        x_cg = opti.variable(init_guess=0.05, name="x_cg")
-        opti.subject_to(x_cg == 0.1)
         if start is not None:
             opti.set_initial(start, initialize_duals=True)
+        x_cg = opti.variable(init_guess=0.05, name="x_cg")
+        opti.subject_to(x_cg == 0.1)
         trim = asb.Trim(
             airplane=make_airplane(),
             op_point=asb.OperatingPoint(velocity=15),

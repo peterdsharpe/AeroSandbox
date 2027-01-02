@@ -8,6 +8,7 @@ import collections
 import dataclasses
 import json
 import re
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -15,43 +16,57 @@ import numpy as np
 _LOCATION = re.compile(r" \([^()]*:\d+\)(?=(?: #\d+)?$)")  # " (design.py:12)", before a " #2"
 _COORDINATES = re.compile(r"\[([^\[\]/]*)\]/")  # "[speed_ratio=1.7, case='turn']/", of a scope
 _COUNT = re.compile(r" #\d+$")  # Of a label made again, as by a helper or a loop: "... #2"
+_CELL = re.compile(r"\d+\.py|<ipython-input-\d+-[0-9a-f]+>")  # The file of a cell of a notebook (IPython's)
 
 
 @dataclasses.dataclass
 class _PendingStart:
     """
     A whole start given to an `Opti` before the variables that it has values for are made (see `Opti.set_initial()`):
-    each such variable takes its guess from it when it is made, and the next solve sets the rest.
+    each such variable takes its guess from it when it is made, and the next solve gives the duals.
     """
 
     where: str  # What it is, for messages: a path, "the solution" or "this dictionary"
     saved: dict[str, np.ndarray]  # As in a checkpoint, by label
     primals: bool
     duals: bool
-    verbose: bool
     n_constraints: int  # How many constraints had their duals from it when it was given
-    fitted_before: int = 0  # Variables that had theirs from it when it was given
-    made: int = 0  # Variables made since (or, if it was given before any fitted, all)
-    fitted: int = 0  # Of these, those that took theirs from it
+    fitted: int  # How many variables took their guess from it
     counts: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # Labels made so far
-    taken: set[str] = dataclasses.field(default_factory=set)  # Its labels that a variable took
-    interpolated: list[str] = dataclasses.field(default_factory=list)
-    waiting: list[tuple[Any, np.ndarray]] = dataclasses.field(default_factory=list)  # Without one: (variable, its guess)
-    # By the count of a label made more than once, as by a loop: (variable, the label without its count, its own guess)
-    by_count: list[tuple[Any, str, np.ndarray]] = dataclasses.field(default_factory=list)
+    loose_counts: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # Of `loose_label()`
     names: dict[str, None] = dataclasses.field(init=False)  # The labels of its variables, in order
+    variables: dict[str, np.ndarray] = dataclasses.field(init=False)  # Their values, by label
     axes: dict[str, dict[str, list]] = dataclasses.field(init=False)  # Their named axes, by label
-    repeats: collections.Counter = dataclasses.field(init=False)  # How often each label without its count is there
+    loose: dict[str, list[str]] = dataclasses.field(init=False)  # Their labels by `loose_label()`
+    by_name: dict[str, list[tuple[dict[str, Any], str]]] = dataclasses.field(init=False)  # For `remap()`
 
     def __post_init__(self) -> None:
         self.names = dict.fromkeys(str(name) for name in self.saved["variables"])
+        self.variables = {name: self.saved[name] for name in self.names}
         self.axes = json.loads(str(self.saved["axes"])) if "axes" in self.saved else {}
-        self.repeats = collections.Counter(without_count(name) for name in self.names)
+        self.loose = loose_index(self.names)
+        self.by_name = name_index(self.names)
 
 
-def without_count(label: str) -> str:
-    """A label without its count, " #2", of one made again, as by a helper or a loop."""
-    return _COUNT.sub("", label)
+def loose_label(label: str) -> str | None:
+    """
+    The label of something without a name, without its line and count, and without the file of a notebook's cell, which
+    is another one each time that the cell runs: "weight (design.py)", "weight (a cell)". None for a label of a name.
+    """
+    found = _LOCATION.search(label)
+    if found is None:
+        return None
+    file = found.group(0)[2:-1].rsplit(":", 1)[0]
+    return f"{label[: found.start()]} ({'a cell' if _CELL.fullmatch(file) else file})"
+
+
+def loose_index(labels: Iterable[str]) -> dict[str, list[str]]:
+    """The labels by `loose_label()`, of those that have one."""
+    index: dict[str, list[str]] = {}
+    for label in labels:
+        if (loose := loose_label(label)) is not None:
+            index.setdefault(loose, []).append(label)
+    return index
 
 
 def format_scope(name: str, coordinates: dict[str, Any]) -> str:
@@ -142,10 +157,20 @@ def unique_names(labels: list[str]) -> set[str]:
     return {label for label in labels if counts[name_of(label)] == 1}
 
 
+def name_index(labels: Iterable[str]) -> dict[str, list[tuple[dict[str, Any], str]]]:
+    """The labels whose name is given once, by that name without coordinates: (their coordinates, the label)."""
+    by_name: dict[str, list[tuple[dict[str, Any], str]]] = {}
+    for label in unique_names(list(labels)):
+        name, coordinates = parse_label(label)
+        by_name.setdefault(name, []).append((coordinates, label))
+    return by_name
+
+
 def remap(
     own: list[tuple[str, tuple, dict[str, list] | None, bool, bool]],
     saved: dict[str, np.ndarray],
     saved_axes: dict[str, dict[str, list]],
+    by_name: dict[str, list[tuple[dict[str, Any], str]]] | None = None,
 ) -> tuple[list[tuple[np.ndarray, np.ndarray, str | None, str] | None], set[str]]:
     """
     Fit a saved start to the variables here, each (label, shape, axes, is it log-transformed, has it a name or a
@@ -154,12 +179,10 @@ def remap(
     name given more than once, here or there, fits nothing: that would be by a count.
 
     Returns, for each variable, None (no start for it), or its values (in your units), where they are known, how they
-    were interpolated (None if copied) and from which label; and the saved labels that are used.
+    were interpolated (None if copied) and from which label; and the saved labels that are used. `by_name` is
+    `name_index(saved)`, if made before.
     """
-    by_name: dict[str, list[tuple[dict[str, Any], str]]] = {}
-    for label in unique_names(list(saved)):
-        name, coordinates = parse_label(label)
-        by_name.setdefault(name, []).append((coordinates, label))
+    by_name = name_index(saved) if by_name is None else by_name
     results: list[tuple[np.ndarray, np.ndarray, str | None, str] | None] = []
     used: set[str] = set()
     unique = unique_names([entry[0] for entry in own])

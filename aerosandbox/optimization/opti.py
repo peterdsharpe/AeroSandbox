@@ -70,10 +70,11 @@ from aerosandbox.optimization._starts import (
     _PendingStart,
     format_scope,
     has_location,
+    loose_index,
+    loose_label,
     parse_label,
     remap,
     unique_names,
-    without_count,
 )
 from aerosandbox.tools import _inspect_tools as inspect_tools
 
@@ -1753,8 +1754,6 @@ class Opti:
             )
             self._variables[-1].is_free = bool(is_free)
             self._variables[-1].name, self._variables[-1].axes = name, axes_lists
-            if self._start is not None:  # Checked at the solve, see `_finish_start()`
-                self._note_start(self._start, self._variables[-1], start, init_guess)
             if traced_guess is not None and start is None:
                 _, to_symbol = self._stores[var.node]
                 self._variables[-1].traced_value = to_symbol(
@@ -2667,10 +2666,15 @@ class Opti:
         made afterwards too: each one starts there as it is made, so that the model makes its choices there, also those
         of the unknowns that `Trim` and other analyses add. So, to solve again from a solution, as after the warning of
         choices made at the initial guess, build the problem again with `opti.set_initial(sol, initialize_duals=True)`
-        first. Each variable is found by its label, as in a record (see below): its `init_guess` then sets only its
-        scale. The rest happens once, when the next solve begins: the duals of the constraints, the variables that fit
-        only by order, with a warning, what `verbose` prints, and the error if nothing fits. A frozen variable keeps its
-        value. On an `Opti` that has all the variables of the start, this does what it does after the build.
+        first, or in a script, `sol.save(path)` and then `opti.set_initial(path, initialize_duals=True)` first. The
+        variables that exist already take theirs as after the build (below). Each one made afterwards is found by its
+        label, also one made more than once by its count ("... #2"), as the same script makes them; one without a name
+        whose line moved, by its code and file, if these are once in the start and the first here (in a notebook, by
+        its code alone); and one with a name or a scope as below. A name is found whatever else changes. Its
+        `init_guess` then sets only its scale; a value of 0 or less is not known for a log-transformed one, and a frozen
+        variable keeps its value. When the next solve begins, the constraints made since take their duals, found in the
+        same way, and if the start fitted no variable, the solve raises the error below (and so does each one until you
+        give another start).
 
         A whole start, with `initialize_duals=True`, also sets the dual variables, and then the following solves start
         from these too. This saves iterations if the new solution is close to the start, as in a fine sweep. If it is
@@ -2742,24 +2746,15 @@ class Opti:
             self._start = None
             if len(self._problem.variables) == len(x._problem.variables):  # Of this problem
                 self._set_initial_from_sol(x, initialize_primals, initialize_duals)
-            else:  # Of variables still to come, or of another problem: by label
+            else:  # Of variables still to come, or of another problem: by label, as a record
                 saved = x.opti._checkpoint_arrays(x._values, 0)
-                self._keep_start(saved, "the solution", initialize_primals, initialize_duals, False)
+                self._start_from(saved, "the solution", initialize_primals, initialize_duals, False)
         elif isinstance(x, (str, Path, dict)) or _is_row(x):
             if value is not None:
                 raise TypeError("`opti.set_initial(path)` takes a checkpoint, record or dictionary alone, without a value.")
             path = cast("str | Path | dict[str, Any] | pd.Series", x)
             self._start = None
-            saved, where = self._read_start(path, initialize_duals)
-            try:
-                left_out = self._apply_start(saved, where, initialize_primals, initialize_duals, verbose)
-            except ValueError as error:
-                if getattr(error, "_fits_later", False) is not True:  # Not of what is still to come
-                    raise
-                self._keep_start(saved, where, initialize_primals, initialize_duals, verbose)  # Else it raises again
-            else:
-                if left_out:  # For variables still to come
-                    self._keep_start(saved, where, initialize_primals, False, verbose, left_out)
+            self._start_from(*self._read_start(path, initialize_duals), initialize_primals, initialize_duals, verbose)
         elif value is None:
             raise TypeError(
                 "`opti.set_initial(x, value)` needs a value for a variable. A whole start, alone, is a solution, a "
@@ -6290,12 +6285,24 @@ class Opti:
                 report += [f"kept your guess: {len(kept)} ({', '.join(kept)})"] if kept else []
                 report += [f"not in this problem: {len(left_out)} ({', '.join(left_out)})"] if left_out else []
         if initialize_duals:
-            try:
-                duals, note = self._fit_duals(saved, path)
-            except ValueError as error:  # Where all of its variables are here, not for constraints still to come
-                setattr(error, "_fits_later", getattr(error, "_fits_later", False) and not (initialize_primals and not left_out))
-                raise
-            report += [note] if note else []
+            sizes = saved["dual sizes"].tolist()
+            saved_sizes = [(str(label), (size,)) for label, size in zip(saved["constraints"], sizes)]
+            own = [(label, (c.g.size,)) for label, c in zip(self._constraint_labels(), self._constraints)]
+            order = self._match(path, "constraints", saved_sizes, own)
+            parts = _onp.split(saved["duals [solver]"], _onp.cumsum(sizes)[:-1].astype(int))
+            if order is not None:
+                duals = [(c, parts[i]) for i, c in zip(order, self._constraints)]
+            else:  # Only where a constraint with a name (or a scope) fits exactly, never by a count
+                index = {entry: i for i, entry in enumerate(saved_sizes)}
+                unique = unique_names([label for label, _ in saved_sizes]) & unique_names([label for label, _ in own])
+                if not any(c.name is not None or c.scope for c in self._constraints):
+                    raise self._does_not_fit(path, "constraints", saved_sizes, own)  # As before names
+                duals = [
+                    (c, parts[index[entry]])
+                    for entry, c in zip(own, self._constraints)
+                    if entry in index and entry[0] in unique and (c.name is not None or c.scope)
+                ]
+                report.append(f"duals of {len(duals)} of {_count(len(own), 'constraint')}, those with a name and the same label and size")
 
         for variable, values, known, interpolated, name in pairs:
             here = cast(Unsolved, variable.array)
@@ -6311,26 +6318,24 @@ class Opti:
             print(_wrap(f"The start from {path}, fitted to this problem: {'; '.join(report)}."))
         return left_out
 
-    def _fit_duals(self, saved: dict[str, Any], path: str) -> tuple[list[tuple[_Constraint, _onp.ndarray]], str | None]:
-        """The duals of a checkpoint for the constraints here, each (constraint, its duals), and a note if fitted."""
-        sizes = saved["dual sizes"].tolist()
-        saved_sizes = [(str(label), (size,)) for label, size in zip(saved["constraints"], sizes)]
-        own = [(label, (c.g.size,)) for label, c in zip(self._constraint_labels(), self._constraints)]
-        order = self._match(path, "constraints", saved_sizes, own)
-        parts = _onp.split(saved["duals [solver]"], _onp.cumsum(sizes)[:-1].astype(int))
-        if order is not None:
-            return [(c, parts[i]) for i, c in zip(order, self._constraints)], None
-        # Only where a constraint with a name (or a scope) fits exactly, never by a count
-        index = {entry: i for i, entry in enumerate(saved_sizes)}
-        unique = unique_names([label for label, _ in saved_sizes]) & unique_names([label for label, _ in own])
-        if not any(c.name is not None or c.scope for c in self._constraints):
-            raise self._does_not_fit(path, "constraints", saved_sizes, own)  # As before names
-        duals = [
-            (c, parts[index[entry]])
-            for entry, c in zip(own, self._constraints)
-            if entry in index and entry[0] in unique and (c.name is not None or c.scope)
-        ]
-        return duals, f"duals of {len(duals)} of {_count(len(own), 'constraint')}, those with a name and the same label and size"
+    def _start_from(
+        self, saved: dict[str, Any], where: str, initialize_primals: bool, initialize_duals: bool, verbose: bool
+    ) -> None:
+        """
+        A whole start by label (see `set_initial()`): the variables that exist take theirs as `set_initial(path)` fits
+        them. What fits none of them is kept for the variables made later, and for the duals of the constraints then.
+        """
+        left_out = self._apply_start(saved, where, initialize_primals, initialize_duals, verbose) if self._variables else None
+        if left_out == []:
+            return
+        start = _PendingStart(where, saved, initialize_primals, initialize_duals, len(self._constraints), int(left_out is not None))
+        for v in self._variables:  # For the counts of their labels
+            label, location = self._variable_label(v.name, v.scope, v.declaration)
+            label = label if location is None else f"{label} ({location})"
+            start.counts[label] += 1
+            start.loose_counts[loose_label(label)] += 1
+        self._start = start
+        self._warm_start_duals = initialize_duals
 
     def _start_of_new(
         self,
@@ -6341,153 +6346,65 @@ class Opti:
         shape: tuple,
         axes: dict[str, Any] | None,
         is_log: bool,
-        by_count: bool = True,
-    ) -> "tuple[_onp.ndarray, _onp.ndarray, _onp.ndarray | None, str | None] | None":
+    ) -> "tuple[_onp.ndarray, _onp.ndarray, _onp.ndarray | None] | None":
         """
-        The guess of a variable made after a start was given (see `set_initial()`): its values in your units, where they
-        are known, the solver's numbers if copied, and its label without its count if it fits by its label; or None. By its
-        label (by its count only if `by_count`), else as `set_initial(path)` fits a start.
+        The guess of a variable made after a whole start was given (see `set_initial()`): its values in your units, where
+        they are known, and the solver's numbers if copied; or None. By its label; else, without a name, by its code and
+        file (see `loose_label()`) where these are once in the start and first here, as after a line moved; else, with a
+        name or a scope, as `set_initial(path)` fits it.
         """
         label, location = self._variable_label(name, scope, declaration)
         label = label if location is None else f"{label} ({location})"
         start.counts[label] += 1
-        base, label = label, label if start.counts[label] == 1 else f"{label} #{start.counts[label]}"
-        saved = start.saved
+        label = label if start.counts[label] == 1 else f"{label} #{start.counts[label]}"
+        loose = loose_label(label)
+        start.loose_counts[loose] += 1
         if not start.primals:
             return None
-        repeated = start.repeats[base] > 1 or start.counts[base] > 1
-        if label in start.names and saved[label].shape == shape and (by_count or not repeated):
-            start.taken.add(label)
-            start.fitted += 1
-            return saved[label], _onp.ones(shape, dtype=bool), saved.get(f"{label} [solver]"), base
-        if name is None and not scope:  # Without a name, only by its code and line: see `set_initial()`
+        found = label if label in start.names else None
+        if found is None and loose is not None and start.loose_counts[loose] == 1 and len(start.loose.get(loose, [])) == 1:
+            found = start.loose[loose][0]
+        if found is not None and start.variables[found].shape == shape:
+            values = start.variables[found]
+            known = values > 0 if is_log else _onp.ones(shape, dtype=bool)  # (Of a logarithm: not known)
+            start.fitted += 1  # (As after the build, also where none is known)
+            return (values, known, start.saved.get(f"{found} [solver]")) if _onp.any(known) else None
+        if name is None and not scope:
             return None
         axes_lists = None if axes is None else {key: _onp.asarray(value).tolist() for key, value in axes.items()}
-        [fit], used = remap([(label, shape, axes_lists, is_log, True)], {n: saved[n] for n in start.names}, start.axes)
+        [fit], _ = remap([(label, shape, axes_lists, is_log, True)], start.variables, start.axes, start.by_name)
         if fit is None:
             return None
-        values, known, interpolated, _ = fit
-        start.taken |= used
         start.fitted += 1
-        start.interpolated += [f"{label} {interpolated}"] if interpolated else []
-        return values, known, None, None
-
-    def _note_start(
-        self,
-        start: _PendingStart,
-        variable: _Input,
-        fit: "tuple[_onp.ndarray, _onp.ndarray, _onp.ndarray | None, str | None] | None",
-        init_guess: ArrayLike,
-    ) -> None:
-        """
-        Note a variable made after a start was given, for the solve (see `_finish_start()`): without a guess from it, it
-        may take one by order then; with one by its label, its own guess is kept, in case that fit by a count that fails.
-        """
-        start.made += 1
-        if fit is None:
-            start.waiting.append((variable, variable.value.copy()))
-        elif fit[3] is not None:
-            to_symbol = self._stores[cast(Unsolved, variable.array).node][1]
-            start.by_count.append((variable, fit[3], _onp.array(to_symbol(init_guess, self), dtype=float)))
-
-    def _keep_start(
-        self,
-        saved: dict[str, Any],
-        where: str,
-        initialize_primals: bool,
-        initialize_duals: bool,
-        verbose: bool,
-        left_out: list[str] | None = None,
-    ) -> None:
-        """
-        Keep a whole start for the variables made later, and for the duals at the next solve (see `set_initial()`). The
-        variables made so far take theirs from it in the same way (but never by a count, as after the build), or, with
-        `left_out` (its labels that fit none of them), have theirs already, and so do the constraints.
-        """
-        start = _PendingStart(where, saved, initialize_primals, initialize_duals, verbose, len(self._constraints))
-        fits = []
-        for v in self._variables:
-            if left_out is None:
-                fits.append(
-                    self._start_of_new(start, v.name, v.scope, v.declaration, v.value.shape, v.axes, v.is_log, False)
-                )
-            else:
-                label, location = self._variable_label(v.name, v.scope, v.declaration)
-                start.counts[label if location is None else f"{label} ({location})"] += 1
-        if left_out is not None:
-            start.taken, start.fitted_before = set(start.names) - set(left_out), len(start.names) - len(left_out)
-        else:
-            start.n_constraints, start.made = 0, len(fits)  # Their duals too, and the report, at the solve
-            if initialize_primals and self._variables and not start.fitted:  # As before, after the build
-                own = [(key, v.value.shape) for key, v in self._checkpoint_keys()]
-                raise self._does_not_fit(where, "variables", [(n, saved[n].shape) for n in start.names], own)
-        for v, fit in zip(self._variables, fits):
-            if fit is None:
-                start.waiting.append((v, v.value.copy()))
-                continue
-            if fit[3] is not None:
-                start.by_count.append((v, fit[3], v.value.copy()))
-            self._set_from_start(v, *fit[:3])
-        self._start = start
-        self._warm_start_duals = initialize_duals
-
-    def _set_from_start(
-        self, variable: _Input, values: _onp.ndarray, known: "_onp.ndarray | bool", solver: "_onp.ndarray | None"
-    ) -> None:
-        """Set the initial guess of a variable from a start, where it is known: in the very numbers of the solver, if given
-        and the scale of the variable is the same as then."""
-        here = cast(Unsolved, variable.array)
-        self.set_initial(here, values if _onp.all(known) else _onp.where(known, values, self.initial()(here)))
-        if solver is not None and _onp.allclose(variable.value, solver, rtol=1e-12, atol=0):
-            variable.value[...] = solver
+        return fit[0], fit[1], None
 
     def _finish_start(self) -> None:
         """
-        Before a solve: the rest of a start given before the variables were made (see `set_initial()`), which then ends.
-        Variables that fit by the count of their label, as by a loop, keep their own guesses unless this problem has as
-        many of that label as the start; those without a start take it by order if the whole problem fits it so, with a
-        warning; the constraints made since take their duals; and if it fits no variable, this raises the error of
-        `set_initial()`.
+        When a solve begins: the duals of the constraints made since a whole start was given before them, found as
+        `_start_of_new()` finds variables, but for the fitting by name; and the error of `set_initial()` if it fitted no
+        variable, after which the start stays. Then it ends.
         """
-        start, self._start = self._start, None
+        start = self._start
         if start is None:
             return
-        saved, names, report = start.saved, list(start.names), []
-        keys = self._checkpoint_keys()
-        saved_shapes, own = [(n, saved[n].shape) for n in names], [(key, v.value.shape) for key, v in keys]
-        if start.primals:
-            here = collections.Counter(without_count(key) for key, _ in keys)
-            for v, base, guess in start.by_count:  # Never by a count where the counts differ, as after the build
-                if here[base] != start.repeats[base] and max(here[base], start.repeats[base]) > 1:
-                    v.value[...] = guess
-                    self._changes_of_start += 1
-                    start.fitted -= 1
-                    start.waiting.append((v, guess))
-            waiting = {id(v): value for v, value in start.waiting}
-            order = self._match(start.where, "variables", saved_shapes, own) if waiting and dict(saved_shapes) != dict(own) else None
-            by_order = []
-            for i, (key, v) in zip(order or [], keys):
-                if id(v) in waiting and _onp.array_equal(v.value, waiting[id(v)]):  # (Not set since)
-                    self._set_from_start(v, saved[names[i]], True, saved.get(f"{names[i]} [solver]"))
-                    by_order.append(key)
-            if keys and not start.fitted_before + start.fitted + len(by_order):
-                raise self._does_not_fit(start.where, "variables", saved_shapes, own)
-            kept = [key for key, v in keys if id(v) in waiting and key not in by_order]
-            left_out = [n for n in names if n not in start.taken] if order is None else []
-            report += [f"copied {start.fitted - len(start.interpolated)}"]
-            report += [f"by order {len(by_order)}"] if by_order else []
-            report += [f"interpolated {len(start.interpolated)}: {', '.join(start.interpolated)}"] if start.interpolated else []
-            report += [f"kept your guess: {len(kept)} ({', '.join(kept)})"] if kept else []
-            report += [f"not in this problem: {len(left_out)} ({', '.join(left_out)})"] if left_out else []
-        if start.duals and len(self._constraints) > start.n_constraints:
-            duals, note = self._fit_duals(saved, start.where)
-            report += [note] if note else []
-            later = {id(c) for c in self._constraints[start.n_constraints :]}
-            for constraint, value in duals:
-                if id(constraint) in later:
-                    self.set_initial(constraint.dual, value.reshape(constraint.g.shape))
-        if start.verbose and start.made:
-            print(_wrap(f"The start from {start.where}, for the variables made after it: {'; '.join(report)}."))
+        saved = start.saved
+        if start.primals and self._variables and not start.fitted:
+            own = [(key, v.value.shape) for key, v in self._checkpoint_keys()]
+            raise self._does_not_fit(start.where, "variables", [(n, saved[n].shape) for n in start.names], own)
+        if start.duals:
+            sizes = saved["dual sizes"].tolist()
+            parts = _onp.split(saved["duals [solver]"], _onp.cumsum(sizes)[:-1].astype(int))
+            duals = dict(zip(map(str, saved["constraints"]), parts))
+            loose = loose_index(duals)
+            labels = self._constraint_labels()
+            here = collections.Counter(map(loose_label, labels))
+            for label, constraint in list(zip(labels, self._constraints))[start.n_constraints :]:
+                key = loose_label(label)
+                if label not in duals and key is not None and here[key] == 1 and len(loose.get(key, [])) == 1:
+                    label = loose[key][0]
+                if label in duals and duals[label].size == constraint.g.size:
+                    self.set_initial(constraint.dual, duals[label].reshape(constraint.g.shape))
+        self._start = None
 
     @staticmethod
     def _match(
@@ -6523,13 +6440,11 @@ class Opti:
         saved_shapes, own_shapes = dict(saved), dict(own)
         differ = [f"{label} {shape}" for label, shape in own if saved_shapes.get(label) != shape]
         unknown = [f"{label} {shape}" for label, shape in saved if label not in own_shapes]
-        error = ValueError(
+        return ValueError(
             f"{path} does not fit this problem, neither by the labels of its {what} nor by their order and shapes "
             f"({len(saved)} there, {len(own)} here), so nothing was changed. {what.capitalize()} here that it has not, or of "
             f"another shape: {', '.join(differ) or 'none'}. Its {what} that are not here: {', '.join(unknown) or 'none'}."
         )
-        setattr(error, "_fits_later", True)  # Perhaps, if given before the build
-        return error
 
     def jacobian(self, y: Vectorizable, x: Unsolved) -> Unsolved | np.ndarray:
         """

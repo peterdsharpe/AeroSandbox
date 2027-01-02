@@ -1044,6 +1044,44 @@ def test_a_start_before_the_build_makes_the_held_choices_there():
     assert any("changed after the model made these choices" in str(w.message) for w in caught)
 
 
+def test_the_advice_of_held_choices_settles_a_script_in_one_more_run(tmp_path, monkeypatch):
+    """
+    The guide's FAR 23 example as a script that saves its solution, into which the user puts the advised line: its
+    variable without a name moves down a line, and is found by its code and file, so the second run makes its choice
+    at the first one's solution, and gives the lighter design without a warning. So also as a cell of a notebook, whose
+    file is another one each time that it runs. (Found by its line alone, it kept its guess and warned three times.)
+    """
+    import linecache
+    import runpy
+
+    script = textwrap.dedent(
+        """
+        import aerosandbox as asb
+        from aerosandbox.library.regulations.far_part_23 import limit_load_factors
+        import aerosandbox.tools.units as u
+
+        opti = asb.Opti()
+        {start}weight = opti.variable(init_guess=2000, lower=1000)  # lb, gross weight
+        load_factor, _ = limit_load_factors(weight * u.lbm)
+        opti.subject_to(weight >= 4000 + 0.05 * load_factor * weight)
+        opti.minimize(weight)
+        sol = opti.solve(verbose=False)
+        sol.save("run.npz")
+        """
+    )
+    monkeypatch.chdir(tmp_path)
+    for first, second in [("design.py", "design.py"), ("1234.py", "5678.py")]:
+        (tmp_path / first).write_text(script.format(start=""))
+        with pytest.warns(UserWarning, match=r"as the first line after `opti = asb.Opti\(\)`"):
+            heavy = runpy.run_path(str(tmp_path / first))
+        (tmp_path / second).write_text(script.format(start='opti.set_initial("run.npz", initialize_duals=True)\n'))
+        linecache.checkcache()  # As in a new process
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            light = runpy.run_path(str(tmp_path / second))
+        assert heavy["sol"](heavy["weight"]) - light["sol"](light["weight"]) == pytest.approx(27, abs=1)
+
+
 def test_checks_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     """
     A check of the results (`np._dispatch.check_at_solution()`) warned once for each run of a sweep where it found
