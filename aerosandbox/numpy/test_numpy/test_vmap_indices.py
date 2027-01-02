@@ -415,7 +415,7 @@ def test_library_under_torch_compile():
     cases = {
         "np.asarray(f)": lambda f: np.integrate_discrete_intervals(f, x),
         "array of objects": lambda x0: np.finite_difference_coefficients(x, x0, 2),
-        "np.reshape(a, -1)": lambda v: v * np.reshape(onp.ones((2, 2)), -1),
+        "np.reshape(a, -1)": lambda v: np.adopt(v) * np.reshape(onp.ones((2, 2)), -1),
         "locals()": lambda t: electric_propeller_propulsion_analysis(
             total_thrust=t, n_engines=2, propeller_diameter=0.5, op_point=asb.OperatingPoint(velocity=20.0),
             motor_kv=500.0, motor_no_load_current=0.5, motor_resistance=0.05, wire_resistance=0.01, battery_voltage=22.0,
