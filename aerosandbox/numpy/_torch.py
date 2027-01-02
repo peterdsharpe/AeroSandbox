@@ -1722,7 +1722,16 @@ def _solve(a, b):
         return _solve(a, b[:, None])[..., 0]
     if not _is_captured(a):
         b = b.expand(torch.broadcast_shapes(a.shape[:-2], b.shape[:-2]) + b.shape[-2:])
-        return torch.linalg.solve_ex(a, b, check_errors=not is_symbolic(a))[0]
+        threads = torch.get_num_threads()
+        if threads == 1 or a.device.type != "cpu" or not (a.ndim > 2 or _in_vmap(a)) or _compiling():
+            return torch.linalg.solve_ex(a, b, check_errors=not is_symbolic(a))[0]
+        # On a processor, with more than one thread, PyTorch 2.16 leaves the pivots of the LU factors of a batch of matrices
+        # of 200 rows or more unwritten, without an error (`lu_factor_ex()`), so that the solve raises: one thread factors
+        torch.set_num_threads(1)
+        try:
+            return torch.linalg.solve_ex(a, b, check_errors=not is_symbolic(a))[0]
+        finally:
+            torch.set_num_threads(threads)
     # PyTorch reads whether `a` is singular, here or in the derivatives, and none of its functions leaves that out in all of
     # them but the inverse. With this step of refinement, the result is as accurate as that of `torch.linalg.solve()` (in
     # single precision, up to a condition number of about 1e5), and its derivatives of any order are exact.
