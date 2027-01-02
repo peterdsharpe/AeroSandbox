@@ -2616,8 +2616,9 @@ class MassTable:
         if self.model is not None:
             footer.append(f"MODEL: THE SIZING MODEL'S MASSES; WITHIN {self.tolerance:.0%} OF THEM (mfg.compare_mass()).")
             if any("CG shift [m]" in row for row in self.rows):
-                footer.append(f"GROUPS WITH A CENTER OF GRAVITY MOVE THE AIRPLANE'S BY AT MOST {self.cg_tolerance:.0%} OF "
-                              f"c_ref ALONG x, AND ITS INERTIAS BY AT MOST {self.tolerance:.0%}.")
+                footer.append(f"LIMITS FOR A GROUP WITH A CENTER OF GRAVITY: IT MAY MOVE THE AIRPLANE'S "
+                              f"{self.cg_tolerance:.0%} OF c_ref ALONG x, AND CHANGE ITS INERTIAS BY "
+                              f"{self.tolerance:.0%}.")
         footer += [*_wrapped(notes, 150)]
         return _paged(package, "MASSES AND CENTER OF GRAVITY", ["GROUP", "MODEL g", "PARTS g", "DIFFERENCE %",
                                                                "WITHIN TOLERANCE"], rows, self.paper, footer=footer,

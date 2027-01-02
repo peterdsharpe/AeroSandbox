@@ -106,7 +106,9 @@ def test_compare_mass_by_centers_of_gravity_and_inertias():
         ("tail", [0.12, 0.3, 0.01], 0.04, [0.96, 0.15, 0]), ("servo", [0.02, 0.01, 0.02], 0.01, [0.1, 0.4, 0]),
     ])  # fmt: skip
     points = {v.group: P(v.mass * (1 + v.symmetric), *onp.asarray(v.frame.xyz) * [1, 0, 1]) for v in rc.parts[1:]}
-    assert all(r["within tolerance"] for r in mfg.compare_mass(rc, points))  # The wing a point mass, as models have it
+    rows = mfg.compare_mass(rc, points)
+    assert all(r["within tolerance"] for r in rows)  # The wing a point mass, as models have it
+    assert rows[-1]["note"] == "6 groups are point masses in the model: their own inertias are not judged"
     rows = mfg.compare_mass(rc, {**points, "battery": P(0.3, 0.03, 0, -0.03)})  # 10 mm aft: -2.61 mm, limit 2.17
     assert [r["group"] for r in rows if not r["within tolerance"]] == ["battery", "total"]
     total = mfg.compare_mass(rc, {g: m for g, m in points.items() if g != "wing"})[-1]  # The model has no wing
@@ -122,6 +124,7 @@ def test_compare_mass_by_centers_of_gravity_and_inertias():
     assert rows["bought"]["inertia change"] == pytest.approx([0, 0, 0], abs=1e-12)
     assert rows["rib"]["difference"] is None and not rows["rib"]["within tolerance"]  # As with numbers
     assert rows["total"]["parts mass [kg]"] == pytest.approx(wing.mass_properties().mass + 1e-3, rel=1e-12)  # Glue
+    assert mfg.compare_mass(wing, {"bought": P(mass=0)})[-1]["difference"] is None  # A model of no mass
 
     opti = asb.Opti()  # A model of an optimization: its solution
     x = opti.variable(init_guess=0.1)
