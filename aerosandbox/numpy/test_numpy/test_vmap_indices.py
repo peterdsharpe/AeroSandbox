@@ -407,8 +407,8 @@ def test_library_under_torch_compile():
     of its own (`x = np.asarray(x)` of a tensor that it was given, with a graph break after it; an array of objects;
     `np.reshape(a, -1)` and a read-only array of NumPy, as `Wing.volume()` keeps, which it also makes writable), or
     gave wrong values without one (`a[..., ::-1]` of an array of NumPy with three axes; `a @ x` and `a[i]` of an array
-    `a` of NumPy and a tensor; `locals()` after a graph break); and where `torch.func.grad()` in `np.gradient_of()`
-    could not trace NumPy.
+    `a` of NumPy and a tensor; the precision of `np.float64(1.5) / i` of integers; `locals()` after a graph break); and
+    where `torch.func.grad()` in `np.gradient_of()` could not trace NumPy.
     """
     if not torch._dynamo.is_dynamo_supported():
         pytest.skip("torch.compile() does not work with this Python")
@@ -435,6 +435,7 @@ def test_library_under_torch_compile():
         ),
         "locals()": wires,
         "a @ x, a[i]": lambda v: matrix @ (np.adopt(v) * x[:2]) + matrix[np.adopt(torch.tensor([1, 0]))][0],
+        "np.float64(1.5) / i": lambda v: onp.float64(1.5) / np.adopt(torch.tensor([1, 2])),  # In double precision
         "np.gradient_of()": lambda v: np.gradient_of(lambda x: x**3 * v, np.adopt(v)),
     }
     inputs = {"np.asarray(f)": torch.tensor([1.0, 2.0, 4.0], dtype=torch.float64)}

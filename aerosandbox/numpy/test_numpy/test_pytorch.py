@@ -1126,13 +1126,17 @@ def test_gradients_where_a_shape_ends_in_a_point(name):
 
 
 def test_derivatives_by_a_number_of_a_function_that_holds_a_tensor():
-    """Without `like`, a tensor in `f` gives the library, as `like` would: not a formula of an `Opti`, nor an error."""
+    """
+    Without `like`, a tensor in `f` gives the library, as `like` would: not a formula of an `Opti`, nor an error. Of
+    several, that of the widest floats, in whatever order `f` uses them.
+    """
     from aerosandbox.numpy._dispatch import jacobian_of
 
     t = torch.tensor(0.3, dtype=torch.float64, requires_grad=True)
+    t32 = torch.tensor(1.3, dtype=torch.float32)
     cases = {
-        "gradient_of": lambda like: np.gradient_of(lambda s: np.sin(t * s) * s, 2.0, **like),
-        "jacobian_of": lambda like: jacobian_of(lambda s: np.stack([t * s[0], t * s[0] ** 2]), onp.array([2.0]), **like),
+        "gradient_of": lambda like: np.gradient_of(lambda s: t32 * s**3 + np.sin(t * s) * s, 2.0, **like),
+        "jacobian_of": lambda like: jacobian_of(lambda s: np.stack([t32 * s[0], t * s[0] ** 2]), onp.array([2.0]), **like),
     }
     for case, derivatives in cases.items():
         got, want = derivatives({}), derivatives({"like": t})

@@ -742,7 +742,7 @@ def gradient_of(f, x, *, like=None):
     Return the derivatives of the number `f(x)` by `x`, in the shape of `x`. They have derivatives, too.
 
     `x` can be a number, a variable of an `Opti`, or an array of PyTorch or JAX. If it is a number, but `f` contains such an
-    array, that gives the library and precision, as it would as `like` (for several, pass the one to take as `like`).
+    array, that gives the library and precision, as it would as `like` (of several, the one of the widest floats).
 
     If `f` works on each element of a vector, `np.gradient_of(lambda x: np.sum(f(x)), x)` gives the slope at each one.
 
@@ -779,15 +779,23 @@ def gradient_of(f, x, *, like=None):
 
 def _array_alone_in(result):
     """
-    For the derivatives of `f` by numbers: the first array of PyTorch or JAX that they depend on, if they depend on such
-    arrays alone, as where `f` holds one, in a closure or an object (and no unknowns of an `Opti`); else None.
+    For the derivatives of `f` by numbers: the array of PyTorch or JAX of the widest floats that they depend on (the first of
+    them), if they depend on such arrays alone, as where `f` holds one, in a closure or an object (and no unknowns of an
+    `Opti`); else None.
     """
     if library_of(result) != "unsolved":
         return None
     inputs = _module("unsolved").get_inputs([result])
     if inputs and all(getattr(i.node, "library", None) in ("torch", "jax") for i in inputs):
-        return inputs[0].node.args[0]
+        return max([i.node.args[0] for i in inputs], key=_width)
     return None
+
+
+def _width(array) -> tuple[bool, int]:
+    """Whether an array of PyTorch or JAX holds floats, and the bytes of each element: the widest decides the precision."""
+    dtype = array.dtype
+    is_float = dtype.is_floating_point if hasattr(dtype, "is_floating_point") else _numpy.dtype(dtype).kind == "f"
+    return is_float, dtype.itemsize
 
 
 def jacobian_of(f, x, like=None, has_aux: bool = False):
@@ -807,7 +815,7 @@ def jacobian_of(f, x, like=None, has_aux: bool = False):
         except Exception:  # Also of NumPy, which can't hold the derivatives of a tensor in `f`: then that decides, as `like`
             tensor = None
             if library is None and "torch" in sys.modules:
-                tensor = _module("torch").first_tensor_in(_module("dual").jacobian, f, x, has_aux)
+                tensor = _module("torch").widest_tensor_in(_module("dual").jacobian, f, x, has_aux)
             if tensor is None:
                 raise
             like, library = tensor, "torch"

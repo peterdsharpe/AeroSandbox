@@ -18,6 +18,7 @@ from torch.utils import _pytree  # PyTorch has no public module for this yet
 from aerosandbox.numpy._dispatch import (
     JOINS,
     _libraries,
+    _width,
     differ,
     factorize,
     invalidate,
@@ -407,20 +408,16 @@ def _change_dynamo() -> None:
 
 
 def _in_aerosandbox(tx) -> bool:
-    """Whether `torch.compile()` traces code of AeroSandbox, or code that it calls: the faults of PyTorch that it repairs."""
+    """
+    Whether `torch.compile()` traces code of AeroSandbox now, or code that this calls, inlined into it: there it repairs the
+    faults of PyTorch. By the traced code alone, not by the callers of a frame that it compiles on its own (as after a graph
+    break), since others may call that, too: so AeroSandbox runs the functions of others that need a repair `untraced()`.
+    """
     tx = tx and tx.output.current_tx  # The innermost function that it traces
     while tx is not None:
         if tx.f_globals.get("__name__", "").partition(".")[0] == "aerosandbox":
             return True
         tx = tx.parent
-    # Else the functions that called it, as AeroSandbox calls SciPy's splines after a graph break
-    frame = sys._getframe(1)
-    while frame is not None and frame.f_globals.get("__name__") != "torch._dynamo.convert_frame":
-        frame = frame.f_back
-    while frame is not None:
-        if frame.f_globals.get("__name__", "").partition(".")[0] == "aerosandbox":
-            return True
-        frame = frame.f_back
     return False
 
 
@@ -528,6 +525,14 @@ def _apply(function, args, kwargs=None):
             dtype = _get_precision(source) or torch.float64
             args = [x.to(dtype) if isinstance(x, torch.Tensor) else x for x in args]
             result = function(*args, **kwargs)
+        elif source is not None and result.dtype != source.dtype and compiling:
+            # A number of NumPy, as `np.float64(1.5) / x`, comes as a tensor of no axes there, whose precision PyTorch leaves
+            # out with integers: so they get it, or their own, as `_tensor()` gives such a number without compiling
+            ints = [x for x in args if isinstance(x, torch.Tensor) and not x.is_floating_point()]
+            if ints:
+                dtype = _get_precision(ints[0]) or source.dtype
+                args = [x.to(dtype) if isinstance(x, torch.Tensor) else x for x in args]
+                result = function(*args, **kwargs)
     args = [*args, *kwargs.values()]
     if type(result) is torch.Tensor and not compiling and id(result) not in map(id, args):
         # This is new, so nobody else has it. `as_subclass()` would be one more step to differentiate.
@@ -1213,22 +1218,26 @@ class _Inputs(_Mode):
         return result
 
 
-class _First(_Mode):
-    """Finds the first tensor that a function of PyTorch gets."""
+class _Widest(_Mode):
+    """Finds the tensor of the widest floats (the first of them) that the functions of PyTorch get."""
 
     found: torch.Tensor | None = None
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
-        if self.found is None:
-            self.found = next(iter(_tensors_in((args, kwargs), [])), None)
+        for x in _tensors_in((args, kwargs), []):
+            if self.found is None or _width(x) > _width(self.found):
+                self.found = x
         return func(*args, **(kwargs or {}))
 
 
-def first_tensor_in(f, *args) -> torch.Tensor | None:
-    """The first tensor that `f(*args)` gives a function of PyTorch, as one that it holds in a closure, also if it then raises."""
-    with _First() as first, contextlib.suppress(Exception):
+def widest_tensor_in(f, *args) -> torch.Tensor | None:
+    """
+    The tensor of the widest floats that `f(*args)` gives the functions of PyTorch, as one that it holds in a closure, also
+    if it then raises.
+    """
+    with _Widest() as widest, contextlib.suppress(Exception):
         f(*args)
-    return first.found
+    return widest.found
 
 
 class _Replace(_Mode):
