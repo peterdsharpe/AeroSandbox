@@ -2840,12 +2840,11 @@ class Wing(AeroSandboxObject):
         left = left[0] if left else right._mirrored()
         right = copy.copy(right)
         right.symmetric = False
-        on_plane = _lies_on_plane_of_symmetry(
-            *(np.get_value(stack_attribute(right.xsecs, name)) for name in ("xyz_le", "chord"))
-        )
-        if np.all(on_plane):  # A fin on the XZ plane, whose halves are the same
+        y = np.abs(np.get_value(stack_attribute(right.xsecs, "xyz_le")[:, 1]))
+        tolerance = _plane_of_symmetry_tolerance(np.get_value(stack_attribute(right.xsecs, "chord")))  # (NaN: cut)
+        if np.all(y < tolerance):  # A fin on the XZ plane, whose halves are the same
             return [right]
-        if not on_plane[0]:
+        if y[0] >= tolerance:
             return [right, left]
         root = right.xsecs[0].copy()
         root.xyz_le = root.xyz_le * np.array([1, 0, 1])
@@ -4437,10 +4436,17 @@ def _lies_on_plane_of_symmetry(xyz_le, chords):
     """
     Whether each of these leading edges (cross-section, xyz) of a symmetric wing lies on its plane of symmetry: its y
     within 0.1% of the largest of these chords of it, as rounding in a file leaves it. There `_root_cut()` cuts a root
-    onto the plane, so that the halves meet; `_root_is_last()`, `_get_bodies()` and `_frames_of_numbers()` decide by the
-    same. In the library of the inputs.
+    onto the plane, so that the halves meet; `_root_is_last()` and `_frames_of_numbers()` decide by the same, and
+    `_get_bodies()` by `_plane_of_symmetry_tolerance()` (so that arrays without values, whose NaN fails both tests, are
+    cut). In the library of the inputs.
     """
-    return np.abs(xyz_le[:, 1]) < 1e-3 * np.max(chords)
+    return np.abs(xyz_le[:, 1]) < _plane_of_symmetry_tolerance(chords)
+
+
+def _plane_of_symmetry_tolerance(chords):
+    """How far from the plane of symmetry a leading edge still lies on it (`_lies_on_plane_of_symmetry()`): 0.1% of the
+    largest chord."""
+    return 1e-3 * np.max(chords)
 
 
 def _twist_axes_of_numbers(yg: onp.ndarray, twist: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray]:
