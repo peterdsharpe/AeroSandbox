@@ -131,11 +131,13 @@ class _Walls:
                 chain.append(k)
             chain.append(b)
             self.point_of["piece", j] = chain
-            # The running arc and twice the area about the origin from the piece's start (its own quadrature), and the
-            # rigid links from the nodes' places to the wall's ends (as the section's paths)
+            # The running arc from the piece's start to each point, half its own (so each element has the halves of the
+            # points' arcs beside it, positive as they are: the polynomial's running integral dipped below 0 between the
+            # points where a cover is cut round a thin nose), and twice the area about the origin (its own quadrature),
+            # and the rigid links from the nodes' places to the wall's ends (as the section's paths)
             tx, tz = s.tx[..., p, :], s.tz[..., p, :]
             per = ds / weights  # d(arc) / d(theta) at the points
-            arc_to = per @ Smat.T
+            arc_to = np.cumsum(ds, axis=-1) - ds / 2
             area_to = ((Xg * tz - Zg * tx) * per) @ Smat.T
             arc_all, area_all = np.sum(ds, axis=-1), np.sum((Xg * tz - Zg * tx) * ds, axis=-1)
             link0 = self._link(place[a], walls["ends"][j][0], shift, f"{names[0]}'s start")
@@ -292,8 +294,7 @@ class _Walls:
     def _definite(self, secs, positive):
         """
         Each point's E A, each wall element's length and each wall's G t must be positive (`positive`: of each, its value
-        (..., S), its member and what it is), or the stiffness is indefinite, as where a cover's inside, its surface moved
-        in by its thickness, crosses itself round a thin nose: with values (an optimizer's start too), an error that names
+        (..., S), its member and what it is), or the stiffness is indefinite, as a cover of no thickness makes: with values (an optimizer's start too), an error that names
         the member and the station. The factor of the stiffness (...): 1, and NaN for a design where one is not positive,
         as an optimizer's step (which IPOPT then takes back) or a trace.
         """
@@ -307,12 +308,10 @@ class _Walls:
         if found:
             y_, member, what, v, unit = min(found)
             amount = f"{v * 1e3:.3g} mm" if unit == "m" else f"{v:.3g} {unit}"
-            raise ValueError(f"The structure '{self.name}': at {y_:.3g} m along the spar, its {member} has {what} {amount}, where it "
-                             "must be above 0, so its walls along the span have no stiffness there that holds them. There a "
-                             "cover's inside (its surface moved in by its thickness) crosses itself round the nose, or a "
-                             "thickness is 0 or less. `deflections()` and `divergence_margin()` can't solve it: give each cover a "
-                             "thickness above 0, and where its inside crosses itself, make it thinner there or the airfoil's nose "
-                             "rounder.")  # fmt: skip
+            raise ValueError(f"The structure '{self.name}': at {y_:.3g} m along the spar, its {member} has {what} {amount}, as a "
+                             "thickness of 0 or less gives, where it must be above 0. So its walls along the span have nothing "
+                             "there that holds them, and `deflections()` and `divergence_margin()` can't solve them: give each "
+                             "member a thickness above 0.")  # fmt: skip
         if np.library_of([v for v, *_ in positive]) is None:
             return 1.0
         smallest = functools.reduce(np.minimum, [np.min(v, axis=-1) for v, *_ in positive])  # (NaN stays NaN)
@@ -855,7 +854,11 @@ class _Deflections:
         The margins of each member at the stations under these loads, by the walls' own strains and shear flows: the
         rows of `sections.margins()` (the same members and modes, and `constraints()` and `sizing()`), right also near the
         root, where members end and where a stiff member lies on an open wall, where plane sections are off. Far from these,
-        on a closed section, they are those of `sections.margins()` under the loads along the line there.
+        on a closed section, they are those of `sections.margins()` under the loads along the line there. The loads are
+        those of `get_spanwise_loads()` as they come: on a swept wing, whose strips' moments are not about the line, the
+        walls take each force at its point, so nothing needs turning by hand (swept 30 degrees, each member's strength
+        within 1.3% of `sections.margins()` of the bending and torque about the line; there the rows of shear and
+        buckling read up to 1.27 and 2.5 times those of `sections.margins()`, which is not yet resolved).
 
         Experimental: its names, arguments and results may change in any 5.x release.
         """

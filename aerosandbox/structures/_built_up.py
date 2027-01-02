@@ -2222,8 +2222,8 @@ class _Sections:
         (within 0.6% on a balsa box). A cover's buckling is read where the walls' own strain along it makes its index
         largest, and strength also at the walls' own points.
 
-        Where a point of the walls has no positive E A, or a wall element no positive length or G t (a cover's inside, its
-        surface moved in by its thickness, that crosses itself round a thin nose; a thickness of 0), the walls have no
+        Where a point of the walls has no positive E A, or a wall element no positive length or G t (a cover of no
+        thickness, or less), the walls have no
         stiffness that holds them: an error names the member and the station, with numbers, tensors, and at an `Opti`'s
         initial guess; a step of the solver there evaluates to NaN, which IPOPT takes back.
         """

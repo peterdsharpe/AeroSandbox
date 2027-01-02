@@ -1658,7 +1658,7 @@ def test_structure_walls_of_feather():
     d = joined.deflections(loads)
     tip = onp.degrees(float(d.twist[-1]))
     assert 1.00 < tip < 1.19
-    assert tip == pytest.approx(1.0493, rel=1e-3)  # Of these walls (lane "walls": 1.049 by its prototype, 16 points)
+    assert tip == pytest.approx(1.0505, rel=1e-3)  # Of these walls (lane "walls": 1.049 by its prototype, 16 points)
     assert float(d.deflection[-1]) == pytest.approx(3.647e-3, rel=1e-3)
     assert float(d.forces["trailing edge"][0]) == pytest.approx(2.1, rel=0.05)
     y = onp.asarray(joined.y)
@@ -1818,11 +1818,10 @@ def test_structure_walls_diverge_as_the_aeroelastic_analysis():
 
 def test_structure_walls_that_hold_nothing():
     """
-    Walls with a cover of no thickness (or whose inside crosses itself round a thin nose) have no stiffness that holds
-    them: an error that names the member and the station, with numbers, in PyTorch and at an `Opti`'s initial guess (was
-    SciPy's "Factor is exactly singular", and from PyTorch a twist of the indefinite stiffness); at a step of the solver
-    there, NaN, which IPOPT takes back, so that a sizing from far above its optimum, without a lower bound on the
-    thickness, converges.
+    Walls with a cover of no thickness (or less) have no stiffness that holds them: an error that names the member and
+    the station, with numbers, in PyTorch and at an `Opti`'s initial guess (was SciPy's "Factor is exactly singular",
+    and from PyTorch a twist of the indefinite stiffness); at a step of the solver there, NaN, which IPOPT takes back, so
+    that a sizing from far above its optimum, without a lower bound on the thickness, converges.
     """
     from aerosandbox.structures import Material
 
@@ -1836,7 +1835,7 @@ def test_structure_walls_that_hold_nothing():
     def box(t):
         return mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, thickness=t)]).sections(wing)
 
-    said = r"at 0 m along the spar, its skin \(lower\) has a shear stiffness G t of 0 N/m, where it must be above 0"
+    said = r"at 0 m along the spar, its skin \(lower\) has a shear stiffness G t of 0 N/m, as a thickness of 0 or less gives"
     with pytest.raises(ValueError, match=said):
         box(0.0).deflections(loads)
     if importlib.util.find_spec("torch") is not None:
@@ -1919,6 +1918,20 @@ def test_structure_walls_margins():
         assert read == pytest.approx(compression[:, here], rel=1e-9, abs=1e-12 * onp.max(onp.abs(compression)))
         dense = onp.max(read / critical + (shear / onp.asarray(row["shear_critical"])[..., None, None]) ** 2, axis=(-1, -2))
         assert onp.max(_buckled(row, 1.0, 1.0, 0.0), axis=-1) == pytest.approx(dense, rel=1e-4)
+    # Swept 30 degrees, loads as `get_spanwise_loads()` gives them (a point aft of the line's tip, in the wing's axes): the
+    # walls turn them to the line, so that far from the root the strength of each member is that of `margins()` under the
+    # bending and torque about the line (the shear's rows at sweep: not yet checked)
+    swept = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[y * onp.tan(onp.radians(30)), y, 0], chord=0.2, airfoil=foil)
+                                                         for y in onp.linspace(0, 4, 9)])  # fmt: skip
+    secs = mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa)]).sections(swept)
+    y = onp.asarray(secs.y)
+    aft = 0.02
+    walls = secs.deflections(_tip_load(secs, force=(0.0, 0.0, 20.0), aft=aft)).margins()
+    beam = secs.margins(bending_moment=20 * (y[-1] - y), shear=20 + 0 * y, torque=-20 * aft + 0 * y)
+    middle = (y > 0.3 * y[-1]) & (y < 0.7 * y[-1])
+    for w, b in zip(walls.rows, beam.rows):
+        if w["mode"] == "strength":
+            assert largest(w)[middle] == pytest.approx(largest(b)[middle], rel=0.015)
 
 
 def _feather_planform() -> asb.Wing:
