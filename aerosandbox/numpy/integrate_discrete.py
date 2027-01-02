@@ -484,12 +484,13 @@ def _integrate_intervals(
             dx = dx[: -remaining_endpoint_intervals[1]]
 
     elif method_endpoints == "periodic":
-        if isinstance(f, _onp.ndarray) and not _onp.all(  # Of each row of a batch
-            _onp.isclose(f[0], f[-1], rtol=0, atol=1e-6 * _onp.max(_onp.abs(f)))
+        values = known_value(f)  # Of any library, where they are known
+        if values is not None and not _onp.all(  # Of each row of a batch
+            _onp.isclose(values[0], values[-1], rtol=0, atol=1e-6 * _onp.max(_onp.abs(values)))
         ):
             raise ValueError(
                 "With `method_endpoints='periodic'`, the last point must be the first point of the next period, so "
-                f"`f[-1]` must equal `f[0]`; you gave {f[-1]} and {f[0]}."
+                f"`f[-1]` must equal `f[0]`; you gave {values[-1]} and {values[0]}."
             )
 
         n_left, n_right = remaining_endpoint_intervals

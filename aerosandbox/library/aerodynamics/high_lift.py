@@ -1090,7 +1090,7 @@ def _find_maximum_of_lift(
     theorem, the first derivatives of the maximum are those of the lift at its angle.
 
     Which samples are local maxima is a choice from the values: in an optimization, from the initial guess, held while the
-    optimizer moves the design (`np.hold()`, which warns if it changed). Arrays that JAX traces refine from every sample.
+    optimizer moves the design (`np._dispatch.hold()`, which warns if it changed). Arrays that JAX traces refine from every sample.
 
     Parameters
     ----------
@@ -1272,7 +1272,7 @@ def _get_Cl_max_from_numbers(kulfan_airfoil, inputs: list, get_CL: Callable) -> 
 
     In an `Opti`, each evaluation starts from the angles of the last one (see `_find_maximum_from_derivatives()`). Where
     the held candidates no longer hold the maxima at the current design, the result then depends on the path that led
-    there; `np.hold()` warns of that at the solution.
+    there; `np._dispatch.hold()` warns of that at the solution.
 
     `inputs` are the 18 Kulfan parameters, the rotation and scale of a normalized airfoil, the Reynolds numbers and the
     Mach numbers; `get_CL` gives the lift at angles, of these inputs.
@@ -1296,7 +1296,7 @@ def _get_Cl_max_from_numbers(kulfan_airfoil, inputs: list, get_CL: Callable) -> 
     # The candidates' last angles, from which each evaluation of an `Opti` starts. Where the held candidates no longer hold
     # the maxima at the current design (the samples there would give other ones), the result then depends on the path that
     # led there, as a candidate climbs to the nearest maximum in its window (sd7037 at Mach 0.3, from Re 3e5 to 5e4: 0.971
-    # warm, 1.101 from the samples); `np.hold()` warns of that at the solution.
+    # warm, 1.101 from the samples); `np._dispatch.hold()` warns of that at the solution.
     memory = {}
 
     # The candidates for maxima: a choice from the values and slopes of the arrays themselves, so that in an `Opti` it is

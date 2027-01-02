@@ -1011,6 +1011,8 @@ def needs_derivatives(x) -> bool:
 
 
 def change_precision(x, dtype=None):
+    if dtype is not None and not isinstance(dtype, torch.dtype):  # As NumPy takes it, such as "float32" (a device to `to()`)
+        dtype = getattr(torch, np.dtype(dtype).name)
     return x.to(dtype or torch.float64) if x.is_floating_point() else x
 
 

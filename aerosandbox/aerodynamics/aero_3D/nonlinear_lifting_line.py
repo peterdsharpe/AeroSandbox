@@ -49,7 +49,9 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _StabilityDerivatives,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _check_flow_along_lifting_lines,
     _compute_forward_directions,
+    _get_moment_of_curvature,
     _get_swept_section_aerodynamics,
 )
 import copy
@@ -95,6 +97,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
     no work on its pitching moment C. 'D_profile' includes this force, so in rotation it can be negative. At rates
     of q c / (2 V) above about 0.5, as near zero airspeed, the force grows without bound, outside the range of a strip
     model.
+    In a flow within 5 degrees of a lifting line, as along the span of a wing in a sideslip of 90 degrees or of an
+    unswept fin at an angle of attack of 90 degrees, the strips' airfoils see almost no flow and their drag is too high, far
+    too high within about 1 degree: it warns there, as `LiftingLine` does. `AeroBuildup` estimates it better.
 
     It takes a batch of operating points of any shape, and then each result has the shape of the batch. It solves one
     point after the other: `LiftingLine` solves a batch at once, which is much faster.
@@ -316,6 +321,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             - 'D' : the drag force [N]. Definitionally, this is in wind axes.
             - 'D_induced' and 'D_profile' : its two parts [N]. In rotation, 'D_profile' includes the drag on the
               sections' moments, and can be negative.
+              With `added_velocity`, both are taken along the wind that each strip meets, of the freestream and the
+              field, and 'D' along the airplane's wind axis: so 'D' also holds the field's tilt of the forces, and
+              differs from their sum by that.
             - 'l_b', the rolling moment, in body axes [Nm]. Positive is roll-right.
             - 'm_b', the pitching moment, in body axes [Nm]. Positive is pitch-up.
             - 'n_b', the yawing moment, in body axes [Nm]. Positive is nose-right.
@@ -336,7 +344,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             runs once for each of them.
         """
         _check_sections(self.airplane.wings, self.op_point)
-        # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
+        # The vortex strengths of a solution: with derivatives, see `_run_on_numbers_with_derivatives()`, or numbers, whose
+        # derivatives this gives, see `_run_on_tensors()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
         # The arrays of `added_velocity` are within the function: they show in its values, after the mesh.
         by_numbers = solve and given_vortex_strengths is None and not self.opti_provided
@@ -512,12 +521,18 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         )
         # Nx3, represents the freestream velocity at each panel collocation point (c)
         added_changes_along_half_chord = None
+        # And across the chord, perpendicular to the lifting line, for the moment of the flow's curvature
+        half_chords_across = -local_forward_direction * _as_column(chords * cos_sweeps / 2)
+        velocity_changes_across_half_chord = self.op_point.compute_rotation_velocity_geometry_axes(half_chords_across)
         if self.added_velocity is not None:
             added_velocities = self.added_velocity(vortex_centers)
             freestream_velocities = freestream_velocities + added_velocities
             added_changes_along_half_chord = (
                 self.added_velocity(vortex_centers + chord_vectors / 2)
                 - added_velocities
+            )
+            velocity_changes_across_half_chord = velocity_changes_across_half_chord + (
+                self.added_velocity(vortex_centers + half_chords_across) - added_velocities
             )
 
         ### Save things to the instance for later access
@@ -533,8 +548,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 freestream_velocities
             ):  # Variables of the user's problem in the field: its equations go there
                 self.opti, self.opti_provided, self.solve = opti, True, False
+        _check_flow_along_lifting_lines("NonlinearLiftingLine", freestream_velocities, normal_directions, local_forward_direction)
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
-        # the angle of attack at 3/4 of the chord. The same holds for `added_velocity`.
+        # the angle of attack at 3/4 of the chord, and the curvature adds a moment (`_get_moment_of_curvature()`). The
+        # same holds for `added_velocity`.
         velocity_changes_along_half_chord = (
             self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
         )
@@ -542,7 +559,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             velocity_changes_along_half_chord = (
                 velocity_changes_along_half_chord + added_changes_along_half_chord
             )
+        V_normal_changes_across = np.sum(velocity_changes_across_half_chord * normal_directions, axis=1)
         airfoil_stack = _AirfoilStack(airfoils, self.section_model, self._get_section_inputs())
+        # Not `self` in `get_sections()`: it is in the residual below, which must not keep the analysis alive (see
+        # `np.differentiate_root()`)
+        atmosphere = self.op_point.atmosphere
+        speed_of_sound, kinematic_viscosity = atmosphere.speed_of_sound(), atmosphere.kinematic_viscosity()
+        settings = dict(model_size=self.model_size, n_crit=self.n_crit, xtr_upper=self.xtr_upper, xtr_lower=self.xtr_lower)
 
         def get_sections(velocities):
             """Of the velocities at the control points: the angles of attack along the chord [degrees], the speeds in the
@@ -554,8 +577,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
             alphas = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
-            machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
-            Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
+            machs = V_perpendicular / speed_of_sound
+            Res = np.maximum(V_perpendicular * chords / kinematic_viscosity, 1)  # NeuralFoil takes its logarithm, as in `LiftingLine`
             aero = _get_swept_section_aerodynamics(
                 airfoil_stack,
                 alphas=alphas,
@@ -563,11 +586,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 Re=Res,
                 mach=machs,
                 control_surfaces=_stack_control_surfaces(control_surfaces),
-                model_size=self.model_size,
-                n_crit=self.n_crit,
-                xtr_upper=self.xtr_upper,
-                xtr_lower=self.xtr_lower,
+                **settings,
             )
+            curvature = _get_moment_of_curvature(V_normal_changes_across, V_normal, V_aft, machs)
+            aero = {**aero, "CM": aero["CM"] + curvature}
             return alphas, V_perpendicular, aero
 
         if by_numbers and self.section_model is not None and _find_in(self, np.library_of) is None:
@@ -610,6 +632,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 [influence @ _as_column(vortex_strengths) for influence in influences],
                 axis=1,
             )
+
+        def get_residuals(vortex_strengths):
+            _, V_perpendicular, aero = get_sections(get_control_point_velocities(vortex_strengths))
+            return vortex_strengths * 2 / (V_perpendicular * chords * cos_sweeps) - aero["CL"]
+
+        jacobian = getattr(self, "_jacobian_of_given", None)
+        if jacobian is not None:
+            # A solution in numbers, from `_run_on_tensors()`: its derivatives follow from these equations, in which the
+            # mesh and the influences are inputs, not computed again whenever derivatives are taken
+            vortex_strengths = np.differentiate_root(get_residuals, vortex_strengths, jacobian=jacobian)
+            self.vortex_strengths = vortex_strengths
 
         velocities = get_control_point_velocities(vortex_strengths)
 
@@ -857,6 +890,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         D = -force_total_wind[0]
         Di = -force_inviscid_wind[0]
         Dp = -force_profile_wind[0]
+        if self.added_velocity is not None:  # Each strip's along the wind that it meets (see `LiftingLine`)
+            winds = freestream_velocities - rotation_freestream_velocities
+            directions = winds / _as_column((np.sum(winds**2, axis=1) + 1e-30) ** 0.5)
+            Di, Dp = (
+                np.sum(np.sum(forces * directions, axis=1))
+                for forces in (forces_inviscid_geometry, forces_profile_geometry)
+            )
         Y = force_total_wind[1]
         l_b = moment_total_body[0]
         m_b = moment_total_body[1]
@@ -993,16 +1033,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             jacobian = jacobian_of(lambda s: get_residuals(held, s), strengths)
         else:
             numbers, strengths, jacobian = _solve_with_numbers(self, solve)
-        # Of a copy, as it is now: this one stores the results, which would keep it alive through PyTorch's graph (see
-        # `np.differentiate_root()`)
-        given = copy.copy(self)
-        self._given_vortex_strengths = np.differentiate_root(
-            lambda s: get_residuals(given, s), strengths, jacobian=jacobian
-        )
+        # `run()` gives them their derivatives
+        self._given_vortex_strengths, self._jacobian_of_given = strengths, jacobian
         try:
             results = self.run()
         finally:
-            del self._given_vortex_strengths
+            del self._given_vortex_strengths, self._jacobian_of_given
         self.__dict__.update(
             {k: v for k, v in vars(numbers).items() if k in ("_opti", "sol", "solve")}
         )
