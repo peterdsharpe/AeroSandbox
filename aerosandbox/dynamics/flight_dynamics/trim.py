@@ -11,10 +11,12 @@ from aerosandbox.common import (
     ImplicitAnalysis,
     _find_in,
     _get_numbers,
+    _has_pandas,
     _is_captured,
     _solve_at_reference,
     _solve_later,
     _unflatten,
+    _without_pandas,
 )
 from aerosandbox.numpy._dispatch import check_at_solution, jacobian_of
 from aerosandbox.numpy.calculus import _find_root_near
@@ -307,6 +309,13 @@ class Trim(ImplicitAnalysis):
                 _onp.abs(np.get_value(angle)) >= 90
             ):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
+
+        # Columns of pandas, as arrays: the analyses index them by position, and pandas can't hold their derivatives
+        if _has_pandas(op_point):
+            op_point = op_point._map_inputs(_without_pandas)
+        if any(hasattr(v, "to_numpy") for v in vars(mass_props).values()):
+            mass_props = mass_props.copy()
+            mass_props.__dict__.update({k: _without_pandas(v) for k, v in vars(mass_props).items()})
 
         ##### Initialize
         self.mass_props = mass_props

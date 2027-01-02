@@ -4,7 +4,7 @@ from aerosandbox.dynamics.rigid_body.common_rigid_body import (
 import aerosandbox.numpy as np
 from aerosandbox.weights.mass_properties import MassProperties
 from aerosandbox.numpy.typing import Array, PointLike, Vectorizable
-from aerosandbox.dynamics.point_mass.common_point_mass import _DynamicsAxes, _components, _numbers_by_position
+from aerosandbox.dynamics.point_mass.common_point_mass import _DynamicsAxes, _numbers_by_position, _vector_components
 
 
 def _sincos(x):
@@ -448,7 +448,7 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
             The axis system that the specified force is in.
         """
         if force is not None:
-            Fx, Fy, Fz = _components(force, "force", "`Fx=...`, `Fy=...`, `Fz=...`")
+            Fx, Fy, Fz = _vector_components(force, "force", rows_in_version_4=False)
         Fx_b, Fy_b, Fz_b = self.convert_axes(
             x_from=Fx, y_from=Fy, z_from=Fz, from_axes=axes, to_axes="body"
         )
@@ -467,7 +467,7 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         axes: _DynamicsAxes = "body",
     ):
         if moment is not None:
-            Mx, My, Mz = _components(moment, "moment", "`Mx=...`, `My=...`, `Mz=...`")
+            Mx, My, Mz = _vector_components(moment, "moment", rows_in_version_4=False)
         Mx_b, My_b, Mz_b = self.convert_axes(
             x_from=Mx, y_from=My, z_from=Mz, from_axes=axes, to_axes="body"
         )
