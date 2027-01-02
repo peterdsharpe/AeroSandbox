@@ -356,6 +356,139 @@ def test_a_record_is_a_start(tmp_path):
         other.set_initial({"span (design.py:1)": 1.0})
 
 
+def test_a_start_before_the_build_is_for_the_variables_made_after_it(tmp_path):
+    """
+    `set_initial(start)` before the variables are made raised an error. The variables that exist take theirs as after
+    the build, duals included; each one made later takes its guess as it is made, by its label (by its count for one
+    made again), in the solver's very numbers, a scope fitted as from a record; the duals of the constraints made since
+    come at the solve. A frozen variable keeps its value, a value of 0 or less of a log-transformed one is not known, a
+    guess that you set stands, and where nothing fits, each solve raises.
+    """
+
+    def build(opti, speed=1.0):
+        span = opti.variable(init_guess=1.0)
+        with opti.named("case", speed=speed):
+            chord = opti.variable(init_guess=np.ones(3), log_transform=True, name="chord")
+        opti.subject_to(span >= 3 * chord[0])
+        opti.minimize((span - 2) ** 2 + np.sum((chord - np.array([1.0, 2.0, 3.0])) ** 2))
+        return span, chord
+
+    opti = asb.Opti()
+    span, chord = build(opti)
+    sol = opti.solve(verbose=False)
+    path = tmp_path / "run.npz"
+    sol.save(path)
+
+    new = asb.Opti()
+    new.set_initial(sol, initialize_duals=True)
+    build(new)
+    assert new.initial()(new.x) == pytest.approx(sol(opti.x), rel=1e-12)  # So the same scales, too
+    new.solve(verbose=False)
+    assert new.initial()(new.lam_g) == pytest.approx(sol(opti.lam_g), rel=1e-12)
+
+    new = asb.Opti()
+    new.set_initial(path)
+    with new.named("case", speed=1.0):  # Of the label of one in the start
+        frozen = new.variable(init_guess=5.0, shape=3, freeze=True, name="chord")
+    new_span, new_chord = build(new, speed=1.5)
+    start = new.initial()
+    assert onp.all(start(frozen) == 5.0) and start(new_span) == pytest.approx(sol(span), rel=1e-12)
+    assert start(new_chord) == pytest.approx(sol(chord), rel=1e-12)
+    new = asb.Opti()
+    new.set_initial({"case[speed=1.0]/chord": [-1.0, 2.5, 3.5]})
+    _, logged = build(new)
+    assert new.initial()(logged) == pytest.approx([1.0, 2.5, 3.5])
+    with pytest.raises(ValueError, match=r"log-transformed variable case\[speed=1.0\]/chord \(.*\) must be positive, not -1"):
+        new.set_initial(logged, [-1.0, 2.5, 3.5])  # (It gave a guess of NaN)
+
+    ### Two without a name, of the same code in one file, after their lines moved: by their count
+    def pair(opti):
+        x = opti.variable(init_guess=0.0)
+        opti.subject_to(x == 1)
+        first = x
+        x = opti.variable(init_guess=0.0)
+        opti.subject_to(x == 2)
+        opti.minimize((first - x) ** 2)
+        return first, x
+
+    def pair_edited(opti):  # The same, on other lines
+        x = opti.variable(init_guess=0.0)
+        opti.subject_to(x == 1)
+        first = x
+        x = opti.variable(init_guess=0.0)
+        opti.subject_to(x == 2)
+        opti.minimize((first - x) ** 2)
+        return first, x
+
+    one = asb.Opti()
+    pair_variables = pair(one)
+    pair_sol = one.solve(verbose=False)
+    edited = asb.Opti()
+    edited.set_initial(pair_sol, initialize_duals=True)
+    assert [edited.initial()(x) for x in pair_edited(edited)] == pytest.approx([pair_sol(x) for x in pair_variables], rel=1e-12)
+    edited.solve(verbose=False)
+    assert edited.initial()(edited.lam_g) == pytest.approx(pair_sol(one.lam_g), rel=1e-12)
+
+    ### In the middle of a build: as after it for what exists, then for the rest
+    def build_in_two(opti, start=None):
+        x = opti.variable(init_guess=0.5, name="x")
+        opti.subject_to(x >= 1, name="c1")
+        if start is not None:
+            opti.set_initial(start, initialize_duals=True)
+        y = opti.variable(init_guess=0.5, name="y")
+        opti.subject_to(y >= 2 * x, name="c2")
+        opti.minimize(x**2 + y**2)
+        return y
+
+    first = asb.Opti()
+    y = build_in_two(first)
+    first_sol = first.solve(verbose=False)
+    first_sol.save(tmp_path / "two.npz")
+    for start in (first_sol, tmp_path / "two.npz"):
+        second = asb.Opti()
+        y_again = build_in_two(second, start)
+        assert second.initial()(y_again) == pytest.approx(first_sol(y), rel=1e-12)
+        second.solve(verbose=False)
+        assert second.initial()(second.lam_g) == pytest.approx(first_sol(first.lam_g), rel=1e-12)
+
+    ### A label made once more here: the first takes its start by its count; what you set stands
+    def build_alphas(opti, n):
+        design = opti.variable(init_guess=0.0, name="design")
+        opti.subject_to(design == 3)
+        alphas = [opti.variable(init_guess=0.0, name="alpha") for _ in range(n)]  # As of unscoped trims
+        opti.subject_to([alpha == design + i for i, alpha in enumerate(alphas)])
+        opti.minimize(sum(alpha**2 for alpha in alphas))
+        return alphas
+
+    one = asb.Opti()
+    build_alphas(one, 1)
+    one_sol = one.solve(verbose=False)
+    two = asb.Opti()
+    two.set_initial(one_sol)
+    alphas = build_alphas(two, 2)
+    assert [two.initial()(alpha) for alpha in alphas] == pytest.approx([3.0, 0.0])
+    two.set_initial(alphas[1], 2.5)
+    two.solve(verbose=False)
+    assert [two.initial()(alpha) for alpha in alphas] == pytest.approx([3.0, 2.5])
+
+    ### After the build, a label made more than once here fits nothing, as before; nor does a start of another problem
+    twice = asb.Opti()
+    with twice.named("case", speed=1.5):
+        chords = [twice.variable(init_guess=np.ones(3), name="chord") for _ in range(2)]
+    twice.minimize(np.sum((chords[0] - chords[1]) ** 2))
+    with pytest.raises(ValueError, match="does not fit"):
+        twice.set_initial(path)
+    new = asb.Opti()
+    new.set_initial(sol)
+    z = new.variable(init_guess=1.0)
+    new.minimize(z**2)
+    for _ in range(2):  # The start stays after the error
+        with pytest.raises(ValueError, match="does not fit"):
+            new.solve(verbose=False)
+    with pytest.raises(ValueError, match="does not fit"):
+        new.set_initial(sol)
+
+
 def test_a_record_that_cannot_replace_its_file(tmp_path, monkeypatch):
     """As on Windows, while another program has the file open: the error, the old file, and no temporary one"""
     import os
