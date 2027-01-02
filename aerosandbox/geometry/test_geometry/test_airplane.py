@@ -100,6 +100,8 @@ def test_reference_values_follow_the_main_wing(tmp_path):
     assert Airplane(wings=[tail, wing], main_wing=wing).main_wing == "Wing"
     with pytest.raises(ValueError, match=r"one wing.*\['Tail'\]"):
         Airplane(wings=[tail], main_wing=wing)
+    with pytest.raises(ValueError, match=r"keeps its main wing by its name.*2 of its wings are named 'Untitled'\. Give each"):
+        Airplane(wings=[make_wing(1, 1), big := make_wing(5, 1)], main_wing=big)  # Two, left "Untitled"
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")

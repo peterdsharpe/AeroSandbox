@@ -1119,7 +1119,7 @@ class _SpanwiseLoads:
         ### Find the strips
         wings = self.airplane.wings
         if isinstance(wing, (Wing, str)):  # Also a wing as given, or another copy of it, such as from `airplane.wings`
-            wing = _index_of_wing(wings, wing)
+            wing = _index_of_wing(wings, wing, index=True)
         wing = range(len(wings))[wing]  # Allows negative indices, and checks the range
         if side not in ("right", "left"):
             raise ValueError(f'`side` must be "right" or "left", but it is {side!r}.')

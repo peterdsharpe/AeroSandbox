@@ -342,7 +342,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.point_masses = point_masses
         self.load_factor = load_factor
         if isinstance(wing, (Wing, str)):
-            wing = _index_of_wing(airplane.wings, wing)
+            wing = _index_of_wing(airplane.wings, wing, index=True)
         self.wing = range(len(airplane.wings))[wing]  # Checks the range
         self.xyz_ref = xyz_ref
         self.min_strips_per_wing = min_strips_per_wing

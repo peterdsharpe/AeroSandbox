@@ -180,7 +180,14 @@ class Airplane(AeroSandboxObject):
 
         if main_wing is not None:  # Its name, which the reference values follow, also in copies and files
             placed = self._read(Wing)
-            main_wing = placed[_index_of_wing(placed, main_wing, "main_wing")].name
+            given, main_wing = main_wing, placed[_index_of_wing(placed, main_wing, "main_wing")].name
+            names = [w.name for w in placed]
+            if isinstance(given, Wing) and names.count(main_wing) > 1:
+                raise ValueError(
+                    f"`main_wing`: the airplane keeps its main wing by its name, as `airplane.main_wing`, but "
+                    f"{names.count(main_wing)} of its wings are named {main_wing!r}. Give each wing a name of its own. "
+                    f"The names of its wings are: {names}."
+                )
         self.main_wing = main_wing
         for key, value in (("s_ref", s_ref), ("c_ref", c_ref), ("b_ref", b_ref)):
             if value is not None:
@@ -2666,12 +2673,16 @@ if __name__ == "__main__":
     # airplane.export_XFLR5_xml("test.xml", mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1))
 
 
-def _index_of_wing(wings: Sequence[Wing], wing: "Wing | str", argument: str = "wing") -> int:
+def _index_of_wing(
+    wings: Sequence[Wing], wing: "Wing | str", argument: str = "wing", index: bool = False
+) -> int:
     """
     The index in `wings`, those of an airplane (placed, or in its tree as given), of a wing chosen by itself (or a copy
     of it that the airplane placed, as in `airplane.wings`) or by its name: the one rule wherever a wing is chosen. An
-    error names `argument` and lists the names of the wings.
+    error names `argument` and lists the names of the wings, and, for a caller that also takes an index (`index`), says
+    so.
     """
+    ways = "by itself, by its name, or by its index in `airplane.wings`" if index else "by itself or by its name"
     if isinstance(wing, str):
         found, what = [i for i, w in enumerate(wings) if w.name == wing], f"named {wing!r}"
     elif isinstance(wing, Wing):
@@ -2680,7 +2691,7 @@ def _index_of_wing(wings: Sequence[Wing], wing: "Wing | str", argument: str = "w
         raise TypeError(f"`{argument}` is a `Wing`, or the name of one, not of type `{type(wing).__name__}`.")
     if len(found) != 1:
         raise ValueError(
-            f"`{argument}` must be one wing of the airplane, given by itself or by its name, but {len(found)} of its "
+            f"`{argument}` must be one wing of the airplane, given {ways}, but {len(found)} of its "
             f"wings are {what}. The names of its wings are: {[w.name for w in wings]}."
         )
     return found[0]

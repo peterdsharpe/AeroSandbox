@@ -244,7 +244,7 @@ def test_smooth_wing_gets_the_strips_it_asks_for():
     tailed = asb.Airplane(wings=[tail, main], main_wing=main)
     for wing in (main, "Untitled", tailed.wings[1]):
         assert asb.AeroelasticAnalysis(tailed, op_point, wing=wing, **kwargs).wing == 1
-    with pytest.raises(ValueError, match=r"`wing` must be one wing.*\['Tail', 'Untitled'\]"):
+    with pytest.raises(ValueError, match=r"`wing` must be one wing.*or by its index in `airplane.wings`.*\['Tail', 'Untitled'\]"):
         asb.AeroelasticAnalysis(tailed, op_point, wing="Wing", **kwargs)
     # Files and pickles of 4.6 store it by its old name
     text = _data_format.dumps(old, {}).replace('"min_strips_per_wing"', '"spanwise_resolution"')
