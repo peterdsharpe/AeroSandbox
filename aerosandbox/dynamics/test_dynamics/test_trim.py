@@ -569,36 +569,70 @@ def test_trim_with_VLM_against_AVL(bank_angle, alpha_AVL, elevator_AVL):
     assert trim.deflections_deg["Elevator"] == pytest.approx(elevator_AVL, abs=0.3)
 
 
-def test_analysis_that_does_not_take_arrays():
+def test_analysis_that_does_not_take_arrays(monkeypatch):
     """
-    The VLM runs once for each operating point, also if the center of gravity varies.
+    The lattice and the lifting line take the batch at once, with the trim's deflections, which differ from point to point,
+    also if the center of gravity varies: one run in each step, not one for each point, and the trims of single points.
+    An analysis of the user's that takes single points runs once for each.
     """
-    kwargs = dict(
-        airplane=make_airplane(),
-        controls=["Elevator"],
-        analysis=functools.partial(
-            asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=3
-        ),
-    )
     velocity = np.array([12.0, 18.0])
     x_cg = np.array([0.08, 0.04])
-    trim = asb.Trim(
-        op_point=asb.OperatingPoint(velocity=velocity),
-        mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
-        **kwargs,
-    )
-    assert np.shape(trim.static_margin) == (2,)
-    assert np.shape(trim.aero["F_g"]) == (2, 3)
-    for i in range(2):
-        scalar_trim = asb.Trim(
-            op_point=asb.OperatingPoint(velocity=velocity[i]),
-            mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg[i]),
+    runs = []  # Of the lattice or the lifting line, each for all points that it takes
+
+    def counted(method):
+        def run(self, *args, **kwargs):
+            runs.append(type(self).__name__)
+            return method(self, *args, **kwargs)
+
+        return run
+
+    monkeypatch.setattr(asb.VortexLatticeMethod, "_solve", counted(asb.VortexLatticeMethod._solve))
+    monkeypatch.setattr(asb.LiftingLine, "_wing_aerodynamics", counted(asb.LiftingLine._wing_aerodynamics))
+    for analysis in (
+        functools.partial(asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=3),
+        functools.partial(asb.LiftingLine, spanwise_resolution=1),
+    ):
+        kwargs = dict(airplane=make_airplane(), controls=["Elevator"], analysis=analysis)
+        runs.clear()
+        trim = asb.Trim(
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
             **kwargs,
         )
-        assert scalar_trim.op_point.alpha_deg == pytest.approx(
-            trim.op_point.alpha_deg[i], abs=1e-3
-        )
-        assert scalar_trim.aero["CD"] == pytest.approx(trim.aero["CD"][i], rel=1e-3)
+        in_batch = len(runs)
+        assert np.shape(trim.static_margin) == (2,)
+        assert np.shape(trim.aero["F_g"]) == (2, 3)
+        runs.clear()
+
+        # Its samples of the maximum lift repeat the points, and their deflections with them
+        def stall_margin_of_elevator(trim, analysis=analysis):
+            loads = analysis(airplane=trim.airplane, op_point=trim.op_point).get_spanwise_loads(1, include_stall_margin=True)
+            return loads["stall_margin"]
+
+        stall_margin = stall_margin_of_elevator(trim)
+        alone = []
+        for i in range(2):
+            runs.clear()
+            scalar_trim = asb.Trim(
+                op_point=asb.OperatingPoint(velocity=velocity[i]),
+                mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg[i]),
+                **kwargs,
+            )
+            alone.append(len(runs))
+            assert stall_margin_of_elevator(scalar_trim) == pytest.approx(stall_margin[i], rel=1e-6)
+            assert scalar_trim.op_point.alpha_deg == pytest.approx(trim.op_point.alpha_deg[i], abs=1e-5)
+            assert scalar_trim.deflections_deg["Elevator"] == pytest.approx(trim.deflections_deg["Elevator"][i], abs=1e-5)
+            assert scalar_trim.aero["CD"] == pytest.approx(trim.aero["CD"][i], rel=1e-6)
+        assert in_batch <= max(alone) + 2 < sum(alone)
+    # A lifting line of the user's, whose own `run()` takes one point at a time: its results of each point stack, also
+    # those that the trim's Jacobian gives, of numbers with derivatives, in lists of arrays of other shapes
+    class OwnLiftingLine(asb.LiftingLine):
+        def run(self):
+            return super().run()
+
+    own = asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
+                   airplane=make_airplane(), controls=["Elevator"], analysis=functools.partial(OwnLiftingLine, spanwise_resolution=1))  # fmt: skip
+    assert own.deflections_deg["Elevator"] == pytest.approx(trim.deflections_deg["Elevator"], abs=1e-5)
     # An analysis of the user's, of single points, about each center of gravity: its airplane's `xyz_ref`
     each, simple = (asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
                              airplane=make_airplane(), controls=["Elevator"], analysis=a) for a in (OnePointAero, SimpleAero))  # fmt: skip
@@ -609,6 +643,49 @@ def test_analysis_that_does_not_take_arrays():
         other = asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
                          airplane=make_airplane(), controls=["Elevator"], analysis=analysis)  # fmt: skip
         assert onp.array_equal(other.deflections_deg["Elevator"], each.deflections_deg["Elevator"])
+
+
+def test_an_analysis_with_its_own_reference_point_trims_about_the_center_of_gravity():
+    """
+    `functools.partial(asb.AeroBuildup, xyz_ref=[0, 0, 0])` is made again about the center of gravity, so its moments and
+    its rotation are about it: the same turn, static margin and linearization as without it. (In level flight at 15 m/s, it left 1.2 N m about
+    the center of gravity.) One that takes no `xyz_ref=` says what to do; one that fails there, its own error. A
+    partial is made once for each run.    """
+    kwargs = dict(airplane=make_airplane(), op_point=asb.OperatingPoint(velocity=15.0), mass_props=mass_props,
+                  controls=["Elevator", "Aileron"], bank_angle_deg=30.0)  # fmt: skip
+    plain, moved = (asb.Trim(**kwargs, analysis=a) for a in (asb.AeroBuildup, functools.partial(asb.AeroBuildup, xyz_ref=[0, 0, 0])))
+    for name in ("Elevator", "Aileron"):
+        assert moved.deflections_deg[name] == pytest.approx(plain.deflections_deg[name], abs=1e-9)
+    assert moved.get_static_margin() == pytest.approx(plain.get_static_margin(), rel=1e-9)
+    assert moved.linearize().A == pytest.approx(plain.linearize().A, rel=1e-8, abs=1e-10)
+
+    class OwnPoint(OnePointAero):  # Its moments about a point of its own, which it can't move
+        xyz_ref = [0.0, 0.0, 0.0]
+
+    with pytest.raises(ValueError, match="Leave `xyz_ref` out of the analysis"):
+        asb.Trim(**kwargs, analysis=OwnPoint)
+
+    class FailsAboutIt(OwnPoint):  # Takes `xyz_ref=`, and fails there for a reason of its own: that error
+        def __init__(self, airplane, op_point, xyz_ref=None):
+            super().__init__(airplane, op_point)
+            if xyz_ref is not None:
+                raise TypeError("a reason of its own")
+
+    with pytest.raises(TypeError, match="a reason of its own"):
+        asb.Trim(**kwargs, analysis=FailsAboutIt)
+    # A partial's own is read from it: the analysis is made once for each run, as without it
+    made = []
+
+    def counted(**inputs):
+        made.append(1)
+        return asb.AeroBuildup(**inputs)
+
+    counts = []
+    for analysis in (counted, functools.partial(counted, xyz_ref=[0, 0, 0])):
+        made.clear()
+        asb.Trim(**kwargs, analysis=analysis)
+        counts.append(len(made))
+    assert counts[1] == counts[0]
 
 
 def test_trim_in_an_optimization_problem():
@@ -992,6 +1069,48 @@ def test_bad_input_raises_an_error():
         )
 
 
+def test_a_sideslip_or_rates_that_the_trim_would_replace_raise_an_error():
+    """
+    A sideslip angle that the trim finds itself (two or three controls, a bank angle given), or angular rates, given and
+    not 0 (beyond rounding), or a variable of the optimization, raise an error that names the cure; with it, the trim
+    flies at that sideslip angle. A trim's own operating point, which has its solved sideslip and turn rates, goes into
+    another trim without an error, also at a new speed and from `sol()`, but not with a sideslip set on it since.
+    """
+    kwargs = dict(airplane=make_airplane(), mass_props=mass_props, analysis=SimpleAero)
+    three = ["Elevator", "Aileron", "Rudder"]
+    with pytest.raises(ValueError, match=r"`beta_deg` = 5 deg(?s:.*)`bank_angle_deg=None, turning=False`"):
+        asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, beta_deg=5), controls=three, **kwargs)
+    slip = asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, beta_deg=5), controls=three, bank_angle_deg=None,
+                    turning=False, **kwargs)  # fmt: skip
+    assert slip.op_point.beta_deg == 5 and abs(slip.bank_angle_deg) > 0.1
+    with pytest.raises(ValueError, match=r"`q` = 0.1 rad/s(?s:.*)Give `q=0`, or the operating point of a trim"):
+        asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, q=0.1), controls=["Elevator"], **kwargs)
+    rounded = asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, beta_deg=1e-14), controls=three, **kwargs)
+    assert rounded.op_point.beta_deg == pytest.approx(0, abs=1e-9)
+    turn = asb.Trim(op_point=asb.OperatingPoint(velocity=20.0), controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
+    again = turn.op_point.get_new_instance_with_state({"velocity": 21.0})
+    assert asb.Trim(op_point=again, controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs).op_point.r != 0
+    # Its own, rounded (1e-12 added, or float32, as a file of tensors may keep it): no error
+    again.beta_deg, again.r = turn.op_point.beta_deg + 1e-12, onp.float32(turn.op_point.r)
+    asb.Trim(op_point=again, controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
+    again.beta_deg = 8.0
+    with pytest.raises(ValueError, match=r"`beta_deg` = 8 deg"):
+        asb.Trim(op_point=again, controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
+    # In an optimization: a variable of the problem as the sideslip angle, but not a trim's own, from `sol()` too
+    opti = asb.Opti()
+    velocity = opti.variable(init_guess=20.0, lower=10)
+    with pytest.raises(ValueError, match=r"`beta_deg` = a variable of the optimization"):
+        asb.Trim(op_point=asb.OperatingPoint(velocity=velocity, beta_deg=opti.variable(init_guess=5.0)),
+                 controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)  # fmt: skip
+    turn = asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), controls=["Elevator", "Aileron"], bank_angle_deg=30,
+                    opti=opti, **kwargs)  # fmt: skip
+    same = asb.Trim(op_point=turn.op_point, controls=["Elevator", "Aileron"], bank_angle_deg=30, opti=opti, **kwargs)
+    opti.minimize(turn.aero["D"] + same.aero["D"])
+    sol = opti.solve(verbose=False)
+    solved = asb.Trim(op_point=sol(turn.op_point), controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
+    assert solved.op_point.beta_deg == pytest.approx(sol(turn.op_point.beta_deg), abs=1e-6)
+
+
 @pytest.mark.parametrize(
     "controls, bank_angle", [(["Elevator"], 0), (["Elevator", "Aileron"], 30)]
 )
@@ -1086,8 +1205,8 @@ def test_derivatives_of_a_glide_and_of_the_static_margin():
 @pytest.mark.parametrize("thrust", [None, 0.0])
 def test_a_batch_in_which_some_points_have_no_trim(thrust):
     """
-    The error holds the trims of the other points: those without the points that have none, within the solver's
-    tolerance, which leaves angles up to about 1e-5 degrees off.
+    The error holds the trims of the other points: those without the points that have none, to rounding, as each point
+    takes the steps that it takes alone, and one without a trim changes no other.
     """
     kwargs = dict(
         airplane=make_airplane(),
@@ -1120,7 +1239,7 @@ def test_a_batch_in_which_some_points_have_no_trim(thrust):
     for result, expected in zip(get_results(partial), get_results(trim)):
         result = onp.broadcast_to(result, (4,))
         assert result[[0, 2]] == pytest.approx(
-            onp.broadcast_to(expected, (2,)), rel=1e-5, abs=1e-5
+            onp.broadcast_to(expected, (2,)), rel=1e-12, abs=1e-12
         )
         if onp.ndim(expected) > 0:  # Not a flight path angle that is given
             assert onp.all(onp.isnan(result[[1, 3]]))

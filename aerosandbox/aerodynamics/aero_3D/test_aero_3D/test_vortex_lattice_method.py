@@ -403,7 +403,7 @@ def test_vectorized_operating_point_in_opti():
 
 
 def test_vectorized_operating_point_errors():
-    """What needs a single operating point says so."""
+    """What needs a single operating point says so; a wake along the wind of each point runs once for each, as alone."""
     op_point = asb.OperatingPoint(velocity=20, alpha_deg=onp.array([0.0, 5.0]))
     vlm = asb.VortexLatticeMethod(
         _airplane_with_tail(), op_point, spanwise_resolution=1, chordwise_resolution=1
@@ -413,9 +413,12 @@ def test_vectorized_operating_point_errors():
         vlm.get_velocity_at_points(onp.zeros((1, 3)))
 
     vlm.align_trailing_vortices_with_wind = True
-    for run in [vlm.run, vlm.run_with_stability_derivatives]:
-        with pytest.raises(ValueError, match="align_trailing_vortices_with_wind"):
-            run()
+    for run in ("run", "run_with_stability_derivatives"):
+        aligned = getattr(vlm, run)()
+        for i in range(2):
+            alone = asb.VortexLatticeMethod(_airplane_with_tail(), op_point[i], spanwise_resolution=1, chordwise_resolution=1,
+                                            align_trailing_vortices_with_wind=True)  # fmt: skip
+            assert aligned["CL"][i] == pytest.approx(getattr(alone, run)()["CL"], rel=1e-12)
 
 
 @pytest.mark.parametrize("name", ["velocity", "alpha_deg", "p"])
