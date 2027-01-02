@@ -278,15 +278,22 @@ def _get(obj, name: str):
 @pytest.mark.parametrize("kind", BATCHES)
 def test_items_of_batches_are_copies(kind):
     """
-    An item is a copy, as NumPy gives it: a write into an input after `[i]` leaves the item as it was, also in an `Opti`,
-    where the item raised a `StalePartError` about an `A[0]` that the user never wrote.
+    Items are copies, as NumPy gives them: a write into an input after `[i]` leaves them as they were, also in an `Opti`,
+    where they raised a `StalePartError` about an `A[0]` that the user never wrote.
     """
     make, first, _ = BATCHES[kind]
+    a = onp.array([20.0, 21.0, 22.0])
+    items = make(a, onp.array([1.0, 2.0, 3.0]))[:2]  # (A part, where `[0]` of a vector is a copy anyway)
+    a[0] = 30.0
+    assert onp.all(_get(items, first) == [20.0, 21.0])
     opti = asb.Opti()
-    for a in (onp.array([20.0, 21.0, 22.0]), opti.variable(init_guess=20.0, shape=3) * 1.0):
-        item = make(a, onp.array([1.0, 2.0, 3.0]))[0]
-        a[0] = 30.0
-        assert opti.value(_get(item, first)) == 20.0
+    x = opti.variable(init_guess=20.0, shape=3)
+    a = x * 1.0
+    items = make(a, onp.array([1.0, 2.0, 3.0]))[:2]
+    a[0] = 30.0
+    opti.minimize(np.sum(a**2))
+    sol = opti.solve(verbose=False)
+    assert sol(_get(items, first)) == pytest.approx(sol(x)[:2])
 
 
 @pytest.mark.parametrize("kind", BATCHES)
