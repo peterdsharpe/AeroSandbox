@@ -361,6 +361,7 @@ def _change_dynamo() -> None:
          _names_in(f), in_place_of_numpy, "an error for `y += x` of an array `y` of NumPy and an array of AeroSandbox"),
         # `a @ x` and `a[x]` of an array `a` of NumPy and a tensor `x` become `x @ a` and `x[a]`: PyTorch swaps the
         # operands of the operators that have no reflected method of tensors
+        # (https://github.com/pytorch/pytorch/issues/212409)
         (BuiltinVariable, "_handle_insert_op_in_graph", lambda f: operators(f) and "BUILTIN_TO_TENSOR_RFN_MAP" in
          _names_in(f), numpy_first, "`a @ x` and `a[x]` of an array `a` of NumPy and an array `x` of AeroSandbox"),
         # A function of NumPy of an `Array`, as `numpy.expand_dims(x, 0)` in `np.linspace()`, by NumPy's rules, as
@@ -372,6 +373,7 @@ def _change_dynamo() -> None:
          "`np.reshape(a, -1)` of an array of NumPy"),
         # A negative step in the index of an array of NumPy takes the axis by its place in the index, as in `a[..., ::-1]`,
         # and other elements than NumPy with a start or stop, as in `a[5:2:-1]`, without an error
+        # (https://github.com/pytorch/pytorch/issues/212410)
         (BuiltinVariable, "_handle_insert_op_in_graph", lambda f: operators(f) and "numpy_operator_wrapper" in _names_in(f)
          and _has_neg_step(tnp.ndarray.__getitem__), negative_steps, "negative steps in the index of an array of NumPy"),
         # A read-only array of NumPy becomes writable for good, or raises an error where it can't (of `np.frombuffer()`, or
