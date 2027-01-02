@@ -197,9 +197,13 @@ class FittedModel(SurrogateModel):
         else:
             weights = flatten(weights)
         sum_weights = np.sum(weights)
-        if sum_weights <= 0:
+        def value_of(x):
+            """The values of data, for checks: also of tensors and unknowns, but none where JAX traces them (NaN)."""
+            return np.full(np.shape(x), 1.0) if np.library_of(x) == "jax" and np.is_symbolic(x) else np.get_value(x)
+
+        if value_of(sum_weights) <= 0:
             raise ValueError("The weights must sum to a positive number!")
-        if np.any(weights < 0):
+        if np.any(value_of(weights) < 0):
             raise ValueError(
                 "No entries of the weights vector are allowed to be negative!"
             )
@@ -221,7 +225,7 @@ class FittedModel(SurrogateModel):
 
         ### If putting residuals in logspace, check positivity
         if put_residuals_in_logspace:
-            if not np.all(y_data > 0):
+            if not np.all(value_of(y_data) > 0):
                 raise ValueError(
                     "You can't fit a model with residuals in logspace if y_data is not entirely positive!"
                 )
@@ -243,7 +247,7 @@ class FittedModel(SurrogateModel):
                 raise ValueError(
                     f'The supplied data series "{key}" has length {series_length}, but y_data has length {n_datapoints}.'
                 )
-            if np.any(np.isnan(value)):
+            if np.any(np.isnan(value_of(value))):
                 raise ValueError(
                     f'The supplied data series "{key}" contains NaN. Remove these data points first.'
                 )
