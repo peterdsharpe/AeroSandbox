@@ -3,7 +3,7 @@ from aerosandbox._callers import _user_stacklevel
 
 import aerosandbox.numpy as np
 from typing import Any, Literal
-from aerosandbox.common import _find_in, _get_numbers, _is_captured, _solve_at_reference, _solve_later
+from aerosandbox.common import _find_in, _is_captured, _solve_at_reference, _solve_later, _solve_with_numbers
 from aerosandbox.numpy._dispatch import convert_like
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.modeling.validity import declare_domain
@@ -310,7 +310,7 @@ def motor_propeller_battery_performance(
         elif _find_in(inputs, lambda x: np.is_symbolic(x) or None):  # In `torch.vmap()` or `jax.vmap()`: for each case
             (root,) = _solve_later(inputs, lambda numbers: (solve(numbers),), (np.shape(get_max_rpm()),))
         else:
-            root = solve(_get_numbers(inputs))
+            root = _solve_with_numbers(inputs, solve)
         # The root as an array of that library, as the inputs' arrays don't multiply NumPy's
         like = _find_in(inputs, lambda x: x if np.library_of(x) in ("torch", "jax") else None)
         rpm = np.differentiate_root(get_imbalance_at_rpm, convert_like(root, like))
@@ -594,7 +594,26 @@ def electric_propeller_propulsion_analysis(
     ### Overall
     overall_efficiency = air_power / battery_power
 
-    return locals()
+    # By name: after a graph break, `torch.compile()` of PyTorch 2.16 gives `locals()` without some of them
+    results: dict[str, Any] = dict(
+        total_thrust=total_thrust, n_engines=n_engines, propeller_diameter=propeller_diameter, op_point=op_point,
+        motor_kv=motor_kv, motor_no_load_current=motor_no_load_current, motor_resistance=motor_resistance,
+        wire_resistance=wire_resistance, battery_voltage=battery_voltage, propeller_tip_mach=propeller_tip_mach,
+        gearbox_ratio=gearbox_ratio, gearbox_efficiency=gearbox_efficiency, esc_efficiency=esc_efficiency,
+        battery_discharge_efficiency=battery_discharge_efficiency,
+        propulsive_area_per_propeller=propulsive_area_per_propeller, propulsive_area_total=propulsive_area_total,
+        propeller_wake_dynamic_pressure=propeller_wake_dynamic_pressure,
+        propeller_wake_velocity=propeller_wake_velocity, propeller_tip_speed=propeller_tip_speed,
+        propeller_rads_per_sec=propeller_rads_per_sec, propeller_rpm=propeller_rpm,
+        propeller_advance_ratio=propeller_advance_ratio, air_power=air_power,
+        propeller_shaft_power_from_thrust=propeller_shaft_power_from_thrust, shaft_power=shaft_power,
+        propeller_efficiency=propeller_efficiency, motor_rpm=motor_rpm, motor_rads_per_sec=motor_rads_per_sec,
+        motor_torque_per_motor=motor_torque_per_motor, motor_parameters_per_motor=motor_parameters_per_motor,
+        motor_electrical_power=motor_electrical_power, motor_efficiency=motor_efficiency,
+        esc_electrical_power=esc_electrical_power, wire_power_loss=wire_power_loss, wire_efficiency=wire_efficiency,
+        battery_power=battery_power, battery_current=battery_current, overall_efficiency=overall_efficiency,
+    )
+    return results
 
 
 def motor_resistance_from_no_load_current(no_load_current):
@@ -1007,7 +1026,21 @@ def mass_wires(
     mass_total = mass_conductor + mass_insulator
 
     if return_dict:
-        return locals()
+        # By name: after a graph break, `torch.compile()` of PyTorch 2.16 gives `locals()` without some of them
+        result = dict(
+            wire_length=wire_length, max_current=max_current, allowable_voltage_drop=allowable_voltage_drop,
+            material=material, insulated=insulated, max_voltage=max_voltage, wire_packing_factor=wire_packing_factor,
+            insulator_density=insulator_density, insulator_dielectric_strength=insulator_dielectric_strength,
+            insulator_min_thickness=insulator_min_thickness, return_dict=return_dict, density=density,
+            resistivity=resistivity, resistance=resistance, area_conductor=area_conductor,
+            volume_conductor=volume_conductor, mass_conductor=mass_conductor,
+        )
+        if insulated:
+            result |= dict(
+                insulator_thickness=insulator_thickness, radius_conductor=radius_conductor,
+                radius_insulator=radius_insulator, area_insulator=area_insulator, volume_insulator=volume_insulator,
+            )
+        return result | dict(mass_insulator=mass_insulator, mass_total=mass_total)
     else:
         return mass_total
 

@@ -11,6 +11,7 @@ from aerosandbox.common import (
     _find_in,
     _get_numbers,
     _is_differentiated,
+    _solve_with_numbers,
     _map_arrays,
     _map_tensors,
 )
@@ -995,7 +996,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             )  # Panels, one strip each
             numbers, (strengths, jacobian) = None, _solve_later(self, lambda numbers: solve(numbers)[1:], ((n,), (n, n)))
         else:
-            numbers, strengths, jacobian = solve(_get_numbers(self))
+            numbers, strengths, jacobian = _solve_with_numbers(self, solve)
         # Of a copy, as it is now: this one stores the results, which would keep it alive through PyTorch's graph (see
         # `np.differentiate_root()`)
         given = copy.copy(self)

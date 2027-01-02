@@ -15,6 +15,7 @@ from aerosandbox.numpy._dispatch import (
     is_symbolic,
     library_of,
     numpy as _onp,
+    untraced as _untraced,
 )
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._unsolved import Operation as _Operation
@@ -53,9 +54,8 @@ def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int, outputs: in
         raise ValueError("A B-spline needs at least 4 points along each axis.")
     knots = []
     for i, axis in enumerate(grid):
-        spline = _scipy.interpolate.make_interp_spline(
-            axis, coefficients, k=degree, axis=i
-        )
+        # (Untraced by `torch.compile()`: SciPy reads the read-only arrays above, which it would make writable, or raise for)
+        spline = _untraced(_scipy.interpolate.make_interp_spline, axis, coefficients, k=degree, axis=i)
         knots.append(spline.t)
         coefficients = _onp.moveaxis(spline.c, 0, i)
     return tuple(knots), coefficients
@@ -199,7 +199,7 @@ def interpolate_cubic(
         start = 3 * slopes[0] - h[0] * start / 2
     if order_1 == 2:
         end = 3 * slopes[-1] + h[-1] * end / 2
-    one, is_free_0, is_free_1 = _onp.ones(1), order_0 == 2, order_1 == 2
+    one, is_free_0, is_free_1 = _onp.ones(1), 1.0 if order_0 == 2 else 0.0, 1.0 if order_1 == 2 else 0.0
     above, on, below = (  # The diagonals of the tridiagonal system
         _onp.concatenate([one * is_free_0, right]),
         _onp.concatenate([one + is_free_0, diagonal, one + is_free_1]),

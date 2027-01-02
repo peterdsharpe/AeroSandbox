@@ -29,7 +29,7 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.geometry._common import nonzero, square_root
-from aerosandbox.numpy._dispatch import _precision, convert_like
+from aerosandbox.numpy._dispatch import _precision, convert_like, untraced
 
 # Samples of each patch for the first guess: so many that each piece has one closest point between two samples
 _SAMPLES = 24
@@ -258,7 +258,8 @@ class _Airfoils:
                 )
                 coefficients[:, 3] = points[:-1]
             else:
-                coefficients = CubicSpline(distances, points, bc_type=ends).c.transpose(
+                # (Untraced by `torch.compile()`: SciPy reads an airfoil's points, which are read-only, see `_in_aerosandbox()`)
+                coefficients = untraced(CubicSpline, distances, points, bc_type=ends).c.transpose(
                     1, 0, 2
                 )
             ### In the fraction of the length instead of the length
