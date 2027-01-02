@@ -591,6 +591,22 @@ def test_mirrored_volumes():
     assert [float(n.y_cg), float(n.Ixy), float(n.Iyz), float(n.Ixx)] == pytest.approx(
         [-float(m.y_cg), -float(m.Ixy), -float(m.Iyz), float(m.Ixx)]
     )
+    # By itself, a symmetric volume or propulsor measures itself and its mirror image, as a symmetric wing does; the
+    # airplane, which has the two as parts of their own, counts each once
+    points, faces = asb.Box([1, 2, 3]).mesh()
+    pair = asb.Volume(shape=asb.Mesh(points + [0.5, 2, 0.3], faces), mass=1, symmetric=True)
+    placed = asb.Airplane(parts=[pair]).volumes
+    both, total = pair.mass_properties(), sum(v.mass_properties() for v in placed)
+    keys = ("mass", "x_cg", "y_cg", "z_cg", "Ixx", "Iyy", "Izz", "Ixy", "Iyz", "Ixz")
+    assert [float(getattr(both, k)) for k in keys] == pytest.approx([float(getattr(total, k)) for k in keys], abs=1e-12)
+    assert [float(both.mass), float(both.y_cg), float(both.Ixx)] == pytest.approx([2, 0, 2 * 13 / 12 + 2 * 2**2])
+    assert pair.volume() == pytest.approx(12) == sum(v.volume() for v in placed)
+    assert asb.Airplane(parts=[pair]).mass_properties().mass == pytest.approx(2)
+    rotors = P(xyz_c=[0, 2, 0], radius=0.5, length=0.2, symmetric=True)
+    placed_rotors = asb.Airplane(propulsors=[rotors]).propulsors
+    for measure, by_hand in (("xsec_area", 2 * onp.pi * 0.5**2), ("xsec_perimeter", 2 * 2 * onp.pi * 0.5),
+                             ("volume", 2 * onp.pi * 0.5**2 * 0.2)):  # fmt: skip
+        assert getattr(rotors, measure)() == pytest.approx(by_hand) == sum(getattr(p, measure)() for p in placed_rotors)
 
 
 def test_options_by_name():

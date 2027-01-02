@@ -121,6 +121,8 @@ _common.card(_view, axes=False)
 
 A part with `symmetric=True` also has a mirror image about the airplane's XZ plane, and so do its children: the wing above has a nacelle, a rotor, a pylon, a battery, a tank, and a winglet on each side, though only it says `symmetric=True`. A child that should not have one, such as a pod on the center line of a symmetric wing, says `symmetric=False`. The default, `symmetric=None`, follows the parent; at the root of the airplane, it means no mirror image. The gear's group has `symmetric=True` on a fuselage that has none, so only the gear is mirrored. A turn that differs between the left and the right, such as a differential tilt, needs two parts.
 
+Measured by itself, a wing, propulsor or volume that says `symmetric=True` counts its mirror image, too, in its `volume()`, its areas and its `mass_properties()`. One that follows its parent measures one body. In `airplane.fuselages`, `airplane.propulsors` and `airplane.volumes`, a part and its mirror image are two placed copies of one body each (in `airplane.wings`, a symmetric wing stays one copy with both halves), so the airplane's totals count each once.
+
 ## What the analyses see
 
 `airplane.wings`, `.fuselages`, `.propulsors`, and `.volumes` give the parts of each kind as they are placed, in airplane axes, with their mirror images and without frames. These are what every analysis, drawing, mesh, and export reads, so all of them work with a tree. An analysis places the airplane once, when you make it: `analysis.airplane` is that placed copy.
