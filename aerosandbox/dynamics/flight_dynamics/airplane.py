@@ -277,8 +277,9 @@ def get_linearized_dynamics(
 
         * "CLadot", "Cmadot": derivatives with respect to d(alpha)/dt * c / (2 * V), from the
           time that the wing's downwash takes to reach the tail.
-        * "CLu", "CDu", "Cmu": derivatives with respect to u / V, which is the Mach number
-          times the derivative with respect to the Mach number. If the thrust line does not
+        * "CLu", "CDu", "Cmu": derivatives with respect to u / V at a fixed angle of attack: the
+          Mach number times the derivative with respect to it, plus the Reynolds number times
+          the derivative with respect to that. If the thrust line does not
           pass through the center of gravity, add 2 * Cm to "Cmu".
 
         As in AeroSandbox's analyses, "CL", "CD", and "CY" are in wind axes, and "Cl", "Cn",
@@ -820,7 +821,13 @@ def get_modes(
     `get_linearized_dynamics()` for the equations and their assumptions. In a climb or a
     descent, they can give the wrong sign of the spiral; for an airplane in trim, use
     `trim.linearize().modes()`, which holds in climbs and turns and counts the added mass of the
-    air. Works with arrays of
+    air. Without "CLu", "CDu" and "Cmu", which AeroSandbox's analyses don't give, the
+    coefficients don't change with the speed at a fixed angle of attack, but at low Reynolds
+    numbers an airfoil's moment does, and that can turn the phugoid's sign. For a glider of 0.7 kg
+    and 2 m of span at 14 m/s (a Reynolds number of 240,000), Cmu = -0.019 makes a
+    phugoid that dies out (-0.105 1/s) a divergence of the speed: +0.185 1/s by
+    `trim.linearize().modes()`, which differentiates the analysis in speed too, and +0.18 1/s in a
+    flight in time from a small upset. Works with arrays of
     operating points, and in an optimization, so that the modes can be constrained within an
     optimization problem.
 

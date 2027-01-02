@@ -358,6 +358,8 @@ def hold(decide, *args, message: str, same=None, built_on_args: bool = False):
     decision = decide(*values)
     if is_unsolved:
         _module("unsolved").hold(decide, args, decision, message, same, built_on_args)
+    elif (record := _record.get()) is not None and library not in ("jax", "torch"):
+        record.append((message, values, decision))  # Decided by numbers, for a later `replaying()` of this run
     return decision
 
 
@@ -452,6 +454,8 @@ _reference: contextvars.ContextVar[_Choices | None] = contextvars.ContextVar("re
 # Within `replaying()`: the choices of `hold()` of numbers, by what is chosen and the values it is chosen from
 _replay: contextvars.ContextVar[Callable[[str, list], Any] | None] = contextvars.ContextVar("replay", default=None)
 NOT_HELD = object()  # What `replay()` gives for a choice that it has not: `hold()` then decides by the values
+# Within `recording()`: the choices that `hold()` makes by the values of numbers, as (message, values, choice)
+_record: contextvars.ContextVar[list | None] = contextvars.ContextVar("record", default=None)
 
 
 @contextlib.contextmanager
@@ -469,9 +473,26 @@ def replaying(replay: Callable[[str, list], Any]) -> Generator[None, None, None]
         _replay.reset(token)
 
 
+@contextlib.contextmanager
+def recording(into: list) -> Generator[None, None, None]:
+    """
+    Within it, each choice that `hold()` makes by the values of numbers, which no `Opti` holds, is appended to `into` as
+    (message, values, choice): so that `replaying()` can give those numbers the choices of this run, as `Opti.require()`
+    records its function's, for the check after the solve.
+    """
+    token = _record.set(into)
+    try:
+        yield
+    finally:
+        _record.reset(token)
+
+
 def is_replaying() -> bool:
-    """Whether `hold()` gives the choices of another run now (`replaying()`): a shortcut for numbers must call it."""
-    return _replay.get() is not None
+    """
+    Whether `hold()` gives the choices of another run now (`replaying()`), or records them (`recording()`): a shortcut
+    for numbers must call it, so that its choice is one of those.
+    """
+    return _replay.get() is not None or _record.get() is not None
 _decides_by_values: contextvars.ContextVar[str | None] = contextvars.ContextVar("decides_by_values", default=None)
 
 
