@@ -255,11 +255,9 @@ def dumps(obj, metadata: dict[str, str]) -> str:
         if type(x) is tuple:
             return {"$tuple": [encode(v, f"{path}[{i}]") for i, v in enumerate(x)]}
 
-        if type(x) in (
-            dict,
-            _Results,
-            _ReadOnlyDict,
-        ):  # Results are saved as a dictionary
+        if type(x) in (dict, _ReadOnlyDict) or isinstance(
+            x, _Results
+        ):  # Results, also of their subclasses, are saved as a dictionary
             if all(type(k) is str and not k.startswith("$") for k in x):
                 return {k: encode_named(k, v, f"{path}[{k!r}]") for k, v in x.items()}
             return {
@@ -411,7 +409,6 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
         _get_private_data,
         _get_renamed,
         _make,
-        _to_store,
     )
 
     classes = _get_classes()
@@ -519,13 +516,7 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
                 f"the version that saved it stores a `{name}` otherwise",
             )
             # Not `setattr()`, which would call the setters of properties
-            obj.__dict__[k] = _to_store(
-                cls,
-                k,
-                decode_analysis(v)
-                if _is_place_for_analysis(k, cls)
-                else decode_named(k, v),
-            )
+            obj.__dict__[k] = decode_analysis(v) if _is_place_for_analysis(k, cls) else decode_named(k, v)
         return obj
 
     def decode(x):

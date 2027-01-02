@@ -103,7 +103,7 @@ print(printed)
 
 **The choice** is a compromise. A small propeller speeds up little air by a lot, which wastes power; a large one loses power to the friction of its long blades. A motor with a lower `Kv` needs less current but more voltage, and so more cells in series. Neither in cruise nor in the climb may the blades stall or the motor draw too much current. Here, blade stall rules out the small, steep propellers at the top left of @fig-example-motor-propeller-battery.
 
-Of the power that the battery gives in cruise, `{python} f"{final['overall efficiency'][0]:.0%}"` ends up moving the airplane.
+Of the power that the battery gives in cruise, `{python} f"{final['overall_efficiency'][0]:.0%}"` ends up moving the airplane.
 
 ## Use it for your own airplane
 

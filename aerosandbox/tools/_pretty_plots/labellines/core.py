@@ -9,7 +9,7 @@ from matplotlib.container import ErrorbarContainer
 from matplotlib.dates import DateConverter, num2date
 
 from aerosandbox._renamed import module_getattr
-from aerosandbox.tools.pretty_plots.labellines._utils import (
+from aerosandbox.tools._pretty_plots.labellines._utils import (
     ensure_float,
     maximum_bipartite_matching,
     always_iterable,

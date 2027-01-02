@@ -208,7 +208,7 @@ The two largest errors, of thin airfoils, come with a confidence below 0.9. But 
 | Close to the ground | not possible with NeuralFoil | `asb.AirfoilInviscid` |
 | Ice on the airfoil, strongly unsteady flow | nothing like this was in the training data | experiments, or a program for unsteady flow |
 
-`asb.AirfoilInviscid` is a panel method for incompressible flow. `asb.AirfoilInviscid([main, flap], op_point).Cl` is the lift of two airfoils that influence each other, and `ground_effect=True` adds the ground. It has no boundary layer, so it gives neither drag nor stall.
+`asb.AirfoilInviscid` is a panel method for incompressible flow. `asb.AirfoilInviscid([main, flap], op_point).CL` is the lift of two airfoils that influence each other, and `ground_effect=True` adds the ground. It has no boundary layer, so it gives neither drag nor stall.
 
 ## Check an optimized airfoil
 

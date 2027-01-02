@@ -105,6 +105,7 @@ def gradient(
     edge_order : {1, 2}, optional
         The order of accuracy at the boundaries. 1 means first order
         (forward/backward difference), 2 means second order. Default is 1.
+        With ``n=2``, the second order takes four points at each end.
     n : int, optional
         Order of the derivative to compute. Default is 1. Using ``n=2``
         results in less discretization error than ``gradient(gradient(f))``.
@@ -136,7 +137,7 @@ def gradient(
 
     results = []
     for i, h in zip(axes, spacings):
-        n_points = max(n, edge_order) + 1
+        n_points = n + edge_order
         if f.shape[i] < n_points:
             raise ValueError(f"This gradient needs at least {n_points} points.")
         df = _onp.diff(_onp.moveaxis(f, int(i), -1))
@@ -146,7 +147,11 @@ def gradient(
         slopes = df / h  # Between the points
         curvatures = 2 * (slopes[..., 1:] - slopes[..., :-1]) / (h[1:] + h[:-1])
         if n == 2:
-            parts = [curvatures[..., :1], curvatures, curvatures[..., -1:]]
+            first, last = curvatures[..., :1], curvatures[..., -1:]
+            if edge_order == 2:  # Of the cubic through the four points at each end
+                first = first - (curvatures[..., 1:2] - first) * (2 * h[0] + h[1]) / (h[0] + h[1] + h[2])
+                last = last + (last - curvatures[..., -2:-1]) * (2 * h[-1] + h[-2]) / (h[-1] + h[-2] + h[-3])
+            parts = [first, curvatures, last]
         else:
             first, last = slopes[..., :1], slopes[..., -1:]
             if edge_order == 2:
@@ -284,8 +289,9 @@ def differentiate_root(
     for good. Let it refer to a copy of that made before, or only to the values that it needs.
     For unknowns of an `Opti`, this takes Newton steps with a fixed Jacobian, one for each order that is exact: two, as an
     optimizer needs, and one more for each `gradient_of()` or `jacobian_of()` that runs, such as for stability
-    derivatives. `root` may also be unknowns whose values come from a solver wherever an `Opti` evaluates
-    them, as `np.call_later()` gives them; then so may `jacobian`.
+    derivatives. A derivative of an expression that uses the root, such as `opti.jacobian()`, takes one more step for
+    itself, so that derivatives of each order are exact there, too. `root` may also be unknowns whose values come from a
+    solver wherever an `Opti` evaluates them, as `np.call_later()` gives them; then so may `jacobian`.
 
     Parameters
     ----------
@@ -322,11 +328,18 @@ def differentiate_root(
     if jacobian is not None and library_of(jacobian) != "unsolved":  # (Unknowns of `call_later()` have none)
         jacobian = stop_derivatives(jacobian)
     inverse = 1 / slopes if jacobian is None else _onp.linalg.inv(jacobian)
-    for _ in range(_unsolved.n_newton_steps() if library == "unsolved" else 2):
-        residual = get_residual(root)
-        change = residual - stop_derivatives(residual)
-        if jacobian is None:
-            root = root - inverse * change
-        else:
-            root = root - (inverse @ change[..., None])[..., 0]
-    return _onp.asarray(root)
+    start = root
+
+    def take_steps(n: int):
+        root = start
+        for _ in range(n):
+            residual = get_residual(root)
+            change = residual - stop_derivatives(residual)
+            if jacobian is None:
+                root = root - inverse * change
+            else:
+                root = root - (inverse @ change[..., None])[..., 0]
+        # With k more steps, for a derivative of an expression that uses it, such as by `opti.jacobian()`
+        return _unsolved.redo_later(root, lambda k, _: take_steps(n + k), start)
+
+    return _onp.asarray(take_steps(_unsolved.n_newton_steps() if library == "unsolved" else 2))

@@ -1,13 +1,31 @@
 from aerosandbox._files import _to_write
 import aerosandbox.numpy as np
-from aerosandbox.common import AeroSandboxObject, _user_stacklevel
+import numpy as onp
+from aerosandbox.common import _Batched, _user_stacklevel
 from pathlib import Path
-from typing import Any, Iterator, Mapping, TYPE_CHECKING
+from typing import Any, Mapping, TYPE_CHECKING
 from aerosandbox.tools.string_formatting import trim_string
 from aerosandbox.numpy.typing import Array, Vectorizable
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airfoil import Airfoil
+
+
+def _both_zero(mass_a: Any, mass_b: Any, total_mass: Any) -> Any:
+    """
+    Where both masses of a sum are zero: False if nowhere, else True or an array of bools. Masses that are numbers, or
+    arrays of them, are read; tensors of PyTorch and JAX are not (so the result is their array of bools, computed with
+    operators, which cost tensors least); an unknown of an `Opti` counts as not zero.
+    """
+    library = np.library_of(total_mass)
+    if library is None:
+        if onp.all(total_mass):
+            return False
+        both = (mass_a == 0) & (mass_b == 0)
+        return both if onp.any(both) else False
+    if library in ("torch", "jax"):
+        return (mass_a == 0) * (mass_b == 0)
+    return False
 
 
 def _matrix(rows: list[list[Vectorizable]]) -> Array:
@@ -16,7 +34,7 @@ def _matrix(rows: list[list[Vectorizable]]) -> Array:
     return np.reshape(np.stack(elements, axis=-1), (*np.shape(elements[0]), 3, 3))
 
 
-class MassProperties(AeroSandboxObject):
+class MassProperties(_Batched):
     """
     The mass, center of gravity and inertia tensor of a rigid 3D object.
 
@@ -97,13 +115,17 @@ class MassProperties(AeroSandboxObject):
             of mass. 0 if this is a point mass.
         Ixy : Vectorizable
             Respective component of the inertia tensor, as measured about the component's center
-            of mass. 0 if this is symmetric about z.
+            of mass. 0 if the component is symmetric about the x-z plane (its left and right sides
+            alike, as most airplanes) or about the y-z plane.
         Iyz : Vectorizable
             Respective component of the inertia tensor, as measured about the component's center
-            of mass. 0 if this is symmetric about x.
+            of mass. 0 if the component is symmetric about the x-z plane (its left and right sides
+            alike) or about the x-y plane.
         Ixz : Vectorizable
             Respective component of the inertia tensor, as measured about the component's center
-            of mass. 0 if this is symmetric about y.
+            of mass. 0 if the component is symmetric about the x-y plane or about the y-z plane.
+            Left-right symmetry does not make it 0: an airplane's is not, unless its parts high and
+            low balance fore and aft.
         """
         if mass is None and all(type(x) is float and x == 0 for x in (x_cg, y_cg, z_cg, Ixx, Iyy, Izz, Ixy, Iyz, Ixz)):
             mass = 0  # Nothing at all, as in `sum(parts, start=asb.MassProperties())`: no mistake to warn of
@@ -148,98 +170,9 @@ class MassProperties(AeroSandboxObject):
             ]
         )
 
-    def __getitem__(self, index) -> "MassProperties":
-        """
-        Index one item from each attribute of a MassProperties instance.
-
-        Returns a new MassProperties instance.
-
-        Parameters
-        ----------
-        index
-            The index that is being called; e.g.,:
-
-            >>> mass_props = MassProperties(mass=np.linspace(1, 2, 11))
-            >>> first_mass_props = mass_props[0]
-
-        Returns
-        -------
-        MassProperties
-            A new MassProperties instance, where each attribute is subscripted at the given
-            value, if possible.
-        """
-        self_length = len(self)
-
-        # Python stops iterating over an object at the first IndexError
-        if np.ndim(index) == 0 and not isinstance(index, slice):
-            if not -self_length <= index < self_length:
-                raise IndexError(
-                    f"Index {index} is out of range for a MassProperties object of length {self_length}."
-                )
-
-        def get_item_of_attribute(a):
-            if hasattr(a, "__len__") and hasattr(a, "__getitem__"):
-                if len(a) == 1:
-                    return a[0]
-                elif len(a) == self_length:
-                    return a[index]
-                else:
-                    try:
-                        return a[index]
-                    except IndexError:
-                        raise IndexError(
-                            f"A state variable could not be indexed; it has length {len(a)} while the "
-                            f"parent has length {self_length}."
-                        )
-            else:
-                return a
-
-        inputs = {
-            "mass": self.mass,
-            "x_cg": self.x_cg,
-            "y_cg": self.y_cg,
-            "z_cg": self.z_cg,
-            "Ixx": self.Ixx,
-            "Iyy": self.Iyy,
-            "Izz": self.Izz,
-            "Ixy": self.Ixy,
-            "Iyz": self.Iyz,
-            "Ixz": self.Ixz,
-        }
-
-        return self.__class__(
-            **{k: get_item_of_attribute(v) for k, v in inputs.items()}
-        )
-
-    def __iter__(self) -> Iterator["MassProperties"]:
-        """Each of the items, as `self[i]` gives them."""
-        return (self[i] for i in range(len(self)))
-
-    def __len__(self) -> int:
-        length = 1
-        for v in [
-            self.mass,
-            self.x_cg,
-            self.y_cg,
-            self.z_cg,
-            self.Ixx,
-            self.Iyy,
-            self.Izz,
-            self.Ixy,
-            self.Iyz,
-            self.Ixz,
-        ]:
-            lv = np.length(v)
-            if lv != 1:
-                if length == 1:
-                    length = lv
-                elif length == lv:
-                    pass
-                else:
-                    raise ValueError(
-                        "State variables appear vectorized, but with different lengths!"
-                    )
-        return length
+    def _inputs(self) -> list[tuple[object, str]]:
+        """Return the inputs that can have one value for each item of a batch: (object, attribute name)."""
+        return [(self, name) for name in ("mass", "x_cg", "y_cg", "z_cg", "Ixx", "Iyy", "Izz", "Ixy", "Iyz", "Ixz")]
 
     def __array__(self, dtype=None, copy=None):
         """
@@ -261,6 +194,14 @@ class MassProperties(AeroSandboxObject):
     def __add__(self, other: "MassProperties") -> "MassProperties":
         """
         Combine one MassProperties object with another.
+
+        Where both masses are zero, such as of two empty tanks of a batch of fuel masses that starts at 0, the center
+        of gravity of the sum is the mean of theirs, the limit where both masses vanish alike. Its derivatives by the
+        masses there are those of that limit: right for parts that are filled alike, such as a left and a right tank,
+        and otherwise only if the parts with mass are added first (`airplane + tank_fore + tank_aft`). This holds for
+        masses that are numbers or arrays of them, also with unknowns of an `Opti` in the other values, and for tensors
+        of PyTorch and JAX. A mass that is an unknown of an `Opti` has the plain formula, as the solver keeps it off a
+        bound of 0; so do masses of opposite sign, as in `a - a`, whose sum has no center of gravity.
         """
         if not isinstance(other, MassProperties):
             raise TypeError(
@@ -268,9 +209,25 @@ class MassProperties(AeroSandboxObject):
             )
 
         total_mass = self.mass + other.mass
-        total_x_cg = (self.mass * self.x_cg + other.mass * other.x_cg) / total_mass
-        total_y_cg = (self.mass * self.y_cg + other.mass * other.y_cg) / total_mass
-        total_z_cg = (self.mass * self.z_cg + other.mass * other.z_cg) / total_mass
+        none: Any = False  # Where both masses are zero
+        if isinstance(total_mass, (float, int)):  # (A number that is not zero: as fast as can be)
+            if not total_mass:
+                none = _both_zero(self.mass, other.mass, total_mass)
+        elif type(total_mass) is not onp.ndarray or onp.count_nonzero(total_mass) != total_mass.size:
+            # (Else an array of numbers, not zero; `count_nonzero()` reads it faster than `.all()` or `== 0`)
+            none = _both_zero(self.mass, other.mass, total_mass)
+        if none is False:
+            total_x_cg = (self.mass * self.x_cg + other.mass * other.x_cg) / total_mass
+            total_y_cg = (self.mass * self.y_cg + other.mass * other.y_cg) / total_mass
+            total_z_cg = (self.mass * self.z_cg + other.mass * other.z_cg) / total_mass
+        else:  # Where both masses are zero, each counts as half a unit of mass. Elsewhere, `half` is 0, and the values
+            # are the same to the bit.
+            divisor = total_mass + none
+            half = none / 2
+            mass_a, mass_b = self.mass + half, other.mass + half
+            total_x_cg = (mass_a * self.x_cg + mass_b * other.x_cg) / divisor
+            total_y_cg = (mass_a * self.y_cg + mass_b * other.y_cg) / divisor
+            total_z_cg = (mass_a * self.z_cg + mass_b * other.z_cg) / divisor
         self_inertia_tensor_elements = self.get_inertia_tensor_about_point(
             x=total_x_cg, y=total_y_cg, z=total_z_cg, return_tensor=False
         )
@@ -481,7 +438,11 @@ class MassProperties(AeroSandboxObject):
             If J is the new inertia tensor, the tuple returned is
             (Jxx, Jyy, Jzz, Jxy, Jyz, Jxz).
         """
-
+        if isinstance(x, (list, tuple)):
+            raise TypeError(
+                "`get_inertia_tensor_about_point()` takes the point as its components x, y and z, each a number or an "
+                "array: `get_inertia_tensor_about_point(x, y, z)`, such as `(*point)` for a point `[x, y, z]`."
+            )
         R = [x - self.x_cg, y - self.y_cg, z - self.z_cg]
         RdotR = np.dot(R, R, manual=True)
 
@@ -537,7 +498,7 @@ class MassProperties(AeroSandboxObject):
             self.Izz < -tolerance,
         ]
 
-        eigs = np.linalg.eig(self.inertia_tensor)[0]
+        eigs = np.linalg.eigvalsh(self.inertia_tensor)  # Real, as the tensor is symmetric
 
         # ## This checks that the inertia tensor is positive definite, which is a necessary but not sufficient
         # condition for an inertia tensor to be physically possible.

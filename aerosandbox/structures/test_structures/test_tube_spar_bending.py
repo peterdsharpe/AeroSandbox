@@ -32,7 +32,8 @@ def test_uniform_load(load, assume_thin_tube):
     """
     Compare with the closed forms for a cantilever under a uniform load q: the bending moment q * (L - y)^2 / 2, the
     deflection q * L^4 / (8 * E * I) and slope q * L^3 / (6 * E * I) of the tip. The wall is thick, so that the formulas
-    for thin and thick tubes differ. The diameter is that of the middle of the wall.
+    for thin and thick tubes differ. The diameter is that of the middle of the wall. The bending moment and the shear
+    are positive if they bend the tip up, as in `CantileverBeam`; the stress is that of the bottom, positive in tension.
     """
     length, diameter, thickness, E = 17, 0.12, 0.03, 228e9
     opti = asb.Opti()
@@ -57,9 +58,10 @@ def test_uniform_load(load, assume_thin_tube):
     assert beam.du[-1] == pytest.approx(load * length**3 / (6 * EI), rel=1e-3)
 
     moment = load * (length - beam.y) ** 2 / 2
-    assert -beam.bending_moment == pytest.approx(
+    assert beam.bending_moment == pytest.approx(
         moment, rel=1e-3, abs=2e-3 * abs(moment[0])
     )
+    assert beam.shear_force[0] == pytest.approx(load * length, rel=1e-3)
     assert beam.stress_axial[0] == pytest.approx(
         moment[0] * 0.075 / moment_of_inertia, rel=1e-3
     )
@@ -283,8 +285,8 @@ def test_point_load(y_point):
 
     expected = -50 * y_point**2 * (30 - y_point) / (6 * EI)
     assert beam.u[-1] == pytest.approx(expected, rel=1e-3)
-    assert abs(beam.bending_moment[0]) == pytest.approx(50 * y_point, rel=1e-6)
-    assert abs(beam.shear_force[0]) == pytest.approx(50, rel=1e-6)
+    assert beam.bending_moment[0] == pytest.approx(-50 * y_point, rel=1e-6)  # A weight bends the tip down
+    assert beam.shear_force[0] == pytest.approx(-50, rel=1e-6)
     assert beam.shear_force[-1] == pytest.approx(0, abs=1e-6)
     assert beam.total_force() == pytest.approx(-50, rel=1e-6)
 
@@ -337,8 +339,10 @@ def test_draw_with_point_loads():
 
     opti = asb.Opti()
     beam = make_beam(opti, point_forces={4: -50})
-    opti.solve(verbose=False)(beam).draw(show=False)
-    assert "-50 N" in [text.get_text() for text in plt.gcf().axes[1].texts]
+    _, given = plt.subplots(2, 3)
+    axs = opti.solve(verbose=False)(beam).draw(show=False, axs=given)
+    assert axs.shape == (2, 3) and axs[0, 1] is given[0, 1]
+    assert "-50 N" in [text.get_text() for text in given[0, 1].texts]
 
 
 def test_options_by_name_and_old_names():

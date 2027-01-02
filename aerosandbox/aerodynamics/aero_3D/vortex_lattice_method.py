@@ -1245,7 +1245,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         but not the leading or the trailing edge; the nodes between it and these (or the node of another hinge) move in
         proportion, linearly in the hinge's x. So a deflection acts on whole panels, and the results have no kink as a
         hinge moves (Peter Sharpe's ruling, 2026-12-27). Where a hinge is on a node, nothing moves. Which node moves is
-        decided at the initial guess of an optimization, and held (`np.hold()`), and for arrays that JAX traces, by the
+        decided at the initial guess of an optimization, and held (`np._dispatch.hold()`), and for arrays that JAX traces, by the
         same formula, with the index traced. Without an `Opti`, it is decided anew at each run, so the results step
         where the nearest node changes, halfway between two nodes: with 10 panels, by up to about 0.7% in CL and 2% in
         Cm near the trailing edge, within the mesh's own error (80 panels differ from 10 by 3 to 5% in CL, up to 11% in
@@ -1580,7 +1580,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         if c is None:
             c = np.reshape(self.vortex_strengths, -1)
-            colorbar_label = "Vortex Strengths"
+            colorbar_label = "Vortex Strengths" if colorbar_label is None else colorbar_label
 
         lines = (
             self._get_streamlines_to_draw(streamlines, recalculate_streamlines)
@@ -1651,7 +1651,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
             ### Draw the streamlines
             if draw_streamlines:
-                import aerosandbox.tools.pretty_plots as p
+                import aerosandbox.tools._pretty_plots as p
 
                 for line in lines:
                     plotter.add_mesh(

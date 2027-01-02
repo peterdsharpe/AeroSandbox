@@ -5,9 +5,8 @@ AeroSandbox 5.0 names each angle in degrees with `_deg`: `alpha_deg`, `twist_deg
 without a suffix is SI, so radians for an angle. An argument, attribute, result, method, or function by an old name
 raises an error that names the new one, also in a method that overrides one of AeroSandbox's. Arguments in degrees are
 given by name only, never by position, so that each call names the unit, and a later version could take angles in
-radians without changing what an old call means. The exceptions: a method of an external program named for its one
-angle, such as `XFoil.alpha(5)`, since the program defines that angle in degrees, so its unit can't change; and the
-`approach_angle_deg` of `library.field_lengths`, which version 4 already took by position, under this name.
+radians without changing what an old call means. The exception: a method of an external program named for its one
+angle, such as `XFoil.alpha(5)`, since the program defines that angle in degrees, so its unit can't change.
 
 One table, `RENAMED`, holds the old names of angles. An entry applies to a class, function, results, or module only
 where that has the new name, so `alpha` stays valid where it is a transparency, and `deflection` where it is in metres.
@@ -18,12 +17,13 @@ bases' tables add to:
   `_stored`, and an argument or attribute by the old name raises an error that says what to write.
 
 The hooks that use the tables: `AeroSandboxObject` (arguments, attributes, pickles), `_Results` (keys),
-`_data_format.loads()` (files of earlier versions), `renamed_arguments` (functions and methods), and `module_getattr`
-(names of a module, also those that moved or are gone). `by_position_error()` is the error for options given by position.
+`_data_format.loads()` (files of earlier versions), `renamed_arguments` (functions and methods), `old_keywords`
+(other old names of a function's arguments, which work until version 6), and `module_getattr` (names of a module, also
+those that moved or are gone). `by_position_error()` is the error for options given by position.
 A member of version 4 that is private since 5.0 keeps its old name as an `OldMember` in its class.
 
 An error that a script written for AeroSandbox 4 is likely to meet ends with a note that says where the guide to version 5
-is, `with_guide()`, so that its message stays short; the first warning about an old name has its address, `guide_once()`.
+is, `with_guide()`, so that its message stays short; each warning about an old name has its address, `guide()`.
 Errors that a script for version 5 meets in daily work, such as a failed solve, have no such note.
 """
 
@@ -48,7 +48,6 @@ _GUIDE_NOTE = (
     f"Written for AeroSandbox 4? The guide to version 5, which you can also give to a coding agent: {GUIDE} "
     f"({GUIDE_ADDRESS})"
 )
-_guide_named = False  # Whether a warning has named the guide in this process
 
 
 def with_guide(error: _E) -> _E:
@@ -58,12 +57,12 @@ def with_guide(error: _E) -> _E:
     return error
 
 
-def guide_once() -> str:
-    """Return a sentence with the address of the guide to version 5 the first time in a process, then nothing."""
-    global _guide_named
-    if _guide_named:
-        return ""
-    _guide_named = True
+def guide() -> str:
+    """
+    Return a sentence with where the guide to version 5 is, in the package and on the site, for each warning about an
+    old name: Python shows each warning once at each place already, and one that is silenced would otherwise take the
+    only address with it.
+    """
     return f" The guide to version 5: {GUIDE} ({GUIDE_ADDRESS})."
 
 
@@ -81,7 +80,7 @@ RENAMED = {
     "flap_deflection_angle": "flap_deflection_angle_deg",
     "sweep": "sweep_deg",
     "phi": "phi_deg",
-    "angle_of_attack": "angle_of_attack_deg",
+    "angle_of_attack": "alpha_deg",
     "bank_angle": "bank_angle_deg",
     "flight_path_angle": "flight_path_angle_deg",
     "mset_alpha": "mset_alpha_deg",
@@ -145,7 +144,7 @@ def new_name(cls: type, old: str, what: str = "attribute") -> str | None:
         error = TypeError if what == "argument" else AttributeError
         raise with_guide(error(f"{owner}: the {what} `{old}` is now {entry[1]}."))
     warnings.warn(
-        f"{owner}: the {what} `{old}` is now `{entry}`. The old name works until version 6." + guide_once(),
+        f"{owner}: the {what} `{old}` is now `{entry}`. The old name works until version 6." + guide(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -169,6 +168,7 @@ def old_arguments(init: Callable[..., None]) -> Callable[..., None]:
                 kwargs[new] = kwargs.pop(old)
         init(self, *args, **kwargs)
 
+    setattr(wrapper, "_takes_old_names", True)  # For `common._get_argument_names()`, which looks through it
     return wrapper
 
 
@@ -188,7 +188,7 @@ class OldMember:
     def __get__(self, obj: Any, cls: type) -> Any:
         warnings.warn(
             f"`{cls.__name__}.{self.old}` is now `{cls.__name__}.{self.new}`, which is not part of the API of AeroSandbox: "
-            "it may change or go in any version. The old name works until version 6." + guide_once(),
+            "it may change or go in any version. The old name works until version 6." + guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -225,7 +225,7 @@ def by_position_error(owner: str, given: Sequence[str], taken: Sequence[str]) ->
     Return the error for a call that gives arguments by position that `owner` takes by name only: it names them,
     `given`, where Python's own error only counts them, and those that it takes by position, `taken`.
     """
-    angles = any(name.endswith("_deg") for name in given)
+    angles = given[0].endswith("_deg")
     error = TypeError(
         f"{owner}: give {', '.join(f'`{name}`' for name in given)} by name, such as `{given[0]}=...`, not by "
         f"position. Since AeroSandbox 5.0, it takes {', '.join(f'`{name}`' for name in taken) or 'nothing'} by "
@@ -293,7 +293,7 @@ def check_override(owner: str, method, base) -> None:
 
 def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
     """Make a function or method raise errors that name the new names of its arguments in degrees; see above."""
-    rules = get_rules(f)
+    rules = get_rules.__wrapped__(f)  # Once, and not in the cache, which would keep a function made in a function
     owner = f"{getattr(f, '__qualname__', f)}()"
 
     @functools.wraps(f)
@@ -303,6 +303,34 @@ def renamed_arguments(f: Callable[_P, _R]) -> Callable[_P, _R]:
         return f(*args, **kwargs)
 
     return wrapper
+
+
+def old_keywords(**renamed: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """
+    Make a function take the old names of its arguments, `old="new"`, with a `DeprecationWarning`, until version 6, as
+    `new_name()` does for a class. They are not in its signature, which stays that of the function.
+    """
+
+    def decorate(f: Callable[_P, _R]) -> Callable[_P, _R]:
+        owner = f"{getattr(f, '__qualname__', f)}()"
+
+        @functools.wraps(f)
+        def wrapper(*args: Any, **kwargs: Any) -> _R:
+            for old in [k for k in kwargs if k in renamed]:
+                new = renamed[old]
+                if new in kwargs:
+                    raise with_guide(TypeError(f"{owner}: give `{new}` alone: `{old}` is its old name."))
+                warnings.warn(
+                    f"{owner}: the argument `{old}` is now `{new}`. The old name works until version 6." + guide(),
+                    DeprecationWarning,
+                    stacklevel=_user_stacklevel(),
+                )
+                kwargs[new] = kwargs.pop(old)
+            return f(*args, **kwargs)
+
+        return wrapper
+
+    return decorate
 
 
 def module_getattr(
@@ -333,7 +361,7 @@ def module_getattr(
         if new is not None:
             warnings.warn(
                 f"`{module}.{name}` is now `{new}`, which is not part of the API of AeroSandbox: it may change or go "
-                f"in any version. The old name works until version 6." + guide_once(),
+                f"in any version. The old name works until version 6." + guide(),
                 DeprecationWarning,
                 stacklevel=_user_stacklevel(),
             )

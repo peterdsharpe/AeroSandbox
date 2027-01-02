@@ -246,15 +246,122 @@ def test_indexing():
         assert np.all(op_point.alpha_deg == 3) and op_point.beta_deg == 1
     assert op_points[1].velocity == 34
 
-    with pytest.raises(ValueError, match="velocity \\(3,\\), alpha_deg \\(2,\\)"):
+    with pytest.raises(ValueError, match="`velocity` \\(3,\\), `alpha_deg` \\(2,\\)"):
         len(asb.OperatingPoint(velocity=np.ones(3), alpha_deg=np.ones(2)))
 
 
+class _MyMassProperties(asb.MassProperties):
+    pass
+
+
+# Objects of each class that can be a batch, with two of their inputs `a` and `b`, by name
+BATCHES = {
+    "OperatingPoint": (lambda a, b: asb.OperatingPoint(velocity=a, alpha_deg=b), "velocity", "alpha_deg"),
+    "Atmosphere": (lambda a, b: asb.Atmosphere(altitude=a, temperature_deviation=b), "altitude", "temperature_deviation"),
+    "MassProperties": (lambda a, b: _MyMassProperties(mass=a, x_cg=b), "mass", "x_cg"),
+    "Dynamics": (
+        lambda a, b: asb.DynamicsRigidBody3DBodyEuler(
+            mass_props=asb.MassProperties(mass=a), w_b=b, added_mass=onp.arange(36.0).reshape(6, 6)
+        ),
+        "mass_props.mass",
+        "w_b",
+    ),
+}
+
+
+def _get(obj, name: str):
+    for part in name.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+@pytest.mark.parametrize("kind", BATCHES)
+def test_items_of_batches_are_copies(kind):
+    """
+    Items are copies, as NumPy gives them: a write into an input after `[i]` leaves them as they were, also in an `Opti`,
+    where they raised a `StalePartError` about an `A[0]` that the user never wrote.
+    """
+    make, first, _ = BATCHES[kind]
+    a = onp.array([20.0, 21.0, 22.0])
+    items = make(a, onp.array([1.0, 2.0, 3.0]))[:2]  # (A part, where `[0]` of a vector is a copy anyway)
+    a[0] = 30.0
+    assert onp.all(_get(items, first) == [20.0, 21.0])
+    opti = asb.Opti()
+    x = opti.variable(init_guess=20.0, shape=3)
+    a = x * 1.0
+    items = make(a, onp.array([1.0, 2.0, 3.0]))[:2]
+    a[0] = 30.0
+    opti.minimize(np.sum(a**2))
+    sol = opti.solve(verbose=False)
+    assert sol(_get(items, first)) == pytest.approx(sol(x)[:2])
+
+
+@pytest.mark.parametrize("kind", BATCHES)
+def test_items_of_batches_are_those_of_numpy(kind):
+    """
+    The inputs of a batch broadcast together, and `[i]` selects items as NumPy does, `len()` and iteration along the
+    first axis. (Before, `MassProperties`, `Atmosphere` and the dynamics took each input's first axis: of a grid, their
+    items were on its diagonal, or an error.) A subclass, its own attributes, and one added mass for all items stay.
+    """
+    make, first, second = BATCHES[kind]
+    a, b = onp.array([[10.0], [12.0]]), onp.array([1.0, 2.0, 3.0])
+    A, B = onp.broadcast_arrays(a, b)
+    batch = make(a, b)
+    batch.label = "mine"
+    assert len(batch) == len(list(batch)) == 2
+    for index in (0, -1, slice(1, None), (1, 2), (..., 0), onp.array([False, True]), [1, 0, 1], (slice(None), [0, 2])):
+        item = batch[index]
+        assert type(item) is type(batch) and item.label == "mine"
+        for got, expected in zip(onp.broadcast_arrays(_get(item, first), _get(item, second)), (A[index], B[index])):
+            assert got.shape == expected.shape and onp.all(got == expected)
+    assert all(item == batch[i] for i, item in enumerate(batch))
+    if kind == "Dynamics":
+        assert onp.all(batch[1, 2].added_mass == onp.arange(36.0).reshape(6, 6))
+        batch.added_mass = onp.broadcast_to(onp.arange(2.0)[:, None, None, None], (2, 1, 6, 6))  # One for each row
+        assert onp.all(batch[..., 0].added_mass == onp.arange(2.0)[:, None, None])
+        added = batch[:, [0, 2]].added_mass
+        assert added is not None and onp.shape(added) == (2, 2, 6, 6)
+
+
+@pytest.mark.parametrize("kind", BATCHES)
+def test_an_index_outside_of_a_batch_raises(kind):
+    """For every library; JAX takes the nearest item of an array without an error (`MassProperties` raised before)."""
+    jnp = pytest.importorskip("jax.numpy")
+    make = BATCHES[kind][0]
+    for library in (onp, jnp):
+        batch = make(library.array([[10.0], [12.0]]), library.array([1.0, 2.0, 3.0]))
+        assert float(_get(batch[-2, 2], BATCHES[kind][2])) == 3
+        for index in (2, -3, (0, 3), (..., -4), (0, 0, 0)):
+            with pytest.raises(IndexError):
+                batch[index]
+
+
+@pytest.mark.parametrize("kind", BATCHES)
+def test_an_object_without_a_batch_is_one_item(kind):
+    """
+    `len()` is 1 and iteration gives the object once; `[0]` and `[-1]` give it, and `[...]` and `[()]`, as of a 0-d array in
+    NumPy; other indices raise, also `[:]`. (Before, iterating over an `Atmosphere` or dynamics never ended, and an
+    `OperatingPoint` had no `[0]`, which 4.6 had.)
+    """
+    single = BATCHES[kind][0](10.0, 1.0)
+    assert len(single) == len(list(itertools.islice(single, 3))) == 1
+    assert single[0] == single[-1] == single[...] == single[()] == next(iter(single)) == single
+    for index in (1, -2, slice(None), None, True, (0,)):
+        with pytest.raises(IndexError):
+            single[index]
+
+
 def test_state_as_a_vector():
+    """Deprecated, since a 5.x release may add state variables: by name, the state needs no position."""
     op_point = asb.OperatingPoint(velocity=2, alpha_deg=3, r=7)
-    state = op_point.unpack_state()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert op_point.get_new_instance_with_state({"velocity": 2}) == op_point
+    with pytest.warns(DeprecationWarning, match=r"`unpack_state\(\)` is deprecated.*\{\"velocity\": 30\}"):
+        state = op_point.unpack_state()
     assert state == (op_point.atmosphere, 2, 3, 0, 0, 0, 7)
-    assert op_point.get_new_instance_with_state(state) == op_point
-    with pytest.raises(ValueError, match="differing number of elements"):
+    with pytest.warns(DeprecationWarning, match=r"a sequence in `get_new_instance_with_state\(\)` is deprecated"):
+        assert op_point.get_new_instance_with_state(state) == op_point
+    with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="differing number of elements"):
         op_point.pack_state([1, 2, 3])
     assert "alpha_deg: 3" in repr(op_point)

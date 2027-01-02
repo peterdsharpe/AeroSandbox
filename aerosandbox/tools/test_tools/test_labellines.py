@@ -9,7 +9,7 @@ import pytest
 from matplotlib import MatplotlibDeprecationWarning
 
 from aerosandbox.tools.pretty_plots.labellines import labelLines
-from aerosandbox.tools.pretty_plots.labellines.core import _labelLine
+from aerosandbox.tools._pretty_plots.labellines.core import _labelLine
 
 X = np.linspace(0, 1, 101)
 

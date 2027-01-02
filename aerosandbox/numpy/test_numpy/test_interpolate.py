@@ -1,3 +1,5 @@
+from typing import Any
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -117,6 +119,37 @@ def test_interpolate_cubic_in_optimization():
         assert opti.initial()(slopes) == pytest.approx(spline(3.0, 2), rel=1e-6)
 
 
+def test_interpolate_cubic_is_that_of_scipy():
+    """
+    The values of SciPy's `CubicSpline`, with its conditions at the ends ("not-a-knot" by default, also through two and
+    three points), for `fp` of one value at each point (1D: a 1D fp was read as rows, with a wrong result), or several,
+    inside and outside, with numbers and in an `Opti`.
+    """
+    import scipy.interpolate
+
+    x = onp.array([[-0.5, 0.05, 1.0], [2.1, 3.9, 4.5]])
+    conditions: list = ["not-a-knot", "natural", "clamped", ((1, 0.3), "not-a-knot"), ("natural", (2, -0.2)), ((1, 0.0), (1, 1.0))]
+    for n in (2, 3, 4, 6):
+        xp = onp.array([0, 0.1, 0.5, 2.0, 2.2, 4.0])[:: 6 // n][:n]
+        for fp in (onp.cos(xp), onp.stack([onp.cos(xp), xp**2], axis=-1)[:, None, :]):
+            for condition in conditions:  # With derivatives of the shape of a row of `fp`, which SciPy needs
+                bc_type: Any = condition if isinstance(condition, str) else tuple(
+                    c if isinstance(c, str) else (c[0], c[1] * onp.ones(fp.shape[1:])) for c in condition
+                )
+                expected = scipy.interpolate.CubicSpline(xp, fp, bc_type=bc_type)(x)
+                assert np.interpolate_cubic(x, xp, fp, bc_type) == pytest.approx(expected, rel=1e-12, abs=1e-12)
+    opti = asb.Opti()
+    v = opti.variable(init_guess=x)
+    expected = scipy.interpolate.CubicSpline(xp, onp.cos(xp))(x)
+    assert opti.value(np.interpolate_cubic(v, xp, onp.cos(xp))) == pytest.approx(expected, rel=1e-12, abs=1e-12)
+    with pytest.raises(ValueError, match="bc_type"):
+        np.interpolate_cubic(x, xp, onp.cos(xp), ((3, 0.0), (1, 0.0)))  # Was read as (1, 0.0)
+    with pytest.raises(ValueError, match="at least 2 points"):  # It raised an `IndexError`
+        np.interpolate_cubic(x, xp[:1], onp.cos(xp[:1]))
+    with pytest.raises(ValueError, match="one value, or one row, for each point"):  # It raised an `IndexError`
+        np.interpolate_cubic(x, xp, onp.cos(xp[:-1]))
+
+
 @pytest.mark.parametrize("to_array", [np.array, cas.DM])
 @pytest.mark.parametrize("method", ["linear", "bspline"])
 def test_interpn(grid, method, to_array):
@@ -126,6 +159,8 @@ def test_interpn(grid, method, to_array):
     result = np.interpn(points, values, to_array(xi), method=method)
     assert result.shape == (2,)
     assert result == pytest.approx(xi @ [2, 3, -1])
+    flipped = (points[0], points[1][::-1], points[2][::-1])  # Descending axes, as SciPy takes them
+    assert np.interpn(flipped, values[:, ::-1, ::-1], to_array(xi), method=method) == pytest.approx(result, rel=1e-14)
     result = np.interpn(points, values, to_array(xi[0]), method=method)
     assert result == pytest.approx(xi[0] @ [2, 3, -1])
 

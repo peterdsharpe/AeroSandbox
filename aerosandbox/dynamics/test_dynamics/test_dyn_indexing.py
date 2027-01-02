@@ -58,6 +58,26 @@ def test_dyn_indexing_keeps_forces():
     assert dyn[2].hz_b == 5
 
 
+class _Glider(asb.DynamicsPointMass2DCartesian):
+    """A user's subclass, with attributes of its own that are not inputs of the batch."""
+
+    def __init__(self, drag_area: float = 0.1, **state):
+        super().__init__(**state)
+        self._drag_area = drag_area  # Stored under another name than the argument's
+        self.polar = np.array([0.02, 0.05])
+        self.controls = ["elevator", "flap"]
+
+
+def test_attributes_of_a_subclass_are_not_in_the_batch():
+    """The inputs are those of the nearest class of AeroSandbox. (Before, `len()` counted the subclass's lists.)"""
+    single, path = _Glider(), _Glider(x_e=np.arange(5.0), u_e=10.0)
+    assert len(single) == len(list(single)) == 1
+    assert len(path) == len(list(path)) == 5
+    item = path[3]
+    assert type(item) is _Glider and item.x_e == 3 and item.controls == ["elevator", "flap"]
+    assert all(item.polar == [0.02, 0.05]) and item._drag_area == 0.1
+
+
 def test_new_state_with_a_typo():
     """Unknown names used to be ignored."""
     dyn = asb.DynamicsPointMass2DCartesian(u_e=1)
@@ -84,7 +104,7 @@ def test_state_as_a_vector():
 
 def test_states_of_different_lengths_raise_an_error():
     dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.zeros(3), u_e=np.zeros(4))
-    with pytest.raises(ValueError, match="different lengths"):
+    with pytest.raises(ValueError, match="don.t broadcast together"):
         len(dyn)
 
 
