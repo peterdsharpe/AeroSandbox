@@ -2043,3 +2043,24 @@ def test_explain_with_the_residuals_constrained_outside():
     assert any("residuals" in t["term"] for t in held["terms"])
     with pytest.raises(RuntimeError, match=r"unsolved: vortex_strengths \(nonlinear_lifting_line\.py:\d+\)"):
         opti.analyze()  # It would hold them, whose equations are the user's, at their guesses
+
+
+@pytest.mark.parametrize("analysis", ["LiftingLine", "NonlinearLiftingLine"])
+def test_smooth_wing_of_different_airfoils_has_their_airfoils_along_its_span(analysis):
+    """
+    The strips of a smooth wing get the airfoils of its curve where they are, as those of its straight pieces do: they
+    got the airfoils of the curve's first pieces, so the wing of naca0012 to naca4412 had those of its root along
+    its span: here CL 32% low, and 17% on a wing of NACA airfoils of 1 to 4% camber.
+    """
+    xsecs = [
+        asb.WingXSec(xyz_le=[0.05 * y, y, 0], chord=1.0 - 0.1 * y, airfoil=asb.Airfoil(name))
+        for y, name in enumerate(["naca0012", "naca2412", "naca4412", "naca6412"])
+    ]
+    smooth = asb.Wing(symmetric=True, loft="smooth", xsecs=xsecs)
+    op_point = asb.OperatingPoint(velocity=30, alpha_deg=4)
+    model = getattr(asb, analysis)
+
+    def lift(wing, resolution):
+        return model(asb.Airplane(wings=[wing], xyz_ref=[0.25, 0, 0]), op_point, spanwise_resolution=resolution).run()["CL"]
+
+    assert lift(smooth, 8) == pytest.approx(lift(smooth.subdivide_sections(8), 1), rel=5e-3)  # (Was 32% off)
