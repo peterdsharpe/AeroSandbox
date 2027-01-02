@@ -979,7 +979,7 @@ def test_options_are_given_by_name(Analysis, fourth):
         Analysis(airplane, op_point, None, True)
     if hasattr(Analysis, "run_with_stability_derivatives"):
         analysis = Analysis(airplane, op_point, None)
-        with pytest.raises(TypeError, match="give `alpha`, `beta`, `p`, `q`, `r` by name"):
+        with pytest.raises(TypeError, match="give `alpha`, `beta`, `p`, `q`, `r`, `u` by name"):
             analysis.run_with_stability_derivatives(True, False)
 
 

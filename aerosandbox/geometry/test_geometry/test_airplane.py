@@ -840,9 +840,9 @@ def test_review_of_a_trimmed_batch_takes_the_deflections_of_each_state():
 @pytest.mark.filterwarnings("error:.*design review")
 def test_review_modes_are_those_of_linearize():
     """
-    The review's modes are those of `trim.linearize().modes()` at a trim, to rounding, where `get_modes()` (level flight,
-    coefficients that don't change with the speed) gets a sign wrong: the phugoid of a glider at a low Reynolds number,
-    and the spiral of a batch of steep climbs.
+    The review's modes are those of `trim.linearize().modes()` at a trim, to the tolerance of its solver, where `get_modes()` gets a sign
+    wrong: the phugoid of a glider at a low Reynolds number without the derivatives by the speed (`u=True` has them), and
+    the spiral of a batch of steep climbs (level flight).
     """
     has_torch = importlib.util.find_spec("torch") is not None
     if has_torch:  # Before the objects that its tensors meet
@@ -851,7 +851,7 @@ def test_review_modes_are_those_of_linearize():
     def same_modes(review, trim):
         for mode, values in trim.linearize().modes().items():
             for key, value in values.items():
-                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-8, nan_ok=True)
+                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-6, nan_ok=True)
 
     # The glider of design-studies.qmd at 14 m/s (Re 240,000): the SD7037's moment changes with the speed, Cmu -0.019
     foil, tail_foil = asb.KulfanAirfoil("sd7037"), asb.KulfanAirfoil("naca0008")
@@ -869,10 +869,12 @@ def test_review_modes_are_those_of_linearize():
     review = asb.review(glide.airplane, glide.op_point, mass_props, analyses=(asb.AeroBuildup,))
     same_modes(review, glide)
     assert review["modes"]["phugoid"]["eigenvalue_real"] > 0.1  # It grows (+0.18 1/s in a flight in time)
-    aero = asb.AeroBuildup(glide.airplane, glide.op_point).run_with_stability_derivatives()
-    with warnings.catch_warnings():  # (Of the equations of level flight in a descent, where it sees a sign change)
-        warnings.simplefilter("ignore")
-        assert asb.get_modes(glide.airplane, glide.op_point, mass_props, aero)["phugoid"]["eigenvalue_real"] < 0
+    for u, grows in [(False, False), (True, True)]:
+        aero = asb.AeroBuildup(glide.airplane, glide.op_point).run_with_stability_derivatives(u=u)
+        with warnings.catch_warnings():  # (Of the equations of level flight in a descent, and of no "Cmu")
+            warnings.simplefilter("ignore")
+            phugoid = asb.get_modes(glide.airplane, glide.op_point, mass_props, aero)["phugoid"]
+        assert (phugoid["eigenvalue_real"] > 0.1) == grows
     assert "Modes by AeroBuildup, straight and descending at " in str(review)
 
     # Steep climbs, (2,) speeds by (2, 1) loadings: the spiral grows, where the equations of level flight say that it
