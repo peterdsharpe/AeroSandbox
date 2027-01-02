@@ -2277,9 +2277,9 @@ class _Sections:
         m/s). A warning says so where that matters (the margin below 0, or at a solution of an `Opti` below 0.5) and the two
         differ by more than 0.02. Where the lead passes from such a pair to a real eigenvalue as the design changes, the
         margin need not grow with the stiffness, so a sizing may have several local optima: on that wing with a 1 mm
-        leading-edge rod, at 47.6 m/s, the margin is 0.058 with a D-box skin of 0.30 mm, -0.030 with 0.46 mm and 0.098
-        with 0.57 mm: a skin of 0.30 mm holds it, but from starts near 0.57 mm a sizing ends at 0.49 mm, heavier,
-        and from 0.74 mm at 0.76 mm. Solve such a sizing from several starts (`opti.solve_multistart()`). Only symmetric
+        leading-edge rod, at 47.6 m/s, the margin is 0.043 with a D-box skin of 0.30 mm, -0.049 with 0.46 mm and 0.080
+        with 0.57 mm: a skin of 0.30 mm holds it, but from starts near 0.57 mm a sizing ends at 0.50 mm, heavier,
+        and from 0.74 mm at 0.30 mm. Solve such a sizing from several starts (`opti.solve_multistart()`). Only symmetric
         deflections: not roll or ailerons.
 
         Parameters
