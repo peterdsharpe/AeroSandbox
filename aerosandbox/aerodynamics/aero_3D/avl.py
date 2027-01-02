@@ -297,6 +297,12 @@ class AVL(ExplicitAnalysis):
 
             AVL's own results in other axes are "CX", "CY_b" and "CZ" (forces in body axes), and
             "Cl'" and "Cn'" (moments in stability axes).
+
+            There are no derivatives by the speed ("CLu", "CDu", "Cmu", ...), which `asb.get_modes()`
+            needs for the phugoid: AVL's coefficients change with the speed only through the
+            nondimensional rates, at the Mach number given, without viscous drag, so the derivatives
+            by the velocity in its output hold nothing of the Mach and Reynolds numbers. For them,
+            use the `run_with_stability_derivatives(u=True)` of another analysis.
         """
         _refuse_derivatives("AVL", self)
         with tempfile.TemporaryDirectory() as directory:

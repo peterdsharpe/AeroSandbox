@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.tools._drawing_style import _drawing_style
 from aerosandbox.numpy.integrate_discrete import integrate_discrete_intervals
 from aerosandbox.numpy._unsolved import NoValueYet
 from typing import Callable
@@ -8,6 +9,30 @@ from typing import Callable
 class TubeSparBendingStructure(asb.ImplicitAnalysis):
     """
     Model the bending of a cantilever tube spar using Euler-Bernoulli beam theory.
+
+    Attributes
+    ----------
+    All are arrays with one value for each of the `n_points` stations `y`, from the root (y = 0) to the tip.
+    Loads are those inside the spar, from everything outboard; "up" is the direction of a positive force.
+
+    y : np.ndarray
+        The stations along the spar [m].
+    u, du, ddu : np.ndarray
+        The upward deflection [m], its slope [-], and its curvature [1/m].
+    shear_force : np.ndarray
+        The shear force [N]. Positive if the loads outboard pull up, as `shear` of `CantileverBeam`.
+    bending_moment : np.ndarray
+        The bending moment [Nm]. Positive if it bends the tip up, so that the top is compressed, as in
+        `CantileverBeam` and `AeroelasticAnalysis`. (Before version 5, the opposite sign.)
+    stress_axial : np.ndarray
+        The axial stress at the bottom of the tube, on its outer surface [Pa]. Positive in tension, so where the
+        spar bends the tip up; that at the top is its negative.
+    diameter, wall_thickness, elastic_modulus, distributed_force : np.ndarray
+        The inputs at the stations.
+    I : np.ndarray
+        The area moment of inertia of the tube [m^4], at the stations.
+    dEIddu : np.ndarray
+        The derivative of EI u'' along the spar [N]: minus `shear_force`.
     """
 
     # Counts and indices, which fix the layout of the model
@@ -347,7 +372,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             [u[0] == 0, du[0] == 0, ddu[-1] == 0, distributed_shear[-1] == 0]
         )
 
-        bending_moment = -EI * ddu
+        bending_moment = EI * ddu  # Positive if it bends the tip up, as in `CantileverBeam`
         shear_force = -dEIddu
 
         stress_axial = elastic_modulus * ddu * (diameter + wall_thickness) / 2
@@ -418,7 +443,8 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             )
         ) + sum(self.point_forces.values())
 
-    def draw(self, show: bool = True) -> None:
+    @_drawing_style()
+    def draw(self, show: bool = True, *, axs: "np.ndarray | None" = None) -> "np.ndarray":
         """
         Plot the spanwise distributions of the beam's key quantities.
 
@@ -429,9 +455,17 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         ----------
         show : bool
             Whether to show the plot after creating it.
+        axs : np.ndarray | None
+            The six axes to draw on, a (2, 3) array as `plt.subplots(2, 3)` gives. None: those of a new figure.
+
+        Returns
+        -------
+        np.ndarray
+            The axes drawn on, (2, 3).
         """
+        import numpy as onp
         import matplotlib.pyplot as plt
-        import aerosandbox.tools.pretty_plots as p
+        import aerosandbox.tools._pretty_plots as p
         from aerosandbox.tools.string_formatting import eng_string
 
         plot_quantities = {
@@ -444,7 +478,9 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             "Wall Thickness [m]": self.wall_thickness,
         }
 
-        fig, ax = plt.subplots(2, 3, figsize=(8, 6), sharex="all")
+        if axs is None:
+            _, axs = plt.subplots(2, 3, figsize=(8, 6), sharex="all")
+        ax = onp.reshape(onp.asarray(axs, dtype=object), (2, 3))
 
         for i, (k, v) in enumerate(plot_quantities.items()):
             plt.sca(ax.flatten()[i])
@@ -475,6 +511,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
 
         if show:
             p.show_plot("Tube Spar Bending Structure")
+        return ax
 
 
 if __name__ == "__main__":

@@ -265,6 +265,17 @@ def test_variable_with_invalid_options():
     for error, message, kwargs in cases:
         with pytest.raises(error, match=message):
             opti.variable(**kwargs)
+    # A guess from another variable, also after a solve, where it used to take the solution's value
+    opti.minimize((x - 2) ** 2)
+    opti.solve(verbose=False)
+    for argument, guess, scale in [("init_guess", 2 * x, None), ("scale", 1, 2 * x)]:  # (A scale gave `NoValueYet`'s words)
+        with pytest.raises(TypeError, match=rf"`{argument}` .*existing Opti variable, also after a solve.*opti\.value\(expression\)"):  # fmt: skip
+            opti.variable(init_guess=guess, scale=scale)
+    # No elements, no warning: its scale is 1 (the mean of no guesses used to be NaN)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        empty = opti.variable(init_guess=onp.zeros(0))
+    assert opti._variables[-1].scale == 1 and opti.solve(verbose=False)(empty).shape == (0,)
     # These used to give NaN in a constraint, and an unclear error of the solver.
     all_bounds: list[dict[str, Any]] = [
         {"lower": -1},
@@ -1197,6 +1208,12 @@ def test_variables_of_another_opti():
         opti.minimize(objective)
         with pytest.raises(ValueError, match=rf"depends on {kind} of another `Opti`: "):
             opti.solve(verbose=False)
+    # Nor can it set their values, which said to pass what `opti.parameter()` returned
+    opti = asb.Opti()
+    opti.minimize(opti.variable(init_guess=1) ** 2)
+    for set_value in (lambda: opti.solve({p: 5}, verbose=False), lambda: opti.set_initial(y, 3)):
+        with pytest.raises(TypeError, match="is of another `Opti`, or of one that no longer exists: set its value there"):
+            set_value()
 
 
 ### `Opti.solve()`
@@ -1513,7 +1530,8 @@ def make_trajectory(n=100):
 def run_python(code: str, **environment: str) -> str:
     """Run code in a new Python, where a crash fails the test; return what it printed."""
     environment = {**os.environ, "PYTHONWARNINGS": "always", **environment}
-    environment.pop("SMF_NUM_THREADS", None)
+    for name in ("SMF_NUM_THREADS", "SMF_ANALYSIS_CACHE"):
+        environment.pop(name, None)
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, env=environment, timeout=600, check=False
     )
@@ -1643,11 +1661,14 @@ def test_smf_solver(monkeypatch):
         x = opti.variable(init_guess=np.ones(3))
         opti.minimize(np.sum((x - 2) ** 2))
         print(opti.solve(verbose=False).stats()["linear_solver"])
+        import os
+        print("left:", [os.environ.get(name) for name in ("SMF_NUM_THREADS", "SMF_ANALYSIS_CACHE")])
         """,
         SMF_PLUGIN_STATS="1",  # It says how many threads it used, at the exit
         OMP_NUM_THREADS="4",
     )
-    assert "[smf_ma97] threads=1 (SMF_NUM_THREADS)" in printed
+    # smf has read its settings, and the environment is as it was (it kept them for subprocesses)
+    assert "[smf_ma97] threads=1 (SMF_NUM_THREADS)" in printed and "left: [None, None]" in printed
     printed = run_python(  # A library without all functions that IPOPT needs: MUMPS
         "import aerosandbox.optimization._casadi_engine as e; print(e._get_smf_options())",
         SMF_MA97_LIB=smf_solver.c_library_path(),
@@ -1801,6 +1822,39 @@ def test_warm_start_from_a_problem_with_other_scales():
             assert get_initial_guess(other, other.lam_g) == pytest.approx([-40])
 
 
+def test_start_from_a_solution_of_the_same_variables():
+    """
+    A solution starts the same variables and constraints: of its own `Opti`, those it has, also after the problem gained
+    some (which used to raise a `zip()` error); of another, by label (they used to be taken in order, by their count).
+    """
+
+    def build(names):
+        opti = asb.Opti()
+        v = {name: opti.variable(init_guess=1, name=name) for name in names}
+        dual = opti.subject_to(v["span"] <= 25)
+        opti.minimize((v["span"] - 30) ** 2 + (v["chord"] - 2) ** 2)
+        return opti, v, dual
+
+    opti, v, dual = build(["span", "chord"])
+    sol = opti.solve(verbose=False)
+    other, w, _ = build(["chord", "span"])
+    other.set_initial(sol)
+    assert get_initial_guess(other, [w["span"], w["chord"]]) == pytest.approx([25, 2])
+    three, four = asb.Opti(), asb.Opti()  # Of other shapes: what differs, not NumPy's error
+    three.minimize(np.sum(three.variable(init_guess=onp.ones(3), name="x") ** 2))
+    four.minimize(np.sum(four.variable(init_guess=onp.ones(4), name="y") ** 2))
+    with pytest.raises(ValueError, match="does not fit this problem"):
+        four.set_initial(three.solve(verbose=False))
+
+    limit = opti.parameter(1.5)
+    new = opti.subject_to(v["chord"] <= limit)
+    opti.set_initial(sol, initialize_duals=True)
+    assert get_initial_guess(opti, [dual, new]) == pytest.approx([sol(dual), 0])  # The new one keeps its own
+    assert opti.solve(verbose=False, warm_start=sol)(v["chord"]) == pytest.approx(1.5)
+    sweep = opti.solve_sweep({limit: [1.0, 1.5]}, warm_start=sol, verbose=False)
+    assert sweep(v["chord"]) == pytest.approx([1, 1.5])
+
+
 def make_rosenbrock(n=6):
     """A problem whose iterates of L-BFGS are not monotone: at iteration 8, the objective is twice that at 7."""
     opti = asb.Opti()
@@ -1830,7 +1884,7 @@ def test_on_failure_best(n, max_iter, tolerance):
 
     with pytest.warns(UserWarning, match=f"Returning the best iterate, of iteration {best}"):
         sol = opti.solve(on_failure="best", feasibility_tolerance=tolerance, **settings)
-    assert sol.stats()["best_iteration"] == best
+    assert sol.best_iteration == sol.stats()["best_iteration"] == best and sol.iterations == max_iter
     assert sol(x) == pytest.approx(iterates[best][2], rel=1e-12)
     assert sol(opti.f) < last(opti.f) or last.violation["scaled"] > (tolerance or 1e-4)
     assert sol.violation["scaled"] <= (tolerance or 1e-4)
@@ -1838,7 +1892,7 @@ def test_on_failure_best(n, max_iter, tolerance):
 
     # A solve that succeeds returns its solution, also with `on_failure="best"`
     sol = opti.solve(verbose=False, on_failure="best")
-    assert sol.success and "best_iteration" not in sol.stats()
+    assert sol.success and sol.best_iteration is None
 
 
 def test_on_failure_best_without_a_feasible_iterate():
@@ -1848,7 +1902,7 @@ def test_on_failure_best_without_a_feasible_iterate():
     opti.minimize(x)
     with pytest.warns(UserWarning, match="no other iterate was feasible"):
         sol = opti.solve(verbose=False, on_failure="best")
-    assert "best_iteration" not in sol.stats() and sol.violation["value"] > 1
+    assert sol.best_iteration is None and sol.violation["value"] > 1
     with pytest.raises(ValueError, match='on_failure="best"'):
         opti.solve(verbose=False, feasibility_tolerance=1e-3)
 
@@ -2253,6 +2307,14 @@ def test_solve_sweep(capsys):
         np.array([[1, np.nan, 4], [10, np.nan, 40]]), nan_ok=True, rel=1e-5
     )
     assert capsys.readouterr().out == ""
+    # With `on_failure="last"`, a failed run keeps its point in `sweep[i]`, but its values are NaN all the same, also in
+    # a part and in `sweep.T` (they were the failed iterates)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        kept = opti.solve_sweep(values, verbose=False, on_failure="last")
+    assert all(isinstance(sol, asb.OptiSol) for sol in kept.flat) and kept.status.tolist() == sols.status.tolist()
+    assert kept(q * x**2) == pytest.approx(get_values(q * x**2), nan_ok=True)
+    assert onp.isnan(kept[:, 1](x)).all() and onp.isnan(kept.T(x)[1]).all() and not onp.isnan(kept.T(x)[0]).any()
     # With warm starts, the line names the failed runs that were solved again from their neighbors: not those whose
     # parameters break a constraint that no variable can change, which are not solved
     opti.subject_to(q <= 5)
@@ -2278,6 +2340,18 @@ def test_solve_sweep_with_options():
     assert count_iterations(max_iter=2) == [None] * 3
     n_continued = count_iterations(warm_start=True)
     assert n_continued[0] == n[0] and n_continued[2] < n[2]
+    # A failed run that `on_failure="last"` keeps starts the next one, as in 4.6, so that the runs after it converge
+    other = asb.Opti()
+    bound, y = other.parameter(1.0), other.variable(init_guess=0.1, lower=1e-3)
+    other.subject_to(y >= bound)
+    other.minimize(y**2 + 1 / y)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sweep = other.solve_sweep(
+            {bound: np.linspace(0.5, 3, 6)}, verbose=False, warm_start=True, max_iter=4, on_failure="last"
+        )
+    assert sweep.status.tolist() == ["iteration_limit"] * 2 + ["converged"] * 4
+    assert sweep(y) == pytest.approx([np.nan, np.nan, 1.5, 2, 2.5, 3], nan_ok=True, rel=1e-6)
 
     # The old spellings still work, and warn
     for old, new, message in [

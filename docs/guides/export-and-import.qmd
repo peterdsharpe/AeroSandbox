@@ -113,7 +113,7 @@ mass_props.export_AVL_mass_file(folder / "glider.mass")
 airplane.export_XFLR5_xml(
     folder / "glider.xml",
     mass_props=mass_props,
-    mainwing=airplane.wings[0],
+    main_wing=airplane.wings[0],
     elevator=airplane.wings[1],
     fin=airplane.wings[2],
 )

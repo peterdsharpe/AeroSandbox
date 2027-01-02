@@ -55,8 +55,11 @@ def __getattr__(name: str):
 
         names = {*__dir__(), *scipy.integrate.__all__}
         return [k for k in names if not k.startswith("_")]
-    if not name.startswith("_") and hasattr(integrate, name):
-        return getattr(integrate, name)  # Such as `np.odeint`, from `scipy.integrate`
+    if not name.startswith("_"):  # Such as `np.odeint`: the names of `scipy.integrate`, not all that our `integrate` imports
+        import scipy.integrate
+
+        if name in scipy.integrate.__all__:
+            return getattr(scipy.integrate, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

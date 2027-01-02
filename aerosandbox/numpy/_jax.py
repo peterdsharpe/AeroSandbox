@@ -225,7 +225,7 @@ def root(first, value, matrix, solve) -> jax.Array:
     """
     See `_dispatch.root()`. Where JAX knows the values, Newton steps with a fixed Jacobian, one for each level of
     derivatives that it takes now (it takes them all as the function runs), each of which makes one more order exact: the
-    residual then runs with values, and may choose by them (`np.hold()`, `np.known_value()`), as the analysis does
+    residual then runs with values, and may choose by them (`hold()`, `known_value()`), as the analysis does
     outside. Else, as under `jax.jit()`, `jax.lax.custom_root()`, whose derivatives are exact at each order.
     """
     get_residual, residual = first.get_residual, first.residual  # (See `_dispatch._FirstRun`)

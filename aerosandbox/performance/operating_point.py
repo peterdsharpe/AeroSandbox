@@ -1,5 +1,5 @@
 from aerosandbox import _renamed
-from aerosandbox.common import AeroSandboxObject, _Results
+from aerosandbox.common import _Batched, _Results
 from aerosandbox import Atmosphere
 import aerosandbox.numpy as np
 from typing import Any, Literal, NamedTuple, Sequence
@@ -7,6 +7,8 @@ from aerosandbox.tools.string_formatting import trim_string
 import inspect
 import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox._callers import _user_stacklevel
+import warnings
 
 # The axes of `OperatingPoint.convert_axes()`
 _Axes = Literal["geometry", "body", "wind", "stability"]
@@ -46,7 +48,18 @@ def _thrust_inputs(airplane, mass_props) -> list:
     return [mass_props.mass, *mass_props.xyz_cg, *(x for p in airplane.propulsors for x in (p.xyz_c, p.xyz_normal))]
 
 
-class OperatingPoint(AeroSandboxObject):
+def _warn_by_position(what: str) -> None:
+    """The warning for a state of an `OperatingPoint` by position."""
+    warnings.warn(
+        f"`OperatingPoint`: {what} is deprecated, and works until version 6, since a 5.x release may add state "
+        "variables: give them by name, as in `op_point.get_new_instance_with_state({\"velocity\": 30})`, and read them "
+        "from `op_point.state`." + _renamed.guide(),
+        DeprecationWarning,
+        stacklevel=_user_stacklevel(),
+    )
+
+
+class OperatingPoint(_Batched):
     """
     A flight condition: the atmosphere, and the airspeed, flow angles and rotation rates of the airplane.
 
@@ -198,14 +211,18 @@ class OperatingPoint(AeroSandboxObject):
         Parameters
         ----------
         new_state : dict[str, Vectorizable] | Sequence | np.ndarray | None
-            The new state to be used for the new instance. Ideally, this is represented as a
-            Dict in identical format to the `state` of a OperatingPoint instance.
+            The new state to be used for the new instance: a dictionary of some or all of the keys of `state`, such as
+            `{"velocity": 30}`. A sequence in the order of `state` is deprecated, and works until version 6: a 5.x
+            release may add state variables.
 
         Returns
         -------
         OperatingPoint
             A new instance of this same OperatingPoint class.
         """
+
+        if new_state is not None and (isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys")):
+            _warn_by_position("a sequence in `get_new_instance_with_state()`")
 
         ### Get a list of all the inputs that the class constructor wants to see
         init_signature = inspect.signature(self.__class__.__init__)
@@ -250,7 +267,7 @@ class OperatingPoint(AeroSandboxObject):
 
         if isinstance(new_state, (Sequence, np.ndarray)) or not hasattr(new_state, "keys"):
             # Assume it's an iterable that has been sorted, and pack it into a dict-like.
-            state = self.pack_state(new_state)
+            state = self._pack_state(new_state)
         else:
             state = new_state
 
@@ -270,8 +287,8 @@ class OperatingPoint(AeroSandboxObject):
         """
         'Unpack' a Dict-like state into an array-like that represents the OperatingPoint state.
 
-        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
-        give them by name, not by position.
+        Deprecated, and works until version 6: a 5.x release may add state variables whose defaults leave the
+        results unchanged, so read them by name, from `state`.
 
         Parameters
         ----------
@@ -283,6 +300,7 @@ class OperatingPoint(AeroSandboxObject):
         tuple[Atmosphere | Vectorizable, ...]
             The array representation of the state that you gave.
         """
+        _warn_by_position("`unpack_state()`")
         if dict_like_state is None:
             dict_like_state = self.state
         return tuple(dict_like_state.values())
@@ -293,8 +311,8 @@ class OperatingPoint(AeroSandboxObject):
         """
         'Pack' an array into a Dict that represents the state of the OperatingPoint.
 
-        A 5.x release may add state variables whose defaults leave the results unchanged, so read and
-        give them by name, not by position.
+        Deprecated, and works until version 6: a 5.x release may add state variables whose defaults leave the
+        results unchanged, so give them by name, as in `get_new_instance_with_state({"velocity": 30})`.
 
         Parameters
         ----------
@@ -307,6 +325,13 @@ class OperatingPoint(AeroSandboxObject):
         dict[str, Atmosphere | Vectorizable]
             The Dict representation of the state that you gave.
         """
+        _warn_by_position("`pack_state()`")
+        return self._pack_state(array_like_state)
+
+    def _pack_state(
+        self, array_like_state: Sequence | np.ndarray | None = None
+    ) -> dict[str, Atmosphere | Vectorizable]:
+        """`pack_state()`, without its warning."""
         if array_like_state is None:
             return self.state
         if not len(self.state.keys()) == len(array_like_state):
@@ -340,69 +365,9 @@ class OperatingPoint(AeroSandboxObject):
             ]
         )
 
-    def __getitem__(self, index: int | slice | tuple):
-        """
-        Index the batch of operating points, as NumPy indexes an array of its shape.
-
-        Parameters
-        ----------
-        index : int | slice | tuple
-            The index that is being called; e.g.,:
-            >>> op_point = OperatingPoint(velocity=20, alpha_deg=np.linspace(-5, 10, 16))
-            >>> first_op_point = op_point[0]
-
-        Returns
-        -------
-        OperatingPoint
-            A new OperatingPoint instance, whose inputs are those of the selected operating points.
-        """
-        shape = self._batch_shape()
-        if shape == ():
-            raise IndexError(
-                "This is a single operating point, so it has no index. (All its inputs are scalars.)"
-            )
-        return self._map_inputs(lambda x: np.broadcast_to(x, shape)[index])
-
-    def __len__(self):
-        """The length of the first batch axis, or 1 for a single operating point."""
-        shape = self._batch_shape()
-        return shape[0] if shape else 1
-
     def _inputs(self) -> list[tuple[object, str]]:
         """Return the inputs that can have one value for each operating point of a batch: (object, attribute name)."""
-        return [(self, name) for name in self.state if name != "atmosphere"] + [
-            (self.atmosphere, name) for name in self.atmosphere._vectorized_attributes
-        ]
-
-    def _batch_shape(self) -> tuple[int, ...]:
-        """
-        Return the shape of the batch of operating points: that of all inputs together, by NumPy's rule of broadcasting.
-
-        In `torch.vmap()` and `jax.vmap()`, the shape is that of each case.
-        """
-        shapes = [np.shape(getattr(obj, name)) for obj, name in self._inputs()]
-        try:
-            return np.broadcast_shapes(*shapes)
-        except ValueError:
-            raise ValueError(
-                "The inputs of the operating point have shapes that don't go together: "
-                + ", ".join(
-                    f"{name} {shape}"
-                    for (_, name), shape in zip(self._inputs(), shapes)
-                    if shape != ()
-                )
-                + ". Batches follow NumPy's rule of broadcasting: for every pair of points, use shapes such as (4, 1) and (3,)."
-            ) from None
-
-    def _map_inputs(self, f, *, scalars: bool = False) -> "OperatingPoint":
-        """Return a copy, with `f(x)` for each input `x` that is an array. Scalars stay as they are, unless `scalars`."""
-        op_point = self.copy()
-        op_point.atmosphere = self.atmosphere.copy()
-        for (obj, name), (new_obj, _) in zip(self._inputs(), op_point._inputs()):
-            value = getattr(obj, name)
-            if scalars or np.ndim(value) > 0:
-                setattr(new_obj, name, f(value))
-        return op_point
+        return [(self, name) for name in self.state if name != "atmosphere"] + self.atmosphere._inputs()
 
     def __array__(self, dtype="O", copy=None):
         """

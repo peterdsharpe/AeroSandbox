@@ -105,6 +105,7 @@ def gradient(
     edge_order : {1, 2}, optional
         The order of accuracy at the boundaries. 1 means first order
         (forward/backward difference), 2 means second order. Default is 1.
+        With ``n=2``, the second order takes four points at each end.
     n : int, optional
         Order of the derivative to compute. Default is 1. Using ``n=2``
         results in less discretization error than ``gradient(gradient(f))``.
@@ -136,7 +137,7 @@ def gradient(
 
     results = []
     for i, h in zip(axes, spacings):
-        n_points = max(n, edge_order) + 1
+        n_points = n + edge_order
         if f.shape[i] < n_points:
             raise ValueError(f"This gradient needs at least {n_points} points.")
         df = _onp.diff(_onp.moveaxis(f, int(i), -1))
@@ -146,7 +147,11 @@ def gradient(
         slopes = df / h  # Between the points
         curvatures = 2 * (slopes[..., 1:] - slopes[..., :-1]) / (h[1:] + h[:-1])
         if n == 2:
-            parts = [curvatures[..., :1], curvatures, curvatures[..., -1:]]
+            first, last = curvatures[..., :1], curvatures[..., -1:]
+            if edge_order == 2:  # Of the cubic through the four points at each end
+                first = first - (curvatures[..., 1:2] - first) * (2 * h[0] + h[1]) / (h[0] + h[1] + h[2])
+                last = last + (last - curvatures[..., -2:-1]) * (2 * h[-1] + h[-2]) / (h[-1] + h[-2] + h[-3])
+            parts = [first, curvatures, last]
         else:
             first, last = slopes[..., :1], slopes[..., -1:]
             if edge_order == 2:

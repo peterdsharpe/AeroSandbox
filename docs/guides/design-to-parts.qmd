@@ -377,3 +377,5 @@ print(f"Foam block: {block['length'] * 1000:.0f} x {block['span'] * 1000:.0f} x 
 ```
 
 The wire follows the wing's own rulings, so it passes through both kerfed outlines exactly. For a smooth loft, or a panel over several cross-sections, `cut.ruled_error` gives how far the cut is from the wing's surface, and `cut.notes` says so above 0.05 mm.
+
+For the other half, cut its mirror image: a `Wing` of the same cross-sections with y negated (`symmetric=False`), drawn toward -y. Its root is at the left tower too, and it lies upside down on the machine, which its files say.

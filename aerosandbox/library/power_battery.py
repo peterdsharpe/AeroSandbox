@@ -111,10 +111,10 @@ class BatteryCell(AeroSandboxObject):
     ...     battery_resistance=n_motors * n_series / n_parallel * at_rest["series_resistance"],
     ... )
     >>> cell = LG_M50.performance(
-    ...     current=n_motors * motor["battery current"] / n_parallel, **states, **environment
+    ...     current=n_motors * motor["battery_current"] / n_parallel, **states, **environment
     ... )
 
-    Then `n_series * cell["voltage"]` is `motor["battery voltage"]`. In a mission, each state of the cell is one
+    Then `n_series * cell["voltage"]` is `motor["battery_voltage"]`. In a mission, each state of the cell is one
     variable per time and a call to `opti.constrain_derivative()`, such as
     `opti.constrain_derivative(cell["state_of_charge_rate"], state_of_charge, time)`, and likewise
     `"temperature_rate"` and `"rc_voltage_rates"`. Give the temperature a `scale=` of about 300, and the RC voltages

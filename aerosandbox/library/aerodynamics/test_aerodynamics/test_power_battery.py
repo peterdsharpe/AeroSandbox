@@ -274,11 +274,11 @@ def test_pack_in_motor_propeller_battery_performance():
         battery_voltage=n_series * (at_rest["open_circuit_voltage"] - 0.04),
         battery_resistance=n_motors * n_series / n_parallel * at_rest["series_resistance"],
     )
-    pack_current = n_motors * motor["battery current"]
+    pack_current = n_motors * motor["battery_current"]
     cell = LG_M50.performance(pack_current / n_parallel, *states, **environment)
     assert n_series * cell["voltage"] == pytest.approx(
-        motor["battery voltage"], rel=1e-12
+        motor["battery_voltage"], rel=1e-12
     )
     assert n_series * n_parallel * cell["power"] == pytest.approx(
-        n_motors * motor["battery voltage"] * motor["battery current"], rel=1e-12
+        n_motors * motor["battery_voltage"] * motor["battery_current"], rel=1e-12
     )

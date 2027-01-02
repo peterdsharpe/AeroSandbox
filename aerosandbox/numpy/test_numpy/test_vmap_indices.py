@@ -274,6 +274,19 @@ def test_methods_and_numpy_under_torch_compile():
     x = np.adopt(torch.tensor([0.5, 1.5], dtype=torch.float32))
     assert torch.compile(lambda x: np.linspace(x[0], x[1], 3), backend="eager")(x).dtype == torch.float32
 
+    def statistics(u):  # Along one axis and several, as one graph
+        functions = [
+            lambda a: np.quantile(u, 0.3, axis=a), lambda a: np.median(u, axis=a), lambda a: np.nanmedian(u, axis=a),
+            lambda a: np.percentile(u, [30, 60], axis=a), lambda a: np.nanquantile(u, 0.3, axis=a),
+            lambda a: np.prod(u, axis=a),
+        ]  # fmt: skip
+        return [f(axis) for axis in (-1, (0, 1)) for f in functions]
+
+    u = np.adopt(torch.tensor([[[0.5, -1.0], [2.0, onp.nan]], [[3.0, 1.0], [0.0, 4.0]]], dtype=torch.float64))
+    torch._dynamo.reset()
+    for a, b in zip(torch.compile(statistics, backend="eager", fullgraph=True)(u), statistics(u), strict=True):
+        torch.testing.assert_close(a, b, equal_nan=True)
+
 
 def test_operators_of_all_operands_under_torch_compile():
     """
@@ -296,7 +309,10 @@ def test_operators_of_all_operands_under_torch_compile():
         "numpy": lambda t: onp.broadcast_to(1.5, (3,)),
         "writable numpy": lambda t: onp.full(3, 1.5),
     }
-    names = "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and_ or_ iadd isub imul itruediv ipow"
+    names = (
+        "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and_ or_ iadd isub imul itruediv ipow ifloordiv imod "
+        "iand ior"
+    )
 
     def run(t, cases):
         results = []
@@ -330,11 +346,25 @@ def test_operators_of_all_operands_under_torch_compile():
                 torch.testing.assert_close(a, b, equal_nan=True, msg=f"{case}: {a!r} {b!r}")  # To rounding: `ndarray / x`
             else:
                 assert onp.array_equal(a, b), (case, a, b)
-    assert len(refused) == 15
+    assert len(refused) == 21
     for case in refused:
         torch._dynamo.reset()
         with pytest.raises(Exception, match="y = y \\+ x"):  # (A TypeError, in an error of `torch._dynamo`)
             torch.compile(run, backend="eager", fullgraph=True)(t, [case])
+
+    def olds(t):  # What `y` holds after `y = x; x op= t`: as it was, for each operator, as for NumPy's numbers
+        ys = []
+        for name in "iadd isub imul itruediv ipow imatmul ifloordiv imod iand ior ixor ilshift irshift".split():
+            x = np.adopt(t.clone())
+            y = x
+            getattr(operator, name)(x, t)
+            ys.append(y)
+        return ys
+
+    t = torch.tensor([[6, 3], [4, 5]])
+    torch._dynamo.reset()
+    for f in (olds, torch.vmap(olds), torch.compile(olds, backend="eager", fullgraph=True)):
+        assert all(torch.equal(y, t) for y in f(t))
 
 
 def test_numpy_and_nested_compiles_under_torch_compile():

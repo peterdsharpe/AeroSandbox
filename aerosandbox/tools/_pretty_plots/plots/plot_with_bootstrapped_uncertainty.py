@@ -4,7 +4,7 @@ from matplotlib.typing import ColorType
 
 import numpy as np
 from aerosandbox.tools.statistics import time_series_uncertainty_quantification as tsuq
-from aerosandbox.tools.pretty_plots._utilities.natural_univariate_spline import (
+from aerosandbox.tools._pretty_plots._utilities.natural_univariate_spline import (
     _SplineDegree,
 )
 
