@@ -1258,7 +1258,8 @@ def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     inputs = [x if isinstance(x, torch.Tensor) else np.asarray(x, float) for x in inputs]
-    if any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
+    is_captured = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+    if is_captured or any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
         raise NotImplementedError(
             "A solver needs the values of its inputs, which `torch.vmap()` and the capture of a CUDA graph do not have. Use a "
             "loop, or `torch.stack([f(x) for x in xs])`."

@@ -28,7 +28,6 @@ A model is hashable, and has:
   The derivatives of the block are computed at the rows only. Such a model has no `jets` (its block raises an error).
 """
 
-import bisect
 import contextvars
 import functools
 import itertools
@@ -227,6 +226,21 @@ def function_of(expressions: list[cas.MX]) -> cas.Function | None:
     return cas.Function("f", cas.symvar(cas.veccat(*expressions)), expressions)
 
 
+def _calls(f: cas.Function) -> list[tuple[int, int]]:
+    """Return the calls of blocks (and of their derivatives) among a function's steps, as their numbers and the hashes of
+    their functions. The function keeps them, since `count_calls()` and `contain_derivatives()` look at the same one."""
+    calls = getattr(f, "_block_calls", None)
+    if calls is None:
+        ours = {hash(g) for g in f.find_functions() if hash(g) in _live}
+        calls = [
+            (k, key)
+            for k in range(f.n_instructions() if ours else 0)
+            if f.instruction_id(k) == cas.OP_CALL and (key := hash(f.instruction_MX(k).which_function())) in ours
+        ]
+        setattr(f, "_block_calls", calls)
+    return calls
+
+
 def count_calls(expression: cas.MX | cas.Function | None) -> int:
     """
     Return how many calls of blocks (and of their derivatives) an expression has: one evaluation needs as many runs. It may
@@ -235,11 +249,7 @@ def count_calls(expression: cas.MX | cas.Function | None) -> int:
     f = expression if expression is None or isinstance(expression, cas.Function) else function_of([expression])
     if f is None:  # No blocks
         return 0
-    ours = {hash(g) for g in f.find_functions() if hash(g) in _live}
-    return sum(
-        f.instruction_id(k) == cas.OP_CALL and hash(f.instruction_MX(k).which_function()) in ours
-        for k in range(f.n_instructions() if ours else 0)
-    )
+    return len(_calls(f))
 
 
 def has_callbacks(expression: cas.MX) -> bool:
@@ -282,35 +292,18 @@ def contain_derivatives(columns: list[cas.MX], steps: cas.Function | None = None
         block = _live.get(hash(g))
         if block is not None and not (isinstance(block, _Block) and block.n_directions == 0 and not block.is_gradient):
             is_derivative.add(hash(g))
-    if not is_derivative:
+    calls = [k for k, key in _calls(f) if key in is_derivative]
+    if not calls:
         return [False] * len(columns)
-    n = f.n_instructions()
-    calls = [
-        k
-        for k in range(n)
-        if f.instruction_id(k) == cas.OP_CALL and hash(f.instruction_MX(k).which_function()) in is_derivative
-    ]
-    # Follow them through the steps, whose results take the places of others in the memory of the function. Before the first
-    # call, and wherever no mark is left before the next one, nothing is marked: those steps are skipped.
-    marks, results = [False] * f.sz_w(), [False] * f.n_out()
-    n_marked, k, is_call = 0, 0, set(calls)
-    while k < n:
-        if not n_marked:
-            later = bisect.bisect_left(calls, k)
-            if later == len(calls):
-                break
-            k = calls[later]
-        op, inputs, outputs = f.instruction_id(k), f.instruction_input(k), f.instruction_output(k)
-        if op == cas.OP_OUTPUT:
-            results[outputs[0]] |= marks[inputs[0]]
-        else:
-            mark = k in is_call or (op != cas.OP_INPUT and any(marks[i] for i in inputs if i >= 0))
-            for i in outputs:
-                if i >= 0:
-                    n_marked += mark - marks[i]
-                    marks[i] = mark
-        k += 1
-    return results[: len(columns)]
+    # A column contains one if it is built on the results of such a call: with a symbol in place of each, if it contains one
+    results, symbols = [], []
+    for k in calls:
+        call = f.instruction_MX(k)
+        for i in range(call.n_out()):
+            results.append(call.get_output(i))
+            symbols.append(cas.MX.sym(f"call_{k}_{i}", results[-1].sparsity()))
+    marks = {hash(symbol) for symbol in symbols}
+    return [any(hash(s) in marks for s in cas.symvar(c)) for c in cas.graph_substitute(columns, results, symbols)]
 
 
 def _get_block(*args, kind: type | None = None) -> "_Block":

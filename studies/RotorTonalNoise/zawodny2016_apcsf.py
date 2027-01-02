@@ -134,7 +134,7 @@ overall = pd.read_csv(
 def compare_broadband(rotor: asb.Propeller) -> dict:
     """Print and return the errors [dB] of the broadband spectrum at -45 degrees, and of the OASPL and dBA."""
     below = np.radians(-45)
-    microphone = [[distance * np.cos(below), 0, distance * np.sin(below)]]
+    microphone = np.array([[distance * np.cos(below), 0, distance * np.sin(below)]])
     errors = {"spectrum": [], "OASPL": [], "dBA": []}
     for rpm in (3600, 4200, 4800):
         analysis = asb.BladeElementMomentum(

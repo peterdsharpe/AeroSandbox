@@ -373,7 +373,13 @@ _zeros = weakref.WeakKeyDictionary()
 
 def _column(x):
     """Return an array as a column with all its elements stored."""
-    return _dense(x.translation) if type(x) is u.Node else _constant(x)
+    if type(x) is not u.Node:
+        return _constant(x)
+    # (Moves, joins and elementwise steps of dense columns are dense. Inputs, `Operation`s and the others, such as
+    # `np.cumsum()`, may have structural zeros.)
+    fn = x.fn
+    is_dense = fn is not None and fn.__name__ not in OTHERS and not isinstance(fn, u.Operation)
+    return x.translation if is_dense else _dense(x.translation)
 
 
 def _known_zeros(x):
@@ -802,7 +808,10 @@ def _matmul(a, b, sparse=False):
     def transposed(b, a):
         # Return the transpose of the product, as CasADi stores columns. CasADi's loops run down the columns of the first
         # factor, so its derivatives take up to 70 times as long if that has few rows, as a row times a matrix.
-        b, a = cas.reshape(b, -1, m), a if a.size1() == n else cas.reshape(a, n, -1)
+        a = a if a.size1() == n else cas.reshape(a, n, -1)
+        if b.numel() == m and a.size2() > 1:  # A vector: the same graph as below, in fewer calls, since CasADi joins reshapes
+            return a.T @ b
+        b = cas.reshape(b, -1, m)
         return b @ a if b.size1() >= a.size2() else (a.T @ b.T).T
 
     keep = sparse and _keeps_zeros("multiply", (a, b))  # As for the products of elements
@@ -1005,6 +1014,10 @@ OTHERS = {
 }
 
 
+# Constant numbers that elementwise steps take as they are (see `_translate()`)
+PLAIN_NUMBERS = (float, int, np.float64)
+
+
 def _translate(node, sparse=False):
     """
     Return the column of a step. With `sparse`, that of its known zeros instead (see `_zeros`), or None if the step does not
@@ -1031,6 +1044,25 @@ def _translate(node, sparse=False):
             return flatten(fn.to_casadi(*args, **kwargs))
         finally:
             _block.known_inputs.reset(token)
+    if not sparse and name in MX_ELEMENTWISE and not kwargs and len(args) <= 3:
+        # Most steps: arrays of the result's shape and constant numbers, with variables. The step of `MX`, as below, at once.
+        shape = _shape(node)
+        if 0 not in shape and not (name == "add" and np.asarray(node.value).dtype == bool):
+            columns, is_mx = [], False
+            for x in args:
+                if type(x) is u.Node and not (name in QUOTIENTS and x in _zeros) and (
+                    _shape(x) == shape or math.prod(_shape(x)) == 1 and name not in WITH_STEPS_WRONG_WITH_ONE_NUMBER
+                ):  # (See `_spread()`.)
+                    column = _column(x)
+                    is_mx = is_mx or type(column) is cas.MX
+                elif type(x) in PLAIN_NUMBERS:
+                    column = float(x)
+                else:
+                    break
+                columns.append(column)
+            else:
+                if is_mx:
+                    return MX_ELEMENTWISE[name](*columns)
     if (
         name == "getitem"
         and type(args[0]) is u.Node
@@ -1137,8 +1169,9 @@ def to_casadi(x, flat=False):
         for node in u.in_order(x, is_done=lambda n: n.translation is not None):
             column = _translate_input(node) if node.fn is None else _translate(node)
             # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
-            if type(column) is cas.MX and column.numel() == 1:  # (Only then, since `np.size()` takes long)
-                column = _repeat(column, np.size(node.value))
+            value = node.value
+            if isinstance(value, np.ndarray) and value.size > 1 and type(column) is cas.MX and column.numel() == 1:
+                column = _repeat(column, value.size)
             zeros = _translate(node, sparse=True) if node.fn is not None and _has_known_zeros(node) else None
             if isinstance(zeros, list) and any(map(_is_sparse, zeros)):  # As from `np.split()`
                 _zeros[node] = zeros
