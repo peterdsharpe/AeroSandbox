@@ -4316,14 +4316,15 @@ class Opti:
         -------
         SweepResult
             A NumPy object-array of `OptiSol` objects, with the same shape as the broadcasted
-            parameter value arrays. Runs where the solver failed contain None instead of an
-            `OptiSol`, and `sweep.status` says why: an array of the same shape, with the word of `sol.status` of each
-            run, such as "converged", "iteration_limit" or "infeasible" (also for parameters that violate a constraint
-            that no variable can change). "infeasible" means that the solver found no solution from where it started,
-            which is no proof that none exists. Called with any expression `x` (e.g., a variable or a function of
-            variables), as in `sweep(x)`, it returns an array of that expression's value in each
-            solution (i.e., elementwise `sol.value(x)`), with NaN entries for runs where the
-            solver failed. If `x` is a vector, its elements are along the last axis of this array.
+            parameter value arrays. A run where the solver failed holds None instead of an `OptiSol`, or, with
+            `on_failure="last"` or `"best"`, the point that its solve returned; `sweep.status` says why: an array of
+            the same shape, with the word of `sol.status` of each run, such as "converged", "iteration_limit" or
+            "infeasible" (also for parameters that violate a constraint that no variable can change). "infeasible"
+            means that the solver found no solution from where it started, which is no proof that none exists.
+            Called with any expression `x` (e.g., a variable or a function of variables), as in `sweep(x)`, it
+            returns an array of that expression's value in each solution (i.e., elementwise `sol.value(x)`), with
+            NaN entries for runs where the solver failed, whatever `on_failure` is. If `x` is a vector, its elements
+            are along the last axis of this array.
             A list, tuple or dictionary of expressions, as in `sweep({"E": E, "span": span})`, gives one of
             the same kind, of such arrays (`sweep(d)["E"]`), as `sol(d)` gives one of values. If `x` is
             another object, such as an `Airplane`, this is an array of solved objects.
@@ -4439,7 +4440,7 @@ class Opti:
                 sols[index] = run(index, f"Run {numbers[index]}/{n_runs}", last)
                 if last_index is not None and not self._score_of(sols[index]) < _onp.inf:
                     checked.add((index, last_index, 0, 0))  # Failed from there already
-                if is_chained and sols[index] is not None:
+                if is_chained and not _failed(sols[index]):
                     last, last_index = sols[index], index
 
             ### Check each run against its neighbors' designs, until no run changes. With continuation, a failed run also
@@ -4522,16 +4523,16 @@ class Opti:
             self._warn_held(changed, of_runs(flagged))
         self._warn_wrong(wrong, of_runs)
 
-        failed = [str(numbers[i]) for i in indices if sols[i] is None]
+        failed = [str(numbers[i]) for i in indices if _failed(sols[i])]
         if verbose and failed:
-            words = sorted({statuses[i] for i in indices if sols[i] is None})
-            is_local = any(statuses[i] == "infeasible" and i not in infeasible for i in indices if sols[i] is None)
+            words = sorted({statuses[i] for i in indices if _failed(sols[i])})
+            is_local = any(statuses[i] == "infeasible" and i not in infeasible for i in indices if _failed(sols[i]))
             # The failed runs that were solved again from their neighbors: those with one that converged, whose
             # parameters break no constraint that no variable can change
             retried = [
                 str(numbers[i])
                 for i in indices
-                if is_chained and sols[i] is None and i not in infeasible
+                if is_chained and _failed(sols[i]) and i not in infeasible
                 and any(
                     0 <= i[axis] + step < sols.shape[axis]
                     and self._score_of(sols[i[:axis] + (i[axis] + step,) + i[axis + 1 :]]) < _onp.inf
@@ -7014,6 +7015,11 @@ def _dict_like(x: dict, items: dict) -> dict:
     return new
 
 
+def _failed(sol: "OptiSol | None") -> bool:
+    """Whether a run of a sweep failed: it has no solution, or one kept by `on_failure="last"` or "best"."""
+    return sol is None or not sol.success
+
+
 def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None", by_run: bool = False) -> Any:
     """
     The value of `x` in each of an array of solutions, with NaN where there is None, of a run that failed. A list, tuple
@@ -7056,8 +7062,9 @@ def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None", by_run: bool
 class SweepResult(_onp.ndarray):
     """
     What `Opti.solve_sweep()` returns: a NumPy object-array of the solutions of its runs, of the shape of the parameters'
-    values, with None where a run failed. `sweep[i]` is the solution of run `i`, and `sweep(x)` is the value of `x` in
-    each run, with NaN where a run failed.
+    values, with None where a run failed (or, with `on_failure="last"` or `"best"`, the point that its solve returned).
+    `sweep[i]` is the solution of run `i`, and `sweep(x)` is the value of `x` in each run, with NaN where a run failed,
+    whatever `on_failure` is: look at `sweep.status`, or at `sweep[i]` itself.
 
     `sweep.status` is an array of the same shape, with the word of `sol.status` of each run, also of a failed one, such
     as "converged", "iteration_limit" or "infeasible". A part, such as `sweep[1:]`, has the part of it. "infeasible"
@@ -7101,7 +7108,15 @@ class SweepResult(_onp.ndarray):
         one of values: `sweep({"E": E, "span": span})["E"]`. If `x` is another object, such as an `Airplane`, this is an
         array of solved objects, with NaN where a run failed.
         """
-        return _values_across(self, x, self.opti)
+        return _values_across(self._converged(), x, self.opti)
+
+    def _converged(self) -> _onp.ndarray:
+        """The solutions, as a plain array, with None where a run failed, also where `on_failure` kept its point."""
+        sols = self.view(_onp.ndarray).copy()
+        for index, sol in _onp.ndenumerate(sols):
+            if _failed(sol):
+                sols[index] = None
+        return sols
 
 
 class _SweepResultByRun(SweepResult):
@@ -7111,7 +7126,7 @@ class _SweepResultByRun(SweepResult):
     """
 
     def __call__(self, x: Any) -> Any:
-        return _values_across(self, x, self.opti, by_run=True)
+        return _values_across(self._converged(), x, self.opti, by_run=True)
 
 
 class MultistartResult(list):

@@ -2306,6 +2306,14 @@ def test_solve_sweep(capsys):
         np.array([[1, np.nan, 4], [10, np.nan, 40]]), nan_ok=True, rel=1e-5
     )
     assert capsys.readouterr().out == ""
+    # With `on_failure="last"`, a failed run keeps its point in `sweep[i]`, but its values are NaN all the same, also in
+    # a part and in `sweep.T` (they were the failed iterates)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        kept = opti.solve_sweep(values, verbose=False, on_failure="last")
+    assert all(isinstance(sol, asb.OptiSol) for sol in kept.flat) and kept.status.tolist() == sols.status.tolist()
+    assert kept(q * x**2) == pytest.approx(get_values(q * x**2), nan_ok=True)
+    assert onp.isnan(kept[:, 1](x)).all() and onp.isnan(kept.T(x)[1]).all() and not onp.isnan(kept.T(x)[0]).any()
     # With warm starts, the line names the failed runs that were solved again from their neighbors: not those whose
     # parameters break a constraint that no variable can change, which are not solved
     opti.subject_to(q <= 5)
