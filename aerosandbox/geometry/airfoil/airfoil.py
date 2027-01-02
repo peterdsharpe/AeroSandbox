@@ -133,11 +133,11 @@ def _one_shape(note: str = "", **values) -> None:
 def _polar(function: Callable, alpha_deg, Re, mach):
     """
     The value of a polar function: those that AeroSandbox makes take `alpha_deg` by name, and those of your own, given to
-    the deprecated `Airfoil(CL_function=...)`, take the angle of attack [deg], `Re` and `mach` in this order.
+    the deprecated `Airfoil(CL_function=...)`, are called by name, `alpha` [deg], `Re` and `mach`, as in 4.6.
     """
     if "alpha_deg" in inspect.signature(function).parameters:
         return function(alpha_deg=alpha_deg, Re=Re, mach=mach)
-    return function(alpha_deg, Re, mach)
+    return function(alpha=alpha_deg, Re=Re, mach=mach)
 
 
 def _warn_if_softness(softness: float | None) -> None:

@@ -320,9 +320,9 @@ def test_add_control_surface_with_polar_functions():
     with pytest.warns(DeprecationWarning, match="work until version 6.*subclass of `Airfoil`") as record:
         af = Airfoil(
             "naca0012",
-            CL_function=lambda alpha, Re, mach=0, deflection=0: 0.1 * alpha,
+            CL_function=lambda Re, alpha, mach=0, deflection=0: 0.1 * alpha,  # Called by name, as in 4.6
             CD_function=lambda alpha, Re, mach=0, deflection=0: 0.01,
-            CM_function=lambda alpha, Re, mach=0, deflection=0: 0.001 * alpha,
+            CM_function=lambda *, alpha, Re, mach=0: 0.001 * alpha,
         )
     assert record[0].filename == __file__  # Python only shows it if it is in user code
 
@@ -338,7 +338,7 @@ def test_add_control_surface_with_polar_functions():
 
     # With modify_polars=False, the polar functions should be carried over unmodified.
     afd2 = af.add_control_surface(deflection_deg=10, modify_polars=False)
-    assert afd2.CL_function(2, 1e6) == pytest.approx(0.1 * 2)  # ty: ignore[missing-argument, too-many-positional-arguments]  # A function of your own
+    assert afd2.CL_function(alpha=2, Re=1e6) == pytest.approx(0.1 * 2)  # ty: ignore[missing-argument, unknown-argument]  # A function of your own
 
 
 @pytest.mark.parametrize("name", ["naca0012", "airfoil without coordinates"])
