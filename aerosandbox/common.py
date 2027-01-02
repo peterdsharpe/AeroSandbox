@@ -1313,7 +1313,8 @@ class AeroSandboxObject(ABC):
         This provides a more sensible default for classes that represent
         physical objects than checking for memory equivalence. Comparison is
         done by checking if the two objects are of the same type and have
-        identical ``__dict__`` contents.
+        identical ``__dict__`` contents. A NaN equals a NaN in the same place,
+        and the ``opti`` of an analysis, which files do not keep, is left out.
 
         Parameters
         ----------
