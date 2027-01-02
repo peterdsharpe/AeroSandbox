@@ -9,7 +9,7 @@ import warnings
 from typing import Literal
 
 from aerosandbox._callers import _user_stacklevel
-from aerosandbox._renamed import guide_once
+from aerosandbox._renamed import guide
 from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
 from aerosandbox.numpy._unsolved import mark as _mark
 from aerosandbox.numpy.typing import Vectorizable
@@ -287,7 +287,7 @@ def _sharpness(
     if beta is not None:
         warnings.warn(
             f"np.{owner}(): the argument `beta` is now `hardness`, by name, as in `np.softmax()`; or give its inverse, "
-            f"`softness`, in the units of `x`. The old name works until version 6.{guide_once()}",
+            f"`softness`, in the units of `x`. The old name works until version 6.{guide()}",
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -416,7 +416,7 @@ def sigmoid(
     if sigmoid_type == "logistic":
         warnings.warn(
             'np.sigmoid(): `sigmoid_type="logistic"` is now "tanh", the same curve, 1 / (1 + exp(-2x)) from 0 to 1, '
-            "which is not the logistic function 1 / (1 + exp(-x)). The old name works until version 6." + guide_once(),
+            "which is not the logistic function 1 / (1 + exp(-x)). The old name works until version 6." + guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
