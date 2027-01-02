@@ -523,14 +523,16 @@ def test_a_trim_beyond_the_deflection_limits_says_so():
         asb.Trim(with_limits(Aileron=(-abs(aileron) / 2, 2 * abs(aileron))), asb.OperatingPoint(velocity=14.0),
                  mass_props, ["Elevator", "Aileron", "Rudder"], bank_angle_deg=30, analysis=SimpleAero)  # fmt: skip
     # The limits bound the hinge: a flap on the aileron's adds to it on each side, beyond them, where the aileron alone is
-    # within them
-    elevons = with_limits(Aileron=(-12, 10 + abs(aileron) / 2))
-    elevons.parts[0].xsecs[1].control_surfaces.append(asb.ControlSurface("Flap", deflection_deg=10.0))
+    # within them; one sentence for the hinge, of the control, though the flap's limits are the same
+    limits = (-12, 10 + abs(aileron) / 2)
+    elevons = with_limits(Aileron=limits)
+    elevons.parts[0].xsecs[1].control_surfaces.append(asb.ControlSurface("Flap", deflection_deg=10.0, deflection_limits_deg=limits))
     side = "" if aileron > 0 else " on its mirrored side"
     with pytest.warns(UserWarning, match=re.escape(f"Trim needs 'Aileron' at {aileron:.1f} deg, so {10 + abs(aileron):.1f} "
-                                                   f"deg{side} with 'Flap' on its hinge, beyond its greatest deflection")):  # fmt: skip
+                                                   f"deg{side} with 'Flap' on its hinge, beyond its greatest deflection")) as caught:  # fmt: skip
         asb.Trim(elevons, asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator", "Aileron", "Rudder"],
                  bank_angle_deg=30, analysis=SimpleAero)  # fmt: skip
+    assert sum(str(w.message).count("Trim needs") for w in caught) == 1
     # Where the speed alone doesn't say which point, its index does
     masses = asb.MassProperties(mass=onp.array([[1.5], [1.8]]), x_cg=0.08, Iyy=0.12)
     heavy = asb.Trim(make_airplane(), speeds, masses, ["Elevator"], analysis=SimpleAero).deflections_deg["Elevator"]

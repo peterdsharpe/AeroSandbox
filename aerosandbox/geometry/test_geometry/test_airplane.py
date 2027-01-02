@@ -870,6 +870,22 @@ def test_review_shows_the_throw_left_and_a_deflection_beyond_it():
     (found,) = review["findings"]
     assert found.part == "Fin" and found.data["wing"] == 2 and review["throw"]["Elevator"]["deflection_limits_deg"] == (-0.5, 0.5)
     assert "  Elevator: 6.3, within -0.5 to 0.5: 5.8 beyond" in str(review)
+    # One finding for a hinge, of the surface on it nearest a limit, though both have limits (a V-tail's); the Fin's
+    # Elevator, another surface of the same name, has its own
+    two.parts[1].xsecs[0].control_surfaces.append(asb.ControlSurface("Rudder", False, deflection_limits_deg=(-10, 10)))
+    review = asb.review(two.with_control_deflections(deflections_deg={"Elevator": 6.0, "Rudder": 8.0}))
+    (found,) = [f for f in review["findings"] if f.part == "Tail"]
+    assert found.data["surface"] == "Rudder" and "Rudder needs more throw than it has: 14.0 deg with Elevator on its hinge" in found.what
+    assert sorted(f.part for f in review["findings"]) == ["Fin", "Tail"]
+    # A wing that its group mirrors has a mirrored side, too: the aileron's, at -4
+    grouped = make_reviewed_airplane()
+    wing = grouped.parts[0].copy()
+    wing.symmetric = None
+    wing.xsecs[1].control_surfaces = [asb.ControlSurface("Aileron", False, deflection_deg=4.0, deflection_limits_deg=(-3, 20))]
+    grouped.parts = [asb.Group("Wings", parts=[wing], symmetric=True), *grouped.parts[1:]]
+    review = asb.review(grouped)
+    assert review["throw"]["Aileron"]["left_deg"] == pytest.approx(-1)
+    assert "Aileron needs more throw than it has: -4.0 deg on its mirrored side" in str(review)
 
 
 def test_an_airplane_without_a_reference_point():

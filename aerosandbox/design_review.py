@@ -1205,9 +1205,11 @@ class _Reviewer:
         How far each control surface with `deflection_limits_deg` can still move from its deflection, on either side, in
         each state (the airplane's deflections, as a `Trim` sets them), its hinge with the others on it; "needs more throw
         than it has" where it is beyond a limit by more than the text shows, by the rule of `Trim`'s warning. Of a name on
-        several wings, the side with the least throw left.
+        several wings, the side with the least throw left; one finding for each hinge (and those that share a surface
+        with it).
         """
-        from aerosandbox.dynamics.flight_dynamics.trim import _THROW_DIGIT, _limited_sides, _on_its_hinge, _throw_left
+        from aerosandbox.dynamics.flight_dynamics.trim import (_THROW_DIGIT, _by_hinges, _limited_sides, _on_its_hinge,
+                                                            _throw_left)
 
         limited = _limited_sides(self.airplane)
         if not limited:
@@ -1235,8 +1237,8 @@ class _Reviewer:
         for name, throw in throws.items():
             left = throw["left"]
             w = int(onp.nanargmin(left)) if onp.isfinite(left).any() else 0
-            k = int(throw["side"][w])  # The side with the least throw left: its wing, its limits
-            wing, own = sides[k][2], onp.broadcast_to(values[4 * k], shape).reshape(-1)
+            k = int(throw["side"][w])  # The side with the least throw left: its limits
+            own = onp.broadcast_to(values[4 * k], shape).reshape(-1)
             least, greatest = (_f(values[4 * k + i]) for i in (2, 3))
             self.data["throw"][name] = {"deflection_deg": shaped(own), "deflection_limits_deg": (least, greatest),
                                         "left_deg": shaped(left)}  # fmt: skip
@@ -1246,9 +1248,17 @@ class _Reviewer:
             at = "" if n == 1 or onp.nanmin(left) == onp.nanmax(left) else f" at {names[w]}"
             amount = f"{left[w]:.1f} left" if left[w] >= -_THROW_DIGIT else f"{-left[w]:.1f} beyond"
             section.lines.append(f"  {name}: {deflection}, within {least:.1f} to {greatest:.1f}: {amount}{where}{at}")
+        _, of_wings = _throw_left(sides, *values, per_wing=True)
+        # One finding for each hinge of a wing (and those that share a surface with it), of its surface nearest a limit
+        for left, group, pick in _by_hinges(sides, of_wings, per_wing=True):
             beyond = left < -_THROW_DIGIT
             if not beyond.any():
                 continue
+            w = int(onp.argmin(left))
+            (name, wing), throw = group[pick[w]], of_wings[group[pick[w]]]
+            k = int(throw["side"][w])
+            least, greatest = (_f(values[4 * k + i]) for i in (2, 3))
+            d, where = _on_its_hinge(sides[k], throw["own"][w], throw["deflection"][w], quote=False)
             order = onp.flatnonzero(beyond)[onp.argsort(left[beyond], kind="stable")]
             xsecs = [i for i, x in enumerate(self._wings[wing].xsecs[:-1]) if any(s.name == name for s in x.control_surfaces)]
             count = int(beyond.sum())

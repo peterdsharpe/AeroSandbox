@@ -4335,9 +4335,10 @@ class ControlSurface(AeroSandboxObject):
             deflections add up on each side, as the analyses deflect them, and the sum lies within the limits of each.
             For a surface that is not symmetric, each side of the pair on its own: the mirrored side deflects by
             -`deflection_deg`, and its deflection, too, lies within them. None (the default): not known, and nothing
-            checks them. Nothing raises for a `deflection_deg` outside them; `mfg.check()` turns the hinge to both and
-            finds where the surface hits the parts beside it, `asb.Trim` warns where a trim needs a deflection beyond
-            them, and `asb.review()` shows how far the surface can still move. They may be unknowns of an `Opti`.
+            checks them. Nothing raises for a `deflection_deg` outside them; `mfg.check()` turns the hinge to both (as
+            far as all the surfaces on it allow) and finds where the surface hits the parts beside it, `asb.Trim` warns
+            where a trim needs a deflection beyond them, and `asb.review()` shows how far the surface can still move.
+            They may be unknowns of an `Opti`.
         """
         ### Set defaults
         if analysis_specific_options is None:
@@ -4389,6 +4390,16 @@ def _deflection_limits(limits) -> tuple[Scalar, Scalar]:
             f"not {limits!r}."
         )
     return least, greatest
+
+
+def _hinge_of(surface: ControlSurface) -> tuple:
+    """
+    The hinge of a control surface on its cross-section: its edge and its hinge point (a number, or the array itself).
+    Surfaces on one hinge add up on each side, as the analyses deflect them, and turn only as far as all their
+    `deflection_limits_deg` allow.
+    """
+    h = surface.hinge_point
+    return surface.trailing_edge, float(onp.ravel(h)[0]) if np.is_number(h) and onp.size(h) == 1 else id(h)
 
 
 if __name__ == "__main__":

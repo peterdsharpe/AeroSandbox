@@ -808,7 +808,8 @@ class Trim(ImplicitAnalysis):
         if sides:
             values = [x for _, side in sides for x in side]
             check_at_solution(
-                functools.partial(_needs_more_throw, [about for about, _ in sides]), *values, self.op_point.velocity
+                functools.partial(_needs_more_throw, [about for about, _ in sides], self.controls), *values,
+                self.op_point.velocity,
             )
 
     @staticmethod
@@ -1196,19 +1197,19 @@ def _limited_sides(airplane: Airplane, names: Sequence[str] | None = None) -> li
     `names`, only on the hinges that one of them is on): its `_Side`, and its `deflection_deg`, the hinge's deflection
     on that side, and its least and its greatest deflection. The limits bound the hinge: the surfaces on one (of a
     cross-section, at one hinge point of one edge, such as a flap and an aileron, or the elevator and the rudder of a
-    V-tail) add up on each side, as the analyses deflect them, and their sum lies within the limits of each.
+    V-tail) add up on each side, as the analyses deflect them, and their sum lies within the limits of each. The wings
+    are those placed in airplane axes (`airplane.wings`), so that one mirrored by its group has its mirrored side.
     """
-    from aerosandbox.geometry.parts import _walk
-    from aerosandbox.geometry.wing import Wing
+    from aerosandbox.geometry.wing import _hinge_of
 
+    if all(s.deflection_limits_deg is None for s in airplane._control_surfaces()):
+        return []
     sides = []
-    for w, wing in enumerate(part for part in _walk(airplane.parts) if isinstance(part, Wing)):
+    for w, wing in enumerate(airplane.wings):
         for xsec in wing.xsecs[:-1]:  # (A surface runs from its cross-section to the next)
             hinges: dict[tuple, list] = {}
             for surface in xsec.control_surfaces:
-                h = surface.hinge_point
-                at = float(h) if np.is_number(h) and _onp.size(h) == 1 else id(h)
-                hinges.setdefault((surface.trailing_edge, at), []).append(surface)
+                hinges.setdefault(_hinge_of(surface), []).append(surface)
             for hinge in hinges.values():
                 if names is not None and not any(s.name in names for s in hinge):
                     continue
@@ -1222,26 +1223,29 @@ def _limited_sides(airplane: Airplane, names: Sequence[str] | None = None) -> li
     return sides
 
 
-def _throw_left(sides: Sequence[_Side], *values) -> tuple[tuple[int, ...], dict[str, dict[str, Any]]]:
+def _throw_left(
+    sides: Sequence[_Side], *values, per_wing: bool = False
+) -> tuple[tuple[int, ...], dict[Any, dict[str, Any]]]:
     """
-    How far each control surface can still move, by name, from the numbers of `_limited_sides()` (four for each side),
-    all broadcast together. Returns the shape of their batch and, by name, at each point (flat): "left", the least over
-    its sides and panels of how far its hinge is from the nearer of its limits [deg], negative beyond it; and of the side
-    where that is least, "side" (its index in `sides`), "own" (the surface's `deflection_deg`), "deflection" (the
-    hinge's, on that side), "limit" and "is_least".
+    How far each control surface can still move, by name (or with `per_wing`, by its name and the index of its wing),
+    from the numbers of `_limited_sides()` (four for each side), all broadcast together. Returns the shape of their
+    batch and, by name, at each point (flat): "left", the least over its sides and panels of how far its hinge is from
+    the nearer of its limits [deg], negative beyond it; and of the side where that is least, "side" (its index in
+    `sides`), "own" (the surface's `deflection_deg`), "deflection" (the hinge's, on that side), "limit" and "is_least".
     """
     arrays = [_onp.asarray(v, dtype=float) for v in values]
     shape = _onp.broadcast_shapes(*[a.shape for a in arrays])
     flat = [_onp.broadcast_to(a, shape).reshape(-1) for a in arrays]
-    found: dict[str, dict[str, Any]] = {}
-    for name in dict.fromkeys(side[0] for side in sides):
-        rows = _onp.array([k for k, side in enumerate(sides) if side[0] == name])
+    keys = [(side[0], side[2]) if per_wing else side[0] for side in sides]
+    found: dict[Any, dict[str, Any]] = {}
+    for key in dict.fromkeys(keys):
+        rows = _onp.array([k for k, other in enumerate(keys) if other == key])
         own, d, least, greatest = (_onp.stack([flat[4 * k + i] for k in rows]) for i in range(4))
         left = _onp.fmin(d - least, greatest - d)  # (sides, points)
         worst = _onp.argmin(_onp.where(_onp.isnan(left), _onp.inf, left), axis=0)
         points = _onp.arange(left.shape[1])
         is_least = (d - least)[worst, points] <= (greatest - d)[worst, points]
-        found[name] = {
+        found[key] = {
             "left": left[worst, points],
             "side": rows[worst],
             "own": own[worst, points],
@@ -1264,10 +1268,38 @@ def _on_its_hinge(side: _Side, own: float, d: float, quote: bool = True) -> tupl
     return f"{d:.1f} deg", where
 
 
-def _needs_more_throw(sides: Sequence[_Side], *values) -> str | None:
+def _by_hinges(
+    sides: Sequence[_Side], throws: dict[Any, dict[str, Any]], first: Sequence[str] = (), per_wing: bool = False
+) -> list[tuple[Any, list[Any], Any]]:
+    """
+    The surfaces of `_throw_left()` (by name, or with `per_wing`, by name and wing), in groups that share hinges (such
+    as the elevator and the rudder of a V-tail), so that each hinge is told once: for each group, at each point, the
+    least throw left of its surfaces, their keys, and the index of the one where it is least. Of surfaces as near their
+    limits, the first: those named in `first` (a trim's controls), then in the order of `sides`.
+    """
+
+    def key(name: str, wing: int) -> Any:
+        return (name, wing) if per_wing else name
+
+    order = {key(name, w): (name not in first, k) for k, (name, _, w, _, _) in reversed(list(enumerate(sides)))}
+    groups: dict[Any, list[Any]] = {}
+    for name, _, w, others, _ in sides:
+        members = [key(name, w), *[key(o, w) for o in others if key(o, w) in order]]
+        joined = sorted({m for x in members for m in groups.get(x, [x])}, key=order.__getitem__)
+        groups.update(dict.fromkeys(joined, joined))
+    found = []
+    for keys in sorted({id(g): g for g in groups.values()}.values(), key=lambda g: order[g[0]]):
+        lefts = _onp.stack([_onp.where(_onp.isnan(throws[k]["left"]), _onp.inf, throws[k]["left"]) for k in keys])
+        pick = _onp.argmin(lefts, axis=0)
+        found.append((lefts[pick, _onp.arange(lefts.shape[1])], keys, pick))
+    return found
+
+
+def _needs_more_throw(sides: Sequence[_Side], controls: Sequence[str], *values) -> str | None:
     """
     The warning of `Trim._check_throw()`, from the numbers of `_limited_sides()` and then the velocity; None if each
-    hinge of a control of the trim is within the `deflection_limits_deg` of each surface on it.
+    hinge of a control of the trim is within the `deflection_limits_deg` of each surface on it. One sentence for each
+    hinge (and those that share a surface with it), of the surface with the least throw left.
     """
     arrays = [_onp.asarray(v, dtype=float) for v in values]
     shape = _onp.broadcast_shapes(*[a.shape for a in arrays])
@@ -1277,11 +1309,13 @@ def _needs_more_throw(sides: Sequence[_Side], *values) -> str | None:
     velocity = velocity.reshape(-1)
     by_index = len(_onp.unique(velocity)) < n  # Where the speed alone doesn't say which point
     found = []
-    for name, throw in throws.items():
-        beyond = throw["left"] < -_THROW_DIGIT
+    for left, names, pick in _by_hinges(sides, throws, controls):
+        beyond = left < -_THROW_DIGIT
         if not beyond.any():
             continue
-        w = int(_onp.argmin(_onp.where(beyond, throw["left"], _onp.inf)))
+        w = int(_onp.argmin(_onp.where(beyond, left, _onp.inf)))
+        name = names[pick[w]]
+        throw = throws[name]
         side, own = sides[throw["side"][w]], throw["own"][w]
         d, where = _on_its_hinge(side, own, throw["deflection"][w])
         at = f"at {d}{where}" if d == f"{own:.1f} deg" else f"at {own:.1f} deg, so {d}{where}"
@@ -1292,7 +1326,7 @@ def _needs_more_throw(sides: Sequence[_Side], *values) -> str | None:
         count = int(beyond.sum())
         place = "" if n == 1 else f", at {point} (1 of {n} operating points)"
         if count > 1:  # Where it is farthest, unless it is as far in each
-            farthest = "" if _onp.ptp(throw["left"][beyond]) == 0 else f", the farthest at {point}"
+            farthest = "" if _onp.ptp(left[beyond]) == 0 else f", the farthest at {point}"
             place = f", in {count} of {n} operating points{farthest}"
         found.append(
             f"Trim needs {name!r} {at}, beyond its {'least' if throw['is_least'][w] else 'greatest'} deflection of "
