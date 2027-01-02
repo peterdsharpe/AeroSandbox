@@ -678,8 +678,8 @@ class Trim(ImplicitAnalysis):
             self.flight_path_angle_deg = mask(self.flight_path_angle_deg)
         if "bank_angle_deg" in self._unknowns:
             self.bank_angle_deg = mask(self.bank_angle_deg)
-        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg)
         self.thrust = mask(self.thrust)
+        self._note_on_op_point()
         self.aero = {k: mask(v) for k, v in self.aero.items()}
 
     def _get_errors_at(self, airplane: Airplane, op_point: OperatingPoint, x) -> Array:
@@ -761,7 +761,6 @@ class Trim(ImplicitAnalysis):
             from_axes="wind",
             to_axes="body",
         )
-        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg)  # So that `get_modes()` can warn of a climb
 
         self.aero = self._run_analysis(lambda analysis: analysis.run())
         self.thrust = self.aero["D"] + self.mass_props.mass * self.g * np.sind(
@@ -769,6 +768,16 @@ class Trim(ImplicitAnalysis):
         )
         if self.propulsors is not None:  # Its part along the flight path balances these
             self.thrust = self.thrust / self._get_thrust_line()[0][0]
+        self._note_on_op_point()
+
+    def _note_on_op_point(self) -> None:
+        """
+        Note the flight path angle on the operating point, so that `get_modes()` can warn of a climb, and the moment of the
+        thrust of `propulsors` about the center of gravity, which `asb.review()` can't see (see
+        `OperatingPoint._set_flight_path_angle_deg()`).
+        """
+        moment = None if self.propulsors is None else [self.thrust * m for m in self._get_thrust_line()[1]]
+        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg, moment, self.airplane, self.mass_props)
 
     def _get_down(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
         """The direction of gravity, in wind axes: from the flight path angle and the bank angle."""
