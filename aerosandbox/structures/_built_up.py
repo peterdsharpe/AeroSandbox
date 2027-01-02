@@ -1110,7 +1110,7 @@ class _BuiltUp:
         rest = om - sum((fit[..., i][..., None] * basis[i] for i in range(3)), 0.0)
         return np.sum(w * rest**2, axis=-1)
 
-    def _read_at(self, steps: int = 3):
+    def _read_at(self, steps: int = 2):
         """
         Where the covers' rows are read on each piece, in theta (..., P, K): its two ends; the points where it runs parallel
         to the neutral axis of bending, where the strain along it has its extremes (strength); and where the walls'
