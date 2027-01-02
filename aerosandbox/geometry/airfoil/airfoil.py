@@ -23,7 +23,7 @@ from aerosandbox.geometry.airfoil.airfoil_families import (
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import matplotlib.figure
+    import matplotlib.axes
     import plotly.graph_objects  # An optional dependency; import only for type-checking.
 
     from aerosandbox.geometry.airfoil.kulfan_airfoil import KulfanAirfoil
@@ -1241,7 +1241,7 @@ class Airfoil(Polygon):
 
     def draw(  # ty: ignore[incompatible-method-override]  # On purpose: its own options, not those of `Polygon.draw()`
         self, draw_mcl=False, draw_markers=True, backend: Literal["matplotlib", "plotly"] = "matplotlib", show=True
-    ) -> "matplotlib.figure.Figure | plotly.graph_objects.Figure | None":
+    ) -> "matplotlib.axes.Axes | plotly.graph_objects.Figure | None":
         """
         Draw the airfoil object.
 
@@ -1258,9 +1258,9 @@ class Airfoil(Polygon):
 
         Returns
         -------
-        matplotlib.figure.Figure | plotly.graph_objects.Figure | None
-            With the "plotly" backend and show=False, returns the plotly Figure; otherwise
-            returns None.
+        matplotlib.axes.Axes | plotly.graph_objects.Figure | None
+            With Matplotlib, the axes drawn on: the current ones. With Plotly, the figure if `show=False`, else None
+            (so that a notebook shows it once).
         """
         if backend not in ("matplotlib", "plotly"):
             raise ValueError(f'`backend` must be "matplotlib" or "plotly", not {backend!r}.')
@@ -1275,6 +1275,7 @@ class Airfoil(Polygon):
                 import matplotlib.pyplot as plt
                 import aerosandbox.tools.pretty_plots as p
 
+                ax = plt.gca()
                 color = "#280887"
                 plt.plot(x, y, ".-" if draw_markers else "-", zorder=11, color=color)
                 plt.fill(x, y, zorder=10, color=color, alpha=0.2)
@@ -1287,8 +1288,9 @@ class Airfoil(Polygon):
                         xlabel=r"$x/c$",
                         ylabel=r"$y/c$",
                     )
+                return ax
 
-        elif backend == "plotly":
+        else:  # "plotly"
             from aerosandbox.visualization.plotly import go
 
             fig = go.Figure()
@@ -1320,8 +1322,8 @@ class Airfoil(Polygon):
             )
             if show:
                 fig.show()
-            else:
-                return fig
+                return None
+            return fig
 
     def x(self) -> np.ndarray:
         """

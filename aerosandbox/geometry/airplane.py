@@ -1980,7 +1980,7 @@ class Airplane(AeroSandboxObject):
 
         airplane = self
         if not include_fuselages:
-            airplane = self.copy()
+            airplane = self._placed().copy()  # Without frames or children, so that its fuselages can go
             airplane.fuselages = []
 
         # No flight condition (`op_point=None`): only the geometry is written

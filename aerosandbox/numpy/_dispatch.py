@@ -261,10 +261,10 @@ def is_casadi_type(x, recursive: bool = True) -> bool:
     """Return whether `x` is, or contains, an unknown of an `Opti`. In new code, use `is_symbolic()`."""
     import warnings
 
-    from aerosandbox._renamed import guide_once
+    from aerosandbox._renamed import guide
 
     warnings.warn(
-        "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide_once(),
+        "`np.is_casadi_type()` is now `np.is_symbolic()`. The old name works until version 6." + guide(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )

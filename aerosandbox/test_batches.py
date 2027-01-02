@@ -306,7 +306,7 @@ ROWS: list[Row] = [
         resistance=0.12, no_load_current=0.5, throttle=0.8), velocity=5.0, battery_voltage=11.1, tolerance=1e-6,
         slow=True),
     row(f"{M}motor_electric_performance", voltage=10.0, current=5.0),
-    row(f"{M}motor_electric_constants", kv_rpm_volt=1000.0, max_torque=0.5),
+    row(f"{M}motor_electric_constants", kv=1000.0, max_torque=0.5),
     row(f"{M}motor_resistance_from_no_load_current", no_load_current=0.5),
     row(f"{M}electric_propeller_propulsion_analysis", lambda total_thrust, velocity: get_object(
         f"{M}electric_propeller_propulsion_analysis")(total_thrust, 2, 0.3, op(velocity), 1000.0, 0.5, 0.1, 0.01, 12.0),
@@ -332,7 +332,7 @@ ROWS: list[Row] = [
         velocity=100.0, altitude=3000.0, throttle=0.8),
     row("library.power_turboshaft.power_turboshaft", mass_turboshaft=200.0, overall_pressure_ratio=15.0),
     row("library.power_turboshaft.thermal_efficiency_turboshaft", mass_turboshaft=200.0, overall_pressure_ratio=15.0,
-        throttle_setting=0.8),
+        throttle=0.8),
     row("library.power_turboshaft.overall_pressure_ratio_turboshaft_technology_limit", mass_turboshaft=200.0),
     row("library.power_gas.piston_engine_performance", lambda velocity, altitude, throttle: get_object(
         "library.power_gas.piston_engine_performance")(op(velocity, altitude), 1e5, throttle, critical_altitude=2000.0),
@@ -354,7 +354,7 @@ ROWS: list[Row] = [
     *[row(f"library.propulsion_small_solid_rocket.{f}", oxamide_fraction=0.1) for f in (
         "burn_rate_coefficient", "c_star", "gamma")],
     row("library.propulsion_small_solid_rocket.expansion_ratio_from_pressure", chamber_pressure=2e6, exit_pressure=1e5,
-        gamma=1.2, oxamide_fraction=0.1),
+        gamma=1.2),
     row("library.propulsion_small_solid_rocket.thrust_coefficient", chamber_pressure=2e6, exit_pressure=1e5, gamma=1.2),
     row("library.aeroacoustics.airfoil_self_noise", lambda frequency, velocity: get_object(
         "library.aeroacoustics.airfoil_self_noise")(frequency, velocity, 0.2, 1.0, alpha_deg=3.0,

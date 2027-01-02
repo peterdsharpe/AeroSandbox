@@ -1,8 +1,8 @@
 from aerosandbox._files import _to_write
 import aerosandbox.numpy as np
-from aerosandbox.common import AeroSandboxObject, _user_stacklevel
+from aerosandbox.common import _Batched, _user_stacklevel
 from pathlib import Path
-from typing import Any, Iterator, Mapping, TYPE_CHECKING
+from typing import Any, Mapping, TYPE_CHECKING
 from aerosandbox.tools.string_formatting import trim_string
 from aerosandbox.numpy.typing import Array, Vectorizable
 
@@ -16,7 +16,7 @@ def _matrix(rows: list[list[Vectorizable]]) -> Array:
     return np.reshape(np.stack(elements, axis=-1), (*np.shape(elements[0]), 3, 3))
 
 
-class MassProperties(AeroSandboxObject):
+class MassProperties(_Batched):
     """
     The mass, center of gravity and inertia tensor of a rigid 3D object.
 
@@ -148,98 +148,9 @@ class MassProperties(AeroSandboxObject):
             ]
         )
 
-    def __getitem__(self, index) -> "MassProperties":
-        """
-        Index one item from each attribute of a MassProperties instance.
-
-        Returns a new MassProperties instance.
-
-        Parameters
-        ----------
-        index
-            The index that is being called; e.g.,:
-
-            >>> mass_props = MassProperties(mass=np.linspace(1, 2, 11))
-            >>> first_mass_props = mass_props[0]
-
-        Returns
-        -------
-        MassProperties
-            A new MassProperties instance, where each attribute is subscripted at the given
-            value, if possible.
-        """
-        self_length = len(self)
-
-        # Python stops iterating over an object at the first IndexError
-        if np.ndim(index) == 0 and not isinstance(index, slice):
-            if not -self_length <= index < self_length:
-                raise IndexError(
-                    f"Index {index} is out of range for a MassProperties object of length {self_length}."
-                )
-
-        def get_item_of_attribute(a):
-            if hasattr(a, "__len__") and hasattr(a, "__getitem__"):
-                if len(a) == 1:
-                    return a[0]
-                elif len(a) == self_length:
-                    return a[index]
-                else:
-                    try:
-                        return a[index]
-                    except IndexError:
-                        raise IndexError(
-                            f"A state variable could not be indexed; it has length {len(a)} while the "
-                            f"parent has length {self_length}."
-                        )
-            else:
-                return a
-
-        inputs = {
-            "mass": self.mass,
-            "x_cg": self.x_cg,
-            "y_cg": self.y_cg,
-            "z_cg": self.z_cg,
-            "Ixx": self.Ixx,
-            "Iyy": self.Iyy,
-            "Izz": self.Izz,
-            "Ixy": self.Ixy,
-            "Iyz": self.Iyz,
-            "Ixz": self.Ixz,
-        }
-
-        return self.__class__(
-            **{k: get_item_of_attribute(v) for k, v in inputs.items()}
-        )
-
-    def __iter__(self) -> Iterator["MassProperties"]:
-        """Each of the items, as `self[i]` gives them."""
-        return (self[i] for i in range(len(self)))
-
-    def __len__(self) -> int:
-        length = 1
-        for v in [
-            self.mass,
-            self.x_cg,
-            self.y_cg,
-            self.z_cg,
-            self.Ixx,
-            self.Iyy,
-            self.Izz,
-            self.Ixy,
-            self.Iyz,
-            self.Ixz,
-        ]:
-            lv = np.length(v)
-            if lv != 1:
-                if length == 1:
-                    length = lv
-                elif length == lv:
-                    pass
-                else:
-                    raise ValueError(
-                        "State variables appear vectorized, but with different lengths!"
-                    )
-        return length
+    def _inputs(self) -> list[tuple[object, str]]:
+        """Return the inputs that can have one value for each item of a batch: (object, attribute name)."""
+        return [(self, name) for name in ("mass", "x_cg", "y_cg", "z_cg", "Ixx", "Iyy", "Izz", "Ixy", "Iyz", "Ixz")]
 
     def __array__(self, dtype=None, copy=None):
         """
@@ -481,7 +392,11 @@ class MassProperties(AeroSandboxObject):
             If J is the new inertia tensor, the tuple returned is
             (Jxx, Jyy, Jzz, Jxy, Jyz, Jxz).
         """
-
+        if isinstance(x, (list, tuple)):
+            raise TypeError(
+                "`get_inertia_tensor_about_point()` takes the point as its components x, y and z, each a number or an "
+                "array: `get_inertia_tensor_about_point(x, y, z)`, such as `(*point)` for a point `[x, y, z]`."
+            )
         R = [x - self.x_cg, y - self.y_cg, z - self.z_cg]
         RdotR = np.dot(R, R, manual=True)
 

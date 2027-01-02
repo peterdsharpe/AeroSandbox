@@ -31,6 +31,8 @@ def test_lines_and_streamlines():
     assert line.y == (0, 1, None, 0, -1, None)
     assert line.z == (0, 5, None, 0, 5, None)
     assert streamline.y == (2, 3, None, -2, -3, None)
+    again = figure.draw(show=False)  # Drawn anew: it used to add its traces a second time
+    assert len(again.data) == 3 and again.data[1].y == line.y
 
 
 def test_faces():

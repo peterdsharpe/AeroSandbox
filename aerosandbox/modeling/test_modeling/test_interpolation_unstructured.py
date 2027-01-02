@@ -117,6 +117,13 @@ def test_x_data_resample_in_another_order():
     )
 
     assert model({"x": 0.5, "y": 5.0}) == pytest.approx(3, abs=0.02)
+    # Counts of NumPy, too, which used to raise "must be a dict-like object" and "must be either: ..."
+    for resample in (np.int64(10), {"y": np.int64(12), "x": 10}):
+        model = UnstructuredInterpolatedModel(x_data=x_data, y_data=y_data, x_data_resample=resample)  # ty: ignore[invalid-argument-type]  # Counts of NumPy, on purpose
+        assert model({"x": 0.5, "y": 5.0}) == pytest.approx(3, abs=0.02)
+    for resample in (True, {"y": 12, "x": True}):  # Not a count: it gave one point on each axis
+        with pytest.raises(TypeError, match="not True or False"):
+            UnstructuredInterpolatedModel(x_data=x_data, y_data=y_data, x_data_resample=resample)  # ty: ignore[invalid-argument-type]  # On purpose
 
 
 def test_axes_of_very_different_sizes():

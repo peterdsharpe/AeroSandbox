@@ -226,8 +226,8 @@ def test_figure3d_and_its_views():
 
 def test_hline_and_vline():
     _, ax = plt.subplots()
-    p.hline(3, text="limit", color="crimson")
-    p.vline(5, text="stall", text_kwargs={"fontsize": 5})
+    assert p.hline(3, text="limit", color="crimson") is ax
+    assert p.vline(5, text="stall", text_kwargs={"fontsize": 5}) is ax
     p.vline(6)
     horizontal, vertical, _ = ax.get_lines()
     assert list(np.asarray(horizontal.get_ydata())) == [3, 3]
@@ -347,7 +347,7 @@ def test_drawings_leave_the_users_settings(name, monkeypatch):
 )
 def test_pie(sort_by, order):
     _, ax = plt.subplots()
-    p.pie(
+    drawn_on = p.pie(
         values=[2, 5, 1],
         names=["c", "a", "b"],
         colors=["red", "green", "blue"],
@@ -357,6 +357,7 @@ def test_pie(sort_by, order):
             f"{name}: {value:g} ({percentage})"
         ),
     )
+    assert drawn_on is ax
     values = {"a": 5, "b": 1, "c": 2}
     # Matplotlib itself adds an empty label to each slice.
     *labels, center = [text.get_text() for text in ax.texts if text.get_text()]
@@ -422,6 +423,10 @@ def test_plot_smooth_arguments():
     y_nan = np.insert(y, 2, np.nan)
     x_smooth, y_smooth = p.plot_smooth(y_nan, drop_nans=True)
     assert y_smooth[-1] == pytest.approx(y[-1])
+    # Without `drop_nans`, and with a point given twice in a row, as with `function_of`: these used to raise
+    for y_odd in (y_nan, np.insert(y, 2, y[2])):
+        x_smooth, y_smooth = p.plot_smooth(np.arange(6), y_odd)
+        assert not np.any(np.isnan(y_smooth)) and y_smooth[-1] == pytest.approx(y[-1])
 
     with pytest.raises(ValueError, match="function_of"):  # Was: UnboundLocalError
         p.plot_smooth(y, function_of="z")  # ty: ignore[invalid-argument-type]  # On purpose

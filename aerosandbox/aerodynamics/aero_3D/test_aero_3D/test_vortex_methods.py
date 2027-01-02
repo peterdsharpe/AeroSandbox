@@ -414,7 +414,7 @@ def test_draw(AnalysisClass, backend):
         figure = analysis.draw(backend=backend, show=False, streamlines=streamlines)
     else:
         analysis.streamlines = np.moveaxis(streamlines, -1, -2)
-        figure = analysis.draw(backend=backend, show=False)
+        figure = analysis.draw(backend=backend, show=False, colorbar_label="My label")  # Kept, also without `c`
     n_panels = len(analysis.vortex_strengths)
     if backend == "pyvista":
         panels, *streamlines = figure.meshes
@@ -425,6 +425,7 @@ def test_draw(AnalysisClass, backend):
         ]
     else:
         panels, _, streamlines = figure.data
+        assert panels.colorbar.title.text == "My label"
         # Four corners each
         assert panels.intensity == pytest.approx(
             np.repeat(analysis.vortex_strengths, 4)

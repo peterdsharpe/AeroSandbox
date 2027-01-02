@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox._renamed import old_keywords
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -82,10 +83,11 @@ def power_turboshaft(
     )
 
 
+@old_keywords(throttle_setting="throttle")
 def thermal_efficiency_turboshaft(
     mass_turboshaft: Vectorizable,
     overall_pressure_ratio: Vectorizable | None = None,
-    throttle_setting: Vectorizable = 1,
+    throttle: Vectorizable = 1,
 ) -> Vectorizable:
     """
     Estimate the thermal efficiency of a turboshaft engine. A regression to historical data.
@@ -107,8 +109,10 @@ def thermal_efficiency_turboshaft(
     overall_pressure_ratio : Vectorizable | None
         The overall pressure ratio of the turboshaft engine [-]. If unspecified, a sensible
         default based on the technology envelope (with a 0.7x knockdown) will be used.
-    throttle_setting : Vectorizable
-        The throttle setting of the turboshaft engine [-]. 1 is full throttle, 0 is no throttle.
+    throttle : Vectorizable
+        The throttle setting of the turboshaft engine [-]. 1 is full throttle, 0 is no throttle, as the
+        `throttle` of `turboshaft_performance()`. Its name before version 5, `throttle_setting`, works until
+        version 6, with a `DeprecationWarning`.
 
     Returns
     -------
@@ -139,9 +143,9 @@ def thermal_efficiency_turboshaft(
 
     thermal_efficiency_knockdown_from_partial_power = (
         p["B0"]
-        + p["B1"] * throttle_setting
-        + p["B2"] * throttle_setting**2
-        + p["B3"] * throttle_setting**3
+        + p["B1"] * throttle
+        + p["B2"] * throttle**2
+        + p["B3"] * throttle**3
     )
 
     return (
@@ -284,7 +288,7 @@ if __name__ == "__main__":
     x = np.linspace(0, 1)
     plt.plot(
         x,
-        thermal_efficiency_turboshaft(1000, throttle_setting=x)
+        thermal_efficiency_turboshaft(1000, throttle=x)
         / thermal_efficiency_turboshaft(1000),
     )
     ax.xaxis.set_major_formatter(PercentFormatter(1))

@@ -1,7 +1,8 @@
+import sys
 from typing import Literal
 import aerosandbox.numpy as np
 from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
-from aerosandbox.modeling.validity import _called_by_user, declare_domain
+from aerosandbox.modeling.validity import _called_by_user, _declare
 
 
 class InterpolatedModel(SurrogateModel):
@@ -170,15 +171,7 @@ class InterpolatedModel(SurrogateModel):
         else:
             names = ["x"]
             x = [x]
-        # The box of the data is where it holds, for `OptiSol.validity_report()`: for your models, not for those inside of
-        # the models of AeroSandbox
-        if _called_by_user() and np.is_symbolic(x):
-            ranges = [(np.min(c), np.max(c)) for c in self.x_data_coordinates_values]
-            declare_domain(
-                type(self).__name__,
-                {n: (i, *r) for n, i, r in zip(names, x, ranges) if r[0] < r[1]},
-                source="The box of its data",
-            )
+        inputs = x
         x = np.broadcast_arrays(*x)
 
         output = np.interpn(
@@ -189,4 +182,16 @@ class InterpolatedModel(SurrogateModel):
             bounds_error=False,  # The points can be variables, whose values are not known yet
             fill_value=self.fill_value,
         )
-        return np.reshape(output, np.shape(x[0]))
+        output = np.reshape(output, np.shape(x[0]))
+        # The box of the data is where it holds, for `OptiSol.validity_report()`, kept with the result: for your models,
+        # not for those inside of the models of AeroSandbox
+        if _called_by_user() and np.is_symbolic(inputs):
+            ranges = [(np.min(c), np.max(c)) for c in self.x_data_coordinates_values]
+            _declare(
+                type(self).__name__,
+                {n: (i, *r) for n, i, r in zip(names, inputs, ranges) if r[0] < r[1]},
+                "The box of its data",
+                sys._getframe(1),
+                output=output,
+            )
+        return output
