@@ -291,8 +291,13 @@ class Wing(AeroSandboxObject):
     _has_two_halves_given: bool | None = None
     # Of a body of `_get_bodies()` from tip to tip: the index of the cross-section where its halves meet; else None.
     _seam: int | None = None
+    # Of the pieces of `subdivide_sections()` of a wing whose root may be cut by the plane of symmetry: for a root at
+    # its first and at its last cross-section, ((cross-section, fraction, side), ...), by which those cross-sections
+    # move by the cut of the root (side -1: mirrored, in the left half of a body of `_get_bodies()`), as the whole's
+    # skin does between them (`_skin_frames()`); else None.
+    _root_fade: tuple | None = None
     # What files hold of these; see `AeroSandboxObject`
-    _private_data = ("_curve", "_x_axis", "_span_sign_given", "_has_two_halves_given", "_seam")
+    _private_data = ("_curve", "_x_axis", "_span_sign_given", "_has_two_halves_given", "_seam", "_root_fade")
 
     def _placed(self, pose, mirror: bool, parent) -> list["Wing"]:
         """A copy of the wing in airplane axes (see `aerosandbox.geometry.parts`); its mirror image is `symmetric`."""
@@ -416,6 +421,10 @@ class Wing(AeroSandboxObject):
             xsec.control_surfaces = surfs
         if new._span_sign_given is not None:
             new._span_sign_given = -new._span_sign_given
+        if new._root_fade is not None:  # Its ends swapped
+            new._root_fade = tuple(
+                tuple((len(new.xsecs) - 1 - j, f, side) for j, f, side in end) for end in new._root_fade[::-1]
+            )
         return new
 
     def __repr__(self) -> str:
@@ -2304,7 +2313,30 @@ class Wing(AeroSandboxObject):
         if self._x_axis is not None:
             new_wing._x_axis = self._x_axis
         new_wing._span_sign_given = self._span_sign_given
+        new_wing._root_fade = self._root_fade_of_pieces(span_fractions_along_section, curve)
         return new_wing.copy()  # So that it shares nothing with this one
+
+    def _root_fade_of_pieces(self, fractions, curve: tuple | None) -> tuple | None:
+        """
+        `_root_fade` of the pieces of `subdivide_sections()` at these fractions of each section (`curve`: its
+        `_curve_of_loft()`): where the root is cut by the plane of symmetry (`_skin_frames()`), the skin of the section
+        next to it moves by the cut of the root times 1 - t (root first; t for a wing given from the tip), of a curved
+        section of a smooth loft max(0, 1 - PIECES t), as its first straight piece does. The pieces' cross-sections
+        there move so too, so that the pieces approach that skin (as they did not: 1.3e-3 of the volume apart, however
+        many pieces, where the airfoils differ). For a root at either end, the first and the last section; None where
+        nothing can move. (Whether the root is cut, `_skin_frames()` decides.)
+        """
+        if not self.symmetric or self._seam is not None or self._root_fade is not None or len(self.xsecs) < 2:
+            return None
+        from aerosandbox.geometry._loft import PIECES
+
+        ts, last = onp.asarray(np.get_value(fractions), dtype=float), len(self.xsecs) - 2
+        ends = []
+        for section, root_last in ((0, False), (last, True)):
+            scale = PIECES if curve is not None and curve[1][section] else 1
+            fade = [max(0.0, 1 - scale * (1 - t if root_last else t)) for t in ts]
+            ends.append(tuple((section * len(ts) + k, f, 1) for k, f in enumerate(fade) if 0 < f < 1))
+        return tuple(ends) if any(ends) else None
 
     def _curve_shape_table(self) -> tuple[dict, list | None, tuple | None]:
         """
@@ -2655,6 +2687,11 @@ class Wing(AeroSandboxObject):
         root.xyz_le = root.xyz_le * np.array([1, 0, 1])
         right.xsecs = left.xsecs[:-1] + [root] + right.xsecs[1:]
         right._seam = len(left.xsecs) - 1  # Its skin is cut there, as that of the symmetric wing (`_skin_frames()`)
+        if right._root_fade is not None:  # Of both halves, the left's mirrored
+            right._root_fade = (
+                tuple((right._seam + side * j, f, side) for j, f, _ in right._root_fade[0] for side in (1, -1)),
+                (),
+            )
         return [right]
 
     @on_pieces
@@ -2876,13 +2913,33 @@ class Wing(AeroSandboxObject):
             return (vectors - vectors[..., 1:2] * (span / nonzero(span[1]))[None, :]) * np.array([1.0, 0.0, 1.0])
 
         normal = 0 * yg + np.array([[0.0, 1.0, 0.0]])
+        faded = {int(j): (f, side) for j, f, side in self._root_fade_at(root)}  # Pieces of a wing cut so
+        chords = stack_attribute(self.xsecs, "chord") if faded else None
+        mirror = np.array([1.0, -1.0, 1.0])
+
+        def fade(vectors, root_vector, moved_root, scaled: bool):
+            if not faded:
+                return vectors
+            delta = (root_vector - moved_root) * (chords[root] if scaled else 1)
+            return np.concatenate([
+                vectors[j : j + 1] - faded[j][0] * (delta if faded[j][1] > 0 else delta * mirror)[None, :]
+                / (nonzero(chords[j]) if scaled else 1) if j in faded
+                else vectors[j : j + 1]
+                for j in range(len(self.xsecs))
+            ], axis=0)
+
         if np.library_of(cut) is not None:  # Traced by JAX: a formula
             at_root = at_root[:, None] & cut
+            on_plane = [onto_plane(v) for v in (xyz_le, x_root, z_root)]
+            kept = [
+                np.where(cut, fade(v, r[root], p[root], k > 0), v)
+                for k, (v, r, p) in enumerate(zip((xyz_le, xg, zg), (xyz_le, x_root, z_root), on_plane))
+            ]
             return (
-                np.where(at_root, onto_plane(xyz_le), xyz_le),
-                np.where(at_root, onto_plane(x_root), xg),
+                np.where(at_root, on_plane[0], kept[0]),
+                np.where(at_root, on_plane[1], kept[1]),
                 np.where(at_root, normal, yg),
-                np.where(at_root, onto_plane(z_root), zg),
+                np.where(at_root, on_plane[2], kept[2]),
             )
         start, stop = np.flatnonzero(at_root)[[0, -1]] + [0, 1]  # These rows are cut
 
@@ -2890,7 +2947,17 @@ class Wing(AeroSandboxObject):
             return np.concatenate([vectors[:start], cut, vectors[stop:]], axis=0)
 
         moved = onto_plane(np.stack([xyz_le[start:stop], x_root[start:stop], z_root[start:stop]]))  # At once
+        xyz_le, xg, zg = (
+            fade(v, r[root], m[root - start], k > 0)
+            for k, (v, r, m) in enumerate(zip((xyz_le, xg, zg), (xyz_le, x_root, z_root), moved))
+        )
         return rows(xyz_le, moved[0]), rows(xg, moved[1]), rows(yg, normal[start:stop]), rows(zg, moved[2])
+
+    def _root_fade_at(self, root: int) -> tuple:
+        """The rows of `_root_fade` for the root at the cross-section `root` (the first, the seam, or the last)."""
+        if self._root_fade is None:
+            return ()
+        return self._root_fade[1 if self._seam is None and root == len(self.xsecs) - 1 and root > 0 else 0]
 
     def _frames_of_numbers(self, xyz_le: onp.ndarray, twist: onp.ndarray, chords: onp.ndarray | None = None) -> tuple | None:
         """
@@ -2956,6 +3023,17 @@ class Wing(AeroSandboxObject):
                 moved = onp.array([xyz_le[start:stop], x_root[start:stop], z_root[start:stop]])  # (`numpy.stack()`)
                 moved = (moved - moved[..., 1:2] * (span / onp.where(span[1] == 0, 1, span[1]))[None, :]) * _XZ
                 normal = 0 * yg[start:stop] + _NORMAL
+                if self._root_fade_at(root):  # Pieces of a wing cut so, as `_skin_frames()` moves them
+                    rows_faded, fractions, sides = (
+                        onp.array(a, dtype=t) for a, t in zip(zip(*self._root_fade_at(root)), (int, float, int))
+                    )
+                    faded = onp.array([xyz_le, xg, zg])
+                    deltas = onp.array([xyz_le[root], x_root[root], z_root[root]]) - moved[:, root - start]
+                    deltas[1:] *= chords[root]
+                    deltas = onp.where((sides > 0)[None, :, None], deltas[:, None, :], deltas[:, None, :] * _MIRROR)
+                    below = onp.array([onp.ones_like(chords), chords, chords])[:, rows_faded, None]
+                    faded[:, rows_faded] -= fractions[None, :, None] * deltas / onp.where(below == 0, 1, below)
+                    skin = (faded[0], faded[1], skin[2], faded[2])
                 skin = tuple(
                     onp.concatenate([rows[:start], cut, rows[stop:]], axis=0)
                     for rows, cut in zip(skin, (moved[0], moved[1], normal, moved[2]))
@@ -3204,7 +3282,7 @@ class Wing(AeroSandboxObject):
             x is None or type(x) is float or type(x) is onp.ndarray for x in flags
         ):  # Unknowns of an `Opti`, tensors, traced
             return *compute(False), None
-        key = ("skin geometry", self.symmetric, self._seam, *(
+        key = ("skin geometry", self.symmetric, self._seam, self._root_fade, *(
             None if x is None else (x.dtype.str, x.shape, x.tobytes()) if type(x) is onp.ndarray else x
             for x in (*inputs, *flags)
         ))
@@ -4117,6 +4195,7 @@ def _fold_margins(has_span, xyz_le, xg, zg, directions, chords, coordinates) -> 
 _X_AXIS, _CROSS_X = onp.array([[1, 0, 0]]), onp.array([[0, 0, 0], [0, 0, 1], [0, -1, 0]])
 _YZ, _Y_AXIS = onp.array([0, 1, 1]), onp.array([[0, 1, 0]])
 _XZ, _NORMAL = onp.array([1.0, 0.0, 1.0]), onp.array([[0.0, 1.0, 0.0]])
+_MIRROR = onp.array([1.0, -1.0, 1.0])
 
 
 def _twist_axes_of_numbers(yg: onp.ndarray, twist: onp.ndarray) -> tuple[onp.ndarray, onp.ndarray]:

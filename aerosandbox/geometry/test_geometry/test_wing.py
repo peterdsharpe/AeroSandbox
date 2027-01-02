@@ -2274,6 +2274,28 @@ def test_smooth_wing_of_a_steady_taper_is_steady(kulfan):
     assert smooth.volume() == pytest.approx(straight.volume(), rel=1e-12)
 
 
+@pytest.mark.parametrize("mix", ["coordinates", "kulfan and coordinates", "drawn flap", "one airfoil"])
+def test_pieces_approach_the_smooth_wing(mix):
+    """
+    The pieces of `subdivide_sections()` approach the smooth wing, also at a root on the plane of symmetry with
+    dihedral, whose cut fades along the first piece of the curve: their cross-sections there move by as much of it.
+    (They ended 1.2e-3 of the volume off, however many pieces, where the airfoils differ.)
+    """
+    first, second = {
+        "coordinates": (Airfoil("naca0012"), Airfoil("naca4412")),
+        "kulfan and coordinates": (asb.KulfanAirfoil("mh60"), Airfoil("naca4412")),
+        "drawn flap": (Airfoil("e423").add_control_surface(deflection_deg=-26, hinge_point_x=0.7), Airfoil("naca0012")),
+        "one airfoil": (Airfoil("naca2412"),) * 2,
+    }[mix]
+    xsecs = [WingXSec([0, 0, 0], 0.71, twist_deg=3.7, airfoil=first), WingXSec([0.14, 0.57, 0.11], 0.57, twist_deg=2.5, airfoil=second),
+             WingXSec([0.16, 1.03, 0.21], 0.65, twist_deg=4.9, airfoil=second)]  # fmt: skip
+    for wing in (Wing(symmetric=True, loft="smooth", xsecs=xsecs), Wing(symmetric=True, loft="smooth", xsecs=xsecs[::-1])):
+        volume = wing.volume()
+        errors = [abs(wing.subdivide_sections(n).volume() / volume - 1) for n in (8, 16)]
+        assert errors[1] < 0.3 * errors[0]  # As 1 / n^2
+        assert errors[1] < 3e-4
+
+
 def test_smooth_wing_never_leaves_its_airfoils():
     """
     Between two cross-sections of a smooth wing (of one chord, unevenly spaced), the camber and the thickness at each
