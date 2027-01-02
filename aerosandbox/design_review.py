@@ -1373,7 +1373,7 @@ class _Reviewer:
         if getattr(example, "_has_exact_derivatives", lambda: not isinstance(example, AVL))():
             assert self.op_point is not None
             angle = self.op_point._get_flight_path_angle_deg()  # That of its `Trim`, if any
-            gamma = onp.reshape(onp.broadcast_to(onp.asarray(0.0 if angle is None else angle, dtype=float), states.shape), n)
+            gamma = onp.broadcast_to(onp.asarray(0.0 if angle is None else angle, dtype=float), states.shape).reshape(n).astype(onp.float64)
             # The bank of a steady turn at these rates: they are the turn rate g tan(bank) / V about the vertical
             turn = op.convert_axes(op.p, op.q, op.r, from_axes="body", to_axes="wind")
             speed = onp.asarray(op.velocity, dtype=float)
