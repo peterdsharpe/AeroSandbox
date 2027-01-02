@@ -1,5 +1,7 @@
 """The parts of an airplane's tree as CAD (STEP, STL) and as a bill of materials."""
 
+import importlib.util
+
 import numpy as onp
 import pytest
 
@@ -66,6 +68,60 @@ def test_compare_mass_and_the_double_count():
     assert rows["printed"]["model mass [kg]"] is None and not rows["printed"]["within tolerance"]
     rows = {row["group"]: row for row in mfg.compare_mass(airplane, {"Wing": 0.05})}
     assert "double count" in rows["Wing"]["note"] and not rows["Wing"]["within tolerance"]
+
+
+def test_compare_mass_by_centers_of_gravity_and_inertias():
+    """
+    A group given as `MassProperties` is also judged by how far it moves the airplane's center of gravity along x and
+    changes its inertias: the servos of both halves (the wing's parts drawn by symmetry) as by hand pass, 50 mm aft they
+    move it by hand's amount; a group given as a number keeps its row, one not drawn counts in the total as the
+    model has it.
+    """
+    airplane = _airplane()
+    parts = mfg.bill_of_materials(airplane).mass_by_group()
+    m, (a, b, c) = 4.2e-3, (0.02, 0.01, 0.008)  # Each servo: a box at x 0.08 m, y +-0.3 m
+
+    def servos(x):
+        return sum(asb.MassProperties(mass=m, x_cg=x, y_cg=y, Ixx=m * (b**2 + c**2) / 12, Iyy=m * (a**2 + c**2) / 12,
+                                      Izz=m * (a**2 + b**2) / 12) for y in (0.3, -0.3))  # fmt: skip
+
+    numbers = {"rib": parts["rib"] * 1.03, "spar_cap": parts["spar_cap"]}
+    rows = {row["group"]: row for row in mfg.compare_mass(airplane, {**numbers, "bought": servos(0.08)})}
+    assert rows["rib"] == mfg.compare_mass(airplane, numbers)[0]  # As without a MassProperties
+    assert rows["bought"]["within tolerance"] and rows["bought"]["note"] == ""
+    assert rows["bought"]["parts CG [m]"] == pytest.approx([0.08, 0, 0], abs=1e-15)
+    assert rows["bought"]["CG shift [m]"] == pytest.approx([0, 0, 0], abs=1e-15)
+    assert rows["bought"]["inertia change"] == pytest.approx([0, 0, 0], abs=1e-12)
+    assert rows["total"]["within tolerance"] and rows["total"]["difference"] < 0  # The ribs: 3% heavier in the model
+
+    glue = asb.MassProperties(mass=1e-3, x_cg=0.05)  # Not drawn
+    rows = {row["group"]: row for row in mfg.compare_mass(airplane, {**numbers, "bought": servos(0.13), "glue": glue})}
+    whole = numbers["rib"] + numbers["spar_cap"] + 2 * m + parts["printed"] + glue.mass  # "printed": parts only
+    assert rows["bought"]["CG shift [m]"][0] == pytest.approx(-0.05 * 2 * m / whole, rel=1e-9)
+    assert not rows["bought"]["within tolerance"]
+    assert rows["bought"]["note"].startswith("moves the airplane's center of gravity by -")
+    assert rows["glue"]["parts CG [m]"] is None and rows["glue"]["difference"] == -1
+    assert rows["printed"] == {"group": "printed", "model mass [kg]": None, "parts mass [kg]": parts["printed"],
+                               "difference": None, "within tolerance": False, "note": ""}  # fmt: skip
+    drawn = airplane.mass_properties()
+    assert rows["total"]["parts mass [kg]"] == pytest.approx(drawn.mass + glue.mass, rel=1e-12)
+    x_cg = (drawn.mass * drawn.x_cg + glue.mass * 0.05) / (drawn.mass + glue.mass)  # With the glue
+    assert rows["total"]["parts CG [m]"][0] == pytest.approx(x_cg, rel=1e-12)
+
+    opti = asb.Opti()  # A model of an optimization: its solution
+    x = opti.variable(init_guess=0.1)
+    opti.minimize((x - 0.08) ** 2)
+    sol = opti.solve(verbose=False)
+    assert mfg.compare_mass(airplane, {"bought": sol(servos(x))})[0]["within tolerance"]
+    with pytest.raises(TypeError, match="unknowns of an `Opti`"):
+        mfg.compare_mass(airplane, {"bought": servos(x)})
+    with pytest.raises(TypeError, match=r"a batch of airplanes \(of shape \(2,\)\)"):
+        mfg.compare_mass(airplane, {"bought": asb.MassProperties(mass=onp.array([m, 2 * m]), x_cg=0.08)})
+    if importlib.util.find_spec("torch"):
+        import torch
+
+        with pytest.raises(TypeError, match="arrays of torch"):
+            mfg.compare_mass(airplane, {"rib": torch.tensor(0.01)})
 
 
 def test_export_step_round_trip(tmp_path):

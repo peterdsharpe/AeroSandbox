@@ -10,10 +10,13 @@ import csv
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as onp
+
 from aerosandbox._files import _to_write
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
+    from aerosandbox.weights.mass_properties import MassProperties
 
 _COLUMNS = (
     "name",
@@ -127,9 +130,16 @@ def bill_of_materials(airplane: "Airplane") -> BillOfMaterials:
     return BillOfMaterials(list(rows.values()))
 
 
-def compare_mass(airplane: "Airplane", model: dict, tolerance: float = 0.05) -> list[dict[str, Any]]:
+def compare_mass(
+    airplane: "Airplane",
+    model: "dict[str, float | MassProperties]",
+    tolerance: float = 0.05,
+    *,
+    cg_tolerance: float = 0.01,
+) -> list[dict[str, Any]]:
     """
-    Compare the masses of the parts, group by group, with those of a sizing model.
+    Compare the masses of the parts, group by group, with those of a sizing model; for a group given as
+    `MassProperties`, also its center of gravity and inertias.
 
     Experimental: its names, arguments and results may change in any 5.x release.
 
@@ -138,10 +148,16 @@ def compare_mass(airplane: "Airplane", model: dict, tolerance: float = 0.05) -> 
     airplane : Airplane
         The airplane, numbers of one airplane.
     model : dict
-        The model's mass of each group [kg], such as `{"rib": 0.012, "spar_cap": 0.020}`. A key that is the name of a
-        wing stands for that wing's own mass.
+        The model's mass of each group [kg], such as `{"rib": 0.012, "spar_cap": 0.020}`, or its `asb.MassProperties`
+        in airplane axes, such as `{"battery": asb.MassProperties(mass=0.02, x_cg=-0.08, z_cg=-0.01)}`. Give a number
+        for a mass alone: `MassProperties(mass=m)` has its center of gravity at 0. A key that is the name of a wing
+        stands for that wing's own mass. Numbers of one model (after a solve, `sol(model)`).
     tolerance : float
-        How far, as a fraction of the model's mass, the parts' mass may differ.
+        How far, as a fraction of the model's mass, the parts' mass may differ; and for a group given as
+        `MassProperties`, each of the airplane's inertias, as a fraction of it.
+    cg_tolerance : float
+        How far a group given as `MassProperties` may move the airplane's center of gravity along x, as a fraction of
+        `airplane.c_ref`: 0.01 moves the static margin by 0.01. Moves along y and z are shown, not judged.
 
     Returns
     -------
@@ -150,10 +166,30 @@ def compare_mass(airplane: "Airplane", model: dict, tolerance: float = 0.05) -> 
         (relative to the model's mass), "within tolerance", and "note". The note names a double count: a model that
         gives a wing its own mass, where the wing also has parts with mass (its structure), which
         `airplane.mass_properties()` adds, too.
+
+        A group given as `MassProperties` also has "model CG [m]", "parts CG [m]" (None without parts), "CG shift [m]":
+        how far the airplane's center of gravity by the model moves where this group's parts are (without the group,
+        if it has none), and "inertia change": the change in the airplane's Ixx, Iyy and Izz about it, as fractions of
+        them. The airplane by the model
+        has the model's groups (one given as a number where its parts are) and those that only the parts have. Its note
+        says what is beyond a tolerance; "within tolerance" needs all to be within.
+
+        With any `MassProperties`, a last row, of the group "total", compares the airplane by the model with its parts
+        (with the model's groups that have none, as the model has them) by the same keys; its "CG shift [m]" is the
+        parts' center of gravity less the model's. A group given as a number that has no parts counts at the center of
+        gravity on both sides.
     """
+    from aerosandbox.geometry._common import numbers_only
     from aerosandbox.geometry.parts import Volume, _walk
     from aerosandbox.geometry.wing import Wing
+    from aerosandbox.manufacturing.outputs.cad import _check
+    from aerosandbox.weights.mass_properties import MassProperties
 
+    what = "`mfg.compare_mass()`"
+    numbers_only(model, what)
+    for value in model.values():  # A batch of models gets the same error
+        fields = vars(value).values() if isinstance(value, MassProperties) else [value]
+        numbers_only(None, what, onp.broadcast_shapes(*(onp.shape(f) for f in fields)))
     parts = bill_of_materials(airplane).mass_by_group()
     structure = {
         part.name: sum(
@@ -171,6 +207,8 @@ def compare_mass(airplane: "Airplane", model: dict, tolerance: float = 0.05) -> 
     rows = []
     for group in list(model) + [g for g in parts if g not in model]:
         model_mass, parts_mass = model.get(group), parts.get(group, 0.0)
+        if isinstance(model_mass, MassProperties):
+            model_mass = float(model_mass.mass)
         difference = None if not model_mass else (parts_mass - model_mass) / model_mass
         note = ""
         if group in model and structure.get(group):
@@ -186,4 +224,51 @@ def compare_mass(airplane: "Airplane", model: dict, tolerance: float = 0.05) -> 
             "within tolerance": difference is not None and abs(difference) <= tolerance and not note,
             "note": note,
         })  # fmt: skip
+    placed = {g: v for g, v in model.items() if isinstance(v, MassProperties)}
+    if not placed:
+        return rows
+
+    drawn: dict = {}  # The mass properties of the parts with mass, by group
+    for volume in _check(airplane, what):
+        m = volume.mass_properties()
+        if m.mass > 0:
+            drawn[volume.group] = drawn[volume.group] + m if volume.group in drawn else m
+    unplaced = sum(v for g, v in model.items() if g not in placed and g not in drawn)  # Numbers without parts
+
+    def whole(located: list) -> MassProperties:
+        summed = sum(m for m in located if m.mass > 0)
+        return summed + MassProperties(unplaced, *summed.xyz_cg) if unplaced else summed
+
+    by_model = whole([*placed.values(), *(m * (model[g] / m.mass if g in model else 1)
+                                          for g, m in drawn.items() if g not in placed)])  # fmt: skip
+    by_parts = whole([*drawn.values(), *(m for g, m in placed.items() if g not in drawn)])
+    cg = onp.array(by_model.xyz_cg, dtype=float)
+    limit = cg_tolerance * float(airplane.c_ref)
+
+    def inertias(m: MassProperties | None) -> onp.ndarray:  # Ixx, Iyy, Izz about the airplane's CG by the model
+        return onp.zeros(3) if m is None else onp.diagonal(onp.array(m.get_inertia_tensor_about_point(*cg), float))
+
+    def judge(row: dict, moved: MassProperties, change, where: str = "where the parts are") -> None:
+        row["CG shift [m]"] = shift = onp.array(moved.xyz_cg, dtype=float) - cg
+        row["inertia change"] = change = change / inertias(by_model)
+        failed = [f"moves the airplane's center of gravity by {shift[0] * 1e3:+.1f} mm along x {where} "
+                  f"(limit {limit * 1e3:.1f} mm, {cg_tolerance:.0%} of c_ref)"] if abs(shift[0]) > limit else []
+        failed += [f"changes the airplane's {axis} by {c:+.1%} (limit {tolerance:.0%})"
+                   for axis, c in zip(("Ixx", "Iyy", "Izz"), change) if not abs(c) <= tolerance]  # fmt: skip
+        row["note"] = "; ".join([row["note"], *failed] if row["note"] else failed)
+        row["within tolerance"] = row["within tolerance"] and not failed
+
+    for row in rows:
+        m, p = placed.get(row["group"]), drawn.get(row["group"])
+        if m is not None:
+            row["model CG [m]"] = onp.array(m.xyz_cg, dtype=float)
+            row["parts CG [m]"] = None if p is None else onp.array(p.xyz_cg, dtype=float)
+            moved, where = (by_model - m + p, "where its parts are") if p is not None else (by_model - m, "without it")
+            judge(row, moved, inertias(p) - inertias(m), where)
+    mass, parts_mass = float(by_model.mass), float(by_parts.mass)
+    total = {"group": "total", "model mass [kg]": mass, "parts mass [kg]": parts_mass,
+             "difference": (parts_mass - mass) / mass, "within tolerance": abs(parts_mass - mass) <= tolerance * mass,
+             "note": "", "model CG [m]": cg, "parts CG [m]": onp.array(by_parts.xyz_cg, dtype=float)}  # fmt: skip
+    judge(total, by_parts, inertias(by_parts) - inertias(by_model))
+    rows.append(total)
     return rows
