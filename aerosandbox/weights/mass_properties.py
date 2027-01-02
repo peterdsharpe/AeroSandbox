@@ -210,10 +210,11 @@ class MassProperties(_Batched):
 
         total_mass = self.mass + other.mass
         none: Any = False  # Where both masses are zero
-        if isinstance(total_mass, (float, int)):  # (A number, or an array of them, that is not zero: as fast as can be)
+        if isinstance(total_mass, (float, int)):  # (A number that is not zero: as fast as can be)
             if not total_mass:
                 none = _both_zero(self.mass, other.mass, total_mass)
-        elif type(total_mass) is not onp.ndarray or not total_mass.all():
+        elif type(total_mass) is not onp.ndarray or onp.count_nonzero(total_mass) != total_mass.size:
+            # (Else an array of numbers, not zero; `count_nonzero()` reads it faster than `.all()` or `== 0`)
             none = _both_zero(self.mass, other.mass, total_mass)
         if none is False:
             total_x_cg = (self.mass * self.x_cg + other.mass * other.x_cg) / total_mass
