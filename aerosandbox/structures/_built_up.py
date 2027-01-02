@@ -1589,8 +1589,9 @@ class _Sections:
     mass_x_over_c: Any
     cos_sweep: Any
 
-    def __init__(self, wing, members: list, name: str = "structure", ribs=()):
+    def __init__(self, wing, members: list, name: str = "structure", ribs=(), cut_at_root=()):
         self.name = name
+        self._wing, self._cut_at_root = wing, tuple(cut_at_root)  # For the walls along the span (`deflections()`)
         xsecs = wing.xsecs
         if len(xsecs) < 2:
             raise ValueError(f"The wing '{wing.name}' needs at least two cross-sections for its structure's sections.")
@@ -1617,7 +1618,7 @@ class _Sections:
         place = [breaks[min(g, key=lambda k: (k >= n_x, k))] for g in groups]  # A cross-section's place where one is there
         # Stations: along each bay between consecutive breaks; where a layer ends, one station with it and one without.
         # Each also has a place inside its bay's interval next to it, whose bay of the planform it takes, by the values
-        eta, probe, present = [], [], []
+        eta, probe, present, places = [], [], [], []
         self._bays: list[list[int]] = []  # The stations of each bay, from its start
         for g in range(len(groups) - 1):
             a, b = place[g], place[g + 1]
@@ -1628,15 +1629,18 @@ class _Sections:
                     self._bays[-1].append(len(eta) - 1)
                     continue
                 self._bays[-1].append(len(eta))
+                places.append(places[-1] + (i > 0) if places else 0)  # Where a layer ends, two stations at one place
                 eta.append(a + (b - a) * (i / _PER_BAY))
                 probe.append(a + (b - a) * (min(max(i, 0.5), _PER_BAY - 0.5) / _PER_BAY))
                 present.append(here)
         self._present = onp.array(present, dtype=bool).reshape(len(eta), len(ends))
+        self._places = onp.array(places)
         # The line of the stations (the structure's line, along which it is a beam): at the main spar cap's x/c (the
         # first `SparCap`), else the first `Spar`'s, else a web's, else the quarter chord; straight in each bay of the
         # planform, so it breaks where the sweep does
         line = next((m for kind in (_Stack, _Tube, _Web) for m in members if isinstance(m, kind)), None)
         f0 = 0.25 if line is None else line.x_over_c
+        self._f0 = f0
         kulfans = [_kulfan_of(xs.airfoil) for xs in xsecs]
         if len({int(np.shape(kf[0])[-1]) for kf in kulfans} | {int(np.shape(kf[1])[-1]) for kf in kulfans}) > 1:
             raise ValueError(f"The airfoils of the wing '{wing.name}' need as many Kulfan weights each, for its sections.")
@@ -1882,6 +1886,89 @@ class _Sections:
         """
         self._check_held()
         return _Margins(self, bending_moment, shear, torque)
+
+    def _walls_model(self):
+        """The walls along the span (`_walls._Walls`), made once."""
+        if getattr(self, "_walls_along", None) is None:
+            from aerosandbox.structures._walls import _Walls
+
+            self._check_held()
+            self._walls_along = _Walls(self, self._cut_at_root)
+        return self._walls_along
+
+    def deflections(self, loads: dict, *, load_factor=None):
+        """
+        How the wing bends and twists under loads, by a model of its walls along the span: each point of the section's
+        walls warps along the span on its own, and each station's section is rigid in its plane. So the wing twists
+        about where its root and its members make it, which is not the sections' shear center where a stiff member lies on
+        an open wall, near a root that holds the warping, or where members end.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
+
+        The root, at the plane normal to the line through its root point, holds every member, but those named in
+        `WingStructure(cut_at_root=)`, from warping. The line must be straight (a `ValueError` says where it is not).
+        Linear: small deflections, and the loads of the wing as it is drawn. Against a shell model with real ribs and
+        Feather's own wall code (lane "walls", 2027-01-02): the twist within 5% on metal boxes with flat ribs (where ribs
+        let the section distort, the wing twists up to 5% more than this), within 1% on Feather's film-covered wing;
+        on wings whose ribs have no caps, the tails of the ribs bend with the film, which this model leaves out (check
+        such a wing's flutter).
+
+        Parameters
+        ----------
+        loads : dict
+            What `get_spanwise_loads()` of an analysis gives for this wing (of `VortexLatticeMethod`, `LiftingLine`,
+            `NonlinearLiftingLine`), as it comes, for one half of a symmetric wing (either): each strip's force
+            'F_g_per_span' (..., N, 3) at its point 'x', 'y', 'z', over its 'width', and its 'torque_per_span' (..., N)
+            about it. Several load cases lead, as in the analysis. The force along the line is left out.
+        load_factor : float | array | None
+            With a number n, the wing's structure weighs n times its weight too: n g times `mass_per_length`, down, at the
+            sections' centers of gravity (without the ribs). None (the default): the loads alone, which are the air's.
+
+        Returns
+        -------
+        The deflections, each of shape (..., n_stations), the load cases first, at the stations `y` [m] along the line:
+        `deflection` [m] up, normal to the wing; `twist` [rad], the nose-up change of the angle of the wing's chord in
+        the flight direction, as `twist_deg`: the twist about the line times the cosine of its sweep, less the slope of
+        `deflection` along the line times the sine; `forces`, each member's axial force [N] along its fibres, by name
+        ("spar cap (upper)", "trailing edge", ...), tension positive. It prints the tip's deflection and twist, the line
+        that these loads' lift twists the wing about, and each member's force at the root.
+        """
+        from aerosandbox.structures._walls import deflections
+
+        return deflections(self, loads, load_factor)
+
+    def divergence_margin(self, airplane, op_point):
+        """
+        How far the wing is from diverging at `op_point`: 1 - q / q_divergence, its dynamic pressure over the one at
+        which the air loads that a twist makes outgrow the structure's stiffness against it. Hold it at least 0 with
+        `opti.subject_to()`; it is smooth, one row, and 1 where nothing twists.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
+
+        The air loads are the vortex lattice's (`VortexLatticeMethod` of `airplane`, at the Mach number of `op_point`),
+        linear in each strip's angle, as `AeroelasticAnalysis` takes them; inviscid, so on the safe side of airfoils at
+        low Reynolds numbers, whose lift slope is smaller. The wing's stiffness is that of `deflections()`: the twist and
+        the bending along its line, which sweep turns into twist. The speed comes from 20 steps of a shifted power
+        iteration, m <- m + q M m from the wing's first bending shape, with exact derivatives: exact where a real
+        eigenvalue leads. Where a pair of complex eigenvalues leads (as with stiff members cut at the root, or a spar far
+        forward), the margin may be another number: of numbers, and at a solution, a warning then gives the exact one,
+        where the two differ by more than 0.02 and the margin binds or is too high. Only symmetric deflections: not
+        roll or ailerons.
+
+        Parameters
+        ----------
+        airplane : Airplane
+            The airplane, with this wing among its `wings`.
+        op_point : OperatingPoint
+            Where: its dynamic pressure and Mach number (a batch of them gives a batch of margins).
+
+        Returns
+        -------
+        The margin (...,) [-], of the batch of `op_point`.
+        """
+        from aerosandbox.structures._walls import divergence_margin
+
+        return divergence_margin(self, airplane, op_point)
 
 
 class _Margins:

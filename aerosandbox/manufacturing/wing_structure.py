@@ -1837,6 +1837,11 @@ class WingStructure(AeroSandboxObject):
         A name.
     symmetric : bool | None
         As for other parts: None (the default), as its wing.
+    cut_at_root : Sequence[str]
+        For `sections().deflections()` and `divergence_margin()`: the members not joined across the plane of
+        symmetry (or to what a wing that is not symmetric starts at), by the names of `margins()`, such as
+        `("trailing edge",)` or `("spar cap (lower)",)`, or without the side for both; their warping is free at the
+        root. By default, every member is joined there. Experimental, as the class.
 
     Examples
     --------
@@ -1845,6 +1850,7 @@ class WingStructure(AeroSandboxObject):
     """
 
     frame = None
+    cut_at_root: tuple = ()  # (Of structures saved before it)
     # Once placed (see `_placed()`): a frozen copy of its wing as given, where that sits in airplane axes, and whether
     # it is a mirror image
     _wing = None
@@ -1853,10 +1859,11 @@ class WingStructure(AeroSandboxObject):
     _mirror = False
     _private_data = ("_wing", "_xyz", "_axes", "_mirror")  # What files hold of these; see `AeroSandboxObject`
 
-    def __init__(self, items: Sequence, name: str = "structure", symmetric: bool | None = None):
+    def __init__(self, items: Sequence, name: str = "structure", symmetric: bool | None = None, *, cut_at_root: Sequence[str] = ()):
         self.items = list(items)
         self.name = name
         self.symmetric = symmetric
+        self.cut_at_root = tuple(cut_at_root)
 
     def __repr__(self) -> str:
         return f"WingStructure '{self.name}' ({len(self.items)} items)"
@@ -1931,7 +1938,7 @@ class WingStructure(AeroSandboxObject):
         from aerosandbox.structures._built_up import _Sections
 
         ribs = [f for item in self.items if isinstance(item, Ribs) for f in item.stations]
-        return _Sections(wing, self._members(), self.name, ribs=ribs)
+        return _Sections(wing, self._members(), self.name, ribs=ribs, cut_at_root=self.cut_at_root)
 
     def _members(self) -> list:
         """Its items as the plain members of `aerosandbox.structures._built_up`, outermost cover first."""
