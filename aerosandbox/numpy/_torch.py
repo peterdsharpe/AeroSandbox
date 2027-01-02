@@ -1282,8 +1282,9 @@ def _solver_of_cases(rows, columns, entries: torch.Tensor, like):
         return factors[key]
 
     if any(x.device.type != "cpu" and needs_derivatives(x) for x in _tensors_in(like, [])):  # As in `solve_sparse()`
+        cases = read_cases(entries)
         with contextlib.suppress(ValueError):
-            for case in read_cases(entries):
+            for case in () if cases is None else cases:  # (None while a CUDA graph is captured)
                 get_factors(np.asarray(case, float))
     return lambda b, matrix, transposed: adopt(_Solve.apply(b, matrix, get_factors, "T" if transposed else "N"))
 
@@ -1304,7 +1305,7 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
     is_captured = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing() or any(map(_is_captured, tensors))
     if not is_captured and any(map(_in_vmap, tensors)):  # Each case with its numbers
         inputs = [x.detach() if isinstance(x, torch.Tensor) else x for x in inputs]
-        return tuple(adopt(x) for x in _Later.apply(f, shapes, *inputs))
+        return tuple(adopt(x) for x in _ForEachCase.apply(f, shapes, *inputs))
     if is_captured or any(map(is_symbolic, tensors)):
         raise NotImplementedError(
             "This step needs the values of its inputs, as a solver does, which nobody can read while a CUDA graph is "
@@ -1314,7 +1315,7 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
     return tuple(convert_like(np.asarray(r, float), inputs) for r in results)
 
 
-class _Later(torch.autograd.Function):
+class _ForEachCase(torch.autograd.Function):
     """
     The results of `f(*values)`, arrays of the `shapes`, for the values of the inputs, without derivatives (see
     `call_later()`). In a batch of `torch.vmap()`, `f` runs for each case, one after the other, with its numbers, as in a
@@ -1338,7 +1339,7 @@ class _Later(torch.autograd.Function):
         cases = []
         for i in range(info.batch_size):
             try:
-                cases.append(_Later.apply(f, shapes, *[x if d is None else x.select(d, i) for x, d in zip(inputs, in_dims[2:])]))
+                cases.append(_ForEachCase.apply(f, shapes, *[x if d is None else x.select(d, i) for x, d in zip(inputs, in_dims[2:])]))
             except Exception as error:
                 error.add_note(f"In case {i} of a batch of `torch.vmap()`, of {info.batch_size}.")
                 raise
