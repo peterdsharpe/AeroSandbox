@@ -66,7 +66,7 @@ def _linearized_dynamics(
     Z_w = -force * (CLa + CD)
     Z_q = -force * c_hat * aero.get("CLq", 0)
     Z_wdot = -force * c_hat / V * aero.get("CLadot", 0)
-    M_u = moment * aero.get("Cmu", 0)
+    M_u = moment * (2 * aero.get("Cm", 0) + aero.get("Cmu", 0))
     M_w = moment * aero["Cma"]
     M_q = moment * c_hat * aero["Cmq"]
     M_wdot = moment * c_hat / V * aero.get("Cmadot", 0)
@@ -144,15 +144,14 @@ def _linearized_dynamics(
     return A_longitudinal, A_lateral
 
 
-@functools.cache  # Once in a process
 def _warn_without_speed_derivatives() -> None:
     """Warn that the `aero` of the equations of level flight has no derivatives by the speed (see `get_modes()`)."""
     warnings.warn(
         '`aero` has no "CLu", "CDu" or "Cmu", so the modes take the coefficients as fixed when the speed changes. At low '
         "Reynolds numbers and near Mach 1 they are not, and the phugoid can be several times off: for an airplane of "
         "1.5 kg at 15 m/s, 3.8 times too fast. Use `run_with_stability_derivatives(u=True)`, or `trim.linearize().modes()`, "
-        "which has them, holds in climbs, and counts the added mass of the air. (Give them as 0 to leave them out. This "
-        "warns once.)",
+        "which has them, holds in climbs, and counts the added mass of the air. (AVL gives none: take them from another "
+        "analysis, or give them as 0 to leave them out.)",
         stacklevel=_user_stacklevel(),
     )
 
@@ -238,7 +237,8 @@ def get_linearized_dynamics(
     The equations are those of Etkin and Reid, "Dynamics of Flight: Stability and Control", 3rd
     ed., Wiley, 1996, Eqs. 4.9,18 and 4.9,19, for a level flight path and stability axes (the
     x-axis points along the undisturbed flight path, the y-axis out the right wing, and the
-    z-axis down). Thrust stays constant and passes through the center of gravity. Altitude
+    z-axis down). Thrust stays constant and turns with the airplane; off the center of gravity, the
+    air's "Cm" balances its moment, and grows with the dynamic pressure as the speed does. Altitude
     (i.e., density) and heading are not states, since they hardly affect the other modes.
 
     These equations are for level flight. In a climb or a descent, they can give the wrong sign of
@@ -294,9 +294,12 @@ def get_linearized_dynamics(
         * "CLu", "CDu", "Cmu", with `run_with_stability_derivatives(u=True)`: derivatives with
           respect to u / V at a fixed angle of attack, atmosphere and rates: the Mach number times
           the derivative with respect to it, plus the Reynolds number times the derivative with
-          respect to that. Zero if not given, with a warning, once: at low Reynolds numbers and
-          near Mach 1, the phugoid can then be several times off. If the thrust line does not
-          pass through the center of gravity, add 2 * Cm to "Cmu".
+          respect to that. Zero if not given, with a warning: at low Reynolds numbers and near
+          Mach 1, the phugoid can then be several times off.
+        * "Cm": the pitching moment coefficient, which grows with the dynamic pressure when the
+          speed does, as "CL" and "CD" do in the forces: 2 * "Cm" + "Cmu" is the moment's
+          derivative by u / V. Zero if not given, as in a trim with the thrust through the
+          center of gravity.
 
         Optional keys, which they do not return (zero if not given):
 

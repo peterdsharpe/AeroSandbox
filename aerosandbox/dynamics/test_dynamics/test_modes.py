@@ -326,7 +326,8 @@ def test_modes_of_boeing_747(velocity, q, mach, alpha, aero, Cm, published):
     """
     aero = dict(aero)
     aero["CLu"] *= mach  # The report gives derivatives with respect to the Mach number
-    aero["Cmu"] = aero["Cmu"] * mach + 2 * Cm
+    aero["Cmu"] *= mach
+    aero["Cm"] = Cm  # Of the air, which balances the thrust's moment: its 2 * Cm counts in the moment's derivative by u
     aero["CYb"] += aero["CD"]  # From stability axes to wind axes
 
     ca, sa = np.cosd(alpha), np.sind(alpha)
@@ -1133,7 +1134,7 @@ def test_modes_without_inertia_raise_an_error():
 def test_equations_of_straight_flight_warn_in_a_turn():
     """`get_modes()` warns where the op_point turns, as `trim.op_point` of a turn does, and only there."""
     inputs = make_random_airplanes(3)
-    inputs["aero"] |= dict(CLu=0.0, CDu=0.0, Cmu=0.0)  # (Else it may warn of these, once)
+    inputs["aero"] |= dict(CLu=0.0, CDu=0.0, Cmu=0.0)  # (Else it warns of these)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         asb.get_modes(**inputs)
@@ -1143,26 +1144,25 @@ def test_equations_of_straight_flight_warn_in_a_turn():
         asb.get_modes(**inputs)
 
 
-def test_equations_without_derivatives_by_the_speed_warn_once():
+def test_equations_without_derivatives_by_the_speed_warn():
     """
-    Without "CLu", "CDu" or "Cmu", the phugoid can be several times off: the equations warn, once in a process, with
-    both cures. Not where they are given, also as 0.
+    Without "CLu", "CDu" or "Cmu", the phugoid can be several times off: the equations warn, at the user's line, with
+    both cures and what to do for AVL, by the user's filters (one that hid a first call hides no later one). Not where
+    they are given, also as 0.
     """
-    from aerosandbox.dynamics.flight_dynamics.airplane import _warn_without_speed_derivatives
-
     inputs = make_random_airplanes(2)
     given = inputs | dict(aero=inputs["aero"] | dict(CLu=0.0, CDu=0.0, Cmu=0.0))
-    _warn_without_speed_derivatives.cache_clear()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         asb.get_modes(**given)
-    with pytest.warns(UserWarning, match=r'no "CLu", "CDu" or "Cmu".*\(u=True\).*trim\.linearize\(\)\.modes\(\)') as caught:
-        asb.get_modes(**inputs)
-    assert len(caught) == 1 and caught[0].filename == __file__
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("ignore")
         asb.get_modes(**inputs)
-        asb.get_characteristic_polynomials(**inputs)
+    match = r'no "CLu", "CDu" or "Cmu".*\(u=True\).*trim\.linearize\(\)\.modes\(\).*AVL gives none'
+    for function in (asb.get_modes, asb.get_characteristic_polynomials):
+        with pytest.warns(UserWarning, match=match) as caught:
+            function(**inputs)
+        assert len(caught) == 1 and caught[0].filename == __file__
 
 
 def test_added_mass_of_elliptic_and_rectangular_wings_and_of_spheroids():

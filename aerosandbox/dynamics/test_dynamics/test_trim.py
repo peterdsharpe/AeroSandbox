@@ -1555,8 +1555,6 @@ def test_linearize_in_level_flight_gives_the_equations_of_get_linearized_dynamic
     T[4, 1], T[5, [3, 5]], T[6, [3, 5]], T[7, 6] = 1, (c, s), (-s, c), c
     A = T @ A @ onp.linalg.inv(T)
     aero = analysis(trim.airplane, trim.op_point, xyz_ref=mass_props.xyz_cg).run_with_stability_derivatives(u=True)
-    # The moment that the trim leaves, of its tolerance, grows with the dynamic pressure, too: the equations take it as 0
-    aero = aero | dict(Cmu=aero["Cmu"] + 2 * aero["Cm"])
     expected = asb.get_linearized_dynamics(trim.airplane, trim.op_point, mass_props, aero)
     for block, name in [((slice(0, 4), slice(0, 4)), "A_longitudinal"), ((slice(4, 8), slice(4, 8)), "A_lateral")]:
         assert A[block] == pytest.approx(expected[name], rel=1e-9, abs=1e-9 * onp.abs(expected[name]).max())
