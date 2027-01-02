@@ -7129,7 +7129,9 @@ class OptiSol:
         def convert(x):
             # If it's an unsolved array, take its value, and call it a day.
             if _is_unknown(x):
-                return self._value_scalar(values.get(id(x), x))
+                if id(x) in values:  # Evaluated with the others (a formula, for unknowns of an outer problem)
+                    return values[id(x)]
+                return self._value_scalar(x)
 
             t = type(x)
 
