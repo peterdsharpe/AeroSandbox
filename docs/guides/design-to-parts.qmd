@@ -151,12 +151,12 @@ It checks that:
 
 A check never changes the design. In a script, `findings.raise_if_any()` stops with an error that lists them.
 
-**What "exact" means here.** The truth is AeroSandbox's own surface: the polygon loft through the airfoils' points, which `wing.volume()`, the analyses, and `signed_distance()` use. Cross-sections from `wing.section_at()`, and every flat part cut from them, are exact to rounding. Everything derived from that surface has a stated limit or precision. `mfg.check()` enforces the limits, and AeroSandbox's tests the precisions of the files:
+**What "exact" means here.** The truth is AeroSandbox's own surface: the airfoils' curves joined at the same x/c, which `wing.volume()`, the analyses, and `signed_distance()` use. Cross-sections from `wing.section_at()`, and every flat part cut from them, are exact to rounding. Everything derived from that surface has a stated limit or precision. `mfg.check()` enforces the limits, and AeroSandbox's tests the precisions of the files:
 
 | Output | Limit or precision |
 |---|---|
-| CAD of a wing, faceted (the default) | 0: AeroSandbox's surface itself |
-| CAD of a wing, smooth (`surface="spline"`) | limit: 0.05 mm from it (`tolerance_mm`) |
+| CAD of a wing, faceted (the default) | its corners: on AeroSandbox's surface; its faces cut the curves by their chord error |
+| CAD of a wing, smooth (`surface="spline"`) | AeroSandbox's surface, but for trailing edges thickened to 0.1% of the chord; limit: 0.05 mm from it (`tolerance_mm`) |
 | Ribs, skins, and webs | limit: 0.01 mm out of the skin |
 | STL triangles | precision: 0.01 mm from the CAD (`tolerance_mm`) |
 | Outlines in the cut files (SVG, DXF) | precision: 1e-8 mm |

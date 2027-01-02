@@ -1067,12 +1067,13 @@ class Wing(AeroSandboxObject):
         sectional_volumes: Any = None
         if len(moments) < len(self.xsecs) - 1:  # Some sections are straight
             directions, _, frames, kept = self._skin_geometry()
-            samples, weights = self._outline_samples()
+            one_airfoil = self._one_airfoil()  # (Its keys once)
+            samples, weights = self._outline_samples(one_airfoil)
             chords = stack_attribute(self.xsecs, "chord")
             vectors = _section_vectors(frames, chords) if np.is_number(samples) else None  # For both below
             if self.loft != "smooth":
                 dets = vectors[2] if vectors is not None and np.is_number(vectors[2]) else None
-                coordinates = self._outline_coordinates()
+                coordinates = self._outline_coordinates(one_airfoil)
                 self._check_folds("its volume would be wrong", True, frames, coordinates, directions, kept, dets)
             if vectors is not None:  # From moments of the airfoils, which are numbers: as many terms as sections
                 sectional_volumes = _loft_volumes_by_moments(samples, weights, frames, chords, vectors)
@@ -2185,7 +2186,10 @@ class Wing(AeroSandboxObject):
 
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             has_span = self._section_has_span(i)
-            has_one_airfoil = _are_known_to_be_equal(xsec_a.airfoil, xsec_b.airfoil)
+            has_one_airfoil = xsec_a.airfoil is xsec_b.airfoil
+            if not has_one_airfoil:  # (Airfoils of other numbers differ, at once: comparing them takes long)
+                keys = [_airfoil_key(x.airfoil) for x in (xsec_a, xsec_b)]
+                has_one_airfoil = (None in keys or keys[0] == keys[1]) and _are_known_to_be_equal(xsec_a.airfoil, xsec_b.airfoil)
             same_points = None if has_one_airfoil else _have_the_same_points([xsec_a.airfoil, xsec_b.airfoil])
 
             for s in span_fractions_along_section:
@@ -2991,15 +2995,15 @@ class Wing(AeroSandboxObject):
             _keep(key, value)
         return value
 
-    def _outline_coordinates(self) -> list:
+    def _outline_coordinates(self, one_airfoil: tuple | None = None) -> list:
         """
         The points (x/c, z/c) of the airfoils that the skin joins, an array (point, 2) for each cross-section, which
         correspond from one cross-section to the next, at the same x/c of each side (see `aerosandbox.geometry._chart`):
         those of the airfoil, if all cross-sections have the same; else each airfoil's curve at the union of their
         points' x/c, so each keeps its own points exactly, and airfoils of the same sampling (NACA, Kulfan) join point by
-        point. Kept while they are numbers (see `_cached()`).
+        point. Kept while they are numbers (see `_cached()`). `one_airfoil`: `_one_airfoil()`, if the caller has it.
         """
-        airfoil, key = self._one_airfoil()
+        airfoil, key = self._one_airfoil() if one_airfoil is None else one_airfoil
         if airfoil is not None:
 
             def compute():
@@ -3017,11 +3021,11 @@ class Wing(AeroSandboxObject):
 
         return list(self._joined("joined", joined, key))
 
-    def _outline_samples(self) -> tuple[list, Any]:
+    def _outline_samples(self, one_airfoil: tuple | None = None) -> tuple[list, Any]:
         """
         For integrals over the airfoils' curves, at the same x/c (`_chart.samples()`): for each cross-section, an array
         (4, node) of x/c, z/c and their derivatives along the outline (the same array for the same airfoil), and the
-        weights of the nodes. Kept while they are numbers (see `_cached()`).
+        weights of the nodes. Kept while they are numbers (see `_cached()`). `one_airfoil`: `_one_airfoil()`, if the caller has it.
         """
         from aerosandbox.geometry._chart import chart_of, samples
 
@@ -3031,7 +3035,7 @@ class Wing(AeroSandboxObject):
                 return [onp.array(onp.stack(p), dtype=float) for p in parts], w
             return [np.stack(p) for p in parts], w
 
-        airfoil, key = self._one_airfoil()
+        airfoil, key = self._one_airfoil() if one_airfoil is None else one_airfoil
         if airfoil is None:
             parts, w = self._joined("samples", compute, key)
             return list(parts), w
