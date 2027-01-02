@@ -513,16 +513,19 @@ def test_eager_jax_through_a_solver(name, jax_with_double_precision):
     """
     Arrays of JAX with values, as outside of `jax.jit()`: the residual runs with values, and so may decide by them, as
     LiftingLine does by its Mach number. `jax.grad()` of LiftingLine and Trim, and a plain call of LiftingLine, raised
-    errors (the residual was traced as in `jax.jit()`).
+    errors (the residual was traced as in `jax.jit()`). With garbage collections between the steps, which deleted the
+    callbacks of the solves inside `np.gradient_of()` where formulas still called them.
     """
     jax = jax_with_double_precision
     f, x0, _ = SOLVERS[name]
     value = f(x0)
     assert float(f(jax.numpy.asarray(x0))) == pytest.approx(value, rel=1e-9)
     result, slope = jax.value_and_grad(f)(x0)
+    gc.collect()
     assert float(result) == pytest.approx(value, rel=1e-9)
     assert float(slope) == pytest.approx(np.gradient_of(f, x0), rel=1e-7)
-    assert float(jax.grad(jax.grad(f))(x0)) == pytest.approx(np.gradient_of(lambda x: np.gradient_of(f, x), x0), rel=1e-6)
+    second = np.gradient_of(lambda x: (np.gradient_of(f, x), gc.collect())[0], x0)
+    assert float(jax.grad(jax.grad(f))(x0)) == pytest.approx(second, rel=1e-6)
 
 
 def optimum_of(p):
