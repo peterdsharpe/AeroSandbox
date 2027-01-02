@@ -643,8 +643,10 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
 @functools.lru_cache
 def _get_argument_names(cls: type) -> tuple[list[str], bool]:
     """Get the names of the arguments of a class, and whether it also takes others (`**kwargs`)."""
-    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside.
-    signature = inspect.signature(cls.__init__, follow_wrapped=False)
+    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside: but through
+    # `_renamed.old_arguments()`, since `__new__` checks the old names of the table itself.
+    init = inspect.unwrap(cls.__init__, stop=lambda f: not getattr(f, "_takes_old_names", False))
+    signature = inspect.signature(init, follow_wrapped=False)
     parameters = list(signature.parameters.values())[1:]  # Without `self`
     names = [
         p.name for p in parameters if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)

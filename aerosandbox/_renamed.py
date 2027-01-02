@@ -200,6 +200,7 @@ def old_arguments(init: Callable[..., None]) -> Callable[..., None]:
                 kwargs[new] = kwargs.pop(old)
         init(self, *args, **kwargs)
 
+    setattr(wrapper, "_takes_old_names", True)  # For `common._get_argument_names()`, which looks through it
     return wrapper
 
 
