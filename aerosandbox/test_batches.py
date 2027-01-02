@@ -17,10 +17,13 @@ give a wrong or an empty result (as `0 * [0.5]` is `[]`).
 
 The test checks every row in numbers, lists and pandas, but the `slow` ones, and the rows of `IN_SUITE` also in an
 `Opti` and with PyTorch, and those of `IN_SUITE_32` with PyTorch in single precision, which the results and their
-derivatives in forward mode must keep.
-Tensors need derivatives, as for a gradient, so that a formula that passes them through NumPy raises an error.
+derivatives in forward mode must keep, and on a GPU in single precision ("cuda32"), where there is one.
+Tensors need derivatives, as for a gradient, so that a formula that passes them through NumPy raises an error. With
+tensors, each result that depends on an argument must be a tensor on the arguments' device, with derivatives by each
+argument that it depends on.
 Run as a script, `python -m aerosandbox.test_batches [names...]`, it checks all rows in numbers, in an `Opti`, with
-PyTorch (in double and single precision), with JAX, as lists and as pandas, and prints a table.
+PyTorch (in double and single precision), with JAX, as lists and as pandas, and prints a table;
+`--libraries=cuda32` checks them on a GPU.
 """
 
 import functools
@@ -40,6 +43,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 
 LIBRARIES = ("numpy", "Opti", "torch", "torch32", "jax")
+TENSORS = ("torch", "torch32", "cuda32")  # Of PyTorch; "cuda32" on a GPU, for the rows that take "torch32"
 KINDS = ("list", "pandas")  # Batches of numbers in other containers: of the rows that take numbers
 
 
@@ -54,6 +58,7 @@ class Row:
     libraries: tuple[str, ...] = LIBRARIES  # Those that it takes at all
     tolerance: float = 1e-9
     slow: bool = False  # Only in the script, not in the test
+    derivatives: bool = True  # Whether results of tensors keep their derivatives (False: it drops them, on purpose)
 
 
 def get_object(name: str) -> Any:
@@ -79,7 +84,8 @@ def three(sample: Any) -> tuple:
 
 
 def row(
-    name: str, call: Callable | None = None, *, errors=None, libraries=LIBRARIES, tolerance=1e-9, slow=False, **batch
+    name: str, call: Callable | None = None, *, errors=None, libraries=LIBRARIES, tolerance=1e-9, slow=False,
+    derivatives=True, **batch
 ) -> Row:
     """A row; without `call`, the object of `name` itself, with the batched arguments by name."""
     return Row(
@@ -90,6 +96,7 @@ def row(
         libraries,
         tolerance,
         slow,
+        derivatives,
     )
 
 
@@ -609,9 +616,10 @@ ROWS: list[Row] = [
         onp.array([[0.0], [1], [4], [9]]), bc_type=((1, 0.0), (1, 6.0))), x=1.5),
     row("numpy.centered_mod", x1=5.0, x2=3.0),
     row("numpy.linalg.inv_symmetric_3x3", m11=2.0, m22=3.0, m33=4.0, m12=0.1, m23=0.2, m13=0.3),
-    *[row(f"numpy.{f}", x=2.0) for f in ("get_value", "stop_derivatives", "adopt")],
+    *[row(f"numpy.{f}", x=2.0, derivatives=f == "adopt") for f in ("get_value", "stop_derivatives", "adopt")],
     row("numpy.change_precision", x=2.0, libraries=("numpy", "Opti", "torch", "jax")),  # To double precision, by default
-    row("numpy.known_value", x=2.0, libraries=("numpy", "torch", "torch32", "jax")),  # None for unknowns, by design
+    row("numpy.known_value", x=2.0, libraries=("numpy", "torch", "torch32", "jax"),
+        derivatives=False),  # None for unknowns, by design
     row("numpy.hold_at", lambda x: np.hold_at(lambda x: x**2, x)(x), x=2.0),
     row("numpy.differentiate_root", lambda c: np.differentiate_root(lambda x: x**2 - c, np.sqrt(np.stop_derivatives(c))),
         c=4.0),
@@ -808,42 +816,54 @@ def to_library(value: Any, library: str, opti: Any, batched: bool = False) -> An
         return pd.Series(value)
     if library == "Opti":
         return opti.parameter(value)
-    if library.startswith("torch"):
+    if library in TENSORS:
         import torch
 
-        return torch.tensor(value, dtype=torch.float32 if library == "torch32" else torch.float64, requires_grad=True)
+        return torch.tensor(value, dtype=torch.float64 if library == "torch" else torch.float32,
+                            device="cuda" if library == "cuda32" else "cpu", requires_grad=True)
     if library == "jax":
         return pytest.importorskip("jax.numpy").asarray(value)
     return float(value) if value.ndim == 0 else value
 
 
-def get_leaves(x: Any, path: str = "", lists: bool = False) -> dict[str, onp.ndarray]:
+def get_leaves(x: Any, path: str = "", lists: bool = False, tensors: bool = False) -> dict[str, Any]:
     """
     The arrays in a result, by where they are, such as `["CL"]` or `[0].F_g`. With `lists`, a list of numbers is an
-    array: a batch given as a list, which an object keeps as it is.
+    array: a batch given as a list, which an object keeps as it is. With `tensors`, tensors stay as they are.
     """
     if isinstance(x, dict):
-        return {k: v for key, value in x.items() for k, v in get_leaves(value, f"{path}[{key!r}]", lists).items()}
+        return {k: v for key, value in x.items()
+                for k, v in get_leaves(value, f"{path}[{key!r}]", lists, tensors).items()}
     if lists and isinstance(x, list) and x and all(type(v) in (int, float) for v in x):
         return {path: onp.asarray(x, float)}
     if isinstance(x, (list, tuple)):
-        return {k: v for i, value in enumerate(x) for k, v in get_leaves(value, f"{path}[{i}]", lists).items()}
+        return {k: v for i, value in enumerate(x) for k, v in get_leaves(value, f"{path}[{i}]", lists, tensors).items()}
     if isinstance(x, asb.AeroSandboxObject):
-        return get_leaves({k: v for k, v in vars(x).items() if not k.startswith("_")}, path, lists)
+        return get_leaves({k: v for k, v in vars(x).items() if not k.startswith("_")}, path, lists, tensors)
     if x is None or isinstance(x, (str, type)) or callable(x) and not hasattr(x, "shape"):
         return {}
     if hasattr(x, "detach"):
-        x = x.detach().numpy()
+        if tensors:
+            return {path: x}
+        x = x.detach().cpu().numpy()
     x = onp.asarray(x)
     return {} if x.dtype.kind in "OUS" and x.ndim == 0 else {path: x}
 
 
-def run(row_: Row, library: str, arguments: dict[str, Any], batched=()) -> dict[str, onp.ndarray]:
-    """The results of a call, as NumPy arrays by where they are: each argument an array of the library, or a value."""
+def run(
+    row_: Row, library: str, arguments: dict[str, Any], batched=(), kept: dict | None = None
+) -> dict[str, onp.ndarray]:
+    """
+    The results of a call, as NumPy arrays by where they are: each argument an array of the library, or a value. `kept`
+    gets the arguments ("inputs") and the results as they are ("leaves").
+    """
     opti = asb.Opti() if library == "Opti" else None
+    inputs = {k: to_library(v, library, opti, k in batched) for k, v in arguments.items()}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        result = row_.call(**{k: to_library(v, library, opti, k in batched) for k, v in arguments.items()})
+        result = row_.call(**inputs)
+        if kept is not None:
+            kept.update(inputs=inputs, leaves=get_leaves(result, tensors=True))
         if opti is not None:  # Checked (it must not fail on any problem), and solved if the call added unknowns
             opti.check()
             result = opti.solve(verbose=False)(result) if opti.nx > 0 else opti.value(result)
@@ -897,11 +917,12 @@ def check(row_: Row, library: str, quick: bool = False) -> list[tuple[str, str, 
         return SINGLES[key]
 
     reference = single((0,) * len(names))
-    rtol = 1e-3 if library == "torch32" else row_.tolerance
+    single_precision = library in ("torch32", "cuda32")
+    rtol = 1e-3 if single_precision else row_.tolerance
     results = []
     kinds = library in KINDS
     numbers = [n for n in names if onp.ndim(row_.batch[n][0]) == 0] if kinds else names
-    for case, indices in get_cases(numbers, quick, kinds):
+    for number, (case, indices) in enumerate(get_cases(numbers, quick, kinds)):
         shape = onp.broadcast_shapes(*[i.shape for i in indices.values()]) if indices else ()
         arguments = {
             n: onp.reshape([row_.batch[n][i] for i in indices[n].ravel()], indices[n].shape + onp.shape(row_.batch[n][0]))
@@ -909,8 +930,9 @@ def check(row_: Row, library: str, quick: bool = False) -> list[tuple[str, str, 
             for n in names
         }
         expected_error = [t for k, t in row_.errors.items() if k in indices or k in case]
+        kept = {} if library in TENSORS and row_.derivatives else None
         try:
-            got = run(row_, library, arguments, batched=indices)
+            got = run(row_, library, arguments, batched=indices, kept=kept)
         except Exception as e:
             message = f"{type(e).__name__}: {' '.join(str(e).split())}"
             status = "ok" if expected_error and any(t in str(e) for t in expected_error) else "error"
@@ -945,12 +967,14 @@ def check(row_: Row, library: str, quick: bool = False) -> list[tuple[str, str, 
                 problems.append(f"{path} of shape {have.shape}, not {shape + want.shape}")
                 continue
             have = onp.broadcast_to(have, shape + want.shape)
-            if library == "torch32" and depends_on and have.dtype.kind == "f" and have.dtype != onp.float32:
+            if single_precision and depends_on and have.dtype.kind == "f" and have.dtype != onp.float32:
                 problems.append(f"{path} in {have.dtype}")
+            if kept is not None and depends_on and have.dtype.kind == "f":
+                problems += tensor_problems(path, kept, depends_on, by_each=number == 0)
             for position in onp.ndindex(*shape):
                 one = single(tuple(int(onp.broadcast_to(indices.get(n, onp.zeros((), int)), shape)[position])
                                    for n in names))[path]
-                if not is_close(have[position], one, rtol, 1.0 if library == "torch32" else 1e-3):
+                if not is_close(have[position], one, rtol, 1.0 if single_precision else 1e-3):
                     problems.append(f"{path}{list(position)} is {have[position]}, not {one}")
                     break
         if expected_error:
@@ -960,6 +984,28 @@ def check(row_: Row, library: str, quick: bool = False) -> list[tuple[str, str, 
     if library == "torch32":
         results.append(forward_derivatives(row_))
     return results
+
+
+def tensor_problems(path: str, kept: dict, depends_on: list[str], by_each: bool) -> list[str]:
+    """
+    What is wrong with a result of tensors that depends on the arguments `depends_on`: it must be a tensor on their
+    device, with derivatives (not NumPy, nor a tensor cut off from them); `by_each`: by each of them (it takes longer).
+    """
+    import torch
+
+    x, inputs = kept["leaves"][path], kept["inputs"]
+    device = inputs[depends_on[0]].device
+    if not isinstance(x, torch.Tensor):
+        return [f"{path} is of type {type(x).__name__}, not a tensor"]
+    if x.device != device:
+        return [f"{path} is on {x.device}, not {device}"]
+    if not x.requires_grad:
+        return [f"{path} has no derivatives"]
+    if not by_each:
+        return []
+    gradients = torch.autograd.grad(torch.nan_to_num(x).sum(), [inputs[n] for n in depends_on], allow_unused=True,
+                                    retain_graph=True)
+    return [f"{path} has no derivatives by {n}" for n, g in zip(depends_on, gradients) if g is None]
 
 
 def forward_derivatives(row_: Row) -> tuple[str, str, str]:
@@ -1058,11 +1104,13 @@ IN_SUITE_32 = (  # And in single precision: rows whose results were of double pr
 )
 
 
-@pytest.mark.parametrize("library", ["Opti", "torch", "torch32"])
+@pytest.mark.parametrize("library", ["Opti", "torch", "torch32", "cuda32"])
 def test_batches_in_other_libraries(library):  # All rows in one test: PyTorch loads once
-    if library.startswith("torch"):
-        pytest.importorskip("torch")
-    names = IN_SUITE_32 if library == "torch32" else IN_SUITE
+    if library in TENSORS:
+        torch = pytest.importorskip("torch")
+        if library == "cuda32" and not torch.cuda.is_available():
+            pytest.skip("No GPU")
+    names = {"torch32": IN_SUITE_32, "cuda32": IN_SUITE + IN_SUITE_32}.get(library, IN_SUITE)
     failed = [(r.name, *c) for r in ROWS if r.name in names for c in check(r, library, quick=True) if c[1] != "ok"]
     assert not failed, failed
 
@@ -1073,7 +1121,9 @@ def table(names: list[str], libraries: tuple[str, ...] = LIBRARIES) -> str:
         if names and not any(row_.name.startswith(n) for n in names):
             continue
         for library in libraries:
-            if library not in row_.libraries and not (library in KINDS and "numpy" in row_.libraries):
+            if library not in row_.libraries and not (library in KINDS and "numpy" in row_.libraries) and not (
+                library == "cuda32" and "torch32" in row_.libraries
+            ):
                 continue
             start = time.perf_counter()
             try:
