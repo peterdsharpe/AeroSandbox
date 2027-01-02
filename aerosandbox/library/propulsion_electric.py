@@ -3,7 +3,7 @@ from aerosandbox._callers import _user_stacklevel
 
 import aerosandbox.numpy as np
 from typing import Any, Literal
-from aerosandbox.common import _find_in, _get_numbers, _is_captured, _Results, _solve_at_reference
+from aerosandbox.common import _find_in, _is_captured, _Results, _solve_at_reference, _solve_with_numbers
 from aerosandbox.numpy._dispatch import convert_like
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.modeling.validity import declare_domain
@@ -190,9 +190,9 @@ def motor_propeller_battery_performance(
     opti : Opti | None
         The asb.Opti of the inputs, if any of them is an optimization variable or parameter. Not needed:
         this finds it in them. Then, this adds the rpm and the propeller's inflow angles to it as
-        variables, with their governing equations as constraints. The rpm starts where motor and propeller match at the initial guess, so
-        give initial guesses for which the throttle is below 1 (this warns if not), and constrain
-        `result["throttle"] <= 1`.
+        variables, with their governing equations as constraints. The rpm starts where motor and
+        propeller match at the initial guess, so give initial guesses for which the throttle is below 1
+        (this warns if not), and constrain `result["throttle"] <= 1`.
 
     Returns
     -------
@@ -299,7 +299,7 @@ def motor_propeller_battery_performance(
             start = _solve_at_reference(inputs, solve, "motor_propeller_battery_performance()")
             root = _find_root_near(get_imbalance_at_rpm, start, None, scale=np.max(start))
         else:
-            root = solve(_get_numbers(inputs))
+            root = _solve_with_numbers(inputs, solve)
         # The root as an array of that library, as the inputs' arrays don't multiply NumPy's
         like = _find_in(inputs, lambda x: x if np.library_of(x) in ("torch", "jax") else None)
         rpm = np.differentiate_root(get_imbalance_at_rpm, convert_like(root, like))
@@ -1051,7 +1051,21 @@ def mass_wires(
     mass_total = mass_conductor + mass_insulator
 
     if return_dict:
-        return locals()
+        # By name: after a graph break, `torch.compile()` of PyTorch 2.16 gives `locals()` without some of them
+        result = dict(
+            wire_length=wire_length, max_current=max_current, allowable_voltage_drop=allowable_voltage_drop,
+            material=material, insulated=insulated, max_voltage=max_voltage, wire_packing_factor=wire_packing_factor,
+            insulator_density=insulator_density, insulator_dielectric_strength=insulator_dielectric_strength,
+            insulator_min_thickness=insulator_min_thickness, return_dict=return_dict, density=density,
+            resistivity=resistivity, resistance=resistance, area_conductor=area_conductor,
+            volume_conductor=volume_conductor, mass_conductor=mass_conductor,
+        )
+        if insulated:
+            result |= dict(
+                insulator_thickness=insulator_thickness, radius_conductor=radius_conductor,
+                radius_insulator=radius_insulator, area_insulator=area_insulator, volume_insulator=volume_insulator,
+            )
+        return result | dict(mass_insulator=mass_insulator, mass_total=mass_total)
     else:
         return mass_total
 

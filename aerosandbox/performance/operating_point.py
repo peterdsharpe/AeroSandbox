@@ -19,9 +19,17 @@ def _snapshot(x):
 
 def _is_same(x, snapshot) -> bool:
     """Whether `x` is still what `_snapshot()` kept: the same values, or the same object."""
-    if type(snapshot) is not _onp.ndarray:
+    if not isinstance(snapshot, (_onp.ndarray, _onp.generic, float)):  # A tensor's, as numbers: see `_get_numbers()`
         return x is snapshot
     return np.library_of(x) is None and _onp.array_equal(_onp.asarray(x, dtype=float), snapshot, equal_nan=True)
+
+
+def _thrust_inputs(airplane, mass_props) -> list:
+    """
+    What the moment of a `Trim`'s thrust about the center of gravity depends on, but its operating point: the mass and
+    the center of gravity, and where each propulsor of the airplane is and points.
+    """
+    return [mass_props.mass, *mass_props.xyz_cg, *(x for p in airplane.propulsors for x in (p.xyz_c, p.xyz_normal))]
 
 
 class OperatingPoint(AeroSandboxObject):
@@ -40,8 +48,8 @@ class OperatingPoint(AeroSandboxObject):
     >>> dynamic_pressure = op_point.dynamic_pressure()  # [Pa]
     """
 
-    # The flight path angle of the `Trim` whose operating point this is, with the inputs that it belongs to (see
-    # `_set_flight_path_angle_deg()`): kept by copies, but not in the tree of JAX and PyTorch, as results are
+    # The flight path angle of the `Trim` whose operating point this is, and the moment of its thrust, with the inputs
+    # that they belong to (see `_set_flight_path_angle_deg()`): kept by copies, but not in the tree of JAX and PyTorch, as results are
     _results = ("_flight_path",)
 
     def __init__(
@@ -121,15 +129,18 @@ class OperatingPoint(AeroSandboxObject):
             }
         )
 
-    def _set_flight_path_angle_deg(self, angle_deg: Vectorizable) -> None:
+    def _set_flight_path_angle_deg(
+        self, angle_deg: Vectorizable, thrust_moment: list | None = None, airplane=None, mass_props=None
+    ) -> None:
         """
         Keep the flight path angle [deg] of a `Trim` at this operating point, for the values that its inputs have now;
-        none, where it is 0 (numbers), so that the operating point of level flight is as any other.
+        also where it is 0, so that a reader can tell a Trim's level flight from an operating point of unknown flight path
+        (`asb.review()`). With `thrust_moment`, also the moment of the thrust of its `propulsors` about the center of
+        gravity [N m] in body axes (x, y, z), for the values that `_thrust_inputs(airplane, mass_props)` have now.
         """
-        if np.library_of(angle_deg) is None and not _onp.any(angle_deg):
-            self.__dict__.pop("_flight_path", None)
-        else:
-            self._flight_path = (angle_deg, [_snapshot(getattr(obj, name)) for obj, name in self._inputs()])
+        of = [] if thrust_moment is None else [_snapshot(x) for x in _thrust_inputs(airplane, mass_props)]
+        inputs = [_snapshot(getattr(obj, name)) for obj, name in self._inputs()]
+        self._flight_path = (angle_deg, inputs, thrust_moment, of)
 
     def _get_flight_path_angle_deg(self) -> Vectorizable | None:
         """
@@ -139,11 +150,25 @@ class OperatingPoint(AeroSandboxObject):
         kept = getattr(self, "_flight_path", None)
         if kept is None:
             return None
-        angle_deg, snapshots = kept
+        angle_deg, snapshots = kept[:2]
         inputs = [getattr(obj, name) for obj, name in self._inputs()]
         if len(inputs) != len(snapshots) or not all(map(_is_same, inputs, snapshots)):
             return None
         return angle_deg
+
+    def _get_thrust_moment(self, airplane, mass_props) -> list | None:
+        """
+        The moment of a `Trim`'s thrust about the center of gravity [N m], in body axes (x, y, z), that
+        `_set_flight_path_angle_deg()` kept, if this operating point, the propulsors of `airplane`, and the mass and the
+        center of gravity of `mass_props` are still those of the trim. Else, and if none was kept, None.
+        """
+        kept = getattr(self, "_flight_path", ())
+        if len(kept) < 4 or kept[2] is None or self._get_flight_path_angle_deg() is None:
+            return None
+        inputs = _thrust_inputs(airplane, mass_props)
+        if len(inputs) != len(kept[3]) or not all(map(_is_same, inputs, kept[3])):
+            return None
+        return kept[2]
 
     def get_new_instance_with_state(
         self,
