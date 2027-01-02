@@ -1447,6 +1447,47 @@ def test_structure_sections_take_the_torque_about_their_line():
         assert onp.max(row["failure_index"], axis=0) == pytest.approx(onp.abs(flow) / unit["strength"], rel=1e-9)
 
 
+@pytest.mark.parametrize("closed", [True, False])
+def test_structure_sections_flows_carry_the_loads(closed):
+    """
+    The shear flows that the margins' rows read (a shear's, and a torque's about the shear center, as `margins()` takes
+    it from the line) add up over each section to the load: a vertical force of the shear, and a moment about the line of
+    the torque, less what the walls' and caps' own torsion carry; for a shear alone, a torque alone, and both with either
+    sign, on a cambered D-box (closed) and with the upper skin alone (open). A bending moment changes no shear row. (A
+    torque's closed flow had the wrong sign, off by twice the torque about the shear center: the tests of a shear at the
+    shear center, and the finite elements' of GJ and the shear center, have no torque about it.)
+    """
+    import warnings
+
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    strip = mfg.Stock("carbon strip", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    skin = mfg.Skin(balsa, chord=(0, 0.3)) if closed else mfg.Skin(balsa, chord=(0, 0.3), side="upper")
+    items = [mfg.SparCap(0.3, [mfg.Layer(strip)]), mfg.ShearWeb(balsa), skin]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # (Open: the lower cap hangs on its web alone)
+        secs = mfg.WingStructure(items=items).sections(_wing(asb.KulfanAirfoil("naca4412"), sweep_deg=10, chords=(0.2, 0.12)))
+    s = secs._results["section"]
+    unit, q_T = s._unit_flows, s._torque_flows
+    assert (q_T is not None) == closed
+    x_line = 0.3 * onp.asarray(secs._chord_n)
+    closed_GJ = 0.0 if q_T is None else onp.sum(onp.asarray(s._twist_flows) * onp.asarray(s._Omega), axis=-1)
+    own = 1 - closed_GJ / onp.asarray(s.GJ)  # Of a torque, the share of the walls' and caps' own torsion
+    for V, T in ((10.0, 0.0), (0.0, 0.5), (10.0, 0.5), (10.0, -0.5), (-10.0, 0.3)):
+        T_sc = onp.asarray(secs._torque_about_shear_center(V, T))
+        force = V * onp.asarray(unit["rise"]) + (0.0 if q_T is None else T_sc * onp.sum(q_T * onp.asarray(s._rise), axis=-1))
+        moment = V * onp.asarray(unit["torque"]) + (0.0 if q_T is None else T_sc * onp.sum(q_T * onp.asarray(s._Omega), axis=-1))
+        moment = moment - T_sc * own  # About the neutral axis, as r x t (x aft, z up): a torque nose up is negative
+        tolerance = 1e-3 * (abs(V) * onp.max(x_line) + abs(T))  # (Swept 10 degrees, the flows' resultant is the shear to 5e-4)
+        assert force == pytest.approx(V + 0 * force, abs=1e-3 * abs(V) + 1e-12)
+        assert moment - force * (x_line - onp.asarray(s.x_na)) == pytest.approx(-T + 0 * force, abs=tolerance)
+    shear = [r["failure_index"] for r in secs.margins(shear=10.0, torque=0.5).rows if r["mode"] == "shear strength"]
+    bent = [r["failure_index"] for r in secs.margins(bending_moment=20.0, shear=10.0, torque=0.5).rows if r["mode"] == "shear strength"]
+    for a, b in zip(shear, bent):
+        assert onp.asarray(b) == pytest.approx(onp.asarray(a), rel=1e-12)
+
+
 def test_structure_sections_of_tensors_and_a_batch_of_vmap():
     """PyTorch: tensors give the numbers' results (float32 to its precision, with derivatives); `vmap()` batches lead."""
     torch = pytest.importorskip("torch")
