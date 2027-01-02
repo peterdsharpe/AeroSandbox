@@ -365,7 +365,7 @@ To update a script, run it and change the name in each error, or replace the nam
 | `TE_angle()` | `TE_angle_deg()` | `Airfoil`, `KulfanAirfoil` |
 | `mean_twist_angle()`, `mean_sweep_angle()`, `mean_dihedral_angle()` | `mean_twist_angle_deg()`, `mean_sweep_angle_deg()`, `mean_dihedral_angle_deg()` | `Wing` |
 | `sweep` | `sweep_deg` | `oswalds_efficiency()`, `optimal_taper_ratio()`, `CL_over_Cl()`, `mach_crit_Korn()`, `Cd_wave_Korn()`, `Cd_wave_e216()`, `Cd_wave_rae2822()` |
-| `angle_of_attack`, `gaussian_pitch()`, `linear_ramp_pitch()` | `angle_of_attack_deg`, `gaussian_pitch_deg()`, `linear_ramp_pitch_deg()` | `library.aerodynamics.unsteady` |
+| `angle_of_attack`, `gaussian_pitch()`, `linear_ramp_pitch()` | `alpha_deg`, `gaussian_pitch_deg()`, `linear_ramp_pitch_deg()` | `library.aerodynamics.unsteady` |
 | `flap_deflection_angle` | `flap_deflection_angle_deg` | `mass_wing()` and `mass_wing_high_lift_devices()` of `library.weights.torenbeek_weights` |
 | `latitude` | `latitude_deg` | `library.power_solar` and `library.winds` |
 | `panel_azimuth_angle`, `panel_tilt_angle` | `panel_azimuth_angle_deg`, `panel_tilt_angle_deg` | `solar_flux()` |

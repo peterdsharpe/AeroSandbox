@@ -82,7 +82,7 @@ RENAMED = {
     "flap_deflection_angle": "flap_deflection_angle_deg",
     "sweep": "sweep_deg",
     "phi": "phi_deg",
-    "angle_of_attack": "angle_of_attack_deg",
+    "angle_of_attack": "alpha_deg",
     "bank_angle": "bank_angle_deg",
     "flight_path_angle": "flight_path_angle_deg",
     "mset_alpha": "mset_alpha_deg",

@@ -35,12 +35,14 @@ def test_indicial_gust_response(angle_of_attack, chord):
         reduced_time,
         gust_velocity=1.0,
         plate_velocity=10.0,
-        angle_of_attack_deg=angle_of_attack,
+        alpha_deg=angle_of_attack,
         chord=chord,
     )
     assert cl == pytest.approx(
         2 * np.pi * np.arctan(0.1) * cos * kussners_function(reduced_time - (1 - cos))
     )
+    with pytest.raises(TypeError, match="`angle_of_attack` is now `alpha_deg`"):  # The name of version 4
+        indicial_gust_response(reduced_time, gust_velocity=1.0, plate_velocity=10.0, angle_of_attack=5)
 
 
 def test_transverse_gust_lift_is_chord_invariant():
@@ -50,7 +52,7 @@ def test_transverse_gust_lift_is_chord_invariant():
             reduced_time,
             gust_velocity_profile=top_hat_gust,
             plate_velocity=10.0,
-            angle_of_attack_deg=20.0,  # constant
+            alpha_deg=20.0,  # constant
             chord=chord,
         )
 
@@ -101,7 +103,7 @@ def test_pitching_through_transverse_gust_accepts_float_angle_of_attack():
         reduced_time,
         gust_velocity_profile=top_hat_gust,
         plate_velocity=10.0,
-        angle_of_attack_deg=5.0,
+        alpha_deg=5.0,
     )
 
     ### Should be identical to passing an equivalent constant Callable
@@ -109,7 +111,7 @@ def test_pitching_through_transverse_gust_accepts_float_angle_of_attack():
         reduced_time,
         gust_velocity_profile=top_hat_gust,
         plate_velocity=10.0,
-        angle_of_attack_deg=lambda s: 5.0,
+        alpha_deg=lambda s: 5.0,
     )
     assert cl_float == pytest.approx(cl_callable)
 
@@ -126,7 +128,7 @@ def test_pitching_through_transverse_gust_is_a_superposition():
         reduced_time,
         gust_velocity_profile=lambda s: w,
         plate_velocity=1.0,
-        angle_of_attack_deg=lambda s: slope * s,
+        alpha_deg=lambda s: slope * s,
     )
 
     s = reduced_time
@@ -157,14 +159,14 @@ def test_transverse_gust_ndarray_angle_of_attack_raises():
             reduced_time,
             gust_velocity_profile=top_hat_gust,
             plate_velocity=10.0,
-            angle_of_attack_deg=np.ones(5),  # ty: ignore[invalid-argument-type]  # An array, on purpose
+            alpha_deg=np.ones(5),  # ty: ignore[invalid-argument-type]  # An array, on purpose
         )
 
 
 def test_pitching_profile_negative_reduced_time_raises():
     with pytest.raises(ValueError):
         calculate_lift_due_to_pitching_profile(
-            np.linspace(-5, 5, 11), angle_of_attack_deg=5.0
+            np.linspace(-5, 5, 11), alpha_deg=5.0
         )
 
 
@@ -330,7 +332,7 @@ def test_added_mass_against_theodorsen():
     reduced_time = np.linspace(0, 20, 2001)
     k, amplitude = 0.3, 2.0  # Reduced frequency, and amplitude in degrees
     cl = added_mass_due_to_pitching(
-        reduced_time, angle_of_attack_deg=lambda s: amplitude * np.sin(k * s)
+        reduced_time, alpha_deg=lambda s: amplitude * np.sin(k * s)
     )
     cl_theodorsen = np.pi * k * np.deg2rad(amplitude) * np.cos(k * reduced_time)
     assert cl[1:-1] == pytest.approx(cl_theodorsen[1:-1], rel=2e-3, abs=1e-5)
@@ -347,7 +349,7 @@ def test_lift_due_to_harmonic_pitching_against_theodorsen():
     period = 2 * np.pi / k
     reduced_time = 5 * period + np.linspace(0, period, 17)[:-1]
     cl = calculate_lift_due_to_pitching_profile(
-        reduced_time, angle_of_attack_deg=lambda s: np.rad2deg(0.01 * np.sin(k * s))
+        reduced_time, alpha_deg=lambda s: np.rad2deg(0.01 * np.sin(k * s))
     )
     in_phase = 2 * np.mean(cl * np.sin(k * reduced_time)) / (2 * np.pi * 0.01)
     out_of_phase = 2 * np.mean(cl * np.cos(k * reduced_time)) / (2 * np.pi * 0.01)
@@ -361,7 +363,7 @@ def test_wagner_and_kussner_known_values():
     assert kussners_function(0.0) == pytest.approx(0.0)
     assert wagners_function(1e3) == pytest.approx(1)
     assert kussners_function(1e3) == pytest.approx(1)
-    assert indicial_pitch_response(1e3, angle_of_attack_deg=5.0) == pytest.approx(
+    assert indicial_pitch_response(1e3, alpha_deg=5.0) == pytest.approx(
         2 * np.pi * np.deg2rad(5)
     )
 
@@ -369,7 +371,7 @@ def test_wagner_and_kussner_known_values():
 def test_integer_reduced_time():
     """Integer arrays of reduced time used to truncate the lift to whole numbers."""
     for function in [
-        lambda t: calculate_lift_due_to_pitching_profile(t, angle_of_attack_deg=5.0),
+        lambda t: calculate_lift_due_to_pitching_profile(t, alpha_deg=5.0),
         lambda t: calculate_lift_due_to_transverse_gust(
             t, gust_velocity_profile=lambda s: 1.0, plate_velocity=2.0
         ),
@@ -428,11 +430,11 @@ def test_lift_after_step_in_pitch():
     """After a step in the angle of attack, the lift coefficient is 2 pi alpha times Wagner's function."""
     reduced_time = np.linspace(0, 100, 11)
     assert calculate_lift_due_to_pitching_profile(
-        reduced_time, angle_of_attack_deg=5.0
+        reduced_time, alpha_deg=5.0
     ) == pytest.approx(
         2 * np.pi * np.radians(5) * wagners_function(reduced_time), rel=1e-6
     )
     angles = np.array([[5.0], [-2.0]])  # A batch of constant angles: the time history last
-    assert calculate_lift_due_to_pitching_profile(reduced_time, angle_of_attack_deg=angles) == pytest.approx(
+    assert calculate_lift_due_to_pitching_profile(reduced_time, alpha_deg=angles) == pytest.approx(
         2 * np.pi * np.radians(angles[..., None]) * wagners_function(reduced_time), rel=1e-6
     )
