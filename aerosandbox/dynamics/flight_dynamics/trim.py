@@ -14,6 +14,7 @@ from aerosandbox.common import (
     _get_numbers,
     _has_pandas,
     _is_captured,
+    _made_about_reference,
     _runs_on_batches,
     _solve_at_reference,
     _solve_later,
@@ -228,7 +229,9 @@ class Trim(ImplicitAnalysis):
             finer model of a small airplane, `functools.partial(asb.AeroBuildup, model_size="medium")`. `Trim` calls it as
             `analysis(airplane=..., op_point=...)`, and reads from the dict that its `run()` returns
             "L", "D" and "Y" (the forces along the wind axes) [N], and "l_b", "m_b" and "n_b" (the
-            moments about the body axes, at the analysis's `xyz_ref`) [N m]. `get_static_margin()`
+            moments about the body axes, about the center of gravity) [N m]. It gives the center of gravity as
+            `airplane.xyz_ref`; an analysis with an `xyz_ref` of its own, as from a `functools.partial`, it makes again
+            with `xyz_ref=` the center of gravity, so that its moments and its rotation are about it. `get_static_margin()`
             also reads "CL" and "Cm" with `alpha_step_deg`, and else calls
             `run_with_stability_derivatives(alpha=True, beta=False, p=False, q=False, r=False)` and
             reads "CLa" and "Cma". Its derivatives are taken through the analysis, so one of yours
@@ -927,7 +930,7 @@ class Trim(ImplicitAnalysis):
         `_runs_on_batches()` lets it), else once for each operating point.
         """
         op_point = self.op_point if op_point is None else op_point
-        analysis = self.analysis(airplane=self.airplane, op_point=op_point)
+        analysis = _made_about_reference(self.analysis, self.airplane, op_point)  # About the center of gravity
 
         if self.opti_provided and isinstance(analysis, (AVL, NonlinearLiftingLine)):
             raise ValueError(
@@ -948,7 +951,7 @@ class Trim(ImplicitAnalysis):
         # The others, a user's too, are made for each point, as `analysis(airplane=..., op_point=...)`
         each = types.SimpleNamespace(airplane=self.airplane, op_point=op_point)
         return _runs_on_batches(one_at_a_time=True)(
-            lambda point: run(self.analysis(airplane=point.airplane, op_point=point.op_point))
+            lambda point: run(_made_about_reference(self.analysis, point.airplane, point.op_point))
         )(each)
 
     @property

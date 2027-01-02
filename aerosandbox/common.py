@@ -373,6 +373,29 @@ def _vector_components(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = 
     return list(xyz) if isinstance(xyz, (list, tuple)) else [xyz[..., i] for i in range(3)]
 
 
+def _made_about_reference(analysis: Callable[..., Any], airplane: Any, op_point: Any) -> Any:
+    """
+    Make `analysis(airplane=airplane, op_point=op_point)` with its moments and its rotation about `airplane.xyz_ref`, the
+    center of gravity of a `Trim` or a review: where it has an `xyz_ref` of its own, such as one that
+    `functools.partial(asb.AeroBuildup, xyz_ref=...)` gives, it is made again with `xyz_ref=airplane.xyz_ref`, which beats
+    the partial's. Nothing more where they are the same, or where it has none (a user's, taken about the airplane's).
+    """
+    made = analysis(airplane=airplane, op_point=op_point)
+    own, reference = getattr(made, "xyz_ref", None), airplane.xyz_ref
+    if own is None or own is reference:
+        return made
+    if all(_are_known_to_be_equal(a, b) for a, b in zip(_vector_components(own), _vector_components(reference))):
+        return made
+    try:
+        return analysis(airplane=airplane, op_point=op_point, xyz_ref=reference)
+    except TypeError as error:
+        raise ValueError(
+            f"{type(made).__name__} takes its moments about an `xyz_ref` of its own, but here they are needed about the "
+            "center of gravity, which it gets as `airplane.xyz_ref`, and it takes no `xyz_ref=` to move them there. "
+            "Leave `xyz_ref` out of the analysis, such as out of its `functools.partial`."
+        ) from error
+
+
 def _as_vector_array(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True):
     """Vectors (see `_check_vectors()`) as an array of shape (..., 3)."""
     xyz = _without_pandas(xyz)

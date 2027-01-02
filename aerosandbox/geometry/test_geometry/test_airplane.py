@@ -1,3 +1,4 @@
+import functools
 import importlib.util
 import sys
 import warnings
@@ -817,6 +818,11 @@ def test_review_of_a_trimmed_batch_takes_the_deflections_of_each_state():
             assert review["analyses"][name]["CL"][i, 0] == pytest.approx(alone["analyses"][name]["CL"], rel=1e-6)
         assert review["modes"]["short_period"]["damping_ratio"][i, 0] == pytest.approx(
             alone["modes"]["short_period"]["damping_ratio"], rel=1e-6)
+    # An analysis with a reference point of its own is made again about each center of gravity: the same moments, modes
+    moved = asb.review(trim.airplane, trim.op_point, mass_props,
+                       analyses=(functools.partial(asb.AeroBuildup, xyz_ref=[0, 0, 0]), asb.LiftingLine))  # fmt: skip
+    assert moved["analyses"]["AeroBuildup"]["Cm"] == pytest.approx(cm, abs=1e-9)
+    assert moved["modes"]["short_period"]["damping_ratio"] == pytest.approx(review["modes"]["short_period"]["damping_ratio"], rel=1e-8)
 
 
 @pytest.mark.filterwarnings("error:.*design review")

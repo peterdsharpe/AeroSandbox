@@ -24,6 +24,7 @@ import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox._findings import Finding, _ReviewCheck
 from aerosandbox._report import _Report
+from aerosandbox.common import _made_about_reference
 
 # Imported by `aerosandbox` before this module anyway: the defaults cost no import
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
@@ -222,7 +223,8 @@ def review(
     analyses : Sequence[Callable[..., Any]]
         The analyses of the second opinion, the first as the reference: classes such as `asb.AeroBuildup`, or
         `functools.partial(asb.AeroBuildup, model_size="medium")` to set their options, as `asb.Trim` takes them. Each
-        is called as `analysis(airplane=..., op_point=...)`, with `airplane.xyz_ref` at the centers of gravity, and its
+        is called as `analysis(airplane=..., op_point=...)`, with `airplane.xyz_ref` at the centers of gravity (one with an
+        `xyz_ref` of its own, as from a `functools.partial`, is made again with `xyz_ref=` these), and its
         `run_with_stability_derivatives()` gives "CL", "CLa", "x_np", "Cnb", "Clb" and others. The modes come from the
         first, whose `run()` they differentiate. Names are shown from the class; two of one class with the
         options in which they differ. The lattice has the lifting line's strips: 4 per section, 10 chordwise.
@@ -950,7 +952,7 @@ class _Reviewer:
     ### The analyses
     def _run(self, analysis: Callable[..., Any], airplane: "Airplane", op_point: "OperatingPoint", rates: bool,
              beta: bool = True) -> dict:  # fmt: skip
-        return analysis(airplane=airplane, op_point=op_point).run_with_stability_derivatives(
+        return _made_about_reference(analysis, airplane, op_point).run_with_stability_derivatives(  # About the CG
             alpha=True, beta=beta, p=rates, q=rates, r=rates
         )
 
@@ -1410,7 +1412,7 @@ class _Reviewer:
             bank = onp.degrees(onp.arcsin(onp.clip(speed * turn[2] / (g * np.cosd(gamma)), -1, 1)))
             down = (-np.sind(gamma), np.cosd(gamma) * np.sind(bank), np.cosd(gamma) * np.cosd(bank))
             try:
-                A, B = _linearize(about, op, mass, lambda changes, flow: analysis(airplane=about, op_point=flow).run(),
+                A, B = _linearize(about, op, mass, lambda changes, flow: _made_about_reference(analysis, about, flow).run(),
                                   down=down, shape=(n,), g=g)  # fmt: skip
             except NoValueYet:
                 pass

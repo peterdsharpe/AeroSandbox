@@ -636,6 +636,27 @@ def test_analysis_that_does_not_take_arrays(monkeypatch):
         assert onp.array_equal(other.deflections_deg["Elevator"], each.deflections_deg["Elevator"])
 
 
+def test_an_analysis_with_its_own_reference_point_trims_about_the_center_of_gravity():
+    """
+    `functools.partial(asb.AeroBuildup, xyz_ref=[0, 0, 0])` is made again about the center of gravity, so its moments and
+    its rotation are about it: the same turn, static margin and linearization as without it. (In level flight at 15 m/s, it left 1.2 N m about
+    the center of gravity.) One that takes no `xyz_ref=` says what to do.
+    """
+    kwargs = dict(airplane=make_airplane(), op_point=asb.OperatingPoint(velocity=15.0), mass_props=mass_props,
+                  controls=["Elevator", "Aileron"], bank_angle_deg=30.0)  # fmt: skip
+    plain, moved = (asb.Trim(**kwargs, analysis=a) for a in (asb.AeroBuildup, functools.partial(asb.AeroBuildup, xyz_ref=[0, 0, 0])))
+    for name in ("Elevator", "Aileron"):
+        assert moved.deflections_deg[name] == pytest.approx(plain.deflections_deg[name], abs=1e-9)
+    assert moved.get_static_margin() == pytest.approx(plain.get_static_margin(), rel=1e-9)
+    assert moved.linearize().A == pytest.approx(plain.linearize().A, rel=1e-8, abs=1e-10)
+
+    class OwnPoint(OnePointAero):  # Its moments about a point of its own, which it can't move
+        xyz_ref = [0.0, 0.0, 0.0]
+
+    with pytest.raises(ValueError, match="Leave `xyz_ref` out of the analysis"):
+        asb.Trim(**kwargs, analysis=OwnPoint)
+
+
 def test_trim_in_an_optimization_problem():
     """
     Finds the best glide, with the speed and the flight path angle as variables. In closed form:
