@@ -327,6 +327,7 @@ def _times_sheet_core_factor(
     length: Vectorizable,
     direction: tuple[Vectorizable, Vectorizable, Vectorizable],
     reaches: onp.ndarray | None,
+    reached: onp.ndarray | None,
 ) -> Vectorizable:
     """
     `values` times the factor of a sheet core (see `_SheetCore`), for trailing legs along the unit `direction`, at the
@@ -334,11 +335,11 @@ def _times_sheet_core_factor(
     smooth step S of `_smooth_step()` and `behind` the distance of the point behind `start` along the wake. It is 1
     outside of the core, ahead of `start`, and where the weight is 0; its value at a weight of 1 and from `length` behind
     `start` on is that of the core alone, as `_get_solid_core_factor()`. For numbers, it is computed only for the legs
-    that `reaches` (see `_get_reaches()`), and there only where a point is within the core.
+    that `reaches`, at the points `reached` (see `_get_reaches()`), and there only where a point is within the core.
     """
     if reaches is not None and onp.ndim(values) == 2:  # Numbers, see `_get_reaches()`
         return _times_sheet_core_factor_of_numbers(
-            onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches
+            onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches, reached
         )
     inputs = [values, distance_squared, radius, weight, *field, *start, length, *direction]
     # How far behind the start the point is, from the distances of the points (rows) and of the starts (columns) along
@@ -364,14 +365,20 @@ def _times_sheet_core_factor_of_numbers(
     length: onp.ndarray,
     direction: tuple[Vectorizable, Vectorizable, Vectorizable],
     reaches: onp.ndarray,
+    reached: onp.ndarray | None,
 ) -> onp.ndarray:
-    """`_times_sheet_core_factor()` for NumPy arrays [point, leg]: `values`, changed in place, at the legs that reach."""
+    """
+    `_times_sheet_core_factor()` for NumPy arrays [point, leg]: `values`, changed in place, at the legs that reach, and at
+    the points that they reach.
+    """
     columns = onp.flatnonzero(reaches)
-    if len(columns) == 0:  # (As most often)
+    rows = onp.arange(len(values)) if reached is None else onp.flatnonzero(reached)
+    if len(columns) == 0 or len(rows) == 0:  # (As most often)
         return values
     r = onp.asarray(radius)
     r = r[:, columns] if r.ndim == 2 and r.shape[1] > 1 else r
-    i, j = onp.nonzero(onp.asarray(distance_squared)[:, columns] < (1 - _EDGE) * r * r)  # Elsewhere, the factor is 1
+    i, j = onp.nonzero(onp.asarray(distance_squared)[onp.ix_(rows, columns)] < (1 - _EDGE) * r * r)  # Elsewhere, it is 1
+    i = rows[i]
 
     def at(x):
         """The entries of `x`, which broadcasts to [point, leg], at the points (i) and legs (j of `columns`) in a core."""
@@ -437,11 +444,14 @@ def _get_reaches(
         legs_across = (legs - onp.outer(legs @ u, u))[None]
         outside = onp.maximum(lowest - legs_across, 0) + onp.maximum(legs_across - highest, 0)  # [run, leg, 3]
         limit = (1 - _EDGE) * onp.ravel(radius) ** 2  # (Beyond it, the factor is 1)
-        reaches = (onp.sum(outside**2, axis=2) < limit) & (of_legs(start) @ u < furthest) & (weights > 0)
-        return reaches.any(axis=0)[None, :]
+        return (onp.sum(outside**2, axis=2) < limit) & (of_legs(start) @ u < furthest) & (weights > 0)  # [run, leg]
 
+    left_reaches, right_reaches = reach(left, s.left_radius, s.left_start), reach(right, s.right_radius, s.right_start)
+    reached = onp.repeat(left_reaches.any(axis=1) | right_reaches.any(axis=1), onp.diff([*runs, len(wings)]))
     return s._replace(
-        left_reaches=reach(left, s.left_radius, s.left_start), right_reaches=reach(right, s.right_radius, s.right_start)
+        left_reaches=left_reaches.any(axis=0)[None, :],
+        right_reaches=right_reaches.any(axis=0)[None, :],
+        reached=reached[:, None],
     )
 
 
@@ -474,7 +484,8 @@ class _SheetCore(NamedTuple):
     `solid_core_radius`, so that the core ends at the larger of the two. It counts by `weight` (0: not at all), times a
     smooth step along the wake, from 0 at `left_start` or `right_start` (x, y, z), where the wake of the leg's strip leaves
     the wing, to 1 at `left_length` or `right_length` behind it. For numbers, `_get_reaches()` finds the legs whose cores
-    can reach the points (`left_reaches`, `right_reaches`, [1, leg]).
+    can reach the points (`left_reaches`, `right_reaches`, [1, leg]), and the points that they reach (`reached`, [point,
+    1]).
     """
 
     left_radius: Vectorizable  # Of the legs at the left vertices
@@ -486,6 +497,7 @@ class _SheetCore(NamedTuple):
     right_length: Vectorizable
     left_reaches: onp.ndarray | None = None
     right_reaches: onp.ndarray | None = None
+    reached: onp.ndarray | None = None
 
 
 def _inverse_or_zero(x: Vectorizable) -> Vectorizable:
@@ -842,11 +854,12 @@ def _calculate_induced_velocity_horseshoe(
         field = (x_field, y_field, z_field)
         s = sheet_core
         term2 = _times_sheet_core_factor(
-            term2, squares_a, s.left_radius, s.weight, field, s.left_start, s.left_length, u, s.left_reaches
+            term2, squares_a, s.left_radius, s.weight, field, s.left_start, s.left_length, u, s.left_reaches, s.reached
         )
         term3 = _times_sheet_core_factor(
-            term3, squares_b, s.right_radius, s.weight, field, s.right_start, s.right_length, u, s.right_reaches
-        )
+            term3, squares_b, s.right_radius, s.weight, field, s.right_start, s.right_length, u, s.right_reaches,
+            s.reached,
+        )  # fmt: skip
 
     constant = gamma / (4 * np.pi)
 
