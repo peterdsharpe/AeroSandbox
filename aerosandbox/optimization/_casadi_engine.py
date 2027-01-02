@@ -322,6 +322,18 @@ def _minimum(x, y):
     return cas.if_else(x <= y, x, cas.if_else(y < x, y, x + y))
 
 
+def _divide(x, y):
+    """
+    `x / y`. CasADi makes a division by a constant that is all zero a constant itself, whatever `x` is: infinity for one
+    number and NaN for a vector. So that is `x` times an infinity, as in NumPy (NaN for 0 / 0, the sign of `x` else).
+    """
+    if type(y) in (float, int) and y == 0:
+        return _binary(cas.OP_MUL, x, math.copysign(np.inf, y))
+    if type(y) is cas.DM and y.is_zero():
+        return _binary(cas.OP_MUL, x, cas.DM(np.full(y.shape, np.inf)))
+    return _binary(cas.OP_DIV, x, y)
+
+
 def _mod(x, y):
     out = cas.fmod(x, y)
     return cas.if_else(out * cas.sign(y) < 0, out + y, out)
@@ -346,8 +358,9 @@ ELEMENTWISE = {
 
 # The same functions, for arguments of which one at least is an `MX`
 MX_ELEMENTWISE = {
-    **{n: _step(o) for n, o in dict(add="ADD", subtract="SUB", multiply="MUL", divide="DIV", less="LT", less_equal="LE", equal="EQ", not_equal="NE", fmin="FMIN", fmax="FMAX", hypot="HYPOT", arctan2="ATAN2", fmod="FMOD", power="POW", float_power="POW", logical_and="AND", logical_or="OR", bitwise_and="AND", bitwise_or="OR").items()},
+    **{n: _step(o) for n, o in dict(add="ADD", subtract="SUB", multiply="MUL", less="LT", less_equal="LE", equal="EQ", not_equal="NE", fmin="FMIN", fmax="FMAX", hypot="HYPOT", arctan2="ATAN2", fmod="FMOD", power="POW", float_power="POW", logical_and="AND", logical_or="OR", bitwise_and="AND", bitwise_or="OR").items()},
     "greater": _step("LT", swap=True), "greater_equal": _step("LE", swap=True),
+    "divide": _divide,
     **{n: _step(n.upper(), 1) for n in "sin cos tan sinh cosh tanh exp log log1p expm1 sqrt floor ceil sign erf".split()},
     **{n: _step(o, 1) for n, o in dict(negative="NEG", arcsinh="ASINH", arccosh="ACOSH", arctanh="ATANH", absolute="FABS", fabs="FABS", arcsin="ASIN", arccos="ACOS", arctan="ATAN", logical_not="NOT", invert="NOT").items()},
     "square": lambda x: _binary(cas.OP_POW, x, 2), "reciprocal": lambda x: _binary(cas.OP_DIV, 1, x),
@@ -882,6 +895,8 @@ def _reduce(x, axis, fold, sparse=False):
     if axis is None:  # (The same as below, with one group of all axes.)
         return _vec(fold(column, math.prod(shape), 1, zeros) if zeros is not None else fold(column, math.prod(shape), 1))
     axes = [a % len(shape) for a in (axis if isinstance(axis, tuple) else (axis,))]
+    if not axes:  # Of `axis=()`: each element alone, which `np.any()` still turns into a boolean
+        return _vec(fold(column, 1, column.numel()))
     after = 1
     for is_reduced, group in itertools.groupby(reversed(range(len(shape))), axes.__contains__):  # fmt: skip
         n = math.prod(shape[a] for a in group)
@@ -935,10 +950,34 @@ def _halve(operate, of_column=None):
     return fold
 
 
+def _keeping_nan(extreme, sign: int):
+    """
+    `cas.mmax()` (`sign` 1) or `cas.mmin()` (-1) of a column, but NaN if an element is NaN, as in NumPy, where CasADi's
+    skip it. (Its own step: halving the column with `_maximum()` makes twice as many steps, for 1.2 to 2 times the time
+    of each evaluation.) The sum of the column tells: it is NaN if an element is, or if both infinities are in it,
+    which a maximum below infinity (a minimum above minus infinity) rules out. So a maximum with infinity and NaN in
+    its column is infinity: not a number that passes a limit either. (One pass over the column, where a test of each
+    element took three.)
+    """
+
+    def of_column(column):
+        if type(column) is not cas.MX:
+            return cas.DM.nan() if np.isnan(column.full()).any() else extreme(column)
+        result = extreme(column)
+        # (`x != x` is False for CasADi)
+        is_nan = _unary(cas.OP_NOT, _binary(cas.OP_LE, _unary(cas.OP_FABS, cas.sum1(column)), cas.MX(np.inf)))
+        is_finite_side = _binary(cas.OP_LT, *((result, cas.MX(np.inf)) if sign > 0 else (cas.MX(-np.inf), result)))
+        # (NaN added where it is, which leaves the derivatives of `result` as they are)
+        is_lost = _binary(cas.OP_AND, is_nan, is_finite_side)
+        return _binary(cas.OP_ADD, result, _binary(cas.OP_IF_ELSE_ZERO, is_lost, cas.MX(np.nan)))
+
+    return of_column
+
+
 REDUCTIONS = {
     "sum": _sum, "prod": _halve(operator.mul),
-    "max": _halve(_maximum, cas.mmax), "amax": _halve(_maximum, cas.mmax),
-    "min": _halve(_minimum, cas.mmin), "amin": _halve(_minimum, cas.mmin),
+    "max": _halve(_maximum, _keeping_nan(cas.mmax, 1)), "amax": _halve(_maximum, _keeping_nan(cas.mmax, 1)),
+    "min": _halve(_minimum, _keeping_nan(cas.mmin, -1)), "amin": _halve(_minimum, _keeping_nan(cas.mmin, -1)),
     "any": lambda x, *n: _sum(x != 0, *n) > 0, "all": lambda x, *n: _sum(x == 0, *n) == 0,
 }  # fmt: skip
 

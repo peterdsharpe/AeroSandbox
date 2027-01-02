@@ -52,6 +52,14 @@ class Array(torch.Tensor):
 
     # For masks and indices: the type of the floats that they were made from
     precision: torch.dtype | None = None
+    # So that pandas defers to these operators in `series * x`, which take the series as a NumPy array (`_operator`)
+    __pandas_priority__ = 5000
+
+    def __divmod__(self, other):  # (PyTorch's tensors have no `divmod()`)
+        return self // other, self % other
+
+    def __rdivmod__(self, other):
+        return other // self, other % self
 
     @classmethod
     def __torch_function__(cls, func, types, args: tuple = (), kwargs=None):
@@ -554,8 +562,10 @@ for _name in _OPERATORS.split():
     ):
         # (NumPy's own arrays are of no library: `torch.compile()` cannot trace how `library_of()` finds that the first time)
         is_numpy = isinstance(other, (np.ndarray, np.generic))
-        if type(other) not in _TENSORS_AND_NUMBERS and not is_numpy and library_of(other) == "unsolved":
-            return NotImplemented
+        if type(other) not in _TENSORS_AND_NUMBERS and not is_numpy:
+            if library_of(other) == "unsolved":
+                return NotImplemented
+            is_numpy = type(other).__module__.partition(".")[0] == "pandas"  # A series or a data frame, by its values
         with torch._C.DisableTorchFunctionSubclass():
             if is_numpy:
                 other = _tensor(other, self)
@@ -574,9 +584,10 @@ for _name in _OPERATORS.split():
 _REFLECTED = {f"__{name}__": f"__r{name}__" for name in _OPERATORS.split() if f"r{name}" in _OPERATORS.split()} | {
     "__lt__": "__gt__", "__gt__": "__lt__", "__le__": "__ge__", "__ge__": "__le__", "__eq__": "__eq__", "__ne__": "__ne__"
 }
-_IN_PLACE = "add sub mul truediv pow"
+_IN_PLACE = "add sub mul truediv pow floordiv mod and or xor lshift rshift"
 for _name in _IN_PLACE.split():
-    # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
+    # `x += y`, `x //= y` and the others make a new tensor, as for a NumPy number, and as `x @= y` does. In PyTorch, they
+    # would also change all other names of `x`.
     setattr(Array, f"__i{_name}__", getattr(Array, f"__{_name}__"))
 
 _READS = {
@@ -615,7 +626,8 @@ def _functions_of_operators() -> dict[object, str]:
     with _Record():
         for name in [*_OPERATORS.split(), *[f"i{name}" for name in _IN_PLACE.split()]]:
             is_reversed = name.startswith("r")
-            x = torch.ones(1, dtype=torch.long if name in ("and", "or") else torch.float64)
+            is_of_bits = name.removeprefix("i") in ("and", "or", "xor", "lshift", "rshift")
+            x = torch.ones(1, dtype=torch.long if is_of_bits else torch.float64)
             operation = getattr(operator, name[is_reversed:] + "_" * (name in ("and", "or")))
             operation(*((1, x) if is_reversed else (x.clone(), x)))
             methods.setdefault(seen[-1], f"__{name}__")
@@ -1559,20 +1571,50 @@ def _convert(x, dtype):
     return x.to(kinds[np.dtype(dtype).kind])
 
 
-def _reduction(function):
-    def reduce(a, axis=None, *, keepdims=False):
+# The sums of the means
+_MEANS: dict[Callable, Callable] = {torch.mean: torch.sum, torch.nanmean: torch.nansum}
+
+
+def _reduction(function: Callable, start: float | None = None, combine: Callable | None = None) -> Callable:
+    """
+    NumPy's reduction by `function`, with NumPy's arguments. Those that take `initial` combine it with the result by
+    `combine`; `start` is the result of no elements, for `where`.
+    """
+
+    def reduce(a, axis=None, dtype=None, out=None, keepdims=False, initial=None, where=True):
+        if out is not None:
+            raise TypeError("NumPy's functions cannot write the result of a tensor into `out=`. Use what they return.")
+        if initial is not None and combine is None:
+            raise TypeError("This function of NumPy takes no `initial=`.")
         if a.dtype == torch.bool and function not in (torch.any, torch.all, torch.amax, torch.amin):  # As NumPy
             a = a.long()
-        if function is torch.mean and not a.is_floating_point():
-            a = _convert(a, float)
+        a = _convert(a, float if dtype is None and function in _MEANS and not a.is_floating_point() else dtype)
+        if where is not True:
+            mask = torch.broadcast_to(_tensor(where, a).bool(), a.shape)
+            if function in _MEANS:  # The sum of the elements taken, by their number (for `nanmean`, those not NaN)
+                total = _reduction(_MEANS[function])(torch.where(mask, a, 0), axis, None, None, keepdims)
+                taken = mask & ~a.isnan() if function is torch.nanmean else mask
+                return total / _reduction(torch.sum)(taken, axis, None, None, keepdims)
+            if start is None and initial is None:  # As NumPy
+                raise ValueError("A maximum or minimum with `where=` needs `initial=`.")
+            a = torch.where(mask, a, _tensor(initial if start is None else start, a))
         if axis is None:
             result = function(a)
-            return result.reshape([1] * a.ndim) if keepdims else result
-        if axis == ():
-            return function(a[None], 0)
-        return function(a, axis, keepdim=keepdims)
+            result = result.reshape([1] * a.ndim) if keepdims else result
+        elif axis == ():
+            result = function(a[None], 0)
+        else:
+            result = function(a, axis, keepdim=keepdims)
+        return result if initial is None or combine is None else combine(result, _tensor(initial, result))
 
     return reduce
+
+
+def _without_dtype(reduce: Callable) -> Callable:
+    """The reductions of NumPy that take no `dtype`, as by position."""
+    return lambda a, axis=None, out=None, keepdims=False, initial=None, where=True: reduce(
+        a, axis, None, out, keepdims, initial, where
+    )
 
 
 def _cumprod(x, axis):
@@ -1595,15 +1637,20 @@ def _prod(x, axis=None, keepdim=False):
     if _is_captured(x) and x.is_floating_point() and x.numel() > 0:  # Its derivatives read whether a factor is zero
         if axis is None or x.ndim == 0:
             x, axis = x.reshape(-1), 0
-        for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
-            last = _cumprod(x, int(i)).narrow(int(i), -1, 1)
-            x = last if keepdim else last.squeeze(int(i))
+        for i in reversed(_axes(axis, x.ndim)):
+            last = _cumprod(x, i).narrow(i, -1, 1)
+            x = last if keepdim else last.squeeze(i)
         return x
     if axis is None:
         return torch.prod(x)
-    for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
-        x = torch.prod(x, int(i), keepdim)
+    for i in reversed(_axes(axis, x.ndim)):
+        x = torch.prod(x, i, keepdim)
     return x
+
+
+def _axes(axis, ndim: int) -> list[int]:
+    """The axes `axis` (one or several) of an array of `ndim` axes, from 0 up, each once: in Python, untraced."""
+    return sorted({int(i) % max(ndim, 1) for i in ((axis,) if isinstance(axis, (int, np.integer)) else axis)})
 
 
 def _along_axis(function, default=-1):
@@ -1689,7 +1736,7 @@ def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
 
 
 def _norm(x, ord=None, axis=None, keepdims=False):
-    return torch.linalg.norm(x, ord=ord, dim=axis, keepdim=keepdims)
+    return torch.linalg.norm(_convert(x, float), ord=ord, dim=axis, keepdim=keepdims)
 
 
 def _split(ary, indices_or_sections, axis=0, split=np.split):
@@ -1697,9 +1744,24 @@ def _split(ary, indices_or_sections, axis=0, split=np.split):
     return list(torch.split(ary, [len(piece) for piece in pieces], axis))
 
 
-def _quantile(a, q, axis=None, *, keepdims=False):
+def _quantile(a, q, axis=None, *, keepdims=False, function=torch.quantile):
+    a = _convert(a, float)  # Integers too, as NumPy
     q = q.to(a) if isinstance(q, torch.Tensor) else _constant(np.asarray(q, dtype=float), a.device, a.dtype)
-    return torch.quantile(a, q, axis, keepdims)
+    axes = None if axis is None else _axes(axis, a.ndim)
+    if axes is None or len(axes) == 1:
+        return function(a, q, None if axes is None else axes[0], keepdims)
+    # Several axes, which PyTorch does not take: move them to the end, as one
+    kept = [i for i in range(a.ndim) if i not in axes]
+    result = function(a.permute(*kept, *axes).reshape(*[a.shape[i] for i in kept], -1), q, -1)
+    if keepdims:
+        result = result.reshape(*q.shape, *[1 if i in axes else n for i, n in enumerate(a.shape)])
+    return result
+
+
+def _power(a, b):
+    if not (a.is_floating_point() or b.is_floating_point()) and bool((b < 0).any()):  # As NumPy, not PyTorch's 1 // x
+        raise ValueError("Integers to negative integer powers are not allowed.")
+    return torch.pow(a, b)
 
 
 def _isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
@@ -1707,7 +1769,7 @@ def _isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
 
 
 def _vector_norm(x, *, axis=None, keepdims=False, ord=2):
-    return torch.linalg.vector_norm(x, ord=ord, dim=axis, keepdim=keepdims)
+    return torch.linalg.vector_norm(_convert(x, float), ord=ord, dim=axis, keepdim=keepdims)
 
 
 def _solve(a, b):
@@ -1813,17 +1875,17 @@ _OF_ONE_ARRAY = dict(
     vsplit=_split,
     dsplit=functools.partial(_split, axis=2),
     # Reductions
-    sum=_reduction(torch.sum),
+    sum=_reduction(torch.sum, 0, torch.add),
     mean=_reduction(torch.mean),
     nanmean=_reduction(torch.nanmean),
-    nansum=_reduction(torch.nansum),
-    prod=_reduction(_prod),
-    any=_reduction(torch.any),
-    all=_reduction(torch.all),
-    max=_reduction(torch.amax),
-    amax=_reduction(torch.amax),
-    min=_reduction(torch.amin),
-    amin=_reduction(torch.amin),
+    nansum=_reduction(torch.nansum, 0, torch.add),
+    prod=_reduction(_prod, 1, torch.mul),
+    any=_without_dtype(_reduction(torch.any, False)),
+    all=_without_dtype(_reduction(torch.all, True)),
+    max=_without_dtype(_reduction(torch.amax, None, torch.maximum)),
+    amax=_without_dtype(_reduction(torch.amax, None, torch.maximum)),
+    min=_without_dtype(_reduction(torch.amin, None, torch.minimum)),
+    amin=_without_dtype(_reduction(torch.amin, None, torch.minimum)),
     argmax=lambda a, axis=None, *, keepdims=False: torch.argmax(a, axis, keepdims),
     argmin=lambda a, axis=None, *, keepdims=False: torch.argmin(a, axis, keepdims),
     cumsum=_along_axis(torch.cumsum, default=None),
@@ -1836,6 +1898,13 @@ _OF_ONE_ARRAY = dict(
     ),
     median=lambda a, axis=None, *, keepdims=False: _quantile(
         a, 0.5, axis, keepdims=keepdims
+    ),
+    nanquantile=functools.partial(_quantile, function=torch.nanquantile),
+    nanpercentile=lambda a, q, axis=None, *, keepdims=False: _quantile(
+        a, np.divide(q, 100), axis, keepdims=keepdims, function=torch.nanquantile
+    ),
+    nanmedian=lambda a, axis=None, *, keepdims=False: _quantile(
+        a, 0.5, axis, keepdims=keepdims, function=torch.nanquantile
     ),
     # Elements
     fabs=torch.abs,
@@ -1898,7 +1967,7 @@ _OF_ARRAYS = dict(
     clip=lambda a, a_min=None, a_max=None, *, min=None, max=None: torch.clamp(
         a, a_min if min is None else min, a_max if max is None else max
     ),
-    power=torch.pow,
+    power=_power,
     equal=torch.eq,
     where=lambda condition, *xy: torch.where(condition.bool(), *xy),
     interp=_interp,

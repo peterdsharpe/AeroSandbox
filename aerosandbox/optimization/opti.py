@@ -2154,7 +2154,8 @@ class Opti:
                     )
                 return upper - lower
         if _depends_on_variables(constraint):
-            new = _make_constraint(constraint, self._get_declaration(_stacklevel + 1))
+            with _unsolved.old_steps():  # (Its parts were made already: as NumPy, the values of then)
+                new = _make_constraint(constraint, self._get_declaration(_stacklevel + 1))
             new.scope = self._scope
             if scale is not None:
                 scale = np.asarray(scale)
@@ -7446,6 +7447,7 @@ class OptiSol:
             substituted at unlimited depth) have been converted to float or array values.
         """
         if not recursive:
+            _unsolved.check_fresh(x)
             return self._value_scalar(x)
 
         # For objects that refer to each other, id of an object : (the object, its copy). This keeps the object alive,
@@ -7455,6 +7457,7 @@ class OptiSol:
         def convert(x):
             # If it's an unsolved array, take its value, and call it a day.
             if _is_unknown(x):
+                _unsolved.check_fresh(x)  # A part taken before a write changed it raises
                 if id(x) in values:  # Evaluated with the others (a formula, for unknowns of an outer problem)
                     return values[id(x)]
                 return self._value_scalar(x)

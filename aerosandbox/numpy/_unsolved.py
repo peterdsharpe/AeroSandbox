@@ -7,21 +7,24 @@ each call here, so `import numpy as np` works, too. An engine, which the optimiz
 turns the record into its own graph.
 
 An `Unsolved` array owns its elements: `x[i] = 5` changes `x`, but no other array. Where NumPy would change another one,
-too, there is an error. The exceptions are `y = x; y += 1`, which leaves `x` as it is, as for numbers, and `y = x[:3]`, which
-keeps its elements when `x` changes later.
+too, there is an error: in `x[:3][0] = 5`, and in `y = x[:3]; x[0] = 5`, where `y` raises when something uses it (see
+`_written`). The exception is `y = x; y += 1`, which leaves `x` as it is, as for numbers.
 """
 
 import contextlib
 import functools
 import hashlib
 import inspect
+import itertools
 import math
 import operator
 import string
 import sys
 import threading
 import types
+import warnings
 import weakref
+from collections.abc import Generator
 from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn, Self
 
 import numpy as np
@@ -251,8 +254,9 @@ class Unsolved(_Operators):
                 "of `x[x > 1] = 0`, write `x = np.where(x > 1, 0, x)`."
             )
         sources = value_of([Unsolved(n) for n in nodes_of(self.node.args)])
-        if any(
-            np.shares_memory(self.node.value, part)
+        value = self.node.value
+        if (type(value) is np.ndarray and id(value.base) in _written) or any(  # (A part of an array written into since)
+            np.shares_memory(value, part)
             for source in sources  # The source of a part from `np.split()` is a list of parts
             for part in (source if isinstance(source, (list, tuple)) else [source])
         ):
@@ -260,7 +264,10 @@ class Unsolved(_Operators):
                 "This array is a part of another one, and with NumPy's arrays, this would change both. Set the elements "
                 "of the other one, as in `A[0, 1] = 5` instead of `A[0][1] = 5`, or make a copy first: `np.array(x)`."
             )
+        old = self.node
         self.node = record(put, self, i, as_array(new)).node
+        if type(value) is np.ndarray:
+            _note_write(old, self.node, i)
 
     def fill(self, value) -> None:
         self[...] = value
@@ -377,11 +384,29 @@ def _operator(operate):
     return call_operator
 
 
+def _in_place(operate):
+    """
+    `x += y` and the others: a new array, as for numbers, so `y = x; x += 1` leaves `y`. With NumPy's arrays, this
+    writes all elements of `x`, so parts of it taken before raise where they are used, as after `x[...] = ...`.
+    """
+
+    @functools.wraps(operate)
+    def call_in_place(self, other):
+        old = self.node
+        result = operate(self, other)
+        # (Not of a part, as `row` in `row = A[0]; row += 1`, a view: `A` stays as it is, as in version 4)
+        if type(result) is Unsolved and type(old.value) is np.ndarray and old.value.base is None:
+            _note_write(old, result.node, ...)
+        return result
+
+    return call_in_place
+
+
 for _name in "add sub mul matmul truediv floordiv mod pow and or xor".split():
     for _prefix in ("", "r"):
         _original = getattr(Unsolved, f"__{_prefix}{_name}__")
         setattr(Unsolved, f"__{_prefix}{_name}__", _operator(_original))
-    setattr(Unsolved, f"__i{_name}__", getattr(Unsolved, f"__{_name}__"))
+    setattr(Unsolved, f"__i{_name}__", _in_place(getattr(Unsolved, f"__{_name}__")))
 for _name in "eq ne lt le gt ge".split():
     setattr(Unsolved, f"__{_name}__", _operator(getattr(Unsolved, f"__{_name}__")))
 
@@ -581,9 +606,11 @@ def _key(x):
 
 
 def _with_tensors_and_key(x) -> tuple:
-    """Return `tree(record_tensor, x)` and its `_key()`, in one walk."""
+    """Return `tree(record_tensor, x)` and its `_key()`, in one walk; raise an error if a part in it is stale."""
     kind = type(x)
     if kind is Unsolved:
+        if _written:
+            _check_fresh(x.node)
         return x, weakref.ref(x.node)
     if kind in _LEAVES:
         return x, _key(x)
@@ -592,6 +619,8 @@ def _with_tensors_and_key(x) -> tuple:
         key: list[Any] = [kind]
         for i in x:  # (Arrays and numbers at once: they are most items)
             if type(i) is Unsolved:
+                if _written:
+                    _check_fresh(i.node)
                 items.append(i)
                 key.append(weakref.ref(i.node))
             elif type(i) in _LEAVES:
@@ -639,7 +668,7 @@ def record(fn, *args, **kwargs):
     kwargs, kwargs_key = _with_tensors_and_key(kwargs) if kwargs else ({}, ())
     key = _weakly(fn), args_key, kwargs_key
     node = _steps.get(key)
-    if node is None:
+    if node is None or (_written and _is_stale(node.value)):  # (Through another array of the node written into: anew)
         result = _record_new(fn, args, kwargs)
         node = result.node if type(result) is Unsolved else result
         if type(node) is not Node:
@@ -655,9 +684,139 @@ def record(fn, *args, **kwargs):
 def _get_part(node: Node, i: int) -> Unsolved:
     """Return one of several results of a step, such as `np.split()`."""
     key = operator.getitem, weakref.ref(node), i
-    part = _steps.get(key) or Node(node.value[i], operator.getitem, (node, i))
-    _steps[key] = part
+    part = _steps.get(key)
+    if part is None or (_written and _is_stale(part.value)):
+        part = _steps[key] = Node(node.value[i], operator.getitem, (node, i))
     return Unsolved(part)
+
+
+class _Writes:
+    """The writes into one array, such as `A`: when each of its elements was last written, and where each write is."""
+
+    __slots__ = ("times", "places", "last")
+
+    def __init__(self, shape: tuple):
+        self.times, self.places, self.last = np.zeros(shape, np.int64), {}, 0
+
+
+# With NumPy's arrays, a write such as `A[0, 1] = 5` changes the parts of `A` taken before, such as `A[0]`, `A.T` or
+# `A.reshape(-1)`, views of its memory. Here each write gives `A` a new value, so these keep the old one: a step, or `sol()`,
+# that uses one where it shares an element written since raises (`_check_fresh()`), and one never used again costs nothing.
+# This holds the values of arrays written into, whose views are such parts: by the `id()` of the NumPy array that owns the
+# memory, a reference to it that takes the entry out once it is gone; where in that memory the elements of `A` are (the
+# offset, shape and strides, in elements); the writes into `A`; and when this value was made (a count of the writes).
+_written: dict[int, tuple["weakref.ref[np.ndarray]", tuple, _Writes, int]] = {}
+_clock = itertools.count(1)
+_OWN_FILES = {__file__}  # Of the arrays that note writes: the place of a write is the first frame outside them
+# In each thread: while its `depth` is above 0, uses of such parts don't raise, in steps that AeroSandbox takes apart,
+# which were made before the write
+_old_steps = threading.local()
+
+
+def _note_write(old: Node, new: Node, i) -> None:
+    """Note the write of the elements `i` of the array of the node `old`, whose value is `new`'s now, in `_written`."""
+    note_write(old.value, new.value, i)
+    old.value = old.value.copy()  # So that what another array of this node takes later (the same formula) is new
+
+
+def note_write(value: np.ndarray, new, i) -> None:
+    """Note in `_written` that a write changed the elements `i` of an array whose value was `value`, now `new`."""
+    owner = value.base if isinstance(value.base, np.ndarray) else value
+    entry = _written.get(id(owner))
+    if entry is None or entry[0]() is not owner:  # The first write into this array
+        entry = _note_value(value, None, 0)
+    writes, time = entry[2], next(_clock)
+    frame = sys._getframe(1)
+    while frame.f_code.co_filename in _OWN_FILES and frame.f_back is not None:  # As in `x.fill()`
+        frame = frame.f_back
+    writes.times[i] = writes.last = time
+    writes.places[time] = frame.f_code.co_filename, frame.f_lineno
+    if type(new) is np.ndarray and new.shape == value.shape:
+        _note_value(new, writes, time)
+
+
+def _note_value(value: np.ndarray, writes: _Writes | None, time: int) -> tuple:
+    """Note in `_written` that `value` holds the elements of the array of `writes` (else new) from `time` on."""
+    owner = value.base if isinstance(value.base, np.ndarray) else value
+    size = value.itemsize
+    offset = 0 if owner is value else (_address(value) - _address(owner)) // size  # (A write's own value is new)
+    key = id(owner)
+    entry = (
+        weakref.ref(owner, lambda _: _written.pop(key, None)),
+        (offset, value.shape, tuple(s // size for s in value.strides)),
+        _Writes(value.shape) if writes is None else writes,
+        time,
+    )
+    _written[key] = entry
+    return entry
+
+
+def _address(x: np.ndarray) -> int:
+    """The address of the first element of an array."""
+    return x.__array_interface__["data"][0]
+
+
+def _in_map(map: np.ndarray, layout: tuple) -> np.ndarray:
+    """The elements of `map`, one for each element of an owner of memory, at the places of a view with this `layout`."""
+    offset, shape, strides = layout
+    return np.lib.stride_tricks.as_strided(map[offset:], shape, [s * map.itemsize for s in strides])
+
+
+def _is_stale(value) -> tuple[str, int] | None:
+    """If `value` is a view of the values of an array that shares an element written since (see `_written`), where."""
+    if type(value) is not np.ndarray or (entry := _written.get(id(value.base))) is None:
+        return None
+    ref, layout, writes, time = entry
+    owner = ref()
+    if owner is not value.base or writes.last <= time or not value.size:
+        return None
+    times = np.zeros(owner.size, np.int64)
+    _in_map(times, layout)[...] = writes.times
+    size = value.itemsize
+    offset = (_address(value) - _address(owner)) // size
+    latest = int(_in_map(times, (offset, value.shape, tuple(s // size for s in value.strides))).max())
+    return writes.places[latest] if latest > time else None
+
+
+class StalePartError(Exception):
+    """
+    A part of an array, taken before a write into that array changed its elements, is used (see `_written`). Of no
+    class that the layers above catch around values, such as `TypeError`, so that no `sol(x)` of an object keeps it.
+    """
+
+
+def _check_fresh(node: Node) -> None:
+    """Raise an error if this array is a part of another one taken before a write changed it (see `_written`)."""
+    check_value(node.value)
+
+
+def check_value(value) -> None:
+    """Raise an error if this value is of a part of another array taken before a write changed it (see `_written`)."""
+    place = _is_stale(value)
+    if place is not None and not getattr(_old_steps, "depth", 0):
+        raise StalePartError(
+            f"This array is a part of another one, as `A[0]`, `A.T` or `A.reshape(-1)`, taken before a write into that "
+            f"one ({place[0]}, line {place[1]}) changed its elements. With NumPy's arrays, the write would change this "
+            f"one, too. Take the part after the write, or copy it before: `A[0].copy()`. (Two arrays of the same "
+            f"formula, such as `a = x * 1.0` and `b = x * 1.0`, are one here: if you wrote into the other one, copy "
+            f"this part as you take it.)"
+        )
+
+
+def check_fresh(x) -> None:
+    """For `sol(x)`: raise an error if `x` is a part of another array taken before a write changed it (see `_written`)."""
+    if _written and type(x) is Unsolved:
+        _check_fresh(x.node)
+
+
+@contextlib.contextmanager
+def old_steps() -> Generator[None, None, None]:
+    """Within this, steps made before a write that use its parts can be taken apart again (see `_old_steps`)."""
+    _old_steps.depth = getattr(_old_steps, "depth", 0) + 1
+    try:
+        yield
+    finally:
+        _old_steps.depth -= 1
 
 
 def _record_new(fn, args, kwargs):
@@ -799,8 +958,8 @@ REDUCTIONS = {
     np.multiply: np.prod,
     np.maximum: np.max,
     np.minimum: np.min,
-    np.fmax: np.max,
-    np.fmin: np.min,
+    np.fmax: np.nanmax,
+    np.fmin: np.nanmin,
 }
 
 
@@ -1041,7 +1200,8 @@ def _sort(a, axis=-1, kind=None, *, stable=None):
             if len(low):
                 others = np.setdiff1d(np.arange(n), [low, low + d])
                 a, b = x[low], x[low + d]
-                x = np.concatenate([np.minimum(a, b), np.maximum(a, b), x[others]])
+                is_later = (b < a) | np.isnan(a)  # NaN goes last, as in NumPy
+                x = np.concatenate([np.where(is_later, b, a), np.where(is_later, a, b), x[others]])
                 x = x[np.argsort(np.concatenate([low, low + d, others]))]
             if q == p:
                 break
@@ -1050,17 +1210,28 @@ def _sort(a, axis=-1, kind=None, *, stable=None):
     return x if axis is None else np.moveaxis(x, 0, axis)
 
 
-def _quantile(a, q, axis=None, keepdims=False):
+def _quantile(a, q, axis=None, keepdims=False, *, ignore_nan=False):
     axes = range(np.ndim(a)) if axis is None else np.atleast_1d(axis) % np.ndim(a)
     kept = [i for i in range(np.ndim(a)) if i not in axes]
     shape = [np.shape(a)[i] for i in kept]
     n = math.prod(np.shape(a)[i] for i in axes)
     x = np.reshape(np.transpose(a, [*axes, *kept]), (n, *shape))
     x = _sort(x, axis=0)
-    place = np.asarray(q) * (len(x) - 1)
-    below = np.floor(place).astype(int)
-    weight = (place - below).reshape(np.shape(q) + (1,) * len(kept))
-    result = (1 - weight) * x[below] + weight * x[np.ceil(place).astype(int)]
+    if ignore_nan:
+        # Of the elements that are not NaN, which `_sort()` puts last; how many there are is known only after a solve.
+        # So each element gets its weight by its distance to the place of `q` among them.
+        count = np.sum(~np.isnan(x), axis=0)
+        place = np.reshape(q, np.shape(q) + (1,) * np.ndim(x)) * (count - 1)
+        numbers = np.reshape(np.arange(n), (1,) * np.ndim(q) + (n,) + (1,) * len(kept))
+        weights = np.maximum(0, 1 - np.abs(numbers - place))
+        result = np.sum(weights * np.where(np.isnan(x), 0, x), axis=np.ndim(q))
+        result = np.where(count == 0, np.nan, result)
+    else:
+        place = np.asarray(q) * (len(x) - 1)
+        below = np.floor(place).astype(int)
+        weight = (place - below).reshape(np.shape(q) + (1,) * len(kept))
+        result = (1 - weight) * x[below] + weight * x[np.ceil(place).astype(int)]
+        result = np.where(np.isnan(x[-1]), np.nan, result)  # NaN if one is, as in NumPy: `_sort()` puts it last
     if keepdims:
         shape = [1 if i in axes else n for i, n in enumerate(np.shape(a))]
         result = np.reshape(result, (*np.shape(q), *shape))
@@ -1109,7 +1280,7 @@ def _cov(m, y=None, rowvar=True, bias=False, ddof=None):
     ]
     m = np.concatenate([m, *others]) if others else m
     m = m - _mean(m, 1, keepdims=True)
-    ddof = 0 if bias else 1 if ddof is None else ddof
+    ddof = (0 if bias else 1) if ddof is None else ddof
     return np.squeeze(m @ np.transpose(m)) / (np.shape(m)[1] - ddof)
 
 
@@ -1262,7 +1433,10 @@ def _var(a, axis=None, dtype=None, out=None, ddof=0, keepdims=False, *, where=Tr
     mean = _mean(a, axis, keepdims=True, where=where) if mean is None else mean
     squares = (a - mean) ** 2
     total = np.sum(squares if where is True else np.where(where, squares, 0), axis=axis, keepdims=keepdims)
-    return total / (_count(a, total, axis, keepdims, where) - (ddof if correction is None else correction))
+    left = _count(a, total, axis, keepdims, where) - (ddof if correction is None else correction)
+    if isinstance(left, (int, float, np.number)) and left <= 0:  # As NumPy: inf, or NaN for no spread
+        warnings.warn("Degrees of freedom <= 0 for slice", RuntimeWarning, stacklevel=3)
+    return total / np.maximum(left, 0)
 
 
 def _vector_norm(x, /, *, axis=None, keepdims=False, ord=2):
@@ -1311,19 +1485,35 @@ def _digitize(x, bins, right=False):
     return _searchsorted(bins, x, side)
 
 
-def _ignore_nan(reduce, neutral):
-    def apply(a, axis=None, keepdims=False):
-        result = reduce(np.where(np.isnan(a), neutral, a), axis=axis, keepdims=keepdims)
+def _ignore_nan(reduce, neutral, combine):
+    """NumPy's `reduce` of the elements not NaN, and of `where`; `combine` takes `initial` into the result."""
+
+    def apply(a, axis=None, dtype=None, out=None, keepdims=False, initial=None, where=True):
+        known = _not_nan(a, where)
+        result = reduce(np.where(known, a, neutral), axis=axis, keepdims=keepdims)
+        if initial is not None:
+            return combine(result, initial)
         if np.isfinite(neutral):
             return result
-        is_nothing_left = np.all(np.isnan(a), axis=axis, keepdims=keepdims)
-        return np.where(is_nothing_left, np.nan, result)
+        return np.where(np.any(known, axis=axis, keepdims=keepdims), result, np.nan)  # NaN where all are
 
     return apply
 
 
 def _trunc(x):
     return np.sign(x) * np.floor(np.abs(x))
+
+
+def _not_nan(a, where=True):
+    """Where `a` is not NaN, and `where` is true."""
+    return ~np.isnan(a) if where is True else ~np.isnan(a) & where
+
+
+def _nanvar(a, axis=None, dtype=None, out=None, ddof=0, keepdims=False, *, where=True, mean=None, correction=None):
+    ddof, known = ddof if correction is None else correction, _not_nan(a, where)
+    # (Without NaN in what is left out, so that none comes into derivatives of PyTorch)
+    variance = _var(np.where(known, a, 0), axis, ddof=ddof, keepdims=keepdims, where=known, mean=mean)
+    return np.where(_count(a, variance, axis, keepdims, known) > ddof, variance, np.nan)  # NaN without enough elements
 
 
 COMPOSITES: dict[Any, Callable[..., Any]] = {
@@ -1333,7 +1523,7 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.linalg.norm: _norm, np.diff: _diff, np.cross: _cross, np.clip: _clip, np.dot: _dot, np.interp: _interp,
     np.pad: _pad, np.searchsorted: _searchsorted, np.mean: _mean, np.polyval: _polyval, **dict.fromkeys([np.round, np.around, np.rint], _round), np.trapezoid: _trapezoid,
     np.isclose: _isclose, np.allclose: lambda *a, **k: np.all(_isclose(*a, **k)),
-    np.var: _var, np.std: lambda *a, **k: _var(*a, **k) ** 0.5,
+    np.var: _var, np.std: lambda *a, **k: _root(_var(*a, **k), 2),
     np.outer: lambda a, b: np.reshape(a, (-1, 1)) * np.reshape(b, (1, -1)),
     np.inner: lambda a, b: a * b if np.ndim(a) == 0 or np.ndim(b) == 0 else _tensordot(a, b, (-1, -1)),
     np.matmul: _matmul, np.einsum: _einsum, np.tensordot: _tensordot, np.kron: _kron,
@@ -1346,11 +1536,18 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.trace: lambda a, offset=0, axis1=0, axis2=1: np.sum(np.diagonal(a, offset, axis1, axis2), axis=-1),
     np.sort: _sort, np.quantile: _quantile,
     np.median: lambda a, axis=None, keepdims=False: _quantile(a, 0.5, axis, keepdims),
+    np.percentile: lambda a, q, axis=None, *, keepdims=False: _quantile(a, np.divide(q, 100), axis, keepdims),
+    np.nanquantile: lambda a, q, axis=None, *, keepdims=False: _quantile(a, q, axis, keepdims, ignore_nan=True),
+    np.nanpercentile: lambda a, q, axis=None, *, keepdims=False: _quantile(a, np.divide(q, 100), axis, keepdims, ignore_nan=True),
+    np.nanmedian: lambda a, axis=None, *, keepdims=False: _quantile(a, 0.5, axis, keepdims, ignore_nan=True),
+    np.nanmean: lambda a, axis=None, dtype=None, out=None, keepdims=False, *, where=True: _mean(a, axis, keepdims=keepdims, where=_not_nan(a, where)),
+    np.nanvar: _nanvar, np.nanstd: lambda *a, **k: _root(_nanvar(*a, **k), 2),
     np.ptp: lambda a, axis=None, keepdims=False: np.max(a, axis=axis, keepdims=keepdims) - np.min(a, axis=axis, keepdims=keepdims),
     np.apply_along_axis: _apply_along_axis, np.meshgrid: _meshgrid, np.broadcast_arrays: _broadcast_arrays,
     np.compress: lambda condition, a, axis=None: np.take(a, np.flatnonzero(condition), axis=axis),
-    np.nan_to_num: _nan_to_num, np.nansum: _ignore_nan(np.sum, 0), np.nanprod: _ignore_nan(np.prod, 1),
-    np.nanmax: _ignore_nan(np.max, -np.inf), np.nanmin: _ignore_nan(np.min, np.inf),
+    np.nan_to_num: _nan_to_num,
+    np.nansum: _ignore_nan(np.sum, 0, np.add), np.nanprod: _ignore_nan(np.prod, 1, np.multiply),
+    np.nanmax: _ignore_nan(np.max, -np.inf, np.maximum), np.nanmin: _ignore_nan(np.min, np.inf, np.minimum),
     np.nancumsum: lambda a, axis=None: np.cumsum(np.where(np.isnan(a), 0, a), axis=axis),
     np.average: _average, np.convolve: _convolve, np.cov: _cov, np.corrcoef: _corrcoef, np.digitize: _digitize,
     np.vdot: lambda a, b: np.sum(np.ravel(a) * np.ravel(b)),
@@ -1359,13 +1556,15 @@ COMPOSITES: dict[Any, Callable[..., Any]] = {
     np.ediff1d: lambda a, to_end=None, to_begin=None: np.concatenate([np.ravel(x) for x in (to_begin, _diff(np.ravel(a)), to_end) if x is not None]),
     np.vander: lambda x, N=None, increasing=False: x[:, None] ** (np.arange(np.size(x) if N is None else N)[None, :: 1 if increasing else -1]),
     **dict.fromkeys([np.trunc, np.fix], _trunc), np.modf: lambda x: (x - _trunc(x), _trunc(x)),
-    np.divmod: lambda a, b: (np.floor_divide(a, b), np.mod(a, b)), np.heaviside: lambda x, h: np.where(x == 0, h, np.where(x > 0, 1, 0)),
-    np.copysign: lambda x, y: np.abs(x) * np.where(y < 0, -1, 1), np.signbit: lambda x: x < 0,
+    np.divmod: lambda a, b: (np.floor_divide(a, b), np.mod(a, b)), np.heaviside: lambda x, h: np.where(x > 0, 1, np.where(x < 0, 0, np.where(x == 0, h, x))),
+    np.copysign: lambda x, y: np.abs(x) * np.where(np.signbit(y), -1, 1), np.signbit: lambda x: (x < 0) | (1 / x < 0),  # (-0.0 too)
     np.exp2: lambda x: 2.0**x, np.ldexp: lambda x, i: x * 2.0**i, np.logical_xor: lambda a, b: (a != 0) != (b != 0),
     np.logaddexp2: lambda a, b: _logaddexp(a * np.log(2), b * np.log(2)) / np.log(2),
     np.linalg.matrix_power: _matrix_power, np.linalg.slogdet: _slogdet,
     np.isinf: lambda x: np.abs(x) == np.inf, np.array_equal: lambda a, b: np.shape(a) == np.shape(b) and np.all(a == b),
-    **dict.fromkeys([np.real, np.conjugate], lambda x: x), np.real_if_close: lambda x, tol=100: x, np.block: _block,
+    # (NumPy's `A.real` is `A`, so a part)
+    np.conjugate: lambda x: x, **dict.fromkeys([np.real, np.real_if_close], lambda x, tol=100: x[...]),
+    np.block: _block,
     np.linalg.tensordot: np.tensordot, np.linalg.cross: np.cross, np.linalg.outer: np.outer,
     np.append: lambda a, b, axis=None: np.concatenate([np.ravel(a), np.ravel(b)] if axis is None else [a, b], axis=axis or 0),
     np.logaddexp: _logaddexp, np.log2: lambda x: np.log(x) / np.log(2),
@@ -1392,7 +1591,8 @@ SWITCHES = {
     np.sign, np.mod, np.fmod, np.floor_divide, np.less, np.less_equal, np.greater, np.greater_equal, _interp_plain,
 }  # fmt: skip
 SWITCHING_COMPOSITES = {
-    np.clip, np.sort, np.quantile, np.median, np.round, np.around, np.rint, np.logaddexp, np.logaddexp2, np.interp,
+    np.clip, np.sort, np.quantile, np.median, np.percentile, np.nanquantile, np.nanpercentile, np.nanmedian,
+    np.round, np.around, np.rint, np.logaddexp, np.logaddexp2, np.interp,
     np.linalg.norm, np.heaviside, np.copysign, np.trunc, np.fix, np.ptp, np.nanmax, np.nanmin, np.digitize,
     np.searchsorted, np.isclose, np.allclose, np.signbit, np.linalg.vector_norm, np.linalg.matrix_norm,
 }  # fmt: skip
@@ -1673,12 +1873,20 @@ def _array(x, dtype=None):
     return result
 
 
+def _asarray(x, dtype=None):
+    """`np.asarray()`, which refuses a `dtype` of integers for unsolved arrays, as `np.array()` does."""
+    x = as_array(x)
+    if dtype is None or type(x) is not Unsolved or np.dtype(dtype).kind in "fO" or np.dtype(dtype) == x.dtype:
+        return x
+    return x.astype(dtype)  # (Which raises)
+
+
 _CONVERSIONS = {  # NumPy never hands these over
     "array": _array,
-    "asarray": lambda x, dtype=None: as_array(x),
-    "asanyarray": lambda x, dtype=None: as_array(x),
-    "full": lambda shape, x, dtype=None: np.ones(shape) * x,
-    "full_like": lambda a, x, dtype=None: np.ones(as_array(a).shape) * x,
+    "asarray": _asarray,
+    "asanyarray": _asarray,
+    "full": lambda shape, x, dtype=None: np.ones(shape) * _asarray(x, dtype),
+    "full_like": lambda a, x, dtype=None: np.ones(as_array(a).shape) * _asarray(x, dtype),
 }
 
 
