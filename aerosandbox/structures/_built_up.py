@@ -914,6 +914,9 @@ class _BuiltUp:
         for tube in self._tubes:
             GJ = GJ + tube["G"] * tube["J"]
         self.GJ = GJ
+        # The closed flows per unit torque about the shear center, nose up [N/m per N m], for the margins: those per unit
+        # twist rate turn as r x t does (x aft, z up: a force up aft of a point turns the nose down), so negated
+        self._torque_flows = None if self._twist_flows is None else -self._twist_flows / np.asarray(GJ)[..., None]
 
     def _loop_matrix(self, F):
         L = self.C.shape[1]
@@ -1339,7 +1342,7 @@ class _BuiltUp:
         share = G / self._walls["Gt"][..., walls]  # Of the wall's shear flow, the cover's layer's (..., P)
         q0 = 0.0 * share if flows is None else flows["q"][..., walls]
         integrand = None if flows is None else flows["running"]["integrand"][..., walls, :]  # (..., P, n_points)
-        closed = 0.0 * share if twist is None else share * twist[..., walls] / ex(self.GJ)
+        closed = 0.0 * share if twist is None else share * twist[..., walls]
         d = ex(self.depth[k][..., here])
         rho = -E * c * a_z / sigma  # Compression over its critical stress, per unit moment, per r
 
@@ -1392,7 +1395,7 @@ class _BuiltUp:
             return dict(member=name, mode="strength", source=source, stress=stress, points=True,
                         tension=material.axial_strength, compression=material.compressive_strength)  # fmt: skip
 
-        flows, twist = getattr(self, "_unit_flows", None), self._twist_flows
+        flows, twist = getattr(self, "_unit_flows", None), self._torque_flows
         rows: list[dict] = []
         n_walls = len(self.wall_pieces)
         for (i, side), cap in self._caps.items():
@@ -1421,7 +1424,7 @@ class _BuiltUp:
             top, bottom = strain(web["X"], web["top"]), strain(web["X"], web["bottom"])
             rows.append(strength(name, material, at(web["E_stress"], np.stack([top, bottom], axis=-1))))
             # Its shear stress: of a shear, and of a torque, the closed flow and its own torsion, G t twist rate, on both faces
-            closed, face = q_T / t / self.GJ, web["G"] * t / self.GJ
+            closed, face = q_T / t, web["G"] * t / self.GJ
             rows.append(dict(member=name, mode="shear strength", source="thin-walled shear flow", shear=q_V / t,
                              torque=(closed + face, closed - face), strength=material.shear_strength))
             compression, shear_critical = self._panel(material, h, t)
@@ -1496,7 +1499,7 @@ class _BuiltUp:
                     j = self.wall_pieces.index(q)
                     share = G / ex(self._walls["Gt"][..., j])
                     shear[q] = 0.0 * x[..., q, :] if running is None or flows is None else share * (ex(flows["q"][..., j]) + running[..., j, :])
-                    closed[q] = 0.0 * x[..., q, :] + (0.0 if twist is None else share * ex(twist[..., j]) / ex(self.GJ))
+                    closed[q] = 0.0 * x[..., q, :] + (0.0 if twist is None else share * ex(twist[..., j]))
                     face[q] = 0.0 * x[..., q, :] + G * ex(thickness_of[j]) / ex(self.GJ)
                 membrane = cat(closed, "shear")
                 rows.append(dict(member=name, mode="shear strength", source="thin-walled shear flow", shear=cat(shear, "shear"),
@@ -2078,6 +2081,13 @@ class _Sections:
         # -tan(dihedral) times the moment of the mass per span about the chord line there
         return 2 * (total - self._root_dihedral * mz[..., 0] / self.cos_sweep[..., 0])
 
+    def _torque_about_shear_center(self, shear, torque):
+        """
+        Of a shear (up) at the line and a torque about it (nose up), the torque about the shear center (nose up), where
+        the margins' rows take it, as a shear there twists the section not at all: a shear aft of it turns the nose down.
+        """
+        return torque - shear * self._line_offset
+
     def margins(self, *, bending_moment=0.0, shear=0.0, torque=0.0) -> "_Margins":
         """
         The margins of each member at the stations, under the loads that the structure must carry there (times a factor
@@ -2139,8 +2149,7 @@ class _Margins:
         self.y = sections.y
         self.rows: list[dict] = []
         self._held: list = []  # What `constraints()` holds at most 1, of each row: the two-sided modes as squares
-        # The rows take the torque about the shear center, where a shear twists the section not at all
-        T = T - V * sections._line_offset
+        T = sections._torque_about_shear_center(V, T)
         for row in sections._results["margins"]:
             mode = row["mode"]
             m, v, t = (np.asarray(x)[..., None] if row.get("points") else x for x in (M, V, T))
