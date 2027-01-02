@@ -499,9 +499,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             self.airplane.wings
         ):  # subdivide the wing in more spanwise sections
             if self.spanwise_resolution > 1:
-                wing = wing.subdivide_sections(
-                    ratio=self.spanwise_resolution,
-                    spacing_function=self.spanwise_spacing_function,
+                wing = wing._subdivided(  # Without the planes of its skin, which this does not read
+                    self.spanwise_resolution, self.spanwise_spacing_function, planes=False
                 )
 
             points, faces = wing.mesh_thin_surface(

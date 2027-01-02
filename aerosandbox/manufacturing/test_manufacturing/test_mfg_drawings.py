@@ -140,7 +140,9 @@ def test_cg_and_static_margin():
     mass = asb.MassProperties(mass=1.0, x_cg=0.05, y_cg=0, z_cg=0.01)
     view = mfg.ThreeView(airplane, mass_props=mass, op_point=asb.OperatingPoint(velocity=12),
                          style=mfg.DrawingStyle(units="mm"))
-    view.draw().close()
+    sheet = view.draw()
+    texts = " | ".join(t.get_text() for t in sheet.ax.texts)
+    sheet.close()
     found = {d.name: d for d in view.dimensions}
     assert found["CG x"].value == 50.0
     x_np = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=12), xyz_ref=[0.05, 0, 0.01]) \
@@ -148,6 +150,11 @@ def test_cg_and_static_margin():
     margin = (x_np - 0.05) / airplane.wings[0].mean_aerodynamic_chord() * 100
     assert found["static margin"].value == pytest.approx(margin, abs=0.005)
     assert found["static margin"].unit == "% MAC"
+    low, high = (asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=12, alpha_deg=step), xyz_ref=[0.05, 0, 0.01]).run()
+                 for step in (-2, 2))  # Over +-2 degrees: the one to hold in an optimization
+    secant = -(high["Cm"] - low["Cm"]) / (high["CL"] - low["CL"]) * airplane.c_ref / airplane.wings[0].mean_aerodynamic_chord()
+    assert found["static margin over ±2°"].value == pytest.approx(secant * 100, abs=0.005)
+    assert "static margin 42.18% MAC" in texts and "over ±2°" not in texts  # 37.95%: 4 points off, on one side
 
 
 def test_third_angle_placement():

@@ -79,14 +79,14 @@ class Glide(asb.ImplicitAnalysis):
         self.opti.subject_to(np.radians(self.tip_twist) == torque * (glider.span / 2) ** 2 / (2 * glider.GJ),
                              name="torsion")
         self.sink = -velocity * np.sind(self.trim.flight_path_angle_deg)  # m/s
-        self.static_margin = self.trim.static_margin
+        self.static_margin = self.trim.get_static_margin(alpha_step_deg=2)  # Over ±2°, as an optimization holds it
 ```
 
 The same class works in three places: in the design's problem, where it adds its unknowns and equations; in the checks after the solve, where it solves itself with numbers at each point; and alone, with numbers, where it solves at once.
 
 ## In the design: one condition for each point {#sec-conditions-loop}
 
-Each point gets its own condition, in a scope of `opti.named()` whose coordinates say which point it is. The scope puts its name before those of the condition's unknowns and constraints, as `"margin[ratio=1.5]/tip twist"`, so that each constraint's `name` is given once, and a record of this run starts each unknown of a later run, also for speeds in between (see [Design studies](design-studies.qmd#sec-studies-starts)). The static margin must be 5% or more from 1 to 1.5 times the speed of the glide; `build()` holds it at the ratios `at`, and checks it at the finer `CHECKED`:
+Each point gets its own condition, in a scope of `opti.named()` whose coordinates say which point it is. The scope puts its name before those of the condition's unknowns and constraints, as `"margin[ratio=1.5]/tip twist"`, so that each constraint's `name` is given once, and a record of this run starts each unknown of a later run, also for speeds in between (see [Design studies](design-studies.qmd#sec-studies-starts)). The static margin, over ±2° of angle of attack (the local one follows the bends of the airfoils' lift curves, and an optimizer finds where it dips; see [Trim and dynamic modes](trim-and-dynamic-modes.qmd#sec-secant-margin)), must be 5% or more from 1 to 1.5 times the speed of the glide; `build()` holds it at the ratios `at`, and checks it at the finer `CHECKED`:
 
 ```{python}
 CHECKED = np.linspace(1.0, 1.5, 6)  # Ratios to the speed of the glide
@@ -131,7 +131,7 @@ The report costs nothing more: it shows the numbers of the check that ran after 
 
 ## A design as it stands {#sec-conditions-analyze}
 
-The warning names two cures: add the worst point to `at`, or hold the requirement at every point of `check_over`. Here, adding the worst ratio, 1.2, only moved the dip to 1.3 (missed there by 0.014), so this page holds the margin at all six ratios checked. Does the design just found meet that? `opti.analyze()` holds every variable of the design at its initial guess, or at a solution or a record, and solves for the unknowns of the analyses: the trims and the twists. It enforces no constraint of the design and no requirement, but reports them. So it checks a saved design against today's requirements:
+The warning names two cures: add the worst point to `at`, or hold the requirement at every point of `check_over`. Here, adding the worst ratio, 1.1, only moved the dip to 1.2 (missed there by 0.017), so this page holds the margin at all six ratios checked. Does the design just found meet that? `opti.analyze()` holds every variable of the design at its initial guess, or at a solution or a record, and solves for the unknowns of the analyses: the trims and the twists. It enforces no constraint of the design and no requirement, but reports them. So it checks a saved design against today's requirements:
 
 ```{python}
 import tempfile
@@ -142,7 +142,7 @@ sol.save(saved)
 opti, glider, glide = build(at=CHECKED)  # Held at every ratio checked
 ```
 
-Here, `print(opti.analyze(saved).requirements())` shows the saved design's margin missed at 1.2, by as much as the warning said, with multipliers of zero: nothing is enforced.
+Here, `print(opti.analyze(saved).requirements())` shows the saved design's margin missed at 1.1, by as much as the warning said, with multipliers of zero: nothing is enforced.
 
 If an analysis has no solution at the design, such as a trim that needs more elevator than it has, the error of `analyze()` names the scope and the line of its equations, and a bound that keeps one from holding; and if an unknown of an analysis were held, or had no equation, or an equation of one were missed, it would raise too, rather than report an unsolved analysis. `opti.check()` names `analyze()` when the start is far from trimmed.
 
@@ -170,10 +170,10 @@ solved, V = held([glider, glide.trim.op_point.velocity])  # The design, as numbe
 flights = [Glide(solved, V * r) for r in np.linspace(1.0, 1.5, 11)]
 for flight in flights[::5]:
     print(f"{flight.trim.op_point.velocity:4.1f} m/s: sink {flight.sink:.3f} m/s, tip twist {flight.tip_twist:+.2f} deg")
-print(f"Least static margin of the 11: {min(flight.static_margin for flight in flights):.3f}")
+print(f"Least static margin of the 11: {min(flight.static_margin for flight in flights):.4f}")
 ```
 
-Its least margin of the 11 is 0.048: between the ratios checked, it dips 0.002 below its limit, where the transition moves. A small reserve in the limit, such as `lower=0.055` for a margin of 5%, covers such dips.
+Its least margin of the 11 is 0.0497: between the ratios checked, it dips 0.0003 below its limit, where the transition moves. A small reserve in the limit, such as `lower=0.055` for a margin of 5%, covers such dips.
 
 Solved alone, a condition keeps no `Opti`: it can be copied with `copy.deepcopy()` and pickled. `save()` writes it to a file with `save(allow_pickle=True)`, as any object of a class of your own, if a module defines the class, so that `asb.load(allow_pickle=True)` can import it. In a problem, its `copy()` stays in that problem.
 

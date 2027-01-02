@@ -1334,16 +1334,24 @@ class ThreeView:
                 self._table.append(Dimension(f"CG {axis}", u.value(value), u.unit,
                                              f"MassProperties.{axis}_cg", "table"))
             rows.append(f"CG at x {u.text(cg[0])}, y {u.text(cg[1])}, z {u.text(cg[2])}")
-            margin = self._static_margin(airplane, wings, cg)
-            if margin is None:
+            margins = self._static_margins(airplane, wings, cg)
+            if margins is None:
                 rows.append("static margin: give `op_point`")
             else:
-                add("static margin", round(margin * 100, 2), "% MAC",
+                from aerosandbox.design_review import _decide_differently
+
+                local, secant = margins
+                shown = f" (over ±2°: {secant * 100:.2f}%)" if _decide_differently(local, secant) else ""
+                add("static margin", round(local * 100, 2), "% MAC",
                     f"(x_np - x_cg) / MAC of '{wings[0].name}', AeroBuildup about the CG",
-                    f"static margin {margin * 100:.2f}% MAC of {wings[0].name or 'Wing'}")
+                    f"static margin {local * 100:.2f}% MAC of {wings[0].name or 'Wing'}{shown}")
+                self._table.append(Dimension("static margin over ±2°", round(secant * 100, 2), "% MAC",
+                                             "-(Cm(alpha + 2) - Cm(alpha - 2)) / (CL(alpha + 2) - CL(alpha - 2)) in "
+                                             f"MAC of '{wings[0].name}', AeroBuildup about the CG", "table"))
         return rows
 
-    def _static_margin(self, airplane: "Airplane", wings: list["Wing"], cg: onp.ndarray) -> float | None:
+    def _static_margins(self, airplane: "Airplane", wings: list["Wing"], cg: onp.ndarray) -> tuple[float, float] | None:
+        """The static margin, local and over +-2 degrees of angle of attack, as fractions of the first wing's MAC."""
         if self.op_point is None or not wings:
             return None
         from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
@@ -1351,7 +1359,13 @@ class ThreeView:
         aero = AeroBuildup(airplane=airplane, op_point=self.op_point, xyz_ref=list(cg)).run_with_stability_derivatives(
             alpha=True, beta=False, p=False, q=False, r=False
         )
-        return (float(onp.asarray(aero["x_np"])) - float(cg[0])) / float(wings[0].mean_aerodynamic_chord())
+        both = self.op_point.copy()  # 2 degrees below and above, in one run
+        both.alpha_deg = self.op_point.alpha_deg + onp.array([-2.0, 2.0])
+        sides = AeroBuildup(airplane=airplane, op_point=both, xyz_ref=list(cg)).run()
+        lift, moment = (onp.asarray(sides[key], dtype=float) for key in ("CL", "Cm"))
+        mac = float(wings[0].mean_aerodynamic_chord())
+        secant = -(moment[1] - moment[0]) / (lift[1] - lift[0]) * float(airplane.c_ref) / mac
+        return (float(onp.asarray(aero["x_np"])) - float(cg[0])) / mac, secant
 
     def _dimension(
         self, sheet: Sheet, airplane: "Airplane", flat: list["Wing"], tall: list["Wing"], lo: onp.ndarray,

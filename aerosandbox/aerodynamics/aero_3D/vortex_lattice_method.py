@@ -468,9 +468,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         for i, wing in enumerate(self.airplane.wings):
             if self.spanwise_resolution > 1:
-                wing = wing.subdivide_sections(
-                    ratio=self.spanwise_resolution,
-                    spacing_function=self.spanwise_spacing_function,
+                wing = wing._subdivided(  # Without the planes of its skin, which this does not read
+                    self.spanwise_resolution, self.spanwise_spacing_function, planes=False
                 )
 
             # The edges of the strips, without camber

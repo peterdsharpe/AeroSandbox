@@ -5,6 +5,8 @@ import inspect
 import warnings
 from typing import TYPE_CHECKING, Any, Callable, Concatenate, ParamSpec, TypeVar
 
+import numpy as _onp
+
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
@@ -22,7 +24,7 @@ from aerosandbox.common import (
     _Batch,
 )
 from aerosandbox.numpy._unsolved import NoValueYet
-from aerosandbox.numpy.typing import Array
+from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
 
 if TYPE_CHECKING:
@@ -135,6 +137,33 @@ def _prepares_airplane(
     return wrapped
 
 
+_COEFFICIENTS = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]  # Whose derivatives the results give
+# Of each angle: the key of its neutral point, the moment and the force whose derivatives place it, and their length
+_NEUTRAL_POINTS = {"alpha_deg": ("x_np", "Cma", "CLa", "c_ref"), "beta_deg": ("x_np_lateral", "Cnb", "CYb", "b_ref")}
+
+
+def _keys_of(name: str) -> list[str]:
+    """The keys of the results that the derivatives by `name`, such as "alpha_deg", give, in their order."""
+    keys = [coefficient + ("u" if name == "velocity" else name[0]) for coefficient in _COEFFICIENTS]
+    return keys + ([_NEUTRAL_POINTS[name][0]] if name in _NEUTRAL_POINTS else [])
+
+
+def _neutral_point(x_ref: Any, moment: Any, force: Any, length: Any) -> Any:
+    """The x of a neutral point [m], from the derivatives of a moment and a force about `x_ref`."""
+    force = np.where(force == 0, np.nan, force)  # Without any force, there is no neutral point.
+    return x_ref - moment / force * length
+
+
+def _is_local(step: Any) -> bool:
+    """Whether a step of the angles, `alpha_step_deg` or `beta_step_deg`, asks for local derivatives: None, or zeros."""
+    if step is None or np.is_symbolic(step):
+        return step is None
+    zero = _onp.asarray(np.get_value(step)) == 0
+    if zero.any() and not zero.all():
+        raise ValueError(f"Steps of 0 (local derivatives) and others (secants) can't be mixed in one call: {step!r}.")
+    return bool(zero.all())
+
+
 class _StabilityDerivatives:
     """
     Adds `run_with_stability_derivatives()` to an aerodynamics analysis.
@@ -157,15 +186,6 @@ class _StabilityDerivatives:
         None  # Where an iterative solver starts. By default, it makes a guess.
     )
 
-    # One point at a time where `run()` runs so and can add equations to an optimization (`_get_equations()`): each point's
-    # derivatives by the unknowns that its equations determine then come from its own run, which only has them. Elsewhere
-    # the batch goes into `run()` as it comes, which copies less per point. (So does a `run()` of a subclass without
-    # `_runs_on_batches()`.)
-    @_runs_on_batches(
-        one_at_a_time=lambda self: type(self)._get_equations is not _StabilityDerivatives._get_equations
-        and getattr(type(self).run, "_batch_axes", lambda _: 1)(self) == 0
-    )
-    @_prepares_airplane
     @renamed_arguments  # Names the options in its error for a 4.x call that gives them by position
     def run_with_stability_derivatives(
         self,
@@ -176,12 +196,22 @@ class _StabilityDerivatives:
         q: bool = True,
         r: bool = True,
         u: bool = False,
+        alpha_step_deg: Vectorizable | None = None,
+        beta_step_deg: Vectorizable | None = None,
     ) -> dict[str, Any]:
         """
         Compute the aerodynamic forces and moments on the airplane, and the stability derivatives.
 
         Arguments essentially determine which stability derivatives are computed. If a stability
         derivative is not needed, setting its argument to False will speed up the computation.
+
+        The derivatives are local, by default: so are 'x_np' and the static margin that follows from it. With
+        `alpha_step_deg` (or `beta_step_deg`), those by the angle of attack (or of sideslip) are secants over a range
+        about the operating point, of the same keys: 'Cma' is (Cm(alpha + step) - Cm(alpha - step)) / (2 step), per
+        radian. Below a Reynolds number of about 300,000, the airfoils' lift curves bend where transition runs along
+        the chord, and a local 'x_np' follows each bend: a secant says how the airplane meets a gust of that size, and
+        is the one to hold in an optimization (see `Trim.get_static_margin()`). The secants take one more run of the
+        analysis, without derivatives: of twice the batch, or with both steps, of four times it.
 
         Parameters
         ----------
@@ -206,6 +236,13 @@ class _StabilityDerivatives:
             `asb.get_modes()` needs for the phugoid: at low Reynolds numbers, or near Mach 1,
             the coefficients change with the speed. Off by default: in `VortexLatticeMethod`,
             whose influences change with the Mach number, it takes about 6 times as long.
+        alpha_step_deg : Vectorizable | None
+            Half the range (+-) of angles of attack over which the derivatives by it ('CLa', 'Cma', ..., and 'x_np')
+            are secants, such as 2, or an array of them that broadcasts to the batch; None (or 0): local. Needs
+            `alpha=True`. [degrees]
+        beta_step_deg : Vectorizable | None
+            The same for the sideslip angle ('CYb', 'Cnb', ..., and 'x_np_lateral'); needs `beta=True`. The rates and
+            the speed have no step: their derivatives stay local. [degrees]
 
         Returns
         -------
@@ -241,13 +278,55 @@ class _StabilityDerivatives:
             dynamic pressure, which the equations of motion add (the 2 * CD of X_u). The rates stay
             the same, as in the equations of motion, whose states they are: so where they are not
             zero, 'CLu' includes -q * c_ref / (2 * velocity) * 'CLq', and the like.
+
+            With `alpha_step_deg` or `beta_step_deg`, the results say so: 'alpha_step_deg' or 'beta_step_deg' is the
+            step of their secants, as given; without, neither key is there.
+
+        Examples
+        --------
+        >>> analysis = asb.AeroBuildup(airplane, op_point, xyz_ref=mass_props.xyz_cg)
+        >>> aero = analysis.run_with_stability_derivatives(alpha_step_deg=2)
+        >>> static_margin = (aero["x_np"] - mass_props.x_cg) / airplane.c_ref  # Over +-2 degrees of angle of attack
         """
+        steps = {}  # Of the angles whose derivatives are secants [deg]
+        for name, is_needed, step in (("alpha", alpha, alpha_step_deg), ("beta", beta, beta_step_deg)):
+            if step is not None and not is_needed:
+                raise ValueError(
+                    f"`{name}_step_deg={step!r}` asks for secants of the derivatives by {name}, but `{name}=False` "
+                    f"leaves them out. Give `{name}=True`, or no `{name}_step_deg`."
+                )
+            if not _is_local(step):
+                steps[f"{name}_deg"] = step
+        results = self._run_with_local_derivatives(
+            alpha=alpha and "alpha_deg" not in steps, beta=beta and "beta_deg" not in steps, p=p, q=q, r=r, u=u
+        )
+        if not steps:
+            return results
+        results.update(self._get_secants(steps))
+        # In the order of the local ones: the derivatives by each of these, after the results of `run()`
+        derived = [key for name in ("alpha_deg", "beta_deg", "p", "q", "r", "velocity") for key in _keys_of(name)]
+        keys = [key for key in results.keys() if key not in derived] + [key for key in derived if key in results.keys()]
+        return _Results({key: results[key] for key in keys} | {f"{k[:-4]}_step_deg": v for k, v in steps.items()})
+
+    # One point at a time where `run()` runs so and can add equations to an optimization (`_get_equations()`): each
+    # point's derivatives by the unknowns that its equations determine then come from its own run, which only has them.
+    # Elsewhere the batch goes into `run()` as it comes, which copies less per point. (So does a `run()` of a subclass
+    # without `_runs_on_batches()`.)
+    @_runs_on_batches(
+        one_at_a_time=lambda self: type(self)._get_equations is not _StabilityDerivatives._get_equations
+        and getattr(type(self).run, "_batch_axes", lambda _: 1)(self) == 0
+    )
+    @_prepares_airplane
+    def _run_with_local_derivatives(
+        self, *, alpha: bool, beta: bool, p: bool, q: bool, r: bool, u: bool
+    ) -> dict[str, Any]:
+        """`run_with_stability_derivatives()` without steps: the local derivatives, of the batch in any shape."""
         is_exact = self._has_exact_derivatives()
         dtype = None if is_exact else _find_in(self, _get_single_precision)
         if dtype is not None:  # It has too few digits for the finite differences below
             analysis = _map_tensors(np.change_precision, self)
             if _find_in(analysis, _get_single_precision) is None:
-                results = analysis.run_with_stability_derivatives(
+                results = analysis._run_with_local_derivatives(
                     alpha=alpha, beta=beta, p=p, q=q, r=r, u=u
                 )
                 results, attributes = _map_tensors(
@@ -269,7 +348,7 @@ class _StabilityDerivatives:
             "velocity": self.op_point.velocity,  # [m/s]
         }
         radians = {name: radian for name, radian in radians.items() if is_needed[name]}
-        coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
+        coefficients = _COEFFICIENTS
 
         exact = None
         if is_exact and radians:
@@ -287,16 +366,61 @@ class _StabilityDerivatives:
             for coefficient in coefficients:  # Such as "CLa", and "CLu" of the velocity
                 results[coefficient + ("u" if name == "velocity" else name[0])] = derivatives[name][coefficient]
 
-            if name in ("alpha_deg", "beta_deg"):
-                key, moment, force, length = {
-                    "alpha_deg": ("x_np", "Cma", "CLa", airplane.c_ref),
-                    "beta_deg": ("x_np_lateral", "Cnb", "CYb", airplane.b_ref),
-                }[name]
-                # Without any force, there is no neutral point.
-                force = np.where(results[force] == 0, np.nan, results[force])
-                results[key] = _vector_components(self.xyz_ref)[0] - results[moment] / force * length
+            if name in _NEUTRAL_POINTS:
+                key, moment, force, length = _NEUTRAL_POINTS[name]
+                x_ref = _vector_components(self.xyz_ref)[0]
+                results[key] = _neutral_point(x_ref, results[moment], results[force], getattr(airplane, length))
 
         return _Results(_float_results(results))
+
+    def _get_secants(self, steps: dict[str, Any]) -> dict[str, Any]:
+        """
+        The secants of the coefficients over +-`steps[name]` degrees of each angle, per radian, by the keys of the
+        derivatives ("CLa", ...), and the neutral points that follow ("x_np", ...), in the shape of the batch: from one
+        run of the analysis, without derivatives, on its flat batch once for each angle and side. A step may be an array
+        that broadcasts to the batch.
+        """
+        from aerosandbox.numpy._dispatch import convert_like
+
+        batch = _Batch(self)
+        n, shape = batch.n, batch.shape
+        flat = {}  # Each step, for the flat batch
+        for name, step in steps.items():
+            try:
+                fits = _onp.broadcast_shapes(np.shape(step), shape) == shape
+            except ValueError:
+                fits = False
+            if not fits:
+                raise ValueError(
+                    f"`{name[:-4]}_step_deg` of shape {np.shape(step)} doesn't broadcast to the batch of "
+                    f"{type(self).__name__}, of shape {shape}: give one step, or one for each operating point."
+                )
+            flat[name] = np.reshape(np.broadcast_to(step, shape), n)
+        sides = [(name, sign) for name in steps for sign in (-1, 1)]
+        analysis = batch.part(_onp.tile(_onp.arange(n), len(sides)))
+        for name in steps:
+            value = getattr(analysis.op_point, name)
+            change = np.concatenate([(sign if of == name else 0) * flat[name] for of, sign in sides])
+            if np.library_of(value) and np.library_of(change) is None:
+                change = convert_like(change, value)
+            setattr(analysis.op_point, name, value + change)
+        results = analysis.run()
+
+        def at(key: str, side: tuple[str, int]):
+            values = results[key] if np.ndim(results[key]) else np.ones(len(sides) * n) * results[key]
+            k = sides.index(side)
+            return values[k * n : (k + 1) * n]
+
+        secants = {}
+        for name in steps:
+            for coefficient in _COEFFICIENTS:
+                secants[coefficient + name[0]] = (at(coefficient, (name, 1)) - at(coefficient, (name, -1))) / (
+                    2 * np.radians(flat[name])
+                )
+            key, moment, force, length = _NEUTRAL_POINTS[name]
+            x_ref = batch._flat[1][:, 0]  # Of the flat batch's reference points
+            secants[key] = _neutral_point(x_ref, secants[moment], secants[force], getattr(self.airplane, length))
+        return {key: value[0] if shape == () else np.reshape(value, shape) for key, value in secants.items()}
 
     def _has_exact_derivatives(self) -> bool:
         """Whether `run()` gives exact derivatives, see `_run_with_derivatives()`. Otherwise, these are differences."""

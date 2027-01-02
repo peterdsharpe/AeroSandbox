@@ -854,7 +854,11 @@ def test_sign_against_a_mesh(part):
 
 
 def test_sign_beside_folds_of_a_subdivided_wing():
-    """Where a smooth wing is cut into many short sections, those beside a kink in dihedral fold (see above)."""
+    """
+    Where a smooth wing is cut into many short sections, those beside a crease lie between the planes that cut the
+    whole's skin there, which turn from the crease's (bisecting the kink): they don't fold, as short sections of their
+    own beside a kink do (see above), and did here.
+    """
     airfoil = asb.KulfanAirfoil("naca4412")
     wing = asb.Wing(
         loft="smooth",
@@ -876,7 +880,7 @@ def test_sign_beside_folds_of_a_subdivided_wing():
             [1.07473, -1.99279, 0.3233],
         ]
     )  # Behind the crease's trailing edge, and beside it
-    with folds_over(True, 384):  # Beside the crease: the first of the third section's 192 pieces
+    with folds_over(False, 384):  # Beside the crease: the first of the third section's 192 pieces
         rings = (
             wing.mesh_body(chordwise_resolution=40, mesh_symmetric=False)[0]
             .reshape(-1, len(wing.xsecs), 3)
