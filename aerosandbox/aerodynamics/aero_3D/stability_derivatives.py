@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable, Concatenate, ParamSpec, TypeVar
 import aerosandbox.numpy as np
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
+    _library_in,
     _vector_components,
     _float_results,
     _Results,
@@ -300,8 +301,8 @@ class _StabilityDerivatives:
             The results of `run()`, and for each attribute, the derivatives of the coefficients by it.
         """
         tensor = _find_in(self, lambda x: x if np.library_of(x) else None)
-        # With `opti=`, the analysis adds variables of its own to the problem
-        if np.library_of(tensor) == "unsolved" or getattr(self, "opti_provided", False):
+        # With `opti=`, the analysis adds variables of its own to the problem. With unknowns, tensors are parameters of it
+        if _library_in(self) == "unsolved" or getattr(self, "opti_provided", False):
             return self._run_with_derivatives_in_optimization(coefficients, radians)
         if tensor is not None:
             return self._get_derivatives(coefficients, radians, tensor)

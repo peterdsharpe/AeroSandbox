@@ -188,6 +188,24 @@ def _find_in(x, f: Callable):
     return next((found for i in x if (found := _find_in(i, f)) is not None), None)
 
 
+def _library_in(x) -> str | None:
+    """
+    `np.library_of()` of all arrays in a data structure: "unsolved" if one is an unknown of an `Opti`, also with tensors of
+    PyTorch or JAX, which are then parameters of its problem; else the first library found.
+    """
+    found: list[str] = []
+
+    def see(i):
+        library = np.library_of(i)
+        if library == "unsolved":
+            return library  # (The walk stops here)
+        if library is not None and not found:
+            found.append(library)
+        return None
+
+    return _find_in(x, see) or (found[0] if found else None)
+
+
 def _is_differentiated(x) -> bool:
     """
     Return whether a data structure depends on an input by which a running `np.gradient_of()` or `np.jacobian_of()`

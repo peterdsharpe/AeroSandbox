@@ -14,6 +14,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
 
@@ -671,3 +672,35 @@ def test_a_solve_inside_that_fails():
         root(torch.tensor(-1.0, dtype=torch.float64, requires_grad=True))
     gc.collect()
     assert all(problem() is None for problem in problems)
+
+
+class _Slopes(asb.ImplicitAnalysis):
+    """An analysis of a user's that takes derivatives of its own unknowns, as a `Trim(opti=...)` inside it does."""
+
+    @asb.ImplicitAnalysis.initialize
+    def __init__(self, p, *, opti=None):
+        self.x = self.opti.variable(init_guess=1.0)
+        self.opti.subject_to(self.x**3 + self.x == p)
+        self.slope = np.gradient_of(lambda a: np.sin(a) * p, self.x)  # cos(x) p
+        [self.column] = _unsolved.jacobian_columns(lambda c: np.exp(self.x * (1 + c)) * p, np.zeros(1))  # x exp(x) p
+
+
+def test_tensors_through_derivatives_of_unknowns_inside(jax_with_double_precision):
+    """
+    The derivatives of unknowns inside an analysis have derivatives by tensors of PyTorch and arrays of JAX, of each order,
+    as by `np.gradient_of()`: they raised a NotImplementedError ("... do not go through expressions of CasADi"), as the
+    `Glide` of the guide on flight conditions, which takes its static margin from a `Trim(opti=...)` inside.
+    """
+    torch = pytest.importorskip("torch")
+    jax = jax_with_double_precision
+    for name in ("slope", "column"):
+        f = lambda p: np.sum(getattr(_Slopes(p), name))
+        first, second = np.gradient_of(f, 3.0), np.gradient_of(lambda p: np.gradient_of(f, p), 3.0)
+        for dtype, rel in ((torch.float64, 1e-7), (torch.float32, 1e-4)):
+            p = torch.tensor(3.0, dtype=dtype, requires_grad=True)
+            (d1,) = torch.autograd.grad(f(p), p, create_graph=True)
+            (d2,) = torch.autograd.grad(d1, p)
+            assert (d1.item(), d2.item()) == pytest.approx((first, second), rel=rel), (name, dtype)
+        assert torch.func.grad(torch.func.grad(f))(torch.tensor(3.0, dtype=torch.float64)).item() == pytest.approx(second, rel=1e-7)
+        assert float(jax.grad(jax.grad(f))(3.0)) == pytest.approx(second, rel=1e-7)
+        assert float(jax.jit(jax.grad(f))(3.0)) == pytest.approx(first, rel=1e-7)
