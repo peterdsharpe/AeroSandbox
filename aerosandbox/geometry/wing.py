@@ -1078,7 +1078,8 @@ class Wing(AeroSandboxObject):
             `_moments_of_curve()`). `mesh_body()` and `closed_surface()` draw that surface at their own resolution
             (`chordwise_resolution`, `size`), and converge to it: their volumes are 1e-3 to 1e-4 less at their defaults.
             The 4 straight pieces per section of a smooth loft that `mesh_body()` draws have 6e-4 less on a winglet of 4
-            cross-sections.
+            cross-sections, and -1.2% to +1.6% on 28 random smooth wings that bend more: the pieces approach the curve
+            as 1/n^2 (`subdivide_sections(n)`).
         """
         if len(self.xsecs) < 2:  # No section, no volume (as 4.6)
             return np.zeros(0) if per_section else 0.0
@@ -2201,7 +2202,9 @@ class Wing(AeroSandboxObject):
         airfoil, turned: there they lie on it.) Control surfaces stay on their sections: each piece has those of
         the section that it is a part of. A placed smooth wing (in `airplane.wings`) is the 4 pieces of each section
         of the curve; it splits each section of the curve into `ratio` pieces, but at least 4, so that an analysis's
-        `spanwise_resolution` counts per section as given.
+        `spanwise_resolution` counts per section as given. Very fine pieces of a wing that bends can fold where its curve does not (the root of
+        a smooth V-tail from 64 pieces on), as a straight wing's short sections beside a kink do: `volume()` of them
+        then raises.
 
         This can allow for finer aerodynamic resolution of sectional properties in certain
         analyses.

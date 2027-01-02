@@ -1244,6 +1244,11 @@ class _AirfoilOutlines:
         return (*frames, None if share is None else [f[0].reshape(t.shape) for f in share])
 
     def contains(self, index, t, x, y):
+        # What this assumes: in the cross-section's plane, each side of the outline is a graph over x (its x runs
+        # monotonically in the charts' angle a, from the nose at a = 0 to the trailing edge at pi, as no side that
+        # turns back joins another airfoil, `Wing._charts()`), so a point's x meets each side once, and the false
+        # position (Illinois) on x(a) - x finds that a; the point is inside where its y lies between the two sides' y
+        # there, and x between the nose and the trailing edge.
         curves, n = self.curves, len(index)
         if self.curve is not None:  # The section's own cross-section there, in its axes
             share = self._frames(index, t)[3]
