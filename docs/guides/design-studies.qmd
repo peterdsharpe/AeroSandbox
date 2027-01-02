@@ -24,6 +24,8 @@ The tools for requirements, explanations, and records (`opti.require()`, `sol.re
 | Which configuration is best? | one function that builds each configuration, `airplane.replace()` | [below](#sec-studies-variants) |
 | Is this the best optimum? | `solve_multistart(starts=...)`, `check_neighbors=True` | [Design sweeps](design-sweeps.qmd#sec-solvers-multistart) |
 | Does a requirement hold everywhere? | `opti.require()`, `sol.requirements()` | [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) |
+| Is a glide with its own bent wing the same in the design and on its pages? | a flight condition, `asb.ImplicitAnalysis` | [One flight condition, written once](flight-conditions.qmd) |
+| Does a saved design meet today's requirements? Is the start trimmed? | `opti.analyze()` | [One flight condition](flight-conditions.qmd#sec-conditions-analyze) |
 | Which runs did I do, and with what result? | `sol.save()`, `asb.load_records()` | this page |
 | Can a record start a changed problem? | `name=`, `axes=`, `opti.named()`, `set_initial(path)` | [below](#sec-studies-starts) |
 | What if a part is decided? | categories and `asb.Opti(freeze=...)` | [FAQ](faq.qmd#sec-faq-freeze) |
@@ -326,7 +328,7 @@ Before a long solve, `print(new.check())` also lists the five constraints that t
 
 ## Does the requirement hold between the points? {#sec-studies-requirements}
 
-The solve holds the static margin at 9, 12 and 16 m/s. After it, `sol.requirements()` trims the solved glider at the 29 speeds of `check_over`, with numbers, and says where the margin is least:
+The solve holds the static margin at 9, 12 and 16 m/s. After it converges, it trims the solved glider at the 29 speeds of `check_over`, with numbers, and warns if the margin is missed there; `sol.requirements()` shows that check, where the margin is least:
 
 ```{python}
 sol = sweeps["built-up"][2]  # At 8 hours

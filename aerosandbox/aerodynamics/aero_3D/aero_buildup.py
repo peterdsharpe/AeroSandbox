@@ -7,7 +7,7 @@ import numpy as onp
 
 from aerosandbox import ExplicitAnalysis
 from aerosandbox._renamed import OldMember
-from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal, _reference_components
+from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equal, _vector_components
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
@@ -1805,7 +1805,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             for value in (surf.deflection_deg, surf.hinge_point)
         ]
         n_deflections = max((np.length(x) for x in deflections), default=1)
-        xyz_ref = _reference_components(self.xyz_ref)
+        xyz_ref = _vector_components(self.xyz_ref)
         inputs = [density, mach, *velocity_g, *rotation_g, *xyz_ref]
         _as_vectors(*inputs, *deflections)  # Checks that these are not grids
         n_points = max(n_deflections, *(np.length(x) for x in inputs))
@@ -2661,7 +2661,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             q,
             Re_per_length,
             *velocity_direction,
-            *_reference_components(self.xyz_ref),
+            *_vector_components(self.xyz_ref),
             *rotation_g,
         ]
         is_scalar = not any(np.ndim(x) > 0 for x in inputs)

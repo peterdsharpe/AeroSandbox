@@ -589,11 +589,14 @@ def test_lifting_line_near_stall_against_a_wind_tunnel():
 
 
 def test_lifting_line_warns_if_it_did_not_converge(monkeypatch):
-    """With an airfoil whose lift jumps from 0 to 1 at 4 degrees, there is no solution."""
+    """
+    With an airfoil whose lift jumps from 0 to 1 at 4 degrees, there is no solution. (A tiny curve beside it gives the lift a
+    slope that is not constant, as the slopes of real airfoils are.)
+    """
 
     def get_aerodynamics(airfoil_stack, alphas, **kwargs):
         zeros = np.zeros(len(alphas))
-        return {"CL": np.where(alphas > 4, 1, 0), "CD": zeros, "CM": zeros}
+        return {"CL": np.where(alphas > 4, 1, 0) + 1e-6 * alphas**2, "CD": zeros, "CM": zeros}
 
     monkeypatch.setattr(
         lifting_line, "_get_swept_section_aerodynamics", get_aerodynamics
@@ -608,6 +611,18 @@ def test_lifting_line_warns_if_it_did_not_converge(monkeypatch):
             airplane=make_rectangular_wing_airplane(),
             op_point=asb.OperatingPoint(velocity=25, alpha_deg=np.array([1.0, 5.0])),
         ).run()
+    # In an optimization, it warns at the initial guess; in a solve, such a point has no values, and a solve that fails
+    # says why
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=5.0)
+    with pytest.warns(UserWarning, match="did not converge"):
+        aero = asb.LiftingLine(
+            airplane=make_rectangular_wing_airplane(),
+            op_point=asb.OperatingPoint(velocity=25, alpha_deg=alpha),
+        ).run()
+    opti.subject_to(aero["CL"] == 0.5)
+    with pytest.raises(asb.Opti.SolveError, match="A solve inside the model failed.*LiftingLine did not converge"):
+        opti.solve(verbose=False)
 
 
 def make_wing_with_a_step_in_chord(width) -> asb.Airplane:
@@ -1753,6 +1768,46 @@ def test_second_derivatives_of_lifting_line_with_a_variable():
     assert sol(third) == pytest.approx(difference, rel=1e-4)
 
 
+@pytest.mark.parametrize("wind", [False, True])
+def test_lifting_line_in_opti_near_stall_from_a_poor_guess(wind):
+    """
+    In an `Opti`, the strengths come from a run with numbers wherever the optimizer evaluates the problem, so that the
+    optimum is that of a run at its values, also near stall, from far away, with trailing vortices along the wind, and
+    with an airfoil's own method.
+    """
+
+    class AirfoilWithMoreDrag(asb.Airfoil):
+        def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
+            aero = super().get_aero_from_neuralfoil(alpha_deg=alpha_deg, **kwargs)
+            return aero | {"CD": aero["CD"] + 1e-4 * alpha_deg**2}
+
+    def make(chord, alpha):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, y, 0], chord=chord * (1 - 0.4 * y), airfoil=AirfoilWithMoreDrag("naca2412"))
+                for y in (0, 1)
+            ],
+        )
+        airplane = asb.Airplane(wings=[wing], s_ref=1.6, c_ref=0.8, b_ref=2)
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha, beta_deg=3)
+        return asb.LiftingLine(
+            airplane, op_point, spanwise_resolution=3, align_trailing_vortices_with_wind=wind
+        ).run()
+
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=0.4, lower=0.2)
+    alpha = opti.variable(init_guess=16.0, lower=-10, upper=20)
+    aero = make(chord, alpha)
+    opti.subject_to(aero["L"] == 700)  # Near the largest lift of the best chord
+    opti.minimize(aero["D"])
+    sol = opti.solve(verbose=False)
+    numbers = make(sol(chord), sol(alpha))
+    assert sol(alpha) > 10
+    for key in ("CL", "CD", "Cm", "CY"):
+        assert sol(aero[key]) == pytest.approx(numbers[key], rel=1e-9, abs=1e-12)
+
+
 @pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine])
 @pytest.mark.parametrize("y_root, warns", [(0.17e-3, True), (0, False), (0.3, False)])
 def test_lifting_lines_warn_about_a_root_that_misses_its_mirror_image(
@@ -1982,3 +2037,5 @@ def test_explain_with_the_residuals_constrained_outside():
     assert held["states"] == 0
     assert sum(t["push"] for t in held["terms"]) == pytest.approx(0, abs=1e-8)
     assert any("residuals" in t["term"] for t in held["terms"])
+    with pytest.raises(RuntimeError, match=r"unsolved: vortex_strengths \(nonlinear_lifting_line\.py:\d+\)"):
+        opti.analyze()  # It would hold them, whose equations are the user's, at their guesses

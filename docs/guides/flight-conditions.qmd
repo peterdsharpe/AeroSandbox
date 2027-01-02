@@ -1,0 +1,184 @@
+---
+title: "One flight condition, written once"
+description: "A glide with unknowns of its own, a wing twisted by its load, written once as an asb.ImplicitAnalysis: in the design's problem, in the checks between the speeds held, and alone for the pages of an analysis."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+A design flies at several conditions: glides at several speeds, a turn, a climb. Each needs its own trim, and a flexible wing has its own shape at each, twisted by its own load. If the design's problem and the pages that analyze it afterwards each write the glide, the two copies drift apart, and a requirement checked by one copy says nothing about the other. Write it once.
+
+## Batch or condition? {#sec-conditions-batch}
+
+What differs only by numbers is a **batch**: one analysis, with arrays. Speeds, altitudes, masses, centers of gravity, deflections: `asb.Trim(airplane, asb.OperatingPoint(velocity=speeds), mass_props, ...)` trims at all of them at once. What differs in kind, or has unknowns of its own at each point, is a **flight condition**: a class of your own, one object for each point. Examples are a wing twisted by its own load at each speed, flaps down, power on, or one engine out.
+
+| What changes from point to point | Write it as |
+|---|---|
+| speed, altitude, mass, center of gravity, a deflection | a batch: arrays in one analysis |
+| the shape of the airplane, which its own load sets | a condition for each point |
+| parts, or the model: flaps down, one engine out, another analysis | a condition for each case |
+
+An `asb.Airplane` has one shape, so a wing whose twist differs at each speed is one airplane, and one condition, for each speed. A condition may still hold a batch inside, where the analysis inside takes one.
+
+## The glider {#sec-conditions-glider}
+
+A glider has a wing and a tail with an elevator. Its design variables are the span, the chord, and the center of gravity; the wing's tip twists by `tip_twist`:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+airfoil, tail_airfoil = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca0012")
+
+
+class Glider:
+    """The design: its variables, and the airplane with its wing twisted at the tip by `tip_twist` [deg]."""
+
+    def __init__(self, opti):
+        self.span = opti.variable(init_guess=2.5, lower=1, upper=3, name="span")  # m
+        self.chord = opti.variable(init_guess=0.2, lower=0.1, upper=0.3, name="chord")  # m, at the root
+        self.x_cg = opti.variable(init_guess=0.05, scale=0.05, name="x_cg")  # m, behind the leading edge
+        self.GJ = 5.0  # N m^2, the wing's stiffness in torsion
+        mass = 0.6 + 0.8 * self.span * self.chord  # kg: fuselage and tail, and the wing
+        self.mass_props = asb.MassProperties(mass=mass, x_cg=self.x_cg, Iyy=0.1)
+
+    def airplane(self, tip_twist):
+        wing = asb.Wing(symmetric=True, xsecs=[
+            asb.WingXSec([0, 0, 0], self.chord, twist_deg=2, airfoil=airfoil),
+            asb.WingXSec([0.1 * self.chord, self.span / 2, 0.05 * self.span], 0.6 * self.chord,
+                         twist_deg=2 + tip_twist, airfoil=airfoil),
+        ])
+        tail = asb.Wing(symmetric=True, xsecs=[
+            asb.WingXSec([0.9, 0, 0], 0.1, airfoil=tail_airfoil, control_surfaces=[asb.ControlSurface("Elevator")]),
+            asb.WingXSec([0.92, 0.25, 0], 0.08, airfoil=tail_airfoil),
+        ])
+        return asb.Airplane(xyz_ref=[self.x_cg, 0, 0], wings=[wing, tail])
+```
+
+## The condition {#sec-conditions-class}
+
+A condition is an `asb.ImplicitAnalysis`: a class whose `__init__()` has the decorator `@asb.ImplicitAnalysis.initialize` and the argument `opti=None`. It is a function of the design and of the flight, and of nothing else: no solution, and no `Opti` but the one its inputs belong to. The design comes in through its arguments; what it declares is its own unknowns, which its own equations determine. Here, they are the twist of the tip, and those of its `Trim`:
+
+```{python}
+class Glide(asb.ImplicitAnalysis):
+    """The glider in a steady glide: its wing twists under its own load, and it trims."""
+
+    @asb.ImplicitAnalysis.initialize
+    def __init__(self, glider, velocity, *, opti: asb.Opti | None = None):
+        self.tip_twist = self.opti.variable(init_guess=-1.0, scale=1.0, name="tip twist")  # deg
+        op_point = asb.OperatingPoint(velocity=velocity)
+        self.trim = asb.Trim(glider.airplane(self.tip_twist), op_point, glider.mass_props,
+                             controls=["Elevator"], thrust=0, opti=self.opti)  # No thrust: a glide
+        # Torsion: the lift, 10% of the chord ahead of the spar, twists the wing nose up, and the airfoil's own moment
+        # (CM = -0.05) nose down, more so the faster it flies. Along the half span, the tip turns by torque (b/2)^2 / (2 GJ)
+        torque = op_point.dynamic_pressure() * glider.chord**2 * (0.1 * self.trim.aero["CL"] - 0.05)  # N m per m
+        self.opti.subject_to(np.radians(self.tip_twist) == torque * (glider.span / 2) ** 2 / (2 * glider.GJ),
+                             name="torsion")
+        self.sink = -velocity * np.sind(self.trim.flight_path_angle_deg)  # m/s
+        self.static_margin = self.trim.static_margin
+```
+
+The same class works in three places: in the design's problem, where it adds its unknowns and equations; in the checks after the solve, where it solves itself with numbers at each point; and alone, with numbers, where it solves at once.
+
+## In the design: one condition for each point {#sec-conditions-loop}
+
+Each point gets its own condition, in a scope of `opti.named()` whose coordinates say which point it is. The scope puts its name before those of the condition's unknowns and constraints, as `"margin[ratio=1.5]/tip twist"`, so that each constraint's `name` is given once, and a record of this run starts each unknown of a later run, also for speeds in between (see [Design studies](design-studies.qmd#sec-studies-starts)). The static margin must be 5% or more from 1 to 1.5 times the speed of the glide; `build()` holds it at the ratios `at`, and checks it at the finer `CHECKED`:
+
+```{python}
+CHECKED = np.linspace(1.0, 1.5, 6)  # Ratios to the speed of the glide
+
+
+def build(at):
+    opti = asb.Opti()
+    glider = Glider(opti)
+    V = opti.variable(init_guess=8.0, lower=4, log_transform=True, name="V")  # m/s, of the glide
+    with opti.named("glide"):
+        glide = Glide(glider, V)
+    opti.subject_to(glide.trim.op_point.alpha_deg <= 9, name="stall")
+
+    def static_margins(ratios):  # At each speed, the glider twisted by its own load there
+        margins = []
+        for r in ratios:
+            with opti.named("margin", ratio=float(r)):
+                margins.append(Glide(glider, V * r).static_margin)
+        return np.stack(margins)
+
+    opti.require("static margin", static_margins, lower=0.05, at=at, check_over=CHECKED)
+    opti.minimize(glide.sink)
+    return opti, glider, glide
+```
+
+## Requirements between the points {#sec-conditions-requirements}
+
+Held at the ratios 1 and 1.5 only, the margin enters the problem at two speeds. After the solve converges, AeroSandbox checks the 6 ratios of `check_over`, each with its own twisted wing, solved with the solution's numbers. If the margin is missed there, it says so, unasked, with the worst point, by how much, and the cure:
+
+```{python}
+#| warning: true
+opti, glider, glide = build(at=np.array([1.0, 1.5]))
+sol = opti.solve(verbose=False)
+```
+
+```{python}
+print(f"Span {sol(glider.span):.2f} m, sink {sol(glide.sink):.4f} m/s at {sol(glide.trim.op_point.velocity):.2f} m/s")
+print(sol.requirements())
+```
+
+The report costs nothing more: it shows the numbers of the check that ran after the solve. That check costs about one more run of the function at all of its points, with numbers: here, six glides, each trimmed with its own twist, and the two held, to cross-check it. A requirement without `check_over` is checked only where it is held, and nothing runs after the solve. A sweep says it once for all its runs, and a multistart for the optima that it returns.
+
+## A design as it stands {#sec-conditions-analyze}
+
+The warning names two cures: add the worst point to `at`, or hold the requirement at every point of `check_over`. Here, adding the worst ratio, 1.2, only moved the dip to 1.3 (missed there by 0.014), so this page holds the margin at all six ratios checked. Does the design just found meet that? `opti.analyze()` holds every variable of the design at its initial guess, or at a solution or a record, and solves for the unknowns of the analyses: the trims and the twists. It enforces no constraint of the design and no requirement, but reports them. So it checks a saved design against today's requirements:
+
+```{python}
+import tempfile
+from pathlib import Path
+
+saved = Path(tempfile.mkdtemp()) / "glider.npz"  # Or a folder of your own
+sol.save(saved)
+opti, glider, glide = build(at=CHECKED)  # Held at every ratio checked
+```
+
+Here, `print(opti.analyze(saved).requirements())` shows the saved design's margin missed at 1.2, by as much as the warning said, with multipliers of zero: nothing is enforced.
+
+If an analysis has no solution at the design, such as a trim that needs more elevator than it has, the error of `analyze()` names the scope and the line of its equations, and a bound that keeps one from holding; and if an unknown of an analysis were held, or had no equation, or an equation of one were missed, it would raise too, rather than report an unsolved analysis. `opti.check()` names `analyze()` when the start is far from trimmed.
+
+## A design that holds its margin {#sec-conditions-cure}
+
+Solved from the saved design, whose record starts each twist and trim by its name (those of the new ratios interpolated between those of 1 and 1.5), the problem with the margin held at all six ratios gives a design that meets it there, and sinks a little faster:
+
+```{python}
+opti.set_initial(saved)
+held = opti.solve(verbose=False)
+print(f"Span {held(glider.span):.2f} m, sink {held(glide.sink):.4f} m/s at {held(glide.trim.op_point.velocity):.2f} m/s")
+print(held.requirements())
+```
+
+A check sees only its points. The static margin of a small glider can wiggle with the speed, where the boundary layer's transition moves along the airfoils: another glider of this page, with other airfoils, met its margin at the three ratios checked and fell to 0.033 between them. So give `check_over` points finer than the dips it should catch, and check once more at the end on a finer grid, with the condition itself, as the analysis page below does.
+
+To hold the margin by several models, give `Glide` an argument `analysis`, which it passes to `asb.Trim`, and write one requirement for each model, each with its own name. The report then shows which model binds, and what easing each limit would gain, its sensitivity. Where one model is known to be off by some amount, correct that model, not the limit.
+
+## The analysis page: the same condition, alone {#sec-conditions-alone}
+
+Given numbers, the condition solves itself at once. The pages that analyze the design afterwards use the same class as the problem did, so they fly the glider as the optimizer did, here at 11 speeds, twice as finely as the check:
+
+```{python}
+solved, V = held([glider, glide.trim.op_point.velocity])  # The design, as numbers
+flights = [Glide(solved, V * r) for r in np.linspace(1.0, 1.5, 11)]
+for flight in flights[::5]:
+    print(f"{flight.trim.op_point.velocity:4.1f} m/s: sink {flight.sink:.3f} m/s, tip twist {flight.tip_twist:+.2f} deg")
+print(f"Least static margin of the 11: {min(flight.static_margin for flight in flights):.3f}")
+```
+
+Its least margin of the 11 is 0.048: between the ratios checked, it dips 0.002 below its limit, where the transition moves. A small reserve in the limit, such as `lower=0.055` for a margin of 5%, covers such dips.
+
+Solved alone, a condition keeps no `Opti`: it can be copied with `copy.deepcopy()` and pickled. `save()` writes it to a file with `save(allow_pickle=True)`, as any object of a class of your own, if a module defines the class, so that `asb.load(allow_pickle=True)` can import it. In a problem, its `copy()` stays in that problem.
+
+## Related pages
+
+- [Design studies](design-studies.qmd): sweeps, starts from records, and requirements over the envelope.
+- [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements): how to read the report of requirements.
+- [Trim and dynamic modes](trim-and-dynamic-modes.qmd): `asb.Trim`, also of batches.

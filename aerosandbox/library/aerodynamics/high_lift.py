@@ -180,8 +180,8 @@ def _reynolds_correction(dy: Vectorizable, Re: Vectorizable) -> Vectorizable:
     columns = range(len(ln_Re_points))
     # At its points along ln(Re), the chart's spline is the data: the values at this dy, in one look-up
     # (`np.asarray()` makes a tensor of PyTorch an array of this library, which NumPy's arrays multiply)
-    at_points = _look_up(_REYNOLDS_POINTS, _REYNOLDS, np.asarray(dy) * onp.ones(len(columns)), ln_Re_points)
-    values = [at_points[k] for k in columns]
+    at_points = _look_up(_REYNOLDS_POINTS, _REYNOLDS, np.asarray(dy)[..., None] * onp.ones(len(columns)), ln_Re_points)
+    values = [at_points[..., k] for k in columns]
     derivatives = [
         _plus(
             _hermite(dy_in_chart, dy_points, list(slopes[:, k]), list(slopes_by_dy[:, k])),
@@ -482,15 +482,19 @@ def _look_up(
     points: tuple, values: np.ndarray, *x: Vectorizable, beyond: tuple | None = None
 ) -> Vectorizable:
     """
-    Look up a chart, with cubic splines, at some scalars or vectors of length n.
+    Look up a chart, with cubic splines, at coordinates that broadcast together, as in NumPy: the result has their shape.
 
     Beyond its edges, it continues as `beyond` gives, for each axis (lower edge, upper edge), and `_level` where it
     gives none; inside, these are the spline's values to the last bit. Where several coordinates are beyond, the
     continuations are taken one axis after the other, with the mixed derivatives at the corner, so the chart is C1
     everywhere.
     """
-    is_scalar = all(np.length(x_i) == 1 for x_i in x)
-    n = max(np.length(x_i) for x_i in x)
+    x = tuple(np.adopt(x_i) for x_i in x)  # So that the charts' constants take the precision of tensors
+    shape = onp.broadcast_shapes(*(np.shape(x_i) for x_i in x))
+
+    def column(x_i):  # The coordinates of one axis at all n points, as a column
+        return np.reshape(x_i if np.shape(x_i) == shape else x_i * np.ones(shape), (-1, 1))
+
     points = tuple(onp.asarray(axis, float) for axis in points)
     values = onp.asarray(values, float)
     if beyond is None:
@@ -499,9 +503,9 @@ def _look_up(
         np.is_number(x_i) and onp.all((onp.asarray(x_i) >= axis[0]) & (onp.asarray(x_i) <= axis[-1]))
         for x_i, axis in zip(x, points)
     ):  # Numbers inside the chart: no continuation, the same steps as the plain spline
-        xi = np.concatenate([np.reshape(x_i * np.ones(n), (-1, 1)) for x_i in x], axis=1)
+        xi = np.concatenate([column(x_i) for x_i in x], axis=1)
         result = np.interpn(points, values, xi, method="bspline", bounds_error=False, fill_value=None)
-        return np.reshape(result, -1)[0] if is_scalar else np.reshape(result, -1)
+        return np.reshape(result, shape) if shape else np.reshape(result, -1)[0]
 
     terms: dict[tuple[int, ...], Vectorizable] = {(): 1}  # Coefficients of the derivatives along these axes
     constant: Vectorizable = 0
@@ -512,7 +516,7 @@ def _look_up(
         # clip gives half the derivative there)
         is_low, is_high = x_i <= low, x_i >= high
         at_edge = np.where(is_low, low, np.where(is_high, high, x_i))  # Inside, x_i itself
-        at_edges.append(at_edge if np.length(x_i) == n else at_edge * np.ones(n))
+        at_edges.append(at_edge)
         if np.is_number(x_i) and not onp.any(is_low | is_high):
             continue
         # The distance beyond each edge, 0 on the other side and inside, where every continuation has a = 1, b = c = 0. So
@@ -553,16 +557,16 @@ def _look_up(
             **{(*axes, i): _times(coefficient, b) for axes, coefficient in terms.items()},
         }
 
-    xi = np.concatenate([np.reshape(x_i, (-1, 1)) for x_i in at_edges], axis=1)
+    xi = np.concatenate([column(x_i) for x_i in at_edges], axis=1)
     if len(terms) == 1:  # Inside, with numbers: a = 1, b = c = 0 leave the values as they are
-        result = np.interpn(points, values, xi, method="bspline", bounds_error=False, fill_value=None)
+        result = np.reshape(np.interpn(points, values, xi, method="bspline", bounds_error=False, fill_value=None), shape)
     else:  # The values and the derivatives that the terms need, in one look-up: one evaluation of the basis for all
         tables = _tables(tuple(axis.tobytes() for axis in points), values.tobytes(), tuple(terms))
         looked_up = np.interpn(points, tables, xi, method="bspline", bounds_error=False, fill_value=None)
         result = constant
         for k, coefficient in enumerate(terms.values()):
-            result = _plus(result, _times(coefficient, looked_up[:, k]))
-    return np.reshape(result, -1)[0] if is_scalar else np.reshape(result, -1)
+            result = _plus(result, _times(coefficient, np.reshape(looked_up[:, k], shape)))
+    return np.reshape(result, shape) if shape else np.reshape(result, -1)[0]
 
 
 def _look_up_curve(
@@ -1403,8 +1407,12 @@ def Cl_max_airfoil(
     >>> Cl_max_airfoil(asb.Airfoil("naca2412"), Re=9e6, method="datcom")  # Measured: 1.68
     """
     _check_Cl_max_method(method)
-    Re, mach = np.asarray(Re), np.asarray(mach)
-    n = max(np.length(Re), np.length(mach))
+    # Computed for the n elements of the batch in a row, as its shape (`np.broadcast_shapes()` of the inputs')
+    shape = onp.broadcast_shapes(np.shape(Re), np.shape(mach))
+    n = int(onp.prod(shape))
+    if n == 0:  # An empty batch, in the library of its arrays
+        return 0 * Re * mach
+    Re, mach = (np.reshape(np.asarray(x) * onp.ones(shape), -1) if shape else np.asarray(x) for x in (Re, mach))
     alphas = _ALPHAS_FOR_CL_MAX
     k = len(alphas)
     # In Kulfan parameters once, as `Airfoil.get_aero_from_neuralfoil()` does it, and not for each of its runs here
@@ -1452,7 +1460,7 @@ def Cl_max_airfoil(
         Re_reference = _reference_Re(Re)
         ratio = Cl_max / get_Cl_max_from_neuralfoil(Re_reference, 0)
         Cl_max = _Cl_max_from_charts(airfoil, Re_reference) * _cap_gain(ratio)
-    return Cl_max if n > 1 else np.reshape(Cl_max, -1)[0]
+    return np.reshape(Cl_max, shape) if shape else np.reshape(Cl_max, -1)[0]
 
 
 @renamed_arguments
@@ -1527,6 +1535,9 @@ def high_lift_airfoil(
     >>> flap["delta_Cl_max"]
     """
     _check_device(device)
+    # Tensors that keep their precision in these formulas, also in the forward derivatives of `torch.func` (pytorch#207479)
+    deflection_deg, chord_fraction = np.adopt(deflection_deg), np.adopt(chord_fraction)
+    chord_extension, Re = np.adopt(chord_extension), np.adopt(Re)
     if not np.is_symbolic(chord_fraction) and not np.all(
         (np.array(chord_fraction) > 0) & (np.array(chord_fraction) < 1)
     ):
@@ -1722,8 +1733,8 @@ def high_lift_wing(
         latter about their hinge line. A drooped slat or nose has a negative deflection. Control
         surfaces with `symmetric=False`, such as ailerons, are ignored.
     op_point : OperatingPoint
-        Gives a single airspeed and the atmosphere, for the Reynolds and Mach numbers. Its angles and
-        rates are ignored.
+        Gives the airspeed and the atmosphere, for the Reynolds and Mach numbers. Its angles and rates
+        are ignored. A batch of operating points gives each result in the shape of the batch.
     devices : dict[str, str] | None
         The type of each flap and slat, by the name of its `ControlSurface`: for example,
         `{"Flap": "slotted", "Slat": "slat"}`. See `high_lift_airfoil()` for the types. Those not given
@@ -1786,10 +1797,14 @@ def high_lift_wing(
         _check_device(device)
     _check_Cl_max_method(Cl_max_method)
 
-    if len(op_point) > 1:
-        raise ValueError(
-            "This needs a single operating point, but `op_point` has arrays. Use a loop instead."
-        )
+    shape = op_point._batch_shape()
+    if shape:  # A batch of operating points: one at a time, with the results of each along the batch's axes
+        from aerosandbox.common import _stack, _unflatten
+
+        n = int(onp.prod(shape))
+        flat = op_point._map_inputs(lambda x: np.reshape(np.broadcast_to(x, shape), n))
+        each = [high_lift_wing(wing, flat[i], devices, chord_extensions, Cl_max_method) for i in range(n)]
+        return _unflatten(_stack(each), n, shape)
 
     flat_wing = _flatten(wing)
     area = flat_wing.area()

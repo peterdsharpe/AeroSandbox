@@ -593,9 +593,9 @@ def test_forces_and_moments_as_vectors(dynamics_class):
             derivatives(lambda dyn: dyn.add_force(*vectors, axes="wind"))
     with pytest.raises(TypeError, match="either `force` or its components"):
         derivatives(lambda dyn: dyn.add_force(force=F, Fz=1, axes="wind"))
-    with pytest.raises(TypeError, match="Fx=..."):  # A list of arrays would be points as an array
-        derivatives(lambda dyn: dyn.add_force(force=[F[:, 0], F[:, 1], F[:, 2]], axes="wind"))
-    with pytest.raises(ValueError, match=r"shape `\(\.\.\., 3\)`, not of shape \(3, 2\)"):
+    # A list is one vector [x, y, z], whose components may be arrays, as in 4.x
+    assert derivatives(lambda dyn: dyn.add_force(force=[F[:, 0], F[:, 1], F[:, 2]], axes="wind")) == pytest.approx(expected)
+    with pytest.raises(ValueError, match=r"of shape \(3, 2\), but vectors are arrays of shape \(\.\.\., 3\)"):
         derivatives(lambda dyn: dyn.add_force(force=F[:, :2], axes="wind"))
     with pytest.raises(TypeError, match=r"give `axes` by name, such as `axes=\.\.\.`"):
         derivatives(lambda dyn: dyn.add_force(1, 2, 3, "wind"))

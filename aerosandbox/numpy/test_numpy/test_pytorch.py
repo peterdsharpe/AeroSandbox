@@ -661,7 +661,7 @@ def rotor_noise(x):
     analysis = asb.BladeElementMomentum(propeller, op_point, rpm, model_size="xsmall")
     noise = asb.RotorNoise(
         analysis,
-        observer_positions=[[1, 0, 1], [-0.5, 0, 1.5]],
+        observer_positions=onp.array([[1, 0, 1], [-0.5, 0, 1.5]]),
         n_harmonics=3,
         azimuth_resolution=8,
     ).run()
@@ -1288,6 +1288,26 @@ def test_constants_on_a_gpu():
     assert (x * c).tolist() == [3.75, 10] and (x * (c + 1)).tolist() == [6.75, 14]
     with pytest.raises(IndexError):
         x[onp.array([True, False, True])]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")
+def test_first_cuda_graph_of_a_process():
+    """cuSOLVER can't start while a graph is captured, so the call before starts it, also one that solves with numbers."""
+    code = """
+import torch, aerosandbox as asb
+wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, y, 0], 0.2, airfoil=asb.Airfoil("naca2412")) for y in (0, 1)])
+def get_lift(alpha):
+    return asb.LiftingLine(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=15, alpha_deg=alpha)).run()["CL"]
+alpha, graph = torch.tensor(3.0, device="cuda"), torch.cuda.CUDAGraph()
+get_lift(alpha)
+with torch.cuda.graph(graph):
+    CL = get_lift(alpha)
+alpha += 1
+graph.replay()
+assert abs(CL.item() - get_lift(alpha).item()) < 1e-5
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")

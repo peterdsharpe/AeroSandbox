@@ -1308,6 +1308,7 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
         )
 
     step = u.Operation("expression of CasADi", compute, make_graph, refuse)
+    setattr(step, "laters", _laters_in(x))  # They live as long as it (see `_laters`), as in derivatives by `np.gradient_of()`
     inputs = [u.Unsolved(node) for node in inputs if node is not None]  # (All of them)
     return u.record(step, *[np.ravel(i) if i.ndim > 1 else i for i in inputs])
 
@@ -1391,7 +1392,7 @@ def from_casadi(expression, value, name=None) -> u.Unsolved:
     """Return an unsolved array with the elements of a CasADi expression, and the shape of `value`, its initial guess."""
     translation = flatten(cas.MX(expression))
     node = u.Node(np.array(value, float)[()], name=name, translation=translation)
-    if laters := _laters_in(translation):  # They live as long as it
+    if laters := _laters_in(translation):  # They live as long as it (a weak key: freed one garbage collection later)
         _kept[node] = laters
     return u.Unsolved(node)
 
@@ -1456,15 +1457,18 @@ class _Later(cas.Callback):
             except Exception as error:
                 if _block.newest_runs.calls is None:  # Not in a solve: the error goes to the user
                     raise
-                u.failures.errors[:] = [*u.failures.errors[-9:], error]  # In a solve: NaN, where the optimizer steps back
+                u.failures.errors[:] = [*u.failures.errors[-9:], repr(error)]  # In a solve: NaN, where the optimizer steps back
                 u.failures.count += 1
                 result = np.full(self._width_out, np.nan)
             self.last = key, result
         return [cas.DM(self.last[1])]
 
 
-# Each `_Later` lives as long as its step, which holds it, and as formulas whose graphs of CasADi contain it, such as
-# derivatives (see `from_casadi()`): CasADi keeps no reference to it. By the name of its function
+# CasADi keeps no reference to a `_Later`: its graphs call it by a raw pointer. So what calls it holds it. Its step does,
+# through `compute.later`, and so each node downstream of that step, whose inputs hold it, and whatever an engine makes
+# from these nodes while they live (solvers, functions, derivatives). A graph of CasADi that becomes an array again,
+# such as derivatives by `np.gradient_of()`, holds them too: in `from_casadi()`, `adopt()` and `_ColumnSweep`, the only ways
+# from a graph back to arrays. By the name of its function
 _laters: "weakref.WeakValueDictionary[str, _Later]" = weakref.WeakValueDictionary()
 _later_numbers = itertools.count()
 

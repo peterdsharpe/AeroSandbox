@@ -354,9 +354,12 @@ class Unsolved(_Operators):
         def reshape(self, *shape, **kwargs):
             return np.reshape(self, shape[0] if len(shape) == 1 else shape, **kwargs)
 
+        def transpose(self, *axes):
+            return np.transpose(self, axes[0] if len(axes) == 1 else axes or None)
+
 
 for _name in (
-    "sum mean max min prod cumsum cumprod transpose ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
+    "sum mean max min prod cumsum cumprod ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
     "std var conj conjugate searchsorted argmax argmin argsort argpartition nonzero"
 ).split():
     setattr(
@@ -1773,11 +1776,12 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
 class _Failures(threading.local):
     """
     The errors of the steps of `call_later()` that an engine turned into NaN within a solve in this thread, the newest last
-    (up to 10), and how many there were: a solve that fails can say why.
+    (up to 10), and how many there were: a solve that fails can say why. As text: an error would keep the frames of its
+    traceback alive, and so the problem inside.
     """
 
     def __init__(self):
-        self.errors: list[BaseException] = []
+        self.errors: list[str] = []
         self.count = 0
 
 

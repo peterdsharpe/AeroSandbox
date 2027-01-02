@@ -219,7 +219,7 @@ def laminate(
     """
     fraction_90 = 1 - fraction_0 - fraction_45
     if not np.is_symbolic([fraction_0, fraction_45]) and (
-        min(fraction_0, fraction_45, fraction_90) < -1e-9
+        np.any(np.fmin(np.fmin(fraction_0, fraction_45), fraction_90) < -1e-9)
     ):
         raise ValueError(
             "`fraction_0` and `fraction_45` must not be negative, nor add up to more than 1."

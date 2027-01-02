@@ -8,6 +8,7 @@ from typing import Any, Callable, Literal, Sequence
 from aerosandbox._renamed import with_guide
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
+    adopt,
     convert_like,
     get_value,
     gradient_of,
@@ -442,8 +443,8 @@ class _NotANumber(Exception):
 
 
 def quad(
-    func: Callable, a: Scalar, b: Scalar, args: tuple = (), **kwargs
-) -> tuple[Scalar, Scalar]:
+    func: Callable, a: Scalar | Array, b: Scalar | Array, args: tuple = (), **kwargs
+) -> tuple[Scalar | Array, Scalar | Array]:
     """
     Compute a definite integral, as `scipy.integrate.quad()`.
 
@@ -458,7 +459,8 @@ def quad(
     func : Callable
         The integrand, a function of one number, and of those in `args`.
     a : Scalar
-        Lower limit of integration.
+        Lower limit of integration. Arrays of `a` and `b` broadcast together: each of their intervals is
+        integrated alone, and the results have their shape.
     b : Scalar
         Upper limit of integration.
     args : tuple
@@ -479,6 +481,19 @@ def quad(
             "function of the variable of integration."
         )
         raise with_guide(error)
+
+    is_one = isinstance(a, (int, float)) and isinstance(b, (int, float))  # At once
+    shape = () if is_one else _onp.broadcast_shapes(_onp.shape(a), _onp.shape(b))
+    if shape:  # Arrays of limits: each interval alone, with the results in their shape
+        n = int(_onp.prod(shape))
+        a, b = (_onp.reshape(adopt(x) * _onp.ones(shape), -1) for x in (a, b))
+        each = [quad(func, a[i], b[i], args, **dict(kwargs)) for i in range(n)]
+        if not each:  # An empty batch, of the library and precision of the limits
+            return _onp.reshape(_onp.zeros_like(b - a), shape), _onp.zeros(shape)
+        return (
+            _onp.reshape(_onp.stack([integral for integral, _ in each]), shape),
+            _onp.reshape(_onp.array([float(error) for _, error in each]), shape),
+        )
 
     def get_number(*args):
         value = func(*args)
