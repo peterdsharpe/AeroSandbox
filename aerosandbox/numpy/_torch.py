@@ -1750,7 +1750,7 @@ def _slogdet(a):
         for k in range(1, levels + 1):
             logabsdet = logabsdet + (-1) ** (k + 1) / k * power.diagonal(0, -2, -1).sum(-1)
             power = power @ change
-    return torch.return_types.linalg_slogdet((adopt(sign), adopt(logabsdet)))
+    return torch.return_types.linalg_slogdet((adopt(sign), adopt(logabsdet)))  # ty: ignore[missing-attribute]  # It has, at run time
 
 
 def _solve_each(a, b, check_errors: bool):
