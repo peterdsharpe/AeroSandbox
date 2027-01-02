@@ -426,3 +426,4 @@ The airplane is stable if its CG is ahead of the *neutral point*. [Stability der
 
 - [Aircraft sizing](../examples/aircraft-sizing.qmd): a small airplane whose weight, wing, and fuel are solved together.
 - [Trim and dynamic modes](trim-and-dynamic-modes.qmd): how the airplane moves, given its mass and inertia.
+- [Your airplane, measured](measured-airplane.qmd): the weighed parts and the balance point of the built airplane, and its ballast.

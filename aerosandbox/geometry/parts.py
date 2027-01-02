@@ -652,7 +652,7 @@ class Volume(AeroSandboxObject):
         cylinder, and inside, midway between faces. For several volumes, constrain the distance to each one (see
         `Airplane.signed_distance()`), not their minimum, which has a kink where two are equally near.
         """
-        return self._get_shape().signed_distance(self._to_own_axes(points))
+        return self._get_shape().signed_distance(self._to_own_axes(np.adopt(points)))
 
     def _placed(self, pose, mirror, parent) -> list:
         new = _copy_without_tree(self)
@@ -798,6 +798,7 @@ class Ellipsoid(AeroSandboxObject):
     def signed_distance(self, points):
         """Not the exact distance (which has no formula), but within a few percent of it near the surface, and exact
         on it: zero there, negative inside."""
+        points = np.adopt(points)
         r = _vector(self.semi_axes)
         k0 = _smooth_norm(points / r)
         k1 = _smooth_norm(points / r**2)
@@ -860,7 +861,7 @@ class Mesh(AeroSandboxObject):
 
     def signed_distance(self, points):
         """The distance to the nearest triangle, negative inside (where the triangles wind around the point)."""
-        p = points[..., None, :]  # (..., 1, 3), against each triangle
+        p = np.adopt(points)[..., None, :]  # (..., 1, 3), against each triangle
         a, b, c = self._corners()
         normal = np.cross(b - a, c - a)
         normal = normal / np.linalg.norm(normal, axis=-1, keepdims=True)

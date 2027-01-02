@@ -298,3 +298,4 @@ For another result $y$, the design moves too, and it matters how. The conditions
 - [Design sweeps](design-sweeps.qmd): what happens far from the best design.
 - [Aircraft sizing](../examples/aircraft-sizing.qmd): the sensitivities of a complete airplane, 15 at a time.
 - [Before you trust an optimum](before-you-trust-an-optimum.qmd): a sensitivity of zero, or a very high one, can be a sign of missing physics.
+- [Your airplane, measured](measured-airplane.qmd): sensitivities as the error bars of a fit to test glides.
