@@ -172,9 +172,10 @@ d = sections.deflections(loads, load_factor=4)
 print(d)
 ```
 
-`sections.margins(loads)` takes the same loads, the air's, with plane sections, quickly; `d.margins()` reads them by the walls' own strains, right also near the root and on open walls:
+`d.margins()` gives the same rows by the walls' own strains, right also near the root and on open walls: size with it. `sections.margins(loads)` takes the same loads with plane sections, the quick check:
 
 ```{python}
+print(d.margins().sizing())
 print(sections.margins(loads).sizing())
 ```
 
@@ -206,7 +207,18 @@ print(f"Divergence margin at 14 m/s: {margin:.3f}")
 
 Near 1: the air loads of a twist hardly feed it, since its axis lies ahead of the quarter chord, where they act. It would diverge only far above any speed it flies (0.997 at 14 m/s puts it above 200 m/s). A stiff strip at the trailing edge on film pulls the axis aft, and Feather's wing, built so, diverges near 10 m/s by this margin's vortex lattice.
 
-The walls hold to 5% on metal boxes with flat ribs, whose ribs let the section distort a little, and to 1% on Feather's film-covered wing, against a shell model with real ribs. On a swept wing their sections, rigid in the ribs' planes at every station, read the skins' shear up to 18% high at 30° of sweep (shells with ribs one or two chords apart agree with `sections.margins(loads)` within 4% between the ribs, and read up to 1.45 times that beside one): take `sections.margins(loads)` for the skins' shear there, away from the root. On a wing whose ribs have no caps, the ribs' tails bend with the film, which this model leaves out: check such a wing's flutter.
+The walls' twist holds to 5% on metal boxes with flat ribs, whose ribs let the section distort a little, and to 1% on Feather's film-covered wing, against a shell model with real ribs. Far from the root, on a closed section whose skins are stiff in shear, `d.margins()` and `sections.margins(loads)` agree within 2%. Elsewhere they differ. Balsa skins are soft in shear, so under a lift spread along the span they lag behind plane sections: at three quarters of the span of a balsa box, `d.margins()` reads the skins' stress 22% higher and the caps' 21% lower, so `sections.margins(loads)` can read wood skins about 20% low. On open walls the two differ by up to a factor of 2, and no shell model has checked either. On a swept wing, the walls' sections, rigid in the ribs' planes at every station, read the skins' shear up to 25% high between the ribs at 30° of sweep; beside a rib, the true shear is up to 1.45 times that of plane sections, which neither reads.
+
+In an optimization, hold `d.margins().constraints()` for the members that it sizes, and `sections.divergence_margin()` at least 0 at the fastest speed. `sections.margins(loads).constraints()` cost a tenth as much, enough for a first sizing: on Feather's wing, an IPOPT iteration spent about 35 ms on the skins' rows of `sections.margins(loads)`, 0.29 s on those of `d.margins()` and 0.34 s on the divergence margin.
+
+What the walls leave out, for now:
+
+- The sections are rigid in the ribs' streamwise planes: on a swept wing, beside a rib, neither model reads the skins' shear.
+- The stresses of open walls are not checked against a shell model. On a wing whose ribs have no caps, the ribs' tails bend with the film, which the model leaves out: check such a wing's flutter.
+- The divergence margin has a kink where two eigenvalues meet, and a sizing by it may have several local optima: solve it from several starts.
+- `load_factor=` weighs the members only, not the ribs and the aileron's spars.
+- Flat ribs on a metal box let its section distort: its twist and divergence speed up to 5% off.
+- No bending fore and aft, as by drag or a launch's pull.
 
 ## Check that the parts fit {#sec-mfg-check}
 

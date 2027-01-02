@@ -2168,8 +2168,12 @@ class _Sections:
 
         `get_spanwise_loads()` gives its 'torque' and 'bending_moment' about the span and the x-axis, which are not the
         line's on a swept wing (at 30 degrees, the bending moment 14% low, the torque -7.39 N m where it is -0.12): give
-        `loads` itself, which turns them. These margins are of plane sections, quick; near the root and where a stiff
-        member lies on an open wall, take `deflections(loads).margins()`, by the walls' own strains.
+        `loads` itself, which turns them. These margins are of plane sections: the quick check. Size with
+        `deflections(loads).margins()`, the same rows by the walls' own strains. The two agree within 2% far from the
+        root on a closed section whose skins are stiff in shear (metal, carbon); these can read wood skins about 20% low
+        under loads spread along the span (the walls' shear lag); near the root and where members end, plane sections
+        are off; on open walls the two differ by up to a factor of 2, and no shell model has checked either; on a swept
+        wing, see `deflections(loads).margins()`. In an optimization, these cost about a tenth of those an iteration.
 
         Examples
         --------
@@ -2224,6 +2228,18 @@ class _Sections:
         wing, within 0.1% of twice as many; on a wing of one bay, with its four elements, the divergence speed is 0.9%
         and the deflection 0.3% high, and a swept one's twist by bending 4% low.
 
+        Its limits:
+
+        - The sections are rigid in the ribs' streamwise planes at every station: swept 30 degrees, the skins' shear
+          reads up to 25% high between the ribs, and beside a rib neither this nor `margins(loads)` reads it. Stations
+          normal to the line, with an oblique root, are for a later release.
+        - Open walls: their stresses are not checked against a shell model. Ribs without caps need a flutter check.
+        - `divergence_margin()`, of the largest real part of the eigenvalues, has a kink where two of them meet, and a
+          sizing may have several local optima: solve it from several starts.
+        - `load_factor=` weighs the members only, not the ribs and hinge spars.
+        - Flat ribs on metal boxes let the section distort: the twist and the divergence speed up to 5% off.
+        - No bending fore and aft (drag, a launch's pull).
+
         Parameters
         ----------
         loads : dict
@@ -2249,10 +2265,8 @@ class _Sections:
         that these loads' lift twists the wing about (on a swept wing, whose bending twists it too, that may lie off the chord,
         as at -1.8 c on an aluminium D-box swept 30 degrees: then it says so instead), and each member's force at the root.
         `margins()` gives the members' margins under these loads, the rows of `margins()` here (members and modes,
-        `constraints()`, `sizing()`), by the walls' own strains and shear flows: right also near the root, where members
-        end and on open walls; far from these, on a closed section, the same as `margins()` under the loads along the line
-        (within 0.6% on a balsa box), but on a swept wing the skins' shear, which reads up to 18% too high there at 30
-        degrees of sweep (see `margins()` of the deflections). On a swept wing, the walls' sections are rigid in the ribs'
+        `constraints()`, `sizing()`), by the walls' own strains and shear flows: size with those, and take `margins(loads)`
+        as the quick check (where the two differ, and by how much: `margins()` of the deflections). On a swept wing, the walls' sections are rigid in the ribs'
         streamwise planes, where a beam's bending distorts them: so open walls (no web closing the cell) twist under
         bending by more than the bend-twist of sweep. Under air loads, near the quarter chord, it is little (swept 30
         degrees, an open nose's tip twists within 3% of the same walls in planes normal to the line), but a load at its

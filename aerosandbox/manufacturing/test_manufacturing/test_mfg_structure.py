@@ -1866,7 +1866,8 @@ def test_structure_walls_margins():
     a long closed balsa box under a tip lift at its shear center, those of `margins()` under the loads along the line
     (within 1%), and at the line, whose torque about the shear center twists it (within 3%: the skins' shear 1.1% apart;
     `margins()` read the torque's flow backwards before, 1.4 times an aluminium D-box's web shear); at the root, where
-    the caps lag behind plane sections, its caps' strength more; the same constraints by name. A cover's buckling reads
+    the caps lag behind plane sections, its caps' strength more; the same constraints by name. Under a lift spread along
+    the span, a shorter box's skins soft in shear lag: the walls move stress from its caps to its skins. A cover's buckling reads
     the walls' own strain, and the largest index along each piece. Swept 30 degrees either way, read on the sections
     normal to the line, each row within 3% but the skins' shear and buckling, which the walls' rigid streamwise stations
     raise; their flows carry the shear on the normal cut; a load beyond the tip keeps its moment; a swept open nose warns.
@@ -1897,6 +1898,19 @@ def test_structure_walls_margins():
             assert largest(w)[middle] == pytest.approx(largest(b)[middle], rel=within)
             if w["member"].startswith("spar cap") and w["mode"] == "strength":
                 assert largest(w)[0] > 1.01 * largest(b)[0]
+    # Under a lift spread along the span (Schrenk's), on a shorter box (its half span 8 chords) whose balsa skins are soft
+    # in shear (E / G = 30), the walls' shear lag moves stress from the caps to the skins, which plane sections lack: at
+    # three quarters of the span the caps' 0.80 times, the skins' 1.22; with skins ten times stiffer in shear, within 2%
+    short = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.2, airfoil=foil) for y in onp.linspace(0, 1.6, 9)])
+    stiff = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    for sheet, caps, skins in ((balsa, 0.80, 1.22), (stiff, 1.0, 1.0)):
+        secs = mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(sheet), mfg.Skin(sheet)]).sections(short)
+        loads = _schrenk_loads(short, lift=100.0)
+        i = int(round(0.75 * (len(onp.asarray(secs.y)) - 1)))
+        ratio = {(w["member"], w["mode"]): largest(w)[i] / largest(b)[i]
+                 for w, b in zip(secs.deflections(loads).margins().rows, secs.margins(loads).rows)}  # fmt: skip
+        assert ratio["spar cap (upper)", "strength"] == pytest.approx(caps, abs=0.03)
+        assert ratio["skin (upper)", "strength"] == pytest.approx(skins, abs=0.03)
     # A cover's buckling reads the walls' own strain along it (the strength's): an open nose under a tip torque warps,
     # which a plane has none of (one that bounds the strain from above read 2.6 to 5.4 times its compression), and the
     # search finds the largest index of a dense reading
@@ -1925,7 +1939,7 @@ def test_structure_walls_margins():
     # Swept 30 degrees either way, loads as `get_spanwise_loads()` gives them (a point aft of the line's tip, in the wing's
     # axes): the walls turn them to the line, and the rows are read on the sections normal to it, so that far from the
     # root each row is that of `margins(loads)` (read on the streamwise sections, a web's buckling read 0.55 times, the
-    # skins' 2.0 to 2.5 times), but the skins' shear, and so their buckling, up to 1.3 times, never below: the walls'
+    # skins' 2.0 to 2.5 times), but the skins' shear, and so their buckling, up to 1.3 times, at most 2.5% below: the walls'
     # sections are rigid in their planes, as ribs everywhere (shells of this box with ribs 1 to 2 chords apart read
     # within 4% of `margins()` between them); on the cut normal to the line, the walls' flows carry the shear
     for sweep in (30.0, -30.0):

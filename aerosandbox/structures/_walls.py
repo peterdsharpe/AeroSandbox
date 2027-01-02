@@ -894,24 +894,41 @@ class _Deflections:
         """
         The margins of each member at the stations under these loads, by the walls' own strains and shear flows: the
         rows of `sections.margins()`, read on the same sections normal to the line (the same members and modes, and
-        `constraints()` and `sizing()`), right also near the root, where members end and where a stiff member lies on an
-        open wall, where plane sections are off. Far from these, on a closed section, they are those of
-        `sections.margins(loads)`. The loads are those of `get_spanwise_loads()` as they come: the walls take each force at
-        its point, so on a swept wing nothing needs turning by hand.
+        `constraints()` and `sizing()`). The loads are those of `get_spanwise_loads()` as they come: the walls take each
+        force at its point, so on a swept wing nothing needs turning by hand.
 
-        On a swept wing, the walls' sections are rigid in the ribs' streamwise planes at every station, as if ribs were
-        everywhere, where a beam's bending and twist distort those planes. So there, between the ribs and away from the
-        root, the skins' shear reads up to 18% too high at 30 degrees of sweep and 4% at 15, and so their buckling (of
-        compression and shear together) up to 42% and 9% (of a closed balsa box and D-box, loads ahead of and aft of the
-        shear center, of either sign; at most 2.5% low),
-        and a web's shear and buckling up to 6% either way; the rows of strength, within 1.5%. Shells of the same box with
-        ribs one or two chords apart read within 4% of `sections.margins(loads)` between the ribs; beside a rib, the
-        true shear is up to 1.45 times that, which neither reads: a margin for that is the designer's. So on a swept
-        wing take `sections.margins(loads)` for the skins' shear away from the root, and these margins near the root,
-        where members end and on open walls. On open walls of a swept wing (no web closes the cell), the walls' own
-        torsion adds a twist under bending, and a shear on their faces, that the wing has not (swept 30 degrees, an open
-        C-nose's shear 0.4 to 4.8 times that of `sections.margins(loads)` under loads near its shear center): a warning
-        says where that matters.
+        Size with these. `sections.margins(loads)`, of plane sections, is the quick check: far from the root, on a closed
+        section whose skins are stiff in shear (metal, carbon), it reads the same within 2%. Elsewhere the two differ:
+
+        - Near the root, where members end, and where a stiff member lies on an open wall, plane sections are off; these
+          are not.
+        - Wood skins (E / G about 30) under loads spread along the span: the walls' shear lag moves stress between the
+          caps and the skins, which plane sections lack. On a closed balsa box, its half span 8 chords, under Schrenk's
+          lift: at three quarters of the span, the skins' stress 22% above `margins(loads)` and the caps' 21% below; at a
+          quarter, the skins' buckling 24% below. So `margins(loads)` can read wood skins about 20% low. With skins ten
+          times stiffer in shear, within 2%.
+        - Open walls (no web closes the cell): the two differ by up to a factor of 2 (Feather's wing at 1 g, its D-box
+          skin's buckling 5.5 here and 9.5 by `margins(loads)` at a quarter of the span, 1.18 and 2.12 at half), and no
+          shell model has checked either.
+        - Swept wings: the walls' sections are rigid in the ribs' streamwise planes at every station, as if ribs were
+          everywhere, where a beam's bending and twist distort those planes. So between the ribs these read the skins'
+          shear high: under a lift at the tip, up to 18% at 30 degrees of sweep and 4% at 15, and their buckling up to
+          42% and 9%; under a lift spread along the span, 0.15 chord ahead of or aft of the line, the skins' shear up to
+          25% high, their buckling from 11% low to 57% high, a web's buckling up to 9% low and strength 3 to 5% low.
+          Shells of a closed box with ribs one or two chords apart, under a lift at the tip, read within 4% of
+          `margins(loads)` between the ribs; beside a rib, the true shear is up to 1.45 times that, which neither reads:
+          a margin for that is the designer's. On the open walls of a swept wing, their own torsion adds a twist under
+          bending, and a shear on their faces, that the wing has not: a warning says where that matters.
+
+        A cover's buckling is read where the walls' own strain along it makes its index largest: within 0.6% of a dense
+        reading of that index.
+
+        In an optimization, hold these `constraints()` for the members it sizes, and `divergence_margin() >= 0` at the
+        fastest speed. `margins(loads).constraints()` cost a tenth as much: enough for a first sizing, or for a closed
+        section with skins stiff in shear away from the root. The walls' limits are listed in `deflections()`. On
+        Feather's wing at the default stations, an IPOPT iteration spent about 35 ms more on the skins' rows of
+        `margins(loads)`, 0.29 s more on those of these margins, and 0.34 s more on `divergence_margin()`, beside 30 ms
+        for the rest.
 
         Experimental: its names, arguments and results may change in any 5.x release.
         """
