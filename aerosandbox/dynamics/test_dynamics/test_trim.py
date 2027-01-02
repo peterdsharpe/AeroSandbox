@@ -1496,8 +1496,8 @@ def test_turbulence_response_is_that_of_the_linear_flight_in_the_gusts():
     """
     In a climb: the same as the rigid body with the analysis at the air's velocity and rates (the airplane's less the
     gusts', whose axes are along the flight path, horizontal, and down, turned into body axes by the attitude),
-    linearized by central differences with its pitch and bank held, with its covariance simulated step by step
-    until it holds still.
+    linearized by central differences with its pitch and bank held, and hands off, with its covariance simulated step
+    by step until it holds still.
     """
     from scipy import linalg
 
@@ -1508,7 +1508,6 @@ def test_turbulence_response_is_that_of_the_linear_flight_in_the_gusts():
     trim = asb.Trim(airplane, asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator"], flight_path_angle_deg=8.0,
                     analysis=DihedralAero)  # fmt: skip
     sigma_w, height = 0.5, 20.0
-    gusts = trim.linearize().turbulence_response(sigma_w, height)
     added = asb.added_mass(trim.airplane, xyz_ref=mass_props.xyz_cg)
     thrust = trim.thrust * onp.array(trim.op_point.convert_axes(1.0, 0.0, 0.0, "wind", "body"), dtype=float)
 
@@ -1539,19 +1538,23 @@ def test_turbulence_response_is_that_of_the_linear_flight_in_the_gusts():
                           for h, e in zip([1e-4] * 6 + [1e-6] * 2, onp.eye(8))], axis=1)  # fmt: skip
     by_gust = onp.stack([(rates_and_results(x0, 1e-4 * e) - rates_and_results(x0, -1e-4 * e)) / 2e-4 for e in onp.eye(6)], 1)
     A_gusts, B_gusts, C_gusts = [onp.asarray(x, float) for x in _dryden(sigma_w, height, 14.0, trim.airplane.b_ref)]
-    moving = [0, 1, 2, 3, 4, 5]  # u, v, w, p, q, r: phi and theta held
-    A = onp.block([[by_state[:8][onp.ix_(moving, moving)], (by_gust[:8] @ C_gusts)[moving]], [onp.zeros((8, 6)), A_gusts]])
-    B = onp.vstack([onp.zeros((6, 4)), B_gusts])
-    C = onp.hstack([by_state[8:, moving], by_gust[8:] @ C_gusts])
-    step = 0.01  # s; exact, as the noise's covariance over each step is
-    A_step = linalg.expm(A * step)
-    Z = linalg.expm(onp.block([[-A, B @ B.T], [onp.zeros((14, 14)), A.T]]) * step)
-    covariance, A_steps = Z[14:, 14:].T @ Z[:14, 14:], A_step  # Of one step
-    for _ in range(18):  # Of twice as many steps: those so far, and as many after them
-        covariance, A_steps = covariance + A_steps @ covariance @ A_steps.T, A_steps @ A_steps
-    rms = onp.sqrt(onp.diag(C @ covariance @ C.T))
-    assert list(gusts) == ["alpha_deg", "beta_deg", "load_factor"]
-    assert [gusts[k] for k in gusts] == pytest.approx(rms, rel=1e-5)
+    lin = trim.linearize()
+    for hands_off, moving in [(False, [0, 1, 2, 3, 4, 5]), (True, list(range(8)))]:  # Or but phi and theta, held
+        n = len(moving) + 8
+        A = onp.block([[by_state[:8][onp.ix_(moving, moving)], (by_gust[:8] @ C_gusts)[moving]],
+                       [onp.zeros((8, len(moving))), A_gusts]])  # fmt: skip
+        B = onp.vstack([onp.zeros((len(moving), 4)), B_gusts])
+        C = onp.hstack([by_state[8:, moving], by_gust[8:] @ C_gusts])
+        step = 0.01  # s; exact, as the noise's covariance over each step is
+        A_step = linalg.expm(A * step)
+        Z = linalg.expm(onp.block([[-A, B @ B.T], [onp.zeros((n, n)), A.T]]) * step)
+        covariance, A_steps = Z[n:, n:].T @ Z[:n, n:], A_step  # Of one step
+        for _ in range(18):  # Of twice as many steps: those so far, and as many after them
+            covariance, A_steps = covariance + A_steps @ covariance @ A_steps.T, A_steps @ A_steps
+        rms = onp.sqrt(onp.diag(C @ covariance @ C.T))
+        gusts = lin.turbulence_response(sigma_w, height, hands_off=hands_off)
+        assert list(gusts) == ["alpha_deg", "beta_deg", "load_factor"]
+        assert [gusts[k] for k in gusts] == pytest.approx(rms, rel=1e-5)
 
 
 class GliderAero(SimpleAero):
@@ -1631,10 +1634,10 @@ class PitchUnstableAero(DihedralAero):
 
 def test_turbulence_response_of_a_batch_and_of_unstable_trims():
     """
-    A batch equals single calls. Where the spiral grows, nothing is NaN and nothing warns: the speed, pitch and bank are
-    held. Where the airplane is unstable in pitch, in straight flight the angle of attack and the load factor are NaN,
-    and the sideslip isn't; one warning names it. Errors for odd arguments. A batch of banks, of which one is a turn,
-    as single calls.
+    A batch equals single calls. Where the spiral grows, nothing is NaN and nothing warns, as the pitch and bank are
+    held; hands off, all is NaN, with one warning that names the spiral. Where the airplane is unstable in pitch, in
+    straight flight the angle of attack and the load factor are NaN, and the sideslip isn't; one warning names it.
+    Errors for odd arguments. A batch of banks, of which one is a turn, as single calls.
     """
     speeds, sigmas = onp.array([11.0, 14.0, 17.0]), onp.array([[0.3], [1.0]])
     airplane = make_airplane()
@@ -1654,14 +1657,14 @@ def test_turbulence_response_of_a_batch_and_of_unstable_trims():
         with pytest.raises(ValueError, match=re.escape(error)):
             lin.turbulence_response(sigma_w, height)
 
-    def flight(bank, climb, analysis=DihedralAero):
+    def flight(bank, climb, analysis=DihedralAero, hands_off=False):
         airplane = make_airplane()
         airplane.parts[0].xsecs[-1].xyz_le = np.array([0.04, 1, 0.06])  # Of a spiral that grows
         trim = asb.Trim(airplane, asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator", "Aileron", "Rudder"],
                         bank_angle_deg=bank, flight_path_angle_deg=climb, analysis=analysis)  # fmt: skip
         with warnings.catch_warnings(record=True) as records:
             warnings.simplefilter("always")
-            gusts = trim.linearize().turbulence_response(sigma_w=0.5, height_above_ground=100.0)
+            gusts = trim.linearize().turbulence_response(sigma_w=0.5, height_above_ground=100.0, hands_off=hands_off)
         return gusts, [str(record.message) for record in records if "unstable" in str(record.message)]
 
     straight, messages = flight(0.0, 0.0)  # A spiral of +0.01/s
@@ -1672,6 +1675,9 @@ def test_turbulence_response_of_a_batch_and_of_unstable_trims():
     assert message.startswith("The airplane is unstable in pitch at this trim (+")
     assert "`turbulence_response()` has no RMS of alpha_deg and load_factor (NaN)" in message
     assert [onp.isnan(value) for value in unstable.values()] == [True, False, True]
+    free, [message] = flight(0.0, 0.0, hands_off=True)  # Hands off, the spiral grows
+    assert message.startswith("The airplane is unstable at this trim (the spiral, +0.01 1/s, doubles in ")
+    assert "`turbulence_response(hands_off=True)` has no RMS (NaN)" in message and all(onp.isnan(list(free.values())))
     batch, _ = flight(onp.array([0.0, 10.0]), 0.0)
     turning, _ = flight(10.0, 0.0)
     for name, value in straight.items():
