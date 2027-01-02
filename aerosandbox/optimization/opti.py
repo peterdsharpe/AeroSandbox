@@ -8001,9 +8001,9 @@ class OptiSol:
         terms = self._objective_terms or {}
         return {name: float(value) for name, value in zip(terms, self._get_numbers(list(terms.values())))}
 
-    def _get_constraints(self) -> list[np.ndarray]:
-        """Return the values of all constraints, and of their lower and upper limits."""
-        constraints = self._problem.constraints
+    def _get_constraints(self, constraints: "list[_Constraint] | None" = None) -> list[np.ndarray]:
+        """Return the values of all constraints (or of these), and of their lower and upper limits."""
+        constraints = self._problem.constraints if constraints is None else constraints
         parts = [
             [c.g for c in constraints],
             [c.lower for c in constraints],
@@ -8181,13 +8181,13 @@ class OptiSol:
             }
         return by_inputs
 
-    def _get_constraints_as_written(self) -> list[np.ndarray]:
+    def _get_constraints_as_written(self, constraints: "list[_Constraint] | None" = None) -> list[np.ndarray]:
         """
         Return `_get_constraints()` in the units of the constraints as written (for a `lower` or `upper`, of
         the variable), without their `scale`.
         """
-        constraints = self._problem.constraints
-        g, lbg, ubg = self._get_constraints()
+        constraints = self._problem.constraints if constraints is None else constraints
+        g, lbg, ubg = self._get_constraints(constraints)
         # The solver sees them divided by their unit (a `scale`), and bounds of log-transformed variables as logarithms.
         units = self._get_numbers([c.unit for c in constraints])
         units = _flatten([_spread(u, c.g.shape) for u, c in zip(units, constraints)])
@@ -9494,10 +9494,47 @@ class OptiSol:
         )
 
     @_options_by_name()
+    def infeasibilities(self, of: Any = None, *, tol: float = 1e-3) -> _Report:
+        """
+        How far each element of each constraint is inside its limits at this point, and which constraints it violates.
+
+        Printed, this lists the constraints that the point violates by more than `tol`, one line each, the worst first:
+        its name (or its code) and where it is, its worst element, and by how much, as `show_infeasibilities()` prints
+        them. At a start, `opti.check()` prints the first five of these.
+
+        Parameters
+        ----------
+        of : Any
+            The constraints: by default, all of this problem's. Else a comparison, as `subject_to()` takes one, such as
+            `lift >= weight`, or a list or a dictionary of them, whose keys name them; all are evaluated at once. A
+            comparison that is a constraint of the problem is described as the problem has it, with its `scale`; one
+            that is not needs none: so this also gives the margins of limits that the problem leaves out.
+        tol : float
+            What the printout shows: the constraints violated by more than this, in their units as written.
+
+        Returns
+        -------
+        _Report
+            A dictionary that prints as described above, with "constraints", one dictionary for each constraint, in
+            their order, and "tolerance" (`tol`). Each has "constraint" (its `name`, or its code, as in
+            `sensitivity_report()`), "location" (where it was declared), "element" (the index of its element that
+            is least inside, in the units of its `scale`, or None for one number), and, each of the constraint's shape:
+            "value" (what is compared with the limits, in the units of the constraint as written: for a `lower` or
+            `upper`, the variable), "lower" and "upper" (the limits, infinite where there is none), "margin" (how far
+            inside the limits: negative where violated; minus the distance for an equality), "violation" (how far
+            outside: 0 where it holds), and "scaled" (the violation in units of the constraint's `scale`). NaN where
+            the constraint is NaN.
+        """
+        rows, entries = self._infeasibility_rows(self._constraints_of(of), tol)
+        text = "\n".join(entry["text"] for entry in entries) or f"No constraint is violated by more than {tol:g}."
+        return _Report(text, constraints=rows, tolerance=tol)
+
+    @_options_by_name()
     def show_infeasibilities(self, *, tol: float = 1e-3) -> None:
         """
         Print the constraints that this point violates, one line each, the worst first: its name (or its code) and
         where it is, its worst element, and by how much. At a start, `opti.check()` prints the first five of these.
+        `infeasibilities()` gives these, and the margin of each element, as data.
 
         Parameters
         ----------
@@ -9515,16 +9552,56 @@ class OptiSol:
         for entry in self._infeasibilities(tol):
             print(entry["text"])
 
-    def _infeasibilities(self, tol: float) -> list[dict[str, Any]]:
-        """For `show_infeasibilities()`: each constraint violated by more than `tol` as written, the worst first."""
-        constraints = self._problem.constraints
-        g, lbg, ubg = self._get_constraints_as_written()
-        scaled_g, scaled_lbg, scaled_ubg = self._get_constraints()
+    def _constraints_of(self, of: Any) -> list[_Constraint]:
+        """The constraints of `infeasibilities(of)`: the problem's own, where a comparison is one of them."""
+        if of is None:
+            return list(self._problem.constraints)
+        items = list(of.items()) if isinstance(of, dict) else [(None, c) for c in (of if isinstance(of, (list, tuple)) else [of])]
+        own = {c.comparison: c for c in self._problem.constraints if c.comparison is not None}
+        declaration = None
+        constraints = []
+        for i, (name, comparison) in enumerate(items):
+            if type(comparison) is not Unsolved or comparison.dtype != bool:
+                raise TypeError(
+                    "`infeasibilities()` takes comparisons, as `subject_to()` does, such as `lift >= weight`, or a list or "
+                    f"a dictionary of them, not {comparison!r}."
+                )
+            constraint = own.get(comparison.node)
+            if constraint is None:
+                declaration = declaration or self.opti._get_declaration(4)  # The line that calls `infeasibilities()`
+                constraint = _make_constraint(comparison, declaration)
+                constraint.list_index = i if isinstance(of, (list, tuple)) else None
+            if name is not None:
+                constraint = replace(constraint, name=str(name), scope="", list_index=None)
+            constraints.append(constraint)
+        return constraints
+
+    def _infeasibility_rows(self, constraints: list[_Constraint], tol: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """
+        For `infeasibilities()`: a row for each constraint, and for each one violated by more than `tol` as written, the
+        entry of its line, the worst first.
+        """
+        g, lbg, ubg = self._get_constraints_as_written(constraints)
+        scaled_g, scaled_lbg, scaled_ubg = self._get_constraints(constraints)
         with _onp.errstate(invalid="ignore"):
             violation, scaled = _onp.fmax(lbg - g, g - ubg), _onp.fmax(scaled_lbg - scaled_g, scaled_g - scaled_ubg)
-        entries, end = [], 0
+            margin = _onp.fmin(g - lbg, ubg - g)
+        margin[_onp.isnan(g)] = _onp.nan
+        rows, entries, end = [], [], 0
         for c in constraints:
             start, end = end, end + c.g.size
+            description, location = self.opti._describe_constraint(c)
+            least = start + int(_onp.argmax(_onp.where(_onp.isnan(scaled[start:end]), _onp.inf, scaled[start:end]))) if end > start else start
+            rows.append(
+                {
+                    "constraint": description,
+                    "location": location,
+                    "element": _get_index(least - start, c.g.shape) if len(c.g.shape) and end > start else None,
+                    **{key: _onp.reshape(x[start:end], c.g.shape)[()] for key, x in (("value", g), ("lower", lbg), ("upper", ubg), ("margin", margin))},
+                    "violation": _onp.reshape(_onp.maximum(violation[start:end], 0), c.g.shape)[()],
+                    "scaled": _onp.reshape(_onp.maximum(scaled[start:end], 0), c.g.shape)[()],
+                }
+            )  # fmt: skip
             if not _onp.any(violation[start:end] > tol):
                 continue
             worst = start + int(_onp.argmax(_onp.where(violation[start:end] > tol, scaled[start:end], -_onp.inf)))
@@ -9533,7 +9610,6 @@ class OptiSol:
                 relation = f"{low:.6g} == {value:.6g}"
             else:
                 relation = " < ".join([f"{low:.6g}"] * bool(_onp.isfinite(low)) + [f"{value:.6g}"] + [f"{high:.6g}"] * bool(_onp.isfinite(high)))  # fmt: skip
-            description, location = self.opti._describe_constraint(c)
             text = f"{_describe_elements(description, location, [worst - start], c.g.shape)}: {relation} (violation: {violation[worst]:.4g}"
             if scaled[worst] != violation[worst]:
                 text += f"; {scaled[worst]:.4g} in units of its scale"
@@ -9542,7 +9618,11 @@ class OptiSol:
             entries.append(
                 {"constraint": description, "location": location, "violation": float(violation[worst]), "scaled": float(scaled[worst]), "text": text + ")", "of_states": c.of_states}
             )  # fmt: skip
-        return sorted(entries, key=lambda entry: -entry["scaled"])
+        return rows, sorted(entries, key=lambda entry: -entry["scaled"])
+
+    def _infeasibilities(self, tol: float) -> list[dict[str, Any]]:
+        """For `show_infeasibilities()`: each constraint violated by more than `tol` as written, the worst first."""
+        return self._infeasibility_rows(list(self._problem.constraints), tol)[1]
 
 
 class _Debug(OptiSol):

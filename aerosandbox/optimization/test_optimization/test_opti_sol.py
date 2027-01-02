@@ -373,6 +373,35 @@ def test_show_infeasibilities(capsys):
         assert [float(v.split(" < ")[1]) for v in violations] == pytest.approx([1, 1])
 
 
+def test_infeasibilities(capsys):
+    """
+    A report that prints as `show_infeasibilities()`, with each element's margin: of the problem's constraints, with their
+    scales, or of comparisons asked for, also those that the problem leaves out, named by a dictionary's keys.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.array([0.0, 5.0]), lower=-10)
+    limit = x <= 2
+    opti.subject_to(limit, scale=10)
+    opti.minimize(np.sum(x))
+    start = opti.initial()
+    report = start.infeasibilities()
+    start.show_infeasibilities()
+    assert repr(report) + "\n" == capsys.readouterr().out  # As printed
+    bound, row = report["constraints"]
+    assert bound["margin"] == pytest.approx([10, 15]) and bound["violation"] == pytest.approx([0, 0])
+    assert row["constraint"] == "limit" and row["value"] == pytest.approx([0, 5]) and row["upper"] == pytest.approx([2, 2])
+    assert row["margin"] == pytest.approx([2, -3]) and row["violation"] == pytest.approx([0, 3])
+    assert row["scaled"] == pytest.approx([0, 0.3]) and row["element"] == 1 and report["tolerance"] == 1e-3
+    # Comparisons asked for, in one evaluation: that of the problem as it has it, another by its key
+    asked = start.infeasibilities({"limit": limit, "spare": x[0] >= x[1] - 1}, tol=10)
+    assert [r["constraint"] for r in asked["constraints"]] == ["limit", "spare"]
+    assert asked["constraints"][0]["scaled"] == pytest.approx([0, 0.3]) and asked["constraints"][1]["margin"] == pytest.approx(-4)
+    assert repr(asked) == "No constraint is violated by more than 10."
+    assert start.infeasibilities([x[1] == 1])["constraints"][0]["margin"] == pytest.approx(-4)  # Minus the distance
+    with pytest.raises(TypeError, match="takes comparisons"):
+        start.infeasibilities(x)
+
+
 def test_violation():
     """The largest violation, in the units of the constraint as written, and which constraint and element it is."""
     opti = asb.Opti()
