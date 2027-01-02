@@ -1074,7 +1074,8 @@ class SkinSection(_Section):
             "shear_strength": _stack(
                 [shear / self.material.shear_strength for shear in stresses["shear"]]
             ),
-            # As for compression and shear together in NASA TN D-8257, Eq. 28. Squares need one sign.
+            # As for compression and shear together in NASA TN D-8257, Eq. 28. Squares need one sign. Only the skin's
+            # shear, the first case: the webs are not checked for buckling.
             "buckling": _stack(
                 _cases(
                     lambda axial, shear: (
@@ -1082,7 +1083,7 @@ class SkinSection(_Section):
                         + (shear / critical["shear"]) ** 2
                     ),
                     stresses["axial"],
-                    stresses["shear"][:2],
+                    stresses["shear"][:1],
                 )
             ),
         }
