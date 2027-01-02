@@ -373,7 +373,13 @@ _zeros = weakref.WeakKeyDictionary()
 
 def _column(x):
     """Return an array as a column with all its elements stored."""
-    return _dense(x.translation) if type(x) is u.Node else _constant(x)
+    if type(x) is not u.Node:
+        return _constant(x)
+    # (Moves, joins and elementwise steps of dense columns are dense. Inputs, `Operation`s and the others, such as
+    # `np.cumsum()`, may have structural zeros.)
+    fn = x.fn
+    is_dense = fn is not None and fn.__name__ not in OTHERS and not isinstance(fn, u.Operation)
+    return x.translation if is_dense else _dense(x.translation)
 
 
 def _known_zeros(x):
@@ -802,7 +808,10 @@ def _matmul(a, b, sparse=False):
     def transposed(b, a):
         # Return the transpose of the product, as CasADi stores columns. CasADi's loops run down the columns of the first
         # factor, so its derivatives take up to 70 times as long if that has few rows, as a row times a matrix.
-        b, a = cas.reshape(b, -1, m), a if a.size1() == n else cas.reshape(a, n, -1)
+        a = a if a.size1() == n else cas.reshape(a, n, -1)
+        if b.numel() == m and a.size2() > 1:  # A vector: the same graph as below, in fewer calls, since CasADi joins reshapes
+            return a.T @ b
+        b = cas.reshape(b, -1, m)
         return b @ a if b.size1() >= a.size2() else (a.T @ b.T).T
 
     keep = sparse and _keeps_zeros("multiply", (a, b))  # As for the products of elements
@@ -1005,6 +1014,10 @@ OTHERS = {
 }
 
 
+# Constant numbers that elementwise steps take as they are (see `_translate()`)
+PLAIN_NUMBERS = (float, int, np.float64)
+
+
 def _translate(node, sparse=False):
     """
     Return the column of a step. With `sparse`, that of its known zeros instead (see `_zeros`), or None if the step does not
@@ -1031,6 +1044,25 @@ def _translate(node, sparse=False):
             return flatten(fn.to_casadi(*args, **kwargs))
         finally:
             _block.known_inputs.reset(token)
+    if not sparse and name in MX_ELEMENTWISE and not kwargs and len(args) <= 3:
+        # Most steps: arrays of the result's shape and constant numbers, with variables. The step of `MX`, as below, at once.
+        shape = _shape(node)
+        if 0 not in shape and not (name == "add" and np.asarray(node.value).dtype == bool):
+            columns, is_mx = [], False
+            for x in args:
+                if type(x) is u.Node and not (name in QUOTIENTS and x in _zeros) and (
+                    _shape(x) == shape or math.prod(_shape(x)) == 1 and name not in WITH_STEPS_WRONG_WITH_ONE_NUMBER
+                ):  # (See `_spread()`.)
+                    column = _column(x)
+                    is_mx = is_mx or type(column) is cas.MX
+                elif type(x) in PLAIN_NUMBERS:
+                    column = float(x)
+                else:
+                    break
+                columns.append(column)
+            else:
+                if is_mx:
+                    return MX_ELEMENTWISE[name](*columns)
     if (
         name == "getitem"
         and type(args[0]) is u.Node
@@ -1137,8 +1169,9 @@ def to_casadi(x, flat=False):
         for node in u.in_order(x, is_done=lambda n: n.translation is not None):
             column = _translate_input(node) if node.fn is None else _translate(node)
             # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
-            if type(column) is cas.MX and column.numel() == 1:  # (Only then, since `np.size()` takes long)
-                column = _repeat(column, np.size(node.value))
+            value = node.value
+            if isinstance(value, np.ndarray) and value.size > 1 and type(column) is cas.MX and column.numel() == 1:
+                column = _repeat(column, value.size)
             zeros = _translate(node, sparse=True) if node.fn is not None and _has_known_zeros(node) else None
             if isinstance(zeros, list) and any(map(_is_sparse, zeros)):  # As from `np.split()`
                 _zeros[node] = zeros
@@ -1308,6 +1341,7 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
         )
 
     step = u.Operation("expression of CasADi", compute, make_graph, refuse)
+    setattr(step, "laters", _laters_in(x))  # They live as long as it (see `_laters`), as in derivatives by `np.gradient_of()`
     inputs = [u.Unsolved(node) for node in inputs if node is not None]  # (All of them)
     return u.record(step, *[np.ravel(i) if i.ndim > 1 else i for i in inputs])
 
@@ -1333,6 +1367,7 @@ class _ColumnSweep:
         self.all = cas.densify(cas.jtimes(column, symbol, cas.DM.eye(self.n)))  # For the values, and if all are used
         self.symbols = cas.symvar(column)
         self.function = cas.Function("f", self.symbols, [self.all])
+        self.laters = _laters_in(column)  # They live as long as this (see `_laters`)
         self.last: tuple = (None, None)
 
     def values(self, *values) -> np.ndarray:
@@ -1388,13 +1423,14 @@ def _plan_sweeps(arrays: Sequence) -> None:
 
 def from_casadi(expression, value, name=None) -> u.Unsolved:
     """Return an unsolved array with the elements of a CasADi expression, and the shape of `value`, its initial guess."""
-    return u.Unsolved(
-        u.Node(
-            np.array(value, float)[()],
-            name=name,
-            translation=flatten(cas.MX(expression)),
-        )
-    )
+    translation = flatten(cas.MX(expression))
+    node = u.Node(np.array(value, float)[()], name=name, translation=translation)
+    if laters := _laters_in(translation):  # They live as long as it (a weak key: freed one garbage collection later)
+        _kept[node] = laters
+    return u.Unsolved(node)
+
+
+_kept: "weakref.WeakKeyDictionary[u.Node, list]" = weakref.WeakKeyDictionary()  # See `_laters`
 
 
 ##### Graphs for functions of `aerosandbox.numpy`
@@ -1405,6 +1441,98 @@ def stop_derivatives(x: cas.MX) -> cas.MX:
     # `cas.stop_diff(x, 1)` alone would evaluate everything that `x` depends on once more
     symbol = cas.MX.sym("x", *x.shape)
     return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
+
+
+class _Later(cas.Callback):
+    """
+    A function of Python whose results have no derivatives, for `u.call_later()`: it gets the inputs as one column, and
+    gives its results as one column. It keeps its last results, since an optimizer evaluates the values, the Jacobian and
+    the Hessian at the same point, each with the values.
+    """
+
+    def __init__(self, compute: Callable, sizes: list[int], n_out: int):
+        super().__init__()
+        self._compute, self.sizes, self._width_out = compute, sizes, n_out
+        self._width_in = sum(sizes)
+        self.last: tuple = (None, None)
+        name = f"call_later_{next(_later_numbers)}"
+        self.construct(name)
+        _laters[name] = self
+
+    def get_sparsity_in(self, i):
+        return cas.Sparsity.dense(self._width_in, 1)
+
+    def get_sparsity_out(self, i):
+        return cas.Sparsity.dense(self._width_out, 1)
+
+    has_jac_sparsity = has_forward = has_reverse = lambda self, *args: True
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        return cas.Sparsity(self._width_out, self._width_in)  # No derivatives
+
+    def _zeros(self, name: str, n: int, n_seeds: int, n_results: int) -> cas.Function:
+        inputs = [cas.MX.sym("x", self._width_in), cas.MX.sym("y", cas.Sparsity(self._width_out, 1)), cas.MX.sym("s", n_seeds, n)]
+        return cas.Function(name, inputs, [cas.MX(n_results, n)])
+
+    def get_forward(self, nfwd, name, inames, onames, opts):
+        return self._zeros(name, nfwd, self._width_in, self._width_out)
+
+    def get_reverse(self, nadj, name, inames, onames, opts):
+        return self._zeros(name, nadj, self._width_out, self._width_in)
+
+    def eval(self, arg):
+        x = _to_numpy(arg[0]).ravel()
+        key = x.tobytes()
+        if self.last[0] != key:
+            parts = np.split(x, np.cumsum(self.sizes)[:-1])
+            try:
+                result = self._compute(*parts)
+            except Exception as error:
+                if _block.newest_runs.calls is None:  # Not in a solve: the error goes to the user
+                    raise
+                u.failures.errors[:] = [*u.failures.errors[-9:], repr(error)]  # In a solve: NaN, where the optimizer steps back
+                u.failures.count += 1
+                result = np.full(self._width_out, np.nan)
+            self.last = key, result
+        return [cas.DM(self.last[1])]
+
+
+# CasADi keeps no reference to a `_Later`: its graphs call it by a raw pointer. So what calls it holds it. Its step does,
+# through `compute.later`, and so each node downstream of that step, whose inputs hold it, and whatever an engine makes
+# from these nodes while they live (solvers, functions, derivatives). A graph of CasADi that becomes an array again,
+# such as derivatives by `np.gradient_of()`, holds them too: in `from_casadi()`, `adopt()` and `_ColumnSweep`, the only ways
+# from a graph back to arrays. By the name of its function
+_laters: "weakref.WeakValueDictionary[str, _Later]" = weakref.WeakValueDictionary()
+_later_numbers = itertools.count()
+
+
+def _laters_in(expression: cas.MX) -> list[_Later]:
+    """The `_Later`s that a graph calls, if there are any now."""
+    if not _laters:
+        return []
+    names = [f.name() for f in cas.Function("f", cas.symvar(expression), [expression]).find_functions()]
+    return [_laters[name] for name in names if name in _laters]
+
+
+def call_later(compute: Callable, columns: Sequence, n_out: int) -> cas.MX:
+    """The results of `compute` for the values of `columns`, as one column without derivatives (see `u.call_later()`)."""
+    columns = [cas.vec(cas.MX(c)) for c in columns]  # (Vectors and numbers: see `u.call_later()`)
+    sizes = [c.numel() for c in columns]
+    later = getattr(compute, "later", None)
+    if later is None or later.sizes != sizes:
+        later = _Later(compute, sizes, n_out)
+        setattr(compute, "later", later)  # Its step holds it
+    return later(cas.vertcat(*columns))
+
+
+def solve_sparse(rows: np.ndarray, columns: np.ndarray, entries: cas.MX, b: cas.MX) -> cas.MX:
+    """`x` for `A @ x = b`, with a sparse matrix `A` of these entries, which have no derivatives (see `u.solve_sparse()`)."""
+    n = cas.MX(b).numel()
+    pattern, places = cas.Sparsity.triplet(n, n, list(map(int, rows)), list(map(int, columns)), True)
+    # The entries at the same place add up, as in SciPy
+    adding = cas.DM(cas.Sparsity.triplet(pattern.nnz(), len(places), list(places), list(range(len(places)))), 1)
+    matrix = cas.MX(pattern, adding @ cas.vec(cas.MX(entries)))
+    return cas.solve(matrix, cas.MX(b), "qr")
 
 
 @functools.lru_cache(maxsize=16)

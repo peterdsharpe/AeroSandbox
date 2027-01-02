@@ -48,6 +48,7 @@ CASES = {
     "reshape": (lambda np, x: x.reshape(-1, 4), T),
     "reshape, order=F": (lambda np, x: x.reshape(4, 6, order="F"), T),
     "transpose": (lambda np, x: np.transpose(x, (1, 2, 0)), T),
+    "transpose, as a method": (lambda np, x: x.transpose(1, 2, 0) * x.transpose((1, 2, 0)) + x.transpose().sum(), T),
     "methods, such as x.mT": (_use_methods, T),
     "swapaxes": (lambda np, x: np.swapaxes(x, 0, 1), T),
     "broadcast, new axes at both ends": (
@@ -310,6 +311,10 @@ def test_zeros_among_unknowns_stay_out_of_the_derivatives():
     assert to_casadi(flow[:, 1]).is_zero()
     e = from_casadi(cas.vertcat(x[0], cas.MX(1, 1), x[1]), onp.ones(3))  # A user's expression with a structural zero
     assert cas.Function("e", [x], [to_casadi(np.cumsum(e))])([2, 3]).full().ravel().tolist() == [2, 2, 5]
+    # By CasADi's own rules, with the values of constants: a branch whose condition is known to be false drops out, but
+    # arctan2 stores all its elements, also arctan2(0, 0)
+    assert to_casadi(np.where(0.0 * a > 1, b, 0.0)).is_zero()
+    assert not to_casadi(np.arctan2(v, w)[2]).is_constant() and to_casadi((v * w)[2]).is_zero()
 
     opti = asb.Opti()
     nose, alpha = opti.variable(init_guess=-0.5), opti.variable(init_guess=3.0)

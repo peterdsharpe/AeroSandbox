@@ -71,7 +71,7 @@ sections:
       - section: Trajectories and flight dynamics
         contents: [optimal-control.qmd, differential-equations.qmd, dynamics-classes.qmd, trim-and-dynamic-modes.qmd]
       - section: Data and other programs
-        contents: [fit-models-to-data.qmd, lookup-tables.qmd, black-box-functions.qmd, xfoil-and-mses.qmd, avl.qmd, export-and-import.qmd, closed-surface.qmd]
+        contents: [fit-models-to-data.qmd, measured-airplane.qmd, lookup-tables.qmd, black-box-functions.qmd, xfoil-and-mses.qmd, avl.qmd, export-and-import.qmd, closed-surface.qmd]
       - section: Help
         contents: [faq.qmd, api-overview.qmd, move-to-version-5.qmd]
   - title: Examples
@@ -534,9 +534,13 @@ reference:
     - title: Dynamics and trajectories
       desc: >-
         Trim an airplane, find its natural modes, and optimize or simulate how it moves. Angles in the `Dynamics`
-        classes are in radians, except for `alpha_deg` and `beta_deg`.
+        classes are in radians, except for `alpha_deg` and `beta_deg`. Experimental, and may change in any 5.x release:
+        `Trim.linearize()`, `LinearizedFlight`, `added_mass()`, `DynamicsRigidBody3DBodyEuler(added_mass=...)` and
+        `DynamicsRigidBody3DBodyQuaternion(added_mass=...)`.
       contents:
         - Trim
+        - LinearizedFlight
+        - added_mass
         - get_modes
         - get_linearized_dynamics
         - get_characteristic_polynomials

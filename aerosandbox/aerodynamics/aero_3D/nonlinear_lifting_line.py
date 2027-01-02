@@ -9,6 +9,7 @@ from aerosandbox.common import (
     _solve_at_reference,
     _find_in,
     _get_numbers,
+    _is_differentiated,
     _map_arrays,
     _map_tensors,
 )
@@ -527,8 +528,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             if results is not None:
                 return results
             opti = _find_in(freestream_velocities, _get_opti)
-            if (
-                opti is not None
+            if opti is not None and not _is_differentiated(
+                freestream_velocities
             ):  # Variables of the user's problem in the field: its equations go there
                 self.opti, self.opti_provided, self.solve = opti, True, False
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
@@ -571,8 +572,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         if by_numbers and self.section_model is not None and _find_in(self, np.library_of) is None:
             # The arrays that the model holds, such as unknowns of an `Opti`, show only in its results: here at the
             # sections' angles in the freestream. Its equations then go into that problem.
-            opti = _find_in(_refuse_held_tensors(self, get_sections(freestream_velocities)[2]), _get_opti)
-            if opti is not None:
+            sections = _refuse_held_tensors(self, get_sections(freestream_velocities)[2])
+            opti = _find_in(sections, _get_opti)
+            if opti is not None and not _is_differentiated(sections):
                 self.opti, self.opti_provided, self.solve = opti, True, False
 
         ##### Calculate Vortex Strengths
@@ -943,16 +945,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         """`run()` for numbers with derivatives and for tensors whose values are known (not in `jax.jit()`), which solve with
         numbers, or at a reference, as for a CUDA graph; None otherwise."""
         library = _find_in(self, np.library_of)
-        if library == "unsolved" and _find_in(self, _get_opti) is None:
-            # Unknowns of no `Opti`, such as those of `np.gradient_of()`: the solver can't add its equations to a problem,
-            # and its solution, of numbers, would have no derivatives by them
-            raise TypeError(
-                "NonlinearLiftingLine got unknowns of no `Opti`, as `np.gradient_of()` makes them: its solver can't give "
-                "their derivatives. Give the inputs as tensors of PyTorch or JAX, and differentiate the results with "
-                "`torch.autograd.grad()` or `jax.grad()`; or use `LiftingLine`, which `np.gradient_of()` goes through, "
-                "also in an optimization. For the derivatives by the flight condition, use "
-                "`run_with_stability_derivatives()`."
-            )
         if library == "dual":
             return self._run_on_numbers_with_derivatives()
         if library in ("torch", "jax") and not _find_in(
@@ -972,9 +964,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
     def _run_on_tensors(self) -> dict[str, Any]:
         """
         `run()` for tensors of PyTorch or JAX: solve with numbers, and give the solution its derivatives by the tensors from
-        its equations, with `np.differentiate_root()`: two Newton steps, in the library of the tensors, with the Jacobian
-        by the vortex strengths in numbers (exact, in one run on numbers with derivatives). So the results have exact first
-        and second derivatives, also in forward mode, as for the stability derivatives.
+        its equations, with `np.differentiate_root()`, with the Jacobian by the vortex strengths in numbers (exact, in one run
+        on numbers with derivatives). So the results have exact derivatives of each order, also in forward mode, as for the
+        stability derivatives.
         """
         def get_residuals(analysis, vortex_strengths):
             analysis = copy.copy(analysis)
@@ -1000,8 +992,11 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             jacobian = jacobian_of(lambda s: get_residuals(held, s), strengths)
         else:
             numbers, strengths, jacobian = solve(_get_numbers(self))
+        # Of a copy, as it is now: this one stores the results, which would keep it alive through PyTorch's graph (see
+        # `np.differentiate_root()`)
+        given = copy.copy(self)
         self._given_vortex_strengths = np.differentiate_root(
-            lambda s: get_residuals(self, s), strengths, jacobian=jacobian
+            lambda s: get_residuals(given, s), strengths, jacobian=jacobian
         )
         try:
             results = self.run()
