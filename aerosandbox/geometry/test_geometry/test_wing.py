@@ -1,3 +1,4 @@
+import importlib.util
 import warnings
 from typing import Literal
 
@@ -73,7 +74,10 @@ def test_tapered_swept_wing_with_dihedral():
         assert wing.aerodynamic_center(fraction) == pytest.approx(
             [3 + 4 / 9 + fraction * 14 / 9, 0, 2.5 * 4 / 9]
         )
-    airfoil_area = Airfoil("naca0012").area()
+    from aerosandbox.geometry import _chart
+
+    (samples,), weights = _chart.samples([_chart.chart_of(Airfoil("naca0012"))])
+    airfoil_area = float(np.sum(weights * samples[0] * samples[3]))  # Inside its curve (see `_chart`)
     volume = 13 / 3 * airfoil_area * (2**2 + 1**2 + 2 * 1)
     assert wing.volume() == pytest.approx(volume)
     assert wing.volume(per_section=True) == pytest.approx([volume / 2])
@@ -1380,6 +1384,9 @@ def test_folds_beside_a_sharp_kink():
         folded.mesh_body()
     with pytest.warns(UserWarning, match="sign of its signed distances is undefined"):
         folded.signed_distance(np.array([[0.5, 1, 0]]))
+    folded.loft = "smooth"  # Its bend and the cure named in its own sections, not the length of a piece
+    with pytest.raises(ValueError, match=r"smooth wing 'winglet' folds over in section \d .* turns there by .* `crease=True`"):
+        folded.volume()
 
     ### A section to a pointed tip is checked, too, though its plane there has no normal (and a cone does not fold)
     from aerosandbox.geometry._common import stack_attribute
@@ -2199,12 +2206,8 @@ def test_smooth_loft_of_a_blended_winglet():
     assert all(x.xyz_le[1] == Y0 + R for x in pieces[-5:])  # And the winglet
 
 
-def _curved_cross_sections(part, n: int, outline):
-    """
-    The cross-sections of a smooth part's curved surface at n even steps of each section, as `signed_distance()`
-    defines them (`_signed_distance._curve_frames()`), (point, cross-section, xyz); `outline(share, slots, i)` gives
-    the points (point, 2) of section i's cross-sections for their shares (or None, where they have one curve).
-    """
+def _curve_of(part):
+    """The `_signed_distance._Curve` of a smooth part, as `signed_distance()` has it."""
     import numpy as onp
 
     import aerosandbox.geometry._signed_distance as sd
@@ -2221,27 +2224,177 @@ def _curved_cross_sections(part, n: int, outline):
         part.signed_distance(onp.zeros((1, 3)))
     finally:
         setattr(sd, "signed_distance_to_loft", original)
-    curve, rows = kept["curve"], []
+    return kept["curve"]
+
+
+def _curved_cross_sections(part, n: int, outline):
+    """
+    The cross-sections of a smooth part's curved surface at n even steps of each section, as `signed_distance()`
+    defines them (`_signed_distance._curve_frames()`), (point, cross-section, xyz); `outline(share, slots, i)` gives
+    the points (point, 2) of section i's cross-sections for their shares (or None, where they have one curve), of the
+    shapes of these rows (`_Curve.shape_slots`: of a wing, the cross-sections' airfoils, then `_Curve.tangent_charts`).
+    """
+    import numpy as onp
+
+    import aerosandbox.geometry._signed_distance as sd
+
+    curve, rows = _curve_of(part), []
     for i in range(len(curve.curved)):
         t = onp.linspace(0, 1, n + 1)[: n + (i == len(curve.curved) - 1)]
         coefficients = onp.broadcast_to(curve.coefficients[i], t.shape + curve.coefficients[i].shape)
         values = [onp.broadcast_to(curve.values[j], t.shape + curve.values[j].shape) for j in curve.slots[i]]
         origin, u, v, share = sd._curve_frames(curve, coefficients, values, t)
-        ab = outline(share, curve.slots[i], i)  # (point, 2), or (t, point, 2)
+        ab = outline(share, curve.shape_slots[i], i)  # (point, 2), or (t, point, 2)
         rows.append(origin[0][:, None] + ab[..., :1] * u[0][:, None] + ab[..., 1:] * v[0][:, None])
     return onp.concatenate(rows).transpose(1, 0, 2)
+
+
+@pytest.mark.parametrize("kulfan", [False, True])
+def test_smooth_wing_of_a_steady_taper_is_steady(kulfan):
+    """
+    Airfoils that thin steadily along a smooth wing (18, 15, 12 and 9%, evenly spaced) give a steady surface: the
+    thickness at each x/c runs linearly along the span (the smooth step of before, flat at each cross-section, made a
+    staircase of 3e-3 of the chord). And a cross-section inserted into a straight part (a straight wing's own, at its
+    middle) changes nothing: the smooth wing through it has the straight wing's volume.
+    """
+    import numpy as onp
+
+    def airfoil(name):
+        return asb.KulfanAirfoil(name) if kulfan else Airfoil(name)
+
+    wing = Wing(loft="smooth", xsecs=[WingXSec([0, y, 0], 1.0, airfoil=airfoil(f"naca00{t}"))
+                                      for y, t in zip(range(4), (18, 15, 12, "09"))])  # fmt: skip
+    thickness = []
+    for y in onp.linspace(0, 1, 31):
+        points = onp.asarray(wing.section_at(y)[0].coordinates)
+        near = onp.abs(points[:, 0] - 0.3) < 0.02
+        thickness.append(onp.ptp(points[near, 1]))
+    assert onp.max(onp.abs(onp.diff(thickness, 2))) < 1e-12
+    assert thickness[0] - thickness[-1] > 0.05
+
+    a, b = WingXSec([0, 0, 0], 1.0, airfoil=airfoil("naca2412")), WingXSec([0.3, 2, 0.2], 0.5, airfoil=airfoil("naca0008"))
+    straight = Wing(xsecs=[a, b])
+    smooth = Wing(loft="smooth", xsecs=[a, straight.subdivide_sections(2).xsecs[1], b])
+    assert smooth.volume() == pytest.approx(straight.volume(), rel=1e-12)
+
+
+@pytest.mark.parametrize("mix", ["coordinates", "kulfan and coordinates", "drawn flap", "one airfoil"])
+def test_pieces_approach_the_smooth_wing(mix):
+    """
+    The pieces of `subdivide_sections()` approach the smooth wing, also at a root on the plane of symmetry with
+    dihedral, whose cut fades along the first piece of the curve: their cross-sections there move by as much of it.
+    (They ended 1.2e-3 of the volume off, however many pieces, where the airfoils differ.)
+    """
+    first, second = {
+        "coordinates": (Airfoil("naca0012"), Airfoil("naca4412")),
+        "kulfan and coordinates": (asb.KulfanAirfoil("mh60"), Airfoil("naca4412")),
+        "drawn flap": (Airfoil("e423").add_control_surface(deflection_deg=-26, hinge_point_x=0.7), Airfoil("naca0012")),
+        "one airfoil": (Airfoil("naca2412"),) * 2,
+    }[mix]
+    xsecs = [WingXSec([0, 0, 0], 0.71, twist_deg=3.7, airfoil=first), WingXSec([0.14, 0.57, 0.11], 0.57, twist_deg=2.5, airfoil=second),
+             WingXSec([0.16, 1.03, 0.21], 0.65, twist_deg=4.9, airfoil=second)]  # fmt: skip
+    for wing in (Wing(symmetric=True, loft="smooth", xsecs=xsecs), Wing(symmetric=True, loft="smooth", xsecs=xsecs[::-1])):
+        volume = wing.volume()
+        errors = [abs(wing.subdivide_sections(n).volume() / volume - 1) for n in (8, 16)]
+        assert errors[1] < 0.3 * errors[0]  # As 1 / n^2
+        assert errors[1] < 3e-4
+
+
+def test_smooth_wing_never_leaves_its_airfoils():
+    """
+    Between two cross-sections of a smooth wing (of one chord, unevenly spaced), the camber and the thickness at each
+    x/c of the two airfoils' points stay between those of the two airfoils, so the sides never cross (with the curve's
+    own 4 weights, some negative, the trailing edge's corners crossed between sd7037 and e423). A smooth wing of Kulfan
+    airfoils has Kulfan airfoils between them, whose parameters stay between the two airfoils' (their thickness can dip
+    below both where they differ much: Peter, 2027-01-02), and whose charts are their formulas.
+    """
+    import numpy as onp
+
+    from aerosandbox.geometry._chart import _KulfanChart, chart_of, union_knots
+
+    def camber_and_thickness(chart, angles):
+        upper, lower = (chart.evaluate(side, angles)[1] for side in (0, 1))
+        return (upper + lower) / 2, upper - lower
+
+    names = ("sd7037", "e423", "naca0012", "naca4415")
+    for airfoils in ([Airfoil(n) for n in names], [asb.KulfanAirfoil(n) for n in names]):
+        wing = Wing(loft="smooth", xsecs=[WingXSec([0.1 * y, y, 0.02 * y], 0.5, airfoil=a)
+                                          for y, a in zip((0, 0.4, 1.5, 1.8), airfoils)])  # fmt: skip
+        charts = [chart_of(a) for a in airfoils]
+        pieces = wing.subdivide_sections(8).xsecs
+        for k, xsec in enumerate(pieces[:-1]):
+            i = k // 8
+            if isinstance(xsec.airfoil, asb.KulfanAirfoil):
+                assert type(chart_of(xsec.airfoil)) is _KulfanChart
+                parameters = [lambda f: (f.upper_weights + f.lower_weights) / 2, lambda f: (f.upper_weights - f.lower_weights) / 2,
+                              lambda f: f.TE_thickness, lambda f: f.leading_edge_weight]  # Camber and thickness weights
+                for get in parameters:
+                    a, b = (get(airfoils[j]) for j in (i, i + 1))
+                    own = get(xsec.airfoil)
+                    assert onp.all(own >= onp.minimum(a, b) - 1e-15) and onp.all(own <= onp.maximum(a, b) + 1e-15)
+                continue
+            own_charts = charts[i : i + 2]  # At the points of the two airfoils (between, the tangents' curves)
+            angles = onp.union1d(union_knots(own_charts, 0), union_knots(own_charts, 1))
+            ends = [camber_and_thickness(charts[j], angles) for j in (i, i + 1)]
+            for own, a, b in zip(camber_and_thickness(chart_of(xsec.airfoil), angles), *ends):
+                assert onp.all(own >= onp.minimum(a, b) - 1e-12) and onp.all(own <= onp.maximum(a, b) + 1e-12)
+
+
+def test_smooth_wing_is_C1_in_its_airfoils():
+    """
+    Where a smooth wing's airfoils stop changing one way (here, the trailing edge's thickness of the middle one passes
+    that of the first), its tangent there goes through zero: the volume's derivative is continuous, and PyTorch's
+    matches differences on both sides and there. Where all are equal, PyTorch gives each partial derivative.
+    """
+    torch = pytest.importorskip("torch")
+    import numpy as onp
+
+    def volume(p):
+        airfoils = [asb.KulfanAirfoil("naca0012") for _ in range(3)]
+        for af, thickness in zip(airfoils, (0.002, p, 0.006)):
+            af.TE_thickness = thickness
+        wing = Wing(loft="smooth", xsecs=[WingXSec(np.stack([0.0 * p, 1.0 * k + 0 * p, 0.0 * p]), 1.0, airfoil=af)
+                                          for k, af in enumerate(airfoils)])  # fmt: skip
+        return wing.volume()
+
+    slopes = []
+    for p0 in (0.002 - 1e-4, 0.002, 0.002 + 1e-4):
+        p = torch.tensor(p0, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(torch.as_tensor(volume(np.adopt(p))), p)
+        h = 1e-7
+        assert slope.item() == pytest.approx((volume(p0 + h) - volume(p0 - h)) / (2 * h), rel=1e-6)
+        slopes.append(slope.item())
+    assert abs(slopes[2] - slopes[0]) < 0.01 * abs(slopes[1])
+    assert abs(slopes[1] - (slopes[0] + slopes[2]) / 2) < 1e-3 * abs(slopes[1])
+    ### Where all are equal (airfoils and chords), both slopes are zero and the tangent is not differentiable, but each
+    ### partial derivative is there, finite: by the trailing edge's thickness of the middle one, and by each chord
+    def volume_of(thickness, chord):
+        airfoils = [asb.KulfanAirfoil("naca0012") for _ in range(3)]
+        for af, t in zip(airfoils, (0.002, thickness, 0.002)):
+            af.TE_thickness = t
+        wing = Wing(loft="smooth", xsecs=[WingXSec(np.stack([0.0 * chord, 1.0 * k + 0 * chord, 0.0 * chord]), c, airfoil=af)
+                                          for k, (af, c) in enumerate(zip(airfoils, (1.0, chord, 1.0)))])  # fmt: skip
+        return wing.volume()
+
+    t, c = (torch.tensor(1.0 * v, dtype=torch.float64, requires_grad=True) for v in (0.002, 1.0))
+    gradient = torch.autograd.grad(torch.as_tensor(volume_of(np.adopt(t), np.adopt(c))), (t, c))
+    h = 1e-7
+    differences = [(volume_of(0.002 + h, 1.0) - volume_of(0.002 - h, 1.0)) / (2 * h),
+                   (volume_of(0.002, 1.0 + h) - volume_of(0.002, 1.0 - h)) / (2 * h)]
+    assert [g.item() for g in gradient] == pytest.approx(differences, rel=1e-6)
 
 
 def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
     """
     A smooth winglet's `volume()` is `mass_properties(density=1).mass`, and both are the volume of its curved surface,
     as `signed_distance()` defines it (an independent integral: its cross-sections at 64 and 128 steps of each section,
-    joined by straight pieces, extrapolated), also with blended airfoils and with the root cut of a symmetric wing;
+    as polygons of 1001 and 2001 points of the airfoils' curves per side, joined by straight pieces, extrapolated), also with blended airfoils and with the root cut of a symmetric wing;
     so are the center of gravity and the inertia. (Before, 7e-4 more and 6e-4 less.)
     """
     import numpy as onp
 
-    from aerosandbox.geometry.wing import _loft_volumes
+    from aerosandbox.geometry._chart import spaced
+    from aerosandbox.geometry.wing import _faceted_volumes
     from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
 
     a, b = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca0008")
@@ -2253,20 +2406,20 @@ def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
             loft="smooth",
             xsecs=[WingXSec(xyz_le=p, chord=c, twist_deg=t, airfoil=f) for (p, c, t), f in zip(places, airfoils)],
         )
-        coordinates = [onp.asarray(c) for c in wing._outline_coordinates()]
-
         def outline(share, slots, i):
             if share is None:
                 return coordinates[i]
-            return sum(f[0][:, None, None] * coordinates[min(j, 3)] for f, j in zip(share, slots))
+            return sum(f[0][:, None, None] * coordinates[j] for f, j in zip(share, slots))
 
         mass = wing.mass_properties(density=1)
         assert wing.volume() == pytest.approx(mass.mass, rel=1e-14)
         found = []
         for n in (64, 128):
+            charts = wing._charts() + _curve_of(wing).tangent_charts  # Of the airfoils, then of their tangents
+            coordinates = [onp.asarray(c) for c in spaced(charts, 1 + 1000 * n // 64)]
             points = _curved_cross_sections(wing, n, outline)
             props = _mass_properties_of_loft(list(points.transpose(1, 0, 2)), list(points[0]), 1.0, 0, 0, "")
-            assert props.mass == pytest.approx(onp.sum(_loft_volumes(points)), rel=1e-12)
+            assert props.mass == pytest.approx(onp.sum(_faceted_volumes(points)), rel=1e-12)
             if symmetric:
                 mirrored = props.copy()
                 mirrored.y_cg, mirrored.Ixy, mirrored.Iyz = -mirrored.y_cg, -mirrored.Ixy, -mirrored.Iyz
@@ -2276,7 +2429,7 @@ def test_volume_and_mass_of_smooth_lofts_are_those_of_the_curved_surface():
         assert wing.volume() == pytest.approx(exact[0], rel=1e-10)
         assert [mass.x_cg, mass.z_cg] == pytest.approx(exact[1:3], rel=1e-9)
         assert [getattr(mass, k) for k in names] == pytest.approx(exact[3:], abs=1e-9 * onp.max(exact[3:]))
-        assert abs(wing.subdivide_sections(4).volume() / wing.volume() - 1) > 3e-4  # Not that of the pieces
+        assert abs(wing.subdivide_sections(4).volume() / wing.volume() - 1) > 1e-4  # Not that of the pieces
 
 
 @pytest.mark.parametrize("library", ["torch", "jax", "opti"])
@@ -2372,3 +2525,116 @@ def test_smooth_wings_in_frames_and_many_airplanes():
     angles = torch.tensor([0.0, 20.0], dtype=torch.float64)
     batch = torch.vmap(tips)(angles).numpy()
     assert batch[1] == pytest.approx(tips(20.0), abs=1e-12)
+
+
+def _five_wings() -> dict:
+    """Wings of different airfoils: with a flap, with blunt and sharp trailing edges, given from the tip, and smooth."""
+    sd, e423, n12 = Airfoil("sd7037"), Airfoil("e423"), Airfoil("naca0012")
+    flap = n12.add_control_surface(deflection_deg=15, hinge_point_x=0.7)
+
+    def wing(airfoils, loft="straight", **kwargs):
+        places = [([0, 0, 0], 1.0, 2), ([0.1, 1, 0.05], 0.8, 0), ([0.25, 1.8, 0.2], 0.5, -3), ([0.4, 2.3, 0.5], 0.3, -4)]
+        return Wing(loft=loft, xsecs=[WingXSec(xyz_le=p, chord=c, twist_deg=t, airfoil=a)
+                                      for (p, c, t), a in zip(places, airfoils)], **kwargs)
+
+    tip_first = wing([sd, e423, n12], symmetric=True)
+    tip_first.xsecs = tip_first.xsecs[::-1]
+    return {
+        "different airfoils": wing([sd, e423, n12, sd]),
+        "a flap": wing([n12, flap, flap]),
+        "blunt and sharp edges": wing([sd.set_TE_thickness(0.02), e423, n12.set_TE_thickness(0.01)]),
+        "tip first": tip_first,
+        "smooth": wing([sd, e423, n12, sd], loft="smooth"),
+    }
+
+
+@pytest.mark.parametrize("name", list(_five_wings()))
+def test_one_surface_for_all_questions(name):
+    """
+    The one surface between two airfoils, at the same x/c of each (`aerosandbox.geometry._chart`): `volume()` and the
+    mass are its volume; the meshes of `mesh_body()` (of the pieces of a smooth loft) and `closed_surface()` converge to
+    it, extrapolated from two resolutions; `signed_distance()` is zero at its points, those of `section_at()`.
+    """
+    import numpy as onp
+    from scipy.spatial.transform import Rotation
+
+    wing = _five_wings()[name]
+    volume = wing.volume()
+    assert wing.mass_properties(density=1).mass == pytest.approx(volume, rel=1e-13)
+
+    def mesh_volume(points, faces):  # Of its bilinear quadrilaterals: the mean of both ways to cut them in two
+        p, f = onp.asarray(points, dtype=float), onp.asarray(faces)
+        cuts = [onp.concatenate([f[:, [0, 1, 2]], f[:, [0, 2, 3]]]), onp.concatenate([f[:, [0, 1, 3]], f[:, [1, 2, 3]]])]
+        return onp.mean([onp.sum(onp.einsum("ij,ij->i", p[c[:, 0]], onp.cross(p[c[:, 1]], p[c[:, 2]]))) / 6 for c in cuts])
+
+    smooth = wing.loft == "smooth"
+    meshes = [  # Each at twice the resolution: the error falls by 4
+        mesh_volume(*(wing.subdivide_sections(8 * k) if smooth else wing).mesh_body(chordwise_resolution=100 * k))
+        for k in (1, 2)
+    ]
+    # (A smooth loft's pieces end in the planes of their end segments, not of the curve's tangent there: 3e-4 / K here)
+    assert (4 * meshes[1] - meshes[0]) / 3 == pytest.approx(volume, rel=3e-5 if smooth else 1e-5)  # (Corners: slower)
+    if importlib.util.find_spec("manifold3d") is not None:  # (Not in a basic installation)
+        surfaces = [
+            asb.Airplane(wings=[wing.subdivide_sections(8 * k) if smooth else wing]).closed_surface(triangles=t).volume()
+            for k, t in ((1, 20_000), (2, 80_000))
+        ]
+        assert (4 * surfaces[1] - surfaces[0]) / 3 == pytest.approx(volume, rel=5e-5)
+    for fraction in (0.0, 0.3, 0.75):
+        polygon, frame = wing.section_at(fraction)
+        turn = onp.eye(3) if frame.angle_deg == 0 else Rotation.from_rotvec(
+            onp.radians(frame.angle_deg) * onp.asarray(frame.axis)
+        ).as_matrix()
+        uv = onp.asarray(polygon.coordinates)
+        points = onp.asarray(frame.xyz) + uv[:, :1] * turn[:, 0] + uv[:, 1:] * turn[:, 2]
+        assert onp.max(onp.abs(wing.signed_distance(points))) < 1e-12
+
+
+def test_one_surface_splits_and_fits():
+    """
+    Between two airfoils at the same x/c, the section of a straight wing of one chord and no twist at the fraction s of
+    its span has the area (1 - s)^2 A_aa + 2 s (1 - s) A_ab + s^2 A_bb, with A_ab the integral of (x_a dz_b + x_b dz_a) / 2
+    along the curves: so its volume is their mean, splitting it changes nothing to rounding, and fitting its airfoils
+    as Kulfan airfoils changes its volume by what the fits change of these three areas alone. (Before, splitting moved
+    the surface by up to 1.4e-5 of the chord, and fitting changed the volume by up to 0.34%.)
+    """
+    import numpy as onp
+
+    from aerosandbox.geometry import _chart
+
+    def areas(airfoils):  # A_aa, A_ab, A_bb
+        (a, b), w = _chart.samples([_chart.chart_of(f) for f in airfoils])
+        return [onp.sum(w * a[0] * a[3]), onp.sum(w * (a[0] * b[3] + b[0] * a[3])) / 2, onp.sum(w * b[0] * b[3])]
+
+    for pair in (("sd7037", "e423"), ("naca2412", "naca0024"), ("fx63137", "naca0009")):
+        airfoils = [Airfoil(name) for name in pair]
+        kulfans = [a.to_kulfan_airfoil() for a in airfoils]
+        volumes = []
+        for foils in (airfoils, kulfans):
+            wing = Wing(xsecs=[WingXSec([0, y, 0], 0.5, airfoil=a) for y, a in zip((0, 2), foils)])
+            assert wing.volume() == pytest.approx(2 * 0.5**2 * onp.mean(areas(foils)), rel=1e-13)
+            assert wing.subdivide_sections(3).volume() == pytest.approx(wing.volume(), rel=1e-13)
+            volumes.append(wing.volume())
+        change = 2 * 0.5**2 * onp.mean(onp.subtract(areas(kulfans), areas(airfoils)))
+        assert volumes[1] - volumes[0] == pytest.approx(change, abs=1e-15)
+
+
+def test_volume_of_one_cross_section():
+    """A wing of one cross-section has no volume, as in 4.6 (it gave None)."""
+    wing = Wing(xsecs=[WingXSec([0, 0, 0], 1.0, airfoil=Airfoil("naca0012"))])
+    assert wing.volume() == 0
+    assert len(wing.volume(per_section=True)) == 0
+
+
+def test_smooth_wing_of_unknown_coordinates_and_chords():
+    """Its cross-sections would be fits as Kulfan airfoils, which need numbers: an error that names the wing and the
+    cure (it was a `TypeError` of `np.argmax()`)."""
+    import numpy as onp
+
+    opti = asb.Opti()
+    points = onp.asarray(Airfoil("naca2412").coordinates)
+    airfoil = Airfoil("var", coordinates=np.stack([points[:, 0], opti.variable(init_guess=points[:, 1])], axis=1))
+    xsecs = [WingXSec([0, 0, 0], 1.0, airfoil=airfoil), WingXSec([0, 1, 0.1], opti.variable(init_guess=0.8),
+             airfoil=Airfoil("naca0012")), WingXSec([0, 2, 0.4], 0.6, airfoil=airfoil)]  # fmt: skip
+    with pytest.raises(ValueError, match="The smooth wing 'w' joins the airfoil 'var'.*`KulfanAirfoil`"):
+        Wing(name="w", symmetric=True, loft="smooth", xsecs=xsecs).subdivide_sections(4)

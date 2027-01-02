@@ -327,8 +327,13 @@ def _get_airfoil_between(
 def _get_airfoils_of_strips(wing, ratio: int, spacing_function) -> list[Airfoil]:
     """
     Return the airfoil in the middle of each section with a span, from root to tip, of the wing after
-    `wing.subdivide_sections(ratio, spacing_function)`, or of the wing itself if `ratio` is 1.
+    `wing.subdivide_sections(ratio, spacing_function)`, or of the wing itself if `ratio` is 1. (Of a placed smooth wing,
+    whose sections are 4 pieces of each of its curve's, `subdivide_sections()` splits its curve's: the middles of
+    those pieces. Those of its own sections went to the first strips, so a smooth wing of different airfoils got the
+    root's airfoils along its span: `LiftingLine`'s CL 17% low.)
     """
+    if ratio > 1 and getattr(wing, "_curve", None) is not None:
+        wing, ratio = wing.subdivide_sections(ratio, spacing_function), 1
     fractions = spacing_function(0, 1, ratio + 1) if ratio > 1 else np.array([0.0, 1.0])
     middles = (fractions[:-1] + fractions[1:]) / 2
     return [

@@ -38,7 +38,9 @@ def test_at_cross_sections_are_the_points_of_mesh_body(monkeypatch):
     points), and the polygon's origin is the point with the least x/c."""
     wing = make_wing()
     polygons = [wing.section_at(fraction) for fraction in (0, 1)]
-    monkeypatch.setattr(asb.Airfoil, "repanel", lambda self, **kwargs: self)
+    from aerosandbox.geometry import _chart
+
+    monkeypatch.setattr(_chart, "spaced", lambda charts, *args: wing._outline_coordinates())
     mesh_points, _ = wing.mesh_body(mesh_symmetric=False)
     mesh_points = mesh_points.reshape(-1, len(wing.xsecs), 3)
     for (polygon, frame), j in zip(polygons, (0, 2)):
@@ -117,6 +119,10 @@ def test_smooth_loft():
     points = in_space(polygon, frame)
     assert out_of_plane(points) < 1e-12
     assert onp.abs(wing.signed_distance(points)) == pytest.approx(0, abs=1e-7)
+    ### Given from the tip, the same section, also in the piece next to the root, which is cut (was cut at the tip)
+    for fraction in (0.05, 0.9):
+        tip_first = in_space(*wing._reversed().section_at(1 - fraction))
+        assert tip_first == pytest.approx(in_space(*wing.section_at(fraction)), abs=1e-9)
 
 
 def test_numbers_only():
