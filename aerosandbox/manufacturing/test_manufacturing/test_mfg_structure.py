@@ -1317,6 +1317,12 @@ def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
         secs = mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, chord=(0, 0.3)),
                                         mfg.TrailingEdge(SQUARE)]).sections(wing)
         assert "trailing edge" not in {row["member"] for row in secs.margins(bending_moment=1.0).rows}
+        # A film's stock given as a `Skin` is a film, too: no margins (the review's Mylar had a buckling index of 2.9e6)
+        mylar = mfg.Stock("Mylar", "film", 1390, thickness=12e-6, material=Material(4e9, 4e9 / 2.6, 1390, 1e8, 5e7))
+        secs = mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, chord=(0, 0.3)),
+                                        mfg.Skin(mylar, chord=(0.3, 1))]).sections(wing)  # fmt: skip
+        assert {row["member"] for row in secs.margins(bending_moment=1.0).rows} == {
+            "spar cap (upper)", "spar cap (lower)", "shear web", "skin 1 (upper)", "skin 1 (lower)"}
     # Where the airfoil is thinner than the caps and covers stacked (Feather's at 0.45 c: 1 mm), no web fits: an
     # optimizer of the shear center went there (GJ 10% low, the shear center 2.8% of the chord ahead of the finite elements)
     feather = _wing(_feather_airfoil(), chords=(0.21, 0.21))

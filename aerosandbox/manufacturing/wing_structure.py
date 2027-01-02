@@ -1953,7 +1953,7 @@ class WingStructure(AeroSandboxObject):
         for c in covers:
             thickness = _size(c.stock, "thickness") if c.thickness is None else c.thickness
             out.append(b._Cover(names[id(c)], thickness, c.stock.density, c.stock.material, c.chord, c.side, c.grain_deg,
-                                film=isinstance(c, Film)))
+                                film=isinstance(c, Film) or c.stock.form == "film"))  # (By its stock, also as a `Skin`)
         for cap in caps:
             rods = cap._rods()
             layers = tuple((_size(layer.stock, "diameter" if rods else "thickness"), layer.ends_at, layer.stock.density)
