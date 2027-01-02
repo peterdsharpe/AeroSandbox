@@ -1182,15 +1182,19 @@ class Fuselage(AeroSandboxObject):
         curve = self._curve_of_loft()
         stacked.xyz_normal = normals
 
-        points = [_is_point(xsec) for xsec in self.xsecs]
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
-            # Between different shapes, the outlines of the straight surface are blends of both
-            plan = None if curve is not None and curve[1][i] else _blend_plan(xsec_a, xsec_b, points[i : i + 2])
-            # The points of the surface vary linearly, not the shape. So, each piece's is the superellipse through its
-            # corners; where one end is a point, which has no shape, of the other's (also where the other's sizes are zero)
-            shape_a, shape_b = xsec_a.shape, xsec_b.shape
-            if points[i] or points[i + 1]:
-                shape_a = shape_b = shape_b if points[i] else shape_a
+            # Between different shapes, the outlines of the straight surface are blends of both. The points of the
+            # surface vary linearly, not the shape: so each piece's is the superellipse through its corners, of the one
+            # shape where there is one (where both ends have it, or the other end is a point, which has no shape)
+            one_shape = None
+            plan = None
+            if xsec_a._blend is None and xsec_b._blend is None and onp.all(_known_same(xsec_a.shape, xsec_b.shape)):
+                one_shape = 1 / (1 / xsec_a.shape)  # (As the corners' formula gives it)
+            elif not (curve is not None and curve[1][i]):
+                points = _is_point(xsec_a), _is_point(xsec_b)
+                plan = _blend_plan(xsec_a, xsec_b, points)
+                if any(points):
+                    one_shape = 1 / (1 / (xsec_b.shape if points[0] else xsec_a.shape))
             for s in length_fractions_along_section:
                 if s == 0:
                     new_xsecs.append(xsec_a)
@@ -1205,7 +1209,9 @@ class Fuselage(AeroSandboxObject):
                 width = xsec_a.width * a_weight + xsec_b.width * b_weight
                 height = xsec_a.height * a_weight + xsec_b.height * b_weight
 
-                shape = _corner_shape(shape_a, shape_b, xsec_a.width, xsec_b.width, xsec_a.height, xsec_b.height, b_weight)
+                shape = one_shape if one_shape is not None else _corner_shape(
+                    xsec_a.shape, xsec_b.shape, xsec_a.width, xsec_b.width, xsec_a.height, xsec_b.height, b_weight
+                )
 
                 piece = (FuselageXSec if plan is None else _FuselageXSecOfLoft)(
                     xyz_c=xsec_a.xyz_c * a_weight + xsec_b.xyz_c * b_weight,
@@ -1219,10 +1225,10 @@ class Fuselage(AeroSandboxObject):
                     analysis_specific_options=xsec_a.analysis_specific_options,
                 )
                 if plan is not None:  # The width and height of the second shape: linear in those of both ends
-                    shape_a, shape_b, (width_a, height_a), (width_b, height_b) = plan
+                    first, second, (width_a, height_a), (width_b, height_b) = plan
                     piece._blend = (
-                        shape_a,
-                        shape_b,
+                        first,
+                        second,
                         width_a * a_weight + width_b * b_weight,
                         height_a * a_weight + height_b * b_weight,
                     )
@@ -1454,7 +1460,10 @@ def _outline(terms: tuple | list, cosines, sines) -> tuple:
 def _is_point(xsec: "FuselageXSec") -> bool:
     """Whether a cross-section is known to be a point: of a width and a height that are numbers (or arrays of NumPy),
     and zero."""
-    return all(np.is_number(x) and bool(onp.all(onp.asarray(x) == 0)) for x in (xsec.width, xsec.height))
+    for x in (xsec.width, xsec.height):
+        if not (x == 0 if isinstance(x, (int, float)) else isinstance(x, (onp.number, onp.ndarray)) and not onp.any(x)):
+            return False
+    return True
 
 
 def _perimeter_fit(width, height, shape):
@@ -1523,8 +1532,12 @@ def _perimeters(xsecs: "FuselageXSec") -> tuple:
     widths, heights, shapes = xsecs.width, xsecs.height, xsecs.shape
     n = np.length(widths)
     width, height = (widths[:-1] + widths[1:]) / 2, (heights[:-1] + heights[1:]) / 2
-    same = onp.zeros(n - 1, bool) | (xsecs._blend is None and _known_same(shapes[:-1], shapes[1:]))
-    similar = same & _known_same(widths[:-1] * heights[1:], widths[1:] * heights[:-1])
+    if xsecs._blend is None and all(type(x) is onp.ndarray for x in (widths, heights, shapes)):  # (Quickly, of numbers)
+        same = shapes[:-1] == shapes[1:]
+        similar = same & (widths[:-1] * heights[1:] == widths[1:] * heights[:-1])
+    else:
+        same = onp.zeros(n - 1, bool) | (xsecs._blend is None and _known_same(shapes[:-1], shapes[1:]))
+        similar = same & _known_same(widths[:-1] * heights[1:], widths[1:] * heights[:-1])
     if similar.all():  # The fit is homogeneous: halfway, the mean of the ends'
         return xsecs.xsec_perimeter(), None, similar
     if same.all():  # Superellipses of one shape: one fit for all
@@ -1571,8 +1584,6 @@ def _blend_plan(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec", points: Sequence
     `ValueError` if it would blend more than two.
     """
 
-    if xsec_a._blend is None and xsec_b._blend is None and onp.all(_known_same(xsec_a.shape, xsec_b.shape)):
-        return None
     shapes: list = []
     sizes = []  # Of each cross-section: the width and the height of each of its superellipses
     for xsec, point in zip((xsec_a, xsec_b), points):
@@ -2045,8 +2056,8 @@ class _FuselageXSecOfLoft(FuselageXSec):
     _private_data = ("_blend",)  # What files hold of these; see `AeroSandboxObject`
 
     def __setattr__(self, name: str, value: Any) -> None:
-        blend = self.__dict__.get("_blend")
-        if blend is not None and name in ("width", "height") and name in self.__dict__:  # An edit: each part keeps its share
+        blend = self.__dict__.get("_blend") if name in ("width", "height") and name in self.__dict__ else None
+        if blend is not None:  # An edit: each part keeps its share
             k, other = (2, "height") if name == "width" else (3, "width")
             old, size = getattr(self, name), blend[k]
             # (Of a size of zero, no surface says how it divides: as the other size does, or in halves)

@@ -972,7 +972,9 @@ class _StraightOutlines:
         """
         Of parallel axes: whether points of coordinates x, y at t are inside the outline, the sum of the terms'
         superellipses, each of its share of the axes there. Along it, x falls and y rises with the angle from 0 to
-        pi / 2: the angle where its x is the point's, by bisection, and there, whether the point's y is below it.
+        pi / 2: the angle where its x is the point's, by bisection, and there, whether the point's y is below it. (As each
+        coordinate at an angle grows with the shape, the outline lies between the superellipses of the least and the
+        largest shape: inside the first, or outside the second, a point needs no bisection.)
         """
         w = t[:, None, None]
         weights = onp.concatenate([1 - w, w], 1)  # (point, end, 1)
@@ -982,13 +984,19 @@ class _StraightOutlines:
         )
         y_shares, z_shares = (s / nonzero(s.sum(-1, keepdims=True)) for s in (y_shares, z_shares))
         x, y = onp.abs(x), onp.abs(y)
+        sized = (y_shares > 0) | (z_shares > 0)
+        least, largest = onp.min(onp.where(sized, shapes, onp.inf), -1), onp.max(onp.where(sized, shapes, 0), -1)
+        within = x**least + y**least < 1
+        open_ = onp.flatnonzero(~within & (x**largest + y**largest < 1))
+        x, y, shapes, y_shares, z_shares = (a[open_] for a in (x, y, shapes, y_shares, z_shares))
         low, high = onp.zeros_like(x), onp.full_like(x, onp.pi / 2)
         for _ in range(52):
             middle = (low + high) / 2
             beyond = onp.sum(y_shares * onp.cos(middle)[:, None] ** (2 / shapes), -1) > x
             low, high = onp.where(beyond, middle, low), onp.where(beyond, high, middle)
         s = onp.sin((low + high) / 2)[:, None]
-        return (x < 1) & (y < onp.sum(z_shares * s ** (2 / shapes), -1))
+        within[open_] = (x < 1) & (y < onp.sum(z_shares * s ** (2 / shapes), -1))
+        return within
 
     def _ruled(self, index, t, x, y):
         """Whether points of coordinates x, y in the plane at t are inside the outline where the rulings cross it."""
