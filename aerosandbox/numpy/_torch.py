@@ -277,6 +277,10 @@ def _change_dynamo() -> None:
             if ours and "out" not in kwargs and _function_at(name) is self.value:
                 name = ConstantVariable.create(name)
                 return SourcelessBuilder.create(tx, call).call_function(tx, [name, *args], kwargs)
+        shape = args[1] if self.value is np.reshape and len(args) == 2 and args[1].is_python_constant() else None
+        if shape is not None and type(shape.as_python_constant()) is int:
+            # `np.reshape(a, -1)` of an array of NumPy: PyTorch 2.16 traces only a shape given as a tuple
+            args = [args[0], ConstantVariable.create((shape.as_python_constant(),))]
         return numpy_function(self, tx, args, kwargs)  # As `Array.__array_function__()`: NumPy's own
 
     mp_ass_subscript_impl.original = original  # ty: ignore[missing-attribute]
@@ -370,7 +374,7 @@ for _name in _OPERATORS.split():
     ):
         # (NumPy's own arrays are of no library: `torch.compile()` cannot trace how `library_of()` finds that the first time)
         is_numpy = isinstance(other, (np.ndarray, np.generic))
-        if type(other) not in _TENSORS_AND_NUMBERS and not is_numpy and library_of(other) == "unsolved":
+        if not is_numpy and type(other) not in _TENSORS_AND_NUMBERS and library_of(other) == "unsolved":
             return NotImplemented
         with torch._C.DisableTorchFunctionSubclass():
             if is_numpy:

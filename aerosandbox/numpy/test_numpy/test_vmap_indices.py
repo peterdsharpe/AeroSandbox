@@ -399,3 +399,36 @@ def test_numpy_and_nested_compiles_under_torch_compile():
     reload = "import importlib, torch, aerosandbox.numpy._torch as t; f = torch.compile; importlib.reload(t); "
     run = "assert torch.compile is f and f(lambda x: x + 1, backend='eager')(torch.ones(1)) == 2"
     subprocess.run([sys.executable, "-c", reload + run], check=True)
+
+
+def test_library_under_torch_compile():
+    """
+    Functions of AeroSandbox give under `torch.compile()` what they give without it, where PyTorch 2.16 raised an error of
+    its own (`x = np.asarray(x)` of a tensor that it was given, with a graph break after it; an array of objects;
+    `np.reshape(a, -1)` of an array of NumPy) or gave `locals()` without some names after a graph break.
+    """
+    if not torch._dynamo.is_dynamo_supported():
+        pytest.skip("torch.compile() does not work with this Python")
+    from aerosandbox.library.propulsion_electric import electric_propeller_propulsion_analysis
+
+    x = onp.array([0.0, 0.3, 1.0, 1.5])
+    cases = {
+        "np.asarray(f)": lambda f: np.integrate_discrete_intervals(f, x),
+        "array of objects": lambda x0: np.finite_difference_coefficients(x, x0, 2),
+        "np.reshape(a, -1)": lambda v: v * np.reshape(onp.ones((2, 2)), -1),
+        "locals()": lambda t: electric_propeller_propulsion_analysis(
+            total_thrust=t, n_engines=2, propeller_diameter=0.5, op_point=asb.OperatingPoint(velocity=20.0),
+            motor_kv=500.0, motor_no_load_current=0.5, motor_resistance=0.05, wire_resistance=0.01, battery_voltage=22.0,
+        ),
+    }
+    inputs = {"np.asarray(f)": torch.tensor([1.0, 2.0, 4.0, 3.0], dtype=torch.float64)}
+    for case, f in cases.items():
+        torch._dynamo.reset()
+        value = inputs.get(case, torch.tensor(0.2, dtype=torch.float64))
+        want, got = f(value.requires_grad_()), torch.compile(f, backend="eager")(value)
+        want, got = (want, got) if isinstance(want, dict) else ({"": want}, {"": got})
+        assert list(got) == list(want), case
+        for k, v in want.items():
+            if isinstance(v, torch.Tensor):
+                torch.testing.assert_close(got[k], v, msg=f"{case}: {k}")
+                assert got[k].requires_grad == v.requires_grad, (case, k)
