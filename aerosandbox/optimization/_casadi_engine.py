@@ -1338,7 +1338,7 @@ def _unflatten(column, shape: tuple[int, int]):
 
 def adopt(x: cas.MX | cas.DM, formula_of: Callable | None = None) -> u.Unsolved | np.ndarray:
     """
-    Turn a matrix of CasADi into an array. A column gets one dimension, and a single number none. `formula_of(inputs)`, if
+    Turn a matrix of CasADi into an array. A column gets one dimension, and a single number none. `formula_of(inputs, shape)`, if
     given, gives the same for arrays of PyTorch and JAX, of the values of these input nodes (as for derivatives, see
     `_formula_of_derivatives()`); else an expression of CasADi refuses them.
     """
