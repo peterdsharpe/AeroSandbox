@@ -757,6 +757,13 @@ def test_analyze_holds_the_design_and_solves_its_trims():
     notes = "\n".join(error.value.__notes__)
     assert re.search(r"slow/ at trim.py:\d+: missed by", notes) and "fast/" not in notes  # Only what is missed
 
+    # Without unknowns of analyses, the design is the point, as a solve that converged at once (it used to have no status)
+    plain = asb.Opti()
+    y = plain.variable(init_guess=3)
+    plain.minimize(y**2)
+    point = plain.analyze()
+    assert point(y) == 3 and point.success and point.status == "converged" and point.iterations == 0
+
 
 def test_requirements_trim_with_an_analysis_that_is_a_partial_over_a_variable():
     """

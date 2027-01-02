@@ -1326,7 +1326,8 @@ class Opti:
             If True, then upon calling `Opti.solve()`, the values of all frozen variables (in
             the categories given by `freeze`) will be loaded from the
             cache file at `cache_filename`, rather than using their `init_guess`. (Variables
-            manually frozen with `Opti.variable(freeze=True)` keep their `init_guess` value.)
+            manually frozen with `Opti.variable(freeze=True)` keep their `init_guess` value, and a value given to a
+            solve in its `parameter_mapping` holds over the cache's.)
         save_to_cache_on_solve : bool
             If True, then upon a successful `Opti.solve()`, the solved values of all
             variables will be saved to the cache file at `cache_filename`.
@@ -1409,6 +1410,11 @@ class Opti:
         self._held_quiet = False  # In `solve_sweep()` and `solve_multistart()`: one warning of held choices, after the runs
         self._failures_quiet = False  # In `solve_multistart()`: no warning of a failed solve, which its result reports
         self._start_steps: tuple[int, dict] = (-1, {})  # For `_start_values()`: (`_changes_of_start`, values by step)
+
+    def _freezes(self, category: str) -> bool:
+        """Whether `freeze` freezes the variables of this category: it names it, as a string alone or in a list, or is "all"."""
+        categories = self.variable_categories_to_freeze
+        return categories == "all" or category in ([categories] if isinstance(categories, str) else categories)
 
     ### Primary Methods
 
@@ -1654,8 +1660,7 @@ class Opti:
             # Of the shape of the expression
             init_guess = value if init_guess is None else np.add(init_guess, np.zeros(np.shape(value)))
         is_manually_frozen = freeze
-        categories = self.variable_categories_to_freeze
-        freeze = freeze or category in categories or categories in (category, "all")
+        freeze = freeze or self._freezes(category)
 
         ### The solution does not depend on the initial guess and the scale. (If JAX traces them, they are unknown now.)
         traced_guess = None
@@ -1676,7 +1681,9 @@ class Opti:
                     guess = as_array(init_guess)
                     return guess if shape is None else _spread(guess, shape)
                 raise TypeError(
-                    "The `init_guess` for a new Opti variable must not be a function of an existing Opti variable."
+                    "The `init_guess` of a new variable must not depend on an existing Opti variable, also after a "
+                    "solve. For a number from a solution, give `sol(expression)` or `opti.value(expression)`; to start "
+                    "all variables from a solution, `opti.set_initial(sol)`."
                 ) from None
 
         if n_vars is not None:  # The rule of the old name
@@ -1732,7 +1739,7 @@ class Opti:
         is_free = scale is None and not log_transform and not np.any(init_guess)
         if scale is None:
             # The solver then sees numbers of order 1. For the logarithm, this is so whatever the units are.
-            scale = init_guess if log_transform else np.mean(np.fabs(init_guess)) or 1
+            scale = init_guess if log_transform else np.size(init_guess) and np.mean(np.fabs(init_guess)) or 1  # (1 if empty)
         scale = np.asarray(scale)
         if np.any(self._value_now(scale) <= 0):
             raise ValueError("The 'scale' argument must be a positive number.")
@@ -2571,6 +2578,13 @@ class Opti:
         x = as_array(x)
         nodes = _unsolved.in_order(x, is_done=self._stores.__contains__)
         if type(x) is not Unsolved or not all(map(self._is_selection, nodes)):
+            if type(x) is Unsolved and any(
+                i.node in _owners and _owners[i.node]() is not self for i in _unsolved.get_inputs(x)
+            ):
+                raise TypeError(
+                    f"{x!r} is of another `Opti`, or of one that no longer exists: set its value there, or pass what "
+                    "this `Opti`'s `variable()` or `parameter()` returned."
+                )
             raise TypeError(
                 f"To set a value or an initial guess, pass what `opti.variable()` or `opti.parameter()` returned, or some "
                 f"elements of it, but not {x!r}."
@@ -2665,8 +2679,10 @@ class Opti:
         Set the initial guess: of a variable, or some of its elements, with `opti.set_initial(x, value)`; or the whole
         start, with one argument:
 
-        * `opti.set_initial(sol)`: the variables of a solution of this problem, perhaps with other parameter values,
-          such as to start the next solve from it.
+        * `opti.set_initial(sol)`: the variables of a solution, perhaps with other parameter values, such as to start
+          the next solve from it. Of this `Opti`, each variable and constraint that the solution has takes its value (one
+          made since keeps its own); of another `Opti`, they are taken in order where all have the same labels and
+          shapes, as the same script makes them, and otherwise found by label, as from a record (below).
         * `opti.set_initial(path)`: an iterate that `opti.solve(checkpoint=path)` saved, or a record of `sol.save()`,
           for example to resume a solve that stopped when the computer ran out of memory; also a dictionary of initial
           guesses by label, or a row of `asb.load_records()` as it is, `table.loc[i]` (its variables, without those
@@ -2754,11 +2770,7 @@ class Opti:
             if value is not None or verbose:
                 raise TypeError("`opti.set_initial(sol)` takes a solution alone, without a value or `verbose`.")
             self._start = None
-            if len(self._problem.variables) == len(x._problem.variables):  # Of this problem
-                self._set_initial_from_sol(x, initialize_primals, initialize_duals)
-            else:  # Of variables still to come, or of another problem: by label, as a record
-                saved = x.opti._checkpoint_arrays(x._values, 0)
-                self._start_from(saved, "the solution", initialize_primals, initialize_duals, False)
+            self._set_initial_from_sol(x, initialize_primals, initialize_duals)
         elif isinstance(x, (str, Path, dict)) or _is_row(x):
             if value is not None:
                 raise TypeError("`opti.set_initial(path)` takes a checkpoint, record or dictionary alone, without a value.")
@@ -2916,9 +2928,11 @@ class Opti:
         return self._point().explain(variable, states)
 
     def _value_now(self, x: Any) -> Any:
-        """Return the value of an expression with the present values of the parameters, not those of the last solve."""
-        solved = self._newest_values if self._is_solved else {}
-        return OptiSol(self, _values={**solved, **self._get_values(self._parameters)})(x)
+        """
+        Return the value of an expression of parameters, with their present values. An expression of variables has none:
+        this raises a `RuntimeError`, before a solve as after one.
+        """
+        return OptiSol(self, _values=self._get_values(self._parameters))(x)
 
     @property
     def debug(self) -> "_Debug":
@@ -3166,19 +3180,7 @@ class Opti:
         if self.load_frozen_variables_from_cache:
             solution_dict = self._get_solution_dict_from_cache()
 
-            # Normalize `variable_categories_to_freeze` to a list of category names. (A bare string is
-            # allowed - `Opti.variable()` handles that case too - and "all" means every category.)
-            if isinstance(self.variable_categories_to_freeze, str):
-                if self.variable_categories_to_freeze == "all":
-                    categories_to_freeze = list(self.variables_categorized.keys())
-                else:
-                    categories_to_freeze = [self.variable_categories_to_freeze]
-            else:
-                categories_to_freeze = self.variable_categories_to_freeze
-
-            for category in categories_to_freeze:
-                if category not in self.variables_categorized:
-                    continue  # There is nothing to freeze.
+            for category in [c for c in self.variables_categorized if self._freezes(c)]:
                 if category not in solution_dict:
                     raise RuntimeError(
                         f'Cannot load frozen variables from the cache "{self.cache_filename}", since it has no '
@@ -3209,8 +3211,8 @@ class Opti:
                             f'Use `freeze_style="parameter"` (the default) if you want to load frozen variables '
                             f"from a cache file."
                         )
-                    if var.node not in self._manually_frozen:
-                        parameter_mapping = {**parameter_mapping, var: val}
+                    if var.node not in self._manually_frozen:  # (A value given for it here holds over the cache's)
+                        parameter_mapping = {var: val, **parameter_mapping}
 
         ### Map any parameters to needed values
         for k, v in parameter_mapping.items():
@@ -3403,8 +3405,8 @@ class Opti:
             optimum's objective and then sits about it: `acceptable=dict(tolerance=5e-2,
             iterations=15, objective_change=1e-4)`.
         warm_start : OptiSol | None
-            [Optional] Start from this solution of the same problem (possibly with other parameter
-            values): from its variables and dual variables, as `opti.set_initial(sol,
+            [Optional] Start from this solution (possibly with other parameter values, or of a problem
+            that has changed since): from its variables and dual variables, as `opti.set_initial(sol,
             initialize_duals=True)` sets them, but for this solve only: afterwards, also after an
             error or Ctrl-C, the initial guess is as before. The solver moves this start off the bounds by only
             1e-9, so that it stays at the point it is given rather than moving inside first. (IPOPT:
@@ -3837,8 +3839,10 @@ class Opti:
         with self._keeping_initial():
             if at is not None:
                 self.set_initial(at)
-            if not own.variables:
-                return self.initial()
+            if not own.variables:  # Nothing to solve: the design is the point, as a solve that converged at once
+                sol = self.initial()
+                sol._stats = {"success": True, "return_status": "Solve_Succeeded", "iter_count": 0}
+                return sol
             self._problem_so_far, self._engine, self._wholes, self._evaluators = own, None, {}, {}
             self._checks_later = True  # Its report says what is missed, not a warning
             self.save_to_cache_on_solve = False
@@ -6143,23 +6147,38 @@ class Opti:
         self._set_initial_from_sol(sol, initialize_primals, initialize_duals)
 
     def _set_initial_from_sol(self, sol: "OptiSol", initialize_primals: bool, initialize_duals: bool) -> None:
-        """Start from a solution of this problem: see `set_initial()`."""
-        own, other = self._problem, sol._problem
+        """
+        Start from a solution: see `set_initial()`. Its variables and constraints go to the same ones here: in its own
+        `Opti`, those that it has; in another, by position where all have the same labels and shapes. Otherwise, it is
+        fitted to this problem by label, as a record.
+        """
+        then = sol._problem
+        solved = {x.node for x in then.variables} & sol._values.keys()  # (A point made before the build has fewer)
+        if sol.opti is self:
+            variables = [(i, i) for i in self._variables if i.symbol.node in solved]
+            constraints = [(c, c) for c in then.constraints]
+        else:
+            other = sol.opti
+            is_same = [(k, v.value.shape) for k, v in self._checkpoint_keys()] == [
+                (k, v.value.shape) for k, v in other._checkpoint_keys()
+            ] and (
+                not initialize_duals
+                or [(label, c.g.shape) for label, c in zip(self._constraint_labels(), self._constraints)]
+                == [(label, c.g.shape) for label, c in zip(other._constraint_labels(), other._constraints)]
+            )
+            if not is_same:  # Of variables still to come, or of another problem
+                saved = other._checkpoint_arrays(sol._values, 0)
+                self._start_from(saved, "the solution", initialize_primals, initialize_duals, False)
+                return
+            variables = [(new, old) for new, old in zip(self._variables, other._variables) if old.symbol.node in solved]
+            constraints = list(zip(self._constraints, other._constraints))
+        constraints = [(new, old) for new, old in constraints if old.dual.node in sol._values]
         # The scales can differ, as they come from the initial guesses by default. So this uses the user's units.
         if initialize_primals:
-            new_ones, old_ones = [
-                [
-                    i.array
-                    for i in opti._variables
-                    if i.array is not None  # (Always, for variables)
-                    and i.symbol.node in {x.node for x in problem.variables}
-                ]
-                for opti, problem in ((self, own), (sol.opti, other))
-            ]
-            for new, old in zip(new_ones, old_ones, strict=True):
-                self.set_initial(new, sol._get_numbers(old))
+            for new, old in variables:
+                self.set_initial(cast(Unsolved, new.array), sol._get_numbers(old.array))
         if initialize_duals:
-            for new, old in zip(own.constraints, other.constraints, strict=True):
+            for new, old in constraints:
                 units = self._value_now(new.unit) / sol._get_numbers(old.unit)
                 self.set_initial(new.dual, sol._values[old.dual.node] * units)
         self._warm_start_duals = initialize_duals

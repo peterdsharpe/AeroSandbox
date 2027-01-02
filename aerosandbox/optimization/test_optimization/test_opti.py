@@ -265,6 +265,16 @@ def test_variable_with_invalid_options():
     for error, message, kwargs in cases:
         with pytest.raises(error, match=message):
             opti.variable(**kwargs)
+    # A guess from another variable, also after a solve, where it used to take the solution's value
+    opti.minimize((x - 2) ** 2)
+    opti.solve(verbose=False)
+    with pytest.raises(TypeError, match=r"existing Opti variable, also after a solve.*opti\.value\(expression\)"):
+        opti.variable(init_guess=2 * x)
+    # No elements, no warning: its scale is 1 (the mean of no guesses used to be NaN)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        empty = opti.variable(init_guess=onp.zeros(0))
+    assert opti._variables[-1].scale == 1 and opti.solve(verbose=False)(empty).shape == (0,)
     # These used to give NaN in a constraint, and an unclear error of the solver.
     all_bounds: list[dict[str, Any]] = [
         {"lower": -1},
@@ -1197,6 +1207,12 @@ def test_variables_of_another_opti():
         opti.minimize(objective)
         with pytest.raises(ValueError, match=rf"depends on {kind} of another `Opti`: "):
             opti.solve(verbose=False)
+    # Nor can it set their values, which said to pass what `opti.parameter()` returned
+    opti = asb.Opti()
+    opti.minimize(opti.variable(init_guess=1) ** 2)
+    for set_value in (lambda: opti.solve({p: 5}, verbose=False), lambda: opti.set_initial(y, 3)):
+        with pytest.raises(TypeError, match="is of another `Opti`, or of one that no longer exists: set its value there"):
+            set_value()
 
 
 ### `Opti.solve()`
@@ -1799,6 +1815,39 @@ def test_warm_start_from_a_problem_with_other_scales():
         assert get_initial_guess(other, y) == pytest.approx(sol(x))
         if not log_transform:  # The derivative of x**2 at 2, for the scaled bound
             assert get_initial_guess(other, other.lam_g) == pytest.approx([-40])
+
+
+def test_start_from_a_solution_of_the_same_variables():
+    """
+    A solution starts the same variables and constraints: of its own `Opti`, those it has, also after the problem gained
+    some (which used to raise a `zip()` error); of another, by label (they used to be taken in order, by their count).
+    """
+
+    def build(names):
+        opti = asb.Opti()
+        v = {name: opti.variable(init_guess=1, name=name) for name in names}
+        dual = opti.subject_to(v["span"] <= 25)
+        opti.minimize((v["span"] - 30) ** 2 + (v["chord"] - 2) ** 2)
+        return opti, v, dual
+
+    opti, v, dual = build(["span", "chord"])
+    sol = opti.solve(verbose=False)
+    other, w, _ = build(["chord", "span"])
+    other.set_initial(sol)
+    assert get_initial_guess(other, [w["span"], w["chord"]]) == pytest.approx([25, 2])
+    three, four = asb.Opti(), asb.Opti()  # Of other shapes: what differs, not NumPy's error
+    three.minimize(np.sum(three.variable(init_guess=onp.ones(3), name="x") ** 2))
+    four.minimize(np.sum(four.variable(init_guess=onp.ones(4), name="y") ** 2))
+    with pytest.raises(ValueError, match="does not fit this problem"):
+        four.set_initial(three.solve(verbose=False))
+
+    limit = opti.parameter(1.5)
+    new = opti.subject_to(v["chord"] <= limit)
+    opti.set_initial(sol, initialize_duals=True)
+    assert get_initial_guess(opti, [dual, new]) == pytest.approx([sol(dual), 0])  # The new one keeps its own
+    assert opti.solve(verbose=False, warm_start=sol)(v["chord"]) == pytest.approx(1.5)
+    sweep = opti.solve_sweep({limit: [1.0, 1.5]}, warm_start=sol, verbose=False)
+    assert sweep(v["chord"]) == pytest.approx([1, 1.5])
 
 
 def make_rosenbrock(n=6):
