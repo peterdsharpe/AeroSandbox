@@ -1133,6 +1133,7 @@ def test_modes_without_inertia_raise_an_error():
 def test_equations_of_straight_flight_warn_in_a_turn():
     """`get_modes()` warns where the op_point turns, as `trim.op_point` of a turn does, and only there."""
     inputs = make_random_airplanes(3)
+    inputs["aero"] |= dict(CLu=0.0, CDu=0.0, Cmu=0.0)  # (Else it may warn of these, once)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         asb.get_modes(**inputs)
@@ -1140,6 +1141,28 @@ def test_equations_of_straight_flight_warn_in_a_turn():
     inputs["op_point"].r = onp.array([0.0, 0.14, 0.0])
     with pytest.warns(UserWarning, match=r"The op_point turns: its rates p, q, r reach 0.14 rad/s.*trim.linearize"):
         asb.get_modes(**inputs)
+
+
+def test_equations_without_derivatives_by_the_speed_warn_once():
+    """
+    Without "CLu", "CDu" or "Cmu", the phugoid can be several times off: the equations warn, once in a process, with
+    both cures. Not where they are given, also as 0.
+    """
+    from aerosandbox.dynamics.flight_dynamics.airplane import _warn_without_speed_derivatives
+
+    inputs = make_random_airplanes(2)
+    given = inputs | dict(aero=inputs["aero"] | dict(CLu=0.0, CDu=0.0, Cmu=0.0))
+    _warn_without_speed_derivatives.cache_clear()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        asb.get_modes(**given)
+    with pytest.warns(UserWarning, match=r'no "CLu", "CDu" or "Cmu".*\(u=True\).*trim\.linearize\(\)\.modes\(\)') as caught:
+        asb.get_modes(**inputs)
+    assert len(caught) == 1 and caught[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        asb.get_modes(**inputs)
+        asb.get_characteristic_polynomials(**inputs)
 
 
 def test_added_mass_of_elliptic_and_rectangular_wings_and_of_spheroids():

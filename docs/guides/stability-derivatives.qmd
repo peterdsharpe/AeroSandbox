@@ -122,7 +122,7 @@ for name, meaning, stable_sign in rows:
 
 There is one for each of the six coefficients (`CL`, `CD`, `CY`, `Cl`, `Cm`, `Cn`) and each of the five causes: `a` and `b` for the angle of attack and the sideslip angle, and `p`, `q`, and `r` for the rates of roll, pitch, and yaw. These rates are made dimensionless: `p * b_ref / (2 * velocity)`, `q * c_ref / (2 * velocity)`, and `r * b_ref / (2 * velocity)`. All derivatives are exact slopes at your operating point, by automatic differentiation of the analysis. For sideslip, there is a neutral point, too: `x_np_lateral`.
 
-If you need only some of them, save time with `run_with_stability_derivatives(beta=False, p=False, q=False, r=False)`.
+If you need only some of them, save time with `run_with_stability_derivatives(beta=False, p=False, q=False, r=False)`. Those by the speed, `CLu`, `CDu`, `Cmu` and the others, come with `u=True`: by u / V, at the same angles, atmosphere and rates. The phugoid needs them: at low Reynolds numbers and near Mach 1, the coefficients change with the speed.
 
 ## Ask a second method
 

@@ -1,8 +1,10 @@
 import functools
+import warnings
 from itertools import combinations
 
 import numpy as onp
 
+from aerosandbox._callers import _user_stacklevel
 from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
 from aerosandbox.performance import OperatingPoint
@@ -26,6 +28,8 @@ def _linearized_dynamics(
     points) or a variable of an optimization.
     """
     mass_props._check_that_it_has_inertia()
+    if not all(key in aero for key in ("CLu", "CDu", "Cmu")):
+        _warn_without_speed_derivatives()
 
     S = airplane.s_ref
     c = airplane.c_ref
@@ -139,6 +143,19 @@ def _linearized_dynamics(
     return A_longitudinal, A_lateral
 
 
+@functools.cache  # Once in a process
+def _warn_without_speed_derivatives() -> None:
+    """Warn that the `aero` of the equations of level flight has no derivatives by the speed (see `get_modes()`)."""
+    warnings.warn(
+        '`aero` has no "CLu", "CDu" or "Cmu", so the modes take the coefficients as fixed when the speed changes. At low '
+        "Reynolds numbers and near Mach 1 they are not, and the phugoid can be several times off: for an airplane of "
+        "1.5 kg at 15 m/s, 3.8 times too fast. Use `run_with_stability_derivatives(u=True)`, or `trim.linearize().modes()`, "
+        "which has them, holds in climbs, and counts the added mass of the air. (Give them as 0 to leave them out. This "
+        "warns once.)",
+        stacklevel=_user_stacklevel(),
+    )
+
+
 def _turns(p, q, r, velocity, span) -> str | None:
     """
     The warning of the equations for straight flight where the operating point turns, faster than its rounding: where the
@@ -247,7 +264,7 @@ def get_linearized_dynamics(
         derivatives at trim, about the center of gravity.
 
         A dictionary in this format is returned by, e.g.,
-        `asb.AeroBuildup(...).run_with_stability_derivatives()`. (Make sure that the
+        `asb.AeroBuildup(...).run_with_stability_derivatives(u=True)`. (Make sure that the
         `xyz_ref` of the analysis is the center of gravity, `mass_props.xyz_cg`.)
 
         Angle derivatives are with respect to radians; rate derivatives are with respect to the
@@ -273,15 +290,17 @@ def get_linearized_dynamics(
         * "CDa": d(CD)/d(alpha). Without it, that of an elliptically loaded wing is used.
         * "CLq", "CDq": d(CL)/d(q_hat), d(CD)/d(q_hat). Zero if not given.
         * "CYp", "Cnp": d(CY)/d(p_hat), d(Cn)/d(p_hat). Zero if not given.
+        * "CLu", "CDu", "Cmu", with `run_with_stability_derivatives(u=True)`: derivatives with
+          respect to u / V at a fixed angle of attack, atmosphere and rates: the Mach number times
+          the derivative with respect to it, plus the Reynolds number times the derivative with
+          respect to that. Zero if not given, with a warning, once: at low Reynolds numbers and
+          near Mach 1, the phugoid can then be several times off. If the thrust line does not
+          pass through the center of gravity, add 2 * Cm to "Cmu".
 
         Optional keys, which they do not return (zero if not given):
 
         * "CLadot", "Cmadot": derivatives with respect to d(alpha)/dt * c / (2 * V), from the
           time that the wing's downwash takes to reach the tail.
-        * "CLu", "CDu", "Cmu": derivatives with respect to u / V at a fixed angle of attack: the
-          Mach number times the derivative with respect to it, plus the Reynolds number times
-          the derivative with respect to that. If the thrust line does not
-          pass through the center of gravity, add 2 * Cm to "Cmu".
 
         As in AeroSandbox's analyses, "CL", "CD", and "CY" are in wind axes, and "Cl", "Cn",
         p, and r are in body axes. To use data in stability axes (e.g., from a textbook), set the
@@ -308,7 +327,7 @@ def get_linearized_dynamics(
     --------
     >>> aero = asb.AeroBuildup(
     >>>     airplane=airplane, op_point=op_point, xyz_ref=mass_props.xyz_cg
-    >>> ).run_with_stability_derivatives()
+    >>> ).run_with_stability_derivatives(u=True)
     >>> dynamics = get_linearized_dynamics(airplane, op_point, mass_props, aero)
     >>> np.linalg.eigvals(dynamics["A_longitudinal"])  # The phugoid and the short period
     """
@@ -374,7 +393,7 @@ def get_characteristic_polynomials(
 
     >>> aero = asb.AeroBuildup(
     >>>     airplane=airplane, op_point=op_point, xyz_ref=mass_props.xyz_cg
-    >>> ).run_with_stability_derivatives()
+    >>> ).run_with_stability_derivatives(u=True)
     >>> polynomials = get_characteristic_polynomials(airplane, op_point, mass_props, aero)
     >>> spiral_is_slow = np.polyval(polynomials["lateral"], np.log(2) / 20) >= 0
 
@@ -822,10 +841,10 @@ def get_modes(
     `get_linearized_dynamics()` for the equations and their assumptions. In a climb or a
     descent, they can give the wrong sign of the spiral; for an airplane in trim, use
     `trim.linearize().modes()`, which holds in climbs and turns and counts the added mass of the
-    air. Without "CLu", "CDu" and "Cmu", which AeroSandbox's analyses don't give, the
-    coefficients don't change with the speed at a fixed angle of attack, but at low Reynolds
-    numbers an airfoil's moment does, and that can turn the phugoid's sign. For a glider of 0.7 kg
-    and 2 m of span at 14 m/s (a Reynolds number of 240,000), Cmu = -0.019 makes a
+    air. Give it "CLu", "CDu" and "Cmu", from `run_with_stability_derivatives(u=True)`: without
+    them, the coefficients don't change with the speed at a fixed angle of attack (it warns), but at
+    low Reynolds numbers an airfoil's moment does, and that can turn the phugoid's sign. For a glider
+    of 0.7 kg and 2 m of span at 14 m/s (a Reynolds number of 240,000), Cmu = -0.019 makes a
     phugoid that dies out (-0.105 1/s) a divergence of the speed: +0.185 1/s by
     `trim.linearize().modes()`, which differentiates the analysis in speed too, and +0.18 1/s in a
     flight in time from a small upset. Works with arrays of
@@ -844,10 +863,10 @@ def get_modes(
     aero : dict[str, Vectorizable]
         A dictionary of the aircraft's nondimensional aerodynamic coefficients and stability
         derivatives at trim, about the center of gravity. A dictionary in this format is
-        returned by, e.g., `asb.AeroBuildup(...).run_with_stability_derivatives()`.
+        returned by, e.g., `asb.AeroBuildup(...).run_with_stability_derivatives(u=True)`.
 
         Required keys: "CL", "CD", "Cma", "Cmq", "CYb", "CYr", "Clb", "Clp", "Clr", "Cnb", and
-        "Cnr". The others, such as "CLa", are optional, but the modes are more accurate with
+        "Cnr". The others, such as "CLa" and "CLu", are optional, but the modes are more accurate with
         them. See `get_linearized_dynamics()` for the full list, and for what is assumed if
         they are not given.
     g : float

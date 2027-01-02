@@ -585,7 +585,7 @@ MASS_PROPS = asb.MassProperties(mass=300, x_cg=0.35, Ixx=400, Iyy=500, Izz=800)
 def flight_dynamics_modes(x):
     airplane, op_point = make_airplane(x), asb.OperatingPoint(velocity=40, alpha_deg=3)
     analysis = asb.AeroBuildup(airplane, op_point, model_size="xsmall")
-    aero = analysis.run_with_stability_derivatives()
+    aero = analysis.run_with_stability_derivatives(u=True)
     return get_modes(airplane, op_point, MASS_PROPS, aero=aero)
 
 

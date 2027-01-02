@@ -1453,8 +1453,8 @@ class _Reviewer:
                     path += " (from its Trim)"
                 turning = f"turning at a bank of {angles(bank)} deg" if onp.any(onp.abs(bank) >= 0.05) else "straight"
                 return modes, power["phugoid"], f"{turning} and {path}, with the air's added mass"
-        # Numbers only: the modes of level flight from the stability derivatives, with those by rates
-        aero = _arrays(self._run(analysis, about, op, rates=True), n)
+        # Numbers only: the modes of level flight from the stability derivatives, with those by rates and the speed
+        aero = _arrays(analysis(airplane=about, op_point=op).run_with_stability_derivatives(u=True), n)
         modes = get_modes(about, op, mass, aero, g=g)
         return modes, None, ("as in straight, level flight (in a climb or a turn the spiral can differ, even in sign), "
                              "from its stability derivatives, since it gives no exact derivatives")  # fmt: skip
