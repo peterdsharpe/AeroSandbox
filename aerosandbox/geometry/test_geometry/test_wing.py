@@ -2315,6 +2315,32 @@ def test_pieces_approach_the_smooth_wing(mix):
             assert pieces.volume() == pytest.approx(volume, rel=1e-13 if rounding else 1e-3)
             assert pieces.mass_properties(density=1).xyz_cg == pytest.approx(center, abs=1e-13 if rounding else 4e-4)
         assert pieces.signed_distance(points) == pytest.approx(distances, abs=1e-13 if rounding else 1.2e-3)
+        ### Each piece carries its plane: cut again, or made anew of the same cross-sections, it is the same surface; an
+        ### edit of a piece (or one left out) moves it, as a new wing of the edited cross-sections
+        again = wing.subdivide_sections(2).subdivide_sections(4)
+        assert again.volume() == pytest.approx(volume, rel=1e-13 if rounding else 1e-3)
+        assert Wing(symmetric=wing.symmetric, xsecs=pieces.xsecs).volume() == pytest.approx(pieces.volume(), rel=1e-13)
+        edited = pieces.copy()
+        edited.xsecs[3].chord *= 1.2
+        del edited.xsecs[5]
+        assert edited.volume() > pieces.volume() * 1.01
+        fresh = Wing(symmetric=wing.symmetric, xsecs=[x.copy() for x in edited.xsecs])
+        assert edited.volume() == pytest.approx(fresh.volume(), rel=1e-13)
+
+
+def test_pieces_that_miss_the_whole_warn():
+    """
+    Beside a kink of 45 degrees (the root of a symmetric wing on the plane of symmetry) between two different airfoils,
+    the whole's cross-sections lie in no plane, and its pieces' (in planes) miss it by more than 1e-3 of the volume:
+    `subdivide_sections()` says so, with the cures. (Without a word, those pieces were 4.5% off on a winglet.)
+    """
+    xsecs = [WingXSec([0, 0, 0], 1.0, airfoil=Airfoil("e423")), WingXSec([0.1, 0.5, 0.5], 0.6, airfoil=Airfoil("naca0012"))]
+    wing = Wing(name="w", symmetric=True, xsecs=xsecs)
+    with pytest.warns(UserWarning, match=r"pieces of section 0 of the wing 'w' .* off.* use the wing itself"):
+        pieces = wing.subdivide_sections(8)
+    assert abs(pieces.volume() / wing.volume() - 1) > 1e-3
+    with warnings.catch_warnings(action="error"):  # Of one airfoil, they are the whole
+        Wing(symmetric=True, xsecs=[WingXSec(x.xyz_le, x.chord, airfoil=Airfoil("e423")) for x in xsecs]).subdivide_sections(8)
 
 
 def test_smooth_wing_never_leaves_its_airfoils():
