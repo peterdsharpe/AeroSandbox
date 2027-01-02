@@ -348,3 +348,4 @@ For the pitch rate, plot `np.degrees(flight.q)`.
 - [Static margin](../examples/static-margin.qmd): where to put the wing or the center of gravity.
 - [Stability derivatives](stability-derivatives.qmd): what the numbers behind the modes mean.
 - [Estimate weight, center of gravity, and moments of inertia](weights-and-mass-properties.qmd): the mass properties that these functions need.
+- [Your airplane, measured](measured-airplane.qmd): trims fitted to test glides, and the static margin they give.

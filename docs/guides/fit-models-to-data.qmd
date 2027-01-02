@@ -293,6 +293,16 @@ Between the strong winds, near 20 km, is a calm layer: the place for our solar a
 
 If you need this wind model, you don't have to fit it: `wind_speed_conus_summer_99()` in `aerosandbox.library.winds` is a similar fit, with 18 parameters.
 
+## A parameter that jumps: fit on a grid {#sec-fit-grid}
+
+Some parameters move a model in steps. In `AeroBuildup`, `n_crit` sets where the boundary layer turns turbulent; at the Reynolds numbers of a small glider, the drag bends and jumps with it. Fitted as a variable like the others, such a parameter stops in one of its local optima, and the sensitivities give it an error bar several times too small. [Your airplane, measured](measured-airplane.qmd) fits it on a grid instead:
+
+- **Hold it at each value of a grid** (there, `n_crit` from 4 to 13 in steps of 0.5), as a parameter, and fit the others at each value. `opti.solve_sweep({n_crit: grid}, warm_start=True)` does this, each solve starting from its neighbor's solution. A warm start can carry a local optimum along the grid, so the sweep runs up and down, and each value keeps the better fit of the two.
+- **Weigh each fit by its evidence**, in Laplace's approximation: with the misfit $M_k$ (half the sum of the squared errors, each divided by its error bar) and the covariance $C_k$ of the fit's estimates (from `sol.sensitivity()`, as on that page), $\log w_k = -M_k + \tfrac12 \log\det C_k + \log p(n_k)$, where $p$ is what you knew before about the parameter: there, a normal distribution of 9 ± 2. A fit that explains the data better counts more, and so does one whose estimates are less tightly pinned, since more of its neighbors explain the data too. The weights are then scaled to add up to 1.
+- **Combine the fits as a mixture.** The estimate is $\bar\theta = \sum_k w_k \theta_k$, and its covariance is $\sum_k w_k \left[C_k + (\theta_k - \bar\theta)(\theta_k - \bar\theta)^\mathsf{T}\right]$: the width of each fit, and the spread between fits. The parameter itself gets a variance of $h^2/12$ within each fit, for a grid of step $h$.
+
+How far to trust the result is a question for simulated data, where the truth is known. On that page's glider, for 168 sets of corrections drawn from what the fit assumes you knew before, each flown on simulated days in gusts and in calm air, with each elevator setting off its mark by about 0.2°, three things were needed for error bars that hold. First, the settings are unknowns near their marks, each with its own error, as the measured numbers are: held exact, they left the truth within two error bars on only 79% to 93% of the days. Second, the bars are read at 1.25 times their size: with a dozen flights, the noise of a measurement is itself estimated from a few repeats (Student's t at 6 degrees of freedom). Third, two kinds of day are flagged and not trusted: a correction at the end of its allowed range, where the sensitivities give it almost no error bar, and more than 0.99 of the weight on one value of the grid. That flagged 3 of the 168 days, in gusts and in calm air. On the rest, the truth was within two error bars on 93% to 99% of the days, where 95% is right. The speed of least sink was the exception, at 84%. Days flown too slowly (below 1.1 times the speed of least sink, where gusts make a glider sink more) needed a second day of flights: 62 to 67 of the 168.
+
 ## Good to know
 
 - `goodness_of_fit()` can also give the mean error (`"mae"`) and the largest error (`"Linf"`). It ignores the weights.
@@ -305,3 +315,4 @@ If you need this wind model, you don't have to fit it: `wind_speed_conus_summer_
 - [Lookup tables](lookup-tables.qmd): the same wind data without a formula, and the calmest altitude at every latitude.
 - [Use your own code or program in an optimization](black-box-functions.qmd): how to get the data from an external program.
 - [max(), abs(), and if in an optimization](kinks-and-smoothing.qmd): what a formula must avoid, so that an optimizer can use it.
+- [Your airplane, measured](measured-airplane.qmd): test glides fitted with the design's own model in an `Opti`, with error bars.

@@ -351,9 +351,12 @@ class Unsolved(_Operators):
         def reshape(self, *shape, **kwargs):
             return np.reshape(self, shape[0] if len(shape) == 1 else shape, **kwargs)
 
+        def transpose(self, *axes):
+            return np.transpose(self, axes[0] if len(axes) == 1 else axes or None)
+
 
 for _name in (
-    "sum mean max min prod cumsum cumprod transpose ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
+    "sum mean max min prod cumsum cumprod ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
     "std var conj conjugate searchsorted argmax argmin argsort argpartition nonzero"
 ).split():
     setattr(
