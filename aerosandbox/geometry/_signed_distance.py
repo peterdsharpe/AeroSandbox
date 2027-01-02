@@ -1010,6 +1010,8 @@ class _StraightOutlines:
             g_low = onp.where(up, g_angle, onp.where(side < 0, g_low / 2, g_low))
             g_high = onp.where(up, onp.where(side > 0, g_high / 2, g_high), g_angle)
             low, high, side = onp.where(up, angle, low), onp.where(up, high, angle), onp.where(up, 1, -1)
+            if onp.all(onp.abs(g_angle) <= 1e-15):  # Converged, to rounding
+                break
         s = onp.sin(angle)[:, None]
         within[open_] = (x < 1) & (y < onp.sum(z_shares * s ** (2 / shapes), -1))
         return within

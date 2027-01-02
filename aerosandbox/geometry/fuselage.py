@@ -1181,8 +1181,9 @@ class Fuselage(AeroSandboxObject):
         ups = stacked.xyz_up
         curve = self._curve_of_loft()
         stacked.xyz_normal = normals
+        source = self.copy()  # Of which the new one is made, so that it shares nothing with this one
 
-        for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
+        for i, (xsec_a, xsec_b) in enumerate(zip(source.xsecs[:-1], source.xsecs[1:])):
             # Between different shapes, the outlines of the straight surface are blends of both. The points of the
             # surface vary linearly, not the shape: so each piece's is the superellipse through its corners, of the one
             # shape where there is one (where both ends have it, or the other end is a point, which has no shape)
@@ -1201,7 +1202,7 @@ class Fuselage(AeroSandboxObject):
                     continue
 
                 if curve is not None and curve[1][i]:
-                    new_xsecs.append(self._xsec_on_curve(curve, i, s, stacked))
+                    new_xsecs.append(source._xsec_on_curve(curve, i, s, stacked))
                     continue
 
                 a_weight = 1 - s
@@ -1234,14 +1235,14 @@ class Fuselage(AeroSandboxObject):
                     )
                 new_xsecs.append(piece)
 
-        new_xsecs.append(self.xsecs[-1])
+        new_xsecs.append(source.xsecs[-1])
 
         return Fuselage(
-            name=self.name,
+            name=source.name,
             xsecs=new_xsecs,
-            color=self.color,
-            analysis_specific_options=self.analysis_specific_options,
-        ).copy()  # So that it shares nothing with this one
+            color=source.color,
+            analysis_specific_options=source.analysis_specific_options,
+        )
 
     def _curve_of_loft(self) -> tuple | None:
         """
