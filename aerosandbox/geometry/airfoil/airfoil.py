@@ -2082,8 +2082,8 @@ class Airfoil(Polygon):
 
             * If it is an optimization variable, the result is a KulfanAirfoil.
         n_points_per_side : int
-            The number of points per side of the blend, spaced as `repanel()` spaces them (along the mean length
-            of the two airfoils' sides), at the same x/c of both.
+            The number of points per side of the blend, at the same x/c of both, cosine-spaced in x/c (evenly in
+            the angle of their curves, so dense at the nose and the trailing edge; see `aerosandbox.geometry._chart`).
 
         Returns
         -------

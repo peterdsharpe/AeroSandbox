@@ -100,16 +100,32 @@ class _PointsChart(_Chart):
     def __init__(self, airfoil, coordinates):
         self.name = airfoil.name
         values = onp.asarray(coordinates if np.is_number(coordinates) else np.get_value(coordinates), dtype=float)
+        if values.shape != tuple(np.shape(coordinates)) or not onp.all(onp.isfinite(values)):  # Traced, with no values
+            raise NotImplementedError(
+                f"The points of the airfoil '{self.name}' are traced (as by `jax.jit()`) or not finite, but its curve, which joins it to "
+                "the next airfoil at the same x/c and gives volumes, distances and meshes, needs their values: where its "
+                "leading edge is, and the x/c of its points. Give the points as numbers (and trace the wing's other "
+                "numbers), or use a `KulfanAirfoil`, whose parameters can be traced, or leave out `jax.jit()` "
+                "(`jax.grad()` alone works)."
+            )
         kept = onp.concatenate([[True], onp.any(onp.diff(values, axis=0) != 0, axis=1)])  # Points that repeat, once
         if not kept.all():
             values = values[kept]
             coordinates = coordinates[onp.flatnonzero(kept)]
+        if values[0, 0] == values[:, 0].min() or values[-1, 0] == values[:, 0].min():
+            ### Points that start (or end) at the nose, round the loop: from the trailing edge (the most x) on, as 4.6 read
+            ### them (its points once: a loop that is closed has its first point again at the end)
+            n = len(values) - int(len(values) > 1 and bool(onp.all(values[0] == values[-1])))
+            k = int(onp.argmax(values[:n, 0]))
+            order = onp.concatenate([onp.arange(k, n), onp.arange(0, k + 1)])
+            values, coordinates = values[order], coordinates[order]
         least = onp.flatnonzero(values[:, 0] == values[:, 0].min())
         first, last = int(least[0]), int(least[-1])  # Where points next to each other have the least x (as e297)
         if first == 0 or last == len(values) - 1 or last - first != len(least) - 1:
             raise ValueError(
                 f"The airfoil '{self.name}' has no upper or no lower side: its points of the least x are "
-                f"{least.tolist()} of {len(values)}."
+                f"{least.tolist()} of {len(values)}. Give its points from the upper trailing edge over the leading edge "
+                "to the lower trailing edge (or round the loop from the leading edge), each side once."
             )
         numbers = np.is_number(coordinates)
         x, z = coordinates[:, 0], coordinates[:, 1]

@@ -342,6 +342,37 @@ def test_chart(airfoil):
         areas.append(onp.sum(w * s[0] * s[3]))
     assert float(gradient[i, 1]) == pytest.approx((areas[0] - areas[1]) / (2 * step), rel=1e-5, abs=1e-9)
 
+
+def test_chart_of_points_in_other_orders():
+    """
+    Points that start at the nose and run round the loop (as 4.6 read them) give the same curve as those from the upper
+    trailing edge; points of another order say how to give them; and traced points (`jax.jit()`) say what to do, where
+    they raised an `IndexError`.
+    """
+    import numpy as onp
+
+    from aerosandbox.geometry import _chart
+
+    points = onp.asarray(Airfoil("sd7037").coordinates, float)  # (Its trailing edge one point, at both ends)
+    nose = int(onp.argmin(points[:, 0]))
+    a = onp.linspace(0, onp.pi, 101)
+    rolled = _chart.chart_of(Airfoil("from the nose", coordinates=onp.roll(points[:-1], -nose, axis=0)))
+    for side in (0, 1):
+        assert rolled.evaluate(side, a)[1] == pytest.approx(_chart.chart_of(Airfoil("sd7037")).evaluate(side, a)[1], abs=1e-15)
+    lednicer = onp.concatenate([points[nose::-1], points[nose:]])  # Each side from the nose
+    with pytest.raises(ValueError, match="from the upper trailing edge over the leading edge"):
+        _chart.chart_of(Airfoil("Lednicer", coordinates=lednicer))
+    jax = pytest.importorskip("jax")
+
+    def volume(z):
+        airfoil = Airfoil("traced", coordinates=jax.numpy.stack([jax.numpy.asarray(points[:, 0]), z], axis=1))
+        return asb.Wing(xsecs=[asb.WingXSec([0, y, 0], 1.0, airfoil=airfoil) for y in (0, 1)]).volume()
+
+    with pytest.raises(NotImplementedError, match="are traced"):
+        jax.jit(jax.grad(volume))(jax.numpy.asarray(points[:, 1]))
+    assert jax.grad(volume)(jax.numpy.asarray(points[:, 1])).shape == (len(points),)
+
+
 @pytest.mark.parametrize("modify_polars", [True, False])
 def test_add_control_surface(modify_polars):
     """
