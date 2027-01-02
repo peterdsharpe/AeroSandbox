@@ -1,3 +1,4 @@
+import matplotlib.axes
 import matplotlib.pyplot as plt
 import matplotlib.transforms as transforms
 
@@ -12,7 +13,7 @@ def hline(
     text_va="bottom",
     text_kwargs=None,
     **kwargs,
-):  # TODO docs
+) -> matplotlib.axes.Axes:
     """
     Draw a horizontal line on the current axes, with an optional text label.
 
@@ -36,6 +37,11 @@ def hline(
         Additional keyword arguments passed to `plt.annotate()`.
     **kwargs
         Additional keyword arguments passed to `plt.axhline()`.
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        The axes drawn on: the current ones.
     """
     if text_kwargs is None:
         text_kwargs = {}
@@ -54,6 +60,7 @@ def hline(
             color=color,
             **text_kwargs,
         )
+    return ax
 
 
 def vline(
@@ -66,7 +73,7 @@ def vline(
     text_va="center",
     text_kwargs=None,
     **kwargs,
-):  # TODO docs
+) -> matplotlib.axes.Axes:
     """
     Draw a vertical line on the current axes, with an optional text label.
 
@@ -90,6 +97,11 @@ def vline(
         Additional keyword arguments passed to `plt.annotate()`.
     **kwargs
         Additional keyword arguments passed to `plt.axvline()`.
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        The axes drawn on: the current ones.
     """
     if text_kwargs is None:
         text_kwargs = {}
@@ -109,3 +121,4 @@ def vline(
             rotation=90,
             **text_kwargs,
         )
+    return ax

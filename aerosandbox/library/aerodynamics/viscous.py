@@ -1,4 +1,4 @@
-from aerosandbox._renamed import old_argument_names, renamed_arguments
+from aerosandbox._renamed import old_keywords, renamed_arguments
 from aerosandbox._callers import _user_stacklevel
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
@@ -417,7 +417,7 @@ def Cd_profile_e216(*, alpha_deg, Re_c):
     return Cd
 
 
-@old_argument_names(Cl="CL")
+@old_keywords(Cl="CL")
 @renamed_arguments
 def Cd_wave_e216(CL, mach, *, sweep_deg=0.0):
     r"""
@@ -574,7 +574,7 @@ def Cd_profile_rae2822(*, alpha_deg, Re_c):
     return Cd
 
 
-@old_argument_names(Cl="CL")
+@old_keywords(Cl="CL")
 @renamed_arguments
 def Cd_wave_rae2822(CL, mach, *, sweep_deg=0.0):
     r"""

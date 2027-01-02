@@ -442,7 +442,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             )
         ) + sum(self.point_forces.values())
 
-    def draw(self, show: bool = True) -> None:
+    def draw(self, show: bool = True, *, axs: "np.ndarray | None" = None) -> "np.ndarray":
         """
         Plot the spanwise distributions of the beam's key quantities.
 
@@ -453,7 +453,15 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         ----------
         show : bool
             Whether to show the plot after creating it.
+        axs : np.ndarray | None
+            The six axes to draw on, a (2, 3) array as `plt.subplots(2, 3)` gives. None: those of a new figure.
+
+        Returns
+        -------
+        np.ndarray
+            The axes drawn on, (2, 3).
         """
+        import numpy as onp
         import matplotlib.pyplot as plt
         import aerosandbox.tools.pretty_plots as p
         from aerosandbox.tools.string_formatting import eng_string
@@ -468,7 +476,9 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             "Wall Thickness [m]": self.wall_thickness,
         }
 
-        fig, ax = plt.subplots(2, 3, figsize=(8, 6), sharex="all")
+        if axs is None:
+            _, axs = plt.subplots(2, 3, figsize=(8, 6), sharex="all")
+        ax = onp.reshape(onp.asarray(axs, dtype=object), (2, 3))
 
         for i, (k, v) in enumerate(plot_quantities.items()):
             plt.sca(ax.flatten()[i])
@@ -499,6 +509,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
 
         if show:
             p.show_plot("Tube Spar Bending Structure")
+        return ax
 
 
 if __name__ == "__main__":

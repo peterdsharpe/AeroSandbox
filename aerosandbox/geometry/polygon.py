@@ -3,6 +3,10 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable
 from aerosandbox.common import AeroSandboxObject
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import matplotlib.axes
 
 
 class Polygon(AeroSandboxObject):
@@ -441,7 +445,7 @@ class Polygon(AeroSandboxObject):
         similarity = intersection / union if union != 0 else 0
         return similarity
 
-    def draw(self, set_equal=True, color=None, **kwargs):
+    def draw(self, set_equal=True, color=None, **kwargs) -> "matplotlib.axes.Axes":
         """
         Draw the Polygon on the current matplotlib axis.
 
@@ -458,8 +462,8 @@ class Polygon(AeroSandboxObject):
 
         Returns
         -------
-        None
-            None (draws on the current matplotlib axis).
+        matplotlib.axes.Axes
+            The axes drawn on: the current ones.
         """
         import matplotlib.pyplot as plt
 
@@ -470,6 +474,7 @@ class Polygon(AeroSandboxObject):
 
         if set_equal:
             plt.gca().set_aspect("equal", adjustable="box")
+        return plt.gca()
 
 
 if __name__ == "__main__":

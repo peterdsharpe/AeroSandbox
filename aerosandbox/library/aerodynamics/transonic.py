@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from aerosandbox._renamed import old_argument_names, renamed_arguments
+from aerosandbox._renamed import old_keywords, renamed_arguments
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
@@ -131,7 +131,7 @@ def mach_crit_Korn(CL, t_over_c, *, sweep_deg=0, kappa_A=0.95):
     return M_crit
 
 
-@old_argument_names(Cl="CL")
+@old_keywords(Cl="CL")
 @renamed_arguments
 def Cd_wave_Korn(CL, t_over_c, mach, *, sweep_deg=0, kappa_A=0.95):
     """

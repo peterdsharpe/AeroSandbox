@@ -3,7 +3,7 @@ import itertools
 from aerosandbox._files import _to_write
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
-from aerosandbox._renamed import old_argument_names, renamed_arguments
+from aerosandbox._renamed import old_keywords, renamed_arguments
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, TypeGuard, cast, overload
 import aerosandbox.numpy as np
 import numpy as onp
@@ -1974,7 +1974,7 @@ class Airplane(AeroSandboxObject):
 
         airplane = self
         if not include_fuselages:
-            airplane = self.copy()
+            airplane = self._placed().copy()  # Without frames or children, so that its fuselages can go
             airplane.fuselages = []
 
         # No flight condition (`op_point=None`): only the geometry is written
@@ -2006,7 +2006,7 @@ class Airplane(AeroSandboxObject):
         )
         return self.export_XFLR5_xml(*args, **kwargs)
 
-    @old_argument_names(mainwing="main_wing")
+    @old_keywords(mainwing="main_wing")
     def export_XFLR5_xml(
         self,
         filename: Path | str,

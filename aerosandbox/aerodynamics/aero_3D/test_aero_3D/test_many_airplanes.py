@@ -380,7 +380,7 @@ def test_derivatives_by_an_airplane():
         )
         assert found == pytest.approx(exact, rel=tolerance, abs=tolerance)
 
-    # Objects store integers as floats, so an airplane made as usual goes in as it is
+    # The leaves of an object are floats, also where it stores integers, so an airplane made as usual goes in as it is
     airplane.parts[0].xsecs[0].chord = 1
     airplane.parts[0].xsecs[0].xyz_le = onp.array([0, 0, 0])
     assert jax.grad(get_size)(airplane).wings[0].xsecs[0].chord > 0

@@ -339,8 +339,10 @@ def test_draw_with_point_loads():
 
     opti = asb.Opti()
     beam = make_beam(opti, point_forces={4: -50})
-    opti.solve(verbose=False)(beam).draw(show=False)
-    assert "-50 N" in [text.get_text() for text in plt.gcf().axes[1].texts]
+    _, given = plt.subplots(2, 3)
+    axs = opti.solve(verbose=False)(beam).draw(show=False, axs=given)
+    assert axs.shape == (2, 3) and axs[0, 1] is given[0, 1]
+    assert "-50 N" in [text.get_text() for text in given[0, 1].texts]
 
 
 def test_options_by_name_and_old_names():

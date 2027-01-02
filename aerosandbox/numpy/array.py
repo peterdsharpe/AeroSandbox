@@ -4,7 +4,7 @@ from typing import Any, Literal, overload
 
 from aerosandbox.numpy._dispatch import adopt, numpy as _onp
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
-from aerosandbox._renamed import old_argument_names
+from aerosandbox._renamed import old_keywords
 
 # What `aerosandbox.numpy` takes from here
 __all__ = ["length", "is_iterable", "assert_equal_shape", "centered_mod", "dot", "sort", "inner", "outer", "cross"]
@@ -119,7 +119,7 @@ def sort(a, axis: int | None = -1, kind=None, order=None, *, stable=None, descen
     return _onp.flip(result, axis=-1 if axis is None else axis) if descending else result
 
 
-@old_argument_names(x="a", y="b")  # The names of version 4
+@old_keywords(x="a", y="b")  # The names of version 4
 def inner(a, b, *, manual: bool = False) -> Array:
     """Return `numpy.inner(a, b)`. See `dot()` for `manual=True`. Before version 5, `a` and `b` were `x` and `y`."""
     return dot(a, b, manual=True) if manual else _onp.inner(a, b)
@@ -133,7 +133,7 @@ def outer(a, b, *, manual: Literal[False] = False, **kwargs) -> Array: ...
 def outer(a, b, *, manual: Literal[True], **kwargs) -> list[list[Array]]: ...
 
 
-@old_argument_names(x="a", y="b")  # The names of version 4
+@old_keywords(x="a", y="b")  # The names of version 4
 def outer(a, b, *, manual: bool = False, **kwargs) -> Array | list[list[Array]]:
     """
     Return `numpy.outer(a, b)`. With `manual=True`, return a list of lists, whose entries can be arrays. Before version

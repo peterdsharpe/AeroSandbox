@@ -612,6 +612,14 @@ def test_AVL_export_without_fuselages(tmp_path):
     assert len(list(tmp_path.glob("*.fuse*"))) == 0
     assert len(airplane.fuselages) == 1  # Not changed
 
+    # Also of a tree: a pod on the wing, and a tail in a group
+    pod = asb.Fuselage(xsecs=airplane.fuselages[0].copy().xsecs, frame=asb.Frame([0, 0, -0.1], on=asb.On(0.5, 0.2)))
+    wing = asb.Wing(symmetric=True, xsecs=airplane.wings[0].copy().xsecs, parts=[pod])
+    tree = asb.Airplane(parts=[wing, asb.Group("tail", frame=asb.Frame([3, 0, 0]), parts=[airplane.wings[1].copy()])])
+    tree.export_AVL(tmp_path / "tree.avl", include_fuselages=False)
+    read = asb.Airplane.from_AVL(tmp_path / "tree.avl")
+    assert read.fuselages == () and read.wings[1].xsecs[0].xyz_le == pytest.approx(tree.wings[1].xsecs[0].xyz_le)
+
 
 def run_AVL(folder: Path, name: str) -> dict[str, float]:
     """Run AVL on a file in `folder`, at an angle of attack, a sideslip angle, and a roll rate."""

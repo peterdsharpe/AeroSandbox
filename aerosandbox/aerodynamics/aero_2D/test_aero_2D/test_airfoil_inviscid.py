@@ -256,8 +256,9 @@ def test_draw_cp():
         airfoil=asb.Airfoil("naca4408").repanel(30),
         op_point=asb.OperatingPoint(velocity=10, alpha_deg=5),
     )
-    a.draw_cp(show=False)
-    ax = plt.gca()
+    _, given = plt.subplots()
+    ax = a.draw_cp(show=False, ax=given)
+    assert ax is given
     Cp = ax.lines[0].get_ydata()
     assert ax.yaxis_inverted()
     assert 0.9 < np.max(Cp) <= 1  # At the stagnation point
@@ -269,8 +270,8 @@ def test_draw_streamlines():
         airfoil=asb.Airfoil("naca4408").repanel(15),
         op_point=asb.OperatingPoint(velocity=10, alpha_deg=5),
     )
-    a.draw_streamlines(res=15, show=False)
-    ax = plt.gcf().axes[0]
+    ax = a.draw_streamlines(res=15, show=False)
+    assert ax is plt.gcf().axes[0]
     relative_speeds = ax.collections[0].get_array()
     assert relative_speeds is not None
     assert 0.2 < np.min(relative_speeds) < 1 < np.max(relative_speeds) < 2

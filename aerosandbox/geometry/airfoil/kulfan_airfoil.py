@@ -4,7 +4,7 @@ from aerosandbox._callers import _user_stacklevel
 
 import numpy as onp
 import aerosandbox.numpy as np
-from aerosandbox._renamed import old_argument_names, renamed_arguments, with_guide
+from aerosandbox._renamed import old_keywords, renamed_arguments, with_guide
 from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry.airfoil.airfoil import (
     Airfoil,
@@ -844,7 +844,7 @@ class KulfanAirfoil(Airfoil):
             "more general (coordinate-parameterized) `asb.Airfoil` class."
         )
 
-    @old_argument_names(n_coordinates_per_side="n_points_per_side")
+    @old_keywords(n_coordinates_per_side="n_points_per_side")
     def to_airfoil(
         self,
         n_points_per_side: int = 200,
@@ -1936,7 +1936,7 @@ class KulfanAirfoil(Airfoil):
             powers = x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
         return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2, powers
 
-    @old_argument_names(relative_softness="softness")
+    @old_keywords(relative_softness="softness")
     def LE_radius(self, softness: float | None = None):
         """
         Return the leading-edge radius of the airfoil, as a fraction of chord.
