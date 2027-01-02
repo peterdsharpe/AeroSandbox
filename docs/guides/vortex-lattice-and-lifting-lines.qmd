@@ -176,13 +176,12 @@ These loads are for one flight condition. For the strength of the spar, multiply
 
 ## Near the ground {#sec-aircraft-aero-ground}
 
-Close to a runway, the air cannot flow down freely behind the wing, so the same lift costs less induced drag. `ground_effect_height` is the $z$ position of the ground, in the coordinates of the airplane:
+Close to a runway, the air cannot flow down freely behind the wing, so the same lift costs less induced drag. `ground_effect_height` is the $z$ position of the ground, in the coordinates of the airplane, and turns the ground on:
 
 ```{python}
 near_ground = asb.VortexLatticeMethod(
     airplane=glider,
     op_point=op_point,
-    ground_effect=True,
     ground_effect_height=-0.25,  # m
 ).run()
 

@@ -2,7 +2,7 @@ from aerosandbox._optional_packages import optional_package
 from aerosandbox._callers import _user_stacklevel
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox._renamed import OldMember
-from aerosandbox.common import _Default, _runs_on_batches, _find_in, _is_captured, _solve_at_reference, _solve_cases_left, _solve_later
+from aerosandbox.common import _Default, _run_again_if_changed, _runs_on_batches, _find_in, _is_captured, _solve_at_reference, _solve_cases_left, _solve_later
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike, Scalar
 from aerosandbox.numpy._dispatch import call_later, convert_like, jacobian_of, untraced
@@ -26,6 +26,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
     _compute_chordwise_leg_loads,
+    _check_run_symmetric,
     _get_points_on_strip,
     _get_single_operating_point,
     _get_single_reference_point,
@@ -189,7 +190,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
         model_size: ModelSize = "small",
-        run_symmetric_if_possible: bool = False,
+        run_symmetric_if_possible: bool | None = None,
         verbose: bool = False,
         spanwise_resolution: int = 4,
         spanwise_spacing_function: Callable[
@@ -221,10 +222,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics. One of
             "xsmall", "small", "medium", "large", or "xlarge".
-        run_symmetric_if_possible : bool
-            If this flag is True and the problem formulation is XZ-symmetric, the solver will
-            attempt to exploit the symmetry. This results in roughly half the number of governing
-            equations.
+        run_symmetric_if_possible : bool | None
+            Deprecated, and works until version 6 with False: leave it out. True was never implemented, and raises.
         verbose : bool
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
@@ -300,21 +299,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         self.xtr_upper = xtr_upper
         self.xtr_lower = xtr_lower
 
-        ### Determine whether you should run the problem as symmetric
-        self.run_symmetric = False
-        if run_symmetric_if_possible:
-            raise NotImplementedError(
-                "LiftingLine with symmetry detection not yet implemented!"
-            )
-            # try:
-            #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta_deg == 0 and
-            #             self.op_point.p == 0 and
-            #             self.op_point.r == 0 and
-            #             self.airplane.is_entirely_symmetric()
-            #     )
-            # except RuntimeError:  # Required because beta, p, r, etc. may be non-numeric (e.g. opti variables)
-            #     pass
+        _check_run_symmetric(type(self).__name__, run_symmetric_if_possible)
 
     def __repr__(self):
         return (
@@ -1243,8 +1228,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             A Nx3 array of points that you would like to know the induced velocities at. Given in
             geometry axes.
         vortex_strengths : np.ndarray | None
-            The strength of each horseshoe vortex. If None, uses `LiftingLine.vortex_strengths`
-            (which requires that the analysis has already been run).
+            The strength of each horseshoe vortex. If None, uses `LiftingLine.vortex_strengths`, from the last
+            `run()`, which runs again if an input changed since.
 
         Returns
         -------
@@ -1252,13 +1237,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             A Nx3 of the induced velocity at those points. Given in geometry axes.
         """
         _get_single_operating_point(self.op_point, "The velocity field of LiftingLine")
+        _run_again_if_changed(self, "vortex_strengths")
         if vortex_strengths is None:
-            try:
-                vortex_strengths = self.vortex_strengths
-            except AttributeError:
-                raise ValueError(
-                    "`LiftingLine.vortex_strengths` doesn't exist, so you need to pass in the `vortex_strengths` parameter."
-                )
+            vortex_strengths = self.vortex_strengths
 
         u_induced, v_induced, w_induced = calculate_induced_velocity_horseshoe(
             x_field=_as_column(points[:, 0]),
@@ -1452,6 +1433,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             The figure.
         """
         _get_single_operating_point(self.op_point, "LiftingLine.draw()")
+        _run_again_if_changed(self, "vortex_strengths")
         if show_kwargs is None:
             show_kwargs = {}
 

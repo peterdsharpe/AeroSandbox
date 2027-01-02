@@ -157,18 +157,20 @@ def _running_at(n: int, theta):
     return np.stack(integrals[:n], axis=-1) @ (_legendre_inverse(n) * (onp.pi / 2))
 
 
-def _interpolant_at(n: int, theta) -> tuple:
+def _interpolant_at(n: int, theta, second: bool = False) -> tuple:
     """
     The weights (..., n) that give, of values at the points of `_quadrature(n)`, their polynomial at `theta` (...) and
-    its derivative in theta (by Legendre's recurrences, as `_running_at()`).
+    its derivative in theta (and its second, if `second`), by Legendre's recurrences, as `_running_at()`.
     """
     xi = 2 * theta / onp.pi - 1
-    P, dP = [1.0 + 0 * xi, xi], [0 * xi, 1.0 + 0 * xi]
+    P, dP, ddP = [1.0 + 0 * xi, xi], [0 * xi, 1.0 + 0 * xi], [0 * xi, 0 * xi]
     for k in range(1, n - 1):
         P.append(((2 * k + 1) * xi * P[k] - k * P[k - 1]) / (k + 1))
         dP.append(dP[k - 1] + (2 * k + 1) * P[k])
+        ddP.append(ddP[k - 1] + (2 * k + 1) * dP[k])
     inverse = _legendre_inverse(n)
-    return np.stack(P[:n], axis=-1) @ inverse, np.stack(dP[:n], axis=-1) @ (inverse * (2 / onp.pi))
+    out = np.stack(P[:n], axis=-1) @ inverse, np.stack(dP[:n], axis=-1) @ (inverse * (2 / onp.pi))
+    return (*out, np.stack(ddP[:n], axis=-1) @ (inverse * (2 / onp.pi) ** 2)) if second else out
 
 
 ##### The section
@@ -1274,7 +1276,7 @@ class _BuiltUp:
             fiber = 1 + (d_le + x * d_chord) ** 2 + (zs * d_chord) ** 2  # fiber_cut squared
         return x, zs, dzs, ddzs, nx, nz, fiber
 
-    def _buckling(self, name: str, k: int, side_pieces: list, material, width, flows, twist) -> dict:
+    def _buckling(self, name: str, k: int, side_pieces: list, material, width, flows, twist, plane=None) -> dict:
         """
         The row of a cover's buckling on one side (its pieces `side_pieces`, `width` wide in all), between its edges
         there and the ribs, curved where it is, in compression and in shear (the membrane's) together: compression over
@@ -1287,7 +1289,10 @@ class _BuiltUp:
         of the pieces, compression, its critical stress, shear and torque per unit loads (as the rows of strength); and
         `at(theta, slopes=True)`: of compression over its critical stress, its first and second derivatives in theta
         (exact but at the nose, where the rows' normal turns along the chord), and shear, its two derivatives and torque;
-        and `inflections` (..., P, K), where the pieces' curvature passes zero (None: nowhere).
+        and `inflections` (..., P, K), where the pieces' curvature passes zero (None: nowhere). With `plane`, the strain
+        along the span of each piece is e + kx X + kz Z (e (..., P), kx and kz (...,)) plus its departure from that, the
+        polynomial of its values at the piece's points of `_quadrature()` (..., P, n_points), the walls' along the span
+        (`_walls._State`), in place of a unit moment's.
         """
         here = side_pieces
         _, _, _, _, E, G = self._layers[k]
@@ -1299,26 +1304,27 @@ class _BuiltUp:
         B = 0.3 * thickness * mean / onp.sqrt(3) + 0 * A
         sigma = compression_critical + 0 * A
         c = np.asarray(self.chord)
-        ratio = -self.EI_product / self.EI_chordwise  # a_x / a_z, as in `_read_at()`
         det = self.EI * self.EI_chordwise - self.EI_product**2
         a_x, a_z = self.EI_product / det, -self.EI_chordwise / det  # As in `_margin_data()`
         a, b = (v[..., here] for v in self._piece_ends)
+        e, kx, kz = (-(a_x * self.x_na + a_z * self.z_na)[..., None] + 0 * a, a_x, a_z) if plane is None else plane[:3]
+        rest = None if plane is None else plane[3]
         upper, sign = self.is_upper[here], self.sign[here]
         slopes = (0.0, 0.0) if self.slopes is None else self.slopes[:2]
         ex, ex2 = (lambda v: np.asarray(v)[..., None]), (lambda v: np.asarray(v)[..., None, None])  # noqa: E731
 
-        def shape(theta, a, b, c, ratio, x_na, z_na, A, B, sigma, depth, d_le, d_chord, surface):
+        def shape(theta, a, b, c, e, kx, kz, a_z, A, B, sigma, depth, d_le, d_chord, surface):
             """Of compression over its critical stress, r = u / W (times sigma, of order 1): r, r' in x, and d(r')/d(theta)."""
             x = ex(a) + ex(b - a) * (1 - np.cos(theta)) / 2
             z, p, q, q1, q2 = surface.at(np.fmin(np.fmax(x, 1e-12), 1 - 1e-12), upper, order=4)
-            c, A, B, d_le, d_chord, sigma, ratio = (ex2(v) for v in (c, A, B, d_le, d_chord, sigma, ratio))
+            c, A, B, d_le, d_chord, sigma, kx, kz, a_z = (ex2(v) for v in (c, A, B, d_le, d_chord, sigma, kx, kz, a_z))
             g = 1 + p**2
             # The compression per c a_z (u) at the cover's depth (its mid-line, moved in along the normal by depth / c
             # of the chord) and its fiber's factor (F, as the rows' `fiber`), with derivatives in x
             s = sign * ex(depth) / c
-            u = ratio * (x + s * p / g**0.5 - ex2(x_na) / c) + z - s / g**0.5 - ex2(z_na) / c
-            u1 = ratio * (1 + s * q / g**1.5) + p + s * p * q / g**1.5
-            u2 = ratio * s * (q1 / g**1.5 - 3 * p * q**2 / g**2.5) + q + s * ((q**2 + p * q1) / g**1.5 - 3 * p**2 * q**2 / g**2.5)
+            u = (ex(e) / c + kx * (x + s * p / g**0.5) + kz * (z - s / g**0.5)) / a_z
+            u1 = (kx * (1 + s * q / g**1.5) + kz * (p + s * p * q / g**1.5)) / a_z
+            u2 = (kx * s * (q1 / g**1.5 - 3 * p * q**2 / g**2.5) + kz * (q + s * ((q**2 + p * q1) / g**1.5 - 3 * p**2 * q**2 / g**2.5))) / a_z
             lean = d_le + x * d_chord
             F, F1, F2 = 1 + lean**2 + (z * d_chord) ** 2, 2 * d_chord * (lean + d_chord * z * p), 2 * d_chord**2 * (1 + p**2 + z * q)
             # The critical stress at the curvature k (signed) [1/m], with derivatives in x
@@ -1331,11 +1337,11 @@ class _BuiltUp:
             S2 = 2 * A * B**3 / D**3 * k1**2 + A * B * k0 * (D + B) / D**2 * k2
             W, W1, W2 = F * S / sigma, (F1 * S + F * S1) / sigma, (F2 * S + 2 * F1 * S1 + F * S2) / sigma
             r1 = (u1 * W - u * W1) / W**2
-            return u / W, r1, ((u2 * W - u * W2) / W**2 - 2 * r1 * W1 / W) * ex(b - a) * np.sin(theta) / 2
+            return u / W, r1, ((u2 * W - u * W2) / W**2 - 2 * r1 * W1 / W) * ex(b - a) * np.sin(theta) / 2, W, W1, W2
 
-        args = (a, b, c, ratio, self.x_na, self.z_na, A, B, sigma, self.depth[k][..., here], *slopes)
+        args = (a, b, c, e, kx, kz, a_z, A, B, sigma, self.depth[k][..., here], *slopes)
 
-        zero = 0 * (a + np.asarray(A)[..., None] + np.asarray(ratio)[..., None])[..., None]  # (..., P, 1)
+        zero = 0 * (a + e + np.asarray(A)[..., None] + np.asarray(kz)[..., None])[..., None]  # (..., P, 1)
         # Where its curvature passes zero (an inflection, as on a cambered airfoil's lower side), its critical stress
         # falls to the flat panel's within a short length, so its index may peak there more sharply than samples see:
         # those points, by Newton's method from the samples' changes of sign, as `_read_at()` (how many, held: more warn)
@@ -1364,40 +1370,58 @@ class _BuiltUp:
         d = ex(self.depth[k][..., here])
         rho = -E * c * a_z / sigma  # Compression over its critical stress, per unit moment, per r
 
+        def off(theta, order=0):  # The departure's strain at theta and its derivatives in theta, up to `order`
+            if rest is None:
+                return (0.0,) * (order + 1)
+            weights = _interpolant_at(self.n_points, theta, second=True)[: order + 1]
+            return tuple(np.sum(w * rest[..., None, :], axis=-1) for w in weights)
+
         def at(theta, slopes: bool = False):
             flow = 0.0 if integrand is None else np.sum(_running_at(self.n_points, theta) * integrand[..., None, :], axis=-1)
             shear = ex(share) * (ex(q0) + flow) + 0 * theta
             torque = ex(closed) + 0 * theta
             if not slopes:
                 x, z, dz, ddz, nx, nz, fiber = self._points_at(theta, here)
-                compression = -E / fiber * (ex2(a_x) * (ex2(c) * x + d * nx - ex2(self.x_na)) + ex2(a_z) * (ex2(c) * z + d * nz - ex2(self.z_na)))
+                compression = -E / fiber * (ex(e) + ex2(kx) * (ex2(c) * x + d * nx) + ex2(kz) * (ex2(c) * z + d * nz) + off(theta)[0])
                 curvature = ddz / (1 + dz**2) ** 1.5 / ex2(c)  # [1/m]
                 critical = ex2(sigma) + ex2(A * B) * curvature**2 / (ex2(A) * np.abs(curvature) + ex2(B))
                 return compression, critical, shear, torque
-            _, r1, dr1 = shape(theta, *args, self.surface)
+            _, r1, dr1, W, W1, W2 = shape(theta, *args, self.surface)
             dx, ddx = ex(b - a) * np.sin(theta) / 2, ex(b - a) * np.cos(theta) / 2
+            slope_r, curvature_r = r1 * dx, dr1 * dx + r1 * ddx  # Of r = u / W in theta
+            if rest is not None:  # And of the departure, D / (c a_z) / W
+                D, D1, D2 = (v / ex2(c * a_z) for v in off(theta, 2))
+                Wt, Wtt = W1 * dx, W2 * dx**2 + W1 * ddx
+                slope_r = slope_r + (D1 - D * Wt / W) / W
+                curvature_r = curvature_r + (D2 - 2 * D1 * Wt / W - D * Wtt / W + 2 * D * Wt**2 / W**2) / W
             value, slope = (0.0, 0.0) if integrand is None else _interpolant_at(self.n_points, theta)
             shear1, shear2 = ((0.0 * theta, 0.0 * theta) if integrand is None else
                               (ex(share) * np.sum(w * integrand[..., None, :], axis=-1) for w in (value, slope)))  # fmt: skip
-            return ex2(rho) * r1 * dx, ex2(rho) * (dr1 * dx + r1 * ddx), shear, shear1, shear2, torque
+            return ex2(rho) * slope_r, ex2(rho) * curvature_r, shear, shear1, shear2, torque
 
         return dict(member=name, mode="buckling", source="long plate, NASA TN D-8257 (1976); Timoshenko and Gere 11.4; Bruhn C9",
-                    points=True, shear_critical=shear_critical, zero=zero, at=at, inflections=inflection + zero if n_inflections else None)  # fmt: skip
+                    points=True, shear_critical=shear_critical, zero=zero, at=at, inflections=inflection + zero if n_inflections else None,
+                    starts=None if rest is None else _quadrature(self.n_points)[0])  # fmt: skip
 
-    def _margin_data(self) -> list[dict]:
+    def _margin_data(self, state=None) -> list[dict]:
         """
         What the margins need, per unit load at each station: for each mode of each member, its stresses per unit
         bending moment (positive bends the tip up), shear (up, through the shear center) and torque (nose up, about the
         shear center) [Pa per N m, N, N m], or its force, at each of its points where the largest can be, and its
-        capacity; see `_Margins`. Films have none: their tension is not modeled.
+        capacity; see `_Margins`. Films have none: their tension is not modeled. With a `state` of the walls along the
+        span (`_walls._State`), the strains and shear flows are those of the walls under their loads, in place of plane
+        sections' per unit load: the same rows, of a unit moment and shear, and of the torque that gives the walls' twist
+        rate.
         """
         if not self.stiff:
             return []
         det = self.EI * self.EI_chordwise - self.EI_product**2
         # The strain along the span per unit bending moment (tension positive) is a X + b Z + c
-        a_x, a_z = self.EI_product / det, -self.EI_chordwise / det
+        a_x, a_z = (self.EI_product / det, -self.EI_chordwise / det) if state is None else (state.kx, state.kz)
 
-        def strain(X, Z):
+        def strain(X, Z, member=None):  # Of a member (its key for the walls' `state`)
+            if state is not None:
+                return state.strain(member, X, Z)
             ex = lambda v: np.asarray(v)[(...,) + (None,) * (np.ndim(X) - np.ndim(v))]  # noqa: E731
             return ex(a_x) * (X - ex(self.x_na)) + ex(a_z) * (Z - ex(self.z_na))
 
@@ -1413,7 +1437,7 @@ class _BuiltUp:
             return dict(member=name, mode="strength", source=source, stress=stress, points=True,
                         tension=material.axial_strength, compression=material.compressive_strength)  # fmt: skip
 
-        flows, twist = getattr(self, "_unit_flows", None), self._torque_flows
+        flows, twist = (getattr(self, "_unit_flows", None), self._torque_flows) if state is None else (state.flows, None)
         rows: list[dict] = []
         n_walls = len(self.wall_pieces)
         for (i, side), cap in self._caps.items():
@@ -1424,7 +1448,7 @@ class _BuiltUp:
             (tx, tz), (nx, nz) = cap["t"], cap["n"]
             corners = [(cap["X"] + u * cap["h"] / 2 * nx + v * cap["w"] / 2 * tx, cap["Z"] + u * cap["h"] / 2 * nz + v * cap["w"] / 2 * tz)
                        for u in (-1.0, 1.0) for v in (-1.0, 1.0)]  # fmt: skip
-            rows.append(strength(name, member.material, at(cap["E_stress"], strain(*points(*corners)))))
+            rows.append(strength(name, member.material, at(cap["E_stress"], strain(*points(*corners), member=("cap", i, side)))))
             w = self._web_of_cap.get((i, side))
             if w is not None:  # Its buckling into the web: a beam on an elastic foundation
                 web = self._webs[w]
@@ -1432,14 +1456,14 @@ class _BuiltUp:
                 # The foundation's modulus: the web's half-height [N/m^2] (no less than its thickness, where the caps touch)
                 k = E_vertical * web["t"] / (np.fmax(web["h"], web["t"]) / 2)
                 rows.append(dict(member=name, mode="buckling on the web", source="Hetenyi, Beams on Elastic Foundation (1946)",
-                                 force=-cap["E"] * cap["A"] * strain(cap["X"], cap["Z"]),
+                                 force=-cap["E"] * cap["A"] * strain(cap["X"], cap["Z"], member=("cap", i, side)),
                                  critical=2 * np.sqrt(k * cap["E"] * cap["own"])))  # fmt: skip
         for k, web in enumerate(self._webs):
             q_V = 0.0 if flows is None else flows["q"][..., n_walls + k] + flows["running"]["mid_web"][k]
             q_T = 0.0 if twist is None else twist[..., n_walls + k]
             material = _turned(web["web"].material, web["web"].grain_deg)
             name, t, h = web["web"].name, web["t"], web["h"]
-            top, bottom = strain(web["X"], web["top"]), strain(web["X"], web["bottom"])
+            top, bottom = strain(web["X"], web["top"], member=("web", k, 0)), strain(web["X"], web["bottom"], member=("web", k, 1))
             rows.append(strength(name, material, at(web["E_stress"], np.stack([top, bottom], axis=-1))))
             # Its shear stress: of a shear, and of a torque, the closed flow and its own torsion, G t twist rate, on both faces
             closed, face = q_T / t, web["G"] * t / self.GJ
@@ -1453,23 +1477,23 @@ class _BuiltUp:
                              shear=q_V / t, torque=closed, shear_critical=shear_critical))  # fmt: skip
             depth = self._point("upper", web["web"].x_over_c, 0.0)[1] - self._point("lower", web["web"].x_over_c, 0.0)[1]
             rows.append(dict(member=name, mode="fits between the caps", source="geometry", room=h, depth=depth))
-        for tube in self._tubes:
+        for j_tube, tube in enumerate(self._tubes):
             R = tube["tube"].diameter / 2
             # Its extremes: its center plus or minus its radius along the strain's gradient
             reach = R * np.sqrt(a_x**2 + a_z**2)
-            center = strain(tube["X"], tube["Z"])
+            center = strain(tube["X"], tube["Z"], member=("tube", j_tube))
             material = tube["tube"].material
             rows.append(strength(tube["tube"].name, material, at(tube["E_stress"], np.stack([center + reach, center - reach], axis=-1))))
             rows.append(dict(member=tube["tube"].name, mode="shear strength", source="Saint-Venant torsion", shear=0.0,
                              torque=(tube["G"] * R / self.GJ,), strength=material.shear_strength))  # fmt: skip
-        for stock in self._stock:
+        for j_stock, stock in enumerate(self._stock):
             if stock["room"] is not None:  # As a web's: 1 less its room where it fits best, over the depth
                 rows.append(dict(member=stock["item"].name, mode="fits between the covers", source="geometry", room=stock["room"], depth=stock["depth"]))
             if stock["E"] is None:
                 continue
             X, Z, w, t = stock["X"], stock["Z"], stock["w"], stock["t"]
             corners = [(X + u * w / 2, Z + v * t / 2) for u in (-1.0, 1.0) for v in (-1.0, 1.0)]
-            rows.append(strength(stock["item"].name, stock["item"].material, at(stock["E_stress"], strain(*points(*corners)))))
+            rows.append(strength(stock["item"].name, stock["item"].material, at(stock["E_stress"], strain(*points(*corners), member=("stock", j_stock)))))
         thickness_of = {}  # Of each wall piece, the stack that carries shear
         for j, p in enumerate(self.wall_pieces):
             thickness_of[j] = sum((self._layers[m][3][..., p, 0] for m, c in enumerate(self.covers) if self._layers[m][5] is not None), 0.0)
@@ -1481,6 +1505,10 @@ class _BuiltUp:
         theta, n_parallel, n_crossing = self._read_at()
         K = 2 + n_parallel + n_crossing
         kinds = dict(strength=[slice(0, 2 + n_parallel)], shear=[slice(0, 2), slice(2 + n_parallel, K)])
+        if state is not None:  # And the walls' own points, where their strains and flows depart from the section's
+            theta = np.concatenate([theta, 0 * theta[..., :1] + _quadrature(self.n_points)[0]], axis=-1)
+            for kind in kinds.values():
+                kind.append(slice(K, K + self.n_points))
         c = np.asarray(self.chord)
         ex = lambda v: np.asarray(v)[..., None]  # noqa: E731
         ex2 = lambda v: np.asarray(v)[..., None, None]  # noqa: E731
@@ -1502,7 +1530,7 @@ class _BuiltUp:
             material = _turned(cover.material, cover.grain_deg)
             thickness = np.asarray(cover.thickness)
             d = ex(self.depth[k])
-            stress = E / fiber * strain(ex2(c) * x + d * nx, ex2(c) * zs + d * nz)  # (..., P, K)
+            stress = E / fiber * strain(ex2(c) * x + d * nx, ex2(c) * zs + d * nz, member=("covers", theta))  # (..., P, K)
             for side in _sides(cover.side):
                 here = [q for q, (sd, _) in enumerate(self.pieces) if sd == side and self.mask[k, q]]
                 if not here:
@@ -1526,7 +1554,7 @@ class _BuiltUp:
                 # Buckling between its edges on this side and between the ribs: read where its index is largest for the
                 # loads (`_buckling()`, `_buckled()`)
                 width = np.sum(np.sum(ds[..., here, :], axis=-1), axis=-1)
-                rows.append(self._buckling(name, k, here, material, width, flows, twist))
+                rows.append(self._buckling(name, k, here, material, width, flows, twist, None if state is None else state.plane(here)))
         return rows
 
     def _panel(self, material, width, thickness) -> tuple:
@@ -1796,8 +1824,9 @@ class _Sections:
     mass_x_over_c: Any
     cos_sweep: Any
 
-    def __init__(self, wing, members: list, name: str = "structure", ribs=()):
+    def __init__(self, wing, members: list, name: str = "structure", ribs=(), cut_at_root=()):
         self.name = name
+        self._wing, self._cut_at_root = wing, tuple(cut_at_root)  # For the walls along the span (`deflections()`)
         xsecs = wing.xsecs
         if len(xsecs) < 2:
             raise ValueError(f"The wing '{wing.name}' needs at least two cross-sections for its structure's sections.")
@@ -1824,7 +1853,7 @@ class _Sections:
         place = [breaks[min(g, key=lambda k: (k >= n_x, k))] for g in groups]  # A cross-section's place where one is there
         # Stations: along each bay between consecutive breaks; where a layer ends, one station with it and one without.
         # Each also has a place inside its bay's interval next to it, whose bay of the planform it takes, by the values
-        eta, probe, present = [], [], []
+        eta, probe, present, places = [], [], [], []
         self._bays: list[list[int]] = []  # The stations of each bay, from its start
         for g in range(len(groups) - 1):
             a, b = place[g], place[g + 1]
@@ -1835,15 +1864,18 @@ class _Sections:
                     self._bays[-1].append(len(eta) - 1)
                     continue
                 self._bays[-1].append(len(eta))
+                places.append(places[-1] + (i > 0) if places else 0)  # Where a layer ends, two stations at one place
                 eta.append(a + (b - a) * (i / _PER_BAY))
                 probe.append(a + (b - a) * (min(max(i, 0.5), _PER_BAY - 0.5) / _PER_BAY))
                 present.append(here)
         self._present = onp.array(present, dtype=bool).reshape(len(eta), len(ends))
+        self._places = onp.array(places)
         # The line of the stations (the structure's line, along which it is a beam): at the main spar cap's x/c (the
         # first `SparCap`), else the first `Spar`'s, else a web's, else the quarter chord; straight in each bay of the
         # planform, so it breaks where the sweep does
         line = next((m for kind in (_Stack, _Tube, _Web) for m in members if isinstance(m, kind)), None)
         f0 = 0.25 if line is None else line.x_over_c
+        self._f0 = f0
         kulfans = [_kulfan_of(xs.airfoil) for xs in xsecs]
         if len({int(np.shape(kf[0])[-1]) for kf in kulfans} | {int(np.shape(kf[1])[-1]) for kf in kulfans}) > 1:
             raise ValueError(f"The airfoils of the wing '{wing.name}' need as many Kulfan weights each, for its sections.")
@@ -1869,7 +1901,7 @@ class _Sections:
             return out
 
         stack = lambda values: np.stack([v + 0 * total for v in values], axis=-1)  # noqa: E731
-        per_station: dict[str, list] = {key: [] for key in ("chord", "y", "cos", "tan", "d_chord", "le")}
+        per_station: dict[str, list] = {key: [] for key in ("chord", "y", "cos", "tan", "d_chord", "d_le", "le")}
         weights: list[list] = [[], [], [], []]  # Of the Kulfan parameters, at each station
         for e, p in zip(eta, probe):
             v = [(e - eta_x[k]) / (eta_x[k + 1] - eta_x[k]) for k in range(n_x - 1)]
@@ -1877,7 +1909,7 @@ class _Sections:
             per_station["le"].append([pick(p, [xsecs[k].xyz_le[j] + (xsecs[k + 1].xyz_le[j] - xsecs[k].xyz_le[j]) * v[k]
                                               for k in range(n_x - 1)]) for j in range(3)])  # fmt: skip
             per_station["y"].append(pick(p, [bays[k]["start"] + (e - eta_x[k]) * total / bays[k]["cos"] for k in range(n_x - 1)]))
-            for key in ("cos", "tan", "d_chord"):
+            for key in ("cos", "tan", "d_chord", "d_le"):
                 per_station[key].append(pick(p, [bay[key] for bay in bays]))
             for j in range(4):
                 parts = [np.asarray(kulfans[k][j]) + (np.asarray(kulfans[k + 1][j]) - np.asarray(kulfans[k][j])) * v[k] for k in range(n_x - 1)]
@@ -1915,39 +1947,50 @@ class _Sections:
         def lean(x_over_c):
             return 1 + rate * (along(x_over_c) - f0)
 
-        self._members = []
-        for m in members:
-            if isinstance(m, _Stack):
-                j0 = ends.index((m, 0))
-                have = self._present[:, j0 : j0 + len(m.layers)].astype(float)  # (stations, layers)
-                size = onp.array([float(layer[0]) for layer in m.layers])
-                rho = onp.array([float(layer[2]) for layer in m.layers])
-                f = cut(m.x_over_c)
-                if m.rods:  # Side by side, each as high as the first
-                    slots = onp.array([(k + 1) // 2 * (1 if k % 2 else -1) for k in range(len(m.layers))], dtype=float)
-                    count, area = have.sum(axis=1), have @ (onp.pi / 4 * size**2)
-                    density = (have @ (onp.pi / 4 * size**2 * rho)) / onp.where(area > 0, area, 1.0)
-                    member = _Cap(m.name, along(m.x_over_c), onp.where(count > 0, size[0], 0.0), count * size[0] * f, m.material,
-                                  onp.where(area > 0, density, rho[0]), m.side, area=area * f,
-                                  own_inertia=have @ (onp.pi / 64 * size**4) * f,
-                                  offset=size[0] * f * (have @ slots) / onp.maximum(count, 1), own_torsion=have @ (onp.pi / 32 * size**4),
-                                  cut=f, lean=lean(m.x_over_c))  # fmt: skip
+        def prepared(cut, lean):  # The members in the stations' planes, of the angle at which each crosses them
+            out = []
+            for m in members:
+                if isinstance(m, _Stack):
+                    j0 = ends.index((m, 0))
+                    have = self._present[:, j0 : j0 + len(m.layers)].astype(float)  # (stations, layers)
+                    size = onp.array([float(layer[0]) for layer in m.layers])
+                    rho = onp.array([float(layer[2]) for layer in m.layers])
+                    f = cut(m.x_over_c)
+                    if m.rods:  # Side by side, each as high as the first
+                        slots = onp.array([(k + 1) // 2 * (1 if k % 2 else -1) for k in range(len(m.layers))], dtype=float)
+                        count, area = have.sum(axis=1), have @ (onp.pi / 4 * size**2)
+                        density = (have @ (onp.pi / 4 * size**2 * rho)) / onp.where(area > 0, area, 1.0)
+                        member = _Cap(m.name, along(m.x_over_c), onp.where(count > 0, size[0], 0.0), count * size[0] * f, m.material,
+                                      onp.where(area > 0, density, rho[0]), m.side, area=area * f,
+                                      own_inertia=have @ (onp.pi / 64 * size**4) * f,
+                                      offset=size[0] * f * (have @ slots) / onp.maximum(count, 1), own_torsion=have @ (onp.pi / 32 * size**4),
+                                      cut=f, lean=lean(m.x_over_c))  # fmt: skip
+                    else:
+                        height = have @ size
+                        density = (have @ (size * rho)) / onp.where(height > 0, height, 1.0)
+                        member = _Cap(m.name, along(m.x_over_c), height, along(m.width) * f, m.material,
+                                      onp.where(height > 0, density, rho[0]), m.side, cut=f, lean=lean(m.x_over_c))  # fmt: skip
+                elif isinstance(m, _Web):
+                    member = dataclasses.replace(m, x_over_c=along(m.x_over_c), thickness=along(m.thickness) * cut(m.x_over_c),
+                                                 cut=cut(m.x_over_c), lean=lean(m.x_over_c))  # fmt: skip
+                elif isinstance(m, _EdgeStock):
+                    edge = 0.0 if m.where == "leading" else 1.0
+                    member = dataclasses.replace(m, width=along(m.width) * cut(edge), cut=cut(edge), lean=lean(edge))
+                elif isinstance(m, _Tube):
+                    member = dataclasses.replace(m, x_over_c=along(m.x_over_c), cut=cut(m.x_over_c), lean=lean(m.x_over_c))
                 else:
-                    height = have @ size
-                    density = (have @ (size * rho)) / onp.where(height > 0, height, 1.0)
-                    member = _Cap(m.name, along(m.x_over_c), height, along(m.width) * f, m.material,
-                                  onp.where(height > 0, density, rho[0]), m.side, cut=f, lean=lean(m.x_over_c))  # fmt: skip
-            elif isinstance(m, _Web):
-                member = dataclasses.replace(m, x_over_c=along(m.x_over_c), thickness=along(m.thickness) * cut(m.x_over_c),
-                                             cut=cut(m.x_over_c), lean=lean(m.x_over_c))  # fmt: skip
-            elif isinstance(m, _EdgeStock):
-                edge = 0.0 if m.where == "leading" else 1.0
-                member = dataclasses.replace(m, width=along(m.width) * cut(edge), cut=cut(edge), lean=lean(edge))
-            elif isinstance(m, _Tube):
-                member = dataclasses.replace(m, x_over_c=along(m.x_over_c), cut=cut(m.x_over_c), lean=lean(m.x_over_c))
-            else:
-                member = dataclasses.replace(m, thickness=along(m.thickness), chord=tuple(map(along, m.chord)))
-            self._members.append(member)
+                    member = dataclasses.replace(m, thickness=along(m.thickness), chord=tuple(map(along, m.chord)))
+                out.append(member)
+            return out
+
+        self._members = prepared(cut, lean)
+        # The same members cut by streamwise planes at the same stations, for the walls along the span (`deflections()`):
+        # the planes of the ribs, of which the plane of symmetry is one
+        d_le = stack(per_station["d_le"])
+        self._streamwise = (
+            tuple(np.stack(weights[j], axis=-2) for j in range(2)) + tuple(stack(weights[j]) for j in (2, 3)),
+            prepared(lambda x_over_c: np.sqrt(1 + (d_le + along(x_over_c) * d_chord) ** 2), lambda x_over_c: 1.0), d_le, d_chord,
+        )
         self._kulfan = kulfan
         # The ribs' pitch at each station along the line [m] (streamwise ribs, so their distance along the span over
         # the cosine of the sweep), of the ribs' bay where it lies, by the values, as the planform's
@@ -2009,9 +2052,10 @@ class _Sections:
                     f"count {'it' if one else 'them'} in full: at {y_:.3g} m along the spar, EI {EI_:.3g} N m^2, where "
                     f"without {'it' if one else 'them'} {without_:.3g}{force_}. So near the root and where members end, "
                     "the wing bends more than a beam of `EI`, the forces of its caps and skins (and their margins) are "
-                    "off (the more, the larger that share; some may change sign), and it twists less than the sections say. A "
-                    "model of the walls along the span has "
-                    "this; or close the wall there (a sheet or film on the other side too, or a web at the member)."
+                    "off (the more, the larger that share; some may change sign), and it twists less than the sections say. The "
+                    "walls along the span have this: `sections.deflections(loads).margins()` in place of `sections.margins()`, "
+                    "and `deflections()` for the bending and twist; or close the wall there (a sheet or film on the other side "
+                    "too, or a web at the member)."
                 )  # fmt: skip
 
             check_at_solution(lagging, self.y, r["EI"], hung["EI"], *(() if hung["force"] is None else (hung["force"],)))
@@ -2106,10 +2150,13 @@ class _Sections:
         """
         return torque - shear * self._line_offset
 
-    def margins(self, *, bending_moment=0.0, shear=0.0, torque=0.0) -> "_Margins":
+    def margins(self, loads: dict | None = None, *, bending_moment=0.0, shear=0.0, torque=0.0) -> "_Margins":
         """
         The margins of each member at the stations, under the loads that the structure must carry there (times a factor
-        of safety, if any), each at the stations (..., n_stations), its leading axes several load cases:
+        of safety, if any): `loads`, the dictionary of `get_spanwise_loads()` as it comes (either half; several load
+        cases lead), as `deflections(loads)` takes it, each strip's force at its point turned to the line at each station
+        (those outboard of the station's plane normal to the line); or, for loads of one's own, each at the stations
+        (..., n_stations), its leading axes several load cases:
         `bending_moment` about the axis normal to the line in the wing's plane (positive bends the tip up), `shear`
         (positive up) and `torque` about the line itself (nose up), the line at the first `SparCap`'s x/c, where `y` runs
         (so a lift ahead of it, as at the quarter chord, twists the nose up). These are a beam's along the line, as
@@ -2120,8 +2167,13 @@ class _Sections:
         checks none.
 
         `get_spanwise_loads()` gives its 'torque' and 'bending_moment' about the span and the x-axis, which are not the
-        line's on a swept wing (at 30 degrees, the bending moment 14% low, the torque -7.39 N m where it is -0.12): turn
-        its moment to the line, as here (of the right half, the default; of the left half, the negatives of both).
+        line's on a swept wing (at 30 degrees, the bending moment 14% low, the torque -7.39 N m where it is -0.12): give
+        `loads` itself, which turns them. These margins are of plane sections: the quick check. Size with
+        `deflections(loads).margins()`, the same rows by the walls' own strains. The two agree within 2% far from the
+        root on a closed section whose skins are stiff in shear (metal, carbon); these can read wood skins about 20% low
+        under loads spread along the span (the walls' shear lag); near the root and where members end, plane sections
+        are off; on open walls the two differ by up to a factor of 2, and no shell model has checked either; on a swept
+        wing, see `deflections(loads).margins()`. In an optimization, these cost about a tenth of those an iteration.
 
         Examples
         --------
@@ -2133,27 +2185,148 @@ class _Sections:
         >>>                       shear_strength=50e6))
         >>> structure = mfg.WingStructure(items=[
         >>>     mfg.SparCap(0.3, [mfg.Layer(strip)]), mfg.ShearWeb(sheet), mfg.Skin(sheet, chord=(0, 0.31))])
-        >>> sections = structure.sections(wing)
-        >>> loads = asb.VortexLatticeMethod(airplane, op_point).get_spanwise_loads(wing, axis_x_over_c=0.3)  # The line
-        >>> xyz = np.stack([loads["x"], loads["y"], loads["z"]], axis=-1)  # Along the line
-        >>> line = np.gradient(xyz, axis=0)
-        >>> line = line / np.linalg.norm(line, axis=-1, keepdims=True)  # Its direction, outboard
-        >>> normal = np.array([1.0, 0.0, 0.0]) - line[:, :1] * line
-        >>> normal = normal / np.linalg.norm(normal, axis=-1, keepdims=True)  # Normal to it, in the wing's plane
-        >>> cos_sweep = np.linalg.norm(line[:, 1:], axis=-1)
-        >>> y = loads["distance_from_root"][0] / cos_sweep[0] + np.cumulative_trapezoid(
-        >>>     1 / cos_sweep, loads["distance_from_root"], initial=0)  # Along the line, as `sections.y` [m]
-        >>> def at_stations(f):  # Past the first and the last strip, the nearest strip's
-        >>>     return np.interp(sections.y, y, f)
-        >>> margins = sections.margins(
-        >>>     bending_moment=at_stations(np.sum(loads["internal_M_g"] * normal, axis=-1)),  # Tip up
-        >>>     shear=at_stations(loads["shear"]),
-        >>>     torque=at_stations(np.sum(loads["internal_M_g"] * line, axis=-1)),  # Nose up
-        >>> )
-        >>> print(margins.sizing())
+        >>> loads = asb.VortexLatticeMethod(airplane, op_point).get_spanwise_loads(wing)
+        >>> print(structure.sections(wing).margins(loads).sizing())
         """
         self._check_held()
+        if loads is not None:
+            if not all(isinstance(v, float) and v == 0.0 for v in (bending_moment, shear, torque)):
+                raise ValueError("`margins()` takes `loads` of `get_spanwise_loads()`, or `bending_moment=`, `shear=` and "
+                                 "`torque=` of one's own, not both.")  # fmt: skip
+            from aerosandbox.structures._walls import line_loads
+
+            bending_moment, shear, torque = line_loads(self, loads)
         return _Margins(self, bending_moment, shear, torque)
+
+    def _walls_model(self):
+        """The walls along the span (`_walls._Walls`), made once."""
+        if getattr(self, "_walls_along", None) is None:
+            from aerosandbox.structures._walls import _Walls
+
+            self._check_held()
+            kulfan, members, d_le, d_chord = self._streamwise
+            section = _section(kulfan, self.chord, members, slopes=(d_le, d_chord, None))["section"]
+            self._walls_along = _Walls(self, section, self._cut_at_root)
+        return self._walls_along
+
+    def deflections(self, loads: dict, *, load_factor=None):
+        """
+        How the wing bends and twists under loads, by a model of its walls along the span: each point of the section's
+        walls warps along the span on its own, and each station's section is rigid in its plane. So the wing twists
+        about where its root and its members make it, which is not the sections' shear center where a stiff member lies on
+        an open wall, near a root that holds the warping, or where members end.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
+
+        The walls' sections are the planes of the ribs, in the flight direction, rigid in their planes: the root is the
+        plane of symmetry (the wing's first cross-section, where it is not symmetric), which holds every member but films
+        and those named in `WingStructure(cut_at_root=)` from warping, and a kink of sweep has no approximation. Linear: small deflections, and the loads of the wing as it is drawn. Against a shell model with real ribs and
+        Feather's own wall code (lane "walls", 2027-01-02): the twist within 5% on metal boxes with flat ribs (where ribs
+        let the section distort, the wing twists up to 5% more than this), within 1% on Feather's film-covered wing;
+        on wings whose ribs have no caps, the tails of the ribs bend with the film, which this model leaves out (check
+        such a wing's flutter). The walls are linear between the sections' stations (four along each bay): on Feather's
+        wing, within 0.1% of twice as many; on a wing of one bay, with its four elements, the divergence speed is 0.9%
+        and the deflection 0.3% high, and a swept one's twist by bending 4% low.
+
+        Its limits:
+
+        - The sections are rigid in the ribs' streamwise planes at every station: swept 30 degrees, the skins' shear
+          reads up to 25% high between the ribs, and beside a rib neither this nor `margins(loads)` reads it. Stations
+          normal to the line, with an oblique root, are for a later release.
+        - Open walls: their stresses are not checked against a shell model. Ribs without caps need a flutter check.
+        - `divergence_margin()`, of the largest real part of the eigenvalues, has a kink where two of them meet, and a
+          sizing may have several local optima: solve it from several starts.
+        - `load_factor=` weighs the members only, not the ribs and hinge spars.
+        - Flat ribs on metal boxes let the section distort: the twist and the divergence speed up to 5% off.
+        - No bending fore and aft (drag, a launch's pull).
+
+        Parameters
+        ----------
+        loads : dict
+            What `get_spanwise_loads()` of an analysis gives for this wing (of `VortexLatticeMethod`, `LiftingLine`,
+            `NonlinearLiftingLine`), as it comes, for one half of a symmetric wing (either): each strip's force
+            'F_g_per_span' (..., N, 3) at its point 'x', 'y', 'z', over its 'width', and its 'torque_per_span' (..., N)
+            about it. Several load cases lead, as in the analysis. The force along the line is left out. A point more
+            than a chord off the wing (ahead, aft, beyond the tip) raises an error: those are loads of another wing.
+        load_factor : float | array | None
+            With a number n, the wing's structure weighs n times its weight too: n g times `mass_per_length`, down, at the
+            sections' centers of gravity. Only the members of the sections weigh: not the ribs and hinge spars, which weigh
+            what they do only as parts (`mfg.bill_of_materials()`): on the guide's glider 8.6 g beside its members' 36.4 g,
+            with which an 8 g landing bends it 15% further and its lower skin's index is 13% higher; give them as strips
+            of `loads`, their weight times n down at their centers. None (the default): the loads alone, which are the air's.
+
+        Returns
+        -------
+        The deflections, each of shape (..., n_stations), the load cases first, at the stations `y` [m] along the line:
+        `deflection` [m] up, normal to the wing; `twist` [rad], the nose-up change of the angle of the wing's chord in
+        the flight direction, as `twist_deg`: the twist about the line times the cosine of its sweep, less the slope of
+        `deflection` along the line times the sine; `forces`, each member's axial force [N] along its fibres, by name
+        ("spar cap (upper)", "trailing edge", ...), tension positive. It prints the tip's deflection and twist, the line
+        that these loads' lift twists the wing about (on a swept wing, whose bending twists it too, that may lie off the chord,
+        as at -1.8 c on an aluminium D-box swept 30 degrees: then it says so instead), and each member's force at the root.
+        `margins()` gives the members' margins under these loads, the rows of `margins()` here (members and modes,
+        `constraints()`, `sizing()`), by the walls' own strains and shear flows: size with those, and take `margins(loads)`
+        as the quick check (where the two differ, and by how much: `margins()` of the deflections). On a swept wing, the walls' sections are rigid in the ribs'
+        streamwise planes, where a beam's bending distorts them: so open walls (no web closing the cell) twist under
+        bending by more than the bend-twist of sweep. Under air loads, near the quarter chord, it is little (swept 30
+        degrees, an open nose's tip twists within 3% of the same walls in planes normal to the line), but a load at its
+        shear center, which twists a beam about its line not at all, twists it by three times the bend-twist. A cover's
+        buckling is read where the walls' own strain along it makes its index largest, and strength also at the walls' own
+        points.
+
+        Where a point of the walls has no positive E A, or a wall element no positive length or G t (a cover of no
+        thickness, or less), the walls have no
+        stiffness that holds them: an error names the member and the station, with numbers, tensors, and at an `Opti`'s
+        initial guess; a step of the solver there evaluates to NaN, which IPOPT takes back.
+        """
+        from aerosandbox.structures._walls import deflections
+
+        return deflections(self, loads, load_factor)
+
+    def divergence_margin(self, airplane, op_point):
+        """
+        How far the wing is from diverging at `op_point`: 1 - q / q_divergence, its dynamic pressure over the one at
+        which the air loads that a twist makes outgrow the structure's stiffness against it. Hold it at least 0 with
+        `opti.subject_to()`: one row. Above 1 where the air loads of every twist turn the wing back (all the
+        eigenvalues below 0, see below).
+
+        Experimental: its names, arguments and results may change in any 5.x release.
+
+        The air loads are the vortex lattice's (`VortexLatticeMethod` of `airplane`, at the Mach number of `op_point`),
+        linear in each strip's angle, as `AeroelasticAnalysis` takes them; inviscid, so on the safe side of airfoils at
+        low Reynolds numbers, whose lift slope is smaller. The wing's stiffness is that of `deflections()`: the twist of its
+        streamwise sections, to which a swept wing's bending adds. 1 / q_divergence is the largest real part of the
+        eigenvalues of the feedback (the twist along the span per unit dynamic pressure that a twist makes), found from all of
+        them by numbers wherever the margin is evaluated (at each iterate of an `Opti`), with exact derivatives by the
+        implicit function theorem; so an eigenvalue larger in size, negative or complex, does not mislead it. It is as
+        continuous as the eigenvalues: smooth, but where two of them trade the lead, and where two real ones meet, its
+        derivative has no bound (there, the divergence speed of the wing itself jumps).
+
+        Where a pair of complex eigenvalues leads, the wing does not diverge by them, and the margin, 1 - q times their
+        real part, is on the safe side of the wing's own, that of its real eigenvalues alone: Feather's wing with its
+        trailing-edge strip cut at the root reads -0.81 at 60 m/s, where its real eigenvalues give 0.20 (it diverges at 67
+        m/s). A warning says so where that matters (the margin below 0, or at a solution of an `Opti` below 0.5) and the two
+        differ by more than 0.02. Where the lead passes from such a pair to a real eigenvalue as the design changes, the
+        margin need not grow with the stiffness, so a sizing may have several local optima: on that wing with a 1 mm
+        leading-edge rod, at 47.6 m/s, the margin is 0.040 with a D-box skin of 0.30 mm, -0.047 with 0.46 mm and 0.065
+        with 0.57 mm: a skin of 0.30 mm holds it, but from starts of 0.51 and 0.63 mm a sizing ends at 0.50 mm,
+        heavier, and from 0.57 and 0.74 mm at 0.30 mm. Solve such a sizing from several starts
+        (`opti.solve_multistart()`). Only symmetric deflections: not roll or ailerons.
+
+        Parameters
+        ----------
+        airplane : Airplane
+            The airplane, with this wing among its `wings`.
+        op_point : OperatingPoint
+            Where: its dynamic pressure and Mach number (a batch of them gives a batch of margins).
+
+        Returns
+        -------
+        The margin (...,) [-], of the batch of `op_point`.
+        """
+        from aerosandbox.structures._walls import divergence_margin
+
+        return divergence_margin(self, airplane, op_point)
 
 
 def _buckled(row: dict, M, V, T, steps: int = 3):
@@ -2161,7 +2334,8 @@ def _buckled(row: dict, M, V, T, steps: int = 3):
     The index of a cover's buckling (the row of `_BuiltUp._buckling()`) under loads M, V, T (..., n_stations), at points
     of its pieces (..., n_stations, n): their ends, and where it is largest along them, by Newton's method up the index
     (each step by its slope over the size of its curvature, at most `_MOST`: Newton's step near a maximum; with
-    derivatives through the steps) from `_HILLS`, evenly along each piece, and from the pieces' inflections. No choice
+    derivatives through the steps) from `_HILLS`, evenly along each piece (the row's `starts` in place of them, if any:
+    of the walls' strain along the span, each of its points), and from the pieces' inflections. No choice
     is held but the number of inflections: each hill of the index lies within reach of a start, wherever the design moves
     it (a start held where the values had a peak missed one that the optimizer found: 2.3% over the rows).
     """
@@ -2173,7 +2347,7 @@ def _buckled(row: dict, M, V, T, steps: int = 3):
         compression, compression_critical, shear, torque = row["at"](theta)
         return m * compression / compression_critical + ((v * shear + t * torque) / critical) ** 2
 
-    theta = zero + _HILLS
+    theta = zero + (_HILLS if row.get("starts") is None else row["starts"])  # (The walls' strain: from each of its points)
     if row["inflections"] is not None:  # And its inflections, where a narrow peak may be
         theta = np.concatenate([theta + 0 * zero, row["inflections"] + 0 * zero], axis=-1)
     for _ in range(steps):
@@ -2196,13 +2370,14 @@ class _Margins:
     cover) have an axis of points last.
     """
 
-    def __init__(self, sections: _Sections, M, V, T):
+    def __init__(self, sections: _Sections, M, V, T, rows=None):
         self.name = sections.name
         self.y = sections.y
         self.rows: list[dict] = []
         self._held: list = []  # What `constraints()` holds at most 1, of each row: the two-sided modes as squares
-        T = sections._torque_about_shear_center(V, T)
-        for row in sections._results["margins"]:
+        # (The walls along the span give their own `rows`, of their own loads)
+        T = sections._torque_about_shear_center(V, T) if rows is None else T
+        for row in sections._results["margins"] if rows is None else rows:
             mode = row["mode"]
             m, v, t = (np.asarray(x)[..., None] if row.get("points") else x for x in (M, V, T))
             if mode == "strength":  # Between the compression strength C and the tension strength T: (s - (T - C) / 2)^2 <= ((T + C) / 2)^2

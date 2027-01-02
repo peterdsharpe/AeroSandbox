@@ -456,8 +456,12 @@ def test_arguments_by_the_names_of_airfoil():
     for a in (kulfan, airfoil):
         with pytest.warns(DeprecationWarning, match="`softness` has no effect"):
             assert a.LE_radius(softness=0.1) == a.LE_radius()
-    with pytest.warns(DeprecationWarning, match="`relative_softness` is now `softness`"):
-        assert kulfan.LE_radius(relative_softness=0.1) == kulfan.LE_radius()  # ty: ignore[unknown-argument]  # On purpose
+    # Its old name gives the one warning whose cure works, not first a rename to `softness`, which warns again
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert kulfan.LE_radius(relative_softness=0.1) == kulfan.LE_radius()
+    assert [w.category for w in caught] == [DeprecationWarning]
+    assert "`relative_softness` has no effect" in str(caught[0].message)
 
 
 def test_warning_filters_stay_as_they_are():

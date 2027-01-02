@@ -225,7 +225,7 @@ def by_position_error(owner: str, given: Sequence[str], taken: Sequence[str]) ->
     Return the error for a call that gives arguments by position that `owner` takes by name only: it names them,
     `given`, where Python's own error only counts them, and those that it takes by position, `taken`.
     """
-    angles = any(name.endswith("_deg") for name in given)
+    angles = given[0].endswith("_deg")
     error = TypeError(
         f"{owner}: give {', '.join(f'`{name}`' for name in given)} by name, such as `{given[0]}=...`, not by "
         f"position. Since AeroSandbox 5.0, it takes {', '.join(f'`{name}`' for name in taken) or 'nothing'} by "

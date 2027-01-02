@@ -4,6 +4,7 @@ from aerosandbox.conftest import jax_in_double_precision
 import casadi as cas
 import numpy as onp
 import pytest
+import re
 import warnings
 from typing import Any
 
@@ -471,7 +472,7 @@ def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
         ({}, 3, True),
         ({"align_trailing_vortices_with_wind": True}, 0, True),
         ({"align_trailing_vortices_with_wind": True}, 3, False),  # The wakes are no mirror images
-        ({"ground_effect": True, "ground_effect_height": -1.0}, 0, True),
+        ({"ground_effect_height": -1.0}, 0, True),
     ],
 )
 def test_influences_on_left_halves_are_mirror_images(monkeypatch, options, beta_deg, is_mirrored):
@@ -541,11 +542,11 @@ def _airplane_above_ground():
     [
         ({}, {"CL": 0.6615, "CD": 0.01673, "Cm": -0.2824}),
         (
-            dict(ground_effect=True, ground_effect_height=-0.5),
+            dict(ground_effect_height=-0.5),
             {"CL": 0.7752, "CD": 0.01229, "Cm": -0.3590},
         ),
         (
-            dict(ground_effect=True, ground_effect_height=-1.5),
+            dict(ground_effect_height=-1.5),
             {"CL": 0.7009, "CD": 0.01427, "Cm": -0.3162},
         ),
         (
@@ -607,7 +608,7 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
         chordwise_resolution=3,
     )
     alone = asb.VortexLatticeMethod(
-        airplane, ground_effect=True, ground_effect_height=height, **options
+        airplane, ground_effect_height=height, **options
     )
     pair = asb.VortexLatticeMethod(
         asb.Airplane(wings=[*airplane.wings, *mirrored_wings], xyz_ref=airplane.xyz_ref),
@@ -929,7 +930,7 @@ def test_height_above_ground_as_a_variable():
     opti = asb.Opti()
     height = opti.variable(init_guess=1, lower=0.05)
     aero = asb.VortexLatticeMethod(
-        ground_effect=True, ground_effect_height=-height, **options
+        ground_effect_height=-height, **options
     ).run()
     opti.subject_to(aero["CD"] / aero["CL"] ** 2 == 0.5 * free["CD"] / free["CL"] ** 2)
     sol = opti.solve(verbose=False)
@@ -937,26 +938,71 @@ def test_height_above_ground_as_a_variable():
 
 
 def test_ground_and_free_surface_errors():
+    """
+    The height of the ground alone turns it on, as `free_surface_height` does the surface. The deprecated `ground_effect`
+    works where it agrees with the height, and raises where it does not.
+    """
     options: dict[str, Any] = dict(
         airplane=_airplane_above_ground(), op_point=asb.OperatingPoint(velocity=10)
     )
+    CL = asb.VortexLatticeMethod(ground_effect_height=-1, **options).run()["CL"]
+    assert CL != pytest.approx(asb.VortexLatticeMethod(**options).run()["CL"], rel=1e-3)
+    with pytest.warns(DeprecationWarning, match="leave it out"):
+        assert asb.VortexLatticeMethod(ground_effect=True, ground_effect_height=-1, **options).run()["CL"] == CL
     with pytest.raises(ValueError, match="`ground_effect_height`"):
         asb.VortexLatticeMethod(ground_effect=True, **options)
+    with pytest.raises(ValueError, match="`ground_effect=False` and a `ground_effect_height` disagree"):
+        asb.VortexLatticeMethod(ground_effect=False, ground_effect_height=-1, **options)
     with pytest.raises(ValueError, match="below the ground"):
-        asb.VortexLatticeMethod(
-            ground_effect=True, ground_effect_height=0.1, **options
-        ).run()
-    with pytest.raises(ValueError, match="needs `ground_effect=True`"):
-        asb.VortexLatticeMethod(ground_effect_height=-1, **options)
+        asb.VortexLatticeMethod(ground_effect_height=0.1, **options).run()
     with pytest.raises(ValueError, match="`free_surface_height`"):
         asb.VortexLatticeMethod(free_surface_height=1, **options).run()
     with pytest.raises(ValueError, match="together"):
         asb.VortexLatticeMethod(
-            ground_effect=True,
             ground_effect_height=-1,
             free_surface_height=2,
             **options,
         )
+
+
+def test_flow_from_behind_warns():
+    """
+    Where the air meets the trailing edge first, beyond an angle of attack or sideslip of 90 degrees, the lattice gives
+    the lift of forward flight, so it warns, saying where. Not in ordinary flight: with a fin, rates and a slipstream.
+    """
+    airplane = _airplane_with_tail()
+    fin = asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz_le=[4, 0, 0.5], chord=0.5, airfoil=asb.Airfoil("naca0010")),
+            asb.WingXSec(xyz_le=[4.3, 0, 1.3], chord=0.3, airfoil=asb.Airfoil("naca0010")),
+        ]
+    )
+    airplane = asb.Airplane(wings=[*airplane.wings, fin], xyz_ref=airplane.xyz_ref)
+
+    def swirl(points):  # Of a propeller ahead of the left wing: 5 m/s aft and 8 m/s around its axis
+        y, z = points[..., 1] + 2, points[..., 2]
+        inside = np.exp(-(y**2 + z**2) / 0.5)
+        return np.stack([5 * inside, -8 * z * inside, 8 * y * inside], axis=-1)
+
+    def messages(**state):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            asb.VortexLatticeMethod(
+                airplane,
+                asb.OperatingPoint(velocity=20, **state),
+                spanwise_resolution=2,
+                chordwise_resolution=2,
+                added_velocity=swirl,
+            ).run()
+        return [str(w.message) for w in caught if "trailing edge first" in str(w.message)]
+
+    assert messages(alpha_deg=12, beta_deg=20, p=0.5, q=0.3, r=-0.4) == []
+    assert messages(alpha_deg=-80, beta_deg=-60) == []
+    [message] = messages(alpha_deg=175)
+    assert re.match(r"VortexLatticeMethod: at (\d+) of \1 panels, the air meets the trailing edge first", message)
+    [message] = messages(alpha_deg=np.array([5, 185]))
+    assert "in 1 of 2 operating points" in message
+    assert len(messages(alpha_deg=5, beta_deg=180)) == 1
 
 
 @pytest.mark.parametrize(

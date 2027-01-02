@@ -14,7 +14,8 @@ from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_v
 from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+import contextlib
 import contextvars
 import copy
 import functools
@@ -25,6 +26,7 @@ from typing import Any, Callable, Generic, Iterable, Iterator, NamedTuple, Self,
 from os import PathLike
 from pathlib import Path
 import platform
+import re
 import sys
 import warnings
 import weakref
@@ -238,6 +240,15 @@ def _find_in(x, f: Callable):
     elif not isinstance(x, (list, tuple)):
         return f(x)
     return next((found for i in x if (found := _find_in(i, f)) is not None), None)
+
+
+def _get_single_precision(x):
+    """Return the type of the numbers in an array of PyTorch or JAX, if these are floats of less than double precision."""
+    if np.library_of(x) in ("torch", "jax") and re.search(
+        r"float(16|32)", str(x.dtype)
+    ):
+        return x.dtype
+    return None
 
 
 def _library_in(x) -> str | None:
@@ -512,6 +523,22 @@ def _takes_deflections(analysis) -> bool:
     )
 
 
+def _broadcast_batches(owner: str, shapes: Sequence[tuple[str, tuple[int, ...]]]) -> tuple[int, ...]:
+    """
+    Return the shape of a batch of parts whose batches have these shapes, by the names of the parts, broadcast together as
+    in NumPy; else raise an error of `owner` that names the parts.
+    """
+    try:
+        return _numpy.broadcast_shapes(*(shape for _, shape in shapes))
+    except ValueError:
+        raise ValueError(
+            f"{owner}: the batches of "
+            + ", ".join(f"{name} {tuple(shape)}" for name, shape in shapes if tuple(shape) != ())
+            + " don't broadcast together. Batches follow NumPy's rule of broadcasting: for every pair of them, use "
+            "shapes such as (4, 1) and (3,)."
+        ) from None
+
+
 class _Batch:
     """
     The batch of an analysis: its operating point, its moment reference point `xyz_ref` (if it has one), and the
@@ -537,20 +564,14 @@ class _Batch:
         self.deflections: dict[int, Any] = {
             i: surface.deflection_deg for i, surface in enumerate(surfaces) if np.ndim(surface.deflection_deg) > 0
         }
-        shapes = {
-            "the operating point": self.shape_of_op_point,
-            **({} if self.xyz_ref is None else {"`xyz_ref`": _shape_of_vectors(self.xyz_ref)}),
-            **{f"the deflection of {surfaces[i].name!r}": np.shape(v) for i, v in self.deflections.items()},
-        }
-        try:
-            self.shape = np.broadcast_shapes(*shapes.values())
-        except ValueError:
-            raise ValueError(
-                f"{type(analysis).__name__}: the batches of "
-                + ", ".join(f"{name} {shape}" for name, shape in shapes.items())
-                + " don't broadcast together. Batches follow NumPy's rule of broadcasting: for every pair of them, use "
-                "shapes such as (4, 1) and (3,)."
-            ) from None
+        self.shape = _broadcast_batches(
+            type(analysis).__name__,
+            [
+                ("the operating point", self.shape_of_op_point),
+                *([] if self.xyz_ref is None else [("`xyz_ref`", _shape_of_vectors(self.xyz_ref))]),
+                *((f"the deflection of {surfaces[i].name!r}", np.shape(v)) for i, v in self.deflections.items()),
+            ],
+        )
         self.n = int(np.prod(self.shape))
 
     def is_as_given(self, batch_axes: int) -> bool:
@@ -685,14 +706,18 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
                     "as its results have the shapes that a run gives."
                 )
             _check_arrays_in_airplane(self, shape)
+            _last_runs.pop(id(self), None)  # Until it ran (what it keeps from a batch is of no run at its inputs, but of one)
             if batch.is_as_given(batch_axes(self)):
-                return method(self, *args, **kwargs)
+                results = method(self, *args, **kwargs)
+                _record_run(self)
+                return results
 
             def run(analysis):
                 return method(analysis, *args, **kwargs)
 
             if n == 1:
                 results = _stack([batch.run_at_its_point(run)])
+                _record_run(self)
             elif batch_axes(self) == 0:
                 results = _stack([run(batch.part(i)) for i in range(n)])
             elif not batch.deflections or _takes_deflections(self):
@@ -724,6 +749,108 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
         return _fits_once(wrapped)
 
     return decorate
+
+
+# The inputs of each analysis at its last run, by `id()`, whose results it keeps for later queries (see `_record_run()`)
+_last_runs: dict[int, tuple[weakref.ref, list]] = {}
+# The analyses whose inputs were checked, inside a method that reads what they kept many times (see `_inputs_held()`)
+_held: contextvars.ContextVar[frozenset[int]] = contextvars.ContextVar("held", default=frozenset())
+
+
+def _add_inputs(x: Any, inputs: list) -> None:
+    """
+    Add to `inputs` what is in `x`, for `_record_run()`: each object, number and name in it, and in those of the objects in
+    it, but for their results (`_results`) and the contents of read-only parts, which can't change (see `_read_only`). A
+    tensor of PyTorch comes with the counter of its changes in place, `_version`, as an optimizer's step makes them.
+    """
+    inputs.append(x)
+    torch = sys.modules.get("torch")
+    if torch is not None and isinstance(x, torch.Tensor):
+        inputs.append(x._version)
+    elif isinstance(x, AeroSandboxObject):
+        if not _is_read_only(x):
+            _add_attributes(x, inputs)
+    elif isinstance(x, dict):
+        for key, value in x.items():
+            inputs.append(key)
+            _add_inputs(value, inputs)
+    elif isinstance(x, (list, tuple)):
+        for value in x:
+            _add_inputs(value, inputs)
+
+
+def _add_attributes(obj: "AeroSandboxObject", inputs: list) -> None:
+    """Add to `inputs` the names and values of the attributes of an object but its results, for `_record_run()`."""
+    results = _get_result_attributes(type(obj))
+    for name, value in vars(obj).items():
+        if name not in results:
+            inputs.append(name)
+            _add_inputs(value, inputs)
+
+
+def _record_run(analysis: "AeroSandboxObject") -> None:
+    """
+    Record the inputs of an analysis that ran, after the run: those that its results, which it keeps as attributes
+    (`_results`), follow from. `_run_again_if_changed()` compares them by identity (numbers and names by value), which sees
+    each input set since, also in the objects that it holds, such as `analysis.op_point.alpha_deg = 8`, and a tensor
+    changed in place. Not seen: an element of an array changed in place, such as `op_point.alpha_deg[0] = 8`, nor a value
+    that a function such as `added_velocity` captures.
+    """
+    key = id(analysis)
+    inputs: list = []
+    _add_attributes(analysis, inputs)
+    _last_runs[key] = (weakref.ref(analysis, lambda reference: _last_runs.pop(key, None)), inputs)
+
+
+def _are_the_same(a: Any, b: Any) -> bool:
+    """Whether two inputs of `_record_run()` are the same: the same object, or equal numbers or names."""
+    return a is b or (type(a) is type(b) and type(a) in (int, float, str) and a == b)
+
+
+def _run_again_if_changed(analysis: Any, *results: str) -> None:
+    """
+    Run an analysis again, for a method that reads what it kept from its last run, such as `get_spanwise_loads()`, if an
+    input changed since (see `_record_run()`): what follows from its inputs is of its inputs. One without a record of its
+    run, as a copy, a solution (`sol(analysis)`), a pickle or a loaded file, answers from its `results` if it has them all,
+    as their inputs are its own, and is recorded then; else it runs. Where a run would add unknowns and equations to an
+    `Opti` again, as that of an `ImplicitAnalysis` in a problem, a changed input raises an error that says to call `run()`.
+    """
+    if id(analysis) in _held.get():
+        return
+    entry = _last_runs.get(id(analysis))
+    if entry is None or entry[0]() is not analysis:
+        if all(hasattr(analysis, name) for name in results):
+            _record_run(analysis)
+        else:
+            analysis.run()
+        return
+    inputs: list = []
+    _add_attributes(analysis, inputs)
+    if len(inputs) == len(entry[1]) and all(map(_are_the_same, inputs, entry[1])):
+        return
+    if isinstance(analysis, ImplicitAnalysis) and (
+        analysis.opti_provided
+        or any(_get_opti(x) is not None for x in inputs if not isinstance(x, (AeroSandboxObject, dict, list, tuple)))
+    ):
+        raise RuntimeError(
+            f"{type(analysis).__name__}: an input changed since its last `run()`, whose results this reads. Here a run adds "
+            "its unknowns and equations to the `Opti`, so call `run()` yourself after the change, once, and use what it "
+            "returns."
+        )
+    analysis.run()
+
+
+@contextlib.contextmanager
+def _inputs_held(analysis: Any) -> Generator[None]:
+    """
+    Skip `_run_again_if_changed()` of an analysis inside: for a method that checked it, and then reads what the analysis
+    kept many times, as the steps of a streamline do, while its inputs stay as they are.
+    """
+    token = _held.set(_held.get() | {id(analysis)})
+    try:
+        yield
+    finally:
+        _held.reset(token)
 
 
 @functools.lru_cache
@@ -1690,14 +1817,7 @@ class _Batched(AeroSandboxObject):
         distinct = set(batches) - {()}
         if len(distinct) <= 1:  # Quicker than NumPy, for the usual batch
             return tuple(distinct.pop()) if distinct else ()
-        try:
-            return _numpy.broadcast_shapes(*batches)
-        except ValueError:
-            raise ValueError(
-                f"The inputs of the {type(self).__name__} have shapes that don't go together: "
-                + ", ".join(f"{name} {shape}" for (_, name), shape in zip(inputs, batches) if shape != ())
-                + ". Batches follow NumPy's rule of broadcasting: for every pair of items, use shapes such as (4, 1) and (3,)."
-            ) from None
+        return _broadcast_batches(type(self).__name__, [(f"`{name}`", shape) for (_, name), shape in zip(inputs, batches)])
 
     def _map(self, f: Callable[[Any, tuple[int, ...], tuple[int, ...]], Any], of: tuple | None = None) -> Self:
         """Return a copy, with `f(x, batch, own)` for each input `x`, the shape of its batch, and that of its own axes."""
@@ -1753,8 +1873,10 @@ class _Batched(AeroSandboxObject):
             elif batch != shape:
                 x = _numpy.broadcast_to(x, shape + own)
             item = x[index + (slice(None),) * len(own)]
-            # A part of the array, which must not change with it: a copy
-            return item.copy() if type(item) is np.ndarray and not item.flags.owndata else item
+            # A part of the array, which must not change with it: a copy, also of an `Opti`'s, whose parts see later writes
+            if type(item) is np.ndarray:
+                return item if item.flags.owndata else item.copy()
+            return item.copy() if np.library_of(item) == "unsolved" else item
 
         return self._map(select, of)
 

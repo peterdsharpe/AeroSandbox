@@ -72,7 +72,7 @@ class Node:
 
     __slots__ = (
         "__weakref__", "_domains", "args", "fn", "inputs", "is_variable", "kwargs", "library", "matrix", "name",
-        "translation", "value",
+        "redo", "translation", "value",
     )  # fmt: skip
 
     def __init__(
@@ -1702,29 +1702,132 @@ def gradient(f, x):
         )
     if type(y) is not Unsolved:  # It does not depend on `x`
         return np.zeros(np.shape(x))
-    _, places, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
-    if len(places) == 0:  # No derivatives, as of a function that is linear in `x`, differentiated again
-        return np.zeros(np.shape(x))
-    values = {i.node: i for i in get_inputs(entries)}
-    for node in values:  # Inputs that stand for their values, as of stability derivatives: those, as in `_at_x()`
-        if is_fixed(node) and node not in _differentiating:
-            values[node] = node.value
-    entries = evaluate(entries, {**values, symbol.node: x})
-    numbers = np.full(np.size(x), len(places))  # The others are zero
-    numbers[places] = np.arange(len(places))
-    return name_origins(np.append(entries, 0)[np.reshape(numbers, np.shape(x))], y, [symbol])
+    return _derivatives_at(y, x, False, symbol, np.shape(x))
 
 
 _differentiating = []  # The inputs by which the calls of `gradient()` and `jacobian()` that are running differentiate
+
+
+class _MoreOrders(threading.local):
+    """How many calls of `more_exact()` are running in this thread."""
+
+    count = 0
+
+
+_more_orders = _MoreOrders()
 
 
 def n_newton_steps() -> int:
     """
     Return how many Newton steps with a fixed Jacobian give a root of equations all the derivatives that are needed: one
     for each order. An optimizer needs the second ones, and each `gradient()` or `jacobian()` that is running needs one
-    more.
+    more, as does each `more_exact()`, for a derivative of an expression that exists already, such as `opti.jacobian()`.
     """
-    return 2 + len(_differentiating)
+    return 2 + len(_differentiating) + _more_orders.count
+
+
+_roots: "weakref.WeakSet[Node]" = weakref.WeakSet()  # Those of `redo_later()` that live: if none, `more_exact()` has nothing to do
+
+
+def redo_later(x, make: Callable[[int, Callable[[list], list]], Any], start=None):
+    """
+    Note that the derivatives of the array `x` are exact only to the orders that were needed where it was made, such as
+    those of a root of `np.differentiate_root()`, and that `make(k, rebuild)` makes it again with those of `k` more orders
+    exact, where `rebuild(outputs)` gives arrays made before with those of `k` more orders exact, too (see `more_exact()`).
+    For a root, `start` is where its steps begin, such as the values of a solver of numbers: the steps are made again from
+    there. Return `x`.
+    """
+    if type(x) is Unsolved:
+        x.node.redo = _more_orders.count, make, tuple(nodes_of(start))
+        if start is not None:
+            _roots.add(x.node)
+    return x
+
+
+def more_exact(outputs: list) -> list:
+    """
+    Return `outputs` (a list of arrays and numbers) with the same values, but with derivatives exact to one more order, for
+    a derivative of them: each array of `redo_later()` is made again (a root with one more Newton step, a derivative of
+    such roots), and each step that uses one, directly or through others, uses the new one instead. The steps made here
+    are as exact as they need to be, since `n_newton_steps()` counts this call.
+    """
+    if not _roots:  # (Derivatives of what has no roots are exact at each order)
+        return list(outputs)
+    _more_orders.count += 1
+    depth, running = _more_orders.count, set()  # The arrays whose `redo` runs
+
+    def rebuild(x: Node, new: dict) -> Node:
+        """`x` with each node in `new` as it maps there, and the others made again where they depend on those."""
+        stack = [x]
+        while stack:
+            node = stack[-1]
+            if node in new:
+                stack.pop()
+                continue
+            redo = getattr(node, "redo", None)
+            if redo is not None and redo[0] < depth and node not in running:  # Made where fewer orders were needed
+                # What it makes, with `depth - redo[0]` orders more, has its own map: it may contain the array as it was,
+                # and steps that use it, the same as those here (a step is recorded once), which are steps from it there.
+                # Inside, the array is a step as any other, of the arrays before it made more exact, too, from its start.
+                within = {**new, **{start: start for start in redo[2]}}
+                running.add(node)
+                try:
+                    made = as_array(redo[1](depth - redo[0], lambda outputs: rebuild_all(outputs, within)))
+                    new[node] = rebuild(made.node, within) if type(made) is Unsolved else node
+                finally:
+                    running.discard(node)
+                stack.pop()
+                continue
+            missing = [i for i in node.inputs if i not in new]
+            if missing:
+                stack += missing
+                continue
+            stack.pop()
+            if all(new[i] is i for i in node.inputs):
+                new[node] = node
+            else:
+                swap = lambda i: new.get(i, i) if type(i) is Node else i  # noqa: E731
+                args, kwargs = tree(swap, node.args), tree(swap, node.kwargs)
+                new[node] = Node(node.value, node.fn, args, kwargs, inputs=[new[i] for i in node.inputs])
+                if redo is not None:
+                    new[node].redo = redo
+                    if redo[2]:
+                        _roots.add(new[node])
+        return new[x]
+
+    def rebuild_all(outputs: list, new: dict) -> list:
+        return [Unsolved(rebuild(x.node, new)) if type(x) is Unsolved else x for x in outputs]
+
+    try:
+        return rebuild_all(outputs, {})
+    finally:
+        _more_orders.count -= 1
+
+
+def _rebuilt_within(y: "Unsolved", symbol: "Unsolved", rebuild: Callable[[list], list]) -> "Unsolved":
+    """`rebuild([y])[0]` of `more_exact()`, for a `y` made within a derivative by `symbol`: its roots made then, too."""
+    _differentiating.append(symbol.node)
+    try:
+        return rebuild([y])[0]
+    finally:
+        _differentiating.pop()
+
+
+def _derivatives_at(y: "Unsolved", x, is_number: bool, symbol: "Unsolved", shape: tuple):
+    """
+    The derivatives of `y` by the input `symbol`, at `x`, in this shape, for `gradient()` and `jacobian()`: they can be
+    made again from `y` with its roots one order more exact, for a derivative of them (see `more_exact()`).
+    """
+    rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
+    if len(rows) == 0:  # No derivatives, as of a function that is linear in `x`, differentiated again
+        return np.zeros(shape)
+    entries = _at_x(entries, x, is_number, symbol)
+    numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
+    numbers[rows, columns] = np.arange(len(rows))
+    result = name_origins(np.append(entries, 0)[np.reshape(numbers, shape)], y, [symbol])
+    return redo_later(
+        result, lambda _, rebuild: _derivatives_at(_rebuilt_within(y, symbol, rebuild), x, is_number, symbol, shape)
+    )
 
 
 def _run_on_symbol(f, x, has_aux: bool):
@@ -1771,13 +1874,7 @@ def jacobian(f, x, has_aux: bool = False):
     shape = np.shape(y) + np.shape(x)
     if type(y) is not Unsolved:  # It does not depend on `x`
         return (np.zeros(shape), aux) if has_aux else np.zeros(shape)
-    rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
-    if len(rows) == 0:  # No derivatives
-        return (np.zeros(shape), aux) if has_aux else np.zeros(shape)
-    entries = _at_x(entries, x, is_number, symbol)
-    numbers = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
-    numbers[rows, columns] = np.arange(len(rows))
-    result = name_origins(np.append(entries, 0)[np.reshape(numbers, shape)], y, [symbol])
+    result = _derivatives_at(y, x, is_number, symbol, shape)
     return (result, aux) if has_aux else result
 
 
@@ -1790,34 +1887,49 @@ def jacobian_columns(f, x, has_aux: bool = False) -> list | tuple[list, Any]:
     x, is_number, symbol, y, aux = _run_on_symbol(f, x, has_aux)
     if not is_number:
         raise TypeError("`jacobian_columns()` takes numbers.")
-    engine = load_engine()
     if type(y) is not Unsolved:  # It does not depend on `x`
         columns = [np.zeros(np.shape(y)) for _ in range(np.size(x))]
-    elif hasattr(engine, "jacobian_columns"):
+    else:
+        columns = _columns_at(y, x, symbol)
+    return (columns, aux) if has_aux else columns
+
+
+def _columns_at(y: "Unsolved", x, symbol: "Unsolved") -> list:
+    """The columns of `jacobian_columns()`, which can be made again as in `_derivatives_at()`."""
+    engine = load_engine()
+    if hasattr(engine, "jacobian_columns"):
         columns = engine.jacobian_columns(np.reshape(y, -1), symbol)
-        columns = [np.reshape(_at_x(c, x, is_number, symbol), np.shape(y)) for c in columns]
+        columns = [np.reshape(_at_x(c, x, True, symbol), np.shape(y)) for c in columns]
     else:
         rows, numbers, entries = engine.jacobian(np.reshape(y, -1), [symbol])
-        entries = _at_x(entries, x, is_number, symbol)
+        entries = _at_x(entries, x, True, symbol)
         places = np.full((np.size(y), np.size(x)), len(rows))  # The others are zero
         places[rows, numbers] = np.arange(len(rows))
         columns = [np.reshape(np.append(entries, 0)[places[:, i]], np.shape(y)) for i in range(np.size(x))]
     columns = name_origins(columns, y, [symbol])
-    return (columns, aux) if has_aux else columns
+    runs: "weakref.WeakKeyDictionary[Callable, list]" = weakref.WeakKeyDictionary()  # All columns at once, for each rebuild
+
+    def again(i: int, rebuild: Callable[[list], list]) -> Any:
+        if rebuild not in runs:
+            runs[rebuild] = _columns_at(_rebuilt_within(y, symbol, rebuild), x, symbol)
+        return runs[rebuild][i]
+
+    return [redo_later(c, lambda _, rebuild, i=i: again(i, rebuild)) for i, c in enumerate(columns)]
 
 
 def jacobian_formula(y, x) -> "Unsolved | np.ndarray":
     """
     Return the derivatives of `y` by the input `x`, as a formula of shape (size of `y`, size of `x`), in which all other
-    inputs, such as variables, stay what they are.
+    inputs, such as variables, stay what they are. As exact as `y` is, at each order (see `more_exact()`).
     """
     y = as_array(y)
     if type(y) is not Unsolved:
         return np.zeros((np.size(y), np.size(value_of(x))))
+    [y] = more_exact([y])
     rows, columns, entries = load_engine().jacobian(np.reshape(y, -1), [x])
     numbers = np.full((np.size(y), x.size), len(rows))  # The others are zero
     numbers[rows, columns] = np.arange(len(rows))
-    return name_origins(np.append(entries, 0)[numbers], y, [x])
+    return redo_later(name_origins(np.append(entries, 0)[numbers], y, [x]), lambda *_: jacobian_formula(y, x))
 
 
 def _get_function(fn):

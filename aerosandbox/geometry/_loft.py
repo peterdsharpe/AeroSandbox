@@ -127,6 +127,92 @@ def weights(
     return w
 
 
+def limited_curve(h2: Sequence[Scalar], curved: Sequence[bool], i: int, u: "float | onp.ndarray", values: Any,
+                  derivative: int = 0):
+    """
+    A fuselage's exponent `shape` (`values`, one for each section) at the fractions `u` of the curved interval i, or
+    its derivative of that order by `u` (up to 3): the cubic Hermite curve with the limited tangents of
+    `limited_tangents()`, as a smooth wing's airfoils have. So it is C1 along the loft and in the values, a steady
+    change stays steady, and it never leaves the range between the two values: the Hermite curve of the other numbers
+    can leave it (by up to 0.55 of the range of 4 values), and where a shape jumps, it can pass through 1 or 0, which
+    are no shape at all. (The smooth step, 3 u^2 - 2 u^3, is flat at each section: it made a staircase of a steady
+    change.)
+    """
+    (m0, _), (m1, _) = limited_tangents(h2, curved, i, lambda j: values[j])
+    h00, h10, h01, h11 = hermite_bases(u, derivative)
+    return h00 * values[i] + h10 * m0 + h01 * values[i + 1] + h11 * m1
+
+
+def limited_tangents(h2: Sequence[Scalar], curved: Sequence[bool], i: int, values: Callable, slopes: Callable | None = None):
+    """
+    The limited tangents at both ends of the curved interval i of a smooth wing's airfoils (each number of them times
+    the chord: the chord itself, and the camber and half thickness at each x/c), times the knot length of the interval
+    (as the Hermite basis functions h10 and h11 take them), as [(start, its slope), (end, its slope)]. `values(j)`: the
+    numbers of cross-section j (arrays of any library); `slopes(j)`: their derivatives by another parameter (the angle
+    of the airfoils' charts), whose derivatives the slopes are, or None (then the slopes are None).
+
+    At a section between two intervals with changes d_i and d_k (knot lengths h_i, h_k; slopes a = d_i / h_i and
+    b = d_k / h_k), the tangent is the loft's own (see the module: (h_i^2 a + h_k^2 b) / (h_i^2 + h_k^2), or next to a
+    straight interval, its direction) times (4 a b / (a + b)^2)^3 where a b > 0, else zero. So it is the loft's own to
+    the second order where a and b are near one another (exactly, where they are equal: a steady change stays steady,
+    and a straight part straight), zero where the numbers turn (the curve never leaves the two values: it is within
+    1.41 times the smaller slope times h, where monotonicity needs 3, Fritsch and Carlson's bound, for any spacing; 1.70
+    next to a straight interval), and C2 in the values, as the cube makes it: the curve's derivative by the angle, and
+    so the curve between the knots of a chart, is C1 in them too. Homogeneous of degree 1 and odd, so the tangent of
+    a number times a fixed factor is the factor times its tangent (equal airfoils stay equal); and, as any such limit
+    is, not differentiable where both changes are zero (there, its value is zero, and its derivative along each
+    direction is the limit of that direction: so each partial derivative is there and finite, and PyTorch, JAX and
+    CasADi give it). The mean that the brief of 2027-01-02 proposed for even spacing,
+    8 a^2 b^2 / (a + b)^3, is this with the square: C1, but not C2. At an end, the parabola's, as the loft's own.
+    """
+    d_i = values(i + 1) - values(i)
+    dd_i = None if slopes is None else slopes(i + 1) - slopes(i)
+
+    def limited(d_k, dd_k, linear, d_linear, h_i, h_k):
+        positive = d_i * d_k > 0
+        D = d_i * h_k + d_k * h_i
+        N = 4 * d_i * d_k * h_i * h_k
+        r = np.where(positive, N / nonzero(D**2), 0.0)
+        value = linear * r**3
+        if slopes is None:
+            return value, None
+        assert dd_i is not None and dd_k is not None and d_linear is not None
+        dD = dd_i * h_k + dd_k * h_i
+        dN = 4 * h_i * h_k * (dd_i * d_k + d_i * dd_k)
+        dr = np.where(positive, dN / nonzero(D**2) - 2 * N * dD / nonzero(D**3), 0.0)
+        slope = d_linear * r**3 + linear * 3 * r**2 * dr
+        ### Where both changes are zero (as the half thickness at a nose of one point): the limit of the direction
+        N2, D2 = 4 * dd_i * dd_k * h_i * h_k, dd_i * h_k + dd_k * h_i
+        r2 = np.where(dd_i * dd_k > 0, N2 / nonzero(D2**2), 0.0)
+        return value, np.where((d_i == 0) & (d_k == 0), d_linear * r2**3, slope)
+
+    def at(j: int):
+        k = i - 1 if j == i else i + 1  # The interval on the other side of section j
+        if not 0 <= k < len(curved):
+            return None
+        d_k = values(k + 1) - values(k)
+        dd_k = None if slopes is None else slopes(k + 1) - slopes(k)
+        h_i, h_k = square_root(h2[i]), square_root(h2[k])
+        both = square_root(h2[i] * h2[k])
+        total = nonzero(h2[i] + h2[k])
+        if curved[k]:  # The loft's own: the slopes of both intervals, each weighted by its squared length
+            linear = (h2[i] * d_i + both * d_k) / total
+            d_linear = None if slopes is None else (h2[i] * dd_i + both * dd_k) / total
+        else:  # The direction of the straight interval (G1)
+            f = (h2[i] + both) / total
+            linear, d_linear = f * d_k, None if slopes is None else f * dd_k
+        return limited(d_k, dd_k, linear, d_linear, h_i, h_k)
+
+    start, end = at(i), at(i + 1)
+    if start is None and end is None:  # Both ends of the part: the line
+        start = end = (d_i, dd_i)
+    elif start is None:  # The parabola, with the other end's tangent
+        start = (2 * d_i - end[0], None if dd_i is None else 2 * dd_i - end[1])
+    elif end is None:
+        end = (2 * d_i - start[0], None if dd_i is None else 2 * dd_i - start[1])
+    return [start, end]
+
+
 def hermite_bases(u, derivative: int = 0) -> tuple:
     """The cubic Hermite basis functions h00, h10, h01, h11 at `u`, or their derivatives of that order (up to 3)."""
     if derivative == 0:
@@ -245,18 +331,14 @@ def unit(a: Any, a1: Any) -> tuple[list, list]:
     return n, [(x1 - x * along) / r for x, x1 in zip(n, a1)]
 
 
-def polygon_moments(points) -> list:
+def outline_moments(samples, weights) -> list:
     """
-    The integrals of x^p z^q (`POWERS`) over the area inside an outline (point, 2) of straight edges, counterclockwise
-    positive: by Green's theorem, those of x^(p + 1) z^q / (p + 1) dz along the edges, exactly.
+    The integrals of x^p z^q (`POWERS`) over the area inside a curve, counterclockwise positive, from `samples` (4,
+    node) of x, z and their derivatives along it at the nodes of a quadrature with these weights (see
+    `_chart.samples()`): by Green's theorem, those of x^(p + 1) z^q / (p + 1) dz along it, exactly to rounding.
     """
-    x, z = points[:, 0], points[:, 1]
-    dx, dz = (np.concatenate([a[1:], a[:1]]) - a for a in (x, z))
-    return [
-        sum(w * np.sum((x + s * dx) ** (p + 1) * (z + s * dz) ** q * dz) for s, w in zip(EDGE_NODES, EDGE_WEIGHTS))
-        / (p + 1)
-        for p, q in POWERS
-    ]
+    x, z, dz = samples[0], samples[1], samples[3]
+    return [np.sum(weights * x ** (p + 1) * z**q * dz) / (p + 1) for p, q in POWERS]
 
 
 def section_integrals(origin: Any, u_axis: Any, v_axis: Any, moments: Sequence, weights: Any) -> list:

@@ -31,7 +31,6 @@ from aerosandbox.geometry.parts import (
 from aerosandbox.common import _check_vectors, _make, _NoValue, _ReadOnlyList, _shape_of_vectors, _user_stacklevel
 from aerosandbox.geometry._common import _check_kind
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
-from aerosandbox.numpy._dispatch import untraced
 import copy
 from pathlib import Path
 
@@ -1687,8 +1686,10 @@ class Airplane(AeroSandboxObject):
 
         Control surfaces are shown with their deflections (except for leading-edge devices).
 
-        The outlines of cross-sections are smooth curves, except at corners: those of airfoils such as a flat plate, and
-        those of diamond-shaped and boxy fuselages.
+        The outlines of cross-sections are smooth curves, except at corners: those of airfoils such as a flat plate, the
+        hinges of deflected control surfaces, and those of diamond-shaped and boxy fuselages. A wing's surface is
+        AeroSandbox's own, the airfoils' curves joined at the same x/c (see `Wing`): one B-spline surface ruled between
+        them for each side, so its volume is `Wing.volume()` of its airfoils with their trailing edges as thickened.
 
         Parameters
         ----------
@@ -1706,9 +1707,8 @@ class Airplane(AeroSandboxObject):
             and no height) is a vertex instead.
         split_leading_edge : bool
             Whether to split each airfoil's outline at the leading edge into separate upper
-            and lower splines. If False, the solids have the right shape, but the volume and
-            mass properties that OpenCASCADE computes for wings can be far too low (by up to
-            about 40%, depending on the airfoil).
+            and lower faces. If False, the sides of airfoils without corners are one face over
+            the nose, of the same shape.
 
         Returns
         -------
@@ -1803,9 +1803,8 @@ class Airplane(AeroSandboxObject):
             software that can arise from extremely thin (i.e., <1e-6 meters) trailing edges.
         split_leading_edge : bool
             Whether to split each airfoil's outline at the leading edge into separate upper
-            and lower splines. If False, the solids have the right shape, but the volume and
-            mass properties that OpenCASCADE computes for wings can be far too low (by up to
-            about 40%, depending on the airfoil).
+            and lower faces. If False, the sides of airfoils without corners are one face over
+            the nose, of the same shape.
 
         Returns
         -------
@@ -2401,73 +2400,6 @@ def _style_panes(
             pane.set_facecolor(color)
         if alpha is not None:
             pane.set_alpha(alpha)
-
-
-def _divide_outlines(
-    airfoils: list[Airfoil], split_leading_edge: bool
-) -> list[list[np.ndarray]]:
-    """
-    Divide the outlines of the airfoils of a wing into edges for a CAD program.
-
-    An airfoil with corners, such as a flat plate, has straight edges between them; `Airfoil.repanel()` has the same rule
-    for what a corner is. A loft needs the same edges at all cross-sections, so the other airfoils are divided, too, at
-    the same fractions of the length of the upper or lower side.
-
-    Parameters
-    ----------
-    airfoils : list[Airfoil]
-        The airfoils of all cross-sections.
-    split_leading_edge : bool
-        Whether to divide airfoils without corners at the leading edge.
-
-    Returns
-    -------
-    list[list[np.ndarray]]
-        For each airfoil, its edges in order, from the trailing edge over the upper side. Each is an array of points
-        [x, y]. If it has two, it is straight.
-    """
-    import scipy.interpolate
-
-    outlines = [np.stack([af.x(), af.y()], axis=1) for af in airfoils]
-    has_corners = [
-        [is_polygon for _, is_polygon in Airfoil._resample_sides(af)] for af in airfoils
-    ]
-    if not (split_leading_edge or np.any(has_corners)):
-        return [[outline] for outline in outlines]
-
-    edges: list[list[np.ndarray]] = [[] for _ in airfoils]
-    for side in (0, 1):  # Upper and lower
-        # Both have the leading-edge point, so that the outline is closed.
-        curves = []
-        for airfoil, outline in zip(airfoils, outlines):
-            i = airfoil.LE_index()
-            points = [outline[: i + 1], outline[i:]][side]
-            distances = np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))
-            curves.append((points, np.concatenate([[0], distances]) / distances[-1]))
-
-        corners = np.unique(
-            np.concatenate(
-                [[0, 1]]
-                + [
-                    f
-                    for (_, f), is_polygon in zip(curves, has_corners)
-                    if is_polygon[side]
-                ]
-            )
-        )
-        corners = corners[np.diff(corners, append=2) > 1e-6]  # Without duplicates
-
-        for i, (points, fractions) in enumerate(curves):
-            # (Untraced by `torch.compile()`: SciPy reads an airfoil's points, which are read-only, see `_in_aerosandbox()`)
-            if has_corners[i][side]:
-                curve = untraced(scipy.interpolate.make_interp_spline, fractions, points, k=1)
-                fractions = np.array([])
-            else:
-                curve = untraced(scipy.interpolate.CubicSpline, fractions, points)
-            for a, b in itertools.pairwise(corners):
-                inside = fractions[(fractions > a + 1e-6) & (fractions < b - 1e-6)]
-                edges[i].append(curve(np.concatenate([[a], inside, [b]])))
-    return edges
 
 
 def _has_blades(propulsor: Propulsor) -> "TypeGuard[Propeller]":

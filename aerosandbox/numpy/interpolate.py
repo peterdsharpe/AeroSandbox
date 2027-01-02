@@ -216,6 +216,11 @@ def interpolate_cubic(
         The interpolated values, one row for each ``x``: of shape ``x.shape + fp.shape[1:]``.
     """
     x, xp, fp = _onp.asarray(x), _onp.asarray(xp), _onp.asarray(fp)  # Also of lists and pandas
+    if tuple(fp.shape[:1]) != tuple(xp.shape):
+        raise ValueError(
+            f"`fp` needs one value, or one row, for each point of `xp`, which is 1D: `xp` has the shape {tuple(xp.shape)}, "
+            f"`fp` {tuple(fp.shape)}."
+        )
     values_shape = tuple(fp.shape[1:])
     shape = tuple(x.shape) + values_shape
     if len(values_shape) != 1:  # A column for each value at a point

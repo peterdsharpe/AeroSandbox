@@ -141,13 +141,13 @@ def _polar(function: Callable, alpha_deg, Re, mach):
     return function(alpha=alpha_deg, Re=Re, mach=mach)
 
 
-def _warn_if_softness(softness: float | None) -> None:
-    """The warning for the argument of `LE_radius()`, which has no effect."""
+def _warn_if_softness(softness: float | None, name: str = "softness") -> None:
+    """The warning for the argument `name` of `LE_radius()`, which has no effect."""
     if softness is not None:
         import warnings
 
         warnings.warn(
-            "`LE_radius()`: `softness` has no effect, and works until version 6: leave it out.",
+            f"`LE_radius()`: `{name}` has no effect, and works until version 6: leave it out.",
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -1569,7 +1569,7 @@ class Airfoil(Polygon):
                 "re-running Airfoil.repanel()."
             )
 
-        def resample(coordinates, distances, bc_type):
+        def resample(coordinates, distances, bc_type, upper):
             new_distances = spacing_function_per_side(
                 0, distances[-1], n_points_per_side
             )
@@ -1583,28 +1583,31 @@ class Airfoil(Polygon):
                 ],
                 axis=1,
             )
-            # At corners between few points, splines overshoot far. This limit has a wide margin: the
-            # airfoils in the database stay below 0.6%, and a plate or a diamond airfoil is above 6%.
-            overshoot = np.max(np.linalg.norm(on_spline - on_lines, axis=1))
-            is_polygon = bool(
-                hold(
-                    lambda overshoot, length: overshoot > 0.01 * length,
-                    overshoot,
-                    distances[-1],
-                    message=f"whether the points of the airfoil '{self.name}' are the corners of a polygon",
-                )
+            # At corners between few points, splines overshoot far: the rule of the charts, `_chart.is_polygon()`
+            import numpy as onp
+
+            from aerosandbox.geometry._chart import is_polygon
+
+            def decide(points):
+                points = onp.asarray(points, dtype=float)
+                return is_polygon(points[::-1] if upper else points, upper)
+
+            polygon = bool(
+                hold(decide, coordinates, message=f"whether the points of the airfoil '{self.name}' are the corners of a polygon")
             )
-            return (on_lines if is_polygon else on_spline), is_polygon
+            return (on_lines if polygon else on_spline), polygon
 
         new_upper = resample(
             old_upper_coordinates,
             upper_distances_from_TE,
             bc_type=((2, (0, 0)), (1, (0, -1))),
+            upper=True,
         )
         new_lower = resample(
             old_lower_coordinates,
             lower_distances_from_LE,
             bc_type=((1, (0, -1)), (2, (0, 0))),
+            upper=False,
         )
 
         return [new_upper, new_lower]
@@ -2118,7 +2121,9 @@ class Airfoil(Polygon):
         """
         Blend this airfoil with another airfoil.
 
-        Merges both the coordinates and the aerodynamic functions.
+        Merges both the coordinates and the aerodynamic functions. The coordinates are blended at the same x/c of each
+        side (from its own leading edge to its own trailing edge), on the curves through the airfoils' points, as a wing
+        joins two airfoils (see `Wing`): 30% of the chord of one with 30% of the other.
 
         Parameters
         ----------
@@ -2134,8 +2139,8 @@ class Airfoil(Polygon):
 
             * If it is an optimization variable, the result is a KulfanAirfoil.
         n_points_per_side : int
-            The number of points per side to use when blending the coordinates of the two
-            airfoils.
+            The number of points per side of the blend, at the same x/c of both, cosine-spaced in x/c (evenly in
+            the angle of their curves, so dense at the nose and the trailing edge; see `aerosandbox.geometry._chart`).
 
         Returns
         -------
@@ -2150,14 +2155,12 @@ class Airfoil(Polygon):
 
             return _VariableBlend(self, airfoil, blend_fraction)
 
-        foil_a = self.repanel(n_points_per_side=n_points_per_side)
-        foil_b = airfoil.repanel(n_points_per_side=n_points_per_side)
-        a_fraction = 1 - blend_fraction
-        b_fraction = blend_fraction
+        from aerosandbox.geometry._chart import chart_of, spaced
 
+        self._known_coordinates(), airfoil._known_coordinates()  # (Their errors, if they have none)
+        foil_a, foil_b = spaced([chart_of(self), chart_of(airfoil)], n_points_per_side)
         name = _blend_name(self.name, airfoil.name, blend_fraction)
-
-        coordinates = a_fraction * foil_a._known_coordinates() + b_fraction * foil_b._known_coordinates()
+        coordinates = foil_a + blend_fraction * (foil_b - foil_a)
 
         return Airfoil(
             name=name,
