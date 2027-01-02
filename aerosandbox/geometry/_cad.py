@@ -349,7 +349,8 @@ def _piece_points(
     if side == "both":
         parts = [_piece_points(wing, charts, (0, -angles[angles <= 0], False), frames),
                  _piece_points(wing, charts, (1, angles[angles > 0], False), frames)]
-        return tuple(onp.concatenate([p[k] for p in parts], axis=k and 1) for k in range(3))
+        return (onp.concatenate([parts[0][0], parts[1][0]]), onp.concatenate([parts[0][1], parts[1][1]], axis=1),
+                onp.concatenate([parts[0][2], parts[1][2]], axis=1))
     sign = -1.0 if side == 0 else 1.0
     largest = onp.max(angles)
     at = onp.where(angles == largest, onp.nextafter(largest, 0.0), angles) if largest < onp.pi else angles
