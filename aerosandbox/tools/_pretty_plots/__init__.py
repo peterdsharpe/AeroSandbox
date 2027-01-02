@@ -4,10 +4,10 @@ leave the user's settings of Matplotlib as they were (`aerosandbox.tools._drawin
 """
 
 ### General imports
-import functools
 from typing import Any
 
 import seaborn as sns
+from cycler import cycler
 
 ### Local imports
 from aerosandbox.tools._pretty_plots.plots import (
@@ -35,24 +35,18 @@ from aerosandbox.tools._pretty_plots.threedim import (
 from aerosandbox.tools._pretty_plots.quickplot import qp as qp
 
 
-@functools.cache
-def _style() -> dict[str, Any]:
-    """
-    AeroSandbox's settings of Matplotlib, as `set_style()` applies them: those of `sns.set_theme()` (its defaults, with
-    AeroSandbox's palette), and three of its own. Computed once, as the drawings apply them each time.
-    """
-    from cycler import cycler
-
-    return {
-        **sns.plotting_context("notebook"),
-        **sns.axes_style("darkgrid", rc={"font.family": "sans-serif"}),
-        "axes.prop_cycle": cycler("color", sns.color_palette(palettes["categorical"])),
-        "figure.dpi": 200,
-        "axes.formatter.useoffset": False,
-        "contour.negative_linestyle": "solid",
-    }
+### AeroSandbox's settings of Matplotlib, which `set_style()` applies: those of `sns.set_theme()` (its defaults, with
+### AeroSandbox's palette), and three of its own. Computed once, as the drawings apply them each time.
+_STYLE: dict[Any, Any] = {  # Keys of Any: Matplotlib types the names of its settings as a Literal
+    **sns.plotting_context("notebook"),
+    **sns.axes_style("darkgrid", rc={"font.family": "sans-serif"}),
+    "axes.prop_cycle": cycler("color", sns.color_palette(palettes["categorical"])),
+    "figure.dpi": 200,
+    "axes.formatter.useoffset": False,
+    "contour.negative_linestyle": "solid",
+}
 
 
 def set_style() -> None:
     """Apply AeroSandbox's default Matplotlib and Seaborn plotting style."""
-    mpl.rcParams.update(_style())
+    mpl.rcParams.update(_STYLE)
