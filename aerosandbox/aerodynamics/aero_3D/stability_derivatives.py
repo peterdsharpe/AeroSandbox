@@ -431,6 +431,28 @@ class _StabilityDerivatives:
             )
         if np.library_of(tensor) in ("torch", "jax"):  # In their precision
             radians = {k: convert_like(v, tensor) for k, v in radians.items()}
+        k = len(radians)
+        takes_vectors = getattr(type(self).run, "_batch_axes", lambda _: 0)(self) == 1
+        if np.library_of(tensor) == "torch" and takes_vectors and k > 1:
+            # PyTorch's forward mode takes one direction at a time: so one run on a batch of k points, of which each
+            # changes along one attribute, gives all derivatives, and one run at the point the results
+            def get_batch(change):
+                analysis = copy.copy(self)
+                analysis.op_point = copy.copy(self.op_point)
+                for i, (name, radian) in enumerate(radians.items()):
+                    value = getattr(self.op_point, name)
+                    along = np.reshape(np.eye(k)[i], (k,) + (1,) * max(np.ndim(value), np.ndim(radian)))
+                    setattr(analysis.op_point, name, value + change * radian * along)
+                results = analysis.run()
+                return np.stack([results[key] for key in coefficients])
+
+            y, (results, attributes) = get_coefficients(np.zeros(k))
+            jacobian = np.moveaxis(jacobian_of(get_batch, np.zeros(()), like=tensor), 1, -1)
+            self.__dict__.update(attributes)
+            return results, {
+                name: {key: jacobian[j, ..., i] for j, key in enumerate(coefficients)}
+                for i, name in enumerate(radians)
+            }
         jacobian, (results, attributes) = jacobian_of(
             get_coefficients, np.zeros(len(radians)), like=tensor, has_aux=True
         )
