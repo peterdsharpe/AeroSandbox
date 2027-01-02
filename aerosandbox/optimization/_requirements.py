@@ -111,7 +111,7 @@ class RequirementsReport:
     * "known": False where the check can't tell whether it is met (printed "NOT KNOWN"; "reason" says why and what to
       do), else True.
     * "margin": how far the worst point is inside the limit, in the units of the quantity (of the constraint as
-      written): negative if it is missed, by that much; NaN where the quantity is missing. For `equal`, minus the
+      written): negative if it is missed, by that much; NaN where the quantity is missing. For `equal_to`, minus the
       largest distance.
     * "worst_point": for a requirement, the inputs of the worst point checked that differ from point to point, such
       as `{"velocity": 11.9}`; otherwise None.
@@ -126,8 +126,8 @@ class RequirementsReport:
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
       where it isn't binding. For a requirement, d(objective) / d(lower) and -d(objective) / d(upper), which are
-      positive where they bind (also with both bounds); for `equal`, it is
-      -d(objective) / d(equal). None for a requirement without variables.
+      positive where they bind (also with both bounds); for `equal_to`, it is
+      -d(objective) / d(equal_to). None for a requirement without variables.
     * "location": where it was declared.
     * "sensitivity_per_step": what the objective improves by, in its units, if the limit is eased by "step", summed over
       the points where it is enforced (NaN where there is no step): see `OptiSol.sensitivity_report()`.

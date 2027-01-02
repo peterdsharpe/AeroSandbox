@@ -590,7 +590,7 @@ _SOURCES: tuple[str, ...] = get_args(_Source)
 
 def _get_margin(quantity, lower, upper, equal):
     """
-    Return how far a quantity is inside its bounds, in its units: positive where it is. For `equal`, minus the distance.
+    Return how far a quantity is inside its bounds, in its units: positive where it is. For `equal_to`, minus the distance.
     All are numbers, and a NaN stays one.
     """
     if equal is not None:
@@ -2214,7 +2214,7 @@ class Opti:
         *,
         lower: Vectorizable | None = None,
         upper: Vectorizable | None = None,
-        equal: Vectorizable | None = None,
+        equal_to: Vectorizable | None = None,
         at: Any = None,
         check_over: Any = None,
         scale: Vectorizable | None = None,
@@ -2225,7 +2225,7 @@ class Opti:
         Hold a quantity within bounds at some points, such as operating points, and check it at more of them after the
         solve.
 
-        The solve enforces `lower <= f(at) <= upper` (or `f(at) == equal`) as a constraint named `name`, as
+        The solve enforces `lower <= f(at) <= upper` (or `f(at) == equal_to`) as a constraint named `name`, as
         `subject_to(..., name=name)` does. After a solve that converges, `f(check_over)` runs with the solution's
         numbers, and if the quantity is not within its bounds there, a warning says where it is least so, and by how
         much: a design may meet a requirement at the points where it is enforced, and miss it between them.
@@ -2243,9 +2243,9 @@ class Opti:
             A function of the points that returns the quantity, such as `lambda op: static_margin(op)`, one value
             per point. It may use the variables and parameters of this problem, and analyses that solve, such as
             `asb.Trim`.
-        lower, upper, equal : Vectorizable | None
-            The bounds: `lower`, `upper`, both, or `equal` alone. Numbers, parameters or expressions, or arrays
-            that broadcast to the quantity.
+        lower, upper, equal_to : Vectorizable | None
+            The bounds: `lower`, `upper`, both, or `equal_to` alone, as in `variable()`. Numbers, parameters or
+            expressions, or arrays that broadcast to the quantity.
         at : Any
             The points where the solve enforces it: anything that `f` takes, such as an `OperatingPoint` whose
             inputs are arrays, a dictionary of arrays, or an array. If not given, `f` takes no argument.
@@ -2296,17 +2296,17 @@ class Opti:
         >>> sol = opti.solve()
         >>> print(sol.requirements())  # Each requirement, met or missed, and where it holds least
         """
-        given = [bound for bound, value in (("lower", lower), ("upper", upper), ("equal", equal)) if value is not None]
-        if given not in (["lower"], ["upper"], ["lower", "upper"], ["equal"]):
-            raise TypeError(f"Give a requirement `lower=`, `upper=`, both, or `equal=` alone, not {given or 'none'}.")
+        given = [bound for bound, value in (("lower", lower), ("upper", upper), ("equal_to", equal_to)) if value is not None]
+        if given not in (["lower"], ["upper"], ["lower", "upper"], ["equal_to"]):
+            raise TypeError(f"Give a requirement `lower=`, `upper=`, both, or `equal_to=` alone, not {given or 'none'}.")
         if at is None and check_over is not None:
             raise TypeError("`check_over` needs `at`: the points where the solve enforces the requirement.")
         declaration = self._get_declaration(2)
         chosen: list = []  # What `hold()` decides by numbers in it, so that the check gives those the same choices
         with _dispatch.recording(chosen):
             quantity = f() if at is None else f(at)
-        if equal is not None:
-            constraint = quantity == equal
+        if equal_to is not None:
+            constraint = quantity == equal_to
         elif upper is None:
             constraint = quantity >= lower
         elif lower is None:
@@ -2322,7 +2322,7 @@ class Opti:
             _Requirement(
                 name=self._scope + name,
                 f=_rebind(f, lambda x: x),  # What it refers to now, also if a loop changes a variable that it reads
-                bounds=(lower, upper, equal),
+                bounds=(lower, upper, equal_to),
                 quantity=quantity,
                 dual=dual,
                 at=at,

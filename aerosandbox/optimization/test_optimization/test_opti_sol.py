@@ -602,7 +602,7 @@ def test_requirements_with_any_bounds_and_points():
     opti = asb.Opti()
     x = opti.variable(init_guess=0.0)
     opti.minimize((x - 3) ** 2)
-    opti.require("x", lambda: x, equal=1)
+    opti.require("x", lambda: x, equal_to=1)
     row = opti.solve(verbose=False).requirements().rows[0]
     assert row["margin"] == pytest.approx(0, abs=1e-7)
     assert row["multiplier"] == pytest.approx(4)  # -d(objective) / d(equal) = -2 (1 - 3)
