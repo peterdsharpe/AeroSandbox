@@ -702,6 +702,10 @@ ROWS += [
     row("Trim", lambda velocity, mass: (lambda trim: {"alpha_deg": trim.op_point.alpha_deg,
         "static_margin": trim.static_margin})(asb.Trim(tailed(), asb.OperatingPoint(velocity=velocity), mass_of(mass),
         controls=["Elevator"], thrust=0)), velocity=30.0, mass=50.0, tolerance=1e-6),
+    row("LinearizedFlight", lambda velocity, mass, sigma_w: (lambda lin: {"A": lin.A, **lin.turbulence_response(
+        sigma_w, 100.0)})(asb.Trim(tailed(), asb.OperatingPoint(velocity=velocity), mass_of(mass), controls=["Elevator"],
+        thrust=0).linearize()), velocity=30.0, mass=50.0, sigma_w=1.0, tolerance=1e-6),
+    row("added_mass", lambda density: asb.added_mass(tailed(), density=density), density=1.225),
     *[row(name, lambda alpha_deg, Re, name=name: get_object(name)("naca2412").get_aero_from_neuralfoil(
         alpha_deg=alpha_deg, Re=Re, model_size="xsmall"), alpha_deg=3.0, Re=1e6, tolerance=1e-7)
       for name in ("Airfoil", "KulfanAirfoil")],
