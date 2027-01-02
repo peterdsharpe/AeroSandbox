@@ -380,7 +380,9 @@ class _Walls:
     ##### The solve
 
     def _triplets(self):
-        """Rows, columns (numbers) and values (..., T) of the stiffness, in the order of the groups."""
+        """Rows, columns (numbers) and values (..., T) of the stiffness, in the order of the groups (made once)."""
+        if getattr(self, "_stiffness", None) is not None:
+            return self._stiffness
         nd, ne = self.nd, len(self.e0)
         offset = (nd * onp.arange(ne))[:, None, None]
         rows, columns, values = [], [], []
@@ -391,41 +393,52 @@ class _Walls:
             columns.append(onp.repeat(glob[..., None, :], k, -2).ravel())
             v = w[..., None, None] * c[..., :, None] * c[..., None, :]
             values.append(np.reshape(v, (*np.shape(v)[:-4], -1)))
-        return onp.concatenate(rows), onp.concatenate(columns), np.concatenate(values, axis=-1)
+        self._stiffness = onp.concatenate(rows), onp.concatenate(columns), np.concatenate(values, axis=-1)
+        return self._stiffness
 
-    def solve(self, F):
-        """The unknowns (..., P, n + 3) under generalized forces F (..., P, 3) at the places' v, w, theta."""
+    def solve(self, F, values=None):
+        """
+        The unknowns (..., P, n + 3) under generalized forces F (..., P, 3) at the places' v, w, theta; by numbers with the
+        stiffness's `values` of `_triplets()`, if given.
+        """
         nd, P, n = self.nd, self.P, self.n
         F = _double(F, self.name)
         every = np.concatenate([0 * F[..., :1] * onp.zeros(n), F], axis=-1)  # No forces along the span
         Ff = np.reshape(every, (*np.shape(F)[:-2], P * nd))[..., self.free]
         library = np.library_of([F, *[g[1] for g in self.groups], *[g[2] for g in self.groups]])
-        if library is None:
-            uf = self._solve_numbers(Ff)
+        if values is not None:
+            uf = self._solve_numbers(Ff, values)
+        elif library is None:
+            uf = self._solve_numbers(Ff, self._triplets()[2])
         elif library == "unsolved":
             uf = self._solve_unsolved(Ff)
         else:
             uf = self._solve_dense(Ff)
-        # Back into all unknowns: the held ones are zero
-        pick = onp.zeros((len(self.free), P * nd))
-        pick[onp.arange(len(self.free)), self.free] = 1.0
-        u = uf @ pick
+        # Back into all unknowns, by their places among the free ones: the held ones are zero
+        position = onp.full(P * nd, len(self.free))
+        position[self.free] = onp.arange(len(self.free))
+        u = np.concatenate([uf, 0 * uf[..., :1]], axis=-1)[..., position]
         return np.reshape(u, (*np.shape(u)[:-1], P, nd))
 
-    def _solve_numbers(self, Ff):
+    def _solve_numbers(self, Ff, values):
         from scipy import sparse
         from scipy.sparse import linalg
 
-        rows, columns, values = self._triplets()
-        N = self.P * self.nd
+        if getattr(self, "_nonzeros", None) is None:  # Where the triplets go among the free unknowns' nonzeros
+            rows, columns = self._triplets()[:2]
+            keep, unique, where = _pattern(rows.tobytes(), columns.tobytes(), self.free.tobytes(), self.P * self.nd)
+            n = len(self.free)
+            pointers = onp.concatenate([[0], onp.cumsum(onp.bincount(unique // n, minlength=n))])
+            self._nonzeros = keep, where, len(unique), unique % n, pointers, onp.flatnonzero(unique % n == unique // n)
+        keep, where, nnz, r, pointers, diagonal = self._nonzeros
         values = onp.asarray(values, dtype=float)
         batch_K = values.shape[:-1]
         Ff = onp.asarray(Ff, dtype=float)
         out = onp.array(onp.broadcast_to(Ff, onp.broadcast_shapes(batch_K, Ff.shape[:-1]) + Ff.shape[-1:]))
         for index in onp.ndindex(*batch_K):  # One factorization for each design, for all its load cases
-            K = sparse.csc_matrix((values[index], (rows, columns)), shape=(N, N))[self.free][:, self.free]
-            scale = 1 / onp.sqrt(K.diagonal())  # Jacobi: the members' stiffnesses span decades
-            lu = linalg.splu(sparse.csc_matrix(K.multiply(scale[:, None]).multiply(scale[None, :])))
+            data = onp.bincount(where, weights=values[index][keep], minlength=nnz)
+            scale = 1 / onp.sqrt(data[diagonal])  # Jacobi: the members' stiffnesses span decades
+            lu = linalg.splu(sparse.csc_matrix((data * scale[r] * onp.repeat(scale, onp.diff(pointers)), r, pointers), shape=(len(scale),) * 2))
             here = out[index] if batch_K else out
             flat = here.reshape(-1, here.shape[-1]).T
             here[...] = (scale[:, None] * lu.solve(scale[:, None] * flat)).T.reshape(here.shape)
@@ -733,10 +746,14 @@ class _Deflections:
         root = ", ".join(f"{name} {f:+.3g} N" for name, f in at_root.items() if abs(f) >= 1e-3 * largest)
         if any(abs(f) < 1e-3 * largest for f in at_root.values()):
             root += " (the others below 0.1% of the largest)"
+        if onp.all((axis_k[at] >= 0) & (axis_k[at] <= 1)):
+            about = f"{axis_k[at[0]]:.3f} c at a tenth of the span, {axis_k[at[1]]:.3f} c at half, {axis_k[at[2]]:.3f} c at the tip"
+        else:  # As on a swept wing, whose bending twists it too
+            about = "no line within the chord: its bending twists it, too"
         return "\n".join([
             f"Deflections of the structure '{self._name}' under these loads{which}, along its line from y = 0 to {y[-1]:.3g} m:",
             f"  at the tip: {float(w[k][-1]) * 1e3:.3g} mm up, twisted {twist:+.3g} deg ({kind})",
-            f"  it twists about {axis_k[at[0]]:.3f} c at a tenth of the span, {axis_k[at[1]]:.3f} c at half, {axis_k[at[2]]:.3f} c at the tip",
+            f"  its lift twists it about {about}",
             f"  forces at the root: {root}",
         ])  # fmt: skip
 
@@ -779,9 +796,9 @@ def deflections(secs, loads: dict, load_factor=None) -> _Deflections:
 
 def _feedback(secs, airplane, op_point):
     """
-    M (P - 1, P - 1) [1/Pa]: the twist [rad] of the wing's right half at each place but the root (held) per unit dynamic
-    pressure and per radian of twist at each place (both halves alike), by the vortex lattice's lift on its strips and the
-    walls; and the types of the floats of the air loads (`_float_types()`).
+G (P - 1, P, 3): the forces at the places per unit dynamic pressure and per radian of twist at each place but the
+    root, which is held (both halves alike), by the vortex lattice's lift on the wing's strips, for the feedback of
+    `_twists()`; and the types of the floats of these air loads (`_float_types()`).
     """
     from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method
     from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _components
@@ -813,27 +830,38 @@ def _feedback(secs, airplane, op_point):
     # Each strip's angle: the mean over its panels' collocation points of its sections' twist, linear between the places
     yp = walls.y[..., walls.first]
     T = onp.kron(onp.eye(n), onp.ones((1, per)) / per) @ _hats(span.local(vlm.collocation_points[panels])[0], yp)  # (n, P)
-    # The forces at the places per radian of twist at each place but the root, which is held (P - 1, P, 3), and the twist
-    # they make: the feedback on the places' twist, of the same eigenvalues as that on the strips' (one solve with a column
-    # for each place, not each strip)
-    u = walls.solve(np.sum(F[:, None] * T[:, 1:, None, None], axis=0))
-    M = u[..., 1:, walls.n + 2]  # (columns, rows)
-    return np.swapaxes(M, 0, 1), _float_types(F)
+    # The forces at the places per radian of twist at each place but the root, which is held (P - 1, P, 3): the feedback on
+    # the places' twist (`_twists()`) has the eigenvalues of that on the strips'
+    return np.sum(F[:, None] * T[:, 1:, None, None], axis=0), _float_types(F)
 
 
-def _leading(M):
+def _twists(walls, G, V=None, values=None):
     """
-    The eigenvalue of M (..., P, P) of the largest real part, a + b i with b >= 0: (a, b), each (...,). Found by numbers
+    The twist [rad] at the places but the root (..., P - 1, k) under the forces G (..., P - 1, P, 3) of `_feedback()` per
+    unit dynamic pressure combined by the columns of V (..., P - 1, k); without V, the feedback M itself. By numbers with
+    the stiffness's `values`, if given.
+    """
+    F = G if V is None else np.sum(G[..., :, None, :, :] * V[..., :, :, None, None], axis=-4)
+    u = walls.solve(F, values)  # (..., k, P, n + 3)
+    return np.swapaxes(u[..., 1:, walls.n + 2], -1, -2)
+
+
+def _leading(inputs: list, numbers, times, shape: tuple):
+    """
+    The eigenvalue of a matrix M (..., P, P) of the largest real part, a + b i with b >= 0: (a, b), each (...,), of `shape`
+    (..., P); `numbers(*inputs)` gives M by numbers, `times(V)` gives M V (..., P, k), with derivatives. Found by numbers
     from the whole spectrum wherever it is evaluated (at each iterate of an `Opti`), with exact derivatives by the implicit
     function theorem on M r = lambda r, r = x + y i normalized as found (`np.differentiate_root()`). Where two eigenvalues
     meet, the derivative has no bound; exactly there, the direction in which the equations are singular (to rounding) is
     left out, so that it stays a number.
     """
-    P = np.shape(M)[-1]
-    batch = np.shape(M)[:-2]
+    P, batch = shape[-1], tuple(shape[:-1])
+    last: list = []  # The inputs and results of the last call: an optimizer evaluates one point several times
 
-    def found(M):  # Of M / s, s its spectral radius: the root (x, y, a, b), the normalization, s, the Jacobian
-        M = onp.asarray(M, dtype=float)
+    def found(*values):  # Of M / s, s its spectral radius: the root (x, y, a, b), the normalization, s, the Jacobian
+        if last and all(onp.array_equal(a, b) for a, b in zip(last[0], values)):
+            return last[1]
+        M = onp.asarray(numbers(*values), dtype=float)
         lam, R = onp.linalg.eig(M)
         s = onp.max(onp.abs(lam), axis=-1, initial=0.0)
         s = onp.where(s > 0, s, 1.0)
@@ -852,15 +880,17 @@ def _leading(M):
         ], axis=-2)  # fmt: skip
         U, S, Vt = onp.linalg.svd(J)
         S = onp.where(S > S[..., :1] * (2 * P + 2) * onp.finfo(float).eps, S, S[..., :1])
-        return onp.concatenate([x, y, a[..., 0], b[..., 0]], axis=-1), onp.concatenate([x, y], axis=-1), s, (U * S[..., None, :]) @ Vt
+        last[:] = [[onp.array(v) for v in values], (onp.concatenate([x, y, a[..., 0], b[..., 0]], axis=-1), onp.concatenate([x, y], axis=-1), s,
+                                                     (U * S[..., None, :]) @ Vt)]  # fmt: skip
+        return last[1]
 
     n = 2 * P + 2
-    root, c, s, J = call_later(found, ((*batch, n), (*batch, 2 * P), batch, (*batch, n, n)), [M])
-    N = M / s[..., None, None]
+    root, c, s, J = call_later(found, ((*batch, n), (*batch, 2 * P), batch, (*batch, n, n)), inputs)
 
     def residual(root):
         x, y, a, b = root[..., :P], root[..., P : 2 * P], root[..., 2 * P : 2 * P + 1], root[..., 2 * P + 1 :]
-        Nx, Ny = (N @ x[..., None])[..., 0], (N @ y[..., None])[..., 0]
+        NV = times(np.stack([x, y], axis=-1)) / s[..., None, None]
+        Nx, Ny = NV[..., 0], NV[..., 1]
         cx, cy = c[..., :P], c[..., P:]
         return np.concatenate([Nx - a * x + b * y, Ny - b * x - a * y, np.sum(cx * x + cy * y, axis=-1, keepdims=True) - 1,
                                np.sum(cx * y - cy * x, axis=-1, keepdims=True)], axis=-1)  # fmt: skip
@@ -869,15 +899,15 @@ def _leading(M):
     return root[..., 2 * P] * s, root[..., 2 * P + 1] * s
 
 
-def _pair_check(name: str, in_opti: bool):
+def _pair_check(name: str, in_opti: bool, numbers):
     """
-    Of numbers: where a pair of complex eigenvalues of M leads, the margin matters (below 0; at a solution of an `Opti`,
+    Of numbers: where a pair of complex eigenvalues of M (`numbers(values, G)`) leads, the margin matters (below 0; at a solution of an `Opti`,
     below 0.5, as a factor on the speed would hold it), and it lies more than 0.02 below that of the real eigenvalues alone,
     a sentence that says so.
     """
 
-    def check(M, q, margin):
-        lam = onp.linalg.eigvals(onp.asarray(M, dtype=float))
+    def check(values, G, q, margin):
+        lam = onp.linalg.eigvals(onp.asarray(numbers(values, G), dtype=float))
         lead = onp.take_along_axis(lam, onp.argmax(lam.real, axis=-1)[..., None], -1)[..., 0]
         real = onp.max(onp.where(lam.imag == 0, lam.real, -onp.inf), axis=-1)
         margin = onp.asarray(margin, dtype=float)
@@ -899,10 +929,15 @@ def divergence_margin(secs, airplane, op_point):
     shape = op_point._batch_shape()
     if shape:  # The air's influence depends on the Mach number of each case
         feedback = [_feedback(secs, airplane, op_point[index]) for index in onp.ndindex(*shape)]
-        M = np.reshape(np.stack([f[0] for f in feedback], axis=0), (*shape, *np.shape(feedback[0][0])))
+        G = np.reshape(np.stack([f[0] for f in feedback], axis=0), (*shape, *np.shape(feedback[0][0])))
         types = feedback[0][1]
     else:
-        M, types = _feedback(secs, airplane, op_point)
-    margin = 1 - q * _leading(M)[0]
-    check_at_solution(_pair_check(secs.name, np.library_of([M, q]) == "unsolved"), M, q, margin)
-    return _cast_back(margin, secs._walls_model().types + types + _float_types(q))
+        G, types = _feedback(secs, airplane, op_point)
+    # The feedback M by numbers (one solve with a column for each place), and its products with derivatives, with the two
+    # columns of the eigenvector only (through M, an optimizer's second derivatives at 65 stations took 0.9 s a call)
+    walls = secs._walls_model()
+    values = walls._triplets()[2]
+    numbers = lambda values, G: _twists(walls, G, values=values)  # noqa: E731
+    margin = 1 - q * _leading([values, G], numbers, lambda V: _twists(walls, G, V), np.shape(G)[:-2])[0]
+    check_at_solution(_pair_check(secs.name, np.library_of([values, G, q]) == "unsolved", numbers), values, G, q, margin)
+    return _cast_back(margin, walls.types + types + _float_types(q))

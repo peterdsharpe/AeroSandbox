@@ -1685,7 +1685,7 @@ def test_structure_walls_diverge_as_the_aeroelastic_analysis():
     """
     import aerosandbox.numpy as np
     from aerosandbox.structures import Material
-    from aerosandbox.structures._walls import _feedback, _leading
+    from aerosandbox.structures._walls import _feedback, _leading, _twists
 
     balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
     carbon = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
@@ -1701,7 +1701,7 @@ def test_structure_walls_diverge_as_the_aeroelastic_analysis():
     axis = float(onp.mean(secs.deflections(_schrenk_loads(wing))._axis[-3:]))
     at = asb.OperatingPoint(velocity=25.0)
     margin = float(secs.divergence_margin(airplane, at))
-    lam = onp.linalg.eigvals(_feedback(secs, airplane, at)[0])
+    lam = onp.linalg.eigvals(_twists(secs._walls_model(), _feedback(secs, airplane, at)[0]))
     assert 1 - margin == pytest.approx(float(at.dynamic_pressure()) * float(onp.max(lam.real)), rel=1e-12)
     speed = 25 / onp.sqrt(1 - margin)
     analysis = asb.AeroelasticAnalysis(airplane=airplane, op_point=at, EI=float(onp.mean(secs.EI)), GJ=float(onp.mean(secs.GJ)), axis_x_over_c=axis)
@@ -1720,19 +1720,20 @@ def test_structure_walls_diverge_as_the_aeroelastic_analysis():
             with pytest.raises(ValueError, match=r"jax\.config\.update\(\"jax_enable_x64\", True\)"):
                 secs.deflections({k: jax.numpy.asarray(v) for k, v in _schrenk_loads(wing).items()})
     # Two eigenvalues 1 +- sqrt(p), which meet at p = 0
+    leading = lambda M: _leading([M], lambda M: M, lambda V: M @ V, np.shape(M)[:-1])  # noqa: E731
     meeting = lambda p: np.stack([np.stack([1 + 0 * p, 1 + 0 * p]), np.stack([p, 1 + 0 * p])])  # noqa: E731
-    assert [float(v) for v in _leading(meeting(0.0))] == [1.0, 0.0]
-    assert [float(v) for v in _leading(meeting(-0.25))] == pytest.approx([1.0, 0.5])
+    assert [float(v) for v in leading(meeting(0.0))] == [1.0, 0.0]
+    assert [float(v) for v in leading(meeting(-0.25))] == pytest.approx([1.0, 0.5])
     opti = asb.Opti()
     p = opti.variable(init_guess=0.0)
-    lead = _leading(meeting(p))[0]
+    lead = leading(meeting(p))[0]
     opti.subject_to(lead <= 1.5)
     opti.minimize((p - 1) ** 2)
     sol = opti.solve(verbose=False)
-    assert sol(p) == pytest.approx(0.25, abs=1e-6) and sol(lead) == pytest.approx(float(_leading(meeting(sol(p)))[0]), rel=1e-12)
+    assert sol(p) == pytest.approx(0.25, abs=1e-6) and sol(lead) == pytest.approx(float(leading(meeting(sol(p)))[0]), rel=1e-12)
     if importlib.util.find_spec("torch") is not None:
         p = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
-        assert onp.isfinite(float(torch.autograd.grad(_leading(meeting(p))[0], p)[0]))
+        assert onp.isfinite(float(torch.autograd.grad(leading(meeting(p))[0], p)[0]))
 
 
 def _feather_planform() -> asb.Wing:

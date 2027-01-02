@@ -2089,7 +2089,9 @@ class _Sections:
         Feather's own wall code (lane "walls", 2027-01-02): the twist within 5% on metal boxes with flat ribs (where ribs
         let the section distort, the wing twists up to 5% more than this), within 1% on Feather's film-covered wing;
         on wings whose ribs have no caps, the tails of the ribs bend with the film, which this model leaves out (check
-        such a wing's flutter).
+        such a wing's flutter). The walls are linear between the sections' stations (four along each bay): on Feather's
+        wing, within 0.1% of twice as many; on a wing of one bay, with its four elements, the divergence speed is 0.9%
+        and the deflection 0.3% high, and a swept one's twist by bending 4% low.
 
         Parameters
         ----------
@@ -2110,7 +2112,8 @@ class _Sections:
         the flight direction, as `twist_deg`: the twist about the line times the cosine of its sweep, less the slope of
         `deflection` along the line times the sine; `forces`, each member's axial force [N] along its fibres, by name
         ("spar cap (upper)", "trailing edge", ...), tension positive. It prints the tip's deflection and twist, the line
-        that these loads' lift twists the wing about, and each member's force at the root.
+        that these loads' lift twists the wing about (on a swept wing, whose bending twists it too, that may lie off the chord,
+        as at -1.8 c on an aluminium D-box swept 30 degrees: then it says so instead), and each member's force at the root.
         """
         from aerosandbox.structures._walls import deflections
 
