@@ -14,7 +14,7 @@ from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_v
 from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 import contextlib
 import contextvars
 import copy
@@ -793,7 +793,7 @@ def _run_again_if_changed(analysis: Any) -> None:
 
 
 @contextlib.contextmanager
-def _inputs_held(analysis: Any) -> Iterator[None]:
+def _inputs_held(analysis: Any) -> Generator[None]:
     """
     Skip `_run_again_if_changed()` of an analysis inside: for a method that checked it, and then reads what the analysis
     kept many times, as the steps of a streamline do, while its inputs stay as they are.
