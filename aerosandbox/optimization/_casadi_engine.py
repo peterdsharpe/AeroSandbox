@@ -11,10 +11,9 @@ whole axes use matrices of CasADi instead, which store one column after the othe
 matrix would then have many columns, and CasADi needs memory for each of them in each derivative that contains zeros.
 
 The zeros of constants in an array of variables and numbers, such as `np.array([x, 0, 0])`, are followed through the steps
-that CasADi computes there as NumPy does, as a mask of known zeros for each step (`_zeros`), by CasADi's rules for structural
-zeros. A result that is all zeros, such as the side force of a fuselage in symmetric flight, is the constant zero, and a sum
-leaves out the parts that are zero, so that what they multiply drops out of the graph and its derivatives. Everything else
-is translated as before.
+that CasADi computes there as NumPy does, as structural zeros of a second column (`_zeros`). A result that is all zeros, such
+as the side force of a fuselage in symmetric flight, is the constant zero, and a sum leaves out the parts that are zero, so
+that what they multiply drops out of the graph and its derivatives. Everything else is translated as before.
 
 This follows CasADi's rule for a single zero: zero times a variable, or over one, is zero, also where the variable is infinite
 or NaN, or a denominator is zero, where NumPy gives NaN. With constants, the numbers are NumPy's: zero times an infinite or
@@ -368,8 +367,7 @@ def _shape(x):
     return x.shape if isinstance(x, (np.ndarray, np.generic)) else np.shape(x)
 
 
-# For the steps whose results have zeros from those of constants: where these are, a mask of the result's shape (a list of
-# them for several results, as of `np.split()`), which NumPy computes as CasADi would the structural zeros of the step
+# For the steps whose results have zeros from those of constants: the result with these as CasADi's structural zeros
 _zeros = weakref.WeakKeyDictionary()
 
 
@@ -384,18 +382,9 @@ def _column(x):
     return x.translation if is_dense else _dense(x.translation)
 
 
-def _nonzeros(x) -> np.ndarray:
-    """Return where an argument of a step is not known to be zero: all but the known zeros of an array, see `_zeros`, and
-    the structural zeros of its column; the elements of a constant that are not zero."""
-    if type(x) is not u.Node:
-        return np.asarray(x) != 0
-    zeros = _zeros.get(x)
-    if zeros is not None:
-        return ~zeros
-    column = x.translation
-    if _is_sparse(column):
-        return _to_numpy(cas.DM(column.sparsity(), 1)).reshape(_shape(x)) != 0
-    return np.ones(_shape(x), bool)
+def _known_zeros(x):
+    """Return an array as a column, with its zeros from those of constants as structural zeros."""
+    return _zeros.get(x, x.translation)
 
 
 def _all(x) -> bool:
@@ -465,16 +454,17 @@ def _get_slices(column, before, sizes, after):
     return [_take(column, places[:, i:j].ravel()) for i, j in zip(ends, ends[1:])]
 
 
-def _product(f, *factors):
+def _product(f, *factors, keep=False):
     """
     Return the product `f` of factors, each given as its input and its column. The zeros of a constant become zeros of
     CasADi's structure, so that the product leaves what they multiply out of its derivatives, as CasADi does for a single
-    zero, and as `np.array([0, y, z])` did in 4.x. The product is then made dense again, as every translation is.
+    zero, and as `np.array([0, y, z])` did in 4.x. The product is then made dense again, as every translation is, unless it
+    is that of known zeros (see `_zeros`).
     """
     columns = [c for _, c in factors]
     sparse = [cas.sparsify(c) if type(x) is not u.Node and isinstance(c, cas.DM) and not _all(x) else c for x, c in factors]  # fmt: skip
     product = f(*sparse)
-    return product if all(map(operator.is_, sparse, columns)) else cas.densify(product)
+    return product if keep or all(map(operator.is_, sparse, columns)) else cas.densify(product)
 
 
 # Elementwise steps that CasADi computes where an argument has structural zeros as NumPy does with zeros there, apart from the
@@ -489,7 +479,7 @@ KEEP_ZEROS = set(
 
 QUOTIENTS = {"divide", "fmod", "remainder", "floor_divide"}
 # The steps whose results can have known zeros from the zeros of numbers among their arguments (see `_has_known_zeros()`), and
-# all steps that can keep known zeros (see `_known_zeros_of()`)
+# all steps whose translations can keep known zeros (see `_translate()`)
 WITH_NUMBERS_ZEROS = u._dispatch.JOINS | {"put", "multiply", "divide", "where", "matmul"}
 SPARSE_STEPS = MOVES_AND_JOINS | KEEP_ZEROS | {"sum", "broadcast_to", "matmul"}
 
@@ -504,16 +494,15 @@ def _keeps_zeros(name, args) -> bool:
         return all(_all(np.isfinite(v)) for v in values)
     if name == "divide":  # The same for zero over zero or NaN
         x, y = args
-        has_zeros = type(y) is u.Node and (y in _zeros or _is_sparse(y.translation))
-        return not has_zeros and bool(np.all(np.abs(values[1]) > 0))
+        return not (type(y) is u.Node and _is_sparse(_known_zeros(y))) and bool(np.all(np.abs(values[1]) > 0))
     if name in ("power", "float_power"):  # 0 ** y is 0 only for y > 0. (CasADi gives an empty pattern for MX(2, 1) ** MX(2, 1).)
         return type(args[1]) is not u.Node and bool(np.all(np.asarray(args[1]) > 0))
     return True
 
 
-def _spread(x, shape, repeat=True):
+def _spread(x, shape, sparse=False, repeat=True):
     """
-    Broadcast an array, except for a constant number: CasADi's formulas do that themselves.
+    Broadcast an array, except for a constant number: CasADi's formulas do that themselves. For `sparse`, see `_broadcast()`.
 
     A single number that depends on variables is repeated, too, for a step with `repeat`. With a vector, CasADi up to 3.8.2
     gets the derivatives of the steps `WRONG_WITH_ONE_NUMBER` wrong in reverse mode with several directions, such as those
@@ -523,13 +512,13 @@ def _spread(x, shape, repeat=True):
     """
     own = _shape(x)
     if type(x) is u.Node and own == shape:  # (As `_broadcast()` does, in less time)
-        return _column(x)
+        return _known_zeros(x) if sparse else _column(x)
     if type(x) is u.Node and math.prod(own) == 1:
-        column = _column(x)
+        column = _known_zeros(x) if sparse else _column(x)
         return _repeat(column, math.prod(shape)) if repeat else column
     if math.prod(own) == 1:
-        return _constant(x)
-    return _broadcast(x, shape)
+        return cas.DM(1, 1) if sparse and not _all(x) else _constant(x)
+    return _broadcast(x, shape, sparse)
 
 
 def _repeat(column, n):
@@ -543,8 +532,11 @@ def _repeat(column, n):
 _constants = {}
 
 
-def _broadcast(x, shape=None):
-    """Return an array as a column with all elements of its own, or of another shape."""
+def _broadcast(x, shape=None, sparse=False):
+    """
+    Return an array as a column with all elements of its own, or of another shape. With `sparse`, its structural zeros stay,
+    and the zeros of a constant become such.
+    """
     own = _shape(x)
     if type(x) is not u.Node:
         x = np.asarray(x, float)
@@ -555,15 +547,10 @@ def _broadcast(x, shape=None):
             column = _constants[key] = cas.DM(
                 x.ravel().tolist()
             )  # (Twice as fast as from the array)
-        return column
-    column = _column(x)
+        return cas.sparsify(column) if sparse else column
+    column = _known_zeros(x) if sparse else _column(x)
     if shape is None or own == shape:
         return column
-    return _broadcast_column(column, own, shape)
-
-
-def _broadcast_column(column, own, shape):
-    """Return the column of an array of shape `own` broadcast to `shape`."""
     own = (1,) * (len(shape) - len(own)) + own
     for is_new, axes in itertools.groupby(range(len(shape)), lambda a: own[a] != shape[a]):  # fmt: skip
         if is_new:  # Repeat each block of the elements that follow
@@ -623,45 +610,40 @@ def _lookup(table, index):
     return _vec(cas.MX(_broadcast(table))[number])
 
 
-def _put(x, index, new):
+def _put(x, index, new, sparse=False):
     x_shape, n = _shape(x), math.prod(_shape(x))
     numbers = u.put(_numbers(x_shape), index, _numbers(_shape(new), n)).astype(int)
     changed = np.flatnonzero(numbers.ravel() >= n)
-    column, values = _broadcast(x), _broadcast(new)
+    column, values = _broadcast(x, sparse=sparse), _broadcast(new, sparse=sparse)
     column = type(values if type(column) is cas.DM else column)(column)  # A copy
     if len(changed):
         column[changed.tolist()] = _take(values, numbers.ravel()[changed] - n)
     return column
 
 
-def _apply_move(fn, args, kwargs, get):
-    """Apply a move or join to `get()` of each array among its arguments, in the same places."""
-    name = fn.__name__
-    if name in u._dispatch.JOINS:
-        return fn([get(x) for x in args[0]], *args[1:], **kwargs)
-    if name.startswith("atleast"):
-        return fn(*map(get, args))
-    if name == "insert":
-        return fn(get(args[0]), args[1], get(args[2]), *args[3:], **kwargs)
-    return fn(get(args[0]), *args[1:], **kwargs)
-
-
-def _move(fn, args, kwargs):
+def _move(fn, args, kwargs, sparse=False):
     name = fn.__name__
     if name == "getitem" and u.nodes_of(args[1]):  # The index is computed, too
         return _lookup(*args)
     if fn is u.put:
-        return _put(*args)
+        return _put(*args, sparse)
     columns, start = [], [1]
 
     def number(x):
         """Number the elements of all arrays, from 1. Zero stands for zeros that functions such as `np.diag` add."""
-        columns.append(_broadcast(x))
+        columns.append(_broadcast(x, sparse=sparse))
         shape = _shape(x)
         start.append(start[-1] + math.prod(shape))
         return _numbers(shape, start[-2])
 
-    index = _apply_move(fn, args, kwargs, number)
+    if name in u._dispatch.JOINS:
+        index = fn([number(x) for x in args[0]], *args[1:], **kwargs)
+    elif name.startswith("atleast"):
+        index = fn(*map(number, args))
+    elif name == "insert":
+        index = fn(number(args[0]), args[1], number(args[2]), *args[3:], **kwargs)
+    else:
+        index = fn(number(args[0]), *args[1:], **kwargs)
     everything = columns[0] if len(columns) == 1 else cas.vertcat(*columns)
 
     def read(numbers):
@@ -669,7 +651,7 @@ def _move(fn, args, kwargs):
         if len(numbers) == start[-1] - 1 and np.all(numbers == np.arange(1, start[-1])):
             return everything  # Only the shape changes
         if numbers.size and numbers.min() == 0:
-            return _take(cas.vertcat(0, everything), numbers)
+            return _take(cas.vertcat(cas.DM(1, 1) if sparse else 0, everything), numbers)
         return _take(everything, numbers - 1)
 
     return [read(i) for i in index] if isinstance(index, (list, tuple)) else read(index)
@@ -817,9 +799,9 @@ def _without_products(expressions: list[cas.MX]) -> list[cas.MX]:
         expressions = cas.graph_substitute(expressions, [call.get_output(0) for call in calls], plain)
 
 
-def _matmul(a, b):
+def _matmul(a, b, sparse=False):
     (*_, n), (m, *_) = _shape(a), _shape(b)
-    product = _by_blas(a, b)
+    product = None if sparse else _by_blas(a, b)
     if product is not None:
         return product
 
@@ -829,7 +811,10 @@ def _matmul(a, b):
         b, a = cas.reshape(b, -1, m), a if a.size1() == n else cas.reshape(a, n, -1)
         return b @ a if b.size1() >= a.size2() else (a.T @ b.T).T
 
-    return _vec(_product(transposed, (b, _broadcast(b)), (a, _broadcast(a))))
+    keep = sparse and _keeps_zeros("multiply", (a, b))  # As for the products of elements
+    if sparse and not keep:
+        return None
+    return _vec(_product(transposed, (b, _broadcast(b, sparse=keep)), (a, _broadcast(a, sparse=keep)), keep=keep))
 
 
 def _each_matrix(f):
@@ -883,15 +868,14 @@ def _det(A):
     return factor * cas.det(A)
 
 
-def _reduce(x, axis, fold):
+def _reduce(x, axis, fold, sparse=False):
     """
     Reduce an array along some axes with `fold`, which does this along one of the three axes of an array. A sum leaves out
-    the parts that are known to be zero.
+    the parts that are known to be zero, and keeps known zeros with `sparse`.
     """
     shape = _shape(x) or (1,)
-    column = _column(x)
-    zeros = _zeros.get(x) if fold is _sum and type(x) is u.Node else None
-    zeros = None if zeros is None else np.ravel(zeros)
+    column = _known_zeros(x) if sparse else _column(x)
+    zeros = _zeros.get(x) if fold is _sum and type(x) is u.Node and not sparse else None
     if axis is None:  # (The same as below, with one group of all axes.)
         return _vec(fold(column, math.prod(shape), 1, zeros) if zeros is not None else fold(column, math.prod(shape), 1))
     axes = [a % len(shape) for a in (axis if isinstance(axis, tuple) else (axis,))]
@@ -908,12 +892,12 @@ def _reduce(x, axis, fold):
 
 def _sum(column, n, after, zeros=None):
     before = column.numel() // (n * after)
-    if zeros is not None and zeros.all():  # Known to be zero
+    if zeros is not None and zeros.nnz() == 0:  # Known to be zero
         return cas.DM.zeros(before * after)
     if _is_short(n, before):
         parts = _get_slices(column, before, [1] * n, after)
         if zeros is not None:  # Leave out those that are known to be zero
-            parts = [p for p, z in zip(parts, zeros.reshape(before, n, after).all(axis=(0, 2))) if not z]
+            parts = [p for p, z in zip(parts, _get_slices(zeros, before, [1] * n, after)) if z.nnz()]
         return functools.reduce(_add, parts, 0)
     if after == 1 == before:
         return cas.sum1(column)
@@ -1031,10 +1015,15 @@ OTHERS = {
 PLAIN_NUMBERS = (float, int, np.float64)
 
 
-def _translate(node):
-    """Return the column of a step."""
+def _translate(node, sparse=False):
+    """
+    Return the column of a step. With `sparse`, that of its known zeros instead (see `_zeros`), or None if the step does not
+    keep them.
+    """
     fn, args, kwargs = node.fn, node.args, node.kwargs
     name = fn.__name__
+    if sparse and name not in SPARSE_STEPS:
+        return None
     if isinstance(fn, u.Operation):
         known = {}  # See `_block.known_inputs`
 
@@ -1052,7 +1041,7 @@ def _translate(node):
             return flatten(fn.to_casadi(*args, **kwargs))
         finally:
             _block.known_inputs.reset(token)
-    if name in MX_ELEMENTWISE and not kwargs and len(args) <= 3:
+    if not sparse and name in MX_ELEMENTWISE and not kwargs and len(args) <= 3:
         # Most steps: arrays of the result's shape and constant numbers, with variables. The step of `MX`, as below, at once.
         shape = _shape(node)
         if 0 not in shape and not (name == "add" and np.asarray(node.value).dtype == bool):
@@ -1071,160 +1060,61 @@ def _translate(node):
             else:
                 if is_mx:
                     return MX_ELEMENTWISE[name](*columns)
-    if name == "getitem" and type(args[0]) is u.Node and not isinstance(args[0].value, (list, tuple)) and not u.nodes_of(args[1]):
-        # An element or a slice of one array, as `_move()` would take it, at once
-        x = args[0]
-        numbers = np.ravel(_numbers(_shape(x))[args[1]])
-        if not numbers.size:
-            return cas.DM(0, 1)
-        if numbers.size == math.prod(_shape(x)) and np.array_equal(numbers, np.arange(numbers.size)):
-            return _column(x)  # Only the shape changes
-        return _take(_column(x), numbers)
     if (
         name == "getitem"
         and type(args[0]) is u.Node
         and isinstance(args[0].value, (list, tuple))
     ):
-        return args[0].translation[args[1]]
+        return (_known_zeros(args[0]) if sparse else args[0].translation)[args[1]]
     unknown = kwargs.keys() - {"axis", "keepdims", "dtype"} if kwargs else ()
     if (unknown or len(args) > 3) and name in ELEMENTWISE | REDUCTIONS:
         raise NotImplementedError(
             f"`{u.path_of(fn)}()` does not work with these arguments in an optimization yet: {sorted(unknown)}."
         )
     if isinstance(node.value, (list, tuple)) and name in MOVES:  # As from `np.split()`
-        return _move(fn, args, kwargs)
+        return _move(fn, args, kwargs, sparse)
     shape = () if isinstance(node.value, (list, tuple)) else _shape(node)
     if 0 in shape:
-        return cas.DM(0, 1)
+        return None if sparse else cas.DM(0, 1)
     if name in ELEMENTWISE:  # (Its result has no elements if an argument has none.)
         if name == "add" and np.asarray(node.value).dtype == bool:
             name = "logical_or"  # In NumPy, True + True is True
+        if sparse and not _keeps_zeros(name, args):
+            return None
         x, y = (*args, None)[:2]
-        if name in QUOTIENTS and type(x) is type(y) is u.Node and x in _zeros and _zeros[x].all():
+        if name in QUOTIENTS and type(x) is type(y) is u.Node and x in _zeros and _zeros[x].nnz() == 0:
             # CasADi takes zero over anything for zero, but where the denominator is known to be zero, too, it is NaN. (Not where
             # its value is NaN: that of an unsolved array is unknown, or holds only at the initial guess.)
-            stored = np.broadcast_to(_nonzeros(y), shape).ravel()
+            stored = _to_numpy(cas.DM(_spread(y, shape, sparse=True).sparsity(), 1)).ravel() > 0
+            stored = np.broadcast_to(stored, math.prod(shape))
             return cas.DM(np.where(stored, 0, np.nan))  # (NaN, as from constants, too)
-        columns = [_spread(x, shape, name in WITH_STEPS_WRONG_WITH_ONE_NUMBER) for x in args]
+        columns = [_spread(x, shape, sparse, name in WITH_STEPS_WRONG_WITH_ONE_NUMBER) for x in args]
         f = ELEMENTWISE[name]
         if cas.MX in map(type, columns):
             f = MX_ELEMENTWISE.get(name, f)
         if name == "multiply":
-            return _product(f, *zip(args, columns))
+            return _product(f, *zip(args, columns), keep=sparse)
         return f(*columns)
     if all(0 in _shape(n) for n in (u.nodes_of(args) if kwargs else node.inputs)):  # Such as the sum of no elements
-        return _broadcast(node.value)
+        return None if sparse else _broadcast(node.value)
     if name == "broadcast_to":
-        return _broadcast(args[0], shape)
+        return _broadcast(args[0], shape, sparse)
     if name in MOVES_AND_JOINS:
-        return _move(fn, args, kwargs)
+        return _move(fn, args, kwargs, sparse)
     if name in REDUCTIONS:
-        return _reduce(args[0], kwargs.get("axis", args[1] if len(args) > 1 else None), REDUCTIONS[name])
+        return _reduce(
+            args[0],
+            kwargs.get("axis", args[1] if len(args) > 1 else None),
+            REDUCTIONS[name],
+            sparse,
+        )
     if name == "matmul":
-        return _matmul(*args)
+        return _matmul(*args, sparse=sparse)
     if name in OTHERS:
         return OTHERS[name](*args, **kwargs)
     raise NotImplementedError(
         f"`{u.path_of(fn)}()` does not work with CasADi yet, so the optimizer cannot use it."
     )
-
-
-def _pattern_key(x, i: int, args) -> tuple:
-    """What `_elementwise_zeros()` needs of argument i of a step: a constant's value; an array's shape, where it is not known
-    to be zero, the first argument that is the same array, and the values of its column if that is a constant."""
-    if type(x) is not u.Node:
-        value = np.asarray(x, float)
-        return "constant", value.shape, value.tobytes()
-    first = next(j for j, a in enumerate(args) if a is x)
-    column = x.translation
-    # (CasADi simplifies with the values of constants, such as the condition of `np.where(x < x, y, 0)`.)
-    kind = "symbol" if x in _zeros or type(column) is cas.MX and not column.is_constant() else type(column).__name__
-    values = None if kind == "symbol" else _to_numpy(cas.DM(cas.evalf(column) if kind == "MX" else column)).tobytes()
-    return kind, _shape(x), _nonzeros(x).tobytes(), first, values
-
-
-@functools.lru_cache(maxsize=4096)
-def _elementwise_zeros(name: str, shape: tuple, keys: tuple) -> np.ndarray | None:
-    """
-    Return the known zeros of an elementwise step, or None: the structural zeros that CasADi gives its result, computed on
-    symbols that have the structural zeros of the arguments (see `_pattern_key()`), as CasADi broadcasts them for the step.
-    Steps repeat the same few patterns, so each is computed once.
-    """
-    n, columns, bases = math.prod(shape), [], {}
-    for key in keys:
-        if key[0] == "constant":  # (A constant of NumPy)
-            value = np.frombuffer(key[2]).reshape(key[1])
-            if value.size == 1:
-                columns.append(cas.DM(1, 1) if value.item() == 0 else float(value.item()))
-            else:
-                columns.append(cas.sparsify(cas.DM(np.broadcast_to(value, shape).ravel().tolist())))
-            continue
-        kind, own, pattern, first, values = key
-        if first not in bases:
-            rows = np.flatnonzero(np.frombuffer(pattern, bool)).tolist()
-            sparsity = cas.Sparsity.triplet(math.prod(own), 1, rows, [0] * len(rows))
-            if kind == "symbol":
-                bases[first] = cas.MX.sym("x", sparsity)
-            else:
-                constant = cas.DM(sparsity, np.frombuffer(values)[rows].tolist())
-                bases[first] = cas.MX(constant) if kind == "MX" else constant
-        column = bases[first]
-        if own != shape and math.prod(own) == 1:
-            column = _repeat(column, n) if name in WITH_STEPS_WRONG_WITH_ONE_NUMBER else column
-        elif own != shape:
-            column = _broadcast_column(column, own, shape)
-        columns.append(column)
-    f = ELEMENTWISE[name]
-    if cas.MX in map(type, columns):
-        f = MX_ELEMENTWISE.get(name, f)
-    result = f(*columns)
-    if not _is_sparse(result):
-        return None
-    zeros = (_to_numpy(cas.DM(result.sparsity(), 1)) == 0).reshape(shape)
-    zeros.flags.writeable = False  # (It is shared.)
-    return zeros
-
-
-def _known_zeros_of(node) -> Any:
-    """
-    Return the known zeros of a step's result (see `_zeros`), from those of its arguments, as CasADi would make them
-    structural zeros: through moves and joins, broadcasts, sums, products of matrices and the elementwise steps that keep them
-    (`KEEP_ZEROS`). None if the step keeps none.
-    """
-    fn, args, kwargs = node.fn, node.args, node.kwargs
-    name = fn.__name__
-    if name not in SPARSE_STEPS or isinstance(fn, u.Operation):
-        return None
-    if name == "getitem" and type(args[0]) is u.Node and isinstance(args[0].value, (list, tuple)):
-        parts = _zeros.get(args[0])
-        return None if parts is None else parts[args[1]]
-    if isinstance(node.value, (list, tuple)):  # As from `np.split()`
-        return [np.asarray(part) == 0 for part in _apply_move(fn, args, kwargs, _nonzeros)] if name in MOVES else None
-    shape = _shape(node)
-    if 0 in shape:
-        return None
-    if name in ELEMENTWISE:
-        if name == "add" and np.asarray(node.value).dtype == bool or not _keeps_zeros(name, args):
-            return None
-        x, y = (*args, None)[:2]
-        if name in QUOTIENTS and type(x) is type(y) is u.Node and x in _zeros and _zeros[x].all():
-            return None  # (A constant, see `_translate()`)
-        return _elementwise_zeros(name, shape, tuple(_pattern_key(x, i, args) for i, x in enumerate(args)))
-    if all(0 in _shape(n) for n in (u.nodes_of(args) if kwargs else node.inputs)):
-        return None
-    if name == "broadcast_to":
-        return ~np.broadcast_to(_nonzeros(args[0]), shape)
-    if name in MOVES_AND_JOINS:
-        if name == "getitem" and u.nodes_of(args[1]):  # (See `_lookup()`.)
-            return None
-        moved = u.put(_nonzeros(args[0]), args[1], _nonzeros(args[2])) if fn is u.put else _apply_move(fn, args, kwargs, _nonzeros)  # fmt: skip
-        return np.asarray(moved) == 0
-    if name == "sum":
-        x, axis = args[0], kwargs.get("axis", args[1] if len(args) > 1 else None)
-        return ~np.any(np.reshape(_nonzeros(x), _shape(x) or (1,)), axis=axis).reshape(shape)
-    if name == "matmul" and _keeps_zeros("multiply", args):
-        return ~np.matmul(_nonzeros(args[0]), _nonzeros(args[1]))
-    return None
 
 
 # The input that each symbol stands for, by the hash of the symbol
@@ -1274,22 +1164,18 @@ def to_casadi(x, flat=False):
         return x
     try:
         for node in u.in_order(x, is_done=lambda n: n.translation is not None):
-            if node.fn is None:
-                node.translation = _translate_input(node)
-                continue
-            column = _translate(node)
+            column = _translate_input(node) if node.fn is None else _translate(node)
             # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
             value = node.value
-            if type(value) is np.ndarray and value.size > 1 and type(column) is cas.MX and column.numel() == 1:
+            if isinstance(value, np.ndarray) and value.size > 1 and type(column) is cas.MX and column.numel() == 1:
                 column = _repeat(column, value.size)
-            zeros = _known_zeros_of(node) if _has_known_zeros(node) else None
-            if isinstance(zeros, list):  # As from `np.split()`
-                if any(part.any() for part in zeros):
-                    _zeros[node] = zeros
-            elif zeros is not None and zeros.any():
+            zeros = _translate(node, sparse=True) if node.fn is not None and _has_known_zeros(node) else None
+            if isinstance(zeros, list) and any(map(_is_sparse, zeros)):  # As from `np.split()`
                 _zeros[node] = zeros
-                if zeros.all():  # All zeros: the constant
-                    column = cas.DM.zeros(zeros.size)
+            elif zeros is not None and _is_sparse(zeros):
+                _zeros[node] = zeros
+                if zeros.nnz() == 0:  # All zeros: the constant
+                    column = cas.DM.zeros(zeros.numel())
             node.translation = column
     finally:
         _constants.clear()
