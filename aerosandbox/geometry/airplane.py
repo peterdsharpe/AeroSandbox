@@ -25,7 +25,7 @@ from aerosandbox.geometry.parts import (
     _as_placed,
     _walk,
 )
-from aerosandbox.common import _check_reference_points, _make, _NoValue, _ReadOnlyList, _shape_of_points, _user_stacklevel
+from aerosandbox.common import _check_vectors, _make, _NoValue, _ReadOnlyList, _shape_of_vectors, _user_stacklevel
 from aerosandbox.geometry._common import _check_kind
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 import copy
@@ -94,7 +94,8 @@ class Airplane(AeroSandboxObject):
             such as `Cma` and `Cnb` do not tell whether the airplane is stable.
 
             For several loading states, give a batch, which broadcasts with the operating point: points of shape
-            (..., 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them (see `AeroBuildup`).
+            (..., 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them (see `AeroBuildup`). `[]` is no
+            point: then an analysis needs its own `xyz_ref`, and raises an error without one.
 
             (In a future version, this will be deprecated and replaced with `asb.MassProperties`.)
         wings : Sequence[Wing] | None
@@ -168,8 +169,9 @@ class Airplane(AeroSandboxObject):
         ### Initialize
         self.name = name
         # One point is an array (3,) as given in version 4; a batch stays as given, as a list is never ambiguous
-        _check_reference_points(xyz_ref)
-        self.xyz_ref = np.array(xyz_ref) if _shape_of_points(xyz_ref) == () else xyz_ref
+        if not (isinstance(xyz_ref, (list, tuple)) and len(xyz_ref) == 0):  # `[]` is none, as in version 4
+            _check_vectors(xyz_ref)
+        self.xyz_ref = np.array(xyz_ref) if _shape_of_vectors(xyz_ref) == () else xyz_ref
         self.parts = _editable([*wings, *fuselages, *propulsors, *(parts or [])])
         self.analysis_specific_options = analysis_specific_options
 

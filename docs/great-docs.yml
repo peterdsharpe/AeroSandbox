@@ -61,7 +61,7 @@ sections:
       [tutorials](../tutorials/index.html).
     sidebar_groups:
       - section: Optimization
-        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, design-studies.qmd, flight-conditions.qmd, solve-equations.qmd, constrain-a-derivative.qmd, gradients-pytorch-jax.qmd, before-you-trust-an-optimum.qmd, review-a-design.qmd]
+        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, arrays-in-arrays-out.qmd, sensitivities.qmd, design-sweeps.qmd, design-studies.qmd, flight-conditions.qmd, solve-equations.qmd, constrain-a-derivative.qmd, gradients-pytorch-jax.qmd, before-you-trust-an-optimum.qmd, review-a-design.qmd]
       - section: Trouble with the solver
         contents: [when-a-solve-fails.qmd, kinks-and-smoothing.qmd, invalid-numbers.qmd, scaling.qmd, solver-output-and-settings.qmd, speed-up-a-solve.qmd]
       - section: Airplanes and aerodynamics

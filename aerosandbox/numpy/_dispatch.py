@@ -595,7 +595,17 @@ def gradient_of(f, x, *, like=None):
     library = library_of(like)
     if library in (None, "unsolved"):
         return _module("unsolved").gradient(f, x)
-    return _module(library).gradient(f, convert_like(x, like))
+
+    def one_number(x):  # As for unknowns: an error for more than one number, and one number of any shape
+        y = f(x)
+        if numpy.size(y) != 1:
+            raise ValueError(
+                f"`f(x)` must be one number, but has the shape {numpy.shape(y)}. If each element depends only on the same "
+                "element of `x`, take the sum: `np.gradient_of(lambda x: np.sum(f(x)), x)`."
+            )
+        return numpy.reshape(y, ())
+
+    return _module(library).gradient(one_number, convert_like(x, like))
 
 
 def jacobian_of(f, x, like=None, has_aux: bool = False):
@@ -646,8 +656,14 @@ def vectorize(f, like):
 def change_precision(x, dtype=None):
     """
     Return an array of PyTorch or JAX with floats of this type, by default of double precision, if JAX allows them.
+    Numbers and NumPy's arrays become a NumPy array in the same way; the unknowns of an `Opti` stay as they are.
     Experimental: its names, arguments and results may change in any 5.x release.
     """
+    if library_of(x) is None:
+        x = _numpy.asarray(x)
+        return x.astype(dtype or float) if _numpy.issubdtype(x.dtype, _numpy.floating) else x
+    if library_of(x) == "unsolved":  # Always in double precision
+        return x
     return _module(library_of(x)).change_precision(x, dtype)
 
 
