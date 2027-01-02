@@ -22,6 +22,7 @@ from typing import Any, Callable
 import numpy as onp
 
 import aerosandbox.numpy as np
+from aerosandbox.geometry._common import square_root
 
 ### The gamma function
 
@@ -135,6 +136,47 @@ def mixed_area_factor(shape_0: Any, shape_1: Any) -> Any:
     """
     known = _of_numbers(_mixed_area, shape_0, shape_1)
     return known if known is not None else gamma_ratio(1 / shape_0, 1 / shape_1)
+
+
+### Blends of superellipses: the cross-sections that `Fuselage.subdivide_sections()` makes on the straight surface
+### between two of different shapes, y = a sum of a_j c_j(theta), z = a sum of b_j e_j(theta) (see `FuselageXSec._blend`)
+
+
+def blend_area_factor(y_terms: list, z_terms: list) -> Any:
+    """
+    The area of the outline y = sum of a_j c_j, z = sum of b_k e_k over width times height (y and z in units of half
+    the width and the height), from `y_terms`, the pairs (shape, a_j), and `z_terms`, (shape, b_k): the sum of a_j b_k
+    times `mixed_area_factor()` of their shapes (the integral of c_j over the change of e_k over a turn is 4 times
+    that), which is `area_factor()` for one shape. Also the factor of the mixed terms of the area vector between two
+    outlines: the y terms of one, and the z terms of the other.
+    """
+    return sum(a * b * mixed_area_factor(s, t) for s, a in y_terms for t, b in z_terms)
+
+
+def blend_perimeter(half_width: Any, half_height: Any, shapes: list, y_shares: list, z_shares: list) -> Any:
+    """
+    The length of the outline y = half_width * (sum of a_j c_j), z = half_height * (sum of b_j e_j) of the superellipses
+    of `shapes`, a_j and b_j their `y_shares` and `z_shares`: by the tanh-sinh rule of the skin (`_skin_nodes()`), whose
+    error is below 1e-8 of it. Of numbers or arrays (a value for each outline) of every library, smooth in all.
+    """
+    eps = float(onp.finfo(float).eps)
+    powers = [2 / s + eps for s in shapes]  # A box as the sharpest shape in doubles, as in the skin
+    if any(np.is_symbolic(s) for s in shapes):
+        smallest = eps
+    else:
+        smallest = min(float(onp.min(onp.asarray(np.get_value(p), float))) for p in powers)
+    log_cos, log_sin, sign_cos, sign_sin, over_cos, over_sin = _skin_nodes(smallest)
+
+    def column(x):  # For outlines of arrays, a row for each
+        return x if np.ndim(x) == 0 else np.reshape(x, (-1, 1))
+
+    dy = dz = 0.0  # The derivatives by the angle, times the weights
+    for p, a, b in zip(powers, y_shares, z_shares):
+        p = column(p)
+        dy = dy - column(a) * p * (sign_sin * sign_cos) * np.exp(p * log_cos) * sign_cos * over_cos
+        dz = dz + column(b) * p * (sign_cos * sign_sin) * np.exp(p * log_sin) * sign_sin * over_sin
+    speed = square_root((column(half_width) * dy) ** 2 + (column(half_height) * dz) ** 2)
+    return np.sum(speed, axis=-1)
 
 
 def _second_moment(u: Any, _: Any) -> Any:

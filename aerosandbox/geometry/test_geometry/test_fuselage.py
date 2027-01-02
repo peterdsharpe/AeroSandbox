@@ -382,6 +382,73 @@ def test_subdivide_sections_keeps_the_shape():
     assert fuselage.subdivide_sections(4).xsecs[10].shape == pytest.approx(8)
 
 
+def _body_of_three_shapes() -> asb.Fuselage:
+    """A body from a diamond-like section (1.5) to a boxy one (8), and to a point."""
+    return asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[0, 0, 0], width=0.8, height=0.5, shape=1.5),
+            asb.FuselageXSec(xyz_c=[2, 0, 0.3], width=1.2, height=0.9, shape=8),
+            asb.FuselageXSec(xyz_c=[3, 0, 0.3], radius=0),
+        ]
+    )
+
+
+def test_pieces_lie_on_the_straight_surface(tmp_path):
+    """
+    Between two shapes, the pieces of `subdivide_sections()` are the cross-sections of the straight surface, blends of
+    the two superellipses: so cutting a body changes nothing. Before, each was a superellipse through its corners: 4.8e-3
+    less volume here.
+    """
+    from scipy.integrate import quad
+
+    fuselage = _body_of_three_shapes()
+    pieces = fuselage.subdivide_sections(4)
+    theta = np.linspace(0, 2 * np.pi, 361)
+    a, b = (np.stack(x.get_3D_coordinates(theta), axis=1) for x in fuselage.xsecs[:2])
+    for k, s in enumerate((0.25, 0.5, 0.75), start=1):
+        piece = pieces.xsecs[k]
+        assert np.stack(piece.get_3D_coordinates(theta), axis=1) == pytest.approx((1 - s) * a + s * b, abs=1e-14)
+        ### Its area and perimeter are those of its outline
+        (shape_a, shape_b), y, z = piece._terms()
+
+        def outline(t, d):  # Of the first quadrant, in units of half the width and height; its derivative if d
+            def f(x, shape):
+                return x ** (2 / shape - d) * (2 / shape) ** d
+
+            c, e = np.cos(t), np.sin(t)
+            yy = sum(f_ * f(c, s_) for s_, f_ in zip((shape_a, shape_b), y)) * (-e if d else 1)
+            zz = sum(f_ * f(e, s_) for s_, f_ in zip((shape_a, shape_b), z)) * (c if d else 1)
+            return yy, zz
+
+        w, h = piece.width / 2, piece.height / 2
+        area = 4 * w * h * quad(lambda t: outline(t, 0)[0] * outline(t, 1)[1], 0, np.pi / 2, epsabs=0, epsrel=1e-13)[0]
+        length = 4 * quad(lambda t: np.hypot(w * outline(t, 1)[0], h * outline(t, 1)[1]), 0, np.pi / 2,
+                          epsabs=0, epsrel=1e-10, limit=200)[0]
+        assert piece.xsec_area() == pytest.approx(area, rel=1e-13)
+        assert piece.xsec_perimeter() == pytest.approx(length, rel=1e-8)
+        assert piece.equivalent_radius("perimeter") == pytest.approx(length / (2 * np.pi), rel=1e-8)
+
+    ### So the pieces have the volume of the whole, in each section, also when cut again
+    for cut in (pieces, pieces.subdivide_sections(3)):
+        assert cut.volume() == pytest.approx(fuselage.volume(), rel=1e-12)
+    assert pieces.volume(per_section=True)[:4].sum() == pytest.approx(fuselage.volume(per_section=True)[0], rel=1e-12)
+    half = asb.Fuselage(xsecs=pieces.xsecs[:3])  # Up to halfway between the first two
+    assert half.subdivide_sections(2).volume() == pytest.approx(half.volume(), rel=1e-12)
+    ### A piece whose shape is set is that superellipse: the one through its corners, as before
+    piece = pieces.xsecs[2]
+    assert "blend of 1.5 and 8" in repr(piece)
+    fitted = pieces.copy()
+    for xsec in fitted.xsecs:
+        xsec.shape = xsec.shape
+    assert all(xsec._blend is None for xsec in fitted.xsecs)
+    assert fitted.volume() / fuselage.volume() - 1 == pytest.approx(-4.8e-3, abs=1e-4)
+    ### Files and copies keep the blends
+    pieces.save(tmp_path / "pieces.asb")
+    for other in (asb.load(tmp_path / "pieces.asb"), pieces.copy()):
+        assert other.xsecs[2]._blend == pytest.approx(piece._blend)
+        assert other.volume() == pytest.approx(fuselage.volume(), rel=1e-14)
+
+
 def test_wetted_area_of_closed_forms():
     """
     Compares the wetted area with exact values: a sphere, and a cylinder and a box with flat ends.
