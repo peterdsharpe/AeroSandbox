@@ -8,6 +8,30 @@ from typing import Callable
 class TubeSparBendingStructure(asb.ImplicitAnalysis):
     """
     Model the bending of a cantilever tube spar using Euler-Bernoulli beam theory.
+
+    Attributes
+    ----------
+    All are arrays with one value for each of the `n_points` stations `y`, from the root (y = 0) to the tip.
+    Loads are those inside the spar, from everything outboard; "up" is the direction of a positive force.
+
+    y : np.ndarray
+        The stations along the spar [m].
+    u, du, ddu : np.ndarray
+        The upward deflection [m], its slope [-], and its curvature [1/m].
+    shear_force : np.ndarray
+        The shear force [N]. Positive if the loads outboard pull up, as `shear` of `CantileverBeam`.
+    bending_moment : np.ndarray
+        The bending moment [Nm]. Positive if it bends the tip up, so that the top is compressed, as in
+        `CantileverBeam` and `AeroelasticAnalysis`. (Before version 5, the opposite sign.)
+    stress_axial : np.ndarray
+        The axial stress at the bottom of the tube, on its outer surface [Pa]. Positive in tension, so where the
+        spar bends the tip up; that at the top is its negative.
+    diameter, wall_thickness, elastic_modulus, distributed_force : np.ndarray
+        The inputs at the stations.
+    I : np.ndarray
+        The area moment of inertia of the tube [m^4], at the stations.
+    dEIddu : np.ndarray
+        The derivative of EI u'' along the spar [N]: minus `shear_force`.
     """
 
     # Counts and indices, which fix the layout of the model
@@ -347,7 +371,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             [u[0] == 0, du[0] == 0, ddu[-1] == 0, distributed_shear[-1] == 0]
         )
 
-        bending_moment = -EI * ddu
+        bending_moment = EI * ddu  # Positive if it bends the tip up, as in `CantileverBeam`
         shear_force = -dEIddu
 
         stress_axial = elastic_modulus * ddu * (diameter + wall_thickness) / 2
