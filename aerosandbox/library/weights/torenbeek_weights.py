@@ -9,11 +9,29 @@ from typing import Any, Literal, overload
 # Chapter 8: "Airplane Weight and Balance"
 
 
+@renamed_arguments
+def _flap_area(wing: asb.Wing) -> float:
+    """
+    The area of a wing's flaps: of its control surfaces that deflect alike on both sides, as in
+    `Wing.control_surface_area()`, but without those that deflect oppositely, as ailerons.
+    """
+    areas = wing.area(include_centerline_distance=False, per_section=True)
+    area = 0.0
+    for xsec, section_area in zip(wing.xsecs[:-1], areas):
+        for surface in xsec.control_surfaces:
+            if surface.symmetric:
+                fraction = 1 - surface.hinge_point if surface.trailing_edge else surface.hinge_point
+                area += np.maximum(fraction, 0) * section_area
+    return 2 * area if wing.symmetric else area
+
+
+@renamed_arguments
 def mass_wing_simple(
     wing: asb.Wing,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     suspended_mass: float,
+    *,
     main_gear_mounted_to_wing: bool = True,
 ) -> float:
     """
@@ -71,6 +89,7 @@ def mass_wing_high_lift_devices(
     flap_deflection_angle_deg: float = 30,
     k_f1: float = 1.0,
     k_f2: float = 1.0,
+    flap_area: float | None = None,
 ) -> float:
     """
     Estimate the weight of the high-lift devices on an airplane wing.
@@ -103,14 +122,17 @@ def mass_wing_high_lift_devices(
 
         * 1.25 for double-slotted flaps with "variable geometry", i.e., extending
           flaps with separately moving vanes or auxiliary flaps
+    flap_area : float | None
+        The area of the trailing-edge flaps [m^2], of both sides. If None, that of the wing's
+        control surfaces that deflect alike on both sides (`symmetric=True`), without those that
+        deflect oppositely, as ailerons.
 
     Returns
     -------
     float
         Mass of the wing's high-lift system only [kg].
     """
-    # S_flaps represents the total area of the control surfaces (flaps) on the wing.
-    S_flaps = wing.control_surface_area()
+    S_flaps = _flap_area(wing) if flap_area is None else flap_area
 
     # Wing span
     span = wing.span()
@@ -128,10 +150,13 @@ def mass_wing_high_lift_devices(
     # Torenbeek Eq. C-10
     k_f = k_f1 * k_f2
 
-    mass_trailing_edge_flaps = S_flaps * (
+    # S_f * (S_f * b)^(3/16), as a product of powers: without flaps, its derivatives by the span are 0, where those of
+    # the power of the product would be 0 * infinity
+    mass_trailing_edge_flaps = (
         2.706
         * k_f
-        * (S_flaps * span_structural) ** (3 / 16)
+        * S_flaps ** (19 / 16)
+        * span_structural ** (3 / 16)
         * (
             (max_airspeed_for_flaps / 100) ** 2
             * np.sind(flap_deflection_angle_deg)
@@ -155,6 +180,7 @@ def mass_wing_basic_structure(
     ultimate_load_factor: float,
     suspended_mass: float,
     never_exceed_airspeed: float,
+    *,
     main_gear_mounted_to_wing: bool = True,
     strut_y_location: float | None = None,
     k_e: float = 0.95,
@@ -169,10 +195,10 @@ def mass_wing_basic_structure(
     ultimate_load_factor: float,
     suspended_mass: float,
     never_exceed_airspeed: float,
+    *,
     main_gear_mounted_to_wing: bool = True,
     strut_y_location: float | None = None,
     k_e: float = 0.95,
-    *,
     return_dict: Literal[True],
 ) -> dict[str, Any]: ...
 
@@ -184,6 +210,7 @@ def mass_wing_basic_structure(
     ultimate_load_factor: float,
     suspended_mass: float,
     never_exceed_airspeed: float,
+    *,
     main_gear_mounted_to_wing: bool = True,
     strut_y_location: float | None = None,
     k_e: float = 0.95,
@@ -191,12 +218,14 @@ def mass_wing_basic_structure(
 ) -> float | dict[str, Any]: ...
 
 
+@renamed_arguments
 def mass_wing_basic_structure(
     wing: asb.Wing,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     suspended_mass: float,
     never_exceed_airspeed: float,
+    *,
     main_gear_mounted_to_wing: bool = True,
     strut_y_location: float | None = None,
     k_e: float = 0.95,
@@ -228,6 +257,8 @@ def mass_wing_basic_structure(
     strut_y_location : float | None
         The spanwise-location of the strut (if any), as measured from the wing root [meters].
         If None, it is assumed that there is no strut (i.e., the wing is a cantilever beam).
+        Torenbeek's factor on the bending moment, 1 - (2 y / b)^2, gives less mass the farther out
+        the strut is, and none at the tip; a strut at the tip or beyond raises an error.
     k_e : float
         Represents weight knockdowns due to bending moment relief from engines mounted in front
         of the elastic axis. See Torenbeek unlabeled equations, between C-3 and C-4.
@@ -290,7 +321,12 @@ def mass_wing_basic_structure(
     if strut_y_location is None:
         k_b = 1
     else:
-        k_b = 1 - (strut_y_location / (wing.span() / 2)) ** 2
+        semispan = wing.span() / 2
+        if np.is_number([strut_y_location, semispan]) and not np.all((0 <= strut_y_location) & (strut_y_location < semispan)):
+            raise ValueError(
+                f"`strut_y_location` must be between the root and the tip, at {semispan:.6g} m, not {strut_y_location!r}."
+            )
+        k_b = 1 - (strut_y_location / semispan) ** 2
 
     ### Use all the above to compute the basic wing structural mass
     mass_wing_basic = (
@@ -354,9 +390,12 @@ def mass_wing(
     suspended_mass: float,
     never_exceed_airspeed: float,
     max_airspeed_for_flaps: float,
-    main_gear_mounted_to_wing: bool = True,
     *,
+    main_gear_mounted_to_wing: bool = True,
     flap_deflection_angle_deg: float = 30,
+    flap_area: float | None = None,
+    k_f1: float = 1.0,
+    k_f2: float = 1.0,
     strut_y_location: float | None = None,
     return_dict: Literal[False] = False,
     k_e: float = 0.95,
@@ -371,9 +410,12 @@ def mass_wing(
     suspended_mass: float,
     never_exceed_airspeed: float,
     max_airspeed_for_flaps: float,
-    main_gear_mounted_to_wing: bool = True,
     *,
+    main_gear_mounted_to_wing: bool = True,
     flap_deflection_angle_deg: float = 30,
+    flap_area: float | None = None,
+    k_f1: float = 1.0,
+    k_f2: float = 1.0,
     strut_y_location: float | None = None,
     return_dict: Literal[True],
     k_e: float = 0.95,
@@ -388,9 +430,12 @@ def mass_wing(
     suspended_mass: float,
     never_exceed_airspeed: float,
     max_airspeed_for_flaps: float,
-    main_gear_mounted_to_wing: bool = True,
     *,
+    main_gear_mounted_to_wing: bool = True,
     flap_deflection_angle_deg: float = 30,
+    flap_area: float | None = None,
+    k_f1: float = 1.0,
+    k_f2: float = 1.0,
     strut_y_location: float | None = None,
     return_dict: bool = False,
     k_e: float = 0.95,
@@ -405,9 +450,12 @@ def mass_wing(
     suspended_mass: float,
     never_exceed_airspeed: float,
     max_airspeed_for_flaps: float,
-    main_gear_mounted_to_wing: bool = True,
     *,
+    main_gear_mounted_to_wing: bool = True,
     flap_deflection_angle_deg: float = 30,
+    flap_area: float | None = None,
+    k_f1: float = 1.0,
+    k_f2: float = 1.0,
     strut_y_location: float | None = None,
     return_dict: bool = False,
     k_e: float = 0.95,
@@ -437,9 +485,15 @@ def mass_wing(
         Whether the main gear is mounted to the wing structure.
     flap_deflection_angle_deg : float
         The maximum deflection angle of the flaps [deg].
+    flap_area : float | None
+        The area of the trailing-edge flaps [m^2]; see `mass_wing_high_lift_devices()`. If None,
+        that of the wing's control surfaces that deflect alike on both sides.
+    k_f1, k_f2 : float
+        Torenbeek's factors for the kind of flaps; see `mass_wing_high_lift_devices()`.
     strut_y_location : float | None
-        The y-location of the strut (if any), relative to the wing's leading edge [m]. If None,
-        it is assumed that there is no strut (i.e., the wing is a cantilever beam).
+        The spanwise-location of the strut (if any), as measured from the wing root [m]. If None,
+        it is assumed that there is no strut (i.e., the wing is a cantilever beam). See
+        `mass_wing_basic_structure()`.
     return_dict : bool
         Whether to return a dictionary of all the intermediate values, or just the final mass.
         Defaults to False, which returns just the final mass.
@@ -459,6 +513,9 @@ def mass_wing(
         wing=wing,
         max_airspeed_for_flaps=max_airspeed_for_flaps,
         flap_deflection_angle_deg=flap_deflection_angle_deg,
+        k_f1=k_f1,
+        k_f2=k_f2,
+        flap_area=flap_area,
     )
     # Basic wing structure mass estimation
     mass_basic_wing = mass_wing_basic_structure(

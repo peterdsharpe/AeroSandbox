@@ -47,4 +47,4 @@ def limit_load_factors(
         2.5,
         softness=0.01,
     )
-    return positive_load_factor, -1.0
+    return positive_load_factor, -np.ones_like(positive_load_factor)  # Of the shape of a batch, as the positive one

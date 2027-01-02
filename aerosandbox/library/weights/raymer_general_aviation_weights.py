@@ -1,10 +1,8 @@
-import warnings
-from aerosandbox._callers import _user_stacklevel
-
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
-from aerosandbox.library.weights.raymer_cargo_transport_weights import _thinnest
+from aerosandbox._renamed import renamed_arguments
+from aerosandbox.library.weights.raymer_cargo_transport_weights import _gear_load_factor, _thinnest
 from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
 
 
@@ -12,12 +10,14 @@ from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
 # Section 15.3.3: General Aviation Weights
 
 
+@renamed_arguments
 def mass_wing(
     wing: asb.Wing,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     mass_fuel_in_wing: float,
     cruise_op_point: asb.OperatingPoint,
+    *,
     use_advanced_composites: bool = False,
     thickness_to_chord: float | None = None,
 ) -> float:
@@ -57,17 +57,16 @@ def mass_wing(
     float
         The mass of the wing [kg].
     """
-    try:
-        fuel_is_in_wing = bool(mass_fuel_in_wing > 0)
-    except (RuntimeError, TypeError):
-        fuel_is_in_wing = True
-
-    if fuel_is_in_wing:
-        fuel_weight_factor = np.softmax(
-            (mass_fuel_in_wing / u.lbm) ** 0.0035, 1, hardness=1000
-        )
-    else:
-        fuel_weight_factor = 1
+    # Raymer's factor W_fw^0.0035 is at least 1, and 1 without fuel in the wing: there, the derivative of the power is
+    # infinite, and that of the factor 0. (Also for each case of a batch, and for tensors, with their derivatives.)
+    has_fuel = mass_fuel_in_wing > 0
+    fuel_weight_factor = np.where(
+        has_fuel,
+        np.softmax(
+            (np.where(has_fuel, mass_fuel_in_wing, 1) / u.lbm) ** 0.0035, 1, hardness=1000
+        ),
+        1,
+    )
 
     if thickness_to_chord is None:
         thickness_to_chord = _thinnest(
@@ -89,11 +88,13 @@ def mass_wing(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_hstab(
     hstab: asb.Wing,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     cruise_op_point: asb.OperatingPoint,
+    *,
     use_advanced_composites: bool = False,
     thickness_to_chord: float | None = None,
 ) -> float:
@@ -144,11 +145,13 @@ def mass_hstab(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_vstab(
     vstab: asb.Wing,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     cruise_op_point: asb.OperatingPoint,
+    *,
     is_t_tail: bool = False,
     use_advanced_composites: bool = False,
     thickness_to_chord: float | None = None,
@@ -203,6 +206,7 @@ def mass_vstab(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_fuselage(
     fuselage: asb.Fuselage,
     design_mass_TOGW: float,
@@ -210,6 +214,7 @@ def mass_fuselage(
     L_over_D: float,
     cruise_op_point: asb.OperatingPoint,
     wing_to_tail_distance: float,
+    *,
     pressure_differential: float = 0.0,
     use_advanced_composites: bool = False,
 ) -> float:
@@ -254,20 +259,26 @@ def mass_fuselage(
         * (advanced_composites["fuselage/nacelle"] if use_advanced_composites else 1)
     ) * u.lbm
 
+    # Raymer's (V * dp)^0.271, as a product of powers: without pressurization, the default, its derivatives by the
+    # size of the fuselage are 0, where those of the power of the product would be 0 * infinity
     mass_pressurization_components = (
-        11.9 * (fuselage.volume() / u.foot**3 * pressure_differential / u.psi) ** 0.271
+        11.9
+        * (fuselage.volume() / u.foot**3) ** 0.271
+        * (pressure_differential / u.psi) ** 0.271
     ) * u.lbm
 
     return mass_fuselage_without_pressurization + mass_pressurization_components
 
 
+@renamed_arguments
 def mass_main_landing_gear(
     main_gear_length: float,
     design_mass_TOGW: float,
-    n_gear: int = 2,
+    *,
+    n_gear: float | None = None,
     is_retractable: bool = True,
     use_advanced_composites: bool = False,
-    gear_load_factor: float | None = None,
+    gear_load_factor: float = 3.0,
 ) -> float:
     """
     Compute the mass of the main landing gear of a general aviation aircraft, according to
@@ -279,26 +290,25 @@ def mass_main_landing_gear(
         The length of the main landing gear [m].
     design_mass_TOGW : float
         The design takeoff gross weight of the entire aircraft [kg].
-    n_gear : int
-        The number of main landing gear.
+    n_gear : float | None
+        Deprecated: the name of `gear_load_factor` before version 5.0, which said that it was the
+        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`.
     is_retractable : bool
         Whether the main landing gear is retractable or not.
     use_advanced_composites : bool
         Whether to use advanced composites for the main landing gear. If True, the main landing
         gear mass is modified accordingly.
-    gear_load_factor : float | None
+    gear_load_factor : float
         Limit load factor of the landing gear at touchdown [-]. Raymer's equations multiply it by
-        1.5 to get the ultimate landing load factor, and he gives typical values of about 3 for
-        light airplanes and transports. If None, this uses `n_gear`, which gives a lighter gear.
+        1.5 to get the ultimate landing load factor. By default, his typical value of 3, for light
+        airplanes and transports.
 
     Returns
     -------
     float
         The mass of the main landing gear [kg].
     """
-
-    if gear_load_factor is None:
-        gear_load_factor = n_gear
+    gear_load_factor = _gear_load_factor("mass_main_landing_gear()", n_gear, gear_load_factor)
 
     ultimate_landing_load_factor = gear_load_factor * 1.5
 
@@ -312,13 +322,15 @@ def mass_main_landing_gear(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_nose_landing_gear(
     nose_gear_length: float,
     design_mass_TOGW: float,
-    n_gear: int = 1,
+    *,
+    n_gear: float | None = None,
     is_retractable: bool = True,
     use_advanced_composites: bool = False,
-    gear_load_factor: float | None = None,
+    gear_load_factor: float = 3.0,
 ) -> float:
     """
     Compute the mass of the nose landing gear of a general aviation aircraft, according to
@@ -330,26 +342,25 @@ def mass_nose_landing_gear(
         The length of the nose landing gear [m].
     design_mass_TOGW : float
         The design takeoff gross weight of the entire aircraft [kg].
-    n_gear : int
-        The number of nose landing gear.
+    n_gear : float | None
+        Deprecated: the name of `gear_load_factor` before version 5.0, which said that it was the
+        number of gears. If given, it is the gear load factor, with a `DeprecationWarning`.
     is_retractable : bool
         Whether the nose landing gear is retractable or not.
     use_advanced_composites : bool
         Whether to use advanced composites for the nose landing gear. If True, the nose landing
         gear mass is modified accordingly.
-    gear_load_factor : float | None
+    gear_load_factor : float
         Limit load factor of the landing gear at touchdown [-]. Raymer's equations multiply it by
-        1.5 to get the ultimate landing load factor, and he gives typical values of about 3 for
-        light airplanes and transports. If None, this uses `n_gear`, which gives a lighter gear.
+        1.5 to get the ultimate landing load factor. By default, his typical value of 3, for light
+        airplanes and transports.
 
     Returns
     -------
     float
         The mass of the nose landing gear [kg].
     """
-
-    if gear_load_factor is None:
-        gear_load_factor = n_gear
+    gear_load_factor = _gear_load_factor("mass_nose_landing_gear()", n_gear, gear_load_factor)
 
     ultimate_landing_load_factor = gear_load_factor * 1.5
 
@@ -386,10 +397,12 @@ def mass_engines_installed(
     return (2.575 * (mass_per_engine / u.lbm) ** 0.922 * n_engines) * u.lbm
 
 
+@renamed_arguments
 def mass_fuel_system(
     fuel_volume: float,
     n_tanks: int,
     n_engines: int,
+    *,
     fraction_in_integral_tanks: float = 0.5,
 ) -> float:
     """
@@ -422,10 +435,12 @@ def mass_fuel_system(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_flight_controls(
     airplane: asb.Airplane,
     design_mass_TOGW: float,
     ultimate_load_factor: float,
+    *,
     fuselage: asb.Fuselage | None = None,
     main_wing: asb.Wing | None = None,
 ) -> float:
@@ -508,27 +523,28 @@ def mass_flight_controls(
     ) * u.lbm
 
 
+@renamed_arguments
 def mass_hydraulics(
-    fuselage_width: float,
+    fuselage_width: float | None,
     cruise_op_point: asb.OperatingPoint,
-    design_mass_TOGW: float | None = None,
+    design_mass_TOGW: float,
+    *,
     K_h: float | None = None,
 ) -> float:
     """
     Compute the mass of the hydraulics for a general aviation aircraft, according to Raymer's
     Aircraft Design: A Conceptual Approach.
 
-    Give `design_mass_TOGW` for a realistic mass. Without it, this puts the fuselage width [ft]
-    where the equation needs the takeoff weight [lb], and returns a mass near zero.
-
     Parameters
     ----------
-    fuselage_width : float
-        The width of the fuselage [m].
+    fuselage_width : float | None
+        Ignored: Raymer's equation does not use it. It keeps its place for calls by position,
+        such as `mass_hydraulics(None, cruise_op_point, design_mass_TOGW)`.
     cruise_op_point : asb.OperatingPoint
         The cruise operating point of the aircraft.
-    design_mass_TOGW : float | None
-        The design takeoff gross weight of the entire aircraft [kg].
+    design_mass_TOGW : float
+        The design takeoff gross weight of the entire aircraft [kg]. Before version 5.0, it
+        could be left out, and the mass was then near zero.
     K_h : float | None
         Raymer's factor for the kind of hydraulic system [-]. If None, uses a fit to these values
         as a function of the cruise Mach number:
@@ -554,15 +570,7 @@ def mass_hydraulics(
         # This is a curve fit to a few points that Raymer gives in his book: (0.1, 0.013),
         # (0.25, 0.05), (0.5, 0.11), and (0.75, 0.12), as (Mach number, K_h).
 
-    if design_mass_TOGW is None:
-        warnings.warn(
-            "Without `design_mass_TOGW`, `mass_hydraulics()` returns a mass near zero. Give the takeoff "
-            "mass for a realistic result.",
-            stacklevel=_user_stacklevel(),
-        )
-        W = fuselage_width / u.foot
-    else:
-        W = design_mass_TOGW / u.lbm
+    W = design_mass_TOGW / u.lbm
 
     return (K_h * W**0.8 * mach**0.5) * u.lbm
 

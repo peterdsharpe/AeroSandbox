@@ -2,7 +2,10 @@ import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from typing import Literal
 
+from aerosandbox._renamed import renamed_arguments
 
+
+@renamed_arguments
 def modified_DAPCA_IV_production_cost_analysis(
     design_empty_weight: float,
     design_maximum_airspeed: float,
@@ -11,6 +14,7 @@ def modified_DAPCA_IV_production_cost_analysis(
     cost_per_engine: float,
     cost_avionics_per_airplane: float,
     n_pax: int,
+    *,
     cpi_relative_to_2012_dollars: float = 1.366,  # for 2024
     n_flight_test_aircraft: int = 4,
     is_cargo_airplane: bool = False,
@@ -218,12 +222,14 @@ def modified_DAPCA_IV_production_cost_analysis(
     return costs
 
 
+@renamed_arguments
 def electric_aircraft_direct_operating_cost_analysis(
     production_cost_per_airframe: float,
     nominal_cruise_airspeed: float,
     nominal_mission_range: float,
     battery_capacity: float,
     num_passengers_nominal: int,
+    *,
     num_crew: int = 1,
     battery_fraction_used_on_nominal_mission: float = 0.8,
     typical_passenger_utilization: float = 0.8,
@@ -456,6 +462,7 @@ def electric_aircraft_direct_operating_cost_analysis(
     return costs_per_paxmi
 
 
+@renamed_arguments
 def jet_transport_direct_operating_cost_analysis(
     mass_takeoff_max: float,
     mass_landing_max: float,
@@ -468,6 +475,7 @@ def jet_transport_direct_operating_cost_analysis(
     flight_time: float,
     fuel_mass: float,
     flights_per_year: float,
+    *,
     fuel_price: float = 0.80,
     international: bool = False,
     interest_rate: float = 0.08,

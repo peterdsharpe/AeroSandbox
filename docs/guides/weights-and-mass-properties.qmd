@@ -194,7 +194,7 @@ One reason: a published *operating empty weight* contains things that the equati
 #| code-summary: "Show the calculation with Torenbeek's method"
 from aerosandbox.library.weights import torenbeek_weights as torenbeek
 
-# All control surfaces count as flaps here, so leave out the ailerons
+# The flaps, which Torenbeek counts: the control surfaces that deflect alike on both sides
 wing.xsecs[0].control_surfaces = [
     asb.ControlSurface(name="Flap", hinge_point=0.75)
 ]
