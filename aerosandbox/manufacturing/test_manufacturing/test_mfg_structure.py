@@ -1816,6 +1816,39 @@ def test_structure_walls_diverge_as_the_aeroelastic_analysis():
         assert onp.isfinite(float(torch.autograd.grad(leading(meeting(p))[0], p)[0]))
 
 
+def test_structure_walls_margins():
+    """
+    `deflections(loads).margins()`, the rows of `margins()` by the walls' own strains and shear flows: far from the root of
+    a long closed balsa box under a tip lift at its shear center, those of `margins()` under the loads along the line
+    (within 1%); at the root, where the caps lag behind plane sections, its caps' strength more; the same constraints by
+    name.
+    """
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    carbon = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    foil = asb.KulfanAirfoil("naca2412")
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=0.2, airfoil=foil) for y in onp.linspace(0, 4, 9)])
+    secs = mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa)]).sections(wing)
+    aft = (float(onp.mean(secs.shear_center_x_over_c)) - 0.4) * 0.2
+    walls = secs.deflections(_tip_load(secs, force=(0.0, 0.0, 20.0), aft=aft)).margins()
+    y = onp.asarray(secs.y)
+    beam = secs.margins(bending_moment=20 * (y[-1] - y), shear=20 + 0 * y, torque=-20 * aft + 0 * y)
+    assert set(walls.constraints()) == set(beam.constraints())
+    middle = (y > 0.3 * y[-1]) & (y < 0.7 * y[-1])
+
+    def largest(row):  # Of the worst sign and point
+        r = onp.asarray(row["failure_index"], dtype=float)
+        r = r.max(axis=-1) if row["points"] else r
+        return r.max(axis=0) if row["signs"] else r
+
+    for w, b in zip(walls.rows, beam.rows):
+        assert (w["member"], w["mode"]) == (b["member"], b["mode"])
+        assert largest(w)[middle] == pytest.approx(largest(b)[middle], rel=0.01)
+        if w["member"].startswith("spar cap") and w["mode"] == "strength":
+            assert largest(w)[0] > 1.01 * largest(b)[0]
+
+
 def _feather_planform() -> asb.Wing:
     """The tests' Feather planform: its spar line straight and level, 12.8 degrees of dihedral, its root airfoil."""
     eta = onp.arange(8) / 7

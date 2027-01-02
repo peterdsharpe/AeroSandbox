@@ -30,7 +30,7 @@ import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.numpy._dispatch import call_later, check_at_solution, hold
-from aerosandbox.structures._built_up import _quadrature, _rectangle_torsion, _values
+from aerosandbox.structures._built_up import _interpolant_at, _legendre_inverse, _quadrature, _rectangle_torsion, _solve_spd, _values
 
 _GRAVITY = 9.81  # [m/s^2], as AeroSandbox's dynamics
 
@@ -115,6 +115,8 @@ class _Walls:
         _, weights, Smat = _quadrature(s.n_points)
         G_ = s.n_points
         names_of_piece = []
+        self.point_of: dict = {}  # Of each piece, cap, stock and tube (by the keys of `_BuiltUp._margin_data()`): its points
+        self.element_of: dict = {}  # Of each piece, its elements in order, and of each web, its element
         for j, p in enumerate(s.wall_pieces):
             side, i = s.pieces[p]
             covers = [(k, c) for k, c in enumerate(s.covers) if s.mask[k, p] and c.material is not None]
@@ -139,6 +141,7 @@ class _Walls:
                         own.append((name, k, part))
                 chain.append(k)
             chain.append(b)
+            self.point_of["piece", j] = chain
             # The running arc and twice the area about the origin from the piece's start (its own quadrature), and the
             # rigid links from the nodes' places to the wall's ends (as the section's paths)
             tx, tz = s.tx[..., p, :], s.tz[..., p, :]
@@ -159,6 +162,7 @@ class _Walls:
                     arc, area = arc + link0[0], area + link0[1]
                 if q == G_:
                     arc, area = arc + link1[0], area + link1[1]
+                self.element_of.setdefault(("piece", j), []).append(len(elements))
                 elements.append([chain[q], chain[q + 1], full(arc), full(area), full(Gt), j])
         self.names_of_piece = names_of_piece
         webs = []  # (a, b, E t h, its members' name) for the webs' axial terms
@@ -175,6 +179,7 @@ class _Walls:
                     flexibility = flexibility + cap["h"] / 2 / (s._cap_of[key[0]].material.shear_modulus * cap["w"])
             E = w["E_stress"] * w["web"].cut ** 2  # Its material's modulus (the fibre rule below counts the slope)
             webs.append((a, b, full(E * w["t"] * h), w["web"].name, full(w["X"] + shift), full(w["top"]), full(w["bottom"])))
+            self.element_of["web", k_web] = len(elements)
             elements.append([a, b, Lw, X[a] * Z[b] - Z[a] * X[b], Lw / full(flexibility), None])
             members[a].add(w["web"].name), members[b].add(w["web"].name)
         self.webs = webs
@@ -186,28 +191,29 @@ class _Walls:
                 continue
             name = member.name + ("" if member.side != "both" else f" ({side})")
             link = member.material.shear_modulus * cap["w"]
-            booms.append((k, name, cap["X"], cap["Z"], cap["E_stress"] * member.cut**2 * cap["A"], link))
-        for stock in s._stock:
+            booms.append((k, name, cap["X"], cap["Z"], cap["E_stress"] * member.cut**2 * cap["A"], link, ("cap", i, side)))
+        for j_stock, stock in enumerate(s._stock):
             k = s._stock_node(stock["item"])
             if stock["E"] is None or k is None:
                 continue
             link = stock["item"].material.shear_modulus * stock["t"]
-            booms.append((k, stock["item"].name, stock["X"], stock["Z"], stock["E_stress"] * stock["item"].cut ** 2 * stock["A"], link))
-        for k, name, Xb, Zb, EAb, link in booms:
-            i = len(X)
+            booms.append((k, stock["item"].name, stock["X"], stock["Z"], stock["E_stress"] * stock["item"].cut ** 2 * stock["A"], link, ("stock", j_stock)))
+        for k, name, Xb, Zb, EAb, link, key in booms:
+            i = self.point_of[key] = len(X)
             X.append(full(Xb + shift)), Z.append(full(Zb))
             members[i] = {name}
             EA[i] = full(EAb)
             own.append((name, i, EA[i]))
             L = _norm(X[i] - X[k], Z[i] - Z[k])
             elements.append([k, i, L, X[k] * Z[i] - Z[k] * X[i], full(link), None])
-        for tube in s._tubes:  # A ring of walls about its center, of EA and EI exact (by the points' weights) and Bredt's GJ
+        for j_tube, tube in enumerate(s._tubes):  # A ring of walls about its center, of EA and EI exact (by the points' weights) and Bredt's GJ
             item = tube["tube"]
             D, d = np.asarray(item.diameter), np.asarray(item.inner_diameter)
             r = (D + d) / 4
             N_ = max(s.n_points, 4)
             phi = 2 * onp.pi * onp.arange(N_) / N_
             first = len(X)
+            self.point_of["tube", j_tube] = list(range(first, first + N_))
             for q in range(N_):
                 X.append(full(tube["X"] + shift + r * onp.cos(phi[q]))), Z.append(full(tube["Z"] + r * onp.sin(phi[q])))
                 members[first + q] = {item.name}
@@ -481,30 +487,42 @@ class _Walls:
 
     ##### What the unknowns give
 
+    def _strains(self, u):
+        """
+        Of unknowns u (..., P, n + 3): at the elements' middles, the strain along the span of each point (..., ne, n) and of
+        each web's two points (..., ne, 2 W: its upper ones, then its lower; None without webs), of the stress E / g, and
+        the shear flow of each wall element (..., ne, elements).
+        """
+        n = self.n
+        A, B = u[..., :-1, :], u[..., 1:, :]  # Of each element's two places (..., ne, nd)
+        rA, rB = A[..., n : n + 3], B[..., n : n + 3]
+        rigid = lambda c, k: np.sum(c[..., k : k + 3] * rA[..., None, :], axis=-1) + np.sum(c[..., k + 3 : k + 6] * rB[..., None, :], axis=-1)  # noqa: E731
+        c, _ = self._axial
+        strain = c[..., 0] * A[..., :n] + c[..., 1] * B[..., :n] + rigid(c, 2)
+        webs = None
+        if self._web_axial is not None:
+            cw, _ = self._web_axial
+            a = onp.array([w[0] for w in self.webs] * 2)
+            b = onp.array([w[1] for w in self.webs] * 2)
+            webs = cw[..., 0] * A[..., a] + cw[..., 1] * A[..., b] + cw[..., 2] * B[..., a] + cw[..., 3] * B[..., b] + rigid(cw, 4)
+        cs, Gt = self._shear
+        a = onp.array([e[0] for e in self.elements])
+        b = onp.array([e[1] for e in self.elements])
+        gamma = cs[..., 0] * A[..., a] + cs[..., 1] * A[..., b] + cs[..., 2] * B[..., a] + cs[..., 3] * B[..., b] + rigid(cs, 4)
+        return strain, webs, Gt * gamma
+
     def member_forces(self, u):
         """The axial force [N] of each member along its fibres, tension positive, at the stations (..., S), by name."""
-        e0, nd = self.e0, self.nd
-        ne = len(e0)
-        A, B = u[..., :-1, :], u[..., 1:, :]  # Of each element's two places (..., ne, nd)
-        n = self.n
-        rig = lambda W: np.concatenate([W[..., n : n + 3]], axis=-1)  # noqa: E731
-        c, k = self._axial
-        d = np.stack([A[..., :n], B[..., :n]], axis=-1)  # (..., ne, n, 2)
-        rA, rB = rig(A), rig(B)
-        strain = c[..., 0] * d[..., 0] + c[..., 1] * d[..., 1] + np.sum(c[..., 2:5] * rA[..., None, :], axis=-1) + np.sum(c[..., 5:8] * rB[..., None, :], axis=-1)
-        force = k * strain  # (..., ne, n)
+        e0 = self.e0
+        strain, web_strain, _ = self._strains(u)
+        force = self._axial[1] * strain  # (..., ne, n)
         out: dict[str, Any] = {}
         for name, point, part in self.own:
             share = part / self.EA[..., point]
             share_m = (share[..., e0] + share[..., e0 + 1]) / 2
             out[name] = out.get(name, 0.0) + share_m * force[..., point]
         if self._web_axial is not None:
-            cw, kw = self._web_axial
-            a = onp.array([w[0] for w in self.webs] * 2)
-            b = onp.array([w[1] for w in self.webs] * 2)
-            strain = (cw[..., 0] * A[..., a] + cw[..., 1] * A[..., b] + cw[..., 2] * B[..., a] + cw[..., 3] * B[..., b]
-                      + np.sum(cw[..., 4:7] * rA[..., None, :], axis=-1) + np.sum(cw[..., 7:10] * rB[..., None, :], axis=-1))  # fmt: skip
-            fw = kw * strain
+            fw = self._web_axial[1] * web_strain
             W = len(self.webs)
             for i, w in enumerate(self.webs):
                 out[w[3]] = out.get(w[3], 0.0) + fw[..., i] + fw[..., W + i]
@@ -716,6 +734,90 @@ def _weight(walls, span, load_factor):
 ##### The results
 
 
+class _State:
+    """
+    The walls' strains along the span and shear flows at the stations, under unknowns u (..., P, n + 3) of `walls`, as the
+    rows of its section's margins take them (`_BuiltUp._margin_data(state=)`): at each station, the plane e + kx X + kz Z
+    fitted to the points' strains by their EA (in the section's axes) and each point's departure from it, where members
+    lag behind plane sections (near the root, where members end, on open walls); the pieces' and webs' shear flows
+    (as the section's of a unit shear: start flows "q", and "running" ones along the pieces, of their Gauss points'
+    polynomial); and the twist rate [rad/m].
+    """
+
+    def __init__(self, walls, u):
+        self.walls = walls
+        s = walls.section
+        stations = lambda v: np.swapaxes(walls._at_stations(np.swapaxes(v, -1, -2)), -1, -2)  # noqa: E731  (..., S, m)
+        strain, webs, flows = walls._strains(u)
+        strain, flows, webs = stations(strain), stations(flows), None if webs is None else stations(webs)
+        self.points, self.webs = strain, webs
+        X, Z, w = walls.X - walls.shift[..., None], walls.Z, walls.EA
+        basis = [1.0 + 0 * X, X, Z]
+        M = np.stack([np.stack([np.sum(w * f * g, axis=-1) for g in basis], axis=-1) for f in basis], axis=-2)
+        fit = _solve_spd(M, np.stack([np.sum(w * strain * f, axis=-1) for f in basis], axis=-1))
+        self.e, self.kx, self.kz = fit[..., 0], fit[..., 1], fit[..., 2]
+        self.rest = strain - (self.e[..., None] + self.kx[..., None] * X + self.kz[..., None] * Z)
+        # The flows at each piece's Gauss points, the mean of the elements beside each, as a polynomial in theta
+        G = s.n_points
+        theta, _, _ = _quadrature(G)
+        start, slope = _interpolant_at(G, onp.zeros(1))[0][0], _interpolant_at(G, theta)[1]
+        q0, integrand = [], []
+        for j in range(len(s.wall_pieces)):
+            q = flows[..., walls.element_of["piece", j]]
+            at_points = (q[..., :-1] + q[..., 1:]) / 2
+            q0.append(at_points @ start)
+            integrand.append(at_points @ slope.T)
+        q0 += [flows[..., walls.element_of["web", k]] for k in range(len(s._webs))]
+        self.flows = dict(q=np.stack(q0, axis=-1) if q0 else None, running=dict(
+            integrand=np.stack(integrand, axis=-2) if integrand else None, mid_web=[0.0] * len(s._webs)))  # fmt: skip
+        A, B = u[..., :-1, walls.n + 2], u[..., 1:, walls.n + 2]
+        y = walls.y
+        self.twist_rate = walls._at_stations((B - A) / (y[..., walls.e0 + 1] - y[..., walls.e0]))
+
+    def strain(self, member, X, Z):
+        """The strain along the span at points X, Z (..., S, ...) of a member, by its key of `_margin_data()`."""
+        walls, s = self.walls, self.walls.section
+        ex = lambda v: v[(...,) + (None,) * (np.ndim(X) - np.ndim(s.chord))]  # noqa: E731  To the points' own axes
+        plane = ex(self.e) + ex(self.kx) * X + ex(self.kz) * Z
+        kind = member[0]
+        if kind == "web":  # Linear between its two points, 0.21 and 0.79 of its height down
+            _, k, bottom = member
+            W, u = len(s._webs), (1 - 1 / onp.sqrt(3)) / 2
+            assert self.webs is not None  # (A web has its points)
+            upper, lower = self.webs[..., k], self.webs[..., W + k]
+            return upper + (lower - upper) * (bottom - u) / (1 - 2 * u)
+        if kind == "covers":  # Its departure at the pieces' Gauss points, as their polynomial in theta
+            theta = member[1]
+            rest = [0.0 * self.rest[..., :1] + onp.zeros(s.n_points)] * len(s.pieces)
+            for j, p in enumerate(s.wall_pieces):
+                rest[p] = self.rest[..., walls.point_of["piece", j][1:-1]]
+            weights = _interpolant_at(s.n_points, theta)[0]
+            return plane + np.sum(weights * np.stack(rest, axis=-2)[..., None, :], axis=-1)
+        points = walls.point_of.get(member)
+        if points is None:  # (A member on no node: plane sections)
+            return plane
+        return plane + ex(np.mean(self.rest[..., onp.atleast_1d(points)], axis=-1))
+
+    def plane(self, pieces):
+        """
+        Of a cover's buckling on its pieces: each piece's plane, the station's moved to bound the walls' strain there from
+        below, so that the row reads no less compression than the walls: by the Legendre coefficients c_k of the
+        departure's polynomial in theta, which is at least c_0 - sqrt((n - 1) sum_(k > 0) c_k^2) (each |P_k| <= 1). (The
+        least-squares plane read the index of Feather's skin 4% low in its root bay, and 27% near its tip.)
+        """
+        walls, s = self.walls, self.walls.section
+        n = s.n_points
+        inverse = _legendre_inverse(n)  # Values at the Gauss points to Legendre coefficients
+        e = []
+        for p in pieces:
+            moved = 0.0 * self.e
+            if p in s.wall_pieces:
+                c = self.rest[..., walls.point_of["piece", s.wall_pieces.index(p)][1:-1]] @ inverse.T
+                moved = c[..., 0] - np.sqrt((n - 1) * np.sum(c[..., 1:] ** 2, axis=-1))
+            e.append(self.e + moved)
+        return np.stack(e, axis=-1), self.kx, self.kz
+
+
 class _Deflections:
     """
     How a wing's structure bends and twists under loads (see `_Sections.deflections()`): at the sections' stations `y` [m]
@@ -724,9 +826,33 @@ class _Deflections:
     name.
     """
 
-    def __init__(self, name, y, deflection, twist, forces, axis):
+    def __init__(self, name, y, deflection, twist, forces, axis, solved=None):
         self.y, self.deflection, self.twist, self.forces = y, deflection, twist, forces
         self._name, self._axis = name, axis  # Where a lift as these loads' twists each station not at all [x/c]
+        self._solved: Any = solved  # The sections, their walls, the unknowns and the types of what came in, for `margins()`
+
+    def margins(self):
+        """
+        The margins of each member at the stations under these loads, by the walls' own strains and shear flows: the
+        rows of `sections.margins()` (the same members and modes, and `constraints()` and `sizing()`), right also near the
+        root, where members end and where a stiff member lies on an open wall, where plane sections are off. Far from these,
+        on a closed section, they are those of `sections.margins()` under the loads along the line there.
+
+        Experimental: its names, arguments and results may change in any 5.x release.
+        """
+        from aerosandbox.structures._built_up import _Margins
+
+        secs, walls, u, types = self._solved
+        s = walls.section
+        state = _State(walls, u)
+        replay, s._replay = s._replay, None  # (Its choices were made: again by the values, as they were)
+        try:
+            rows = s._margin_data(state)
+        finally:
+            s._replay = replay
+        margins = _Margins(secs, 1.0, 1.0, state.twist_rate * s.GJ, rows)
+        margins.rows = [{**row, "failure_index": _cast_back(row["failure_index"], types)} for row in margins.rows]
+        return margins
 
     def __repr__(self) -> str:
         values = [self.y, self.deflection, self.twist, self._axis, *self.forces.values()]
@@ -789,7 +915,7 @@ def deflections(secs, loads: dict, load_factor=None) -> _Deflections:
     x_line = secs._f0 * secs.chord + walls.shift
     back = functools.partial(_cast_back, types=walls.types + _float_types(loads))
     forces = {name: back(f) for name, f in walls.member_forces(u[0]).items()}
-    return _Deflections(secs.name, secs.y, back(w[0] - x_line * th[0]), back(th[0]), forces, back(axis))
+    return _Deflections(secs.name, secs.y, back(w[0] - x_line * th[0]), back(th[0]), forces, back(axis), (secs, walls, u[0], back.keywords["types"]))
 
 
 ##### Divergence

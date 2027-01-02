@@ -1939,8 +1939,8 @@ class WingStructure(AeroSandboxObject):
         of EI or more (the section without them), a warning names them, with the numbers. Below that, as on a wing of
         spruce caps and a web with balsa edges under film (6%), the margins near the root are off by up to that share,
         within the spread of the wood's own stiffness. The model of the walls along the span has all of this:
-        `deflections(loads)` (the wing's deflection, twist and members' forces) and `divergence_margin(airplane,
-        op_point)`. Where a member with stiffness has no wall or web that carries its shear, no section stands for the wing's twist: a
+        `deflections(loads)` (the wing's deflection, twist and members' forces, and `.margins()`, the margins by the
+        walls' own strains and flows) and `divergence_margin(airplane, op_point)`. Where a member with stiffness has no wall or web that carries its shear, no section stands for the wing's twist: a
         warning says so, and `GJ`, `shear_center_x_over_c` and `margins()` raise a `ValueError` (a number would
         mislead), while EI and the mass stand.
 
