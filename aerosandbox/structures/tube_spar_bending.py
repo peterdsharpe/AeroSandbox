@@ -1,6 +1,7 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy.integrate_discrete import integrate_discrete_intervals
+from aerosandbox.numpy._unsolved import NoValueYet
 from typing import Callable
 
 
@@ -216,7 +217,10 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
 
         # Opti requires initial guesses and scales that are numbers, but inputs can be optimization variables.
         def initial_guess_of(x):
-            value = float(self.opti.initial()(x))
+            try:
+                value = float(self.opti.initial()(x))
+            except NoValueYet:  # Unknowns of an outer problem, such as of `np.gradient_of()`: their present values
+                value = float(np.get_value(x))
             return 1.0 if np.isnan(value) else value  # NaN while JAX traces a function
 
         length_scale = initial_guess_of(length)

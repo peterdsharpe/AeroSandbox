@@ -194,12 +194,13 @@ class Dual(_Operators):
         real = property(lambda self: self)
         flat = property(lambda self: np.ravel(self))
         flatten = lambda self, order="C": np.ravel(self, order).copy()
+        transpose = lambda self, *axes: np.transpose(self, axes[0] if len(axes) == 1 else axes or None)
         __neg__ = lambda self: Dual(-self.value, -self.tangent)
         __pos__ = lambda self: self
 
 
 for _name in (
-    "sum mean max min prod cumsum cumprod transpose ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
+    "sum mean max min prod cumsum cumprod ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
     "std var conj conjugate searchsorted argmax argmin argsort argpartition nonzero"
 ).split():
     setattr(Dual, _name, lambda self, *a, _f=getattr(np, _name), **k: _f(self, *a, **k))
@@ -933,3 +934,8 @@ def tangent_of(x, n_directions: int):
     if type(x) is Dual:
         return np.asarray(x.tangent)
     return np.zeros((n_directions,) + np.shape(x))
+
+
+def call_later(f, shapes: tuple, inputs: list) -> tuple:
+    """The results of `f` for the values of the inputs, without derivatives."""
+    return tuple(f(*[np.asarray(values(x), float) for x in inputs]))
