@@ -941,10 +941,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             )
             vortex_strengths = lift / CL_per_vortex_strength
             field = self.added_velocity
+
+            def has_numbers() -> bool:  # Not with an `added_velocity` that holds tensors of the batch
+                return field is None or not np.is_symbolic(field(convert_like(np.zeros((1, 3)), vortex_strengths)))
+
             if not _is_captured(self):
-                # (Not with an `added_velocity` that holds tensors of the batch, which gives no numbers of a case: NaN stays)
-                if field is None or not np.is_symbolic(field(convert_like(np.zeros((1, 3)), vortex_strengths))):
-                    vortex_strengths = _solve_cases_left(copy.copy(self), vortex_strengths, run_with_numbers)
+                vortex_strengths = _solve_cases_left(copy.copy(self), vortex_strengths, run_with_numbers, has_numbers)
         elif is_symbolic:
             # The strengths from the steps with numbers, at each point where the optimizer evaluates the problem (see
             # `np.call_later()`), on one function of the engine, made once: of the residuals, slopes and influences at

@@ -166,15 +166,15 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
     return call_later(solve_with_numbers, shapes, arrays)
 
 
-def _solve_cases_left(x, root, solve: Callable):
+def _solve_cases_left(x, root, solve: Callable, has_numbers: Callable[[], bool] = lambda: True):
     """
     Return `root`, from a fixed number of steps for the whole batch of `torch.vmap()` at once (see `_find_root_near()`),
     where they converged; in a case where they gave NaN, the first result of `solve(_get_numbers(x))`, a solve with the
-    numbers of that case alone, as in a loop (see `_solve_later()`). A batch whose steps all converged costs one read of
-    the values.
+    numbers of that case alone, as in a loop (see `_solve_later()`), if `has_numbers()`: else NaN stays. A batch whose steps
+    all converged costs one read of the values.
     """
     cases = read_batch(root)
-    if cases is None or not np.any(np.isnan(cases)):
+    if cases is None or not np.any(np.isnan(cases)) or not has_numbers():
         return root
 
     def solve_if_left(numbers):
