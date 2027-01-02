@@ -160,7 +160,9 @@ def review(
     - "hinge bends": a control surface's hinge line that bends in the plane of the wing.
     - "sharp nose", "wavy side": a nose radius, relative to a NACA airfoil's of the same thickness, or a wave of a side,
       beyond all but 0.1% of the airfoils of the database.
-    - "outside the skin": an `asb.Volume` (a space inside the airplane) that sticks out into the air.
+    - "outside the skin": an `asb.Volume` (a space inside the airplane) that sticks out into the air. The parts of a
+      wing's structure (a `mfg.WingStructure`'s, and those of its kinds hung in a wing's `parts`) are left to
+      `aerosandbox.manufacturing.check()`, which judges each by its kind, such as a rib's jig tabs.
     - "references": the coefficients refer by default to the first wing (no `main_wing`, and not all of `s_ref`,
       `c_ref` and `b_ref` given), and another wing is more than twice as large, as a canard. The tail volumes are then
       left out.
@@ -619,16 +621,22 @@ class _Reviewer:
     ### The geometry
     def _measure(self) -> None:
         """The numbers of each wing's sections, for the sizes and the findings."""
-        self._wings = list(self.airplane.wings)  # Placed copies: each call of `airplane.wings` makes new ones
-        # Where each part is in the tree as given, which a program can change: its path of indices in `parts`
-        self._paths: dict[int, tuple[int, ...]] = {}
+        from aerosandbox.geometry.wing import Wing
 
-        def walk(parts, at: tuple[int, ...]) -> None:
+        self._wings = list(self.airplane.wings)  # Placed copies: each call of `airplane.wings` makes new ones
+        # Where each part is in the tree as given, which a program can change: its path of indices in `parts`; and the
+        # parts hung in a wing's `parts`
+        self._paths: dict[int, tuple[int, ...]] = {}
+        self._in_wings: set[int] = set()
+
+        def walk(parts, at: tuple[int, ...], in_wing: bool) -> None:
             for i, part in enumerate(parts):
                 self._paths[id(part)] = (*at, i)
-                walk(getattr(part, "parts", ()), (*at, i))
+                if in_wing:
+                    self._in_wings.add(id(part))
+                walk(getattr(part, "parts", ()), (*at, i), in_wing or isinstance(part, Wing))
 
-        walk(self.airplane.parts, ())
+        walk(self.airplane.parts, (), False)
         self._wing_paths = [self._path(wing) for wing in self._wings]
         self._wing_names = _names(self._wings, "wings")
         self._geometry: list[dict] = []
@@ -664,6 +672,17 @@ class _Reviewer:
         from aerosandbox.geometry.parts import _source
 
         return self._paths.get(id(placed), self._paths.get(id(_source(placed))))
+
+    def _of_structure(self, volume) -> bool:
+        """Whether a placed volume as given is of a structure's kinds, hung in a wing's `parts`: a part of the wing's
+        structure, as `mfg.check()` judges it."""
+        from aerosandbox.geometry.parts import _source
+
+        if id(_source(volume)) not in self._in_wings:
+            return False
+        from aerosandbox.manufacturing.checks import _STRUCTURE
+
+        return volume.group in _STRUCTURE
 
     def _sizes(self) -> _Printed:
         section = _Printed("Sizes [mm, deg]: from root along the span; thickest, and at x/c; thinnest between 5% and 95% of "
@@ -880,16 +899,23 @@ class _Reviewer:
                                             data={"wing": 0, "path": self._wing_paths[0], "largest_wing": largest,
                                                   "largest_path": self._wing_paths[largest], "areas": [first_area, area],
                                                   "defaults": list(keys)}))  # fmt: skip
-        # Volumes are spaces that the air never sees: one outside the skin is in the air, and no analysis counts its drag
-        for j, volume in enumerate(self.airplane.volumes):
-            points, _ = volume.mesh()
-            points = onp.asarray(points, dtype=float)
-            out_by = _f(onp.max(onp.asarray(self.airplane.signed_distance(points), dtype=float)))
+        # Volumes are spaces that the air never sees: one outside the skin is in the air, and no analysis counts its drag.
+        # The parts of a wing's structure are `mfg.check()`'s to judge, by their kinds, against their wing (a rib's jig
+        # tabs reach down to the building board, and come off before covering): those that a structure builds, which are
+        # not built here, and those of its kinds hung in a wing. The others' points at once, in one call.
+        from aerosandbox.geometry.parts import Volume
+
+        volumes = [v for v in self.airplane._placed().parts if isinstance(v, Volume) and not self._of_structure(v)]
+        meshes = [onp.asarray(v.mesh()[0], dtype=float) for v in volumes]
+        distances = onp.split(onp.asarray(self.airplane.signed_distance(onp.concatenate(meshes)), dtype=float),
+                              onp.cumsum([len(m) for m in meshes])[:-1]) if meshes else []  # fmt: skip
+        for volume, points, distance in zip(volumes, meshes, distances):
+            out_by = _f(onp.max(distance))
             size = _f(onp.ptp(points, axis=0).max())
             if out_by > _RESOLUTION * size:
                 section.findings.append(Finding(volume.name, "outside the skin", f"out of the skin by {_mm(out_by)} mm, in "
                                                 f"the air, where no analysis counts its drag", 1e3 * out_by, "mm",
-                                                size=out_by / size, data={"volume": j, "path": self._path(volume),
+                                                size=out_by / size, data={"path": self._path(volume),
                                                                           "out_by": out_by}))  # fmt: skip
         return section
 

@@ -648,7 +648,7 @@ class Sheet:
         points = onp.concatenate([*(lines or []), points]) if lines else points
         box = (0.0, 0.0, 0.0, 0.0)
         q = vertex
-        for step in range(40):
+        for step in range(9 * (int(max(self.size)) // 2 + 1)):  # Out to the sheet's size, 2 mm at a time
             q = vertex + (radius + 1.5 + 2.0 * (step // 9)) * outward + onp.array([0, 1.5 * _LINE * [0, -1, 1, -2, 2, -3, 3,
                                                                                                     -4, 4][step % 9]])
             x0 = q[0] if outward[0] >= 0 else q[0] - width
@@ -1084,6 +1084,13 @@ def _drawn(dihedral_deg: float) -> bool:
     return abs(dihedral_deg) >= 0.05
 
 
+def _straight(points: onp.ndarray, tolerance: float) -> bool:
+    """Whether points (n, 2) [mm] lie within `tolerance` [mm] of the straight line through the first and the last."""
+    along = points[-1] - points[0]
+    normal = onp.array([-along[1], along[0]]) / max(float(onp.linalg.norm(along)), 1e-12)
+    return bool(onp.max(onp.abs((points - points[0]) @ normal)) <= tolerance)
+
+
 def _mac(wing: "Wing") -> tuple[float, onp.ndarray]:
     """The mean aerodynamic chord of a wing [m] and the point of its leading edge on the right half [m]."""
     areas = onp.asarray(wing.area(per_section=True), dtype=float)
@@ -1104,8 +1111,10 @@ class ThreeView:
 
     Dimensioned: the span of each wing, its root and tip chords (true lengths, along the chord lines), its mean
     aerodynamic chord and where it is, the dihedral of each of its panels (but a fin's) and the incidence of each
-    cross-section; the airplane's length and height; and with `mass_props`, the center of gravity, and with
-    `op_point` too, the static margin (from `AeroBuildup`, about the center of gravity, in % of the first wing's MAC).
+    cross-section; the airplane's length and height; and with `mass_props`, the center of gravity, and with `op_point`
+    too, the static margin (from `AeroBuildup`, about the center of gravity, in % of the first wing's MAC). The front
+    view has one angle for the panels that it draws as one straight line, with the range of their dihedrals where they
+    differ; `dimensions` has each panel's.
 
     The wings and fuselages are filled in their kinds' colors ("wing", "fuselage", or by their names; see
     `DrawingStyle`), the trailing-edge control surfaces' areas in the top view in theirs ("control_surface").
@@ -1394,31 +1403,42 @@ class ThreeView:
             top.dimensions.append(Dimension(f"{name}: MAC station", u.value(abs(mac_le[1] - y_root)), u.unit,
                                             f"Wing '{name}': y of the MAC from its root", "top"))
 
-        ### Front view: dihedral of each panel, at its inboard leading edge, on the right wing (the sheet's left), one
-        ### label for each value of a wing, and none below the view's name
+        ### Front view: dihedral at the inboard leading edge of each run of panels that the sheet draws as one straight line
+        ### (each vertex within half the outline's width of the line through its ends), on the right wing (the sheet's
+        ### left); one label for each value of a wing, and none below the view's name
         taken = list(self._captions) + [(-1e9, 1e9, -1e9, self._captions[0][3])]
         lines = list(self._outlines["front"])
+        half_width = sheet.lw("heavy") / 72 * _MM_PER_INCH / 2  # [mm]
         for wing in flat:
             name = wing.name or "Wing"
             le = wing._compute_points(0.0)
             if wing.symmetric:
                 le = le * onp.array([1, onp.sign(le[-1, 1] - le[0, 1]) or 1.0, 1])
+            drawn = onp.array([front(p) for p in le])
+            dihedrals = [float(onp.degrees(onp.arctan2(q[2] - p[2], abs(q[1] - p[1])))) for p, q in zip(le[:-1], le[1:])]
             labeled = set()
-            for i in range(len(le) - 1):
-                p, q = le[i], le[i + 1]
-                d = float(onp.degrees(onp.arctan2(q[2] - p[2], abs(q[1] - p[1]))))
-                if not _drawn(d):
+            i = 0
+            while i < len(dihedrals):
+                if not _drawn(dihedrals[i]):
+                    i += 1
                     continue
-                vertex = front(p)
-                direction = front(q) - vertex
+                j = i + 1  # The run is of the panels i to j - 1
+                while j < len(dihedrals) and _drawn(dihedrals[j]) and _straight(drawn[i : j + 2], half_width):
+                    j += 1
+                vertex = drawn[i]
+                direction = drawn[j] - vertex
                 to = float(onp.degrees(onp.arctan2(direction[1], direction[0])))
                 start = 180.0 if direction[0] < 0 else 0.0
                 radius = min(18.0, 0.6 * float(onp.linalg.norm(direction)))
-                if f"{d:.2f}" not in labeled:  # Its value is in the data table and `dimensions` for each panel
-                    sheet.angle(vertex, radius, start, to, f"{d:.2f}°", taken, lines)
-                    labeled.add(f"{d:.2f}")
-                front.dimensions.append(Dimension(f"{name}: dihedral {i}", round(d, 2), "deg",
-                                                  f"Wing '{name}': xsecs {i} to {i + 1}, leading edges", "front"))
+                low, high = (f"{d:.2f}" for d in (min(dihedrals[i:j]), max(dihedrals[i:j])))
+                label = low if low == high else f"{low} to {high}"
+                if label not in labeled:  # Each panel's value is in the data table and `dimensions`
+                    sheet.angle(vertex, radius, start, to, f"{label}°", taken, lines)
+                    labeled.add(label)
+                for k in range(i, j):
+                    front.dimensions.append(Dimension(f"{name}: dihedral {k}", round(dihedrals[k], 2), "deg",
+                                                      f"Wing '{name}': xsecs {k} to {k + 1}, leading edges", "front"))
+                i = j
 
         ### Side view: length below, height right, the fins' chords above
         a, b = side([lo[0], 0, lo[2]]), side([hi[0], 0, lo[2]])
