@@ -421,8 +421,10 @@ class _Superellipses:
         g = 1 - _power(ax, n)
         y = _power(g, 1 / n)
         dy = -np.sign(x) * _power(ax, n - 1) * _power(g, 1 / n - 1)
-        ddy = -(n - 1) * _power(ax, n - 2) * _power(g, 1 / n - 2)
-        y, dy, ddy = sign * y, sign * (dy * dx), sign * (ddy * dx**2 + dy * ddx)
+        ### (Its second derivative has |x|^(n - 2) dx^2 as the square of |x|^(n/2 - 1) dx: where the chart's power of the
+        ### parameter is large, as for the smaller shape of two very different ones, |x|^(n - 2) alone overflows)
+        ddy_dx2 = -(n - 1) * (_power(ax, n / 2 - 1) * dx) ** 2 * _power(g, 1 / n - 2)
+        y, dy, ddy = sign * y, sign * (dy * dx), sign * (ddy_dx2 + dy * ddx)
         first = (x, dx, ddx)
         second = (y, dy, ddy)
         return tuple(
@@ -436,6 +438,60 @@ class _Superellipses:
 
     def has_area(self, data):
         return True  # If its width and height are not zero
+
+
+class _BlendedSuperellipses(_Superellipses):
+    """
+    The cross-sections of a fuselage where some blend two superellipses (see `FuselageXSec._blend`), in the pieces of
+    `_Superellipses`: u = (1 - y) u_a + y u_b and v = (1 - z) v_a + z v_b, each superellipse's point at the same
+    parameter, that of the same angle. Data (..., [shape a, shape b, share y, share z, chart, sign, R]), with R the
+    largest of the shapes of both ends, as in `_Superellipses`. `shapes`: one for each cross-section, for the curve of
+    a smooth loft, which has no blends beside it.
+    """
+
+    def __init__(self, shapes, blend):
+        super().__init__(shapes)
+        self.blend = blend  # (shapes a, shapes b, shares y, shares z), each (cross-section,)
+
+    def xsec_data(self):
+        return np.stack(self.blend, axis=-1)[:, None, :] * onp.ones((1, 4, 1))
+
+    def ends(self):
+        data = self.xsec_data()  # (cross-section, piece, 4)
+        extra = onp.stack([onp.broadcast_to(x, (4,)) for x in (self._charts, self._signs)], axis=-1)
+        data = np.concatenate([data, extra + 0 * data[..., :2]], axis=-1)
+        largest = np.maximum(data[..., :1], data[..., 1:2])
+        reference = np.maximum(largest[:-1], largest[1:])
+        return (
+            np.concatenate([data[:-1], reference], axis=-1),
+            np.concatenate([data[1:], reference], axis=-1),
+        )
+
+    def ranges(self, first):
+        limit = 2 ** (-1 / first[..., 6])
+        return -limit, limit
+
+    def evaluate(self, data, other, end, x):
+        a, b = (
+            super(_BlendedSuperellipses, self).evaluate(
+                np.stack([data[..., k], data[..., 4], data[..., 5], data[..., 6]], axis=-1), other, end, x
+            )
+            for k in (0, 1)
+        )
+        y, z = data[..., 2], data[..., 3]
+        return tuple(p + f * (q - p) for p, q, f in zip(a, b, (y, y, y, z, z, z)))
+
+    def is_inside(self, data, u, v):
+        shape_a, shape_b, y, z = (float(x) for x in data[0, :4])
+        u, v = onp.abs(u), onp.abs(v)
+        low, high = onp.zeros_like(u), onp.full_like(u, onp.pi / 2)  # The angle where the outline has this u
+        for _ in range(60):
+            middle = (low + high) / 2
+            c = onp.cos(middle)
+            beyond = (1 - y) * c ** (2 / shape_a) + y * c ** (2 / shape_b) > u
+            low, high = onp.where(beyond, middle, low), onp.where(beyond, high, middle)
+        s = onp.sin((low + high) / 2)
+        return (u < 1) & (v < (1 - z) * s ** (2 / shape_a) + z * s ** (2 / shape_b))
 
 
 class _SuperellipsesOnCurve(_Superellipses):

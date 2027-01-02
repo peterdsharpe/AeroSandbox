@@ -453,6 +453,39 @@ def test_steps_and_zero_chord():
     assert onp.all(onp.isfinite(d)) and d[-1] == pytest.approx(0.2, rel=0.05)
 
 
+def test_pieces_of_a_fuselage_between_shapes():
+    """
+    The pieces of `subdivide_sections()` between different shapes lie on the straight surface (their outlines blend both
+    superellipses), so their distance is that of the whole, also cut again, with `split_ends` and for a wide range of
+    shapes. Before, each piece was a superellipse through its corners: 1.1e-2 m apart here; and the distance of the whole
+    was NaN at a point of its surface, where the power of the smaller shape's chart overflowed.
+    """
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([0, 0, 0], width=0.8, height=0.5, shape=0.8),
+            asb.FuselageXSec([1.5, 0, 0.2], width=1.2, height=0.9, shape=12),
+            asb.FuselageXSec([2, 0, 0.2], width=0.9, height=1.0, shape=2),
+            asb.FuselageXSec([3, 0, 0.3], radius=0),
+        ]
+    )
+    mesh_points = onp.asarray(fuselage.mesh_body(tangential_resolution=60)[0])
+    rng = onp.random.default_rng(5)
+    points = mesh_points[rng.integers(0, len(mesh_points), 300)] + rng.normal(0, 0.05, (300, 3))
+    d = fuselage.signed_distance(points)
+    assert 50 < onp.sum(d < 0) < 250
+    for pieces in (fuselage.subdivide_sections(4), fuselage.subdivide_sections(2).subdivide_sections(3)):
+        assert pieces.signed_distance(points) == pytest.approx(d, abs=1e-12)
+    split = fuselage.signed_distance(points, split_ends=True)
+    assert fuselage.subdivide_sections(3).signed_distance(points, split_ends=True) == pytest.approx(split, abs=1e-12)
+    ### Points of the pieces are on the surface
+    on_pieces = onp.asarray(fuselage.subdivide_sections(5).mesh_body(tangential_resolution=40)[0])
+    assert fuselage.signed_distance(on_pieces) == pytest.approx(0, abs=1e-12)
+    fitted = fuselage.subdivide_sections(4)
+    for xsec in fitted.xsecs:
+        xsec.shape = xsec.shape  # Superellipses through the corners, as before
+    assert onp.abs(fitted.signed_distance(points) - d).max() == pytest.approx(1.1e-2, rel=0.1)
+
+
 def test_tilted_cross_sections():
     """Cross-sections that are not normal to the axis: a point just outside is outside."""
     body = asb.Fuselage(
@@ -672,6 +705,13 @@ def test_sign_beside_folds_of_a_subdivided_wing():
 
 def _airplane(q):
     """Dimensions: root chord, tip twist, fuselage width, propeller radius"""
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([0, 0, 0], radius=0.1),
+            asb.FuselageXSec([1, 0, 0], width=q[2], height=0.4, shape=4),
+            asb.FuselageXSec([3, 0, 0.1], radius=0.05),
+        ]
+    )
     return asb.Airplane(
         wings=[
             asb.Wing(
@@ -689,14 +729,9 @@ def _airplane(q):
                 ],
             )
         ],
-        fuselages=[
-            asb.Fuselage(
-                xsecs=[
-                    asb.FuselageXSec([0, 0, 0], radius=0.1),
-                    asb.FuselageXSec([1, 0, 0], width=q[2], height=0.4, shape=2.5),
-                    asb.FuselageXSec([3, 0, 0.1], radius=0.05),
-                ]
-            )
+        fuselages=[  # The pieces of one between shapes, which blend them (see `FuselageXSec._blend`), and one above
+            fuselage.subdivide_sections(2),
+            fuselage.translate([0, 0, 0.6]),
         ],
         propulsors=[asb.Propulsor(xyz_c=[-0.1, 0, 0], radius=q[3])],
     )
@@ -889,12 +924,12 @@ def test_smooth_loft_is_the_limit_of_its_pieces(name):
     The straight pieces of a smooth part converge on its distance, as 1 / K^2 (with creases at the ends of a wing:
     the end frames of its pieces turn with the last piece, as 1 / K), with the same signs (where the pieces are as
     close as the points are to the surface: else, a wrong sign would make a gap of twice the distance). Also where
-    the shapes of a fuselage change along the curve (with a crease: a straight nose, of one shape, as the pieces of a
-    straight loft of different shapes are not on its ruled surface); and where the airfoils are of coordinates, at 8, 16
+    the shapes of a fuselage change along the curve (with a crease where they differ on both sides, whose straight
+    intervals' pieces blend both shapes, see `FuselageXSec._blend`); and where the airfoils are of coordinates, at 8, 16
     and 32 pieces.
     """
     if name == "fuselage of shapes, with a crease":
-        part = _canopy(creases=(0,))
+        part = _canopy(creases=(2,))
     else:
         part = _smooth_wing(creases=(0, 3)) if name == "wing" else _SMOOTH_PARTS[name]()
     points = _near(part, 150)

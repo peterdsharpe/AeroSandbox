@@ -767,6 +767,7 @@ class Fuselage(AeroSandboxObject):
             return np.sum(a * b, axis=-1)
 
         from aerosandbox.geometry._signed_distance import (
+            _BlendedSuperellipses,
             _Curve,
             _curve_coefficients,
             _Loft,
@@ -809,7 +810,9 @@ class Fuselage(AeroSandboxObject):
             u_axes=yg * xsecs.width[:, None] / 2,
             v_axes=zg * xsecs.height[:, None] / 2,
             normals=normals,
-            curves=_Superellipses(xsecs.shape * np.ones(len(self.xsecs))),
+            curves=_Superellipses(xsecs.shape * np.ones(len(self.xsecs)))
+            if xsecs._blend is None
+            else _BlendedSuperellipses(xsecs.shape * np.ones(len(self.xsecs)), xsecs._blend),
             has_length=has_length,
             curve=curve,
         )
