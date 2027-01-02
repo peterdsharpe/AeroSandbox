@@ -20,8 +20,8 @@ import aerosandbox.numpy as np
 wing_airfoil = asb.Airfoil("sd7037")
 tail_airfoil = asb.Airfoil("naca0009")
 checked = asb.OperatingPoint(velocity=np.linspace(6, 13, 11))  # m/s: from the slowest glide to the launch
-# Where the check after the solve looks, and where the solve holds each requirement first. A point checked costs
-# AeroBuildup about 0.03 s, the LiftingLine 0.4 s, and a point held costs more
+# Where the check after the solve looks, and where the solve holds each requirement first. The check trims all its
+# points at once, about 0.3 s a requirement and a few hundredths more a point; a point held costs more
 check_over = {"static margin by AeroBuildup": checked, "elevator": checked,
               "static margin by LiftingLine": asb.OperatingPoint(velocity=checked.velocity[::5])}  # 6, 9.5, 13
 held = {"static margin by AeroBuildup": checked.velocity[::5], "elevator": checked.velocity[::5],
