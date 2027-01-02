@@ -423,12 +423,14 @@ class Trim(ImplicitAnalysis):
         if library in ("torch", "jax", "unsolved", "dual"):
             # Solve with numbers, and then differentiate the equations. (Unknowns here are of an outer problem, such as of
             # `np.gradient_of()`: they have no `Opti` of their own. Their numbers are known where it evaluates them.)
+            controls = self.controls  # Not `self` in `solve()`, whose step would keep this trim, and itself, alive
+
             def solve(numbers):
                 *inputs, mass_props, given_bank_deg, given_angle_deg, thrust, g, propulsors = numbers
                 trim = Trim(
                     *inputs,
                     mass_props,
-                    self.controls,
+                    controls,
                     bank_angle_deg=given_bank_deg,
                     turning=turning,
                     flight_path_angle_deg=given_angle_deg,

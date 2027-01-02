@@ -487,13 +487,22 @@ def _analyses_alive() -> int:
 
 
 @pytest.mark.parametrize("name", SOLVERS)
-def test_pytorch_through_a_solver_keeps_nothing(name):
+def test_derivatives_through_a_solver_keep_nothing(name):
     """
-    A result through a solver, and its derivatives, keep no problem or analysis alive once they are gone: each kept its own
-    for good (and 340 MB in 150 gradients), since it stored the result, whose graph of PyTorch held its residual.
+    A result through a solver, and its derivatives, keep no problem or analysis alive once they are gone. With PyTorch,
+    each kept its own for good (and 340 MB in 150 gradients), since it stored the result, whose graph held its residual;
+    with `np.gradient_of()`, `Trim` did, whose step held the trim, which held the step.
     """
-    torch = pytest.importorskip("torch")
     f, x0, _ = SOLVERS[name]
+    np.gradient_of(f, x0)  # (Whatever is made once, such as NeuralFoil's models)
+    _analyses_alive()
+    alive = _analyses_alive()  # (After two collections: a step goes one later than its formula)
+    for _ in range(2):
+        np.gradient_of(f, x0)
+    _analyses_alive()
+    assert _analyses_alive() == alive
+
+    torch = pytest.importorskip("torch")
 
     def derivatives(order):
         p = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
