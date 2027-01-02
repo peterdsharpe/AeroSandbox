@@ -362,7 +362,7 @@ def _change_dynamo() -> None:
                 return make(cls, value, source) if is_constant_source(source) else create(cls, value, source)
 
             create_with_source.original = create  # ty: ignore[missing-attribute]
-            kind.create_with_source = classmethod(create_with_source)
+            kind.create_with_source = classmethod(create_with_source)  # ty: ignore[invalid-assignment]
 
 
 def _writable_copy(a: np.ndarray) -> np.ndarray:
