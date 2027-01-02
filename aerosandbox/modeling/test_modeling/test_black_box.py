@@ -3,6 +3,7 @@ import aerosandbox.numpy as np
 from aerosandbox.modeling.black_box import black_box
 import casadi as cas
 import pytest
+import sys
 import math
 import warnings
 from typing import Any
@@ -794,33 +795,59 @@ def test_black_box_complex_step_where_it_cannot_be_checked():
 
 def test_black_box_complex_step_checked_where_it_can_tell():
     """
-    Where the slopes are zero, as of `abs(x) ** 2` at 0, a complex step that drops the imaginary part agrees with central
-    differences: the check tells nothing there, so the next calls check again, and find it. Once it could tell, the check
-    costs no more calls: five (at x, and 1 and 2 steps to each side) once for each box. In an `Opti`, its error comes
-    through as it is.
+    Where a slope is zero, as of `abs(x) ** 2` at 0, a complex step that drops the imaginary part agrees with central
+    differences: the check tells nothing there, so it runs again for that output where it has changed, and finds it. Not
+    for an output that has shown a slope, nor where it keeps its value, as one that does not depend on the input; one that
+    changes with another input is checked at each change, but not where `sparsity` says that it does not depend on this
+    one. In an `Opti`, the error comes through as it is, also of a box with two outputs of which only the one that drops
+    the imaginary part has no slope at the start.
     """
+
+    def checks(J, point, calls) -> int:
+        """The inputs that the check steps at the point: it calls the function 4 times away from it for each."""
+        before = len(calls)
+        J(point)
+        return sum(np.isrealobj(c) and not np.array_equal(c, point) for c in calls[before:]) // 4
+
     x = cas.MX.sym("x")
-    for f, drops in [(lambda x: abs(x) ** 2, True), (lambda x: x**2, False)]:
+    expected = {"drops": [0], "x ** 2": [0, 1, 0, 0], "flat": [0, 0, 0, 0]}  # Again at 0, then at 1e-7, 1.5 and 2
+    for name, f in [("drops", lambda x: abs(x) ** 2), ("x ** 2", lambda x: x**2), ("flat", lambda x: 0 * x + 1)]:
         calls = []
         J = cas.Function("J", [x], [cas.jacobian(black_box(lambda x: calls.append(x) or f(x), fd_method="complex")(x), x)])
-        J(0.0)  # Its first call also sets up the box
-        costs = []  # The calls of the function at each point
-        for point in [0.0, 1.5, 2.0]:
-            before = len(calls)
-            if drops and point == 1.5:
-                with pytest.raises(RuntimeError, match="drops the imaginary part"):
-                    J(point)
-                break
-            assert float(J(point)) == 2 * point
-            costs.append(len(calls) - before)
-        if not drops:
-            assert costs[0] == costs[1] == costs[2] + 5  # Checked at 0 again, and at 1.5 for good
+        J(0.0)  # Its first call also sets up the box, and checks
+        assert [checks(J, point, calls) for point in [0.0, 1e-7, 1.5, 2.0][: len(expected[name])]] == expected[name]
+        if name == "drops":
+            with pytest.raises(RuntimeError, match="drops the imaginary part"):
+                J(1e-7)
+        else:
+            assert float(J(1.5)) == (0 if name == "flat" else 3)
 
-    opti = asb.Opti()
-    x = opti.variable(init_guess=0.0)
-    opti.minimize(black_box(lambda x: abs(x) ** 2, fd_method="complex")(x) + (x - 3) ** 2)
-    with pytest.raises(ValueError, match="drops the imaginary part"):
-        opti.solve(verbose=False)
+    for sparsity, expected in [(None, [1, 1]), (np.array([[False, True]]), [0, 0])]:  # Of y[0], at y[1] = 2 and 3
+        calls = []
+        y = cas.MX.sym("y", 2)
+        box = black_box(lambda y: calls.append(y) or y[1] ** 2, n_in=[2], fd_method="complex", sparsity=sparsity)
+        J = cas.Function("J", [y], [cas.jacobian(box(y), y)])
+        J([0.0, 1.0])
+        assert [checks(J, np.array([0.0, b]), calls) for b in [2.0, 3.0]] == expected
+        np.testing.assert_array_equal(J([0.0, 3.0]), [[0.0, 6.0]])
+
+    for sparsity in [None, np.ones((2, 1))]:
+        opti = asb.Opti()
+        x = opti.variable(init_guess=0.0)
+        y = black_box(lambda x: np.array([x, abs(x) ** 2]), n_out=2, fd_method="complex", sparsity=sparsity)(x)
+        opti.minimize(y[1] + 0 * y[0] + (x - 3) ** 2)
+        with pytest.raises(ValueError, match="drops the imaginary part"):
+            opti.solve(verbose=False)
+
+
+def test_black_box_messages_name_lambdas_by_their_place():
+    from aerosandbox.modeling.black_box import _name_of
+
+    pair, line = (lambda x: x, lambda x: 2 * x), sys._getframe().f_lineno
+    assert [_name_of(f) for f in pair] == [
+        f"the lambda at line {line}, column {column} of test_black_box.py" for column in (19, 32)
+    ]
+    assert _name_of(_rosenbrock) == "`_rosenbrock`"
 
 
 def test_a_failed_solve_with_differenced_second_derivatives_says_what_to_try():

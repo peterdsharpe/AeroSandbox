@@ -846,7 +846,7 @@ def test_jacobian_of_any_analysis_but_avl_is_exact(monkeypatch):
     with pytest.warns(UserWarning, match=r"NeedsNumbers.run\(\) needs numbers"):
         differences = trim(NeedsNumbers)
     assert n_exact < UsersAnalysis.n_runs
-    with pytest.warns(UserWarning, match=r"The black box of `<lambda>` has no derivatives of its own"):
+    with pytest.warns(UserWarning, match=r"The black box of the lambda at line \d+, column \d+ of test_trim.py has no derivatives"):
         boxed = trim(WithBlackBox)
     for result in (differences, boxed):
         with pytest.raises(NotImplementedError, match=r"run\(\) needs numbers"):
@@ -1527,6 +1527,9 @@ def test_black_boxes_whose_derivatives_are_wrong():
 
     with pytest.raises(ValueError, match="drops the imaginary part"):
         trim(analysis(drops())).linearize()
+    two = asb.black_box(lambda x: onp.array([x, abs(x) ** 2]), n_out=2, fd_method="complex")  # The first shows a slope at 0
+    with pytest.raises(ValueError, match="drops the imaginary part"):
+        trim(analysis(lambda x: two(x)[1]), velocity=12.0).linearize()
     op_point = asb.OperatingPoint(velocity=12.0, alpha_deg=3.0)
     with pytest.raises(ValueError, match="drops the imaginary part"):
         analysis(drops())(make_airplane(), op_point).run_with_stability_derivatives()
@@ -1543,7 +1546,7 @@ def test_black_boxes_whose_derivatives_are_wrong():
     assert stability[0] - stability[1] == pytest.approx(1e-4 * (10 - 2 * 3) * 180 / np.pi, rel=1e-9)
     with pytest.raises(asb.Trim.TrimError) as error:
         trim(analysis(wrong, scale=1.0))
-    found = re.search(r"`jacobian` gives 10 for the derivative of its output by x, where central differences give "
+    found = re.search(r"The black box of the lambda at line \d+, column \d+ of test_trim.py: its `jacobian` gives 10 for the derivative of its output by x, where central differences give "
                       r"(\S+) \(to \S+\), at x = (\S+)\.", str(error.value))  # fmt: skip
     assert found is not None, str(error.value)
     assert float(found[1]) == pytest.approx(2 * float(found[2]), rel=1e-5)

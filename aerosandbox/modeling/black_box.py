@@ -3,6 +3,8 @@ import contextvars
 from aerosandbox._callers import _user_stacklevel
 import functools
 import inspect
+import linecache
+import os
 import threading
 import warnings
 import weakref
@@ -123,9 +125,13 @@ def black_box(
           real numbers only. So at the first call, the derivatives are compared with central
           differences, and an error is raised if they disagree by more than the error of these.
           Where these are not finite, such as at the edge of the domain of the function, a
-          warning says so, and the next calls check again. So do they where the differences are
-          zero within their error, which a dropped imaginary part gives, too (such as at x = 0 for
-          `abs(x)`). A function that drops it only on some branches can still pass this check.
+          warning says so, and the next calls check again. So do they for each output and input
+          whose differences are zero within their error, which a dropped imaginary part gives, too
+          (such as `abs(x) ** 2` at x = 0), where that output has changed since the last check.
+          This costs five calls of the function for each group of inputs, at each such point: so
+          also for an output that does not depend on one input but changes with another. Give
+          `sparsity` to leave those out. A function that drops the imaginary part only on some
+          branches can still pass this check.
 
         `asb.Opti` also uses second derivatives by default, and those are only accurate with
         "central", "smoothing" and "complex". Use "forward" and "backward" only together with
@@ -354,9 +360,10 @@ def black_box(
     is_hessian_exact = hessian is not None or (is_complex and jacobian is not None)
     n = starts[-1]  # The total length of the inputs
     is_checked = set()  # Whether the symmetry of `hessian` has been checked
-    # For `function` and `jacobian`, the inputs whose complex step is not yet compared with central differences, and the
-    # names of those for which a warning said that it could not be
-    unchecked: dict[str, set[int]] = {}
+    # For `function` and `jacobian`: the pairs [output, input] whose complex step no check could tell yet, the outputs at
+    # the last check, and the names of those for which a warning said that it could not be checked
+    unchecked: dict[str, np.ndarray] = {}
+    last_checks: dict[str, np.ndarray] = {}
     is_warned = set()
 
     def split(x: np.ndarray) -> list:
@@ -388,23 +395,32 @@ def black_box(
 
     def by_complex_step(g: Callable, name: str, x: np.ndarray, rows: np.ndarray | None, groups: list) -> np.ndarray:
         """The derivatives [output, input] of g, as `as_vector()` gives it, at x. They are checked against central
-        differences at the first call, and for inputs where these are not finite there, or zero within their accuracy, at the
-        next calls."""
+        differences at the first call, and at the next calls for each pair of an output and an input that the checks could
+        not tell yet (where the differences were not finite, or zero within their accuracy), if that output has another
+        value than at the last check: one that keeps its value, such as one that doesn't depend on the input, is flat."""
         vector = as_vector(g, name)
-        D = _complex_step(vector, x, rows, groups)
-        todo = unchecked.setdefault(name, set(range(n)))
-        differentiated = {j for group in groups for j in group.tolist()}  # Not the constants, which are not stepped
-        if todo & differentiated:
+        values = []  # The outputs at each call, whose real parts are those at x
+
+        def recorded(z: np.ndarray) -> np.ndarray:
+            values.append(vector(z))
+            return values[-1]
+
+        D = _complex_step(recorded, x, rows, groups)
+        todo = unchecked.setdefault(name, _numpy.ones((len(D), n), bool))
+        pending = todo if rows is None else todo & rows
+        outputs = pending[:, sorted({j for group in groups for j in group.tolist()})].any(axis=1)  # Not by constants
+        last = last_checks.get(name)
+        if _numpy.any(outputs) and (last is None or _numpy.any(values[0].real[outputs] != last[outputs])):
             steps = _numpy.full(n, fd_step) if fd_step is not None else None
-            to_check = [group for group in groups if todo.intersection(group.tolist())]
-            failed, untold = _check_complex_step(vector, x, D, to_check, steps, name, rows)
-            todo.difference_update(j for group in to_check for j in group.tolist())
-            todo.update(failed, untold)  # Checked at the next calls
-            if set(failed) & differentiated and name not in is_warned:
+            to_check = [group for group in groups if pending[:, group].any()]
+            failed, told = _check_complex_step(vector, x, D, to_check, steps, name, rows, pending)
+            todo &= ~told
+            last_checks[name] = values[0].real
+            if failed and name not in is_warned:
                 is_warned.add(name)
                 warnings.warn(
                     f'With `fd_method="complex"`, the complex step of `{name}` could not be checked for the inputs '
-                    f"{', '.join(names[j] for j in sorted(set(failed) & differentiated))}, since central differences are not finite there (such "
+                    f"{', '.join(names[j] for j in sorted(set(failed)))}, since central differences are not finite there (such "
                     "as outside of the domain of the code). It is checked at the next calls at which they are.",
                     stacklevel=_user_stacklevel(),
                 )
@@ -726,7 +742,7 @@ def black_box(
     def refuse_tensors(*inputs):
         if _dispatch.library_of(inputs) == "dual":  # Of exact derivatives, such as `Trim`'s, which then take differences
             error = _unsolved.NoValueYet("A black box without derivatives of its own needs numbers.")
-            error.black_box = f"The black box of `{getattr(function, '__name__', 'function')}`"
+            error.black_box = f"The black box of {_name_of(function)}"
             raise error
         raise TypeError(
             "A black box takes no tensors of PyTorch or arrays of JAX, since their derivatives do not go through it. Call the "
@@ -784,7 +800,7 @@ def black_box(
                 at = ", ".join(f"{name} = {value:.6g}" for name, value in zip(names, x))
                 output = "its output" if n_out == 1 else f"output {i}"
                 return (
-                    f"The black box of `{getattr(function, '__name__', 'function')}`: its `jacobian` gives "
+                    f"The black box of {_name_of(function)}: its `jacobian` gives "
                     f"{by_jacobian:.6g} for the derivative of {output} by {names[group[0]]}, where central differences give "
                     f"{by_differences:.6g} (to {accuracy:.2g}), at {at}. Correct `jacobian`: wrong derivatives can keep "
                     "`Trim` from the trim."
@@ -859,6 +875,21 @@ def black_box(
     wrapped.wrapper_class = BlackBox
     wrapped.sparsity = pattern
     return cast(_BlackBox, wrapped)  # A function with these attributes
+
+
+def _name_of(function: Callable) -> str:
+    """How messages name a function of the user's: `name`, or a lambda by its place, as "the lambda at line 12, column 9 of
+    script.py": the column of the word `lambda`, if its source is at hand, else of its body. (Lambdas share one name.)"""
+    code = getattr(function, "__code__", None)
+    if code is None or code.co_name != "<lambda>":
+        return f"`{getattr(function, '__name__', type(function).__name__)}`"
+    line = code.co_firstlineno
+    column = next((c for row, _, c, _ in code.co_positions() if row == line and c), None)  # Of its body
+    if column is not None:
+        keyword = linecache.getline(code.co_filename, line).rfind("lambda", 0, column)
+        column = keyword if keyword >= 0 else column
+    where = f"line {line}" + (f", column {column + 1}" if column is not None else "")
+    return f"the lambda at {where} of {os.path.basename(code.co_filename)}"
 
 
 def _with_signature(function, signature, lengths, call, is_elementwise=False, is_batch=False):
@@ -942,12 +973,13 @@ def _check_complex_step(
     steps: np.ndarray | None,
     name: str,
     pattern: np.ndarray | None = None,
-) -> tuple[list[int], list[int]]:
+    judged: np.ndarray | None = None,
+) -> tuple[list[int], np.ndarray]:
     """
     Raise an error if the derivatives D [output, input] of g at x, by the complex step, disagree with central differences.
-    Return the inputs that could not be checked, as `_compare_with_differences()` does.
+    Return what could not be checked, and what was, as `_compare_with_differences()` does.
     """
-    failed, untold, wrong = _compare_with_differences(g, x, D, groups, steps, pattern)
+    failed, told, wrong = _compare_with_differences(g, x, D, groups, steps, pattern, judged)
     if wrong is not None:
         i, group, by_complex_step, by_differences, accuracy = wrong
         error = ValueError(
@@ -960,7 +992,7 @@ def _check_complex_step(
         )
         _FAILED_CHECKS.error, _FAILED_CHECKS.count = error, _FAILED_CHECKS.count + 1
         raise error
-    return failed, untold
+    return failed, told
 
 
 def _compare_with_differences(
@@ -970,13 +1002,16 @@ def _compare_with_differences(
     groups: list[np.ndarray],
     steps: np.ndarray | None,
     pattern: np.ndarray | None,
-) -> tuple[list[int], list[int], tuple | None]:
+    judged: np.ndarray | None = None,
+) -> tuple[list[int], np.ndarray, tuple | None]:
     """
     Compare the derivatives D [output, input] of g at x, exact or said to be, with central differences, by each group of
-    inputs. Return the inputs that this could not check: where central differences or their accuracy are not finite, and
-    where it could not tell, since those of all outputs that depend on an input (by `pattern`, if given) are zero within
-    their accuracy, as a derivative that is wrongly zero is; and the first entry that differs, as (output, group, by D,
-    by differences, accuracy), or None.
+    inputs. Return the inputs where central differences or their accuracy are not finite; the pairs [output, input] that
+    this could tell, where the output depends on the input (by `pattern`, if given), and its difference is beyond its
+    accuracy: not where it is zero within it, as for a derivative that is wrongly zero; and the first entry that differs,
+    as (output, group, by D, by differences, accuracy), or None. Only the pairs that are `judged` can differ, if given: a
+    pair told before agreed, and each check more of it would be one more chance of a false alarm, where the rounding of g
+    is beyond the estimate below.
 
     For each group of inputs, it moves them by steps d and 2d. Central differences over these have the truncation errors T
     and 4T, so the difference of the two holds 3 T (Richardson). The fourth difference of the same five calls holds the
@@ -991,7 +1026,7 @@ def _compare_with_differences(
     if steps is None:
         steps = 2.0 ** _numpy.round(_numpy.log2(_numpy.cbrt(eps) * _numpy.maximum(1, _numpy.abs(x))))
     middle = g(x).real
-    failed, untold = [], []
+    failed, told = [], _numpy.zeros((len(middle), len(x)), bool)
     for group in groups:
         d = _numpy.zeros_like(x)
         d[group] = steps[group]
@@ -1007,14 +1042,13 @@ def _compare_with_differences(
             failed.extend(group.tolist())
         is_told = _numpy.abs(central) > tolerance  # False for NaN
         for j in group.tolist():
-            depends = _numpy.ones(len(central), bool) if pattern is None else pattern[:, j]
-            if _numpy.any(depends) and not _numpy.any(is_told & depends):
-                untold.append(j)
-        wrong = _numpy.flatnonzero(_numpy.abs(D @ d - central) > tolerance)
+            told[:, j] = is_told if pattern is None else is_told & pattern[:, j]
+        is_judged = True if judged is None else judged[:, group].any(axis=1)
+        wrong = _numpy.flatnonzero((_numpy.abs(D @ d - central) > tolerance) & is_judged)
         if len(wrong) > 0:
             i, h = wrong[0], _numpy.max(d)
-            return failed, untold, (i, group, (D @ d)[i] / h, central[i] / h, tolerance[i] / h)
-    return failed, untold, None
+            return failed, told, (i, group, (D @ d)[i] / h, central[i] / h, tolerance[i] / h)
+    return failed, told, None
 
 
 def _differentiable_operation(function, lengths, n_out, library) -> _Operation:
