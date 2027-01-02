@@ -61,7 +61,7 @@ class _Walls:
         self.first = onp.array([int(onp.flatnonzero(places == p)[0]) for p in range(self.P)])  # A station of each place
         e0 = onp.flatnonzero(onp.diff(places) > 0)  # Each element from station e0 to e0 + 1, of their own properties
         self.e0 = e0
-        y = secs.y
+        y = self.y = secs.y
         dy = (y[..., e0 + 1] - y[..., e0])[..., None]  # (..., ne, 1)
         chord_n = secs._chord_n
         shift = -secs._f0 * chord_n  # The line at X = 0
@@ -131,7 +131,7 @@ class _Walls:
             Lw = _norm(X[a] - X[b], Z[a] - Z[b])
             h = full(w["h"])
             E = w["E_stress"] * w["web"].cut ** 2  # Its material's modulus (the fibre rule below counts the slope)
-            webs.append((a, b, full(E * w["t"] * h), w["web"].name))
+            webs.append((a, b, full(E * w["t"] * h), w["web"].name, full(w["X"] + shift), full(w["top"]), full(w["bottom"])))
             elements.append([a, b, Lw, X[a] * Z[b] - Z[a] * X[b], full(w["G"] * w["t"]) * Lw / h, None])
             members[a].add(w["web"].name), members[b].add(w["web"].name)
         self.webs = webs
@@ -228,7 +228,10 @@ class _Walls:
         if unknown:
             raise ValueError(f"The structure '{self.name}' has no member {', '.join(map(repr, unknown))} to cut at the root: "
                              f"its members are {', '.join(sorted(known))}.")  # fmt: skip
-        free_at_root = [k for k, m in members.items() if m and all(x in cut_names or x.split(" (")[0] in cut_names for x in m)]
+        # Films hold nothing: too soft to hold their points, which would hold what hangs on them (a strip cut at the root)
+        films = {c.name + suffix for c in s.covers if c.film for suffix in ("", " (upper)", " (lower)")}
+        loose = lambda x: x in films or x in cut_names or x.split(" (")[0] in cut_names  # noqa: E731
+        free_at_root = [k for k, m in members.items() if m and all(loose(x) for x in m)]
         held = [k for k in range(n) if k not in free_at_root]
         if not held:
             raise ValueError(f"The structure '{self.name}': `cut_at_root` names every member, so nothing holds the wing at its root.")
@@ -271,15 +274,16 @@ class _Walls:
         if self.webs:
             a = onp.array([w[0] for w in self.webs])
             b = onp.array([w[1] for w in self.webs])
-            EAw = np.stack([w[2] for w in self.webs], axis=-1)
+            EAw, Xw_, top, bottom = (np.stack([w[k] for w in self.webs], axis=-1) for k in (2, 4, 5, 6))
             cs, ws, colss = [], [], []
-            for g in (-1 / onp.sqrt(3), 1 / onp.sqrt(3)):
-                sa, sb = (1 - g) / 2, (1 + g) / 2
-                x0, x1 = sa * XA[..., a] + sb * XA[..., b], sa * XB[..., a] + sb * XB[..., b]
-                z0, z1 = sa * ZA[..., a] + sb * ZA[..., b], sa * ZB[..., a] + sb * ZB[..., b]
+            for g in (-1 / onp.sqrt(3), 1 / onp.sqrt(3)):  # At the web's own points, its warping linear between its nodes
+                z = top + (bottom - top) * (1 + g) / 2
+                sb = (Z[..., a] - z) / (Z[..., a] - Z[..., b])  # At each station, so that rigid turns strain nothing
+                sbA, sbB = sb[..., e0, :], sb[..., e0 + 1, :]
+                x0, x1, z0, z1 = Xw_[..., e0, :], Xw_[..., e0 + 1, :], z[..., e0, :], z[..., e0 + 1, :]
                 Xw, Zw = (x1 - x0) / dy, (z1 - z0) / dy
                 o = 0 * Xw + 1
-                cs.append(st(-sa / dy * o, -sb / dy * o, sa / dy * o, sb / dy * o, -Xw / dy, -Zw / dy, -(Xw * z0 - Zw * x0) / dy,
+                cs.append(st(-(1 - sbA) / dy, -sbA / dy, (1 - sbB) / dy, sbB / dy, -Xw / dy, -Zw / dy, -(Xw * z0 - Zw * x0) / dy,
                              Xw / dy, Zw / dy, (Xw * z1 - Zw * x1) / dy))  # fmt: skip
                 g2w = 1 + Xw**2 + Zw**2
                 ws.append((mid(EAw) / 2, g2w))
@@ -703,7 +707,8 @@ def deflections(secs, loads: dict, load_factor=None) -> _Deflections:
     v, w, th = (u[..., at, n + i] for i in range(3))
     slope = walls._at_stations((w[..., walls.e0 + 1] - w[..., walls.e0]) / (secs.y[..., walls.e0 + 1] - secs.y[..., walls.e0]))
     twist = th[0] * _dot(frame.span, frame.line) + slope[0] * _dot(frame.span, frame.aft)
-    axis = secs._f0 - th[1] / (th[2] - th[1])
+    with onp.errstate(divide="ignore", invalid="ignore"):  # (0 / 0 at the root, which holds it)
+        axis = secs._f0 - th[1] / th[2]
     return _Deflections(secs.name, secs.y, w[0], twist, walls.member_forces(u[0]), axis)
 
 
@@ -718,7 +723,7 @@ def _feedback(secs, airplane, op_point):
     radian of each strip's angle (both halves alike), by the vortex lattice and the walls; the strips' span fractions.
     """
     from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _components
-    from aerosandbox.aerodynamics.aero_3D.vortex_lattice_method import VortexLatticeMethod
+    from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method
 
     found = [i for i, w in enumerate(airplane.wings) if w is secs._wing]
     if not found:
@@ -729,7 +734,7 @@ def _feedback(secs, airplane, op_point):
     index = found[0]
     walls = secs._walls_model()
     frame = _Frame(secs)
-    vlm = VortexLatticeMethod(airplane=airplane, op_point=op_point)
+    vlm = vortex_lattice_method.VortexLatticeMethod(airplane=airplane, op_point=op_point)
     vlm._make_lattice()
     AIC = sum(influence * normal for influence, normal in zip(
         vlm._compute_influences_on_panels(vlm.collocation_points, op_point.mach()), _components(vlm.normal_directions)))  # fmt: skip

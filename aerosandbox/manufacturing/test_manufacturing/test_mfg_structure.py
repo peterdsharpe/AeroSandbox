@@ -1507,3 +1507,273 @@ def test_structure_sections_of_a_strip_on_an_open_wall(aft, reference):
         assert onp.all(onp.diff(secs.shear_center_x_over_c) > -0.01)  # Smooth along the span, no jumps
 
 
+
+
+##### The walls along the span (`sections().deflections()`, `divergence_margin()`)
+
+# Feather's half wing (Feather-RC-Glider 4708e9b, designs/feather.json): its cross-sections' leading edges [m], chords [m]
+# and twists [deg]; here all of its root airfoil (Feather's own change along the span)
+_FEATHER_LE = [[0.0, 0.0, 0.0], [0.01859, 0.10369, 0.023688], [0.020357, 0.11355, 0.025914], [0.037181, 0.20744, 0.047113],
+               [0.040214, 0.224366, 0.050923], [0.055774, 0.311204, 0.070474], [0.059829, 0.32967, 0.074618],
+               [0.078566, 0.414978, 0.093788], [0.081543, 0.426855, 0.09648], [0.103264, 0.513492, 0.116135],
+               [0.104571, 0.518704, 0.117319], [0.121818, 0.587515, 0.132797], [0.13058, 0.622467, 0.140683],
+               [0.136745, 0.647058, 0.146246], [0.147678, 0.690661, 0.156128], [0.154347, 0.717258, 0.162167],
+               [0.156588, 0.726196, 0.164198]]  # fmt: skip
+_FEATHER_CHORDS = [0.209877, 0.2048, 0.204317, 0.199719, 0.19889, 0.194636, 0.191386, 0.176375, 0.173129, 0.149448, 0.148024,
+                   0.129223, 0.119671, 0.11295, 0.101032, 0.093762, 0.091319]  # fmt: skip
+_FEATHER_TWISTS = [0.0, 0.1201, 0.109, 0.0032, -0.0267, -0.1801, -0.2281, -0.4499, -0.4632, -0.5599, -0.5657, -0.8494, -0.9936,
+                   -1.0855, -1.2484, -1.3478, -1.3813]  # fmt: skip
+
+
+def _feather_glider() -> asb.Wing:
+    root = _feather_airfoil()
+    tip = asb.KulfanAirfoil(  # Its airfoils blend linearly along the span from the root's to this
+        upper_weights=[0.10464580386309072, -0.020682945933119583, 0.38756454281551467, -0.24998078536109367, 0.49592226894900093,
+                       -0.17138174799509548, 0.333647012348783, 0.30849931697567523],
+        lower_weights=[-0.10464580386309072, 0.10245853618043196, -0.257835318344826, 1.0774720918231764, -1.4351581972052703,
+                       1.4097240727649964, -0.5237888783966622, 0.2845492992035463],
+        leading_edge_weight=0.11839011757090542, TE_thickness=root.TE_thickness,
+    )  # fmt: skip
+    along = onp.linalg.norm(onp.array(_FEATHER_LE)[:, 1:], axis=1)
+    blend = lambda e: asb.KulfanAirfoil(**{k: (1 - e) * onp.asarray(getattr(root, k)) + e * onp.asarray(getattr(tip, k)) for k in  # noqa: E731
+                                           ("upper_weights", "lower_weights", "leading_edge_weight", "TE_thickness")})
+    return asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=le, chord=c, twist_deg=t, airfoil=blend(e))
+                                                        for le, c, t, e in zip(_FEATHER_LE, _FEATHER_CHORDS, _FEATHER_TWISTS, along / along[-1])])  # fmt: skip
+
+
+def _schrenk_loads(wing, lift=0.328, strips=200) -> dict:
+    """Of a symmetric wing's half: Schrenk's lift (`lift` [N] on it) at the quarter chord, as `get_spanwise_loads()` gives it."""
+    le = onp.array([x.xyz_le for x in wing.xsecs], dtype=float)
+    chords = onp.array([x.chord for x in wing.xsecs], dtype=float)
+    along = onp.concatenate([[0], onp.cumsum(onp.linalg.norm(onp.diff(le[:, 1:], axis=0), axis=1))])
+    edges = onp.linspace(0, along[-1], strips + 1)
+    s = (edges[1:] + edges[:-1]) / 2
+    c = onp.interp(s, along, chords)
+    points = onp.stack([onp.interp(s, along, le[:, k]) for k in range(3)], axis=-1) + onp.stack([c / 4, 0 * c, 0 * c], axis=-1)
+    shape = 4 / onp.pi * onp.sqrt(1 - (s / along[-1]) ** 2) + c / onp.trapezoid(chords, along / along[-1])
+    per_span = lift * shape / onp.sum(shape * onp.diff(edges))
+    span = le[-1, 1:] - le[0, 1:]
+    up = onp.array([0.0, -span[1], span[0]]) / onp.linalg.norm(span)
+    return dict(x=points[:, 0], y=points[:, 1], z=points[:, 2], width=onp.diff(edges), chord=c, F_g_per_span=per_span[:, None] * up,
+                torque_per_span=0 * s)  # fmt: skip
+
+
+def test_structure_walls_of_feather():
+    """
+    Feather's half wing at 1 g (Schrenk, at the quarter chord), its carbon trailing-edge strip on the open film: it twists
+    nose up, between Feather's own wall code (fe.py, 1.00 deg) and a shell model with real ribs (1.03 to 1.19), about a
+    line from 0.28 c near the root to 0.38 c at the tip (the sections' shear center: 0.38 to 0.44 c); its strip carries
+    2.1 N at the root. Cut at the root, the strip carries nothing there and the wing twists nose down.
+    """
+    import warnings
+
+    wing = _feather_glider()
+    loads = _schrenk_loads(wing)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*hangs on an open wall|.*has no room between the caps")
+        joined = mfg.WingStructure(items=_feather_items("film on top")).sections(wing)
+        cut = mfg.WingStructure(items=_feather_items("film on top"), cut_at_root=("trailing edge",)).sections(wing)
+    d = joined.deflections(loads)
+    tip = onp.degrees(float(d.twist[-1]))
+    assert 1.00 < tip < 1.19
+    assert tip == pytest.approx(1.0627, rel=1e-3)  # Of these walls (lane "walls": 1.064 by its prototype, 16 points)
+    assert float(d.deflection[-1]) == pytest.approx(3.594e-3, rel=1e-3)
+    assert float(d.forces["trailing edge"][0]) == pytest.approx(2.1, rel=0.05)
+    y = onp.asarray(joined.y)
+    axis = [float(onp.interp(f * y[-1], y, d._axis)) for f in (0.1, 1.0)]
+    assert axis == pytest.approx([0.28, 0.38], abs=0.01)
+    assert re.search(r"at the tip: [\d.]+ mm up, twisted \+1\.\d+ deg \(nose up: wash-in\)", str(d))
+    d_cut = cut.deflections(loads)
+    assert float(d_cut.twist[-1]) < 0 and abs(float(d_cut.forces["trailing edge"][0])) < 0.05
+    with pytest.raises(ValueError, match="no member 'strip' to cut at the root"):
+        mfg.WingStructure(items=_feather_items(None), cut_at_root=("strip",)).sections(wing).deflections(loads)
+
+
+def _tip_load(secs, force=(0.0, 0.0, 1.0), torque=0.0, aft=0.0):
+    """One strip at the line's tip point (moved `aft` [m] normal to the line in the wing's plane), as `get_spanwise_loads()`."""
+    from aerosandbox.structures._walls import _Frame
+
+    frame = _Frame(secs)
+    tip = onp.asarray(secs._wing._compute_points(secs._f0, 0.0), dtype=float)[-1] + aft * onp.asarray(frame.aft)
+    return dict(x=tip[:1], y=tip[1:2], z=tip[2:3], width=onp.ones(1), F_g_per_span=onp.array([force], dtype=float),
+                torque_per_span=onp.array([torque], dtype=float))  # fmt: skip
+
+
+def test_structure_walls_against_the_sections_and_a_closed_form():
+    """
+    Far from the root of a long prismatic wing (Feather's root section, its strip on the film), the walls twist as the
+    sections' GJ and about their shear center (Saint-Venant's limit, which the sections compute by another path); rigid
+    motions of a swept, tapered, twisted wing with a tube spar strain nothing; a box swept 30 degrees under a tip lift at
+    its shear center twists in the flight direction as -sin(sweep) M / EI along the line (the bend of sweep: 44% less
+    without the walls' rule for fibres across the stations' planes).
+    """
+    import warnings
+
+    from scipy import sparse
+
+    from aerosandbox.structures import Material
+
+    foil = _feather_airfoil()
+    c = 0.20987661344479835
+    long = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=c, airfoil=foil) for y in onp.linspace(0, 40 * c, 11)])
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*hangs on an open wall")
+        secs = mfg.WingStructure(items=_feather_items("film on top")).sections(long)
+    y = onp.asarray(secs.y)
+    middle = (y > 0.3 * y[-1]) & (y < 0.7 * y[-1])
+    rate = lambda d: onp.polyfit(y[middle], onp.asarray(d.twist)[middle], 1)[0]  # noqa: E731
+    by_torque, by_lift = rate(secs.deflections(_tip_load(secs, force=(0, 0, 0), torque=1.0))), rate(secs.deflections(_tip_load(secs)))
+    assert 1 / by_torque == pytest.approx(float(onp.mean(secs.GJ)), rel=0.005)
+    x_sc = float(secs._f0) + by_lift / by_torque / c
+    assert x_sc == pytest.approx(float(onp.mean(secs.shear_center_x_over_c)), abs=0.005)
+    # Rigid motions
+    tube = mfg.Stock("carbon tube 6 x 4 mm", "tube", 1550, diameter=6e-3, inner_diameter=4e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 5e7))
+    structure = mfg.WingStructure(items=[*_feather_items("film on top"), mfg.Spar(tube, 0.6)])
+    wing = _wing(_feather_airfoil(), sweep_deg=15, chords=(0.25, 0.12), twist_deg=-3, dihedral=0.05)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*hangs on an open wall")
+        walls = structure.sections(wing)._walls_model()
+    rows, columns, values = walls._triplets()
+    N = walls.P * walls.nd
+    K = sparse.csc_matrix((onp.asarray(values, dtype=float), (rows, columns)), shape=(N, N))
+    X, Z = (onp.asarray(v)[walls.first] for v in (walls.X, walls.Z))
+    ys = onp.asarray(walls.y)[walls.first]
+    n = walls.n
+    ones = onp.ones((walls.P, n))
+    for u, v, w, theta in ((ones, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1), (-Z, 0, ys, 0), (X, -ys, 0, 0)):  # u, about x, about z
+        r = onp.zeros((walls.P, walls.nd))
+        r[:, :n], r[:, n], r[:, n + 1], r[:, n + 2] = u, v, w, theta
+        assert onp.linalg.norm(K @ r.ravel()) <= 1e-12 * abs(K).max() * onp.linalg.norm(r)
+    # The bend of sweep
+    al = Material(70e9, 27e9, 2780, 3e8, 2e8)
+    items = [mfg.SparCap(0.3, [mfg.Layer(mfg.Stock("Al cap", "strip", 2780, thickness=3e-3, width=20e-3, material=al))]),
+             mfg.ShearWeb(mfg.Stock("Al 2 mm", "sheet", 2780, thickness=2e-3, material=al), grain_deg=0.0),
+             mfg.Skin(mfg.Stock("Al 1 mm", "sheet", 2780, thickness=1e-3, material=al), chord=(0, 0.3))]  # fmt: skip
+    tan, L = onp.tan(onp.radians(30)), 20.0
+    swept = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[s * tan, s, 0], chord=1.0, airfoil=asb.KulfanAirfoil("naca2412"))
+                                            for s in onp.linspace(0, L, 11)])  # fmt: skip
+    secs = mfg.WingStructure(items=items).sections(swept)
+    x_sc = float(onp.mean(secs.shear_center_x_over_c))
+    d = secs.deflections(_tip_load(secs, aft=(x_sc - 0.3) * float(secs._chord_n[0])))
+    y = onp.asarray(secs.y)
+    middle = (y > 0.3 * y[-1]) & (y < 0.7 * y[-1])
+    slope = onp.gradient(onp.asarray(d.twist), y)[middle]
+    closed = -0.5 * (y[-1] - y[middle]) / onp.asarray(secs.EI)[middle]
+    assert slope == pytest.approx(closed, rel=0.005)
+
+
+def test_structure_walls_diverge_as_the_aeroelastic_analysis():
+    """
+    A straight wing of a closed balsa box, 8 chords long: the speed at which `divergence_margin()` is 0 is that of
+    `AeroelasticAnalysis` (the same vortex lattice; a beam of the sections' EI and GJ about the axis that the walls twist
+    about), 2.8% above it, where the root holds the walls' warping (the beam has none); near that speed, the margin is
+    1 - q lambda of the largest eigenvalue of the feedback.
+    """
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    carbon = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    foil = asb.KulfanAirfoil("naca2412")
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=foil),
+                                                        asb.WingXSec(xyz_le=[0, 1.6, 0], chord=0.2, airfoil=foil)])  # fmt: skip
+    airplane = asb.Airplane(wings=[wing])
+    secs = mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa)]).sections(wing)
+    axis = float(onp.mean(secs.deflections(_schrenk_loads(wing))._axis[-3:]))
+    from aerosandbox.structures._walls import _feedback
+
+    at = asb.OperatingPoint(velocity=25.0)  # Near the speed: there the steps give the leading eigenvalue
+    margin = float(secs.divergence_margin(airplane, at))
+    lam = onp.linalg.eigvals(_feedback(secs, airplane, at)[0])
+    assert 1 - margin == pytest.approx(float(at.dynamic_pressure()) * float(onp.max(lam.real)), rel=1e-5)
+    speed = 25 / onp.sqrt(1 - margin)
+    analysis = asb.AeroelasticAnalysis(airplane=airplane, op_point=at, EI=float(onp.mean(secs.EI)), GJ=float(onp.mean(secs.GJ)), axis_x_over_c=axis)
+    assert speed / analysis.get_divergence_speed() == pytest.approx(1.028, abs=0.01)
+
+
+def _feather_planform() -> asb.Wing:
+    """The tests' Feather planform: its spar line straight and level, 12.8 degrees of dihedral, its root airfoil."""
+    eta = onp.arange(8) / 7
+    chords = [0.2099, 0.2048, 0.1997, 0.1946, 0.1764, 0.1480, 0.1197, 0.0913]
+    half, dihedral = 1.489055724476123 / 2, onp.radians(12.794708167201831)
+    return asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[(0.3186 * (chords[0] - ch)), e * half * onp.cos(dihedral), e * half * onp.sin(dihedral)], chord=ch,
+                     airfoil=_feather_airfoil()) for e, ch in zip(eta, chords)
+    ])  # fmt: skip
+
+
+def _feather_sized(t_skin=0.0254 / 64, cut_at_root=()):
+    from aerosandbox.structures import Material
+
+    items = _feather_items("film on top")
+    sheet = items[2].stock
+    items[2] = mfg.Skin(sheet, chord=items[2].chord, thickness=t_skin)
+    return mfg.WingStructure(items=items, cut_at_root=cut_at_root)
+
+
+@pytest.mark.filterwarnings("ignore:.*hangs on an open wall")
+def test_structure_walls_in_an_optimization():
+    """
+    The least D-box skin of a wing of Feather's section that does not diverge below 1.1 times the speed where its drawn
+    skin does: the margin is active at the solution, and the same structure of the solution's numbers has the same margin;
+    the derivative of the twist by the skin's thickness, in an `Opti` and by PyTorch, is that of differences.
+    """
+    wing = _wing(_feather_airfoil(), chords=(0.21, 0.12), span=0.75)
+    airplane = asb.Airplane(wings=[wing])
+    drawn = float(_feather_sized().sections(wing).divergence_margin(airplane, asb.OperatingPoint(velocity=10.0)))
+    at = asb.OperatingPoint(velocity=1.1 * 10 / onp.sqrt(1 - drawn))
+    opti = asb.Opti()
+    t = opti.variable(init_guess=0.0254 / 64, lower=0.1e-3, upper=3e-3)
+    secs = _feather_sized(t).sections(wing)
+    margin = secs.divergence_margin(airplane, at)
+    opti.subject_to(margin >= 0)
+    opti.minimize(secs.mass() / 0.01)
+    sol = opti.solve(verbose=False)
+    assert float(sol(margin)) == pytest.approx(0, abs=1e-6)
+    assert sol(t) > 0.0254 / 64
+    again = _feather_sized(float(sol(t))).sections(wing).divergence_margin(airplane, at)
+    assert float(again) == pytest.approx(0, abs=1e-6)
+    import aerosandbox.numpy as np
+
+    # Derivatives of the tip's twist under a tip load
+    loads = _schrenk_loads(wing)
+
+    def tip(t):
+        return _feather_sized(t).sections(wing).deflections(loads).twist[..., -1]
+
+    h, t0 = 1e-7, 0.0254 / 64
+    difference = (8 * (tip(t0 + h) - tip(t0 - h)) - (tip(t0 + 2 * h) - tip(t0 - 2 * h))) / (12 * h)
+    opti = asb.Opti()
+    tv = opti.variable(init_guess=t0)
+    assert opti.value(np.gradient_of(tip, tv), opti.initial()) == pytest.approx(difference, rel=1e-5)
+    if importlib.util.find_spec("torch") is not None:
+        import torch
+
+        tt = torch.tensor(t0, dtype=torch.float64, requires_grad=True)
+        assert float(torch.autograd.grad(tip(tt), tt)[0]) == pytest.approx(difference, rel=1e-5)
+
+
+@pytest.mark.filterwarnings("ignore:.*hangs on an open wall")
+def test_structure_walls_of_a_batch_of_loads():
+    """
+    Several speeds x several angles of attack, of `LiftingLine`, with their load factors: each case's deflections, forces
+    and twist are those of the case alone; the wing's weight pulls the tip down by what it adds alone (it is linear).
+    """
+    wing = _feather_planform()
+    airplane = asb.Airplane(wings=[wing])
+    secs = _feather_sized().sections(wing)
+    speeds, alphas = onp.array([[8.0], [11.0]]), onp.array([2.0, 5.0, 8.0])
+    loads = asb.LiftingLine(airplane=airplane, op_point=asb.OperatingPoint(velocity=speeds, alpha_deg=alphas)).get_spanwise_loads(wing)
+    n = onp.array([[1.0], [2.0]])
+    d = secs.deflections(loads, load_factor=n)
+    S = len(onp.asarray(secs.y))
+    assert onp.shape(d.twist) == onp.shape(d.deflection) == onp.shape(d.forces["trailing edge"]) == (2, 3, S)
+    for i, j in ((0, 0), (1, 2)):
+        one = {k: (v[i, j] if onp.ndim(v) > 1 and onp.shape(v)[:2] == (2, 3) else v) for k, v in loads.items()}
+        alone = secs.deflections(one, load_factor=float(n[i, 0]))
+        assert onp.asarray(d.twist)[i, j] == pytest.approx(onp.asarray(alone.twist), rel=1e-9)
+        assert onp.asarray(d.forces["spar cap (upper)"])[i, j] == pytest.approx(onp.asarray(alone.forces["spar cap (upper)"]), rel=1e-9)
+    one = {k: (v[1, 1] if onp.ndim(v) > 1 and onp.shape(v)[:2] == (2, 3) else v) for k, v in loads.items()}
+    weight = secs.deflections({**one, "F_g_per_span": 0 * one["F_g_per_span"], "torque_per_span": 0 * one["torque_per_span"]}, load_factor=1.0)
+    air = secs.deflections(one)
+    assert onp.asarray(d.deflection)[1, 1] == pytest.approx(onp.asarray(air.deflection) + 2 * onp.asarray(weight.deflection), rel=1e-9)
+    assert float(weight.deflection[-1]) < 0
