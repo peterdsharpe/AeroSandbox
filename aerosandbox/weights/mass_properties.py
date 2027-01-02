@@ -1,3 +1,4 @@
+from aerosandbox._files import _to_write
 import aerosandbox.numpy as np
 from aerosandbox.common import AeroSandboxObject, _user_stacklevel
 from pathlib import Path
@@ -761,7 +762,7 @@ class MassProperties(AeroSandboxObject):
             ]
         )
 
-        with open(filename, "w+") as f:
+        with open(_to_write(filename), "w+") as f:
             f.write("\n".join(lines))
 
 

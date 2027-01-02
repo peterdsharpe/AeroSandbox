@@ -795,6 +795,29 @@ def test_review_compares_analyses_at_the_same_lift_in_each_state():
     assert isinstance(review["states"]["names"], str) and review["least_confidence"]["states"] == [()]
 
 
+@pytest.mark.filterwarnings("error:.*design review")
+def test_review_of_a_trimmed_batch_takes_the_deflections_of_each_state():
+    """A `Trim` of loadings (2, 1) at one speed deflects the elevator (2, 1): three batches, of one shape."""
+    airplane = make_reviewed_airplane()
+    for xsec in airplane.parts[1].xsecs[:2]:
+        xsec.control_surfaces = [asb.ControlSurface(name="Elevator", hinge_point=0.7)]
+    mass_props = asb.MassProperties(mass=np.array([[1.0], [1.4]]), x_cg=np.array([[0.05], [0.08]]), Ixx=0.1, Iyy=0.1, Izz=0.2)
+    trim = asb.Trim(airplane, asb.OperatingPoint(velocity=12.0), mass_props, controls=["Elevator"])
+    analyses = (asb.AeroBuildup, asb.LiftingLine)
+    review = asb.review(trim.airplane, trim.op_point, mass_props, analyses=analyses)
+    assert review["errors"] == {} and review["states"]["shape"] == (2, 1)
+    assert str(review).splitlines()[0].count("Elevator") == 1  # The states differ in it: once, of two cross-sections
+    cm = review["analyses"]["AeroBuildup"]["Cm"]
+    assert np.shape(cm) == (2, 1) and np.abs(cm).max() < 1e-4  # Trimmed in each state, by its own deflection
+    for i in range(2):  # Each state as the review of it alone
+        alone = asb.review(trim.airplane.with_control_deflections(deflections_deg={"Elevator": trim.deflections_deg["Elevator"][i, 0]}),
+                           trim.op_point._map_inputs(lambda x: x[i, 0]), mass_props[i, 0], analyses=analyses)  # fmt: skip
+        for name in ("AeroBuildup", "LiftingLine"):
+            assert review["analyses"][name]["CL"][i, 0] == pytest.approx(alone["analyses"][name]["CL"], rel=1e-6)
+        assert review["modes"]["short_period"]["damping_ratio"][i, 0] == pytest.approx(
+            alone["modes"]["short_period"]["damping_ratio"], rel=1e-6)
+
+
 def test_review_says_what_a_failed_analysis_leaves_out():
     def broken(airplane, op_point):
         raise ValueError("no such wing")

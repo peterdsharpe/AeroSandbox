@@ -7,6 +7,7 @@ https://github.com/ankitrohatgi/WebPlotDigitizer
 
 import numpy as np
 from pathlib import Path
+from aerosandbox._files import _path
 
 from aerosandbox._renamed import module_getattr
 
@@ -43,7 +44,7 @@ def read_webplotdigitizer_csv(
         A dictionary where keys are series names and values are data points.
     """
     delimiter = ","
-    with open(filename, "r") as f:
+    with open(_path(filename), "r") as f:
         lines = [line for line in f.read().splitlines() if line.strip()]
 
     has_titles = np.any(

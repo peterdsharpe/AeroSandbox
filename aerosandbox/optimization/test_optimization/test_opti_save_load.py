@@ -497,6 +497,40 @@ def test_records_keep_their_reports(tmp_path):
     assert table["reports"].loc[1].isna().all()  # Saved without them
 
 
+def test_reports_are_kept_with_their_solution(tmp_path, monkeypatch):
+    """The last report of each method is kept, with its arguments, so that `save(reports=True)` makes none of them again."""
+    opti = asb.Opti()
+    w = opti.variable(init_guess=1, lower=0.1, name="width")
+    h = opti.variable(init_guess=1, lower=0.1)
+    opti.minimize(w + h)
+    opti.subject_to(w * h >= 4, name="area")
+    sol = opti.solve(verbose=False)
+    # Of other arguments, another report, which replaces it: a loop over `of=` keeps one
+    first = sol.sensitivity_report()
+    results = [w * 1.0, w * 2.0]
+    of = [sol.sensitivity_report(of=[r]) for r in results]
+    assert first is not of[0] and "of" in of[0] and sol.sensitivity_report(of=[results[1]]) is of[1]
+    assert sol.sensitivity_report() is not first and len(sol._kept_reports) == 1
+    assert sol.requirements(feasibility_tolerance=1e-2) is not sol.requirements() and sol.explain(h) is not sol.explain(w)
+    reports = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
+    asked = [sol.requirements(), sol.sensitivity_report(), sol.validity_report(), sol.explain(w)]
+    assert all(a is b for a, b in zip(asked, reports))
+
+    def again(*args, **kwargs):
+        raise AssertionError("made again")
+
+    limits, calls = asb.OptiSol._limits, []
+    monkeypatch.setattr(asb.OptiSol, "_limits", lambda self, problem: calls.append(1) or limits(self, problem))
+    monkeypatch.setattr(asb.OptiSol, "_requirement_rows", again)
+    monkeypatch.setattr("aerosandbox.modeling.validity._validity_report", again)
+    sol.save(tmp_path / "run.npz", reports=True)
+    assert len(calls) == 1  # The record's own limits; the sensitivity report's were kept
+    with onp.load(tmp_path / "run.npz") as file:
+        saved = json.loads(str(file["record"]))["reports"]
+    assert saved["requirements"]["text"] == repr(reports[0]) and saved["validity"]["text"] == repr(reports[2])
+    assert saved["explain"]["width"]["text"] == repr(reports[3]) and "error" not in saved["sensitivity"]
+
+
 def test_records_key_each_unnamed_limit_by_its_code_and_location(tmp_path):
     """Two limits of the same code on two lines, of which one binds, are two columns, as variables are; a named one is its name."""
     opti = asb.Opti()
@@ -512,3 +546,36 @@ def test_records_key_each_unnamed_limit_by_its_code_and_location(tmp_path):
     same_code = sorted((c for c in binding.columns if c.startswith("x[2] <= lim (test_opti_save_load.py:")), key=lambda c: int(c.rsplit(":", 1)[1].rstrip(")")))
     assert [binding.loc[0, c] for c in same_code] == [True, False]
     assert binding.loc[0, "floor"]
+
+
+def test_files_go_into_folders_that_are_made_where_missing(tmp_path, monkeypatch):
+    """
+    `sol.save("runs/v3.npz")` on a first run makes "runs", and so do checkpoints and the other files by a path. A path
+    with "~" is in the home folder, for what writes and what reads AeroSandbox's files, and makes no folder "~".
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1.0)
+    opti.minimize((x - 2) ** 2)
+    sol = opti.solve(verbose=False, checkpoint=tmp_path / "checkpoints" / "run.npz")
+    sol.save(tmp_path / "runs" / "v3.npz")
+    assert (tmp_path / "runs" / "v3.npz").is_file() and (tmp_path / "checkpoints" / "run.npz").is_file()
+    asb.Airfoil("naca2412").write_dat(tmp_path / "airfoils" / "naca2412.dat")
+    asb.MassProperties(mass=1.0).export_AVL_mass_file(tmp_path / "avl" / "plane.mass")
+    assert (tmp_path / "airfoils" / "naca2412.dat").is_file() and (tmp_path / "avl" / "plane.mass").is_file()
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # (On Windows)
+    monkeypatch.chdir(tmp_path)
+    sol.save("~/runs/v4.npz")
+    opti.solve(verbose=False, checkpoint="~/checkpoints/run.npz")
+    assert (home / "runs" / "v4.npz").is_file() and (home / "checkpoints" / "run.npz").is_file()
+    assert asb.load_records("~/runs/*.npz")["run", "path"].tolist() == [str(home / "runs" / "v4.npz")]
+    opti.set_initial("~/checkpoints/run.npz")
+    asb.Airfoil("naca2412").write_dat("~/airfoils/naca2412.dat")
+    assert asb.Airfoil("mine", coordinates="~/airfoils/naca2412.dat").coordinates.shape[0] > 10
+    asb.MassProperties(mass=2.0).export_AVL_mass_file("~/avl/plane.mass")
+    assert asb.MassProperties.from_AVL("~/avl/plane.mass").mass == pytest.approx(2.0)
+    asb.MassProperties(mass=3.0).save("~/designs/mass.asb")
+    assert asb.load("~/designs/mass.asb", verbose=False).mass == 3.0
+    assert not (tmp_path / "~").exists()

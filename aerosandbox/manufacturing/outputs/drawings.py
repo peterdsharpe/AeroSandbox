@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Mapping, Protocol, Seq
 
 import numpy as onp
 
+from aerosandbox._files import _to_write
 from aerosandbox.geometry._common import numbers_only
 
 if TYPE_CHECKING:
@@ -722,7 +723,7 @@ class Sheet:
     def save(self, path: str | Path, dpi: float | None = None) -> Path:
         """Save this sheet alone (sheet 1 of 1), as PDF or by the suffix of `path`."""
         self._draw_title_block()
-        path = Path(path)
+        path = _to_write(path)
         with _rc():
             self.fig.savefig(path, dpi=dpi)
         return path
@@ -826,8 +827,7 @@ class DrawingPackage:
         """Write the sheets to one PDF at `path`, numbering them; returns the path."""
         from matplotlib.backends.backend_pdf import PdfPages
 
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path = _to_write(path)
         with _rc(), PdfPages(path, metadata={"Title": self.name, "Creator": _software()}) as pdf:
             for i, sheet in enumerate(self.sheets):
                 block = sheet.title_block

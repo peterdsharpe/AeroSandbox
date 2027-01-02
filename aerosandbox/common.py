@@ -6,6 +6,7 @@ objects inherit from, including `AeroSandboxObject`, `ExplicitAnalysis`, and
 these objects.
 """
 
+from aerosandbox._files import _path, _to_write
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
@@ -1436,7 +1437,7 @@ class AeroSandboxObject(ABC):
             if automatically_add_extension and Path(filename).suffix != ".asb":
                 filename = f"{filename}.asb"  # Also if the name contains a dot
 
-        filename = Path(filename)
+        filename = _path(filename)
 
         if filename.suffix == "" and automatically_add_extension:
             filename = filename.with_suffix(".asb")
@@ -1467,7 +1468,7 @@ class AeroSandboxObject(ABC):
         if verbose:
             print(f"Saving {str(self)} to:\n\t{filename}...")
 
-        filename.write_bytes(contents)
+        _to_write(filename).write_bytes(contents)
 
     def copy(self) -> Self:
         """
@@ -1595,7 +1596,7 @@ def load(
     import aerosandbox as asb
     from aerosandbox import _data_format
 
-    filename = Path(filename)
+    filename = _path(filename)
     contents = filename.read_bytes()
 
     is_data = contents.lstrip().startswith(b"{")  # No pickle starts like this.
