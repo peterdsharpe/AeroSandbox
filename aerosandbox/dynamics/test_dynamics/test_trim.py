@@ -615,6 +615,15 @@ def test_analysis_that_does_not_take_arrays(monkeypatch):
             assert scalar_trim.deflections_deg["Elevator"] == pytest.approx(trim.deflections_deg["Elevator"][i], abs=1e-5)
             assert scalar_trim.aero["CD"] == pytest.approx(trim.aero["CD"][i], rel=1e-6)
         assert in_batch <= max(alone) + 2 < sum(alone)
+    # A lifting line of the user's, whose own `run()` takes one point at a time: its results of each point stack, also
+    # those that the trim's Jacobian gives, of numbers with derivatives, in lists of arrays of other shapes
+    class OwnLiftingLine(asb.LiftingLine):
+        def run(self):
+            return super().run()
+
+    own = asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
+                   airplane=make_airplane(), controls=["Elevator"], analysis=functools.partial(OwnLiftingLine, spanwise_resolution=1))  # fmt: skip
+    assert own.deflections_deg["Elevator"] == pytest.approx(trim.deflections_deg["Elevator"], abs=1e-5)
     # An analysis of the user's, of single points, about each center of gravity: its airplane's `xyz_ref`
     each, simple = (asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
                              airplane=make_airplane(), controls=["Elevator"], analysis=a) for a in (OnePointAero, SimpleAero))  # fmt: skip
