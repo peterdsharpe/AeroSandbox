@@ -517,8 +517,7 @@ def _as_arrays(x: torch.Tensor, index) -> tuple[tuple, tuple[int, ...]]:
     PyTorch alone can put the axes elsewhere: it puts those of `x[0, :, i]` last, and under `torch.vmap()`, its axis of
     the batch separates the arrays from slices before them, so that `x[:, i] = new` writes elsewhere. It also takes an
     index of no axes by its value, which `torch.vmap()` does not have under derivatives. With arrays only, of at least one
-    axis, the axes are those of the arrays, broadcast together. Where `x[i] = new` meets a position more than once, the
-    value that stays is any one of them, not the last one as in NumPy, and each of them gets a derivative.
+    axis, the axes are those of the arrays, broadcast together.
     """
     parts: list = []
     new_axes = set()  # The ids of the arrays for `True`, which index a new axis, not one of `x`
@@ -650,9 +649,7 @@ def _setitem(self, index, new):
         if _in_batch(index) or (needs_numpy and _compiling()):
             index, shape = _as_arrays(self, index)
             new = torch.broadcast_to(new, shape).reshape(torch.broadcast_shapes(*[i.shape for i in index]))
-            if _compiling():
-                new = _last_of_repeats(self, index, new)
-            return torch.Tensor.__setitem__(self, index, new)
+            return torch.Tensor.__setitem__(self, index, _last_of_repeats(self, index, new))
         if needs_numpy:
             numbers = np.arange(self.numel()).reshape(self.shape)
             numbers = numbers[tree(_value_of, index)]
@@ -1217,6 +1214,10 @@ def root(first, value, matrix, solve) -> Array:
     """See `_dispatch.root()`, whose first run of the residual is `first`."""
     get_residual, found = first.get_residual, first.found
     value = adopt(value.detach())
+    if value.device.type != "cpu" and not _is_captured(value):
+        # While a CUDA graph is captured, the equations are solved on the card, but cuSOLVER can't start then. So it starts
+        # here, in the call before, which takes the root from numbers.
+        torch.linalg.inv_ex(torch.eye(1, device=value.device))
     residual = first.residual.as_subclass(torch.Tensor)
 
     def f(x, *p):
