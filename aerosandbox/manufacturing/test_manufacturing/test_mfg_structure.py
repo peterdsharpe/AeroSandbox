@@ -1333,7 +1333,7 @@ def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
 
 def test_structure_sections_of_leading_edge_stock_without_room():
     """
-    Leading-edge stock thicker than the gap between the covers even where the airfoil is thickest (thick skins at a
+    Leading-edge stock thicker than the gap between the covers even where it comes nearest to fitting (thick skins at a
     small tip): with numbers an error that says by how much; in an optimization the sections put it there, as where it
     just fits, and its margin holds it, so that a solve that starts without room ends where it just fits (where the
     sections had NaN, IPOPT stopped: Invalid_Number_Detected).
