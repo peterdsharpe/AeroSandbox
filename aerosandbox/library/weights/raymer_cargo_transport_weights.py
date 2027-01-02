@@ -24,6 +24,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
+from aerosandbox.geometry.airplane import _index_of_wing
 
 
 def _thinnest(thickness_to_chord_ratios: list) -> float:
@@ -723,7 +724,7 @@ def mass_instruments(
 def mass_hydraulics(
     airplane: asb.Airplane,
     fuselage: asb.Fuselage,
-    main_wing: asb.Wing,
+    main_wing: "asb.Wing | str",
 ):
     """
     Compute the mass of the hydraulic system for a cargo/transport aircraft, according to
@@ -738,14 +739,16 @@ def mass_hydraulics(
         The airplane to calculate the mass of the hydraulic system for.
     fuselage : asb.Fuselage
         The fuselage of the airplane.
-    main_wing : asb.Wing
-        The main wing of the airplane.
+    main_wing : asb.Wing | str
+        The main wing of the airplane, or its name.
 
     Returns
     -------
     float
         The mass of the hydraulic system [kg].
     """
+    if isinstance(main_wing, str):
+        main_wing = airplane.wings[_index_of_wing(airplane.wings, main_wing, "main_wing")]
     return (
         0.2673
         * _n_functions_performed_by_controls(airplane)

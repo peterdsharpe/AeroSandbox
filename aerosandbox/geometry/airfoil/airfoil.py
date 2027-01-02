@@ -130,6 +130,28 @@ def _one_shape(note: str = "", **values) -> None:
             )
 
 
+def _polar(function: Callable, alpha_deg, Re, mach):
+    """
+    The value of a polar function: those that AeroSandbox makes take `alpha_deg` by name, and those of your own, given to
+    the deprecated `Airfoil(CL_function=...)`, are called by name, `alpha` [deg], `Re` and `mach`, as in 4.6.
+    """
+    if "alpha_deg" in inspect.signature(function).parameters:
+        return function(alpha_deg=alpha_deg, Re=Re, mach=mach)
+    return function(alpha=alpha_deg, Re=Re, mach=mach)
+
+
+def _warn_if_softness(softness: float | None) -> None:
+    """The warning for the argument of `LE_radius()`, which has no effect."""
+    if softness is not None:
+        import warnings
+
+        warnings.warn(
+            "`LE_radius()`: `softness` has no effect, and works until version 6: leave it out.",
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
+
+
 def _blend_name(a: str, b: str, fraction) -> str:
     """The name of a blend of the airfoils named `a` and `b`, with `fraction` of `b`; a tensor's value is not needed."""
     if np.is_number(fraction):
@@ -172,6 +194,7 @@ class Airfoil(Polygon):
     """
 
     _results = ("xfoil_data",)  # The raw data of `generate_polars()`; its functions are the model's
+    _old_names = {"Cl": "CL"}  # The lift that `AirfoilInviscid` keeps on its copies of the airfoils, in version 4
 
     # Not `Array | None`, so that code that reads the coordinates of a known airfoil needs no check of None
     coordinates: Array
@@ -321,15 +344,17 @@ class Airfoil(Polygon):
                         stacklevel=_user_stacklevel(),
                     )
 
-                def default_CL_function(alpha, Re, mach=0, deflection=0):
+                @renamed_arguments
+                def default_CL_function(*, alpha_deg, Re, mach=0, deflection=0):
                     """
                     Compute the lift coefficient.
                     """
                     print_default_warning()
-                    Cl_inc = np.pi * np.sind(2 * alpha)
+                    Cl_inc = np.pi * np.sind(2 * alpha_deg)
                     return Cl_inc / np.fabs(1 - mach**2) ** 0.5  # Prandtl-Glauert
 
-                def default_CD_function(alpha, Re, mach=0, deflection=0):
+                @renamed_arguments
+                def default_CD_function(*, alpha_deg, Re, mach=0, deflection=0):
                     """
                     Compute the drag coefficient.
                     """
@@ -340,14 +365,15 @@ class Airfoil(Polygon):
                     t_over_c = 0.12
                     FF = 1 + 2 * t_over_c * 100 * t_over_c**4
 
-                    return 2 * Cf * FF * (1 + (np.sind(alpha) * 180 / np.pi / 5) ** 2)
+                    return 2 * Cf * FF * (1 + (np.sind(alpha_deg) * 180 / np.pi / 5) ** 2)
 
-                def default_CM_function(alpha, Re, mach=0, deflection=0):
+                @renamed_arguments
+                def default_CM_function(*, alpha_deg, Re, mach=0, deflection=0):
                     """
                     Compute the pitching moment coefficient, as measured about the quarter-chord.
                     """
                     print_default_warning()
-                    return np.zeros_like(alpha)
+                    return np.zeros_like(alpha_deg)
 
                 self.CL_function = default_CL_function
                 self.CD_function = default_CD_function
@@ -459,11 +485,17 @@ class Airfoil(Polygon):
         In other words, when this function is run, the following functions will be added (or
         overwritten) on the instance:
 
-        * Airfoil.CL_function(alpha, Re, mach)
-        * Airfoil.CD_function(alpha, Re, mach)
-        * Airfoil.CM_function(alpha, Re, mach)
+        * Airfoil.CL_function(*, alpha_deg, Re, mach=0)
+        * Airfoil.CD_function(*, alpha_deg, Re, mach=0)
+        * Airfoil.CM_function(*, alpha_deg, Re, mach=0)
 
-        Where alpha is in degrees.
+        Where `alpha_deg` is the angle of attack in degrees, given by name, as everywhere. (Before version 5, it was
+        `alpha`, which raises an error that names `alpha_deg`.)
+
+        The 3D analyses, such as `AeroBuildup` and the lifting lines, don't read these polars: they take the
+        aerodynamics of each section from `get_aero_from_neuralfoil()`. To make them use the polars, override that
+        method in a subclass of `Airfoil`, to return "CL", "CD" and "CM" from these functions, and call
+        `generate_polars()` on its objects.
 
         Warning: In-place operation! Modifies this Airfoil object by setting
         Airfoil.CL_function, etc. to the new polars.
@@ -505,9 +537,9 @@ class Airfoil(Polygon):
         None
             (In-place operation.) Adds the following functions to the instance:
 
-            * Airfoil.CL_function(alpha, Re, mach)
-            * Airfoil.CD_function(alpha, Re, mach)
-            * Airfoil.CM_function(alpha, Re, mach)
+            * Airfoil.CL_function(*, alpha_deg, Re, mach=0)
+            * Airfoil.CD_function(*, alpha_deg, Re, mach=0)
+            * Airfoil.CM_function(*, alpha_deg, Re, mach=0)
         """
         if self.coordinates is None:
             raise ValueError(
@@ -707,8 +739,10 @@ class Airfoil(Polygon):
             x_data=alpha_resample, y_data=CM_if_separated
         )
 
-        def CL_function(alpha, Re, mach=0):
-            alpha = np.mod(alpha + 180, 360) - 180  # Keep alpha in the valid range.
+        @renamed_arguments
+        def CL_function(*, alpha_deg, Re, mach=0):
+            """The lift coefficient from XFoil's data, at `alpha_deg` [deg]; see `Airfoil.generate_polars()`."""
+            alpha = np.mod(alpha_deg + 180, 360) - 180  # Keep alpha in the valid range.
             CL_attached = CL_attached_interpolator(
                 {
                     "alpha": alpha,
@@ -763,8 +797,10 @@ class Airfoil(Polygon):
             else:
                 return CL_mach_0
 
-        def CD_function(alpha, Re, mach=0):
-            alpha = np.mod(alpha + 180, 360) - 180  # Keep alpha in the valid range.
+        @renamed_arguments
+        def CD_function(*, alpha_deg, Re, mach=0):
+            """The drag coefficient from XFoil's data, at `alpha_deg` [deg]; see `Airfoil.generate_polars()`."""
+            alpha = np.mod(alpha_deg + 180, 360) - 180  # Keep alpha in the valid range.
             log10_CD_attached = log10_CD_attached_interpolator(
                 {
                     "alpha": alpha,
@@ -859,8 +895,10 @@ class Airfoil(Polygon):
             else:
                 return 10**log10_CD_mach_0
 
-        def CM_function(alpha, Re, mach=0):
-            alpha = np.mod(alpha + 180, 360) - 180  # Keep alpha in the valid range.
+        @renamed_arguments
+        def CM_function(*, alpha_deg, Re, mach=0):
+            """The moment coefficient from XFoil's data, at `alpha_deg` [deg]; see `Airfoil.generate_polars()`."""
+            alpha = np.mod(alpha_deg + 180, 360) - 180  # Keep alpha in the valid range.
             CM_attached = CM_attached_interpolator(
                 {
                     "alpha": alpha,
@@ -1007,7 +1045,7 @@ class Airfoil(Polygon):
         CN = raw_aero["CL"] * cos + raw_aero["CD"] * sin
         CA = raw_aero["CD"] * cos - raw_aero["CL"] * sin
         CM = raw_aero["CM"] + scale * (CA * y_translation_qc - CN * x_translation_qc)
-        return raw_aero | _float_results({"CM": CM})  # The others are converted already
+        return _Results(raw_aero | _float_results({"CM": CM}))  # The others are converted already
 
     @renamed_arguments
     def plot_polars(
@@ -1069,27 +1107,27 @@ class Airfoil(Polygon):
             Re_colors = [p.adjust_lightness(color, 0.7) for color in Re_colors]
 
         for i, Re in enumerate(Res):
-            kwargs = dict(alpha=alphas_deg, Re=Re, mach=mach)
+            kwargs = dict(alpha_deg=alphas_deg, Re=Re, mach=mach)
 
             plt.sca(ax[0, 0])
             plt.plot(
-                alphas_deg, self.CL_function(**kwargs), color=Re_colors[i], alpha=0.7
+                alphas_deg, _polar(self.CL_function, **kwargs), color=Re_colors[i], alpha=0.7
             )
 
             plt.sca(ax[0, 1])
             plt.plot(
-                alphas_deg, self.CD_function(**kwargs), color=Re_colors[i], alpha=0.7
+                alphas_deg, _polar(self.CD_function, **kwargs), color=Re_colors[i], alpha=0.7
             )
 
             plt.sca(ax[1, 0])
             plt.plot(
-                alphas_deg, self.CM_function(**kwargs), color=Re_colors[i], alpha=0.7
+                alphas_deg, _polar(self.CM_function, **kwargs), color=Re_colors[i], alpha=0.7
             )
 
             plt.sca(ax[1, 1])
             plt.plot(
                 alphas_deg,
-                self.CL_function(**kwargs) / self.CD_function(**kwargs),
+                _polar(self.CL_function, **kwargs) / _polar(self.CD_function, **kwargs),
                 color=Re_colors[i],
                 alpha=0.7,
             )
@@ -1392,7 +1430,7 @@ class Airfoil(Polygon):
         """
         return self._known_coordinates()[: self.LE_index() + 1, :]
 
-    def LE_radius(self, softness: float = 1e-6):
+    def LE_radius(self, softness: float | None = None):
         """
         Return the leading-edge radius of the airfoil: that of a circle through its leading-edge
         point and the points on both sides of it.
@@ -1400,7 +1438,13 @@ class Airfoil(Polygon):
         This is accurate if there are many smooth points at the leading edge. If the coordinates are
         coarse or noisy, use `Airfoil.to_kulfan_airfoil().LE_radius()`, which fits a smooth shape to
         all points.
+
+        Parameters
+        ----------
+        softness : float | None
+            Has no effect, and works until version 6: leave it out.
         """
+        _warn_if_softness(softness)
         LE_index = self.LE_index()
 
         # The three points closest to the leading edge
@@ -1720,7 +1764,8 @@ class Airfoil(Polygon):
         modify_polars : bool
             Whether to modify the airfoil's polar functions (if they exist) to reflect the
             control surface deflection. The changes come from NeuralFoil, for this airfoil (or for a
-            NACA 0012, if this airfoil has no coordinates).
+            NACA 0012, if this airfoil has no coordinates). The modified functions take `alpha_deg`, `Re` and `mach`
+            by name, as those of `generate_polars()`.
 
         Returns
         -------
@@ -1806,9 +1851,9 @@ class Airfoil(Polygon):
                     deflection_deg=deflection_deg, hinge_point=hinge_point_x
                 )
 
-                def aero_with_and_without_deflection(alpha, Re, mach):
+                def aero_with_and_without_deflection(alpha_deg, Re, mach):
                     """The aerodynamics with and without the deflection, from NeuralFoil."""
-                    inputs = [alpha, Re, mach]
+                    inputs = [alpha_deg, Re, mach]
                     is_grid = any(
                         isinstance(x, np.ndarray) and np.ndim(x) > 1 for x in inputs
                     )
@@ -1833,26 +1878,29 @@ class Airfoil(Polygon):
                         ]
                     return aeros
 
-                def CL_function(alpha: float, Re: float, mach: float) -> float:
-                    deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)
+                @renamed_arguments
+                def CL_function(*, alpha_deg: float, Re: float, mach: float = 0.0) -> float:
+                    deflected, clean = aero_with_and_without_deflection(alpha_deg, Re, mach)
                     return (
-                        self.CL_function(alpha=alpha, Re=Re, mach=mach)
+                        _polar(self.CL_function, alpha_deg, Re, mach)
                         + deflected["CL"]
                         - clean["CL"]
                     )
 
-                def CD_function(alpha: float, Re: float, mach: float) -> float:
-                    deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)
+                @renamed_arguments
+                def CD_function(*, alpha_deg: float, Re: float, mach: float = 0.0) -> float:
+                    deflected, clean = aero_with_and_without_deflection(alpha_deg, Re, mach)
                     return (
-                        self.CD_function(alpha=alpha, Re=Re, mach=mach)
+                        _polar(self.CD_function, alpha_deg, Re, mach)
                         * deflected["CD"]
                         / clean["CD"]
                     )
 
-                def CM_function(alpha: float, Re: float, mach: float) -> float:
-                    deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)
+                @renamed_arguments
+                def CM_function(*, alpha_deg: float, Re: float, mach: float = 0.0) -> float:
+                    deflected, clean = aero_with_and_without_deflection(alpha_deg, Re, mach)
                     return (
-                        self.CM_function(alpha=alpha, Re=Re, mach=mach)
+                        _polar(self.CM_function, alpha_deg, Re, mach)
                         + deflected["CM"]
                         - clean["CM"]
                     )

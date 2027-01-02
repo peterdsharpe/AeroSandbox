@@ -197,18 +197,18 @@ def test_deprecated_fits_stay_the_same():
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_deprecated_wave_drag_fits():
     """
-    RAE 2822 in the wind tunnel (Cook et al., AGARD AR-138, 1979): at Mach 0.73 and Cl = 0.75, the
+    RAE 2822 in the wind tunnel (Cook et al., AGARD AR-138, 1979): at Mach 0.73 and CL = 0.75, the
     airfoil is just past the start of its drag rise, with some tens of counts of wave drag.
     """
-    assert viscous.Cd_wave_rae2822(Cl=0.75, mach=0.6) == 0
-    assert 0.001 < viscous.Cd_wave_rae2822(Cl=0.75, mach=0.73) < 0.005
-    assert viscous.Cd_wave_rae2822(Cl=0.75, mach=0.80) > 0.02
+    assert viscous.Cd_wave_rae2822(CL=0.75, mach=0.6) == 0
+    assert 0.001 < viscous.Cd_wave_rae2822(CL=0.75, mach=0.73) < 0.005
+    assert viscous.Cd_wave_rae2822(CL=0.75, mach=0.80) > 0.02
 
     # The thick, highly cambered Eppler 216 starts its drag rise earlier.
-    assert viscous.Cd_wave_e216(Cl=0.75, mach=0.6) == 0
-    assert viscous.Cd_wave_e216(Cl=0.75, mach=0.73) > 0.01
+    assert viscous.Cd_wave_e216(CL=0.75, mach=0.6) == 0
+    assert viscous.Cd_wave_e216(CL=0.75, mach=0.73) > 0.01
 
-    # Simple sweep theory: at 30 degrees, Mach and Cl normal to the wing count.
+    # Simple sweep theory: at 30 degrees, Mach and CL normal to the wing count.
     cos = np.cosd(30)
     assert viscous.Cd_wave_rae2822(0.5, 0.9, sweep_deg=30) == pytest.approx(
         viscous.Cd_wave_rae2822(0.5 / cos**2, 0.9 * cos)

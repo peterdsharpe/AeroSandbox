@@ -3,7 +3,7 @@ import itertools
 from aerosandbox._files import _to_write
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
-from aerosandbox._renamed import renamed_arguments
+from aerosandbox._renamed import old_keywords, renamed_arguments
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, TypeGuard, cast, overload
 import aerosandbox.numpy as np
 import numpy as onp
@@ -24,6 +24,7 @@ from aerosandbox.geometry.parts import (
     _of_kind,
     _builds_volumes,
     _as_placed,
+    _source,
     _walk,
 )
 from aerosandbox.common import _check_vectors, _make, _NoValue, _ReadOnlyList, _shape_of_vectors, _user_stacklevel
@@ -79,7 +80,7 @@ class Airplane(AeroSandboxObject):
         b_ref: Scalar | None = None,
         analysis_specific_options: dict[type | str, dict[str, Any]] | None = None,
         *,
-        main_wing: str | None = None,
+        main_wing: "Wing | str | None" = None,
         parts: Sequence | None = None,
     ):
         """
@@ -141,9 +142,9 @@ class Airplane(AeroSandboxObject):
             >>>         profile_drag_coefficient=0.01,
             >>>     )
             >>> }
-        main_wing : str | None
-            The name of the wing that the reference area, chord, and span come from. If
-            undefined, this is the first one.
+        main_wing : Wing | str | None
+            The wing that the reference area, chord, and span come from, or its name, which the airplane keeps as
+            `airplane.main_wing`. If undefined, this is the first one.
         parts : Sequence | None
             Other parts at the root of the airplane, after those of `wings`, `fuselages` and
             `propulsors`: any of these, and volumes (`asb.Volume`) and groups (`asb.Group`).
@@ -177,13 +178,23 @@ class Airplane(AeroSandboxObject):
         self.parts = _editable([*wings, *fuselages, *propulsors, *(parts or [])])
         self.analysis_specific_options = analysis_specific_options
 
+        if main_wing is not None:  # Its name, which the reference values follow, also in copies and files
+            placed = self._read(Wing)
+            given, main_wing = main_wing, placed[_index_of_wing(placed, main_wing, "main_wing")].name
+            names = [w.name for w in placed]
+            if isinstance(given, Wing) and names.count(main_wing) > 1:
+                raise ValueError(
+                    f"`main_wing`: the airplane keeps its main wing by its name, as `airplane.main_wing`, but "
+                    f"{names.count(main_wing)} of its wings are named {main_wing!r}. Give each wing a name of its own. "
+                    f"The names of its wings are: {names}."
+                )
         self.main_wing = main_wing
         for key, value in (("s_ref", s_ref), ("c_ref", c_ref), ("b_ref", b_ref)):
             if value is not None:
                 setattr(self, key, value)
 
         if main_wing is not None:
-            self._get_main_wing()  # Checks the name
+            self._get_main_wing()  # Checks that one wing has the name
         else:
             self._warn_if_the_first_wing_is_small()
 
@@ -361,13 +372,7 @@ class Airplane(AeroSandboxObject):
         wings = self._read(Wing)
         if self.main_wing is None:
             return wings[0] if len(wings) > 0 else None
-        names = [wing.name for wing in wings]
-        if names.count(self.main_wing) != 1:
-            raise ValueError(
-                f"`main_wing` must be the name of one wing of the airplane, but {names.count(self.main_wing)} have the "
-                f"name {self.main_wing!r}. The names are: {names}."
-            )
-        return wings[names.index(self.main_wing)]
+        return wings[_index_of_wing(wings, self.main_wing, "main_wing")]
 
     def _with_fixed_references(self) -> "Airplane":
         """Return a copy that has the reference values as numbers, so that they no longer follow the geometry."""
@@ -2008,14 +2013,15 @@ class Airplane(AeroSandboxObject):
         )
         return self.export_XFLR5_xml(*args, **kwargs)
 
+    @old_keywords(mainwing="main_wing")
     def export_XFLR5_xml(
         self,
         filename: Path | str,
         mass_props: "MassProperties | None" = None,
         include_fuselages: bool = False,
-        mainwing: Wing | None = None,
-        elevator: Wing | None = None,
-        fin: Wing | None = None,
+        main_wing: Wing | str | None = None,
+        elevator: Wing | str | None = None,
+        fin: Wing | str | None = None,
     ) -> str:
         """
         Export the airplane geometry to an XFLR5 `.xml` file.
@@ -2034,15 +2040,15 @@ class Airplane(AeroSandboxObject):
               to synthesize an equivalent set of point masses to represent the inertia tensor.
         include_fuselages : bool
             Whether to include fuselages in the export.
-        mainwing : Wing | None
+        main_wing : Wing | str | None
             The main wing of the airplane. If not specified, will default to the wing that
             `Airplane.main_wing` names, or else to the first one.
-        elevator : Wing | None
+        elevator : Wing | str | None
             The elevator of the airplane. If not specified, will default to the first of the other
             wings.
-        fin : Wing | None
+        fin : Wing | str | None
             The fin of the airplane. If not specified, will default to the second of the other
-            wings.
+            wings. Each of these three is a wing, or the name of one of the airplane.
 
         Returns
         -------
@@ -2064,36 +2070,40 @@ class Airplane(AeroSandboxObject):
                 z_cg=0,
             )
 
+        main_wing, elevator, fin = (
+            airplane.wings[_index_of_wing(airplane.wings, wing, argument)] if isinstance(wing, str) else wing
+            for wing, argument in ((main_wing, "main_wing"), (elevator, "elevator"), (fin, "fin"))
+        )
         ### Identify which wings are the main wing, elevator, and fin.
         wings_specified = [
-            mainwing is not None,
+            main_wing is not None,
             elevator is not None,
             fin is not None,
         ]
         if any(wings_specified):
             if sum(wings_specified) < min(3, len(airplane.wings)):
                 raise ValueError(
-                    "If any wings are specified (`mainwing`, `elevator`, `fin`), then all wings must be specified."
+                    "If any wings are specified (`main_wing`, `elevator`, `fin`), then all wings must be specified."
                 )
         elif len(airplane.wings) > 0:
             import warnings
 
             warnings.warn(
-                "No wings were specified (`mainwing`, `elevator`, `fin`). Automatically assigning the main wing (the "
-                "first one, unless `Airplane.main_wing` names another) to `mainwing`, and the others in their order to "
-                "`elevator` and `fin`. If this is not correct, manually specify these with (`mainwing`, `elevator`, "
+                "No wings were specified (`main_wing`, `elevator`, `fin`). Automatically assigning the main wing (the "
+                "first one, unless `Airplane.main_wing` names another) to `main_wing`, and the others in their order to "
+                "`elevator` and `fin`. If this is not correct, manually specify these with (`main_wing`, `elevator`, "
                 "and `fin`) arguments.",
                 stacklevel=_user_stacklevel(),
             )
             if len(airplane.wings) > 3:
                 raise ValueError(
                     "Could not automatically parse which wings should be assigned to which XFLR5 lifting surfaces, "
-                    "since there are too many. Manually assign these with (`mainwing`, `elevator`, and `fin`) "
+                    "since there are too many. Manually assign these with (`main_wing`, `elevator`, and `fin`) "
                     "arguments."
                 )
             main = airplane._get_main_wing()
             wings = sorted(airplane.wings, key=lambda wing: wing is not main)
-            mainwing, elevator, fin = [*wings, None, None][:3]
+            main_wing, elevator, fin = [*wings, None, None][:3]
 
         ### Determine where point masses should be in order to yield the specified mass properties.
         point_masses = mass_props.generate_possible_set_of_point_masses()
@@ -2146,7 +2156,7 @@ class Airplane(AeroSandboxObject):
 
         ### Add the wings
         for wing, wing_type in [
-            (mainwing, "MAINWING"),
+            (main_wing, "MAINWING"),
             (elevator, "ELEVATOR"),
             (fin, "FIN"),
         ]:
@@ -2224,7 +2234,7 @@ class Airplane(AeroSandboxObject):
                 raise ValueError(
                     f"XFLR5 cannot twist the root of the wing '{wing.name}', as the wing is "
                     f"{'horizontal' if is_fin else 'vertical'} there.\n"
-                    "Set its twist there to 0, or choose another role for it: see the arguments `mainwing`, "
+                    "Set its twist there to 0, or choose another role for it: see the arguments `main_wing`, "
                     "`elevator`, and `fin`."
                 )
             twists[i_root] = np.arctan2d(
@@ -2661,3 +2671,27 @@ if __name__ == "__main__":
 
     airplane.draw_three_view()
     # airplane.export_XFLR5_xml("test.xml", mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1))
+
+
+def _index_of_wing(
+    wings: Sequence[Wing], wing: "Wing | str", argument: str = "wing", index: bool = False
+) -> int:
+    """
+    The index in `wings`, those of an airplane (placed, or in its tree as given), of a wing chosen by itself (or a copy
+    of it that the airplane placed, as in `airplane.wings`) or by its name: the one rule wherever a wing is chosen. An
+    error names `argument` and lists the names of the wings, and, for a caller that also takes an index (`index`), says
+    so.
+    """
+    ways = "by itself, by its name, or by its index in `airplane.wings`" if index else "by itself or by its name"
+    if isinstance(wing, str):
+        found, what = [i for i, w in enumerate(wings) if w.name == wing], f"named {wing!r}"
+    elif isinstance(wing, Wing):
+        found, what = [i for i, w in enumerate(wings) if _source(w) is _source(wing)], "this one"
+    else:
+        raise TypeError(f"`{argument}` is a `Wing`, or the name of one, not of type `{type(wing).__name__}`.")
+    if len(found) != 1:
+        raise ValueError(
+            f"`{argument}` must be one wing of the airplane, given {ways}, but {len(found)} of its "
+            f"wings are {what}. The names of its wings are: {[w.name for w in wings]}."
+        )
+    return found[0]

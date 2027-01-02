@@ -420,7 +420,7 @@ def thrust_of_propeller(rpm):
 def lift_of_airfoil(alpha):
     return asb.AirfoilInviscid(
         airfoil=asb.Airfoil("naca4408").repanel(30), op_point=asb.OperatingPoint(velocity=1, alpha_deg=alpha)
-    ).Cl
+    ).CL
 
 
 def fitted_slope(scale):

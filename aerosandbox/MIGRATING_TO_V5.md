@@ -209,7 +209,7 @@ CL = loads["CL"][:, i]  # Version 4: the strips of operating point i. Version 5:
 CL = loads["CL"][i]  # The strips of operating point i in version 5
 ```
 
-Fifteen changes are less common:
+Seventeen changes are less common:
 
 - **`isinstance(x, casadi.MX)` is false for variables.** They were matrices of CasADi. Code that picks out what has a variable in it this way, as in `[r == 0 for r in residuals if isinstance(r, cas.MX)]`, now finds nothing. Write `np.is_symbolic(r)` (in version 4, `np.is_casadi_type(r)`). CasADi's own functions, such as `casadi.vertcat(x, y)` or a `casadi.interpolant()` of your own, still take variables, but they return a `casadi.MX`, and the type of what follows then depends on the order: with `h` such a result, `h + x` is a `casadi.MX` of CasADi's shapes, and `x + h` an array. Make it an array at once, `h = opti.array(f(x))`, or use `asb.InterpolatedModel` or `np.interpn()` for a table.
 - **The order of `opti.x` and `opti.g`,** the lists of all variables and constraints. For a matrix, they now go row by row, and not column by column. Use `sol(A)` instead of positions in `opti.x`.
@@ -227,6 +227,7 @@ Fifteen changes are less common:
 - **A reference point given as an array of shape `(1, 3)`, or as `[[x], [y], [z]]`, is a batch of one.** The lattice and the lifting lines of version 4 read it as one point and gave numbers; now results such as `CL` have the shape `(1,)`, with the same values, so that `f"{CL:.3f}"` fails. Write `xyz_ref=[x, y, z]` for one point.
 - **`MSES.run()` broadcasts its inputs as in NumPy:** `alpha_deg` of shape `(3, 1)` with `Re` of shape `(3,)` runs 9 cases; version 4 paired them, 3 cases. For pairs, give both the same shape.
 - **`calculate_induced_velocity_horseshoe()` takes only the direction of `trailing_vortex_direction`:** it scales the vector to unit length. Version 4 took a longer or shorter one as it was, which gave the field of no vortex. A vector of zeros raises a `ValueError`, and so does any other shape than one vector of 3 components: version 4 also took one direction per point, as an array of shape (3, N), which its documentation did not promise; call it once for each direction instead.
+- **`TubeSparBendingStructure.bending_moment` is positive if it bends the tip up,** as the bending moment of `CantileverBeam` and of `AeroelasticAnalysis`. It had the opposite sign, so a constraint such as `beam.bending_moment >= -limit` now limits the moment of the other direction. Its stresses, shear and deflections stay. Write `-beam.bending_moment` for the old sign.
 
 ## Errors, and what to write
 
@@ -264,6 +265,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `invalid index to scalar variable`, from `aero["CL"][0]` | Results of one operating point are numbers; 4.3 to 4.6 warned. | `aero["CL"]` |
 | `` is a single item, as its inputs are scalars ``, from `atmo[i]` or `atmo[:]` | An `Atmosphere`, `OperatingPoint`, `MassProperties` or dynamics whose inputs are all numbers is one item, as a 0-d array of NumPy: `[0]`, `[-1]`, `[...]` and `[()]` give it. Version 4 gave the object for every index of an `Atmosphere`, `OperatingPoint` or dynamics. | `atmo` for `atmo[i]` and `atmo[:]`, or inputs that are arrays |
 | `KeyError: 'CDi' is now 'CD_induced'`, and the same for `'wing_aero'` and `'Xnp'`, also from `"CDi" in aero` and `aero.get("CDi")` | One name for one quantity in all analyses: see [the table of results](https://peterdsharpe.github.io/AeroSandbox/guides/results.html). | The name in the message |
+| `KeyError: 'xtr_top' is now 'Top_Xtr'`, and the same for `'xtr_bot'`, from `MSES.run()` | The transitions have the names of those of `XFoil`. | `result["Top_Xtr"]`, `result["Bot_Xtr"]` |
 | ``add_force() takes the components of a force by position only as numbers``, and the same for `add_moment()` | The vectors of a batch are arrays of shape `(n, 3)` now, so `*aero["F_w"]` passes the points, not the components. This also holds for `*np.unstack(aero["F_w"], axis=-1)` of a batch, which 4.6 recommended. | `add_force(force=aero["F_w"], axes="wind")` for a vector, `add_force(Fx=thrust - drag, Fz=-lift, axes="wind")` for arrays of components |
 | ``add_force(): give `axes` by name``, and the same for `add_moment()` | `axes` is an option, given by name only. | `add_force(1, 0, 2, axes="wind")` |
 | ``give the one that belongs to `with_respect_to` as `axis=` `` | `opti.derivative_of()` used the last axis of an array with two or more. A trajectory of vectors has the shape `(n, 3)`, with time first. | `axis=0` |
@@ -327,7 +329,7 @@ To update a script, run it and change the name in each error, or replace the nam
 
 | Version 4 | Version 5 | Where |
 |---|---|---|
-| `alpha`, `beta` | `alpha_deg`, `beta_deg` | `OperatingPoint` (also its `state`), the point-mass `Dynamics` classes, `get_aero_from_neuralfoil()`, `XFoil.alpha()`, `MSES.run()`, `airfoil_coefficients_post_stall()`, the fits of `library.aerodynamics.viscous`; results of `AVL`, `XFoil`, and `BladeElementMomentum` |
+| `alpha`, `beta` | `alpha_deg`, `beta_deg` | `OperatingPoint` (also its `state`), the point-mass `Dynamics` classes, `get_aero_from_neuralfoil()`, the polar functions of `Airfoil.generate_polars()` and `add_control_surface()` (`CL_function()`, `CD_function()` and `CM_function()`, which take `Re` and `mach` by name, too), `XFoil.alpha()`, `MSES.run()`, `airfoil_coefficients_post_stall()`, the fits of `library.aerodynamics.viscous`; results of `AVL`, `XFoil`, and `BladeElementMomentum` |
 | `alphas` | `alphas_deg` | `Airfoil.generate_polars()` and `plot_polars()`; the attribute of `LiftingLine` and `NonlinearLiftingLine` |
 | `twist`, `twist_angle` | `twist_deg` | `WingXSec`, `PropellerXSec`, `Wing.deform()`, `CantileverBeam`; results of `BladeElementMomentum` and `AeroelasticAnalysis` |
 | `deflection` | `deflection_deg` | `ControlSurface`, `Airfoil.add_control_surface()`, `high_lift_airfoil()` |
@@ -340,7 +342,7 @@ To update a script, run it and change the name in each error, or replace the nam
 | `TE_angle()` | `TE_angle_deg()` | `Airfoil`, `KulfanAirfoil` |
 | `mean_twist_angle()`, `mean_sweep_angle()`, `mean_dihedral_angle()` | `mean_twist_angle_deg()`, `mean_sweep_angle_deg()`, `mean_dihedral_angle_deg()` | `Wing` |
 | `sweep` | `sweep_deg` | `oswalds_efficiency()`, `optimal_taper_ratio()`, `CL_over_Cl()`, `mach_crit_Korn()`, `Cd_wave_Korn()`, `Cd_wave_e216()`, `Cd_wave_rae2822()` |
-| `angle_of_attack`, `gaussian_pitch()`, `linear_ramp_pitch()` | `angle_of_attack_deg`, `gaussian_pitch_deg()`, `linear_ramp_pitch_deg()` | `library.aerodynamics.unsteady` |
+| `angle_of_attack`, `gaussian_pitch()`, `linear_ramp_pitch()` | `alpha_deg`, `gaussian_pitch_deg()`, `linear_ramp_pitch_deg()` | `library.aerodynamics.unsteady`, where 4.6's `angle_of_attack_deg` works until version 6, with a `DeprecationWarning` |
 | `flap_deflection_angle` | `flap_deflection_angle_deg` | `mass_wing()` and `mass_wing_high_lift_devices()` of `library.weights.torenbeek_weights` |
 | `latitude` | `latitude_deg` | `library.power_solar` and `library.winds` |
 | `panel_azimuth_angle`, `panel_tilt_angle` | `panel_azimuth_angle_deg`, `panel_tilt_angle_deg` | `solar_flux()` |
