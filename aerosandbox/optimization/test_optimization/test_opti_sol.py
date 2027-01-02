@@ -754,6 +754,14 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
     assert row["known"] and not row["met"] and row["worst_point"] == {"velocity": 25.0}
     assert "MISSED" in repr(sol.requirements()) and row["reason"].startswith("not known: at `at`")
     assert (8.0, 14.0, 25.0) not in runs and (25.0,) in runs
+    # A point checked without a trim, 2 m/s, is missed there, as where the function fails at no point of `at`
+    opti, x_cg, airplane, mass_props = make_trimmed_glider(None)
+    opti.require("numbers", fails_with_numbers, lower=0.05, at=asb.OperatingPoint(velocity=onp.array([8.0, 14.0])),
+                 check_over=asb.OperatingPoint(velocity=onp.array([2.0, 8.0, 14.0, 25.0])))  # fmt: skip
+    with pytest.warns(UserWarning, match=r"'numbers' \(worst at velocity=2, with no value there\) is missed"):
+        sol = opti.solve(verbose=False)
+    row = sol.requirements().rows[1]
+    assert row["known"] and not row["met"] and row["worst_point"] == {"velocity": 2.0} and onp.isnan(row["margin"])
 
 
 def test_analyze_holds_the_design_and_solves_its_trims():

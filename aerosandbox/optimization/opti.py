@@ -66,7 +66,15 @@ from aerosandbox.optimization._engine import (
     load_casadi_engine,
     plan_scaling,
 )
-from aerosandbox.optimization._requirements import RequirementsReport, join_points, point_at, point_inputs, points_count
+from aerosandbox.optimization._requirements import (
+    RequirementsReport,
+    inputs_of_each,
+    is_among_points,
+    join_points,
+    point_at,
+    point_inputs,
+    points_count,
+)
 from aerosandbox.optimization._starts import (
     _PendingStart,
     format_scope,
@@ -8542,10 +8550,24 @@ class OptiSol:
             # where the problem's equations do, such as those of its own `Trim`s, also where inequalities don't, as at a
             # design that `analyze()` holds: not at a failed solve's point.
             note, known = None, True  # Known: whether the check can tell if it is met
+            failed_points: list[dict[str, _onp.ndarray]] = []  # The inputs of the points of `at` where `f` fails
 
             def known_where(values: Any) -> bool | _onp.ndarray:
-                """Where the check can tell: where `f` fails at `at`, at the points where it gives values."""
-                return known if failed is None or not known else ~_onp.isnan(_onp.asarray(values, dtype=float))
+                """
+                Where the check can tell: where `f` fails at points of `at`, all but these points (where a point of
+                `check_over` fails that is none of them, it is missed, as where `at` fails nowhere), and none where `f`
+                gives no value at all.
+                """
+                if failed is None or not known:
+                    return known
+                values = _onp.asarray(values, dtype=float)
+                if _onp.all(_onp.isnan(values)):
+                    return False
+                each = inputs_of_each(points, requirement.argument)
+                if values.ndim == 0 or len(each) < 2 or values.shape[-1] != len(each):
+                    return ~_onp.isnan(values)
+                there = _onp.array([is_among_points(inputs, failed_points) for inputs in each])
+                return ~(_onp.isnan(values) & there)
 
             def join_notes(*notes: str | None) -> str | None:
                 if failed is not None:  # First: it is why "known" is False
@@ -8621,6 +8643,11 @@ class OptiSol:
                 again = _onp.asarray(found, dtype=float)
                 if failed is not None and again.shape != solved.shape:  # It failed at all of them
                     again = _onp.full(solved.shape, _onp.nan)
+                if failed is not None:  # The points of `at` where it fails
+                    failed_points = inputs_of_each(point(at), requirement.argument)
+                    if again.ndim and again.shape[-1] == len(failed_points) > 1:
+                        fails = _onp.any(_onp.reshape(_onp.isnan(again), (-1, len(failed_points))), axis=0)
+                        failed_points = [inputs for inputs, fails_there in zip(failed_points, fails) if fails_there]
                 size = _onp.fmax(1.0 if requirement.scale is None else _onp.abs(point(requirement.scale)), _onp.abs(solved))
 
                 def agrees(values: _onp.ndarray) -> bool:  # With the solve's values at `at`

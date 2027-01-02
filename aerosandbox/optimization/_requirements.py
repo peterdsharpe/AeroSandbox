@@ -86,6 +86,20 @@ def point_at(points: Any, i: int, n: int) -> Any:
     return points[i : i + 1]
 
 
+def inputs_of_each(points: Any, name: str) -> list[dict[str, _onp.ndarray]]:
+    """The inputs of each point (see `point_inputs()`), as flat arrays of numbers; one dictionary for one point."""
+    n = points_count(points)
+    each = [points] if n is None else [point_at(points, i, n) for i in range(n)]
+    return [{k: _onp.ravel(_onp.asarray(v, dtype=float)) for k, v in point_inputs(p, name).items()} for p in each]
+
+
+def is_among_points(inputs: dict[str, _onp.ndarray], others: list[dict[str, _onp.ndarray]]) -> bool:
+    """Whether a point, by its inputs (see `inputs_of_each()`), is one of `others`."""
+    return any(
+        inputs.keys() == other.keys() and all(_onp.array_equal(inputs[k], other[k]) for k in inputs) for other in others
+    )
+
+
 def join_points(first: Any, second: Any) -> Any:
     """
     Return the points of `first` and then those of `second`, of the same kind, as one batch along the first axis, so that

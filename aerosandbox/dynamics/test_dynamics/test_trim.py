@@ -1090,6 +1090,9 @@ def test_a_sideslip_or_rates_that_the_trim_would_replace_raise_an_error():
     turn = asb.Trim(op_point=asb.OperatingPoint(velocity=20.0), controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
     again = turn.op_point.get_new_instance_with_state({"velocity": 21.0})
     assert asb.Trim(op_point=again, controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs).op_point.r != 0
+    # Its own, rounded (1e-12 added, or float32, as a file of tensors may keep it): no error
+    again.beta_deg, again.r = turn.op_point.beta_deg + 1e-12, onp.float32(turn.op_point.r)
+    asb.Trim(op_point=again, controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
     again.beta_deg = 8.0
     with pytest.raises(ValueError, match=r"`beta_deg` = 8 deg"):
         asb.Trim(op_point=again, controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)

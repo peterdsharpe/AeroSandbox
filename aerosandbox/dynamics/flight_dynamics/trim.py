@@ -341,15 +341,16 @@ class Trim(ImplicitAnalysis):
         replaced = ["p", "q", "r"] + (["beta_deg"] if len(controls) >= 2 and given_bank_deg is not None else [])
         for name in replaced:
             value = getattr(op_point, name)
-            if name in kept and _is_among(value, kept[name]):
+            # 1e-6 deg or deg/s: far below what changes a load, far above the rounding of a trim's numbers
+            tolerance = 1e-6 if name == "beta_deg" else _onp.radians(1e-6)
+            if name in kept and _is_among(value, kept[name], tolerance):
                 continue
             if np.is_symbolic(value):
                 variables = {v.array.node: v for v in self.opti._variables if v.array is not None}
                 variable = variables.get(getattr(value, "node", None))
                 is_lost = variable is not None and not variable.is_state
-            else:  # Beyond 1e-6 deg or deg/s: far below what changes a load, far above the rounding of a trim's numbers
-                size = _onp.abs(_onp.asarray(np.get_value(value), dtype=float))
-                is_lost = bool(_onp.any(size * (1 if name == "beta_deg" else 180 / _onp.pi) > 1e-6))
+            else:
+                is_lost = bool(_onp.any(_onp.abs(_onp.asarray(np.get_value(value), dtype=float)) > tolerance))
             if is_lost:
                 raise ValueError(_replaced_input(name, value, list(controls)))
 
@@ -1457,17 +1458,19 @@ def _what_is_left_over(names: list[str], *values) -> str | None:
     )
 
 
-def _is_among(value: Any, kept: Any) -> bool:
+def _is_among(value: Any, kept: Any, tolerance: float) -> bool:
     """
     Whether an input of an operating point is still what a `Trim` found there (`kept`, see `OperatingPoint._of_trim()`):
-    the same object, or numbers each among its numbers, as in a copy, a file, `sol()` or an index of its batch.
+    the same object, or numbers each among its numbers, as in a copy, a file, `sol()` or an index of its batch, to
+    `tolerance` or to 1e-6 of their size (which float32 keeps).
     """
     if _is_same(value, kept):
         return True
     if np.is_symbolic(value) or np.is_symbolic(kept):
         return False
     values, found = (_onp.asarray(np.get_value(x), dtype=float) for x in (value, kept))
-    return bool(_onp.all(_onp.isin(values, found)))
+    close = _onp.isclose(_onp.reshape(values, (-1, 1)), _onp.reshape(found, (1, -1)), rtol=1e-6, atol=tolerance)
+    return bool(_onp.all(_onp.any(close, axis=1)))
 
 
 def _replaced_input(name: str, value: Any, controls: list[str]) -> str:
