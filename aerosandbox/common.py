@@ -19,6 +19,8 @@ import contextvars
 import copy
 import functools
 import inspect
+import numpy as _numpy
+import operator
 from typing import Any, Callable, Generic, Iterable, Iterator, NamedTuple, Self, TypeVar, overload
 from os import PathLike
 from pathlib import Path
@@ -1564,6 +1566,138 @@ class AeroSandboxObject(ABC):
         if not inplace:
             return solved
         self.__dict__ = solved.__dict__
+
+
+class _Batched(AeroSandboxObject):
+    """
+    An object whose inputs can be arrays, for a batch of items: their shapes broadcast together, as in NumPy, into the
+    shape of the batch (in `torch.vmap()` and `jax.vmap()`, that of each case). `[i]` selects items as NumPy does in an
+    array of that shape, and `len()` and iteration go along its first axis. An object without a batch is one item, as a
+    0-d array: `[...]` and `[()]` give it, and so do `[0]` and `[-1]`; any other index raises an `IndexError`.
+    """
+
+    # The inputs whose values have axes of their own after those of the batch, such as a matrix for each item: how many
+    _own_axes: dict[str, int] = {}
+
+    @abstractmethod
+    def _inputs(self) -> list[tuple[Any, str]]:
+        """The inputs that can have a value for each item of the batch: (object, attribute name)."""
+
+    def _shapes(self) -> tuple[list[tuple[Any, str]], list, list[tuple[tuple[int, ...], tuple[int, ...]]]]:
+        """The inputs, their values, and the shape of the batch of each and that of its own axes."""
+        inputs = self._inputs()
+        values = [getattr(obj, name) for obj, name in inputs]
+        shapes = []
+        for (obj, name), value in zip(inputs, values):
+            shape = value.shape if type(value) is np.ndarray else () if type(value) is float else np.shape(value)
+            n = max(len(shape) - obj._own_axes.get(name, 0), 0)
+            shapes.append((shape[:n], shape[n:]))
+        return inputs, values, shapes
+
+    def _batch_shape(self, of: tuple | None = None) -> tuple[int, ...]:
+        """Return the shape of the batch: that of all inputs together, by NumPy's rule of broadcasting."""
+        inputs, _, shapes = self._shapes() if of is None else of
+        batches = [batch for batch, _ in shapes]
+        distinct = set(batches) - {()}
+        if len(distinct) <= 1:  # Quicker than NumPy, for the usual batch
+            return tuple(distinct.pop()) if distinct else ()
+        try:
+            return _numpy.broadcast_shapes(*batches)
+        except ValueError:
+            raise ValueError(
+                f"The inputs of the {type(self).__name__} have shapes that don't go together: "
+                + ", ".join(f"{name} {shape}" for (_, name), shape in zip(inputs, batches) if shape != ())
+                + ". Batches follow NumPy's rule of broadcasting: for every pair of items, use shapes such as (4, 1) and (3,)."
+            ) from None
+
+    def _map(self, f: Callable[[Any, tuple[int, ...], tuple[int, ...]], Any], of: tuple | None = None) -> Self:
+        """Return a copy, with `f(x, batch, own)` for each input `x`, the shape of its batch, and that of its own axes."""
+        inputs, values, shapes = self._shapes() if of is None else of
+        new_values = [f(value, batch, own) for value, (batch, own) in zip(values, shapes)]
+        # The copy takes the new NumPy arrays in place of the old ones, which it doesn't copy; the rest are set after
+        copies: dict[int, Any] = {id(v): w for v, w in zip(values, new_values) if w is not v and type(v) is np.ndarray}
+        _make(type(self))  # Registers the classes with JAX and PyTorch if they were imported since
+        new = _copy(self, copies)
+        for (obj, name), value, new_value in zip(inputs, values, new_values):
+            if new_value is not value and type(value) is not np.ndarray:
+                setattr(copies[id(obj)], name, new_value)
+        return new
+
+    def _map_inputs(self, f: Callable[[Any], Any], *, scalars: bool = False) -> Self:
+        """Return a copy, with `f(x)` for each input `x` that has a batch. Scalars stay as they are, unless `scalars`."""
+        return self._map(lambda x, batch, own: f(x) if scalars or batch else x)
+
+    def __getitem__(self, index: Any) -> Self:
+        """
+        Return the items at an index, as NumPy selects them in an array of the batch's shape; e.g.,:
+
+        >>> op_point = asb.OperatingPoint(velocity=20, alpha_deg=np.linspace(-5, 10, 16))
+        >>> first_op_point = op_point[0]
+        """
+        return self._at(index, self._shapes())
+
+    def _at(self, index: Any, of: tuple) -> Self:
+        """The items at an index, with the inputs, values and shapes of `_shapes()`."""
+        shape = self._batch_shape(of)
+        if shape == ():
+            try:
+                if (
+                    index is ...
+                    or type(index) is tuple and not index
+                    or not isinstance(index, (bool, np.bool_)) and operator.index(index) in (0, -1)
+                ):
+                    return self.copy()
+            except TypeError:
+                pass
+            raise IndexError(
+                f"This {type(self).__name__} is a single item, as its inputs are scalars: `[0]`, `[-1]`, `[...]` and "
+                f"`[()]` give it, but not `[{index!r}]`."
+            )
+        index = index if isinstance(index, tuple) else (index,)
+        _check_index(index, shape)
+
+        def select(x, batch, own):
+            if not batch:
+                return x
+            if type(x) is not np.ndarray:  # Also pandas, whose index would be its labels
+                x = np.broadcast_to(x, shape + own)
+            elif batch != shape:
+                x = _numpy.broadcast_to(x, shape + own)
+            item = x[index + (slice(None),) * len(own)]
+            # A part of the array, which must not change with it: a copy
+            return item.copy() if type(item) is np.ndarray and not item.flags.owndata else item
+
+        return self._map(select, of)
+
+    def __len__(self) -> int:
+        """The length of the first axis of the batch, or 1 for an object without a batch."""
+        shape = self._batch_shape()
+        return shape[0] if shape else 1
+
+    def __iter__(self) -> Iterator[Self]:
+        """The items along the first axis of the batch, as `[i]` gives them; an object without a batch is one item."""
+        of = self._shapes()
+        shape = self._batch_shape(of)
+        return (self._at(i, of) for i in range(shape[0] if shape else 1))
+
+
+def _check_index(index: tuple, shape: tuple[int, ...]) -> None:
+    """
+    Raise NumPy's `IndexError` for an index outside of a batch of this shape, where JAX would take the nearest item. An
+    index of tensors or other arrays, such as a traced one in `jax.jit()`, is left to their library.
+    """
+    if len(index) == 1 and type(index[0]) is int:  # The usual one, quickly
+        if not -shape[0] <= index[0] < shape[0]:
+            raise IndexError(f"index {index[0]} is out of bounds for axis 0 with size {shape[0]}")
+        return
+    plain = (int, bool, slice, type(None), type(...), np.integer, np.bool_)
+    if all(
+        isinstance(i, plain)
+        or type(i) is np.ndarray
+        or type(i) is list and all(isinstance(j, (int, np.integer, np.bool_)) for j in i)
+        for i in index
+    ):
+        _numpy.broadcast_to(False, shape)[index]
 
 
 @_renamed.renamed_arguments  # Names `allow_pickle` in its error for a 4.x call that gives it by position
