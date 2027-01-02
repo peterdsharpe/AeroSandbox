@@ -1,5 +1,7 @@
+import numpy as onp
 import pytest
 
+import aerosandbox as asb
 from aerosandbox.library.propulsion_small_solid_rocket import (
     burn_rate_coefficient,
     c_star,
@@ -52,12 +54,24 @@ def test_nozzle_against_isentropic_flow():
     ) / mach
     assert expansion_ratio_from_pressure(p_c, p_e, g, 0.0) == pytest.approx(area_ratio)
 
-    # Too little pressure to burn or to drive the flow counts as the lowest that does.
-    assert expansion_ratio_from_pressure(1e5, 1e5, g, 0.0) == pytest.approx(
-        expansion_ratio_from_pressure(1.5e5, 1e5, g, 0.0)
-    )
+    # A nozzle that is not choked is outside of both formulas: an error for numbers, and in an optimization, in the
+    # validity report. 4.x counted a chamber pressure below 1.5 times the exit pressure, or below the lowest at which the
+    # propellant burns steadily, as that, without notice.
+    critical = ((g + 1) / 2) ** (g / (g - 1))
+    assert expansion_ratio_from_pressure(critical * p_e, p_e, g, 0.0) == pytest.approx(1)  # A sonic exit
+    for f in (
+        lambda p_c: expansion_ratio_from_pressure(p_c, p_e, g, 0.0),
+        lambda p_c: thrust_coefficient(p_c, p_e, g),
+    ):
+        with pytest.raises(ValueError, match="choked"):
+            f(onp.array([2, 0.99]) * critical * p_e)
+        opti = asb.Opti()
+        opti.minimize(f(opti.variable(init_guess=1.5 * p_e)))
+        [row] = opti.initial().validity_report()["domains"]
+        assert row["distance"] == pytest.approx(critical / 1.5 - 1)
+    assert _dubious_min_combustion_pressure(0.1) > 1e5
     assert expansion_ratio_from_pressure(1e5, 5e4, g, 0.1) == pytest.approx(
-        expansion_ratio_from_pressure(_dubious_min_combustion_pressure(0.1), 5e4, g, 0.0)
+        expansion_ratio_from_pressure(1e5, 5e4, g, 0.0)
     )
 
     # Thrust is the momentum flux at the exit, rho * V^2 * A = gamma * p * M^2 * A.
@@ -74,6 +88,10 @@ def test_propellant_properties():
     assert burn_rate_coefficient(0.0) * 1e6**0.402 == pytest.approx(3.43e-3 * 1.15)
     assert burn_rate_coefficient(0.1) / burn_rate_coefficient(0.0) == pytest.approx(
         0.9 / 1.62
+    )
+    # Smooth through zero, the end of its range, where 4.x held it, with a kink
+    assert burn_rate_coefficient(-0.01) / burn_rate_coefficient(0.0) == pytest.approx(
+        1.01 / 0.938
     )
     assert c_star(0.0) == pytest.approx(1380.2)
     assert c_star(0.1) == pytest.approx(1274.9, abs=0.1)

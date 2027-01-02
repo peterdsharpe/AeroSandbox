@@ -68,8 +68,6 @@ def burn_rate_coefficient(oxamide_fraction):
         {"oxamide_fraction": (oxamide_fraction, 0, 0.15)},
         source="Its docstring: a strand burner fit as of 2020-02-21",
     )
-    oxamide_fraction = np.fmax(oxamide_fraction, 0)
-
     return a_0 * (1 - oxamide_fraction) / (1 + lamb * oxamide_fraction)
 
 
@@ -155,13 +153,48 @@ def gamma(oxamide_fraction):
     return coefs[0] + coefs[1] * oxamide_fraction + coefs[2] * oxamide_fraction**2
 
 
+def _choked_pressure_ratio(model: str, chamber_pressure, exit_pressure, gamma):
+    """
+    Return exit_pressure / chamber_pressure, for the formulas of `model`, which take the nozzle as choked, with a sonic
+    throat and a supersonic exit. Check that it is: that the chamber pressure is at least
+    ((gamma + 1) / 2) ** (gamma / (gamma - 1)) times the exit pressure (1.79 for gamma = 1.238). Numbers outside raise a
+    `ValueError`; for unknowns, `OptiSol.validity_report()` tells.
+    """
+    critical_ratio = ((gamma + 1) / 2) ** (gamma / (gamma - 1))  # Of the pressures, where the exit is sonic
+    # The exit pressure over the chamber pressure, in units of its critical value: at most 1 where the nozzle is choked
+    critical_fraction = exit_pressure / chamber_pressure * critical_ratio
+    if not np.is_symbolic(critical_fraction) and np.any(
+        np.get_value(critical_fraction) > 1
+    ):
+        raise ValueError(
+            f"`{model}()` is for a choked nozzle, with a sonic throat, where the chamber pressure is at least "
+            "((gamma + 1) / 2) ** (gamma / (gamma - 1)) times the exit pressure (1.79 for gamma = 1.238), but it is less "
+            "(at least at one point)."
+        )
+    declare_domain(
+        model,
+        {
+            "exit_pressure / chamber_pressure * ((gamma + 1) / 2) ** (gamma / (gamma - 1))": (
+                critical_fraction,
+                0,
+                1,
+            )
+        },
+        source="A choked nozzle, with a sonic throat (Rocket Propulsion Elements, 8th Edition, Chapter 3)",
+    )
+    return critical_fraction / critical_ratio  # Through the declared fraction, so that the report finds it
+
+
 def expansion_ratio_from_pressure(
     chamber_pressure, exit_pressure, gamma, oxamide_fraction
 ):
     r"""
     Find the nozzle expansion ratio from the chamber and exit pressures.
 
-    The expansion ratio is the area of the nozzle's exit divided by that of its throat.
+    The expansion ratio is the area of the nozzle's exit divided by that of its throat. This is for a choked nozzle,
+    with a sonic throat, where the chamber pressure is at least ((gamma + 1) / 2) ** (gamma / (gamma - 1)) times the
+    exit pressure (1.79 for gamma = 1.238). Numbers below raise a `ValueError`; in an optimization,
+    `OptiSol.validity_report()` lists them, and the formula continues smoothly down to the exit pressure.
 
     Reference: Rocket Propulsion Elements, 8th Edition, Equation 3-25
 
@@ -174,26 +207,26 @@ def expansion_ratio_from_pressure(
     gamma : scalar
         Exhaust gas ratio of specific heats [units: dimensionless].
     oxamide_fraction : scalar
-        Oxamide mass fraction of the propellant. Used to enforce a minimum stable combustion
-        chamber pressure.
+        Oxamide mass fraction of the propellant. Unused since version 5.0: the expansion ratio does not depend on
+        it. Before, a chamber pressure below the lowest at which the propellant burns steadily, by a model of
+        doubtful accuracy, counted as that pressure, without notice.
 
     Returns
     -------
     scalar
         Expansion ratio, A_e / A_t [units: dimensionless].
     """
-    chamber_pressure = np.fmax(
-        chamber_pressure, _dubious_min_combustion_pressure(oxamide_fraction)
+    pressure_ratio = _choked_pressure_ratio(
+        "expansion_ratio_from_pressure", chamber_pressure, exit_pressure, gamma
     )
-    chamber_pressure = np.fmax(chamber_pressure, exit_pressure * 1.5)
 
     AtAe = (
         ((gamma + 1) / 2) ** (1 / (gamma - 1))
-        * (exit_pressure / chamber_pressure) ** (1 / gamma)
+        * pressure_ratio ** (1 / gamma)
         * np.sqrt(
             (gamma + 1)
             / (gamma - 1)
-            * (1 - (exit_pressure / chamber_pressure) ** ((gamma - 1) / gamma))
+            * (1 - pressure_ratio ** ((gamma - 1) / gamma))
         )
     )
     er = 1 / AtAe
@@ -205,7 +238,8 @@ def thrust_coefficient(chamber_pressure, exit_pressure, gamma, p_a=None, er=None
     Compute the nozzle thrust coefficient, C_F.
 
     The thrust coefficient is a figure of merit for the nozzle expansion process: the thrust
-    divided by the chamber pressure and the area of the throat.
+    divided by the chamber pressure and the area of the throat. This is for a choked nozzle, as
+    `expansion_ratio_from_pressure()` is, with the same check.
 
     Reference: Equation 1-33a in Huzel and Huang.
 
@@ -230,12 +264,15 @@ def thrust_coefficient(chamber_pressure, exit_pressure, gamma, p_a=None, er=None
     """
     if (p_a is None and er is not None) or (er is None and p_a is not None):
         raise ValueError("Both p_a and er must be provided.")
+    pressure_ratio = _choked_pressure_ratio(
+        "thrust_coefficient", chamber_pressure, exit_pressure, gamma
+    )
     C_F = (
         2
         * gamma**2
         / (gamma - 1)
         * (2 / (gamma + 1)) ** ((gamma + 1) / (gamma - 1))
-        * (1 - (exit_pressure / chamber_pressure) ** ((gamma - 1) / gamma))
+        * (1 - pressure_ratio ** ((gamma - 1) / gamma))
     ) ** 0.5
     if p_a is not None and er is not None:
         C_F += er * (exit_pressure - p_a) / chamber_pressure
@@ -248,7 +285,7 @@ if __name__ == "__main__":
     import pandas as pd
 
     # Oxamide Function tests
-    oxamides = np.linspace(-0.3, 0.5, 200)
+    oxamides = np.linspace(*W_OM_VALID_RANGE, 200)
     burn_rate_coefficients = burn_rate_coefficient(oxamides)
     c_stars = c_star(oxamides)
     min_combustion_pressures = _dubious_min_combustion_pressure(oxamides)
@@ -268,7 +305,7 @@ if __name__ == "__main__":
 
     # # ER_from_P test
     chamber_pressure_inputs = np.logspace(5, 6, 200)
-    exit_pressure_inputs = np.logspace(4, 5, 200)
+    exit_pressure_inputs = np.logspace(4, 4.6, 200)  # All choked: 2.5 times below the chamber pressures, or more
     ox_for_test = 0
     chamber_pressures = []
     exit_pressures = []

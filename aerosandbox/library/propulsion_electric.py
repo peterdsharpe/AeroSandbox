@@ -3,7 +3,7 @@ from aerosandbox._callers import _user_stacklevel
 
 import aerosandbox.numpy as np
 from typing import Any, Literal
-from aerosandbox.common import _find_in, _get_numbers, _is_captured, _solve_at_reference
+from aerosandbox.common import _find_in, _get_numbers, _is_captured, _Results, _solve_at_reference
 from aerosandbox.numpy._dispatch import convert_like
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.modeling.validity import declare_domain
@@ -188,9 +188,9 @@ def motor_propeller_battery_performance(
         Efficiency of the ESC. Defaults to 0.98, as in `electric_propeller_propulsion_analysis()`.
         Small ones can have lower efficiencies, especially at a low throttle.
     opti : Opti | None
-        An asb.Opti environment. Needed if any of the other inputs is an optimization variable. Then,
-        this adds the rpm and the propeller's inflow angles to it as variables, with their governing
-        equations as constraints. The rpm starts where motor and propeller match at the initial guess, so
+        The asb.Opti of the inputs, if any of them is an optimization variable or parameter. Not needed:
+        this finds it in them. Then, this adds the rpm and the propeller's inflow angles to it as
+        variables, with their governing equations as constraints. The rpm starts where motor and propeller match at the initial guess, so
         give initial guesses for which the throttle is below 1 (this warns if not), and constrain
         `result["throttle"] <= 1`.
 
@@ -427,7 +427,7 @@ def electric_propeller_propulsion_analysis(
     gearbox_efficiency: float = 1,
     esc_efficiency: float = 0.98,
     battery_discharge_efficiency: float = 0.985,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """
     Perform a propulsion analysis for an electric propeller-driven aircraft.
 
@@ -482,38 +482,42 @@ def electric_propeller_propulsion_analysis(
 
     Returns
     -------
-    dict[str, float]
-        A dictionary of all the local variables of the analysis (i.e., `locals()`), keyed by
-        name. This includes every input argument (e.g., "total_thrust", "op_point") as well as
-        every intermediate quantity computed during the analysis. Note that a few values are not
-        floats: "op_point" is the given OperatingPoint object, "motor_parameters_per_motor" is
-        the dictionary returned by `motor_electric_performance()`, and
-        "propeller_shaft_power_from_thrust" is an (internal) function reference.
-
-        Of particular note are the following keys:
+    dict[str, Any]
+        A dictionary, with arrays as values if any input is an array. Powers are of all engines together:
 
         * "air_power": The power delivered to the air (thrust * velocity) [W]
-        * "shaft_power": The power at the propeller shaft (after the gearbox; rotational speed *
+        * "shaft_power": The power at the propeller shafts (after the gearboxes; rotational speed *
           torque) [W]
-        * "motor_electrical_power": The electrical power input to the motor [W]
-        * "esc_electrical_power": The electrical power input to the ESC [W]
+        * "motor_electrical_power": The electrical power input to the motors [W]
+        * "esc_electrical_power": The electrical power input to the ESCs [W]
+        * "wire_power_loss": The power lost in the wires [W]
         * "battery_power": The power draw from the battery [W]
         * "battery_current": The current draw from the battery [A]
 
-        * "propeller_efficiency": The propulsive efficiency of the propeller, defined as
+        * "propeller_efficiency": The propulsive efficiency of the propellers, defined as
           (air_power / shaft_power).
-        * "motor_efficiency": The efficiency of the motor, defined as
+        * "motor_efficiency": The efficiency of the motors, defined as
           (shaft_power / motor_electrical_power).
         * "wire_efficiency": The efficiency of the ESC-to-battery wiring, accounting for
           resistive losses.
         * "overall_efficiency": The overall efficiency of the propulsion system, defined as
           (air_power / battery_power).
 
-        Other intermediate keys include "propulsive_area_per_propeller",
-        "propulsive_area_total", "propeller_wake_dynamic_pressure", "propeller_wake_velocity",
-        "propeller_tip_speed", "propeller_rads_per_sec", "propeller_rpm",
-        "propeller_advance_ratio", "motor_rpm", "motor_rads_per_sec", "motor_torque_per_motor",
-        and "wire_power_loss".
+        * "propulsive_area_per_propeller", "propulsive_area_total": The areas of the propeller disks,
+          of one and of all [m^2]
+        * "propeller_wake_velocity" [m/s], "propeller_wake_dynamic_pressure" [Pa]: Far behind the
+          disks, by momentum theory
+        * "propeller_tip_speed": The rotational speed of the blade tips [m/s]
+        * "propeller_rads_per_sec" [rad/s], "propeller_rpm" [rpm]: The rotation speed of the propellers
+        * "J": The advance ratio, V / (n D), with n in revolutions per second, as the "J" of
+          `asb.BladeElementMomentum`. Before version 5, the key "propeller_advance_ratio" was
+          V / (omega R), pi times less.
+        * "motor_rpm" [rpm], "motor_rads_per_sec" [rad/s]: The rotation speed of the motors
+        * "motor_torque_per_motor": [N m]
+        * "motor_parameters_per_motor": The results of `motor_electric_performance()` for one motor
+
+        Before version 5, the inputs were keys too, and the function `propeller_shaft_power_from_thrust`: these
+        raise a `KeyError` that says what to use.
     """
 
     ### Propeller Analysis
@@ -533,7 +537,7 @@ def electric_propeller_propulsion_analysis(
     propeller_rads_per_sec = propeller_tip_speed / (propeller_diameter / 2)
     propeller_rpm = propeller_rads_per_sec * 60 / (2 * np.pi)
 
-    propeller_advance_ratio = op_point.velocity / propeller_tip_speed
+    J = op_point.velocity / (propeller_rpm / 60 * propeller_diameter)
 
     air_power = total_thrust * op_point.velocity
 
@@ -587,7 +591,53 @@ def electric_propeller_propulsion_analysis(
     ### Overall
     overall_efficiency = air_power / battery_power
 
-    return locals()
+    return _PropulsionAnalysis(
+        air_power=air_power,
+        shaft_power=shaft_power,
+        motor_electrical_power=motor_electrical_power,
+        esc_electrical_power=esc_electrical_power,
+        wire_power_loss=wire_power_loss,
+        battery_power=battery_power,
+        battery_current=battery_current,
+        propeller_efficiency=propeller_efficiency,
+        motor_efficiency=motor_efficiency,
+        wire_efficiency=wire_efficiency,
+        overall_efficiency=overall_efficiency,
+        propulsive_area_per_propeller=propulsive_area_per_propeller,
+        propulsive_area_total=propulsive_area_total,
+        propeller_wake_velocity=propeller_wake_velocity,
+        propeller_wake_dynamic_pressure=propeller_wake_dynamic_pressure,
+        propeller_tip_speed=propeller_tip_speed,
+        propeller_rads_per_sec=propeller_rads_per_sec,
+        propeller_rpm=propeller_rpm,
+        J=J,
+        motor_rpm=motor_rpm,
+        motor_rads_per_sec=motor_rads_per_sec,
+        motor_torque_per_motor=motor_torque_per_motor,
+        motor_parameters_per_motor=motor_parameters_per_motor,
+    )
+
+
+class _PropulsionAnalysis(_Results):
+    """
+    The results of `electric_propeller_propulsion_analysis()`. Before version 5, they were all of its local variables:
+    those that are gone raise a `KeyError` that says what to use.
+    """
+
+    _guide = ""  # Its docstring lists the keys
+    _old_keys = {
+        "propeller_advance_ratio": "'J', V / (n D) as in `BladeElementMomentum`, which is pi times its value, V / "
+        "(omega R)",
+        "propeller_shaft_power_from_thrust": "left out, as it is a function: import it from "
+        "`aerosandbox.library.propulsion_propeller`",
+    } | {
+        name: "left out, as it is an input: use the value that you gave"
+        for name in (
+            "total_thrust", "n_engines", "propeller_diameter", "op_point", "motor_kv", "motor_no_load_current",
+            "motor_resistance", "wire_resistance", "battery_voltage", "propeller_tip_mach", "gearbox_ratio",
+            "gearbox_efficiency", "esc_efficiency", "battery_discharge_efficiency",
+        )
+    }  # fmt: skip
 
 
 def motor_resistance_from_no_load_current(no_load_current):
@@ -908,7 +958,8 @@ def mass_wires(
         rating.
     wire_packing_factor : float
         What fraction of the enclosed cross section is conductor? This is 1 for solid wire,
-        and less for stranded wire.
+        and less for stranded wire. The rest, the gaps between the strands, is air: the
+        insulator is a ring around them.
     insulator_density : float
         Density of the insulator [kg/m^3].
     insulator_dielectric_strength : float
@@ -988,9 +1039,9 @@ def mass_wires(
             insulator_min_thickness,
             softness=0.005 * u.inch,
         )
-        radius_conductor = (area_conductor / wire_packing_factor / np.pi) ** 0.5
+        radius_conductor = (area_conductor / wire_packing_factor / np.pi) ** 0.5  # Of the strands, gaps included
         radius_insulator = radius_conductor + insulator_thickness
-        area_insulator = np.pi * radius_insulator**2 - area_conductor
+        area_insulator = np.pi * (radius_insulator**2 - radius_conductor**2)
         volume_insulator = area_insulator * wire_length
         mass_insulator = insulator_density * volume_insulator
     else:

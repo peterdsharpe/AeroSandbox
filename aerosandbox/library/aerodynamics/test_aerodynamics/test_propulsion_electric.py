@@ -92,7 +92,7 @@ def test_electric_propeller_propulsion_analysis_by_hand():
         "propeller_wake_dynamic_pressure": atmosphere.density() * V_wake**2 / 2,
         "shaft_power": shaft_power,
         "propeller_rpm": rpm,
-        "propeller_advance_ratio": V / (0.6 * atmosphere.speed_of_sound()),
+        "J": V / (rpm / 60 * diameter),  # As in `BladeElementMomentum`
         "motor_rpm": 3 * rpm,
         "motor_torque_per_motor": torque,
         "motor_electrical_power": motor_power,
@@ -106,6 +106,12 @@ def test_electric_propeller_propulsion_analysis_by_hand():
         "overall_efficiency": thrust * V / battery_power,
     }
     assert {key: result[key] for key in expected} == pytest.approx(expected)
+
+    # Keys of 4.x that are gone say what to use: 4.x's advance ratio was V / (omega R), pi times less
+    with pytest.raises(KeyError, match="'J'.* pi times"):
+        result["propeller_advance_ratio"]
+    with pytest.raises(KeyError, match="input"):
+        result.get("op_point")
 
 
 class MotorAndBattery(TypedDict):
@@ -487,7 +493,7 @@ def test_mass_wires():
     )
 
     # A stranded wire that is half air is 2^0.5 times as thick. Its insulator, 1 mm of a better
-    # material, is around that; the mass also counts the insulator between the strands.
+    # material, is a ring around that: the gaps between the strands are air (4.6 counted them as insulator).
     stranded = mass_wires(
         **kwargs,
         material="copper",
@@ -498,9 +504,10 @@ def test_mass_wires():
         return_dict=True,
     )
     assert stranded["insulator_thickness"] == pytest.approx(1e-3, rel=1e-2)
-    radius = (2 * 16.78e-6 / np.pi) ** 0.5 + stranded["insulator_thickness"]
+    inner = (2 * 16.78e-6 / np.pi) ** 0.5
+    outer = inner + stranded["insulator_thickness"]
     assert stranded["mass_insulator"] == pytest.approx(
-        (np.pi * radius**2 - 16.78e-6) * 10 * 1000
+        np.pi * (outer**2 - inner**2) * 10 * 1000
     )
     # At a low voltage, its strength does not matter, but it cannot be made thinner than this.
     thick = mass_wires(

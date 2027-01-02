@@ -61,6 +61,7 @@ class _Results(dict):
     """
 
     _old_keys: dict[str, str] = _RENAMED_RESULTS  # Keys of earlier versions, and what to write instead
+    _guide = " See the guide 'Results of the analyses'."  # Where the keys are listed
 
     def _is_renamed(self, key) -> bool:
         return not dict.__contains__(self, key) and (
@@ -81,7 +82,7 @@ class _Results(dict):
     def __missing__(self, key):
         if key in self._old_keys:
             raise _renamed.with_guide(
-                KeyError(f"{key!r} is now {self._old_keys[key]}. See the guide 'Results of the analyses'.")
+                KeyError(f"{key!r} is now {self._old_keys[key]}.{self._guide}")
             )
         if _renamed.RENAMED.get(key) in self:
             raise _renamed.with_guide(
