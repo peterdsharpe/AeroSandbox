@@ -2343,9 +2343,17 @@ class Wing(AeroSandboxObject):
         where they are unknowns (of an `Opti`, traced), each straight section with a span counts, which gives the same
         skin where there is none. (The root, where a symmetric wing's halves meet, is `_root_fade`'s.) None for none.
         """
-        directions, has_span = self._get_span_directions()
-        numbers = np.is_number(directions)
-        values = onp.asarray(np.get_value(directions), dtype=float) if numbers else None
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        if type(xyz_le) is onp.ndarray and self._x_axis is None:  # Of numbers, as `_frames_of_numbers()`, at once
+            vectors = (xyz_le[1:] - xyz_le[:-1]) * _YZ
+            has_span = ~(onp.add.reduce(vectors**2, axis=1) <= 1e-16)
+            values = vectors / onp.where(has_span, onp.linalg.norm(vectors, axis=1), 1)[:, None]
+        else:
+            has_span = onp.array([self._section_has_span(i) for i in range(len(self.xsecs) - 1)], dtype=bool)
+            if not has_span.any():  # (No frames: `_get_span_directions()` raises)
+                return None
+            directions = self._get_span_directions()[0]
+            values = onp.asarray(np.get_value(directions), dtype=float) if np.is_number(directions) else None
         sections = onp.flatnonzero(has_span)
 
         def is_kink(e: int) -> bool:
