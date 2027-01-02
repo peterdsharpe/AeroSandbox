@@ -7360,8 +7360,8 @@ class OptiSol:
 
         def written(values: _onp.ndarray, rows: _onp.ndarray) -> Any:
             """One number where all elements have it, else a list; None for none (NaN, infinite, or not a number)."""
-            values = [float(x) if _onp.isfinite(x) else None for x in values[rows]]
-            return values[0] if len(set(values)) == 1 else values
+            numbers = [float(x) if _onp.isfinite(x) else None for x in values[rows]]
+            return numbers[0] if len(set(numbers)) == 1 else numbers
 
         record = {
             "format": 1,  # Of the record, for readers of later versions
