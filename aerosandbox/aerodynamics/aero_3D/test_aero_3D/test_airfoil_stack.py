@@ -265,6 +265,12 @@ def test_own_method_in_analyses_that_blend_airfoils(analysis):
     with pytest.warns(UserWarning, match="ignored between two cross-sections"):
         assert get_CD(clean, tripped) == pytest.approx(CD, rel=1e-2)
 
+    # The same subclass on both ends doesn't help if the airfoils differ
+    other = "naca0012"
+    with pytest.warns(UserWarning, match="even if both are of the same subclass"):
+        CD_of_subclass = get_CD(tripped, TrippedAirfoil(other))
+    assert CD_of_subclass == pytest.approx(get_CD(clean, asb.Airfoil(other)))
+
 
 @pytest.mark.parametrize(
     "analysis",
