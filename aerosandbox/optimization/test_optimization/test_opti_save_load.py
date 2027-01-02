@@ -337,11 +337,13 @@ def test_records(tmp_path):
 
 
 def test_a_record_is_a_start(tmp_path):
-    """As its file, with the duals, bit for bit, or by label: a row of the table as it is, or a dictionary"""
+    """As its file, with the duals, bit for bit, or by label: a row of the table as it is, or a dictionary.
+    Its file is "run.npz", also by the name "run", as `numpy.savez()` adds ".npz" (else `load_records("*.npz")` misses it)."""
     opti, span, chord = make_record_problem()
     sol = opti.solve(verbose=False)
-    path = tmp_path / "run.npz"
+    path = tmp_path / "run"
     sol.save(path)
+    assert [file.name for file in tmp_path.iterdir()] == ["run.npz"]
     another = asb.Opti()  # Of another problem, so that the table has a variable that this record has not
     z = another.variable(init_guess=2.0)
     another.minimize(z**2)
@@ -352,7 +354,8 @@ def test_a_record_is_a_start(tmp_path):
     other, *_ = make_record_problem()
     other.set_initial(table.loc[0])  # The row as it is
     assert other.initial()(other.x) == pytest.approx(sol(opti.x), rel=1e-15)
-    other, *_ = make_record_problem()
+    (tmp_path / "run").write_bytes((tmp_path / "another.npz").read_bytes())  # A file by the name, as saved before
+    other, *_ = make_record_problem()  # ".npz" was added: the one saved with it is read
     other.set_initial(path, initialize_duals=True)
     assert onp.array_equal(other.initial()(other.x), sol(opti.x))
     assert onp.array_equal(other.initial()(other.lam_g), sol(opti.lam_g))

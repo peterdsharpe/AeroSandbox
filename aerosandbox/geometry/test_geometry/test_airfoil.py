@@ -1172,6 +1172,32 @@ def test_normalize_has_finite_derivatives_at_the_trailing_edge():
     assert normalized.coordinates.detach().numpy() == pytest.approx(expected.coordinates, rel=1e-14, abs=1e-15)
 
 
+def test_numbers_of_an_airfoil_that_are_tensors_which_require_grad():
+    """A blend's fraction, a translation and a polygon's scale: they met NumPy's arrays as raw tensors, which raised
+    ("Can't call numpy() on Tensor that requires grad", or another TypeError)."""
+    torch = pytest.importorskip("torch")
+    a, b = asb.Airfoil("naca4412"), asb.Airfoil("naca0012")
+    kulfan, other = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca0012")
+    polygon = asb.Polygon(a.coordinates)
+    cases = {
+        "blend": lambda f: a.blend_with_another_airfoil(b, f).coordinates,
+        "Kulfan blend": lambda f: np.stack(kulfan.blend_with_another_airfoil(other, f).upper_weights),
+        "translate": lambda f: a.translate(f, f).coordinates,
+        "Polygon.scale": lambda f: polygon.scale(f, f).coordinates,
+    }
+    for name, function in cases.items():
+        fraction = torch.tensor(0.3, dtype=torch.float64, requires_grad=True)
+        value: Any = function(fraction)
+        (gradient,) = torch.autograd.grad(value.sum(), fraction)
+        h = 1e-6
+        difference = (np.sum(function(0.3 + h)) - np.sum(function(0.3 - h))) / (2 * h)
+        assert value.detach().numpy() == pytest.approx(function(0.3), rel=1e-12, abs=1e-14), name
+        assert float(gradient) == pytest.approx(difference, rel=1e-6), name
+    fractions = torch.tensor([0.0, 0.3, 1.0], dtype=torch.float64)
+    blends = torch.vmap(cases["blend"])(fractions)
+    assert blends.numpy() == pytest.approx(np.stack([cases["blend"](float(f)) for f in fractions]), rel=1e-12, abs=1e-14)
+
+
 def test_corners_of_points_that_an_optimizer_moves_are_held():
     """
     Where the curve breaks (a flap's hinge drawn into the points) is a choice by the points' values: held in an

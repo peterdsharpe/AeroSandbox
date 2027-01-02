@@ -35,8 +35,20 @@ def test_geometry_agrees_with_coordinates(TE_thickness):
         values = getattr(kulfan, key)(x)
         assert values == pytest.approx(getattr(airfoil, key)(x), abs=1e-5)
         assert getattr(kulfan, key)(x[3]) == pytest.approx(values[3], rel=1e-9)
+        assert np.shape(getattr(kulfan, key)(np.array(x[3]))) == ()  # As of a number, and as `Airfoil`'s
     assert kulfan.max_thickness() == pytest.approx(airfoil.max_thickness(), abs=1e-5)
     assert kulfan.max_camber() == pytest.approx(airfoil.max_camber(), abs=1e-5)
+
+
+@pytest.mark.parametrize("N2, expected, tolerance", [(0.5, 180, 1), (1.5, -0.2046, 0.01)])
+def test_trailing_edge_angle_of_other_class_functions(N2, expected, tolerance):
+    """
+    With N2 < 1, the sides end vertical; with N2 > 1, along the chord, but for the trailing-edge thickness (0.36%):
+    the points approach this. (Before, 1.4 and 76.7 degrees, as if N2 were 1.)
+    """
+    kulfan = asb.Airfoil("naca0012").to_kulfan_airfoil(N2=N2)
+    assert kulfan.TE_angle_deg() == pytest.approx(expected, abs=1e-3)
+    assert kulfan.to_airfoil(n_points_per_side=20000).TE_angle_deg() == pytest.approx(expected, abs=tolerance)
 
 
 def test_maxima_are_those_of_the_smooth_curves():
@@ -162,6 +174,8 @@ def test_operations_agree_with_those_on_coordinates():
                 getattr(expected, key)(x), abs=1e-4
             )
         assert changed.area() == pytest.approx(expected.area(), rel=1e-3)
+    # A flap keeps the points of the coordinates, as of an `Airfoil` (not the 101 of `upper_coordinates()`)
+    assert len(kulfan.add_control_surface(deflection_deg=5).coordinates) == len(kulfan.coordinates)
 
 
 @pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
@@ -190,6 +204,48 @@ def test_blend_by_a_traced_fraction(AirfoilClass):
         lambda f: airfoil.blend_with_another_airfoil(other, f).max_camber()
     )(0.5)
     assert slope == pytest.approx(other.max_camber(), rel=1e-3)
+
+
+@pytest.mark.parametrize("a, b, fraction", [
+    ("naca0012", "s1223", 0.3), ("naca4412", "sd7037", 0.5), ("naca0012", "naca6412", 0.8), ("e387", "naca0008", 0.25),
+])
+def test_blend_by_a_variable_has_the_aerodynamics_of_a_blend_by_a_number(a, b, fraction):
+    """
+    In the airfoils' own axes, as a wing takes it. Its Kulfan shape sits in their normalized axes, and it kept their
+    blended turn, nose down: the lift was 2.2% less for naca0012 and naca6412 at 0.8, 1.4% for naca4412 and sd7037.
+    """
+    airfoil, other = asb.Airfoil(a), asb.Airfoil(b)
+    number = airfoil.blend_with_another_airfoil(other, fraction).get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"]
+    opti = asb.Opti()
+    f = opti.variable(init_guess=fraction)
+    opti.subject_to(f == fraction)
+    opti.minimize((f - fraction) ** 2)
+    blend = airfoil.blend_with_another_airfoil(other, f)
+    CL = blend.get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"]
+    sol = opti.solve(verbose=False)
+    assert sol(CL) == pytest.approx(number, rel=4e-3)
+    assert sol(blend).get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"] == pytest.approx(sol(CL), rel=1e-9)
+
+
+def test_a_KulfanAirfoil_blends_weights_by_any_fraction():
+    """With an Airfoil, those of its fit, `to_kulfan_airfoil()`: a plain KulfanAirfoil, by a number as by a variable.
+    By a variable, it was the blend of the Airfoil in its own axes, whose turn wings took (its coordinates did not)."""
+    kulfan, airfoil = asb.KulfanAirfoil("naca0012"), asb.Airfoil("naca4412")
+    fit = airfoil.to_kulfan_airfoil()
+    assert np.array_equal(kulfan.blend_with_another_airfoil(airfoil, 1.0).upper_weights, fit.upper_weights)
+    assert np.array_equal(
+        kulfan.blend_with_another_airfoil(fit, 0.3).upper_weights, 0.7 * kulfan.upper_weights + 0.3 * fit.upper_weights
+    )
+    number = kulfan.blend_with_another_airfoil(airfoil, 0.5)
+    opti = asb.Opti()
+    f = opti.variable(init_guess=0.5)
+    opti.subject_to(f == 0.5)
+    blend = kulfan.blend_with_another_airfoil(airfoil, f)
+    assert type(blend) is asb.KulfanAirfoil
+    CL = blend.get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"]
+    sol = opti.solve(verbose=False)
+    assert sol(CL) == pytest.approx(number.get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"], rel=1e-9)
+    assert sol(blend).upper_weights == pytest.approx(number.upper_weights, rel=1e-12)
 
 
 def test_what_a_KulfanAirfoil_cannot_do():
