@@ -2731,7 +2731,7 @@ class Opti:
             if len(self._problem.variables) == len(x._problem.variables):  # Of this problem
                 self._set_initial_from_sol(x, initialize_primals, initialize_duals)
             else:  # Of variables still to come, or of another problem: by label
-                saved = cast(Opti, x.opti)._checkpoint_arrays(x._values, 0)
+                saved = x.opti._checkpoint_arrays(x._values, 0)
                 self._keep_start(saved, "the solution", initialize_primals, initialize_duals, False)
         elif isinstance(x, (str, Path, dict)) or _is_row(x):
             if value is not None:
@@ -6244,7 +6244,7 @@ class Opti:
                 and not (_onp.ndim(value) == 0 and _onp.isnan(_onp.asarray(value, dtype=float)))
             }
             saved["variables"] = _onp.array(list(saved), dtype=str)
-            return saved, "this dictionary"
+            return cast("dict[str, Any]", saved), "this dictionary"
         with _onp.load(path) as file:
             return {key: file[key] for key in file.files}, str(path)
 
