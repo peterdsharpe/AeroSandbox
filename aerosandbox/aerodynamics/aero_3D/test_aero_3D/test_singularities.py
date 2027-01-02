@@ -111,8 +111,9 @@ def test_horseshoe_follows_from_biot_savarts_law(point):
 
 def test_a_bound_leg_induces_nothing_on_itself():
     """
-    At points on the bound leg, up to rounding, the velocity is that of the trailing legs alone. Computed with
-    cancellation, |a||b| + a.b once made rounding noise of velocities of the order of the strength there.
+    At points on the bound leg, up to rounding, the velocity is that of the trailing legs alone. Exactly on it, it is
+    also without a core.
+    Computed with cancellation, |a||b| + a.b once made rounding noise of velocities of the order of the strength there.
     """
     left, right = (
         np.array([0.3127, -1.7431, 0.2219]),
@@ -136,6 +137,8 @@ def test_a_bound_leg_induces_nothing_on_itself():
         vortex_core_radius=1e-8,
     ).T
     assert velocity == pytest.approx(trailing_leg(right) - trailing_leg(left), abs=1e-9)
+    middle = get_horseshoe_velocity((0.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 1.0, 0.0), vortex_core_radius=0)
+    assert middle == pytest.approx([0, 0, -1 / (2 * np.pi)])  # The trailing legs' alone
 
 
 def test_downwash_on_the_centerline_of_a_horseshoe():
@@ -372,3 +375,22 @@ def test_viscous_radius_of_a_point_source():
         r, 0, 0, 0, 0, 0, viscous_radius=0.01
     )
     assert u * 4 * np.pi * r**2 == pytest.approx([0, 0.5, 1, 1, 1], abs=0.005)
+
+
+@pytest.mark.parametrize("radius", [1e-8, 0.01])
+@pytest.mark.parametrize("behind", [0.25, 25.0], ids=["1 chord", "100 chords"])
+def test_core_of_a_trailing_leg_is_as_wide_all_along_it(radius, behind):
+    """
+    At a distance d from the line of a trailing leg, its core lowers the velocity by d^2 / (d^2 + r^2), as a Scully
+    vortex, at 1 and at 100 chords of 0.25 m behind the start: half of it at d = r. It was on |a| - a.u, about
+    d^2 / (2 x) at x behind the start, so that its radius grew to sqrt(2 x r): 7e-5 m one chord behind, for 1e-8 m.
+    """
+    for q in (0.1, 1.0, 10.0):
+        point = (behind, 0.0, q * radius)  # Beside the left leg, along +x from the origin; the right one 1e6 m away
+
+        def get_v(core):
+            return calculate_induced_velocity_horseshoe(*point, 0, 0, 0, 0, 1e6, 0, vortex_core_radius=core)[1]
+
+        # (The core of the vertex too: |a|^2 / (|a|^2 + r^2), 1 - 1.6e-3 at worst here)
+        vertex = (behind**2 + (q * radius) ** 2) / (behind**2 + (q * radius) ** 2 + radius**2)
+        assert get_v(radius) / get_v(0) == pytest.approx(q**2 / (q**2 + 1) * vertex, rel=1e-9)

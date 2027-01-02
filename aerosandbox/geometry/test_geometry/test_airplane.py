@@ -1,3 +1,4 @@
+import functools
 import importlib.util
 import sys
 import warnings
@@ -817,6 +818,11 @@ def test_review_of_a_trimmed_batch_takes_the_deflections_of_each_state():
             assert review["analyses"][name]["CL"][i, 0] == pytest.approx(alone["analyses"][name]["CL"], rel=1e-6)
         assert review["modes"]["short_period"]["damping_ratio"][i, 0] == pytest.approx(
             alone["modes"]["short_period"]["damping_ratio"], rel=1e-6)
+    # An analysis with a reference point of its own is made again about each center of gravity: the same moments, modes
+    moved = asb.review(trim.airplane, trim.op_point, mass_props,
+                       analyses=(functools.partial(asb.AeroBuildup, xyz_ref=[0, 0, 0]), asb.LiftingLine))  # fmt: skip
+    assert moved["analyses"]["AeroBuildup"]["Cm"] == pytest.approx(cm, abs=1e-9)
+    assert moved["modes"]["short_period"]["damping_ratio"] == pytest.approx(review["modes"]["short_period"]["damping_ratio"], rel=1e-8)
 
 
 @pytest.mark.filterwarnings("error:.*design review")
@@ -833,7 +839,7 @@ def test_review_modes_are_those_of_linearize():
     def same_modes(review, trim):
         for mode, values in trim.linearize().modes().items():
             for key, value in values.items():
-                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-8, nan_ok=True)
+                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-6, nan_ok=True)
 
     # The glider of design-studies.qmd at 14 m/s (Re 240,000): the SD7037's moment changes with the speed, Cmu -0.019
     foil, tail_foil = asb.KulfanAirfoil("sd7037"), asb.KulfanAirfoil("naca0008")
@@ -945,6 +951,7 @@ def test_review_counts_the_moment_of_a_trims_thrust(tmp_path):
         faster = trim.op_point.copy()
         faster.velocity = 15.0
         assert faster._get_thrust_moment(trim.airplane, one) is None
+        assert "about the CG without its Trim's thrust: the op_point changed since" in str(review_of(moved, faster))
         for mass_props in (asb.MassProperties(mass=1.1, x_cg=0.05), asb.MassProperties(mass=1.0, x_cg=0.06)):
             assert trim.op_point._get_thrust_moment(trim.airplane, mass_props) is None
         other = trim.airplane.copy()

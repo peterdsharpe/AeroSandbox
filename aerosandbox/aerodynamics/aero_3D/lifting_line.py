@@ -21,6 +21,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
+    _stack_control_surfaces_of_points,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
@@ -173,6 +174,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
     # Whether the `section_model` is known to hold no arrays, as in the guess of `NonlinearLiftingLine`
     _section_model_gives_numbers = False
 
+    # Deflections move no vortex, only the sections' lift: a vector of them goes to the sections, one for each point
+    _takes_batches_of_deflections = True
+
     def __init__(
         self,
         airplane: Airplane,
@@ -226,11 +230,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
         vortex_core_radius : float
-            The regularization radius of each vortex core [m]. Keep it very small: the core of a trailing
-            vortex widens downstream (to sqrt(2 * x * r) at a distance x behind the bound vortex), so even 1% of
-            the chord gives wrong results, and induced velocities far downstream, as in a Trefftz plane, come out
-            smeared: for a wing of 4 m half-span, the drag from velocities 1,000 half-spans behind it is 0.8% low
-            with the default radius, and 8% low with 1e-6 m.
+            The radius of each vortex core [m]. Within it, at a distance d from the line of a vortex, its velocity falls
+            by d^2 / (d^2 + r^2), as in a Scully vortex, and the core is as wide all along the vortex. It only keeps the
+            velocity finite where a point lies on a vortex: keep it much smaller than the narrowest strip. 0 works
+            too, but for points on the line of a vortex.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
@@ -702,9 +705,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             airfoil_stack = airfoil_stack.take(
                 np.tile(np.arange(len(airfoils)), n_points)
             )
-            stacked_control_surfaces = _stack_control_surfaces(
-                control_surfaces * n_points
-            )
+            # A deflection can be a vector of the batch, too (`_takes_batches_of_deflections`)
+            stacked_control_surfaces = _stack_control_surfaces_of_points(control_surfaces, n_points)
             section_cos_sweeps = np.reshape(np.ones((n_points, 1)) * cos_sweeps, -1)
 
         def flat(x):

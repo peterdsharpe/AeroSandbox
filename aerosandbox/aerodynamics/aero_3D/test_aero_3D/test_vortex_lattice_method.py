@@ -403,7 +403,7 @@ def test_vectorized_operating_point_in_opti():
 
 
 def test_vectorized_operating_point_errors():
-    """What needs a single operating point says so."""
+    """What needs a single operating point says so; a wake along the wind of each point runs once for each, as alone."""
     op_point = asb.OperatingPoint(velocity=20, alpha_deg=onp.array([0.0, 5.0]))
     vlm = asb.VortexLatticeMethod(
         _airplane_with_tail(), op_point, spanwise_resolution=1, chordwise_resolution=1
@@ -413,9 +413,12 @@ def test_vectorized_operating_point_errors():
         vlm.get_velocity_at_points(onp.zeros((1, 3)))
 
     vlm.align_trailing_vortices_with_wind = True
-    for run in [vlm.run, vlm.run_with_stability_derivatives]:
-        with pytest.raises(ValueError, match="align_trailing_vortices_with_wind"):
-            run()
+    for run in ("run", "run_with_stability_derivatives"):
+        aligned = getattr(vlm, run)()
+        for i in range(2):
+            alone = asb.VortexLatticeMethod(_airplane_with_tail(), op_point[i], spanwise_resolution=1, chordwise_resolution=1,
+                                            align_trailing_vortices_with_wind=True)  # fmt: skip
+            assert aligned["CL"][i] == pytest.approx(getattr(alone, run)()["CL"], rel=1e-12)
 
 
 @pytest.mark.parametrize("name", ["velocity", "alpha_deg", "p"])
@@ -1448,3 +1451,45 @@ def test_warning_about_a_root_that_misses_its_mirror_image(y_root, warns):
             warnings.simplefilter("always")
             analyze()
         assert not [w for w in caught if "mirror image" in str(w.message)]
+
+
+def test_fine_strips_at_a_tip():
+    """
+    Cosine strips at the tip, much narrower than the 7e-5 m to which the core of a trailing vortex used to widen one
+    chord behind the wing: at 256 strips, the last one's lift had the wrong sign; at 512, CL was 0.21, and at 1024, -181.
+    Now the lift of the strips falls smoothly to the tip, and CL converges.
+    """
+    airplane = asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec([0, y, 0], 0.25, airfoil=asb.Airfoil("naca0010")) for y in (0, 1.0)])])  # fmt: skip
+
+    def analyze(spanwise_resolution):
+        vlm = asb.VortexLatticeMethod(
+            airplane, asb.OperatingPoint(velocity=15, alpha_deg=5),
+            spanwise_resolution=spanwise_resolution, chordwise_resolution=8,
+        )  # fmt: skip
+        return vlm.run()["CL"], np.asarray(vlm.get_spanwise_loads()["CL"])
+
+    coarse, _ = analyze(64)
+    CL, strips = analyze(256)
+    assert CL == pytest.approx(coarse, rel=2e-3)
+    tip = strips[-8:]  # From inboard to the tip
+    assert np.all(tip > 0) and np.all(np.diff(tip) < 0)
+
+
+@pytest.mark.parametrize("gap", [1e-3, 0.05])
+def test_warning_about_wings_close_above_each_other(gap):
+    """
+    Two wings of 1 m chord one above the other, whose strips don't line up: below a gap of about a fifth of a panel's
+    chord, the lattice can't tell their circulations apart, and CL is far off (-380 at 1 mm here; 4.6.2 and 5.0 before
+    this core were as far off, in other cases). The lattice says so up to a gap of 7% of the chord.
+    """
+    airfoil = asb.Airfoil("naca0012")
+    wings = [
+        asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, y, z], 1, airfoil=airfoil) for y in ys])
+        for ys, z in (((0, 2, 4), 0), ((0, 4), gap))
+    ]
+    analysis = asb.VortexLatticeMethod(
+        asb.Airplane(wings=wings), asb.OperatingPoint(velocity=20, alpha_deg=5), spanwise_resolution=2, chordwise_resolution=3
+    )
+    with pytest.warns(UserWarning, match="overlap in the same plane"):
+        analysis.run()
