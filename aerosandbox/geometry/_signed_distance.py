@@ -215,8 +215,9 @@ class _Airfoils:
                 z_terms = np.stack([*(np.array(b, float) * 1.0 if onp.isscalar(b) else b for b in bernstein),
                                     sign * chart.te_thickness / 2 + 0.0, 0.0 * chart.te_thickness,
                                     *(np.array(x, float) * 1.0 if onp.isscalar(x) else x for x in modification)])
-                x_terms = no_terms.copy()
-                x_terms[n] = 1.0  # x = sin^2
+                x_terms = np.concatenate([onp.zeros(n), np.stack([chart.chord + 0.0 * chart.te_thickness,
+                                                                  0.0 * chart.te_thickness]),
+                                          onp.zeros(k - n - 2)])  # x = chord sin^2 (the chord of a tangent, else 1)
                 sides.append([x_terms, z_terms, columns.ravel()])
                 continue
             x_terms[n], x_terms[n + 1] = float(chart.x_te[side]), float(chart.x_le)  # x = x_te sin^2 + x_le cos^2
@@ -236,7 +237,8 @@ class _Airfoils:
                     x_terms = no_terms.copy()
             else:  # Cubic in a, from the grid's start: the Hermite polynomial of the airfoil's interval, shifted
                 a0, a1 = knots[own], knots[own + 1]
-                m0, m1 = (onp.asarray(chart.slopes[side], float)[own + i] for i in (0, 1))
+                m0 = onp.asarray(chart.slopes[side], float)[own]
+                m1 = onp.asarray(chart.slopes_before[side], float)[own + 1]
                 h = a1 - a0
                 d = (z[own + 1] - z[own]) / h
                 c0, c1, c2, c3 = z[own], m0, (3 * d - 2 * m0 - m1) / h, (m0 + m1 - 2 * d) / h**2
@@ -250,7 +252,7 @@ class _Airfoils:
         ### The trailing edge, from its upper corner: cos^2 of that one, sin^2 of the lower one
         corners = [chart.evaluate(side, onp.array([onp.pi])) for side in (0, 1)]
         if isinstance(chart, _chart._KulfanChart):
-            edge = [onp.zeros(n), np.stack([0.0 * chart.te_thickness + 1.0, 0.0 * chart.te_thickness + 1.0]),
+            edge = [onp.zeros(n), np.stack([0.0 * chart.te_thickness + chart.chord, 0.0 * chart.te_thickness + chart.chord]),
                     onp.zeros(len(self.sizes))]
             edge_z = [onp.zeros(n), np.stack([-chart.te_thickness / 2, chart.te_thickness / 2]), onp.zeros(len(self.sizes))]
             te = [np.concatenate(edge), np.concatenate(edge_z)]
@@ -318,7 +320,7 @@ class _Airfoils:
                 rows[row + 2], rows[row + 3] = padded(slope, j), padded(z0 + slope * (f_grid[:-1] - f0), j)
             else:  # Cubic in a, from the grid's start: the Hermite polynomial of the chart's interval, shifted
                 a0, a1 = knots[own], knots[own + 1]
-                m0, m1 = _chart._take(slopes, own), _chart._take(slopes, own + 1)
+                m0, m1 = _chart._take(slopes, own), _chart._take(chart.slopes_before[side], own + 1)
                 h = a1 - a0
                 d = (z1 - z0) / h
                 c0, c1, c2, c3 = z0, m0, (3 * d - 2 * m0 - m1) / h, (m0 + m1 - 2 * d) / h**2

@@ -301,7 +301,10 @@ def test_airfoils_with_vertical_edges_joined_to_another():
     airfoils = [asb.Airfoil("plate", np.array(coordinates)), asb.Airfoil("naca2412")]
     wing = make_wing(([0, 0, 0], 1, 0, airfoils[0]), ([0, 2, 0], 1, 0, airfoils[1]))
     for airfoil, outline in zip(airfoils, wing._outline_coordinates()):
-        assert asb.Airfoil("joined", np.array(outline)).area() == pytest.approx(airfoil.area(), rel=1e-12)
+        points, outline = np.asarray(airfoil.coordinates), np.asarray(outline)
+        assert np.all(np.any(np.all(np.abs(points[:, None] - outline[None]) < 1e-15, axis=2), axis=1))  # All its points
+        if airfoil.name == "plate":  # And more on its lines (the NACA airfoil's nose, between two of its points)
+            assert asb.Airfoil("joined", outline).area() == pytest.approx(airfoil.area(), rel=1e-12)
 
 
 @pytest.mark.parametrize("hooked_first", [True, False])

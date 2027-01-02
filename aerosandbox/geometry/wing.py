@@ -4154,7 +4154,8 @@ def _get_airfoil_of_loft(
 class _Tangent:
     """
     A tangent of a smooth wing's airfoils at one end of a curved section (see `_curve_shapes()`): its chart, and for
-    Kulfan airfoils its parameters, as a `KulfanAirfoil` (of [m] times the knot length, not an airfoil of its own).
+    Kulfan airfoils its parameters, as a `KulfanAirfoil` (of [m] times the knot length, not an airfoil of its own), whose
+    chart is their formula with x = m sin^2(a / 2), m the chords' tangent.
     """
 
     def __init__(self, chart, kulfan: KulfanAirfoil | None = None):
@@ -4167,7 +4168,8 @@ def _kulfan_tangents(airfoils: list, chords: list, h2, curved, i: int, name: str
     at both ends of the curved section i, as `_chart.tangent_charts()` has those of other airfoils, but of their
     parameters: of the camber (wu + wl) / 2 and half thickness (wu - wl) / 2 of each pair of weights, of the leading
     edge's weight (a camber) and of the trailing edge's thickness, each times the chord. So the blend is a Kulfan
-    airfoil again, as the analyses and `Opti` need.
+    airfoil again, for geometry and the analyses alike (Peter, 2027-01-02; its thickness at an x/c can dip below both
+    airfoils' where they differ much, 1.6% at x/c 0.42 between e423 and naca0012, of equal thickness there).
     """
     from aerosandbox.geometry._loft import limited_tangents
 
@@ -4222,16 +4224,19 @@ def _curve_shapes(xsecs: list["WingXSec"], h2, curved, i: int, charts: list | No
     near = [airfoils[j] for j in around]
     from aerosandbox.geometry._chart import chart_of, tangent_charts
 
-    charts = [chart_of(a) for a in airfoils] if charts is None else charts
-    kulfans: list = [None, None]
     if all(isinstance(a, KulfanAirfoil) for a in near) and all(
         np.is_number(x) and x == y
         for a in near
         for x, y in ((a.N1, near[0].N1), (a.N2, near[0].N2), (np.length(a.upper_weights), np.length(near[0].upper_weights)),
-                     (np.length(a.lower_weights), np.length(near[0].upper_weights)))
-    ):  # For the analyses: the tangents of their parameters
+                     (np.length(a.lower_weights), np.length(near[0].lower_weights)))
+    ):  # The tangents of their parameters: each cross-section is a Kulfan airfoil, its chart the formula
+        from aerosandbox.geometry._chart import _KulfanChart
+
         kulfans = _kulfan_tangents(airfoils, chords, h2, curved, i, name)
-    tangents = [_Tangent(c, k) for c, k in zip(tangent_charts(charts, chords, h2, curved, i, name), kulfans)]
+        tangents = [_Tangent(_KulfanChart(k, chord=m), k) for k, m in zip(kulfans, (m0, m1))]
+    else:
+        charts = [chart_of(a) for a in airfoils] if charts is None else charts
+        tangents = [_Tangent(c) for c in tangent_charts(charts, chords, h2, curved, i, name)]
     return [i, tangents[0], i + 1, tangents[1]], [chords[i], 1.0, chords[i + 1], 1.0], [1.0, m0, 1.0, m1]
 
 
@@ -4249,11 +4254,11 @@ def _curve_shares(omegas: list, sigmas: list, u) -> list:
 def _get_airfoil_of_curve(xsecs: list["WingXSec"], shapes: tuple, u, loft_curve: tuple) -> Airfoil:
     """
     The airfoil at the fraction `u` of a curved section of a smooth wing, of its `_curve_shapes()`: that of both
-    cross-sections where the airfoils around are equal; else one whose chart (`_sum_chart`) is the sum of the 4 shapes'
-    charts with their shares (`_chart._SumChart`), which all of geometry reads: of airfoils of coordinates, an
-    `_AirfoilOfCurve`, at the union of the two airfoils' points; of Kulfan airfoils, for the analyses, the Kulfan
-    airfoil of the sum of their parameters and the tangents of those (`_kulfan_tangents()`), a `_KulfanOfCurve`; so
-    also for shares that are unknowns of an `Opti`, with the Kulfan parameters of airfoils of coordinates.
+    cross-sections where the airfoils around are equal; of Kulfan airfoils, the Kulfan airfoil of the sum of their
+    parameters and the tangents of those (`_kulfan_tangents()`), for geometry and the analyses alike; else one whose
+    chart (`_sum_chart`) is the sum of the 4 shapes' charts with their shares (`_chart._SumChart`), which all of
+    geometry reads: an `_AirfoilOfCurve`, at the union of the two airfoils' points, or for shares that are unknowns of
+    an `Opti`, a `_KulfanOfCurve`, with the Kulfan parameters of fits of the airfoils of coordinates.
     """
     items, omegas, sigmas = shapes
     i = items[0]
@@ -4269,14 +4274,20 @@ def _get_airfoil_of_curve(xsecs: list["WingXSec"], shapes: tuple, u, loft_curve:
         name = a.name if a.name == b.name else _blend_name(a.name, b.name, fraction)
         return _AirfoilOfLoft(name, a.coordinates + fraction * (b.coordinates - a.coordinates), a, b, fraction)
     name = a.name if a.name == b.name else _blend_name(a.name, b.name, f[2])
+    if items[1].kulfan is not None:  # Of Kulfan airfoils: the Kulfan airfoil of the sum of the parameters
+        kulfans = [a, items[1].kulfan, b, items[3].kulfan]
+        return KulfanAirfoil(
+            name=name,
+            **{key: sum(s * getattr(k, key) for s, k in zip(f, kulfans)) for key in a.kulfan_parameters},
+            N1=a.N1,
+            N2=a.N2,
+        )
     from aerosandbox.geometry._chart import _SumChart, chart_of, has_nose, outline, union_knots
 
     charts = [chart_of(a), items[1].chart, chart_of(b), items[3].chart]
     chart = _SumChart(charts, f, name)
     kulfans = None
-    if items[1].kulfan is not None:
-        kulfans = [a, items[1].kulfan, b, items[3].kulfan]
-    elif np.library_of(f) == "unsolved":  # Coordinates can't be variables
+    if np.library_of(f) == "unsolved":  # Coordinates can't be variables
         fits: list = [None] * len(xsecs)
         for j in range(max(i - 1, 0), min(i + 3, len(xsecs))):
             airfoil = xsecs[j].airfoil
@@ -4313,12 +4324,10 @@ class _AirfoilOfCurve(Airfoil):
 
 class _KulfanOfCurve(KulfanAirfoil):
     """
-    The airfoil of `_get_airfoil_of_curve()` of Kulfan airfoils (or of airfoils of coordinates, by shares that are
-    unknowns of an `Opti`): for the analyses, the Kulfan airfoil of the sum of their Kulfan parameters and of the
-    tangents of those (`_kulfan_tangents()`); its chart (`_sum_chart`), which all of geometry reads, is the sum of their
-    charts and of the tangents at each x/c (`_chart.tangent_charts()`). (The tangents of the parameters, each between its
-    two, keep a Kulfan airfoil, but not its thickness between the two: 1.6% less at x/c 0.42 between e423 and naca0012,
-    where both have the same.)
+    The airfoil of `_get_airfoil_of_curve()` of airfoils of coordinates, by shares that are unknowns of an `Opti`: for
+    the analyses, the Kulfan airfoil of the sum of the Kulfan parameters of their fits and of the tangents of those
+    (`_kulfan_tangents()`); its chart (`_sum_chart`), which all of geometry reads, is the sum of the airfoils' charts and
+    of the tangents at each x/c (`_chart.tangent_charts()`).
     """
 
     _private_data = ("_sum_chart",)

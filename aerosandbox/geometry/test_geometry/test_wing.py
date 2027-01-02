@@ -2271,20 +2271,20 @@ def test_smooth_wing_of_a_steady_taper_is_steady(kulfan):
     a, b = WingXSec([0, 0, 0], 1.0, airfoil=airfoil("naca2412")), WingXSec([0.3, 2, 0.2], 0.5, airfoil=airfoil("naca0008"))
     straight = Wing(xsecs=[a, b])
     smooth = Wing(loft="smooth", xsecs=[a, straight.subdivide_sections(2).xsecs[1], b])
-    # (Of Kulfan airfoils, to the error of the tangents' cubic curves between their 200 points, 4e-10)
-    assert smooth.volume() == pytest.approx(straight.volume(), rel=1e-12 if not kulfan else 1e-9)
+    assert smooth.volume() == pytest.approx(straight.volume(), rel=1e-12)
 
 
 def test_smooth_wing_never_leaves_its_airfoils():
     """
     Between two cross-sections of a smooth wing (of one chord, unevenly spaced), the camber and the thickness at each
-    x/c stay between those of the two airfoils at their points, so the sides never cross (with the curve's own 4 weights,
-    some negative, the trailing edge's corners crossed between sd7037 and e423), also of Kulfan airfoils; and the
-    parameters of the Kulfan airfoils that the analyses get stay between the two airfoils'.
+    x/c of the two airfoils' points stay between those of the two airfoils, so the sides never cross (with the curve's
+    own 4 weights, some negative, the trailing edge's corners crossed between sd7037 and e423). A smooth wing of Kulfan
+    airfoils has Kulfan airfoils between them, whose parameters stay between the two airfoils' (their thickness can dip
+    below both where they differ much: Peter, 2027-01-02), and whose charts are their formulas.
     """
     import numpy as onp
 
-    from aerosandbox.geometry._chart import chart_of, union_knots
+    from aerosandbox.geometry._chart import _KulfanChart, chart_of, union_knots
 
     def camber_and_thickness(chart, angles):
         upper, lower = (chart.evaluate(side, angles)[1] for side in (0, 1))
@@ -2298,15 +2298,20 @@ def test_smooth_wing_never_leaves_its_airfoils():
         pieces = wing.subdivide_sections(8).xsecs
         for k, xsec in enumerate(pieces[:-1]):
             i = k // 8
-            near = charts[max(i - 1, 0) : i + 3]  # At the points of the airfoils around (between, the tangents' curves)
-            angles = onp.union1d(union_knots(near, 0), union_knots(near, 1))
+            if isinstance(xsec.airfoil, asb.KulfanAirfoil):
+                assert type(chart_of(xsec.airfoil)) is _KulfanChart
+                parameters = [lambda f: (f.upper_weights + f.lower_weights) / 2, lambda f: (f.upper_weights - f.lower_weights) / 2,
+                              lambda f: f.TE_thickness, lambda f: f.leading_edge_weight]  # Camber and thickness weights
+                for get in parameters:
+                    a, b = (get(airfoils[j]) for j in (i, i + 1))
+                    own = get(xsec.airfoil)
+                    assert onp.all(own >= onp.minimum(a, b) - 1e-15) and onp.all(own <= onp.maximum(a, b) + 1e-15)
+                continue
+            own_charts = charts[i : i + 2]  # At the points of the two airfoils (between, the tangents' curves)
+            angles = onp.union1d(union_knots(own_charts, 0), union_knots(own_charts, 1))
             ends = [camber_and_thickness(charts[j], angles) for j in (i, i + 1)]
             for own, a, b in zip(camber_and_thickness(chart_of(xsec.airfoil), angles), *ends):
                 assert onp.all(own >= onp.minimum(a, b) - 1e-12) and onp.all(own <= onp.maximum(a, b) + 1e-12)
-            if isinstance(xsec.airfoil, asb.KulfanAirfoil):
-                for key in ("TE_thickness", "leading_edge_weight"):
-                    a, b = (getattr(airfoils[j], key) for j in (i, i + 1))
-                    assert min(a, b) - 1e-15 <= getattr(xsec.airfoil, key) <= max(a, b) + 1e-15
 
 
 def test_smooth_wing_is_C1_in_its_airfoils():

@@ -123,7 +123,9 @@ def test_generate_cadquery_geometry_unchanged():
     """
     The volumes of the parts, as before the shared loft (AeroSandbox 5.0 at 8dd5213a), but the wings': their spline
     surfaces are the airfoils' curves joined at the same x/c (see `_chart`), as `volume()` is (the main wing's 2.7e-4
-    less than OpenCASCADE's loft of them, with its flap's hinge a corner; the fin's 7e-9).
+    less than OpenCASCADE's loft of them, with its flap's hinge a corner; the fin's 7e-9; since 2027-01-02, the main
+    wing's 5.5e-5 more: the nose of naca2412 is the least x of the parabola through its three points there, and its
+    spline has no limiter).
     The fuselage's pointed ends are vertices since 2027-01-01, where they were ellipses 0.1 mm across (31422 mm^3 more).
     """
     assembly = make_airplane().generate_cadquery_geometry()
@@ -133,8 +135,8 @@ def test_generate_cadquery_geometry_unchanged():
         volumes[child.name] = adaptive_volume(child.obj)
     assert volumes == pytest.approx(
         {
-            "Main": 126960947.03642753,
-            "Main_1": 126960947.03642753,
+            "Main": 126967916.50207362,
+            "Main_1": 126967916.50207362,
             "Fin": 11189694.447051914,
             "fuselage": 753982234.2690854,
         },
