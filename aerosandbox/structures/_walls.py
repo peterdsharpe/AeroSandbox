@@ -4,11 +4,12 @@ A built-up wing along its span as thin walls: the model of `_Sections.deflection
 The sections of `WingStructure.sections()` give the walls: the graph of the walls that carry shear (its nodes and each
 wall piece's Gauss points, where the section integrates), the webs, the caps and edge stock as booms, and the tubes.
 Each contour point warps along the span on its own (u); each station's section, in a streamwise plane (the ribs'), is
-rigid in its plane (v aft, w up, theta nose up, about the root's leading edge); all are linear between the stations. The energy: the walls' and booms' E A
-(du/dy along their fibres)^2 at the section's own Gauss points (so a plane section has the section's EA and EI), each
-wall element's G t gamma^2 (gamma the shear strain of the rigid motions and the warping, with each fibre's slope where the
-wing tapers or sweeps), and the open walls' and caps' own Saint-Venant torsion. A boom hangs on its node by a link of
-its own material's shear stiffness across its width. At the root, the plane of symmetry, the members joined across
+rigid in its plane (v aft, w up, theta nose up, about the root's leading edge); all are linear between the stations.
+The energy: the walls' and booms' E A (du/dy along their fibres)^2 at the section's own Gauss points (so a plane section
+has the section's EA and EI), each wall element's G t gamma^2 (gamma the shear strain of the rigid motions and the
+warping, with each fibre's slope where the wing tapers or sweeps; t in the stations' planes, as for E A: round a swept
+nose 1 / cos of the sweep its own), and the open walls' and caps' own Saint-Venant torsion. A boom hangs on its node by
+a link of its own material's shear stiffness across its width. At the root, the plane of symmetry, the members joined across
 it have their warping held (films hold nothing), and the section is held.
 
 Lane "walls" (2 January 2027) checked this idealization against a shell model with real ribs and Feather's own wall
@@ -94,6 +95,7 @@ class _Walls:
         own: list = []  # (member, point, share of its EA) for the forces of members
         positive: list = []  # What must be positive for a stiffness that is (see `_definite()`)
         elements = []  # Shear: (a, b, arc, twice the area about the origin, G t), each (..., S)
+        thick = []  # Of the pieces' and webs' elements, in order: their thickness in the stations' planes per their own
         walls = s._walls
         place = walls["place"] if walls is not None else {}
         n_graph = len(s.nodes) if walls is not None else 0
@@ -142,8 +144,12 @@ class _Walls:
             arc_all, area_all = np.sum(ds, axis=-1), np.sum((Xg * tz - Zg * tx) * ds, axis=-1)
             link0 = self._link(place[a], walls["ends"][j][0], shift, f"{names[0]}'s start")
             link1 = self._link(walls["ends"][j][1], place[b], shift, f"{names[0]}'s end")
-            Gt = walls["Gt"][..., j]
+            # Its G t in the stations' planes, as its E A: its thickness there is t cut (1 / cos of the angle between
+            # the sheet's normal and the plane), as an element's area of sheet is its arc times its length along the span
+            # times cut (a cover where it runs up and down across a swept wing's stations, as round its nose)
+            Gt, cuts = walls["Gt"][..., j], [1.0 if isinstance(s.cut, float) else s.cut[..., p, g] for g in range(G_)]
             for q in range(G_ + 1):
+                cut = cuts[0] if q == 0 else cuts[-1] if q == G_ else (cuts[q - 1] + cuts[q]) / 2
                 lo_arc = 0.0 if q == 0 else arc_to[..., q - 1]
                 hi_arc = arc_all if q == G_ else arc_to[..., q]
                 lo_area = 0.0 if q == 0 else area_to[..., q - 1]
@@ -154,7 +160,8 @@ class _Walls:
                 if q == G_:
                     arc, area = arc + link1[0], area + link1[1]
                 self.element_of.setdefault(("piece", j), []).append(len(elements))
-                elements.append([chain[q], chain[q + 1], full(arc), full(area), full(Gt), j])
+                elements.append([chain[q], chain[q + 1], full(arc), full(area), full(Gt * cut), j])
+                thick.append(full(cut))
                 positive.append((full(arc), ", ".join(names), "a wall element of length", "m"))
             positive.append((full(Gt), ", ".join(names), "a shear stiffness G t of", "N/m"))
         self.names_of_piece = names_of_piece
@@ -174,6 +181,7 @@ class _Walls:
             webs.append((a, b, full(E * w["t"] * h), w["web"].name, full(w["X"] + shift), full(w["top"]), full(w["bottom"])))
             self.element_of["web", k_web] = len(elements)
             elements.append([a, b, Lw, X[a] * Z[b] - Z[a] * X[b], Lw / full(flexibility), None])
+            thick.append(full(w["web"].cut))
             members[a].add(w["web"].name), members[b].add(w["web"].name)
         self.webs = webs
         booms = []  # (node, member name, its own point)
@@ -253,18 +261,7 @@ class _Walls:
         arc = np.stack([e[2] for e in elements], axis=-1)
         area = np.stack([e[3] for e in elements], axis=-1)
         Gt = np.stack(Gt_of, axis=-1)
-        # Own torsion: the open walls' G b t^3 / 3, the webs', the caps' (as the section's, without its closed cells)
-        GJ = 0 * chord_n
-        for Xl, Zl, dsl, t, E, G in s._layers:
-            if G is not None:
-                GJ = GJ + G * np.sum(np.sum(t**3 * dsl, axis=-1), axis=-1) / 3
-        for w in s._webs:
-            GJ = GJ + w["G"] * w["h"] * w["t"] ** 3 / 3
-        for (i, side), cap in s._caps.items():
-            member = s._cap_of[i]
-            if member.material is not None:
-                J = _rectangle_torsion(cap["w"], cap["h"]) if member.own_torsion is None else np.asarray(member.own_torsion)
-                GJ = GJ + member.material.shear_modulus * J
+        GJ = _own_GJ(s) + 0 * chord_n
         # Held at the root: the points of members joined there
         known = set().union(*members.values())
         unknown = [c for c in cut_names if c not in known and c not in {m.split(" (")[0] for m in known}]
@@ -286,6 +283,7 @@ class _Walls:
         self.single = _find_in([self.X, self.Z, self.EA, arc, area, Gt, GJ], _get_single_precision)
         double = functools.partial(_double, name=self.name)
         self.X, self.Z, self.EA, self.y, self.shift = map(double, (self.X, self.Z, self.EA, y, shift))
+        self.thick = double(np.stack(thick, axis=-1))
         self.webs = [tuple(double(v) if k in (2, 4, 5, 6) else v for k, v in enumerate(w)) for w in self.webs]
         dy = (self.y[..., e0 + 1] - self.y[..., e0])[..., None]
         self._groups(self.y, dy, *map(double, (arc, area, Gt, GJ)))
@@ -564,6 +562,22 @@ class _Walls:
         return at_places[..., self.places]
 
 
+def _own_GJ(s) -> Any:
+    """Of a section `s` (`_BuiltUp`): its own torsion, the open walls' G b t^3 / 3, the webs', the caps' (without its closed cells)."""
+    GJ: Any = 0.0
+    for Xl, Zl, dsl, t, E, G in s._layers:
+        if G is not None:
+            GJ = GJ + G * np.sum(np.sum(t**3 * dsl, axis=-1), axis=-1) / 3
+    for w in s._webs:
+        GJ = GJ + w["G"] * w["h"] * w["t"] ** 3 / 3
+    for (i, side), cap in s._caps.items():
+        member = s._cap_of[i]
+        if member.material is not None:
+            J = _rectangle_torsion(cap["w"], cap["h"]) if member.own_torsion is None else np.asarray(member.own_torsion)
+            GJ = GJ + member.material.shear_modulus * J
+    return GJ
+
+
 def _covered(half, *arcs) -> Any:
     """Of values: at each station, the index of the element (from the node) where a cap's half-width ends."""
     total = onp.zeros_like(onp.asarray(half, dtype=float))
@@ -713,7 +727,9 @@ class _Span:
 def _hats(yq, yp):
     """
     The weights (N, P) of linear interpolation at yq (N,) between the places yp (P,): nothing inboard of the root (that
-    goes into the clamp), and the tip's outboard of it. Which interval each lies in: held.
+    goes into the clamp), and outboard of the tip, its last element's extended, so that a load there keeps its moment
+    about the chord's direction (kept at the tip, a force e aft of a swept line's tip point, normal to it, lost e sin^2
+    of the sweep of its arm about the line). Which interval each lies in: held.
     """
     P = np.shape(yp)[-1]
 
@@ -721,11 +737,11 @@ def _hats(yq, yp):
         return tuple(int(k) for k in onp.clip(onp.searchsorted(onp.asarray(p, dtype=float), onp.asarray(q, dtype=float), side="right") - 1, -1, P - 1).ravel())
 
     k = onp.array(hold(interval, yq, yp, message="between which stations of a structure each load lies"), dtype=int)
-    inside = (k >= 0) & (k < P - 1)
+    inside = k >= 0
     lo, hi = onp.clip(k, 0, P - 2), onp.clip(k + 1, 1, P - 1)
     t = (yq - yp[..., lo]) / (yp[..., hi] - yp[..., lo])
     eye = onp.eye(P)
-    return (inside * (1 - t))[..., None] * eye[lo] + (inside * t)[..., None] * eye[hi] + (k == P - 1)[:, None] * eye[P - 1]
+    return (inside * (1 - t))[..., None] * eye[lo] + (inside * t)[..., None] * eye[hi]
 
 
 def _generalized(walls, span, points, forces, couples=None):
@@ -761,21 +777,45 @@ def _weight(walls, span, load_factor):
 class _State:
     """
     The walls' strains along the span and shear flows at the stations, under unknowns u (..., P, n + 3) of `walls`, as the
-    rows of its section's margins take them (`_BuiltUp._margin_data(state=)`): at each station, the plane e + kx X + kz Z
-    fitted to the points' strains by their EA (in the section's axes) and each point's departure from it, where members
-    lag behind plane sections (near the root, where members end, on open walls); the pieces' and webs' shear flows
-    (as the section's of a unit shear: start flows "q", and "running" ones along the pieces, of their Gauss points'
-    polynomial); and the twist rate [rad/m].
+    rows of the margins of the sections `secs` take them (`_BuiltUp._margin_data(state=)` of their section normal to the
+    line, the rows of `margins()`): at each station, the plane e + kx X + kz Z fitted to the points' strains by their EA
+    (in that section's axes) and each point's departure from it, where members lag behind plane sections (near the root,
+    where members end, on open walls); the pieces' and webs' shear flows (as the section's of a unit shear: start flows
+    "q", and "running" ones along the pieces, of their Gauss points' polynomial); and the twist rate [rad/m].
+
+    The walls lie in the stations' streamwise planes, the rows in the planes normal to the line (where a panel's width,
+    thickness and curvature are those across its fibres), at the same x/c: its X the walls' times the cosine of the
+    line's sweep. Strains: the sections' along the line are a fibre's times 1 / cos^2 of its angle to the line (as their
+    moduli E / cut^2 take them), so the walls' along the span times (1 + T^2) / (1 + X' T)^2, X' the fibre's slope aft per
+    span and T the line's. Shear flows: the walls' are their G t gamma, of the thickness in the stations' planes (that of
+    a web swept 30 degrees 1.15 times its own), so a sheet's flow is theirs times its thickness in the normal planes over
+    that (swept 30 degrees, read as the walls' own, a web's buckling read 0.55 times, the skins' 2.0 to 2.5 times and
+    their shear up to 1.27 times those of `margins()`).
     """
 
-    def __init__(self, walls, u):
+    def __init__(self, walls, u, secs):
         self.walls = walls
-        s = walls.section
+        s, normal = walls.section, secs._results["section"]
         stations = lambda v: np.swapaxes(walls._at_stations(np.swapaxes(v, -1, -2)), -1, -2)  # noqa: E731  (..., S, m)
         strain, webs, flows = walls._strains(u)
+        e0, y = walls.e0, walls.y
+        mid = lambda v: (v[..., e0, :] + v[..., e0 + 1, :]) / 2  # noqa: E731  At the elements' middles
+        slope = lambda X: (X[..., e0 + 1, :] - X[..., e0, :]) / (y[..., e0 + 1] - y[..., e0])[..., None]  # noqa: E731
+        T = slope((secs._f0 * secs.chord + walls.shift)[..., None])
+        turned = lambda X: (1 + T**2) / (1 + slope(X) * T) ** 2  # noqa: E731
+        strain = strain * turned(walls.X)
+        if webs is not None:
+            webs = webs * np.concatenate([turned(np.stack([w[4] for w in walls.webs], axis=-1))] * 2, axis=-1)
+        k = np.shape(walls.thick)[-1]
+        thick = mid(walls.thick)  # Of the pieces' elements, then the webs'
+        if normal._webs:
+            cut = np.stack([np.asarray(w["web"].cut) + 0 * secs.chord for w in normal._webs], axis=-1)
+            thick = thick / np.concatenate([1 + 0 * thick[..., : k - len(normal._webs)], mid(cut)], axis=-1)
+        flows = np.concatenate([flows[..., :k] / thick, flows[..., k:]], axis=-1)
         strain, flows, webs = stations(strain), stations(flows), None if webs is None else stations(webs)
         self.points, self.webs = strain, webs
-        X, Z, w = walls.X - walls.shift[..., None], walls.Z, walls.EA
+        self._keys = {("cap", *a): ("cap", *b) for a, b in zip(normal._caps, s._caps)}  # The normal section's caps: the walls'
+        X, Z, w = (walls.X - walls.shift[..., None]) * secs.cos_sweep[..., None], walls.Z, walls.EA
         basis = [1.0 + 0 * X, X, Z]
         M = np.stack([np.stack([np.sum(w * f * g, axis=-1) for g in basis], axis=-1) for f in basis], axis=-2)
         fit = _solve_spd(M, np.stack([np.sum(w * strain * f, axis=-1) for f in basis], axis=-1))
@@ -794,9 +834,10 @@ class _State:
         q0 += [flows[..., walls.element_of["web", k]] for k in range(len(s._webs))]
         self.flows = dict(q=np.stack(q0, axis=-1) if q0 else None, running=dict(
             integrand=np.stack(integrand, axis=-2) if integrand else None, mid_web=[0.0] * len(s._webs)))  # fmt: skip
+        # The twist rate about the line, per length along it: that of the stations' rotation about the span, plus the
+        # bending's curvature (-kz) times the tangent of the line's sweep, of which a station's rotation has its part
         A, B = u[..., :-1, walls.n + 2], u[..., 1:, walls.n + 2]
-        y = walls.y
-        self.twist_rate = walls._at_stations((B - A) / (y[..., walls.e0 + 1] - y[..., walls.e0]))
+        self.twist_rate = walls._at_stations((B - A) / (y[..., e0 + 1] - y[..., e0])) - self.kz * walls._at_stations(T[..., 0])
 
     def strain(self, member, X, Z):
         """The strain along the span at points X, Z (..., S, ...) of a member, by its key of `_margin_data()`."""
@@ -817,7 +858,7 @@ class _State:
                 rest[p] = self.rest[..., walls.point_of["piece", j][1:-1]]
             weights = _interpolant_at(s.n_points, theta)[0]
             return plane + np.sum(weights * np.stack(rest, axis=-2)[..., None, :], axis=-1)
-        points = walls.point_of.get(member)
+        points = walls.point_of.get(self._keys.get(member, member))
         if points is None:  # (A member on no node: plane sections)
             return plane
         return plane + ex(np.mean(self.rest[..., onp.atleast_1d(points)], axis=-1))
@@ -852,21 +893,33 @@ class _Deflections:
     def margins(self):
         """
         The margins of each member at the stations under these loads, by the walls' own strains and shear flows: the
-        rows of `sections.margins()` (the same members and modes, and `constraints()` and `sizing()`), right also near the
-        root, where members end and where a stiff member lies on an open wall, where plane sections are off. Far from these,
-        on a closed section, they are those of `sections.margins()` under the loads along the line there. The loads are
-        those of `get_spanwise_loads()` as they come: on a swept wing, whose strips' moments are not about the line, the
-        walls take each force at its point, so nothing needs turning by hand (swept 30 degrees, each member's strength
-        within 1.3% of `sections.margins()` of the bending and torque about the line; there the rows of shear and
-        buckling read up to 1.27 and 2.5 times those of `sections.margins()`, which is not yet resolved).
+        rows of `sections.margins()`, read on the same sections normal to the line (the same members and modes, and
+        `constraints()` and `sizing()`), right also near the root, where members end and where a stiff member lies on an
+        open wall, where plane sections are off. Far from these, on a closed section, they are those of
+        `sections.margins(loads)`. The loads are those of `get_spanwise_loads()` as they come: the walls take each force at
+        its point, so on a swept wing nothing needs turning by hand.
+
+        On a swept wing, the walls' sections are rigid in the ribs' streamwise planes at every station, as if ribs were
+        everywhere, where a beam's bending and twist distort those planes. So there, between the ribs and away from the
+        root, the skins' shear reads up to 18% too high at 30 degrees of sweep and 4% at 15, and so their buckling (of
+        compression and shear together) up to 42% and 9% (of a closed balsa box and D-box, loads ahead of and aft of the
+        shear center, of either sign; at most 2.5% low),
+        and a web's shear and buckling up to 6% either way; the rows of strength, within 1.5%. Shells of the same box with
+        ribs one or two chords apart read within 4% of `sections.margins(loads)` between the ribs; beside a rib, the
+        true shear is up to 1.45 times that, which neither reads: a margin for that is the designer's. So on a swept
+        wing take `sections.margins(loads)` for the skins' shear away from the root, and these margins near the root,
+        where members end and on open walls. On open walls of a swept wing (no web closes the cell), the walls' own
+        torsion adds a twist under bending, and a shear on their faces, that the wing has not (swept 30 degrees, an open
+        C-nose's shear 0.4 to 4.8 times that of `sections.margins(loads)` under loads near its shear center): a warning
+        says where that matters.
 
         Experimental: its names, arguments and results may change in any 5.x release.
         """
         from aerosandbox.structures._built_up import _Margins
 
         secs, walls, u, single = self._solved
-        s = walls.section
-        state = _State(walls, u)
+        s = secs._results["section"]  # Normal to the line, as the rows of `margins()`
+        state = _State(walls, u, secs)
         replay, s._replay = s._replay, None  # (Its choices were made: again by the values, as they were)
         try:
             rows = s._margin_data(state)
@@ -874,6 +927,7 @@ class _Deflections:
             s._replay = replay
         margins = _Margins(secs, 1.0, 1.0, state.twist_rate * s.GJ, rows)
         margins.rows = [{**row, "failure_index": _back(row["failure_index"], single)} for row in margins.rows]
+        _own_torsion(secs, walls, state, s, margins.rows)
         return margins
 
     def __repr__(self) -> str:
@@ -972,15 +1026,27 @@ def line_loads(secs, loads: dict):
 
 ##### Divergence
 
-def _feedback(secs, airplane, op_point):
+def _lattice(airplane, op_point):
     """
-G (P - 1, P, 3): the forces at the places per unit dynamic pressure and per radian of twist at each place but the
-    root, which is held (both halves alike), by the vortex lattice's lift on the wing's strips, for the feedback of
-    `_twists()`; and the single precision of these air loads, if any (`_get_single_precision()`).
+    The vortex lattice of the airplane (`VortexLatticeMethod` with its lattice made, not run) and its aerodynamic
+    matrix: the normal velocity at each panel's collocation point per unit strength of each panel's horseshoe.
     """
     from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method
     from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _components
 
+    vlm = vortex_lattice_method.VortexLatticeMethod(airplane=airplane, op_point=op_point)
+    vlm._make_lattice()
+    AIC = sum(influence * normal for influence, normal in zip(
+        vlm._compute_influences_on_panels(vlm.collocation_points, op_point.mach()), _components(vlm.normal_directions)))  # fmt: skip
+    return vlm, AIC
+
+
+def _feedback(secs, airplane, op_point):
+    """
+    G (P - 1, P, 3): the forces at the places per unit dynamic pressure and per radian of twist at each place but the
+    root, which is held (both halves alike), by the vortex lattice's lift on the wing's strips (`_lattice()`), for the
+    feedback of `_twists()`; and the single precision of these air loads, if any (`_get_single_precision()`).
+    """
     found = [i for i, w in enumerate(airplane.wings) if w is secs._wing]
     if not found:
         found = [i for i, w in enumerate(airplane.wings) if w.name == secs._wing.name]
@@ -990,10 +1056,7 @@ G (P - 1, P, 3): the forces at the places per unit dynamic pressure and per radi
     index = found[0]
     walls = secs._walls_model()
     span = _Span(secs)
-    vlm = vortex_lattice_method.VortexLatticeMethod(airplane=airplane, op_point=op_point)
-    vlm._make_lattice()
-    AIC = sum(influence * normal for influence, normal in zip(
-        vlm._compute_influences_on_panels(vlm.collocation_points, op_point.mach()), _components(vlm.normal_directions)))  # fmt: skip
+    vlm, AIC = _lattice(airplane, op_point)
     per = vlm.chordwise_resolution
     start, stop = vlm._strips[index, "right"]
     n = stop - start
@@ -1115,6 +1178,58 @@ def _pair_check(name: str, in_opti: bool, numbers, spectrum: list):
                 f"side; {real_}.")  # fmt: skip
 
     return check
+
+
+def _own_torsion(secs, walls, state, s, rows) -> None:
+    """
+    A warning where the walls' own torsion spoils a cover's shear in `rows` (of `_Deflections.margins()`, on the section
+    `s` normal to the line): their stations, rigid in the ribs' streamwise planes, are held in their rotation about the
+    span by the open walls' own (Saint-Venant) torsion G J_own, not in the twist about the line, so a bending's curvature
+    kappa on a swept line adds a twist rate of r kappa tan(sweep), r = G J_own / G J (with G J_own 1000 times, a swept
+    open C-nose's stations did not turn), and to a cover's faces a shear of G t times that, which a beam has not. Told
+    where that is more than 10% of the row's index, in a row above a tenth of the largest index.
+    """
+    import warnings
+
+    from aerosandbox._callers import _user_stacklevel
+    from aerosandbox.structures._built_up import _sides
+
+    line = _values(secs._f0 * secs.chord + walls.shift)
+    y = _values(walls.y)
+    tan = onp.gradient(line, y, axis=-1) if onp.shape(y)[-1] > 1 else 0 * y
+    share = _values(_own_GJ(s)) / _values(secs.GJ)  # r, of the section normal to the line
+    rate = onp.abs(share * _values(state.kz) * tan)  # (..., S) [rad/m]
+
+    def largest(row):  # Of each station (..., S), of its worst sign and point
+        r = _values(row["failure_index"])
+        r = r.max(axis=-1) if row["points"] else r
+        return r.max(axis=0) if row["signs"] else r
+
+    indices = [largest(row) for row in rows]
+    top = max((float(onp.nanmax(i)) for i in indices if onp.size(i)), default=0.0)
+    told = []
+    for k, cover in enumerate(s.covers):
+        _, _, _, _, _, G = s._layers[k]
+        if G is None or cover.film:
+            continue
+        added = _values(G * np.asarray(cover.thickness)) * rate / _values(cover.material.shear_strength)
+        for side in _sides(cover.side):
+            name = cover.name + ("" if cover.side != "both" else f" ({side})")
+            for row, index in zip(rows, indices):
+                if row["member"] == name and row["mode"] == "shear strength":
+                    with onp.errstate(all="ignore"):
+                        where = (added > 0.1 * index) & (index > 0.1 * top)
+                    if onp.any(where):
+                        at = onp.broadcast_to(_values(secs.y), onp.shape(where))[where]
+                        told.append((name, float(onp.nanmax(onp.where(where, added / index, 0))), float(at.min()), float(at.max())))
+    if told:
+        r = float(onp.nanmax(share))
+        parts = "; ".join(f"the {name}'s up to {part:.0%} of its index, from {a:.3g} to {b:.3g} m along the line" for name, part, a, b in told)
+        warnings.warn(f"The structure '{secs.name}': on this swept wing, its walls along the span are held in their turning by the "
+                      f"open walls' own torsion ({r:.0%} of its GJ), not in their twist about the line, as a beam is: so its "
+                      f"bending adds a twist, and a shear on these walls' faces, that the wing has not: {parts}. Take "
+                      "`sections.margins(loads)` for their shear, or close the cell (a `ShearWeb` and covers on both sides).",
+                      stacklevel=_user_stacklevel())  # fmt: skip
 
 
 def divergence_margin(secs, airplane, op_point):

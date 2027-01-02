@@ -1658,7 +1658,7 @@ def test_structure_walls_of_feather():
     d = joined.deflections(loads)
     tip = onp.degrees(float(d.twist[-1]))
     assert 1.00 < tip < 1.19
-    assert tip == pytest.approx(1.0505, rel=1e-3)  # Of these walls (lane "walls": 1.049 by its prototype, 16 points)
+    assert tip == pytest.approx(1.0487, rel=1e-3)  # Of these walls (lane "walls": 1.049 by its prototype, 16 points)
     assert float(d.deflection[-1]) == pytest.approx(3.647e-3, rel=1e-3)
     assert float(d.forces["trailing edge"][0]) == pytest.approx(2.1, rel=0.05)
     y = onp.asarray(joined.y)
@@ -1677,8 +1677,8 @@ def test_structure_walls_of_feather():
     joined.deflections({**loads, "x": loads["x"] + loads["chord"] / 2, "z": loads["z"] + 0.1 * loads["y"] ** 2})
     # Cut, a pair of complex eigenvalues leads the feedback, of which the wing does not diverge: the margin, on the safe
     # side, says so (the power steps of lane "walls" read 20.6, led by a negative eigenvalue 11 times larger)
-    with pytest.warns(UserWarning, match=r"reads -0\.82: a pair of complex eigenvalues .* on the safe side; by its real eigenvalues alone it is 0\.20 \(it diverges at 6\d\.\d m/s\)\."):
-        assert float(cut.divergence_margin(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=60.0))) == pytest.approx(-0.817, abs=2e-3)
+    with pytest.warns(UserWarning, match=r"reads -0\.81: a pair of complex eigenvalues .* on the safe side; by its real eigenvalues alone it is 0\.20 \(it diverges at 6\d\.\d m/s\)\."):
+        assert float(cut.divergence_margin(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=60.0))) == pytest.approx(-0.815, abs=2e-3)
 
 
 def _tip_load(secs, force=(0.0, 0.0, 1.0), torque=0.0, aft=0.0):
@@ -1867,8 +1867,12 @@ def test_structure_walls_margins():
     (within 1%), and at the line, whose torque about the shear center twists it (within 3%: the skins' shear 1.1% apart;
     `margins()` read the torque's flow backwards before, 1.4 times an aluminium D-box's web shear); at the root, where
     the caps lag behind plane sections, its caps' strength more; the same constraints by name. A cover's buckling reads
-    the walls' own strain, and the largest index along each piece.
+    the walls' own strain, and the largest index along each piece. Swept 30 degrees either way, read on the sections
+    normal to the line, each row within 3% but the skins' shear and buckling, which the walls' rigid streamwise stations
+    raise; their flows carry the shear on the normal cut; a load beyond the tip keeps its moment; a swept open nose warns.
     """
+    import warnings
+
     from aerosandbox.structures import Material
 
     balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
@@ -1904,7 +1908,7 @@ def test_structure_walls_margins():
                                                         for y in onp.linspace(0, 4, 9)])  # fmt: skip
     secs = mfg.WingStructure(items=[mfg.Skin(aluminium, chord=(0, 0.3))]).sections(nose)
     _, walls, u, _ = secs.deflections(_tip_load(secs, torque=100.0))._solved
-    s, state = walls.section, _State(walls, u)
+    s, state = secs._results["section"], _State(walls, u, secs)
     theta = onp.zeros((*onp.shape(s.chord), len(s.pieces), 1)) + onp.linspace(0, onp.pi, 401)
     x, z, _, _, nx, nz, fiber = s._points_at(theta)
     d, E = s.depth[0][..., None], s._layers[0][4]
@@ -1918,20 +1922,51 @@ def test_structure_walls_margins():
         assert read == pytest.approx(compression[:, here], rel=1e-9, abs=1e-12 * onp.max(onp.abs(compression)))
         dense = onp.max(read / critical + (shear / onp.asarray(row["shear_critical"])[..., None, None]) ** 2, axis=(-1, -2))
         assert onp.max(_buckled(row, 1.0, 1.0, 0.0), axis=-1) == pytest.approx(dense, rel=1e-4)
-    # Swept 30 degrees, loads as `get_spanwise_loads()` gives them (a point aft of the line's tip, in the wing's axes): the
-    # walls turn them to the line, so that far from the root the strength of each member is that of `margins()` under the
-    # bending and torque about the line (the shear's rows at sweep: not yet checked)
+    # Swept 30 degrees either way, loads as `get_spanwise_loads()` gives them (a point aft of the line's tip, in the wing's
+    # axes): the walls turn them to the line, and the rows are read on the sections normal to it, so that far from the
+    # root each row is that of `margins(loads)` (read on the streamwise sections, a web's buckling read 0.55 times, the
+    # skins' 2.0 to 2.5 times), but the skins' shear, and so their buckling, up to 1.3 times, never below: the walls'
+    # sections are rigid in their planes, as ribs everywhere (shells of this box with ribs 1 to 2 chords apart read
+    # within 4% of `margins()` between them); on the cut normal to the line, the walls' flows carry the shear
+    for sweep in (30.0, -30.0):
+        swept = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[y * onp.tan(onp.radians(sweep)), y, 0], chord=0.2, airfoil=foil)
+                                                             for y in onp.linspace(0, 4, 9)])  # fmt: skip
+        secs = mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa)]).sections(swept)
+        y = onp.asarray(secs.y)
+        middle = (y > 0.3 * y[-1]) & (y < 0.7 * y[-1])
+        loads = _tip_load(secs, force=(0.0, 0.0, 20.0), aft=0.02)
+        d = secs.deflections(loads)
+        with warnings.catch_warnings():  # (Closed: no warning of the walls' own torsion)
+            warnings.filterwarnings("error", message=".*own torsion")
+            walls_margins = d.margins()
+        for w, b in zip(walls_margins.rows, secs.margins(loads).rows):
+            ratio = largest(w)[middle] / largest(b)[middle]
+            if w["member"].startswith("skin") and w["mode"] in ("shear strength", "buckling"):
+                assert onp.all((ratio > 0.975) & (ratio < 1.45))
+            else:
+                assert ratio == pytest.approx(1.0, abs=0.03)
+        _, walls, u, _ = d._solved  # Its flows (over their thickness in the stations' planes per their own) and their rise
+        flows = walls._strains(u)[2]
+        e = int(onp.argmin(abs((walls.y[walls.e0] + walls.y[walls.e0 + 1]) / 2 - 2.0)))
+        thick = (walls.thick[walls.e0[e]] + walls.thick[walls.e0[e] + 1]) / 2
+        q = onp.concatenate([flows[e, : len(thick)] / thick, flows[e, len(thick) :]])
+        Z = (walls.Z[walls.e0[e]] + walls.Z[walls.e0[e] + 1]) / 2
+        assert sum(q[i] * (Z[b] - Z[a]) for i, (a, b) in enumerate(walls.elements)) == pytest.approx(20.0, rel=0.01)
+    # A load beyond the tip (as this one, at the shear center of a swept line's tip) keeps its moment about the chord's
+    # direction: it lost e sin^2(sweep) of its arm about the line, kept at the tip
+    from aerosandbox.structures._walls import _hats
+
+    yp = onp.array([0.0, 1.0, 2.0])
+    assert _hats(onp.array([2.3]), yp) @ onp.ones(3) == pytest.approx(1.0) and _hats(onp.array([2.3]), yp) @ yp == pytest.approx(2.3)
+    # Swept, an open C-nose's walls, held in their turning by their own torsion, twist and shear it under bending where
+    # a beam does not: a warning says so (the closed box above is silent)
+    aluminium = mfg.Stock("aluminium", "sheet", 2780, thickness=4e-3, material=Material(70e9, 27e9, 2780, 3e8, 2e8))
     swept = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[y * onp.tan(onp.radians(30)), y, 0], chord=0.2, airfoil=foil)
-                                                         for y in onp.linspace(0, 4, 9)])  # fmt: skip
-    secs = mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa)]).sections(swept)
-    y = onp.asarray(secs.y)
-    aft = 0.02
-    walls = secs.deflections(_tip_load(secs, force=(0.0, 0.0, 20.0), aft=aft)).margins()
-    beam = secs.margins(bending_moment=20 * (y[-1] - y), shear=20 + 0 * y, torque=-20 * aft + 0 * y)
-    middle = (y > 0.3 * y[-1]) & (y < 0.7 * y[-1])
-    for w, b in zip(walls.rows, beam.rows):
-        if w["mode"] == "strength":
-            assert largest(w)[middle] == pytest.approx(largest(b)[middle], rel=0.015)
+                                                         for y in onp.linspace(0, 1.5, 5)])  # fmt: skip
+    secs = mfg.WingStructure(items=[mfg.Skin(aluminium, chord=(0, 0.3))]).sections(swept)
+    at = (float(onp.mean(secs.shear_center_x_over_c)) - secs._f0) * 0.2 * onp.cos(onp.radians(30))
+    with pytest.warns(UserWarning, match=r"held in their turning by the open walls' own torsion \(\d+% of its GJ\).* skin \(upper\)'s up to"):
+        secs.deflections(_tip_load(secs, aft=at)).margins()
 
 
 def test_structure_sections_take_the_loads_of_an_analysis():

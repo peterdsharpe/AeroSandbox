@@ -162,7 +162,7 @@ The D-box's top sheet would buckle at the root, between the ribs: with `mfg.Skin
 
 ### How the wing bends and twists {#sec-mfg-deflections}
 
-The sections are the wing far from its root. `sections.deflections(loads)` solves the wing as thin walls along the span: each point of the walls warps along the span on its own, the sections are rigid in the planes of the ribs, and the root, the plane of symmetry, holds the members that are joined there. So the wing twists about where its members and its root make it, and each member's force comes from its own strain. It takes the loads of an analysis as `get_spanwise_loads()` gives them, and `load_factor=` adds the structure's own weight, which counts on a light wing: here its members weigh a tenth of the glider. At about 4 g, at twice the glide's speed and the same angle of attack:
+The sections are the wing far from its root. `sections.deflections(loads)` solves the wing as thin walls along the span: each point of the walls warps along the span on its own, the sections are rigid in the planes of the ribs, and the root, the plane of symmetry, holds the members that are joined there. So the wing twists about where its members and its root make it, and each member's force comes from its own strain. It takes the loads of an analysis as `get_spanwise_loads()` gives them, and `load_factor=` adds the structure's own weight, which counts on a light wing: here its members weigh a tenth of the glider. It counts its members only: the ribs and the aileron's spars weigh 8.6 g more, with which an 8 g landing bends the wing 15% further; give them as loads. At about 4 g, at twice the glide's speed and the same angle of attack:
 
 ```{python}
 at_4_g = asb.OperatingPoint(velocity=14, alpha_deg=sol(alpha))
@@ -206,7 +206,7 @@ print(f"Divergence margin at 14 m/s: {margin:.3f}")
 
 Near 1: the air loads of a twist hardly feed it, since its axis lies ahead of the quarter chord, where they act. It would diverge only far above any speed it flies (0.997 at 14 m/s puts it above 200 m/s). A stiff strip at the trailing edge on film pulls the axis aft, and Feather's wing, built so, diverges near 10 m/s by this margin's vortex lattice.
 
-The walls hold to 5% on metal boxes with flat ribs, whose ribs let the section distort a little, and to 1% on Feather's film-covered wing, against a shell model with real ribs. On a wing whose ribs have no caps, the ribs' tails bend with the film, which this model leaves out: check such a wing's flutter.
+The walls hold to 5% on metal boxes with flat ribs, whose ribs let the section distort a little, and to 1% on Feather's film-covered wing, against a shell model with real ribs. On a swept wing their sections, rigid in the ribs' planes at every station, read the skins' shear up to 18% high at 30° of sweep (shells with ribs one or two chords apart agree with `sections.margins(loads)` within 4% between the ribs, and read up to 1.45 times that beside one): take `sections.margins(loads)` for the skins' shear there, away from the root. On a wing whose ribs have no caps, the ribs' tails bend with the film, which this model leaves out: check such a wing's flutter.
 
 ## Check that the parts fit {#sec-mfg-check}
 

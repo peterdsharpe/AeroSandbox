@@ -2234,7 +2234,10 @@ class _Sections:
             than a chord off the wing (ahead, aft, beyond the tip) raises an error: those are loads of another wing.
         load_factor : float | array | None
             With a number n, the wing's structure weighs n times its weight too: n g times `mass_per_length`, down, at the
-            sections' centers of gravity (without the ribs). None (the default): the loads alone, which are the air's.
+            sections' centers of gravity. Only the members of the sections weigh: not the ribs and hinge spars, which weigh
+            what they do only as parts (`mfg.bill_of_materials()`): on the guide's glider 8.6 g beside its members' 36.4 g,
+            with which an 8 g landing bends it 15% further and its lower skin's index is 13% higher; give them as strips
+            of `loads`, their weight times n down at their centers. None (the default): the loads alone, which are the air's.
 
         Returns
         -------
@@ -2248,8 +2251,14 @@ class _Sections:
         `margins()` gives the members' margins under these loads, the rows of `margins()` here (members and modes,
         `constraints()`, `sizing()`), by the walls' own strains and shear flows: right also near the root, where members
         end and on open walls; far from these, on a closed section, the same as `margins()` under the loads along the line
-        (within 0.6% on a balsa box). A cover's buckling is read where the walls' own strain along it makes its index
-        largest, and strength also at the walls' own points.
+        (within 0.6% on a balsa box), but on a swept wing the skins' shear, which reads up to 18% too high there at 30
+        degrees of sweep (see `margins()` of the deflections). On a swept wing, the walls' sections are rigid in the ribs'
+        streamwise planes, where a beam's bending distorts them: so open walls (no web closing the cell) twist under
+        bending by more than the bend-twist of sweep. Under air loads, near the quarter chord, it is little (swept 30
+        degrees, an open nose's tip twists within 3% of the same walls in planes normal to the line), but a load at its
+        shear center, which twists a beam about its line not at all, twists it by three times the bend-twist. A cover's
+        buckling is read where the walls' own strain along it makes its index largest, and strength also at the walls' own
+        points.
 
         Where a point of the walls has no positive E A, or a wall element no positive length or G t (a cover of no
         thickness, or less), the walls have no
@@ -2281,14 +2290,14 @@ class _Sections:
 
         Where a pair of complex eigenvalues leads, the wing does not diverge by them, and the margin, 1 - q times their
         real part, is on the safe side of the wing's own, that of its real eigenvalues alone: Feather's wing with its
-        trailing-edge strip cut at the root reads -0.82 at 60 m/s, where its real eigenvalues give 0.20 (it diverges at 67
+        trailing-edge strip cut at the root reads -0.81 at 60 m/s, where its real eigenvalues give 0.20 (it diverges at 67
         m/s). A warning says so where that matters (the margin below 0, or at a solution of an `Opti` below 0.5) and the two
         differ by more than 0.02. Where the lead passes from such a pair to a real eigenvalue as the design changes, the
         margin need not grow with the stiffness, so a sizing may have several local optima: on that wing with a 1 mm
-        leading-edge rod, at 47.6 m/s, the margin is 0.043 with a D-box skin of 0.30 mm, -0.049 with 0.46 mm and 0.080
-        with 0.57 mm: a skin of 0.30 mm holds it, but from starts near 0.57 mm a sizing ends at 0.50 mm, heavier,
-        and from 0.74 mm at 0.30 mm. Solve such a sizing from several starts (`opti.solve_multistart()`). Only symmetric
-        deflections: not roll or ailerons.
+        leading-edge rod, at 47.6 m/s, the margin is 0.040 with a D-box skin of 0.30 mm, -0.047 with 0.46 mm and 0.065
+        with 0.57 mm: a skin of 0.30 mm holds it, but from starts of 0.51 and 0.63 mm a sizing ends at 0.50 mm,
+        heavier, and from 0.57 and 0.74 mm at 0.30 mm. Solve such a sizing from several starts
+        (`opti.solve_multistart()`). Only symmetric deflections: not roll or ailerons.
 
         Parameters
         ----------
