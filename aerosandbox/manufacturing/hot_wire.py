@@ -192,8 +192,10 @@ class HotWireCut:
     from 0.25 to 0.18 m, 2.5° of twist and 3.4° of dihedral; it grows in proportion to the kerf.
 
     Machine axes: X along the panel's mean chord line, aft; S along the wire, from the root (the left tower) to the
-    tip (the right tower), the mean of the two ends' normals; Y = X × S, up. Coordinates are from the block's datum,
-    its lower forward edge at the root face; the panel is centered between the towers.
+    tip (the right tower), along the mean of the two ends' normals or against it; Y = X × S, up. So a panel that runs
+    against its sections' normals, such as of a left wing drawn toward -y or a ventral fin drawn downward, lies upside
+    down on the machine: its cut is the mirror image, in Y, of that of the same panel drawn the other way. Coordinates
+    are from the block's datum, its lower forward edge at the root face; the panel is centered between the towers.
 
     Experimental: its names, arguments and results may change in any 5.x release.
 
@@ -284,6 +286,8 @@ class HotWireCut:
         ### The machine's axes and datum
         span = ends[0]["turn"][:, 1] + ends[1]["turn"][:, 1]
         s_axis = span / onp.linalg.norm(span)
+        if (ends[1]["origin"] - ends[0]["origin"]) @ s_axis < 0:  # From the root to the tip, against the normals
+            s_axis = -s_axis
         chord = ends[0]["turn"][:, 0] + ends[1]["turn"][:, 0]
         x_axis = chord - (chord @ s_axis) * s_axis
         x_axis = x_axis / onp.linalg.norm(x_axis)
@@ -359,7 +363,7 @@ class HotWireCut:
         indices = onp.searchsorted(self._index, indices)  # The first kerfed point of each of those vertices
         out = {}
         for name, end in zip(("root", "tip"), self._ends):
-            normal = end["turn"][:, 1]
+            normal = end["turn"][:, 1] * onp.sign(end["turn"][:, 1] @ self.axes[1])  # Along S, so that v is along Y
             axis_u = self.axes[0] - (self.axes[0] @ normal) * normal
             axis_u = axis_u / onp.linalg.norm(axis_u)
             axis_v = onp.cross(axis_u, normal)

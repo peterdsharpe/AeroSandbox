@@ -49,12 +49,11 @@ def eng_string(
     if x < 0:
         x = -x
         sign = "-"
-    elif x == 0:
-        return format % 0
-    elif np.isnan(x):
-        return "NaN"
-    if np.isinf(x):
-        return sign + "inf"
+    if add_space_after_number is None:
+        add_space_after_number = unit != ""
+    if x == 0 or not np.isfinite(x):  # No exponent, but the unit all the same
+        number = format % 0 if x == 0 else "NaN" if np.isnan(x) else "inf"
+        return f"{sign}{number}{' ' if add_space_after_number else ''}{unit}"
 
     exp = int(np.floor(np.log10(x)))
     exp3 = exp - (exp % 3)
@@ -69,9 +68,6 @@ def eng_string(
         else:
             suffix = "yzafpnμm kMGTPEZY"[(exp3 + 24) // 3]
 
-        if add_space_after_number is None:
-            add_space_after_number = unit != ""
-
         if add_space_after_number:
             suffix = " " + suffix + unit
         else:
@@ -79,9 +75,6 @@ def eng_string(
 
     else:
         suffix = f"e{exp3}"
-
-        if add_space_after_number is None:
-            add_space_after_number = unit != ""
 
         if add_space_after_number:
             suffix = suffix + " " + unit
@@ -120,6 +113,8 @@ def latex_sci_notation_string(
     3.00 \times 10^{3}
     """
     float_str = format % x
+    if "e" not in float_str:  # NaN and inf, or a format without an exponent
+        return float_str
     base, exponent = float_str.split("e")
     exponent = int(exponent)
     if exponent == 0:
@@ -171,7 +166,7 @@ def trim_string(string: str, length: int = 80) -> str:
         The trimmed string, including ellipses if needed.
     """
     if len(string) > length:
-        return string[: length - 1] + "…"
+        return string[: length - 1] + "…" if length >= 1 else ""
     else:
         return string
 

@@ -1,3 +1,4 @@
+import numpy as _onp
 from typing import Any, Callable
 import aerosandbox.numpy as np
 from aerosandbox.modeling.interpolation import InterpolatedModel
@@ -204,8 +205,8 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         )
 
         # If x_data_resample is an int, make it into a dict that matches x_data.
-        if isinstance(x_data_resample, int):
-            x_data_resample = {k: x_data_resample for k in x_data.keys()}
+        if isinstance(x_data_resample, (int, _onp.integer)):
+            x_data_resample = {k: int(x_data_resample) for k in x_data.keys()}
 
         # Now, x_data_resample should be dict-like. Validate this.
         try:
@@ -220,7 +221,7 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         # same order as those of x_data.)
         x_data_resample = {k: x_data_resample[k] for k in x_data}
         for k, v in x_data_resample.items():
-            if isinstance(v, int):
+            if isinstance(v, (int, _onp.integer)):
                 x_data_resample[k] = np.linspace(
                     np.min(x_data[k]), np.max(x_data[k]), v
                 )

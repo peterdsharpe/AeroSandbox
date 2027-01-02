@@ -1406,7 +1406,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         if c is None:
             c = np.reshape(self.vortex_strengths, -1)  # Also of a batch of one
-            colorbar_label = "Vortex Strengths"
+            colorbar_label = "Vortex Strengths" if colorbar_label is None else colorbar_label
 
         lines = (
             self._get_streamlines_to_draw(streamlines, recalculate_streamlines)

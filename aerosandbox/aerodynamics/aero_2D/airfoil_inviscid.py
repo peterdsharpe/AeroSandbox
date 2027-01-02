@@ -11,6 +11,7 @@ from aerosandbox.aerodynamics.aero_2D.singularities import (
 import aerosandbox.numpy as np
 
 if TYPE_CHECKING:
+    import matplotlib.axes
     from aerosandbox.optimization.opti import Opti
 
 
@@ -322,7 +323,9 @@ class AirfoilInviscid(ImplicitAnalysis):
             sum(a.Cl * chord for a, chord in zip(self.airfoils, chords)) / chords[0]
         )
 
-    def draw_streamlines(self, res=200, show=True):
+    def draw_streamlines(
+        self, res=200, show=True, *, ax: "matplotlib.axes.Axes | None" = None
+    ) -> "matplotlib.axes.Axes":
         """
         Draw the streamlines of the flowfield around the airfoil(s) using matplotlib.
 
@@ -333,11 +336,20 @@ class AirfoilInviscid(ImplicitAnalysis):
             x-direction gridpoints is scaled to match the plot's aspect ratio.
         show
             Whether to show the plot after drawing it (via `plt.show()`).
+        ax : matplotlib.axes.Axes | None
+            The axes to draw on. None: those of a new figure.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+            The axes drawn on.
         """
         import matplotlib.pyplot as plt
         import aerosandbox.tools.pretty_plots as p
 
-        fig, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)
+        if ax is None:
+            _, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)
+        plt.sca(ax)
 
         plt.xlim(-0.5, 1.5)
         plt.ylim(-0.5, 0.5)
@@ -396,8 +408,9 @@ class AirfoilInviscid(ImplicitAnalysis):
         plt.tight_layout()
         if show:
             plt.show()
+        return ax
 
-    def draw_cp(self, show=True):
+    def draw_cp(self, show=True, *, ax: "matplotlib.axes.Axes | None" = None) -> "matplotlib.axes.Axes":
         """
         Draw the surface pressure coefficient distribution of the airfoil(s) using matplotlib.
 
@@ -405,10 +418,19 @@ class AirfoilInviscid(ImplicitAnalysis):
         ----------
         show
             Whether to show the plot after drawing it (via `plt.show()`).
+        ax : matplotlib.axes.Axes | None
+            The axes to draw on. None: those of a new figure.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+            The axes drawn on.
         """
         import matplotlib.pyplot as plt
 
-        fig, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)
+        if ax is None:
+            _, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)
+        plt.sca(ax)
         for airfoil in self.airfoils:
             surface_speeds = airfoil.gamma / self.op_point.velocity
             C_p = 1 - surface_speeds**2
@@ -423,6 +445,7 @@ class AirfoilInviscid(ImplicitAnalysis):
         plt.tight_layout()
         if show:
             plt.show()
+        return ax
 
 
 if __name__ == "__main__":

@@ -1239,7 +1239,7 @@ class Airfoil(Polygon):
 
     def draw(  # ty: ignore[incompatible-method-override]  # On purpose: its own options, not those of `Polygon.draw()`
         self, draw_mcl=False, draw_markers=True, backend: Literal["matplotlib", "plotly"] = "matplotlib", show=True
-    ) -> "matplotlib.figure.Figure | plotly.graph_objects.Figure | None":
+    ) -> "matplotlib.figure.Figure | plotly.graph_objects.Figure":
         """
         Draw the airfoil object.
 
@@ -1256,9 +1256,8 @@ class Airfoil(Polygon):
 
         Returns
         -------
-        matplotlib.figure.Figure | plotly.graph_objects.Figure | None
-            With the "plotly" backend and show=False, returns the plotly Figure; otherwise
-            returns None.
+        matplotlib.figure.Figure | plotly.graph_objects.Figure
+            The figure: with Matplotlib, the current one, which it draws on.
         """
         if backend not in ("matplotlib", "plotly"):
             raise ValueError(f'`backend` must be "matplotlib" or "plotly", not {backend!r}.')
@@ -1272,6 +1271,7 @@ class Airfoil(Polygon):
             import matplotlib.pyplot as plt
             import aerosandbox.tools.pretty_plots as p
 
+            fig = plt.gcf()
             color = "#280887"
             plt.plot(x, y, ".-" if draw_markers else "-", zorder=11, color=color)
             plt.fill(x, y, zorder=10, color=color, alpha=0.2)
@@ -1284,8 +1284,9 @@ class Airfoil(Polygon):
                     xlabel=r"$x/c$",
                     ylabel=r"$y/c$",
                 )
+            return fig
 
-        elif backend == "plotly":
+        else:  # "plotly"
             from aerosandbox.visualization.plotly import go
 
             fig = go.Figure()
@@ -1317,8 +1318,7 @@ class Airfoil(Polygon):
             )
             if show:
                 fig.show()
-            else:
-                return fig
+            return fig
 
     def x(self) -> np.ndarray:
         """

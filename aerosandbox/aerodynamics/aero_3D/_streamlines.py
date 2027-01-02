@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import aerosandbox.numpy as np
 from aerosandbox._callers import _user_stacklevel
-from aerosandbox._renamed import guide_once, with_guide
+from aerosandbox._renamed import guide, with_guide
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import Airplane
@@ -116,7 +116,7 @@ class _Streamlines:
         warnings.warn(
             f"`{type(self).__name__}.calculate_streamlines()` is deprecated and works until version 6. Use "
             "`trace_streamlines()`, whose result has the shape (n_seed_points, n_steps, 3), with xyz last, and which "
-            "`draw(streamlines=...)` draws." + guide_once(),
+            "`draw(streamlines=...)` draws." + guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )

@@ -1,12 +1,21 @@
 from aerosandbox.common import AeroSandboxObject
 from abc import abstractmethod
+from typing import TYPE_CHECKING
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
+
+if TYPE_CHECKING:
+    import matplotlib.axes
+
+
+def _is_table(x) -> bool:
+    """Whether data are inputs by name: a dictionary, or a table of pandas (but not a column, which is one input)."""
+    return hasattr(x, "items") and np.ndim(x) != 1
 
 
 def _as_arrays(x_data) -> np.ndarray | dict[str, np.ndarray]:
     """Convert data to an array, or to a dictionary of arrays. It can also be a column or a table of pandas."""
-    if hasattr(x_data, "items") and np.ndim(x_data) != 1:
+    if _is_table(x_data):
         return {k: np.array(v) for k, v in x_data.items()}
     return np.array(x_data)
 
@@ -71,7 +80,7 @@ class SurrogateModel(AeroSandboxObject):
         ### Perform basic type checking on x, if x_data exists as a reference.
         try:
             x_data_is_dict = isinstance(self.x_data, dict)
-            input_is_dict = isinstance(x, dict)
+            input_is_dict = _is_table(x)
 
             if x_data_is_dict and not input_is_dict:
                 raise TypeError(
@@ -132,7 +141,9 @@ class SurrogateModel(AeroSandboxObject):
         except AttributeError:
             return None
 
-    def plot(self, resolution=250):
+    def plot(
+        self, resolution: int = 250, *, ax: "matplotlib.axes.Axes | None" = None, show: bool = True
+    ) -> "matplotlib.axes.Axes":
         """
         Plot the model's fit alongside its underlying data.
 
@@ -142,6 +153,15 @@ class SurrogateModel(AeroSandboxObject):
         ----------
         resolution : int
             The number of points at which to sample the model when plotting the fit.
+        ax : matplotlib.axes.Axes | None
+            The axes to draw on. None: those of a new figure.
+        show : bool
+            Whether to show the plot.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+            The axes drawn on.
         """
         import matplotlib.pyplot as plt
 
@@ -178,14 +198,16 @@ class SurrogateModel(AeroSandboxObject):
                 y_fit = self(x_fit)
 
             ### Plot the 2D figure
-            plt.figure(dpi=200)
-            plt.plot(
+            fig = None
+            if ax is None:
+                fig, ax = plt.subplots(dpi=200)
+            ax.plot(
                 x_data,
                 self.y_data,
                 ".k",
                 label="Data",
             )
-            plt.plot(
+            ax.plot(
                 x_fit,
                 y_fit,
                 "-",
@@ -193,12 +215,15 @@ class SurrogateModel(AeroSandboxObject):
                 label="Fit",
                 zorder=4,
             )
-            plt.xlabel(x_name)
-            plt.ylabel(rf"$f({x_name})$")
-            plt.title(r"Fit of FittedModel")
-            plt.tight_layout()
-            plt.legend()
-            plt.show()
+            ax.set_xlabel(x_name)
+            ax.set_ylabel(rf"$f({x_name})$")
+            ax.set_title(f"Fit of {type(self).__name__}")
+            ax.legend()
+            if fig is not None:
+                fig.tight_layout()
+            if show:
+                plt.show()
+            return ax
 
         else:
             raise NotImplementedError()

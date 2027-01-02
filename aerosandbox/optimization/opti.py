@@ -41,7 +41,7 @@ import aerosandbox.numpy as np
 from aerosandbox._callers import _is_own_module
 from aerosandbox._files import _path, _to_write
 from aerosandbox._renamed import (
-    OldMember, by_position_error, check_old_members, guide_once, with_guide, without_old_members,
+    OldMember, by_position_error, check_old_members, guide, with_guide, without_old_members,
 )
 from aerosandbox.numpy import _dispatch, _unsolved
 from aerosandbox.numpy._dispatch import (
@@ -225,7 +225,7 @@ def _renamed(old: str, new: str, old_value: Any = True, new_value: Any = None) -
     from aerosandbox.common import _user_stacklevel
 
     warnings.warn(
-        f"{old} is now {new}. The old spelling works until version 6." + guide_once(),
+        f"{old} is now {new}. The old spelling works until version 6." + guide(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -2936,7 +2936,7 @@ class Opti:
             "`opti.debug` is deprecated, and works until version 6: `opti.value(x)` is `opti.debug.value(x)`, and "
             "`opti.stats()`, `opti.explain()`, `opti.violation`, `opti.show_infeasibilities()` and `opti.validity_report()` "
             "are those of `opti.debug`."
-            + guide_once(),
+            + guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -8197,8 +8197,10 @@ class OptiSol:
         do interpolators and fitted models, by their data, and some correlations of `aerosandbox.library`. NeuralFoil gives
         its `analysis_confidence`. This report evaluates these at this point, and ranks them, with the line of your code
         that called each model. It takes no additional solves, and changes nothing. It lists the models whose results the
-        constraints or the objective use. One that AeroSandbox calls inside its own models, such as NeuralFoil inside
-        `AeroBuildup`, has "via": the first constraint (or the objective) that its input feeds, and that line.
+        constraints or the objective use; those that declare their domains by `asb.declare_domain()`, and the correlations
+        of the library, wherever these use their inputs. One that AeroSandbox calls inside its own models, such as
+        NeuralFoil inside `AeroBuildup`, has "via": the first constraint (or the objective) that its input feeds, and that
+        line.
 
         Returns
         -------
