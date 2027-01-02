@@ -190,7 +190,24 @@ def test_neuralfoil_confidence():
     rows = opti.initial().validity_report()["neuralfoil"]
     assert len(rows) == 1 and rows[0]["airfoil"] == "sd7037"
     assert rows[0]["location"].startswith("test_validity.py:") and rows[0]["via"] is None
-    assert 0 < rows[0]["confidence"] < 1
+    assert 0 < rows[0]["confidence"] < 1 and rows[0]["asked_for"] is None
+
+    # A chord that the solve moves: AeroBuildup also asks NeuralFoil for its sections' lift slope, at 0 and +-5 deg. The
+    # states as flown come first; those apart, said in words, and in the text only where they are less sure
+    chord = opti.variable(init_guess=0.05, lower=0.03)
+    wing.xsecs[1].chord = chord  # Re 5e4 at the tip: NeuralFoil is less sure at -5 deg than at the angle flown
+    aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=15, alpha_deg=alpha)).run()
+    opti.minimize(aero["D"] + chord)
+    report = opti.initial().validity_report()
+    rows = report["neuralfoil"]
+    n = sum(row["asked_for"] is None for row in rows)
+    assert 0 < n < len(rows) and all(row["asked_for"] is None for row in rows[:n])  # The states flown first
+    flown, slope = rows[0], rows[n]
+    assert slope["asked_for"].startswith("the lift slope of AeroBuildup's sections") and slope["alpha_deg"] in (-5, 0, 5)
+    assert flown["alpha_deg"] not in (-5, 0, 5)
+    text = str(report)
+    assert text.index("NeuralFoil's analysis confidence") < text.index(f"{flown['confidence']:.3f}  sd7037")
+    assert (f"{slope['confidence']:.3f} for the lift slope" in text) == (slope["confidence"] < flown["confidence"])
 
 
 def test_neuralfoil_confidence_of_its_own_formulas(monkeypatch):

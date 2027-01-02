@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import hold, read_batch
+from aerosandbox.numpy._dispatch import hold, is_replaying, read_batch
 from aerosandbox.aerodynamics.aero_3D._results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
@@ -386,7 +386,7 @@ def _find_halves(wings: Sequence[Wing], get_ends: Callable[[Wing], list] = _get_
 
     def get_side(y: Vectorizable) -> int:
         """The side to which a wing leaves the plane of symmetry, from a place on it: 1, -1, or 0 if not known."""
-        if np.library_of(y) == "unsolved":  # Where the solver starts, held (see `hold()`)
+        if np.library_of(y) == "unsolved" or is_replaying():  # Where the solver starts, held (see `hold()`)
             message = "to which side a wing leaves the plane of symmetry, which decides the halves of a lifting line"
             sign = hold(np.sign, y, message=message)
             if np.is_symbolic(sign):  # A formula, of bare symbols of CasADi

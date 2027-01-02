@@ -4,6 +4,8 @@ import glob
 import json
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+
+from aerosandbox._files import _path
 from typing import TYPE_CHECKING, Any
 
 import numpy as onp
@@ -30,8 +32,8 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
     * "binding" and "sensitivity_per_step": for each constraint, by its name, else its code and location, as variables are
       (`"x <= 2 (design.py:12)"`), whether it binds, and what easing it by a step improves the objective by (see
       `sol.sensitivity_report()`). So which limits changed from binding to not between two runs is
-      `table["binding"].loc[:, table["binding"].nunique() > 1]`. A record has more of each limit, such as its `why`,
-      under `"limits"` in its JSON;
+      `table["binding"].loc[:, table["binding"].nunique() > 1]`. A record has more of each limit, such as its `why`
+      and its bounds, under `"limits"` in its JSON (see `OptiSol.save()`);
     * "reports", of a record saved with `reports=True`: "requirements", "sensitivity" and "validity", each a report
       that prints as the call did (with its data, as a dictionary), and "explain", a dictionary of these by the
       variable's label.
@@ -73,7 +75,8 @@ def load_records(paths: str | Path | Iterable[str | Path]) -> "pd.DataFrame":
         paths = [paths]
     files = []
     for pattern in paths:
-        found = [pattern] if Path(pattern).is_file() else sorted(glob.glob(str(pattern), recursive=True))
+        pattern = _path(pattern)  # "~" is the home folder, as in `sol.save()`
+        found = [pattern] if pattern.is_file() else sorted(glob.glob(str(pattern), recursive=True))
         if not found:
             raise FileNotFoundError(f"No file is or matches `{pattern}`.")
         files.extend(Path(file) for file in found)

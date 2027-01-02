@@ -15,6 +15,7 @@ Each script answers one design question with AeroSandbox, from the inputs at its
 | [`range_and_fuel.py`](../aerosandbox/.agents/skills/aerosandbox/examples/range_and_fuel.py) | How far does my airplane fly, and how much fuel or battery does that take? |
 | [`hand_launched_glider.py`](../aerosandbox/.agents/skills/aerosandbox/examples/hand_launched_glider.py) | Which wing area and aspect ratio give a hand-launched glider the lowest sink rate? |
 | [`glide_into_headwind.py`](../aerosandbox/.agents/skills/aerosandbox/examples/glide_into_headwind.py) | How far can a sailplane glide from 1000 m into a headwind, and how fast should it fly? |
+| [`requirements_and_review.py`](../aerosandbox/.agents/skills/aerosandbox/examples/requirements_and_review.py) | How do I hold requirements at every speed and loading, and check a design before I show it? |
 
 The scripts are part of [AeroSandbox's skill for AI coding agents](../README.md#installation), so that agents can use them too. To run one yourself, open it on GitHub, click "Download raw file", and then:
 

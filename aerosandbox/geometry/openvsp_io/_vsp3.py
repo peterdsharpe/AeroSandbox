@@ -18,6 +18,7 @@ from aerosandbox._callers import _user_stacklevel
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
+from aerosandbox._files import _path
 
 from scipy.interpolate import BPoly
 from scipy.spatial.transform import Rotation
@@ -548,7 +549,7 @@ def read_vsp3(path: Path | str, scale: float = 1.0) -> Airplane:
     """
     Read an OpenVSP `.vsp3` file. See `asb.Airplane.from_OpenVSP()`.
     """
-    path, notes = Path(path), _LostByPart()
+    path, notes = _path(path), _LostByPart()
     try:
         root = ET.parse(path).getroot()
     except ET.ParseError as e:

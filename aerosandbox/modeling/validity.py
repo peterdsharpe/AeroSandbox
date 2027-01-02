@@ -5,11 +5,12 @@ models that a solution uses outside of theirs.
 This fits nothing and changes no result: the solver sees nothing of it.
 """
 
+import contextlib
 import contextvars
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Generator
 
 import numpy as _onp
 
@@ -41,6 +42,7 @@ class _Confidence:
     operating_point: dict[str, Any]
     location: tuple[str, int]
     via: str | None = None
+    asked_for: str | None = None  # What an analysis asks NeuralFoil for, besides its states: see `_asking_for()`
 
 
 # A declaration is kept on the node of the unknown that it is of (`Node._domains`, unset on all others, so that it costs
@@ -123,6 +125,22 @@ _NEURALFOIL = "NeuralFoil"
 
 # What `Airfoil.get_aero_from_neuralfoil()` was given, for the call of its normalized airfoil: (airfoil, alpha, Re, mach)
 _given: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("_given", default=None)
+# What an analysis asks NeuralFoil for, where it is not the states of the design as flown: see `_asking_for()`
+_asked_for: contextvars.ContextVar[str | None] = contextvars.ContextVar("_asked_for", default=None)
+
+
+@contextlib.contextmanager
+def _asking_for(what: str) -> Generator[None, None, None]:
+    """
+    Within it, the calls of NeuralFoil are an analysis's own, not of the states of the design as flown, such as the
+    lift slope that `AeroBuildup` takes from angles of +-5 deg: `validity_report()` lists their confidence apart, with
+    `what`, what follows "for", such as "the lift slope of AeroBuildup's sections (a secant over +-5 deg) and their zero lift".
+    """
+    token = _asked_for.set(what)
+    try:
+        yield
+    finally:
+        _asked_for.reset(token)
 
 
 def _declare_neuralfoil(aero: dict[str, Any], airfoil: Any, alpha_deg: Any, Re: Any, mach: Any) -> None:
@@ -141,7 +159,7 @@ def _declare_neuralfoil(aero: dict[str, Any], airfoil: Any, alpha_deg: Any, Re: 
     frame = sys._getframe(1)
     while frame.f_back is not None and _between_user_and_aerosandbox(frame.f_globals.get("__name__", "")):
         frame = frame.f_back
-    record = (_NEURALFOIL, airfoil, alpha_deg, Re, mach, frame.f_code.co_filename, frame.f_lineno)
+    record = (_NEURALFOIL, airfoil, alpha_deg, Re, mach, frame.f_code.co_filename, frame.f_lineno, _asked_for.get())
     if (inputs := results["CL"].inputs) and _is_neuralfoil(inputs[0]):
         results = {"analysis_confidence": inputs[0]}
     for key, node in results.items():
@@ -217,9 +235,10 @@ def _of_problem(sol: OptiSol) -> list[tuple[Node, "_Domain | _Confidence"]]:
 
     found: list[tuple[Node, _Domain | _Confidence]] = []
     for node in feeds:
-        for model, name, x, lower, upper, source, filename, line in getattr(node, "_domains", ()):
-            if model == _NEURALFOIL:  # (See `_declare_neuralfoil()`)
+        for record in getattr(node, "_domains", ()):
+            if record[0] == _NEURALFOIL:  # (See `_declare_neuralfoil()`)
                 continue
+            model, name, x, lower, upper, source, filename, line = record
             if _is_own_file(filename):
                 location, through = via(node)
             else:
@@ -232,9 +251,9 @@ def _of_problem(sol: OptiSol) -> list[tuple[Node, "_Domain | _Confidence"]]:
             if confidence is None:
                 confidence = Unsolved(node)
             if given:  # The airfoil, the operating point as given, and the user's line
-                _, airfoil, alpha, Re, mach, filename, line, _ = given[-1]
+                _, airfoil, alpha, Re, mach, filename, line, asked_for, _ = given[-1]
                 point = {"alpha_deg": alpha, "Re": Re, "mach": mach}
-                found.append((node, _Confidence(confidence, _names_of(airfoil), point, (filename, line))))
+                found.append((node, _Confidence(confidence, _names_of(airfoil), point, (filename, line), None, asked_for)))
             else:  # Its inputs: 18 Kulfan parameters, then the angle and the Reynolds number of the normalized airfoil
                 inputs = [Unsolved(i) if type(i) is Node else i for i in node.args[0]]
                 location, through = via(node)
@@ -325,14 +344,19 @@ def _validity_report(sol: OptiSol) -> _Report:
             },
             "location": _where(r.location),
             "via": r.via,
+            "asked_for": r.asked_for,
         }
-        key = (row["location"], row["via"])
+        key = (row["location"], row["via"], row["asked_for"])
         if key not in lows or not row["confidence"] >= lows[key]["confidence"]:
             lows[key] = row
-    lowest = sorted(
+    lowest = sorted(  # Those of the states as flown first
         lows.values(),
-        key=lambda row: -_onp.inf if _onp.isnan(row["confidence"]) else row["confidence"],
+        key=lambda row: (row["asked_for"] is not None, -_onp.inf if _onp.isnan(row["confidence"]) else row["confidence"]),
     )
+    flown = [row for row in lowest if row["asked_for"] is None]
+    least = min((row["confidence"] for row in flown), default=_onp.inf)
+    # What analyses ask besides, where it is less sure than of all states flown: their results rest on it, too
+    besides = [row for row in lowest if row["asked_for"] is not None and not row["confidence"] >= least]
 
     ### What the checks of models (`np._dispatch.check_at_solution()`) find wrong here, also where the solve failed
     checks = [item for item in sol.opti._held.items() if item[1][2] is _CHECK]
@@ -372,21 +396,21 @@ def _validity_report(sol: OptiSol) -> _Report:
             lines += [title, *_format_table(table, "<<<<<"), *_more(group, max_rows), ""]
     if ranked:
         lines += ["Distances are in percent of the width of the range.", ""]
-    if lowest:
+
+    def at(row: dict) -> str:
+        return (f"alpha {row['alpha_deg']:.3g} deg, Re {row['Re']:.3g}"
+                + (f", Mach {row['mach']:.3g}" if "mach" in row else ""))  # fmt: skip
+
+    if flown:
         lines.append("NeuralFoil's analysis confidence, the lowest first:")
-        table = []
-        for row in lowest[:max_rows]:
-            table.append(
-                (
-                    f"  {row['confidence']:.3f}",
-                    row["airfoil"] or "a NeuralFoil analysis",
-                    f"alpha {row['alpha_deg']:.3g} deg, Re {row['Re']:.3g}"
-                    + (f", Mach {row['mach']:.3g}" if "mach" in row else ""),
-                    _place(row),
-                )
-            )
-        lines += [*_format_table(table, "<<<<"), *_more(lowest, max_rows)]
-        lines.append("")
+        table = [(f"  {row['confidence']:.3f}", row["airfoil"] or "a NeuralFoil analysis", at(row), _place(row))
+                 for row in flown[:max_rows]]  # fmt: skip
+        lines += [*_format_table(table, "<<<<"), *_more(flown, max_rows), ""]
+    if besides:
+        lines.append("NeuralFoil's confidence where analyses also ask it for more than the states flown, lower there:")
+        lines += [f"  {row['confidence']:.3f} for {row['asked_for']}: {row['airfoil'] or 'an airfoil'}, {at(row)}"
+                  + (f"  {_place(row)}" if _place(row) else "") for row in besides[:max_rows]]  # fmt: skip
+        lines += [*_more(besides, max_rows), ""]
     if ranked:
         sources = {row["model"]: row["source"] for row in [*outside, *inside][: 2 * max_rows]}
         lines += ["Sources of the ranges:", *(f"  {model}: {source}" for model, source in sources.items())]

@@ -2,6 +2,7 @@
 Checks that the plots show the right data, with the right labels, and not how they look.
 """
 
+import io
 from typing import Any
 
 import matplotlib as mpl
@@ -30,7 +31,8 @@ def test_show_plot_labels(tmp_path):
     axes[0].set_ylabel("Mine")
     plt.colorbar(plt.cm.ScalarMappable(cmap="viridis"), ax=axes[1], label="Color")
     plt.sca(axes[1])
-    files = [tmp_path / "plot.png", str(tmp_path / "plot.svg")]
+    buffer = io.BytesIO()  # A file object, which matplotlib takes, as in 4.6
+    files = [tmp_path / "plot.png", str(tmp_path / "plot.svg"), buffer]
     p.show_plot("Title", "Time [s]", None, dpi=50, savefig=files, show=False)
 
     assert fig.get_suptitle() == "Title"
@@ -40,6 +42,7 @@ def test_show_plot_labels(tmp_path):
     assert fig.get_dpi() == 50
     assert plt.imread(files[0]).shape[:2] == tuple(50 * fig.get_size_inches()[::-1])
     assert "<svg" in (tmp_path / "plot.svg").read_text()
+    assert buffer.getvalue().startswith(b"\x89PNG")
 
     p.show_plot(ylabel="Speed [m/s]", label_current_axes_only=True, show=False)
     assert [ax.get_ylabel() for ax in axes] == ["Mine", "Speed [m/s]"]

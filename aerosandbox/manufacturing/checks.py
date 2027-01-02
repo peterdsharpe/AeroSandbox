@@ -22,9 +22,10 @@ The checks, each a `Finding.check`:
 - "interference": no two parts overlap, by their bounding boxes, then the volume and depth of each overlap (by
   manifold3d). Every pair is measured, those meant to touch (`mfg.TOUCHING`) too: within 0.001 mm plus what their
   kinds may reach by `WingStructure`'s stated tolerances, an overlap is a contact. A control surface with
-  `deflection_limits_deg` is turned to both: its parts split by `mfg.ControlSurfaceSplit` against the fixed parts of
-  its structure, and its outer surface (aft of its hinge line) against the other parts of the airplane that it clears
-  at rest (fuselages, booms, other wings, the other half of its wing, turned with it).
+  `deflection_limits_deg` is turned to both, or only as far as those of the other surfaces on its hinge allow: its
+  parts split by `mfg.ControlSurfaceSplit` against the fixed parts of its structure, and its outer surface (aft of its
+  hinge line) against the other parts of the airplane that it clears at rest (fuselages, booms, other wings, the other
+  half of its wing, turned with it).
 - "sizing model": each wing's faceted B-rep (CadQuery) at its cross-sections against `wing.section_at()`, and its
   volume against `wing.volume()`; each part's thickness (and a strip's or rod's section) against its stock's, and the
   length of stock that a strip, rod or tube takes against a length of it as sold (`mfg.nest()` raises for it); and each
@@ -1264,6 +1265,28 @@ def _limits(surface) -> tuple[float, float] | None:
     return float(onp.ravel(limits[0])[0]), float(onp.ravel(limits[1])[0])
 
 
+def _hinge_limits(wing: "Wing", name: str) -> tuple[float, float] | None:
+    """
+    The limits to which the control surface `name` of a wing turns: its `deflection_limits_deg` (`_limits()`, of its
+    first cross-section), narrowed to those of the other surfaces on its hinge, on its cross-sections (at its hinge
+    point, on its edge): the hinge turns only as far as all of them allow. None where its own are not known.
+    """
+    from aerosandbox.geometry.wing import _hinge_of
+
+    own = next((cs for xsec in wing.xsecs for cs in xsec.control_surfaces if cs.name == name), None)
+    limits = None if own is None else _limits(own)
+    if limits is None:
+        return None
+    least, greatest = limits
+    for xsec in wing.xsecs[:-1]:
+        hinges = {_hinge_of(cs) for cs in xsec.control_surfaces if cs.name == name}
+        for cs in xsec.control_surfaces:
+            other = _limits(cs) if _hinge_of(cs) in hinges else None
+            if other is not None:
+                least, greatest = max(least, other[0]), min(greatest, other[1])
+    return least, greatest
+
+
 def _hinge_lines(wing: "Wing", name: str, side: str) -> list[tuple[onp.ndarray, onp.ndarray, Any, tuple]]:
     """
     The hinge line of each panel of a wing that the control surface `name` is on, on a side ("upper" or "lower"),
@@ -1317,7 +1340,7 @@ def _travel(structure, wing: "Wing", out: list) -> None:
         moving = [(v, n) for v, n in volumes if v.name in mine]
         fixed = [(v, n) for v, n in volumes if v.name not in mine and v.group != "film"]
         hinges = _hinge_lines(wing, split.name, split.hinge)
-        limits = _limits(hinges[0][2]) if hinges else None
+        limits = _hinge_limits(wing, split.name) if hinges else None
         if limits is None or not moving:
             continue
         for angle in sorted(limits, key=lambda a: (abs(a), a)):
@@ -1406,7 +1429,7 @@ def _outer_travel(wings: list, fuselages: list, splits: dict, out: list) -> None
                            for w in wings if w is not wing for k, h in enumerate(halves[id(w)])]  # fmt: skip
         for surface_name in dict.fromkeys(cs.name for xsec in wing.xsecs[:-1] for cs in xsec.control_surfaces):
             surface = next(cs for xsec in wing.xsecs for cs in xsec.control_surfaces if cs.name == surface_name)
-            limits, symmetric = _limits(surface), surface.symmetric
+            limits, symmetric = _hinge_limits(wing, surface_name), surface.symmetric
             if limits is None:
                 continue
             least, greatest = limits
