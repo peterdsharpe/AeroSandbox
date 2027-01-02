@@ -954,20 +954,25 @@ def _inside(points, outlines: list) -> onp.ndarray:
             span = onp.sum(group.normals * (group.origins[:, 1] - group.origins[:, 0]), -1)
             i_point, index = onp.nonzero(near & (span != 0))
             t = onp.sum((points[i_point] - group.origins[index, 0]) * group.normals[index], -1) / span[index]
-            kept = (t >= 0) & (t <= 1)
-            i_point, index, t = i_point[kept], index[kept], t[kept]
+            kept = (t >= -1e-12) & (t <= 1 + 1e-12)  # (On an end's plane to rounding, as at the root of a symmetric wing)
+            i_point, index, t = i_point[kept], index[kept], onp.clip(t[kept], 0, 1)
         else:  # t where the height over the plane at t changes its sign
             i_point, index = onp.nonzero(near)
             q = points[i_point]
 
             def height(index, q, t):
-                """(The normal from just inside the ends: where an end is a point or a sheet, its own is zero.)"""
-                origin = group.plane(index, t)[0]
-                _, u, v = group.plane(index, onp.clip(t, 1e-9, 1 - 1e-9))
+                """(The normal from just inside the ends where an end is a point or a sheet, whose own is zero.)"""
+                origin, u, v = group.plane(index, t)
                 normal = onp.cross(u, v)
+                _, u, v = group.plane(index, onp.clip(t, 1e-9, 1 - 1e-9))
+                normal = onp.where(onp.any(normal != 0, axis=-1, keepdims=True), normal, onp.cross(u, v))
                 return onp.sum((q - origin) * normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True)), -1)
 
             f = height(onp.repeat(index[:, None], len(samples), 1), q[:, None], samples + 0 * index[:, None])
+            ### (On an end's plane to rounding, as at the root of a symmetric wing: there)
+            scale = 1e-12 * (1 + onp.max(onp.abs(q), axis=-1, initial=0.0))
+            for end in (0, -1):
+                f[:, end] = onp.where(onp.abs(f[:, end]) <= scale, 0.0, f[:, end])
             pair, k = onp.nonzero(f[:, :-1] * f[:, 1:] < 0)
             low, high, f_low, f_high = samples[k], samples[k + 1], f[pair, k], f[pair, k + 1]
             side = onp.zeros(len(pair))
@@ -1218,8 +1223,8 @@ class _AirfoilOutlines:
                 u, _, _, v, _, _ = curves.evaluate(rows[:, None], None, 0, onp.broadcast_to(angles, (len(sections), len(angles))))
                 points.append(self.origins[:, end, None] + u[..., None] * self.u_ends[:, end, None]
                               + v[..., None] * self.v_ends[:, end, None])
+        gap = onp.max([onp.max(onp.linalg.norm(p[:, 1:-1:2] - (p[:, :-2:2] + p[:, 2::2]) / 2, axis=-1), axis=1) for p in points], axis=0)
         points = onp.concatenate(points, axis=1)  # (section, point, 3)
-        gap = onp.max(onp.linalg.norm(points[:, 1:-1:2] - (points[:, :-2:2] + points[:, 2::2]) / 2, axis=-1), axis=1)
         self.boxes = onp.stack([points.min(1) - 2 * gap[:, None], points.max(1) + 2 * gap[:, None]], 1)
 
     def plane(self, index, t):
