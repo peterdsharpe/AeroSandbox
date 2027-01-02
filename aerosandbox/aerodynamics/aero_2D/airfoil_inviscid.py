@@ -24,14 +24,17 @@ class AirfoilInviscid(ImplicitAnalysis):
 
     Key outputs:
 
-    * AirfoilInviscid.Cl: the lift coefficient. With several airfoils, this is the lift of all of
+    * AirfoilInviscid.CL: the lift coefficient. With several airfoils, this is the lift of all of
       them together, normalized by the chord of the first one.
 
-    * AirfoilInviscid.airfoils[i].Cl: the lift coefficient of an airfoil, normalized by its own
+    * AirfoilInviscid.airfoils[i].CL: the lift coefficient of an airfoil, normalized by its own
       chord.
+
+    Before version 5, these were `Cl`, which works until version 6.
     """
 
     _private_data = ("_basis",)  # For a batch, the two flows that it is made of; see `AeroSandboxObject`
+    _old_names = {"Cl": "CL"}  # The name of version 4
 
     @ImplicitAnalysis.initialize
     def __init__(
@@ -51,7 +54,7 @@ class AirfoilInviscid(ImplicitAnalysis):
             The airfoil(s) to analyze. They must not overlap.
         op_point : OperatingPoint
             The operating point (e.g., velocity and angle of attack) to analyze at, or a batch of them: then the results,
-            such as `Cl` and `calculate_velocity()`, have the shape of the batch first.
+            such as `CL` and `calculate_velocity()`, have the shape of the batch first.
         ground_effect : bool
             Whether to model ground effect by adding a mirror image of the singularity
             elements, mirrored about the y=0 line. The air must flow along the ground, so use
@@ -315,11 +318,11 @@ class AirfoilInviscid(ImplicitAnalysis):
             airfoil.vorticity = np.sum(circulation, axis=-1)
             lift = np.sum(circulation * (u * cos + v * sin), axis=-1)
             chords.append(self._get_chord(airfoil))
-            airfoil.Cl = 2 * lift / (self.op_point.velocity**2 * chords[-1])
+            airfoil.CL = 2 * lift / (self.op_point.velocity**2 * chords[-1])
 
         self.total_vorticity = sum([airfoil.vorticity for airfoil in self.airfoils])
-        self.Cl = (
-            sum(a.Cl * chord for a, chord in zip(self.airfoils, chords)) / chords[0]
+        self.CL = (
+            sum(a.CL * chord for a, chord in zip(self.airfoils, chords)) / chords[0]
         )
 
     def draw_streamlines(self, res=200, show=True):

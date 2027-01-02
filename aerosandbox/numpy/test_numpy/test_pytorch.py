@@ -224,7 +224,7 @@ case([5], "AirfoilInviscid")(
         AirfoilInviscid(
             airfoil=asb.Airfoil("naca2412").repanel(30),
             op_point=asb.OperatingPoint(velocity=1, alpha_deg=x[0]),
-        ).Cl
+        ).CL
     )
 )
 

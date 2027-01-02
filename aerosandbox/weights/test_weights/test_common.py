@@ -1998,7 +1998,7 @@ def test_save_implicit_analysis(tmp_path):
     assert analysis.opti is opti
 
     loaded = asb.load(tmp_path / "analysis.asb", verbose=False)
-    assert loaded.Cl == analysis.Cl
+    assert loaded.CL == analysis.CL
     assert loaded.airfoils == analysis.airfoils
     assert isinstance(loaded.opti, asb.Opti)
 

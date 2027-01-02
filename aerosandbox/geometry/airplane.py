@@ -3,7 +3,7 @@ import itertools
 from aerosandbox._files import _to_write
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
-from aerosandbox._renamed import renamed_arguments
+from aerosandbox._renamed import old_argument_names, renamed_arguments
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING, TypeGuard, cast, overload
 import aerosandbox.numpy as np
 import numpy as onp
@@ -2008,12 +2008,13 @@ class Airplane(AeroSandboxObject):
         )
         return self.export_XFLR5_xml(*args, **kwargs)
 
+    @old_argument_names(mainwing="main_wing")
     def export_XFLR5_xml(
         self,
         filename: Path | str,
         mass_props: "MassProperties | None" = None,
         include_fuselages: bool = False,
-        mainwing: Wing | None = None,
+        main_wing: Wing | None = None,
         elevator: Wing | None = None,
         fin: Wing | None = None,
     ) -> str:
@@ -2034,7 +2035,7 @@ class Airplane(AeroSandboxObject):
               to synthesize an equivalent set of point masses to represent the inertia tensor.
         include_fuselages : bool
             Whether to include fuselages in the export.
-        mainwing : Wing | None
+        main_wing : Wing | None
             The main wing of the airplane. If not specified, will default to the wing that
             `Airplane.main_wing` names, or else to the first one.
         elevator : Wing | None
@@ -2066,34 +2067,34 @@ class Airplane(AeroSandboxObject):
 
         ### Identify which wings are the main wing, elevator, and fin.
         wings_specified = [
-            mainwing is not None,
+            main_wing is not None,
             elevator is not None,
             fin is not None,
         ]
         if any(wings_specified):
             if sum(wings_specified) < min(3, len(airplane.wings)):
                 raise ValueError(
-                    "If any wings are specified (`mainwing`, `elevator`, `fin`), then all wings must be specified."
+                    "If any wings are specified (`main_wing`, `elevator`, `fin`), then all wings must be specified."
                 )
         elif len(airplane.wings) > 0:
             import warnings
 
             warnings.warn(
-                "No wings were specified (`mainwing`, `elevator`, `fin`). Automatically assigning the main wing (the "
-                "first one, unless `Airplane.main_wing` names another) to `mainwing`, and the others in their order to "
-                "`elevator` and `fin`. If this is not correct, manually specify these with (`mainwing`, `elevator`, "
+                "No wings were specified (`main_wing`, `elevator`, `fin`). Automatically assigning the main wing (the "
+                "first one, unless `Airplane.main_wing` names another) to `main_wing`, and the others in their order to "
+                "`elevator` and `fin`. If this is not correct, manually specify these with (`main_wing`, `elevator`, "
                 "and `fin`) arguments.",
                 stacklevel=_user_stacklevel(),
             )
             if len(airplane.wings) > 3:
                 raise ValueError(
                     "Could not automatically parse which wings should be assigned to which XFLR5 lifting surfaces, "
-                    "since there are too many. Manually assign these with (`mainwing`, `elevator`, and `fin`) "
+                    "since there are too many. Manually assign these with (`main_wing`, `elevator`, and `fin`) "
                     "arguments."
                 )
             main = airplane._get_main_wing()
             wings = sorted(airplane.wings, key=lambda wing: wing is not main)
-            mainwing, elevator, fin = [*wings, None, None][:3]
+            main_wing, elevator, fin = [*wings, None, None][:3]
 
         ### Determine where point masses should be in order to yield the specified mass properties.
         point_masses = mass_props.generate_possible_set_of_point_masses()
@@ -2146,7 +2147,7 @@ class Airplane(AeroSandboxObject):
 
         ### Add the wings
         for wing, wing_type in [
-            (mainwing, "MAINWING"),
+            (main_wing, "MAINWING"),
             (elevator, "ELEVATOR"),
             (fin, "FIN"),
         ]:
@@ -2224,7 +2225,7 @@ class Airplane(AeroSandboxObject):
                 raise ValueError(
                     f"XFLR5 cannot twist the root of the wing '{wing.name}', as the wing is "
                     f"{'horizontal' if is_fin else 'vertical'} there.\n"
-                    "Set its twist there to 0, or choose another role for it: see the arguments `mainwing`, "
+                    "Set its twist there to 0, or choose another role for it: see the arguments `main_wing`, "
                     "`elevator`, and `fin`."
                 )
             twists[i_root] = np.arctan2d(

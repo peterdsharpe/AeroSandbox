@@ -130,6 +130,18 @@ def _one_shape(note: str = "", **values) -> None:
             )
 
 
+def _warn_if_softness(softness: float | None) -> None:
+    """The warning for the argument of `LE_radius()`, which has no effect."""
+    if softness is not None:
+        import warnings
+
+        warnings.warn(
+            "`LE_radius()`: `softness` has no effect, and works until version 6: leave it out.",
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
+
+
 def _blend_name(a: str, b: str, fraction) -> str:
     """The name of a blend of the airfoils named `a` and `b`, with `fraction` of `b`; a tensor's value is not needed."""
     if np.is_number(fraction):
@@ -172,6 +184,7 @@ class Airfoil(Polygon):
     """
 
     _results = ("xfoil_data",)  # The raw data of `generate_polars()`; its functions are the model's
+    _old_names = {"Cl": "CL"}  # The lift that `AirfoilInviscid` keeps on its copies of the airfoils, in version 4
 
     # Not `Array | None`, so that code that reads the coordinates of a known airfoil needs no check of None
     coordinates: Array
@@ -1390,7 +1403,7 @@ class Airfoil(Polygon):
         """
         return self._known_coordinates()[: self.LE_index() + 1, :]
 
-    def LE_radius(self, softness: float = 1e-6):
+    def LE_radius(self, softness: float | None = None):
         """
         Return the leading-edge radius of the airfoil: that of a circle through its leading-edge
         point and the points on both sides of it.
@@ -1398,7 +1411,13 @@ class Airfoil(Polygon):
         This is accurate if there are many smooth points at the leading edge. If the coordinates are
         coarse or noisy, use `Airfoil.to_kulfan_airfoil().LE_radius()`, which fits a smooth shape to
         all points.
+
+        Parameters
+        ----------
+        softness : float | None
+            Has no effect, and works until version 6: leave it out.
         """
+        _warn_if_softness(softness)
         LE_index = self.LE_index()
 
         # The three points closest to the leading edge

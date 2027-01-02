@@ -19,7 +19,8 @@ bases' tables add to:
 
 The hooks that use the tables: `AeroSandboxObject` (arguments, attributes, pickles), `_Results` (keys),
 `_data_format.loads()` (files of earlier versions), `renamed_arguments` (functions and methods), and `module_getattr`
-(names of a module, also those that moved or are gone). `by_position_error()` is the error for options given by position.
+(names of a module, also those that moved or are gone). A function's other old names of arguments are in its decorator
+`old_argument_names`. `by_position_error()` is the error for options given by position.
 A member of version 4 that is private since 5.0 keeps its old name as an `OldMember` in its class.
 
 An error that a script written for AeroSandbox 4 is likely to meet ends with a note that says where the guide to version 5
@@ -150,6 +151,36 @@ def new_name(cls: type, old: str, what: str = "attribute") -> str | None:
         stacklevel=_user_stacklevel(),
     )
     return entry
+
+
+def old_argument_names(**new_names: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """
+    Make a function or method take old names of its arguments (`old="new"`) until version 6, with a `DeprecationWarning`
+    that names the new one. They are not in its signature, which stays that of the function.
+    """
+
+    def decorator(f: Callable[_P, _R]) -> Callable[_P, _R]:
+        owner = f"{getattr(f, '__qualname__', f)}()"
+
+        @functools.wraps(f)
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            if kwargs:
+                for old, new in new_names.items():
+                    if old in kwargs:
+                        if new in kwargs:
+                            raise with_guide(TypeError(f"{owner}: give `{new}` alone: `{old}` is its old name."))
+                        warnings.warn(
+                            f"{owner}: the argument `{old}` is now `{new}`. The old name works until version 6."
+                            + guide_once(),
+                            DeprecationWarning,
+                            stacklevel=_user_stacklevel(),
+                        )
+                        kwargs[new] = kwargs.pop(old)
+            return f(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 
 def old_arguments(init: Callable[..., None]) -> Callable[..., None]:

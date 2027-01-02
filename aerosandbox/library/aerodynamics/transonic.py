@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from aerosandbox._renamed import renamed_arguments
+from aerosandbox._renamed import old_argument_names, renamed_arguments
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
@@ -131,8 +131,9 @@ def mach_crit_Korn(CL, t_over_c, *, sweep_deg=0, kappa_A=0.95):
     return M_crit
 
 
+@old_argument_names(Cl="CL")
 @renamed_arguments
-def Cd_wave_Korn(Cl, t_over_c, mach, *, sweep_deg=0, kappa_A=0.95):
+def Cd_wave_Korn(CL, t_over_c, mach, *, sweep_deg=0, kappa_A=0.95):
     """
     Predict the wave drag coefficient using the low-fidelity Korn Equation method.
 
@@ -140,8 +141,8 @@ def Cd_wave_Korn(Cl, t_over_c, mach, *, sweep_deg=0, kappa_A=0.95):
 
     Parameters
     ----------
-    Cl
-        Sectional lift coefficient
+    CL
+        Sectional lift coefficient. Before version 5, this was `Cl`, which works until version 6.
     t_over_c
         Thickness-to-chord ratio
     mach
@@ -156,13 +157,13 @@ def Cd_wave_Korn(Cl, t_over_c, mach, *, sweep_deg=0, kappa_A=0.95):
     Vectorizable
         Wave drag coefficient
     """
-    smooth_abs_Cl = np.softmax(Cl, -Cl, hardness=10)
+    smooth_abs_CL = np.softmax(CL, -CL, hardness=10)
 
     mach = np.fmax(mach, 0)
     Mdd = (
         kappa_A / np.cosd(sweep_deg)
         - t_over_c / np.cosd(sweep_deg) ** 2
-        - smooth_abs_Cl / (10 * np.cosd(sweep_deg) ** 3)
+        - smooth_abs_CL / (10 * np.cosd(sweep_deg) ** 3)
     )
     Mcrit = Mdd - (0.1 / 80) ** (1 / 3)
     Cd_wave = np.where(mach > Mcrit, 20 * (mach - Mcrit) ** 4, 0)

@@ -4,7 +4,7 @@ from aerosandbox._callers import _user_stacklevel
 
 import numpy as onp
 import aerosandbox.numpy as np
-from aerosandbox._renamed import renamed_arguments, with_guide
+from aerosandbox._renamed import old_argument_names, renamed_arguments, with_guide
 from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry.airfoil.airfoil import (
     Airfoil,
@@ -14,6 +14,7 @@ from aerosandbox.geometry.airfoil.airfoil import (
     _coordinates_of_name,
     _one_shape,
     _takes_batches,
+    _warn_if_softness,
 )
 from aerosandbox.geometry.airfoil.airfoil_families import _add_leading_edge, get_kulfan_parameters
 from aerosandbox.modeling.validity import _declare_neuralfoil, _given
@@ -843,9 +844,10 @@ class KulfanAirfoil(Airfoil):
             "more general (coordinate-parameterized) `asb.Airfoil` class."
         )
 
+    @old_argument_names(n_coordinates_per_side="n_points_per_side")
     def to_airfoil(
         self,
-        n_coordinates_per_side=200,
+        n_points_per_side: int = 200,
         spacing_function_per_side=np.cosspace,
     ) -> Airfoil:
         """
@@ -853,8 +855,9 @@ class KulfanAirfoil(Airfoil):
 
         Parameters
         ----------
-        n_coordinates_per_side : int
-            The number of coordinates to generate per side (upper and lower) of the airfoil.
+        n_points_per_side : int
+            The number of points to generate per side (upper and lower) of the airfoil, as in `repanel()`. Before
+            version 5, this was `n_coordinates_per_side`, which works until version 6.
         spacing_function_per_side
             Determines how to space the points on each side of the airfoil. Can be `np.linspace`
             or `np.cosspace`, or any other function of the call signature `f(a, b, n)` that
@@ -865,10 +868,10 @@ class KulfanAirfoil(Airfoil):
         Airfoil
             A coordinate-parameterized version of this airfoil.
         """
-        x_upper = spacing_function_per_side(1, 0, n_coordinates_per_side)[:-1]
+        x_upper = spacing_function_per_side(1, 0, n_points_per_side)[:-1]
         upper = self.upper_coordinates(x_over_c=x_upper)
 
-        x_lower = spacing_function_per_side(0, 1, n_coordinates_per_side)
+        x_lower = spacing_function_per_side(0, 1, n_points_per_side)
         lower = self.lower_coordinates(x_over_c=x_lower)
 
         return Airfoil(
@@ -898,7 +901,7 @@ class KulfanAirfoil(Airfoil):
             A repaneled, coordinate-parameterized copy of this airfoil.
         """
         return self.to_airfoil(
-            n_coordinates_per_side=n_points_per_side,
+            n_points_per_side=n_points_per_side,
             spacing_function_per_side=spacing_function_per_side,
         )
 
@@ -1933,8 +1936,8 @@ class KulfanAirfoil(Airfoil):
             powers = x ** np.reshape(a, (1, -1)) * (1 - x) ** np.reshape(b, (1, -1))
         return c, a, b, (factors[0] - factors[1]) * self.TE_thickness / 2, powers
 
-    # On purpose: `relative_softness` (unused, kept for old calls) is not the `softness` of `Airfoil.LE_radius()`
-    def LE_radius(self, relative_softness: float = 0.03):  # ty: ignore[lost-keyword-for-regular-parameter]
+    @old_argument_names(relative_softness="softness")
+    def LE_radius(self, softness: float | None = None):
         """
         Return the leading-edge radius of the airfoil, as a fraction of chord.
 
@@ -1944,9 +1947,11 @@ class KulfanAirfoil(Airfoil):
 
         Parameters
         ----------
-        relative_softness : float
-            Not used anymore; kept so that existing calls work.
+        softness : float | None
+            Has no effect, and works until version 6: leave it out. Before version 5, this was
+            `relative_softness`.
         """
+        _warn_if_softness(softness)
         return ((self.upper_weights[0] - self.lower_weights[0]) / 2) ** 2 / 2
 
     def TE_angle_deg(self):
