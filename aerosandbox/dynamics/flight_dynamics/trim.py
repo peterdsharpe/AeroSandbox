@@ -483,7 +483,7 @@ class Trim(ImplicitAnalysis):
                 x = _find_root_near(get_errors, start, _onp.linalg.inv(jacobian), scale=180 / _onp.pi)  # [deg]
                 # One change of each unknown for all points, which do not depend on one another
                 jacobian = jacobian_of(lambda change: get_errors(x + change), _onp.zeros(len(unknowns)), like=x)
-            elif library == "unsolved":
+            elif library == "unsolved" or _find_in(inputs, lambda x: np.is_symbolic(x) or None):  # Or in `torch.vmap()`
                 m = len(unknowns)
                 x, jacobian = _solve_later(inputs, solve, ((n, m), (n, m, m)))
             else:

@@ -10,7 +10,7 @@ from aerosandbox._files import _path, _to_write
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
-from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, untraced
+from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, read_batch, untraced
 from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
@@ -140,7 +140,8 @@ def _get_numbers(x):
     def get_number(x):
         if np.library_of(x) == "torch" and np.is_symbolic(x):
             raise NotImplementedError(
-                "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
+                "This needs the numbers of its inputs, which a batch of `torch.vmap()` does not give here. Use a loop, or "
+                "`torch.stack([f(x) for x in xs])`."
             )
         value = np.get_value(x)
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
@@ -160,21 +161,22 @@ def _solve_with_numbers(x, solve: Callable):
 def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
     """
     Return `solve(_get_numbers(x))`, arrays of these shapes, for a data structure `x` with arrays that `jax.jit()` or
-    `jax.vmap()` traces now, or with unknowns of an outer problem, such as of `np.gradient_of()` or of another `Opti`
-    (unsolved arrays): JAX calls `solve` with the numbers when the traced function runs, and an `Opti` wherever it
-    evaluates them, as at each of its iterates (see `np.call_later()`). So the results have no derivatives: give them
-    their derivatives with `np.differentiate_root()`. For JAX, a solve that raises a ValueError or a RuntimeError, as for
-    inputs that are not finite, gives NaN, since an error can't be raised there.
+    `jax.vmap()` traces now, with tensors in a batch of `torch.vmap()`, or with unknowns of an outer problem, such as of
+    `np.gradient_of()` or of another `Opti` (unsolved arrays): JAX calls `solve` with the numbers when the traced function
+    runs, PyTorch with those of each case of the batch, one after the other, and an `Opti` wherever it evaluates them, as
+    at each of its iterates (see `np.call_later()`). So the results have no derivatives: give them their derivatives with
+    `np.differentiate_root()`. For JAX, a solve that raises a ValueError or a RuntimeError, as for inputs that are not
+    finite, gives NaN, since an error can't be raised there.
     """
     library = _find_in(x, np.library_of)
-    kind = ("unsolved",) if library == "unsolved" else ("jax",)
+    kind = ("unsolved",) if library == "unsolved" else ("torch",) if library == "torch" else ("jax",)
     arrays = []
     _map_arrays(lambda a: arrays.append(a) or a, x, kind)
 
     def solve_with_numbers(*values):
         values = iter(values)
         numbers = _get_numbers(_map_arrays(lambda _: next(values), x, kind))
-        if kind == ("unsolved",):  # Errors stay errors, see `np.call_later()`
+        if kind != ("jax",):  # Errors stay errors, see `np.call_later()`
             return solve(numbers)
         try:
             return solve(numbers)
@@ -182,6 +184,26 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
             return tuple(np.full(shape, np.nan) for shape in shapes)
 
     return call_later(solve_with_numbers, shapes, arrays)
+
+
+def _solve_cases_left(x, root, solve: Callable, has_numbers: Callable[[], bool] = lambda: True):
+    """
+    Return `root`, from a fixed number of steps for the whole batch of `torch.vmap()` at once (see `_find_root_near()`),
+    where they converged; in a case where they gave NaN, the first result of `solve(_get_numbers(x))`, a solve with the
+    numbers of that case alone, as in a loop (see `_solve_later()`), if `has_numbers()`: else NaN stays. A batch whose steps
+    all converged costs one read of the values.
+    """
+    cases = read_batch(root)
+    if cases is None or not np.any(np.isnan(cases)) or not has_numbers():
+        return root
+
+    def solve_if_left(numbers):
+        x, root = numbers
+        if np.all(np.isfinite(root)):  # The steps converged
+            return (root,)
+        return (np.asarray(solve(x)[0], float),)
+
+    return _solve_later((x, root), solve_if_left, (np.shape(root),))[0]
 
 
 def _is_captured(x) -> bool:

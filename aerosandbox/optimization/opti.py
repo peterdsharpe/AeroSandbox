@@ -7881,8 +7881,11 @@ class OptiSol:
         solution = convert_like(solution, like)
         library = np.library_of(like)
         if library in ("torch", "jax"):  # Exact at each order, see `np.differentiate_root()`
+            if not any(map(np.needs_derivatives, like)):  # As in a batch of `torch.vmap()` alone: the solutions of its cases
+                return {**tensors, **outer, **split(unknowns, solution)}
             solve = solver_of_sparse(rows, columns, entries_there, like)
-            solution = root(get_residuals, solution, None, solve)
+            # (Entries from `call_later()` go with the root, which keeps them for its derivatives: see `solver_of_sparse()`)
+            solution = root(get_residuals, solution, entries_there if np.library_of(entries_there) else None, solve)
         else:  # Unknowns of an outer problem: one Newton step for each order that an optimizer needs (see `n_newton_steps()`)
             for _ in range(_unsolved.n_newton_steps()):
                 residuals = get_residuals(solution)
