@@ -1111,6 +1111,8 @@ def test_smooth_loft_sag_bounds(monkeypatch):
         curve, curves = loft.curve, loft.curves
         first = curves.ends()[0]
         data = first if curve.per_section else curves.xsec_data()
+        if curve.tangent_data is not None:  # And the tangents' (`_Curve.shape_slots`)
+            data = onp.concatenate([data, curve.tangent_data])
         lo, hi = curves.ranges(first)
         bounds = sd._sag_bounds(curve, curves, curve.coefficients, curve.values, data, 4)
         for i in onp.flatnonzero(curve.curved):

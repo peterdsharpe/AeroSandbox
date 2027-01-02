@@ -351,6 +351,110 @@ class _BlendChart(_Chart):
         return tuple(p + self.fraction * (q - p) for p, q in zip(first, second))
 
 
+class _SumChart(_Chart):
+    """
+    The chart of a cross-section of a smooth wing's curve between two airfoils (`Wing.subdivide_sections()`): the sum of
+    its 4 shapes' charts (the two airfoils and the two tangents, `tangent_charts()`), each times its share, at each a.
+    """
+
+    def __init__(self, charts: Sequence[_Chart], shares: Sequence, name: str):
+        self.charts, self.shares, self.name = list(charts), list(shares), name
+        self.turns_back = None
+        self.nose = any(c.nose for c in charts)
+        self.linear = tuple(any(c.linear[side] for c in charts) for side in (0, 1))
+
+    def knots(self, side: int) -> onp.ndarray:
+        return union_knots(self.charts, side)
+
+    def intervals(self, side: int) -> onp.ndarray:
+        return union_knots(self.charts, side, intervals=True)
+
+    def corners(self, side: int) -> onp.ndarray:
+        return functools.reduce(onp.union1d, [c.corners(side) for c in self.charts])
+
+    def key(self) -> tuple | None:
+        keys = [c.key() for c in self.charts]
+        if None in keys or not np.is_number(self.shares):
+            return None
+        return ("sum", *keys, onp.asarray(self.shares, float).tobytes())
+
+    def evaluate(self, side: int, a: onp.ndarray) -> tuple:
+        parts = [c.evaluate(side, a) for c in self.charts]
+        return tuple(sum(f * p[k] for f, p in zip(self.shares, parts)) for k in range(4))
+
+
+class _TangentChart(_PointsChart):
+    """
+    The tangent of a smooth wing's airfoils at a cross-section, along the curve (`tangent_charts()`): at each x/c of a
+    side, the limited tangent (`_loft.limited_tangents()`) of the camber and the half thickness of the airfoils around,
+    times their chords, [m] times the knot length. Its value and its derivative by a are those of the airfoils' at their
+    points (the union of their knots), and between them, the cubic Hermite curve in a through those (linear in sin^2
+    where a side of one is a polygon), as a `_PointsChart` is; x is the same tangent of x_le and x_te.
+    """
+
+    def __init__(self, name, knots, z, slopes, x_le, x_te, linear, nose):
+        self.name, self.turns_back, self.nose, self.linear = name, None, nose, list(linear)
+        self.x_le, self.x_te = x_le, list(x_te)
+        self._knots = self.angles = list(knots)
+        self.fractions = [onp.sin(k / 2) ** 2 for k in knots]
+        self.x = [x_le + (t - x_le) * f for t, f in zip(x_te, self.fractions)]
+        self.z, self.slopes = list(z), list(slopes)
+        values = [x_le, *x_te, *z, *slopes]
+        self._key = None
+        if np.is_number(values):
+            self._key = ("tangent", tuple(linear), nose, *(onp.asarray(k, float).tobytes() for k in knots),
+                         *(onp.asarray(v, float).tobytes() for v in values))
+
+
+def tangent_charts(charts: Sequence[_Chart], chords: Sequence, h2: Sequence, curved: Sequence[bool], i: int, name: str):
+    """
+    The charts of the tangents (`_TangentChart`) at both ends of the curved interval i of a smooth wing of these charts
+    and chords (one of each cross-section), as `_loft.limited_tangents()` takes them: each [m] times the knot length.
+    At the union of the knots of both sides of the airfoils around (sections i - 1 to i + 2), where each airfoil's
+    curve is evaluated on both sides, for the camber and the half thickness at that x/c: so both sides are exact there.
+    """
+    from aerosandbox.geometry._loft import limited_tangents
+
+    around = range(max(i - 1, 0), min(i + 3, len(charts)))
+    if any(charts[j].turns_back for j in around):
+        side = next(charts[j] for j in around if charts[j].turns_back)
+        raise ValueError(
+            f"The {side.turns_back} side of the airfoil '{side.name}' turns back in x, so it has no x/c: a smooth wing "
+            "can't join it to a different airfoil. Fit it as a Kulfan airfoil (`airfoil.to_kulfan_airfoil()`)."
+        )
+    ends = {j: [charts[j].evaluate(s, onp.array([0.0, onp.pi])) for s in (0, 1)] for j in around}
+    x_le = limited_tangents(h2, curved, i, lambda j: chords[j] * ends[j][0][0][0])
+    x_te = [
+        limited_tangents(h2, curved, i, lambda j: chords[j] * (ends[j][0][0][1] + sign * ends[j][1][0][1]) / 2)
+        for sign in (1, -1)
+    ]
+    z, slopes = [[], []], [[], []]
+    near = [charts[j] for j in around]
+    at = onp.union1d(union_knots(near, 0), union_knots(near, 1))  # Of both sides, so that both are exact at each
+    knots = [at, at]
+    values = {j: [charts[j].evaluate(s, at) for s in (0, 1)] for j in around}
+    parts = []
+    for sign in (1, -1):  # The camber, and the half thickness
+        parts.append(limited_tangents(
+            h2, curved, i,
+            lambda j: chords[j] * (values[j][0][1] + sign * values[j][1][1]) / 2,
+            lambda j: chords[j] * (values[j][0][3] + sign * values[j][1][3]) / 2,
+        ))
+    for side, sign in ((0, 1), (1, -1)):
+        for end in (0, 1):
+            z[side].append(parts[0][end][0] + sign * parts[1][end][0])
+            slopes[side].append(parts[0][end][1] + sign * parts[1][end][1])
+    linear = [any(charts[j].linear[side] for j in around) for side in (0, 1)]
+    nose = any(charts[j].nose for j in around)
+    return [
+        _TangentChart(
+            f"{name}, tangent at {i + end}", knots, [z[0][end], z[1][end]], [slopes[0][end], slopes[1][end]],
+            x_le[end][0], [x_te[0][end][0] + x_te[1][end][0], x_te[0][end][0] - x_te[1][end][0]], linear, nose,
+        )
+        for end in (0, 1)
+    ]
+
+
 class _DeflectedChart(_Chart):
     """
     The chart of an airfoil with deflected control surfaces, for drawings and exports: that of the undeflected one, with
@@ -420,6 +524,8 @@ def chart_of(airfoil) -> _Chart:
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
     from aerosandbox.geometry.wing import _AirfoilOfLoft, _DeflectedAirfoil, _airfoil_key
 
+    if getattr(airfoil, "_sum_chart", None) is not None:  # Of a smooth wing's curve (`Wing.subdivide_sections()`)
+        return airfoil._sum_chart
     if isinstance(airfoil, (_AirfoilOfLoft, _VariableBlend)):
         first, second = (chart_of(a) for a in airfoil._airfoils)
         return _BlendChart(first, second, airfoil._blend_fraction, airfoil.name)

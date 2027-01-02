@@ -1275,7 +1275,7 @@ class Wing(AeroSandboxObject):
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
         has_span = self._get_span_directions()[1]
         loft_curve = self._curve_of_loft()
-        curve = None
+        curve, tangents = None, []
         if loft_curve is None or not any(c and h for c, h in zip(loft_curve[1], has_span)):
             xg, yg, zg = self._compute_frames()
         else:
@@ -1285,16 +1285,50 @@ class Wing(AeroSandboxObject):
             cosines = np.sum(xg * x_axis, axis=1, keepdims=True)
             sines = -np.sum(xg * np.cross(0 * yg + x_axis, yg), axis=1, keepdims=True)
             airfoils = [xsec.airfoil for xsec in self.xsecs]
+            shared = all(_are_known_to_be_equal(airfoils[0], a) for a in airfoils[1:])
+            ### The 4 shapes of each curved section (`_curve_shapes()`): the rows of their data, of the cross-sections'
+            ### and then of the tangents', and their omegas and sigmas
+            table = {} if shared else self._curve_shape_table()[0]
+            n_xsecs, tangents, slots, factors = len(self.xsecs), [], [], []
+            for i in range(len(curved)):
+                if shared or not curved[i]:
+                    slots.append([i, i, i + 1, i + 1])
+                    factors.append([0.0] * 8)
+                    continue
+                items, omegas, sigmas = table[i]
+                row = []
+                for s in items:
+                    if isinstance(s, _Tangent):
+                        row.append(n_xsecs + len(tangents))
+                        tangents.append(s.chart)
+                    else:
+                        row.append(s)
+                slots.append(row)
+                factors.append([*omegas, *sigmas])
+            coefficients = np.concatenate(
+                [_curve_coefficients(*loft_curve, len(curved)),
+                 np.stack([np.stack([np.array(x, float) if onp.isscalar(x) else x for x in row]) for row in factors])],
+                axis=1,
+            )
             curve = _Curve(
                 "wing",
                 curved,
-                _curve_coefficients(*loft_curve, len(curved)),
+                coefficients,
                 np.concatenate(
                     [xyz_le, chords * cosines, chords * sines, chords, 0 * chords + x_axis, 0 * chords + self._span_sign()],
                     axis=1,
                 ),
-                shared=all(_are_known_to_be_equal(airfoils[0], a) for a in airfoils[1:]),
+                shared=shared,
             )
+            curve.shape_slots = onp.array(slots)
+        charts = self._charts()
+        tangent_charts = tangents
+        curves = _Airfoils([xsec.airfoil for xsec in self.xsecs] + [None] * len(tangent_charts), charts + tangent_charts)
+        if tangent_charts:  # Their data, apart from those of the cross-sections
+            assert curve is not None
+            curve.tangent_data = curves.data[len(self.xsecs) :]
+            curve.tangent_charts = tangent_charts
+            curves.data = curves.data[: len(self.xsecs)]
         skin = self._skin_frames((xg, yg, zg))  # Cut at the root (see there)
         if curve is not None and curve.curved[np.flatnonzero(has_span)[0]] and self._root_cut() is not None:
             ### A curved interval at the root is cut, too, by (1 - t) times its root's cut (see `_curve_frames()`)
@@ -1306,7 +1340,7 @@ class Wing(AeroSandboxObject):
             u_axes=xg * chords,
             v_axes=zg * chords,
             normals=yg,
-            curves=_Airfoils([xsec.airfoil for xsec in self.xsecs], self._charts()),
+            curves=curves,
             has_length=has_span,
             is_open=bool(self.symmetric) & (xyz_le[0, 1] == 0),
             curve=curve,
@@ -1372,7 +1406,7 @@ class Wing(AeroSandboxObject):
             For unknowns of an `Opti`, tensors, arrays of JAX, and batches: it needs numbers of one wing, such as
             `sol(wing)` after a solve (the error of `aerosandbox.geometry._common.numbers_only()`).
         """
-        from aerosandbox.geometry._loft import PIECES, step_weights, weights
+        from aerosandbox.geometry._loft import PIECES, weights
         from aerosandbox.geometry._common import numbers_only
         from aerosandbox.geometry.parts import Frame
         from aerosandbox.geometry.polygon import Polygon
@@ -1399,6 +1433,7 @@ class Wing(AeroSandboxObject):
         skin = self._skin_frames(frames, span_directions=(directions, has_span))
         chords = stack_attribute(self.xsecs, "chord")
         coordinates = self._outline_coordinates()
+        table, charts, _ = self._curve_shape_table() if loft_curve is not None else ({}, None, None)
         x, z = (np.stack([c[:, k] for c in coordinates], axis=1) for k in (0, 1))
         points = self._skin_points(x, z, skin)  # (point, xsec, xyz)
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
@@ -1432,17 +1467,20 @@ class Wing(AeroSandboxObject):
                 origin = origin - fraction * (xyz_le[end] - skin[0][end])
                 u_axis = u_axis - fraction * (xg[end] - skin[1][end]) * chords[end]
                 v_axis = v_axis - fraction * (frames[2][end] - skin[3][end]) * chords[end]
-            ### The cross-sections with the same outline, blended by their shares: the smooth step between the section's
-            ### two, each times its chord (`_loft.step_weights()`, as `_moments_of_curve()`)
-            steps = step_weights(i, t)
-            groups: dict[int, list] = {}
-            for j in sorted(steps):
-                groups.setdefault(id(coordinates[j]), []).append(j)
-            size = sum(steps[j] * chords[j] for j in steps)
-            outline = sum(
-                share(sum(steps[j] * chords[j] for j in group), size, sum(steps[j] for j in group))[:, None, None] * coordinates[group[0]]
-                for group in groups.values()
-            )
+            ### The outlines of its 4 shapes (the airfoils and their tangents, `_curve_shapes()`) times their shares, as
+            ### `_get_airfoil_of_curve()` and `_moments_of_curve()` have them
+            items, omegas, sigmas = table[i]
+            f = _curve_shares(omegas, sigmas, t)
+            outline = 0.0
+            for s, share_k in zip(items, f):
+                if isinstance(s, _Tangent):
+                    from aerosandbox.geometry._chart import has_nose, outline as outline_of, union_knots
+
+                    assert charts is not None
+                    shape = outline_of(s.chart, union_knots(charts, 0), union_knots(charts, 1), has_nose(charts))
+                else:
+                    shape = coordinates[s]
+                outline = outline + share_k[:, None, None] * shape
             cut = origin[:, None] + outline[..., :1] * u_axis[:, None] + outline[..., 1:] * v_axis[:, None]
             return cut, u_axis, v_axis
 
@@ -2180,9 +2218,10 @@ class Wing(AeroSandboxObject):
         ]
         curve = self._curve_of_loft()
         if curve is not None:
-            from aerosandbox.geometry._loft import step_weights, weights
+            from aerosandbox.geometry._loft import weights
 
             xyz_les = [xsec.xyz_le for xsec in self.xsecs]
+            shapes = self._curve_shape_table()[0]
 
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             has_span = self._section_has_span(i)
@@ -2204,7 +2243,7 @@ class Wing(AeroSandboxObject):
                     w = weights(*curve, i, s)
                     xyz_le = blend(w, xyz_les)
                     chord_x, chord_z = (blend(w, values) for values in chord_vectors)
-                    airfoil = _get_airfoil_of_curve(self.xsecs, step_weights(i, s), i)
+                    airfoil = _get_airfoil_of_curve(self.xsecs, shapes[i], s, curve)
                 else:
                     # The surface between two cross-sections is ruled, so the vector from the leading to
                     # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
@@ -2251,6 +2290,48 @@ class Wing(AeroSandboxObject):
             new_wing._x_axis = self._x_axis
         new_wing._span_sign_given = self._span_sign_given
         return new_wing.copy()  # So that it shares nothing with this one
+
+    def _curve_shape_table(self) -> tuple[dict, list | None, tuple | None]:
+        """
+        For a smooth loft: `_curve_shapes()` of each section that curves, {section: shapes}; the charts of the
+        cross-sections' airfoils (`_charts()`, None if they all have one); and the key under which a wing of numbers
+        keeps them (None if not), which the samples of `_curve_samples()` are kept under, too.
+        """
+        loft_curve = self._curve_of_loft()
+        assert loft_curve is not None
+        h2, bends = loft_curve
+        charts = None if all(x.airfoil is self.xsecs[0].airfoil for x in self.xsecs) else self._charts()
+        key = None
+        inputs = [stack_attribute(self.xsecs, name) for name in ("xyz_le", "chord")]
+        if charts is not None and all(type(a) is onp.ndarray and a.dtype == onp.float64 for a in inputs):
+            keys = [c.key() for c in charts]
+            if None not in keys:
+                key = ("curve shapes", tuple(keys), tuple(bends), *(a.tobytes() for a in inputs))
+        kept = None if key is None else _kept(key)
+        if kept is None:
+            kept = {int(i): _curve_shapes(self.xsecs, h2, bends, int(i), charts) for i in onp.flatnonzero(bends)}
+            if key is not None:
+                _keep(key, kept)
+        return kept, charts, key
+
+    def _curve_samples(self, shapes: dict, charts: list, key: tuple | None) -> tuple[list, dict, Any]:
+        """
+        `_outline_samples()` of the cross-sections' airfoils and of the tangents of `_curve_shape_table()`, at the same
+        nodes: (of each cross-section, {id of the tangent: its samples}, the weights), kept under its `key`.
+        """
+        from aerosandbox.geometry._chart import samples
+
+        tangents = [s for items, _, _ in shapes.values() for s in items if isinstance(s, _Tangent)]
+        kept = None if key is None else _kept(("samples",) + key)
+        if kept is None:
+            unique = list({id(c): c for c in charts}.values())
+            parts, w = samples(unique + [s.chart for s in tangents])
+            parts = [onp.array(onp.stack(p), dtype=float) if np.is_number(p) else np.stack(p) for p in parts]
+            of_chart = {id(c): p for c, p in zip(unique, parts)}
+            kept = ([of_chart[id(c)] for c in charts], [p for p in parts[len(unique) :]], w)
+            if key is not None:
+                _keep(("samples",) + key, kept)
+        return kept[0], {id(s): p for s, p in zip(tangents, kept[1])}, kept[2]
 
     def _curve_of_loft(self) -> tuple | None:
         """
@@ -2337,7 +2418,7 @@ class Wing(AeroSandboxObject):
         (by default those of `_loft.GAUSS_NODES`; the first piece of a cut root on its own), converged to rounding.
         """
         from aerosandbox.geometry._loft import (
-            GAUSS_NODES, GAUSS_WEIGHTS, PIECES, cross, dot, outline_moments, section_integrals, step_weights, unit, weights
+            GAUSS_NODES, GAUSS_WEIGHTS, PIECES, POWERS, cross, dot, outline_moments, section_integrals, unit, weights
         )
 
         loft_curve = self._curve_of_loft()
@@ -2369,7 +2450,12 @@ class Wing(AeroSandboxObject):
         cut_piece = (1 - 1 / PIECES, 1.0) if root_last else (0.0, 1 / PIECES)  # In t
 
         coordinates, sample_weights = self._outline_samples()  # Of the airfoils' curves
-        numbers = np.is_number(coordinates)
+        shapes, charts, shapes_key = self._curve_shape_table()
+        tangent_samples: dict[int, Any] = {}
+        if any(isinstance(s, _Tangent) for items, _, _ in shapes.values() for s in items):  # All at the same nodes
+            assert charts is not None
+            coordinates, tangent_samples, sample_weights = self._curve_samples(shapes, charts, shapes_key)
+        numbers = np.is_number(coordinates) and np.is_number(list(tangent_samples.values()))
         nodes, node_weights = GAUSS_NODES, GAUSS_WEIGHTS
         if n_nodes:  # (To check the convergence)
             nodes, node_weights = onp.polynomial.legendre.leggauss(n_nodes)
@@ -2399,31 +2485,28 @@ class Wing(AeroSandboxObject):
                 p, u, v = ([a - fraction * c for a, c in zip(axis, cut)] for axis, cut in zip((p, u, v), cuts))
                 p1, u1, v1 = ([a - slope * c for a, c in zip(axis, cut)] for axis, cut in zip((p1, u1, v1), cuts))
 
-            ### The moments of the cross-section, of the airfoils' outlines blended by their shares: the smooth step
-            ### between the section's two (`_loft.step_weights()`), each times its chord, as `_get_airfoil_of_curve()`
-            steps = step_weights(i, t)
-            slots = sorted(steps)
-            groups: dict[int, list] = {}  # Of the cross-sections with the same outline
-            for j in slots:
-                groups.setdefault(id(coordinates[j]), []).append(j)
+            ### The moments of the cross-section, of the outlines of its 4 shapes (`_curve_shapes()`: the airfoils and
+            ### their tangents) times their shares, as `_get_airfoil_of_curve()` has them
+            items, omegas, sigmas = shapes[i]
+            f = _curve_shares(omegas, sigmas, t)
+            outlines_k = [coordinates[s] if isinstance(s, (int, onp.integer)) else tangent_samples[id(s)] for s in items]
+            groups: dict[int, list] = {}  # Of the shapes with the same outline
+            for k, outline in enumerate(outlines_k):
+                groups.setdefault(id(outline), []).append(k)
             if len(groups) == 1:
-                outline = coordinates[slots[0]]
+                outline = outlines_k[0]
                 m = (
                     [0 * t + f for f in _blended_moments([outline], sample_weights)[0]] if numbers
                     else outline_moments(outline, sample_weights)
                 )
             else:
-                size = sum(steps[j] * chords[j] for j in slots)
-                shares = [share(sum(steps[j] * chords[j] for j in group), size, sum(steps[j] for j in group)) for group in groups.values()]
-                outlines = [coordinates[group[0]] for group in groups.values()]
-                if numbers:
-                    m = _evaluate_moments(_blended_moments(outlines, sample_weights)[1], shares)
-                else:  # Formulas of the points: at each node
-                    at_nodes = [
-                        outline_moments(sum(f[g] * c for f, c in zip(shares, outlines)), sample_weights)
-                        for g in range(len(nodes))
-                    ]
-                    m = [np.stack([a[k] for a in at_nodes]) for k in range(len(at_nodes[0]))]
+                shares = [sum(f[k] for k in group) for group in groups.values()]
+                outlines = [outlines_k[group[0]] for group in groups.values()]
+                ### At each node: the outline there, (node, 4, sample), and its moments (`_loft.outline_moments()`)
+                x, z, dz = (
+                    sum(np.reshape(s, (-1, 1)) * o[None, c] for s, o in zip(shares, outlines)) for c in (0, 1, 3)
+                )
+                m = [np.sum(sample_weights * x ** (p + 1) * z**q * dz, axis=-1) / (p + 1) for p, q in POWERS]
 
             return section_integrals((p, p1), (u, u1), (v, v1), m, (stop - start) * node_weights)
 
@@ -3650,6 +3733,9 @@ def _airfoil_key(airfoil) -> tuple | None:
         if None in keys or not np.is_number(airfoil._blend_fraction):
             return None
         return ("blend", *keys, onp.asarray(airfoil._blend_fraction, float).tobytes())
+    if isinstance(airfoil, (_AirfoilOfCurve, _KulfanOfCurve)) and airfoil._sum_chart is not None:
+        key = airfoil._sum_chart.key()
+        return None if key is None else ("curve", key)
     if isinstance(airfoil, _DeflectedAirfoil):
         key = _airfoil_key(airfoil._undeflected)
         turns = [x for turn in airfoil._deflections for x in turn] + [airfoil._scale]
@@ -3901,18 +3987,6 @@ def _blended_moments(outlines: list, w: onp.ndarray) -> tuple[list, list]:
     return value
 
 
-def _evaluate_moments(polynomials: list, shares: list) -> list:
-    """The moments of `_blended_moments()` for these shares (numbers, or arrays of any library)."""
-    products: dict[tuple, Any] = {(): 1.0}
-
-    def product(monomial):
-        if monomial not in products:
-            products[monomial] = product(monomial[:-1]) * shares[monomial[-1]]
-        return products[monomial]
-
-    return [sum(f * product(m) for m, f in zip(monomials, factors)) for monomials, factors in polynomials]
-
-
 def _cannot_fold(has_span, xyz_le, xg, zg, directions, chords, coordinates, dets=None) -> onp.ndarray:
     """
     Which sections cannot fold (see `_fold_margins()`), by a test that is sufficient, and cheap: along a section, the
@@ -4066,28 +4140,178 @@ def _get_airfoil_of_loft(
     return _blend_of_loft(airfoil_a, airfoil_b, fraction, same_points)
 
 
-def _get_airfoil_of_curve(
-    xsecs: list["WingXSec"], weights: dict[int, Scalar], index: int
-) -> Airfoil:
+class _Tangent:
     """
-    The airfoil at a point of a smooth loft in section `index`, where the sections have these weights (the smooth step
-    between the section's two, `_loft.step_weights()`, so that it never leaves the two: the weights of the curve, which
-    it took before, can be negative, and gave sides that cross): as in `_get_airfoil_of_loft()`, each airfoil counts
-    with its weight times its chord. Blended from the two sections of the section first, so that the sum of the
-    weights so far is never near zero.
+    A tangent of a smooth wing's airfoils at one end of a curved section (see `_curve_shapes()`): its chart, and for
+    Kulfan airfoils its parameters, as a `KulfanAirfoil` (of [m] times the knot length, not an airfoil of its own).
     """
-    order = [index, index + 1] + [j for j in weights if j not in (index, index + 1)]
-    airfoils = [xsecs[j].airfoil for j in order]
-    if all(_are_known_to_be_equal(airfoils[0], airfoil) for airfoil in airfoils[1:]):
-        return airfoils[0]
-    same_points = _have_the_same_points(airfoils)
-    blend, total, total_weight = airfoils[0], weights[index] * xsecs[index].chord, weights[index]
-    for j, airfoil in zip(order[1:], airfoils[1:]):
-        weight = weights[j] * xsecs[j].chord
-        total, total_weight = total + weight, total_weight + weights[j]
-        fraction = share(weight, total, weights[j] / nonzero(total_weight))  # (Chords of zero: as if equal)
-        blend = _blend_of_loft(blend, airfoil, fraction, same_points)
-    return blend
+
+    def __init__(self, chart, kulfan: KulfanAirfoil | None = None):
+        self.chart, self.kulfan = chart, kulfan
+
+
+def _kulfan_tangents(airfoils: list, chords: list, h2, curved, i: int, name: str) -> list[KulfanAirfoil]:
+    """
+    The tangents of Kulfan airfoils of the same exponents and numbers of weights (cross-section j's is `airfoils[j]`)
+    at both ends of the curved section i, as `_chart.tangent_charts()` has those of other airfoils, but of their
+    parameters: of the camber (wu + wl) / 2 and half thickness (wu - wl) / 2 of each pair of weights, of the leading
+    edge's weight (a camber) and of the trailing edge's thickness, each times the chord. So the blend is a Kulfan
+    airfoil again, as the analyses and `Opti` need.
+    """
+    from aerosandbox.geometry._loft import limited_tangents
+
+    def tangents(get):
+        return [value for value, _ in limited_tangents(h2, curved, i, lambda j: chords[j] * get(airfoils[j]))]
+
+    camber = tangents(lambda a: (a.upper_weights + a.lower_weights) / 2)
+    half = tangents(lambda a: (a.upper_weights - a.lower_weights) / 2)
+    edge, thickness = tangents(lambda a: a.leading_edge_weight), tangents(lambda a: a.TE_thickness)
+    return [
+        KulfanAirfoil(
+            name=f"{name}, tangent at {i + end}", upper_weights=camber[end] + half[end],
+            lower_weights=camber[end] - half[end], leading_edge_weight=edge[end], TE_thickness=thickness[end],
+            N1=airfoils[i].N1, N2=airfoils[i].N2,
+        )
+        for end in (0, 1)
+    ]
+
+
+def _curve_shapes(xsecs: list["WingXSec"], h2, curved, i: int, charts: list | None = None) -> tuple[list, list, list]:
+    """
+    The 4 shapes of the cross-sections of the curved section i of a smooth wing, and their factors: (shapes, omegas,
+    sigmas). At the fraction u of the section, the cross-section's airfoil is sum(f_k shape_k), with f_k = h_k(u)
+    omega_k / S, S = sum(h_k(u) omega_k sigma_k) and h the Hermite basis functions h00, h10, h01, h11: the cubic Hermite
+    curve of the airfoils' numbers times their chords, with the limited tangents of `_loft.limited_tangents()`,
+    divided by that of the chords. A shape is an index j (the airfoil of cross-section j) or a `_Tangent`: [the
+    airfoil of i, the tangent at i, the airfoil of i + 1, the tangent at i + 1], with omega [c_i, 1, c_(i + 1), 1] and
+    sigma [1, m_i, 1, m_(i + 1)], m the tangents of the chords. Where the airfoils around (those of i - 1 to i + 2)
+    are equal, the tangents are those of the airfoil, times the chords' tangents: [i, i, i + 1, i + 1], omega [c_i,
+    m_i, c_(i + 1), m_(i + 1)], sigma 1 (so sum(f_k) = 1, and the airfoil is theirs). `charts`: of the cross-sections'
+    airfoils (`Wing._charts()`), if the caller has them.
+    """
+    from aerosandbox.geometry._loft import limited_tangents
+
+    chords = [xsec.chord for xsec in xsecs]
+    (m0, _), (m1, _) = limited_tangents(h2, curved, i, lambda j: chords[j])
+    around = range(max(i - 1, 0), min(i + 3, len(xsecs)))
+    airfoils = [xsec.airfoil for xsec in xsecs]
+    first = airfoils[around[0]]
+
+    def equal(a, b) -> bool:
+        if a is b:
+            return True
+        keys = [_airfoil_key(x) for x in (a, b)]  # (The same points, or parameters, whatever their names)
+        if None in keys:  # As copies of tensors that a tree gives each cross-section
+            return _have_the_same_points([a, b])
+        return keys[0] == keys[1]
+
+    if all(equal(first, airfoils[j]) for j in around):
+        return [i, i, i + 1, i + 1], [chords[i], m0, chords[i + 1], m1], [1.0, 1.0, 1.0, 1.0]
+    name = airfoils[i].name if airfoils[i].name == airfoils[i + 1].name else f"{airfoils[i].name} to {airfoils[i + 1].name}"
+    near = [airfoils[j] for j in around]
+    from aerosandbox.geometry._chart import chart_of, tangent_charts
+
+    charts = [chart_of(a) for a in airfoils] if charts is None else charts
+    kulfans: list = [None, None]
+    if all(isinstance(a, KulfanAirfoil) for a in near) and all(
+        np.is_number(x) and x == y
+        for a in near
+        for x, y in ((a.N1, near[0].N1), (a.N2, near[0].N2), (np.length(a.upper_weights), np.length(near[0].upper_weights)),
+                     (np.length(a.lower_weights), np.length(near[0].upper_weights)))
+    ):  # For the analyses: the tangents of their parameters
+        kulfans = _kulfan_tangents(airfoils, chords, h2, curved, i, name)
+    tangents = [_Tangent(c, k) for c, k in zip(tangent_charts(charts, chords, h2, curved, i, name), kulfans)]
+    return [i, tangents[0], i + 1, tangents[1]], [chords[i], 1.0, chords[i + 1], 1.0], [1.0, m0, 1.0, m1]
+
+
+def _curve_shares(omegas: list, sigmas: list, u) -> list:
+    """The shares f_k of `_curve_shapes()` at the fractions `u` (numbers, or arrays of any library)."""
+    from aerosandbox.geometry._loft import hermite_bases
+
+    bases = hermite_bases(u)
+    g = [b * w for b, w in zip(bases, omegas)]
+    total = sum(x * s for x, s in zip(g, sigmas))
+    limits = [bases[0], 0 * u, bases[2], 0 * u]  # (Chords of zero: as if equal)
+    return [share(x, total, limit) for x, limit in zip(g, limits)]
+
+
+def _get_airfoil_of_curve(xsecs: list["WingXSec"], shapes: tuple, u, loft_curve: tuple) -> Airfoil:
+    """
+    The airfoil at the fraction `u` of a curved section of a smooth wing, of its `_curve_shapes()`: that of both
+    cross-sections where the airfoils around are equal; else one whose chart (`_sum_chart`) is the sum of the 4 shapes'
+    charts with their shares (`_chart._SumChart`), which all of geometry reads: of airfoils of coordinates, an
+    `_AirfoilOfCurve`, at the union of the two airfoils' points; of Kulfan airfoils, for the analyses, the Kulfan
+    airfoil of the sum of their parameters and the tangents of those (`_kulfan_tangents()`), a `_KulfanOfCurve`; so
+    also for shares that are unknowns of an `Opti`, with the Kulfan parameters of airfoils of coordinates.
+    """
+    items, omegas, sigmas = shapes
+    i = items[0]
+    a, b = xsecs[i].airfoil, xsecs[i + 1].airfoil
+    f = _curve_shares(omegas, sigmas, u)
+    if not isinstance(items[1], _Tangent):  # The airfoils around are equal
+        if a is b or isinstance(a, KulfanAirfoil) or _are_known_to_be_equal(a, b):
+            return a
+        ### Of the same points (by another name, or copies of tensors): point by point, exactly those, with
+        ### derivatives by both
+        fraction = f[2] + f[3]
+        assert a.coordinates is not None and b.coordinates is not None
+        name = a.name if a.name == b.name else _blend_name(a.name, b.name, fraction)
+        return _AirfoilOfLoft(name, a.coordinates + fraction * (b.coordinates - a.coordinates), a, b, fraction)
+    name = a.name if a.name == b.name else _blend_name(a.name, b.name, f[2])
+    from aerosandbox.geometry._chart import _SumChart, chart_of, has_nose, outline, union_knots
+
+    charts = [chart_of(a), items[1].chart, chart_of(b), items[3].chart]
+    chart = _SumChart(charts, f, name)
+    kulfans = None
+    if items[1].kulfan is not None:
+        kulfans = [a, items[1].kulfan, b, items[3].kulfan]
+    elif np.library_of(f) == "unsolved":  # Coordinates can't be variables
+        fits: list = [None] * len(xsecs)
+        for j in range(max(i - 1, 0), min(i + 3, len(xsecs))):
+            airfoil = xsecs[j].airfoil
+            fits[j] = airfoil if isinstance(airfoil, KulfanAirfoil) else airfoil._normalize_to_kulfan_airfoil()["airfoil"]
+        tangents = _kulfan_tangents(fits, [x.chord for x in xsecs], *loft_curve, i, name)
+        kulfans = [fits[i], tangents[0], fits[i + 1], tangents[1]]
+    if kulfans is not None:
+        blend = _KulfanOfCurve(
+            name=name,
+            **{key: sum(s * getattr(k, key) for s, k in zip(f, kulfans)) for key in kulfans[0].kulfan_parameters},
+            N1=kulfans[0].N1,
+            N2=kulfans[0].N2,
+        )
+        blend._sum_chart = chart
+        return blend
+    own = [charts[0], charts[2]]  # Its points: at the union of those of its two airfoils (the chart is exact between)
+    points = outline(chart, union_knots(own, 0), union_knots(own, 1), has_nose(charts))
+    return _AirfoilOfCurve(name, points, chart)
+
+
+class _AirfoilOfCurve(Airfoil):
+    """
+    The airfoil of a cross-section of a smooth wing's curve between two different airfoils (see `_curve_shapes()`),
+    of coordinates: its chart (`_sum_chart`) is the sum of the 4 shapes' charts, and its points are at the union of
+    theirs.
+    """
+
+    _private_data = ("_sum_chart",)
+
+    def __init__(self, name, coordinates, chart):
+        super().__init__(name=name, coordinates=coordinates)
+        self._sum_chart = chart
+
+
+class _KulfanOfCurve(KulfanAirfoil):
+    """
+    The airfoil of `_get_airfoil_of_curve()` of Kulfan airfoils (or of airfoils of coordinates, by shares that are
+    unknowns of an `Opti`): for the analyses, the Kulfan airfoil of the sum of their Kulfan parameters and of the
+    tangents of those (`_kulfan_tangents()`); its chart (`_sum_chart`), which all of geometry reads, is the sum of their
+    charts and of the tangents at each x/c (`_chart.tangent_charts()`). (The tangents of the parameters, each between its
+    two, keep a Kulfan airfoil, but not its thickness between the two: 1.6% less at x/c 0.42 between e423 and naca0012,
+    where both have the same.)
+    """
+
+    _private_data = ("_sum_chart",)
+    _sum_chart = None
 
 
 def _have_the_same_points(airfoils: list[Airfoil]) -> bool:

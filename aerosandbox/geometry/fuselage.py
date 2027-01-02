@@ -781,7 +781,10 @@ class Fuselage(AeroSandboxObject):
             curve = _Curve(
                 "fuselage",
                 curved,
-                _curve_coefficients(*loft_curve, len(self.xsecs) - 1),
+                np.concatenate([  # And the limited tangents of the shape (`_loft.limited_curve()`)
+                    _curve_coefficients(*loft_curve, len(self.xsecs) - 1),
+                    np.stack([np.stack(_limited_pair(loft_curve, i, shapes)) for i in range(len(self.xsecs) - 1)]),
+                ], axis=1),
                 np.concatenate(
                     [xsecs.xyz_c, normals, up, np.stack([xsecs.width, xsecs.height], axis=1) / 2, np.reshape(shapes, (-1, 1))],
                     axis=1,
@@ -1206,7 +1209,7 @@ class Fuselage(AeroSandboxObject):
         array of fractions, one whose numbers are arrays with a value or a row for each. `stacked`: the
         cross-sections, stacked by `_stack_xsecs()`, with their unit normals.
         """
-        from aerosandbox.geometry._loft import step_weights, weights
+        from aerosandbox.geometry._loft import limited_curve, weights
 
         w = weights(*curve, index, u)
         return FuselageXSec(
@@ -1214,7 +1217,7 @@ class Fuselage(AeroSandboxObject):
             xyz_normal=blend(w, stacked.xyz_normal),
             width=blend(w, stacked.width),
             height=blend(w, stacked.height),
-            shape=blend(step_weights(index, u), stacked.shape),  # Between the two sections: see `step_weights()`
+            shape=limited_curve(*curve, index, u, stacked.shape * np.ones(len(self.xsecs))),  # See `limited_curve()`
             xyz_up=None if stacked.xyz_up is None else blend(w, stacked.xyz_up),
             analysis_specific_options=self.xsecs[index].analysis_specific_options,
         )
@@ -1252,7 +1255,7 @@ class Fuselage(AeroSandboxObject):
         with their exact moments (`_superellipse.outline_moments()`; the area that of `xsec_area()`, as in `volume()`).
         As `Wing._moments_of_curve()` integrates them, by `_loft.section_integrals()`.
         """
-        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, cross, dot, section_integrals, step_weights, unit, weights
+        from aerosandbox.geometry._loft import GAUSS_NODES, GAUSS_WEIGHTS, cross, dot, section_integrals, limited_curve, unit, weights
 
         loft_curve = self._curve_of_loft()
         assert loft_curve is not None
@@ -1299,7 +1302,7 @@ class Fuselage(AeroSandboxObject):
             if all(a is not None for a in around) and all(a == around[0] for a in around):
                 m = [0 * nodes + f for f in outline_moments(float(around[0]))]
             else:
-                m = outline_moments(blend(step_weights(i, nodes), shapes))
+                m = outline_moments(limited_curve(h2, bends, i, nodes, shapes))
             return section_integrals((o[0], o[1]), u, v, m, node_weights)
 
         return {int(i): integrals(int(i)) for i in onp.flatnonzero(curved)}
@@ -1358,6 +1361,14 @@ class Fuselage(AeroSandboxObject):
         )
 
         return self.xsecs[index].compute_frame()
+
+
+def _limited_pair(loft_curve: tuple, i: int, shapes) -> list:
+    """The limited tangents of the shapes at both ends of section i (`_loft.limited_curve()`), as arrays."""
+    from aerosandbox.geometry._loft import limited_tangents
+
+    pair = [x for x, _ in limited_tangents(*loft_curve, i, lambda j: shapes[j])]
+    return [np.array(x, float) if onp.isscalar(x) else x for x in pair]
 
 
 def _without_jumps(
