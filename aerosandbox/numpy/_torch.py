@@ -1787,13 +1787,14 @@ def _may_factor_wrongly(*tensors) -> bool:
     (https://github.com/pytorch/pytorch/issues/142815). A single matrix is right. This can go once AeroSandbox needs a
     PyTorch with that repaired (pytorch/pytorch#204649, not merged in January 2027).
     """
-    a = tensors[0]
-    return (
-        a.device.type == "cpu"
-        and torch.get_num_threads() > 1
-        and not _compiling()
-        and any(x.ndim > 2 or needs_derivatives(x) or _in_vmap(x) for x in tensors)
-    )
+    if torch.get_num_threads() == 1:
+        return False
+    with torch._C.DisableTorchFunctionSubclass():  # (Else each attribute goes through `Array.__torch_function__()`)
+        return (
+            tensors[0].device.type == "cpu"
+            and not _compiling()
+            and any(x.ndim > 2 or needs_derivatives(x) or _in_vmap(x) for x in tensors)
+        )
 
 
 def _each_matrix(x: torch.Tensor) -> torch.Tensor:
@@ -1820,13 +1821,13 @@ class _SolveEach(torch.autograd.Function):
         ctx.save_for_forward(inputs[0], output)
 
     @staticmethod
-    def backward(ctx, gradient):
+    def backward(ctx, gradient):  # ty: ignore[incompatible-method-override]
         a, x = ctx.saved_tensors
         gradient_of_b = _SolveEach.apply(a.mT, gradient, ctx.check_errors)
         return -gradient_of_b @ x.mT if ctx.needs_input_grad[0] else None, gradient_of_b, None
 
     @staticmethod
-    def jvp(ctx, tangent_of_a, tangent_of_b, _):
+    def jvp(ctx, tangent_of_a, tangent_of_b, _):  # ty: ignore[incompatible-method-override]
         a, x = ctx.saved_tensors
         change = -(tangent_of_a @ x) if tangent_of_a is not None else 0
         change = change + tangent_of_b if tangent_of_b is not None else change
@@ -1857,12 +1858,12 @@ class _LogDeterminantOfEach(torch.autograd.Function):
         ctx.save_for_forward(inputs[0])
 
     @staticmethod
-    def backward(ctx, _, gradient):
+    def backward(ctx, _, gradient):  # ty: ignore[incompatible-method-override]
         [a] = ctx.saved_tensors
         return gradient[..., None, None] * _SolveEach.apply(a, _identity(a), True).mT
 
     @staticmethod
-    def jvp(ctx, tangent):
+    def jvp(ctx, tangent):  # ty: ignore[incompatible-method-override]
         [a] = ctx.saved_tensors
         return None, _SolveEach.apply(a, tangent, True).diagonal(0, -2, -1).sum(-1)
 
