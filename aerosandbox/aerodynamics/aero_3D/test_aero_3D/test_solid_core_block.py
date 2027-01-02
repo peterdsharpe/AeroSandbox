@@ -90,7 +90,7 @@ def geometries(x):
     """
     The cores of a vortex method from the coordinates, on a grid of 3 points and 4 horseshoes, as the kernel takes them
     for unknowns: the solid core of the trailing legs, with a sheet core, and of the bound legs, with a direction that
-    moves too, and a weight of numbers.
+    moves too (and one of numbers), and a weight of numbers.
     """
 
     def row(v):
@@ -113,6 +113,7 @@ def geometries(x):
         module._get_cores_of_unknowns(groups, [*field, *left, *direction, *start, *scales, *sheet], "sheet"),
         module._get_cores_of_unknowns(module._of_radii(2), [*field, *right, *direction, *scales], "trailing"),
         module._get_cores_of_unknowns(module._of_radii(2), [*field, *left, *right, *bound_scales], "bound"),
+        module._get_cores_of_unknowns(module._of_radii(2), [*field, *left, 1.0, 0.03, 0.02, *scales], "trailing"),
     ]
     return cas.vertcat(*(cas.vec(cas.MX(f)) for f in factors))
 

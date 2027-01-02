@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Callable, Literal, NamedTuple
 
 import aerosandbox.numpy as np
 import numpy as onp
-from aerosandbox.numpy._dispatch import _precision
+from aerosandbox.numpy._dispatch import _precision, put_item
 from aerosandbox.numpy._unsolved import Operation
 from aerosandbox.numpy.typing import Vector, Vectorizable
 
@@ -77,7 +77,7 @@ def _get_solid_core_factor(
     if not np.is_number([distance_squared, *scales]):
         if np.library_of([distance_squared, *scales]) == "unsolved":
             return _get_factor_of_unknowns(distance_squared, scales)
-        return _get_factor_formula(distance_squared, *scales)
+        return _get_groups_formula(_of_radii(len(scales)), distance_squared, *scales)
     # Where the least radius has q >= 1 - 1/750, its S(q) is exactly 1 (see `_smooth_step()`), so the product is 0. As
     # fl(d^2 * c) does not fall as c grows, that q is the largest one. NaN goes to the formula.
     largest = scales[0]
@@ -117,14 +117,6 @@ def _get_scale(radius: Vectorizable) -> Vectorizable:
     return np.where(is_finite, 1 / np.where(is_finite, radius, 1) ** 2, 0)
 
 
-def _get_factor_formula(distance_squared: Vectorizable, *scales: Vectorizable) -> Vectorizable:
-    """The factor of `_get_solid_core_factor()` as a formula, from the scales 1 / radius^2."""
-    product = 1
-    for c in scales:
-        product = product * (1 - _smooth_step(np.multiply(distance_squared, c)))
-    return 1 - product
-
-
 # The form of an argument q of a smooth step of a factor of `_get_jets()`: q = x_a * x_b + x_c, of the inputs x, for
 # (a, b, c); b None for x_a alone, c None for nothing added.
 _Form = tuple[int, int | None, int | None]
@@ -136,7 +128,7 @@ def _of_radii(n_radii: int) -> tuple[tuple[_Form, ...], ...]:
 
 
 def _get_groups_formula(groups: tuple[tuple[_Form, ...], ...], *inputs: Vectorizable) -> Vectorizable:
-    """The factor of `_get_jets()` as a formula. For `_of_radii()`, that of `_get_factor_formula()`."""
+    """The factor of `_get_jets()` as a formula. For `_of_radii()`, that of `_get_solid_core_factor()`, from the scales 1 / radius^2."""
     result = None
     for group in groups:
         product = 1
@@ -284,19 +276,6 @@ def _get_geometry_jets(geometry: _Geometry, x: list[onp.ndarray], seeds: onp.nda
     return jets
 
 
-def _cross(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
-    """a x b for each row of a and b [row, 3]."""
-    return onp.cross(a, b)
-
-
-def _skew(a: onp.ndarray) -> onp.ndarray:
-    """The matrices [row, 3, 3] with a^ b = a x b, for each row of a [row, 3]."""
-    zero = onp.zeros(len(a))
-    return onp.stack(
-        [zero, -a[:, 2], a[:, 1], a[:, 2], zero, -a[:, 0], -a[:, 1], a[:, 0], zero], axis=1
-    ).reshape(-1, 3, 3)
-
-
 def _get_trailing_slopes(geometry: _Geometry, x: list[onp.ndarray], seeds: onp.ndarray) -> tuple:
     """
     The first and second derivatives [row, input of the forms, active input, ...] of the inputs of `_get_geometry()` of a
@@ -309,15 +288,24 @@ def _get_trailing_slopes(geometry: _Geometry, x: list[onp.ndarray], seeds: onp.n
         return onp.stack([x[start + i] for i in range(3)], axis=1)
 
     w, u, eye = of(0) - of(3), of(6), onp.eye(3)
-    c = _cross(w, u)
-    Z = onp.vstack([seeds[0:3] - seeds[3:6], seeds[6:9]])  # (w, u) along the active inputs
-    H = onp.empty((len(w), 6, 6))
-    H[:, :3, :3] = 2 * (onp.einsum("ri,ri->r", u, u)[:, None, None] * eye - u[:, :, None] * u[:, None, :])
-    H[:, 3:, 3:] = 2 * (onp.einsum("ri,ri->r", w, w)[:, None, None] * eye - w[:, :, None] * w[:, None, :])
-    H[:, :3, 3:] = 2 * (_skew(u) @ _skew(w) - _skew(c))
-    H[:, 3:, :3] = onp.swapaxes(H[:, :3, 3:], 1, 2)
-    D1 = [(2 * onp.concatenate([_cross(u, c), _cross(c, w)], axis=1)) @ Z]
-    D2 = [Z.T @ H @ Z]
+    c = onp.cross(w, u)
+    Z = seeds[0:3] - seeds[3:6]  # w along the active inputs
+    if not seeds[6:9].any():  # A direction of numbers (as usual)
+        D1 = [(2 * onp.cross(u, c)) @ Z]
+        D2 = [Z.T @ (2 * (onp.einsum("ri,ri->r", u, u)[:, None, None] * eye - u[:, :, None] * u[:, None, :])) @ Z]
+    else:
+        Z = onp.vstack([Z, seeds[6:9]])  # (w, u)
+        H = onp.empty((len(w), 6, 6))
+        H[:, :3, :3] = 2 * (onp.einsum("ri,ri->r", u, u)[:, None, None] * eye - u[:, :, None] * u[:, None, :])
+        H[:, 3:, 3:] = 2 * (onp.einsum("ri,ri->r", w, w)[:, None, None] * eye - w[:, :, None] * w[:, None, :])
+        # 2 (u^ w^ - c^) = 2 (2 w u^T - u w^T - (u . w) I)
+        H[:, :3, 3:] = 2 * (
+            2 * w[:, :, None] * u[:, None, :] - u[:, :, None] * w[:, None, :]
+            - onp.einsum("ri,ri->r", u, w)[:, None, None] * eye
+        )  # fmt: skip
+        H[:, 3:, :3] = onp.swapaxes(H[:, :3, 3:], 1, 2)
+        D1 = [(2 * onp.concatenate([onp.cross(u, c), onp.cross(c, w)], axis=1)) @ Z]
+        D2 = [Z.T @ H @ Z]
     if geometry == "sheet":
         Z = onp.vstack([seeds[0:3] - seeds[9:12], seeds[6:9]])  # (e, u)
         D1.append(onp.concatenate([u, of(0) - of(9)], axis=1) @ Z)
@@ -431,8 +419,6 @@ def _get_jets(
     and one whose S(q) is exactly 0 leaves it to the others (see `_smooth_step()`). So only points where no group's factor
     is 0, and some group has a q inside a core and none beyond it, have derivatives: the few next to a vortex.
     """
-
-
 
     def on(points: onp.ndarray) -> Callable[[int], onp.ndarray]:
         """The inputs at some points (their numbers in NumPy's order), each taken once: input i is `on(points)(i)`."""
@@ -810,11 +796,11 @@ def _times_sheet_core_factor(
     `start` on is that of the core alone, as `_get_solid_core_factor()`. For numbers, it is computed only for the legs
     that `reaches`, at the points `reached` (see `_get_reaches()`), and there only where a point is within the core.
     """
-    if reaches is not None and onp.ndim(values) == 2:  # Numbers, see `_get_reaches()`
+    if reaches is not None and onp.ndim(values) == 2:  # Numbers and tensors with values, see `_get_reaches()`
         if solid_core_radius is not None:
             values = _times_solid_core_factor(values, distance_squared, solid_core_radius)
         return _times_sheet_core_factor_of_numbers(
-            onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches, reached
+            values if np.library_of(values) else onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches, reached
         )
     inputs = [values, distance_squared, radius, weight, *field, *vertex, *start, length, *direction]
     if np.library_of(inputs) == "unsolved":
@@ -840,7 +826,7 @@ def _times_sheet_core_factor(
         np.add(1 + start_along / length, -along * (1 / length)),
         1 - weight,
     ]
-    return values * _get_factor_formula(1, *q)
+    return values * _get_groups_formula((((0, None, None), (1, None, None), (2, None, None)),), *q)
 
 
 def _times_sheet_core_factor_of_numbers(
@@ -857,36 +843,51 @@ def _times_sheet_core_factor_of_numbers(
 ) -> onp.ndarray:
     """
     `_times_sheet_core_factor()` for NumPy arrays [point, leg]: `values`, changed in place, at the legs that reach, and at
-    the points that they reach.
+    the points that they reach. For tensors with values (of PyTorch or JAX, not traced), the same pairs are found from
+    their values, and only their entries change, in a copy, with their derivatives: at all others, the factor is exactly
+    1, with derivatives of 0.
     """
+    is_numbers = np.is_number([values, distance_squared, radius, weight, *field, *start, length, *direction])
+    value = (lambda x: x) if is_numbers else np.get_value
     columns = onp.flatnonzero(reaches)
     rows = onp.arange(len(values)) if reached is None else onp.flatnonzero(reached)
     if len(columns) == 0 or len(rows) == 0:  # (As most often)
         return values
-    r = onp.asarray(radius)
+    r = onp.asarray(value(radius))
     r = r[:, columns] if r.ndim == 2 and r.shape[1] > 1 else r
-    i, j = onp.nonzero(onp.asarray(distance_squared)[onp.ix_(rows, columns)] < (1 - _EDGE) * r * r)  # Elsewhere, it is 1
+    d2 = onp.asarray(value(distance_squared))
+    i, j = onp.nonzero(d2[onp.ix_(rows, columns)] < (1 - _EDGE) * r * r)  # Elsewhere, it is 1
     i = rows[i]
 
     def at(x):
         """The entries of `x`, which broadcasts to [point, leg], at the points (i) and legs (j of `columns`) in a core."""
+        if not is_numbers:  # Of a tensor, with its derivatives (or of its values)
+            if np.ndim(x) < 2:
+                return np.broadcast_to(x, np.shape(values))[i, columns[j]] if np.ndim(x) else x
+            return x[i if len(x) > 1 else 0, columns[j] if np.shape(x)[1] > 1 else 0]
         x = onp.asarray(x)
         if x.ndim < 2:
             return onp.broadcast_to(x, values.shape)[i, columns[j]] if x.ndim else x
         return x[i if len(x) > 1 else 0, columns[j] if x.shape[1] > 1 else 0]
 
+    u = [value(u_i) for u_i in direction]
     along, start_along = (
-        functools.reduce(operator.add, [onp.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start)
+        functools.reduce(operator.add, [onp.multiply(value(x), u_i) for x, u_i in zip(xyz, u)]) for xyz in (field, start)
     )
-    keep = (at(weight) > 0) & (at(along) - at(start_along) > 0)  # Elsewhere, too
+    keep = (at(value(weight)) > 0) & (at(along) - at(start_along) > 0)  # Elsewhere, too
     if not onp.any(keep):
         return values
     i, j = i[keep], j[keep]
-    values = values if values.flags.writeable else values.copy()  # (Not so of pandas)
-    q = [at(distance_squared) / at(radius) ** 2, 1 - (at(along) - at(start_along)) / at(length), 1 - at(weight)]
-    steps = _smooth_step(onp.stack(onp.broadcast_arrays(*q)))
-    values[i, columns[j]] *= 1 - (1 - steps[0]) * (1 - steps[1]) * (1 - steps[2])
-    return values
+    if is_numbers:
+        values = values if values.flags.writeable else values.copy()  # (Not so of pandas)
+        q = [at(distance_squared) / at(radius) ** 2, 1 - (at(along) - at(start_along)) / at(length), 1 - at(weight)]
+        steps = _smooth_step(onp.stack(onp.broadcast_arrays(*q)))
+        values[i, columns[j]] *= 1 - (1 - steps[0]) * (1 - steps[1]) * (1 - steps[2])
+        return values
+    behind = functools.reduce(operator.add, [(at(x) - at(s)) * u_i for x, s, u_i in zip(field, start, direction)])
+    q = [at(distance_squared) / at(radius) ** 2, 1 - behind / at(length), 1 - at(weight)]
+    product = functools.reduce(operator.mul, [1 - _smooth_step(x) for x in q])
+    return put_item(values, at(values) * (1 - product), (i, columns[j]))
 
 
 def _get_reaches(
@@ -906,9 +907,16 @@ def _get_reaches(
     """
     s = sheet_core
     inputs = [*field, *left, *right, direction, s.weight, s.left_radius, s.right_radius, *s.left_start, *s.right_start]
-    if not np.is_number(inputs):
+    if np.is_symbolic(inputs):
         return s
-    u = onp.asarray(direction, float)
+    # For tensors, from their values: beyond the legs that reach, the factor is exactly 1, with derivatives of 0
+    field, left, right = (tuple(map(np.get_value, xyz)) for xyz in (field, left, right))
+    value = np.get_value
+    s_values = s._replace(
+        weight=value(s.weight), left_radius=value(s.left_radius), right_radius=value(s.right_radius),
+        left_start=tuple(map(value, s.left_start)), right_start=tuple(map(value, s.right_start)),
+    )  # fmt: skip
+    u = onp.asarray(value(direction), float)
     u = u / onp.linalg.norm(u)
     n_points = max(onp.size(x) for x in field)
     points = onp.stack([onp.broadcast_to(onp.ravel(x), (n_points,)) for x in field], axis=1)
@@ -919,7 +927,7 @@ def _get_reaches(
     across = points - onp.outer(along, u)
     lowest, highest = onp.minimum.reduceat(across, runs)[:, None], onp.maximum.reduceat(across, runs)[:, None]
     furthest = onp.maximum.reduceat(along, runs)[:, None]
-    weights = onp.asarray(s.weight)
+    weights = onp.asarray(s_values.weight)
     weights = weights[runs] if weights.ndim == 2 and len(weights) > 1 else weights  # [run, leg] (0 for a wing's own)
 
     def of_legs(xyz):
@@ -934,7 +942,8 @@ def _get_reaches(
         limit = (1 - _EDGE) * onp.ravel(radius) ** 2  # (Beyond it, the factor is 1)
         return (onp.sum(outside**2, axis=2) < limit) & (of_legs(start) @ u < furthest) & (weights > 0)  # [run, leg]
 
-    left_reaches, right_reaches = reach(left, s.left_radius, s.left_start), reach(right, s.right_radius, s.right_start)
+    left_reaches = reach(left, s_values.left_radius, s_values.left_start)
+    right_reaches = reach(right, s_values.right_radius, s_values.right_start)
     reached = onp.repeat(left_reaches.any(axis=1) | right_reaches.any(axis=1), onp.diff([*runs, len(wings)]))
     return s._replace(
         left_reaches=left_reaches.any(axis=0)[None, :],
