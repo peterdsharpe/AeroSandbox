@@ -141,13 +141,13 @@ def _polar(function: Callable, alpha_deg, Re, mach):
     return function(alpha=alpha_deg, Re=Re, mach=mach)
 
 
-def _warn_if_softness(softness: float | None) -> None:
-    """The warning for the argument of `LE_radius()`, which has no effect."""
+def _warn_if_softness(softness: float | None, name: str = "softness") -> None:
+    """The warning for the argument `name` of `LE_radius()`, which has no effect."""
     if softness is not None:
         import warnings
 
         warnings.warn(
-            "`LE_radius()`: `softness` has no effect, and works until version 6: leave it out.",
+            f"`LE_radius()`: `{name}` has no effect, and works until version 6: leave it out.",
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )

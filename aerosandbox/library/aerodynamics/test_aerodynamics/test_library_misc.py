@@ -125,3 +125,6 @@ def test_options_are_given_by_name():
         if any(p.kind == p.KEYWORD_ONLY for p in parameters):
             with pytest.raises(TypeError, match="by name, such as"):
                 f(*[None] * (len(positional) + 1))
+    # Options that come before an angle in degrees are given by name because they are options
+    with pytest.raises(TypeError, match="its options by name only"):
+        field_lengths.field_length_analysis(*[None] * 9)  # ty: ignore[too-many-positional-arguments]  # On purpose
