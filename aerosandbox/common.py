@@ -512,6 +512,22 @@ def _takes_deflections(analysis) -> bool:
     )
 
 
+def _broadcast_batches(owner: str, shapes: Sequence[tuple[str, tuple[int, ...]]]) -> tuple[int, ...]:
+    """
+    Return the shape of a batch of parts whose batches have these shapes, by the names of the parts, broadcast together as
+    in NumPy; else raise an error of `owner` that names the parts.
+    """
+    try:
+        return _numpy.broadcast_shapes(*(shape for _, shape in shapes))
+    except ValueError:
+        raise ValueError(
+            f"{owner}: the batches of "
+            + ", ".join(f"{name} {tuple(shape)}" for name, shape in shapes if tuple(shape) != ())
+            + " don't broadcast together. Batches follow NumPy's rule of broadcasting: for every pair of them, use "
+            "shapes such as (4, 1) and (3,)."
+        ) from None
+
+
 class _Batch:
     """
     The batch of an analysis: its operating point, its moment reference point `xyz_ref` (if it has one), and the
@@ -537,20 +553,14 @@ class _Batch:
         self.deflections: dict[int, Any] = {
             i: surface.deflection_deg for i, surface in enumerate(surfaces) if np.ndim(surface.deflection_deg) > 0
         }
-        shapes = {
-            "the operating point": self.shape_of_op_point,
-            **({} if self.xyz_ref is None else {"`xyz_ref`": _shape_of_vectors(self.xyz_ref)}),
-            **{f"the deflection of {surfaces[i].name!r}": np.shape(v) for i, v in self.deflections.items()},
-        }
-        try:
-            self.shape = np.broadcast_shapes(*shapes.values())
-        except ValueError:
-            raise ValueError(
-                f"{type(analysis).__name__}: the batches of "
-                + ", ".join(f"{name} {shape}" for name, shape in shapes.items())
-                + " don't broadcast together. Batches follow NumPy's rule of broadcasting: for every pair of them, use "
-                "shapes such as (4, 1) and (3,)."
-            ) from None
+        self.shape = _broadcast_batches(
+            type(analysis).__name__,
+            [
+                ("the operating point", self.shape_of_op_point),
+                *([] if self.xyz_ref is None else [("`xyz_ref`", _shape_of_vectors(self.xyz_ref))]),
+                *((f"the deflection of {surfaces[i].name!r}", np.shape(v)) for i, v in self.deflections.items()),
+            ],
+        )
         self.n = int(np.prod(self.shape))
 
     def is_as_given(self, batch_axes: int) -> bool:
@@ -1690,14 +1700,7 @@ class _Batched(AeroSandboxObject):
         distinct = set(batches) - {()}
         if len(distinct) <= 1:  # Quicker than NumPy, for the usual batch
             return tuple(distinct.pop()) if distinct else ()
-        try:
-            return _numpy.broadcast_shapes(*batches)
-        except ValueError:
-            raise ValueError(
-                f"The inputs of the {type(self).__name__} have shapes that don't go together: "
-                + ", ".join(f"{name} {shape}" for (_, name), shape in zip(inputs, batches) if shape != ())
-                + ". Batches follow NumPy's rule of broadcasting: for every pair of items, use shapes such as (4, 1) and (3,)."
-            ) from None
+        return _broadcast_batches(type(self).__name__, [(f"`{name}`", shape) for (_, name), shape in zip(inputs, batches)])
 
     def _map(self, f: Callable[[Any, tuple[int, ...], tuple[int, ...]], Any], of: tuple | None = None) -> Self:
         """Return a copy, with `f(x, batch, own)` for each input `x`, the shape of its batch, and that of its own axes."""
@@ -1753,8 +1756,10 @@ class _Batched(AeroSandboxObject):
             elif batch != shape:
                 x = _numpy.broadcast_to(x, shape + own)
             item = x[index + (slice(None),) * len(own)]
-            # A part of the array, which must not change with it: a copy
-            return item.copy() if type(item) is np.ndarray and not item.flags.owndata else item
+            # A part of the array, which must not change with it: a copy, also of an `Opti`'s, whose parts see later writes
+            if type(item) is np.ndarray:
+                return item if item.flags.owndata else item.copy()
+            return item.copy() if np.library_of(item) == "unsolved" else item
 
         return self._map(select, of)
 

@@ -1448,6 +1448,10 @@ def test_a_batch_of_any_shape():
     alpha = error.value.trim.op_point.alpha_deg
     assert onp.all(onp.isnan(alpha[:, 0])) and not onp.any(onp.isnan(alpha[:, 1]))
 
+    ### Batches that don't broadcast: an error that names them, as those of the analyses, not NumPy's bare one
+    with pytest.raises(ValueError, match=r"^Trim: the batches of the operating point \(3,\), the mass properties \(2,\) don"):
+        trim_at(velocity, onp.array([1.2, 1.8]), analysis=SimpleAero)
+
 
 def test_a_batch_of_the_airplanes_own_deflections():
     """
