@@ -33,7 +33,7 @@ The tools for requirements, explanations, and records (`opti.require()`, `sol.re
 
 ## The model: one function, two constructions {#sec-studies-model}
 
-A glider carries 0.6 kg of fuselage, radio, and ballast. Its wing can be built in two ways: of balsa ribs and spars, which is light but takes 4 hours of work per meter of span, or of a foam core, which is heavier but quicker to make. Its tail is fixed. It should sink as slowly as possible, at a speed that the optimizer chooses, with a static margin of at least 5% from 9 to 16 m/s.
+A glider carries 0.6 kg of fuselage, radio, and ballast. Its wing can be built in two ways: of balsa ribs and spars, which is light but takes 4 hours of work per meter of span, or of a foam core, which is heavier but quicker to make. Its tail and fin are fixed, and its class allows 3 m of span. It should sink as slowly as possible, at a speed that the optimizer chooses, with a static margin of at least 5% from 9 to 16 m/s, taken over ±2° of angle of attack: at these Reynolds numbers, the local one jumps where the transition on the wing's lower side runs along the chord (see `Trim.get_static_margin()`).
 
 Write the problem as a function. Its argument is the *configuration*, the choices that change what the problem is: here a dictionary of names, one for each *subsystem*, the construction of the wing and the tail. A name picks the numbers of a construction from `CONSTRUCTIONS`, or a function in `TAILS` that makes a whole part, so that no two configurations share one: a wing named "Tail" (a subsystem of several parts is a named `asb.Group`). `FOAM` is `BUILT_UP` with one name changed, so each new configuration is one line, its record says by name what ran, and the function builds each one once. The numbers that a study varies, such as the hours allowed, are parameters: a sweep over them never builds the problem again.
 
@@ -45,7 +45,7 @@ wing_airfoil = asb.KulfanAirfoil("sd7037")
 tail_airfoil = asb.KulfanAirfoil("naca0008")
 
 CONSTRUCTIONS = {  # Of the wing: kg/m², h/m
-    "built-up": dict(wing_mass_per_area=0.25, hours_per_meter=4.0),
+    "built-up": dict(wing_mass_per_area=0.2, hours_per_meter=4.0),
     "foam": dict(wing_mass_per_area=0.6, hours_per_meter=1.5),
 }
 
@@ -85,8 +85,12 @@ def build(config, freeze=()):
                          airfoil=wing_airfoil),
         ]),
         TAILS[config["tail"]](),
+        asb.Wing(name="Fin", xsecs=[
+            asb.WingXSec([0.86, 0, 0], 0.12, airfoil=tail_airfoil),
+            asb.WingXSec([0.92, 0, 0.16], 0.07, airfoil=tail_airfoil),
+        ]),
     ])
-    spar_mass = 0.08 * span**3  # kg, a rough rule
+    spar_mass = 0.0016 * span**3  # kg, a rough rule: 13 g at 2 m
     mass = (payload + construction["wing_mass_per_area"] * glider.wings[0].area()
             + spar_mass)
     mass_props = asb.MassProperties(mass=mass, x_cg=x_cg, Iyy=0.05)
@@ -97,12 +101,13 @@ def build(config, freeze=()):
     hours = construction["hours_per_meter"] * span  # h
     opti.subject_to(hours <= hours_allowed, name="hours", source="wish",
                     why="the time the builder has")
+    opti.subject_to(span <= 3, name="span", source="rule", why="the class's rules")
     opti.subject_to(glide.op_point.alpha_deg <= 8, name="stall", source="judged",
                     why="room below the airfoil's stall, for gusts")
 
     def static_margin(op_point):  # Of the glider, trimmed at each speed
         trim = asb.Trim(glider, op_point, mass_props, controls=["Elevator"])
-        return trim.static_margin
+        return trim.get_static_margin(alpha_step_deg=2)  # Over ±2°
 
     opti.require(
         "static margin", static_margin, lower=0.05,
@@ -156,9 +161,13 @@ _fo_sink = np.array([s(f["sink"]) for s in _fo])
 _fo_hours = np.array([s(f["hours"]) for s in _fo])
 _fo_free = _fo_hours < hours_allowed - 1e-3  # Where the foam wing doesn't use all the hours
 _resolved = sum("resolved_from" in s.stats() for sweep in sweeps.values() for s in sweep)
+_wing_g = 1000 * _bu[2](CONSTRUCTIONS["built-up"]["wing_mass_per_area"] * g["glider"].wings[0].area())  # At 8 hours
+_spar_g = 1000 * _bu[2](g["mass"] - g["payload"]) - _wing_g
 ```
 
 The *rate* is the trade rate, d(sink)/d(hours allowed): `sol.sensitivity()` of the parameter, from the dual variable of the bound, with no further solve. It is exact for a small change, and it is the slope of each curve in @fig-trade. Where a wing doesn't use all the hours that it may, as the foam wing from `{python} f"{hours_allowed[_fo_free][0]:.0f}"` h on, the bound is loose, and its rate is zero.
+
+The built-up wing's masses are those of its parts: built as in [From design to parts](design-to-parts.qmd#sec-mfg-structure), the 2 m wing of 8 hours has about 100 g of ribs, skins, edges and covering and about 13 g of spar caps and web, where the model gives `{python} f"{_wing_g:.0f}"` g and `{python} f"{_spar_g:.0f}"` g.
 
 Each curve is a *Pareto front*: the best sink for each number of hours, where neither can improve without the other getting worse. A bound gives every point of it, also where the curve is not convex, and its rate is in the units of the question. A weighted sum, such as minimizing `sink + weight * hours`, gives neither: its points jump across a part of the curve that is not convex, and you have to find the weight that gives the hours you want.
 
@@ -184,8 +193,8 @@ for name, q, color in [("built-up", g, "C0"), ("foam", f, "C1")]:
     for hours, sink, rate in zip(hours_allowed, sinks, rates):
         ax.plot([hours - 0.8, hours + 0.8], [sink - 0.8 * rate, sink + 0.8 * rate],
                 color="k", linewidth=1)
-    below = 0.03 if name == "foam" else 0  # m/s, under the line
-    ax.text(hours_allowed[0] + 0.4, sinks[0] - below, name, color=color,
+    above = 0.03 if name == "foam" else 0  # m/s, over the line
+    ax.text(hours_allowed[0] + 0.4, sinks[0] + above, name, color=color,
             weight="bold", va="center")
 ax.set_xlim(3, 15)
 ax.set_xlabel("Hours of building allowed [h]")
@@ -257,7 +266,12 @@ print(at_8_hours[columns].sort_values(("outputs", "sink")).round(3).to_string())
 _built_up = at_8_hours[at_8_hours["inputs", "construction"] == "built-up"]
 _sink_by_tail = _built_up.set_index(("inputs", "tail"))["outputs", "sink"]
 _large_is_worse = _sink_by_tail["large"] > _sink_by_tail["standard"]
+_large_margins = [s.requirements().rows[0] for s in sweep]  # Of the large tail's runs
+_large_missed = [hours for hours, r in zip(hours_allowed, _large_margins) if not r["met"]]
+_large_worst = min(_large_margins, key=lambda r: r["margin"])
 ```
+
+`{python} f"With the large tail, the solve warns: between the speeds where the static margin is held, it is missed in {len(_large_missed)} of the {len(sweep)} runs (at {', '.join(str(int(h)) for h in _large_missed)} hours allowed), by at most {-_large_worst['margin']:.3f} at {_large_worst['worst_point']['velocity']:.1f} m/s. Before comparing those runs, hold the margin at more speeds, as the section on requirements below shows." if _large_missed else "With the large tail, the static margin holds at every speed checked, in every run."`
 
 In an optimization, pick each part where the problem is built, as `build()` does: a part replaced afterwards would leave its variables in the problem, with no effect. For a base made elsewhere, such as an airplane from a file or from a function that you don't own, and for analyses of a fixed design, `airplane.replace(name, part)` returns a copy of the airplane with `part` in the place of the part of that name, and `airplane.find(name)` gives that part, from the whole tree of parts. Both need exactly one part of that name. The new part sits where the old one sat, unless it has a `frame` of its own, and the old part's children, such as parts attached `On` it, go with it. Here, the built-up design at 8 hours, as numbers, with each tail and nothing else changed:
 
@@ -336,12 +350,12 @@ report = sol.requirements()
 margin = report.rows[0]
 print(f"Static margin: {'met' if margin['met'] else 'MISSED'}, "
       f"least at {margin['worst_point']['velocity']:.2f} m/s, "
-      f"where it is {margin['margin']:+.4f} from its limit of 0.05")
+      f"where it is {round(margin['margin'], 4) + 0.0:+.4f} from its limit of 0.05")  # + 0.0: no "-0.0000"
 ```
 
 ```{python}
 #| include: false
-_short = margin["margin"] < 0
+_short = not margin["met"]  # Missed beyond the solver's tolerance
 ```
 
 `{python} f"Between the speeds held, the margin falls below its limit, by {-margin['margin']:.3f}. Hold it at more speeds, or move the limits of the design, and solve again; then check the report once more. The sections below use this design as it is, so it misses this requirement too." if _short else "It holds at every speed checked."` `print(report)` also shows the multiplier of each requirement, and every other constraint that binds, with its own. [Before you trust an optimum](before-you-trust-an-optimum.qmd#sec-requirements) reads such a report line by line.
@@ -393,10 +407,10 @@ print(f"Chord {chord:.2f} m instead of {sol(g['chord']):.4f} m: "
       f"{1000 * change:+.2f} mm/s of sink")
 held_margin = fixed.requirements().rows[0]  # A held design must still meet its requirements
 print(f"Static margin: {'met' if held_margin['met'] else 'MISSED'}, "
-      f"{held_margin['margin']:+.4f} at {held_margin['worst_point']['velocity']:.2f} m/s")
+      f"{round(held_margin['margin'], 4) + 0.0:+.4f} at {held_margin['worst_point']['velocity']:.2f} m/s")
 ```
 
-`{python} "Like the free design, the held one misses its static margin between the speeds held." if held_margin["margin"] < 0 else "The held design meets its static margin at every speed checked."` A whole set of stock sizes is one `held.solve_sweep({h["span"]: sol(g["span"]), h["chord"]: sizes})`.
+`{python} "Like the free design, the held one misses its static margin between the speeds held." if not held_margin["met"] else "The held design meets its static margin at every speed checked."` A whole set of stock sizes is one `held.solve_sweep({h["span"]: sol(g["span"]), h["chord"]: sizes})`.
 
 ## When solves are slow, or fail {#sec-studies-solver}
 

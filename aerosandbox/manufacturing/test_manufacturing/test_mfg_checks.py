@@ -75,6 +75,9 @@ def test_check_passes_a_clean_glider(shape):
     findings.raise_if_any()
     has = {name: importlib.util.find_spec(name) is not None for name in ("cadquery", "manifold3d")}
     assert len(findings.skipped) == (not has["cadquery"]) + (not has["manifold3d"])
+    # `asb.review()` leaves the structure's parts to it: a jig tab, which stands out to the building board, is not
+    # "outside the skin"
+    assert [f for f in asb.review(airplane)["findings"] if f.check == "outside the skin"] == []
 
 
 def test_check_valid_geometry():

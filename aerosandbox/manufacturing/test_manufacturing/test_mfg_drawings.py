@@ -936,6 +936,25 @@ def test_three_view_of_a_big_airplane_fits_on_letter_and_lists_equal_values_once
     sheet.close()
 
 
+def test_three_view_labels_panels_drawn_as_one_line_once():
+    """A wing of 16 panels whose dihedral changes a little from each to the next, as Feather's (12.65 to 12.87 degrees),
+    and then a polyhedral tip: one label for the panels that the front view draws as one straight line, one for the tip,
+    none over another; each panel's dihedral is in `dimensions`."""
+    foil = asb.Airfoil("naca0012")
+    angles = 12.76 + 0.11 * onp.sin(onp.linspace(0, 6, 16))  # [deg]
+    y = onp.linspace(0, 0.64, 17)
+    z = onp.concatenate([[0], onp.cumsum(onp.diff(y) * onp.tan(onp.radians(angles)))])
+    xsecs = [asb.WingXSec(xyz_le=[0, a, b], chord=0.2, airfoil=foil) for a, b in zip(y, z)]
+    xsecs.append(asb.WingXSec(xyz_le=[0, 0.75, z[-1] + 0.11 * onp.tan(onp.radians(30))], chord=0.1, airfoil=foil))
+    view = mfg.ThreeView(asb.Airplane(name="Many panels", wings=[asb.Wing(name="Wing", symmetric=True, xsecs=xsecs)]))
+    sheet = view.draw()
+    labels = [t.get_text() for t in sheet.ax.texts if t.get_text().endswith("°")]
+    assert labels == [f"{angles.min():.2f} to {angles.max():.2f}°", "30.00°"] and _overlaps(sheet) == []
+    dihedrals = [d.value for d in view.dimensions if d.name.startswith("Wing: dihedral")]
+    assert dihedrals == pytest.approx([*angles, 30], abs=0.005)
+    sheet.close()
+
+
 ##### What each view shows (`_visibility`): exact, whatever the draw order
 
 
