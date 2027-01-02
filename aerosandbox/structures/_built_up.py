@@ -224,6 +224,25 @@ def _zeros(f) -> tuple[int, onp.ndarray]:
     return K, out
 
 
+def _least(f) -> onp.ndarray:
+    """
+    Of a function's values (..., at `_SAMPLES`), where |f| has a least value inside of one sign (no change of sign next
+    to it), by a parabola through the samples: theta (..., K), K the most on any row (where a row has fewer: the rest at 0).
+    """
+    f = onp.asarray(f, dtype=float)
+    m = onp.abs(f)
+    least = (m[..., 1:-1] < m[..., :-2]) & (m[..., 1:-1] <= m[..., 2:]) & (f[..., :-2] * f[..., 1:-1] > 0) & (f[..., 1:-1] * f[..., 2:] > 0)
+    least &= onp.isfinite(m[..., :-2] + m[..., 2:])
+    K = int(least.sum(axis=-1).max(initial=0))
+    out = onp.zeros((*f.shape[:-1], K))
+    h = _SAMPLES[1] - _SAMPLES[0]
+    for index in onp.ndindex(*f.shape[:-1]):
+        k = onp.flatnonzero(least[index])[:K] + 1
+        left, mid, right = m[index][k - 1], m[index][k], m[index][k + 1]
+        out[index][: len(k)] = _SAMPLES[k] + h * (left - right) / (2 * onp.maximum(left - 2 * mid + right, 1e-300))
+    return out
+
+
 def _turned(material, grain_deg: float):
     """
     The material of an orthotropic sheet whose grain lies at `grain_deg` from the span, in the span's axes: its moduli
@@ -615,11 +634,11 @@ class _BuiltUp:
         for item in self.edges_stock:
             leading = item.where == "leading"
             w, t = np.asarray(item.width), np.asarray(item.thickness)
-            X, Z = self._edge_stock_center(leading, w, t)
+            X, Z, room, depth = self._edge_stock_center(leading, w, t)
             A = w * t
             E = None if item.material is None else item.material.elastic_modulus
             E_line = add(E, item.density, A, X, Z, A * t**2 / 12, A * w**2 / 12, name=item.name, cut=item.cut, lean=item.lean)
-            self._stock.append(dict(item=item, X=X, Z=Z, A=A, w=w, t=t, E=E_line, E_stress=None if E is None else E / item.cut**2))
+            self._stock.append(dict(item=item, X=X, Z=Z, A=A, w=w, t=t, E=E_line, E_stress=None if E is None else E / item.cut**2, room=room, depth=depth))
         self._tubes: list[dict[str, Any]] = []
         for tube in self.tubes:
             zu = self._point("upper", tube.x_over_c, self._inside_at("upper", tube.x_over_c))[1]
@@ -651,7 +670,8 @@ class _BuiltUp:
         The center (X, Z) [m] of edge stock `w` wide and `t` thick, as far forward (aft) as it fits between the covers'
         insides, centered between them at its center, as the parts: its face where the gap there, less what its center's
         middle lies off the face's (to the side held), is t. By Newton's method from the gap's own form at the edge (in
-        sqrt(x/c) at the nose, where it is linear).
+        sqrt(x/c) at the nose, where it is linear). Of leading-edge stock also its room where the airfoil is thickest
+        (the gap less what it needs there; negative where it has none) and the airfoil's depth there; else None.
         """
         c = np.asarray(self.chord)
         end = 0.0 if leading else 1.0
@@ -675,13 +695,30 @@ class _BuiltUp:
             side = held[0]
             return gap - 2 * side * shift - t, slope, X
 
+        room = depth = None
         if leading:  # x = s^2, the gap about c (w_upper - w_lower) s there
             P = self.surface.P
-            s = (t + du + dl) / (c * (P["upper"][..., 0, 0] - P["lower"][..., 0, 0]))
+            # Where the airfoil is thickest, by Newton's method up its thickness from the thickest of samples of the
+            # values (a start): the stock lies no farther aft, so that where it has no room, it lies where it comes
+            # nearest to fitting, as where it just fits, and its misfit there says by how much (its margin)
+            samples = onp.linspace(0.02, 0.8, 40)
+            with onp.errstate(all="ignore"):
+                zu, zl = (self._surface_values().at(samples[None, :], onp.array([s]))[0][..., 0, :] for s in (True, False))
+            widest = _trailing(samples[onp.argmax(zu - zl, axis=-1)], onp.ndim(c))
+            for _ in range(3):
+                (_, dzu, ddzu), (_, dzl, ddzl) = (self.surface.at(widest[..., None, None], onp.array([s]), order=2) for s in (True, False))
+                slope, bend = (dzu - dzl)[..., 0, 0], (ddzu - ddzl)[..., 0, 0]
+                widest = np.fmin(np.fmax(widest + slope / np.sqrt(bend**2 + (slope / 0.1) ** 2 + 1e-24), 0.01), 0.9)
+            s_most = np.sqrt(widest)
+            s = np.fmin((t + du + dl) / (c * (P["upper"][..., 0, 0] - P["lower"][..., 0, 0])), s_most)
             for _ in range(steps):
                 g, slope, X = misfit(s**2)
-                s = s - g / (2 * s * slope)
+                step = 2 * s * slope
+                s = np.fmin(np.fmax(s - g * step / (step**2 + 1e-24), 1e-3 * s_most), s_most)  # (From the nose: the gap grows)
             x = s**2
+            room = misfit(widest)[0]
+            (zu, _, _), (zl, _, _) = (self.surface.at(widest[..., None, None], onp.array([s])) for s in (True, False))
+            depth = c * (zu - zl)[..., 0, 0]  # The airfoil's there
         else:  # x = 1 - u^2 (no NaN past the edge), at most half the chord forward
             one = 1.0 + 0 * c
             g1, s1, _ = misfit(one)
@@ -700,7 +737,7 @@ class _BuiltUp:
                 u = np.fmin(np.abs(u + g / (2 * u * slope)), onp.sqrt(0.5))  # x = 1 - u^2 is even in u
             x = np.where(fits, one, 1 - u**2)
         X = insides(x)[0] + toward * w / 2
-        return X, insides(x + toward * w / (2 * c))[2]
+        return X, insides(x + toward * w / (2 * c))[2], room, depth
 
     def _same_x(self, cap_id: int, web: _Web) -> bool:
         cap = next(c for c in self.caps if id(c) == cap_id)
@@ -1248,7 +1285,8 @@ class _BuiltUp:
         of the pieces, compression, its critical stress, shear and torque per unit loads (as the rows of strength); and
         `at(theta, slopes=True)`: of compression over its critical stress, its first and second derivatives in theta
         (exact but at the nose, where the rows' normal turns along the chord), and shear, its two derivatives and torque;
-        and `inflections` (..., P, K), where the pieces' curvature passes zero (None: nowhere).
+        and `inflections` (..., P, K), starts where the side's curvature passes zero, or (of an airfoil that moves) where
+        a pair of such points is born (None: none).
         """
         here = side_pieces
         _, _, _, _, E, G = self._layers[k]
@@ -1299,24 +1337,54 @@ class _BuiltUp:
         zero = 0 * (a + np.asarray(A)[..., None] + np.asarray(ratio)[..., None])[..., None]  # (..., P, 1)
         # Where its curvature passes zero (an inflection, as on a cambered airfoil's lower side), its critical stress
         # falls to the flat panel's within a short length, so its index may peak there more sharply than samples see:
-        # those points, by Newton's method from the samples' changes of sign, as `_read_at()` (how many, held: more warn)
-        def bends(theta, a, b, surface):
-            x = ex(a) + ex(b - a) * (1 - np.cos(theta)) / 2
-            _, _, q, q1, _ = surface.at(np.fmin(np.fmax(x, 1e-12), 1 - 1e-12), upper, order=4)
-            return q, q1 * ex(b - a) * np.sin(theta) / 2
+        # those points of this side of the airfoil (at phi along its whole chord, x = (1 - cos phi) / 2), by Newton's
+        # method from the samples' changes of sign, as `_read_at()`, each piece from all of them (those off it at its ends).
+        # Where the airfoil moves, a pair of them is born where the curvature is least, |z''| of one sign: from each
+        # such point, two spare starts, which move apart to the pair's points once it is born. How many, held: each
+        # inflection one, each least |z''| two (so a pair born, or two that meet, is the same count; more warn)
+        def bends(phi, surface):
+            x = (1 - np.cos(phi)) / 2
+            _, _, q, q1, q2 = surface.at(np.fmin(np.fmax(x, 1e-12), 1 - 1e-12), upper[:1], order=4)
+            dx, ddx = np.sin(phi) / 2, np.cos(phi) / 2
+            return q, q1 * dx, q2 * dx**2 + q1 * ddx  # z'' and its derivatives in phi
 
         def inflections():
             with onp.errstate(all="ignore"):
-                q, _ = bends(_SAMPLES, _values(a), _values(b), self._surface_values())
-            K, out = _zeros(q)
-            return _AtMost(K), out  # (Fewer at the solution: as safe)
+                q = onp.asarray(bends(_SAMPLES[None, :], self._surface_values())[0], dtype=float)[..., 0, :]
+            crossing, least = _zeros(q)[1], _least(q)
+            counts = onp.sum(crossing > 0, axis=-1) + 2 * onp.sum(least > 0, axis=-1)
+            return tuple(_AtMost(int(n)) for n in onp.ravel(counts)), crossing, least  # (Fewer at the solution: as safe)
 
-        n_inflections, inflection = self._decide(inflections)
-        if n_inflections:
-            inflection = _trailing(inflection, np.ndim(a) + 1)
+        _, crossing, least = self._decide(inflections)
+        phis = []
+        if crossing.shape[-1]:
+            phi = _trailing(crossing, np.ndim(a))[..., None, :]
             for _ in range(2):
-                q, dq = bends(inflection, a, b, self.surface)
-                inflection = np.fmin(np.fmax(inflection - q * dq / (dq**2 + 1e-24), 0.0), onp.pi)
+                q, dq, _ = bends(phi, self.surface)
+                phi = np.fmin(np.fmax(phi - q * dq / (dq**2 + 1e-24), 0.0), onp.pi)
+            phis.append(phi)
+        if least.shape[-1] and np.library_of(self.surface.P["upper"]) == "unsolved":  # (Of an airfoil that moves)
+            phi = _trailing(least, np.ndim(a))[..., None, :]
+            used = onp.asarray(phi > 0, dtype=float)
+            phi = onp.where(phi > 0, phi, onp.pi / 2)  # (Of a station with fewer: the rest stay there)
+            for _ in range(2):  # To the least |z''|: where z''' is 0
+                _, dq, ddq = bends(phi, self.surface)
+                phi = np.fmin(np.fmax(phi - used * dq * ddq / (ddq**2 + 1e-24), 0.0), onp.pi)
+            q, _, ddq = bends(phi, self.surface)
+            # Half the distance between the pair's points, of z'' as a parabola there (where it has not reached 0: none)
+            half = np.sqrt(np.fmax(-2 * q * ddq / (ddq**2 + 1e-24), 0.0) * used + 1e-6)
+            half = half / np.sqrt(1 + (half / _MOST) ** 2)
+            phi, half, used = np.concatenate([phi - half, phi + half], axis=-1), np.concatenate([half, half], axis=-1), onp.concatenate([used, used], axis=-1)
+            for _ in range(2):  # Each to its point of the pair, in steps of at most half of it (none where it has none)
+                q, dq, _ = bends(phi, self.surface)
+                step = -used * q * dq / (dq**2 + 1e-24)
+                phi = np.fmin(np.fmax(phi + step / np.sqrt(1 + (step / half) ** 2), 0.0), onp.pi)
+            phis.append(phi)
+        inflection = None
+        if phis:  # At each piece's theta (at its ends where they are off it)
+            x = (1 - np.cos(np.concatenate(phis, axis=-1))) / 2
+            cos = 1 - 2 * (x - ex(a)) / ex(b - a)
+            inflection = np.arccos(np.fmin(np.fmax(cos, -1 + 1e-12), 1 - 1e-12))
         walls = [self.wall_pieces.index(q) for q in here]
         share = G / self._walls["Gt"][..., walls]  # Of the wall's shear flow, the cover's layer's (..., P)
         q0 = 0.0 * share if flows is None else flows["q"][..., walls]
@@ -1343,7 +1411,7 @@ class _BuiltUp:
             return ex2(rho) * r1 * dx, ex2(rho) * (dr1 * dx + r1 * ddx), shear, shear1, shear2, torque
 
         return dict(member=name, mode="buckling", source="long plate, NASA TN D-8257 (1976); Timoshenko and Gere 11.4; Bruhn C9",
-                    points=True, shear_critical=shear_critical, zero=zero, at=at, inflections=inflection + zero if n_inflections else None)  # fmt: skip
+                    points=True, shear_critical=shear_critical, zero=zero, at=at, inflections=None if inflection is None else inflection + zero)  # fmt: skip
 
     def _margin_data(self) -> list[dict]:
         """
@@ -1424,6 +1492,8 @@ class _BuiltUp:
             rows.append(dict(member=tube["tube"].name, mode="shear strength", source="Saint-Venant torsion", shear=0.0,
                              torque=(tube["G"] * R / self.GJ,), strength=material.shear_strength))  # fmt: skip
         for stock in self._stock:
+            if stock["room"] is not None:  # As a web's: 1 less its room where the airfoil is thickest over the depth there
+                rows.append(dict(member=stock["item"].name, mode="fits between the covers", source="geometry", room=stock["room"], depth=stock["depth"]))
             if stock["E"] is None:
                 continue
             X, Z, w, t = stock["X"], stock["Z"], stock["w"], stock["t"]
@@ -1604,6 +1674,9 @@ def _results(s: _BuiltUp) -> dict:
     for w in s._webs:
         for q in ("h", "top", "bottom"):
             out["web", w["web"].name, q] = w[q]
+    for stock in s._stock:
+        if stock["room"] is not None:
+            out["stock", stock["item"].name, "room"], out["stock", stock["item"].name, "thickness"] = stock["room"], stock["t"]
     out["margins"] = s._margin_data()
     return out
 
@@ -1986,6 +2059,28 @@ class _Sections:
                 ) + "."  # fmt: skip
 
             check_at_solution(no_room, self.y, *[h for _, h in webs])
+        stock = [(n[1], r[n], r["stock", n[1], "thickness"]) for n in r if isinstance(n, tuple) and n[0] == "stock" and n[2] == "room"]
+        if stock:  # Edge stock thicker than the gap between the covers even where the airfoil is thickest
+            from aerosandbox.numpy._dispatch import check_at_solution
+
+            def no_room_for_stock(y, *rooms):  # (Within a millionth of its thickness, as a solver holds its margin: fits)
+                rooms, thicknesses = rooms[: len(stock)], rooms[len(stock) :]
+                found = [(item, float(onp.min(g)), float(onp.ravel(onp.broadcast_to(y, onp.shape(g)))[onp.argmin(g)]))
+                         for (item, _, _), g, t in zip(stock, rooms, thicknesses) if onp.any(g < -1e-6 * t)]  # fmt: skip
+                return None if not found else "; ".join(
+                    f"The structure '{name}': its {item} has no room between the covers at {y_:.3g} m along the spar: it "
+                    f"is {-g * 1e3:.2g} mm thicker than the gap between them even where the airfoil is thickest, so the "
+                    "sections put it there, into the covers, and their stiffness and mass there are off. Make the covers "
+                    "or the stock thinner there, or the airfoil thicker; in an optimization, hold the margins ('fits "
+                    "between the covers')" for item, g, y_ in found
+                ) + "."  # fmt: skip
+
+            if all(np.library_of(g) is None for _, g, _ in stock):  # Numbers: an error (that section cannot be built)
+                text = no_room_for_stock(self.y, *[onp.asarray(s[i], dtype=float) for i in (1, 2) for s in stock])
+                if text:
+                    raise ValueError(text)
+            else:  # In an optimization a step may go there (a margin says by how much), and at a solution it warns
+                check_at_solution(no_room_for_stock, self.y, *[s[i] for i in (1, 2) for s in stock])
         self._results = r
         self._chord_n = self.chord * cos  # The squeezed sections' chord, normal to the line
         self._line_offset = f0 * self._chord_n - r["x_shear_center"]  # [m] From the shear center aft to the line
@@ -2054,9 +2149,10 @@ def _buckled(row: dict, M, V, T, steps: int = 3):
     The index of a cover's buckling (the row of `_BuiltUp._buckling()`) under loads M, V, T (..., n_stations), at points
     of its pieces (..., n_stations, n): their ends, and where it is largest along them, by Newton's method up the index
     (each step by its slope over the size of its curvature, at most `_MOST`: Newton's step near a maximum; with
-    derivatives through the steps) from `_HILLS`, evenly along each piece, and from the pieces' inflections. No choice
-    is held but the number of inflections: each hill of the index lies within reach of a start, wherever the design moves
-    it (a start held where the values had a peak missed one that the optimizer found: 2.3% over the rows).
+    derivatives through the steps) from `_HILLS`, evenly along each piece, and from the side's inflections and the
+    spare starts for those that a moving airfoil brings (`_BuiltUp._buckling()`). No choice is held but their number:
+    each hill of the index lies within reach of a start, wherever the design moves it (a start held where the values
+    had a peak missed one that the optimizer found: 2.3% over the rows).
     """
     m, v, t = (np.asarray(x)[..., None, None] for x in (M, V, T))
     critical = np.asarray(row["shear_critical"])[..., None, None]
@@ -2109,7 +2205,7 @@ class _Margins:
                 held = np.stack(np.broadcast_arrays(*[tau**2 for tau in taus]), axis=0) if len(taus) > 1 else taus[0] ** 2
             elif mode == "buckling on the web":
                 index, signs = m * row["force"] / row["critical"], False
-            elif mode == "fits between the caps":
+            elif mode in ("fits between the caps", "fits between the covers"):
                 index, signs = 1 - row["room"] / row["depth"], False
             elif "at" in row:  # A cover's buckling: where it is largest for these loads
                 index, signs = _buckled(row, M, V, T), False
