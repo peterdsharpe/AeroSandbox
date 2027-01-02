@@ -434,6 +434,22 @@ def thrust_of_propeller(rpm):
     ]
 
 
+def rpm_of_motor_and_propeller(throttle=None, thrust=None):
+    from aerosandbox.library.propulsion_electric import motor_propeller_battery_performance
+
+    propeller = asb.Propeller(
+        n_blades=2,
+        xsecs=[
+            asb.PropellerXSec(radius=r, chord=0.03, twist_deg=2 / r, airfoil=asb.Airfoil("naca4412"))
+            for r in onp.linspace(0.02, 0.15, 4)
+        ],
+    )
+    return motor_propeller_battery_performance(
+        propeller, asb.OperatingPoint(velocity=5), battery_voltage=11.1, kv=920, resistance=0.12, no_load_current=0.5,
+        throttle=throttle, thrust=thrust,
+    )["rpm"]  # fmt: skip
+
+
 def lift_of_airfoil(alpha):
     return asb.AirfoilInviscid(
         airfoil=asb.Airfoil("naca4408").repanel(30), op_point=asb.OperatingPoint(velocity=1, alpha_deg=alpha)
@@ -463,6 +479,8 @@ SOLVERS = {
     "Trim": (trimmed_angle_of_attack, 15.0, 1e-3),
     "AeroelasticAnalysis": (heave_of_aeroelastic_wing, 20.0, 1e-3),
     "BladeElementMomentum": (thrust_of_propeller, 4000.0, 1.0),
+    "motor_propeller_battery_performance(throttle=)": (rpm_of_motor_and_propeller, 0.7, 1e-4),
+    "motor_propeller_battery_performance(thrust=)": (lambda T: rpm_of_motor_and_propeller(thrust=T), 2.0, 1e-3),
     "AirfoilInviscid": (lift_of_airfoil, 3.0, 1e-3),
     "TubeSparBendingStructure": (lambda x: bend_spar([x, 2.1, 0.7]), 1.3, 1e-4),
     "FittedModel": (fitted_slope, 2.0, 1e-3),
@@ -512,6 +530,8 @@ def test_derivatives_through_a_solver_keep_nothing(name):
     with `np.gradient_of()`, `Trim` did, whose step held the trim, which held the step.
     """
     f, x0, _ = SOLVERS[name]
+    if name.startswith("motor_propeller_battery_performance"):
+        pytest.xfail("A solve inside the residual of `np.differentiate_root()` keeps its analyses alive")
     np.gradient_of(f, x0)  # (Whatever is made once, such as NeuralFoil's models)
     _analyses_alive()
     alive = _analyses_alive()  # (After two collections: a step goes one later than its formula)
