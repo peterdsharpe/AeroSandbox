@@ -605,8 +605,7 @@ def test_sign_of_fuselages_by_themselves():
     normal at its closest point: so also near the tips of stars, the edges between sections, the rims of ends and
     beside sheets. Here, of random bodies of shapes from 0.5 to 30, with sheets and points, near their surface and
     farther away: the sign is that of the outlines, polygons of 4000 points (so, but within 1e-4 of the surface).
-    Before, 44 of 20,000 were wrong, at up to 0.03 m from the surface (0.7% of points from 0.003 to 0.3 m in 100
-    random bodies).
+    Before, 0.7% of points from 0.003 to 0.3 m from the surface of 100 such bodies had the wrong sign.
     """
     F = asb.FuselageXSec
     rng = onp.random.default_rng(7)
