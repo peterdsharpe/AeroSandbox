@@ -126,13 +126,8 @@ def _get_factor_formula(distance_squared: Vectorizable, *scales: Vectorizable) -
 
 def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list[Vectorizable]) -> Vectorizable:
     """The factor of `_get_solid_core_factor()` for unknowns: one step for all entries, each with inputs of its own."""
-    return _of_entries(_solid_core_factor, [distance_squared, *scales])
-
-
-def _of_entries(operation: Operation, inputs: list[Vectorizable]) -> Vectorizable:
-    """`operation` (of the factors) of unknowns, broadcast together: one step for all entries, each with inputs of its own."""
-    inputs = [np.adopt(x) for x in inputs]  # (Matrices of CasADi, too)
-    shape = onp.broadcast_shapes(*map(np.shape, inputs))
+    distance_squared, scales = np.adopt(distance_squared), [np.adopt(c) for c in scales]  # (Matrices of CasADi, too)
+    shape = onp.broadcast_shapes(*map(np.shape, [distance_squared, *scales]))
 
     def entries(x: Vectorizable) -> Vectorizable:
         """One input for each entry, in NumPy's order. A single number stays one."""
@@ -140,47 +135,38 @@ def _of_entries(operation: Operation, inputs: list[Vectorizable]) -> Vectorizabl
             return x
         return np.ravel(x if np.shape(x) == shape else np.broadcast_to(x, shape))
 
-    return np.reshape(operation(*map(entries, inputs)), shape)
+    factor = _solid_core_factor(entries(distance_squared), *map(entries, scales))
+    return np.reshape(factor, shape)
 
 
-def _get_jets(data: bytes, n: int, active: tuple, order: int, n_sheet: int = 0) -> tuple:
+def _get_jets(data: bytes, n: int, active: tuple, order: int) -> tuple:
     """
     Return the factors of `_get_solid_core_factor()` [point, 1] for inputs X [input, point] (distance_squared, then
     the scale 1 / radius^2 of each radius), their derivatives along the `active` inputs up to `order` (each
-    [row, active input, ..., active input, 1]), and the points (rows) that these are for. At all others, they are 0. With
-    `n_sheet` = 3, the last three inputs are those of a sheet core, whose factor multiplies: its scale, and the arguments
-    q of its two other smooth steps (see `_times_sheet_core_factor()`).
+    [row, active input, ..., active input, 1]), and the points (rows) that these are for. At all others, they are 0.
 
-    The values are those of the formula, to the last bit. A radius whose S(q) is exactly 1 makes the factor of its core
-    exactly 1, and one whose S(q) is exactly 0 leaves it to the others (see `_smooth_step()`). So only points with some q
-    inside a core and none beyond it have derivatives: the few next to a vortex.
+    The values are those of the formula, to the last bit. A radius whose S(q) is exactly 1 makes the factor exactly 1,
+    and one whose S(q) is exactly 0 leaves it to the others (see `_smooth_step()`). So only points with some q inside a
+    core and none beyond it have derivatives: the few next to a vortex.
     """
     X = onp.frombuffer(data).reshape(-1, n)
-    distance_squared, n_radii = X[0], len(X) - 1 - n_sheet
-    # The smooth steps, each of the input i: q_i = distance_squared * X[i] (a scale), or X[i] itself; and those of each core
-    steps = [(i, True) for i in range(1, 1 + n_radii)]
-    cores = [list(range(n_radii))]
-    if n_sheet:
-        steps += [(1 + n_radii, True), (2 + n_radii, False), (3 + n_radii, False)]
-        cores.append([n_radii, n_radii + 1, n_radii + 2])
-    q = onp.stack([distance_squared * X[i] if is_scale else X[i] for i, is_scale in steps])  # [step, point]
+    distance_squared, scales = X[0], X[1:]
+    q = distance_squared * scales  # [radius, point]
     inside = (q > _EDGE) & (q < 1 - _EDGE)
-    is_beyond = [(q[core] >= 1 - _EDGE).any(axis=0) for core in cores]
+    is_beyond = (q >= 1 - _EDGE).any(axis=0)
     no_slopes = [onp.zeros((0, *[len(active)] * k, 1)) for k in range(1, order + 1)]
-    if all(beyond.all() for beyond in is_beyond):  # (As most often: each point is beyond some core.) Ones that take no memory
+    if is_beyond.all():  # (As most often: each point is beyond some core.) Ones that take no memory
         return onp.broadcast_to(1.0, (n, 1)), no_slopes, onp.arange(0)
-    is_within = [inside[core].any(axis=0) for core in cores]
-    rows = onp.flatnonzero(functools.reduce(operator.or_, [w & ~b for w, b in zip(is_within, is_beyond)]))
-    Y = functools.reduce(operator.mul, [onp.where(b | w, 1.0, 0.0) for w, b in zip(is_within, is_beyond)])
+    is_within = inside.any(axis=0)
+    rows = onp.flatnonzero(is_within & ~is_beyond)
+    Y = onp.where(is_beyond | is_within, 1.0, 0.0)
     q, inside = q[:, rows], inside[:, rows]
     factors = [1 - _smooth_step(q_i) for q_i in q]  # Each 1 - S(q_i)
-
-    def of_cores(jets, times=_times, one_minus=_one_minus):
-        """The factor of each core, 1 minus the product of the jets of its steps, and the product of these."""
-        return functools.reduce(times, [one_minus(functools.reduce(times, [jets[i] for i in core])) for core in cores])
-
+    product = 1
+    for factor in factors:
+        product = product * factor
+    Y[rows] = 1 - product
     if order == 0 or len(rows) == 0:
-        Y[rows] = of_cores(factors, operator.mul, lambda x: 1 - x)
         return Y[:, None], no_slopes, rows
 
     ### The derivatives of each 1 - S(q_i) by q_i, where q_i is inside the core: with S = 1 / (1 + exp(-u)),
@@ -196,31 +182,23 @@ def _get_jets(data: bytes, n: int, active: tuple, order: int, n_sheet: int = 0) 
     t2 = onp.where(inside, -(s2 * u1**2 + s1 * u2), 0.0)
     t3 = onp.where(inside, -(s3 * u1**3 + 3 * s2 * u1 * u2 + s1 * u3), 0.0)
 
-    ### Each q_i along the active inputs, then 1 - S(q_i), and the products of these
+    ### Each q_i = distance_squared * c_i along the active inputs, then 1 - S(q_i), and the product of these
     is_active = onp.asarray(active, int)[None, :] == onp.arange(len(X))[:, None]  # [input, active input]
     jets = []
-    for k, (factor, (i, is_scale)) in enumerate(zip(factors, steps)):
-        if is_scale:  # Its second derivative is 1, by distance_squared and the scale
-            dq = is_active[0] * X[i, rows, None] + is_active[i] * distance_squared[rows, None]  # [row, input]
-            ddq = onp.outer(is_active[0], is_active[i]).astype(float)
-            ddq = ddq + ddq.T
-        else:
-            dq = onp.broadcast_to(is_active[i].astype(float), (len(rows), len(active)))
-            ddq = onp.zeros((len(active), len(active)))
-        t1_i, t2_i, t3_i = t1[k, :, None], t2[k, :, None, None], t3[k, :, None, None, None]
+    for i, factor in enumerate(factors):
+        dq = is_active[0] * scales[i, rows, None] + is_active[i + 1] * distance_squared[rows, None]  # [row, input]
+        # Its second derivative is 1, by distance_squared and c_i
+        ddq = onp.outer(is_active[0], is_active[i + 1]).astype(float)
+        ddq = ddq + ddq.T
+        t1_i, t2_i, t3_i = t1[i, :, None], t2[i, :, None, None], t3[i, :, None, None, None]
         d1 = t1_i * dq
         d2 = t2_i * _outer(dq, dq) + t1_i[:, :, None] * ddq
         d3 = None
         if order == 3:
             d3 = t3_i * _outer(_outer(dq, dq), dq) + t2_i[..., None] * _three_products(ddq, dq)
         jets.append((factor, d1, d2, d3))
-    Y[rows], *derivatives = of_cores(jets)
-    return Y[:, None], [D[..., None] for D in derivatives[:order] if D is not None], rows  # (d3 is None below order 3)
-
-
-def _one_minus(jet: tuple) -> tuple:
-    """1 minus a jet (value, d1, d2, d3), d3 None if unknown."""
-    return (1 - jet[0], *(None if D is None else -D for D in jet[1:]))
+    _, *derivatives = functools.reduce(_times, jets)
+    return Y[:, None], [-D[..., None] for D in derivatives[:order] if D is not None], rows  # (d3 is None below order 3)
 
 
 def _outer(a: onp.ndarray, b: onp.ndarray) -> onp.ndarray:
@@ -272,7 +250,6 @@ class _SolidCore(NamedTuple):
     """
 
     n_radii: int
-    n_sheet: int = 0  # 3 with a sheet core, see `_get_jets()`
     name = "solid_core_factor"
     n_outputs = 1
     max_points = None  # (A point has a few numbers only.)
@@ -280,10 +257,10 @@ class _SolidCore(NamedTuple):
 
     @property
     def n_inputs(self) -> int:
-        return 1 + self.n_radii + self.n_sheet
+        return 1 + self.n_radii
 
     def run(self, X: bytes, n: int, active: tuple) -> tuple:
-        Y, (D1, D2), rows = _get_jets(X, n, active, order=2, n_sheet=self.n_sheet)
+        Y, (D1, D2), rows = _get_jets(X, n, active, order=2)
         return (Y, D1, rows), _Curvatures(D2)
 
     def tensors(self, X: bytes, n: int, active: tuple) -> tuple:
@@ -291,33 +268,22 @@ class _SolidCore(NamedTuple):
         The factors [point, 1], their derivatives [row, active input, ..., active input, 1] of order 1 to 3, and the
         rows.
         """
-        Y, derivatives, rows = _get_jets(X, n, active, order=3, n_sheet=self.n_sheet)
+        Y, derivatives, rows = _get_jets(X, n, active, order=3)
         return Y, *derivatives, rows
 
     def formulas(self, columns: list["cas.MX"]) -> "cas.MX":
         import casadi as cas
 
-        formula = _get_factor_with_sheet_formula if self.n_sheet else _get_factor_formula
-        return cas.MX(formula(*map(np.adopt, columns)))
+        return cas.MX(_get_factor_formula(*map(np.adopt, columns)))
 
 
-def _get_factor_with_sheet_formula(distance_squared: Vectorizable, *inputs: Vectorizable) -> Vectorizable:
-    """
-    The factor of `_get_jets()` with a sheet core as a formula: that of the solid core's scales (all inputs but the last
-    three), times that of the sheet core's scale and its two other arguments q.
-    """
-    *scales, scale, q_behind, q_weight = inputs
-    solid = _get_factor_formula(distance_squared, *scales)
-    return solid * _get_factor_formula(1, np.multiply(distance_squared, scale), q_behind, q_weight)
-
-
-def _compute_factor(*inputs: Vectorizable, n_sheet: int = 0) -> onp.ndarray:
+def _compute_factor(*inputs: Vectorizable) -> onp.ndarray:
     """The factors for numbers: one input for each entry (see `_get_factor_of_unknowns()`)."""
     X = onp.stack(onp.broadcast_arrays(*map(onp.ravel, inputs))).astype(float)
-    return onp.array(_get_jets(X.tobytes(), X.shape[1], (), order=0, n_sheet=n_sheet)[0][:, 0])  # (Its own memory, writable)
+    return onp.array(_get_jets(X.tobytes(), X.shape[1], (), order=0)[0][:, 0])  # (Its own memory, writable)
 
 
-def _to_casadi(*inputs: "cas.MX | cas.DM | onp.ndarray | float", n_sheet: int = 0) -> "cas.MX":
+def _to_casadi(*inputs: "cas.MX | cas.DM | onp.ndarray | float") -> "cas.MX":
     """
     The factors as one block, in an optimization. Other graphs of CasADi get the formula, so that users can still expand
     their own functions to SX, generate C code from them, and save them.
@@ -327,18 +293,11 @@ def _to_casadi(*inputs: "cas.MX | cas.DM | onp.ndarray | float", n_sheet: int = 
     from aerosandbox.optimization import _block
 
     if not _block.is_in_optimization(list(inputs)):
-        formula = _get_factor_with_sheet_formula if n_sheet else _get_factor_formula
-        return cas.MX(formula(*map(np.adopt, inputs)))
-    return _block.apply(_SolidCore(len(inputs) - 1 - n_sheet, n_sheet), list(inputs))
+        return cas.MX(_get_factor_formula(*map(np.adopt, inputs)))
+    return _block.apply(_SolidCore(len(inputs) - 1), list(inputs))
 
 
 _solid_core_factor = Operation("solid_core_factor", _compute_factor, _to_casadi, _get_factor_formula)
-_solid_and_sheet_core_factor = Operation(
-    "solid_and_sheet_core_factor",
-    functools.partial(_compute_factor, n_sheet=3),
-    functools.partial(_to_casadi, n_sheet=3),
-    _get_factor_with_sheet_formula,
-)
 
 
 def _times_solid_core_factor(
@@ -368,21 +327,16 @@ def _times_sheet_core_factor(
     length: Vectorizable,
     direction: tuple[Vectorizable, Vectorizable, Vectorizable],
     reaches: onp.ndarray | None,
-    solid_core_radius: Vectorizable | tuple[Vectorizable, ...] | None = None,
 ) -> Vectorizable:
     """
     `values` times the factor of a sheet core (see `_SheetCore`), for trailing legs along the unit `direction`, at the
     points `field`: 1 - (1 - S(distance_squared / radius^2)) (1 - S(1 - behind / length)) (1 - S(1 - weight)), with the
     smooth step S of `_smooth_step()` and `behind` the distance of the point behind `start` along the wake. It is 1
     outside of the core, ahead of `start`, and where the weight is 0; its value at a weight of 1 and from `length` behind
-    `start` on is that of the core alone, as `_get_solid_core_factor()`. Also times that of a `solid_core_radius`, if given:
-    in an optimization, both in one block. For numbers, it is computed only for the legs that `reaches` (see
-    `_get_reaches()`), and there only where a point is within the core.
+    `start` on is that of the core alone, as `_get_solid_core_factor()`. For numbers, it is computed only for the legs
+    that `reaches` (see `_get_reaches()`), and there only where a point is within the core.
     """
     inputs = [values, distance_squared, radius, weight, *field, *start, length, *direction]
-    is_unsolved = np.library_of([*inputs, solid_core_radius]) == "unsolved"
-    if solid_core_radius is not None and not is_unsolved:
-        values = _times_solid_core_factor(values, distance_squared, solid_core_radius)
     if reaches is not None and np.is_number([values, *inputs]) and onp.ndim(values) == 2:
         return _times_sheet_core_factor_of_numbers(
             onp.asarray(values), distance_squared, radius, weight, field, start, length, direction, reaches
@@ -390,15 +344,14 @@ def _times_sheet_core_factor(
     # How far behind the start the point is, from the distances of the points (rows) and of the starts (columns) along
     # the wake, of which only their difference takes the work of a matrix
     along, start_along = (functools.reduce(_add, [np.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start))
-    scale = 1 / np.multiply(radius, radius)
-    q = [np.add(1 + start_along / length, -along * (1 / length)), 1 - weight]
-    if not is_unsolved:
-        return values * _get_factor_formula(1, np.multiply(distance_squared, scale), *q)
-    if solid_core_radius is None:
-        return values * _get_factor_of_unknowns(1, [np.multiply(distance_squared, scale), *q])
-    radii = solid_core_radius if isinstance(solid_core_radius, tuple) else (solid_core_radius,)
-    scales = [_get_scale(r) for r in radii]
-    return values * _of_entries(_solid_and_sheet_core_factor, [distance_squared, *scales, scale, *q])
+    q = [
+        np.multiply(distance_squared, 1 / np.multiply(radius, radius)),
+        np.add(1 + start_along / length, -along * (1 / length)),
+        1 - weight,
+    ]
+    if np.library_of(inputs) == "unsolved":
+        return values * _get_factor_of_unknowns(1, q)
+    return values * _get_factor_formula(1, *q)
 
 
 def _times_sheet_core_factor_of_numbers(
@@ -412,7 +365,7 @@ def _times_sheet_core_factor_of_numbers(
     direction: tuple[Vectorizable, Vectorizable, Vectorizable],
     reaches: onp.ndarray,
 ) -> onp.ndarray:
-    """`_times_sheet_core_factor()` for the NumPy arrays [point, leg] of `values`, changed in place, at the legs that reach."""
+    """`_times_sheet_core_factor()` for NumPy arrays [point, leg]: `values`, changed in place, at the legs that reach."""
     columns = onp.flatnonzero(reaches)
     if len(columns) == 0:  # (As most often)
         return values
@@ -423,8 +376,11 @@ def _times_sheet_core_factor_of_numbers(
         x = onp.asarray(x)
         return x if x.ndim == 0 else onp.broadcast_to(x, shape)[:, columns]
 
-    along, start_along = (functools.reduce(operator.add, [onp.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start))
-    d2, w, behind = take(distance_squared), take(weight), onp.broadcast_to(along, (shape[0], 1)) - take(start_along)
+    along, start_along = (
+        functools.reduce(operator.add, [onp.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start)
+    )
+    d2, w = take(distance_squared), take(weight)
+    behind = onp.broadcast_to(along, (shape[0], 1)) - take(start_along)
     r, length = take(radius), take(length)
     i, j = onp.nonzero((d2 < (1 - _EDGE) * r * r) & (w > 0) & (behind > 0))  # Elsewhere, the factor is 1
     if len(i) == 0:
@@ -456,7 +412,8 @@ def _get_reaches(
     `sheet_core` as it is.
     """
     s = sheet_core
-    if not np.is_number([*field, *left, *right, direction, s.left_radius, s.right_radius, *s.left_start, *s.right_start]):
+    inputs = [*field, *left, *right, direction, s.left_radius, s.right_radius, *s.left_start, *s.right_start]
+    if not np.is_number(inputs):
         return s
     u = onp.asarray(direction, float)
     u = u / onp.linalg.norm(u)
@@ -484,7 +441,9 @@ def _get_reaches(
             reaches |= (column_wings != wing) & (onp.sum(outside**2, axis=1) < limit) & (start_along < furthest)
         return reaches[None, :]
 
-    return s._replace(left_reaches=reach(left, s.left_radius, s.left_start), right_reaches=reach(right, s.right_radius, s.right_start))
+    return s._replace(
+        left_reaches=reach(left, s.left_radius, s.left_start), right_reaches=reach(right, s.right_radius, s.right_start)
+    )
 
 
 def _is_real(x: Vectorizable) -> bool:
@@ -880,18 +839,18 @@ def _calculate_induced_velocity_horseshoe(
             np.maximum(norm_a_squared - 2 * t * a_dot_leg + t**2 * leg_squared, 0),
             bound_solid_core_radius,
         )
-    if solid_core_radius is not None and sheet_core is None:
+    if solid_core_radius is not None:
         term2 = _times_solid_core_factor(term2, squares_a, solid_core_radius)
         term3 = _times_solid_core_factor(term3, squares_b, solid_core_radius)
-    if sheet_core is not None:  # With the solid core
-        field, s = (x_field, y_field, z_field), sheet_core
+    if sheet_core is not None:
+        field = (x_field, y_field, z_field)
+        s = sheet_core
         term2 = _times_sheet_core_factor(
-            term2, squares_a, s.left_radius, s.weight, field, s.left_start, s.left_length, u, s.left_reaches, solid_core_radius
+            term2, squares_a, s.left_radius, s.weight, field, s.left_start, s.left_length, u, s.left_reaches
         )
         term3 = _times_sheet_core_factor(
-            term3, squares_b, s.right_radius, s.weight, field, s.right_start, s.right_length, u, s.right_reaches,
-            solid_core_radius,
-        )  # fmt: skip
+            term3, squares_b, s.right_radius, s.weight, field, s.right_start, s.right_length, u, s.right_reaches
+        )
 
     constant = gamma / (4 * np.pi)
 
