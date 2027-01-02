@@ -2076,8 +2076,8 @@ class Airfoil(Polygon):
             The translated Airfoil.
         """
         _one_shape(translate_x=translate_x, translate_y=translate_y)
-        x = self.x() + translate_x
-        y = self.y() + translate_y
+        x = self.x() + np.adopt(translate_x)
+        y = self.y() + np.adopt(translate_y)
 
         return Airfoil(name=self.name, coordinates=np.stack((x, y), axis=1))
 
@@ -2170,7 +2170,7 @@ class Airfoil(Polygon):
         self._known_coordinates(), airfoil._known_coordinates()  # (Their errors, if they have none)
         foil_a, foil_b = spaced([chart_of(self), chart_of(airfoil)], n_points_per_side)
         name = _blend_name(self.name, airfoil.name, blend_fraction)
-        coordinates = foil_a + blend_fraction * (foil_b - foil_a)
+        coordinates = foil_a + np.adopt(blend_fraction) * (foil_b - foil_a)  # A tensor, as one with NumPy's arrays
 
         return Airfoil(
             name=name,

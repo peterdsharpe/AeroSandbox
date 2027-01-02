@@ -2094,29 +2094,33 @@ class KulfanAirfoil(Airfoil):
         Parameters
         ----------
         airfoil : KulfanAirfoil | Airfoil
-            The other airfoil to blend with. If this is a coordinate-parameterized Airfoil, it
-            is first converted to a KulfanAirfoil.
+            The other airfoil to blend with. If it is a coordinate-parameterized Airfoil (or a blend of one), the
+            blend's Kulfan parameters are those of its normalized fit, as `to_kulfan_airfoil()`, and its aerodynamics
+            and its shape in a wing are in the airfoils' own axes, as those of the Airfoil: a blend fraction of 1
+            gives the Airfoil's lift, where the fit's axes are turned (0.18 degrees for the NACA 4412: 2.1% less lift at
+            4 degrees). Its coordinates, `to_airfoil()` and the methods that give a new airfoil of them, such as
+            `set_TE_thickness()` and `add_control_surface()`, are of the parameters, in the fit's axes.
         blend_fraction : Scalar
-            The fraction of the other airfoil to use when blending. Defaults to 0.5 (50%).
+            The fraction of the other airfoil to use when blending. Defaults to 0.5 (50%). A number or an
+            optimization variable gives the same blend.
 
         Returns
         -------
         KulfanAirfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
-        if np.library_of(blend_fraction) == "unsolved":
-            return _VariableBlend(self, airfoil, blend_fraction)
+        if not isinstance(airfoil, Airfoil):
+            raise TypeError(
+                "The `airfoil` argument should be either a `KulfanAirfoil` or an `Airfoil`.\n"
+                f'You gave an object of type "{type(airfoil)}".'
+            )
         _one_shape(blend_fraction=blend_fraction)
+        if np.library_of(blend_fraction) == "unsolved" or not all(
+            af._normalize_to_kulfan_airfoil()["airfoil"] is af for af in (self, airfoil)
+        ):  # Of airfoils of coordinates, or blends of them, in their own axes (see `_VariableBlend`)
+            return _VariableBlend(self, airfoil, blend_fraction)
 
-        if not isinstance(airfoil, KulfanAirfoil):
-            try:
-                airfoil = airfoil.to_kulfan_airfoil()
-            except AttributeError:
-                raise TypeError(
-                    "The `airfoil` argument should be either a `KulfanAirfoil` or an `Airfoil`.\n"
-                    f'You gave an object of type "{type(airfoil)}".'
-                )
-
+        blend_fraction = np.adopt(blend_fraction)  # A tensor, as one with NumPy's arrays
         foil_a = self
         foil_b = airfoil
         a_fraction = 1 - blend_fraction
@@ -2169,7 +2173,7 @@ class _VariableBlend(KulfanAirfoil):
         )
         self._blend = _blend_lines(_get_line(a), _get_line(b), blend_fraction)
         super().__init__(
-            name=f"Blend of {a.name} and {b.name}",
+            name=_blend_name(a.name, b.name, blend_fraction),
             **{
                 key: self._blend_values(getattr(kulfan_a, key), getattr(kulfan_b, key))
                 for key in kulfan_a.kulfan_parameters

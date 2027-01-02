@@ -227,6 +227,24 @@ def test_blend_by_a_variable_has_the_aerodynamics_of_a_blend_by_a_number(a, b, f
     assert sol(blend).get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"] == pytest.approx(sol(CL), rel=1e-9)
 
 
+def test_a_KulfanAirfoil_blends_with_an_Airfoil_in_its_own_axes():
+    """By a number as by a variable: it took the fit of `to_kulfan_airfoil()`, turned 0.18 degrees for the NACA 4412,
+    so at 1, 2.1% less lift than the Airfoil (1.2% at 0.5). Two KulfanAirfoils blend their weights, as before."""
+    kulfan, airfoil = asb.KulfanAirfoil("naca0012"), asb.Airfoil("naca4412")
+    CL = lambda foil: foil.get_aero_from_neuralfoil(alpha_deg=4, Re=5e5)["CL"]
+    assert CL(kulfan.blend_with_another_airfoil(airfoil, 1.0)) == pytest.approx(CL(airfoil), rel=1e-9)
+    opti = asb.Opti()
+    f = opti.variable(init_guess=0.5)
+    opti.subject_to(f == 0.5)
+    variable = CL(kulfan.blend_with_another_airfoil(airfoil, f))
+    sol = opti.solve(verbose=False)
+    assert CL(kulfan.blend_with_another_airfoil(airfoil, 0.5)) == pytest.approx(sol(variable), rel=1e-9)
+    other = asb.KulfanAirfoil("naca4412")
+    blend = kulfan.blend_with_another_airfoil(other, 0.3)
+    assert type(blend) is asb.KulfanAirfoil
+    assert np.array_equal(blend.upper_weights, 0.7 * kulfan.upper_weights + 0.3 * other.upper_weights)
+
+
 def test_what_a_KulfanAirfoil_cannot_do():
     kulfan = asb.KulfanAirfoil("naca4412")
     with pytest.raises(ValueError, match="x-direction"):
