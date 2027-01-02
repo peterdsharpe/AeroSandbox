@@ -376,6 +376,10 @@ class RotorNoise(ExplicitAnalysis):
             - "tone_mean_square_loading", "tone_mean_square_thickness" : the same, of the loads alone and of the thickness
               alone [Pa^2]. They have a phase between them, so they do not add up to that of the tone.
             - "tone_SPL" : sound pressure level of each tone [dB re 20 micropascals]. Shape (n_observers, n_harmonics).
+              In single precision, quiet tones keep fewer digits: a level 35 dB below the loudest tone errs by some
+              0.03 dB, one 70 dB below it by up to 1 dB, and near the axis, where all tones are quiet, "tonal_OASPL"
+              by some 0.06 dB (a 10-inch propeller, 3 m ahead and 0.2 m off its axis). "OASPL" and "dBA", with
+              the broadband noise, hold to about 1e-5 dB.
             - "tonal_OASPL" : the overall level of these tones, from the sum of their mean squares [dB re 20
               micropascals]. Shape (n_observers,).
             - "band_frequency" : the centre frequencies of the bands [Hz]. Shape (n_bands,).

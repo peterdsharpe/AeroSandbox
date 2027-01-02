@@ -1,5 +1,8 @@
 import aerosandbox.numpy as np
 from aerosandbox._callers import _user_stacklevel
+from aerosandbox.numpy._dispatch import decides_by_values, hold
+import numpy as onp
+import math
 import re
 import os
 from typing import TYPE_CHECKING, Literal
@@ -319,18 +322,52 @@ def get_kulfan_coordinates(
     return coordinates
 
 
-def _add_leading_edge(airfoil: "Airfoil") -> "Airfoil":
+def _add_leading_edge(airfoil: "Airfoil", n_points_per_side: int = _default_n_points_per_side) -> "Airfoil":
     """
     Add the leading edge to the points of an airfoil, so that `Airfoil.normalize()` finds it, before a fit.
 
     It is the point of the surface that is farthest from the trailing edge, and mostly lies between two of the given points.
-    With one of these as the leading edge, the angle of attack and the shape of the nose are wrong.
+    With one of these as the leading edge, the angle of attack and the shape of the nose are wrong. If the points draw a
+    polygon, it also adds points on its straight edges (`_with_points_on_straight_edges()`).
     """
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _kulfan_mode_shapes
 
+    points = np.stack([airfoil.x(), airfoil.y()], axis=1)
+
+    # A blunt trailing edge drawn closed, as a box that ends at the corner where it starts: the straight face that ends
+    # there is the trailing edge if it lies between two corners that each turn by more than 45 degrees and is shorter
+    # than the chord from its middle, and its far end is the other end of the outline. Else the chord would end at the
+    # corner, and the fit would close the trailing edge. (A sharp trailing edge has no such face. If both ends have
+    # one, as a square, it keeps its corner.)
+    def decide(points) -> tuple[int, int]:
+        if not np.is_number(points) or onp.any(points[0] != points[-1]):
+            return 0, len(points)
+
+        def count_face_edges(points, in_line) -> int:  # Of the face that ends at the last point, or 0 if none
+            count = 1
+            while count < len(points) - 3 and in_line[-count]:
+                count += 1
+            start = len(points) - 1 - count
+            face, middle = points[-1] - points[start], (points[-1] + points[start]) / 2
+            before, after = onp.stack([points[start] - points[start - 1], face]), onp.stack([face, points[1] - points[0]])
+            is_short = face @ face < onp.max(onp.sum((points - middle) ** 2, axis=1))
+            return count if onp.all(_is_corner(before, after)) and is_short else 0
+
+        in_line = _in_line(points)
+        first, last = count_face_edges(points[::-1], in_line[::-1]), count_face_edges(points, in_line)
+        return (first, len(points) - last) if (first > 0) != (last > 0) else (0, len(points))
+
+    with decides_by_values("The Kulfan fit of an airfoil"):
+        first, last = hold(decide, points, message="whether the airfoil's outline closes across its trailing edge")
+    points = points[first:last]
+
+    # Follow its straight edges, as a plate's, by points on them (`_with_points_on_straight_edges()`), or the nose is
+    # off where a long edge ends at it. They stay for the fit: here the points have their rounding, which tells which of
+    # them lie on one line.
+    points = _with_points_on_straight_edges(points, n_points_per_side)
+
     # Follow the surface through the farthest point and its neighbors along parabolas, by arc length. The columns are x, y
     # and the squared distance from the trailing edge.
-    points = np.stack([airfoil.x(), airfoil.y()], axis=1)
     TE = (points[0] + points[-1]) / 2
     points = np.column_stack([points, np.sum((points - TE) ** 2, axis=1)])
     i = np.argmax(points[1:-1, 2]) + 1
@@ -380,7 +417,7 @@ def _add_leading_edge(airfoil: "Airfoil") -> "Airfoil":
     if behind > np.maximum(0.01 * chord @ chord, 2 * above):
         raise ValueError(
             "The points of an airfoil must go around it, from trailing edge to trailing edge, but the first "
-            "and the last one are far apart along the chord."
+            "and the last one are far apart along the chord. If the trailing edge is sharp, give its point at both ends."
         )
 
     airfoil = airfoil.copy()
@@ -432,10 +469,13 @@ def get_kulfan_parameters(
         example values.
     n_points_per_side : int
         The number of points to discretize with, when formulating the curve-fitting optimization
-        problem.
+        problem. With "least_squares" and `normalize_coordinates`, the fit takes the given points, and if they draw a
+        polygon, as a flat plate given by its corners, also points of its straight edges, at the x of this many
+        cosine-spaced points.
     normalize_coordinates : bool
         Whether to normalize the coordinates before fitting: via `Airfoil.normalize()`, after adding
-        the leading edge, which mostly lies between two of the points.
+        the leading edge, which mostly lies between two of the points, and the points of straight edges (see
+        `n_points_per_side`). Else the fit takes the coordinates as given.
     use_leading_edge_modification : bool
         Whether to include Kulfan's leading-edge modification (LEM) term in the fit.
     method : Literal["least_squares", "opti"]
@@ -624,18 +664,25 @@ def get_kulfan_parameters(
 
         if normalize_coordinates:
             airfoil = Airfoil(name="Target Airfoil", coordinates=coordinates)
-            coordinates = _add_leading_edge(airfoil).normalize()._known_coordinates()
+            coordinates = _add_leading_edge(airfoil, n_points_per_side).normalize()._known_coordinates()
 
         n_coordinates = np.length(coordinates)
 
         x = coordinates[:, 0]
         y = coordinates[:, 1]
 
-        x_min, x_max = np.get_value(np.min(x)), np.get_value(np.max(x))
-        if x_min < -0.01 or x_max > 1.01:
+        x_min, x_max, x_TE = (np.get_value(v) for v in (np.min(x), np.max(x), (x[0] + x[-1]) / 2))
+        # With its trailing edge at x = 1, points may lie behind it if the point farthest back is an end of the outline,
+        # as the far corner of a box, whose chord runs from a corner of its flat nose, the point farthest from the
+        # trailing edge. Elsewhere, as the corner of a slanted face, they say that the outline should start there.
+        is_normalized = x_min >= -0.01 and abs(x_TE - 1) <= 0.01
+        is_behind = x_max > 1.01 and not (is_normalized and np.get_value(np.argmax(x)) in (0, n_coordinates - 1))
+        if x_min < -0.01 or is_behind:
+            cure = "Use `normalize_coordinates=True`"
+            if is_normalized:  # But for points behind the trailing edge
+                cure = "Start its outline at its trailing edge, its point farthest back"
             raise ValueError(
-                f"The airfoil goes from x = {x_min:.3g} to x = {x_max:.3g}, but should go from 0 to 1. Use "
-                "`normalize_coordinates=True`."
+                f"The airfoil goes from x = {x_min:.3g} to x = {x_max:.3g}, but should go from 0 to 1. {cure}."
             )
 
         LE_index = np.argmin(x)
@@ -703,6 +750,127 @@ def get_kulfan_parameters(
 
     else:
         raise ValueError(f"Invalid method '{method}'.")
+
+
+def _in_line(points: onp.ndarray) -> onp.ndarray:
+    """
+    Whether each point but the ends lies on the line through its neighbors, between them and apart from them, to the
+    rounding of the coordinates: within the step of their last decimal, as 1e-4 for 0.0125, or for numbers that no
+    decimal rounds, within 64 steps of float64 at the largest of them.
+    """
+    scaled = points[..., None] * 10.0 ** onp.arange(16)  # The number of decimals: the first k that rounds them all
+    is_rounded = onp.all(onp.abs(scaled - onp.rint(scaled)) <= 1e-6, axis=(0, 1))
+    decimals = int(onp.argmax(is_rounded)) if onp.any(is_rounded) else 16
+    tolerance = max(10.0**-decimals, 64 * onp.finfo(float).eps * onp.max(onp.abs(points), initial=0))
+    before, after, span = points[1:-1] - points[:-2], points[2:] - points[1:-1], points[2:] - points[:-2]
+    off = onp.abs(span[:, 0] * before[:, 1] - span[:, 1] * before[:, 0])  # The distance times the length of the span
+    is_apart = (onp.hypot(*before.T) > tolerance) & (onp.hypot(*after.T) > tolerance)
+    return (off <= tolerance * onp.hypot(*span.T)) & (onp.sum(before * after, axis=1) > 0) & is_apart
+
+
+def _is_corner(before: onp.ndarray, after: onp.ndarray) -> onp.ndarray:
+    """Whether an outline turns by more than 45 degrees from each edge `before` to the one `after` (vectors in rows)."""
+    lengths = onp.hypot(*before.T) * onp.hypot(*after.T)
+    return onp.sum(before * after, axis=1) < math.cos(math.radians(45)) * lengths
+
+
+def _straight_edges(points: onp.ndarray, x: onp.ndarray, y: onp.ndarray) -> onp.ndarray:
+    """
+    Which edges of the outline `points`, at these x/c and y/c, the Kulfan fit should follow as the straight lines that
+    they are drawn as, since its weights are free between few points. All, if the points say that the outline is drawn
+    as a polygon:
+    - they are all corners, where it turns by more than 45 degrees (`_is_corner()`), but its ends, as of a plate or a
+      box given by its corners, whose fits were 231% and 36% thick for 2% and 20%; or
+    - the fit of them alone leaves the outline by more than its thickness, where the outline, with straight edges, is
+      thicker than 0.1% of the chord (NeuralFoil's tolerance) and its sides don't cross by as much, as for a plate with
+      a flap given by 3 to 10 points a side (not a sail of no thickness, whose fit is better: its sides cross so);
+    and those of a side whose points all lie on lines, three or more in a row (`_in_line()`), but at the corners between
+    these and at edges steeper than 45 degrees, as the stations of a plate, a diamond or a flat bottom, or that is one
+    edge but steeper ones, as a flat bottom given by its ends. A smooth airfoil, given by at least 4 points a side, is
+    none of these, nor one with flat parts: there the points of a line would outweigh the few of its nose in the fit.
+    """
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _CROSSING_TOLERANCE, _kulfan_mode_shapes
+
+    nose, is_steep = int(onp.argmin(x)), onp.abs(onp.diff(y)) > onp.abs(onp.diff(x))
+    is_upper = onp.arange(len(x) - 1) < nose  # Of each edge
+
+    def of_sides(is_true: onp.ndarray) -> onp.ndarray:  # For each edge, how many edges of its side are
+        return onp.where(is_upper, onp.sum(is_true & is_upper), onp.sum(is_true & ~is_upper))
+
+    in_line = _in_line(points)
+    is_drawn = (of_sides(~(onp.append(in_line, False) | onp.insert(in_line, 0, False) | is_steep)) == 0) | (
+        of_sides(~is_steep) == 1
+    )
+    if onp.all(is_drawn) or onp.all(_is_corner(points[1:-1] - points[:-2], points[2:] - points[1:-1])):
+        return onp.full(len(x) - 1, True)
+
+    # The fit leaves the outline by that much only between points far apart: on edges that span more than 1/16 in
+    # sqrt(x/c) (0.106 or more where it did, of some 20,000 shapes by 3 to 400 points), so it is looked at only there.
+    is_long = onp.abs(onp.diff(onp.sqrt(x))) > 1 / 16
+    if not onp.any(is_long):
+        return is_drawn
+
+    def modes(x, is_upper):  # Of the weights of each side, the leading-edge weight and the trailing-edge thickness
+        shapes, is_upper = _kulfan_mode_shapes(x), onp.reshape(is_upper, (-1, 1))
+        thickness = onp.where(is_upper[:, 0], x, -x) / 2
+        return onp.column_stack([shapes[:, :8] * is_upper, shapes[:, :8] * ~is_upper, shapes[:, 8:], thickness])
+
+    weights = onp.linalg.lstsq(modes(x, onp.arange(len(x)) < nose), y, rcond=1e-4)[0]
+    along = onp.linspace(0, 1, 11)[1:-1]
+    on_edges = [v[:-1][is_long, None] + onp.diff(v)[is_long, None] * along for v in (x, y)]  # 9 points inside each
+    fit = modes(onp.ravel(on_edges[0]), onp.repeat(is_upper[is_long], len(along))) @ weights
+    off = onp.max(onp.abs(onp.reshape(fit, on_edges[0].shape) - on_edges[1]))
+    xy = onp.stack([x, y])
+    sides = (onp.interp(x, *side[:, onp.argsort(side[0], kind="stable")]) for side in (xy[:, nose::-1], xy[:, nose:]))
+    thickness = next(sides) - next(sides)
+    is_off = -_CROSSING_TOLERANCE < onp.min(thickness) and _CROSSING_TOLERANCE < onp.max(thickness) < off
+    return onp.full(len(x) - 1, True) if is_off else is_drawn
+
+
+def _with_points_on_straight_edges(
+    points: Array, n_points_per_side: int = _default_n_points_per_side
+) -> Array:
+    """
+    Return the outline `points` with more points on its edges that are straight as drawn (`_straight_edges()`): where
+    the x of `n_points_per_side` cosine-spaced points crosses them, as the method "opti" samples the shape. Here x and y
+    are taken along the line from the point farthest from the trailing edge to it, and across, as fractions of its
+    length.
+    """
+
+    def get_frame(points, np):
+        TE = (points[0] + points[-1]) / 2
+        farthest = points[np.argmax(np.sum((points - TE) ** 2, axis=1))]
+        chord, vectors = TE - farthest, points - farthest
+        across = chord[0] * vectors[:, 1] - chord[1] * vectors[:, 0]
+        return vectors @ chord / (chord @ chord), across / (chord @ chord)
+
+    def decide(points) -> tuple[tuple[int, int], ...]:
+        if not np.is_number(points):  # In a batch of `vmap()` whose cases differ: the points alone, as before 5.0
+            return ()
+        points = onp.asarray(points, dtype=float)
+        x, y = get_frame(points, onp)
+        x = onp.clip(x, 0, 1)
+        is_drawn = _straight_edges(points, x, y)
+        if not onp.any(is_drawn):
+            return ()
+        spacing = np.cosspace(0, 1, n_points_per_side)
+        inside = [
+            (i, onp.flatnonzero((spacing > min(x[i], x[i + 1])) & (spacing < max(x[i], x[i + 1]))))
+            for i in onp.flatnonzero(is_drawn)
+        ]
+        # On edges that span two of these x or more: so again on none where points were added here
+        return tuple((int(i), int(j)) for i, js in inside if len(js) > 1 for j in js[:: 1 if x[i + 1] > x[i] else -1])
+
+    with decides_by_values("The Kulfan fit of an airfoil"):
+        crossings = hold(decide, points, message="which edges of the airfoil are straight as drawn")
+    if len(crossings) == 0:
+        return points
+    x = get_frame(points, np)[0]
+    edges, indices = onp.array(crossings).T
+    along = (np.cosspace(0, 1, n_points_per_side)[indices] - x[edges]) / (x[edges + 1] - x[edges])
+    added = points[edges] + np.reshape(along, (-1, 1)) * (points[edges + 1] - points[edges])
+    order = onp.argsort(onp.concatenate([onp.arange(len(points)), edges + 0.5]), kind="stable")
+    return np.concatenate([points, added])[order]
 
 
 def get_coordinates_from_raw_dat(raw_text: list[str]) -> np.ndarray:
