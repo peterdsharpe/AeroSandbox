@@ -1167,7 +1167,7 @@ class _BuiltUp:
                     if flows is not None:
                         shear = shear + one * share * (flows["q"][..., j][..., None, None] + flows["running"]["walls"][..., j, None, :])
                     closed = 0.0 if twist is None else twist[..., j][..., None, None] / self._walls["Gt"][..., j][..., None, None]
-                    torque = torque + one * G * (closed + thickness_of[j][..., None, None]) / self.GJ[..., None, None]
+                    torque = torque + one * G * (closed + np.asarray(thickness_of[j])[..., None, None]) / np.asarray(self.GJ)[..., None, None]
                 shear, torque = flat(shear), flat(torque)
                 rows.append(dict(member=name, mode="shear strength", source="thin-walled shear flow", shear=shear, torque=torque,
                                  strength=material.shear_strength, points=True))  # fmt: skip
@@ -1511,7 +1511,7 @@ class _Sections:
 
         stack = lambda values: np.stack([v + 0 * total for v in values], axis=-1)  # noqa: E731
         per_station: dict[str, list] = {key: [] for key in ("chord", "y", "cos", "tan", "d_chord", "le")}
-        kulfan: list[list] = [[], [], [], []]
+        weights: list[list] = [[], [], [], []]  # Of the Kulfan parameters, at each station
         for e, p in zip(eta, probe):
             v = [(e - eta_x[k]) / (eta_x[k + 1] - eta_x[k]) for k in range(n_x - 1)]
             per_station["chord"].append(pick(p, [xsecs[k].chord + (xsecs[k + 1].chord - xsecs[k].chord) * v[k] for k in range(n_x - 1)]))
@@ -1522,7 +1522,7 @@ class _Sections:
                 per_station[key].append(pick(p, [bay[key] for bay in bays]))
             for j in range(4):
                 parts = [np.asarray(kulfans[k][j]) + (np.asarray(kulfans[k + 1][j]) - np.asarray(kulfans[k][j])) * v[k] for k in range(n_x - 1)]
-                kulfan[j].append(pick(p, parts) if j > 1 else np.stack([pick(p, [q[i] for q in parts]) for i in range(len(parts[0]))]))
+                weights[j].append(pick(p, parts) if j > 1 else np.stack([pick(p, [q[i] for q in parts]) for i in range(len(parts[0]))]))
         self.eta = stack(eta)
         self.y = stack(per_station["y"])
         self.chord = stack(per_station["chord"])
@@ -1544,7 +1544,7 @@ class _Sections:
         # area in the stations' planes times 1 + rate (f - f0), so that it weighs what it weighs between the root and the tip
         # (a sheet's width in the squeezed section has it already, to first order)
         rate = tan * cos**2 * d_chord
-        kulfan = tuple(np.stack(kulfan[j], axis=-2) / cos[..., None] for j in range(2)) + tuple(stack(kulfan[j]) / cos for j in (2, 3))
+        kulfan = tuple(np.stack(weights[j], axis=-2) / cos[..., None] for j in range(2)) + tuple(stack(weights[j]) / cos for j in (2, 3))
         zero = 0 * self.chord
 
         def along(x):  # A member's number at each station

@@ -1032,6 +1032,15 @@ class _Default(Generic[_T]):
         obj.__dict__[self.name] = value
 
 
+@functools.cache
+def _followed_inputs(cls: type) -> tuple[str, ...]:
+    """The inputs of a class that follow another value where not given (`_Default`, not compared as given)."""
+    return tuple(
+        k for k in dir(cls)
+        if type(default := inspect.getattr_static(cls, k, None)) is _Default and not default.compared_as_given
+    )  # fmt: skip
+
+
 class _NoValue(AttributeError, ValueError):
     """
     A property has no value, as the reference area of an airplane without wings: an `AttributeError`, so that `hasattr()`
@@ -1277,10 +1286,12 @@ class AeroSandboxObject(ABC):
 
         def get_attributes(obj) -> dict[str, Any]:
             # The metadata is about the file that an object was saved to, not about the object. An input that was not
-            # given counts as the value that it follows (see `_Default`).
+            # given counts as the value that it follows (see `_Default`), also where an object of an earlier version
+            # (a file, a pickle) lacks it
+            keys = [*obj.__dict__, *(k for k in _followed_inputs(type(obj)) if k not in obj.__dict__)]
             return {
-                k: getattr(obj, k) if follows_a_value(obj, k) else v
-                for k, v in obj.__dict__.items()
+                k: getattr(obj, k) if follows_a_value(obj, k) else obj.__dict__[k]
+                for k in keys
                 if k != "_asb_metadata"
             }
 

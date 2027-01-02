@@ -1315,7 +1315,7 @@ def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
         assert "trailing edge" not in {row["member"] for row in secs.margins(bending_moment=1.0).rows}
     # Where the airfoil is thinner than the caps and covers stacked (Feather's at 0.45 c: 1 mm), no web fits: an
     # optimizer of the shear center went there (GJ 10% low, the shear center 2.8% of the chord ahead of the finite elements)
-    feather = _wing(asb.KulfanAirfoil(**_FEATHER), chords=(0.21, 0.21))
+    feather = _wing(_feather_airfoil(), chords=(0.21, 0.21))
     thin = mfg.Stock("balsa 1/64", "sheet", 160, thickness=0.0254 / 64, material=balsa.material)
     with pytest.warns(UserWarning, match=r"its shear web has no room between the caps at [\d.]+ m along the spar \(they overlap by 0\.\d+ mm\)"):
         mfg.WingStructure(items=[mfg.SparCap(0.45, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(thin, chord=(0, 0.45))]).sections(feather)
@@ -1399,11 +1399,13 @@ def test_structure_sections_of_tensors_and_a_batch_of_vmap():
     assert batch.numpy() == pytest.approx(numbers, rel=1e-12)
 
 
-_FEATHER = dict(  # Feather's root airfoil and chord, spar at 0.319 c; balsa, carbon and Mylar as its own models have them
-    upper_weights=[0.06902734, 0.36013002, -0.19176369, 0.41187882, -0.03964196, 0.15223998, 0.13885759, 0.13366122],
-    lower_weights=[-0.06902734, 0.37549227, -0.88174026, 1.49987148, -0.84241402, 0.18563885, 0.41006429, -0.21268086],
-    leading_edge_weight=-0.1401579640946181, TE_thickness=0.0008679640806596008,
-)  # fmt: skip
+def _feather_airfoil() -> asb.KulfanAirfoil:
+    """Feather's root airfoil (its chord 0.21 m, spar at 0.319 c)."""
+    return asb.KulfanAirfoil(
+        upper_weights=[0.06902734, 0.36013002, -0.19176369, 0.41187882, -0.03964196, 0.15223998, 0.13885759, 0.13366122],
+        lower_weights=[-0.06902734, 0.37549227, -0.88174026, 1.49987148, -0.84241402, 0.18563885, 0.41006429, -0.21268086],
+        leading_edge_weight=-0.1401579640946181, TE_thickness=0.0008679640806596008,
+    )  # fmt: skip
 
 
 def _feather_items(aft):
@@ -1440,7 +1442,7 @@ def test_structure_sections_of_a_strip_on_an_open_wall(aft, reference):
     """
     import warnings
 
-    foil = asb.KulfanAirfoil(**_FEATHER)
+    foil = _feather_airfoil()
     c = 0.20987661344479835
     long = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=c, airfoil=foil),
                                            asb.WingXSec(xyz_le=[0, 40 * c, 0], chord=c, airfoil=foil)])  # fmt: skip
