@@ -1529,7 +1529,8 @@ def make_trajectory(n=100):
 def run_python(code: str, **environment: str) -> str:
     """Run code in a new Python, where a crash fails the test; return what it printed."""
     environment = {**os.environ, "PYTHONWARNINGS": "always", **environment}
-    environment.pop("SMF_NUM_THREADS", None)
+    for name in ("SMF_NUM_THREADS", "SMF_ANALYSIS_CACHE"):
+        environment.pop(name, None)
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, env=environment, timeout=600, check=False
     )
@@ -1659,11 +1660,14 @@ def test_smf_solver(monkeypatch):
         x = opti.variable(init_guess=np.ones(3))
         opti.minimize(np.sum((x - 2) ** 2))
         print(opti.solve(verbose=False).stats()["linear_solver"])
+        import os
+        print("left:", [os.environ.get(name) for name in ("SMF_NUM_THREADS", "SMF_ANALYSIS_CACHE")])
         """,
         SMF_PLUGIN_STATS="1",  # It says how many threads it used, at the exit
         OMP_NUM_THREADS="4",
     )
-    assert "[smf_ma97] threads=1 (SMF_NUM_THREADS)" in printed
+    # smf has read its settings, and the environment is as it was (it kept them for subprocesses)
+    assert "[smf_ma97] threads=1 (SMF_NUM_THREADS)" in printed and "left: [None, None]" in printed
     printed = run_python(  # A library without all functions that IPOPT needs: MUMPS
         "import aerosandbox.optimization._casadi_engine as e; print(e._get_smf_options())",
         SMF_MA97_LIB=smf_solver.c_library_path(),

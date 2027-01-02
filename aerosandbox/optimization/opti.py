@@ -7001,6 +7001,19 @@ def _get_equations(problem: Problem, constraints: list, is_optimum: bool) -> tup
     return lagrangian, conditions, residuals, residual_rows, rows, columns, entries
 
 
+def _dict_like(x: dict, items: dict) -> dict:
+    """
+    A dictionary of these items, of the type of `x` and with its attributes: the results of an analysis stay results,
+    whose keys of version 4 raise the error that names the new ones.
+    """
+    if type(x) is dict:
+        return items
+    new = copy.copy(x)
+    dict.clear(new)
+    dict.update(new, items)
+    return new
+
+
 def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None", by_run: bool = False) -> Any:
     """
     The value of `x` in each of an array of solutions, with NaN where there is None, of a run that failed. A list, tuple
@@ -7014,7 +7027,7 @@ def _values_across(sols: _onp.ndarray, x: Any, opti: "Opti | None", by_run: bool
         items = [_values_across(sols, item, opti) for item in x]
         return t(*items) if hasattr(t, "_fields") else tuple(items)
     if issubclass(t, dict) and not by_run:
-        return {key: _values_across(sols, value, opti) for key, value in x.items()}
+        return _dict_like(x, {key: _values_across(sols, value, opti) for key, value in x.items()})
     reads: list = []  # One warning of the held choices that the reads meet, for all solutions
     token = _held_reads.set(reads)
     try:
@@ -7422,7 +7435,7 @@ class OptiSol:
             if issubclass(t, set):
                 return {convert(i) for i in x}
             if issubclass(t, dict):
-                return {convert(k): convert(v) for k, v in x.items()}
+                return _dict_like(x, {convert(k): convert(v) for k, v in x.items()})
             # Such as `analysis=functools.partial(asb.AeroBuildup, xtr_lower=x)`. (Its function is never a partial.)
             if t is functools.partial:
                 return functools.partial(x.func, *convert(x.args), **convert(x.keywords))

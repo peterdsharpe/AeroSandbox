@@ -20,6 +20,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.common import _Results
 
 
 @pytest.fixture(scope="module")
@@ -211,6 +212,16 @@ def test_values_of_containers(solved):
     assert sol(Frozen(y)).value == pytest.approx(3)
     assert sol(np.array([y, None], dtype=object))[0] == pytest.approx(3)
     assert sol(Pair(a=y, b=1)).a == pytest.approx(3)
+    # The results of an analysis stay results, whose keys of version 4 raise the error that names the new ones, also those
+    # of a sweep (they became plain dictionaries, where `"CDi" in results` was False)
+    opti = asb.Opti()
+    p, z = opti.parameter(1.0), opti.variable(init_guess=0)
+    opti.minimize((z - p) ** 2)
+    sweep = opti.solve_sweep({p: onp.array([1.0, 2.0])}, verbose=False)
+    for results, CL in ((sol(_Results({"CL": y})), 3), (sweep(_Results({"CL": z})), [1, 2])):
+        assert type(results) is _Results and results["CL"] == pytest.approx(CL)
+        with pytest.raises(KeyError, match="'CDi' is now 'CD_induced'"):
+            "CDi" in results
 
     # The arguments of a `functools.partial`, as of `analysis=functools.partial(asb.AeroBuildup, xtr_lower=x)`, also
     # nested; the partial itself stays as it is
