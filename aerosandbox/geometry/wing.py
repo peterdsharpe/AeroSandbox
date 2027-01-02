@@ -1409,7 +1409,9 @@ class Wing(AeroSandboxObject):
             0.5 is half the span of one half of a symmetric wing, and a cross-section that ends a fraction f of the span
             is at f. At a step (two cross-sections at one station), the section is the one of the outer side. The
             section lies in the plane of the cross-section there, interpolated along the rulings (or the curves): at
-            a cross-section, its own plane. Has no effect with `plane`.
+            a cross-section, its own plane. As `span()` runs along the quarter chords of the cross-sections' own frames, the
+            pieces of `subdivide_sections()` beside a kink put a fraction a little elsewhere than the whole does (1.7e-4 m
+            on a wing of 0.9 m with a kink of 20 degrees); `plane` cuts the skin itself. Has no effect with `plane`.
         plane : tuple[ArrayLike, ArrayLike] | None
             Instead, cut the wing by this plane, (a point on it, its normal) in geometry axes: each ruling (or curve) is
             cut where it meets the plane, for ribs parallel to the flight direction, such as `([0, 0.3, 0], [0, 1,
@@ -2251,12 +2253,22 @@ class Wing(AeroSandboxObject):
         Wing
             A new Wing object with subdivided sections.
         """
+        return self._subdivided(ratio, spacing_function)
+
+    def _subdivided(
+        self, ratio: int, spacing_function: Callable[[float, float, int], np.ndarray] = np.linspace, *, planes: bool = True
+    ) -> "Wing":
+        """
+        `subdivide_sections()`; with `planes=False`, for what reads no skin (the analyses, by the cross-sections as given),
+        its pieces carry no planes of the whole's skin (`_carry_planes()`), which cost a fifth of the time, nor warn of
+        them: their `volume()`, distance, meshes and drawings are then those of their own frames.
+        """
         if not (ratio >= 2 and isinstance(ratio, int)):
             raise ValueError("`ratio` must be an integer greater than or equal to 2.")
         if self._curve is not None:  # The pieces of a placed smooth wing: as many per interval of its curve
             from aerosandbox.geometry._loft import PIECES
 
-            return self._curve.subdivide_sections(max(ratio, PIECES), spacing_function)
+            return self._curve._subdivided(max(ratio, PIECES), spacing_function, planes=planes)
         if len(self.xsecs) == 0:
             raise ValueError(f"Wing '{self.name}' has no cross-sections.")
 
@@ -2344,8 +2356,9 @@ class Wing(AeroSandboxObject):
         if self._x_axis is not None:
             new_wing._x_axis = self._x_axis
         new_wing._span_sign_given = self._span_sign_given
-        self._carry_planes(new_wing, span_fractions_along_section, curve)
-        self._warn_of_cut_planes(new_wing, mixed, len(span_fractions_along_section))
+        if planes:
+            self._carry_planes(new_wing, span_fractions_along_section, curve)
+            self._warn_of_cut_planes(new_wing, mixed, len(span_fractions_along_section))
         return new_wing.copy()  # So that it shares nothing with this one
 
     def _carry_planes(self, pieces: "Wing", fractions, curve: tuple | None) -> None:
