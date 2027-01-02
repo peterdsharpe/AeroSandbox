@@ -277,7 +277,7 @@ def _stack(trees: list, join: Callable[[list], Any] = np.stack):
         result.__dict__ = {
             k: v
             if len(trees) > 1
-            and not isinstance(v, (list, tuple, dict))  # (First: `np.ndim()` of a list of arrays of other shapes fails)
+            and not isinstance(v, (list, tuple, dict))  # (Before `np.ndim()`, which a ragged one fails, as a `Trim`'s `_flight_path`)
             and np.ndim(v) == 0
             and all(_are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
             else _stack([vars(tree)[k] for tree in trees], join)

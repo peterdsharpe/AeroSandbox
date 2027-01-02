@@ -118,7 +118,8 @@ def _linearized_dynamics(
     # The op_point of a `Trim` knows its flight path angle: there, warn where the terms of its climb, theta_0 in stability
     # axes (Etkin and Reid, "Dynamics of Flight", 3rd ed., 1996, eqs. 4.9,18 and 4.9,19), give the spiral or a longitudinal
     # mode another sign
-    angle = op_point._get_flight_path_angle_deg()
+    kept = getattr(op_point, "_flight_path", (0.0,))[0]  # (Of a level trim, 0: nothing to check, at no cost)
+    angle = op_point._get_flight_path_angle_deg() if np.library_of(kept) is not None or onp.any(kept) else None
     if angle is not None:
         cos, sin = np.cosd(angle), np.sind(angle)
         w_dot_theta = -g * sin / (1 - Z_wdot)
@@ -929,10 +930,10 @@ def get_modes(
     ones than those that the eigenvalues carried along. No way of naming them can avoid that. The
     names are then those that the rules give at the solution, or the solve warns that they are
     other ones, for the modes (longitudinal or lateral) that the objective or a constraint uses:
-    then build the problem again in a new `Opti`, with the solution as its initial guess, and solve
-    it again. Modes that the problem does not use change nothing that it solves: for them,
-    `sol(modes)` warns instead, where the names are other ones; compute them again from the
-    solution's numbers, `get_modes(sol(airplane), ...)`.
+    then build the problem again in a new `Opti`, with `opti.set_initial(sol, initialize_duals=True)`
+    as its first line, and solve it again. Modes that the problem does not use change nothing that
+    it solves: for them, `sol(modes)` warns instead, where the names are other ones; compute them
+    again from the solution's numbers, `get_modes(sol(airplane), ...)`.
 
     If the optimizer moves two eigenvalues of different modes until they merge into a complex
     pair, these modes no longer exist as named, and all outputs of the two pairs (of the

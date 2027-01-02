@@ -120,11 +120,11 @@ print(sol.validity_report())  # Models used outside of their data, and NeuralFoi
 airplane, light = sol(d["airplane"]), sol(d["light"])
 glide = asb.Trim(airplane, sol(d["glide"].op_point), light, controls=["Elevator"], thrust=0)  # With numbers
 review = asb.review(glide.airplane, glide.op_point, light)
-print(review)  # Worth a look, three analyses at the same lift, modes by get_modes(), and sizes in mm
+print(review)  # Worth a look, three analyses at the same lift, the modes of linearize(), and sizes in mm
 sink_rate, tail_chord, x_cg = d["sink_rate"], d["tail_chord"], d["x_cg"]
 sol.save(runs / "final.npz", reports=True, outputs={"sink rate": sink_rate, "tail chord": tail_chord})
 
-##### The modes by linearize(), which also takes how the forces change with the speed: in the glide, and in a climb
+##### The modes by linearize(), as in the review (with how the forces change with the speed): in the glide, and in a climb
 gliding = glide.linearize().modes()
 climb = asb.Trim(airplane, asb.OperatingPoint(velocity=9.0), light, controls=["Elevator"], flight_path_angle_deg=15)
 spiral = climb.linearize().modes()["spiral"]["eigenvalue_real"]  # 1/s; positive if it diverges

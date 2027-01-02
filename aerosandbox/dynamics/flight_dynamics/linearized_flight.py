@@ -64,7 +64,9 @@ class LinearizedFlight(AeroSandboxObject):
         So they hold in climbs and descents, turns, and with a thrust line off the center of gravity, where
         `get_modes()`, whose equations are those of straight and level flight, can be wrong: in a climb, it can give
         the spiral's sign wrong. They also count the added mass of the air, which `get_modes()` leaves out: with it, the
-        roll mode of a light airplane is 11% slower, and its short period oscillates 13% more slowly.
+        roll mode of a light airplane is 11% slower, and its short period oscillates 13% more slowly. They leave out that
+        the air's density changes with the height, which makes the phugoid of a transport at 11 km faster and less damped
+        than they say (see `Trim.linearize()`).
 
         In straight flight without sideslip, the longitudinal states (u, w, q, theta) and the lateral ones (v, p, r,
         phi) do not act on each other, so each has a characteristic polynomial of its own, whose roots are named by
@@ -81,13 +83,8 @@ class LinearizedFlight(AeroSandboxObject):
             As `get_modes()`: "phugoid", "short_period", "roll_subsidence", "dutch_roll" and "spiral", each with the
             keys that it gives, and the shape of the trim's batch.
         """
-        longitudinal, lateral = _split_characteristic_polynomial(self.A)
-        modes = _modes(longitudinal, lateral, roll_damping=self.A[..., 3, 3])
         trim = self.trim
-        shape = np.shape(self.A)[:-2]  # Of the trim's batch
-        modes["phugoid"]["eigenvalue_imag_approx"] = np.broadcast_to(2**0.5 * trim.g / trim.op_point.velocity, shape)
-        modes["phugoid"]["damping_ratio_approx"] = np.broadcast_to(2**-0.5 * trim.aero["CD"] / trim.aero["CL"], shape)
-        return modes
+        return _modes_of(self.A, trim.g, trim.op_point.velocity, trim.aero["CD"], trim.aero["CL"])
 
     def characteristic_polynomial(self) -> Array:
         """
@@ -121,6 +118,19 @@ class LinearizedFlight(AeroSandboxObject):
         scale it. a0 = p(0) < 0 means a real positive eigenvalue.
         """
         return np.stack(np.broadcast_arrays(1.0, *_coefficients(self.A)))
+
+
+def _modes_of(A, g: float, velocity: Vectorizable, CD: Vectorizable, CL: Vectorizable) -> dict[str, dict[str, Vectorizable]]:
+    """
+    The modes of `LinearizedFlight.modes()` from its `A` (..., 8, 8), with the approximations of the phugoid of
+    `get_modes()` from the speed and the lift and drag coefficients; also for `asb.review()`.
+    """
+    longitudinal, lateral = _split_characteristic_polynomial(A)
+    modes = _modes(longitudinal, lateral, roll_damping=A[..., 3, 3])
+    shape = np.shape(A)[:-2]  # Of the batch
+    modes["phugoid"]["eigenvalue_imag_approx"] = np.broadcast_to(2**0.5 * g / velocity, shape)
+    modes["phugoid"]["damping_ratio_approx"] = np.broadcast_to(2**-0.5 * CD / CL, shape)
+    return modes
 
 
 def _coefficients(A) -> list:
