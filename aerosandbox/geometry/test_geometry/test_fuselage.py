@@ -443,6 +443,12 @@ def test_pieces_lie_on_the_straight_surface(tmp_path):
         xsec.shape = xsec.shape
     assert all(xsec._blend is None for xsec in fitted.xsecs)
     assert fitted.volume() / fuselage.volume() - 1 == pytest.approx(-4.8e-3, abs=1e-4)
+    ### A blend of more than two, and a blend in a smooth loft beside a part that curves, raise errors that say why
+    third = asb.FuselageXSec(xyz_c=[4, 0, 0], radius=0.3, shape=3)
+    with pytest.raises(ValueError, match="three or more superellipses"):
+        asb.Fuselage(xsecs=[piece, third]).subdivide_sections(2)
+    with pytest.raises(ValueError, match="blends two superellipses"):
+        asb.Fuselage(xsecs=pieces.xsecs, loft="smooth").volume()
     ### Files and copies keep the blends
     pieces.save(tmp_path / "pieces.asb")
     for other in (asb.load(tmp_path / "pieces.asb"), pieces.copy()):
@@ -457,7 +463,8 @@ def test_pieces_lie_on_the_straight_surface(tmp_path):
     opti.subject_to(pieces.volume() >= 1.1 * fuselage.volume())
     opti.minimize(width)
     solved = opti.solve(verbose=False)(pieces)
-    assert np.is_number(solved.xsecs[1]._blend[2])
+    blend = solved.xsecs[1]._blend
+    assert blend is not None and np.is_number(blend[2])
     assert solved.volume() == pytest.approx(1.1 * fuselage.volume(), rel=1e-8)
     assert solved.xsecs[1].xsec_area() == pytest.approx(solved.subdivide_sections(2).xsecs[2].xsec_area(), rel=1e-14)
 
