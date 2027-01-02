@@ -1195,11 +1195,12 @@ class _AirfoilOutlines:
     shares, `_curve_frames()`); closed by the trailing edge's line, and the nose's of a nose of two points. A point of
     coordinates (x, y) in that plane is inside where the line through it along the plane's y axis crosses that outline
     an odd number of times above it: each side at most once, where its x (which grows from the leading to the trailing
-    edge) is the point's, by bisection in a. So points far behind a sharp trailing edge, beside an end or an edge, get
+    edge) is the point's, by false position in a. So points far behind a sharp trailing edge, beside an end or an edge, get
     their sign from the shape itself, not from the normals where they meet.
     """
 
-    def __init__(self, curves, data, origins, u_axes, v_axes, sections, parallel: bool, curve=None, curve_values=()):
+    def __init__(self, curves, data, origins, u_axes, v_axes, sections, parallel: bool, curve=None,
+                 curve_values: tuple = (None, None, None)):
         self.curves, self.data, self.sections = curves, data, sections
         self.curve, self.curve_values = curve, curve_values
         ends = onp.stack([sections, sections + 1], -1)  # (section, end)
@@ -1248,11 +1249,10 @@ class _AirfoilOutlines:
             share = self._frames(index, t)[3]
             rows = [g[2] for g in self.gathered]
             shapes = [[s[index] for s in r] if isinstance(r, list) else [r[index]] for r in rows]
-            weights = [1.0] if share is None else share
 
             def at(piece, angle, some):  # The coordinates of the outline's point of a side at the angles
                 parts = [curves.evaluate(s[some], None, 0, angle) for s in (shapes[piece][:1] if share is None else shapes[piece])]
-                w = [1.0] if share is None else [f[some] for f in weights]
+                w = [1.0] if share is None else [f[some] for f in share]
                 return sum(a * p[0] for a, p in zip(w, parts)), sum(a * p[3] for a, p in zip(w, parts))
         else:
             origin, u, v = self.plane(index, t)
