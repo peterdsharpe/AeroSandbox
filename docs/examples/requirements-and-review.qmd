@@ -20,8 +20,9 @@ ex, printed = _common.run_example("requirements_and_review.py")
 sol, d = ex.sol, ex.d
 airplane, light, loadings = sol(d["airplane"]), sol(d["light"]), sol(d["loadings"])
 speeds = ex.checked.velocity
-margins = {  # Of the final design, as flown, at the speeds checked
-    name: asb.Trim(airplane, ex.checked, light, controls=["Elevator"], thrust=0,
+checks = {name: ex.check_over[f"static margin by {name}"] for name in ["AeroBuildup", "LiftingLine"]}
+margins = {  # Of the final design, as flown, where the script checks each
+    name: asb.Trim(airplane, checks[name], light, controls=["Elevator"], thrust=0,
                    analysis=analysis).get_static_margin(alpha_step_deg=2)
     for name, analysis in [("AeroBuildup", asb.AeroBuildup),
                            ("LiftingLine", functools.partial(asb.LiftingLine, spanwise_resolution=1))]
@@ -37,16 +38,17 @@ def speeds_text(values):
     return ", ".join(f"{v:.1f}" for v in values[:-1]) + f" and {values[-1]:.0f}"
 ```
 
-An optimizer goes where the model is wrong, and a requirement that holds at one speed can be missed at the next. This script sizes the tail of a small glider and places its center of gravity for the least sink rate. It holds two requirements. One is a **static margin** of at least 8% as flown, without the camera, by two methods, at each of `{python} len(speeds)` speeds from `{python} f"{speeds[0]:.0f}"` to `{python} f"{speeds[-1]:.0f}"` m/s. (The static margin is how far the center of gravity lies ahead of the neutral point, in mean chords: the larger it is, the better the glider holds its pitch by itself.) The other is an elevator within the servo's throw of ±12 degrees at the same speeds, also with a 100 g camera in the nose. The glider sinks at `{python} f"{1000 * sol(d['sink_rate']):.0f}"` mm/s, with a tail chord of `{python} f"{1000 * sol(d['tail_chord']):.0f}"` mm and the center of gravity `{python} f"{1000 * sol(d['x_cg']):.0f}"` mm behind the wing's leading edge.
+An optimizer goes where the model is wrong, and a requirement that holds at one speed can be missed at the next. This script sizes the tail of a small glider and places its center of gravity for the least sink rate. It holds two requirements. One is a **static margin** of at least 8% as flown, without the camera: by AeroBuildup at each of `{python} len(speeds)` speeds from `{python} f"{speeds[0]:.0f}"` to `{python} f"{speeds[-1]:.0f}"` m/s, and by a lifting line at `{python} speeds_text(checks['LiftingLine'].velocity)` m/s. (The static margin is how far the center of gravity lies ahead of the neutral point, in mean chords: the larger it is, the better the glider holds its pitch by itself.) The other is an elevator within the servo's throw of ±12 degrees at the same speeds, also with a 100 g camera in the nose. The glider sinks at `{python} f"{1000 * sol(d['sink_rate']):.0f}"` mm/s, with a tail chord of `{python} f"{1000 * sol(d['tail_chord']):.0f}"` mm and the center of gravity `{python} f"{1000 * sol(d['x_cg']):.0f}"` mm behind the wing's leading edge.
 
 ```{python}
 #| echo: false
 #| label: fig-example-requirements-and-review
-#| fig-cap: "The static margin of the final design by each method, as flown, at the speeds checked. The cross is where the first solve, which held AeroBuildup's margin only at the large dots, missed it."
+#| fig-cap: "The static margin of the final design, as flown, where the script checks it: by AeroBuildup at every speed, by the lifting line at three. The cross is where the first solve, which held AeroBuildup's margin only at the large dots, missed it."
 fig, ax = plt.subplots(figsize=(8, 4.6))
-for (name, m), color, dy in zip(margins.items(), [_common.SERIES[0], _common.SERIES[3]], [-1.2, 1.0]):
-    ax.plot(speeds, 100 * m, ".-", color=color)
-    _common.label_line(ax, 12, 100 * np.interp(12, speeds, m), name, color, dy=dy)
+for (name, m), color, dy in zip(margins.items(), [_common.SERIES[0], _common.SERIES[3]], [-1.2, 1.2]):
+    v = checks[name].velocity
+    ax.plot(v, 100 * m, ".-" if name == "AeroBuildup" else "s--", color=color)
+    _common.label_line(ax, 11.5, 100 * np.interp(11.5, v, m), name, color, dy=dy)
 ax.plot(first_held, 100 * np.interp(first_held, speeds, margins["AeroBuildup"]), "o", color=_common.SERIES[0], markersize=8)
 ax.plot(miss_speed, 100 * miss_margin, "x", color=_common.TEXT_PRIMARY, markersize=9, markeredgewidth=2)
 ax.annotate(f"First solve: {miss_margin:.1%}", (miss_speed, 100 * miss_margin), xytext=(8, -14),
@@ -56,7 +58,7 @@ ax.text(6.1, 7.2, "Required: 8%", color=_common.TEXT_SECONDARY, va="top")
 ax.set_ylim(0, None)
 ax.set_xlabel("Speed [m/s]")
 ax.set_ylabel("Static margin [% of the mean chord]")
-ax.set_title("Held at every speed checked, the margin is 8% or more by both methods")
+ax.set_title("The margin dips between the speeds that the first solve held")
 plt.show()
 ```
 
@@ -70,7 +72,7 @@ _common.card(ax, (9.5, 4, "AeroBuildup", "C0"), (9.5, 100 * least["LiftingLine"]
 ## What the script does
 
 1. **It names every limit,** with why it is there and where it comes from (`why=`, `source=`), so that the reports can say what each one costs.
-2. **It holds each requirement at a few speeds, and checks it at many.** The first solve holds AeroBuildup's margin and the elevator at `{python} speeds_text(first_held)` m/s. A coarse `LiftingLine` is the second opinion: a point costs it ten to twenty times as much as AeroBuildup, so the solve holds it at `{python} f"{ex.held['static margin by LiftingLine'][0]:.0f}"` m/s only. After the solve, `sol.requirements()` checks all three at the `{python} len(speeds)` speeds. It finds AeroBuildup's margin missed between the speeds held: `{python} f"{miss_margin:.1%}"` at `{python} f"{miss_speed:.1f}"` m/s. So the script holds that requirement at all `{python} len(speeds)` speeds, and solves again from the first solution. Then every requirement is met at every speed checked: the least margin is `{python} f"{least['AeroBuildup']:.1%}"` by AeroBuildup and `{python} f"{least['LiftingLine']:.1%}"` by the lifting line.
+2. **It holds each requirement at a few speeds, and checks it at many.** The first solve holds AeroBuildup's margin and the elevator at `{python} speeds_text(first_held)` m/s. A coarse `LiftingLine` is the second opinion: a point costs it ten to twenty times as much as AeroBuildup, so the solve holds it at `{python} f"{ex.held['static margin by LiftingLine'][0]:.0f}"` m/s only, and the check looks at `{python} speeds_text(checks['LiftingLine'].velocity)` m/s. After the solve, `sol.requirements()` checks AeroBuildup's margin and the elevator at all `{python} len(speeds)` speeds, every `{python} f"{speeds[1] - speeds[0]:.1f}"` m/s. It finds AeroBuildup's margin missed between the speeds held: `{python} f"{miss_margin:.1%}"` at `{python} f"{miss_speed:.1f}"` m/s. At Reynolds numbers of 30,000 to 140,000, as on this tail and wing, the airfoils' lift curves are not straight: their slope changes by half within a few degrees. So the margin rises and falls with the speed, and three speeds held do not catch its dips. So the script holds that requirement at all `{python} len(speeds)` speeds, and solves again from the first solution. Then every requirement is met where it is checked: the least margin is `{python} f"{least['AeroBuildup']:.1%}"` by AeroBuildup and `{python} f"{least['LiftingLine']:.1%}"` by the lifting line.
 3. **It keeps a record** of each run in the folder `runs`, the last one with its reports.
 4. **It reads the reports and the review** before anyone sees the design.
 5. **It finds the modes** with `linearize()`, which also takes how the forces change with the speed: in the glide, and in a climb of 15 degrees, where they differ.
