@@ -251,10 +251,16 @@ def test_indexing():
 
 
 def test_state_as_a_vector():
+    """Deprecated, since a 5.x release may add state variables: by name, the state needs no position."""
     op_point = asb.OperatingPoint(velocity=2, alpha_deg=3, r=7)
-    state = op_point.unpack_state()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert op_point.get_new_instance_with_state({"velocity": 2}) == op_point
+    with pytest.warns(DeprecationWarning, match=r"`unpack_state\(\)` is deprecated.*\{\"velocity\": 30\}"):
+        state = op_point.unpack_state()
     assert state == (op_point.atmosphere, 2, 3, 0, 0, 0, 7)
-    assert op_point.get_new_instance_with_state(state) == op_point
-    with pytest.raises(ValueError, match="differing number of elements"):
+    with pytest.warns(DeprecationWarning, match=r"a sequence in `get_new_instance_with_state\(\)` is deprecated"):
+        assert op_point.get_new_instance_with_state(state) == op_point
+    with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="differing number of elements"):
         op_point.pack_state([1, 2, 3])
     assert "alpha_deg: 3" in repr(op_point)
