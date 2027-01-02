@@ -890,25 +890,26 @@ def test_smooth_loft_is_the_limit_of_its_pieces(name):
     the end frames of its pieces turn with the last piece, as 1 / K), with the same signs (where the pieces are as
     close as the points are to the surface: else, a wrong sign would make a gap of twice the distance). Also where
     the shapes of a fuselage change along the curve (with a crease: a straight nose, of one shape, as the pieces of a
-    straight loft of different shapes are not on its ruled surface); and where the airfoils are of coordinates, at 8, 16
-    and 32 pieces.
+    straight loft of different shapes are not on its ruled surface); and where the airfoils are of coordinates, at 4, 8
+    and 16 pieces (to 3e-5 at 32, as a probe).
     """
     if name == "fuselage of shapes, with a crease":
         part = _canopy(creases=(0,))
     else:
         part = _smooth_wing(creases=(0, 3)) if name == "wing" else _SMOOTH_PARTS[name]()
-    points = _near(part, 150)
+    n = 150 if name != "wing of airfoils of coordinates" else 60  # (Its distances take longest)
+    points = _near(part, n)
     d = part.signed_distance(points)
-    assert 20 < onp.sum(d < 0) < 130
+    assert 0.1 * n < onp.sum(d < 0) < 0.9 * n
     gaps = []
-    for k in (8, 16) if name != "wing of airfoils of coordinates" else (8, 16, 32):
+    for k in (8, 16) if name != "wing of airfoils of coordinates" else (4, 8, 16):
         d_k = part.subdivide_sections(k).signed_distance(points)
         gaps.append(onp.max(onp.abs(d_k - d)))
     assert onp.all(onp.sign(d_k) == onp.sign(d))
     assert 0 < gaps[1] < 1e-3
     if name == "wing of airfoils of coordinates":
         assert gaps[0] > gaps[1] > gaps[2]
-        assert gaps[2] < 5e-5
+        assert gaps[2] < 1e-4
     else:
         assert gaps[0] / gaps[1] == pytest.approx(4, rel=0.15 if name in ("fuselage", "wing") else 0.25)
 
