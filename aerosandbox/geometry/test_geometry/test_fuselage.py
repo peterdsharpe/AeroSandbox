@@ -444,6 +444,12 @@ def test_pieces_lie_on_the_straight_surface(tmp_path):
     ### A piece whose shape is set is that superellipse: the one through its corners, as before
     piece = pieces.xsecs[2]
     assert "blend of 1.5 and 8" in repr(piece)
+    ### Editing its width or height scales each of its superellipses' parts (x and z: of the height, as the axes tilt)
+    edited = piece.copy()
+    before = np.stack(edited.get_3D_coordinates(theta), axis=1) - edited.xyz_c
+    edited.width, edited.height = 2 * edited.width, 0.5 * edited.height
+    after = np.stack(edited.get_3D_coordinates(theta), axis=1) - edited.xyz_c
+    assert after == pytest.approx(before * np.array([0.5, 2, 0.5]), abs=1e-14)
     fitted = pieces.copy()
     for xsec in fitted.xsecs:
         xsec.shape = xsec.shape
@@ -631,7 +637,8 @@ def test_pieces_between_shapes_have_derivatives(library, request):
     sizes and shapes: their derivatives equal central differences in each library, and so do their second derivatives
     those of the first (before, the perimeter's was infinite by a shape, so that an `Opti` of a variable shape stopped
     at its first iterate). Also where both neighbors of the pieces have a width of zero: there, the derivatives of the
-    volume, mass and distance by that width equal one-sided differences (before, the pieces held the shares of the width, whose derivative was lost).
+    volume, mass and distance by that width equal one-sided differences (before, the pieces held the shares of the
+    width, whose derivative was lost there).
     """
     from aerosandbox.numpy._dispatch import gradient_of
 

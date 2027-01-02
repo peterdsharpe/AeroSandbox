@@ -406,7 +406,8 @@ def straight_loft_moments(
 
     With `blend` (shapes a, shapes b, (half widths a, half widths b), (half heights a, half heights b): arrays with a
     value for each outline, see `FuselageXSec._blend`), the outlines are sums of two superellipses each, Q_k = U_k (w_a
-    c_a + w_b c_b) + V_k (h_a e_a + h_b e_b), with `u_axes` U and `v_axes` V of unit length, and `shapes` are not used (see `_blend_integrals()`).
+    c_a + w_b c_b) + V_k (h_a e_a + h_b e_b), with `u_axes` U and `v_axes` V of unit length, and `shapes` are not used
+    (see `_blend_integrals()`).
     """
     keys, table = _structure(blend is not None)
     c0, c1 = centers[:-1], centers[1:]
