@@ -1434,13 +1434,16 @@ def Cl_max_airfoil(
     ]
 
     def get_Cl_max_from_neuralfoil(Re, mach):
+        from aerosandbox.modeling.validity import _asking_for
+
         def get_CL(alpha):  # For n angles, or k angles for each of the n cases
             m = np.length(alpha) // n
-            return kulfan_airfoil.get_aero_from_neuralfoil(
-                alpha_deg=alpha + delta_alpha,
-                Re=np.reshape(np.ones((m, 1)) * np.reshape(Re / scale * np.ones(n), (1, -1)), -1),
-                mach=np.reshape(np.ones((m, 1)) * np.reshape(mach * np.ones(n), (1, -1)), -1),
-            )["CL"]
+            with _asking_for("the maximum lift of a section (`Cl_max_airfoil()`, along its lift curve)"):
+                return kulfan_airfoil.get_aero_from_neuralfoil(
+                    alpha_deg=alpha + delta_alpha,
+                    Re=np.reshape(np.ones((m, 1)) * np.reshape(Re / scale * np.ones(n), (1, -1)), -1),
+                    mach=np.reshape(np.ones((m, 1)) * np.reshape(mach * np.ones(n), (1, -1)), -1),
+                )["CL"]
 
         def get_CLs(angles):  # For a list of arrays of n angles, in one pass
             CLs = np.reshape(get_CL(np.concatenate([np.reshape(a, -1) for a in angles])), (len(angles), n))
