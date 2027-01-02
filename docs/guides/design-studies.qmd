@@ -126,7 +126,7 @@ built_up, g = build(BUILT_UP)
 foam, f = build(FOAM)
 ```
 
-The built-up wing's numbers are those of its parts: built as in [From design to parts](design-to-parts.qmd#sec-mfg-structure), the 2 m wing of 8 hours has 99 g of ribs, skins, edges and covering and 13 g of spar caps and web, where the model gives 97 g and 13 g. `asb.Trim` adds its own unknowns, the angle of attack and the elevator, to each problem. The hours are not in the objective: they are a limit, `hours <= hours_allowed`, and the limit is a parameter.
+`asb.Trim` adds its own unknowns, the angle of attack and the elevator, to each problem. The hours are not in the objective: they are a limit, `hours <= hours_allowed`, and the limit is a parameter.
 
 ## A trade is a bound: sweep it {#sec-studies-trade}
 
@@ -161,9 +161,13 @@ _fo_sink = np.array([s(f["sink"]) for s in _fo])
 _fo_hours = np.array([s(f["hours"]) for s in _fo])
 _fo_free = _fo_hours < hours_allowed - 1e-3  # Where the foam wing doesn't use all the hours
 _resolved = sum("resolved_from" in s.stats() for sweep in sweeps.values() for s in sweep)
+_wing_g = 1000 * _bu[2](CONSTRUCTIONS["built-up"]["wing_mass_per_area"] * g["glider"].wings[0].area())  # At 8 hours
+_spar_g = 1000 * _bu[2](g["mass"] - g["payload"]) - _wing_g
 ```
 
 The *rate* is the trade rate, d(sink)/d(hours allowed): `sol.sensitivity()` of the parameter, from the dual variable of the bound, with no further solve. It is exact for a small change, and it is the slope of each curve in @fig-trade. Where a wing doesn't use all the hours that it may, as the foam wing from `{python} f"{hours_allowed[_fo_free][0]:.0f}"` h on, the bound is loose, and its rate is zero.
+
+The built-up wing's masses are those of its parts: built as in [From design to parts](design-to-parts.qmd#sec-mfg-structure), the 2 m wing of 8 hours has about 100 g of ribs, skins, edges and covering and about 13 g of spar caps and web, where the model gives `{python} f"{_wing_g:.0f}"` g and `{python} f"{_spar_g:.0f}"` g.
 
 Each curve is a *Pareto front*: the best sink for each number of hours, where neither can improve without the other getting worse. A bound gives every point of it, also where the curve is not convex, and its rate is in the units of the question. A weighted sum, such as minimizing `sink + weight * hours`, gives neither: its points jump across a part of the curve that is not convex, and you have to find the weight that gives the hours you want.
 
@@ -262,7 +266,12 @@ print(at_8_hours[columns].sort_values(("outputs", "sink")).round(3).to_string())
 _built_up = at_8_hours[at_8_hours["inputs", "construction"] == "built-up"]
 _sink_by_tail = _built_up.set_index(("inputs", "tail"))["outputs", "sink"]
 _large_is_worse = _sink_by_tail["large"] > _sink_by_tail["standard"]
+_large_margins = [s.requirements().rows[0] for s in sweep]  # Of the large tail's runs
+_large_missed = [hours for hours, r in zip(hours_allowed, _large_margins) if not r["met"]]
+_large_worst = min(_large_margins, key=lambda r: r["margin"])
 ```
+
+`{python} f"With the large tail, the solve warns: between the speeds where the static margin is held, it is missed in {len(_large_missed)} of the {len(sweep)} runs (at {', '.join(str(int(h)) for h in _large_missed)} hours allowed), by at most {-_large_worst['margin']:.3f} at {_large_worst['worst_point']['velocity']:.1f} m/s. Before comparing those runs, hold the margin at more speeds, as the section on requirements below shows." if _large_missed else "With the large tail, the static margin holds at every speed checked, in every run."`
 
 In an optimization, pick each part where the problem is built, as `build()` does: a part replaced afterwards would leave its variables in the problem, with no effect. For a base made elsewhere, such as an airplane from a file or from a function that you don't own, and for analyses of a fixed design, `airplane.replace(name, part)` returns a copy of the airplane with `part` in the place of the part of that name, and `airplane.find(name)` gives that part, from the whole tree of parts. Both need exactly one part of that name. The new part sits where the old one sat, unless it has a `frame` of its own, and the old part's children, such as parts attached `On` it, go with it. Here, the built-up design at 8 hours, as numbers, with each tail and nothing else changed:
 
