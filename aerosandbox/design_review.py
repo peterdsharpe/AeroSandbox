@@ -253,9 +253,9 @@ def review(
           `mass_props`), "Cnb", "Clb", and "analysis_confidence" (None where the analysis doesn't give it); {} without
           `op_point`.
         * "spread": the same keys, the largest value less the smallest of the analyses that give it.
-        * "not_trimmed": where a moment of the first analysis about the CG (Cl, Cm or Cn, less what the steady rotation of a
-          turn needs) is more than the analyses differ; None without
-          `mass_props`.
+        * "not_trimmed": where a moment of the first analysis about the CG (Cl, Cm or Cn, with that of the thrust of the
+          `propulsors` of the `Trim` whose `op_point` it is, less what the steady rotation of a turn needs) is more than
+          the analyses differ; None without `mass_props`.
         * "least_confidence": NeuralFoil's least "value", and where: "wing", "path", "xsecs" and "states" as in
           `Finding.data`; {} where no analysis gives it.
         * "modes": as `trim.linearize().modes()` gives them (the names and keys of `get_modes()`), by the first
@@ -1132,9 +1132,10 @@ class _Reviewer:
             self.data["least_confidence"] = {"value": float(onp.nanmin(confidence))}  # And where, by `_least_confident()`
             section.lines.append(f"  NeuralFoil's least confidence in its results ({first}): {onp.nanmin(confidence):.2f}"
                                  + self._least_confident())  # fmt: skip
-        # Trimmed as far as the analyses tell: each moment of the first, less what the steady rotation needs (as in a turn:
-        # omega x (I omega), as `Trim` balances it), no larger than their spread (and than the table shows)
-        need = self._rotation_moments() if judged else onp.zeros((3, n))
+        # Trimmed as far as the analyses tell: each moment of the first, with that of a Trim's thrust and less what the
+        # steady rotation needs (as in a turn: omega x (I omega), as `Trim` balances it), no larger than their spread (and
+        # than the table shows)
+        need = self._rotation_moments() - self._thrust_moments() if judged else onp.zeros((3, n))
         excess = []  # Of each axis: how many times beyond its spread; the moment less the need; the spread
         for k, key in enumerate(("Cl", "Cm", "Cn")):
             c = onp.array([results[name].get(key, nan) for name in names])
@@ -1166,6 +1167,22 @@ class _Reviewer:
         qS = onp.asarray(op.dynamic_pressure(), dtype=float) * _f(self.airplane.s_ref)
         b, c = _f(self.airplane.b_ref), _f(self.airplane.c_ref)
         return onp.array([(q * H_z - r * H_y) / (qS * b), (r * H_x - p * H_z) / (qS * c), (p * H_y - q * H_x) / (qS * b)])
+
+    def _thrust_moments(self) -> onp.ndarray:
+        """
+        The moments (3, n), as coefficients Cl, Cm, Cn, of the thrust of the `propulsors` of the `Trim` whose op_point this
+        is, about its center of gravity, which the analyses don't see: 0 without, or where the op_point, the airplane's
+        propulsors, or the mass or center of gravity are not those of the trim.
+        """
+        states = self.states
+        assert states is not None and states.op_point is not None and self.op_point is not None
+        moment = self.op_point._get_thrust_moment(self.airplane, self.mass_props)
+        if moment is None:
+            return onp.zeros((3, states.n))
+        M = [onp.broadcast_to(onp.asarray(m, dtype=float), states.shape).reshape(states.n) for m in moment]
+        qS = onp.asarray(states.op_point.dynamic_pressure(), dtype=float) * _f(self.airplane.s_ref)
+        b, c = _f(self.airplane.b_ref), _f(self.airplane.c_ref)
+        return onp.array([M[0] / (qS * b), M[1] / (qS * c), M[2] / (qS * b)])
 
     def _airplane_at(self, index: onp.ndarray) -> "Airplane":
         """
@@ -1457,8 +1474,9 @@ class _Reviewer:
             untrimmed, keys, off, spread = self._untrimmed
             w = int(onp.nanargmax(onp.where(untrimmed, onp.abs(off), onp.nan)))
             where = "" if n == 1 else f" in {untrimmed.sum()} of {n} states, the most at {states.short[w]}"
+            thrust = " with its Trim's thrust" if onp.any(self._thrust_moments()[:, w] != 0) else ""
             turns = onp.any(self._rotation_moments()[:, w] != 0)
-            need = " beyond what its rotation needs" if turns else ""
+            need = thrust + ("," if thrust and turns else "") + (" beyond what its rotation needs" if turns else "")
             differ = f", more than the analyses differ ({spread[w]:.3f})" if len(self._first_names) > 1 else ""
             section.lines.append(f"  Not trimmed{where}: {keys[w]} {off[w]:.3f} about the CG{need}{differ}. Trim first "
                                  "(asb.Trim), then review trim.op_point.")  # fmt: skip

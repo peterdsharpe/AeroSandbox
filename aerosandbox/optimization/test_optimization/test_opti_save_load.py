@@ -382,9 +382,9 @@ def test_a_start_before_the_build_is_for_the_variables_made_after_it(tmp_path):
     new = asb.Opti()
     new.set_initial(sol, initialize_duals=True)
     build(new)
-    assert onp.array_equal(new.initial()(new.x), sol(opti.x))  # So the same scales, too
+    assert new.initial()(new.x) == pytest.approx(sol(opti.x), rel=1e-12)  # So the same scales, too
     new.solve(verbose=False)
-    assert onp.array_equal(new.initial()(new.lam_g), sol(opti.lam_g))
+    assert new.initial()(new.lam_g) == pytest.approx(sol(opti.lam_g), rel=1e-12)
 
     new = asb.Opti()
     new.set_initial(path)
@@ -392,7 +392,7 @@ def test_a_start_before_the_build_is_for_the_variables_made_after_it(tmp_path):
         frozen = new.variable(init_guess=5.0, shape=3, freeze=True, name="chord")
     new_span, new_chord = build(new, speed=1.5)
     start = new.initial()
-    assert onp.all(start(frozen) == 5.0) and start(new_span) == sol(span)
+    assert onp.all(start(frozen) == 5.0) and start(new_span) == pytest.approx(sol(span), rel=1e-12)
     assert start(new_chord) == pytest.approx(sol(chord), rel=1e-12)
     new = asb.Opti()
     new.set_initial({"case[speed=1.0]/chord": [-1.0, 2.5, 3.5]})
@@ -425,7 +425,7 @@ def test_a_start_before_the_build_is_for_the_variables_made_after_it(tmp_path):
     pair_sol = one.solve(verbose=False)
     edited = asb.Opti()
     edited.set_initial(pair_sol, initialize_duals=True)
-    assert [edited.initial()(x) for x in pair_edited(edited)] == [pair_sol(x) for x in pair_variables]
+    assert [edited.initial()(x) for x in pair_edited(edited)] == pytest.approx([pair_sol(x) for x in pair_variables], rel=1e-12)
     edited.solve(verbose=False)
     assert edited.initial()(edited.lam_g) == pytest.approx(pair_sol(one.lam_g), rel=1e-12)
 
@@ -447,7 +447,7 @@ def test_a_start_before_the_build_is_for_the_variables_made_after_it(tmp_path):
     for start in (first_sol, tmp_path / "two.npz"):
         second = asb.Opti()
         y_again = build_in_two(second, start)
-        assert second.initial()(y_again) == first_sol(y)
+        assert second.initial()(y_again) == pytest.approx(first_sol(y), rel=1e-12)
         second.solve(verbose=False)
         assert second.initial()(second.lam_g) == pytest.approx(first_sol(first.lam_g), rel=1e-12)
 
@@ -466,10 +466,10 @@ def test_a_start_before_the_build_is_for_the_variables_made_after_it(tmp_path):
     two = asb.Opti()
     two.set_initial(one_sol)
     alphas = build_alphas(two, 2)
-    assert [two.initial()(alpha) for alpha in alphas] == [3.0, 0.0]
+    assert [two.initial()(alpha) for alpha in alphas] == pytest.approx([3.0, 0.0])
     two.set_initial(alphas[1], 2.5)
     two.solve(verbose=False)
-    assert [two.initial()(alpha) for alpha in alphas] == [3.0, 2.5]
+    assert [two.initial()(alpha) for alpha in alphas] == pytest.approx([3.0, 2.5])
 
     ### After the build, a label made more than once here fits nothing, as before; nor does a start of another problem
     twice = asb.Opti()

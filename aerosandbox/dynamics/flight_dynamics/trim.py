@@ -696,8 +696,8 @@ class Trim(ImplicitAnalysis):
             self.flight_path_angle_deg = mask(self.flight_path_angle_deg)
         if "bank_angle_deg" in self._unknowns:
             self.bank_angle_deg = mask(self.bank_angle_deg)
-        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg)
         self.thrust = mask(self.thrust)
+        self._note_on_op_point()
         self.aero = {k: mask(v) for k, v in self.aero.items()}
 
     def _get_errors_at(self, airplane: Airplane, op_point: OperatingPoint, x) -> Array:
@@ -779,7 +779,6 @@ class Trim(ImplicitAnalysis):
             from_axes="wind",
             to_axes="body",
         )
-        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg)  # So that `get_modes()` can warn of a climb
 
         self.aero = self._run_analysis(lambda analysis: analysis.run())
         self.thrust = self.aero["D"] + self.mass_props.mass * self.g * np.sind(
@@ -787,6 +786,16 @@ class Trim(ImplicitAnalysis):
         )
         if self.propulsors is not None:  # Its part along the flight path balances these
             self.thrust = self.thrust / self._get_thrust_line()[0][0]
+        self._note_on_op_point()
+
+    def _note_on_op_point(self) -> None:
+        """
+        Note the flight path angle on the operating point, so that `get_modes()` can warn of a climb, and the moment of the
+        thrust of `propulsors` about the center of gravity, which `asb.review()` can't see (see
+        `OperatingPoint._set_flight_path_angle_deg()`).
+        """
+        moment = None if self.propulsors is None else [self.thrust * m for m in self._get_thrust_line()[1]]
+        self.op_point._set_flight_path_angle_deg(self.flight_path_angle_deg, moment, self.airplane, self.mass_props)
 
     def _get_down(self) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
         """The direction of gravity, in wind axes: from the flight path angle and the bank angle."""
@@ -1058,11 +1067,21 @@ class Trim(ImplicitAnalysis):
         speed by the states, as in the example.
 
         What else it leaves out: without `propulsors`, the thrust acts along the trim's flight path, through the center
-        of gravity, and turns with the airplane. The air's density does not change with the height, which matters for a
-        slow phugoid: for a transport at 11 km and Mach 0.78, 0.0073 Hz with a damping ratio of 0.06, where a flight in time
-        through the atmosphere gives 0.0089 Hz and about 0.02. Nor does the heading change, nor do the forces lag behind
-        the state (the lift of a wing builds up over some chords of travel).
-        The analysis takes each state as a steady flow: with the rates, but not the rates of change of the angles.
+        of gravity, and turns with the airplane. The heading does not change, nor does the air's density with the
+        height, which matters for a slow phugoid: for a transport at 11 km and Mach 0.78, 0.0073 Hz with a damping
+        ratio of 0.06, where a flight in time through the atmosphere gives 0.0089 Hz and about 0.02.
+
+        **The forces don't lag behind the state.** The analysis takes each state as a steady flow: with the rates, but
+        not the rates of change of the angles. So two things are left out that move the modes: the lift of each wing
+        builds up over a few chords of travel after a change (Wagner's function), and the tail meets the wing's downwash
+        late, by the time that the air takes from the wing to the tail (the Cm_alpha_dot of textbooks). With both, in
+        linear models of five airplanes, from a light airplane of 635 kg to a glider of 67 g, the short period moved by
+        19 to 62% (on the powered airplanes more damped, mostly by the late downwash), the roll mode became 11 to 27%
+        faster, on the glider 6 to 16% slower, and the Dutch roll moved by 2 to 6%, but on the glider by 23 to 88%, less
+        damped, and close to neutral at its least-sink speed. The phugoid's damping fell by 0.002 to 0.03 1/s (on the
+        glider by 0.04 to 0.21): with the thrust held, the barely damped phugoids of the light airplane at 27 and
+        35 m/s and of a trainer of 1.5 m at 11 m/s (-0.003 to -0.009 1/s) then grow slightly (up to +0.012 1/s); at
+        constant power, no mode changed its sign.
 
         Returns
         -------
