@@ -711,7 +711,7 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
         sol = opti.solve(verbose=False)
     row = sol.requirements().rows[1]
     assert row["name"] == "looped" and row["reason"].startswith("at point 0: TrimError: Found no trim")
-    quantity, _ = sol._checked[1]
+    quantity = sol._checked[1][0]
     trims = asb.Trim(sol(airplane), asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])), sol(mass_props), controls=["Elevator"])
     assert onp.isnan(quantity[0]) and quantity[1:] == pytest.approx(trims.static_margin, abs=1e-6)
 
@@ -913,9 +913,38 @@ def test_requirements_check_with_the_choices_of_the_solution_where_one_held_from
         sol = opti.solve(verbose=False)
     assert sol(x) == pytest.approx(0.5) and sol.requirements()["margin"][0] == pytest.approx(-0.5, abs=1e-6)
 
+    # A choice of the same kind that `hold()` made by numbers in `require()`, of a constant, is not held: the check gives
+    # it its own choice again, by its values, not the nearest held one (which would give 3 in place of 1)
+    five = onp.array(5.0)
+
+    def constant(V):
+        beyond = hold(lambda v: bool(v > 1), x, message="whether x is beyond 1")
+        third = hold(lambda v: bool(v > 1), five, message="whether x is beyond 1")  # True, by numbers
+        return factors["k"] * V * x * (2 if beyond else 1) * (1 if third else 3)
+
+    for upper, k in [(100, 1.0), (2, 1 / 3)]:  # Nothing stale: met; a stale input: it raises (not "met", by +0.67)
+        factors["k"] = 1.0
+        opti = asb.Opti()
+        x = opti.variable(init_guess=0.0, lower=-1, upper=2)
+        opti.maximize(x)
+        opti.require("constant", constant, upper=upper, at=onp.array([1.0]), check_over=onp.array([0.5, 1.0]))
+        factors["k"] = k
+        if k == 1:
+            with pytest.warns(UserWarning) as record:
+                sol = opti.solve(verbose=False)
+            assert not any("could not be checked" in str(w.message) for w in record)
+            row = sol.requirements().rows[0]
+            assert row["met"] and row["margin"] == pytest.approx(96, abs=1e-5) and "(whether x is beyond 1)" in row["reason"]
+        else:
+            with pytest.warns(UserWarning, match="'constant' could not be checked after the solve: ValueError"):
+                sol = opti.solve(verbose=False)
+            with pytest.raises(ValueError, match=r"other values at `at`.*with the choices of the solve it still gives"):
+                sol.requirements()
+
     # Where the check can't run the function with the solve's choices for sure (as where AeroBuildup's structure follows
-    # them), it can't tell the choice from a changed input: "met" is None, and it says so, and what to do
-    monkeypatch.setattr(asb.OptiSol, "_run_with_held_choices", lambda self, f, point, at: (None, False))
+    # them), it can't tell the choice from a changed input: "known" is False, and so is "met", so that a script that asks
+    # `if not report.missed:` does not pass it; it says so, and what to do
+    monkeypatch.setattr(asb.OptiSol, "_run_with_held_choices", lambda self, f, point, requirement: (None, False))
     opti = asb.Opti()
     x = opti.variable(init_guess=0.0, lower=-1, upper=3)
     opti.maximize(x)
@@ -923,5 +952,8 @@ def test_requirements_check_with_the_choices_of_the_solution_where_one_held_from
     with pytest.warns(UserWarning, match="'load' can't be judged at the solution"):
         sol = opti.solve(verbose=False)
     report = sol.requirements()
-    assert report["met"][0] is None and report.missed == [] and report["reason"][0].startswith("not known: ")
+    assert report["met"][0] is False and report["known"][0] is False and report.missed == ["load"]
+    assert report["reason"][0].startswith("not known: ") and report["known"][1:] == [True] * (len(report) - 1)
+    table = report.to_pandas()
+    assert table["met"].dtype == bool and table[~table["met"]]["name"].tolist() == ["load"]
     assert "NOT KNOWN" in str(report) and "0 of 1 missed, 1 not known" in str(report) and "set_initial(sol" in str(report)

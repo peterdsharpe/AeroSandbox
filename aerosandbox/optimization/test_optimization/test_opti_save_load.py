@@ -529,8 +529,11 @@ def test_records_key_each_unnamed_limit_by_its_code_and_location(tmp_path):
     assert binding.loc[0, "floor"]
 
 
-def test_files_go_into_folders_that_are_made_where_missing(tmp_path):
-    """`sol.save("runs/v3.npz")` on a first run makes "runs", and so do checkpoints and the other files by a path."""
+def test_files_go_into_folders_that_are_made_where_missing(tmp_path, monkeypatch):
+    """
+    `sol.save("runs/v3.npz")` on a first run makes "runs", and so do checkpoints and the other files by a path. A path
+    with "~" is in the home folder, for what writes and what reads AeroSandbox's files, and makes no folder "~".
+    """
     opti = asb.Opti()
     x = opti.variable(init_guess=1.0)
     opti.minimize((x - 2) ** 2)
@@ -540,3 +543,20 @@ def test_files_go_into_folders_that_are_made_where_missing(tmp_path):
     asb.Airfoil("naca2412").write_dat(tmp_path / "airfoils" / "naca2412.dat")
     asb.MassProperties(mass=1.0).export_AVL_mass_file(tmp_path / "avl" / "plane.mass")
     assert (tmp_path / "airfoils" / "naca2412.dat").is_file() and (tmp_path / "avl" / "plane.mass").is_file()
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # (On Windows)
+    monkeypatch.chdir(tmp_path)
+    sol.save("~/runs/v4.npz")
+    opti.solve(verbose=False, checkpoint="~/checkpoints/run.npz")
+    assert (home / "runs" / "v4.npz").is_file() and (home / "checkpoints" / "run.npz").is_file()
+    assert asb.load_records("~/runs/*.npz")["run", "path"].tolist() == [str(home / "runs" / "v4.npz")]
+    opti.set_initial("~/checkpoints/run.npz")
+    asb.Airfoil("naca2412").write_dat("~/airfoils/naca2412.dat")
+    assert asb.Airfoil("mine", coordinates="~/airfoils/naca2412.dat").coordinates.shape[0] > 10
+    asb.MassProperties(mass=2.0).export_AVL_mass_file("~/avl/plane.mass")
+    assert asb.MassProperties.from_AVL("~/avl/plane.mass").mass == pytest.approx(2.0)
+    asb.MassProperties(mass=3.0).save("~/designs/mass.asb")
+    assert asb.load("~/designs/mass.asb", verbose=False).mass == 3.0
+    assert not (tmp_path / "~").exists()

@@ -4,7 +4,7 @@ from aerosandbox._callers import _user_stacklevel
 from matplotlib import ticker as mt
 from matplotlib.axis import Axis
 from mpl_toolkits.mplot3d import axis3d
-from typing import Any, cast
+from typing import IO, Any, cast
 from aerosandbox.tools.pretty_plots.labellines import labelLines
 import aerosandbox.numpy as np
 from aerosandbox.tools.pretty_plots.threedim import ax_is_3d
@@ -19,7 +19,7 @@ def show_plot(
     ylabel: str | None = None,
     zlabel: str | None = None,
     dpi: float | None = None,
-    savefig: str | Path | list[str | Path] | None = None,
+    savefig: str | Path | IO[bytes] | list[str | Path | IO[bytes]] | None = None,
     savefig_transparent: bool = False,
     tight_layout: bool = True,
     tight_layout_pad: float = 0.25,
@@ -63,8 +63,8 @@ def show_plot(
         Use `label_current_axes_only=True` to apply only to the current axes (`plt.gca()`).
     dpi : float | None
         If given, sets the dpi (display resolution, in Dots Per Inch) of the Figure.
-    savefig : str | Path | list[str | Path] | None
-        If given, saves the figure to the given path(s).
+    savefig : str | Path | IO[bytes] | list[str | Path | IO[bytes]] | None
+        If given, saves the figure to the given path(s), or file objects, such as an `io.BytesIO`.
 
         * If a string is given, saves the figure to that path.
           (E.g., `savefig="my_plot.png"`)
@@ -483,7 +483,7 @@ def show_plot(
         fig.set_dpi(dpi)
     if savefig is not None:
         if not isinstance(savefig, (list, tuple, set)):
-            savefig: list[str | Path] = [savefig]
+            savefig: list[str | Path | IO[bytes]] = [savefig]
 
         for savefig_i in savefig:
             plt.savefig(_to_write(savefig_i), dpi=dpi, transparent=savefig_transparent)

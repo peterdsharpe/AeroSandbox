@@ -38,7 +38,7 @@ import weakref
 import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox._callers import _is_own_module
-from aerosandbox._files import _to_write
+from aerosandbox._files import _path, _to_write
 from aerosandbox._renamed import (
     OldMember, by_position_error, check_old_members, guide_once, with_guide, without_old_members,
 )
@@ -80,7 +80,7 @@ def _get_engine() -> type[Engine]:
 _HELD_GUIDE = "https://peterdsharpe.github.io/AeroSandbox/guides/before-you-trust-an-optimum.html#sec-held-choices"
 # The beginning of the reason of a requirement whose solve held choices that differ at the solution (`requirements()`)
 _HELD_NOTE = "checked with the choices made here"
-# Of a requirement whose check can't tell a choice that differs at the solution from something else: its "met" is None
+# Of a requirement whose check can't tell a choice that differs at the solution from something else ("known" False)
 _NOT_KNOWN = "not known"
 
 
@@ -566,6 +566,8 @@ class _Requirement:
     declaration: tuple  # (filename, lineno, code_context)
     why: str | None = None  # As given to `require()`
     source: "_Source | None" = None
+    # The choices that `hold()` made by numbers in `f(at)`, as (message, values, choice), for the check's replay
+    chosen: tuple = ()
 
 
 _Source = Literal["rule", "wish", "physics", "stock", "judged"]
@@ -886,7 +888,8 @@ def _write_npz(path: Path, arrays: dict[str, Any]) -> OSError | None:
     an interrupted write or a crash leaves the old one. Returns the error if it can't replace the file, such as on Windows
     while another program has the old file open, and then leaves the old one.
     """
-    temporary = _to_write(path).with_name(f"{path.name}.{os.getpid()}.tmp")  # Of this process: others may write the same file
+    path = _to_write(path)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # Of this process: others may write the same file
     try:
         with open(temporary, "wb") as file:
             _onp.savez(file, **arrays)
@@ -2252,7 +2255,9 @@ class Opti:
         if at is None and check_over is not None:
             raise TypeError("`check_over` needs `at`: the points where the solve enforces the requirement.")
         declaration = self._get_declaration(2)
-        quantity = f() if at is None else f(at)
+        chosen: list = []  # What `hold()` decides by numbers in it, so that the check gives those the same choices
+        with _dispatch.recording(chosen):
+            quantity = f() if at is None else f(at)
         if equal is not None:
             constraint = quantity == equal
         elif upper is None:
@@ -2280,6 +2285,7 @@ class Opti:
                 declaration=declaration,
                 why=why,
                 source=source,
+                chosen=tuple(chosen),
             )
         )
         return dual
@@ -3452,7 +3458,7 @@ class Opti:
             if keep_best is None:
                 keep_best = engine_options.get("ipopt.constr_viol_tol", 1e-4)
         if checkpoint is not None:
-            checkpoint = Path(checkpoint)
+            checkpoint = _path(checkpoint)
             if checkpoint_every < 1:
                 raise ValueError("`checkpoint_every` is a number of iterations, at least 1.")
 
@@ -3569,7 +3575,7 @@ class Opti:
                 failed.append((label, error))
                 continue
             for r, row in zip(sol._requirements, rows):
-                if r.check_over is not None and row["met"] is None:
+                if r.check_over is not None and not row["known"]:
                     unknown.setdefault(row["name"], []).append(label)
                 elif r.check_over is not None and not row["met"]:
                     missed.setdefault(row["name"], []).append((label, row))
@@ -6173,7 +6179,7 @@ class Opti:
             saved["variables"] = _onp.array(list(saved), dtype=str)
             path = "this dictionary"
         else:
-            with _onp.load(path) as file:
+            with _onp.load(_path(path)) as file:
                 saved = {key: file[key] for key in file.files}
 
         ### First, find where everything goes, so that an error changes nothing
@@ -6399,7 +6405,7 @@ class Opti:
                    initialization of this instance of the Opti stack. For example: Opti(cache_filename = "cache.json")"""
             )
 
-        with open(self.cache_filename, "r") as f:
+        with open(_path(self.cache_filename), "r") as f:
             solution_dict = json.load(fp=f)
 
         # Turn all vectorized variables back into NumPy arrays
@@ -7014,7 +7020,7 @@ class OptiSol:
         self._stats = _stats
         self._problem_then = opti._problem_so_far
         self._requirements = list(opti._requirements)
-        self._checked: dict[int, tuple] = {}  # By requirement: its quantity at `check_over`, and why it is missing
+        self._checked: dict[int, tuple] = {}  # By requirement: quantity at `check_over`, why it is missing, "known"
         self._kept_reports: dict[str, tuple] = {}  # The last report of each method, with its arguments: see `_kept()`
         # The solver's own tolerance of violations, of the solve that made this point (for `requirements()`)
         options = cast(dict, (opti._engine_settings or {}).get("options") or {})
@@ -7409,7 +7415,7 @@ class OptiSol:
                 "The problem has new variables or constraints since this solution, so its record would not fit either "
                 "problem: save each solution before you change its problem."
             )
-        path = Path(path)
+        path = _path(path)
         outputs = outputs or {}
         stats = self._stats
         iteration = 0 if stats is None else stats.get("best_iteration", stats["iter_count"])
@@ -8048,8 +8054,8 @@ class OptiSol:
         values are built on choices that the model held from the initial guess and that differ here, it runs the
         function at `at` again with the solve's choices: if that gives the solve's values, the report checks with the
         choices made here, and its "reason" names those choices and says to solve again from this point; if it can't
-        run with them for sure (a choice it can't match), "met" is None ("NOT KNOWN"), with that reason. Else it raises
-        an error, since the function reads something that changed. Elsewhere, the problem's
+        run with them for sure (a choice it can't match), "known" and "met" are False ("NOT KNOWN"), with the reason.
+        Else it raises an error, since the function reads something that changed. Elsewhere, the problem's
         own analyses there (such as its `Trim`s) haven't converged, so the report only notes it. After a solve that
         converges, this check has run already (see `Opti.require()`): the report shows that check, and runs nothing
         again. A requirement without `check_over` is checked at `at` from the solution itself, or with numbers where
@@ -8112,6 +8118,7 @@ class OptiSol:
                     "name": description,
                     "kind": "bound" if c.role in ("lower bound", "upper bound") else "constraint",
                     "met": bool(_onp.all(slack >= -tolerance)),
+                    "known": True,
                     "margin": float(margin[worst]),
                     "worst_point": None,
                     "worst_index": _get_index(worst, c.g.shape) if c.g.shape else None,
@@ -8137,6 +8144,7 @@ class OptiSol:
         for i, r in enumerate(self._requirements):
             lower, upper, equal, scale, dual = self._get_numbers([*r.bounds, r.scale, r.dual])
             reason = None
+            known = True
             if r.check_over is None and (r.at is None or not self._other_choices()):  # Where the solve enforces it
                 points, quantity = self._get_numbers([r.at, r.quantity])
             else:  # At `check_over`, or at `at` with the choices made here
@@ -8147,7 +8155,7 @@ class OptiSol:
                     except Exception as error:
                         setattr(error, "_requirement", r)  # For the warning after a solve
                         raise
-                quantity, reason = self._checked[i]
+                quantity, reason, known = self._checked[i]
             with _onp.errstate(invalid="ignore"):
                 margin = _onp.asarray(_get_margin(_onp.asarray(quantity, dtype=float), lower, upper, equal))
                 shape = margin.shape
@@ -8174,7 +8182,8 @@ class OptiSol:
                 {
                     "name": r.name,
                     "kind": "requirement",
-                    "met": None if f"{_NOT_KNOWN}: " in (reason or "") else bool(scaled[worst] >= -tolerance),
+                    "met": known and bool(scaled[worst] >= -tolerance),  # Never met where it can't be told
+                    "known": known,
                     "margin": float(margin.flat[worst]),
                     "worst_point": point or None,
                     "worst_index": _get_index(worst, shape) if shape else None,
@@ -8210,13 +8219,16 @@ class OptiSol:
         ]
         return opti._changed_held(held, self)[0] if held else []
 
-    def _run_with_held_choices(self, f: Callable, point: "OptiSol", at: Any) -> tuple[_onp.ndarray | None, bool]:
+    def _run_with_held_choices(
+        self, f: Callable, point: "OptiSol", requirement: _Requirement
+    ) -> tuple[_onp.ndarray | None, bool]:
         """
-        A requirement's function `f` (rebound to `point`'s numbers) at `at`, with the choices that the solve held in place
-        of those that the numbers make (`np._dispatch.replaying()`): each `hold()` takes the held choice of the same
-        kind whose arrays, at this point, have the same shapes and the nearest values, as the trim's iterations do near
-        the solution. Also whether each choice was found for sure: else (none of its shapes, or two nearest that choose
-        otherwise, or a run that fails) its values, or None, prove nothing.
+        A requirement's function `f` (rebound to `point`'s numbers) at its `at`, with the choices that the solve held in
+        place of those that the numbers make (`np._dispatch.replaying()`): each `hold()` takes the held choice of the
+        same kind whose arrays, at this point, have the same shapes and the nearest values, as the trim's iterations do
+        near the solution. Among them are the choices that `hold()` made by numbers in `require()`'s own run, with their
+        values there, so that a constant keeps its own. Also whether each choice was found for sure: else (none of its
+        shapes, or two nearest that choose otherwise, or a run that fails) its values, or None, prove nothing.
         """
         held = []  # (what it chooses, the values of its arrays here, the choice)
         for (message, *_), (_, args, choice, *_) in self.opti._held.items():
@@ -8227,6 +8239,11 @@ class OptiSol:
             except (_unsolved.NoValueYet, RuntimeError, NotImplementedError, TypeError, ValueError):
                 continue  # Of an analysis that the problem does not contain
         kinds = {message for message, _, _ in held}
+        for message, values, choice in requirement.chosen:  # Decided by numbers in `require()`, not held
+            try:
+                held.append((message, [_onp.asarray(v, dtype=float) for v in values], choice))
+            except (TypeError, ValueError):
+                continue
         sure = True
 
         def replay(message: str, values: list) -> Any:
@@ -8256,20 +8273,20 @@ class OptiSol:
 
         try:
             with _dispatch.replaying(replay):
-                return _onp.asarray(point(f(point(at))), dtype=float), sure
+                return _onp.asarray(point(f(point(requirement.at))), dtype=float), sure
         except (_AddsToProblem, _unsolved.NoValueYet):
             raise
         except Exception:
             return None, False
 
-    def _run_with_numbers(self, requirement: _Requirement, points: Any) -> tuple[Any, str | None]:
+    def _run_with_numbers(self, requirement: _Requirement, points: Any) -> tuple[Any, str | None, bool]:
         """
         Return a requirement's quantity at some points, and why it is missing where it is (NaN there): its function run
         with the numbers of this point. If it fails, it runs at each point alone, so that the points where it fails,
         such as those without a trim, are missed, with the first reason, and the others are checked.
         """
         if requirement.check_over is None and not self._other_choices(requirement):
-            return self._get_numbers(requirement.quantity), None  # Its values are not built on them
+            return self._get_numbers(requirement.quantity), None, True  # Its values are not built on them
         point = OptiSol(self.opti, _values=self._values)  # Numbers, also if this point has derivatives
         f = _rebind(requirement.f, point)
         opti = self.opti
@@ -8279,7 +8296,7 @@ class OptiSol:
             # changed since `require()`, in place or through a module, and its margins would be wrong. That holds only
             # where the problem's equations do, such as those of its own `Trim`s, also where inequalities don't, as at a
             # design that `analyze()` holds: not at a failed solve's point.
-            note = None
+            note, known = None, True  # Known: whether the check can tell if it is met
             g, lower, upper = self._get_constraints()
             equal = lower == upper
             with _onp.errstate(invalid="ignore"):
@@ -8303,8 +8320,9 @@ class OptiSol:
                     # Built on choices made at the initial guess that differ here, or it reads something that changed: with
                     # the choices that the solve held, it gives the solve's values only in the first case
                     changed = self._other_choices(requirement)
-                    held, sure = self._run_with_held_choices(f, point, requirement.at) if changed else (None, True)
+                    held, sure = self._run_with_held_choices(f, point, requirement) if changed else (None, True)
                     if changed and not sure and (held is None or not agrees(held)):  # Nothing proven either way
+                        known = False
                         note = (
                             f"{_NOT_KNOWN}: the solve held it with choices made at the initial guess, which differ here "
                             f"({'; '.join(changed)}), and at `at` it is {_numbers_text(solved)} in the solve and "
@@ -8344,16 +8362,16 @@ class OptiSol:
                 if over is None or at is over or (
                     isinstance(at, _onp.ndarray) and isinstance(over, _onp.ndarray) and _onp.array_equal(at, over)
                 ):
-                    return again, note  # Held at every point checked (`at=check_over`): nothing to run again
+                    return again, note, known  # Held at every point checked (`at=check_over`): nothing to run again
             try:
-                return point(f(points)), note
+                return point(f(points)), note, known
             except (_AddsToProblem, _unsolved.NoValueYet):
                 raise
             except Exception as error:
                 reason = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
                 n = points_count(points)
                 if n is None or n < 2:
-                    return _onp.nan, "; ".join(filter(None, [reason, note]))
+                    return _onp.nan, "; ".join(filter(None, [reason, note])), known
             values: list = []
             reason = None
             for i in range(n):  # Each as a batch of one
@@ -8369,7 +8387,7 @@ class OptiSol:
                         reason = f"at point {i}: {type(error).__name__}: {message}"
             shape = next((_onp.shape(v) for v in values if v is not None), (1,))
             values = [_onp.full(shape, _onp.nan) if v is None else v for v in values]
-            return _onp.concatenate(values), "; ".join(filter(None, [reason, note]))
+            return _onp.concatenate(values), "; ".join(filter(None, [reason, note])), known
         finally:
             opti._adding_refused_by = None
 

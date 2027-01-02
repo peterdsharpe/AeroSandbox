@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import numpy as onp
 
-from aerosandbox._files import _to_write
+from aerosandbox._files import _path, _to_write
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.geometry.part_shapes import _tessellation
 
@@ -248,7 +248,7 @@ def export_stl(
     with optional_package("cad"):
         import cadquery  # noqa: F401
 
-    folder = Path(folder)
+    folder = _path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     written = []
     for volume, name in zip(volumes, _names(volumes)):

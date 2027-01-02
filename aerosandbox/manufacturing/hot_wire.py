@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Literal, Sequence
 
 import numpy as onp
 
-from aerosandbox._files import _to_write
+from aerosandbox._files import _path, _to_write
 from aerosandbox.geometry._common import numbers_only
 from aerosandbox.geometry.polygon import Polygon
 
@@ -438,7 +438,7 @@ class HotWireCut:
         Write the path as a CSV file: lines of '#' comments (the panel, kerf, units, block), then the columns XL, YL,
         XR, YR [mm] with 4 decimals. Returns the path.
         """
-        path = Path(path)
+        path = _path(path)
         rows = self.path() * 1e3
         with open(_to_write(path), "w", encoding="utf-8") as f:
             f.writelines(f"# {line}\n" for line in self._header())
@@ -457,7 +457,7 @@ class HotWireCut:
         panel, the kerf and the units. Returns the path.
         """
         assert self.machine is not None
-        path = Path(path)
+        path = _path(path)
         rows = onp.round(self.path() * 1e3, 4)
         lengths = onp.max(onp.linalg.norm(onp.diff(rows, axis=0).reshape(-1, 2, 2), axis=2), axis=1)
         feed = self.machine.feed_max * 60e3  # mm/min

@@ -12,6 +12,7 @@ _COLUMNS = (
     "name",
     "kind",
     "met",
+    "known",
     "margin",
     "worst_point",
     "worst_index",
@@ -105,8 +106,10 @@ class RequirementsReport:
     * "name": the requirement's name, or the constraint's `name`, or its code; for a bound, the variable and
       "(lower bound)" or "(upper bound)".
     * "kind": "requirement", "constraint" or "bound".
-    * "met": whether it holds at every point, to the solver's feasibility tolerance (see `OptiSol.requirements()`); None
-      where that is not known (see "reason").
+    * "met": whether it holds at every point, to the solver's feasibility tolerance (see `OptiSol.requirements()`); False
+      also where that is not known.
+    * "known": False where the check can't tell whether it is met (printed "NOT KNOWN"; "reason" says why and what to
+      do), else True.
     * "margin": how far the worst point is inside the limit, in the units of the quantity (of the constraint as
       written): negative if it is missed, by that much; NaN where the quantity is missing. For `equal`, minus the
       largest distance.
@@ -119,7 +122,7 @@ class RequirementsReport:
       solve's values at `at`, at a point whose equations don't hold; and, where the solve's values are built on
       choices that the model held from the initial guess and that differ at this point, which, and what to do (it
       begins "checked with the choices made here", or "not known" where the check can't tell them from something
-      else that changed: then "met" is None). Otherwise None.
+      else that changed: then "known" is False). Otherwise None.
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
       where it isn't binding. For a requirement, d(objective) / d(lower) and -d(objective) / d(upper), which are
@@ -153,8 +156,11 @@ class RequirementsReport:
 
     @property
     def missed(self) -> list[str]:
-        """The names of the requirements and constraints that are missed."""
-        return [row["name"] for row in self.rows if row["met"] is False]
+        """
+        The names of the requirements and constraints that are not met: those missed, and those that the check can't
+        tell ("known" False), so that `if not report.missed:` passes only where all are known to be met.
+        """
+        return [row["name"] for row in self.rows if not row["met"]]
 
     def to_pandas(self):
         """Return the table as a pandas DataFrame, one row per requirement or constraint."""
@@ -167,8 +173,8 @@ class RequirementsReport:
 
         requirements = [row for row in self.rows if row["kind"] == "requirement"]
         binding = [row for row in self.rows if row["kind"] != "requirement"]
-        missed = sum(row["met"] is False for row in requirements)
-        unknown = sum(row["met"] is None for row in requirements)
+        unknown = sum(not row["known"] for row in requirements)
+        missed = sum(not row["met"] for row in requirements) - unknown
         if not requirements:
             lines = ["No requirements."]
         elif missed or unknown:
@@ -192,7 +198,7 @@ class RequirementsReport:
         if requirements:
             rows = [("", "", "margin", "worst point", "multiplier", "sensitivity", *source, "")]
             for row in requirements:
-                status = "NOT KNOWN" if row["met"] is None else "met" if row["met"] else "MISSED"
+                status = "NOT KNOWN" if not row["known"] else "met" if row["met"] else "MISSED"
                 rows.append(
                     (f"  {row['name']}", status, _text(row["margin"]), worst(row), _text(row["multiplier"]), sensitivity(row),
                      *[row.get("source") or ""] * has_source, row["location"])

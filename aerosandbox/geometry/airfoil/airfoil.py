@@ -1,4 +1,4 @@
-from aerosandbox._files import _to_write
+from aerosandbox._files import _path, _to_write
 import aerosandbox.numpy as np
 from aerosandbox.common import (
     _fits,
@@ -545,7 +545,7 @@ class Airfoil(Polygon):
         data = None
         if cache_filename is not None:
             try:
-                with open(cache_filename, "r") as f:
+                with open(_path(cache_filename), "r") as f:
                     data = {
                         # Caches of AeroSandbox 4 have "alpha"
                         ("alpha_deg" if k == "alpha" else k): np.array(v)
@@ -617,7 +617,7 @@ class Airfoil(Polygon):
             if (
                 cache_filename is not None
             ):  # Cache the accumulated data for later use, if it doesn't already exist.
-                with open(cache_filename, "w+") as f:
+                with open(_to_write(cache_filename), "w+") as f:
                     json.dump({k: v.tolist() for k, v in data.items()}, f, indent=4)
 
         ### Save the raw data as an instance attribute for later use
