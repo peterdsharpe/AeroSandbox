@@ -1125,6 +1125,22 @@ def test_gradients_where_a_shape_ends_in_a_point(name):
     assert get_jacobian(0.0) == pytest.approx(expected, rel=1e-5, abs=1e-6)
 
 
+def test_derivatives_by_a_number_of_a_function_that_holds_a_tensor():
+    """Without `like`, a tensor in `f` gives the library, as `like` would: not a formula of an `Opti`, nor an error."""
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    t = torch.tensor(0.3, dtype=torch.float64, requires_grad=True)
+    cases = {
+        "gradient_of": lambda like: np.gradient_of(lambda s: np.sin(t * s) * s, 2.0, **like),
+        "jacobian_of": lambda like: jacobian_of(lambda s: np.stack([t * s[0], t * s[0] ** 2]), onp.array([2.0]), **like),
+    }
+    for case, derivatives in cases.items():
+        got, want = derivatives({}), derivatives({"like": t})
+        assert isinstance(got, torch.Tensor), case
+        torch.testing.assert_close(got, want, msg=case)
+        torch.testing.assert_close(torch.autograd.grad(got.sum(), t)[0], torch.autograd.grad(want.sum(), t)[0])
+
+
 @pytest.mark.parametrize(
     "case", ["step in chord", "step at a winglet", "pointed tips, drawn tip to tip", "V of two wings"]
 )

@@ -94,6 +94,17 @@ def _module(library: str | None) -> types.ModuleType:
     return module
 
 
+def untraced(function: Callable, *args, **kwargs):
+    """
+    `function(*args, **kwargs)`, which `torch.compile()` runs as it is, without tracing it or what it calls (see
+    `_torch.eagerly()`): for a part that works on numbers alone, or that PyTorch can't trace.
+    """
+    torch_module = _modules.get("torch")  # Loaded where tensors are: before, nothing is compiled that holds them
+    if torch_module is None:
+        return function(*args, **kwargs)
+    return torch_module.eagerly(function, *args, **kwargs)
+
+
 # These take a list of arrays as their first argument
 JOINS = {"stack", "concatenate", "concat", "vstack", "hstack", "dstack", "column_stack"}
 # These only move elements (and add zeros, as `np.diag`)
@@ -676,7 +687,7 @@ def gradient_of(f, x, *, like=None):
     Return the derivatives of the number `f(x)` by `x`, in the shape of `x`. They have derivatives, too.
 
     `x` can be a number, a variable of an `Opti`, or an array of PyTorch or JAX. If it is a number, but `f` contains such an
-    array, pass that as `like`, for its library and precision.
+    array, that gives the library and precision, as it would as `like` (for several, pass the one to take as `like`).
 
     If `f` works on each element of a vector, `np.gradient_of(lambda x: np.sum(f(x)), x)` gives the slope at each one.
 
@@ -693,7 +704,11 @@ def gradient_of(f, x, *, like=None):
     like = x if like is None else like
     library = library_of(like)
     if library in (None, "unsolved"):
-        return _module("unsolved").gradient(f, x)
+        result = _module("unsolved").gradient(f, x)
+        array = _array_alone_in(result) if library is None else None
+        if array is None:
+            return result
+        like, library = array, library_of(array)  # It decides, as `like` would
 
     def one_number(x):  # As for unknowns: an error for more than one number, and one number of any shape
         y = f(x)
@@ -705,6 +720,19 @@ def gradient_of(f, x, *, like=None):
         return numpy.reshape(y, ())
 
     return _module(library).gradient(one_number, convert_like(x, like))
+
+
+def _array_alone_in(result):
+    """
+    For the derivatives of `f` by numbers: the first array of PyTorch or JAX that they depend on, if they depend on such
+    arrays alone, as where `f` holds one, in a closure or an object (and no unknowns of an `Opti`); else None.
+    """
+    if library_of(result) != "unsolved":
+        return None
+    inputs = _module("unsolved").get_inputs([result])
+    if inputs and all(getattr(i.node, "library", None) in ("torch", "jax") for i in inputs):
+        return inputs[0].node.args[0]
+    return None
 
 
 def jacobian_of(f, x, like=None, has_aux: bool = False):
@@ -719,7 +747,15 @@ def jacobian_of(f, x, like=None, has_aux: bool = False):
     like = x if like is None else like
     library = library_of(like)
     if library in (None, "dual"):
-        return _module("dual").jacobian(f, x, has_aux)
+        try:
+            return _module("dual").jacobian(f, x, has_aux)
+        except Exception:  # Also of NumPy, which can't hold the derivatives of a tensor in `f`: then that decides, as `like`
+            tensor = None
+            if library is None and "torch" in sys.modules:
+                tensor = _module("torch").first_tensor_in(_module("dual").jacobian, f, x, has_aux)
+            if tensor is None:
+                raise
+            like, library = tensor, "torch"
     if library == "unsolved":
         return _module(library).jacobian(f, x, has_aux)
     return _module(library).jacobian(f, convert_like(x, like), has_aux)

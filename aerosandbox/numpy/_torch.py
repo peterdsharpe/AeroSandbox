@@ -99,6 +99,14 @@ class Array(torch.Tensor):
         return _call(function, args, kwargs)
 
 
+def eagerly(function: Callable, *args, **kwargs):
+    """
+    `function(*args)`, which `torch.compile()` runs as it is, without tracing it or what it calls, also where it runs a
+    function untraced, whose calls it would trace (this becomes `torch.compiler.disable()` of it in `_send_setitem_here()`).
+    """
+    return function(*args, **kwargs)
+
+
 def _to_numpy(args, kwargs):
     """
     `x.numpy()` of an `Array` under `torch.compile()`, which runs this without compiling (`_send_setitem_here()`): it
@@ -196,20 +204,21 @@ def _send_setitem_here() -> None:
     of an array `y` of NumPy, where NumPy fills it with NaN: so that raises an error. For a negative step in the index of an
     array of NumPy, as in `a[..., ::-1]` or `a[5:2:-1]`, it takes other axes or elements than NumPy, without an error: so
     this reverses the axis first. It makes a read-only array of NumPy writable for good, or raises an error for it: so it
-    gets a copy (`_writable_copy()`). All change private classes of PyTorch 2.16
-    (`torch._dynamo`, `torch._numpy`), once, and only for an `Array` or an array of NumPy; the replaced methods are the
-    attributes `original` of the new ones. (Reported for `x[...] = new`: https://github.com/pytorch/pytorch/issues/212295; once that is repaired in the
+    gets a copy (`_writable_copy()`). It raises an error for `type(x)` of a part of a constant (such as NeuralFoil's
+    models): so that has no guard. All change private classes of PyTorch 2.16 (`torch._dynamo`, `torch._numpy`), once,
+    and only for an `Array`, an array of NumPy or a constant; the replaced methods are the attributes `original` of the
+    new ones. (Reported for `x[...] = new`: https://github.com/pytorch/pytorch/issues/212295; once that is repaired in the
     oldest PyTorch allowed, that part can go.) A version where these differ warns, once. Importing `torch._dynamo` takes seconds, which
     `torch.compile()` does as it is called: so this runs then (`_prepare_arrays_first()`), or as AeroSandbox loads what it knows of
     PyTorch, if `torch._dynamo` is loaded already; so before anything is traced. Else, for a way to `torch._dynamo` other
     than `torch.compile()`, at the first operation of an `Array` that it traces (`_dynamo_marked_constant`).
     """
-    global _to_numpy
+    global _to_numpy, eagerly
     with _sending:
         if getattr(_send_setitem_here, "done", False):
             return
         _change_dynamo()
-        _to_numpy = torch.compiler.disable(_to_numpy)
+        _to_numpy, eagerly = torch.compiler.disable(_to_numpy), torch.compiler.disable(eagerly)
         _send_setitem_here.done = True  # ty: ignore[missing-attribute]
 
 
@@ -222,7 +231,8 @@ def _change_dynamo() -> None:
         from torch._dynamo import symbolic_convert
         from torch._dynamo.variables import ConstantVariable, VariableTracker, misc
         from torch._dynamo.variables.builder import SourcelessBuilder, VariableBuilder
-        from torch._dynamo.variables.builtin import BuiltinVariable
+        from torch._dynamo.source import is_constant_source
+        from torch._dynamo.variables.builtin import BuiltinVariable, TypeVariable
         from torch._dynamo.variables.lists import BaseListVariable
         from torch._dynamo.variables.tensor import NumpyNdarrayVariable
         from torch._dynamo.variables.torch_function import TensorWithTFOverrideVariable as Variable
@@ -338,6 +348,21 @@ def _change_dynamo() -> None:
 
         wrap_numpy_ndarray.original = wrap_array  # ty: ignore[missing-attribute]
         VariableBuilder.wrap_numpy_ndarray = wrap_numpy_ndarray
+
+    # PyTorch 2.16 raises NotImplementedError for `type(x)` of a part of a constant, the result of a function marked so
+    # (`_dynamo_marked_constant`), as NeuralFoil's models are: for its guard, which a constant needs not
+    for kind, make in [
+        (TypeVariable, lambda cls, value, source: cls(source=source)),
+        (BuiltinVariable, lambda cls, value, source: cls(value, source=source)),
+    ]:
+        create = kind.__dict__["create_with_source"].__func__
+        if _names_in(create) == {"install_guard", "make_guard", "GuardBuilder", "BUILTIN_MATCH"}:
+
+            def create_with_source(cls, value, source, create=create, make=make):
+                return make(cls, value, source) if is_constant_source(source) else create(cls, value, source)
+
+            create_with_source.original = create  # ty: ignore[missing-attribute]
+            kind.create_with_source = classmethod(create_with_source)
 
 
 def _writable_copy(a: np.ndarray) -> np.ndarray:
@@ -529,8 +554,8 @@ Array.__reduce_ex__ = _reduce_ex  # ty: ignore[invalid-assignment]
 # In PyTorch, this is the same tensor, so that `y = +x; y[0] = 5` changes `x`, too
 Array.__pos__ = lambda self: self.clone()
 # PyTorch formats only its own class, as in `f"{x:.3f}"`
-Array.__format__ = lambda self, format_spec: format(
-    self.as_subclass(torch.Tensor), format_spec
+Array.__format__ = lambda self, format_spec: eagerly(  # (Which `torch.compile()` can't trace)
+    format, self.as_subclass(torch.Tensor), format_spec
 )
 
 
@@ -920,10 +945,19 @@ def stop_derivatives(x):
 
 
 def gradient(f, x: torch.Tensor) -> Array:
+    # PyTorch 2.16 can't trace NumPy or `Array` inside `torch.func.grad()`: so `torch.compile()` runs it as it is
+    return eagerly(_gradient, f, x)
+
+
+def _gradient(f, x: torch.Tensor) -> Array:
     return adopt(torch.func.grad(lambda x: f(adopt(x)))(x))
 
 
 def jacobian(f, x: torch.Tensor, has_aux: bool = False):
+    return eagerly(_jacobian, f, x, has_aux)  # As `gradient()`
+
+
+def _jacobian(f, x: torch.Tensor, has_aux: bool = False):
     from torch.autograd import forward_ad
 
     in_transform = torch._C._functorch.maybe_current_level() is not None  # As in `torch.vmap()`
@@ -1086,6 +1120,24 @@ class _Inputs(_Mode):
         self.made.update(map(id, made))
         self.kept += made
         return result
+
+
+class _First(_Mode):
+    """Finds the first tensor that a function of PyTorch gets."""
+
+    found: torch.Tensor | None = None
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        if self.found is None:
+            self.found = next(iter(_tensors_in((args, kwargs), [])), None)
+        return func(*args, **(kwargs or {}))
+
+
+def first_tensor_in(f, *args) -> torch.Tensor | None:
+    """The first tensor that `f(*args)` gives a function of PyTorch, as one that it holds in a closure, also if it then raises."""
+    with _First() as first, contextlib.suppress(Exception):
+        f(*args)
+    return first.found
 
 
 class _Replace(_Mode):
@@ -1272,6 +1324,12 @@ def run_finding_inputs(get_residual, x) -> tuple:
     Run a residual at `x`, and find the tensors that it takes from elsewhere, as from a closure, and that have derivatives
     (see `_dispatch._FirstRun`).
     """
+    # `torch.compile()` runs it as it is: PyTorch 2.16 recurses without end where it traces `Array.__torch_function__()`
+    # while a mode of functions of PyTorch runs, such as `_Inputs`, and its guards fail on what `_Inputs` collects
+    return eagerly(_run_finding_inputs, get_residual, x)
+
+
+def _run_finding_inputs(get_residual, x) -> tuple:
     x = adopt(x.detach()) if isinstance(x, torch.Tensor) else x
     with _Inputs([x] if isinstance(x, torch.Tensor) else []) as inputs:
         residual = get_residual(x)
@@ -1280,6 +1338,10 @@ def run_finding_inputs(get_residual, x) -> tuple:
 
 def root(first, value, matrix, solve) -> Array:
     """See `_dispatch.root()`, whose first run of the residual is `first`."""
+    return eagerly(_root, first, value, matrix, solve)  # As `run_finding_inputs()`
+
+
+def _root(first, value, matrix, solve) -> Array:
     get_residual, found = first.get_residual, first.found
     value = adopt(value.detach())
     if value.device.type != "cpu" and not _is_captured(value):

@@ -20,7 +20,7 @@ from aerosandbox.common import (
     _solve_at_reference,
     _solve_later,
     _find_in,
-    _get_numbers,
+    _solve_with_numbers,
     _map_tensors,
     _Results,
 )
@@ -843,7 +843,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 root = _find_root_near(get_residuals, start, np.linalg.inv(jacobian), scale=1)  # [rad]
                 jacobian = jacobian_of(get_residuals, root)
             else:
-                root, jacobian = solve(_get_numbers(self))
+                root, jacobian = _solve_with_numbers(self, solve)
             rotations = np.differentiate_root(
                 lambda r: self._compute_residuals(beam, r), root, jacobian=jacobian
             )

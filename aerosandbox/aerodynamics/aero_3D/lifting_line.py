@@ -5,7 +5,7 @@ from aerosandbox._renamed import OldMember
 from aerosandbox.common import _Default, _runs_on_batches, _find_in, _is_captured, _solve_at_reference, _solve_later
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike, Scalar
-from aerosandbox.numpy._dispatch import call_later, jacobian_of
+from aerosandbox.numpy._dispatch import call_later, jacobian_of, untraced
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.numpy import _unsolved
 from aerosandbox.geometry import Airplane
@@ -982,10 +982,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             (vortex_strengths,) = call_later(
                 solve, (np.shape(V_normal),), [_unsolved.Unsolved(node) for node in unknowns]
             )
-        elif has_tensors:  # Take the steps with numbers
+        elif has_tensors:  # Take the steps with numbers, as they are also under `torch.compile()` (see `untraced()`)
             numbers = self._get_numbers()
             numbers.verbose = False
-            numbers.run()
+            untraced(numbers.run)
             vortex_strengths = numbers.vortex_strengths
         else:
             if vortex_strengths is None:

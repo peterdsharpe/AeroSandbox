@@ -22,7 +22,7 @@ from aerosandbox.modeling.splines.hermite import (
 )
 import warnings
 from aerosandbox.numpy import _unsolved
-from aerosandbox.numpy._dispatch import check_at_solution, hold
+from aerosandbox.numpy._dispatch import _modules, check_at_solution, hold, untraced
 from aerosandbox.numpy.typing import Array, Vectorizable, ArrayLike, Scalar, Vector
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast, overload
 
@@ -238,7 +238,11 @@ def _evaluate_neuralfoil(
         leading_edge_weight=inputs[16] + camber_weights[8],
         TE_thickness=inputs[17],
     )
-    nf_aero = nf.get_aero_from_kulfan_parameters(
+    evaluate = nf.get_aero_from_kulfan_parameters
+    if _modules.get("torch") is not None and np.library_of(inputs) is None:
+        # Of numbers, as they are, also under `torch.compile()`, which would trace NeuralFoil's NumPy again for each shape
+        evaluate = functools.partial(untraced, evaluate)
+    nf_aero = evaluate(
         kulfan_parameters=kulfan_parameters,
         alpha=alpha,
         Re=Re,

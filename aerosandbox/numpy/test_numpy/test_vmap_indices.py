@@ -406,7 +406,8 @@ def test_library_under_torch_compile():
     Functions of AeroSandbox give under `torch.compile()` what they give without it, where PyTorch 2.16 raised an error
     of its own (`x = np.asarray(x)` of a tensor that it was given, with a graph break after it; an array of objects;
     `np.reshape(a, -1)` and a read-only view of an array of NumPy, which it also makes writable), or gave wrong values
-    without one (`a[..., ::-1]` of an array of NumPy with three axes; `locals()` after a graph break).
+    without one (`a[..., ::-1]` of an array of NumPy with three axes; `locals()` after a graph break); and where
+    `torch.func.grad()` in `np.gradient_of()` could not trace NumPy.
     """
     if not torch._dynamo.is_dynamo_supported():
         pytest.skip("torch.compile() does not work with this Python")
@@ -429,6 +430,7 @@ def test_library_under_torch_compile():
             onp.full((2, 3, 8), -0.2), onp.full((2, 3, 8), 0.2), n_points_per_side=10
         ),
         "locals()": wires,
+        "np.gradient_of()": lambda v: np.gradient_of(lambda x: x**3 * v, np.adopt(v)),
     }
     inputs = {"np.asarray(f)": torch.tensor([1.0, 2.0, 4.0], dtype=torch.float64)}
     for case, f in cases.items():
