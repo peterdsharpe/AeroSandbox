@@ -719,6 +719,19 @@ def test_review_points_at_faults_and_not_at_a_sound_airplane():
     assert review["sizes"]["Fin"]["tail_volume_vertical"] is None and found.data["largest_path"] == (1,)
     tail_first.main_wing = "Tail"  # The user's choice
     assert asb.review(tail_first)["findings"] == []
+    # A volume that sticks out of the skin; a part of a wing's structure is `mfg.check()`'s to judge (a rib's jig tabs
+    # stand out to the building board), also one of its kinds hung in a wing, but not one hung in the airplane
+    def out_of_skin(height: float, group: str | None = None, in_wing: bool = False) -> list:
+        airplane = make_reviewed_airplane()
+        box = asb.Volume(name="Battery", shape=asb.Box([0.05, 0.03, height]), mass=0.1, group=group,
+                         frame=asb.Frame(xyz=[0.1, 0.2, 0.01]))  # fmt: skip
+        (airplane.parts[0].parts if in_wing else airplane.parts).append(box)
+        return [f for f in asb.review(airplane)["findings"] if f.check == "outside the skin"]
+
+    assert out_of_skin(0.01) == [] and out_of_skin(0.1, group="rib", in_wing=True) == []
+    (found,) = out_of_skin(0.1)
+    assert found.part == "Battery" and found.data["path"] == (3,) and 0.03 < found.data["out_by"] < 0.05
+    assert [f.part for f in out_of_skin(0.1, group="rib")] == ["Battery"]
 
     # A coarse airfoil of coordinates: its sizes are its own, and its Kulfan fit's waves are not reported as its own
     diamond = asb.Airfoil(name="diamond", coordinates=[[1, 0], [0.5, 0.05], [0, 0], [0.5, -0.05], [1, 0]])
