@@ -56,9 +56,9 @@ class Dual(_Operators):
         if method == "reduce" and ufunc in REDUCTIONS:
             kwargs.setdefault("axis", 0)
             return REDUCTIONS[ufunc](*inputs, **kwargs)
-        if method == "accumulate" and ufunc in ACCUMULATIONS:
+        if method == "accumulate" and ufunc in _ACCUMULATIONS:
             kwargs.setdefault("axis", 0)
-            return ACCUMULATIONS[ufunc](*inputs, **kwargs)
+            return _ACCUMULATIONS[ufunc](*inputs, **kwargs)
         if method != "__call__":
             raise TypeError(
                 f"np.{ufunc.__name__}.{method}() has no derivatives here. Write it with other functions."
@@ -516,6 +516,10 @@ def _extreme(choose):
 def _prod(a, axis=None, dtype=None, out=None, keepdims=False):
     if axis is None:
         return _prod(np.ravel(a), 0, keepdims=keepdims)
+    if isinstance(axis, (tuple, list)):  # One axis after the other, the last first: the others keep their numbers
+        for i in sorted(np.atleast_1d(axis) % np.ndim(values(a)), reverse=True):
+            a = _prod(a, int(i), keepdims=keepdims)
+        return a
     x = np.moveaxis(a, axis, -1)
     # The product of all others, for each element: of those before it and of those after it
     ones = np.ones(x.shape[:-1] + (1,))
@@ -560,6 +564,30 @@ def _cumprod(a, axis=None, dtype=None, out=None):
             x.tangent[..., i : i + 1] * np.cumprod(others, axis=-1)[None, ..., i:]
         )
     return _moveaxis(Dual(y, tangent), -1, axis)
+
+
+def _accumulate(ufunc):
+    """`ufunc.accumulate()`: one element after the other, by the rule of `ufunc`."""
+
+    def accumulate(x, axis=0, dtype=None, out=None):
+        x = np.moveaxis(as_array(x), axis, 0)
+        results = [x[0]]
+        for item in x[1:]:
+            results.append(ufunc(results[-1], item))
+        return np.moveaxis(np.stack(results), 0, axis)
+
+    return accumulate
+
+
+# (Those of `_unsolved.py` for the maximum and minimum call `np.maximum.accumulate()` again, which would come back here)
+_ACCUMULATIONS = {**ACCUMULATIONS, np.maximum: _accumulate(np.maximum), np.minimum: _accumulate(np.minimum)}
+
+
+def _sinc(x):
+    value = np.sinc(x.value)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        slope = np.where(x.value == 0, 0.0, (np.cos(np.pi * x.value) - value) / x.value)
+    return Dual(value, x.tangent * slope)
 
 
 def _where(condition, x=None, y=None):
@@ -756,6 +784,7 @@ FUNCTIONS = {
     np.concat: _concatenate, np.squeeze: _same_order(np.squeeze), np.expand_dims: _same_order(np.expand_dims),
     np.copy: _same_order(np.copy), np.linalg.solve: _solve, np.linalg.inv: _inv, np.linalg.det: _det,
     np.interp: _interp, np.sort: _sort, np.matmul: matmul,
+    np.sinc: _sinc,
 }  # fmt: skip
 VALUES_ONLY = {
     *ONLY_SHAPE, *INDICES, np.isclose, np.allclose, np.array_equal, np.count_nonzero, np.isin, np.searchsorted,

@@ -57,7 +57,7 @@ CASES = {
     **{
         name: lambda np, v, a, c, q, f=name: [
             getattr(np, f)(c, axis=axis, keepdims=keepdims)
-            for axis in (*AXES, *([(0, 2)] if f != "median" else []))
+            for axis in (*AXES, (0, 2))
             for keepdims in (False, True)
         ]
         for name in REDUCTIONS.split()
@@ -218,6 +218,40 @@ CASES = {
         np.quantile(a, [0.1, 0.8], axis=1, keepdims=True),
     ],
     "percentile": lambda np, v, a, c, q: np.percentile(a, [10, 80], axis=0),
+    "median and quantile of integers": lambda np, v, a, c, q: [
+        np.median((a > 0) * 1),
+        np.quantile((c > 0) * 1, 0.3, axis=1),
+    ],
+    # With NaN, where `c > 1`
+    "nanquantile": lambda np, v, a, c, q: [
+        np.nanquantile(np.where(c > 1, np.nan, c), [0.1, 0.8], axis=axis, keepdims=keepdims)
+        for axis, keepdims in [(None, False), (1, True), ((0, 2), False)]
+    ],
+    "nanpercentile": lambda np, v, a, c, q: np.nanpercentile(np.where(c > 1, np.nan, c), 30, axis=1),
+    "nanmedian": lambda np, v, a, c, q: [np.nanmedian(np.where(c > 1, np.nan, c), axis=axis) for axis in AXES],
+    **{
+        name: lambda np, v, a, c, q, f=name: [
+            getattr(np, f)(np.where(c > 1, np.nan, c), axis=axis, ddof=ddof) for axis in AXES for ddof in (0, 1)
+        ]
+        for name in "nanvar nanstd".split()
+    },
+    "reductions with NumPy's other arguments, also by position": lambda np, v, a, c, q: [
+        np.sum(a, 0, float),
+        np.sum(a, axis=1, initial=2.0, where=a > 0),
+        np.sum(a, 1, None, None, True, 2.0),
+        np.max(a, axis=0, initial=3.0),
+        np.max(a, 1, None, True, -1.0, a < 0),
+        np.mean(c, axis=(0, 2), where=c > 0),
+        np.mean((a > 0) * 1, 1),
+        np.nanmean(np.where(a > 1, np.nan, a), axis=1, where=a > -1),
+        np.prod(a, 0, None, None, True, 0.5, a > 0),
+        np.any(a > 1, axis=1, where=a < 2),
+        np.all(a > -3, 0, None, True),
+    ],
+    "norms of integers": lambda np, v, a, c, q: [
+        np.linalg.norm((a > 0) * 1),
+        np.linalg.vector_norm((c > 0) * 1, axis=(0, 1)),
+    ],
     "allclose": lambda np, v, a, c, q: [
         np.allclose(a, a + 1e-12),
         np.allclose(a, v, atol=0.1),
@@ -487,6 +521,20 @@ def test_plain_numpy_and_scipy():
         onp.histogram(x.requires_grad_())
     with pytest.raises(NotImplementedError, match="erf.*does not take tensors"):
         special.erf(x)
+
+
+def test_operators_of_tensors_with_pandas_and_python():
+    """A series of pandas counts as its values, on either side, as in an `Opti`; Python's `divmod()` works, too."""
+    pd = pytest.importorskip("pandas")
+    torch = pytest.importorskip("torch")
+    x, series = _make_tensor(V).to(torch.float32), pd.Series(A[0])
+    for result in (series * x, x * series, series - x, x + pd.DataFrame({"a": A[0]})["a"]):
+        assert type(result) is type(x) and result.dtype == torch.float32
+    assert np.get_value(series - x) == pytest.approx(A[0] - V, rel=1e-6)
+    quotient, remainder = divmod(x, 0.7)
+    assert np.get_value(quotient) == pytest.approx(V // 0.7)
+    assert np.get_value(remainder) == pytest.approx(V % 0.7, abs=1e-5)
+    assert np.get_value(divmod(3.0, _make_tensor(V))[1]) == pytest.approx(3.0 % V)
 
 
 def _array_namespace(x):

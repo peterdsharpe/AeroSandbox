@@ -399,9 +399,11 @@ CASES = [
             ),
             ARRAYS,
         )
-        for name in ("nanmax", "nanmin", "nanprod", "nancumsum")
+        for name in ("nanmax", "nanmin", "nanprod", "nancumsum", "nanmean", "nanvar", "nanstd", "nanmedian")
         for axis in (None, 0)
     ],
+    ("percentile", lambda np, x: np.percentile(x, [30, 80], axis=0), ARRAYS),
+    ("nanquantile with NaN", lambda np, x: np.nanquantile(np.log(x - 0.3), [0.3, 0.8], axis=0), ARRAYS),
     *[
         (name, lambda np, x, name=name: getattr(np, name)(5 * x - 2), ONE)
         for name in ("around", "rint", "trunc", "fix", "exp2")
@@ -1068,8 +1070,10 @@ def test_astype():
     is_large = (x > 0).astype(float)
     symbols, total = cas.symvar(to_casadi(x)), to_casadi(is_large + is_large)
     assert cas.Function("f", symbols, [total])([1, 1, 1]).full() == pytest.approx(2)
-    with pytest.raises(TypeError, match="contain floats"):
-        np.array(x, dtype=int)
+    for convert in (np.array, np.asarray, lambda x, dtype: np.full(3, x[0], dtype=dtype)):  # Unknowns are floats
+        with pytest.raises(TypeError, match="contain floats"):
+            convert(x, dtype=int)
+    assert np.asarray(x > 0, dtype=bool).dtype == bool and np.asarray(x, dtype=float) is x
 
 
 def test_functions_that_write_into_arrays_raise():
@@ -1107,9 +1111,30 @@ def test_writing_into_a_part_of_an_array_raises():
         np.split(x, 3)[1][0] = 5
     for copy in (np.array(A[0]), A[0].copy(), 2 * A[0], A[[0, 1]], A.flatten()):
         copy[0] = 5
+    del part  # With NumPy, a write into `A` would change it
     A[0, 1] = 5
     A[0, 1] = 6
     assert np.get_value(A)[0] == pytest.approx([1, 6, 1])
+
+
+def test_writing_into_an_array_whose_parts_are_held_raises():
+    """With NumPy's arrays, a write into `A` changes the parts taken of it before, too, where they share elements."""
+    opti = asb.Opti()
+    A = opti.variable(init_guess=onp.zeros((2, 3)))
+    opti.minimize(np.sum((A - 1) ** 2))
+    copy, twice, first, other_row = A[0].copy(), 2 * A[0], A[0, 0], A[1]
+    for take in (lambda: A[0], lambda: A[:, 1], lambda: A.reshape(-1), lambda: A.T, lambda: np.split(A, 3, axis=1)[1]):
+        part = take()
+        with pytest.raises(TypeError, match="Parts of this array were taken before"):
+            A[0, 1] = 5
+    del part  # Parts that nobody holds any more, copies, and parts of other elements don't count
+    A[0, 1] = 5
+    A[0, 1:] = A[0, :-1]  # NumPy reads the right side first
+    row = A[0]  # Taken after the writes
+    sol = opti.solve(verbose=False)
+    assert sol(row) == pytest.approx([1, 1, 5]) and sol(copy) == pytest.approx([1, 1, 1])
+    assert sol(twice) == pytest.approx([2, 2, 2]) and sol(first) == pytest.approx(1)
+    assert sol(other_row) == pytest.approx([1, 1, 1])
 
 
 def test_other_names_of_a_changed_array():
@@ -1282,6 +1307,35 @@ def test_joining_unknowns_with_plain_numpy():
     for module in (np, onp):
         for joined in (module.stack([x, 2 * x]), module.stack(arrays=[x, 2 * x])):
             assert np.get_value(joined) == pytest.approx([1, 2])
+
+
+def test_nan_and_negative_zero():
+    """As NumPy: NaN stays NaN in a maximum, and goes last in a sort; -0.0 has a sign. Before a solve, and after it."""
+    torch = pytest.importorskip("torch")
+    values = onp.array([1.0, onp.nan, -2.0, 3.0, -0.0])
+    cases = {
+        **{name: lambda np, x, f=name: getattr(np, f)(x) for name in "max min amax ptp sort median".split()},
+        "fmax.reduce": lambda np, x: np.fmax.reduce(x),
+        "fmin.reduce": lambda np, x: np.fmin.reduce(x),
+        "heaviside": lambda np, x: np.heaviside(x, 0.5),
+        "copysign": lambda np, x: np.copysign(2.0, x),
+        "signbit": lambda np, x: np.signbit(x) * 1.0,
+        "any and all of no axes": lambda np, x: [np.any(x, axis=()) * 1.0, np.all(x, axis=()) * 1.0],
+        "cov, whose ddof counts over bias": lambda np, x: np.cov(np.nan_to_num(x), bias=True, ddof=1),
+    }
+    symbol, x = _make_unknown(values)
+    for name, f in cases.items():
+        expected = onp.concatenate([onp.ravel(r) for r in _as_list(f(onp, values))])
+        results = _as_list(f(np, x))
+        graph = cas.Function("f", [symbol], [cas.veccat(*[to_casadi(r, flat=True) for r in results])])
+        assert graph(values).full().ravel() == pytest.approx(expected, nan_ok=True), name
+        initially = onp.concatenate([onp.ravel(np.get_value(r)) for r in results])
+        assert initially == pytest.approx(expected, nan_ok=True), name
+        if "reduce" not in name:
+            tensors = _as_list(f(np, np.adopt(torch.tensor(values))))
+            on_tensors = onp.concatenate([onp.ravel(np.get_value(r)) for r in tensors])
+            assert on_tensors == pytest.approx(expected, nan_ok=True), name
+    assert onp.signbit(np.get_value(np.copysign(0.0, x)))[-1]  # (`approx` takes -0.0 for 0.0)
 
 
 def test_round():

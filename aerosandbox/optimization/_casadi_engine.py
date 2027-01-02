@@ -882,6 +882,8 @@ def _reduce(x, axis, fold, sparse=False):
     if axis is None:  # (The same as below, with one group of all axes.)
         return _vec(fold(column, math.prod(shape), 1, zeros) if zeros is not None else fold(column, math.prod(shape), 1))
     axes = [a % len(shape) for a in (axis if isinstance(axis, tuple) else (axis,))]
+    if not axes:  # Of `axis=()`: each element alone, which `np.any()` still turns into a boolean
+        return _vec(fold(column, 1, column.numel()))
     after = 1
     for is_reduced, group in itertools.groupby(reversed(range(len(shape))), axes.__contains__):  # fmt: skip
         n = math.prod(shape[a] for a in group)
@@ -935,10 +937,27 @@ def _halve(operate, of_column=None):
     return fold
 
 
+def _keeping_nan(extreme):
+    """
+    `cas.mmax()` or `cas.mmin()` of a column, but NaN if an element is NaN, as in NumPy, where CasADi's skip it. (Its
+    own step: halving the column with `_maximum()` makes twice as many steps, for 1.2 to 2 times the time of each
+    evaluation.)
+    """
+
+    def of_column(column):
+        if type(column) is not cas.MX:
+            return cas.DM.nan() if np.isnan(column.full()).any() else extreme(column)
+        is_number = _binary(cas.OP_LE, _unary(cas.OP_FABS, column), cas.MX(np.inf))  # (`x != x` is False for CasADi)
+        has_nan = _binary(cas.OP_LT, cas.sum1(is_number), cas.MX(column.numel()))
+        return _if_else(has_nan, cas.MX(np.nan), extreme(column))
+
+    return of_column
+
+
 REDUCTIONS = {
     "sum": _sum, "prod": _halve(operator.mul),
-    "max": _halve(_maximum, cas.mmax), "amax": _halve(_maximum, cas.mmax),
-    "min": _halve(_minimum, cas.mmin), "amin": _halve(_minimum, cas.mmin),
+    "max": _halve(_maximum, _keeping_nan(cas.mmax)), "amax": _halve(_maximum, _keeping_nan(cas.mmax)),
+    "min": _halve(_minimum, _keeping_nan(cas.mmin)), "amin": _halve(_minimum, _keeping_nan(cas.mmin)),
     "any": lambda x, *n: _sum(x != 0, *n) > 0, "all": lambda x, *n: _sum(x == 0, *n) == 0,
 }  # fmt: skip
 

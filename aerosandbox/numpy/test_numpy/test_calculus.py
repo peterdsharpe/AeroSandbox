@@ -86,6 +86,7 @@ def test_jacobian_by_forward_mode():
             np.linalg.inv(M * x[2, 2]), np.linalg.det(M + x[0, 1]), np.linalg.norm(x), np.cross(x[:, :3], A[:, :3]),
             np.where(x > 1, x**2, 3.0), np.clip(x, 0.8, 1.2), np.interp(x, [0.5, 1.0, 1.5], [1.0, 2.0, 5.0]),
             np.sort(x, axis=0), np.array([[x[0, 0], 1.0], [x[1, 1], x[2, 3]]]), np.dot(x[0], B), np.einsum("ij,j->i", x, B),
+            np.sinc(x), onp.maximum.accumulate(x, axis=1), onp.minimum.accumulate(x), onp.multiply.reduce(x, axis=(0, 1)),
         ]  # fmt: skip
         return np.concatenate([np.ravel(part) for part in parts])
 
