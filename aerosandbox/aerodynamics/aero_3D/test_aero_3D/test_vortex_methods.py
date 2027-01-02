@@ -544,6 +544,23 @@ def test_wing_with_a_high_aspect_ratio_acts_like_its_airfoil(AnalysisClass):
     assert aero["CD"] == pytest.approx(expected["CD"] + 1.5 * CDi, abs=0.5 * CDi)
     assert aero["Cm"] == pytest.approx(expected["CM"], rel=0.02)
 
+    # A pitch rate about the quarter chord curves the flow along the chord, as a camber would. By thin-airfoil theory,
+    # this changes the moment by -pi / 4 per unit of q c / (2 V), times Prandtl and Glauert's 1 / beta (here softened,
+    # as in NeuralFoil's moment), besides the airfoil's own moment at the angle of 3/4 of the chord, which is left out
+    # here. (It used to be the only change.)
+    xsecs = [asb.WingXSec([-0.25, y, 0], chord=1, airfoil=AirfoilWithoutMoment("naca4412")) for y in (0, span)]
+    for velocity in (20, 170):
+        analysis = analyze(
+            AnalysisClass,
+            asb.Airplane(wings=[asb.Wing(xsecs=xsecs)], xyz_ref=[0, span / 2, 0]),
+            spanwise_resolution=8,
+            velocity=velocity,
+            alpha_deg=0,
+        )
+        aero = analysis.run_with_stability_derivatives(alpha=False, beta=False, p=False, r=False)
+        beta = np.sqrt(1 - analysis.op_point.mach() ** 2)
+        assert aero["Cmq"] == pytest.approx(-np.pi / 4 / beta, rel=0.015)
+
 
 def get_loads(aero: dict) -> np.ndarray:
     return np.concatenate([np.ravel(aero["F_g"]), np.ravel(aero["M_g"])])
@@ -618,8 +635,9 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         **state,
         added_velocity=lambda points: np.cross(rotation, points - airplane.xyz_ref),
     ).run()
-    # In the vortex lattice, the drag from the wake is along the wind that each panel meets, with the field.
-    tolerance = 1e-3 if AnalysisClass is asb.VortexLatticeMethod else 1e-12
+    # In the vortex lattice, the drag from the wake is along the wind that each panel meets, with the field. The lifting
+    # lines' sections keep the moment of the flow's curvature along the chord, whose force only a rotation gives.
+    tolerance = 1e-3 if AnalysisClass is asb.VortexLatticeMethod else 2e-3
     assert get_loads(aero) == pytest.approx(
         expected, rel=tolerance, abs=tolerance * np.max(np.abs(expected))
     )

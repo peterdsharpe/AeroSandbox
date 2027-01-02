@@ -5,6 +5,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     _log_smooth_step,
 )
 from aerosandbox.geometry import ControlSurface
+from aerosandbox.geometry.airfoil.kulfan_airfoil import _BETA_SQUARED_AT_MACH_0
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -463,6 +464,49 @@ def _get_swept_section_aerodynamics(
         "CD": aero["CD"],
         "CM": aero["CM"] / cos_sweeps,
     }
+
+
+def _get_moment_of_curvature(
+    normal_changes: np.ndarray,
+    V_normal: np.ndarray,
+    V_aft: np.ndarray,
+    cos_sweeps: np.ndarray,
+    mach: np.ndarray,
+) -> np.ndarray:
+    """
+    Compute the moment coefficient about the quarter chord that a flow which curves along the chord adds to the sections,
+    as rotation rates and an `added_velocity` that varies along the chord give it.
+
+    By thin-airfoil theory, a normal velocity that changes linearly along the chord acts as a camber of the airfoil: the
+    lift is that at the angle of attack of the three-quarter chord point (Pistolesi), and the moment about the quarter
+    chord is -pi / 4 times the change of the angle of attack from 1/4 to 3/4 of the chord (Katz and Plotkin, Low-Speed
+    Aerodynamics, Sec. 5.3: A_1 of a linear camber slope). With compressibility, it is larger by Prandtl and Glauert's
+    1 / beta, as the moment of the airfoils is in `KulfanAirfoil.get_aero_from_neuralfoil()`. The change of the angle
+    is to first order in the change of the flow, as in thin-airfoil theory, so it is smooth at any angle.
+
+    Parameters
+    ----------
+    normal_changes : np.ndarray
+        The change of the velocity normal to the sections from 1/4 to 3/4 of their chords [m/s].
+    V_normal, V_aft : np.ndarray
+        The velocity normal to the sections, with that of the vortices, and that toward their trailing edges, in the
+        plane perpendicular to the lifting line [m/s].
+    cos_sweeps : np.ndarray
+        The cosines of the sweep angles.
+    mach : np.ndarray
+        The Mach numbers of the flow in that plane, which the airfoils get.
+
+    Returns
+    -------
+    np.ndarray
+        The moment coefficients, based on the dynamic pressure of the flow perpendicular to the lifting line, as CM of
+        `_get_swept_section_aerodynamics()`: that of the angle along the chord, arctan2(V_normal * cos_sweeps, V_aft),
+        divided by cos_sweeps.
+    """
+    beta_squared_ideal = 1 - mach**2
+    beta = (np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=0.5) / _BETA_SQUARED_AT_MACH_0) ** 0.5
+    alpha_changes_over_cos_sweeps = normal_changes * V_aft / ((V_normal * cos_sweeps) ** 2 + V_aft**2 + 1e-30)
+    return -np.pi / 4 * alpha_changes_over_cos_sweeps / beta
 
 
 def _along_chord(

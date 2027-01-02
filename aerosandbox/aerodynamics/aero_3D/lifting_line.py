@@ -42,6 +42,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
+    _get_moment_of_curvature,
     _get_swept_section_aerodynamics,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
@@ -254,8 +255,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             points, an array of shape (..., 3) in geometry axes [m], and returns the added velocity there, in the same
             shape, in geometry axes [m/s]. (The freestream at a small angle of attack is about [velocity, 0, 0]; an
             upwash has a positive z.) It counts wherever the freestream does, as the rotation of `op_point` does: the
-            angle of attack of each section is that at 3/4 of its chord, and its Reynolds number, Mach number and
-            dynamic pressure follow the local velocity. So a uniform field gives the same loads as the
+            angle of attack of each section is that at 3/4 of its chord, its change along the chord adds a moment as a
+            camber would, and its Reynolds number, Mach number and dynamic pressure follow the local velocity. So a uniform field gives the same loads as the
             same change of the freestream, and the rotation acts like the field
             `lambda points: -np.cross([-p, q, -r], points - xyz_ref)`, except for the force on the sections' moments,
             which only a rotation of the airplane gives. The trailing vortices keep their direction
@@ -675,12 +676,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
         ##### Compute the flow at each section, in the plane perpendicular to the lifting line
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
-        # the angle of attack at 3/4 of the chord. The same holds for `added_velocity`.
-        V_normal = np.sum(
-            (freestream_velocities + velocity_changes_along_half_chord)
-            * normal_directions,
-            axis=-1,
-        )
+        # the angle of attack at 3/4 of the chord, and the curvature adds a moment (`_get_moment_of_curvature()`). The
+        # same holds for `added_velocity`.
+        V_normal_changes = np.sum(velocity_changes_along_half_chord * normal_directions, axis=-1)
+        V_normal = np.sum(freestream_velocities * normal_directions, axis=-1) + V_normal_changes
         V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=-1)
         V_aft = V_aft + 1e-30  # Not 0 in still air, where the angle has no gradient
         V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
@@ -1027,7 +1026,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
         self.alphas_deg, _ = get_alphas(vortex_strengths)
         section_aero = get_section_aerodynamics(self.alphas_deg)
         CDs = section_aero["CD"]
-        CMs = section_aero["CM"]
+        CMs = section_aero["CM"] + _get_moment_of_curvature(
+            V_normal_changes, V_normal + _apply(AIC, vortex_strengths), V_aft, cos_sweeps, machs
+        )
 
         if not np.is_symbolic(vortex_strengths) and not self._is_guess:
             check_convergence(

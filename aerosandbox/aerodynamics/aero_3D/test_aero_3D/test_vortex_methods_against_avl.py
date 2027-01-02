@@ -82,8 +82,8 @@ def make_analysis(AnalysisClass, airplane, op_point=op_point):
     [
         (asb.VortexLatticeMethod, 0.01, 0.006),
         # Lifting-line theory overestimates the lift of wings with a low aspect ratio, such as the fin
-        # of the conventional airplane, with an aspect ratio of 1.8.
-        (asb.LiftingLine, 0.45, 0.01),
+        # of the conventional airplane, with an aspect ratio of 1.8, and the damping by 3% to 12% here.
+        (asb.LiftingLine, 0.13, 0.01),
     ],
 )
 def test_damping_derivatives(name, avl, AnalysisClass, rel, abs):

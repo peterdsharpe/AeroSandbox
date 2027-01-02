@@ -49,6 +49,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
+    _get_moment_of_curvature,
     _get_swept_section_aerodynamics,
 )
 import copy
@@ -533,7 +534,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             ):  # Variables of the user's problem in the field: its equations go there
                 self.opti, self.opti_provided, self.solve = opti, True, False
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
-        # the angle of attack at 3/4 of the chord. The same holds for `added_velocity`.
+        # the angle of attack at 3/4 of the chord, and the curvature adds a moment (`_get_moment_of_curvature()`). The
+        # same holds for `added_velocity`.
         velocity_changes_along_half_chord = (
             self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
         )
@@ -546,9 +548,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         def get_sections(velocities):
             """Of the velocities at the control points: the angles of attack along the chord [degrees], the speeds in the
             plane perpendicular to the lifting line [m/s], and the aerodynamics of the sections."""
-            V_normal = np.sum(
-                (velocities + velocity_changes_along_half_chord) * normal_directions, axis=1
-            )
+            V_normal_changes = np.sum(velocity_changes_along_half_chord * normal_directions, axis=1)
+            V_normal = np.sum(velocities * normal_directions, axis=1) + V_normal_changes
             V_aft = np.sum(velocities * -local_forward_direction, axis=1)
             V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
@@ -567,6 +568,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
                 xtr_upper=self.xtr_upper,
                 xtr_lower=self.xtr_lower,
             )
+            curvature = _get_moment_of_curvature(V_normal_changes, V_normal, V_aft, cos_sweeps, machs)
+            aero = {**aero, "CM": aero["CM"] + curvature}
             return alphas, V_perpendicular, aero
 
         if by_numbers and self.section_model is not None and _find_in(self, np.library_of) is None:

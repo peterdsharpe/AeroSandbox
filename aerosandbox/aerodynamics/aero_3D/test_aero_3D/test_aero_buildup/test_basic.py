@@ -2467,7 +2467,8 @@ def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
     # The power of the forces alone. In `AeroBuildup`, a strip in rotation keeps two couples even without the airfoil's
     # moment: that of its trailing legs on the wing, and the camber moment of the rotation (thin-airfoil theory). Each has
     # its force, F . u = omega . C (the legs' net force, and the drag on the moment), which its sectional loads hold, so
-    # that their power is not that of these loads alone.
+    # that their power is not that of these loads alone. The lifting lines keep the camber moment too, whose power is
+    # taken out below.
     if Analysis is not asb.AeroBuildup:
         # The force on each panel acts at its center, but that on its chordwise legs at their middles, where it is
         # normal to the flow, and so has no power: take it out.
@@ -2478,7 +2479,7 @@ def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
                 (twin.front_right_vertices, twin.back_right_vertices),
             )
         ]
-        leg_forces, _ = _compute_chordwise_leg_loads(
+        leg_forces, leg_moments = _compute_chordwise_leg_loads(
             op_point=twin.op_point,
             xyz_ref=twin.xyz_ref,
             left_vortex_vertices=twin.left_vortex_vertices,
@@ -2489,6 +2490,13 @@ def test_section_moments_do_no_work_in_rotation(Analysis, rates, flap):
         )
         forces = twin.forces_geometry - np.concatenate(leg_forces, axis=1)
         power = np.sum(forces * twin.freestream_velocities)
+        # The sections' couples, those of the camber moment of the rotation (`_get_moment_of_curvature()`)
+        couples = (
+            twin.moments_geometry
+            - np.concatenate(leg_moments, axis=1)
+            - np.cross(twin.vortex_centers - np.array(twin.xyz_ref), forces)
+        )
+        power = power - np.sum(couples @ rotation_g)
         assert power_over_airspeed(with_moments) == pytest.approx(
             power / op_point.velocity, rel=1e-9
         )
