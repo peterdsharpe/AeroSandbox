@@ -2420,8 +2420,7 @@ class Wing(AeroSandboxObject):
         `subdivide_sections()`) have cut planes of the whole's skin that turn (`_carry_planes()`) and a volume off the
         whole's section by more than 1e-3: there the whole's cross-sections lie in no plane, and the pieces' can't follow
         them (see `_with_carried_planes()`). Exactly, by `volume(per_section=True)` of both, where the wing is numbers
-        (0.3 to 0.6 ms, only for such sections; an estimate from the airfoils and the planes also warned of wings
-        whose pieces are 10 times closer); not where it folds (its `volume()` says so).
+        (0.3 to 0.6 ms), only where an estimate says that it may be near; not where it folds (its `volume()` says so).
         """
         sections = [
             i for i, m in enumerate(mixed)
@@ -2431,6 +2430,27 @@ class Wing(AeroSandboxObject):
             np.is_number([x.xyz_le, x.chord, x.twist_deg]) and _numbers_key(x.airfoil) is not None for x in self.xsecs
         ):  # (Not of the pieces that `volume()` of a smooth wing makes while this checks it)
             return None
+        ### First an estimate, about B / 30 of the volume (the reviewer's, 2027-01-02), B = max|z_a - z_b| |V_a - V_b| / (4 t),
+        ### of the airfoils' z/c at the same x/c, their ends' zg and the thinner one's thickness: about the miss on his random
+        ### wings, and up to 12 times more beside gentle kinks; so the volumes only where it is above a tenth of 1e-3
+        from aerosandbox.geometry._chart import chart_of
+
+        skin, angles, near = pieces._skin_geometry()[2], onp.linspace(0, onp.pi, 33), []
+        for i in sections:
+            try:
+                z = onp.asarray(
+                    [[chart_of(x.airfoil).evaluate(side, angles)[1] for side in (0, 1)] for x in self.xsecs[i : i + 2]],
+                    dtype=float,
+                )  # (end, side, angle)
+            except ValueError:  # (An airfoil without coordinates: its error comes where they are read)
+                continue
+            thickness = max(float(onp.min(onp.max(z[:, 0] - z[:, 1], axis=-1))), 1e-12)
+            turn = onp.linalg.norm(onp.asarray(skin[3][(i + 1) * n] - skin[3][i * n], dtype=float))
+            if onp.max(onp.abs(z[0] - z[1])) * turn / 4 / thickness / 30 > 1e-4:
+                near.append(i)
+        if not near:
+            return None
+        sections = near
         import warnings
 
         checking = _CHECKING_PIECES.set(True)
