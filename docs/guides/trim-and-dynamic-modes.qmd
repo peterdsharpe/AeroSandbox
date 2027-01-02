@@ -321,6 +321,62 @@ print(f"Spiral: {level_equations['spiral']['eigenvalue_real']:.4f} 1/s, against 
 
 Use `climb.airplane`, as here: `Trim` has set its reference point to the center of gravity. With another one, these modes are wrong. `trim.linearize()` also counts the added mass of the air (`asb.added_mass()`): it makes the roll subsidence of this airplane `{python} f"{level_equations['roll_subsidence']['eigenvalue_real'] / modes['roll_subsidence']['eigenvalue_real'] - 1:.0%}"` slower, and its short period oscillates `{python} f"{1 - modes['short_period']['eigenvalue_imag'] / level_equations['short_period']['eigenvalue_imag']:.0%}"` more slowly. A textbook's short period, without added mass, is faster.
 
+## How far do gusts swing it? {#sec-turbulence}
+
+In turbulence, the air itself moves, and the airplane swings about its trim. `lin.turbulence_response()` (experimental) says how far, in the turbulence of the military standard MIL-F-8785C, whose gusts near the ground are shorter: the RMS of each swing, as if a pilot holds the pitch and bank and lets the speed go, as pilots fly through turbulence. `sigma_w` is the RMS of the vertical gust. Near the ground, the standard takes a tenth of the wind 6 m above it: 1.5 m/s in a wind of 15 m/s, which it calls moderate, and 2.3 m/s in a severe one. Here the airplane glides with its engine off, 10 m above the ground:
+
+```{python}
+glide = asb.Trim(
+    airplane=airplane,
+    op_point=asb.OperatingPoint(velocity=35),  # m/s
+    mass_props=mass_props,
+    controls=["Elevator"],
+    thrust=0,
+)
+gusts = glide.linearize().turbulence_response(sigma_w=1.5, height_above_ground=10)  # m/s, m
+
+print(f"Angle of attack: {glide.op_point.alpha_deg:.1f}° ± {gusts['alpha_deg']:.1f}° (RMS)")
+print(f"Sideslip: 0° ± {gusts['beta_deg']:.1f}°")
+print(f"Load factor: 1 ± {gusts['load_factor']:.2f}")
+```
+
+The angles are those of the air over the airplane, with the gusts. The pilot's hands hold the slow phugoid and spiral, so they don't count; the quick swings that the gusts themselves make do. Where the airplane is unstable even with its pitch and bank held, as with its center of gravity too far aft, there is no steady swing: the results are NaN, and a warning names the mode. The climb above, whose spiral grows, has its RMS. A model glider that flies free, whose phugoid and spiral die out within seconds, swings further, up to 2 times: `turbulence_response(hands_off=True)` counts them, as if nobody holds it.
+
+**Keep the stall 7 RMS values away.** Near the stall, the airplane swings further than a linear model says, and it enters the stall far more often than a bell curve with this RMS predicts. So hold the margin as a multiple of the RMS. `turbulence_response()` takes the lift of each instant as that of a steady flow; a real wing's lift builds up over a few chords of travel, and the tail meets the wing's downwash late. In simulated flights with both, of four airplanes from a glider of 67 g to one like this, each with a pilot who holds pitch and bank without delay, the angle that the wing's lift follows swung 0.75 to 0.98 times the RMS, so it is on the safe side for the stall. At a margin of 7 RMS values, at most 3 of 100 flights of 2.5 minutes touched the stall's onset, and none departed; at 6, up to 14 of 100 touched; at 4, up to 83 did, and up to 46 departed. So hold 7 or more. One place where no margin held: that glider of 67 g at its least-sink speed, where the lag takes its Dutch roll close to neutral. This wing's lift bends over here:
+
+```{python}
+alphas = np.linspace(0, 24, 49)  # degrees
+curve = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=35, alpha_deg=alphas)).run()
+slope = np.gradient(curve["CL"], alphas)
+alpha_stall = alphas[np.argmax(slope < slope[0] / 2)]  # Where the lift grows half as fast as at 0°
+print(f"Stall: {alpha_stall:.1f}°, {(alpha_stall - glide.op_point.alpha_deg) / gusts['alpha_deg']:.1f} RMS values above this glide")
+```
+
+The least sink rate without gusts, and with a margin of 7 RMS values in moderate and severe gusts:
+
+```{python}
+for sigma_w in [0, 1.5, 2.3]:  # m/s
+    opti = asb.Opti()
+    speed = opti.variable(init_guess=35, lower=20)  # m/s
+    glide = asb.Trim(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=speed),
+        mass_props=mass_props,
+        controls=["Elevator"],
+        thrust=0,
+    )
+    sink = -speed * np.sind(glide.flight_path_angle_deg)  # m/s
+    opti.minimize(sink)
+    if sigma_w > 0:
+        gusts = glide.linearize().turbulence_response(sigma_w=sigma_w, height_above_ground=10)
+        opti.subject_to(alpha_stall - glide.op_point.alpha_deg >= 7 * gusts["alpha_deg"])
+    sol = opti.solve(verbose=False)
+    print(f"Gusts of {sigma_w} m/s: least sink {sol(sink):.2f} m/s at {sol(speed):.1f} m/s, "
+          f"angle of attack {sol(glide.op_point.alpha_deg):.1f}°")
+```
+
+In calm air, the airplane sinks least at a higher lift coefficient than it glides best, and so at a large angle of attack. In gusts, the optimizer lets it fly just as fast as the margin needs, at a smaller angle of attack, and it sinks a little more. A batch of speeds holds the margin across the range that you fly, as in [Several speeds, several loadings](#sec-several-states).
+
 ## Response to an elevator step
 
 In level flight at 50 m/s, the pilot pulls: the elevator moves up by half a degree, and stays there. `asb.DynamicsRigidBody2DBody` contains the equations of motion, `AeroBuildup` gives the forces at each point in time, and SciPy [steps them forward](dynamics-classes.qmd#sec-dynamics-stack-scipy). This can take a minute:

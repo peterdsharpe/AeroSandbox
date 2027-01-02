@@ -1,5 +1,6 @@
 import casadi as cas
 import pytest
+import numpy as onp
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -382,6 +383,131 @@ def test_subdivide_sections_keeps_the_shape():
     assert fuselage.subdivide_sections(4).xsecs[10].shape == pytest.approx(8)
 
 
+def _body_of_three_shapes() -> asb.Fuselage:
+    """A body from a diamond-like section (1.5) to a boxy one (8), and to a point."""
+    return asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[0, 0, 0], width=0.8, height=0.5, shape=1.5),
+            asb.FuselageXSec(xyz_c=[2, 0, 0.3], width=1.2, height=0.9, shape=8),
+            asb.FuselageXSec(xyz_c=[3, 0, 0.3], radius=0),
+        ]
+    )
+
+
+def test_pieces_lie_on_the_straight_surface(tmp_path):
+    """
+    Between two shapes, the pieces of `subdivide_sections()` are the cross-sections of the straight surface, blends of
+    the two superellipses: so cutting a body changes nothing. Before, each was a superellipse through its corners: 4.8e-3
+    less volume here.
+    """
+    from scipy.integrate import quad
+
+    fuselage = _body_of_three_shapes()
+    pieces = fuselage.subdivide_sections(4)
+    ### Toward the point at the end, whose shape is no part of the surface: superellipses of the body's shape, as before
+    assert all(type(x) is asb.FuselageXSec and x.shape == 8 for x in pieces.xsecs[5:8])
+    for zero in (onp.float64(0), onp.int64(0), onp.array(0.0)):  # Of any zero (before, those of NumPy made blends)
+        point = _body_of_three_shapes()
+        point.xsecs[-1].width = point.xsecs[-1].height = zero
+        assert all(type(x) is asb.FuselageXSec and x.shape == 8 for x in point.subdivide_sections(4).xsecs[5:8])
+    theta = np.linspace(0, 2 * np.pi, 361)
+    a, b = (np.stack(x.get_3D_coordinates(theta), axis=1) for x in fuselage.xsecs[:2])
+    for k, s in enumerate((0.25, 0.5, 0.75), start=1):
+        piece = pieces.xsecs[k]
+        assert np.stack(piece.get_3D_coordinates(theta), axis=1) == pytest.approx((1 - s) * a + s * b, abs=1e-14)
+        ### Its area is that of its outline; its perimeter, the fit of its corner superellipse times the ratio of the
+        ### outline's length to that superellipse's
+        shapes, widths, heights = piece._terms()
+
+        def outline(t, d, terms):  # Of the first quadrant; its derivative if d
+            def f(x, shape):
+                return x ** (2 / shape - d) * (2 / shape) ** d
+
+            c, e = np.cos(t), np.sin(t)
+            yy = sum(w_ / 2 * f(c, s_) for s_, w_, _ in zip(*terms)) * (-e if d else 1)
+            zz = sum(h_ / 2 * f(e, s_) for s_, _, h_ in zip(*terms)) * (c if d else 1)
+            return yy, zz
+
+        def length(terms):
+            return 4 * quad(lambda t: np.hypot(*outline(t, 1, terms)), 0, np.pi / 2, epsabs=0, epsrel=1e-10, limit=200)[0]
+
+        terms = (shapes, widths, heights)
+        area = 4 * quad(lambda t: outline(t, 0, terms)[0] * outline(t, 1, terms)[1], 0, np.pi / 2, epsabs=0, epsrel=1e-13)[0]
+        corner = asb.FuselageXSec(width=piece.width, height=piece.height, shape=piece.shape)
+        perimeter = corner.xsec_perimeter() * length(terms) / length(([piece.shape], [piece.width], [piece.height]))
+        assert piece.xsec_area() == pytest.approx(area, rel=1e-13)
+        assert piece.xsec_perimeter() == pytest.approx(perimeter, rel=1e-8)
+        assert piece.equivalent_radius("perimeter") == pytest.approx(perimeter / (2 * np.pi), rel=1e-8)
+
+    ### So the pieces have the volume of the whole, in each section, also when cut again
+    for cut in (pieces, pieces.subdivide_sections(3)):
+        assert cut.volume() == pytest.approx(fuselage.volume(), rel=1e-12)
+    assert pieces.volume(per_section=True)[:4].sum() == pytest.approx(fuselage.volume(per_section=True)[0], rel=1e-12)
+    half = asb.Fuselage(xsecs=pieces.xsecs[:3])  # Up to halfway between the first two
+    assert half.subdivide_sections(2).volume() == pytest.approx(half.volume(), rel=1e-12)
+    ### A piece whose shape is set is that superellipse: the one through its corners, as before
+    piece = pieces.xsecs[2]
+    assert "blend of 1.5 and 8" in repr(piece)
+    ### Editing its width or height scales each of its superellipses' parts (x and z: of the height, as the axes tilt)
+    edited = piece.copy()
+    before = np.stack(edited.get_3D_coordinates(theta), axis=1) - edited.xyz_c
+    edited.width, edited.height = 2 * edited.width, 0.5 * edited.height
+    after = np.stack(edited.get_3D_coordinates(theta), axis=1) - edited.xyz_c
+    assert after == pytest.approx(before * np.array([0.5, 2, 0.5]), abs=1e-14)
+    fitted = pieces.copy()
+    for xsec in fitted.xsecs:
+        xsec.shape = xsec.shape
+    assert all(xsec._blend is None for xsec in fitted.xsecs)
+    assert fitted.volume() / fuselage.volume() - 1 == pytest.approx(-4.8e-3, abs=1e-4)
+    ### A blend of more than two, and a blend in a smooth loft beside a part that curves, raise errors that say why
+    third = asb.FuselageXSec(xyz_c=[4, 0, 0], radius=0.3, shape=3)
+    with pytest.raises(ValueError, match="three or more superellipses"):
+        asb.Fuselage(xsecs=[piece, third]).subdivide_sections(2)
+    with pytest.raises(ValueError, match="blends two superellipses"):
+        asb.Fuselage(xsecs=pieces.xsecs, loft="smooth").volume()
+    ### Files and copies keep the blends
+    pieces.save(tmp_path / "pieces.asb")
+    for other in (asb.load(tmp_path / "pieces.asb"), pieces.copy()):
+        assert other.xsecs[2]._blend == pytest.approx(piece._blend)
+        assert other.volume() == pytest.approx(fuselage.volume(), rel=1e-14)
+    ### An optimization of a size, and its solution
+    opti = asb.Opti()
+    width = opti.variable(init_guess=1.2, lower=0.5)
+    xsecs = _body_of_three_shapes().xsecs
+    xsecs[1].width = width
+    pieces = asb.Fuselage(xsecs=xsecs).subdivide_sections(2)
+    opti.subject_to(pieces.volume() >= 1.1 * fuselage.volume())
+    opti.minimize(width)
+    solved = opti.solve(verbose=False)(pieces)
+    blend = solved.xsecs[1]._blend
+    assert blend is not None and np.is_number(blend[2])
+    assert solved.volume() == pytest.approx(1.1 * fuselage.volume(), rel=1e-8)
+    assert solved.xsecs[1].xsec_area() == pytest.approx(solved.subdivide_sections(2).xsecs[2].xsec_area(), rel=1e-14)
+
+
+def test_wetted_area_by_simpsons_rule():
+    """
+    Along each section, the perimeter is integrated by Simpson's rule, with the perimeter of the straight surface's
+    outline halfway (a blend of the two superellipses, where the shapes differ): against the exact skin of
+    `mass_properties(areal_density=1)`, before 3.9% and 20% more than it here, as the mean of the two perimeters is
+    more than the perimeter of the outlines between them. (What is left is the slope of the skin, which the formula
+    takes as one for each section.)
+    """
+    F = asb.FuselageXSec
+    circle_to_ellipse = asb.Fuselage(xsecs=[F([0, 0, 0], radius=0.5), F([1, 0, 0], width=1.0, height=0.2)])
+    different = asb.Fuselage(
+        xsecs=[
+            F([1.288, 0.163, 0.162], width=0.941, height=1.084, shape=3.741),
+            F([2.347, -0.106, 0.039], width=0.788, height=0.919, shape=0.526),
+            F([3.514, -0.002, -0.014], width=0.35, height=0.906, shape=0.671),
+            F([4.69, 0.176, 0.097], width=0.505, height=0.888, shape=7.645),
+        ]
+    )
+    for fuselage, error in ((circle_to_ellipse, 0.0213), (different, 0.1054)):
+        skin = fuselage.mass_properties(areal_density=1.0).mass
+        assert fuselage.area_wetted() / skin - 1 == pytest.approx(error, abs=5e-4)
+
+
 def test_wetted_area_of_closed_forms():
     """
     Compares the wetted area with exact values: a sphere, and a cylinder and a box with flat ends.
@@ -506,6 +632,70 @@ def test_projected_area_is_smooth_where_the_largest_end_switches(library, reques
         assert slope == pytest.approx(difference, rel=1e-5)
         slopes.append(slope)
     assert slopes[0] == pytest.approx(slopes[2], rel=1e-2)
+
+
+@pytest.mark.parametrize("library", ["opti", "torch", "jax"])
+def test_pieces_between_shapes_have_derivatives(library, request):
+    """
+    The volume, mass, wetted area, perimeter and distance of the pieces between two shapes (which blend them), by their
+    sizes and shapes: their derivatives equal central differences in each library, and so do their second derivatives
+    those of the first (before, the perimeter's was infinite by a shape, so that an `Opti` of a variable shape stopped
+    at its first iterate). Also where both neighbors of the pieces have a width of zero: there, the derivatives of the
+    volume, mass and distance by either width equal one-sided differences (before, the pieces held the shares of the
+    width, whose derivative was lost there).
+    """
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    points = onp.array([[1.0, 0.3, 0.2], [1.6, -0.1, 0.5], [0.4, 0.0, -0.1]])
+
+    def pieces_of(r, width, second=False):
+        xsecs = _body_of_three_shapes().xsecs
+        xsecs[0].width, xsecs[0].shape, xsecs[1].shape = width + r, 1.5 + r, 8 - 3 * r
+        if width == 0:  # Both zero at r = 0: r is that of the first, or of the second
+            xsecs[0].width, xsecs[1].width = (0 * r, r) if second else (r, 0 * r)
+        return asb.Fuselage(xsecs=xsecs).subdivide_sections(3)
+
+    readers = [
+        lambda f: f.volume(),
+        lambda f: f.mass_properties(density=1.0, areal_density=0.3).Iyy,
+        lambda f: f.mass_properties(density=1.0, areal_density=0.3).x_cg,
+        lambda f: f.area_wetted(),
+        lambda f: f.xsecs[1].xsec_perimeter(),
+        lambda f: np.sum(f.signed_distance(points) * onp.array([1.0, -2.0, 0.5])),
+    ]
+    like = None
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        like = torch.tensor(0.0, dtype=torch.float64)
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        request.getfixturevalue("jax_with_double_precision")
+        like = jax.numpy.asarray(0.0)
+
+    def value(x):
+        return float(np.get_value(x))
+
+    h, k = 1e-6, 1e-4
+    for reader in readers:
+        def f(r):
+            return reader(pieces_of(r, 0.8))
+
+        def first(r):
+            return gradient_of(f, r, like=like)
+
+        assert value(first(0.1)) == pytest.approx((f(0.1 + h) - f(0.1 - h)) / (2 * h), rel=1e-6, abs=1e-9)
+        second = value(gradient_of(first, 0.1, like=like))
+        assert second == pytest.approx((value(first(0.1 + k)) - value(first(0.1 - k))) / (2 * k), rel=1e-5, abs=1e-6)
+
+    ### (Not of the perimeter, whose line has a kink where it opens, nor of the distance of a point on the sheet)
+    opening = [*readers[:3], lambda f: np.sum(f.signed_distance(points[:2]) * onp.array([1.0, -2.0]))]
+    ### By the second width, the volume and the distance (before, 1.02899 for the volume's 1.03310: the pieces toward the
+    ### point took a shape from shares of 0 / 0). (Not the skin's moments: there, the skin of the whole opens from a line)
+    for second, reader in [*((False, r) for r in opening), (True, opening[0]), (True, opening[-1])]:
+        def g(r):
+            return reader(pieces_of(r, 0.0, second))
+
+        assert value(gradient_of(g, 0.0, like=like)) == pytest.approx((g(h) - g(0.0)) / h, rel=1e-5, abs=1e-6)
 
 
 def test_projected_area_is_smooth_where_a_fuselage_turns_through_the_plane():

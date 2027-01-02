@@ -311,8 +311,8 @@ def test_cadquery_step_file(tmp_path, split_leading_edge) -> None:
     solids = cq.importers.importStep(str(path)).solids().vals()
     assert all(solid.isValid() for solid in solids)  # ty: ignore[missing-union-attribute]  # cadquery types `vals()` as any of its kinds of objects
 
-    ### From mm to m. The volumes are not checked for single splines: there, OpenCASCADE's own integration, with few
-    ### points, gives 25% less (and the right value with more points).
+    ### From mm to m. The volumes are not checked for single splines; and of splines, they are by `adaptive_volume()`:
+    ### OpenCASCADE's own integration, with few points, gives 25% less for a wing, and 8% more for this fuselage.
     tips = sum(xsec.xsec_area() for xsec in wing.xsecs)
     half = wing.area("wetted") / 2 + tips
     areas = sorted(solid.Area() / 1e6 for solid in solids)  # ty: ignore[missing-union-attribute]  # As above
@@ -320,7 +320,9 @@ def test_cadquery_step_file(tmp_path, split_leading_edge) -> None:
         [half, half, fuselage.area_wetted() + fuselage.area_base()], rel=5e-3
     )
     if split_leading_edge:
-        volumes = sorted(solid.Volume() / 1e9 for solid in solids)  # ty: ignore[missing-union-attribute]  # As above
+        from aerosandbox.geometry._cad import adaptive_volume
+
+        volumes = sorted(adaptive_volume(solid) / 1e9 for solid in solids)  # ty: ignore[invalid-argument-type]  # As above
         half = wing.volume() / 2
         assert volumes == pytest.approx([half, half, fuselage.volume()], rel=5e-3)
 
@@ -330,3 +332,72 @@ def test_cadquery_export_to_a_path(tmp_path) -> None:
     pytest.importorskip("cadquery")
     airplane = asb.Airplane(wings=[wings["straight"]])
     airplane.export_cadquery_geometry(tmp_path / "airplane.step")
+
+
+def test_cadquery_fuselage_pieces_between_shapes() -> None:
+    """
+    The pieces of a fuselage between two shapes blend both superellipses (see `FuselageXSec._blend`): their CAD runs
+    through points of that outline, so within 1e-5 m of the whole's surface along its edges (its splines between
+    points 1 degree apart), where the superellipses through their corners, as before, are 7.5e-5 m off (in OpenCASCADE's
+    loft, before, 7.6e-3 m).
+    """
+    pytest.importorskip("cadquery")
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[0.5, 0, 0], width=0.8, height=0.5, shape=1.5),
+            asb.FuselageXSec(xyz_c=[2, 0, 0.1], width=1.2, height=0.9, shape=8),
+        ]
+    )
+    pieces = fuselage.subdivide_sections(4)
+    fitted = pieces.copy()
+    for xsec in fitted.xsecs:
+        xsec.shape = xsec.shape  # A superellipse
+    gaps = []
+    for part in (pieces, fitted):
+        (solid,) = asb.Airplane(fuselages=[part]).generate_cadquery_geometry().children
+        solid = shape_of(solid)
+        assert solid.isValid()
+        edge_points = np.array(
+            [edge.positionAt(t).toTuple() for edge in solid.Edges() for t in np.linspace(0, 1, 9)]
+        ) / 1000
+        gaps.append(np.abs(fuselage.signed_distance(edge_points)).max())
+    assert gaps[0] < 1e-5
+    assert gaps[1] == pytest.approx(7.5e-5, rel=0.1)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["pointed ends", "flat ends, two shapes", "a point and a star", "tilted", "smooth", "pieces between shapes"],
+)
+def test_cadquery_fuselage_is_its_surface(name) -> None:
+    """
+    The CAD of a fuselage is its surface: one B-spline surface for each piece of the outlines, ruled between the
+    curves of the cross-sections at the same angle, so a valid solid of the volume of `volume()` (of a smooth loft,
+    that of its straight pieces, which the CAD is built of), within the splines' error (measured: 2e-6 to 2e-5). Before,
+    it was OpenCASCADE's loft, which joined the outlines by its own parameter: from -0.6% (tilted) to -17% (smooth) of
+    the volume.
+    """
+    pytest.importorskip("cadquery")
+    from aerosandbox.geometry._cad import adaptive_volume, fuselage_surface
+    from aerosandbox.geometry._loft import PIECES
+
+    F = asb.FuselageXSec
+    fuselages = {
+        "pointed ends": [F([0, 0, 0], radius=0), F([1, 0, 0.1], width=1.0, height=0.6, shape=3),
+                         F([2.5, 0, 0.1], width=0.8, height=0.9, shape=1.2), F([3, 0, 0.2], radius=0)],
+        "flat ends, two shapes": [F([0.5, 0, 0], width=0.8, height=0.5, shape=1.5), F([2, 0, 0.1], width=1.2, height=0.9, shape=8)],
+        "a point and a star": [F([0, 0, 0], radius=0), F([0.5, 0, 0], width=0.5, height=0.4, shape=0.7),
+                               F([1.5, 0, 0], width=0.8, height=0.7, shape=10)],
+        "tilted": [F([0, 0, 0], [1, 0.2, 0.1], width=0.6, height=0.4, shape=2.5),
+                   F([2, 0.3, 0.2], [1, 0.2, 0.1], width=0.5, height=0.5, shape=5)],
+        "smooth": [F([0, 0, 0], radius=0), F([0.6, 0, 0.05], radius=0.3), F([2, 0, 0.1], width=0.7, height=0.5, shape=3),
+                   F([3, 0, 0.3], radius=0.05)],
+    }
+    if name == "pieces between shapes":
+        fuselage = asb.Fuselage(xsecs=fuselages["flat ends, two shapes"]).subdivide_sections(3)
+    else:
+        fuselage = asb.Fuselage(xsecs=fuselages[name], loft="smooth" if name == "smooth" else "straight")
+    (solid,) = fuselage_surface(fuselage).solids
+    assert solid.isValid() and len(solid.Solids()) == 1
+    reference = fuselage.subdivide_sections(PIECES) if name == "smooth" else fuselage
+    assert adaptive_volume(solid, 1e-9) / 1e9 == pytest.approx(reference.volume(), rel=3e-5)

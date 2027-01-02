@@ -126,7 +126,8 @@ def test_generate_cadquery_geometry_unchanged():
     less than OpenCASCADE's loft of them, with its flap's hinge a corner; the fin's 7e-9; since 2027-01-02, the main
     wing's 5.5e-5 more: the nose of naca2412 is the least x of the parabola through its three points there, and its
     spline has no limiter).
-    The fuselage's pointed ends are vertices since 2027-01-01, where they were ellipses 0.1 mm across (31422 mm^3 more).
+    The fuselage's pointed ends are vertices since 2027-01-01, where they were ellipses 0.1 mm across (31422 mm^3 more);
+    since 2027-01-02 it is its straight surface, of B-splines at the same angle, 4.6e-9 below `volume()` (before, 3.4e-9).
     """
     assembly = make_airplane().generate_cadquery_geometry()
     volumes = {}
@@ -138,7 +139,7 @@ def test_generate_cadquery_geometry_unchanged():
             "Main": 126967916.50207362,
             "Main_1": 126967916.50207362,
             "Fin": 11189694.447051914,
-            "fuselage": 753982234.2690854,
+            "fuselage": 753982233.3802962,
         },
         rel=1e-9,
     )
