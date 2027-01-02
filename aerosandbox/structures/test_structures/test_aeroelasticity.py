@@ -825,8 +825,9 @@ def test_with_trim():
     assert trim.aero["Cm"] == pytest.approx(0, abs=1e-5)
     assert trim.aero["twist_deg"][-1] > 0.1
     assert trim.aero["heave"][-1] > 0.1
-    with pytest.raises(NotImplementedError, match="AeroelasticAnalysis has no deriv"):
+    with pytest.raises(NotImplementedError, match="AeroelasticAnalysis has no derivatives.*alpha_step_deg=2"):
         trim.static_margin
+    assert np.isfinite(trim.get_static_margin(alpha_step_deg=2))  # A secant needs none
 
 
 def test_save(tmp_path):

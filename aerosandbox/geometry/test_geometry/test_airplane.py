@@ -790,6 +790,17 @@ def test_review_compares_analyses_at_the_same_lift_in_each_state():
     assert margin[0, 0] - margin[1, 0] == pytest.approx(0.03 / airplane.c_ref, rel=1e-2)
     spread = review["spread"]["static_margin"]
     assert np.all(spread == np.ptp([review["analyses"][name]["static_margin"] for name in names], axis=0))
+    # Over +-2 degrees too, in one run of each analysis: as `Trim.get_static_margin(alpha_step_deg=2)` takes it; a row of its
+    # own only where it decides otherwise than the local one
+    low, high = (asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=10.0, alpha_deg=3.0 + step), xyz_ref=[0.05, 0, 0]).run()
+                 for step in (-2, 2))  # fmt: skip
+    secant = review["analyses"][names[0]]["static_margin_secant"]
+    assert np.shape(secant) == (2, 2) and secant[0, 0] == pytest.approx(-(high["Cm"] - low["Cm"]) / (high["CL"] - low["CL"]), rel=1e-9)
+    from aerosandbox.design_review import _decide_differently
+
+    differ = any(_decide_differently(review["analyses"][name]["static_margin"], review["analyses"][name]["static_margin_secant"]).any()
+                 for name in names)  # fmt: skip
+    assert ("static margin over ±2°" in text) == differ
     assert np.shape(review["not_trimmed"]) == (2, 2) and review["not_trimmed"].dtype == bool
     assert "worst at" in text and "m/s, 1.4 kg" in text  # The states by speed and mass: the CG follows the mass
     assert np.shape(review["modes"]["spiral"]["eigenvalue_real"]) == (2, 2)
@@ -800,6 +811,7 @@ def test_review_compares_analyses_at_the_same_lift_in_each_state():
     review = asb.review(airplane, asb.OperatingPoint(velocity=np.array([10.0, 12.0, 15.0]), alpha_deg=3.0),
                         analyses=(asb.AeroBuildup,))  # fmt: skip
     assert np.shape(review["analyses"]["AeroBuildup"]["CL"]) == (3,) and review["analyses"]["AeroBuildup"]["static_margin"] is None
+    assert review["analyses"]["AeroBuildup"]["static_margin_secant"] is None
     assert review["not_trimmed"] is None and review["modes"] == {} and review["spread"]["static_margin"] is None
     assert review["states"]["names"].shape == (3,) and review["states"]["names"][2].startswith("15 m/s")
     review = asb.review(airplane, asb.OperatingPoint(velocity=10.0, alpha_deg=3.0), asb.MassProperties(mass=1.0, x_cg=0.05, Ixx=0.1, Iyy=0.1, Izz=0.2),

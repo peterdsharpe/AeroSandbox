@@ -148,6 +148,10 @@ def test_cg_and_static_margin():
     margin = (x_np - 0.05) / airplane.wings[0].mean_aerodynamic_chord() * 100
     assert found["static margin"].value == pytest.approx(margin, abs=0.005)
     assert found["static margin"].unit == "% MAC"
+    low, high = (asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=12, alpha_deg=step), xyz_ref=[0.05, 0, 0.01]).run()
+                 for step in (-2, 2))  # Over +-2 degrees: the one to hold in an optimization
+    secant = -(high["Cm"] - low["Cm"]) / (high["CL"] - low["CL"]) * airplane.c_ref / airplane.wings[0].mean_aerodynamic_chord()
+    assert found["static margin over ±2°"].value == pytest.approx(secant * 100, abs=0.005)
 
 
 def test_third_angle_placement():
