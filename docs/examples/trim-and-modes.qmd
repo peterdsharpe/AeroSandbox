@@ -74,7 +74,7 @@ The slope of the elevator curve is a sign of stability. Up elevator lifts the no
 
 ## The script
 
-Copy it from here, or download [`trim_and_dynamic_modes.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/trim_and_dynamic_modes.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
+Copy it from here, or download [`trim_and_dynamic_modes.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/trim_and_dynamic_modes.py). It needs AeroSandbox 5.0 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -99,7 +99,7 @@ A slowly growing spiral is common and no fault, as long as the pilot has time to
 
 **The weights** of the parts give the mass, the center of gravity, and the **inertia**, which says how hard it is to make the airplane rotate. **The trim** comes from `asb.Trim`, which finds the angle of attack and the elevator deflection at each speed. The forces come from AeroBuildup, AeroSandbox's fast method for a whole airplane. A second method, a vortex lattice, gives nearly the same trim: at `{python} slow` m/s, for the wings and tails alone, it puts the elevator `{python} up_or_down(elevator_lattice)`, and AeroBuildup `{python} up_or_down(elevator_buildup)`.
 
-**The modes** come from `asb.get_modes`. It takes the change of each force with speed, angle, and rate of rotation, and solves the equations of motion for small disturbances. The script checks the period of the phugoid by hand. Lanchester's formula, $\pi\sqrt{2}\, V / g$, holds only for an airplane that is very stable in pitch. Corrected for the **static margin**, the distance from the center of gravity aft to the neutral point (where added lift causes no pitching moment) in mean chords, it differs from `asb.get_modes` by `{python} f"{abs(ex.period_by_hand / ex.period - 1):.1%}"`.
+**The modes** come from `trim.linearize().modes()`, which is experimental. It takes the change of each force with speed, angle, and rate of rotation, with the air that the airplane carries along, and solves the equations of motion for small disturbances about the trim: in level flight, and also in a climb or a turn, where they differ. In a climb of 8 degrees, the script finds the spiral doubling in `{python} duration(np.log(2) / ex.climbing["spiral"]["eigenvalue_real"])`, where in level flight it takes `{python} duration(np.log(2) / modes["spiral"]["eigenvalue_real"])`. The script checks the period of the phugoid by hand. Lanchester's formula, $\pi\sqrt{2}\, V / g$, holds only for an airplane that is very stable in pitch. Corrected for the **static margin**, the distance from the center of gravity aft to the neutral point (where added lift causes no pitching moment) in mean chords, it differs from the modes by `{python} f"{abs(ex.period_by_hand / ex.period - 1):.1%}"`.
 
 ## Use it for your own airplane
 

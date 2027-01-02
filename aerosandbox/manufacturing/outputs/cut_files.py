@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Iterable, Sequence
 
 import numpy as onp
 
+from aerosandbox._files import _to_write
 from aerosandbox._optional_packages import optional_package
 
 if TYPE_CHECKING:
@@ -527,8 +528,7 @@ def write_svg(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
         "</g>",
         "</svg>",
     ]
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = _to_write(path)
     path.write_text("\n".join(svg) + "\n", encoding="utf-8")
     return path
 
@@ -577,7 +577,6 @@ def write_dxf(sheets: "StockSheet | Sequence[StockSheet]", path: str | Path) -> 
     for text, x, y in drawing.labels:
         entity = space.add_text(text, height=_TEXT_HEIGHT, dxfattribs={"layer": "TEXT"})
         entity.set_placement((x, y), align=TextEntityAlignment.MIDDLE_CENTER)
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = _to_write(path)
     document.saveas(path)
     return path

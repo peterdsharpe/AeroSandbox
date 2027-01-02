@@ -1113,10 +1113,12 @@ class _Root(torch.autograd.Function):
         y = f(*aliases)
         u = torch.zeros_like(y, requires_grad=True)
         products = _grad(y, aliases, u)
-        change = _grad(products[1:], [u], tangents)[0]
+        # d from the first run's R_p t, where it has one: the residual of J d + R_p t, a function of (d, x, *p, *t), takes its
+        # derivatives, so one pass through `products` gives it
+        change = _grad(products[1:], [u], tangents)[0] if tangent_of_residual is None else tangent_of_residual.detach()
         d = solve(-change, matrix, False)
-        linearized = _grad(products, [u], [d.detach(), *tangents])[0]  # J d + R_p t at the value of d, as `_linearized(f)`
-        return _Root.apply(d, matrix, _linearized(f), solve, True, linearized, change, x, *inputs)
+        linearized = _grad(products, [u], [d.detach(), *tangents])[0]  # J d + R_p t at the value of d, as `_tangential(f)`
+        return _Root.apply(d, matrix, _tangential(f, len(inputs)), solve, True, linearized, x, *inputs, *tangents)
 
 
 def _alias(x: torch.Tensor) -> torch.Tensor:
@@ -1173,6 +1175,11 @@ def _transposed(f):
         return _pull(lambda x: f(x, *p), (x,), multipliers, 0) - gradient
 
     return residual
+
+
+def _tangential(f, n: int):
+    """The residual of J(x, p) d + R_p(x, p) t = 0, for the derivatives of forward mode, a function of (d, x, *p, *t), with n p."""
+    return lambda d, x, *rest: _jvp(f, (x, *rest[:n]), (d, *rest[n:]))
 
 
 def _linearized(f):
@@ -1258,7 +1265,8 @@ def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     inputs = [x if isinstance(x, torch.Tensor) else np.asarray(x, float) for x in inputs]
-    if any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
+    is_captured = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+    if is_captured or any(isinstance(x, torch.Tensor) and is_symbolic(x) for x in inputs):
         raise NotImplementedError(
             "A solver needs the values of its inputs, which `torch.vmap()` and the capture of a CUDA graph do not have. Use a "
             "loop, or `torch.stack([f(x) for x in xs])`."

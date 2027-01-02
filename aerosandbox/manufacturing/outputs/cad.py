@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 import numpy as onp
 
+from aerosandbox._files import _path, _to_write
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.geometry.part_shapes import _tessellation
 
@@ -130,7 +131,7 @@ def _write_stl(path: Path, points: onp.ndarray, faces: onp.ndarray) -> None:
     normals /= onp.maximum(onp.linalg.norm(normals, axis=1, keepdims=True), 1e-300)
     records = onp.zeros(len(faces), dtype=[("normal", "<f4", 3), ("corners", "<f4", (3, 3)), ("attribute", "<u2")])
     records["normal"], records["corners"] = normals, corners
-    with open(path, "wb") as file:
+    with open(_to_write(path), "wb") as file:
         file.write(b"AeroSandbox".ljust(80, b" "))
         file.write(onp.uint32(len(faces)).tobytes())
         file.write(records.tobytes())
@@ -206,7 +207,7 @@ def export_step(
     assembly = cq.Assembly(name=title)
     for solid, name, color in parts:
         assembly.add(solid, name=name, color=_color(color))
-    assembly.export(str(path), exportType="STEP")
+    assembly.export(str(_to_write(path)), exportType="STEP")
     return assembly
 
 
@@ -247,7 +248,7 @@ def export_stl(
     with optional_package("cad"):
         import cadquery  # noqa: F401
 
-    folder = Path(folder)
+    folder = _path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     written = []
     for volume, name in zip(volumes, _names(volumes)):

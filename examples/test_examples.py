@@ -24,7 +24,8 @@ EXPECTED = {
     # where the model before had 0.346. The vortex lattice's neutral point lies 0.7% of the chord further back still,
     # mostly from the wing's aerodynamic center.
     "stability_and_static_margin.py": {"x_np": 0.696, "x_np_forward": 0.658},
-    "trim_and_dynamic_modes.py": {"static_margin": 0.0987, "period": 34.6},
+    "trim_and_dynamic_modes.py": {"static_margin": 0.0987, "period": 33.6},
+    "requirements_and_review.py": {"sink_rate": 0.383, "tail_chord": 0.0746, "spiral": 0.145},
     "swept_wing_lift_distribution.py": {
         "CL": 0.581,
         "span_efficiency": 0.968,
@@ -40,8 +41,9 @@ def test_every_script_is_tested():
 
 
 @pytest.mark.parametrize("script", EXPECTED)
-def test_example(script, monkeypatch):
+def test_example(script, monkeypatch, tmp_path):
     monkeypatch.setattr(plt, "show", lambda: None)
+    monkeypatch.chdir(tmp_path)  # What a script writes, such as its records, goes there
     variables = runpy.run_path(str(FOLDER / script), run_name="__main__")
     plt.close("all")
 

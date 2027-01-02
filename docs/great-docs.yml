@@ -78,7 +78,7 @@ sections:
     dir: examples
     sidebar_groups:
       - section: Scripts
-        contents: [uav-sizing.qmd, motor-propeller-battery.qmd, airfoil-choice.qmd, wing-lift-distribution.qmd, static-margin.qmd, trim-and-modes.qmd, flying-wing.qmd, minimum-time-climb.qmd, range-and-fuel.qmd, hand-launched-glider.qmd, glide-into-headwind.qmd]
+        contents: [uav-sizing.qmd, motor-propeller-battery.qmd, airfoil-choice.qmd, wing-lift-distribution.qmd, static-margin.qmd, trim-and-modes.qmd, flying-wing.qmd, minimum-time-climb.qmd, range-and-fuel.qmd, hand-launched-glider.qmd, glide-into-headwind.qmd, requirements-and-review.qmd]
       - section: Studies, step by step
         contents: [aircraft-sizing.qmd, solar-uav-sizing.qmd, transport-aircraft-design.qmd, aerostructural-wing.qmd, engine-out-glide.qmd, quadcopter-flip.qmd]
   - title: Accuracy
@@ -534,9 +534,13 @@ reference:
     - title: Dynamics and trajectories
       desc: >-
         Trim an airplane, find its natural modes, and optimize or simulate how it moves. Angles in the `Dynamics`
-        classes are in radians, except for `alpha_deg` and `beta_deg`.
+        classes are in radians, except for `alpha_deg` and `beta_deg`. Experimental, and may change in any 5.x release:
+        `Trim.linearize()`, `LinearizedFlight`, `added_mass()`, `DynamicsRigidBody3DBodyEuler(added_mass=...)` and
+        `DynamicsRigidBody3DBodyQuaternion(added_mass=...)`.
       contents:
         - Trim
+        - LinearizedFlight
+        - added_mass
         - get_modes
         - get_linearized_dynamics
         - get_characteristic_polynomials

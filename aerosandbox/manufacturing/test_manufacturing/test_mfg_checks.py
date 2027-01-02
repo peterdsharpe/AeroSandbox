@@ -75,6 +75,9 @@ def test_check_passes_a_clean_glider(shape):
     findings.raise_if_any()
     has = {name: importlib.util.find_spec(name) is not None for name in ("cadquery", "manifold3d")}
     assert len(findings.skipped) == (not has["cadquery"]) + (not has["manifold3d"])
+    # `asb.review()` leaves the structure's parts to it: a jig tab, which stands out to the building board, is not
+    # "outside the skin"
+    assert [f for f in asb.review(airplane)["findings"] if f.check == "outside the skin"] == []
 
 
 def test_check_valid_geometry():
@@ -767,6 +770,10 @@ def test_check_control_surface_travel():
     found = _of(mfg.check(glider((-45, 20))), "interference")
     assert found and all("Aileron rib" in f.part and "turned to -45.0 deg" in f.what and "deflection_limits_deg" in f.what
                          and "bevel_deg" in f.what for f in found)  # fmt: skip
+    # The hinge turns only as far as all the surfaces on it allow: a flap on it, of (-20, 20), keeps it clear
+    narrowed = glider((-45, 20))
+    narrowed.parts[0].xsecs[0].control_surfaces.append(asb.ControlSurface("Flap", deflection_limits_deg=(-20, 20)))
+    assert _of(mfg.check(narrowed), "interference") == []
 
 
 def test_check_control_surface_travel_by_outer_surfaces():

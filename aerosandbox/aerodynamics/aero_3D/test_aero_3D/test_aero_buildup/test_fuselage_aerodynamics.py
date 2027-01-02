@@ -43,6 +43,25 @@ def test_fits_of_the_submodels():
         np.array([0.316, 0.493, 0.681, 0.836, 0.939]), abs=0.003
     )
 
+    # Lamb's spheroids, prolate and oblate, by Carlson's R_D: alpha_0 = 2/3 a b^2 R_D(b^2, b^2, a^2), beta_0 = 2/3 a b^2
+    # R_D(a^2, b^2, b^2) for the semi-axis a along the axis and b across it. The factor is analytic through the sphere
+    # and the joins of its formulas at fineness ratios of sqrt(2/3) and sqrt(2), where it had a kink at 1.01.
+    from scipy.special import elliprd
+
+    def lamb(fineness_ratio):
+        a, b = fineness_ratio, 1.0
+        alpha_0, beta_0 = 2 / 3 * a * b**2 * elliprd(b**2, b**2, a**2), 2 / 3 * a * b**2 * elliprd(a**2, b**2, b**2)
+        return beta_0 / (2 - beta_0) - alpha_0 / (2 - alpha_0)
+
+    fineness_ratios = np.array([0.05, 0.3, 0.8, (2 / 3) ** 0.5, 0.9, 1.0, 1.005, 1.01, 1.2, 2**0.5, 1.5, 3, 10, 1e3, 1e5])
+    assert munk_apparent_mass_factor(fineness_ratios) == pytest.approx([lamb(f) for f in fineness_ratios], rel=1e-12, abs=1e-14)
+    slopes = [np.gradient_of(munk_apparent_mass_factor, f) for f in fineness_ratios]
+    differences = [(lamb(f * (1 + 1e-6)) - lamb(f * (1 - 1e-6))) / (2e-6 * f) for f in fineness_ratios]
+    assert slopes == pytest.approx(differences, rel=1e-7, abs=1e-12)
+    for join in ((2 / 3) ** 0.5, 2**0.5):  # The slopes on both sides
+        below, above = [np.gradient_of(munk_apparent_mass_factor, join * (1 + step)) for step in (-1e-12, 1e-12)]
+        assert below == pytest.approx(above, rel=1e-10)
+
     # Jorgensen, NASA TR R-474, 1977
     assert jorgensen_eta(np.array([4, 10, 20, 40])) == pytest.approx(
         np.array([0.610, 0.682, 0.752, 0.814]), abs=0.005
