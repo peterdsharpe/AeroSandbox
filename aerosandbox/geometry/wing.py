@@ -3726,7 +3726,7 @@ def _cached(key, compute: Callable):
         value = _CACHE.pop(key, None)
     if value is None:  # Computed outside the lock, so that threads don't wait on each other's splines
         value = onp.array(compute(), dtype=float)  # A copy: the airfoil's own points stay as they are
-        value.setflags(write=False)
+        value.flags.writeable = False  # (Not `setflags()`, which `torch.compile()` can't trace)
     with _CACHE_LOCK:
         _CACHE[key] = value
         if len(_CACHE) > _CACHE_SIZE:
@@ -3747,8 +3747,8 @@ def _numbers_key(obj: AeroSandboxObject, visiting: frozenset = frozenset()) -> t
     except TypeError:
         return None
     keys = []
-    for x in numbers:
-        key = None
+    for i in range(len(numbers)):  # (Not `for x in numbers`: after a graph break in it, `torch.compile()` of PyTorch
+        x, key = numbers[i], None  # 2.16 can't read `x` for `type(x)` or `id(x)`)
         if isinstance(x, AeroSandboxObject):
             key = _numbers_key(x, visiting | {id(obj)})
         elif np.is_number(x) and ((x := onp.asarray(x)).dtype == onp.float64 or x.dtype.kind in "iu"):
