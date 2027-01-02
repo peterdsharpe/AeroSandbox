@@ -654,15 +654,15 @@ class Trim(ImplicitAnalysis):
         shape = self._get_batch_shape(self.op_point)
 
         def mask(value):
-            if not isinstance(value, (float, _onp.ndarray, _onp.number)):
+            if not isinstance(value, (int, float, _onp.ndarray, _onp.number)):
                 return value
             array = _onp.asarray(value)
-            if array.dtype.kind != "f" or (len(is_failed) > 1 and array.ndim == 0):
+            if array.dtype.kind not in "iuf" or (len(is_failed) > 1 and array.ndim == 0):
                 return value  # The same for all points, such as a given angle
-            if len(is_failed) == 1:
-                return _onp.full_like(array, _onp.nan)
+            if len(is_failed) == 1:  # Integers too, as objects keep them: NaN as floats
+                return _onp.full(array.shape, _onp.nan)
             rows = is_failed.reshape(shape + (1,) * (array.ndim - len(shape)))
-            return _onp.where(rows, _onp.nan, array)
+            return _onp.where(rows, _onp.nan, array.astype(float))
 
         self.deflections_deg = {k: mask(v) for k, v in self.deflections_deg.items()}
         self.airplane = self.airplane.with_control_deflections(

@@ -411,7 +411,6 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
         _get_private_data,
         _get_renamed,
         _make,
-        _to_store,
     )
 
     classes = _get_classes()
@@ -519,13 +518,7 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
                 f"the version that saved it stores a `{name}` otherwise",
             )
             # Not `setattr()`, which would call the setters of properties
-            obj.__dict__[k] = _to_store(
-                cls,
-                k,
-                decode_analysis(v)
-                if _is_place_for_analysis(k, cls)
-                else decode_named(k, v),
-            )
+            obj.__dict__[k] = decode_analysis(v) if _is_place_for_analysis(k, cls) else decode_named(k, v)
         return obj
 
     def decode(x):
