@@ -41,3 +41,6 @@ def test_unknown_airfoil_name():
     )
     with pytest.raises(ValueError, match="'not an airfoil' has no coordinates"):
         asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint()).run()
+    for read in (wing.volume, wing.mesh_body, lambda: wing.signed_distance([0.5, 0.5, 0])):  # The wing named, and why
+        with pytest.raises(ValueError, match="'not an airfoil' of the wing 'Untitled' has no coordinates: its name"):
+            read()

@@ -6,8 +6,9 @@ the same parameter on two neighbors (as in `mesh_body()`), with flat faces at it
 that to the closest point of this surface, exactly. It is found in two stages:
 
 1. With the values of the inputs only, in NumPy: each point is compared with samples of each patch of the surface,
-   Newton's method finds the closest point on each patch, and the closest one of all counts. The sign comes from the
-   normal of the surface there, or at an edge, from the sum of the normals of the patches that meet there.
+   Newton's method finds the closest point on each patch, and the closest one of all counts. The sign: whether the
+   point is inside the outline of the surface in its plane (`_inside()`: of a fuselage, `_StraightOutlines` and
+   `_CurvedOutlines`; of a wing, `_AirfoilOutlines`), by itself, not by the normals at its closest point.
 2. With the inputs themselves, in their library: one more step of Newton's method from that point. It does not change
    the value, but gives it the first and second derivatives of the true distance, by the implicit function theorem.
    So the search in 1. needs no derivatives.
@@ -24,12 +25,13 @@ closest point (`_curved_candidates()`); the last step in `_closest()` adds the c
 """
 
 import threading
+from typing import Callable
 
 import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.geometry._common import nonzero, square_root
-from aerosandbox.numpy._dispatch import _precision, convert_like, untraced
+from aerosandbox.numpy._dispatch import _precision, convert_like
 
 # Samples of each patch for the first guess: so many that each piece has one closest point between two samples
 _SAMPLES = 24
@@ -76,18 +78,33 @@ def _monomials(coefficients, exponents, angle):
     return tuple(np.sum(coefficients * t, axis=-1) for t in (term(0, 0), first, second))
 
 
+def _raise_order(weights, n: int) -> list:
+    """Weights of the same polynomial (in Bernstein form), with the Bernstein polynomials of order n - 1."""
+    from scipy.special import comb
+
+    m = np.length(weights) - 1
+    return [
+        sum(
+            weights[i] * comb(m, i) * comb(n - 1 - m, j - i) / comb(n - 1, j)
+            for i in range(max(0, j - (n - 1 - m)), min(m, j) + 1)
+        )
+        for j in range(n)
+    ]
+
+
 class _Airfoils:
     """
     The airfoils of a wing, in three pieces: the upper side, the lower side, and the trailing edge.
 
-    On each, a parameter runs from 0 to pi. On the sides, from the leading edge to the trailing edge, it goes as in
-    `mesh_body()`, whose points are at its even steps: for a Kulfan airfoil, x/c = sin(angle / 2) ** 2; for one of
-    coordinates, the length along the side, as a fraction of all of it, is sin(angle / 2) ** 2, on the cubic spline
-    through the coordinates (or the lines between them) of `Airfoil.repanel()`. On the trailing edge, it goes from
-    its upper to its lower corner.
+    On each side, the parameter is the angle a of the airfoils' charts (`aerosandbox.geometry._chart`), from 0 at the
+    leading edge to pi at the trailing edge, at x/c = sin(a / 2) ** 2 of that side: so the points of two airfoils with
+    the same parameter are at the same x/c, as everywhere else. On the trailing edge, it goes from its upper to its
+    lower corner.
 
-    Kulfan's formula (with N1 = 0.5 and N2 = 1) is a sum of powers of sin(angle / 2) and cos(angle / 2), with exact
-    derivatives also at the leading edge. A spline is a polynomial of that fraction on each of its intervals.
+    The data of a curve is linear in it: x and z are sums of powers of sin(a / 2) and cos(a / 2) (Kulfan's formula, with
+    N1 = 0.5 and N2 = 1, with exact derivatives also at the leading edge; and x = x_le cos^2 + x_te sin^2), plus
+    polynomials on the intervals between the points of all the wing's airfoils (the same for all): cubic in a, or
+    linear in sin(a / 2) ** 2 (sides that are polygons). So a blend of airfoils has the blend of their data.
     """
 
     orientations = onp.array(
@@ -95,179 +112,237 @@ class _Airfoils:
     )  # Of each piece: counterclockwise (1), seen along the normal of the plane
     smooth = False  # Whether the pieces meet without an edge: the trailing edge has two
 
-    def __init__(self, airfoils):
+    def __init__(self, airfoils, charts=None):
         from scipy.special import comb
 
-        from aerosandbox.geometry.airfoil import KulfanAirfoil
+        from aerosandbox.geometry import _chart
 
-        for a in airfoils:
-            if isinstance(a, KulfanAirfoil) and not (
-                onp.all(a.N1 == 0.5) and onp.all(a.N2 == 1)
-            ):
+        charts = [_chart.chart_of(a) for a in airfoils] if charts is None else charts
+
+        def leaves(chart):  # The charts of airfoils (not blends) that a chart is made of
+            if isinstance(chart, (_chart._BlendChart, _chart._SumChart)):
+                return [leaf for c in chart.charts for leaf in leaves(c)]
+            if not isinstance(chart, (_chart._PointsChart, _chart._KulfanChart)):
+                raise NotImplementedError("`signed_distance()` is of the shape without control deflections.")
+            return [chart]
+
+        kulfans = [c for chart in charts for c in leaves(chart) if isinstance(c, _chart._KulfanChart)]
+        for c in kulfans:
+            if not (onp.all(c.n1 == 0.5) and onp.all(c.n2 == 1)):
                 raise NotImplementedError(
                     "`signed_distance()` needs Kulfan airfoils with N1 = 0.5 and N2 = 1."
                 )
-        kulfans = [a for a in airfoils if isinstance(a, KulfanAirfoil)]
-        sizes = sorted(
-            {np.length(a.upper_weights) for a in kulfans}
-            | {np.length(a.lower_weights) for a in kulfans}
-        )
+        if not all(np.is_number(c.z[0]) and np.is_number(c.z[1]) and np.is_number(c.x_le)
+                   for chart in charts for c in leaves(chart)
+                   if isinstance(c, _chart._PointsChart) and not isinstance(c, _chart._TangentChart)):
+            raise NotImplementedError(
+                "`signed_distance()` needs numbers for the coordinates of airfoils other than Kulfan airfoils."
+            )
+        sizes = sorted({len(c.weights[0]) for c in kulfans} | {len(c.weights[1]) for c in kulfans})
         n = sizes[-1] if sizes else 0
+        self.sizes = sizes
         ### Terms: the Bernstein polynomials of order n - 1 times the class function, x, 1 - x (for the trailing
         ### edge), and the modification of the leading edge, for each number of weights
         exponents = [(2 * i + 1, 2 * (n - 1 - i) + 2) for i in range(n)]
         exponents += [(2, 0), (0, 2)] + [(2, 2 * k + 1) for k in sizes]
         self.exponents = onp.array(exponents).T
         self.binomials = onp.array([comb(n - 1, i) for i in range(n)])  # Of the Bernstein polynomials' terms
+        self.n = n
+        has_points = any(isinstance(c, _chart._PointsChart) for chart in charts for c in leaves(chart))
+        ### The intervals of each airfoil: between its points (of a blend, those of both), as many for all, the last ones
+        ### empty (none for Kulfan airfoils alone)
 
-        def raise_order(weights):
-            """Weights of the same polynomial, with the Bernstein polynomials of order n - 1."""
-            m = np.length(weights) - 1
+        def grids(chart):
+            own = [c for c in leaves(chart) if isinstance(c, _chart._PointsChart)]
+            return [_chart.union_knots(own, side) if own else onp.array([0.0, onp.pi]) for side in (0, 1)]
+
+        self.grids = [grids(chart) for chart in charts]
+        self.intervals = max(len(g) - 1 for gs in self.grids for g in gs) if has_points else 0
+        ### The rows of each interval: where it is picked (from, to, in sin^2), where it starts in a and in sin^2, and the
+        ### polynomials (powers 3 to 0) of (coordinate, variable) with 1: z, 0: x, and 0: in a, 1: in sin^2, where any has them
+        points = [c for chart in charts for c in leaves(chart) if isinstance(c, _chart._PointsChart)]
+        sets = [(1, 0)]
+        if any(c.turns_back or any(c.linear) for c in points):
+            sets.append((1, 1))
+        if any(c.turns_back for c in points):
+            sets.append((0, 1))
+        self.rows = {s: 4 + 4 * i for i, s in enumerate(sets)}
+        self.n_rows = 4 + 4 * len(sets)
+        self.nose = _chart.has_nose(charts)
+        if self.nose:  # A fourth piece: the line of a nose of two points (counterclockwise, from the upper side)
+            self.orientations = onp.array([-1, 1, -1, 1])
+        rows = [self._rows(chart, grid) for chart, grid in zip(charts, self.grids)]
+        self.data = np.stack([np.stack([np.concatenate(piece) for piece in row]) for row in rows])  # (xsec, piece, .)
+
+    def _rows(self, chart, grids) -> list:
+        """The data of a chart's pieces, each as a list of arrays to concatenate, on the intervals of `grids` (by side)."""
+        from aerosandbox.geometry import _chart
+        from scipy.special import comb
+
+        if isinstance(chart, _chart._BlendChart):
+            a, b = (self._rows(c, grids) for c in chart.charts)
+            f = chart.fraction
+            return [[p + f * (q - p) for p, q in zip(pa, pb)] for pa, pb in zip(a, b)]
+        if isinstance(chart, _chart._SumChart):  # Linear in the data, but for the intervals' own rows, as they are
+            parts = [self._rows(c, grids) for c in chart.charts]
+            fixed = 4 * self.intervals
             return [
-                sum(
-                    weights[i] * comb(m, i) * comb(n - 1 - m, j - i) / comb(n - 1, j)
-                    for i in range(max(0, j - (n - 1 - m)), min(m, j) + 1)
-                )
-                for j in range(n)
+                [sum(f * p[0] for f, p in zip(chart.shares, piece)), sum(f * p[1] for f, p in zip(chart.shares, piece)),
+                 np.concatenate([piece[0][2][:fixed], sum(f * p[2][fixed:] for f, p in zip(chart.shares, piece))])]
+                for piece in zip(*parts)
             ]
-
-        def side(a, weights, sign):
-            bernstein = [w * comb(n - 1, j) for j, w in enumerate(raise_order(weights))]
-            modification = [
-                a.leading_edge_weight * (k == np.length(weights)) for k in sizes
+        if isinstance(chart, _chart._TangentChart):
+            return self._tangent_rows(chart, grids)
+        k, m, n = len(self.exponents[0]), self.intervals, self.n
+        no_terms = onp.zeros(k)
+        sides = []
+        for side in (0, 1):
+            x_terms, z_terms = no_terms.copy(), no_terms
+            columns = onp.zeros((self.n_rows, m))
+            grid = grids[side]
+            picked = onp.full((2, m), 2.0)
+            if m:
+                j = len(grid) - 1
+                f_grid = onp.sin(grid / 2) ** 2
+                picked[0, :j], picked[1, :j] = f_grid[:-1], f_grid[1:]
+                picked[0, 0], picked[1, j - 1] = -1, 2  # So that the ends are in, too
+                columns[0:2] = picked
+                columns[2, :j], columns[3, :j] = grid[:-1], f_grid[:-1]
+            if isinstance(chart, _chart._KulfanChart):
+                weights = chart.weights[side]
+                size = len(weights)
+                sign = 1 if side == 0 else -1
+                bernstein = [w * comb(n - 1, i) for i, w in enumerate(_raise_order(weights, n))]
+                modification = [chart.leading_edge_weight * (s == size) for s in self.sizes]
+                z_terms = np.stack([*(np.array(b, float) * 1.0 if onp.isscalar(b) else b for b in bernstein),
+                                    sign * chart.te_thickness / 2 + 0.0, 0.0 * chart.te_thickness,
+                                    *(np.array(x, float) * 1.0 if onp.isscalar(x) else x for x in modification)])
+                x_terms = np.concatenate([onp.zeros(n), np.stack([chart.chord + 0.0 * chart.te_thickness,
+                                                                  0.0 * chart.te_thickness]),
+                                          onp.zeros(k - n - 2)])  # x = chord sin^2 (the chord of a tangent, else 1)
+                sides.append([x_terms, z_terms, columns.ravel()])
+                continue
+            x_terms[n], x_terms[n + 1] = float(chart.x_te[side]), float(chart.x_le)  # x = x_te sin^2 + x_le cos^2
+            knots = chart.knots(side)
+            own = _chart._bisect(knots, (grid[:-1] + grid[1:]) / 2)  # The airfoil's interval of each of the grid's
+            z, x_points = onp.asarray(chart.z[side], float), onp.asarray(chart.x[side], float)
+            f_own = onp.asarray(chart.fractions[side], float)
+            j = len(grid) - 1
+            if chart.turns_back is not None or chart.linear[side]:  # Linear in sin^2, from the grid's start
+                f0, f1 = f_own[own], f_own[own + 1]
+                start = onp.sin(grid[:-1] / 2) ** 2 - f0
+                for c, values in ((1, z), (0, x_points)) if chart.turns_back is not None else ((1, z),):
+                    slope = (values[own + 1] - values[own]) / (f1 - f0)
+                    columns[self.rows[c, 1] + 2, :j] = slope  # Power 1 in sin^2
+                    columns[self.rows[c, 1] + 3, :j] = values[own] + slope * start  # Power 0
+                if chart.turns_back is not None:
+                    x_terms = no_terms.copy()
+            else:  # Cubic in a, from the grid's start: the Hermite polynomial of the airfoil's interval, shifted
+                a0, a1 = knots[own], knots[own + 1]
+                m0 = onp.asarray(chart.slopes[side], float)[own]
+                m1 = onp.asarray(chart.slopes_before[side], float)[own + 1]
+                h = a1 - a0
+                d = (z[own + 1] - z[own]) / h
+                c0, c1, c2, c3 = z[own], m0, (3 * d - 2 * m0 - m1) / h, (m0 + m1 - 2 * d) / h**2
+                s = grid[:-1] - a0
+                row = self.rows[1, 0]  # z, cubic in a
+                columns[row + 0, :j] = c3
+                columns[row + 1, :j] = 3 * c3 * s + c2
+                columns[row + 2, :j] = (3 * c3 * s + 2 * c2) * s + c1
+                columns[row + 3, :j] = ((c3 * s + c2) * s + c1) * s + c0
+            sides.append([x_terms, no_terms, columns.ravel()])
+        ### The trailing edge, from its upper corner: cos^2 of that one, sin^2 of the lower one
+        corners = [chart.evaluate(side, onp.array([onp.pi])) for side in (0, 1)]
+        if isinstance(chart, _chart._KulfanChart):
+            edge = [onp.zeros(n), np.stack([0.0 * chart.te_thickness + chart.chord, 0.0 * chart.te_thickness + chart.chord]),
+                    onp.zeros(len(self.sizes))]
+            edge_z = [onp.zeros(n), np.stack([-chart.te_thickness / 2, chart.te_thickness / 2]), onp.zeros(len(self.sizes))]
+            te = [np.concatenate(edge), np.concatenate(edge_z)]
+        else:
+            (xu, zu, _, _), (xl, zl, _, _) = corners
+            te = [
+                onp.concatenate([onp.zeros(n), [float(xl[0]), float(xu[0])], onp.zeros(len(self.sizes))]),
+                onp.concatenate([onp.zeros(n), [float(zl[0]), float(zu[0])], onp.zeros(len(self.sizes))]),
             ]
-            return [*bernstein, sign * a.TE_thickness / 2, 0, *modification]
+        empty = onp.zeros((self.n_rows, m))
+        if m:
+            empty[0:2] = onp.full((2, m), 2.0)
+        pieces = [*sides, [*te, empty.ravel()]]
+        if self.nose:  # The line of a nose of two points, from the upper side's start to the lower one's
+            ends = [onp.zeros(1), onp.zeros(1)] if isinstance(chart, _chart._KulfanChart) else [
+                onp.asarray(chart.evaluate(side, onp.array([0.0]))[1], float) for side in (0, 1)
+            ]
+            x_le = 0.0 if isinstance(chart, _chart._KulfanChart) else float(chart.x_le)
+            pieces.append([
+                onp.concatenate([onp.zeros(n), [x_le, x_le], onp.zeros(len(self.sizes))]),
+                onp.concatenate([onp.zeros(n), [float(ends[1][0]), float(ends[0][0])], onp.zeros(len(self.sizes))]),
+                empty.ravel(),
+            ])
+        return pieces
 
-        ### The splines of the airfoils of coordinates, from the leading edge to the trailing edge
-        splines = {
-            i: self._splines(a)
-            for i, a in enumerate(airfoils)
-            if not isinstance(a, KulfanAirfoil)
-        }
-        self.intervals = max(
-            [len(f) - 1 for sides in splines.values() for f, _, _ in sides], default=0
-        )
-
-        def spline_columns(i, piece):
-            """Where each interval is picked (from, to), where it starts, and its coefficients by power, 3 to 0."""
-            k = self.intervals
-            picked, start, coefficients = (
-                onp.full((2, k), 2.0),
-                onp.zeros(k),
-                onp.zeros((2, 4, k)),
-            )
-            if i in splines and piece < 2:
-                f, c, _ = splines[i][piece]
-                m = len(f) - 1
-                picked[0, :m], picked[1, :m] = f[:-1], f[1:]
-                picked[0, 0], picked[1, m - 1] = -1, 2  # So that the ends are in, too
-                start[:m] = f[:-1]
-                coefficients[:, :, :m] = c.transpose(2, 1, 0)
-            return [*picked.ravel(), *start, *coefficients.ravel()]
-
-        no_terms = [0] * len(exponents)
-        x_side = [0] * n + [1, 0] + [0] * len(sizes)  # x = sin^2
-        rows = []
-        for i, a in enumerate(airfoils):
-            if i in splines:
-                ### The trailing edge, from its upper corner: cos^2 of that one, sin^2 of the lower one
-                corners = splines[i][0][2], splines[i][1][2]
-                pieces = [
-                    no_terms + no_terms,
-                    no_terms + no_terms,
-                    [0] * n
-                    + [corners[1][0], corners[0][0]]
-                    + [0] * len(sizes)
-                    + [0] * n
-                    + [corners[1][1], corners[0][1]]
-                    + [0] * len(sizes),
-                ]
-            else:
-                edge = (
-                    [0] * n
-                    + [-a.TE_thickness / 2, a.TE_thickness / 2]
-                    + [0] * len(sizes)
-                )
-                pieces = [
-                    [*x_side, *side(a, a.upper_weights, 1)],
-                    [*x_side, *side(a, a.lower_weights, -1)],
-                    [0] * n + [1, 1] + [0] * len(sizes) + edge,  # x = sin^2 + cos^2 = 1
-                ]
-            rows.append(
-                np.stack(
-                    [
-                        np.stack(
-                            np.concatenate(
-                                [
-                                    np.stack(
-                                        [
-                                            np.array(x, float) * 1.0
-                                            if onp.isscalar(x)
-                                            else x
-                                            for x in terms
-                                        ]
-                                    ),
-                                    np.array(spline_columns(i, piece), float),
-                                ]
-                            )
-                        )
-                        for piece, terms in enumerate(pieces)
-                    ]
-                )
-            )
-        self.data = np.stack(rows)  # (cross-section, piece, numbers)
-
-    @staticmethod
-    def _splines(airfoil):
+    def _tangent_rows(self, chart, grids) -> list:
         """
-        For each side of an airfoil of coordinates, from the leading edge: the fractions of its length at the points,
-        and the coefficients (interval, power 3 to 0, coordinate) of the polynomials in the fraction from the start of
-        each interval, as `Airfoil.repanel()` makes them, and the point at the trailing edge.
+        `_rows()` of a `_chart._TangentChart`, in the library of its numbers (as the tangents depend on the chords and the
+        places of the cross-sections): its z, cubic in a (or linear in sin^2) between its knots, and x = x_te sin^2 +
+        x_le cos^2.
         """
-        from scipy.interpolate import CubicSpline
+        from aerosandbox.geometry import _chart
 
-        try:
-            upper, lower = (
-                onp.asarray(x, float)
-                for x in (airfoil.upper_coordinates(), airfoil.lower_coordinates())
-            )
-        except (TypeError, ValueError, RuntimeError) as error:
-            raise NotImplementedError(
-                "`signed_distance()` needs numbers for the coordinates of airfoils other than Kulfan airfoils."
-            ) from error
-        (_, upper_is_polygon), (_, lower_is_polygon) = airfoil._resample_sides()
-        ### A plate (no area between its sides) is its lines: its splines would cross each other at the leading edge
-        ring = onp.concatenate([upper, lower[1:]])
-        following = onp.roll(ring, -1, axis=0)
-        if onp.sum(ring[:, 0] * following[:, 1] - ring[:, 1] * following[:, 0]) == 0:
-            upper_is_polygon = lower_is_polygon = True
-        out = []
-        ### The upper side runs from the trailing edge in `repanel()`; backwards, its spline is the same
-        for points, is_polygon, ends in (
-            (upper[::-1], upper_is_polygon, ((1, (0, 1)), (2, (0, 0)))),
-            (lower, lower_is_polygon, ((1, (0, -1)), (2, (0, 0)))),
-        ):
-            distances = onp.concatenate(
-                [[0], onp.cumsum(onp.linalg.norm(onp.diff(points, axis=0), axis=1))]
-            )
-            length = distances[-1]
-            if is_polygon:
-                coefficients = onp.zeros((len(points) - 1, 4, 2))
-                coefficients[:, 2] = (
-                    onp.diff(points, axis=0) / onp.diff(distances)[:, None]
-                )
-                coefficients[:, 3] = points[:-1]
-            else:
-                # (Untraced by `torch.compile()`: SciPy reads an airfoil's points, which are read-only, see `_in_aerosandbox()`)
-                coefficients = untraced(CubicSpline, distances, points, bc_type=ends).c.transpose(
-                    1, 0, 2
-                )
-            ### In the fraction of the length instead of the length
-            coefficients = (
-                coefficients * (length ** onp.array([3, 2, 1, 0]))[None, :, None]
-            )
-            out.append((distances / length, coefficients, points[-1]))
-        return out
+        k, m, n = len(self.exponents[0]), self.intervals, self.n
+        no_terms = onp.zeros(k)
+        zeros = onp.zeros(len(self.sizes))
+
+        def terms(*values):  # At the places of x_te and x_le (or of the trailing edge's corners)
+            return np.concatenate([onp.zeros(n), np.stack([0.0 * values[1] + values[0], 0.0 * values[0] + values[1]]), zeros])
+
+        def padded(row, j):
+            return np.concatenate([row, onp.zeros(m - j)])
+
+        sides = []
+        for side in (0, 1):
+            grid = grids[side]
+            j = len(grid) - 1
+            fixed = onp.zeros((4, m))
+            picked = onp.full((2, m), 2.0)
+            f_grid = onp.sin(grid / 2) ** 2
+            picked[0, :j], picked[1, :j] = f_grid[:-1], f_grid[1:]
+            picked[0, 0], picked[1, j - 1] = -1, 2
+            fixed[0:2] = picked
+            fixed[2, :j], fixed[3, :j] = grid[:-1], f_grid[:-1]
+            rows: list = [fixed[r] for r in range(4)] + [onp.zeros(m)] * (self.n_rows - 4)
+            knots = chart.knots(side)
+            own = _chart._bisect(knots, (grid[:-1] + grid[1:]) / 2)
+            z, slopes = chart.z[side], chart.slopes[side]
+            z0, z1 = _chart._take(z, own), _chart._take(z, own + 1)
+            if chart.linear[side]:  # Linear in sin^2, from the grid's start
+                f_own = onp.asarray(chart.fractions[side], float)
+                f0, f1 = f_own[own], f_own[own + 1]
+                slope = (z1 - z0) / (f1 - f0)
+                row = self.rows[1, 1]
+                rows[row + 2], rows[row + 3] = padded(slope, j), padded(z0 + slope * (f_grid[:-1] - f0), j)
+            else:  # Cubic in a, from the grid's start: the Hermite polynomial of the chart's interval, shifted
+                a0, a1 = knots[own], knots[own + 1]
+                m0, m1 = _chart._take(slopes, own), _chart._take(chart.slopes_before[side], own + 1)
+                h = a1 - a0
+                d = (z1 - z0) / h
+                c0, c1, c2, c3 = z0, m0, (3 * d - 2 * m0 - m1) / h, (m0 + m1 - 2 * d) / h**2
+                s = grid[:-1] - a0
+                row = self.rows[1, 0]
+                rows[row + 0] = padded(c3, j)
+                rows[row + 1] = padded(3 * c3 * s + c2, j)
+                rows[row + 2] = padded((3 * c3 * s + 2 * c2) * s + c1, j)
+                rows[row + 3] = padded(((c3 * s + c2) * s + c1) * s + c0, j)
+            sides.append([terms(chart.x_te[side], chart.x_le), no_terms, np.concatenate(rows)])
+        ### The trailing edge, from its upper corner: cos^2 of that one, sin^2 of the lower one
+        (xu, zu, _, _), (xl, zl, _, _) = (chart.evaluate(side, onp.array([onp.pi])) for side in (0, 1))
+        empty = onp.zeros((self.n_rows, m))
+        if m:
+            empty[0:2] = onp.full((2, m), 2.0)
+        pieces = [*sides, [terms(xl[0], xu[0]), terms(zl[0], zu[0]), empty.ravel()]]
+        if self.nose:  # The line of a nose of two points, from the upper side's start to the lower one's
+            (_, z_upper, _, _), (_, z_lower, _, _) = (chart.evaluate(side, onp.array([0.0])) for side in (0, 1))
+            pieces.append([terms(chart.x_le, chart.x_le), terms(z_lower[0], z_upper[0]), empty.ravel()])
+        return pieces
 
     def xsec_data(self):
         return self.data
@@ -281,12 +356,28 @@ class _Airfoils:
         return onp.zeros(first.shape[:2]), onp.full(first.shape[:2], onp.pi)
 
     def evaluate(self, data, other, end, angle):
+        values = self._evaluate(data, angle)
+        if isinstance(data, onp.ndarray) and not np.is_symbolic(angle):
+            ### In the search: at the trailing edge, the speed in the angle is zero (to rounding, whose direction would be
+            ### noise), so the tangent there is the second derivative's (see `_straight_candidates()`)
+            still = onp.asarray(angle) >= onp.pi
+            values = tuple(onp.where(still, 0.0, v) if i in (1, 4) else v for i, v in enumerate(values))
+        return values
+
+    def _evaluate(self, data, angle):
         k, m = np.shape(self.exponents)[1], self.intervals
-        x, dx, ddx = _monomials(data[..., :k], self.exponents, angle)
-        y, dy, ddy = _monomials(data[..., k : 2 * k], self.exponents, angle)
-        if m == 0:
+        searching = isinstance(data, onp.ndarray) and not np.is_symbolic(angle)
+        if searching:  # (In the search, only the terms that any has: of a tangent's chart, x's two)
+            axes = tuple(range(data.ndim - 1))
+            terms = onp.flatnonzero(onp.any(data[..., :k] != 0, axis=axes) | onp.any(data[..., k : 2 * k] != 0, axis=axes))
+            x, dx, ddx = _monomials(data[..., terms], self.exponents[:, terms], angle)
+            y, dy, ddy = _monomials(data[..., k + terms], self.exponents[:, terms], angle)
+        else:
+            x, dx, ddx = _monomials(data[..., :k], self.exponents, angle)
+            y, dy, ddy = _monomials(data[..., k : 2 * k], self.exponents, angle)
+        if m == 0 or (searching and not onp.any(data[..., 2 * k + 4 * m :] != 0)):  # (No polynomials on intervals)
             return x, dx, ddx, y, dy, ddy
-        ### The splines: the fraction f = sin(angle / 2) ** 2, so f' = sin(angle) / 2 and f'' = cos(angle) / 2
+        ### The polynomials on the intervals, in a or in f = sin(angle / 2) ** 2, with f' = sin(angle) / 2 and f'' = cos(angle) / 2
         column = lambda i: data[..., 2 * k + i * m : 2 * k + (i + 1) * m]  # noqa: E731
         f = np.sin(angle / 2) ** 2
         if isinstance(data, onp.ndarray) and not np.is_symbolic(angle):
@@ -305,20 +396,21 @@ class _Airfoils:
             def pick(values):
                 return np.sum(in_interval * values, axis=-1)
 
-        s = f - pick(column(2))
+        s_a, s_f = angle - pick(column(2)), f - pick(column(3))
         out = []
+        variables = ((s_a, 1.0, 0.0), (s_f, np.sin(angle) / 2, np.cos(angle) / 2))
         for c in range(2):
-            c3, c2, c1, c0 = (pick(column(3 + 4 * c + i)) for i in range(4))
-            value = ((c3 * s + c2) * s + c1) * s + c0
-            slope = (3 * c3 * s + 2 * c2) * s + c1
-            bend = 6 * c3 * s + 2 * c2
-            out.append(
-                (
-                    value,
-                    slope * np.sin(angle) / 2,
-                    bend * np.sin(angle) ** 2 / 4 + slope * np.cos(angle) / 2,
-                )
-            )
+            total = [0.0, 0.0, 0.0]
+            for (coordinate, v), row in self.rows.items():
+                if coordinate != c:
+                    continue
+                s, ds, dds = variables[v]
+                c3, c2, c1, c0 = (pick(column(row + i)) for i in range(4))
+                value = ((c3 * s + c2) * s + c1) * s + c0
+                slope = (3 * c3 * s + 2 * c2) * s + c1
+                bend = 6 * c3 * s + 2 * c2
+                total = [total[0] + value, total[1] + slope * ds, total[2] + bend * ds**2 + slope * dds]
+            out.append(total)
         (sx, sdx, sddx), (sy, sdy, sddy) = out
         return x + sx, dx + sdx, ddx + sddx, y + sy, dy + sdy, ddy + sddy
 
@@ -387,7 +479,9 @@ class _Superellipses:
         )
         data = np.transpose(np.stack([n, charts + 0 * n, signs + 0 * n]), (2, 1, 0))
         ### The parameter is u (or v) on the end with the larger shape: on the other one, its power is then smooth
-        reference = np.maximum(data[:-1, :, :1], data[1:, :, :1])
+        ### (At least 1: for shapes below 1 on both ends, as for a star, the chart of the larger one has an infinite
+        ### derivative at its tip, where the parameter moves the point at infinite speed, and Newton's method missed it)
+        reference = np.maximum(np.maximum(data[:-1, :, :1], data[1:, :, :1]), 1.0)
         return (
             np.concatenate([data[:-1], reference], axis=-1),
             np.concatenate([data[1:], reference], axis=-1),
@@ -397,22 +491,28 @@ class _Superellipses:
         limit = 2 ** (-1 / first[..., 3])  # Where |u| = |v|
         return -limit, limit
 
-    def evaluate(self, data, other, end, x):
-        n, chart, sign = data[..., 0], data[..., 1], data[..., 2]
-        r = data[..., 3] / n  # At least 1
+    def _coordinate(self, data, x):
+        """The coordinate of the chart (u, or v on the sides) at the parameter x, and its derivatives by x."""
+        r = data[..., 3] / data[..., 0]  # At least 1
         ax = np.abs(x)
-        x, dx, ddx = (
+        return (
             np.sign(x) * _power(ax, r),
             r * _power(ax, r - 1),
             r * (r - 1) * np.sign(x) * _power(ax, r - 2),
         )
+
+    def evaluate(self, data, other, end, x):
+        n, chart, sign = data[..., 0], data[..., 1], data[..., 2]
+        x, dx, ddx = self._coordinate(data, x)
         ### The other coordinate: y = (1 - |x|^n)^(1/n), and its derivatives by x
         ax = np.abs(x)
         g = 1 - _power(ax, n)
         y = _power(g, 1 / n)
         dy = -np.sign(x) * _power(ax, n - 1) * _power(g, 1 / n - 1)
-        ddy = -(n - 1) * _power(ax, n - 2) * _power(g, 1 / n - 2)
-        y, dy, ddy = sign * y, sign * (dy * dx), sign * (ddy * dx**2 + dy * ddx)
+        ### (Its second derivative has |x|^(n - 2) dx^2 as the square of |x|^(n/2 - 1) dx: where the chart's power of the
+        ### parameter is large, as for the smaller shape of two very different ones, |x|^(n - 2) alone overflows)
+        ddy_dx2 = -(n - 1) * (_power(ax, n / 2 - 1) * dx) ** 2 * _power(g, 1 / n - 2)
+        y, dy, ddy = sign * y, sign * (dy * dx), sign * (ddy_dx2 + dy * ddx)
         first = (x, dx, ddx)
         second = (y, dy, ddy)
         return tuple(
@@ -426,6 +526,113 @@ class _Superellipses:
 
     def has_area(self, data):
         return True  # If its width and height are not zero
+
+    def corners(self, data_a, data_b):
+        """For patches of the data of both ends, the parameter of their tip (0), where it is a cusp or a corner at
+        either end (of a shape of 1 or below), else NaN (no tip to split at)."""
+        sharpest = onp.minimum(self._smallest(data_a), self._smallest(data_b))
+        return onp.where(sharpest <= 1, 0.0, onp.nan)
+
+    def _smallest(self, data):
+        return data[..., 0]
+
+
+class _BlendedSuperellipses(_Superellipses):
+    """
+    The cross-sections of a fuselage where some blend two superellipses (see `FuselageXSec._blend`), in the pieces of
+    `_Superellipses`: u = y_a u_a + y_b u_b and v = z_a v_a + z_b v_b, each superellipse's point at the same parameter,
+    that of the same angle. Data (..., [shape a, chart, sign, R, shape b, y_a, y_b, z_a, z_b]), the first four as in
+    `_Superellipses` (R the largest of the shapes of both ends), and of `xsec_data()`, the `blend`. `blend` (shapes a,
+    shapes b, y_a, y_b, z_a, z_b), each (cross-section,): half the width and the height of each
+    superellipse, with axes of unit length (linear in the inputs, as shares of the sizes are not where a size is zero).
+    `shapes`: one for each cross-section, for the curve of a smooth loft, which
+    has no blends beside it.
+    """
+
+    def __init__(self, shapes, blend):
+        super().__init__(shapes)
+        self.blend = blend
+
+    def xsec_data(self):
+        return np.stack(self.blend, axis=-1)[:, None, :] * onp.ones((1, 4, 1))
+
+    def ends(self):
+        data = self.xsec_data()  # (cross-section, piece, 6)
+        extra = onp.stack([onp.broadcast_to(x, (4,)) for x in (self._charts, self._signs)], axis=-1)
+        largest = np.maximum(data[..., :1], data[..., 1:2])
+        reference = np.maximum(np.maximum(largest[:-1], largest[1:]), 1.0)  # (As in `_Superellipses.ends()`)
+
+        def layout(d):
+            return np.concatenate([d[..., :1], extra + 0 * d[..., :2], reference, d[..., 1:]], axis=-1)
+
+        return layout(data[:-1]), layout(data[1:])
+
+    def evaluate(self, data, other, end, x):
+        a, b = (
+            super(_BlendedSuperellipses, self).evaluate(
+                np.concatenate([data[..., k : k + 1], data[..., 1:4]], axis=-1), other, end, x
+            )
+            for k in (0, 4)
+        )
+        y_a, y_b, z_a, z_b = (data[..., k] for k in range(5, 9))
+        return tuple(f * p + g * q for p, q, f, g in zip(a, b, (y_a,) * 3 + (z_a,) * 3, (y_b,) * 3 + (z_b,) * 3))
+
+    def _smallest(self, data):
+        return onp.minimum(data[..., 0], data[..., 4])
+
+    def is_inside(self, data, u, v):
+        shape_a, shape_b, y_a, y_b, z_a, z_b = (float(x) for x in data[0, :6])
+        u, v = onp.abs(u), onp.abs(v)
+        low, high = onp.zeros_like(u), onp.full_like(u, onp.pi / 2)  # The angle where the outline has this u
+        for _ in range(60):
+            middle = (low + high) / 2
+            c = onp.cos(middle)
+            beyond = y_a * c ** (2 / shape_a) + y_b * c ** (2 / shape_b) > u
+            low, high = onp.where(beyond, middle, low), onp.where(beyond, high, middle)
+        s = onp.sin((low + high) / 2)
+        return (u < y_a + y_b) & (v < z_a * s ** (2 / shape_a) + z_b * s ** (2 / shape_b))
+
+
+class _SuperellipsesOnCurve(_Superellipses):
+    """
+    The cross-sections of the straight pieces that `_curved_candidates()` searches, for a smooth fuselage whose shape
+    changes along the curve. Data (..., [n, chart, sign, R, ..., on curve]): where the last is 1, in the chart of the curved
+    patches (`_superellipse_on_curve()`), u = x 2^(1/R - 1/n), so that each piece interpolates the curved surface
+    linearly in t at each parameter; else as `_Superellipses`. In NumPy only.
+    """
+
+    def _coordinate(self, data, x):
+        scale = 2 ** (1 / data[..., 3] - 1 / data[..., 0])
+        on_curve = (scale * x, scale + 0 * x, 0 * x)
+        return tuple(
+            onp.where(data[..., -1] > 0, a, b) for a, b in zip(on_curve, super()._coordinate(data, x))
+        )
+
+
+class _Blend:
+    """
+    The curves of the straight pieces that `_curved_candidates()` searches, for a smooth wing of different airfoils
+    whose curves are not linear in their data (splines of coordinates): at each cross-section of the pieces, the blend
+    of the curves of the 4 cross-sections around, each with its share (`_curve_frames()`). Data (..., [4 shares, and
+    the data of each of the 4 curves]). In NumPy only.
+    """
+
+    def __init__(self, curves, size):
+        self.curves, self.size = curves, size  # The curves, and the size of the data of one
+        self.orientations, self.smooth = curves.orientations, curves.smooth
+
+    def _data(self, data, k):
+        return data[..., 4 + k * self.size : 4 + (k + 1) * self.size]
+
+    def ranges(self, first):
+        return self.curves.ranges(self._data(first, 0))
+
+    def evaluate(self, data, other, end, param):
+        out = [0.0] * 6
+        for k in range(4):
+            terms = self.curves.evaluate(self._data(data, k), None, end, param)
+            out = [total + data[..., k] * term for total, term in zip(out, terms)]
+        return tuple(out)
 
 
 def _power(x, exponent):
@@ -448,6 +655,16 @@ _sample_cache = {}
 _sample_lock = threading.Lock()
 
 
+def _stationary(slope, curvature, scale):
+    """
+    Whether the distance is stationary in a parameter where Newton's method stopped, with this slope and curvature: whether
+    one more step, as `_closest()` takes, is within 4 times `scale`, where the method converged. Else the closest point
+    is at the end of its bracket (as at the tip of a cusp or a corner, where the method runs on each side), where the
+    parameter does not move: the step would leave the bracket, along the Taylor series of the other side.
+    """
+    return onp.abs(slope) <= 4 * scale * curvature
+
+
 def _orientations(origins, u_axes, v_axes):
     """For each section: 1 if it goes along the normal of the planes of its cross-sections (u x v), else -1."""
     normals = onp.cross(u_axes[:-1] + u_axes[1:], v_axes[:-1] + v_axes[1:])
@@ -461,8 +678,7 @@ def _straight_candidates(
 ):
     """
     The closest points of the straight patches that can be the closest of all, by Newton's method from samples: for
-    each, the point, its patch (section, piece), parameter and t, the point of the patch, its normal (and that of the
-    mirror image, where the loft is open there), and whether the parameter moves. With `slack` (section,), those of
+    each, the point, its patch (section, piece), parameter and t, the point of the patch, its normal, and whether the parameter moves. With `slack` (section,), those of
     each patch that can be within its slack of the closest point at the ends of the patches (on their cross-sections).
     """
     n_xsecs, n_pieces = len(origins), np.shape(first)[1]
@@ -534,9 +750,18 @@ def _straight_candidates(
     reach = onp.min(sampled, axis=(1, 2))
     ### Newton's method starts at each sample that is closer than its neighbors (a piece can have several closest
     ### points, such as an airfoil's side near its leading edge), if it can be closer than the closest sample
+    ### (Not across a tip of the curve that is a cusp or a corner, `corners()`: there, the distance along the patch has a
+    ### kink, and the closest point on its far side can be beyond the sample next to it)
     local = onp.ones(d2.shape, bool)
     local[..., 1:] &= d2[..., 1:] <= d2[..., :-1]
     local[..., :-1] &= d2[..., :-1] <= d2[..., 1:]
+    if hasattr(curves, "corners"):
+        tip = curves.corners(first, second)[..., None]
+        across = (samples[..., :-1] < tip) & (samples[..., 1:] > tip)
+        if onp.any(across):  # Of the samples next to a tip, only the comparison on their own side counts
+            far = onp.full_like(d2[..., :1], onp.inf)
+            local[..., 1:] |= across & (d2[..., 1:] <= onp.concatenate([d2[..., 2:], far], -1))
+            local[..., :-1] |= across & (d2[..., :-1] <= onp.concatenate([far, d2[..., :-2]], -1))
     if slack is None:
         candidates = (
             local
@@ -568,6 +793,26 @@ def _straight_candidates(
         (param + hi_c) / 2,
         onp.where(k == _SAMPLES - 1, (param + lo_c) / 2, param),
     )
+    ### Where the bracket holds a tip of the curve that is a cusp or a corner (`corners()`: of a superellipse of shape 1
+    ### or below, whose point runs back the way it came), the distance along the patch can have a maximum there, and
+    ### Newton's method, whose bracket follows the slope, the wrong side of it: so it runs on each side
+    tips = curves.corners(data_a, data_b) if hasattr(curves, "corners") else None
+    if tips is not None:
+        split = onp.flatnonzero((lo_c < tips) & (hi_c > tips))
+        ### (Each stops as far short of the tip as Newton's method converges, where the one-sided derivatives hold: at it,
+        ### the sign of zero gives none, and the step would stay)
+        margin = _CONVERGED * (hi_c[split] - lo_c[split])
+        tip = tips[split]
+        i_point, i_section, i_piece, k = (onp.concatenate([x, x[split]]) for x in (i_point, i_section, i_piece, k))
+        p, data_a, data_b = (onp.concatenate([x, x[split]]) for x in (p, data_a, data_b))
+        frames_a, frames_b = (tuple(onp.concatenate([x, x[split]]) for x in f) for f in (frames_a, frames_b))
+        low_side, high_side = (lo_c[split], tip - margin), (tip + margin, hi_c[split])
+        lo_c, hi_c = lo_c.copy(), hi_c.copy()
+        hi_c[split] = low_side[1]
+        lo_c, hi_c = onp.concatenate([lo_c, high_side[0]]), onp.concatenate([hi_c, high_side[1]])
+        start = param[split]
+        param[split] = onp.where(start < low_side[1], start, (low_side[0] + low_side[1]) / 2)
+        param = onp.concatenate([param, onp.where(start > high_side[0], start, (high_side[0] + high_side[1]) / 2)])
 
     def at(param):
         (a, da, dda), (b, db, ddb) = _patch_points(
@@ -649,10 +894,15 @@ def _straight_candidates(
     h_tt = onp.sum(along**2, -1)
     curvature = h_pp - onp.where((t > 0) & (t < 1), h_pt**2 / nonzero(h_tt), 0)
     moves &= curvature > onp.sqrt(eps[0]) * onp.sum(tangent**2, -1)
-    ### Where the parameter's speed is zero (as at the leading edge of a plate), the tangent goes as the second
-    ### derivative; at a cross-section of zero size, as at its side
+    moves &= _stationary(onp.sum(offset * tangent, -1), curvature, _CONVERGED * (hi_c - lo_c))
+    ### Where the parameter's speed is zero (as at the leading edge of a plate, or at the trailing edge in the angle of
+    ### the airfoils' charts), the tangent goes as the second derivative, backward at the end of the parameter's range;
+    ### at a cross-section of zero size, as at its side
+    at_end = param >= samples[i_section, i_piece, _SAMPLES - 1]
     tangent = onp.where(
-        onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, dda + w * (ddb - dda)
+        onp.sum(tangent**2, -1, keepdims=True) > 0,
+        tangent,
+        onp.where(at_end[:, None], -1.0, 1.0) * (dda + w * (ddb - dda)),
     )
     tangent = onp.where(onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, da + db)
     ### The normal's orientation, from which way the patch runs here through the planes of its cross-sections, not from
@@ -671,14 +921,418 @@ def _straight_candidates(
     )
     normal = local[:, None] * onp.cross(tangent, along)
     normal = normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True))
-    mirrored = onp.where(  # Where the first section begins, the mirror image goes on: its normal counts there, too
-        ((i_section == 0) & (t == 0) & is_open)[:, None],
-        normal * onp.array([1, -1, 1]),
-        onp.nan,
+
+    found = i_point, i_section, i_piece, param, t, a + w * along, normal, moves
+    return found if slack is None else (*found, onp.sqrt(d2), samples, spacing)
+
+
+def _inside(points, outlines: list) -> onp.ndarray:
+    """
+    Whether points (point, 3) are inside a part, each by itself: not by the normal at its closest point, which says
+    nothing at tips, edges, rims and sheets. Inside a section, a point is in the plane of the section's cross-section at
+    some fraction t along it, and it is inside if it is inside the outline of the surface in that plane; beyond the
+    ends, in no such plane, it is outside. (So the sign is exact where the planes of a section do not cross inside it,
+    as they would in a fold.)
+
+    `outlines`: groups of sections, each an object (as `_StraightOutlines`, `_CurvedOutlines`) with
+    - `boxes`: (section, 2, 3) the least and the largest coordinates of each section, or None;
+    - `normals`: (section, 3) the normal of all planes of each section, where they are parallel (t is then linear
+      along the line from `origins[:, 0]` to `origins[:, 1]`, (section, 2, 3)), or None: then t is a root of the
+      height of the point over the plane at t, from 16 intervals, by bisection;
+    - `plane(index, t)`: the origin and the two axes of the plane at t of the sections `index`, (..., 3) each, for
+      `index` and `t` of one shape (...);
+    - `contains(index, t, x, y)`: whether the points of coordinates x and y in those axes are inside the outline there.
+    """
+    inside = onp.zeros(len(points), bool)
+    samples = onp.linspace(0, 1, 17)
+    for group in outlines:
+        if group.boxes is None:
+            near = onp.ones((len(points), len(group.origins)), bool)
+        else:
+            size = 1e-9 * (1 + onp.max(onp.abs(group.boxes)))
+            near = onp.all((points[:, None] >= group.boxes[:, 0] - size) & (points[:, None] <= group.boxes[:, 1] + size), -1)
+        if group.normals is not None:  # t is linear
+            span = onp.sum(group.normals * (group.origins[:, 1] - group.origins[:, 0]), -1)
+            i_point, index = onp.nonzero(near & (span != 0))
+            t = onp.sum((points[i_point] - group.origins[index, 0]) * group.normals[index], -1) / span[index]
+            kept = (t >= -1e-12) & (t <= 1 + 1e-12)  # (On an end's plane to rounding, as at the root of a symmetric wing)
+            i_point, index, t = i_point[kept], index[kept], onp.clip(t[kept], 0, 1)
+        else:  # t where the height over the plane at t changes its sign
+            i_point, index = onp.nonzero(near)
+            q = points[i_point]
+
+            def height(index, q, t):
+                """(The normal from just inside the ends where an end is a point or a sheet, whose own is zero.)"""
+                origin, u, v = group.plane(index, t)
+                normal = onp.cross(u, v)
+                _, u, v = group.plane(index, onp.clip(t, 1e-9, 1 - 1e-9))
+                normal = onp.where(onp.any(normal != 0, axis=-1, keepdims=True), normal, onp.cross(u, v))
+                return onp.sum((q - origin) * normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True)), -1)
+
+            f = height(onp.repeat(index[:, None], len(samples), 1), q[:, None], samples + 0 * index[:, None])
+            ### (On an end's plane to rounding, as at the root of a symmetric wing: there)
+            scale = 1e-12 * (1 + onp.max(onp.abs(q), axis=-1, initial=0.0))
+            for end in (0, -1):
+                f[:, end] = onp.where(onp.abs(f[:, end]) <= scale, 0.0, f[:, end])
+            pair, k = onp.nonzero(f[:, :-1] * f[:, 1:] < 0)
+            low, high, f_low, f_high = samples[k], samples[k + 1], f[pair, k], f[pair, k + 1]
+            side = onp.zeros(len(pair))
+            for _ in range(60):  # To the precision of t, by false position of the Illinois kind
+                if onp.all(high - low <= 4e-16):
+                    break
+                middle = onp.clip((low * f_high - high * f_low) / nonzero(f_high - f_low), low, high)
+                middle = onp.where((middle <= low) | (middle >= high), (low + high) / 2, middle)
+                f_middle = height(index[pair], q[pair], middle)
+                left = f_middle * f_low > 0  # The root is beyond the middle
+                f_high = onp.where(left, onp.where(side > 0, f_high / 2, f_high), f_middle)
+                f_low = onp.where(left, f_middle, onp.where(side < 0, f_low / 2, f_low))
+                low, high = onp.where(left, middle, low), onp.where(left, high, middle)
+                side = onp.where(left, 1, -1)
+                done = f_middle == 0
+                low, high = onp.where(done, middle, low), onp.where(done, middle, high)
+            at_sample, j = onp.nonzero(f == 0)  # (And where a sample is a root)
+            pair = onp.concatenate([pair, at_sample])
+            i_point, index, t = i_point[pair], index[pair], onp.concatenate([(low + high) / 2, samples[j]])
+        if len(i_point) == 0:
+            continue
+        ### The point's coordinates in the axes of the plane
+        origin, u, v = group.plane(index, t)
+        r = points[i_point] - origin
+        g11, g12, g22 = onp.sum(u * u, -1), onp.sum(u * v, -1), onp.sum(v * v, -1)
+        r1, r2 = onp.sum(u * r, -1), onp.sum(v * r, -1)
+        det = g11 * g22 - g12**2
+        has_area = det > 0
+        det = onp.where(has_area, det, 1.0)
+        x, y = (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
+        inside[i_point[has_area & group.contains(index, t, x, y)]] = True
+    return inside
+
+
+def _signed_power(cosine, shape):
+    """sign(cosine) |cosine|^(2 / shape): a superellipse's coordinate at an angle (`FuselageXSec.get_3D_coordinates()`)."""
+    return onp.sign(cosine) * onp.abs(cosine) ** (2 / shape)
+
+
+class _StraightOutlines:
+    """
+    Straight sections of a fuselage, for `_inside()`: between cross-sections of `data` (cross-section, piece, numbers;
+    `xsec_data()` of `_Superellipses` or `_BlendedSuperellipses`) and axes `u_axes`, `v_axes` (cross-section, 3), the
+    sections `sections`, all with `parallel` axes (each axis keeps its direction along the section, so the planes
+    of each are parallel), or none. Each end's outline is a sum of superellipses' points at the same angle a (its
+    terms, of the axes times factors that are the terms' shares or half sizes): the ruling at a runs from one end's
+    point to the other's. In the plane at t, of the axes (1 - t) U0 + t U1 and (1 - t) V0 + t V1 (the sums of the
+    terms'), the outline is where the rulings cross it: of terms of one shape, the superellipse of that shape in those
+    axes (as the rulings cross all planes at the same t); else, by bisection in the angle: of parallel axes, where its
+    coordinate along the width is the point's (`_blend()`), else where the ruling crosses the plane in the point's
+    direction (`_ruled()`).
+    """
+
+    def __init__(self, data, origins, u_axes, v_axes, sections, parallel: bool):
+        if data.shape[-1] > 1:  # Blends of two superellipses: shapes, and half sizes of unit axes
+            shapes, y, z = data[:, 0, 0:2], data[:, 0, 2:4], data[:, 0, 4:6]
+        else:
+            shapes, y, z = data[:, 0, :1], onp.ones((len(data), 1)), onp.ones((len(data), 1))
+        ends = onp.stack([sections, sections + 1], -1)  # (section, end)
+        self.origins = origins[ends]
+        self.shapes = shapes[ends]  # (section, end, term)
+        self.u_terms, self.v_terms = y[ends][..., None] * u_axes[ends][:, :, None], z[ends][..., None] * v_axes[ends][:, :, None]
+        self.u_ends, self.v_ends = self.u_terms.sum(2), self.v_terms.sum(2)  # (section, end, 3)
+        extent = onp.abs(self.u_terms).sum(2) + onp.abs(self.v_terms).sum(2)
+        self.boxes = onp.stack([onp.min(self.origins - extent, 1), onp.max(self.origins + extent, 1)], 1)
+        self.normals = None
+        if parallel:
+            normals = onp.cross(self.u_ends.sum(1), self.v_ends.sum(1))
+            self.normals = normals / nonzero(onp.linalg.norm(normals, axis=-1, keepdims=True))
+        ### Whether the terms that have a size are of one shape
+        sized = onp.any(self.u_terms != 0, -1) | onp.any(self.v_terms != 0, -1)
+        first = onp.take_along_axis(self.shapes.reshape(len(sections), -1), onp.argmax(sized.reshape(len(sections), -1),
+                                    -1)[:, None], -1)
+        self.shape = first[:, 0]
+        self.one_shape = onp.all((self.shapes == first[:, :, None]) | ~sized, axis=(1, 2))
+
+    def plane(self, index, t):
+        w = t[..., None]
+        return tuple((1 - w) * x[index, 0] + w * x[index, 1] for x in (self.origins, self.u_ends, self.v_ends))
+
+    def contains(self, index, t, x, y):
+        n = self.shape[index]
+        within = onp.abs(x) ** n + onp.abs(y) ** n < 1
+        blends = onp.flatnonzero(~self.one_shape[index])
+        if len(blends):
+            test = self._blend if self.normals is not None else self._ruled
+            within[blends] = test(index[blends], t[blends], x[blends], y[blends])
+        return within
+
+    def _blend(self, index, t, x, y):
+        """
+        Of parallel axes: whether points of coordinates x, y at t are inside the outline, the sum of the terms'
+        superellipses, each of its share of the axes there. Along it, x falls and y rises with the angle from 0 to
+        pi / 2: the angle where its x is the point's, by bisection, and there, whether the point's y is below it. (As each
+        coordinate at an angle grows with the shape, the outline lies between the superellipses of the least and the
+        largest shape: inside the first, or outside the second, a point needs no bisection.)
+        """
+        w = t[:, None, None]
+        weights = onp.concatenate([1 - w, w], 1)  # (point, end, 1)
+        shapes = self.shapes[index].reshape(len(index), -1)
+        y_shares, z_shares = (
+            (weights * onp.linalg.norm(terms[index], axis=-1)).reshape(len(index), -1) for terms in (self.u_terms, self.v_terms)
+        )
+        y_shares, z_shares = (s / nonzero(s.sum(-1, keepdims=True)) for s in (y_shares, z_shares))
+        x, y = onp.abs(x), onp.abs(y)
+        sized = (y_shares > 0) | (z_shares > 0)
+        least, largest = onp.min(onp.where(sized, shapes, onp.inf), -1), onp.max(onp.where(sized, shapes, 0), -1)
+        within = x**least + y**least < 1
+        open_ = onp.flatnonzero(~within & (x**largest + y**largest < 1))
+        x, y, shapes, y_shares, z_shares = (a[open_] for a in (x, y, shapes, y_shares, z_shares))
+        least, largest = least[open_], largest[open_]
+
+        def g(angle):  # The outline's x there, less the point's
+            return onp.sum(y_shares * onp.cos(angle)[:, None] ** (2 / shapes), -1) - x
+
+        ### (Between the angles where the least and the largest shape's superellipses have the point's x, by false
+        ### position, of the Illinois kind)
+        low, high = (onp.arccos(onp.clip(x, 0, 1) ** (n / 2)) for n in (least, largest))
+        g_low, g_high, side = g(low), g(high), onp.zeros(len(x))
+        angle = low
+        for _ in range(24):
+            angle = onp.where(g_low != g_high, (low * g_high - high * g_low) / nonzero(g_high - g_low), low)
+            angle = onp.clip(angle, low, high)
+            g_angle = g(angle)
+            up = g_angle > 0  # The angle is short of the root
+            g_low = onp.where(up, g_angle, onp.where(side < 0, g_low / 2, g_low))
+            g_high = onp.where(up, onp.where(side > 0, g_high / 2, g_high), g_angle)
+            low, high, side = onp.where(up, angle, low), onp.where(up, high, angle), onp.where(up, 1, -1)
+            if onp.all(onp.abs(g_angle) <= 1e-15):  # Converged, to rounding
+                break
+        s = onp.sin(angle)[:, None]
+        within[open_] = (x < 1) & (y < onp.sum(z_shares * s ** (2 / shapes), -1))
+        return within
+
+    def _ruled(self, index, t, x, y):
+        """Whether points of coordinates x, y in the plane at t are inside the outline where the rulings cross it."""
+        origin, u, v = self.plane(index, t)
+        normal = onp.cross(u, v)
+        g11, g12, g22 = onp.sum(u * u, -1), onp.sum(u * v, -1), onp.sum(v * v, -1)
+        det = nonzero(g11 * g22 - g12**2)
+        shapes, u_terms, v_terms, origins = (a[index] for a in (self.shapes, self.u_terms, self.v_terms, self.origins))
+
+        def crossing(angle):  # The coordinates of the point where the ruling at the angle crosses the plane
+            c, s = (_signed_power(f(angle)[:, None, None], shapes) for f in (onp.cos, onp.sin))
+            a, b = (origins + onp.sum(c[..., None] * u_terms + s[..., None] * v_terms, 2)).transpose(1, 0, 2)
+            fraction = onp.sum(normal * (origin - a), -1) / nonzero(onp.sum(normal * (b - a), -1))
+            r = a + fraction[:, None] * (b - a) - origin
+            r1, r2 = onp.sum(u * r, -1), onp.sum(v * r, -1)
+            return (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
+
+        ### The angle whose crossing is in the point's direction: superellipses keep the quadrant of the angle, so it is
+        ### within a quarter turn of the point's angle, and their direction turns with the angle
+        direction = onp.arctan2(y, x)
+        low, high = direction - onp.pi / 2, direction + onp.pi / 2
+        for _ in range(52):
+            middle = (low + high) / 2
+            p, q = crossing(middle)
+            ahead = (onp.arctan2(q, p) - direction + onp.pi) % (2 * onp.pi) - onp.pi > 0
+            low, high = onp.where(ahead, low, middle), onp.where(ahead, middle, high)
+        ### Inside if on the inner side of the chord between the crossings on both sides of that direction, which the
+        ### outline runs along counterclockwise. (Not by the distances from the origin: where the angle can't resolve the
+        ### outline, as along the side of a box, whose direction changes in less than the rounding of the angle, the
+        ### crossing is not in the point's direction.)
+        (p0, q0), (p1, q1) = crossing(low), crossing(high)
+        return (p1 - p0) * (y - q0) - (q1 - q0) * (x - p0) > 0
+
+
+def _frames_on_curve(curve, gathered, index, t) -> tuple:
+    """
+    Of curved sections (`gathered`: of `_gather_curve()`), the planes at t of those `index`, each (..., 3) of the shape
+    of t (origin, u, v), and their shapes' shares as `_curve_frames()` gives them (or None).
+    """
+    c, v, _ = gathered
+    flat = index.ravel()
+    origin, u, w, share = _curve_frames(curve, c[flat], [x[flat] for x in v], t.ravel())
+    return tuple(x[0].reshape(*t.shape, 3) for x in (origin, u, w)), share
+
+
+class _CurvedOutlines:
+    """
+    The sections of a smooth fuselage where it curves, for `_inside()`: in the plane of its cross-section at t
+    (`_curve_frames()`), the superellipse of its shape there.
+    """
+
+    boxes = normals = None
+
+    def __init__(self, curve, curve_values, data, sections):
+        self.curve, self.curve_values, self.data, self.sections = curve, curve_values, data, sections
+        self.origins = onp.zeros((len(sections), 2, 3))  # (Only their number counts)
+        coefficients, values, curve_data = curve_values  # The numbers of its sections' curves, once
+        self.gathered = _gather_curve(curve, coefficients, values, curve_data, sections, onp.zeros(len(sections), int))
+
+    def _frames(self, index, t):
+        frames, share = _frames_on_curve(self.curve, self.gathered, index, t)
+        shape = self.data[self.sections[index.ravel()], 0, 0] if share is None else share[0]
+        return frames, shape.reshape(t.shape)
+
+    def plane(self, index, t):
+        return self._frames(index, t)[0]
+
+    def contains(self, index, t, x, y):
+        n = self._frames(index, t)[1]
+        return onp.abs(x) ** n + onp.abs(y) ** n < 1
+
+
+def _groups_of_outlines(straight_group: Callable, curved_group: Callable, u_axes, v_axes, has_length, curve) -> list:
+    """
+    The sections with a length, as groups of outlines for `_inside()`: the straight ones in a group of those whose
+    ends' axes are parallel and one of the rest (`straight_group(sections, parallel)`), the curved ones in one
+    (`curved_group(sections)`).
+    """
+    curved = onp.zeros(len(u_axes) - 1, bool) if curve is None else onp.asarray(curve.curved, bool)
+    spans = onp.asarray(has_length, bool)
+    straight = onp.flatnonzero(spans & ~curved)
+
+    def same_direction(a, b):
+        return (onp.linalg.norm(onp.cross(a, b), axis=-1) <= 1e-12 * onp.linalg.norm(a, axis=-1) * onp.linalg.norm(
+            b, axis=-1)) & (onp.sum(a * b, -1) >= 0)
+
+    parallel = same_direction(u_axes[straight], u_axes[straight + 1]) & same_direction(v_axes[straight], v_axes[straight + 1])
+    groups = [straight_group(straight[p], is_parallel) for p, is_parallel in ((parallel, True), (~parallel, False)) if onp.any(p)]
+    if onp.any(curved & spans):
+        groups.append(curved_group(onp.flatnonzero(curved & spans)))
+    return groups
+
+
+def _outlines_of_superellipses(data, origins, u_axes, v_axes, has_length, curve=None, curve_values: tuple = ()) -> list:
+    """The sections of a fuselage with a length, as groups of outlines for `_inside()`."""
+    return _groups_of_outlines(
+        lambda sections, parallel: _StraightOutlines(data, origins, u_axes, v_axes, sections, parallel),
+        lambda sections: _CurvedOutlines(curve, curve_values, data, sections), u_axes, v_axes, has_length, curve,
     )
 
-    found = i_point, i_section, i_piece, param, t, a + w * along, normal, mirrored, moves
-    return found if slack is None else (*found, onp.sqrt(d2), samples, spacing)
+
+class _AirfoilOutlines:
+    """
+    The sections of a wing with a span, for `_inside()`. In the plane at t of a section, the outline is where the
+    surface crosses it: on each side, the points at the same angle a of the airfoils' charts (`_Airfoils`), where the
+    rulings from one cross-section's point to the next one's cross the plane (straight sections, whose planes blend
+    the cross-sections' axes), or the section's own cross-section (where a smooth wing curves: its 4 shapes with their
+    shares, `_curve_frames()`); closed by the trailing edge's line, and the nose's of a nose of two points. A point of
+    coordinates (x, y) in that plane is inside where the line through it along the plane's y axis crosses that outline
+    an odd number of times above it: each side at most once, where its x (which grows from the leading to the trailing
+    edge) is the point's, by false position in a. So points far behind a sharp trailing edge, beside an end or an edge, get
+    their sign from the shape itself, not from the normals where they meet.
+    """
+
+    def __init__(self, curves, data, origins, u_axes, v_axes, sections, parallel: bool, curve=None,
+                 curve_values: tuple = (None, None, None)):
+        self.curves, self.data, self.sections = curves, data, sections
+        self.curve, self.curve_values = curve, curve_values
+        ends = onp.stack([sections, sections + 1], -1)  # (section, end)
+        self.origins, self.u_ends, self.v_ends = origins[ends], u_axes[ends], v_axes[ends]
+        self.boxes = self.normals = None
+        if curve is not None:  # Curved: no planes that are known before; the numbers of its sections' curves, once
+            coefficients, values, curve_data = curve_values
+            self.gathered = [_gather_curve(curve, coefficients, values, curve_data, sections, onp.full(len(sections), piece))
+                             for piece in (0, 1)]
+            return
+        if parallel:
+            normals = onp.cross(self.u_ends.sum(1), self.v_ends.sum(1))
+            self.normals = normals / nonzero(onp.linalg.norm(normals, axis=-1, keepdims=True))
+        ### The boxes of both ends' outlines, from points at 8 angles per interval of the airfoils, widened by twice the
+        ### largest gap between those points' polygon and the curves (at the middles)
+        angles = onp.linspace(0, onp.pi, 8 * max(getattr(curves, "intervals", 0), 1) + 1)
+        points = []
+        for end in (0, 1):
+            for piece in (0, 1):
+                rows = data[ends[:, end], piece]  # (section, numbers)
+                u, _, _, v, _, _ = curves.evaluate(rows[:, None], None, 0, onp.broadcast_to(angles, (len(sections), len(angles))))
+                points.append(self.origins[:, end, None] + u[..., None] * self.u_ends[:, end, None]
+                              + v[..., None] * self.v_ends[:, end, None])
+        gap = onp.max([onp.max(onp.linalg.norm(p[:, 1:-1:2] - (p[:, :-2:2] + p[:, 2::2]) / 2, axis=-1), axis=1) for p in points], axis=0)
+        points = onp.concatenate(points, axis=1)  # (section, point, 3)
+        self.boxes = onp.stack([points.min(1) - 2 * gap[:, None], points.max(1) + 2 * gap[:, None]], 1)
+
+    def plane(self, index, t):
+        if self.curve is not None:
+            origin, u, v, _ = self._frames(index, t)
+            return origin, u, v
+        w = t[..., None]
+        return tuple((1 - w) * x[index, 0] + w * x[index, 1] for x in (self.origins, self.u_ends, self.v_ends))
+
+    def _frames(self, index, t):
+        """Of a curved section: the plane at t of the sections `index` (one shape), and its shapes' shares (or None)."""
+        frames, share = _frames_on_curve(self.curve, self.gathered[0], index, t)
+        return (*frames, None if share is None else [f[0].reshape(t.shape) for f in share])
+
+    def contains(self, index, t, x, y):
+        # What this assumes: in the cross-section's plane, each side of the outline is a graph over x (its x runs
+        # monotonically in the charts' angle a, from the nose at a = 0 to the trailing edge at pi, as no side that
+        # turns back joins another airfoil, `Wing._charts()`), so a point's x meets each side once, and the false
+        # position (Illinois) on x(a) - x finds that a; the point is inside where its y lies between the two sides' y
+        # there, and x between the nose and the trailing edge.
+        curves, n = self.curves, len(index)
+        if self.curve is not None:  # The section's own cross-section there, in its axes
+            share = self._frames(index, t)[3]
+            rows = [g[2] for g in self.gathered]
+            shapes = [[s[index] for s in r] if isinstance(r, list) else [r[index]] for r in rows]
+
+            def at(piece, angle, some):  # The coordinates of the outline's point of a side at the angles
+                parts = [curves.evaluate(s[some], None, 0, angle) for s in (shapes[piece][:1] if share is None else shapes[piece])]
+                w = [1.0] if share is None else [f[some] for f in share]
+                return sum(a * p[0] for a, p in zip(w, parts)), sum(a * p[3] for a, p in zip(w, parts))
+        else:
+            origin, u, v = self.plane(index, t)
+            normal = onp.cross(u, v)
+            g11, g12, g22 = onp.sum(u * u, -1), onp.sum(u * v, -1), onp.sum(v * v, -1)
+            det = nonzero(g11 * g22 - g12**2)
+            ends = [(self.sections[index] + end, self.origins[index, end], self.u_ends[index, end], self.v_ends[index, end])
+                    for end in (0, 1)]
+
+            def at(piece, angle, some):  # Where the rulings at the angles cross the plane, in its coordinates
+                a, b = (o[some] + c[0][:, None] * du[some] + c[3][:, None] * dv[some]
+                        for (j, o, du, dv), c in ((e, curves.evaluate(self.data[e[0][some], piece], None, 0, angle)) for e in ends))
+                fraction = onp.sum(normal[some] * (origin[some] - a), -1) / nonzero(onp.sum(normal[some] * (b - a), -1))
+                r = a + fraction[:, None] * (b - a) - origin[some]
+                r1, r2 = onp.sum(u[some] * r, -1), onp.sum(v[some] * r, -1)
+                return (g22[some] * r1 - g12[some] * r2) / det[some], (g11[some] * r2 - g12[some] * r1) / det[some]
+
+        everything = onp.arange(n)
+        zero, pi = onp.zeros(n), onp.full(n, onp.pi)
+        crossings = onp.zeros(n, int)
+        for piece in (0, 1):  # Each side, where its x is the point's
+            (x0, _), (x1, _) = at(piece, zero, everything), at(piece, pi, everything)
+            some = onp.flatnonzero((x >= x0) & (x < x1))
+            if not len(some):
+                continue
+            ### From x = x0 + (x1 - x0) sin^2(a / 2), which it is where the planes are parallel or the section curves (then
+            ### exactly, as the charts' x are), by false position of the Illinois kind between 0 and pi
+            target, x0, x1 = x[some], x0[some], x1[some]
+            angle = 2 * onp.arcsin(onp.sqrt(onp.clip((target - x0) / nonzero(x1 - x0), 0, 1)))
+            low, high, g_low, g_high = zero[some], pi[some], x0 - target, x1 - target
+            side = onp.zeros(len(some))
+            for _ in range(60):
+                g = at(piece, angle, some)[0] - target
+                if onp.all(onp.abs(g) <= 2e-15 * (1 + onp.abs(target))):  # Converged, to rounding
+                    break
+                up = g < 0  # The angle is short of the root
+                g_low = onp.where(up, g, onp.where(side < 0, g_low / 2, g_low))
+                g_high = onp.where(up, onp.where(side > 0, g_high / 2, g_high), g)
+                low, high, side = onp.where(up, angle, low), onp.where(up, high, angle), onp.where(up, 1, -1)
+                angle = onp.clip((low * g_high - high * g_low) / nonzero(g_high - g_low), low, high)
+            crossings[some] += at(piece, angle, some)[1] > y[some]
+        for angle in (pi, zero):  # The trailing edge's line, and the nose's (of no length where it is one point)
+            (xu, yu), (xl, yl) = at(0, angle, everything), at(1, angle, everything)
+            crosses = (x >= onp.minimum(xu, xl)) & (x < onp.maximum(xu, xl))
+            yc = yu + (x - xu) * (yl - yu) / nonzero(xl - xu)
+            crossings += crosses & (yc > y)
+        return crossings % 2 == 1
+
+
+def _outlines_of_airfoils(curves, data, origins, u_axes, v_axes, has_length, curve=None, curve_values: tuple = ()) -> list:
+    """The sections of a wing with a span, as groups of outlines for `_inside()` (`_AirfoilOutlines`)."""
+    return _groups_of_outlines(
+        lambda sections, parallel: _AirfoilOutlines(curves, data, origins, u_axes, v_axes, sections, parallel),
+        lambda sections: _AirfoilOutlines(curves, data, origins, u_axes, v_axes, sections, False, curve, curve_values),
+        u_axes, v_axes, has_length, curve,
+    )
 
 
 def _search(
@@ -697,6 +1351,7 @@ def _search(
     with_ends=True,
     curve=None,
     curve_values=(),
+    areas=None,
 ):
     """
     Find the closest point of the surface to each point, with the values of the inputs only.
@@ -705,9 +1360,13 @@ def _search(
     (0 to 1 from the first to the second cross-section), whether each of them is free (not at its end), the sign of the
     distance, and a one-hot column of the cross-section of a flat face, if that is closest.
     With `curve` (a `_Curve`) and its numbers `curve_values` (coefficients, values, data of the curves), its curved
-    intervals are curved patches.
+    intervals are curved patches. `areas`: whether each cross-section's curve encloses anything (`curves.has_area()`),
+    if known: it depends on the data only, not on the points, and is costly for the many intervals of airfoils of
+    coordinates.
     """
     n_xsecs, n_pieces = len(origins), np.shape(first)[1]
+    if areas is None:
+        areas = [curves.has_area(data[i]) for i in range(n_xsecs)]
     is_open = bool(is_open)
     lo, hi = curves.ranges(first)
     n_sections = n_xsecs - 1
@@ -716,9 +1375,9 @@ def _search(
             curves, points, origins, u_axes, v_axes, first, second, is_open, eps, has_length
         )
         t_moves = onp.ones(len(found[0]), bool)  # Whether t is free where it is not at an end
-        i_point, i_section, i_piece, param, t, on_surface, normal, mirrored, moves = found
+        i_point, i_section, i_piece, param, t, on_surface, normal, moves = found
     else:
-        i_point, i_section, i_piece, param, t, on_surface, normal, mirrored, moves, t_moves = _curved_candidates(
+        i_point, i_section, i_piece, param, t, on_surface, normal, moves, t_moves = _curved_candidates(
             curve, curves, points, origins, u_axes, v_axes, normals, first, second, is_open, eps, has_length,
             *curve_values,
         )
@@ -738,12 +1397,7 @@ def _search(
     distance = full(onp.linalg.norm(p - on_surface, axis=-1), onp.inf)
     moves = full(moves, 0.0) > 0
     t_moves = full(t_moves, 1.0) > 0
-    param, t, normal, mirrored = (
-        full(param, 0.0),
-        full(t, 0.0),
-        full(normal, 0.0),
-        full(mirrored, onp.nan),
-    )
+    param, t, normal = full(param, 0.0), full(t, 0.0), full(normal, 0.0)
     w = t[..., None]
 
     ### Flat faces at the ends and at steps: where the point's projection is inside the face, its distance to the plane
@@ -758,7 +1412,7 @@ def _search(
             )
         )
         det = g11 * g22 - g12**2
-        if det <= 0 or not curves.has_area(data[i]):
+        if det <= 0 or not areas[i]:
             return None
         r1, r2 = q @ u_axes[i], q @ v_axes[i]
         u, v = (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
@@ -821,7 +1475,7 @@ def _search(
         else onp.full((len(points), 0), onp.inf)
     )
 
-    ### The closest of all, and the sign: from the normals of all that are as close (where patches meet at an edge)
+    ### The closest of all
     flat = distance.reshape(len(points), -1)
     smallest = onp.minimum(flat.min(-1), face_distances.min(-1, initial=onp.inf))
     tie = 1e-9 * (
@@ -829,78 +1483,26 @@ def _search(
         + onp.max(onp.ptp(origins, axis=0))
         + onp.max(onp.linalg.norm(u_axes, axis=-1))
     )
-    best = onp.argmin(flat, axis=-1)
     rows = onp.arange(len(points))
-    best_closest = closest.reshape(len(points), -1, 3)[rows, best]
+    ### Of patches as close, one whose normal faces the point: at a sheet of no volume (as between two cross-sections
+    ### of no width), its two sides are as close, and the side that faces the point is the one that moves toward it as
+    ### the sheet opens (so the derivatives are those of an opening sheet)
+    facing = (flat <= (flat.min(-1) + tie)[:, None]) & (
+        onp.sum((points[:, None] - closest.reshape(len(points), -1, 3)) * normal.reshape(len(points), -1, 3), -1) > 0
+    )
+    best = onp.where(
+        facing.any(-1), onp.argmin(onp.where(facing, flat, onp.inf), axis=-1), onp.argmin(flat, axis=-1)
+    )
     is_face = face_distances.min(-1, initial=onp.inf) < flat.min(-1)
     face = face_distances.argmin(-1) if faces else onp.zeros(len(points), int)
-    if faces:
-        face_point = onp.stack([origins[i] for i, _, _ in faces])[face]
-        face_normal = onp.stack(
-            [onp.broadcast_to(n, points.shape) for _, n, _ in faces], 1
-        )[rows, face]
-        on_face = (
-            points
-            - onp.sum((points - face_point) * face_normal, -1, keepdims=True)
-            * face_normal
-        )
-        best_closest = onp.where(is_face[:, None], on_face, best_closest)
-    to_point = points - best_closest
 
-    ### The sign, from the normal of whatever is closest. Where several are as close (at an edge), from the sum of
-    ### their normals: outside a convex edge, the way to the point is a sum of them with positive factors; inside a
-    ### concave one, with negative ones. (Two opposite normals, as of a flat plate, have nothing inside.)
-    ### (Only those that are as close at the same point: as close at other points, as at the middle of a tube, have
-    ### the same sign as the closest.)
-    same_point = (
-        onp.linalg.norm(
-            closest.reshape(len(points), -1, 3) - best_closest[:, None], axis=-1
-        )
-        <= tie[:, None]
-    )
-    tied = ((flat <= (smallest + tie)[:, None]) & same_point)[..., None]
-    tied_normals = onp.where(tied, normal.reshape(len(points), -1, 3), 0)
-    if curves.smooth:  # The pieces of a curve are one surface: where they meet, their normals count once
-        tied_normals = tied_normals.reshape(len(points), n_sections, n_pieces, 3)
-        counts = onp.maximum(
-            onp.sum(tied.reshape(len(points), n_sections, n_pieces), -1), 1
-        )
-        tied_normals = onp.sum(tied_normals, 2) / counts[..., None]
-    pseudo = onp.sum(tied_normals, axis=1)
-    pseudo = pseudo + onp.nansum(
-        onp.where(tied, mirrored.reshape(len(points), -1, 3), 0), axis=1
-    )
-    t_best = t.reshape(len(points), -1)[rows, best]
-    section = best // n_pieces
-    xsec_of_edge = onp.where(
-        t_best == 0, section, onp.where(t_best == 1, section + 1, -1)
-    )
-    for j, (i, n, over) in enumerate(faces):
-        on_plane = onp.abs(onp.sum((best_closest - origins[i]) * n, -1)) <= tie
-        meets = ((face_distances[:, j] <= smallest + tie) & on_plane) | (
-            xsec_of_edge == i
-        )  # Also where it meets the side
-        pseudo = pseudo + onp.where(meets[:, None], n, 0)
-    ### (Where normals cancel, as of a plate, less than their rounding errors counts as zero: outside)
-    noise = (
-        1e-9
-        * onp.linalg.norm(to_point, axis=-1)
-        * (onp.sum(tied[..., 0], -1) + len(faces))
-    )
-    sign = onp.where(onp.sum(to_point * pseudo, -1) < -noise, -1.0, 1.0)
-    ### An edge at a cross-section without area (the tip of a cone, the line where a fuselage or a plate ends) is
-    ### closest only from outside: it is a convex edge of the body
-    has_area = onp.array(
-        [
-            onp.linalg.norm(onp.cross(u_axes[i], v_axes[i])) > 0
-            and curves.has_area(data[i])
-            for i in range(n_xsecs)
-        ]
-    )
-    at_point = ((t_best == 0) & ~has_area[section]) | (
-        (t_best == 1) & ~has_area[section + 1]
-    )
-    sign = onp.where(at_point & ~is_face, 1.0, sign)
+    ### The sign: whether the point is inside, by itself (`_inside()`): in the plane of the cross-section through it,
+    ### inside the outline of the surface there
+    if isinstance(curves, _Superellipses):
+        outlines = _outlines_of_superellipses(data, origins, u_axes, v_axes, has_length, curve, curve_values)
+    else:
+        outlines = _outlines_of_airfoils(curves, data, origins, u_axes, v_axes, has_length, curve, curve_values)
+    sign = onp.where(_inside(points, outlines), -1.0, 1.0)
 
     ### The answer, as numbers
     lo_flat = onp.broadcast_to(lo, (n_sections, n_pieces)).reshape(-1)
@@ -1028,12 +1630,13 @@ def _to_curved_patch(curve, curves, points, patch, param, t, free_param, free_t,
         (patch @ onp.eye(n_xsecs)[curve.slots[sections, k]]) @ values for k in range(4)
     ]
     coefficient = (patch @ onp.eye(n_sections)[sections]) @ coefficients
-    if curve.shared:
+    if curve.per_section:
         curve_data = patch @ np.reshape(data, (n_sections * n_pieces, -1))
     else:
-        flat = np.reshape(data, (n_xsecs * n_pieces, -1))
+        n_rows = np.shape(data)[0]  # Of the cross-sections, then of the tangents (`Wing._curve_shapes()`)
+        flat = np.reshape(data, (n_rows * n_pieces, -1))
         curve_data = [
-            (patch @ onp.eye(n_xsecs * n_pieces)[curve.slots[sections, k] * n_pieces + pieces]) @ flat
+            (patch @ onp.eye(n_rows * n_pieces)[curve.shape_slots[sections, k] * n_pieces + pieces]) @ flat
             for k in range(4)
         ]
     P, Pp, Pt, Ppp, Ppt, Ptt = _curved_patch(curve, curves, coefficient, gathered_values, curve_data, param, t)
@@ -1070,21 +1673,29 @@ def signed_distance_to_loft(points, loft, split_ends=False):
         return 0 * points if split_ends else 0 * points[..., 0]  # (In the library of the points)
 
     curve = loft.curve
-    curve_arrays = () if curve is None else (curve.coefficients, curve.values)
+    curve_arrays: tuple = ()
+    if curve is not None:  # Its coefficients, values, and the data of the tangents of a wing (`_Curve.shape_slots`)
+        tangents = curve.tangent_data if curve.tangent_data is not None else loft.curves.xsec_data()[:0]
+        curve_arrays = (curve.coefficients, curve.values, tangents)
 
     def search(*values):
         curve_values = ()
         if curve is not None:  # Its coefficients and values, and the data of its curves
-            *values, coefficients, curve_numbers = values
-            curve_values = (coefficients, curve_numbers, values[5 if curve.shared else 7])
+            *values, coefficients, curve_numbers, tangent_numbers = values
+            curve_data = values[5] if curve.per_section else onp.concatenate([values[7], tangent_numbers])
+            curve_values = (coefficients, curve_numbers, curve_data)
         ### Each point's row depends on that point only: in blocks, as the candidates hold copies of their patches'
         ### data (thousands of numbers each, for an airfoil of coordinates), so at most _BLOCK numbers of those
         flat_points, rest = values[0], values[1:]
-        per_point = np.shape(first)[0] * np.shape(first)[1] * (np.shape(first)[2] + _SAMPLES)
+        numbers = np.shape(first)[2]
+        if curve is not None and not curve.per_section and getattr(loft.curves, "intervals", 0):
+            numbers = 4 * numbers  # The pieces of `_curved_candidates()` hold 4 airfoils each (`_Blend`)
+        per_point = np.shape(first)[0] * np.shape(first)[1] * (numbers + _SAMPLES)
         block = max(1, _BLOCK // per_point)
         with onp.errstate(
             all="ignore"
         ):  # Of branches of `np.where()` that do not count
+            areas = [loft.curves.has_area(d) for d in values[7]]  # Once, for all blocks
             return onp.concatenate(
                 [
                     _search(
@@ -1095,6 +1706,7 @@ def signed_distance_to_loft(points, loft, split_ends=False):
                         with_ends=not split_ends,
                         curve=curve,
                         curve_values=curve_values,
+                        areas=areas,
                     )
                     for i in range(0, max(len(flat_points), 1), block)
                 ]
@@ -1111,11 +1723,12 @@ def signed_distance_to_loft(points, loft, split_ends=False):
     n_patches = np.shape(first)[0] * np.shape(first)[1]
     width = _COLUMNS + n_patches + len(loft.origins)
     info = _with_values(search, (np.shape(flat)[0], width), inputs)
+    data = first if curve is None or curve.per_section else loft.curves.xsec_data()  # (Of the search, for the curve)
     if curve is None:
         distance = _closest(loft.curves, flat, info, *arrays)
     else:
-        data = first if curve.shared else loft.curves.xsec_data()
-        distance = _closest(loft.curves, flat, info, *arrays, curve=curve, curve_arrays=(*curve_arrays, data))
+        data = first if curve.per_section else np.concatenate([loft.curves.xsec_data(), curve_arrays[2]])
+        distance = _closest(loft.curves, flat, info, *arrays, curve=curve, curve_arrays=(*curve_arrays[:2], data))
     if not split_ends:
         return np.reshape(distance, shape)
 
@@ -1174,7 +1787,9 @@ def _check_end_planes(loft, sections):
     points = onp.concatenate([a.reshape(-1, 3), b.reshape(-1, 3)])
     if loft.curve is not None:  # And of the curve between them, which can bulge beyond an end's plane
         curve = loft.curve
-        data = first if curve.shared else loft.curves.xsec_data()
+        data = first if curve.per_section else loft.curves.xsec_data()
+        if not curve.per_section and curve.tangent_data is not None:
+            data = np.concatenate([data, curve.tangent_data])
         numbers = [onp.asarray(get_value(x), float) for x in (curve.coefficients, curve.values, data)]
         points = onp.concatenate([points, _curve_points(curve, loft.curves, *numbers, lo, hi, 4 * _SAMPLES, 17)])
     tolerance = 1e-9 * (1 + onp.max(onp.ptp(points, axis=0)))  # Of rounding errors
@@ -1348,8 +1963,10 @@ class _Curve:
         P(p, t) = O(t) + A(p, t) U(t) + B(p, t) V(t),
 
     with O the origin and U, V the axes of the cross-section, and (A, B) its curve at the parameter p: of a wing, the
-    blend of the sections' airfoils, each in proportion to its weight times its chord, as `subdivide_sections()`
-    blends them. (Blending the sections' curves point by point would be a different surface wherever the frames turn,
+    sum of its 4 shapes (the section's two airfoils and their tangents along the curve, `Wing._curve_shapes()`), each
+    times its share, as `subdivide_sections()` blends them (at the same parameter, the same x/c of each side, see
+    `aerosandbox.geometry._chart`); of a fuselage, the superellipse of the shape along the loft (`_loft.limited_curve()`),
+    as `Fuselage.subdivide_sections()` and `volume()` do (`_superellipse_on_curve()`). (Blending the sections' curves point by point would be a different surface wherever the frames turn,
     thinner by about 8% in the bend of a winglet.) Their derivatives by t are in closed form, from those of the
     curve's weights, and of unit vectors: for a = sum of w_j a_j, d(a / |a|) = (a' - â (â . a')) / |a|.
 
@@ -1357,14 +1974,16 @@ class _Curve:
     ----------
     kind : "wing" or "fuselage".
     curved : (section,) which intervals curve, numbers.
-    coefficients : (section, 16 or 25): of interval i, the factors of the Hermite basis functions (`_loft.hermite_bases()`)
-        in the weights of the cross-sections i - 1 to i + 2, 4 each (zero where there is none); of a wing whose root
-        is cut by the plane of symmetry (`Wing._skin_frames()`), then how far that moves its origin and axes at the
+    coefficients : (section, 18 of a fuselage, 24 or 33 of a wing): of interval i, the factors of the Hermite basis functions
+        (`_loft.hermite_bases()`) in the weights of the cross-sections i - 1 to i + 2, 4 each (zero where there is none);
+        of a fuselage, then the limited tangents of its shape at both ends (`_loft.limited_curve()`); of a wing, then
+        the omegas and sigmas of its 4 shapes (`Wing._curve_shapes()`, whose data are in the rows
+        `shape_slots` of its cross-sections' and `tangent_data`), and of a wing whose root is cut by the plane of symmetry (`Wing._skin_frames()`), then how far that moves its origin and axes at the
         start of the interval (zero but at the root), which the cross-section at t moves by max(0, 1 - PIECES t) times
         that, as `mesh_body()` cuts the first of the straight pieces.
     values : (cross-section, m): of a wing, the leading edge, the chord vector (c cos(twist), c sin(twist)) in its
         frames' terms, the chord, the direction of the untwisted chord, and `Wing._span_sign()`; of a fuselage, the center, unit normal, up direction (zero if
-        `has_up` is False), half width, and half height.
+        `has_up` is False), half width, half height, and shape.
     shared : whether the cross-sections have one curve (the same airfoil or shape): then (A, B) depends on p only.
     """
 
@@ -1372,10 +1991,18 @@ class _Curve:
         self.kind, self.curved = kind, onp.asarray(curved, bool)
         self.coefficients, self.values = coefficients, values
         self.shared, self.has_up = bool(shared), bool(has_up)
+        ### Whether the data of its curves are those of the sections (`ends()`), else those of the cross-sections: a
+        ### fuselage's shape along the curve is in `values`, and the sections' data give the charts
+        self.per_section = self.shared or kind == "fuselage"
         n_sections = len(self.curved)
         self.slots = onp.clip(
             onp.arange(n_sections)[:, None] - 1 + onp.arange(4), 0, n_sections
         )  # The cross-sections of each interval's weights
+        ### Of a wing: the rows of the data of its 4 shapes (`Wing._curve_shapes()`), those of the cross-sections and
+        ### then of the tangents (`tangent_data`, (tangent, piece, numbers))
+        self.shape_slots = onp.arange(n_sections)[:, None] + onp.array([0, 0, 1, 1])
+        self.tangent_data = None
+        self.tangent_charts: list = []  # (Their charts)
 
 
 def _cross(a, b):
@@ -1407,7 +2034,8 @@ def _product(f, g):
 def _curve_frames(curve, coefficients, values, t):
     """
     The cross-section at t of curved intervals: its origin and axes, and if not `shared`, the share of each of the 4
-    cross-sections' curves, each with its first and second derivatives by t; see `_curved_patch()`.
+    cross-sections' curves (of a fuselage, its shape instead), each with its first and second derivatives by t; see
+    `_curved_patch()`.
     """
     from aerosandbox.geometry._loft import hermite_bases
 
@@ -1435,13 +2063,13 @@ def _curve_frames(curve, coefficients, values, t):
         xs = [x, zero, zero]
         u_axis = [a - b for a, b in zip(_product(cx, xs), _product(cz, normal))]
         v_axis = [a + b for a, b in zip(_product(cx, normal), _product(cz, xs))]
-        if np.shape(coefficients)[-1] > 16:  # The root of a symmetric wing, cut by its plane, as the first piece is
+        if np.shape(coefficients)[-1] > 24:  # The root of a symmetric wing, cut by its plane, as the first piece is
             from aerosandbox.geometry._loft import PIECES
 
             first = (t < 1 / PIECES + 0 * coefficients[..., 0])[..., None]  # (Its pieces' first cross-section)
             fraction = np.where(first, 1 - PIECES * t[..., None], 0.0)
             for k, axis in enumerate((origin, u_axis, v_axis)):
-                cut = coefficients[..., 16 + 3 * k : 19 + 3 * k]
+                cut = coefficients[..., 24 + 3 * k : 27 + 3 * k]
                 axis[0], axis[1] = axis[0] - fraction * cut, axis[1] + np.where(first, PIECES * cut, 0.0)
     else:
         x_axis = _unit(*(mix(d, slice(3, 6)) for d in range(3)))
@@ -1463,15 +2091,21 @@ def _curve_frames(curve, coefficients, values, t):
         v_axis = _product([mix1(d, 10) for d in range(3)], z_axis)
 
     share = None
-    if not curve.shared:  # Each airfoil in proportion to its weight times its chord: shares f_k = w_k c_k / s
-        chords = [values[k][..., 5] for k in range(4)]
-        s = [mix1(d, 5) for d in range(3)]
+    if curve.kind == "fuselage":
+        if not curve.shared:  # The exponent of the superellipse, with its limited tangents (`_loft.limited_curve()`)
+            share = [bases[d][0] * values[1][..., 11] + bases[d][1] * coefficients[..., 16] + bases[d][2] * values[2][..., 11]
+                     + bases[d][3] * coefficients[..., 17] for d in range(3)]
+    elif not curve.shared:  # The 4 shapes of `Wing._curve_shapes()`: shares f_k = g_k / s, g_k = h_k(t) omega_k
+        ### and s = sum(g_k sigma_k), with h the Hermite basis functions; omega and sigma in the coefficients
+        omega, sigma = ([coefficients[..., 16 + 4 * c + k] for k in range(4)] for c in (0, 1))
+        g = [[bases[d][k] * omega[k] for k in range(4)] for d in range(3)]
+        s = [sum(g[d][k] * sigma[k] for k in range(4)) for d in range(3)]
         s0 = nonzero(s[0])
         share = []
         for k in range(4):
-            f0 = w[0][k] * chords[k] / s0
-            f1 = (w[1][k] * chords[k] - f0 * s[1]) / s0
-            f2 = (w[2][k] * chords[k] - 2 * f1 * s[1] - f0 * s[2]) / s0
+            f0 = g[0][k] / s0
+            f1 = (g[1][k] - f0 * s[1]) / s0
+            f2 = (g[2][k] - 2 * f1 * s[1] - f0 * s[2]) / s0
             share.append((f0, f1, f2))
     return origin, u_axis, v_axis, share
 
@@ -1480,13 +2114,15 @@ def _curved_patch(curve, curves, coefficients, values, data, param, t):
     """
     P(p, t) and its derivatives P_p, P_t, P_pp, P_pt, P_tt, (..., 3) each, at points of curved patches; see `_Curve`.
     `coefficients` (..., 16) are those of the interval of each, `values` a list of 4 arrays (..., m), of its
-    cross-sections i - 1 to i + 2, and `data` the numbers of its curve: (..., numbers), or if not `shared`, a list of
-    4 of them.
+    cross-sections i - 1 to i + 2, and `data` the numbers of its curve: (..., numbers), or if not `per_section`, a list
+    of 4 of them.
     """
     origin, u_axis, v_axis, share = _curve_frames(curve, coefficients, values, t)
 
     ### The curve, (A, B), and its derivatives by p and t
-    if share is None:
+    if share is not None and curve.kind == "fuselage":
+        a, b = _superellipse_on_curve(data, share, param)
+    elif share is None:
         u, du, ddu, v, dv, ddv = curves.evaluate(data, None, 0, param)
         zero = 0 * u
         a = {(0, 0): u, (0, 1): du, (0, 2): ddu, (1, 0): zero, (1, 1): zero, (2, 0): zero}
@@ -1512,15 +2148,73 @@ def _curved_patch(curve, curves, coefficients, values, data, param, t):
     return point(0, 0), point(0, 1), point(1, 0), point(0, 2), point(1, 1), point(2, 0)
 
 
+def _superellipse_on_curve(data, shape, x):
+    """
+    The curve (A, B) of the cross-section of a smooth fuselage whose shape changes along the curve, and its derivatives,
+    as {(times by t, times by p): ...}: the superellipse |u|^n + |v|^n = 1 of the curve's exponent n(t) (`shape`: it
+    and its first two derivatives by t). `data` (..., [n, chart, sign, R]) are those of its section (see
+    `_Superellipses`): the parameter x runs over its range, +-2^(-1/R), in proportion to the coordinate of the chart,
+    u = X 2^(-1/n) with X = x 2^(1/R) from -1 to 1. So at every t, the pieces meet where |u| = |v|, the other coordinate
+    is (1 - |X|^n / 2)^(1/n), and the parameter moves the point at a speed that is nowhere zero. (Where n = R, this is
+    the chart of `_Superellipses`.)
+    """
+    chart, sign, R = data[..., 1], data[..., 2], data[..., 3]
+    n, n1, n2 = shape
+    scale = 2 ** (1 / R)
+    X = x * scale
+    ln2 = onp.log(2)
+    ### The chart's coordinate: u = X c, with c = 2^(-phi) and phi = 1 / n
+    phi, phi1, phi2 = 1 / n, -n1 / n**2, -n2 / n**2 + 2 * n1**2 / n**3
+    c = 2 ** (-phi)
+    c1, c2 = -ln2 * phi1 * c, c * (ln2**2 * phi1**2 - ln2 * phi2)
+    u = {(0, 0): X * c, (0, 1): scale * c, (0, 2): 0 * X, (1, 0): X * c1, (1, 1): scale * c1, (2, 0): X * c2}
+    ### The other: v = g^phi, with g = 1 - E / 2 and E = |X|^n, from 1/2 to 1. (Each power of |X| times log |X| is
+    ### zero at X = 0, where its limit is.)
+    ax, s = np.abs(X), np.sign(X)
+    log = np.log(nonzero(ax))
+    E, E1 = _power(ax, n), _power(ax, n - 1)
+    E_t, E_tt = E * log * n1, E * (log**2 * n1**2 + log * n2)
+    E_x, E_xx, E_xt = n * s * E1, n * (n - 1) * _power(ax, n - 2), s * E1 * n1 * (1 + n * log)
+    g = 1 - E / 2
+    G = np.log(g)
+    g_t, g_tt, g_x, g_xx, g_xt = (-e / 2 / g for e in (E_t, E_tt, E_x, E_xx, E_xt))  # Each over g
+    F_t = phi1 * G + phi * g_t  # Of F = phi log g, so that v = exp(F)
+    F_tt = phi2 * G + 2 * phi1 * g_t + phi * (g_tt - g_t**2)
+    F_x = phi * g_x
+    F_xx = phi * (g_xx - g_x**2)
+    F_xt = phi1 * g_x + phi * (g_xt - g_x * g_t)
+    v0 = sign * g**phi
+    v = {
+        (0, 0): v0,
+        (0, 1): scale * v0 * F_x,
+        (0, 2): scale**2 * v0 * (F_x**2 + F_xx),
+        (1, 0): v0 * F_t,
+        (1, 1): scale * v0 * (F_x * F_t + F_xt),
+        (2, 0): v0 * (F_t**2 + F_tt),
+    }
+    on_side = chart > 0  # There, the parameter goes along v
+    a = {key: np.where(on_side, v[key], u[key]) for key in u}
+    b = {key: np.where(on_side, u[key], v[key]) for key in u}
+    return a, b
+
+
 def _gather_curve(curve, coefficients, values, data, sections, pieces):
     """The numbers of `_curved_patch()` for patches (section, piece), in NumPy; `data` (cross-section or section,
-    piece, numbers): of the sections if `shared`, else of the cross-sections."""
+    piece, numbers): of the sections if `per_section`, else of the cross-sections."""
     slots = curve.slots[sections]
-    if curve.shared:
+    if curve.per_section:
         curve_data = data[sections, pieces]
     else:
-        curve_data = [data[slots[:, k], pieces] for k in range(4)]
+        curve_data = [data[curve.shape_slots[sections, k], pieces] for k in range(4)]
     return coefficients[sections], [values[slots[:, k]] for k in range(4)], curve_data
+
+
+def _interval_lengths(data, k: int, m: int) -> tuple:
+    """The lengths of the intervals of `_Airfoils`' polynomials (where they are picked, from, to), in a and in sin^2."""
+    picked_from, picked_to = (onp.clip(data[..., 2 * k + i * m : 2 * k + (i + 1) * m], 0, 1) for i in (0, 1))
+    f_lengths = onp.maximum(picked_to - picked_from, 0)
+    a_lengths = onp.maximum(2 * onp.arcsin(onp.sqrt(picked_to)) - 2 * onp.arcsin(onp.sqrt(picked_from)), 0)
+    return a_lengths, f_lengths
 
 
 def _extent(curves, data):
@@ -1530,9 +2224,8 @@ def _extent(curves, data):
         return one, one
     k, m = curves.exponents.shape[1], curves.intervals
     bounds = []
-    if m:  # The length of each interval of the splines, in the fraction along them (where it is picked: from, to)
-        picked_from, picked_to = data[..., 2 * k : 2 * k + m], data[..., 2 * k + m : 2 * k + 2 * m]
-        lengths = onp.maximum(onp.minimum(picked_to, 1) - onp.maximum(picked_from, 0), 0)
+    if m:
+        lengths = _interval_lengths(data, k, m)
     n = len(curves.binomials)
     for c in range(2):  # Each power of sin and cos is at most 1; a spline's power s^n at most its interval's length^n
         ### Except Kulfan's terms: weights times Bernstein polynomials, which sum to 1, times sin cos^2 <= 2 / 3^1.5
@@ -1540,9 +2233,65 @@ def _extent(curves, data):
         bound = onp.sum(onp.abs(terms[..., n:]), axis=-1)
         if n:
             bound = bound + onp.max(onp.abs(terms[..., :n]) / curves.binomials, axis=-1) * 2 / 3**1.5
+        if m:  # In a and in sin^2, on the lengths of each interval in them
+            per_interval = 0.0
+            for (coordinate, v), row in curves.rows.items():
+                if coordinate != c:
+                    continue
+                length = lengths[v]
+                columns = [data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(row, row + 4)]
+                per_interval = per_interval + sum(onp.abs(x) * length ** (3 - n) for n, x in enumerate(columns))
+            bound = bound + onp.max(per_interval, axis=-1)
+        bounds.append(bound)
+    return bounds[0], bounds[1]
+
+
+def _difference_extent(curves, data, other, scale=1.0):
+    """
+    Bounds of |u - s u_other| and |v - s v_other| of the curves of `data` and `other` (..., numbers), for any parameter,
+    with s the `scale` of each (...): of the difference of their data where the curves are linear in it (Kulfan
+    airfoils). Else, as airfoils of coordinates are not, from samples: their largest difference, plus the largest slope
+    of each times half the samples' spacing.
+    """
+    scale = onp.reshape(onp.asarray(scale, float), onp.shape(scale) + (1,) * (onp.ndim(data) - onp.ndim(scale)))
+    if isinstance(curves, _Superellipses) or curves.intervals == 0:
+        return _extent(curves, data - scale * other)
+    angle = onp.linspace(0, onp.pi, 16 * _SAMPLES)
+    u, _, _, v, _, _ = (
+        a - scale * b
+        for a, b in zip(*(curves.evaluate(x[..., None, :], None, 0, angle) for x in (data, other)))
+    )
+    slopes = [a + onp.abs(scale[..., 0]) * b for a, b in zip(_slope_bound(curves, data), _slope_bound(curves, other))]
+    sampled = [onp.max(onp.abs(x), -1) + s * (angle[1] - angle[0]) / 2 for x, s in zip((u, v), slopes)]
+    ### Where neither has polynomials on intervals (Kulfan airfoils among others), that of the difference of their data
+    k, m = curves.exponents.shape[1], curves.intervals
+    none = ~onp.any(data[..., 2 * k + 4 * m :] != 0, -1) & ~onp.any(other[..., 2 * k + 4 * m :] != 0, -1)
+    difference = data - scale * other
+    difference[..., 2 * k :] = 0.0
+    difference[..., 2 * k : 2 * k + 2 * m] = 2.0  # Intervals of no length
+    linear = _extent(curves, difference)
+    return tuple(onp.where(none, onp.minimum(a, b), a) for a, b in zip(sampled, linear))
+
+
+def _slope_bound(curves, data):
+    """Bounds of |du / dp| and |dv / dp| of airfoils (`_Airfoils`) of `data` (..., numbers), for any parameter p."""
+    k, m = curves.exponents.shape[1], curves.intervals
+    a, b = curves.exponents
+    if m:
+        lengths = _interval_lengths(data, k, m)
+    bounds = []
+    for c in range(2):  # Each term s^a c^b has a slope of at most (a + b) / 2; a polynomial in sin^2, times 1/2
+        bound = onp.sum(onp.abs(data[..., c * k : (c + 1) * k]) * (a + b) / 2, axis=-1)
         if m:
-            columns = [data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(3 + 4 * c, 7 + 4 * c)]
-            bound = bound + onp.max(sum(onp.abs(x) * lengths ** (3 - n) for n, x in enumerate(columns)), axis=-1)
+            per_interval = 0.0
+            for (coordinate, v), row in curves.rows.items():
+                if coordinate != c:
+                    continue
+                length, factor = lengths[v], (1.0, 0.5)[v]
+                c3, c2, c1 = (data[..., 2 * k + i * m : 2 * k + (i + 1) * m] for i in range(row, row + 3))
+                slope = 3 * onp.abs(c3) * length**2 + 2 * onp.abs(c2) * length + onp.abs(c1)
+                per_interval = per_interval + factor * onp.where(lengths[1] > 0, slope, 0)
+            bound = bound + onp.max(per_interval, axis=-1)
         bounds.append(bound)
     return bounds[0], bounds[1]
 
@@ -1572,8 +2321,6 @@ def _sag_bounds(curve, curves, coefficients, values, data, cells):
     coef = coefficients[I]
     vals = [values[curve.slots[I, k]] for k in range(4)]
     w = [[sum(coef[:, 4 * k + b] * hermite_bases(tm, d)[b] for b in range(4)) for k in range(4)] for d in range(4)]
-    w_bound = [[sum(onp.abs(w[d + e][k]) * h**e / factorial(e) for e in range(4 - d)) for k in range(4)]
-               for d in range(4)]
 
     def norm(x):
         return onp.linalg.norm(x, axis=-1) if x.ndim > 1 else onp.abs(x)
@@ -1609,8 +2356,8 @@ def _sag_bounds(curve, curves, coefficients, values, data, cells):
         one = (1.0 + 0 * m, 0 * m, 0 * m)
         u_axis = v_axis = tuple(a + b for a, b in zip(product(cx, one), product(cz, span)))
         v_axis = tuple(a + b for a, b in zip(product(cx, span), product(cz, one)))
-        if coef.shape[1] > 16:  # The root's cut, on the first piece: (1 - cells t) times a vector (`_curve_frames()`)
-            cu, cv = (onp.where(J == 0, onp.linalg.norm(coef[:, 16 + 3 * k : 19 + 3 * k], axis=-1), 0) for k in (1, 2))
+        if coef.shape[1] > 24:  # The root's cut, on the first piece: (1 - cells t) times a vector (`_curve_frames()`)
+            cu, cv = (onp.where(J == 0, onp.linalg.norm(coef[:, 24 + 3 * k : 27 + 3 * k], axis=-1), 0) for k in (1, 2))
             u_axis, v_axis = ((a[0] + c, a[1] + cells * c, a[2]) for a, c in ((u_axis, cu), (v_axis, cv)))
     else:
         normal = slice(3, 6)
@@ -1638,21 +2385,45 @@ def _sag_bounds(curve, curves, coefficients, values, data, cells):
         extents = _extent(curves, data[I])
         a = tuple(x for x in (onp.max(extents[0], -1), 0 * m, 0 * m))
         b = tuple(x for x in (onp.max(extents[1], -1), 0 * m, 0 * m))
+    elif curve.kind == "fuselage":
+        ### The superellipse of the exponent n(t) (`_superellipse_on_curve()`): |u|, |v| <= 1, and their derivatives
+        ### by t from those of phi = 1 / n, of c = 2^(-phi) <= 1, and of v = g^phi with g = 1 - |X|^n / 2 in [1/2, 1]
+        ### and |X|^n |log |X||^k <= (k / (e n))^k
+        ### (It is the Hermite curve of the section's two exponents and their limited tangents, `_loft.limited_curve()`)
+        steps = [sum(b * x for b, x in zip(hermite_bases(tm, d), (vals[1][:, 11], coef[:, 16], vals[2][:, 11], coef[:, 17])))
+                 for d in range(4)]
+        m_n = lowest(steps)
+        m_n = onp.where(m_n > 0, m_n, 0)
+        n1, n2 = (sum(onp.abs(steps[d + e]) * h**e / factorial(e) for e in range(4 - d)) for d in (1, 2))
+        ln2 = onp.log(2)
+        with onp.errstate(divide="ignore", invalid="ignore"):
+            phi1, phi2 = n1 / m_n**2, n2 / m_n**2 + 2 * n1**2 / m_n**3
+            g1 = n1 / (onp.e * m_n)  # Bounds of |g_t / g| and |g_tt / g|
+            g2 = 4 * n1**2 / (onp.e * m_n) ** 2 + n2 / (onp.e * m_n)
+            F1 = ln2 * phi1 + g1 / m_n  # Of |F_t| and |F_tt|, F = phi log g
+            F2 = ln2 * phi2 + 2 * phi1 * g1 + (g2 + g1**2) / m_n
+            a = b = (1.0 + 0 * m, onp.maximum(ln2 * phi1, F1), onp.maximum(ln2**2 * phi1**2 + ln2 * phi2, F1**2 + F2))
     else:
-        m_s = lowest([at_middle(d, 5) for d in range(4)])
+        ### The shares f_k = g_k / s of the 4 shapes, g_k = h_k(t) omega_k and s = sum(g_k sigma_k) (`_curve_frames()`):
+        ### g_k and s are cubic in t, bounded on the piece by their Taylor series at its middle
+        omega, sigma = ([coef[:, 16 + 4 * c + k] for k in range(4)] for c in (0, 1))
+        g = [[hermite_bases(tm, d)[k] * omega[k] for k in range(4)] for d in range(4)]
+        g_bound = [[sum(onp.abs(g[d + e][k]) * h**e / factorial(e) for e in range(4 - d)) for k in range(4)]
+                   for d in range(3)]
+        s = [sum(g[d][k] * sigma[k] for k in range(4)) for d in range(4)]
+        m_s = lowest(s)
         m_s = onp.where(m_s > 0, m_s, 0)
-        s1, s2 = bound(1, 5), bound(2, 5)
-        ### The shares sum to 1, so the curve is the section's own plus the shares of the differences from it
-        reference = data[curve.slots[I, 1]]
+        s1, s2 = (sum(onp.abs(s[d + e]) * h**e / factorial(e) for e in range(4 - d)) for d in (1, 2))
+        ### sum(f_k sigma_k) = 1, so the curve is the section's own plus sum(f_k (shape_k - sigma_k its own))
+        reference = data[curve.shape_slots[I, 0]]
         a, b = (list(onp.max(e, -1) for e in _extent(curves, reference)), [0 * m] * 2)
         a, b = [a[0], 0 * m, 0 * m], [a[1], 0 * m, 0 * m]
         with onp.errstate(divide="ignore", invalid="ignore"):
             for k in range(4):
-                c = onp.abs(vals[k][:, 5])
-                f0 = w_bound[0][k] * c / m_s
-                f1 = (w_bound[1][k] * c + f0 * s1) / m_s
-                f2 = (w_bound[2][k] * c + 2 * f1 * s1 + f0 * s2) / m_s
-                eu, ev = (onp.max(e, -1) for e in _extent(curves, data[curve.slots[I, k]] - reference))
+                f0 = g_bound[0][k] / m_s
+                f1 = (g_bound[1][k] + f0 * s1) / m_s
+                f2 = (g_bound[2][k] + 2 * f1 * s1 + f0 * s2) / m_s
+                eu, ev = (onp.max(e, -1) for e in _difference_extent(curves, data[curve.shape_slots[I, k]], reference, sigma[k]))
                 a = [x + f * eu for x, f in zip(a, (f0, f1, f2))]
                 b = [x + f * ev for x, f in zip(b, (f0, f1, f2))]
     with onp.errstate(invalid="ignore"):
@@ -1709,17 +2480,41 @@ def _curved_candidates(
     ### The curves' data at each end of each piece
     first_p = first[source].copy()
     second_p = second[source].copy()
-    if not curve.shared and len(inner):  # The blend of the cross-sections' curves at t
-        blended = sum(share[k][0][:, None, None] * data[curve.slots[source[inner], k]] for k in range(4))
+    search_curves = curves
+    on_curve = onp.flatnonzero(cell >= 0)  # Pieces of curved sections
+    if not curve.shared and len(on_curve):
+        c, v, _ = _gather_curve(curve, coefficients, values, data, source[on_curve], onp.zeros(len(on_curve), int))
+        blends = [_curve_frames(curve, c, v, (cell[on_curve] + end) / cells)[3] for end in (0, 1)]  # At their ends
+    if curve.kind == "fuselage" and not curve.shared:  # In the chart of the curved patches, of the curve's shape
+        flag = onp.zeros((*first_p.shape[:2], 1))
+        flag[on_curve] = 1
+        first_p, second_p = (onp.concatenate([x, flag], axis=-1) for x in (first_p, second_p))
+        for x, blend in zip((first_p, second_p), blends):
+            x[on_curve, :, 0] = blend[0][:, None]
+        search_curves = _SuperellipsesOnCurve(curves.shapes)
+    elif not curve.shared and curves.intervals == 0 and len(inner):  # Kulfan airfoils: the blend of their data
+        blended = sum(share[k][0][:, None, None] * data[curve.shape_slots[source[inner], k]] for k in range(4))
         first_p[inner] = blended
         second_p[inner - 1] = blended
+    elif not curve.shared:  # Airfoils of coordinates: the blend of the 4 cross-sections' curves, with their shares
+        size = data.shape[-1]
+        shares = onp.zeros((len(source), 2, 4))
+        shares[:, 0, 0] = shares[:, 1, 2] = 1  # Of a straight section: its own cross-sections
+        for end, blend in enumerate(blends if len(on_curve) else []):
+            shares[on_curve, end] = onp.stack([f[0] for f in blend], axis=-1)
+        around = onp.moveaxis(data[curve.shape_slots[source]], 1, 2).reshape(len(source), n_pieces, 4 * size)
+        first_p, second_p = (
+            onp.concatenate([onp.broadcast_to(shares[:, end, None, :], (len(source), n_pieces, 4)), around], axis=-1)
+            for end in (0, 1)
+        )
+        search_curves = _Blend(curves, size)
     has_length_p = has_length[source]
     sags = _sag_bounds(curve, curves, coefficients, values, data, cells)
     slack = onp.where(cell >= 0, sags[source, onp.maximum(cell, 0)], 0.0)
     found = _straight_candidates(
-        curves, points, origins_p, u_p, v_p, first_p, second_p, is_open, eps, has_length_p, slack
+        search_curves, points, origins_p, u_p, v_p, first_p, second_p, is_open, eps, has_length_p, slack
     )
-    i_point, i_row, i_piece, param, t, on_surface, normal, mirrored, moves, lines, samples, spacing = found
+    i_point, i_row, i_piece, param, t, on_surface, normal, moves, lines, samples, spacing = found
     distance = onp.linalg.norm(points[i_point] - on_surface, axis=-1)
     ### The closest of the pieces, and which pieces can be over the smooth surface's closest point
     best = onp.full(len(points), onp.inf)
@@ -1731,7 +2526,7 @@ def _curved_candidates(
     polish = ~straight & (distance - slack[i_row] <= best[i_point] + margin[i_point])
     results = [
         x[straight]
-        for x in (i_point, source[i_row], i_piece, param, t, on_surface, normal, mirrored, moves)
+        for x in (i_point, source[i_row], i_piece, param, t, on_surface, normal, moves)
     ]
     results.append(onp.ones(onp.sum(straight), bool))
 
@@ -1756,7 +2551,7 @@ def _curved_candidates(
 
     def at(index, param, t):
         return _curved_patch(
-            curve, curves, c[index], [x[index] for x in v], d[index] if curve.shared else [x[index] for x in d],
+            curve, curves, c[index], [x[index] for x in v], d[index] if curve.per_section else [x[index] for x in d],
             param, t,
         )
 
@@ -1834,11 +2629,17 @@ def _curved_candidates(
     h_pt = onp.sum(Pp * Pt, -1) + onp.sum(offset * Ppt, -1)
     h_tt = onp.sum(Pt**2, -1) + onp.sum(offset * Ptt, -1)
     t_moves = h_tt > onp.sqrt(eps[0]) * onp.sum(Pt**2, -1)
+    t_moves &= _stationary(onp.sum(offset * Pt, -1), h_tt, _CONVERGED * (hi_t - lo_t))
     free_t = (t > 0) & (t < 1) & t_moves
     curvature = h_pp - onp.where(free_t, h_pt**2 / nonzero(h_tt), 0)
     moves = (onp.sum(Pp**2, -1) > 0) & (curvature > onp.sqrt(eps[0]) * onp.sum(Pp**2, -1))
+    moves &= _stationary(onp.sum(offset * Pp, -1), curvature, _CONVERGED * (hi_c - lo_c))
     tangent = Pp
-    for other in (Ppp, Ppt):  # Where the parameter's speed is zero; at a cross-section of zero size
+    at_end = (param >= samples[rows, i_piece, _SAMPLES - 1])[:, None]  # (Backward there, as in `_straight_candidates()`)
+    ### Where the parameter's speed is zero; where the curve is a point at a cross-section (of zero size, or the trailing
+    ### edge of a sharp airfoil), the way P_p grows from there, backward at the end of the section (as at t = 1 it
+    ### shrinks to zero)
+    for other in (onp.where(at_end, -Ppp, Ppp), onp.where((t >= 1)[:, None], -Ppt, Ppt)):
         tangent = onp.where(onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, other)
     ### Oriented once for each patch, by which way its section runs through the planes of its cross-sections
     ### (`_orientations()`): the normal of a smooth surface turns continuously, so where its inner skin runs backward
@@ -1846,10 +2647,7 @@ def _curved_candidates(
     sense = (_orientations(origins, u_axes, v_axes)[:, None] * curves.orientations[None, :])[i_section, i_piece]
     normal = sense[:, None] * onp.cross(tangent, Pt)
     normal = normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True))
-    mirrored = onp.where(
-        ((i_section == 0) & (t == 0) & is_open)[:, None], normal * onp.array([1, -1, 1]), onp.nan
-    )
-    mine = (i_point, i_section, i_piece, param, t, P, normal, mirrored, moves, t_moves)
+    mine = (i_point, i_section, i_piece, param, t, P, normal, moves, t_moves)
     return tuple(onp.concatenate([x, y]) for x, y in zip(results, mine))
 
 

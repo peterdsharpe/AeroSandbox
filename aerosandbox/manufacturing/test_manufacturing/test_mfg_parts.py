@@ -170,8 +170,11 @@ def test_export_step_round_trip(tmp_path):
     balsa_color = mfg.STOCKS["balsa sheet 1/16 in, medium"].color
     assert color is not None and isinstance(balsa_color, str)
     assert onp.allclose(color.toTuple(), to_rgba(balsa_color), atol=1e-3)
-    # The faceted wing is AeroSandbox's own loft
-    assert adaptive_volume(names["Wing"][0], 1e-7) == pytest.approx(airplane.wings[0].volume() / 2 * 1e9, rel=1e-6)
+    # The faceted wing is the loft of the polygons of the airfoils' points on AeroSandbox's skin
+    from aerosandbox.geometry.wing import _faceted_volumes
+
+    faceted = onp.sum(_faceted_volumes(onp.asarray(airplane.wings[0]._skin_outlines()[0], dtype=float)))
+    assert adaptive_volume(names["Wing"][0], 1e-7) == pytest.approx(faceted * 1e9, rel=1e-6)
 
 
 def test_export_stl(tmp_path):

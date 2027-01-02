@@ -155,6 +155,19 @@ def test_exact_shapes():
     area, volume = surface.area(), surface.volume()
     assert volume == pytest.approx(np.pi * 4, rel=2e-3)
     assert area == pytest.approx(2 * np.pi * 4 + 2 * np.pi, rel=2e-3)
+    ### The pieces of a body between two shapes blend them (see `FuselageXSec._blend`): the same surface as the whole.
+    ### (Superellipses through their corners, as before, had 4.8e-3 less volume.)
+    body = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[0, 0, 0], radius=0),
+            asb.FuselageXSec(xyz_c=[0.5, 0, 0], width=0.8, height=0.5, shape=1.5),
+            asb.FuselageXSec(xyz_c=[2, 0, 0.1], width=1.2, height=0.9, shape=8),
+            asb.FuselageXSec(xyz_c=[3, 0, 0.2], radius=0),
+        ]
+    )
+    volumes = [asb.Airplane(fuselages=[f]).closed_surface(triangles=20000).volume() for f in (body, body.subdivide_sections(4))]
+    assert volumes == pytest.approx([body.volume()] * 2, rel=6e-4)
+    assert volumes[1] == pytest.approx(volumes[0], rel=1e-4)
 
 
 def test_derivatives():

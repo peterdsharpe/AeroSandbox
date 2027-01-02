@@ -907,8 +907,11 @@ class AVL(ExplicitAnalysis):
                 airfoil_counter += 1
                 if filepath is not None:
                     airfoil = xsec.airfoil
-                    if len(airfoil._known_coordinates()) > 300:  # AVL has no room for more
-                        airfoil = airfoil.repanel(100)
+                    if len(airfoil._known_coordinates()) > 300:  # AVL has no room for more: 100 of its curve's a side
+                        from aerosandbox.geometry import Airfoil
+                        from aerosandbox.geometry._chart import chart_of, spaced
+
+                        airfoil = Airfoil(airfoil.name, coordinates=np.asarray(spaced([chart_of(airfoil)], 100)[0]))
                     airfoil.write_dat(filepath=af_filepath, include_name=True)
 
                 avl_file += clean(

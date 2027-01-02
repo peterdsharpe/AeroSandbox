@@ -335,8 +335,8 @@ def _wing_sections(wings: list, out: list) -> None:
 def _drawn_crossing(airfoil) -> Any:
     """
     Where the sides of an airfoil cross in the shape as drawn, which the CAD builds (a `kulfan_airfoil._Crossing`), or
-    None: of a `KulfanAirfoil`, its own shape, exactly (`kulfan_airfoil._thickness_of_values()`); of coordinates, as
-    given, their thickness at their own points along the chord, the other side joined straight. Any crossing beyond
+    None: of a `KulfanAirfoil`, its own shape, exactly (`kulfan_airfoil._thickness_of_values()`); of coordinates, the
+    thickness of the one surface (`_chart`), its sides at the same x/c, at their points and 7 between each two. Any crossing beyond
     rounding (1e-9 of the chord): what gets built needs no tolerance of a fit, as the analyses' 0.1% of the chord is
     (0.05% of a 5 m root is 2.5 mm), so `_wing_sections()` reports those deeper than `_SAME`. Sides that lie on each
     other, as of a sail or a flat plate, don't cross.
@@ -351,11 +351,13 @@ def _drawn_crossing(airfoil) -> Any:
     coordinates = getattr(airfoil, "coordinates", None)
     if coordinates is None:
         return None
-    x = onp.unique(onp.asarray(coordinates, dtype=float)[:, 0])
-    x = x[(x > x.min()) & (x < x.max())]
-    if len(x) == 0:
-        return None
-    return _crossing(x, onp.asarray(airfoil.local_thickness(x), dtype=float), 1e-9)
+    from aerosandbox.geometry import _chart
+
+    chart = _chart.chart_of(airfoil)
+    knots = onp.union1d(chart.knots(0), chart.knots(1))
+    a = onp.append((knots[:-1, None] + onp.linspace(0, 1, 9)[None, :-1] * onp.diff(knots)[:, None]).ravel()[1:], onp.pi)
+    (x, upper, _, _), (_, lower, _, _) = (chart.evaluate(side, a) for side in (0, 1))
+    return _crossing(onp.asarray(x, dtype=float), onp.asarray(upper, dtype=float) - onp.asarray(lower, dtype=float), 1e-9)
 
 
 def _necks(wing: "Wing") -> list:
@@ -861,11 +863,13 @@ def _interference(parts: list, out: list, tabbed: dict | None = None, ruled: dic
 def _sections_and_volumes(wings: list, out: list) -> None:
     """
     Each straight wing's faceted B-rep against the model: its corners against `wing.section_at()` at each
-    cross-section (its faces are the rulings between them), and its volume against `wing.volume()`.
+    cross-section (its faces are the rulings between them), and its volume against that of the same polygons
+    (`_faceted_volumes()`; `wing.volume()` is that of the curves through their points).
     """
     from scipy.spatial import KDTree
 
     from aerosandbox.geometry import _cad
+    from aerosandbox.geometry.wing import _faceted_volumes
 
     for wing in wings:
         if wing._curve is not None:  # A smooth loft: its pieces against its curves are a tolerance (see above)
@@ -874,11 +878,12 @@ def _sections_and_volumes(wings: list, out: list) -> None:
         surface = _brep(wing, "faceted", out, measure=False)
         if surface is None:
             continue
-        given = float(wing.volume())
+        given = float(onp.sum(_faceted_volumes(onp.asarray(wing._skin_outlines()[0], dtype=float))))
+        given = 2 * given if wing.symmetric else given
         built = sum(_cad.adaptive_volume(solid, 1e-8) for part in surface.solids for solid in part.Solids()) / 1e9
         if abs(built - given) > _SAME_VOLUME * abs(given):
             out.append(Finding(name, "sizing model",
-                               f"its faceted B-rep's volume is {1e9 * built:.1f} mm^3, where `wing.volume()` is "
+                               f"its faceted B-rep's volume is {1e9 * built:.1f} mm^3, where that of its polygons is "
                                f"{1e9 * given:.1f} mm^3", 1e9 * (built - given), "mm^3"))  # fmt: skip
         spans = onp.asarray(wing.span(per_section=True), dtype=float).ravel()
         fractions = onp.concatenate([[0.0], onp.cumsum(spans) / onp.sum(spans)])

@@ -164,7 +164,8 @@ def export_step(
     path : str | Path
         The STEP file.
     surface : Literal["faceted", "spline"]
-        The wings' outer surfaces: "faceted", AeroSandbox's straight loft exactly, or "spline", smooth (see
+        The wings' outer surfaces: "faceted", polygons whose corners are on AeroSandbox's surface, or "spline",
+        AeroSandbox's surface itself, smooth, but for trailing edges thickened to 0.1% of the chord (see
         `aerosandbox.geometry._cad.wing_surface()`).
 
     Returns
