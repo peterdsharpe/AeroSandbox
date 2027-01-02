@@ -1448,3 +1448,26 @@ def test_warning_about_a_root_that_misses_its_mirror_image(y_root, warns):
             warnings.simplefilter("always")
             analyze()
         assert not [w for w in caught if "mirror image" in str(w.message)]
+
+
+def test_fine_strips_at_a_tip():
+    """
+    Cosine strips at the tip, much narrower than the 7e-5 m to which the core of a trailing vortex used to widen one
+    chord behind the wing: at 256 strips, the last one's lift had the wrong sign; at 512, CL was 0.21, and at 1024, -181.
+    Now the lift of the strips falls smoothly to the tip, and CL converges.
+    """
+    airplane = asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec([0, y, 0], 0.25, airfoil=asb.Airfoil("naca0010")) for y in (0, 1.0)])])  # fmt: skip
+
+    def analyze(spanwise_resolution):
+        vlm = asb.VortexLatticeMethod(
+            airplane, asb.OperatingPoint(velocity=15, alpha_deg=5),
+            spanwise_resolution=spanwise_resolution, chordwise_resolution=8,
+        )  # fmt: skip
+        return vlm.run()["CL"], np.asarray(vlm.get_spanwise_loads()["CL"])
+
+    coarse, _ = analyze(64)
+    CL, strips = analyze(256)
+    assert CL == pytest.approx(coarse, rel=2e-3)
+    tip = strips[-8:]  # From inboard to the tip
+    assert np.all(tip > 0) and np.all(np.diff(tip) < 0)

@@ -1,5 +1,4 @@
 import functools
-from collections.abc import Callable
 from typing import TYPE_CHECKING, NamedTuple
 
 import aerosandbox.numpy as np
@@ -304,19 +303,60 @@ def _times_solid_core_factor(
     values: Vectorizable,
     distance_squared: Vectorizable,
     radius: Vectorizable | tuple[Vectorizable, ...],
-    weight: Callable[[], Vectorizable] | None = None,
 ) -> Vectorizable:
     """`values * _get_solid_core_factor(distance_squared, radius)`, without the multiplication where no point is in a core.
-    With a `weight`, a function that gives it, the factor is 1 - weight (1 - factor). The shape of `values` must be that of
-    the result."""
+    The shape of `values` must be that of the result."""
     factor = _get_solid_core_factor(distance_squared, radius)
     if factor is not _NO_CORE:
-        return values * (factor if weight is None else 1 - weight() * (1 - factor))
+        return values * factor
     # The values as they are, in the precision of the product with the formula's factor (as its last step has the
     # integers of `_smooth_step()`, float32 inputs give float64, as everywhere else)
     radii = radius if isinstance(radius, tuple) else (radius,)
     dtype = onp.result_type(values, distance_squared, *radii, onp.int64)
     return values if getattr(values, "dtype", None) == dtype else onp.asarray(values, dtype)
+
+
+def _times_sheet_core_factor(
+    values: Vectorizable,
+    distance_squared: Vectorizable,
+    radius: Vectorizable,
+    weight: Vectorizable,
+    field: tuple[Vectorizable, Vectorizable, Vectorizable],
+    start: tuple[Vectorizable, Vectorizable, Vectorizable],
+    length: Vectorizable,
+    direction: tuple[Vectorizable, Vectorizable, Vectorizable],
+) -> Vectorizable:
+    """
+    `values` times the factor of a sheet core (see `_SheetCore`), for trailing legs along the unit `direction`, at the points
+    `field`: 1 - (1 - S(distance_squared / radius^2)) (1 - S(1 - behind / length)) (1 - S(1 - weight)), with the smooth step S
+    of `_smooth_step()` and `behind` the distance of the point behind `start` along the wake. It is 1 outside of the core,
+    ahead of `start`, and where the weight is 0; its value at a weight of 1 and from `length` behind `start` on is that of
+    the core alone, as `_get_solid_core_factor()`. For numbers, it is computed only where a point is within the core.
+    """
+    inputs = [values, distance_squared, radius, weight, *field, *start, length, *direction]
+    if np.is_number(inputs):
+        r = onp.asarray(radius)
+        inside = onp.flatnonzero(onp.asarray(distance_squared) < (1 - _EDGE) * r * r)  # (All other factors are 1)
+        if len(inside) == 0:
+            return values
+        values = onp.asarray(values)  # (The kernel's own, changed in place)
+        values = values if values.flags.writeable else values.copy()
+        rows = onp.unravel_index(inside, values.shape)
+
+        def take(x):
+            """The entries of `x`, which broadcasts to the shape of `values`, at the points within the core."""
+            x = onp.asarray(x)
+            return x if x.ndim == 0 else onp.broadcast_to(x, values.shape)[rows]
+
+        behind = sum((take(p) - take(s)) * u_i for p, s, u_i in zip(field, start, direction))
+        steps = _smooth_step(onp.stack([take(distance_squared) / take(r) ** 2, 1 - behind / take(length), 1 - take(weight)]))
+        values[rows] *= 1 - (1 - steps[0]) * (1 - steps[1]) * (1 - steps[2])
+        return values
+    behind = sum(np.add(p, -s) * u_i for p, s, u_i in zip(field, start, direction))
+    q = [np.multiply(distance_squared, 1 / np.multiply(radius, radius)), 1 - behind / length, 1 - weight]
+    if np.library_of(inputs) == "unsolved":
+        return values * _get_factor_of_unknowns(1, q)
+    return values * _get_factor_formula(1, *q)
 
 
 def _is_real(x: Vectorizable) -> bool:
@@ -711,18 +751,9 @@ def _calculate_induced_velocity_horseshoe(
         term3 = _times_solid_core_factor(term3, squares_b, solid_core_radius)
     if sheet_core is not None:
         field = (x_field, y_field, z_field)
-
-        def get_weight(start, length):
-            """The weight of the sheet core, by how far behind `start` along the wake the point is, in `length`s."""
-            behind = sum(np.add(p, -s) * u_i for p, s, u_i in zip(field, start, u))
-            return sheet_core.weight * _smooth_step(behind / length)
-
-        term2 = _times_solid_core_factor(
-            term2, squares_a, sheet_core.left_radius, lambda: get_weight(sheet_core.left_start, sheet_core.left_length)
-        )
-        term3 = _times_solid_core_factor(
-            term3, squares_b, sheet_core.right_radius, lambda: get_weight(sheet_core.right_start, sheet_core.right_length)
-        )
+        s = sheet_core
+        term2 = _times_sheet_core_factor(term2, squares_a, s.left_radius, s.weight, field, s.left_start, s.left_length, u)
+        term3 = _times_sheet_core_factor(term3, squares_b, s.right_radius, s.weight, field, s.right_start, s.right_length, u)
 
     constant = gamma / (4 * np.pi)
 
