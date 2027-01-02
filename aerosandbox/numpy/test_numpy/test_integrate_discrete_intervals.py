@@ -138,6 +138,9 @@ def test_periodic_endpoints_need_periodic_data():
         integrate_discrete_intervals(
             np.sin(x), x, method="cubic", method_endpoints="periodic"
         )
+    torch = pytest.importorskip("torch")
+    with pytest.raises(ValueError, match="next period"):  # Also of PyTorch, which gave a result
+        integrate_discrete_intervals(torch.tensor(np.sin(x)), torch.tensor(x), method="cubic", method_endpoints="periodic")
 
 
 def test_batches_and_the_columns_of_version_4():

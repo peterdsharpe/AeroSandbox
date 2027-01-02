@@ -62,6 +62,18 @@ def test_batches_of_axes_and_of_euler_angles():
     assert result[1, 0] == pytest.approx(np.rotation_matrix_3D(0.3, "z"))  # The angles broadcast with the last axis
     with pytest.raises(ValueError, match="moveaxis"):
         np.rotation_matrix_3D(0.1, np.ones((3, 5)))
+    # A list is one axis [x, y, z], whose components may be arrays of a batch, as in AeroSandbox 4: also for a batch of 3,
+    # which an array of shape (3, 3) would give as three axes. A list of lists of three could be either, and raises.
+    for n in (5, 3):
+        angles, axes = np.linspace(0.1, 0.5, n), np.array([[1.0, 0, 0], [0, 2, 0], [0, 0, 3], [1, 1, 0], [0, 1, 1]])[:n]
+        assert np.rotation_matrix_3D(angles, list(axes.T)) == pytest.approx(np.rotation_matrix_3D(angles, axes), abs=1e-15)
+    with pytest.raises(ValueError, match="list"):
+        np.rotation_matrix_3D(0.1, [[1.0, 0, 0], [0, 1, 0], [0, 0, 1]])
+    opti = asb.Opti()
+    v = opti.variable(init_guess=np.array([1.0, 2.0]))
+    assert opti.value(np.rotation_matrix_3D(0.3, [0 * v, 0 * v, v])) == pytest.approx(
+        np.stack([np.rotation_matrix_3D(0.3, "z")] * 2)
+    )
 
     roll, pitch, yaw = np.array([0.1, 0.2]), np.array([[0.3], [0.4], [0.5]]), 0.6
     result = np.rotation_matrix_from_euler_angles(roll, pitch, yaw)

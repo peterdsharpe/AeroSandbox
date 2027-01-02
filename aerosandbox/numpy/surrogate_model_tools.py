@@ -5,14 +5,23 @@ This module provides differentiable approximations to non-smooth functions
 """
 
 import types
+import warnings
 from typing import Literal
 
+from aerosandbox._callers import _user_stacklevel
 from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
 from aerosandbox.numpy._unsolved import mark as _mark
 from aerosandbox.numpy.typing import Vectorizable
 
 # What `aerosandbox.numpy` takes from here
 __all__ = ["softmax", "softmin", "softmax_scalefree", "softmin_scalefree", "softplus", "sigmoid", "swish", "blend"]
+
+
+def _check_positive(value, name: str) -> None:
+    """Raise an error that names the argument if its value is not positive (unknowns of an `Opti` are not checked)."""
+    # A number, as most calls give, is checked without the time of the array functions
+    if (value <= 0) if isinstance(value, (int, float)) else (not is_symbolic(value) and _np.any(value <= 0)):
+        raise ValueError(f"The value of `{name}` must be positive.")
 
 
 def softmax(
@@ -77,15 +86,13 @@ def softmax(
     if n_specified_arguments == 2:
         raise ValueError("You must provide exactly one of `hardness` or `softness`.")
 
-    if softness is None:
-        softness = 1 if hardness is None else 1 / hardness
-
-    # A number, as most calls give, is checked without the time of the array functions
-    if (softness <= 0) if isinstance(softness, (int, float)) else (not is_symbolic(softness) and _np.any(softness <= 0)):
-        if softness is not None:
-            raise ValueError("The value of `softness` must be positive.")
-        else:
-            raise ValueError("The value of `hardness` must be positive.")
+    if hardness is not None:
+        _check_positive(hardness, "hardness")
+        softness = 1 / hardness
+    elif softness is not None:
+        _check_positive(softness, "softness")
+    else:
+        softness = 1
 
     if axis is not ...:
         if len(args) != 1:
@@ -97,7 +104,7 @@ def softmax(
         largest = _np.max(x, axis=axis, keepdims=True)
         out = largest + _np.log(
             _np.sum(
-                _np.exp(_np.maximum(x - largest, -500)), axis=axis, keepdims=True
+                _np.exp(_np.fmax(x - largest, -500)), axis=axis, keepdims=True
             )
         )
         return _mark(_np.squeeze(out, axis=axis) * softness, args, "np.softmax")
@@ -111,13 +118,14 @@ def softmax(
     ### Scale the args by softness
     args = tuple(arg / softness for arg in args)
 
-    ### Find the element-wise max of the arrays:
+    ### Find the element-wise max of the arrays, NaN if one is. Where it is infinite, so is the result: `fmax()` takes the
+    ### NaN of inf - inf for -500, and the sum stays at least 1 where the max is finite.
     max = args[0]
     for arg in args[1:]:
-        max = _np.fmax(max, arg)
+        max = _np.maximum(max, arg)
 
     out = max + _np.log(
-        sum([_np.exp(_np.maximum(array - max, -500)) for array in args])
+        sum([_np.exp(_np.fmax(array - max, -500)) for array in args])
     )
     out = out * softness
     return _mark(out, args, "np.softmax")
@@ -222,7 +230,10 @@ def softmax_scalefree(
         )
 
     if relative_hardness is not None:
+        _check_positive(relative_hardness, "relative_hardness")
         relative_softness = 1 / relative_hardness
+    else:
+        _check_positive(relative_softness, "relative_softness")
 
     # The tiny constant keeps the softness positive, and its gradient finite, if all args are 0.
     norm = (sum([_np.asarray(arg) ** 2 for arg in args]) + 1e-30) ** 0.5
@@ -261,7 +272,7 @@ def softmin_scalefree(
     softmax_scalefree : The corresponding soft maximum function.
     """
     return -softmax_scalefree(
-        *[-arg for arg in args],
+        *[-(_np.asarray(arg) if isinstance(arg, (list, tuple)) else arg) for arg in args],
         relative_softness=relative_softness,
         relative_hardness=relative_hardness,
     )
@@ -270,7 +281,7 @@ def softmin_scalefree(
 def softplus(
     x: Vectorizable,
     beta=1,
-    threshold=40,
+    threshold: float | None = None,
 ):
     """Compute the softplus function element-wise.
 
@@ -288,14 +299,21 @@ def softplus(
         Controls the "softness" of the function. Higher values make the
         function approach ReLU. Default is 1.
     threshold : float, optional
-        Values of ``beta * x`` above this threshold are approximated as
-        linear to avoid numerical overflow. Default is 40.
+        Deprecated: has no effect, since the result never overflows. It
+        works, with a `DeprecationWarning`, until version 6.
 
     Returns
     -------
     float | ndarray
         The softplus function applied element-wise to ``x``.
     """
+    if threshold is not None:
+        warnings.warn(
+            "np.softplus(): the argument `threshold` has no effect, since the result never overflows: leave it out. It "
+            "works until version 6.",
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
     return 1 / beta * _np.logaddexp(0, beta * x)
 
 
@@ -414,7 +432,7 @@ def blend(
     used to smoothly transition between the two in a differentiable manner.
 
     Before using this function, be sure to understand the difference between
-    this and smoothmax(), and choose the correct one.
+    this and softmax(), and choose the correct one.
 
     Parameters
     ----------
