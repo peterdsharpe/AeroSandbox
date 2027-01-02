@@ -2565,14 +2565,16 @@ class MassTable:
     The masses of an airplane's parts by group and its center of gravity (`airplane.mass_properties()`), and with a
     sizing model's masses by group (`model`), their comparison by `mfg.compare_mass()`, with its notes (such as a double
     count). Its numbers are kept in `dimensions` (masses in g, the center of gravity in the drawing's unit) and `rows`.
+    `tolerance` and `cg_tolerance` are those of `mfg.compare_mass()`.
 
     Experimental: its names, arguments and results may change in any 5.x release.
     """
 
     def __init__(self, model: dict | None = None, tolerance: float = 0.05, airplane: "Airplane | None" = None,
-                 paper: _Paper | None = None):
+                 paper: _Paper | None = None, *, cg_tolerance: float = 0.01):
         self.model = model
         self.tolerance = tolerance
+        self.cg_tolerance = cg_tolerance
         self.airplane = airplane
         self.paper = paper
         self.dimensions: list[Dimension] = []
@@ -2585,7 +2587,7 @@ class MassTable:
         if airplane is None:
             raise ValueError("Give `MassTable` an airplane, or the package one.")
         if self.model is not None:
-            self.rows = compare_mass(airplane, self.model, self.tolerance)
+            self.rows = compare_mass(airplane, self.model, self.tolerance, cg_tolerance=self.cg_tolerance)
         else:
             self.rows = [{"group": g, "model mass [kg]": None, "parts mass [kg]": m, "difference": None,
                           "within tolerance": None, "note": ""} for g, m in bill_of_materials(airplane).mass_by_group().items()]
@@ -2613,6 +2615,9 @@ class MassTable:
                   f"(AIRPLANE AXES, airplane.mass_properties())."]
         if self.model is not None:
             footer.append(f"MODEL: THE SIZING MODEL'S MASSES; WITHIN {self.tolerance:.0%} OF THEM (mfg.compare_mass()).")
+            if any("CG shift [m]" in row for row in self.rows):
+                footer.append(f"GROUPS WITH A CENTER OF GRAVITY MOVE THE AIRPLANE'S BY AT MOST {self.cg_tolerance:.0%} OF "
+                              f"c_ref ALONG x, AND ITS INERTIAS BY AT MOST {self.tolerance:.0%}.")
         footer += [*_wrapped(notes, 150)]
         return _paged(package, "MASSES AND CENTER OF GRAVITY", ["GROUP", "MODEL g", "PARTS g", "DIFFERENCE %",
                                                                "WITHIN TOLERANCE"], rows, self.paper, footer=footer,

@@ -7,6 +7,7 @@ Experimental: its names, arguments and results may change in any 5.x release.
 from __future__ import annotations
 
 import csv
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -132,7 +133,7 @@ def bill_of_materials(airplane: "Airplane") -> BillOfMaterials:
 
 def compare_mass(
     airplane: "Airplane",
-    model: "dict[str, float | MassProperties]",
+    model: "Mapping[str, float | MassProperties]",
     tolerance: float = 0.05,
     *,
     cg_tolerance: float = 0.01,
@@ -170,15 +171,18 @@ def compare_mass(
         A group given as `MassProperties` also has "model CG [m]", "parts CG [m]" (None without parts), "CG shift [m]":
         how far the airplane's center of gravity by the model moves where this group's parts are (without the group,
         if it has none), and "inertia change": the change in the airplane's Ixx, Iyy and Izz about it, as fractions of
-        them. The airplane by the model
-        has the model's groups (one given as a number where its parts are) and those that only the parts have. Its note
-        says what is beyond a tolerance; "within tolerance" needs all to be within.
+        those of the airplane as drawn. The airplane by the model has the model's groups (one given as a number where
+        its parts are) and those that only the parts have. A group that the model gives as a point mass, as sizing
+        models often give a wing, is judged by what its mass and place do to the inertias, not by its own inertia.
+        Its note says what is beyond a tolerance; "within tolerance" needs all to be within.
 
-        With any `MassProperties`, a last row, of the group "total", compares the airplane by the model with its parts
-        (with the model's groups that have none, as the model has them) by the same keys; its "CG shift [m]" is the
-        parts' center of gravity less the model's. A group given as a number that has no parts counts at the center of
-        gravity on both sides.
+        With any `MassProperties`, a last row, of the group "total" (so no group may have that name), compares the
+        model's own groups with the parts (with the model's groups that have none, as the model has them) by the same
+        keys, each airplane's inertias about its own center of gravity; its "CG shift [m]" is the parts' center of
+        gravity less the model's. A group given as a number that has no parts counts at the center of gravity on both
+        sides.
     """
+    import aerosandbox.numpy as np
     from aerosandbox.geometry._common import numbers_only
     from aerosandbox.geometry.parts import Volume, _walk
     from aerosandbox.geometry.wing import Wing
@@ -186,10 +190,26 @@ def compare_mass(
     from aerosandbox.weights.mass_properties import MassProperties
 
     what = "`mfg.compare_mass()`"
-    numbers_only(model, what)
-    for value in model.values():  # A batch of models gets the same error
-        fields = vars(value).values() if isinstance(value, MassProperties) else [value]
-        numbers_only(None, what, onp.broadcast_shapes(*(onp.shape(f) for f in fields)))
+
+    def number(x: Any) -> Any:  # Numbers of CasADi, JAX and PyTorch that need no derivatives, as NumPy's; else the error
+        library = np.library_of(x)
+        value: Any = x
+        if library is not None:
+            if library == "unsolved":  # Matrices of numbers, not unknowns
+                import casadi as cas
+
+                value = x.toarray() if isinstance(x, cas.DM) else None
+            else:
+                value = None if np.needs_derivatives(x) else np.get_value(x)
+            if value is None:
+                numbers_only(x, what)
+            x = onp.asarray(value)
+            x = x.reshape(()) if library == "unsolved" and x.size == 1 else x  # CasADi's are 2D
+        numbers_only(None, what, onp.shape(x))  # A batch
+        return x
+
+    model = {g: MassProperties(**{k: number(f) for k, f in vars(v).items()}) if isinstance(v, MassProperties)
+             else number(v) for g, v in model.items()}  # fmt: skip
     parts = bill_of_materials(airplane).mass_by_group()
     structure = {
         part.name: sum(
@@ -227,32 +247,38 @@ def compare_mass(
     placed = {g: v for g, v in model.items() if isinstance(v, MassProperties)}
     if not placed:
         return rows
+    if "total" in model or "total" in parts:
+        raise ValueError(f"{what} names its last row 'total', which is also the name of a group: rename the group.")
 
     drawn: dict = {}  # The mass properties of the parts with mass, by group
     for volume in _check(airplane, what):
         m = volume.mass_properties()
         if m.mass > 0:
             drawn[volume.group] = drawn[volume.group] + m if volume.group in drawn else m
-    unplaced = sum(v for g, v in model.items() if g not in placed and g not in drawn)  # Numbers without parts
+    masses = {g: v for g, v in model.items() if g not in placed and v is not None}  # Groups given as numbers
+    unplaced = sum(v for g, v in masses.items() if g not in drawn)
 
-    def whole(located: list) -> MassProperties:
+    def whole(located) -> MassProperties:
         summed = sum(m for m in located if m.mass > 0)
         return summed + MassProperties(unplaced, *summed.xyz_cg) if unplaced else summed
 
-    by_model = whole([*placed.values(), *(m * (model[g] / m.mass if g in model else 1)
-                                          for g, m in drawn.items() if g not in placed)])  # fmt: skip
+    def seen(g, p: MassProperties) -> MassProperties:  # The parts of a group given as a point mass: a point mass
+        return MassProperties(p.mass, *p.xyz_cg) if g in placed and placed[g].is_point_mass() else p
+
+    scaled = [m * (masses[g] / m.mass) for g, m in drawn.items() if g in masses]
+    by_model = whole([*placed.values(), *scaled, *(m for g, m in drawn.items() if g not in placed and g not in masses)])
     by_parts = whole([*drawn.values(), *(m for g, m in placed.items() if g not in drawn)])
     cg = onp.array(by_model.xyz_cg, dtype=float)
     limit = cg_tolerance * float(airplane.c_ref)
 
-    def inertias(m: MassProperties | None) -> onp.ndarray:  # Ixx, Iyy, Izz about the airplane's CG by the model
-        return onp.zeros(3) if m is None else onp.diagonal(onp.array(m.get_inertia_tensor_about_point(*cg), float))
+    def inertias(m: MassProperties | None, about) -> onp.ndarray:  # Ixx, Iyy, Izz [kg m^2] about a point
+        return onp.zeros(3) if m is None else onp.diagonal(onp.array(m.get_inertia_tensor_about_point(*about), float))
 
     def judge(row: dict, moved: MassProperties, change, where: str = "where the parts are") -> None:
         row["CG shift [m]"] = shift = onp.array(moved.xyz_cg, dtype=float) - cg
-        row["inertia change"] = change = change / inertias(by_model)
-        failed = [f"moves the airplane's center of gravity by {shift[0] * 1e3:+.1f} mm along x {where} "
-                  f"(limit {limit * 1e3:.1f} mm, {cg_tolerance:.0%} of c_ref)"] if abs(shift[0]) > limit else []
+        row["inertia change"] = change = change / inertias(by_parts, by_parts.xyz_cg)
+        failed = [f"moves the airplane's center of gravity by {shift[0] * 1e3:+.2f} mm along x {where} (limit "
+                  f"{limit * 1e3:.2f} mm, {cg_tolerance:.0%} of c_ref)"] if abs(shift[0]) > limit else []  # fmt: skip
         failed += [f"changes the airplane's {axis} by {c:+.1%} (limit {tolerance:.0%})"
                    for axis, c in zip(("Ixx", "Iyy", "Izz"), change) if not abs(c) <= tolerance]  # fmt: skip
         row["note"] = "; ".join([row["note"], *failed] if row["note"] else failed)
@@ -264,11 +290,14 @@ def compare_mass(
             row["model CG [m]"] = onp.array(m.xyz_cg, dtype=float)
             row["parts CG [m]"] = None if p is None else onp.array(p.xyz_cg, dtype=float)
             moved, where = (by_model - m + p, "where its parts are") if p is not None else (by_model - m, "without it")
-            judge(row, moved, inertias(p) - inertias(m), where)
-    mass, parts_mass = float(by_model.mass), float(by_parts.mass)
+            judge(row, moved, inertias(None if p is None else seen(row["group"], p), cg) - inertias(m, cg), where)
+    own = whole([*placed.values(), *scaled])  # The model's own groups
+    cg = onp.array(own.xyz_cg, dtype=float)
+    mass, parts_mass = float(own.mass), float(by_parts.mass)
     total = {"group": "total", "model mass [kg]": mass, "parts mass [kg]": parts_mass,
              "difference": (parts_mass - mass) / mass, "within tolerance": abs(parts_mass - mass) <= tolerance * mass,
              "note": "", "model CG [m]": cg, "parts CG [m]": onp.array(by_parts.xyz_cg, dtype=float)}  # fmt: skip
-    judge(total, by_parts, inertias(by_parts) - inertias(by_model))
+    as_seen = whole([*(seen(g, p) for g, p in drawn.items()), *(m for g, m in placed.items() if g not in drawn)])
+    judge(total, by_parts, inertias(as_seen, as_seen.xyz_cg) - inertias(own, own.xyz_cg))
     rows.append(total)
     return rows

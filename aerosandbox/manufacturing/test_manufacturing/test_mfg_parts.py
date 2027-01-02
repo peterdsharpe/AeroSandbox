@@ -2,6 +2,7 @@
 
 import importlib.util
 
+import casadi as cas
 import numpy as onp
 import pytest
 
@@ -72,56 +73,75 @@ def test_compare_mass_and_the_double_count():
 
 def test_compare_mass_by_centers_of_gravity_and_inertias():
     """
-    A group given as `MassProperties` is also judged by how far it moves the airplane's center of gravity along x and
-    changes its inertias: the servos of both halves (the wing's parts drawn by symmetry) as by hand pass, 50 mm aft they
-    move it by hand's amount; a group given as a number keeps its row, one not drawn counts in the total as the
-    model has it.
+    Groups given as `MassProperties`: a sizing model of point masses (a 69 g glider and a 1.15 kg RC model) passes where
+    the parts are where it has them, as their own inertias are not judged; a group out of place fails by the shift of
+    the airplane's center of gravity by hand; the total counts only the model's own groups.
     """
-    airplane = _airplane()
-    parts = mfg.bill_of_materials(airplane).mass_by_group()
-    m, (a, b, c) = 4.2e-3, (0.02, 0.01, 0.008)  # Each servo: a box at x 0.08 m, y +-0.3 m
+    P, V, B = asb.MassProperties, asb.Volume, asb.Box
+    foil = asb.Airfoil("naca2412")
 
-    def servos(x):
-        return sum(asb.MassProperties(mass=m, x_cg=x, y_cg=y, Ixx=m * (b**2 + c**2) / 12, Iyy=m * (a**2 + c**2) / 12,
-                                      Izz=m * (a**2 + b**2) / 12) for y in (0.3, -0.3))  # fmt: skip
+    def airplane(half_span, chords, parts):
+        return asb.Airplane(parts=[asb.Wing(name="Wing", symmetric=True, xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=chords[0], airfoil=foil),
+            asb.WingXSec(xyz_le=[0.03, half_span, 0.05], chord=chords[1], airfoil=foil),
+        ]), *[V(n, B(s), mass=m, frame=asb.Frame(xyz), symmetric=bool(xyz[1]), group=n)
+              for n, s, m, xyz in parts]])  # fmt: skip
 
-    numbers = {"rib": parts["rib"] * 1.03, "spar_cap": parts["spar_cap"]}
-    rows = {row["group"]: row for row in mfg.compare_mass(airplane, {**numbers, "bought": servos(0.08)})}
-    assert rows["rib"] == mfg.compare_mass(airplane, numbers)[0]  # As without a MassProperties
-    assert rows["bought"]["within tolerance"] and rows["bought"]["note"] == ""
-    assert rows["bought"]["parts CG [m]"] == pytest.approx([0.08, 0, 0], abs=1e-15)
-    assert rows["bought"]["CG shift [m]"] == pytest.approx([0, 0, 0], abs=1e-15)
+    glider = airplane(0.75, (0.16, 0.11), [  # c_ref 136.5 mm
+        ("battery", [0.05, 0.03, 0.01], 0.020, [-0.08, 0, -0.01]),
+        ("radio", [0.03, 0.02, 0.01], 0.010, [-0.05, 0, -0.01]),
+        ("mount", [0.04, 0.02, 0.02], 0.00674, [-0.0458, 0, -0.02]),
+        ("airframe", [0.15, 1.4, 0.01], 0.030, [0.12, 0, 0]),
+        ("horn", [0.008, 0.0012, 0.01], 0.0003, [0.78, 0.03, -0.008]),
+    ])  # fmt: skip
+    points = {v.group: P(v.mass * (1 + v.symmetric), *onp.asarray(v.frame.xyz) * [1, 0, 1]) for v in glider.parts[1:]}
+    rows = mfg.compare_mass(glider, {**points, "mount": P(0.00674, 0.0386, 0, -0.02)})  # Typed in 84.4 mm aft (Feather)
+    assert [r["group"] for r in rows if not r["within tolerance"]] == ["mount", "total"]
+    assert rows[2]["CG shift [m]"][0] == pytest.approx(-0.00674 * 0.0844 / 0.06734, rel=1e-9)  # -8.45 mm, limit 1.37
+    assert rows[2]["note"].startswith("moves the airplane's center of gravity by -8.4")
+
+    rc = airplane(0.9, (0.25, 0.18), [  # c_ref 216.9 mm
+        ("battery", [0.1, 0.035, 0.03], 0.30, [0.02, 0, -0.03]), ("motor", [0.04, 0.04, 0.04], 0.10, [-0.15, 0, 0]),
+        ("wing", [0.2, 1.8, 0.02], 0.40, [0.1, 0, 0.01]), ("fuselage", [1.1, 0.06, 0.06], 0.25, [0.35, 0, -0.02]),
+        ("tail", [0.12, 0.3, 0.01], 0.04, [0.96, 0.15, 0]), ("servo", [0.02, 0.01, 0.02], 0.01, [0.1, 0.4, 0]),
+    ])  # fmt: skip
+    points = {v.group: P(v.mass * (1 + v.symmetric), *onp.asarray(v.frame.xyz) * [1, 0, 1]) for v in rc.parts[1:]}
+    assert all(r["within tolerance"] for r in mfg.compare_mass(rc, points))  # The wing a point mass, as models have it
+    rows = mfg.compare_mass(rc, {**points, "battery": P(0.3, 0.03, 0, -0.03)})  # 10 mm aft: -2.61 mm, limit 2.17
+    assert [r["group"] for r in rows if not r["within tolerance"]] == ["battery", "total"]
+    total = mfg.compare_mass(rc, {g: m for g, m in points.items() if g != "wing"})[-1]  # The model has no wing
+    assert total["model mass [kg]"] == pytest.approx(0.75, rel=1e-12) and not total["within tolerance"]
+
+    wing = _airplane()  # Its servos in a symmetric wing, drawn once: both halves, with their inertias
+    m, (a, b, c) = 4.2e-3, (0.02, 0.01, 0.008)
+    servos = sum((P(mass=m, x_cg=0.08, y_cg=y, Ixx=m * (b**2 + c**2) / 12, Iyy=m * (a**2 + c**2) / 12,
+                    Izz=m * (a**2 + b**2) / 12) for y in (0.3, -0.3)), start=P(mass=0))  # fmt: skip
+    model = {"bought": servos, "rib": None, "glue": P(1e-3, 0.05)}  # No mass for the ribs: their row fails
+    rows = {r["group"]: r for r in mfg.compare_mass(wing, model)}  # ty: ignore[invalid-argument-type]
+    assert rows["bought"]["within tolerance"]
     assert rows["bought"]["inertia change"] == pytest.approx([0, 0, 0], abs=1e-12)
-    assert rows["total"]["within tolerance"] and rows["total"]["difference"] < 0  # The ribs: 3% heavier in the model
-
-    glue = asb.MassProperties(mass=1e-3, x_cg=0.05)  # Not drawn
-    rows = {row["group"]: row for row in mfg.compare_mass(airplane, {**numbers, "bought": servos(0.13), "glue": glue})}
-    whole = numbers["rib"] + numbers["spar_cap"] + 2 * m + parts["printed"] + glue.mass  # "printed": parts only
-    assert rows["bought"]["CG shift [m]"][0] == pytest.approx(-0.05 * 2 * m / whole, rel=1e-9)
-    assert not rows["bought"]["within tolerance"]
-    assert rows["bought"]["note"].startswith("moves the airplane's center of gravity by -")
-    assert rows["glue"]["parts CG [m]"] is None and rows["glue"]["difference"] == -1
-    assert rows["printed"] == {"group": "printed", "model mass [kg]": None, "parts mass [kg]": parts["printed"],
-                               "difference": None, "within tolerance": False, "note": ""}  # fmt: skip
-    drawn = airplane.mass_properties()
-    assert rows["total"]["parts mass [kg]"] == pytest.approx(drawn.mass + glue.mass, rel=1e-12)
-    x_cg = (drawn.mass * drawn.x_cg + glue.mass * 0.05) / (drawn.mass + glue.mass)  # With the glue
-    assert rows["total"]["parts CG [m]"][0] == pytest.approx(x_cg, rel=1e-12)
+    assert rows["rib"]["difference"] is None and not rows["rib"]["within tolerance"]  # As with numbers
+    assert rows["total"]["parts mass [kg]"] == pytest.approx(wing.mass_properties().mass + 1e-3, rel=1e-12)  # Glue
 
     opti = asb.Opti()  # A model of an optimization: its solution
     x = opti.variable(init_guess=0.1)
     opti.minimize((x - 0.08) ** 2)
     sol = opti.solve(verbose=False)
-    assert mfg.compare_mass(airplane, {"bought": sol(servos(x))})[0]["within tolerance"]
-    with pytest.raises(TypeError, match="unknowns of an `Opti`"):
-        mfg.compare_mass(airplane, {"bought": servos(x)})
-    with pytest.raises(TypeError, match=r"a batch of airplanes \(of shape \(2,\)\)"):
-        mfg.compare_mass(airplane, {"bought": asb.MassProperties(mass=onp.array([m, 2 * m]), x_cg=0.08)})
+    assert mfg.compare_mass(wing, {"bought": sol(P(2 * m, x))})[0]["within tolerance"]
+    rows = mfg.compare_mass(wing, {"bought": cas.DM(0.0084)})  # ty: ignore[invalid-argument-type]
+    assert rows[0]["within tolerance"]  # Numbers of CasADi, as before
+    for bad, error in [({"bought": P(2 * m, x)}, "unknowns of an `Opti`"), ({"total": servos}, "row 'total'"),
+                         ({"bought": P(mass=onp.array([m, 2 * m]))}, r"a batch of airplanes \(of shape \(2,\)\)")]:
+        with pytest.raises((TypeError, ValueError), match=error):
+            mfg.compare_mass(wing, bad)
     if importlib.util.find_spec("torch"):
         import torch
 
+        rows = mfg.compare_mass(wing, {"bought": torch.tensor(0.0084)})  # ty: ignore[invalid-argument-type]
+        assert rows[0]["within tolerance"]  # Without derivatives: numbers, as before
         with pytest.raises(TypeError, match="arrays of torch"):
-            mfg.compare_mass(airplane, {"rib": torch.tensor(0.01)})  # ty: ignore[invalid-argument-type]
+            tensor = torch.tensor(0.0084, requires_grad=True)
+            mfg.compare_mass(wing, {"bought": tensor})  # ty: ignore[invalid-argument-type]
 
 
 def test_export_step_round_trip(tmp_path):
