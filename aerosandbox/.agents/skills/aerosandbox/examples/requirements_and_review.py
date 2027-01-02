@@ -2,9 +2,10 @@
 
 Sizes the tail of a small glider, and places its center of gravity, for the least sink rate,
 in the order of work of the skill: each requirement named, with why it is there and where its
-limit comes from, held at a few speeds and both loadings in the solve, by two analyses, and
-checked at many speeds after it, until it holds at all of them; then the reports that a person
-should never have to ask for, a record of the run, and the modes in a climb under power.
+limit comes from, held for both loadings by two analyses: by the quick one at every speed
+checked, by the slow one at one speed, and at all of them if the check after the solve finds
+it missed. Then the reports that a person should never have to ask for, a record of the run,
+and the modes in a climb under power.
 Assumptions: the wing is fixed, the masses are given, the motor's thrust acts along the
 flight path. Not covered: the structure, the motor and propeller, turns, and gusts.
 """
@@ -18,17 +19,23 @@ import aerosandbox.numpy as np
 
 wing_airfoil = asb.Airfoil("sd7037")
 tail_airfoil = asb.Airfoil("naca0009")
-checked = asb.OperatingPoint(velocity=np.linspace(6, 13, 6))  # m/s: from the slowest glide to the launch
+checked = asb.OperatingPoint(velocity=np.linspace(6, 13, 4))  # m/s: from the slowest glide to the launch
+# Where the solve holds each requirement. A point checked costs AeroBuildup 0.02 s, the LiftingLine 0.3 s, and a point
+# held far more: the LiftingLine is held at one speed, and at all of them where the check finds it missed
+held = {"static margin by AeroBuildup": checked.velocity, "elevator": checked.velocity,
+        "static margin by LiftingLine": [9.0]}
 
 
-def design(held_speeds, start=None):
-    """Build the problem with the requirements held at these speeds, and solve it, from a record if given."""
+def design(held, start=None):
+    """Build the problem with each requirement held at its speeds, `held[name]`, and solve it, from a record if given."""
     opti = asb.Opti()
     tail_chord = opti.variable(init_guess=0.12, name="tail chord")  # m
     tail_span = opti.variable(init_guess=0.5, lower=0.2, upper=0.7, name="tail span")  # m
     tail_mass = 0.6 * 0.85 * tail_chord * tail_span  # kg: balsa and film, 0.6 kg/m^2
     x_cg = opti.variable(init_guess=0.06, name="x_cg")  # m, behind the wing's leading edge
-    speed = opti.variable(init_guess=8, lower=6, upper=13, name="glide speed")  # m/s, within the speeds checked
+    speed = opti.variable(init_guess=8, upper=13, name="glide speed")  # m/s, within the speeds checked
+    opti.subject_to(speed >= 6, name="slowest speed checked", why="the requirements hold only where checked",
+                    source="judged")  # It binds: to glide slower, check slower speeds, down to the stall
     opti.subject_to(tail_chord >= 0.06, name="tail chord", why="balsa ribs of 1.5 mm, a spar of 3 mm", source="stock")
 
     airplane = asb.Airplane(
@@ -36,8 +43,7 @@ def design(held_speeds, start=None):
         wings=[
             asb.Wing(name="Wing", symmetric=True, xsecs=[
                 asb.WingXSec([0, 0, 0], 0.2, twist_deg=2, airfoil=wing_airfoil),
-                asb.WingXSec([0.02, 0.5, 0.03], 0.18, twist_deg=1.5, airfoil=wing_airfoil),
-                asb.WingXSec([0.06, 0.75, 0.08], 0.11, airfoil=wing_airfoil),
+                asb.WingXSec([0.05, 0.75, 0.06], 0.12, airfoil=wing_airfoil),
             ]),
             asb.Wing(name="Tail", symmetric=True, xsecs=[
                 asb.WingXSec([0.75, 0, 0], tail_chord, airfoil=tail_airfoil,
@@ -75,12 +81,15 @@ def design(held_speeds, start=None):
     def elevator(op_point):
         return asb.Trim(airplane, op_point, loadings, controls=["Elevator"], thrust=0).deflections_deg["Elevator"]
 
-    held = asb.OperatingPoint(velocity=np.asarray(held_speeds))  # With both loadings: 2 x len(held_speeds) states
-    second = functools.partial(asb.LiftingLine, spanwise_resolution=2)  # A second opinion, coarse to be quick
+    def at(name):  # Each speed with both loadings: 2 x n states
+        return asb.OperatingPoint(velocity=np.asarray(held[name]))
+
+    second = functools.partial(asb.LiftingLine, spanwise_resolution=1)  # A second opinion, coarse to be quick
     for name, analysis in [("AeroBuildup", asb.AeroBuildup), ("LiftingLine", second)]:
-        opti.require(f"static margin by {name}", static_margin(analysis), lower=0.08, at=held, check_over=checked,
+        name = f"static margin by {name}"
+        opti.require(name, static_margin(analysis), lower=0.08, at=at(name), check_over=checked,
                      why="holds its pitch in gusts, hands off", source="judged")
-    opti.require("elevator", elevator, lower=-12, upper=12, at=held, check_over=checked,
+    opti.require("elevator", elevator, lower=-12, upper=12, at=at("elevator"), check_over=checked,
                  why="the servo's throw", source="stock")
     if start is not None:
         opti.set_initial(start)  # Each variable by its name, from the record of a run before
@@ -88,28 +97,25 @@ def design(held_speeds, start=None):
     return sol, locals()
 
 
-##### Solve; where a requirement is missed between the speeds held, hold it there too, and solve again
+##### Solve; hold each requirement that the check finds missed at all speeds checked, and solve again
 runs = Path(tempfile.mkdtemp())  # The records of the runs: or a folder of your own, such as "runs"
-held_speeds = [6.0, 9.0, 13.0]
-sol, d = design(held_speeds)
-sol.save(runs / "first.npz", inputs={"held speeds": held_speeds})
-requirements = sol.requirements()  # Each requirement, met or missed over the speeds checked
-missed = [row["worst_point"]["velocity"] for row in requirements.rows if not row["met"]]
-if missed:  # A speed added often moves the dip elsewhere: hold them at every speed checked
-    print(f"Held at {held_speeds} m/s, missed at {missed} m/s: held at all speeds checked")
-    held_speeds = checked.velocity
-    sol, d = design(held_speeds, start=runs / "first.npz")
-    requirements = sol.requirements()
+sol, d = design(held)
+sol.save(runs / "first.npz")
+missed = [row["name"] for row in sol.requirements().rows if row["name"] in held and not row["met"]]
+if missed:  # A speed added often moves the dip elsewhere: hold it at every speed checked
+    print(f"Missed between the speeds held: {', '.join(missed)}. Held at all speeds checked.")
+    held.update({name: checked.velocity for name in missed})
+    sol, d = design(held, start=runs / "first.npz")
 
-##### Before anyone sees it: the reports, then a record of the run
-print(requirements)  # Where each requirement holds least, and its multiplier
-print(sol.sensitivity_report())  # What each limit costs in sink rate: a stock size or a judged margin
-print(sol.validity_report())  # Models used outside of their data, and NeuralFoil's lowest confidence
+##### Before anyone sees it: a record of the run with its reports, and the review
+sink_rate, tail_chord, x_cg = d["sink_rate"], d["tail_chord"], d["x_cg"]
+sol.save(runs / "final.npz", reports=True, outputs={"sink rate": sink_rate, "tail chord": tail_chord})
+reports = asb.load_records(runs / "final.npz")["reports"].iloc[0]  # Each as sol.requirements() and the like print it
+print(reports["requirements"])  # Each requirement met or missed over the speeds checked, where least, its multiplier
+print(reports["sensitivity"])  # What each limit costs in sink rate: a stock size or a judged margin
+print(reports["validity"])  # Models used outside of their data, and NeuralFoil's lowest confidence
 review = asb.review(sol(d["glide"].airplane), sol(d["glide"].op_point), sol(d["light"]))  # Trimmed, as flown
 print(review)  # Worth a look, three analyses at the same lift, modes, and sizes in mm
-sink_rate, tail_chord, x_cg = d["sink_rate"], d["tail_chord"], d["x_cg"]
-sol.save(runs / "final.npz", inputs={"held speeds": held_speeds}, reports=True,  # With the reports, as printed
-         outputs={"sink rate": sink_rate, "tail chord": tail_chord})
 
 ##### The climb under power: its modes from the equations of a climb, not of level flight
 climb = asb.Trim(sol(d["airplane"]), asb.OperatingPoint(velocity=9.0), sol(d["light"]), controls=["Elevator"],
