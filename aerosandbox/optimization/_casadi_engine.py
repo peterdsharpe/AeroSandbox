@@ -808,7 +808,10 @@ def _matmul(a, b, sparse=False):
     def transposed(b, a):
         # Return the transpose of the product, as CasADi stores columns. CasADi's loops run down the columns of the first
         # factor, so its derivatives take up to 70 times as long if that has few rows, as a row times a matrix.
-        b, a = cas.reshape(b, -1, m), a if a.size1() == n else cas.reshape(a, n, -1)
+        a = a if a.size1() == n else cas.reshape(a, n, -1)
+        if b.numel() == m and a.size2() > 1:  # A vector: the same graph as below, in fewer calls, since CasADi joins reshapes
+            return a.T @ b
+        b = cas.reshape(b, -1, m)
         return b @ a if b.size1() >= a.size2() else (a.T @ b.T).T
 
     keep = sparse and _keeps_zeros("multiply", (a, b))  # As for the products of elements
