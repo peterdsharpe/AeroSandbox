@@ -198,7 +198,7 @@ margin = sections.divergence_margin(glider, at_4_g)
 print(f"Divergence margin at 14 m/s: {margin:.3f}")
 ```
 
-Above 1: the air loads of a twist turn this wing back, since its axis lies ahead of the quarter chord, where they act. It does not diverge at any speed. A stiff strip at the trailing edge on film pulls the axis aft, and Feather's wing, built so, diverges near 10 m/s by this margin's vortex lattice.
+Near 1: the air loads of a twist hardly feed it, since its axis lies ahead of the quarter chord, where they act. It would diverge only far above any speed it flies (0.997 at 14 m/s puts it above 200 m/s). A stiff strip at the trailing edge on film pulls the axis aft, and Feather's wing, built so, diverges near 10 m/s by this margin's vortex lattice.
 
 The walls hold to 5% on metal boxes with flat ribs, whose ribs let the section distort a little, and to 1% on Feather's film-covered wing, against a shell model with real ribs. On a wing whose ribs have no caps, the ribs' tails bend with the film, which this model leaves out: check such a wing's flutter.
 

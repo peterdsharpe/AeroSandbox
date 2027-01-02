@@ -2185,7 +2185,8 @@ class _Sections:
         """
         How far the wing is from diverging at `op_point`: 1 - q / q_divergence, its dynamic pressure over the one at
         which the air loads that a twist makes outgrow the structure's stiffness against it. Hold it at least 0 with
-        `opti.subject_to()`: one row. Above 1 where the air loads of a twist turn the wing back (its axis ahead of them).
+        `opti.subject_to()`: one row. Above 1 where the air loads of every twist turn the wing back (all the
+        eigenvalues below 0, see below).
 
         Experimental: its names, arguments and results may change in any 5.x release.
 
