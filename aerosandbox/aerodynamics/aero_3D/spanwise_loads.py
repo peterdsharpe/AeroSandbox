@@ -1127,7 +1127,10 @@ class _SpanwiseLoads:
 
             And at the root, where the reference axis meets the first cross-section, of the shape of the
             batch, (...): 'root_shear', 'root_bending_moment', 'root_torque', and the vectors 'root_F_g'
-            and 'root_M_g', (..., 3), defined in the same way.
+            and 'root_M_g', (..., 3), defined in the same way. (The root is the last cross-section of a
+            symmetric wing of which only that one lies on the plane of symmetry, as one drawn from its tip to
+            y = 0. So a symmetric wing drawn from its tip with a gap at its root has its loads summed from its
+            tip, with a warning: draw it from its root.)
 
             These are the aerodynamic loads only. Subtract the wing's weight times the load factor to
             get the net loads on the structure.
@@ -1211,6 +1214,8 @@ class _SpanwiseLoads:
         # summed the other way, and then put in order from the root.
         is_turned_over = wing in getattr(self, "_turned_over", ())
         from_last = bool(np.get_value(wings[wing]._root_is_last()) == 1)
+        if not from_last:
+            wings[wing]._warn_if_root_is_far("Its spanwise loads are summed from there, with `root_F_g` and `root_M_g` there.")
         is_inner_left = (side == "right") ^ is_turned_over ^ from_last
         inner, outer = (
             (strip.left, strip.right) if is_inner_left else (strip.right, strip.left)

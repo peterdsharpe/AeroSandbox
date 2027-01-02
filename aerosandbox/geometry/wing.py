@@ -3687,6 +3687,33 @@ class Wing(AeroSandboxObject):
         )
         return float(is_last) if np.library_of(is_last) is None else is_last
 
+    def _warn_if_root_is_far(self, what: str) -> None:
+        """
+        Warn, with the wing's name and the cure, where the root of a symmetric wing (`_root_is_last()`) is its first
+        cross-section while its last is much nearer the plane of symmetry: by more than half the length from the first to
+        the last along the quarter-chord line, as for a wing drawn from its tip with a gap at its root, whose root is then
+        its tip. No winglet or fin that leans inward by less than 30 deg reaches it: its last is nearer by the sine of its
+        lean times its length. `what` says what is taken at the first cross-section. Of numbers, and of an `Opti` at its
+        initial guess (`np.get_value()`); arrays that JAX or PyTorch trace have no values here, and no warning.
+        """
+        if not self.symmetric or len(self.xsecs) < 2 or np.get_value(self._root_is_last()) == 1:
+            return
+        y_le = onp.abs(np.get_value(stack_attribute(self.xsecs, "xyz_le"))[[0, -1], 1])
+        if not y_le[0] > y_le[1]:  # Drawn from the end nearer the plane, as most wings: nothing more to measure
+            return
+        points = np.get_value(self._compute_points(0.25))
+        y = onp.abs(points[[0, -1], 1])
+        length = onp.sum(onp.linalg.norm(onp.diff(points, axis=0), axis=1))
+        if y[0] - y[1] > 0.5 * length:
+            import warnings
+
+            warnings.warn(
+                f"The root of the symmetric wing '{self.name}' is its first cross-section, {y[0]:.3g} m from the plane "
+                f"of symmetry, though its last is nearer ({y[1]:.3g} m): its tip, if the wing is drawn from its tip. "
+                f"{what} Draw it from its root: give its `xsecs` in the other order.",
+                stacklevel=_user_stacklevel(),
+            )
+
     def _nearer_end_is_last(self) -> Scalar:
         """
         1.0 if the last cross-section of a symmetric wing is its end nearer the plane of symmetry, else 0.0 (also for a

@@ -610,8 +610,10 @@ def test_symmetric_wing_drawn_any_way():
     on the plane of symmetry (Peter Sharpe's ruling, 2027-01-02). So it has the same measures drawn on the right or
     the left, and drawn from its tip to a root on the plane; drawn from its tip with a gap at its root, its taper, sweep
     and dihedral are those from the tip, as in 4.6, but the gap, a distance of the whole wing from the plane, is measured
-    at the end nearer the plane, so the references stay. (Before 5.0, a wing drawn on the left from its root took its tip
-    for its root: a taper ratio of 2.4 for 0.42, and a span with the center of -0.52 m for 9.08 m.)
+    at the end nearer the plane, so the references stay, as in 4.6.3 (which measured it at the nearest quarter chord,
+    within 0.05%); 4.6.3 gave a wing drawn on the left 180 deg minus its dihedral. (Earlier 5.0 builds took the tip of a
+    wing drawn on the left from its root for its root: a taper ratio of 2.4 for 0.42, and a span with the center of
+    -0.52 m for 9.08 m.)
     """
     points = np.array([[0.3, 0, 0], [0.3, 0.2, 0], [0.3, 2.5, 0.2], [0.2, -3, 0.3], [0.6, 4.6, 0.6]])
 
@@ -680,9 +682,10 @@ def test_root_of_winglets_fins_and_one_sided_wings():
     """
     The root is the first cross-section in any lean (Peter Sharpe's ruling, 2027-01-02): a winglet on the tip of a wing
     with dihedral, which leans toward the centerline with the wing's normal, keeps its taper, sweep and dihedral as its
-    lean passes vertical, in numbers and in an `Opti`. (Before, the end nearer the plane was the root, so 0.7 deg of lean
-    either side of vertical turned a taper of 0.5 into 2.0.) A wing with `symmetric=False` is measured from its first
-    cross-section too, and a left one has the dihedral of a right one (it had 170 deg for 10).
+    lean passes vertical, in numbers and in an `Opti`. (In earlier 5.0 builds, the end nearer the plane was
+    the root, so 0.7 deg of lean either side of vertical turned a taper of 0.5 into 2.0.) A wing with `symmetric=False`
+    is measured from its first cross-section too, and a left one has the dihedral of a right one (4.6.3 gave 170 deg for
+    10).
     """
 
     def winglet(lean_deg):
