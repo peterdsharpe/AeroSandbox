@@ -396,6 +396,9 @@ def motor_propeller_battery_performance(
     motor_voltage = motor_performance["voltage"]
     motor_current = motor_performance["current"]
 
+    # By another name: `get_imbalance()`, which `np.differentiate_root()` may run again, holds `throttle`. Bound to the
+    # throttle found here, the root's steps would hold their own results, and stay in memory for good
+    applied_throttle = throttle
     if throttle is None:
         # Solve: throttle * (battery_voltage - battery_resistance * battery_current) == motor_voltage,
         # where battery_current == throttle * motor_current / esc_efficiency.
@@ -408,9 +411,9 @@ def motor_propeller_battery_performance(
                 "The battery can't give the power for the wanted thrust (at least at one operating "
                 "point): its voltage is too low, or its resistance too high."
             )
-        throttle = 2 * motor_voltage / (battery_voltage + discriminant**0.5)
+        applied_throttle = 2 * motor_voltage / (battery_voltage + discriminant**0.5)
 
-        if has_values and np.any(throttle > 1):
+        if has_values and np.any(applied_throttle > 1):
             import warnings
 
             warnings.warn(
@@ -419,7 +422,7 @@ def motor_propeller_battery_performance(
                 stacklevel=_user_stacklevel(),
             )
 
-    battery_current = throttle * motor_current / esc_efficiency
+    battery_current = applied_throttle * motor_current / esc_efficiency
     battery_voltage_under_load = battery_voltage - battery_resistance * battery_current
     battery_power = battery_voltage * battery_current
     overall_efficiency = (
@@ -432,7 +435,7 @@ def motor_propeller_battery_performance(
         "rpm": rpm,
         "thrust": propeller_performance["thrust"],
         "torque": propeller_performance["torque"],
-        "throttle": throttle,
+        "throttle": applied_throttle,
         "motor_voltage": motor_voltage,
         "motor_current": motor_current,
         "battery_voltage": battery_voltage_under_load,

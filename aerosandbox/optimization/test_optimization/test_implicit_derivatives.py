@@ -658,8 +658,13 @@ def test_derivatives_of_a_solved_result_in_an_opti(name):
 
 
 def _analyses_alive() -> int:
-    """How many problems and analyses live, after a garbage collection."""
-    gc.collect()
+    """
+    How many problems and analyses live, after garbage collections until one frees nothing: each level of solves within
+    solves is freed one collection later: what the entries of tables with weak keys hold, such as `_unsolved.units` and
+    `_unsolved.taken_of`, goes one collection after their key.
+    """
+    while gc.collect():
+        pass
     return sum(isinstance(x, (asb.Opti, asb.OptiSol, asb.ImplicitAnalysis, asb.ExplicitAnalysis)) for x in gc.get_objects())
 
 
@@ -671,14 +676,10 @@ def test_derivatives_through_a_solver_keep_nothing(name):
     with `np.gradient_of()`, `Trim` did, whose step held the trim, which held the step.
     """
     f, x0, _ = SOLVERS[name]
-    if name.startswith("motor_propeller_battery_performance"):
-        pytest.xfail("A solve inside the residual of `np.differentiate_root()`: the analyses of the last gradients stay alive")
     np.gradient_of(f, x0)  # (Whatever is made once, such as NeuralFoil's models)
-    _analyses_alive()
-    alive = _analyses_alive()  # (After two collections: a step goes one later than its formula)
+    alive = _analyses_alive()
     for _ in range(2):
         np.gradient_of(f, x0)
-    _analyses_alive()
     assert _analyses_alive() == alive
 
     torch = pytest.importorskip("torch")
