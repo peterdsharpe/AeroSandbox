@@ -8,6 +8,8 @@ description: Sizes, analyzes and optimizes airplanes in Python with AeroSandbox,
 `pip install "aerosandbox>=5.0"`. Add `[full]` only for 3D drawing or CAD export.
 
 ```python
+import functools
+
 import aerosandbox as asb
 import aerosandbox.numpy as np  # instead of numpy wherever optimization variables flow through
 ```
@@ -19,53 +21,55 @@ Units are SI. Angles in degrees have `_deg` in their names (`alpha_deg`, `twist_
 An optimizer goes where the model is wrong, and a requirement held at one speed is missed at the next. In every design task, unasked:
 
 1. **Write down every requirement, where it must hold, and why**, before the model: each speed from the launch or the stall to the fastest, each loading, both ends of the range of the center of gravity (each end is a loading), the launch and the climb under power, the construction's smallest sizes. Give each limit a `name=`, `why=` and `source=` (`"rule"`, `"wish"`, `"physics"`, `"stock"` or `"judged"`), in `subject_to()` and `require()`.
-2. **Hold each over its whole range.** Speeds of shape `(n,)` and loadings of shape `(m, 1)` (`asb.MassProperties(mass=np.array([[0.45], [0.55]]), x_cg=...)`) are `m x n` states in one `Trim`, analysis or `get_modes()`. `opti.require()` holds a quantity at a few points in the solve and checks it at many after it. Where analyses can disagree, as on static margins, hold it by each, one requirement for each:
+2. **Hold each over its whole range.** Speeds of shape `(n,)` and loadings of shape `(m, 1)` are `m x n` states in one `Trim`, analysis or `get_modes()`. `opti.require()` holds a quantity at a few points in the solve and checks it at many after it. Where analyses can disagree, as on static margins, hold it by each, one requirement for each:
    ```python
-   for name, analysis in [("AeroBuildup", asb.AeroBuildup), ("LiftingLine", asb.LiftingLine)]:
+   loadings = asb.MassProperties(mass=np.array([[0.45], [0.55]]), x_cg=x_cg + np.array([[0.0], [-0.02]]), Iyy=0.02)
+   second = functools.partial(asb.LiftingLine, spanwise_resolution=2)  # A second opinion, coarse to be quick
+   for name, analysis in [("AeroBuildup", asb.AeroBuildup), ("LiftingLine", second)]:
        def static_margin(op, analysis=analysis):  # Over ±2°, as the lift curve jumps at low Reynolds numbers
            return asb.Trim(airplane, op, loadings, ["Elevator"], analysis=analysis).get_static_margin(alpha_step_deg=2)
        opti.require(f"static margin by {name}", static_margin, lower=0.08, why="hands-off in gusts", source="judged",
                     at=asb.OperatingPoint(velocity=np.array([6.0, 9, 13])),
-                    check_over=asb.OperatingPoint(velocity=np.linspace(6, 13, 30)))
+                    check_over=asb.OperatingPoint(velocity=np.linspace(6, 13, 15)))
    ```
-   The design's own speeds (the best glide, the cruise) belong in the range. Where the check finds a requirement missed between the points held, hold it at every point checked (`at=check_over`): one more point often only moves the dip. Each point checked costs a trim with numbers, about a second for each analysis and loading: check 10 to 20 speeds. If a second analysis makes the solve infeasible, the margin is not known to that accuracy: say so. Unknowns of their own at each point (a wing that twists under its load, flaps down) make a flight condition, an `asb.ImplicitAnalysis`: see the guide "One flight condition, written once".
+   The design's own states belong in the range: bound a speed variable by the speeds checked (`lower=` the slowest), and hold each requirement at its own trim (the best glide, the cruise) too. Where the check finds a requirement missed between the points held, hold it at every point checked (`at=check_over`): one more point often only moves the dip. Each point checked costs a trim with numbers, about a second for each analysis and loading. If a second analysis makes the solve infeasible, the margin is not known to that accuracy: say so. Unknowns of their own at each point (a wing that twists under its load, flaps down) make a flight condition, an `asb.ImplicitAnalysis`: see https://peterdsharpe.github.io/AeroSandbox/guides/flight-conditions.md.
 3. **Build from records.** Name each variable (`opti.variable(init_guess=0.12, lower=0.06, name="tail chord")`); save each run with its reports, `sol.save("runs/v3.npz", outputs={"sink": sink}, reports=True)`; start the next from it, `opti.set_initial("runs/v3.npz")`; compare runs with `asb.load_records("runs/*.npz")`. If a solve fails: `print(opti.check())`, then `print(opti.explain_infeasibility())`.
 4. **Look at every result before a person sees it**, and act on it:
    ```python
    print(sol.requirements())        # Each requirement met or missed over check_over, and where least
    print(sol.sensitivity_report())  # What each tight limit costs; a wish that binds is a trade to show
    print(sol.validity_report())     # Models used outside of their data; NeuralFoil's lowest confidence
-   print(asb.review(sol(trim.airplane), sol(trim.op_point), sol(mass_props)))  # Findings, 3 analyses, modes, mm
+   review = asb.review(sol(glide.airplane), sol(glide.op_point), sol(mass_props))  # `glide`: the design's own Trim
+   print(review)                    # Worth a look, 3 analyses at the same lift, modes, sizes in mm
    ```
-   and, where parts are made, `mfg.check(sol(airplane))` (`import aerosandbox.manufacturing as mfg`). A requirement missed between the points held: add those points to `at` and solve again. Every warning, and each line of the review's "Worth a look" (`review["findings"]`), is a finding: repair it in the model, or say why it stands. A result exactly at a limit (a deflection, a size) is a limit that binds: say what holds it there. A spread between the analyses larger than your margin: the margin is not shown.
-5. **Suspect an optimum that gains from the model** (the guide "Before you trust an optimum"). For each variable, name what gets worse if it grows and if it shrinks. A variable on a bound that you made up, a result better than the best of its kind, a chord pinched or shrunk to nothing, different designs equally good (`opti.solve_multistart()`): each names a missing requirement or effect. Add it and solve again. A warning of choices held at the initial guess: build the problem again with the guesses at the solution and solve, until a solve ends where it started, without it.
-6. **Report** only what a saved run shows (what no run computed is an estimate: say so), and a list of what was not checked: effects the model leaves out, requirements not held, findings that stand.
+   and, where parts are made, `mfg.check(sol(airplane))` (`import aerosandbox.manufacturing as mfg`). Every warning, and each line of the review's "Worth a look" (`review["findings"]`), is a finding: repair it in the model, or say why it stands. A result exactly at a limit (a deflection, a size) is a limit that binds: say what holds it there. A spread between the analyses larger than your margin: the margin is not shown.
+5. **Suspect an optimum that gains from the model** (https://peterdsharpe.github.io/AeroSandbox/guides/before-you-trust-an-optimum.md). For each variable, name what gets worse if it grows and if it shrinks. A variable on a bound that you made up, a result better than the best of its kind, a chord pinched or shrunk to nothing, different designs equally good (`opti.solve_multistart()`): each names a missing requirement or effect. Add it and solve again. A warning of choices held at the initial guess: build again from the solution, as it says, until a solve gives none.
+6. **Report** only what a saved run of the delivered script shows, run from its start (what no run computed is an estimate: say so), and a list of what was not checked: effects the model leaves out, requirements not held, findings that stand.
 
 `examples/requirements_and_review.py` does all of this on a small glider.
 
 ## Traps
 
 - **A climb under power** is a state of its own: trim it, `asb.Trim(..., flight_path_angle_deg=15, propulsors={"Motor": 1.0})` (the thrust along the airplane's `asb.Propulsor` of that name, off the center of gravity), with its elevator within its throw, and take its modes from `climb.linearize().modes()` (experimental): the spiral that is stable in a glide often diverges in a climb. `get_modes()` and the review's modes hold for level flight.
-- **Low Reynolds numbers** (below about 1e5: small wings and tails, slow flight): the lift curve has jumps, so take the margin over a range of angles, `trim.get_static_margin(alpha_step_deg=2)`, at every speed; `AeroBuildup`'s neutral point can be several % of the chord off there. The smallest margin of the analyses is the safe one.
-- **Flying wings and swept elevons:** trim with `analysis=functools.partial(asb.VortexLatticeMethod, include_profile_drag=True)` as well; check `Cnb` with the fins.
+- **Low Reynolds numbers** (below about 1e5: small wings and tails, slow flight): margins over a range of angles, as above, at every speed; `AeroBuildup`'s neutral point can be several % of the chord off there. The smallest margin of the analyses is the safe one.
+- **Flying wings and swept elevons:** trim with `analysis=functools.partial(asb.VortexLatticeMethod, include_profile_drag=True)` as well; model the fins, and check that `Cnb` is positive by each analysis of the review.
 - **Airfoils given by few points**, such as a plate by its corners: give many points or a `KulfanAirfoil`, and check `airfoil.max_thickness()`.
-- **Wings covered in film:** the film spans straight between ribs, so where a side is hollow the wing flies another section than its ribs' (`mfg.check()` lists such hollows). Under load, the taut film and a trailing-edge strip twist a wing nose up: one of balsa, film and strip can diverge near its flight speeds (about 10 m/s on a 1.9 m glider), where `asb.AeroelasticAnalysis` and beam theory give ten times that. No model of AeroSandbox gives this yet: say so, and close a torsion box (a sheeted D-box) in the design.
-- **Tip stall:** `vlm.get_spanwise_loads(wing, include_stall_margin=True)` at the slowest speed and heaviest loading.
+- **Wings covered in film:** the film spans straight between ribs, so where a side is hollow the wing flies another section than its ribs' (where a `mfg.Film` covers the wing, `mfg.check()` lists such hollows). Under load, the taut film and a trailing-edge strip twist a wing nose up: one of balsa, film and strip can diverge near its flight speeds (about 10 m/s for a glider of 1.9 m, by a model of its walls), where `asb.AeroelasticAnalysis` and beam theory give ten times that. No model of AeroSandbox gives this yet: say so, and close a torsion box (a sheeted D-box) in the design.
 
 ## Which tool
 
 | Task | Use | Know this |
 |---|---|---|
 | Whole airplane: forces, derivatives, neutral point | `asb.AeroBuildup(airplane, op_point).run()`, `.run_with_stability_derivatives()` | Viscous; with fuselages and the wing's downwash on the tail. `model_size="medium"` where drag must be right to a few percent. |
-| Lift along the span, induced drag, stall | `asb.VortexLatticeMethod`, `asb.LiftingLine`; `.get_spanwise_loads(wing, include_stall_margin=True)` | The lattice's `CD` is induced only, unless `include_profile_drag=True`. No fuselages. |
-| Trim, static margin | `asb.Trim(airplane, op_point, mass_props, controls=["Elevator"])` | `.op_point.alpha_deg`, `.deflections_deg`, `.thrust`, `.static_margin`; `thrust=0` glides; `flight_path_angle_deg=`, `bank_angle_deg=`. Its `airplane` has the deflections and the CG as `xyz_ref`. |
+| Lift along the span, induced drag, where it stalls first (at the slowest speed, heaviest loading) | `asb.VortexLatticeMethod`, `asb.LiftingLine`; `.get_spanwise_loads(wing, include_stall_margin=True)` | The lattice's `CD` is induced only, unless `include_profile_drag=True`. No fuselages. |
+| Trim, static margin | `asb.Trim(airplane, op_point, mass_props, controls=["Elevator"])` | `.op_point.alpha_deg`, `.deflections_deg`, `.thrust`, `.static_margin`; `thrust=0` glides; `flight_path_angle_deg=`, `bank_angle_deg=`. |
 | Modes | `trim.linearize().modes()`; `asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)` for level flight | Constrain `"damping_ratio"` and `"natural_frequency"` (roll and spiral: `"eigenvalue_real"`), which are smooth. |
 | Mass, center of gravity, inertia | `airplane.mass_properties(density=, areal_density=)`, `asb.MassProperties(mass=, x_cg=, Ixx=, ...)` | Add them with `+`. |
 | Airfoils | `asb.Airfoil("sd7037").get_aero_from_neuralfoil(alpha_deg=, Re=)`; `asb.find_airfoils(CL=, Re=, min_thickness=)` | Works inside an optimization (not `find_airfoils`, which ranks 2,174 airfoils in about 20 s). |
 | Motor, propeller, battery | `motor_propeller_battery_performance(...)` in `aerosandbox.library.propulsion_electric` | With `asb.Propeller.from_diameter_and_pitch(diameter, pitch)`. |
 | Range, endurance | `asb.Mission(drag=, fuel_flow=)`, or `electric_power=` | Segments; each input a function of `(op_point, lift)` or `(op_point, thrust)`. |
 | Trajectories | `asb.DynamicsPointMass2DSpeedGamma`, `asb.DynamicsRigidBody3DBodyEuler`, ... | `add_force(..., axes="wind")` (always name the axes), `add_gravity_force()`, then `constrain_derivatives(opti, time)`. Altitude is `-z_e`. |
-| Any optimization | `asb.Opti` | Pass `opti=opti` to `motor_propeller_battery_performance`; `Trim` finds its `Opti` itself. |
+| Any optimization | `asb.Opti` | Analyses find their `Opti` from the variables in their inputs. |
 
 `help(asb.Trim)` and the like say what a tool includes and leaves out, with an example that runs. Set `xyz_ref` to the center of gravity (or use `Trim`, which does); `s_ref`, `c_ref` and `b_ref` are those of the first wing unless you name the main one, `asb.Airplane(..., main_wing="Wing")`.
 
