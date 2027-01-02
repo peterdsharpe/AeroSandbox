@@ -164,6 +164,7 @@ def on_edges(outline: np.ndarray, n_points: int = 400) -> np.ndarray:
     [
         [[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01], [1, 0.01]],
         [[1, 0.025], [0, 0.025], [0, -0.025], [1, -0.025]],
+        [[1, 0.12], [0, 0.12], [0, -0.12], [1, -0.12]],
         [[1, 0], [0.75, 0.025], [0.5, 0.05], [0.25, 0.025], [0, 0], [0.25, -0.025], [0.5, -0.05], [0.75, -0.025], [1, 0]],
         [[1, 0.025], [0, 0], [1, -0.025]],
         [[1, 0.01], [0.5, 0.06], [0, 0.01], [0, -0.01], [0.5, 0.04], [1, -0.01], [1, 0.01]],
@@ -171,7 +172,8 @@ def on_edges(outline: np.ndarray, n_points: int = 400) -> np.ndarray:
         np.concatenate([get_NACA_coordinates("naca2412", 100)[:100], [[1, 0.0028]]]),
     ],
     ids=[
-        "plate 2%, closed", "plate 5%", "diamond", "wedge", "cambered plate", "flap of 20 degrees, closed", "flat bottom"
+        "plate 2%, closed", "plate 5%", "box 24%", "diamond", "wedge", "cambered plate", "flap of 20 degrees, closed",
+        "flat bottom",
     ],
 )
 def test_fit_of_the_edges_between_few_points(outline):
@@ -179,7 +181,9 @@ def test_fit_of_the_edges_between_few_points(outline):
     The fit took the points alone, and the weights were free between them: a flat plate 2% thick, given by its corners, got
     a thickness of 231% of its chord. It should be the fit of the same outline given by many points. A closed outline with
     a square trailing edge, the first of these, had its trailing edge at a corner. Given by stations, as by 6 on each
-    long edge, a plate was 2 to 3 times too thick. (Of a diamond by 3 points a side, the fit of these is as likely.)
+    long edge, a plate was 2 to 3 times too thick. A box 24% thick or more raised an error: its chord runs from a corner
+    of its nose, so that the other corner of its trailing edge lies behind it. (Of a diamond by 3 points a side, the fit
+    of these is as likely.)
     """
     outline = np.array(outline, dtype=float)
     x = np.linspace(0, 1, 101)
@@ -215,13 +219,32 @@ def test_fit_of_few_points_of_a_curve():
         assert len(_with_points_on_straight_edges(points)) == len(points)
 
 
+def test_fit_of_a_plate_at_any_spacing():
+    """
+    A plate 5% thick given by 9 stations a side, at x = x_cos ** p, has one fit for every spacing, that of the plate. A
+    first look for long edges passed one side and not the other from p = 0.78 to 0.84: one side was fitted as a polygon
+    and the other one not, with a lift coefficient of +0.09 at 0 degrees; and from 0.85 on neither.
+    """
+    x_cos, x = (1 - np.cos(np.linspace(0, np.pi, 9))) / 2, np.linspace(0, 1, 101)
+    corners = np.array([[1, 0.025], [0, 0.025], [0, -0.025], [1, -0.025]])
+    reference = Airfoil(coordinates=on_edges(corners)).to_kulfan_airfoil()
+    for p in (0.5, 0.77, 0.8, 0.85, 1.0, 2.0):
+        stations = x_cos**p
+        sides = [np.stack([stations[::-1], np.full(9, 0.025)], 1), np.stack([stations, np.full(9, -0.025)], 1)]
+        plate = np.concatenate(sides)
+        fit = Airfoil(coordinates=plate).to_kulfan_airfoil()
+        for side in ("upper_coordinates", "lower_coordinates"):
+            assert getattr(fit, side)(x) == pytest.approx(getattr(reference, side)(x), abs=0.005), p
+
+
 @pytest.mark.parametrize("n_points", [0, 400])
 def test_closed_trailing_edge(n_points):
     """
-    A closed outline that ends on a straight face square to its chord has that face as its trailing edge, as an open one
-    has, also where the face is given by many points, slanted by up to 10 degrees, or at the end of a flap. It was
-    measured from the last edge only and within 6 degrees: a closed box of 12% given by 400 points had its chord to the
-    far corner of its nose, and a lift coefficient of -0.64 at 0 degrees.
+    A closed outline that ends on a straight face between two corners has that face as its trailing edge, as an open one
+    has, also where the face is given by many points, slanted by 40 degrees, or at the end of a flap. It was measured
+    from the last edge only and within 6 degrees: a closed box of 12% given by 400 points had its chord to the far corner
+    of its nose, and a lift coefficient of -0.64 at 0 degrees. Then, within 12 degrees, a face slanted by 11.5 degrees
+    was not one, with a lift coefficient of -0.45 at 0 degrees, and boxes of 24% or more raised an error.
     """
     import math
 
@@ -233,7 +256,7 @@ def test_closed_trailing_edge(n_points):
         ])
 
     x = np.linspace(0, 1, 101)
-    boxes, slanted = [outline(t) for t in (0.12, 0.16, 0.20)], [outline(0.02, slant) for slant in (3, 6, 10)]
+    boxes, slanted = [outline(t) for t in (0.12, 0.24)], [outline(0.02, slant) for slant in (-20, 12, 40)]
     for closed in (*boxes, *slanted, outline(0.02, flap=20)):
         opened = closed[:-1]
         if n_points:
@@ -246,8 +269,8 @@ def test_closed_trailing_edge(n_points):
 def test_polar_of_a_flat_plate():
     """
     A flat plate 2% thick, given by its corners, had a lift coefficient of 3.88 at 4 degrees, not near 2 pi alpha. It is
-    symmetric: at 0 degrees, its lift coefficient is near 0, as of the same outline given by 400 points (-0.007), since
-    its two nose corners are equally far from the trailing edge, and the leading edge falls between them.
+    symmetric: at 0 degrees, its lift coefficient is near 0, as of the same outline given by 400 points (-0.007). (Its
+    chord runs from a corner of its nose, the point farthest from the trailing edge, 0.5 degrees off its axis.)
     """
     plate = Airfoil(coordinates=[[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01], [1, 0.01]])
     CL = plate.get_aero_from_neuralfoil(alpha_deg=np.array([0.0, 4.0]), Re=5e5)["CL"]
