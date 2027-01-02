@@ -1,6 +1,6 @@
 ---
 title: "Trim and dynamic modes of an airplane"
-description: "Angle of attack, elevator, and thrust for steady flight with asb.Trim; phugoid, short period, Dutch roll, and spiral with asb.get_modes; and the response to an elevator step."
+description: "Angle of attack, elevator, and thrust for steady flight with asb.Trim; phugoid, short period, Dutch roll, and spiral with trim.linearize(), also in climbs and turns; and the response to an elevator step."
 execute:
   warning: false
 ---
@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 []{#sec-dynamics-stack-trim}
 
-An airplane is in *trim* if it flies steadily by itself: lift carries the weight, thrust balances drag, and no moment turns the nose. `asb.Trim` finds the angle of attack, the elevator deflection, and the thrust for this. `asb.get_modes` then says what happens after a gust: does the airplane return to steady flight, how fast, and with which oscillations? A short simulation shows how it moves after a step of the elevator.
+An airplane is in *trim* if it flies steadily by itself: lift carries the weight, thrust balances drag, and no moment turns the nose. `asb.Trim` finds the angle of attack, the elevator deflection, and the thrust for this. `trim.linearize().modes()` then says what happens after a gust: does the airplane return to steady flight, how fast, and with which oscillations? A short simulation shows how it moves after a step of the elevator.
 
 ## A light airplane
 
@@ -191,19 +191,25 @@ What differs by its shape is not a batch: a wing that bends otherwise at each sp
 
 ## What happens after a gust? {#sec-dynamics-stack-modes}
 
-After a small disturbance, the motion of an airplane is a sum of five *modes*. Each has its own speed of decay, and some of them oscillate. `asb.get_modes` computes them from the [stability derivatives](stability-derivatives.qmd) and the mass properties. Find the trim first, because a mode is a small motion about steady flight:
+After a small disturbance, the motion of an airplane is a sum of five *modes*. Each has its own speed of decay, and some of them oscillate. A mode is a small motion about steady flight, so find the trim first. Here, the airplane climbs at 6° and 35 m/s. `trim.linearize()` takes the derivatives of the equations of motion about the trim, with the forces of the same analysis (experimental), and `modes()` names their eigenvalues. It holds the thrust when the speed changes. This airplane's propeller gives less thrust as the speed grows, at about the same power, so the code below puts that in: the column of the thrust in `lin.B`, times the change of the thrust with the speed, times the change of the speed with the states.
 
 ```{python}
-cruise = asb.Trim(
+climb = asb.Trim(
     airplane=airplane,
-    op_point=asb.OperatingPoint(velocity=50),  # m/s
+    op_point=asb.OperatingPoint(velocity=35),  # m/s
     mass_props=mass_props,
     controls=["Elevator"],
+    flight_path_angle_deg=6,
 )
-aero = asb.AeroBuildup(
-    airplane=cruise.airplane, op_point=cruise.op_point
-).run_with_stability_derivatives()
-modes = asb.get_modes(cruise.airplane, cruise.op_point, mass_props, aero)
+lin = climb.linearize()  # With the thrust held when the speed changes
+
+# The speed changes with u, v, w along the flight path, and not with the others
+speed_by_state = np.array([*climb.op_point.convert_axes(1, 0, 0, from_axes="wind", to_axes="body"), 0, 0, 0, 0, 0])
+thrust_by_speed = -climb.thrust / climb.op_point.velocity  # N s/m, at constant power: thrust = power / speed
+with_propeller = asb.LinearizedFlight(
+    climb, lin.A + np.outer(lin.B[:, -1], thrust_by_speed * speed_by_state), lin.B
+)  # (The last input is the thrust)
+modes = with_propeller.modes()
 
 for name, mode in modes.items():
     decay = mode["eigenvalue_real"]  # 1/s
@@ -214,7 +220,7 @@ for name, mode in modes.items():
     print(f"{name}: period {period}, {change} in {time:.2f} s")
 ```
 
-For the damping ratio, read `mode["damping_ratio"]`, and for the natural frequency of the phugoid, the short period, and the Dutch roll, `mode["natural_frequency"]` (rad/s). In an optimization, constrain these two, and the `"eigenvalue_real"` of the roll subsidence and the spiral: they are smooth, also where a mode starts or stops to oscillate. The eigenvalues of the others have a kink there, of infinite slope. Use `cruise.airplane`, as here: `Trim` has set its reference point to the center of gravity. With another one, the modes are wrong.
+For the damping ratio, read `mode["damping_ratio"]`, and for the natural frequency of the phugoid, the short period, and the Dutch roll, `mode["natural_frequency"]` (rad/s). In an optimization, constrain these two, and the `"eigenvalue_real"` of the roll subsidence and the spiral: they are smooth, also where a mode starts or stops to oscillate. The eigenvalues of the others have a kink there, of infinite slope.
 
 ```{python}
 #| label: fig-modes
@@ -248,22 +254,90 @@ plt.show()
 - **Roll subsidence:** a rolling motion stops almost at once, because the wing resists it.
 - **Short period:** the nose turns back to its angle of attack, mostly in one swing.
 - **Dutch roll:** the airplane yaws and rolls from side to side.
-- **Phugoid:** a slow exchange of speed and height, with little damping.
-- **Spiral:** a slow roll into a turn. Here it dies out slowly; at 25 m/s, near the stall, it grows, which is common, and doubles in about half a minute.
+- **Phugoid:** a slow exchange of speed and height, with little damping. In this climb, that damping comes from the propeller: with the thrust held, as in `lin.modes()`, the phugoid would grow, at `{python} f"{lin.modes()['phugoid']['eigenvalue_real']:+.4f}"` 1/s instead of `{python} f"{modes['phugoid']['eigenvalue_real']:+.4f}"` 1/s.
+- **Spiral:** a slow roll into a turn. In this climb, it grows: a bank of 1° becomes 2° in `{python} f"{np.log(2) / modes['spiral']['eigenvalue_real']:.0f}"` s, if the pilot does not correct it.
 
 The first three settle so fast that a [trajectory of minutes](dynamics-classes.qmd#sec-dynamics-stack-fidelity) can leave them out.
 
+The modes change with the speed, and with the climb:
+
+```{python}
+#| label: fig-modes-by-speed
+#| fig-cap: "The real part of each mode's eigenvalue, at speeds from 30 to 60 m/s, with the thrust of the propeller. Below zero, a mode dies out; above, it grows. The fast modes of the climb lie on those of level flight."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+def with_propeller(trim):
+    """`trim.linearize()`, with the propeller's thrust at constant power, as above, for trims at many speeds."""
+    lin = trim.linearize()
+    direction = trim.op_point.convert_axes(1, 0, 0, from_axes="wind", to_axes="body")
+    speed_by_state = np.stack(np.broadcast_arrays(*direction, 0, 0, 0, 0, 0), axis=-1)  # One row for each speed
+    thrust_by_speed = -trim.thrust / trim.op_point.velocity
+    A = lin.A + lin.B[:, :, -1:] * (thrust_by_speed[:, None, None] * speed_by_state[:, None, :])
+    return asb.LinearizedFlight(trim, A, lin.B)
+
+speeds = np.linspace(30, 60, 16)  # m/s
+flights = {  # Level, dashed, and the climb, solid
+    "--": with_propeller(asb.Trim(
+        airplane=airplane, op_point=asb.OperatingPoint(velocity=speeds), mass_props=mass_props, controls=["Elevator"],
+    )).modes(),
+    "-": with_propeller(asb.Trim(
+        airplane=airplane, op_point=asb.OperatingPoint(velocity=speeds), mass_props=mass_props, controls=["Elevator"],
+        flight_path_angle_deg=6,
+    )).modes(),
+}
+panels = [  # Title, and each mode with its color
+    ("Fast modes", {"roll_subsidence": "C0", "short_period": "C1", "dutch_roll": "C2"}),
+    ("Slow modes", {"phugoid": "C3", "spiral": "C4"}),
+]
+fig, axes = plt.subplots(1, 2, figsize=(7, 3.4), layout="constrained")
+for ax, (title, colors) in zip(axes, panels):
+    for name, color in colors.items():
+        for style, flight_modes in flights.items():
+            ax.plot(speeds, flight_modes[name]["eigenvalue_real"], style, color=color)
+        end = flights["-"][name]["eigenvalue_real"][-1]  # The label, at the right end of the climb's line
+        ax.text(speeds[-1] + 1, end, name.replace("_", " ").replace("dutch", "Dutch"), color=color, va="center", fontsize=9)
+    ax.axhline(0, color="0.4", linewidth=1)
+    ax.set_xlabel("Speed [m/s]")
+    ax.set_title(title)
+axes[0].set_ylabel("Real part of the eigenvalue [1/s]")
+fig.legend(
+    handles=[plt.Line2D([], [], color="0.4", linestyle=style) for style in flights],
+    labels=["level flight", "climb of 6°"], loc="outside upper right", ncol=2, fontsize=9,
+)
+plt.show()
+```
+
+In level flight, the spiral and the phugoid die out at all these speeds. In the climb, the spiral grows below about 37 m/s. When the airplane turns in a climb, its nose points above the horizon, so turning about the vertical also rolls it out of the turn (p = −r tan γ, with γ the flight path angle). The roll damping resists that roll, and so pushes the bank steeper: this alone makes the spiral grow. The phugoid of the climb dies out here only because the propeller's thrust falls as the speed grows: with the thrust held, as in `lin.modes()`, it would grow below about 43 m/s.
+
+**With stability derivatives instead of a trim**, such as from a textbook or a flight test, `asb.get_modes(airplane, op_point, mass_props, aero)` gives the same modes, but from the equations of level flight, without the air that moves with the airplane. For this climb, it says that the spiral dies out, and warns of it: the op_point of a `Trim` knows its climb.
+
+```{python}
+aero = asb.AeroBuildup(
+    airplane=climb.airplane, op_point=climb.op_point
+).run_with_stability_derivatives()
+level_equations = asb.get_modes(climb.airplane, climb.op_point, mass_props, aero)
+print(f"Spiral: {level_equations['spiral']['eigenvalue_real']:.4f} 1/s, against {modes['spiral']['eigenvalue_real']:.4f} 1/s")
+```
+
+Use `climb.airplane`, as here: `Trim` has set its reference point to the center of gravity. With another one, these modes are wrong. `trim.linearize()` also counts the added mass of the air (`asb.added_mass()`): it makes the roll subsidence of this airplane `{python} f"{level_equations['roll_subsidence']['eigenvalue_real'] / modes['roll_subsidence']['eigenvalue_real'] - 1:.0%}"` slower, and its short period oscillates `{python} f"{1 - modes['short_period']['eigenvalue_imag'] / level_equations['short_period']['eigenvalue_imag']:.0%}"` more slowly. A textbook's short period, without added mass, is faster.
+
 ## Response to an elevator step
 
-Now the pilot pulls: the elevator moves up by half a degree, and stays there. `asb.DynamicsRigidBody2DBody` contains the equations of motion, `AeroBuildup` gives the forces at each point in time, and SciPy [steps them forward](dynamics-classes.qmd#sec-dynamics-stack-scipy). This can take a minute:
+In level flight at 50 m/s, the pilot pulls: the elevator moves up by half a degree, and stays there. `asb.DynamicsRigidBody2DBody` contains the equations of motion, `AeroBuildup` gives the forces at each point in time, and SciPy [steps them forward](dynamics-classes.qmd#sec-dynamics-stack-scipy). This can take a minute:
 
 ```{python}
 from scipy.integrate import solve_ivp
 
+cruise = asb.Trim(
+    airplane=airplane,
+    op_point=asb.OperatingPoint(velocity=50),  # m/s
+    mass_props=mass_props,
+    controls=["Elevator"],
+)
 elevator_up = cruise.deflections_deg["Elevator"] - 0.5  # degrees; negative is up
 pulled = airplane.with_control_deflections(deflections_deg={"Elevator": elevator_up})
 V, alpha = cruise.op_point.velocity, cruise.op_point.alpha_deg  # m/s, degrees
-start = asb.DynamicsRigidBody2DBody(  # The steady flight from above
+start = asb.DynamicsRigidBody2DBody(  # The steady flight
     mass_props=mass_props,
     z_e=-cruise.op_point.atmosphere.altitude,  # m, down
     u_b=V * np.cosd(alpha), w_b=V * np.sind(alpha), theta=np.radians(alpha),
@@ -321,11 +395,11 @@ from scipy.signal import find_peaks
 
 slowest = find_peaks(-flight.speed)[0]
 swing = time[slowest[1]] - time[slowest[0]]  # s
-phugoid = 2 * np.pi / modes["phugoid"]["eigenvalue_imag"]  # s
+phugoid = 2 * np.pi / cruise.linearize().modes()["phugoid"]["eigenvalue_imag"]  # s
 ```
 
 - **The short period:** the nose comes up, and within a second the angle of attack settles near `{python} f"{flight.alpha_deg[20]:.1f}"`°, up from `{python} f"{alpha:.1f}"`°.
-- **The phugoid:** the additional lift makes the airplane climb, up to `{python} f"{np.max(flight.altitude):.0f}"` m higher, and this costs speed. Then it sinks and becomes faster again. One swing takes `{python} f"{swing:.0f}"` s, less than the `{python} f"{phugoid:.0f}"` s from `asb.get_modes`, because the airplane now flies slower.
+- **The phugoid:** the additional lift makes the airplane climb, up to `{python} f"{np.max(flight.altitude):.0f}"` m higher, and this costs speed. Then it sinks and becomes faster again. One swing takes `{python} f"{swing:.0f}"` s, less than the `{python} f"{phugoid:.0f}"` s of the modes at 50 m/s, because the airplane now flies slower.
 - **The swings die out** only after several minutes. Then the airplane flies at about 44 m/s, and hardly climbs. The elevator sets the speed. For a steady climb, add thrust.
 
 For the pitch rate, plot `np.degrees(flight.q)`.
@@ -336,10 +410,10 @@ For the pitch rate, plot `np.degrees(flight.q)`.
 - **In an optimization, a trim can end beyond the stall.** Close to the stall, two angles of attack give the lift that you need, and both are trims. An optimizer takes the one that suits it, such as one beyond the stall that a static margin allows, without an error. So limit the angle of attack at your slowest speed, as in `opti.subject_to(trim.op_point.alpha_deg <= 12)`, and trim the finished design again with numbers: `asb.Trim(sol(airplane), ...)` starts from small angles and finds the trim before the stall.
 - **`Trim` assumes** that the thrust acts along the flight path and through the center of gravity, unless `propulsors=` says where it acts.
 - **A requirement held at one speed is met only there.** An optimizer finds where the curves bend its way. For a small glider at Reynolds numbers of 25,000 to 45,000, one optimization put the design speed on a sharp bend of the airfoils' lift curve. The static margin there, over ±1° of angle of attack, was +0.08; at 0.9 times that speed it was −0.14, and at 1.1 to 1.4 times, between 0 and −0.09. So hold the static margin and the modes at several speeds across the range that you fly. At such Reynolds numbers, take the margin over a range of angles of attack, as `trim.get_static_margin(alpha_step_deg=2)` does, and not from the local slopes.
-- **To constrain a mode in an optimization**, such as "the spiral doubles in no less than 20 s", where the optimizer may merge it with another mode, use `asb.get_characteristic_polynomials()`. Its coefficients stay smooth where eigenvalues merge, and its documentation shows how to write such constraints.
-- **Modes are valid for small disturbances** from level flight. They are only as good as the moments of inertia and the derivatives. The inertia is an estimate here.
+- **To constrain a mode in an optimization**, such as "the spiral doubles in no less than 20 s", where the optimizer may merge it with another mode, use `lin.characteristic_polynomial()`: `opti.subject_to(np.polyval(lin.characteristic_polynomial(), np.log(2) / 20) >= 0)`. Its coefficients stay smooth where eigenvalues merge, and its documentation says when such a constraint holds. `trim.linearize()` works in an optimization, as `Trim` does.
+- **Modes are valid for small disturbances** from the trim. They are only as good as the moments of inertia and the derivatives. The inertia is an estimate here.
 - **Trust the Dutch roll less, and the spiral least.** For airplanes with a fuselage, `AeroBuildup` gave the yaw stability of four airplanes from 53% too low to 28% too high, against measurements. So the period of the real Dutch roll can be shorter or longer.
-- **For control design**, `asb.get_linearized_dynamics()` takes the same inputs and returns the matrices behind the modes: `"A_longitudinal"` for the states $[u, w, q, \theta]$, and `"A_lateral"` for $[v, p, r, \phi]$. They leave out the effect of the controls (the matrix $B$). For the elevator, run `AeroBuildup` twice, with deflections 1° apart and `xyz_ref=mass_props.xyz_cg`. The changes of `F_w[0]` and `F_w[2]`, divided by the mass, are the entries of $B$ for $u$ and $w$ (per degree). The change of `M_b[1]`, divided by `Iyy`, is the entry for $q$.
+- **For control design**, `lin.A` and `lin.B` are the matrices of d(x)/dt = A x + B u, with the batch of the trim first: the states `lin.states`, the velocity and the angular velocity in body axes and the bank and pitch angles, and the inputs `lin.inputs`, the deflections of the trim's `controls` in degrees and the thrust in newtons. In `lin.A`, the thrust stays the same when the speed changes: add a propeller's as above.
 
 ## Related pages
 
