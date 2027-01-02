@@ -2269,7 +2269,7 @@ class Wing(AeroSandboxObject):
                     w = weights(*curve, i, s)
                     xyz_le = blend(w, xyz_les)
                     chord_x, chord_z = (blend(w, values) for values in chord_vectors)
-                    airfoil = _get_airfoil_of_curve(self.xsecs, shapes[i], s, curve)
+                    airfoil = _get_airfoil_of_curve(self.xsecs, shapes[i], s, curve, self.name)
                 else:
                     # The surface between two cross-sections is ruled, so the vector from the leading to
                     # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
@@ -2916,12 +2916,12 @@ class Wing(AeroSandboxObject):
 
         normal = 0 * yg + np.array([[0.0, 1.0, 0.0]])
         faded = {int(j): (f, side) for j, f, side in self._root_fade_at(root)}  # Pieces of a wing cut so
-        chords = stack_attribute(self.xsecs, "chord") if faded else None
         mirror = np.array([1.0, -1.0, 1.0])
 
         def fade(vectors, root_vector, moved_root, scaled: bool):
             if not faded:
                 return vectors
+            chords = stack_attribute(self.xsecs, "chord")
             delta = (root_vector - moved_root) * (chords[root] if scaled else 1)
             return np.concatenate([
                 vectors[j : j + 1] - faded[j][0] * (delta if faded[j][1] > 0 else delta * mirror)[None, :]
@@ -3115,23 +3115,46 @@ class Wing(AeroSandboxObject):
         margin = _fold_margins(has_span, *values)[folded]
         length = onp.sum((values[0][folded + 1] - values[0][folded]) * values[3][folded])
         i = folded // per_section
-        message = (
-            f"The skin of the wing '{name}' folds over in section {i} (between cross-sections {i} and {i + 1}"
-            f"{', in one of its straight pieces' if per_section > 1 else ''}), so {what}. Beside a "
-            "kink in dihedral, the planes of the cross-sections bisect the kink; where a section is shorter than the "
-            "airfoil reaches into the kink (about half its thickness, more with twist), its surface runs backward on "
-            f"the inside: its shortest line across those planes is {margin:.3g} times its length (1 for parallel "
-            f"planes). Make the section longer than about {length * (1 - margin):.3g} m (it is {length:.3g} m), or "
-            "the kink gentler"
-            + (" (in a smooth loft: a bend of a larger radius, or a crease there)" if per_section > 1 else "")
-            + ", or leave out the cross-section between two kinks."
-        )
+        if per_section > 1:  # Of a smooth loft: the bend of its curve, in the user's own sections
+            d = values[3][max(folded - 1, 0) : folded + 2]
+            turn = onp.degrees(onp.arccos(onp.clip(onp.sum(d[0] * d[-1]), -1, 1)))
+            message = (
+                f"The skin of the smooth wing '{name}' folds over in section {i} (between cross-sections {i} and "
+                f"{i + 1}), so {what}: its curve turns there by {turn:.3g} degrees within {length * len(d):.3g} m of "
+                f"span, tighter than the airfoil reaches into the bend (about half its thickness, more with twist), so "
+                "its surface runs backward on the inside. Make the bend gentler: the cross-sections around it farther "
+                f"apart or their dihedral closer, or `crease=True` at cross-section {i} or {i + 1}, so that the curve "
+                "has a kink there (whose planes bisect it) and is straight beside it."
+            )
+        else:
+            message = (
+                f"The skin of the wing '{name}' folds over in section {i} (between cross-sections {i} and {i + 1}), "
+                f"so {what}. Beside a kink in dihedral, the planes of the cross-sections bisect the kink; where a "
+                "section is shorter than the airfoil reaches into the kink (about half its thickness, more with "
+                f"twist), its surface runs backward on the inside: its shortest line across those planes is {margin:.3g} "
+                f"times its length (1 for parallel planes). Make the section longer than about "
+                f"{length * (1 - margin):.3g} m (it is {length:.3g} m), or the kink gentler, or leave out the "
+                "cross-section between two kinks."
+            )
         if error:
             raise ValueError(message)
         import warnings
 
         warnings.warn(message, stacklevel=_user_stacklevel())
         return True
+
+    def _check_coordinates(self) -> None:
+        """Where a cross-section's airfoil has no coordinates (nor parameters), its error, which names the wing too."""
+        for xsec in self.xsecs:
+            airfoil = xsec.airfoil
+            if isinstance(airfoil, KulfanAirfoil) or getattr(airfoil, "_sum_chart", None) is not None:
+                continue
+            try:
+                airfoil._known_coordinates()
+            except ValueError as error:
+                raise type(error)(str(error).replace(
+                    f"Airfoil '{airfoil.name}'", f"The airfoil '{airfoil.name}' of the wing '{self.name}'", 1
+                )) from None
 
     def _charts(self) -> list:
         """
@@ -3141,6 +3164,7 @@ class Wing(AeroSandboxObject):
         """
         from aerosandbox.geometry._chart import chart_of
 
+        self._check_coordinates()
         airfoils = [xsec.airfoil for xsec in self.xsecs]
         known: dict[int, Any] = {}
         charts = [known[id(a)] if id(a) in known else known.setdefault(id(a), chart_of(a)) for a in airfoils]
@@ -3204,10 +3228,9 @@ class Wing(AeroSandboxObject):
         if airfoil is not None:
 
             def compute():
-                coordinates = airfoil.coordinates
-                if coordinates is None:
-                    raise ValueError(f"The airfoil '{airfoil.name}' of the wing '{self.name}' has no coordinates.")
-                return coordinates
+                if airfoil.coordinates is None:
+                    self._check_coordinates()
+                return airfoil.coordinates
 
             return [_cached(None if key is None else ("points", key), compute)] * len(self.xsecs)  # (Its points once)
         from aerosandbox.geometry._chart import outlines
@@ -3225,6 +3248,8 @@ class Wing(AeroSandboxObject):
         weights of the nodes. Kept while they are numbers (see `_cached()`). `one_airfoil`: `_one_airfoil()`, if the caller has it.
         """
         from aerosandbox.geometry._chart import chart_of, samples
+
+        self._check_coordinates()
 
         def compute(charts):
             parts, w = samples(charts)
@@ -4355,7 +4380,9 @@ def _curve_shares(omegas: list, sigmas: list, u) -> list:
     return [share(x, total, limit) for x, limit in zip(g, limits)]
 
 
-def _get_airfoil_of_curve(xsecs: list["WingXSec"], shapes: tuple, u, loft_curve: tuple) -> Airfoil:
+def _get_airfoil_of_curve(
+    xsecs: list["WingXSec"], shapes: tuple, u, loft_curve: tuple, wing_name: str = ""
+) -> Airfoil:
     """
     The airfoil at the fraction `u` of a curved section of a smooth wing, of its `_curve_shapes()`: that of both
     cross-sections where the airfoils around are equal; of Kulfan airfoils, the Kulfan airfoil of the sum of their
@@ -4395,6 +4422,13 @@ def _get_airfoil_of_curve(xsecs: list["WingXSec"], shapes: tuple, u, loft_curve:
         fits: list = [None] * len(xsecs)
         for j in range(max(i - 1, 0), min(i + 3, len(xsecs))):
             airfoil = xsecs[j].airfoil
+            if not isinstance(airfoil, KulfanAirfoil) and not np.is_number(airfoil.coordinates):
+                raise ValueError(
+                    f"The smooth wing '{wing_name}' joins the airfoil '{airfoil.name}', whose coordinates are unknowns of an "
+                    "`Opti`, to a different airfoil where the chords or positions are unknowns too: its cross-sections "
+                    "there are Kulfan airfoils fitted to the two, which needs their coordinates as numbers. Give its "
+                    "shape as a `KulfanAirfoil` whose weights are the unknowns, or use `loft=\"straight\"`."
+                )
             fits[j] = airfoil if isinstance(airfoil, KulfanAirfoil) else airfoil._normalize_to_kulfan_airfoil()["airfoil"]
         tangents = _kulfan_tangents(fits, [x.chord for x in xsecs], *loft_curve, i, name)
         kulfans = [fits[i], tangents[0], fits[i + 1], tangents[1]]

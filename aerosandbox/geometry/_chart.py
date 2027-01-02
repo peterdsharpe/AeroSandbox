@@ -751,10 +751,7 @@ def chart_of(airfoil) -> _Chart:
     if isinstance(airfoil, KulfanAirfoil):
         chart: _Chart = _KulfanChart(airfoil)
     else:
-        coordinates = airfoil.coordinates
-        if coordinates is None:
-            raise ValueError(f"The airfoil '{airfoil.name}' has no coordinates.")
-        chart = _PointsChart(airfoil, coordinates)
+        chart = _PointsChart(airfoil, airfoil._known_coordinates())  # (Its error, which says why, if it has none)
     if key is not None:
         _CHARTS[key] = chart
         while len(_CHARTS) > 256:

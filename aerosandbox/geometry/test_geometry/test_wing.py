@@ -1383,6 +1383,9 @@ def test_folds_beside_a_sharp_kink():
         folded.mesh_body()
     with pytest.warns(UserWarning, match="sign of its signed distances is undefined"):
         folded.signed_distance(np.array([[0.5, 1, 0]]))
+    folded.loft = "smooth"  # Its bend and the cure named in its own sections, not the length of a piece
+    with pytest.raises(ValueError, match=r"smooth wing 'winglet' folds over in section \d .* turns there by .* `crease=True`"):
+        folded.volume()
 
     ### A section to a pointed tip is checked, too, though its plane there has no normal (and a cone does not fold)
     from aerosandbox.geometry._common import stack_attribute
@@ -2619,3 +2622,17 @@ def test_volume_of_one_cross_section():
     wing = Wing(xsecs=[WingXSec([0, 0, 0], 1.0, airfoil=Airfoil("naca0012"))])
     assert wing.volume() == 0
     assert len(wing.volume(per_section=True)) == 0
+
+
+def test_smooth_wing_of_unknown_coordinates_and_chords():
+    """Its cross-sections would be fits as Kulfan airfoils, which need numbers: an error that names the wing and the
+    cure (it was a `TypeError` of `np.argmax()`)."""
+    import numpy as onp
+
+    opti = asb.Opti()
+    points = onp.asarray(Airfoil("naca2412").coordinates)
+    airfoil = Airfoil("var", coordinates=np.stack([points[:, 0], opti.variable(init_guess=points[:, 1])], axis=1))
+    xsecs = [WingXSec([0, 0, 0], 1.0, airfoil=airfoil), WingXSec([0, 1, 0.1], opti.variable(init_guess=0.8),
+             airfoil=Airfoil("naca0012")), WingXSec([0, 2, 0.4], 0.6, airfoil=airfoil)]  # fmt: skip
+    with pytest.raises(ValueError, match="The smooth wing 'w' joins the airfoil 'var'.*`KulfanAirfoil`"):
+        Wing(name="w", symmetric=True, loft="smooth", xsecs=xsecs).subdivide_sections(4)
