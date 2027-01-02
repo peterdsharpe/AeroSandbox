@@ -193,9 +193,12 @@ def _send_setitem_here() -> None:
     `x[...]`, and as PyTorch does without compiling. And it computes a function of NumPy of an `Array`, such as
     `numpy.expand_dims(x, 0)` in `np.linspace()`, by NumPy's own rules, with an array of NumPy as result: so this sends
     it to the function of AeroSandbox, as `Array.__array_function__()` does. It would leave `y` as it was in `y += x`
-    of an array `y` of NumPy, where NumPy fills it with NaN: so that raises an error. All change private classes of PyTorch
-    2.16 (`torch._dynamo`), once, and only for an `Array`; the replaced methods are the attributes `original` of the new
-    ones. (Reported for `x[...] = new`: https://github.com/pytorch/pytorch/issues/212295; once that is repaired in the
+    of an array `y` of NumPy, where NumPy fills it with NaN: so that raises an error. For a negative step in the index of an
+    array of NumPy, as in `a[..., ::-1]` or `a[5:2:-1]`, it takes other axes or elements than NumPy, without an error: so
+    this reverses the axis first. It makes a read-only array of NumPy writable for good, or raises an error for it: so it
+    gets a copy (`_writable_copy()`). All change private classes of PyTorch 2.16
+    (`torch._dynamo`, `torch._numpy`), once, and only for an `Array` or an array of NumPy; the replaced methods are the
+    attributes `original` of the new ones. (Reported for `x[...] = new`: https://github.com/pytorch/pytorch/issues/212295; once that is repaired in the
     oldest PyTorch allowed, that part can go.) A version where these differ warns, once. Importing `torch._dynamo` takes seconds, which
     `torch.compile()` does as it is called: so this runs then (`_prepare_arrays_first()`), or as AeroSandbox loads what it knows of
     PyTorch, if `torch._dynamo` is loaded already; so before anything is traced. Else, for a way to `torch._dynamo` other
@@ -215,9 +218,10 @@ _sending = threading.Lock()
 
 def _change_dynamo() -> None:
     try:
+        from torch import _numpy as tnp
         from torch._dynamo import symbolic_convert
         from torch._dynamo.variables import ConstantVariable, VariableTracker, misc
-        from torch._dynamo.variables.builder import SourcelessBuilder
+        from torch._dynamo.variables.builder import SourcelessBuilder, VariableBuilder
         from torch._dynamo.variables.builtin import BuiltinVariable
         from torch._dynamo.variables.lists import BaseListVariable
         from torch._dynamo.variables.tensor import NumpyNdarrayVariable
@@ -289,6 +293,61 @@ def _change_dynamo() -> None:
     misc.NumpyVariable.call_function = call_function
     insert_op_in_graph.original = operators  # ty: ignore[missing-attribute]
     BuiltinVariable._handle_insert_op_in_graph = insert_op_in_graph
+
+    getitem = tnp.ndarray.__getitem__
+    if any(getattr(code, "co_name", None) == "neg_step" for code in getitem.__code__.co_consts):
+
+        def __getitem__(self, index):
+            # PyTorch 2.16 reverses axis i for a negative step at place i of the index, also after `...` or `None`, as
+            # in `a[..., ::-1]`, and takes other elements than NumPy for one with a start or stop, as `a[5:2:-1]`: so
+            # this reverses each such axis first, and takes the same elements by a positive step
+            key = index if type(index) is tuple else (index,)
+            if not any(type(s) is slice and s.step is not None and s.step < 0 for s in key):
+                return getitem(self, index)
+            # The axes that each part of the index takes: a mask as many as it has
+            is_mask = ["bool" in str(getattr(s, "dtype", "")) for s in key]
+            sizes = [0 if s is None or s is Ellipsis else getattr(s, "ndim", 1) if m else 1 for s, m in zip(key, is_mask)]
+            ellipsis = next((i for i, s in enumerate(key) if s is Ellipsis), len(key))
+            tensor, new = self.tensor, []
+            for i, s in enumerate(key):
+                if type(s) is slice and s.step is not None and s.step < 0:
+                    axis = sum(sizes[:i]) if i < ellipsis else -sum(sizes[i:])
+                    tensor, n = torch.flip(tensor, (axis,)), tensor.shape[axis]
+                    if s.start is None and s.stop is None:
+                        s = slice(None, None, -s.step)
+                    else:
+                        start, stop, step = s.indices(int(n))
+                        s = slice(n - 1 - start, n - 1 - stop, -step)
+                new.append(s)
+            return getitem(tnp.ndarray(tensor), tuple(new) if type(index) is tuple else new[0])
+
+        __getitem__.original = getitem  # ty: ignore[missing-attribute]
+        tnp.ndarray.__getitem__ = __getitem__
+
+    wrap_array = VariableBuilder.wrap_numpy_ndarray
+    if {"writeable", "nditer"} <= _names_in(wrap_array):
+
+        def wrap_numpy_ndarray(self, value):
+            # PyTorch 2.16 makes a read-only array of NumPy that the traced code reads writable for good, and raises an
+            # error for one that it can't make so (of `np.frombuffer()`, or a view of a read-only array); AeroSandbox's
+            # own are read-only, so that nobody changes what others share. A copy with the same strides instead, whose
+            # values it takes only as an example: the graph reads the array itself.
+            if isinstance(value, np.ndarray) and not value.flags.writeable:
+                value = _writable_copy(value)
+            return wrap_array(self, value)
+
+        wrap_numpy_ndarray.original = wrap_array  # ty: ignore[missing-attribute]
+        VariableBuilder.wrap_numpy_ndarray = wrap_numpy_ndarray
+
+
+def _writable_copy(a: np.ndarray) -> np.ndarray:
+    """A writable copy of an array of NumPy, with the same strides (which `torch.compile()` checks)."""
+    low, high = np.lib.array_utils.byte_bounds(a)
+    memory = np.empty((high - low) // a.itemsize, a.dtype)
+    start = (a.__array_interface__["data"][0] - low) // a.itemsize
+    copy = np.lib.stride_tricks.as_strided(memory[start:], a.shape, a.strides)
+    copy[...] = a
+    return copy
 
 
 def _names_in(function) -> set[str]:

@@ -191,8 +191,8 @@ class CantileverBeam(AeroSandboxObject):
 
         def get_internal_loads(load_per_length, point_loads):
             """Integrate loads from the tip to each station. Returns the total and its moment."""
-            total, moment = _integrate_twice(np.flip(load_per_length, axis=-1), -y[::-1])
-            total, moment = np.flip(total, axis=-1), np.flip(moment, axis=-1)
+            total, moment = _integrate_twice(load_per_length[..., ::-1], -y[::-1])
+            total, moment = total[..., ::-1], moment[..., ::-1]
             for y_load, load in point_loads:
                 load = per_case(np.asarray(load))
                 if not np.is_symbolic([y_load, y]) and not y[0] <= y_load <= y[-1]:

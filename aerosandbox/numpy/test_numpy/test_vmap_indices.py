@@ -405,23 +405,32 @@ def test_library_under_torch_compile():
     """
     Functions of AeroSandbox give under `torch.compile()` what they give without it, where PyTorch 2.16 raised an error
     of its own (`x = np.asarray(x)` of a tensor that it was given, with a graph break after it; an array of objects;
-    `np.reshape(a, -1)` of an array of NumPy) or gave `locals()` without some names after a graph break.
+    `np.reshape(a, -1)` and a read-only view of an array of NumPy, which it also makes writable), or gave wrong values
+    without one (`a[..., ::-1]` of an array of NumPy with three axes; `locals()` after a graph break).
     """
     if not torch._dynamo.is_dynamo_supported():
         pytest.skip("torch.compile() does not work with this Python")
-    from aerosandbox.library.propulsion_electric import electric_propeller_propulsion_analysis
+    from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_coordinates
+    from aerosandbox.library.propulsion_electric import mass_wires
 
-    x = onp.array([0.0, 0.3, 1.0, 1.5])
+    def wires(length):
+        torch._dynamo.graph_break()
+        return mass_wires(length, max_current=100, allowable_voltage_drop=1, return_dict=True)
+
+    x = onp.array([0.0, 0.3, 1.0])
+    read_only = onp.arange(4.0)
+    read_only.flags.writeable = False
     cases = {
         "np.asarray(f)": lambda f: np.integrate_discrete_intervals(f, x),
         "array of objects": lambda x0: np.finite_difference_coefficients(x, x0, 2),
         "np.reshape(a, -1)": lambda v: np.adopt(v) * np.reshape(onp.ones((2, 2)), -1),
-        "locals()": lambda t: electric_propeller_propulsion_analysis(
-            total_thrust=t, n_engines=2, propeller_diameter=0.5, op_point=asb.OperatingPoint(velocity=20.0),
-            motor_kv=500.0, motor_no_load_current=0.5, motor_resistance=0.05, wire_resistance=0.01, battery_voltage=22,
+        "read-only view": lambda v: np.adopt(v) * read_only[1:],
+        "a[..., ::-1]": lambda v: np.adopt(v) * get_kulfan_coordinates(
+            onp.full((2, 3, 8), -0.2), onp.full((2, 3, 8), 0.2), n_points_per_side=10
         ),
+        "locals()": wires,
     }
-    inputs = {"np.asarray(f)": torch.tensor([1.0, 2.0, 4.0, 3.0], dtype=torch.float64)}
+    inputs = {"np.asarray(f)": torch.tensor([1.0, 2.0, 4.0], dtype=torch.float64)}
     for case, f in cases.items():
         torch._dynamo.reset()
         value = inputs.get(case, torch.tensor(0.2, dtype=torch.float64))
@@ -433,3 +442,4 @@ def test_library_under_torch_compile():
                 have = got[k]
                 torch.testing.assert_close(have, v, msg=f"{case}: {k}")
                 assert isinstance(have, torch.Tensor) and have.requires_grad == v.requires_grad, (case, k)
+    assert not read_only.flags.writeable
