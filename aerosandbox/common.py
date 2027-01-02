@@ -388,21 +388,28 @@ def _made_about_reference(analysis: Callable[..., Any], airplane: Any, op_point:
     center of gravity of a `Trim` or a review: where it has an `xyz_ref` of its own, such as one that
     `functools.partial(asb.AeroBuildup, xyz_ref=...)` gives, it is made again with `xyz_ref=airplane.xyz_ref`, which beats
     the partial's. Nothing more where they are the same, or where it has none (a user's, taken about the airplane's).
+    A partial's own is read from it, so that the analysis is made once.
     """
-    made = analysis(airplane=airplane, op_point=op_point)
-    own, reference = getattr(made, "xyz_ref", None), airplane.xyz_ref
-    if own is None or own is reference:
-        return made
-    if all(_are_known_to_be_equal(a, b) for a, b in zip(_vector_components(own), _vector_components(reference))):
-        return made
+    reference = airplane.xyz_ref
+    own = analysis.keywords.get("xyz_ref") if isinstance(analysis, functools.partial) else None
+    made = None if own is not None else analysis(airplane=airplane, op_point=op_point)
+    if made is not None:
+        own = getattr(made, "xyz_ref", None)
+    if own is None or own is reference or all(
+        _are_known_to_be_equal(a, b) for a, b in zip(_vector_components(own), _vector_components(reference))
+    ):
+        return analysis(airplane=airplane, op_point=op_point) if made is None else made
     try:
-        return analysis(airplane=airplane, op_point=op_point, xyz_ref=reference)
-    except TypeError as error:
+        parameters = inspect.signature(analysis).parameters.values()
+    except (TypeError, ValueError):  # No signature to read: it is tried
+        parameters = None
+    if parameters is not None and not any(p.name == "xyz_ref" or p.kind is p.VAR_KEYWORD for p in parameters):
         raise ValueError(
             f"{type(made).__name__} takes its moments about an `xyz_ref` of its own, but here they are needed about the "
             "center of gravity, which it gets as `airplane.xyz_ref`, and it takes no `xyz_ref=` to move them there. "
             "Leave `xyz_ref` out of the analysis, such as out of its `functools.partial`."
-        ) from error
+        )
+    return analysis(airplane=airplane, op_point=op_point, xyz_ref=reference)
 
 
 def _as_vector_array(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True):

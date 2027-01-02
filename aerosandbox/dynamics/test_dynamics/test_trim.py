@@ -602,6 +602,14 @@ def test_analysis_that_does_not_take_arrays(monkeypatch):
         in_batch = len(runs)
         assert np.shape(trim.static_margin) == (2,)
         assert np.shape(trim.aero["F_g"]) == (2, 3)
+        runs.clear()
+
+        # Its samples of the maximum lift repeat the points, and their deflections with them
+        def stall_margin_of_elevator(trim, analysis=analysis):
+            loads = analysis(airplane=trim.airplane, op_point=trim.op_point).get_spanwise_loads(1, include_stall_margin=True)
+            return loads["stall_margin"]
+
+        stall_margin = stall_margin_of_elevator(trim)
         alone = []
         for i in range(2):
             runs.clear()
@@ -611,6 +619,7 @@ def test_analysis_that_does_not_take_arrays(monkeypatch):
                 **kwargs,
             )
             alone.append(len(runs))
+            assert stall_margin_of_elevator(scalar_trim) == pytest.approx(stall_margin[i], rel=1e-6)
             assert scalar_trim.op_point.alpha_deg == pytest.approx(trim.op_point.alpha_deg[i], abs=1e-5)
             assert scalar_trim.deflections_deg["Elevator"] == pytest.approx(trim.deflections_deg["Elevator"][i], abs=1e-5)
             assert scalar_trim.aero["CD"] == pytest.approx(trim.aero["CD"][i], rel=1e-6)
@@ -640,8 +649,8 @@ def test_an_analysis_with_its_own_reference_point_trims_about_the_center_of_grav
     """
     `functools.partial(asb.AeroBuildup, xyz_ref=[0, 0, 0])` is made again about the center of gravity, so its moments and
     its rotation are about it: the same turn, static margin and linearization as without it. (In level flight at 15 m/s, it left 1.2 N m about
-    the center of gravity.) One that takes no `xyz_ref=` says what to do.
-    """
+    the center of gravity.) One that takes no `xyz_ref=` says what to do; one that fails there, its own error. A
+    partial is made once for each run.    """
     kwargs = dict(airplane=make_airplane(), op_point=asb.OperatingPoint(velocity=15.0), mass_props=mass_props,
                   controls=["Elevator", "Aileron"], bank_angle_deg=30.0)  # fmt: skip
     plain, moved = (asb.Trim(**kwargs, analysis=a) for a in (asb.AeroBuildup, functools.partial(asb.AeroBuildup, xyz_ref=[0, 0, 0])))
@@ -655,6 +664,28 @@ def test_an_analysis_with_its_own_reference_point_trims_about_the_center_of_grav
 
     with pytest.raises(ValueError, match="Leave `xyz_ref` out of the analysis"):
         asb.Trim(**kwargs, analysis=OwnPoint)
+
+    class FailsAboutIt(OwnPoint):  # Takes `xyz_ref=`, and fails there for a reason of its own: that error
+        def __init__(self, airplane, op_point, xyz_ref=None):
+            super().__init__(airplane, op_point)
+            if xyz_ref is not None:
+                raise TypeError("a reason of its own")
+
+    with pytest.raises(TypeError, match="a reason of its own"):
+        asb.Trim(**kwargs, analysis=FailsAboutIt)
+    # A partial's own is read from it: the analysis is made once for each run, as without it
+    made = []
+
+    def counted(**inputs):
+        made.append(1)
+        return asb.AeroBuildup(**inputs)
+
+    counts = []
+    for analysis in (counted, functools.partial(counted, xyz_ref=[0, 0, 0])):
+        made.clear()
+        asb.Trim(**kwargs, analysis=analysis)
+        counts.append(len(made))
+    assert counts[1] == counts[0]
 
 
 def test_trim_in_an_optimization_problem():
@@ -1041,8 +1072,9 @@ def test_bad_input_raises_an_error():
 def test_a_sideslip_or_rates_that_the_trim_would_replace_raise_an_error():
     """
     A sideslip angle that the trim finds itself (two or three controls, a bank angle given), or angular rates, given and
-    not 0, raise an error that names the cure; with it, the trim flies at that sideslip angle. A trim's own operating
-    point, which has its solved sideslip and turn rates, goes into another trim without an error, also at a new speed.
+    not 0 (beyond rounding), or a variable of the optimization, raise an error that names the cure; with it, the trim
+    flies at that sideslip angle. A trim's own operating point, which has its solved sideslip and turn rates, goes into
+    another trim without an error, also at a new speed and from `sol()`, but not with a sideslip set on it since.
     """
     kwargs = dict(airplane=make_airplane(), mass_props=mass_props, analysis=SimpleAero)
     three = ["Elevator", "Aileron", "Rudder"]
@@ -1051,11 +1083,29 @@ def test_a_sideslip_or_rates_that_the_trim_would_replace_raise_an_error():
     slip = asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, beta_deg=5), controls=three, bank_angle_deg=None,
                     turning=False, **kwargs)  # fmt: skip
     assert slip.op_point.beta_deg == 5 and abs(slip.bank_angle_deg) > 0.1
-    with pytest.raises(ValueError, match=r"`q` = 0.1 rad/s(?s:.*)give `bank_angle_deg`"):
+    with pytest.raises(ValueError, match=r"`q` = 0.1 rad/s(?s:.*)Give `q=0`, or the operating point of a trim"):
         asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, q=0.1), controls=["Elevator"], **kwargs)
+    rounded = asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, beta_deg=1e-14), controls=three, **kwargs)
+    assert rounded.op_point.beta_deg == pytest.approx(0, abs=1e-9)
     turn = asb.Trim(op_point=asb.OperatingPoint(velocity=20.0), controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
     again = turn.op_point.get_new_instance_with_state({"velocity": 21.0})
     assert asb.Trim(op_point=again, controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs).op_point.r != 0
+    again.beta_deg = 8.0
+    with pytest.raises(ValueError, match=r"`beta_deg` = 8 deg"):
+        asb.Trim(op_point=again, controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
+    # In an optimization: a variable of the problem as the sideslip angle, but not a trim's own, from `sol()` too
+    opti = asb.Opti()
+    velocity = opti.variable(init_guess=20.0, lower=10)
+    with pytest.raises(ValueError, match=r"`beta_deg` = a variable of the optimization"):
+        asb.Trim(op_point=asb.OperatingPoint(velocity=velocity, beta_deg=opti.variable(init_guess=5.0)),
+                 controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)  # fmt: skip
+    turn = asb.Trim(op_point=asb.OperatingPoint(velocity=velocity), controls=["Elevator", "Aileron"], bank_angle_deg=30,
+                    opti=opti, **kwargs)  # fmt: skip
+    same = asb.Trim(op_point=turn.op_point, controls=["Elevator", "Aileron"], bank_angle_deg=30, opti=opti, **kwargs)
+    opti.minimize(turn.aero["D"] + same.aero["D"])
+    sol = opti.solve(verbose=False)
+    solved = asb.Trim(op_point=sol(turn.op_point), controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
+    assert solved.op_point.beta_deg == pytest.approx(sol(turn.op_point.beta_deg), abs=1e-6)
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,7 @@ from aerosandbox.geometry import Airplane
 from aerosandbox.modeling.black_box import _recording_jacobians
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
+from aerosandbox.performance.operating_point import _is_same
 from aerosandbox.weights import MassProperties
 
 if TYPE_CHECKING:
@@ -177,8 +178,8 @@ class Trim(ImplicitAnalysis):
         If no `opti` is given, this raises a `Trim.TrimError` (a RuntimeError) if there is no trim,
         for example since the airplane flies too slowly, or since a control surface is too small.
         Its `trim` holds the trims of the other operating points, with NaN for those without one.
-        (The points of a batch are trimmed together: their trims agree with those of single points
-        within the tolerance of the solver, about 1e-5 degrees.)
+        (The points of a batch are trimmed together, each as it is trimmed alone: their trims are those of single
+        points, to rounding.)
         A trim that only exists beyond stall may not be found. In an optimization, a trim can end beyond stall, where a
         second angle of attack gives the same lift: limit `trim.op_point.alpha_deg` at the slowest speed.
 
@@ -191,7 +192,8 @@ class Trim(ImplicitAnalysis):
             altitudes at once. Its sideslip angle is used if there are fewer than two controls, or with
             `bank_angle_deg=None`; else the trim finds it. Its angle of attack is not used, and its angular rates are
             set by the trim (those of a turn), since they follow from it. A sideslip angle or rates that the trim would
-            so replace, given and not 0, raise an error, except for the operating point of a trim (`trim.op_point`).
+            so replace, given and not 0 (beyond 1e-6 deg or deg/s), or a variable of the optimization, raise an error,
+            unless they are still those that a trim found (of `trim.op_point`, also at another speed).
 
             The batch can have any shape, such as (N, M) for a grid of speeds and altitudes: the
             arrays of `op_point`, of `mass_props`, of `bank_angle_deg`, `flight_path_angle_deg` and `thrust`, and the
@@ -330,15 +332,26 @@ class Trim(ImplicitAnalysis):
             mass_props = mass_props.copy()
             mass_props.__dict__.update({k: _without_pandas(v) for k, v in vars(mass_props).items()})
 
-        # What the trim finds of the operating point replaces what it gives: a sideslip angle or angular rates that are
-        # known not to be 0 would be lost without a word. Not of a trim's own operating point (`_flight_path`), which
-        # has them from that trim, also as copies, at another speed, saved or from `sol()`.
-        if getattr(op_point, "_flight_path", None) is None:
-            replaced = ["p", "q", "r"] + (["beta_deg"] if len(controls) >= 2 and given_bank_deg is not None else [])
-            for name in replaced:
-                value = getattr(op_point, name)
-                if not np.is_symbolic(value) and _onp.any(_onp.asarray(np.get_value(value)) != 0):
-                    raise ValueError(_replaced_input(name, value, list(controls)))
+        # What the trim finds of the operating point replaces what it gives: a sideslip angle or angular rates known not
+        # to be 0, beyond rounding, or a variable of the problem that is no trim's, would be lost without a word. Not
+        # those still of the trim whose operating point this is (`_flight_path`), also in copies, at another speed, in
+        # files, from `sol()` or an index of its batch.
+        kept = op_point._of_trim()
+        kept = {} if kept is None else dict(zip((name for _, name in op_point._inputs()), kept.inputs))
+        replaced = ["p", "q", "r"] + (["beta_deg"] if len(controls) >= 2 and given_bank_deg is not None else [])
+        for name in replaced:
+            value = getattr(op_point, name)
+            if name in kept and _is_among(value, kept[name]):
+                continue
+            if np.is_symbolic(value):
+                variables = {v.array.node: v for v in self.opti._variables if v.array is not None}
+                variable = variables.get(getattr(value, "node", None))
+                is_lost = variable is not None and not variable.is_state
+            else:  # Beyond 1e-6 deg or deg/s: far below what changes a load, far above the rounding of a trim's numbers
+                size = _onp.abs(_onp.asarray(np.get_value(value), dtype=float))
+                is_lost = bool(_onp.any(size * (1 if name == "beta_deg" else 180 / _onp.pi) > 1e-6))
+            if is_lost:
+                raise ValueError(_replaced_input(name, value, list(controls)))
 
         ##### Initialize
         self.mass_props = mass_props
@@ -1440,25 +1453,36 @@ def _what_is_left_over(names: list[str], *values) -> str | None:
     )
 
 
+def _is_among(value: Any, kept: Any) -> bool:
+    """
+    Whether an input of an operating point is still what a `Trim` found there (`kept`, see `OperatingPoint._of_trim()`):
+    the same object, or numbers each among its numbers, as in a copy, a file, `sol()` or an index of its batch.
+    """
+    if _is_same(value, kept):
+        return True
+    if np.is_symbolic(value) or np.is_symbolic(kept):
+        return False
+    values, found = (_onp.asarray(np.get_value(x), dtype=float) for x in (value, kept))
+    return bool(_onp.all(_onp.isin(values, found)))
+
+
 def _replaced_input(name: str, value: Any, controls: list[str]) -> str:
     """The error for an input of the operating point that a `Trim` finds itself, and that is given and not 0."""
-    values = _onp.asarray(np.get_value(value), dtype=float)
-    shown = f"{values.item():.4g}" if values.size == 1 else _onp.array2string(values, precision=4, threshold=6)
+    unit = " deg" if name == "beta_deg" else " rad/s"
+    if np.is_symbolic(value):
+        shown = "a variable of the optimization"
+    else:
+        values = _onp.asarray(np.get_value(value), dtype=float)
+        shown = (f"{values.item():.4g}" if values.size == 1 else _onp.array2string(values, precision=4, threshold=6)) + unit
     if name == "beta_deg":
-        cure = (
-            "To trim at this sideslip angle, as in a slip to land in a crosswind, give three `controls` (an elevator, "
-            "an aileron and a rudder) with `bank_angle_deg=None, turning=False`: then the bank angle is found instead."
-            if len(controls) == 3
-            else "To trim at this sideslip angle, give one control, and the side force is left over; or three (an "
-            "elevator, an aileron and a rudder) with `bank_angle_deg=None, turning=False`, and the bank angle is found."
-        )
         return (
-            f"The operating point has `beta_deg` = {shown} deg, but with {len(controls)} `controls` {controls} and a "
-            f"bank angle given, the trim finds the sideslip angle itself, so this one would be lost. {cure} Else give "
-            "`beta_deg=0`."
+            f"The operating point has `beta_deg` = {shown}, but with {len(controls)} `controls` {controls} and a bank "
+            "angle given, the trim finds the sideslip angle itself, so this one would be lost. To trim at this sideslip "
+            "angle, as in a slip to land in a crosswind, give three `controls` (an elevator, an aileron and a rudder) "
+            "with `bank_angle_deg=None, turning=False`: then the bank angle is found instead. Else give `beta_deg=0`."
         )
     return (
-        f"The operating point has `{name}` = {shown} rad/s, but a trim sets the angular rates itself: those of a steady "
-        "turn at its `bank_angle_deg`, or none in straight flight, so this one would be lost. For a turn, give "
-        f"`bank_angle_deg`; else give `{name}=0`."
+        f"The operating point has `{name}` = {shown}, but a trim sets the angular rates itself: those of a steady "
+        f"turn at its `bank_angle_deg`, or none in straight flight, so this one would be lost. Give `{name}=0`, or the "
+        "operating point of a trim, `trim.op_point`, which keeps those that it found."
     )
