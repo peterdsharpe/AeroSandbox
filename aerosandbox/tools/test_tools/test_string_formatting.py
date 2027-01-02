@@ -35,6 +35,10 @@ def test_eng_string_space_before_unit_outside_si_range():
 def test_eng_string_zero_and_nan():
     assert eng_string(0) == "0"
     assert eng_string(float("nan")) == "NaN"
+    # With the unit, which these used to drop
+    assert eng_string(0, unit="N") == "0 N"
+    assert eng_string(float("nan"), unit="N") == "NaN N"
+    assert eng_string(0, unit="N", add_space_after_number=False) == "0N"
 
 
 def test_eng_string_rounds_before_choosing_the_prefix():
@@ -47,7 +51,7 @@ def test_eng_string_rounds_before_choosing_the_prefix():
 
 
 def test_eng_string_infinity():
-    assert eng_string(float("inf"), unit="N") == "inf"
+    assert eng_string(float("inf"), unit="N") == "inf N"
     assert eng_string(-float("inf")) == "-inf"
 
 
@@ -60,11 +64,14 @@ def test_latex_sci_notation_string():
     assert latex_sci_notation_string(3000, format="%.0e") == r"3 \times 10^{3}"
     assert latex_sci_notation_string(-0.0123) == r"-1.23 \times 10^{-2}"
     assert latex_sci_notation_string(1.5) == "1.50"
+    assert latex_sci_notation_string(float("nan")) == "nan"  # These used to raise
+    assert latex_sci_notation_string(-float("inf")) == "-inf"
 
 
 def test_trim_string():
     assert trim_string("abcdef", length=6) == "abcdef"
     assert trim_string("abcdefg", length=6) == "abcde…"
+    assert trim_string("ab", length=0) == ""  # Not longer than asked for
 
 
 def test_hash_string():

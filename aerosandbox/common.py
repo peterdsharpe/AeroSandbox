@@ -1530,7 +1530,7 @@ class AeroSandboxObject(ABC):
             Use ``copy()``.
         """
         warnings.warn(
-            "`x.deepcopy()` is now the same as `x.copy()`, and works until version 6. Use `x.copy()`." + _renamed.guide_once(),
+            "`x.deepcopy()` is now the same as `x.copy()`, and works until version 6. Use `x.copy()`." + _renamed.guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -1556,7 +1556,7 @@ class AeroSandboxObject(ABC):
         import warnings
 
         warnings.warn(
-            "`x.substitute_solution(sol)` is deprecated, and works until version 6. Use `x = sol(x)`." + _renamed.guide_once(),
+            "`x.substitute_solution(sol)` is deprecated, and works until version 6. Use `x = sol(x)`." + _renamed.guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )

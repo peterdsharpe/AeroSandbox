@@ -63,9 +63,9 @@ def test_plot(name):
     model = InterpolatedModel(
         x_data_coordinates=x if name is None else {name: x}, y_data_structured=x**2
     )
-    model.plot(resolution=21)
-
-    ax = plt.gca()
+    _, given = plt.subplots()
+    ax = model.plot(resolution=21, ax=given, show=False)
+    assert ax is given and ax.get_title() == "Fit of InterpolatedModel"
     data, fit = ax.get_lines()
     assert np.array_equal(data.get_xydata(), np.stack([x, x**2], axis=1))
     x_fit = np.linspace(0, 10, 21)

@@ -2288,10 +2288,10 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
         Failing("naca0012").__array_interface__
 
 
-def test_errors_of_scripts_for_version_4_name_the_guide(tmp_path, monkeypatch):
+def test_errors_of_scripts_for_version_4_name_the_guide(tmp_path):
     """
     An error that a script for AeroSandbox 4 is likely to meet ends with a note that names the guide to version 5, which
-    the package holds; one of daily work does not. The first warning about an old name has the guide's address.
+    the package holds; one of daily work does not. Each warning about an old name has the guide's address.
     """
     import numpy as onp
 
@@ -2339,11 +2339,14 @@ def test_errors_of_scripts_for_version_4_name_the_guide(tmp_path, monkeypatch):
             f()
         assert not getattr(info.value, "__notes__", None)
 
-    monkeypatch.setattr(_renamed, "_guide_named", False)
+    # Each warning about an old name has the address: the first one used to have it alone, also where it was silenced
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        asb.Opti(variable_categories_to_freeze=[])
     with pytest.warns(DeprecationWarning) as record:
         asb.Opti(variable_categories_to_freeze=[])
-        asb.Opti(variable_categories_to_freeze=[])
-    assert [str(_renamed.GUIDE) in str(w.message) for w in record] == [True, False]
+        np.is_casadi_type(1.0)
+    assert [f"{_renamed.GUIDE} ({_renamed.GUIDE_ADDRESS})" in str(w.message) for w in record] == [True, True]
 
 
 def test_each_new_name_of_an_angle_is_in_the_library():

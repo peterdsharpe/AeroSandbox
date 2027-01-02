@@ -1,10 +1,11 @@
+import sys
 import numpy as _onp
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.optimization.opti import Opti
 from typing import Callable, Literal, Mapping, Sequence
 from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
-from aerosandbox.modeling.validity import _called_by_user, declare_domain
+from aerosandbox.modeling.validity import _called_by_user, _declare
 import copy
 
 
@@ -404,16 +405,19 @@ class FittedModel(SurrogateModel):
 
     def __call__(self, x):
         super().__call__(x)
-        if _called_by_user() and np.is_symbolic(x):  # The box of the data, as in `InterpolatedModel`
+        output = self.model(x, self.parameters)
+        if _called_by_user() and np.is_symbolic(x):  # The box of the data, with the result, as in `InterpolatedModel`
             names, data = self._inputs_of_data()
-            inputs = [x[name] for name in names] if isinstance(x, dict) else [x]
+            inputs = [x[name] for name in names] if isinstance(self.x_data, dict) else [x]
             ranges = [(_onp.min(d), _onp.max(d)) for d in data]
-            declare_domain(
+            _declare(
                 "FittedModel",
                 {n: (i, *r) for n, i, r in zip(names, inputs, ranges) if r[0] < r[1]},
-                source="The box of its data",
+                "The box of its data",
+                sys._getframe(1),
+                output=output,
             )
-        return self.model(x, self.parameters)
+        return output
 
     def _inputs_of_data(self) -> tuple[list[str], _onp.ndarray]:
         """The names of the inputs ("x" for a model of one), and their data: an array with a row for each."""
@@ -492,47 +496,52 @@ class FittedModel(SurrogateModel):
         """
         Return a metric of the goodness of the fit.
 
+        The means and sums are weighted by the fit's `weights`, as statistics texts weight them for a weighted fit: each
+        point counts as the fit counted it. Without weights, these are the plain means and sums.
+
         Parameters
         ----------
         type : str, optional
             Type of metric to use for goodness of fit. One of:
 
-            * "R^2": The coefficient of determination. Strictly speaking, only mathematically
-              rigorous to use this for linear fits.
+            * "R^2": The weighted coefficient of determination, 1 - sum(w (y - f)^2) / sum(w (y - y_mean)^2), with the
+              weighted mean y_mean = sum(w y) / sum(w). Strictly speaking, only mathematically rigorous to use this for
+              linear fits.
 
               https://en.wikipedia.org/wiki/Coefficient_of_determination
 
-            * "mean_absolute_error" or "mae" or "L1": The mean absolute error of the fit.
+            * "mean_absolute_error" or "mae" or "L1": The weighted mean absolute error of the fit.
 
-            * "root_mean_squared_error" or "rms" or "L2": The root mean squared error of the
-              fit.
+            * "root_mean_squared_error" or "rms" or "L2": The root of the weighted mean squared error
+              of the fit.
 
             * "max_absolute_error" or "Linf": The maximum deviation of the fit from any of the
-              data points.
+              data points, whatever its weight.
 
         Returns
         -------
         float
             The metric of the goodness of the fit.
         """
+        w = self.weights  # (They sum to 1)
         if type == "R^2":
-            y_mean = np.mean(self.y_data)
+            y_mean = np.sum(w * self.y_data)
 
-            SS_tot = np.sum((self.y_data - y_mean) ** 2)
+            SS_tot = np.sum(w * (self.y_data - y_mean) ** 2)
 
             y_model = self(self.x_data)
 
-            SS_res = np.sum((self.y_data - y_model) ** 2)
+            SS_res = np.sum(w * (self.y_data - y_model) ** 2)
 
             R_squared = 1 - SS_res / SS_tot
 
             return R_squared
 
         elif type == "mean_absolute_error" or type == "mae" or type == "L1":
-            return np.mean(np.abs(self.y_data - self(self.x_data)))
+            return np.sum(w * np.abs(self.y_data - self(self.x_data)))
 
         elif type == "root_mean_squared_error" or type == "rms" or type == "L2":
-            return np.sqrt(np.mean((self.y_data - self(self.x_data)) ** 2))
+            return np.sqrt(np.sum(w * (self.y_data - self(self.x_data)) ** 2))
 
         elif type == "max_absolute_error" or type == "Linf":
             return np.max(np.abs(self.y_data - self(self.x_data)))

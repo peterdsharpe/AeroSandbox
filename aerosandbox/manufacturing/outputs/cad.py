@@ -250,11 +250,17 @@ def export_stl(
 
     folder = _path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    written = []
+    written, taken = [], set()
     for volume, name in zip(volumes, _names(volumes)):
         if group is not None and volume.group != group:
             continue
-        file = folder / (re.sub(r"[^\w.-]+", "_", name).strip("_") + ".stl")
+        # A name of its own also as a file's, where letters may not differ by case alone (macOS, Windows)
+        base = re.sub(r"[^\w.-]+", "_", name).strip("_")
+        stem, i = base, 1
+        while stem.casefold() in taken:
+            stem, i = f"{base}_{i}", i + 1
+        taken.add(stem.casefold())
+        file = folder / (stem + ".stl")
         solid = _volume_solid(volume, as_placed=not as_printed)
         _write_stl(file, *_tessellation(solid, tolerance_mm, float(onp.deg2rad(angular_tolerance_deg))))
         written.append(file)

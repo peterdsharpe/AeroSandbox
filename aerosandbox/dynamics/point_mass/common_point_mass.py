@@ -590,6 +590,14 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         if time.ndim != 1 or len(time) < 2 or np.any(np.diff(time_values) <= 0):
             raise ValueError("`time` must be a vector of increasing values.")
         controls = {k: np.asarray(v) for k, v in controls.items()}
+        parameters = inspect.signature(add_forces).parameters
+        if not any(p.kind is p.VAR_KEYWORD for p in parameters.values()):
+            for name in controls.keys() - parameters.keys():
+                if name in {**self.state, **inputs, **angular_momenta}:
+                    raise TypeError(
+                        f"`controls` has `{name}`, which `add_forces` does not take: it is an attribute of this "
+                        f"{type(self).__name__}, which flies its own `{name}`. Leave it out of `controls`."
+                    )
         for name, value in {
             **self.state,
             **inputs,

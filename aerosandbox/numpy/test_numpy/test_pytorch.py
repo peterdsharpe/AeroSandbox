@@ -1403,6 +1403,14 @@ def test_single_and_double_precision_together():
     assert (a @ b).dtype == (b.T @ a.T).dtype == torch.float64
 
 
+def test_counts_of_numpy_as_shapes_and_axes():
+    """A shape or an axis given as a NumPy integer, as NumPy takes it: these raised 'object is not iterable'."""
+    x = torch.arange(6.0)
+    assert np.reshape(x, onp.int64(6)).shape == (6,)
+    assert np.moveaxis(np.reshape(x, (2, 3)), onp.int64(0), onp.int64(1)).shape == (3, 2)
+    assert np.broadcast_to(torch.ones(()), onp.int64(3)).shape == (3,)
+
+
 @pytest.mark.parametrize("i", range(4))
 def test_second_derivatives_through_a_solver(i):
     """A propeller's inflow comes from a solver, so its derivatives do, too."""

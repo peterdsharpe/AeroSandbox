@@ -55,7 +55,8 @@ def plot_smooth(
     resample_resolution : int
         The number of points to use when resampling the interpolated curve.
     drop_nans : bool
-        Whether to drop any points where either x or y is NaN before interpolating.
+        Whether to drop any points where either x or y is NaN from the markers too. The curve leaves them out in any
+        case, and passes once through a point given twice in a row.
     **kwargs
         Same keyword arguments as `matplotlib.pyplot.plot()`.
 
@@ -124,9 +125,16 @@ def plot_smooth(
     ### Resample points
 
     if function_of is None:
+        # The curve passes through the points that are numbers, as in the other modes, and once through a point that
+        # repeats the one before it
+        mask = ~np.isnan(x) & ~np.isnan(y)
+        xs, ys = x[mask], y[mask]
+        step = np.concatenate([[True], (np.diff(xs) != 0) | (np.diff(ys) != 0)])
+        xs, ys = xs[step], ys[step]
+
         # Compute the relative spacing of points
-        dx = np.diff(x)
-        dy = np.diff(y)
+        dx = np.diff(xs)
+        dy = np.diff(ys)
 
         x_rng = np.nanmax(x) - np.nanmin(x)
         y_rng = np.nanmax(y) - np.nanmin(y)
@@ -145,8 +153,8 @@ def plot_smooth(
 
         bspline = interpolate.make_interp_spline(
             x=s_norm,
-            y=np.stack((x, y), axis=1),
-            k=min(3, len(x) - 1),  # A cubic spline needs at least 4 points.
+            y=np.stack((xs, ys), axis=1),
+            k=min(3, len(xs) - 1),  # A cubic spline needs at least 4 points.
         )
         result = bspline(np.linspace(0, 1, resample_resolution))
         x_resample = result[:, 0]

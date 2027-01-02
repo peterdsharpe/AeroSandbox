@@ -114,6 +114,18 @@ def test_interpolators_declare_the_box_of_their_data():
         ("InterpolatedModel", "x"),
     ]
 
+    # Models whose results the problem does not use are not listed, though it uses their inputs: one called on the
+    # side, and one after the solve. These were listed, as the records were kept on the inputs.
+    far = asb.InterpolatedModel(np.linspace(10, 20, 11), np.linspace(10, 20, 11))
+    _ = far(x), fit({"a": x, "b": 30.0})
+    sol = opti.initial()
+    _ = sol(model(x)), sol(far(x))
+    rows = sol.validity_report()["domains"]
+    assert sorted((r["model"], r["input"]) for r in rows) == [
+        ("FittedModel", "a"), ("FittedModel", "b"), ("InterpolatedModel", "x"),
+    ]
+    assert max(r["upper"] for r in rows) == 2
+
 
 def test_distance_to_data():
     fit = _fit()

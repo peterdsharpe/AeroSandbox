@@ -179,6 +179,40 @@ def test_csv_and_gcode_read_back_with_the_feed_limit(tmp_path):
     assert onp.allclose(faster * moves[:, 4], 4e-3 * 60e3, rtol=1e-5, atol=0)  # mm/min on every move
 
 
+@pytest.mark.parametrize("axis", [1, 2], ids=["left wing", "ventral fin"])
+def test_a_panel_drawn_against_its_normals_is_the_mirror_image_of_its_twin(axis):
+    """
+    A left wing drawn toward -y, or a ventral fin drawn downward, runs against its sections' normals. Its root is at
+    the left tower all the same, as the files say, in a right-handed frame: it lies upside down, and its path is that of
+    its twin drawn the other way, mirrored in Y. The root used to be at the right tower, under the left tower's label.
+    """
+    foil = asb.Airfoil("naca2412")
+
+    def panel(sign: float) -> mfg.HotWireCut:
+        xsecs = []
+        for x, s, t, chord, twist in [(0, 0, 0, 0.25, 3), (0.04, 0.5, 0.03, 0.18, 0.5)]:  # Chordwise, spanwise, out
+            # (A fin drawn downward is its twin's mirror image only without twist and lean, whose sides follow its own)
+            xyz = [x, sign * s, t] if axis == 1 else [x, 0, sign * s]
+            twist = twist if axis == 1 else 0
+            xsecs.append(asb.WingXSec(xyz, chord=chord, twist_deg=twist, airfoil=foil))
+        return _cut(asb.Wing(name="Panel", xsecs=xsecs))
+
+    twin, cut = panel(1), panel(-1)
+    for c in (twin, cut):
+        root, tip = (c._to_machine(end["origin"])[1] for end in c._ends)
+        assert root < tip and onp.linalg.det(c.axes) == pytest.approx(1)
+    assert cut.towers == pytest.approx(twin.towers) and cut.block() == pytest.approx(twin.block())
+    path, mirrored = cut.path(), twin.path()
+    assert path[:, [0, 2]] == pytest.approx(mirrored[:, [0, 2]], abs=1e-12)
+    assert path[:, [1, 3]] == pytest.approx(cut.block()["height"] - mirrored[:, [1, 3]], abs=1e-12)
+    for template in cut.templates().values():  # Also in the machine's axes, (X, Y) where the end is square
+        assert template.axes @ cut.axes[[0, 2]].T == pytest.approx(onp.eye(2), abs=0.1)
+    # The files say so, and which side faces up: the lower one of a left wing, the right one (+y) of a ventral fin
+    upside_down = [line for line in cut._header() if "lies upside down" in line]
+    assert len(upside_down) == 1 and ("-z side" if axis == 1 else "+y side") in upside_down[0]
+    assert not any("upside down" in line for line in twin._header())
+
+
 def test_block_of_a_swept_tapered_twisted_panel():
     """A panel without dihedral, twisted +3° to -3° (so the block is square to the geometry axes): the block holds both
     kerfed sections (shapely's mitered buffer, built from the airfoil by hand), plus the margins on each side."""

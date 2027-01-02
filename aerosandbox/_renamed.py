@@ -23,7 +23,7 @@ The hooks that use the tables: `AeroSandboxObject` (arguments, attributes, pickl
 A member of version 4 that is private since 5.0 keeps its old name as an `OldMember` in its class.
 
 An error that a script written for AeroSandbox 4 is likely to meet ends with a note that says where the guide to version 5
-is, `with_guide()`, so that its message stays short; the first warning about an old name has its address, `guide_once()`.
+is, `with_guide()`, so that its message stays short; each warning about an old name has its address, `guide()`.
 Errors that a script for version 5 meets in daily work, such as a failed solve, have no such note.
 """
 
@@ -48,7 +48,6 @@ _GUIDE_NOTE = (
     f"Written for AeroSandbox 4? The guide to version 5, which you can also give to a coding agent: {GUIDE} "
     f"({GUIDE_ADDRESS})"
 )
-_guide_named = False  # Whether a warning has named the guide in this process
 
 
 def with_guide(error: _E) -> _E:
@@ -58,12 +57,12 @@ def with_guide(error: _E) -> _E:
     return error
 
 
-def guide_once() -> str:
-    """Return a sentence with the address of the guide to version 5 the first time in a process, then nothing."""
-    global _guide_named
-    if _guide_named:
-        return ""
-    _guide_named = True
+def guide() -> str:
+    """
+    Return a sentence with where the guide to version 5 is, in the package and on the site, for each warning about an
+    old name: Python shows each warning once at each place already, and one that is silenced would otherwise take the
+    only address with it.
+    """
     return f" The guide to version 5: {GUIDE} ({GUIDE_ADDRESS})."
 
 
@@ -145,7 +144,7 @@ def new_name(cls: type, old: str, what: str = "attribute") -> str | None:
         error = TypeError if what == "argument" else AttributeError
         raise with_guide(error(f"{owner}: the {what} `{old}` is now {entry[1]}."))
     warnings.warn(
-        f"{owner}: the {what} `{old}` is now `{entry}`. The old name works until version 6." + guide_once(),
+        f"{owner}: the {what} `{old}` is now `{entry}`. The old name works until version 6." + guide(),
         DeprecationWarning,
         stacklevel=_user_stacklevel(),
     )
@@ -188,7 +187,7 @@ class OldMember:
     def __get__(self, obj: Any, cls: type) -> Any:
         warnings.warn(
             f"`{cls.__name__}.{self.old}` is now `{cls.__name__}.{self.new}`, which is not part of the API of AeroSandbox: "
-            "it may change or go in any version. The old name works until version 6." + guide_once(),
+            "it may change or go in any version. The old name works until version 6." + guide(),
             DeprecationWarning,
             stacklevel=_user_stacklevel(),
         )
@@ -333,7 +332,7 @@ def module_getattr(
         if new is not None:
             warnings.warn(
                 f"`{module}.{name}` is now `{new}`, which is not part of the API of AeroSandbox: it may change or go "
-                f"in any version. The old name works until version 6." + guide_once(),
+                f"in any version. The old name works until version 6." + guide(),
                 DeprecationWarning,
                 stacklevel=_user_stacklevel(),
             )
