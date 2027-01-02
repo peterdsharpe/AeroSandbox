@@ -1087,7 +1087,7 @@ def _outlines_of_superellipses(data, origins, u_axes, v_axes, has_length, curve=
             b, axis=-1)) & (onp.sum(a * b, -1) >= 0)
 
     parallel = same_direction(u_axes[straight], u_axes[straight + 1]) & same_direction(v_axes[straight], v_axes[straight + 1])
-    outlines = [_StraightOutlines(data, origins, u_axes, v_axes, straight[p], is_parallel)
+    outlines: list = [_StraightOutlines(data, origins, u_axes, v_axes, straight[p], is_parallel)
                 for p, is_parallel in ((parallel, True), (~parallel, False)) if onp.any(p)]
     if onp.any(curved & onp.asarray(has_length, bool)):
         outlines.append(_CurvedOutlines(curve, curve_values, data, onp.flatnonzero(curved & onp.asarray(has_length, bool))))
