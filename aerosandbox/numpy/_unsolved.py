@@ -7,20 +7,22 @@ each call here, so `import numpy as np` works, too. An engine, which the optimiz
 turns the record into its own graph.
 
 An `Unsolved` array owns its elements: `x[i] = 5` changes `x`, but no other array. Where NumPy would change another one,
-too, there is an error: in `x[:3][0] = 5`, and in `y = x[:3]; x[0] = 5` while `y` is held. The exception is
-`y = x; y += 1`, which leaves `x` as it is, as for numbers.
+too, there is an error: in `x[:3][0] = 5`, and in `y = x[:3]; x[0] = 5`, where `y` raises when something uses it (see
+`_written`). The exception is `y = x; y += 1`, which leaves `x` as it is, as for numbers.
 """
 
 import contextlib
 import functools
 import hashlib
 import inspect
+import itertools
 import math
 import operator
 import string
 import sys
 import threading
 import types
+import warnings
 import weakref
 from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn, Self
 
@@ -137,7 +139,7 @@ class Unsolved(_Operators):
     holds, which is what `opti.subject_to()` takes as a constraint.
     """
 
-    __slots__ = ("__weakref__", "node")  # (Weakly referred to, as parts of other arrays: see `_parts`)
+    __slots__ = ("node",)
     # So that pandas defers to these operators in `series + x`, as NumPy does through `__array_ufunc__()`. Otherwise
     # pandas would put the result into a series, which needs its values.
     __pandas_priority__ = 5000
@@ -251,8 +253,9 @@ class Unsolved(_Operators):
                 "of `x[x > 1] = 0`, write `x = np.where(x > 1, 0, x)`."
             )
         sources = value_of([Unsolved(n) for n in nodes_of(self.node.args)])
-        if any(
-            np.shares_memory(self.node.value, part)
+        value = self.node.value
+        if (type(value) is np.ndarray and id(value.base) in _written) or any(  # (A part of an array written into since)
+            np.shares_memory(value, part)
             for source in sources  # The source of a part from `np.split()` is a list of parts
             for part in (source if isinstance(source, (list, tuple)) else [source])
         ):
@@ -260,14 +263,10 @@ class Unsolved(_Operators):
                 "This array is a part of another one, and with NumPy's arrays, this would change both. Set the elements "
                 "of the other one, as in `A[0, 1] = 5` instead of `A[0][1] = 5`, or make a copy first: `np.array(x)`."
             )
-        # (Not `new` itself, as in `x[1:] = x[:-1]`, which NumPy reads before it writes)
-        parts = [part for part in _parts_of(self.node.value) if part is not new and part.node is not self.node]
-        if parts and _changes_any(self.node.value, i, [part.node.value for part in parts]):
-            raise TypeError(
-                "Parts of this array were taken before, as `A[0]`, `A.T` or `A.reshape(-1)`, and with NumPy's arrays, "
-                "this would change them, too. Take them after this line, or copy them as you take them: `A[0].copy()`."
-            )
+        old = self.node
         self.node = record(put, self, i, as_array(new)).node
+        if type(value) is np.ndarray:
+            _note_write(old, self.node, i)
 
     def fill(self, value) -> None:
         self[...] = value
@@ -588,9 +587,11 @@ def _key(x):
 
 
 def _with_tensors_and_key(x) -> tuple:
-    """Return `tree(record_tensor, x)` and its `_key()`, in one walk."""
+    """Return `tree(record_tensor, x)` and its `_key()`, in one walk; raise an error if a part in it is stale."""
     kind = type(x)
     if kind is Unsolved:
+        if _written:
+            _check_fresh(x.node)
         return x, weakref.ref(x.node)
     if kind in _LEAVES:
         return x, _key(x)
@@ -599,6 +600,8 @@ def _with_tensors_and_key(x) -> tuple:
         key: list[Any] = [kind]
         for i in x:  # (Arrays and numbers at once: they are most items)
             if type(i) is Unsolved:
+                if _written:
+                    _check_fresh(i.node)
                 items.append(i)
                 key.append(weakref.ref(i.node))
             elif type(i) in _LEAVES:
@@ -646,7 +649,7 @@ def record(fn, *args, **kwargs):
     kwargs, kwargs_key = _with_tensors_and_key(kwargs) if kwargs else ({}, ())
     key = _weakly(fn), args_key, kwargs_key
     node = _steps.get(key)
-    if node is None:
+    if node is None or (_written and _is_stale(node.value)):  # (Through another array of the node written into: anew)
         result = _record_new(fn, args, kwargs)
         node = result.node if type(result) is Unsolved else result
         if type(node) is not Node:
@@ -656,68 +659,120 @@ def record(fn, *args, **kwargs):
         parts = [_get_part(node, i) for i in range(len(node.value))]
         kind = type(node.value)
         return kind(*parts) if hasattr(kind, "_fields") else kind(parts)
-    return _wrap(node)
+    return Unsolved(node)
 
 
 def _get_part(node: Node, i: int) -> Unsolved:
     """Return one of several results of a step, such as `np.split()`."""
     key = operator.getitem, weakref.ref(node), i
-    part = _steps.get(key) or Node(node.value[i], operator.getitem, (node, i))
-    _steps[key] = part
-    return _wrap(part)
+    part = _steps.get(key)
+    if part is None or (_written and _is_stale(part.value)):
+        part = _steps[key] = Node(node.value[i], operator.getitem, (node, i))
+    return Unsolved(part)
 
 
-# The arrays that share their values with another one, such as `A[0]` and `A.T` with `A`, as NumPy's views do: weakly, by
-# the `id()` of the NumPy array that owns these values. A write into `A` would change these with NumPy's arrays, so it
-# raises while one of them is held. (Only those held count: a node lives on in the steps that use it, as `A[0]` does in
-# `2 * A[0]`.) An array keeps its owner alive, so an `id()` that another owner has now has only references to arrays gone.
-_parts: dict[int, list["weakref.ref[Unsolved]"]] = {}
-# How many were noted since those gone were last left out, and when to do that again: once as many were noted as were
-# left, or a thousand, so that it costs a step or two for each
-_noted = [0, 1024]
+class _Writes:
+    """The writes into one array, such as `A`: when each of its elements was last written, and where each write is."""
+
+    __slots__ = ("times", "places", "last")
+
+    def __init__(self, shape: tuple):
+        self.times, self.places, self.last = np.zeros(shape, np.int64), {}, 0
 
 
-def _wrap(node: Node) -> Unsolved:
-    """Return the array of a node, noted in `_parts` if its value is a view of another one."""
-    value = node.value
-    if type(value) is not np.ndarray or value.base is None:
-        return Unsolved(node)
-    array = Unsolved(node)
-    parts = _parts.get(id(value.base))
-    if parts is None:
-        _parts[id(value.base)] = [weakref.ref(array)]
-    else:
-        parts.append(weakref.ref(array))
-    _noted[0] += 1
-    if _noted[0] > _noted[1]:
-        for key, parts in list(_parts.items()):
-            parts[:] = [part for part in parts if part() is not None]
-            if not parts:
-                del _parts[key]
-        _noted[:] = 0, max(sum(map(len, _parts.values())), 1024)
-    return array
+# With NumPy's arrays, a write such as `A[0, 1] = 5` changes the parts of `A` taken before, such as `A[0]`, `A.T` or
+# `A.reshape(-1)`, views of its memory. Here each write gives `A` a new value, so these keep the old one: a step, or `sol()`,
+# that uses one where it shares an element written since raises (`_check_fresh()`), and one never used again costs nothing.
+# This holds the values of arrays written into, whose views are such parts: by the `id()` of the NumPy array that owns the
+# memory, a reference to it that takes the entry out once it is gone; where in that memory the elements of `A` are (the
+# offset, shape and strides, in elements); the writes into `A`; and when this value was made (a count of the writes).
+_written: dict[int, tuple["weakref.ref[np.ndarray]", tuple, _Writes, int]] = {}
+_clock = itertools.count(1)
+# While above 0, uses of such parts don't raise: steps that AeroSandbox takes apart, which were made before the write
+_old_steps = [0]
 
 
-def _parts_of(value) -> list[Unsolved]:
-    """Return the arrays held now that share values with this one (see `_parts`), this one included if it is one."""
-    owner = value.base if type(value) is np.ndarray and value.base is not None else value
-    return [array for array in (part() for part in _parts.get(id(owner), ())) if array is not None]
+def _note_write(old: Node, new: Node, i) -> None:
+    """Note the write of the elements `i` of the array of the node `old`, whose value is `new`'s now, in `_written`."""
+    value = old.value
+    owner = value.base if isinstance(value.base, np.ndarray) else value
+    entry = _written.get(id(owner))
+    if entry is None or entry[0]() is not owner:  # The first write into this array
+        entry = _note_value(value, None, 0)
+    writes, time = entry[2], next(_clock)
+    frame = sys._getframe(2)
+    if frame.f_code.co_filename == __file__ and frame.f_back is not None:  # As in `x.fill()`
+        frame = frame.f_back
+    writes.times[i] = writes.last = time
+    writes.places[time] = frame.f_code.co_filename, frame.f_lineno
+    old.value = value.copy()  # So that what another array of this node takes later, as the same formula again, is new
+    if type(new.value) is np.ndarray and new.value.shape == value.shape:
+        _note_value(new.value, writes, time)
 
 
-def _changes_any(value: np.ndarray, i, views: list[np.ndarray]) -> bool:
-    """
-    Return whether `value[i] = ...` would change an element of one of these views of the same memory: each element marks
-    its first byte in a map of that memory, through a view of the map with its own layout.
-    """
-    owner = value if value.base is None else value.base
-    start, marks = owner.__array_interface__["data"][0], np.zeros(owner.nbytes, np.uint8)
+def _note_value(value: np.ndarray, writes: _Writes | None, time: int) -> tuple:
+    """Note in `_written` that `value` holds the elements of the array of `writes` (else new) from `time` on."""
+    owner = value.base if isinstance(value.base, np.ndarray) else value
+    size = value.itemsize
+    offset = (value.__array_interface__["data"][0] - owner.__array_interface__["data"][0]) // size
+    key = id(owner)
+    entry = (
+        weakref.ref(owner, lambda _: _written.pop(key, None)),
+        (offset, value.shape, tuple(s // size for s in value.strides)),
+        _Writes(value.shape) if writes is None else writes,
+        time,
+    )
+    _written[key] = entry
+    return entry
 
-    def mapped(view: np.ndarray) -> np.ndarray:
-        offset = view.__array_interface__["data"][0] - start
-        return np.lib.stride_tricks.as_strided(marks[offset:], view.shape, view.strides)
 
-    mapped(value)[i] = 1
-    return any(mapped(view).any() for view in views)
+def _in_map(map: np.ndarray, layout: tuple) -> np.ndarray:
+    """The elements of `map`, one for each element of an owner of memory, at the places of a view with this `layout`."""
+    offset, shape, strides = layout
+    return np.lib.stride_tricks.as_strided(map[offset:], shape, [s * map.itemsize for s in strides])
+
+
+def _is_stale(value) -> tuple[str, int] | None:
+    """If `value` is a view of the values of an array that shares an element written since (see `_written`), where."""
+    if type(value) is not np.ndarray or (entry := _written.get(id(value.base))) is None:
+        return None
+    ref, layout, writes, time = entry
+    owner = ref()
+    if owner is not value.base or writes.last <= time or not value.size:
+        return None
+    times = np.zeros(owner.size, np.int64)
+    _in_map(times, layout)[...] = writes.times
+    size = value.itemsize
+    offset = (value.__array_interface__["data"][0] - owner.__array_interface__["data"][0]) // size
+    latest = int(_in_map(times, (offset, value.shape, tuple(s // size for s in value.strides))).max())
+    return writes.places[latest] if latest > time else None
+
+
+def _check_fresh(node: Node) -> None:
+    """Raise an error if this array is a part of another one taken before a write changed it (see `_written`)."""
+    place = _is_stale(node.value)
+    if place is not None and not _old_steps[0]:
+        raise TypeError(
+            f"This array is a part of another one, as `A[0]`, `A.T` or `A.reshape(-1)`, taken before a write into that "
+            f"one ({place[0]}, line {place[1]}) changed its elements. With NumPy's arrays, the write would change this "
+            f"one, too. Take the part after the write, or copy it before: `A[0].copy()`."
+        )
+
+
+def check_fresh(x) -> None:
+    """For `sol(x)`: raise an error if `x` is a part of another array taken before a write changed it (see `_written`)."""
+    if _written and type(x) is Unsolved:
+        _check_fresh(x.node)
+
+
+@contextlib.contextmanager
+def old_steps() -> Iterator[None]:
+    """Within this, steps made before a write that use its parts can be taken apart again (see `_old_steps`)."""
+    _old_steps[0] += 1
+    try:
+        yield
+    finally:
+        _old_steps[0] -= 1
 
 
 def _record_new(fn, args, kwargs):
@@ -1333,7 +1388,10 @@ def _var(a, axis=None, dtype=None, out=None, ddof=0, keepdims=False, *, where=Tr
     mean = _mean(a, axis, keepdims=True, where=where) if mean is None else mean
     squares = (a - mean) ** 2
     total = np.sum(squares if where is True else np.where(where, squares, 0), axis=axis, keepdims=keepdims)
-    return total / (_count(a, total, axis, keepdims, where) - (ddof if correction is None else correction))
+    left = _count(a, total, axis, keepdims, where) - (ddof if correction is None else correction)
+    if isinstance(left, (int, float, np.number)) and left <= 0:  # As NumPy: inf, or NaN for no spread
+        warnings.warn("Degrees of freedom <= 0 for slice", RuntimeWarning, stacklevel=3)
+    return total / np.maximum(left, 0)
 
 
 def _vector_norm(x, /, *, axis=None, keepdims=False, ord=2):

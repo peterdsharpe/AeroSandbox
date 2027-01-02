@@ -1111,30 +1111,40 @@ def test_writing_into_a_part_of_an_array_raises():
         np.split(x, 3)[1][0] = 5
     for copy in (np.array(A[0]), A[0].copy(), 2 * A[0], A[[0, 1]], A.flatten()):
         copy[0] = 5
-    del part  # With NumPy, a write into `A` would change it
     A[0, 1] = 5
     A[0, 1] = 6
     assert np.get_value(A)[0] == pytest.approx([1, 6, 1])
 
 
-def test_writing_into_an_array_whose_parts_are_held_raises():
+def test_a_part_taken_before_a_write_raises_where_it_is_used():
     """With NumPy's arrays, a write into `A` changes the parts taken of it before, too, where they share elements."""
     opti = asb.Opti()
     A = opti.variable(init_guess=onp.zeros((2, 3)))
     opti.minimize(np.sum((A - 1) ** 2))
-    copy, twice, first, other_row = A[0].copy(), 2 * A[0], A[0, 0], A[1]
-    for take in (lambda: A[0], lambda: A[:, 1], lambda: A.reshape(-1), lambda: A.T, lambda: np.split(A, 3, axis=1)[1]):
-        part = take()
-        with pytest.raises(TypeError, match="Parts of this array were taken before"):
-            A[0, 1] = 5
-    del part  # Parts that nobody holds any more, copies, and parts of other elements don't count
+    copy, twice, first, other_row, end = A[0].copy(), 2 * A[0], A[0, 0], A[1], A[0, 2:]
+    stale = [A[0], A[:, 1], A.reshape(-1), A.T, np.split(A, 3, axis=1)[1], A[0][1:], next(iter(A))]
+    unused = A[0]  # noqa: F841 (Never used again, so no error)
+    same, alias = 1.0 * A, 1.0 * A  # One formula, one node
+    same[0, 0] = 7
     A[0, 1] = 5
-    A[0, 1:] = A[0, :-1]  # NumPy reads the right side first
+    for part in stale:
+        for use in (lambda: 2 * part, lambda: np.sum(part), lambda: part[0], lambda: opti.subject_to(part >= 0)):
+            with pytest.raises(TypeError, match="taken before a write"):
+                use()
+        with pytest.raises(TypeError, match="part of another one"):
+            part[0] = 1
+    A[0, 1:] = A[0, :-1]  # NumPy reads the right side first; the second write changes `end`
+    for i in range(2):
+        A[1, i + 1] = A[1, i] + 1
     row = A[0]  # Taken after the writes
     sol = opti.solve(verbose=False)
-    assert sol(row) == pytest.approx([1, 1, 5]) and sol(copy) == pytest.approx([1, 1, 1])
-    assert sol(twice) == pytest.approx([2, 2, 2]) and sol(first) == pytest.approx(1)
-    assert sol(other_row) == pytest.approx([1, 1, 1])
+    assert sol(row) == pytest.approx([1, 1, 5]) and sol(A[1]) == pytest.approx([1, 2, 3])
+    assert sol(copy) == pytest.approx([1, 1, 1]) and sol(twice) == pytest.approx([2, 2, 2])
+    assert sol(first) == pytest.approx(1)
+    assert sol(same[0]) == pytest.approx([7, 1, 1]) and sol(alias[0]) == pytest.approx([1, 1, 1])
+    for part in (stale[0], end, other_row):
+        with pytest.raises(TypeError, match=r"taken before a write into that one \(.*test_matches_numpy.py, line \d+\)"):
+            sol(part)
 
 
 def test_other_names_of_a_changed_array():
@@ -1336,6 +1346,14 @@ def test_nan_and_negative_zero():
             on_tensors = onp.concatenate([onp.ravel(np.get_value(r)) for r in tensors])
             assert on_tensors == pytest.approx(expected, nan_ok=True), name
     assert onp.signbit(np.get_value(np.copysign(0.0, x)))[-1]  # (`approx` takes -0.0 for 0.0)
+    with pytest.warns(RuntimeWarning, match="Degrees of freedom <= 0"):  # No more elements than `ddof`: inf, or NaN
+        few = [np.var(x[3:], ddof=2), np.std(x[3:] * 0, ddof=3)]
+    with pytest.warns(RuntimeWarning, match="Degrees of freedom <= 0"):
+        t = np.adopt(torch.tensor(values))
+        few_of_tensors = [np.var(t[3:], ddof=2), np.std(t[3:] * 0, ddof=3)]
+    graph = cas.Function("f", [symbol], [cas.veccat(*[to_casadi(r, flat=True) for r in few])])
+    for got in (graph(values).full().ravel(), [np.get_value(r) for r in few], [float(r) for r in few_of_tensors]):
+        assert got == pytest.approx([onp.inf, onp.nan], nan_ok=True)
 
 
 def test_round():

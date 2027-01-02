@@ -296,7 +296,10 @@ def test_operators_of_all_operands_under_torch_compile():
         "numpy": lambda t: onp.broadcast_to(1.5, (3,)),
         "writable numpy": lambda t: onp.full(3, 1.5),
     }
-    names = "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and_ or_ iadd isub imul itruediv ipow"
+    names = (
+        "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and_ or_ iadd isub imul itruediv ipow ifloordiv imod "
+        "iand ior"
+    )
 
     def run(t, cases):
         results = []
@@ -330,11 +333,25 @@ def test_operators_of_all_operands_under_torch_compile():
                 torch.testing.assert_close(a, b, equal_nan=True, msg=f"{case}: {a!r} {b!r}")  # To rounding: `ndarray / x`
             else:
                 assert onp.array_equal(a, b), (case, a, b)
-    assert len(refused) == 15
+    assert len(refused) == 21
     for case in refused:
         torch._dynamo.reset()
         with pytest.raises(Exception, match="y = y \\+ x"):  # (A TypeError, in an error of `torch._dynamo`)
             torch.compile(run, backend="eager", fullgraph=True)(t, [case])
+
+    def olds(t):  # What `y` holds after `y = x; x op= t`: as it was, for each operator, as for NumPy's numbers
+        ys = []
+        for name in "iadd isub imul itruediv ipow imatmul ifloordiv imod iand ior ixor ilshift irshift".split():
+            x = np.adopt(t.clone())
+            y = x
+            getattr(operator, name)(x, t)
+            ys.append(y)
+        return ys
+
+    t = torch.tensor([[6, 3], [4, 5]])
+    torch._dynamo.reset()
+    for f in (olds, torch.vmap(olds), torch.compile(olds, backend="eager", fullgraph=True)):
+        assert all(torch.equal(y, t) for y in f(t))
 
 
 def test_numpy_and_nested_compiles_under_torch_compile():

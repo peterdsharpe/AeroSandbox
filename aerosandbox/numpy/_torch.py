@@ -584,9 +584,10 @@ for _name in _OPERATORS.split():
 _REFLECTED = {f"__{name}__": f"__r{name}__" for name in _OPERATORS.split() if f"r{name}" in _OPERATORS.split()} | {
     "__lt__": "__gt__", "__gt__": "__lt__", "__le__": "__ge__", "__ge__": "__le__", "__eq__": "__eq__", "__ne__": "__ne__"
 }
-_IN_PLACE = "add sub mul truediv pow"
+_IN_PLACE = "add sub mul truediv pow floordiv mod and or xor lshift rshift"
 for _name in _IN_PLACE.split():
-    # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
+    # `x += y`, `x //= y` and the others make a new tensor, as for a NumPy number, and as `x @= y` does. In PyTorch, they
+    # would also change all other names of `x`.
     setattr(Array, f"__i{_name}__", getattr(Array, f"__{_name}__"))
 
 _READS = {
@@ -625,7 +626,8 @@ def _functions_of_operators() -> dict[object, str]:
     with _Record():
         for name in [*_OPERATORS.split(), *[f"i{name}" for name in _IN_PLACE.split()]]:
             is_reversed = name.startswith("r")
-            x = torch.ones(1, dtype=torch.long if name in ("and", "or") else torch.float64)
+            is_of_bits = name.removeprefix("i") in ("and", "or", "xor", "lshift", "rshift")
+            x = torch.ones(1, dtype=torch.long if is_of_bits else torch.float64)
             operation = getattr(operator, name[is_reversed:] + "_" * (name in ("and", "or")))
             operation(*((1, x) if is_reversed else (x.clone(), x)))
             methods.setdefault(seen[-1], f"__{name}__")
