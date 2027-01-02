@@ -5,14 +5,24 @@ This module provides differentiable approximations to non-smooth functions
 """
 
 import types
+import warnings
 from typing import Literal
 
+from aerosandbox._callers import _user_stacklevel
+from aerosandbox._renamed import guide_once
 from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
 from aerosandbox.numpy._unsolved import mark as _mark
 from aerosandbox.numpy.typing import Vectorizable
 
 # What `aerosandbox.numpy` takes from here
 __all__ = ["softmax", "softmin", "softmax_scalefree", "softmin_scalefree", "softplus", "sigmoid", "swish", "blend"]
+
+
+def _check_positive(value, name: str) -> None:
+    """Raise an error that names the argument if its value is not positive (unknowns of an `Opti` are not checked)."""
+    # A number, as most calls give, is checked without the time of the array functions
+    if (value <= 0) if isinstance(value, (int, float)) else (not is_symbolic(value) and _np.any(value <= 0)):
+        raise ValueError(f"The value of `{name}` must be positive.")
 
 
 def softmax(
@@ -77,15 +87,13 @@ def softmax(
     if n_specified_arguments == 2:
         raise ValueError("You must provide exactly one of `hardness` or `softness`.")
 
-    if softness is None:
-        softness = 1 if hardness is None else 1 / hardness
-
-    # A number, as most calls give, is checked without the time of the array functions
-    if (softness <= 0) if isinstance(softness, (int, float)) else (not is_symbolic(softness) and _np.any(softness <= 0)):
-        if softness is not None:
-            raise ValueError("The value of `softness` must be positive.")
-        else:
-            raise ValueError("The value of `hardness` must be positive.")
+    if hardness is not None:
+        _check_positive(hardness, "hardness")
+        softness = 1 / hardness
+    elif softness is not None:
+        _check_positive(softness, "softness")
+    else:
+        softness = 1
 
     if axis is not ...:
         if len(args) != 1:
@@ -97,7 +105,7 @@ def softmax(
         largest = _np.max(x, axis=axis, keepdims=True)
         out = largest + _np.log(
             _np.sum(
-                _np.exp(_np.maximum(x - largest, -500)), axis=axis, keepdims=True
+                _np.exp(_np.fmax(x - largest, -500)), axis=axis, keepdims=True
             )
         )
         return _mark(_np.squeeze(out, axis=axis) * softness, args, "np.softmax")
@@ -111,13 +119,14 @@ def softmax(
     ### Scale the args by softness
     args = tuple(arg / softness for arg in args)
 
-    ### Find the element-wise max of the arrays:
+    ### Find the element-wise max of the arrays, NaN if one is. Where it is infinite, so is the result: `fmax()` takes the
+    ### NaN of inf - inf for -500, and the sum stays at least 1 where the max is finite.
     max = args[0]
     for arg in args[1:]:
-        max = _np.fmax(max, arg)
+        max = _np.maximum(max, arg)
 
     out = max + _np.log(
-        sum([_np.exp(_np.maximum(array - max, -500)) for array in args])
+        sum([_np.exp(_np.fmax(array - max, -500)) for array in args])
     )
     out = out * softness
     return _mark(out, args, "np.softmax")
@@ -222,7 +231,10 @@ def softmax_scalefree(
         )
 
     if relative_hardness is not None:
+        _check_positive(relative_hardness, "relative_hardness")
         relative_softness = 1 / relative_hardness
+    else:
+        _check_positive(relative_softness, "relative_softness")
 
     # The tiny constant keeps the softness positive, and its gradient finite, if all args are 0.
     norm = (sum([_np.asarray(arg) ** 2 for arg in args]) + 1e-30) ** 0.5
@@ -261,42 +273,91 @@ def softmin_scalefree(
     softmax_scalefree : The corresponding soft maximum function.
     """
     return -softmax_scalefree(
-        *[-arg for arg in args],
+        *[-(_np.asarray(arg) if isinstance(arg, (list, tuple)) else arg) for arg in args],
         relative_softness=relative_softness,
         relative_hardness=relative_hardness,
     )
 
 
+def _sharpness(
+    owner: str, softness: float | None, hardness: float | None, beta: float | None
+) -> tuple[float | None, float | None]:
+    """Return the `softness` and `hardness` of a smooth function that also took `beta`, the old name of `hardness`, with
+    a `DeprecationWarning` for it; raise an error for both, or for one that is not positive."""
+    if beta is not None:
+        warnings.warn(
+            f"np.{owner}(): the argument `beta` is now `hardness`, by name, as in `np.softmax()`; or give its inverse, "
+            f"`softness`, in the units of `x`. The old name works until version 6.{guide_once()}",
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
+        if hardness is not None:
+            raise ValueError(f"np.{owner}(): give `hardness`, not both `hardness` and `beta`, its old name.")
+        _check_positive(beta, "beta")
+        hardness = beta
+    if hardness is not None:
+        if softness is not None:
+            raise ValueError("You must provide exactly one of `hardness` or `softness`.")
+        _check_positive(hardness, "hardness")
+    elif softness is not None:
+        _check_positive(softness, "softness")
+    return softness, hardness
+
+
 def softplus(
     x: Vectorizable,
-    beta=1,
-    threshold=40,
+    beta: float | None = None,
+    threshold: float | None = None,
+    *,
+    softness: float | None = None,
+    hardness: float | None = None,
 ):
     """Compute the softplus function element-wise.
 
-    A smooth approximation of the ReLU function:
+    A smooth approximation of ``max(x, 0)``, the ReLU function:
 
-        softplus(x) = (1/beta) * log(1 + exp(beta * x))
+        softplus(x) = softness * log(1 + exp(x / softness))
 
-    Often used as an activation function in neural networks.
+    It is above ``max(x, 0)`` everywhere, by at most ``softness * log(2)``, at ``x = 0``. Often used as an activation
+    function in neural networks.
 
     Parameters
     ----------
     x : Vectorizable
         The input value(s).
     beta : float, optional
-        Controls the "softness" of the function. Higher values make the
-        function approach ReLU. Default is 1.
+        Deprecated: the old name of ``hardness``. It works, with a `DeprecationWarning`, until version 6.
     threshold : float, optional
-        Values of ``beta * x`` above this threshold are approximated as
-        linear to avoid numerical overflow. Default is 40.
+        Deprecated: has no effect, since the result never overflows. It
+        works, with a `DeprecationWarning`, until version 6.
+    softness : float, optional
+        Softness parameter, in the units of ``x``. Lower values make the result closer to ``max(x, 0)``. Default is 1.
+        By name only.
+    hardness : float, optional
+        Hardness parameter (inverse of softness). Higher values make the result closer to ``max(x, 0)``. Must not
+        specify both ``softness`` and ``hardness``. By name only.
 
     Returns
     -------
     float | ndarray
         The softplus function applied element-wise to ``x``.
     """
-    return 1 / beta * _np.logaddexp(0, beta * x)
+    if threshold is not None:
+        warnings.warn(
+            "np.softplus(): the argument `threshold` has no effect, since the result never overflows: leave it out. It "
+            "works until version 6.",
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
+    if beta is not None or softness is not None:  # (The common calls, with `hardness` or neither, take less)
+        softness, hardness = _sharpness("softplus", softness, hardness, beta)
+        if softness is not None:
+            return softness * _np.logaddexp(0, x / softness)
+    elif hardness is not None:
+        _check_positive(hardness, "hardness")
+    if hardness is None:
+        return _np.logaddexp(0, x)
+    return 1 / hardness * _np.logaddexp(0, hardness * x)
 
 
 def sigmoid(
@@ -314,12 +375,15 @@ def sigmoid(
     ----------
     x
         The input value(s).
-    sigmoid_type : {"tanh", "logistic", "arctan", "polynomial"}, optional
+    sigmoid_type : {"tanh", "arctan", "polynomial"}, optional
         Type of sigmoid function to use. Can be one of:
 
-        - "tanh" or "logistic" (same thing)
+        - "tanh": ``tanh(x)``, which is ``1 / (1 + exp(-2x))`` with N = (0, 1): the logistic function of ``2x``
         - "arctan"
         - "polynomial"
+
+        "logistic" is a deprecated name of "tanh", the same curve, ``1 / (1 + exp(-2x))``, not the logistic function
+        ``1 / (1 + exp(-x))``. It works, with a `DeprecationWarning`, until version 6.
     normalization_range : tuple[float | int, float | int], optional
         Range in which to normalize the sigmoid, shorthanded here in the
         documentation as "N". This parameter is given as a two-element tuple
@@ -349,9 +413,17 @@ def sigmoid(
     Vectorizable
         The value of the sigmoid.
     """
+    if sigmoid_type == "logistic":
+        warnings.warn(
+            'np.sigmoid(): `sigmoid_type="logistic"` is now "tanh", the same curve, 1 / (1 + exp(-2x)) from 0 to 1, '
+            "which is not the logistic function 1 / (1 + exp(-x)). The old name works until version 6." + guide_once(),
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
+        sigmoid_type = "tanh"
+
     ### Sigmoid equations given here under the (-1, 1) normalization:
-    if sigmoid_type in ("tanh", "logistic"):
-        # Note: tanh(x) is simply a scaled and shifted version of a logistic curve.
+    if sigmoid_type == "tanh":
         s = _np.tanh(x)
     elif sigmoid_type == "arctan":
         s = 2 / _np.pi * _np.arctan(_np.pi / 2 * x)
@@ -360,7 +432,7 @@ def sigmoid(
     else:
         raise ValueError(
             f"{sigmoid_type=!r} is not a valid option. "
-            f"Valid options are: 'tanh', 'logistic', 'arctan', 'polynomial'."
+            f"Valid options are: 'tanh', 'arctan', 'polynomial'."
         )
 
     ### Normalize
@@ -373,14 +445,17 @@ def sigmoid(
 
 def swish(
     x: float | _np.ndarray,
-    beta: float = 1.0,
+    beta: float | None = None,
+    *,
+    softness: float | None = None,
+    hardness: float | None = None,
 ):
     """Compute the swish function element-wise.
 
     A smooth approximation of the ReLU function, applied element-wise to an
     array ``x``:
 
-        Swish(x) = x / (1 + exp(-beta * x)) = x * logistic(beta * x) = x * (0.5 + 0.5 * tanh(beta*x/2))
+        Swish(x) = x / (1 + exp(-x / softness)) = x * (0.5 + 0.5 * tanh(x / (2 * softness)))
 
     Often used as an activation function in neural networks.
 
@@ -389,16 +464,23 @@ def swish(
     x : float | ndarray
         The input value(s).
     beta : float, optional
-        A parameter that controls the "softness" of the function. Higher values
-        of beta make the function approach ReLU. Default is 1.0.
+        Deprecated: the old name of ``hardness``. It works, with a `DeprecationWarning`, until version 6.
+    softness : float, optional
+        Softness parameter, in the units of ``x``. Lower values make the result closer to ``max(x, 0)``. Default is 1.
+        By name only.
+    hardness : float, optional
+        Hardness parameter (inverse of softness). Higher values make the result closer to ``max(x, 0)``. Must not
+        specify both ``softness`` and ``hardness``. By name only.
 
     Returns
     -------
     float | ndarray
         The value of the swish function.
     """
+    softness, hardness = _sharpness("swish", softness, hardness, beta)
+    scaled = x / softness if softness is not None else hardness * x if hardness is not None else x
     # The form with exp() overflows for large negative inputs, which breaks the gradient.
-    return x * (0.5 + 0.5 * _np.tanh(beta * x / 2))
+    return x * (0.5 + 0.5 * _np.tanh(scaled / 2))
 
 
 def blend(
@@ -414,7 +496,7 @@ def blend(
     used to smoothly transition between the two in a differentiable manner.
 
     Before using this function, be sure to understand the difference between
-    this and smoothmax(), and choose the correct one.
+    this and softmax(), and choose the correct one.
 
     Parameters
     ----------
