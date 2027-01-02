@@ -38,6 +38,9 @@ def design(held, start=None):
     opti.subject_to(speed >= 6, name="slowest speed checked", why="the requirements hold only where checked",
                     source="judged")  # It binds: to glide slower, check slower speeds, down to the stall
     opti.subject_to(tail_chord >= 0.06, name="tail chord", why="balsa ribs of 1.5 mm, a spar of 3 mm", source="stock")
+    opti.subject_to(tail_chord <= 0.12, name="tail chord, at most", source="judged",
+                    why="no deeper than the wing's tip: deeper, it is stubby, with little lift for its weight")  # It
+    # also rules out other optima, with deep tails and nearly the same sink rate: a limit set anyway can do that
 
     airplane = asb.Airplane(
         name="Glider",
