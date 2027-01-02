@@ -822,6 +822,17 @@ def test_review_judges_stability_about_the_center_of_gravity_only():
     assert "static margin" in pitch.what and "rolls toward the wind in a sideslip" in roll.what and "Cl_beta +" in roll.what
 
 
+def test_an_airplane_without_a_reference_point():
+    """`xyz_ref=[]` is none, as in version 4: an analysis takes its own, and raises an error without one."""
+    op_point = asb.OperatingPoint(velocity=10.0, alpha_deg=3.0)
+    airplane, reference = (Airplane(wings=[make_wing(1, 0.2)], xyz_ref=xyz) for xyz in ([], [0.1, 0, 0]))
+    own = asb.AeroBuildup(airplane, op_point, xyz_ref=[0.1, 0, 0]).run()
+    assert own["Cm"] == asb.AeroBuildup(reference, op_point).run()["Cm"]
+    for analysis in (asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine):
+        with pytest.raises(ValueError, match="`xyz_ref` is an array of shape \\(0,\\)"):
+            analysis(airplane, op_point).run()
+
+
 def test_review_reads_tensors_as_numbers():
     torch = pytest.importorskip("torch")
     op_point = asb.OperatingPoint(velocity=10.0, alpha_deg=3.0)
