@@ -334,13 +334,13 @@ def _times_sheet_core_factor(
     the core alone, as `_get_solid_core_factor()`. For numbers, it is computed only where a point is within the core.
     """
     inputs = [values, distance_squared, radius, weight, *field, *start, length, *direction]
+    # How far behind the start the point is, from the distances of the points (rows) and of the starts (columns) along
+    # the wake, of which only their difference takes the work of a matrix
+    along, start_along = (functools.reduce(_add, [np.multiply(x, u_i) for x, u_i in zip(xyz, direction)]) for xyz in (field, start))
     if np.is_number(inputs):
         r = onp.asarray(radius)
         inside = onp.flatnonzero(onp.asarray(distance_squared) < (1 - _EDGE) * r * r)  # (All other factors are 1)
-        if len(inside) == 0:
-            return values
         values = onp.asarray(values)  # (The kernel's own, changed in place)
-        values = values if values.flags.writeable else values.copy()
         rows = onp.unravel_index(inside, values.shape)
 
         def take(x):
@@ -348,12 +348,21 @@ def _times_sheet_core_factor(
             x = onp.asarray(x)
             return x if x.ndim == 0 else onp.broadcast_to(x, values.shape)[rows]
 
-        behind = sum((take(p) - take(s)) * u_i for p, s, u_i in zip(field, start, direction))
-        steps = _smooth_step(onp.stack([take(distance_squared) / take(r) ** 2, 1 - behind / take(length), 1 - take(weight)]))
+        w, behind = take(weight), take(along) - take(start_along)
+        keep = (w > 0) & (behind > 0)  # Elsewhere, the factor is 1
+        if not onp.any(keep):
+            return values
+        values = values if values.flags.writeable else values.copy()
+        rows = tuple(i[keep] for i in rows)
+        q = onp.stack([take(distance_squared) / take(r) ** 2, 1 - behind[keep] / take(length), 1 - w[keep]])
+        steps = _smooth_step(q)
         values[rows] *= 1 - (1 - steps[0]) * (1 - steps[1]) * (1 - steps[2])
         return values
-    behind = sum(np.add(p, -s) * u_i for p, s, u_i in zip(field, start, direction))
-    q = [np.multiply(distance_squared, 1 / np.multiply(radius, radius)), 1 - behind / length, 1 - weight]
+    q = [
+        np.multiply(distance_squared, 1 / np.multiply(radius, radius)),
+        np.add(1 + start_along / length, -along * (1 / length)),
+        1 - weight,
+    ]
     if np.library_of(inputs) == "unsolved":
         return values * _get_factor_of_unknowns(1, q)
     return values * _get_factor_formula(1, *q)

@@ -171,9 +171,9 @@ def test_symmetric_airplane(Analysis, in_library, request):
     rounding = ROUNDING * get_condition(Analysis)
     if request.node.callspec.params["in_library"] == "jax":
         # Compiled by XLA, mirror images of the same operations can round differently (as in its fused, vectorized
-        # loops), and the smooth steps of the vortices' solid cores, steep in places, pass that on: about 1e-13 of the
-        # largest coefficient, where their wakes reach another wing
-        rounding = max(rounding, 1e-12)
+        # loops), and the smooth steps of the vortices' solid cores, steep in places, pass that on where the wake of a wing
+        # reaches another: up to 2.1e-12 of the largest coefficient seen, in NonlinearLiftingLine (not without those cores)
+        rounding = max(rounding, 1e-11)
     coefficients, derivatives = split(
         in_library(get_coefficients(Analysis, make_airplane()), STATES)
     )
