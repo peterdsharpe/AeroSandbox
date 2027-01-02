@@ -189,29 +189,30 @@ def test_derivative_of_a_norm_of_zero(ord):
 
 
 LARGE = onp.random.default_rng(0).normal(size=(40, 300))
-VECTOR = onp.random.default_rng(1).normal(size=3000)
+MATRIX, VECTOR = onp.random.default_rng(0).normal(size=(8, 25)), onp.random.default_rng(1).normal(size=200)
 
 
 @pytest.mark.parametrize(
     "shape, product",
     [
-        ((3, 40), lambda x: x @ LARGE),
-        ((40,), lambda x: x @ LARGE),
-        ((2, 3, 40), lambda x: x @ LARGE),
-        ((3000,), lambda x: x @ VECTOR),
-        ((300,), lambda x: LARGE @ x),
-        ((300, 3), lambda x: LARGE @ x),
-        ((3000,), lambda x: VECTOR @ x),
-        ((3, 40), lambda x: np.sin(x @ LARGE) @ LARGE.T),
+        ((3, 8), lambda x: x @ MATRIX),
+        ((8,), lambda x: x @ MATRIX),
+        ((2, 3, 8), lambda x: x @ MATRIX),
+        ((200,), lambda x: x @ VECTOR),
+        ((25,), lambda x: MATRIX @ x),
+        ((25, 3), lambda x: MATRIX @ x),
+        ((200,), lambda x: VECTOR @ x),
+        ((3, 8), lambda x: np.sin(x @ MATRIX) @ MATRIX.T),
     ],
 )
-def test_products_with_large_matrices_of_numbers(shape, product):
+def test_products_with_large_matrices_of_numbers(shape, product, monkeypatch):
     """
     In an `Opti`, where the derivatives of the unknown factor are neither constant nor sparse, they are computed by NumPy,
     with the values of NumPy's product and the first and second derivatives of CasADi's own.
     """
     from aerosandbox.optimization import _casadi_engine
 
+    monkeypatch.setattr(_casadi_engine, "PYTHON_CALL", 100)  # "Large" from here on: CasADi takes minutes for real ones
     value = make_input(shape, seed=0)
     weights = cas.DM(onp.linspace(-1, 1, onp.size(product(value))))
     result = product(_dense(asb.Opti().variable(init_guess=value, scale=1)))  # Keeps its products alive

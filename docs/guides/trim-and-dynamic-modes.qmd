@@ -159,14 +159,10 @@ for i, name in enumerate(["solo", "full"]):
               f"{trims.deflections_deg['Elevator'][i, j]:14.1f}{trims.static_margin[i, j]:15.0%}")
 ```
 
-The moments of an analysis are about `xyz_ref`, here the center of gravity of each loading: `mass_props.xyz_cg` is a list `[x, y, z]`, whose `x` has the shape `(2, 1)`. An array of points of shape `(..., 3)` works too. So the modes of each state come from one call of each function:
+The moments are about the center of gravity of each loading, which an analysis takes as its `xyz_ref`: `mass_props.xyz_cg` is a list `[x, y, z]`, whose `x` has the shape `(2, 1)`. An array of points of shape `(..., 3)` works too. So the modes of each state come from one call, whose `A` is `(2, 3, 8, 8)`:
 
 ```{python}
-op_point = trims.op_point  # Of shape (2, 3), with the angles of attack of the trims
-aero = asb.AeroBuildup(
-    trims.airplane, op_point, xyz_ref=loadings.xyz_cg
-).run_with_stability_derivatives()
-modes = asb.get_modes(trims.airplane, op_point, loadings, aero)
+modes = trims.linearize().modes()  # Of shape (2, 3), as the trims
 print("Damping ratio of the short period:\n", np.round(modes["short_period"]["damping_ratio"], 2))
 ```
 
@@ -321,6 +317,8 @@ print(f"Spiral: {level_equations['spiral']['eigenvalue_real']:.4f} 1/s, against 
 
 Use `climb.airplane`, as here: `Trim` has set its reference point to the center of gravity. With another one, these modes are wrong. `trim.linearize()` also counts the added mass of the air (`asb.added_mass()`): it makes the roll subsidence of this airplane `{python} f"{level_equations['roll_subsidence']['eigenvalue_real'] / modes['roll_subsidence']['eigenvalue_real'] - 1:.0%}"` slower, and its short period oscillates `{python} f"{1 - modes['short_period']['eigenvalue_imag'] / level_equations['short_period']['eigenvalue_imag']:.0%}"` more slowly. A textbook's short period, without added mass, is faster.
 
+What `trim.linearize()` leaves out: a wing's lift builds up over a few chords of travel after a change, and the tail meets the wing's downwash late, by the time that the air takes to get there. The second is the textbooks' Cm_alpha_dot, about −3.4 for a light airplane of 635 kg, which `get_modes()` takes as `"Cmadot"`. On four powered airplanes, from that one to a trainer of 0.9 m, the two together moved the short period by 22 to 69%, toward more damping, made the roll subsidence 11 to 27% faster and the Dutch roll 2 to 6% more damped: so these modes here err on the safe side. The phugoid's damping fell by 0.001 to 0.007 1/s, so a phugoid that barely dies out may grow. On a very light glider, the downwash takes longer to reach the tail than its fastest modes take to die out, and how far these move its modes is not known.
+
 ## How far do gusts swing it? {#sec-turbulence}
 
 In turbulence, the air itself moves, and the airplane swings about its trim. `lin.turbulence_response()` (experimental) says how far, in the turbulence of the military standard MIL-F-8785C, whose gusts near the ground are shorter: the RMS of each swing, as if a pilot holds the pitch and bank and lets the speed go, as pilots fly through turbulence. `sigma_w` is the RMS of the vertical gust. Near the ground, the standard takes a tenth of the wind 6 m above it: 1.5 m/s in a wind of 15 m/s, which it calls moderate, and 2.3 m/s in a severe one. Here the airplane glides with its engine off, 10 m above the ground:
@@ -342,7 +340,7 @@ print(f"Load factor: 1 ± {gusts['load_factor']:.2f}")
 
 The angles are those of the air over the airplane, with the gusts. The pilot's hands hold the slow phugoid and spiral, so they don't count; the quick swings that the gusts themselves make do. Where the airplane is unstable even with its pitch and bank held, as with its center of gravity too far aft, there is no steady swing: the results are NaN, and a warning names the mode. The climb above, whose spiral grows, has its RMS. A model glider that flies free, whose phugoid and spiral die out within seconds, swings further, up to 2 times: `turbulence_response(hands_off=True)` counts them, as if nobody holds it.
 
-**Keep the stall 7 RMS values away.** Near the stall, the airplane swings further than a linear model says, and it enters the stall far more often than a bell curve with this RMS predicts. So hold the margin as a multiple of the RMS. `turbulence_response()` takes the lift of each instant as that of a steady flow; a real wing's lift builds up over a few chords of travel, and the tail meets the wing's downwash late. In simulated flights with both, of four airplanes from a glider of 67 g to one like this, each with a pilot who holds pitch and bank without delay, the angle that the wing's lift follows swung 0.75 to 0.98 times the RMS, so it is on the safe side for the stall. At a margin of 7 RMS values, at most 3 of 100 flights of 2.5 minutes touched the stall's onset, and none departed; at 6, up to 14 of 100 touched; at 4, up to 83 did, and up to 46 departed. So hold 7 or more. One place where no margin held: that glider of 67 g at its least-sink speed, where the lag takes its Dutch roll close to neutral. This wing's lift bends over here:
+**Keep the stall 7 RMS values away.** Near the stall, the airplane swings further than a linear model says, and it enters the stall far more often than a bell curve with this RMS predicts. So hold the margin as a multiple of the RMS. `turbulence_response()` takes the lift of each instant as that of a steady flow; a real wing's lift builds up over a few chords of travel, and the tail meets the wing's downwash late. In simulated flights with both, of three powered airplanes from a trainer of 0.9 m to one like this, each with a pilot who holds pitch and bank without delay, the angle that the wing's lift follows swung 0.83 to 0.97 times the RMS, so it is on the safe side for the stall. At a margin of 7 RMS values, at most 1 of 100 flights of 2.5 minutes touched the stall's onset, and none departed; at 6, up to 14 of 100 touched. So hold 7 or more. For a very light glider, no margin is known: its wing's downwash takes longer to reach the tail than its quickest motions take to die out, and on one of 67 g, at its least-sink speed, the analysis gave a wrong downwash at the tail. This wing's lift bends over here:
 
 ```{python}
 alphas = np.linspace(0, 24, 49)  # degrees
