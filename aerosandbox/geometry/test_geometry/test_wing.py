@@ -1243,9 +1243,9 @@ def test_control_surface_area():
     assert wing.control_surface_area("aileron", type="XY") == wing.control_surface_area("aileron", type="top")
     assert [wing.area(p) for p in ("XZ", "xz", "side")] == pytest.approx([2 * 2 * 2] * 3)
     assert wing.span("YZ") == wing.span() and wing.span("XY") == wing.span("top")
-    for call in (lambda: wing.area("front"), lambda: wing.span("planform")):
+    for call in (lambda: wing.area("front"), lambda: wing.span("planform")):  # ty: ignore[invalid-argument-type]
         with pytest.raises(ValueError, match=r"must be one of \(.*'XY'.*\), not"):
-            call()  # ty: ignore[invalid-argument-type]  # Not an option, on purpose
+            call()
     for call in (
         lambda: wing.control_surface_area(by_name="ailerons"),
         lambda: wing.set_control_surface_deflections(deflections_deg={"aileron": 5, "ailerons": 5}),
