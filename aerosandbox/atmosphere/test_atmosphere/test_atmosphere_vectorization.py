@@ -18,7 +18,7 @@ def test_len():
     assert len(Atmosphere(altitude=altitudes, temperature_deviation=one)) == 3
     assert len(Atmosphere(altitude=one, temperature_deviation=three)) == 3
 
-    with pytest.raises(ValueError, match="don.t go together"):
+    with pytest.raises(ValueError, match="don.t broadcast together"):
         len(Atmosphere(altitude=altitudes, temperature_deviation=np.ones(2)))
 
 

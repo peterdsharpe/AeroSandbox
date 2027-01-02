@@ -10,6 +10,7 @@ from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
 from aerosandbox.common import (
     ImplicitAnalysis,
+    _broadcast_batches,
     _find_in,
     _solve_with_numbers,
     _has_pandas,
@@ -736,28 +737,18 @@ class Trim(ImplicitAnalysis):
         angle, the flight path angle, the thrust, and the shares of `propulsors` that are given, and of the deflections
         of the airplane's (`self.airplane` by default) other control surfaces, such as a flap, broadcast together.
         """
-        mass = self.mass_props
         airplane = self.airplane if airplane is None else airplane
-        return np.broadcast_shapes(
-            op_point._batch_shape(),
-            *[np.shape(s.deflection_deg) for s in airplane._control_surfaces() if s.name not in self.controls],
-            *[
-                np.shape(x)
-                for x in (
-                    mass.mass,
-                    *mass.xyz_cg,
-                    mass.Ixx,
-                    mass.Iyy,
-                    mass.Izz,
-                    mass.Ixy,
-                    mass.Iyz,
-                    mass.Ixz,
-                    self.bank_angle_deg,
-                    self.flight_path_angle_deg,
-                    self._required_thrust,
-                    *(self.propulsors or {}).values(),
-                )
-                if x is not None
+        surfaces = [s for s in airplane._control_surfaces() if s.name not in self.controls]
+        given = {"`bank_angle_deg`": self.bank_angle_deg, "`flight_path_angle_deg`": self.flight_path_angle_deg}
+        return _broadcast_batches(
+            type(self).__name__,
+            [
+                ("the operating point", op_point._batch_shape()),
+                ("the mass properties", self.mass_props._batch_shape()),
+                *((f"the deflection of {s.name!r}", np.shape(s.deflection_deg)) for s in surfaces),
+                *((name, np.shape(x)) for name, x in given.items() if x is not None),
+                *([] if self._required_thrust is None else [("`thrust`", np.shape(self._required_thrust))]),
+                *((f"the share of {name!r}", np.shape(x)) for name, x in (self.propulsors or {}).items()),
             ],
         )
 

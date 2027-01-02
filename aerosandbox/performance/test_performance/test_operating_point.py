@@ -246,7 +246,7 @@ def test_indexing():
         assert np.all(op_point.alpha_deg == 3) and op_point.beta_deg == 1
     assert op_points[1].velocity == 34
 
-    with pytest.raises(ValueError, match="velocity \\(3,\\), alpha_deg \\(2,\\)"):
+    with pytest.raises(ValueError, match="`velocity` \\(3,\\), `alpha_deg` \\(2,\\)"):
         len(asb.OperatingPoint(velocity=np.ones(3), alpha_deg=np.ones(2)))
 
 
@@ -273,6 +273,20 @@ def _get(obj, name: str):
     for part in name.split("."):
         obj = getattr(obj, part)
     return obj
+
+
+@pytest.mark.parametrize("kind", BATCHES)
+def test_items_of_batches_are_copies(kind):
+    """
+    An item is a copy, as NumPy gives it: a write into an input after `[i]` leaves the item as it was, also in an `Opti`,
+    where the item raised a `StalePartError` about an `A[0]` that the user never wrote.
+    """
+    make, first, _ = BATCHES[kind]
+    opti = asb.Opti()
+    for a in (onp.array([20.0, 21.0, 22.0]), opti.variable(init_guess=20.0, shape=3) * 1.0):
+        item = make(a, onp.array([1.0, 2.0, 3.0]))[0]
+        a[0] = 30.0
+        assert opti.value(_get(item, first)) == 20.0
 
 
 @pytest.mark.parametrize("kind", BATCHES)
