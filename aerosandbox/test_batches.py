@@ -361,9 +361,9 @@ ROWS: list[Row] = [
         displacement_thickness_pressure=1e-3, displacement_thickness_suction=2e-3,
         boundary_layer_thickness_pressure=4e-3, boundary_layer_thickness_suction=6e-3, distance=1.2),
         frequency=1000.0, velocity=30.0),
-    row("library.aeroacoustics.naca0012_boundary_layer_thicknesses", lambda reynolds_number, alpha_deg: get_object(
-        "library.aeroacoustics.naca0012_boundary_layer_thicknesses")(reynolds_number, alpha_deg=alpha_deg, chord=0.2,
-        tripped=True), reynolds_number=5e5, alpha_deg=3.0),
+    row("library.aeroacoustics.naca0012_boundary_layer_thicknesses", lambda Re, alpha_deg: get_object(
+        "library.aeroacoustics.naca0012_boundary_layer_thicknesses")(Re, alpha_deg=alpha_deg, chord=0.2,
+        tripped=True), Re=5e5, alpha_deg=3.0),
     row("library.aeroacoustics.a_weighting_dB", frequency=1000.0),
     row("library.aeroacoustics.third_octave_band_weights", lambda frequency: get_object(
         "library.aeroacoustics.third_octave_band_weights")(frequency, onp.array([500.0, 1000.0, 2000.0])),
