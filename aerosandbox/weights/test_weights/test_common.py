@@ -1038,6 +1038,15 @@ def test_warnings_name_the_users_line(cause, tmp_path):
     ] == []
 
 
+def test_warnings_name_the_users_line_after_torch_compile():
+    """Once `torch.compile()` was called, PyTorch's frames lie between those of AeroSandbox (see `_dispatch.untraced()`)."""
+    torch = pytest.importorskip("torch")
+    torch.compile(torch.sin)
+    with pytest.warns(UserWarning, match="is ignored between two") as record:
+        asb.LiftingLine(_wing_with_own_and_plain_airfoils(), _OP_POINT).run()
+    assert {w.filename for w in record} == {__file__}
+
+
 def _implicit_analyses(x) -> list:
     """Return `x` if it is an implicit analysis, and those among its attributes, such as that of `RotorNoise`."""
     if not isinstance(x, asb.AeroSandboxObject):
