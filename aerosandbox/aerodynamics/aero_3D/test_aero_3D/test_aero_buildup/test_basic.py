@@ -260,7 +260,7 @@ def test_box_of_three_wings_in_every_library(library, request):
     elif library == "jax":
         jax = pytest.importorskip("jax")
         request.getfixturevalue("jax_with_double_precision")
-        value, slope = CL(jax.numpy.asarray(0.67)), gradient_of(CL, jax.numpy.asarray(0.67))
+        value, slope = jax.value_and_grad(CL)(jax.numpy.asarray(0.67))  # One eager run: it compiles each operation
     else:
         opti = asb.Opti()
         h = opti.variable(init_guess=0.67)
