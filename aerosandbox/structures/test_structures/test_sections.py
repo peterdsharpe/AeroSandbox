@@ -688,14 +688,16 @@ def test_built_up_section_margins_by_hand():
     # Hetenyi: the cap on the web as an elastic foundation, k = E t / (h / 2)
     k = 71e9 * t_web / (h / 2)
     assert float(rows["cap (upper)", "buckling on the web"]["critical"]) == pytest.approx(2 * (k * 71e9 * w_cap * h_cap**3 / 12) ** 0.5, rel=1e-9)
-    # Bredt: a closed skin of 1 mm, its shear flow per unit torque 1 / (2 A) of the area its mid-line encloses
+    # Bredt: a closed skin of 1 mm, its shear flow per unit torque 1 / (2 A) of the area its mid-line encloses; and the
+    # wall's own (Saint-Venant) torsion, G t per GJ, on both faces: 73,464 Pa per N m on one (70,436 + 3,028), 67,408 on the other
     t = 1e-3
     s = b._BuiltUp(b._Surface(*kulfan), chord, [b._Cover("skin", t, 2810, aluminum, (0.0, 1.0))])
     row = next(row for row in b._results(s)["margins"] if row["member"] == "skin (upper)" and row["mode"] == "shear strength")
     x = np.cos(np.linspace(np.pi, 0, 2001)) / 2 + 0.5
     enclosed = np.trapezoid(airfoil.local_thickness(x), x) * chord**2 - t * 2.04 * chord / 2  # Less half the wall, about
-    closed = np.asarray(row["torque"]) - 27e9 * t / float(s.GJ)  # Less the wall's own (Saint-Venant) torsion
-    assert np.abs(closed) * t == pytest.approx(1 / (2 * enclosed), rel=0.01)
+    faces, own = np.abs(np.asarray(row["torque"])), 27e9 * t / float(s.GJ)
+    assert np.max(faces) == pytest.approx(1 / (2 * enclosed * t) + own, rel=0.01)
+    assert np.min(faces) == pytest.approx(1 / (2 * enclosed * t) - own, rel=0.01)
     # A square panel between ribs, in compression along the span: 4 pi^2 D / (b^2 t)
     s.pitch = 0.1
     isotropic = Material(71e9, 71e9 / (2 * 1.33), 2810, 460e6, 270e6, poissons_ratio=0.33)
@@ -719,6 +721,15 @@ def test_built_up_section_covers_are_read_where_their_strain_is_largest():
     stress, fine = upper_strength(8), upper_strength(64)
     assert np.min(stress) == pytest.approx(np.min(fine), rel=0.01)
     s = b._BuiltUp(b._Surface(*_FEATHER_KULFAN), _FEATHER_CHORD, _feather_members(_FEATHER_X_SPAR))
+    # Its ends and where it runs parallel to the neutral axis: the extremes of 20,001 points along its mid-line
+    (a, b_), upper = s._piece_ends, [p for p, (side, _) in enumerate(s.pieces) if side == "upper" and s.mask[0, p]]
+    x = np.concatenate([np.linspace(max(a[p], 1e-14), b_[p], 20001) for p in upper])
+    z, dz, _ = s.surface.at(x[None, :], np.array([True]))
+    r_ = np.sqrt(1 + dz[0] ** 2)
+    d = float(s.depth[0][upper[0]])
+    det = s.EI * s.EI_chordwise - s.EI_product**2
+    dense = 80e6 / 0.037 * (s.EI_product * (_FEATHER_CHORD * x + d * dz[0] / r_ - s.x_na) - s.EI_chordwise * (_FEATHER_CHORD * z[0] - d / r_ - s.z_na)) / det
+    assert np.min(stress) == pytest.approx(np.min(dense), rel=1e-6) and np.max(stress) == pytest.approx(np.max(dense), rel=2e-5)  # (The nose's point at 1e-12)
     X, Z = s._layers[0][0], s._layers[0][1]
     upper = [p for p, (side, _) in enumerate(s.pieces) if side == "upper" and s.mask[0, p]]
     crest = np.unravel_index(np.argmax(Z[upper, :]), Z[upper, :].shape)

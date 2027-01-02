@@ -1889,7 +1889,7 @@ class WingStructure(AeroSandboxObject):
         -------
         The sections, each result of shape (..., n_stations): `y` (the length along the line from the root [m]),
         `cos_sweep` (of the line), `chord` (the wing's), `EI` and `EI_chordwise` [N m^2], `GJ` [N m^2] about the line,
-        `shear_center_x_over_c` and `cg_x_over_c` (fractions of the chord, as `AeroelasticAnalysis(axis_x_over_c=)`
+        `shear_center_x_over_c` and `mass_x_over_c` (fractions of the chord, as `AeroelasticAnalysis(axis_x_over_c=)`
         takes its axis), `mass_per_length` [kg/m] along the line; `mass()` [kg], of both halves of a symmetric wing
         (without the ribs); and `margins(bending_moment=, shear=, torque=)`, the failure index of each mode of each
         member under loads along the line, whose `constraints()` go to `opti.subject_to()` and whose `sizing()` says,

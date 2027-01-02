@@ -1248,7 +1248,7 @@ def test_structure_sections_of_unknowns():
     opti = asb.Opti()
     secs = make(*[opti.variable(init_guess=g) for g in guess])
     numbers = make(*guess)
-    for key in ("y", "cos_sweep", "EI", "GJ", "shear_center_x_over_c", "mass_per_length", "cg_x_over_c"):
+    for key in ("y", "cos_sweep", "EI", "GJ", "shear_center_x_over_c", "mass_per_length", "mass_x_over_c"):
         assert opti.value(getattr(secs, key), opti.initial()) == pytest.approx(getattr(numbers, key), rel=1e-12), key
     assert opti.value(secs.mass(), opti.initial()) == pytest.approx(numbers.mass(), rel=1e-12)
     y = onp.asarray(numbers.y)
@@ -1280,7 +1280,7 @@ def test_structure_sections_of_a_swept_wing_are_normal_to_its_spar(sweep_deg):
                                              asb.WingXSec(xyz_le=[0, 0.75 / cos, 0], chord=0.2 * cos, airfoil=squeezed)])  # fmt: skip
     s, n = mfg.WingStructure(items=items()).sections(swept), mfg.WingStructure(items=items()).sections(normal)
     assert onp.asarray(s.cos_sweep) == pytest.approx(cos) and onp.asarray(s.y) == pytest.approx(onp.asarray(n.y))
-    for key in ("EI", "EI_chordwise", "GJ", "shear_center_x_over_c", "mass_per_length", "cg_x_over_c"):
+    for key in ("EI", "EI_chordwise", "GJ", "shear_center_x_over_c", "mass_per_length", "mass_x_over_c"):
         assert onp.asarray(getattr(s, key)) == pytest.approx(onp.asarray(getattr(n, key)), rel=1e-9), key
     assert float(s.mass()) == pytest.approx(float(n.mass()), rel=1e-9)
     loads = lambda secs: dict(bending_moment=40 * cos * (secs.y[-1] - secs.y) ** 2 / 2, shear=40 * cos * (secs.y[-1] - secs.y))  # noqa: E731
@@ -1372,6 +1372,29 @@ def test_structure_sections_size_a_wing_whose_layers_end_where_they_want():
     again = margins(structure(e, float(sol(t_skin)), float(sol(t_web))).sections(wing))
     for row, number in zip(solved.rows, again.rows):
         assert onp.asarray(number["failure_index"]) == pytest.approx(onp.asarray(row["failure_index"]), rel=1e-6, abs=1e-9)
+
+
+def test_structure_sections_take_the_torque_about_their_line():
+    """
+    `margins(torque=)` is about the structure's line (the cap's x/c): a shear there with the torque of a force at the
+    shear center, V (x_line - x_sc) c, twists the section not at all, so its webs and skins carry that shear's flow alone.
+    """
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    strip = mfg.Stock("carbon strip", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    items = [mfg.SparCap(0.3, [mfg.Layer(strip)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, chord=(0, 0.3))]
+    secs = mfg.WingStructure(items=items).sections(_wing(asb.KulfanAirfoil("naca2412"), sweep_deg=10, chords=(0.2, 0.12)))
+    V = 10.0 + 0 * secs.y
+    c = secs.chord * secs.cos_sweep
+    at_center = secs.margins(shear=V, torque=V * (0.3 - secs.shear_center_x_over_c) * c)
+    per_unit = {(row["member"], row["mode"]): row for row in secs._results["margins"]}
+    rows = [row for row in at_center.rows if row["mode"] == "shear strength"]
+    assert {row["member"] for row in rows} == {"shear web", "skin (upper)", "skin (lower)"}
+    for row in rows:
+        unit = per_unit[row["member"], row["mode"]]
+        flow = (V[:, None] if row["points"] else V) * onp.asarray(unit["shear"])
+        assert onp.max(row["failure_index"], axis=0) == pytest.approx(onp.abs(flow) / unit["strength"], rel=1e-9)
 
 
 def test_structure_sections_of_tensors_and_a_batch_of_vmap():
