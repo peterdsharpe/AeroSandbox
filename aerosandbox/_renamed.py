@@ -59,10 +59,11 @@ def with_guide(error: _E) -> _E:
 
 def guide() -> str:
     """
-    Return a sentence with the address of the guide to version 5, for each warning about an old name: Python shows each
-    warning once at each place already, and one that is silenced would otherwise take the only address with it.
+    Return a sentence with where the guide to version 5 is, in the package and on the site, for each warning about an
+    old name: Python shows each warning once at each place already, and one that is silenced would otherwise take the
+    only address with it.
     """
-    return f" The guide to version 5: {GUIDE_ADDRESS}."
+    return f" The guide to version 5: {GUIDE} ({GUIDE_ADDRESS})."
 
 
 # Old name -> new name

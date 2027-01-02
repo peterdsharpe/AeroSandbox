@@ -985,7 +985,7 @@ def test_draw(backend, AirfoilClass):
     airfoil = AirfoilClass("naca4412")
     figure = airfoil.draw(backend=backend, draw_mcl=True, show=False)
     if backend == "matplotlib":
-        assert figure is plt.gcf()  # It used to return None
+        assert figure is plt.gca()  # The axes, as other draws give (it used to return None)
         outline, camber_line = [line.get_xydata() for line in plt.gca().lines]
     else:
         outline, camber_line = [np.stack([t.x, t.y], axis=1) for t in figure.data]

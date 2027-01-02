@@ -207,6 +207,10 @@ def test_a_panel_drawn_against_its_normals_is_the_mirror_image_of_its_twin(axis)
     assert path[:, [1, 3]] == pytest.approx(cut.block()["height"] - mirrored[:, [1, 3]], abs=1e-12)
     for template in cut.templates().values():  # Also in the machine's axes, (X, Y) where the end is square
         assert template.axes @ cut.axes[[0, 2]].T == pytest.approx(onp.eye(2), abs=0.1)
+    # The files say so, and which side faces up: the lower one of a left wing, the right one (+y) of a ventral fin
+    upside_down = [line for line in cut._header() if "lies upside down" in line]
+    assert len(upside_down) == 1 and ("-z side" if axis == 1 else "+y side") in upside_down[0]
+    assert not any("upside down" in line for line in twin._header())
 
 
 def test_block_of_a_swept_tapered_twisted_panel():

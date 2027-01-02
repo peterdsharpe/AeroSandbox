@@ -435,6 +435,14 @@ class HotWireCut:
             + (": below the block's bottom, so set the block on a support at least that high" if lowest < 0 else ""),
             "No command heats the wire: switch it on before the first cut move, and off at the end",
         ]
+        normals = self._ends[0]["turn"][:, 1] + self._ends[1]["turn"][:, 1]
+        if normals @ self.axes[1] < 0:  # See the machine axes in the class's docstring
+            k = int(onp.argmax(onp.abs(self.axes[2])))
+            up = ("+" if self.axes[2][k] > 0 else "-") + "xyz"[k]
+            lines.append(
+                "The panel lies upside down: it runs against its sections' normals (as a left wing or a ventral fin), so "
+                f"the upper side of its airfoils faces down, and its {up} side (in the wing's axes) up, as on the templates"
+            )
         return lines + self.notes
 
     def write_csv(self, path: str | Path) -> Path:

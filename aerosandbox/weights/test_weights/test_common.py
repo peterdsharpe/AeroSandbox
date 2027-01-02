@@ -2307,7 +2307,7 @@ def test_errors_of_scripts_for_version_4_name_the_guide(tmp_path):
     with pytest.warns(DeprecationWarning) as record:
         asb.Opti(variable_categories_to_freeze=[])
         np.is_casadi_type(1.0)
-    assert [_renamed.GUIDE_ADDRESS in str(w.message) for w in record] == [True, True]
+    assert [f"{_renamed.GUIDE} ({_renamed.GUIDE_ADDRESS})" in str(w.message) for w in record] == [True, True]
 
 
 def test_each_new_name_of_an_angle_is_in_the_library():

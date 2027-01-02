@@ -205,6 +205,10 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         )
 
         # If x_data_resample is an int, make it into a dict that matches x_data.
+        if isinstance(x_data_resample, (bool, _onp.bool_)) or (
+            isinstance(x_data_resample, dict) and any(isinstance(v, (bool, _onp.bool_)) for v in x_data_resample.values())
+        ):  # (A bool is an int to Python, which read True as 1 point on each axis)
+            raise TypeError("`x_data_resample` takes counts of points or arrays of coordinates, not True or False.")
         if isinstance(x_data_resample, (int, _onp.integer)):
             x_data_resample = {k: int(x_data_resample) for k in x_data.keys()}
 
