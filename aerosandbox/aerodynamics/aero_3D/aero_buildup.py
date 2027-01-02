@@ -11,7 +11,7 @@ from aerosandbox.common import _Default, _runs_on_batches, _are_known_to_be_equa
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage, FuselageXSec
-from aerosandbox.geometry.fuselage import _mixed_factors
+from aerosandbox.geometry.fuselage import _mixed_areas
 from aerosandbox.geometry._common import (
     fraction_between,
     nonzero,
@@ -2696,13 +2696,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # The mean area of the straight surface between the cross-sections, exactly (its outline moves linearly): with
         # the mixed terms of `Fuselage.volume()`. For cross-sections of the same proportions and shape, the last term is
         # the square root of the product of the areas, but it is smooth at zero, too.
-        widths, heights = xsecs.width, xsecs.height
-        first_second, second_first = _mixed_factors(xsecs)
-        sect_areas = (
-            xsec_areas[:-1]
-            + xsec_areas[1:]
-            + (first_second * widths[:-1] * heights[1:] + second_first * widths[1:] * heights[:-1]) / 2
-        ) / 3
+        first_second, second_first = _mixed_areas(xsecs)
+        sect_areas = (xsec_areas[:-1] + xsec_areas[1:] + (first_second + second_first) / 2) / 3
 
         # For all pairs of operating points and sections. The flow at each section, as a fraction of the airspeed,
         # includes that of the rotation, so that slender-body theory (the force per length is rho V d(S w)/dx, with w

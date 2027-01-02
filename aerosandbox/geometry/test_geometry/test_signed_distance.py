@@ -486,6 +486,58 @@ def test_pieces_of_a_fuselage_between_shapes():
     assert onp.abs(fitted.signed_distance(points) - d).max() == pytest.approx(1.1e-2, rel=0.1)
 
 
+def test_fuselages_of_stars_boxes_and_sheets():
+    """
+    Between very different shapes (box-like ones of 13 and 7.6, and stars of 0.5 to 0.8, whose tips are cusps), the
+    points of the surface and of its pieces are at a distance of zero, and the pieces' distance is the whole's; beside a
+    sheet (a section between cross-sections of no width, or of no width and a point), nothing is inside. Before: the
+    distance missed points of the surface near the tips of stars by up to 3.7e-3 m (Newton's method ran across a cusp,
+    and the chart of two stars moved at infinite speed there), had the wrong sign beyond them (the normals of a cusp's
+    two sides cancel), and points up to 0.3 m beside a sheet were inside.
+    """
+    F = asb.FuselageXSec
+    tilt = [1.0, -0.111, 0.102]
+    bodies = [
+        [
+            F([1.078, -0.016, -0.179], width=0.476, height=0.228, shape=4.512),
+            F([2.502, -0.167, 0.075], width=0.24, height=0.551, shape=13.098),
+            F([3.344, 0.171, 0.088], width=0.886, height=0.644, shape=0.763),
+            F([3.938, -0.171, -0.132], width=1.073, height=0.807, shape=0.615),
+        ],
+        [
+            F([1.288, 0.163, 0.162], tilt, width=0.941, height=1.084, shape=3.741),
+            F([2.347, -0.106, 0.039], tilt, width=0.788, height=0.919, shape=0.526),
+            F([3.514, -0.002, -0.014], tilt, width=0.35, height=0.906, shape=0.671),
+            F([4.69, 0.176, 0.097], tilt, width=0.505, height=0.888, shape=7.645),
+        ],
+    ]
+    rng = onp.random.default_rng(0)
+    for xsecs in bodies:
+        whole = asb.Fuselage(xsecs=xsecs)
+        pieces = whole.subdivide_sections(3)
+        for part in (whole, pieces):
+            on = onp.asarray(part.mesh_body(tangential_resolution=97)[0])
+            assert whole.signed_distance(on) == pytest.approx(0, abs=1e-9)
+        mesh = onp.asarray(whole.mesh_body(tangential_resolution=60)[0])
+        points = mesh[rng.integers(0, len(mesh), 5000)] + rng.normal(0, 0.05, (5000, 3))
+        assert pieces.signed_distance(points) == pytest.approx(whole.signed_distance(points), abs=1e-9)
+    ### A sheet, from a cross-section of no width to a point
+    up = [0.0, -0.176, 1.0]
+    sheet = asb.Fuselage(
+        xsecs=[
+            F([0, 0, 0], xyz_up=up, radius=0),
+            F([1.401, -0.027, 0.031], xyz_up=up, width=0.813, height=1.155, shape=1.879),
+            F([2.004, -0.07, 0.177], xyz_up=up, width=0, height=0.428, shape=1.231),
+            F([3.004, 0, 0], xyz_up=up, radius=0),
+        ]
+    )
+    t = rng.uniform(0.05, 0.95, (2000, 1))
+    beside = (1 - t) * onp.array([2.004, -0.07, 0.177]) + t * onp.array([3.004, 0, 0])
+    beside[:, 1] += rng.choice([-1, 1], 2000) * rng.uniform(0.01, 0.3, 2000)
+    beside[:, 2] += rng.uniform(-0.1, 0.1, 2000)
+    assert onp.all(sheet.signed_distance(beside) > 0)
+
+
 def test_tilted_cross_sections():
     """Cross-sections that are not normal to the axis: a point just outside is outside."""
     body = asb.Fuselage(

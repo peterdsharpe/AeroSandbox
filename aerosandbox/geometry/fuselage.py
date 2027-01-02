@@ -19,10 +19,10 @@ from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 from aerosandbox.geometry._loft import on_curve, on_pieces, blend
 from aerosandbox.geometry._superellipse import (
     area_factor,
-    blend_area_factor,
-    blend_perimeter,
+    blend_area,
     mixed_area_factor,
     outline_moments,
+    perimeter_ratio,
     straight_loft_moments,
     straight_loft_skin_moments,
 )
@@ -347,7 +347,7 @@ class Fuselage(AeroSandboxObject):
             The wetted area of the fuselage.
         """
         xsecs = self._stack_xsecs()
-        perimeters = xsecs.xsec_perimeter()
+        perimeters, middles = _perimeters(xsecs)
 
         # The vectors between the centers, and their components normal to the xsecs
         separations = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
@@ -368,7 +368,10 @@ class Fuselage(AeroSandboxObject):
         slant_lengths = square_root(
             (normal_separations_squared + separations_squared) / 2 + radius_changes**2
         )
-        areas = (perimeters[:-1] + perimeters[1:]) / 2 * slant_lengths
+        # Along it, the perimeter by Simpson's rule, with that of the outline halfway (`_perimeters()`). (Before
+        # 5.0, the mean of the two: up to 20% more between very different shapes, and 1.8% from a circle to an ellipse
+        # of 1 to 5, as the straight surface's outlines are shorter than the mean of its ends'.)
+        areas = (perimeters[:-1] + 4 * middles + perimeters[1:]) / 6 * slant_lengths
 
         def skin(xsec, w):  # The same along the curve, where the radius changes as the curve blends it
             slope = blend(w, xsecs.xyz_c)
@@ -565,24 +568,14 @@ class Fuselage(AeroSandboxObject):
         """
         xsecs = self._stack_xsecs()
         xg, yg, zg = self._compute_frames()
-        widths, heights = xsecs.width, xsecs.height
-        shapes = xsecs.shape * np.ones(len(self.xsecs))
-
         # Along each section, the outline is (1 - t) P0 + t P1 of the outlines of its xsecs (P = C + U c + V e, see
         # `_superellipse`), so its area vector is quadratic in t, (1 - t)^2 A0 + 2 t (1 - t) A01 + t^2 A1, and this
         # integral of it is exact. The mixed term is A01 = (w0 h1 y0 x z1 + w1 h0 y1 x z0) / 2 times the mixed factor
-        # gamma(1 + 1/s0) gamma(1 + 1/s1) / gamma(1 + 1/s0 + 1/s1), the area's factor where the shapes are equal.
+        # gamma(1 + 1/s0) gamma(1 + 1/s1) / gamma(1 + 1/s0 + 1/s1), the area's factor where the shapes are equal (and of
+        # each pair of superellipses of blends; see `_mixed_areas()`).
         area_vectors = xsecs.xsec_area()[:, None] * xg
-        if xsecs._blend is None:
-            cross_terms = (
-                (widths[:-1] * heights[1:])[:, None] * np.cross(yg[:-1], zg[1:])
-                + (widths[1:] * heights[:-1])[:, None] * np.cross(yg[1:], zg[:-1])
-            ) * mixed_area_factor(shapes[:-1], shapes[1:])[:, None]
-        else:  # Of blends of superellipses (see `FuselageXSec._blend`), a factor for each pair of their y and z
-            first_second, second_first = _mixed_factors(xsecs)
-            cross_terms = (first_second * widths[:-1] * heights[1:])[:, None] * np.cross(yg[:-1], zg[1:]) + (
-                second_first * widths[1:] * heights[:-1]
-            )[:, None] * np.cross(yg[1:], zg[:-1])
+        first_second, second_first = _mixed_areas(xsecs)
+        cross_terms = first_second[:, None] * np.cross(yg[:-1], zg[1:]) + second_first[:, None] * np.cross(yg[1:], zg[:-1])
         sectional_volumes = (
             np.sum(
                 (xsecs.xyz_c[1:] - xsecs.xyz_c[:-1])
@@ -684,7 +677,13 @@ class Fuselage(AeroSandboxObject):
         volume, volume_scale = self._moments_of_straight_sections() if has_inside else (zero, 0.0)
         centers = self._stack_xsecs().xyz_c
         centers = centers - centers[0]
-        skin = straight_loft_skin_moments(*self._loft_axes(), blend=self._blends()) if has_area else zero
+        blended = self._blended_loft()
+        if not has_area:
+            skin = zero
+        elif blended is None:
+            skin = straight_loft_skin_moments(*self._loft_axes())
+        else:
+            skin = straight_loft_skin_moments(*blended[:3], None, blend=blended[3])
         line = _moments_of_polyline(centers) if has_line else zero
         sign = np.where(volume[0] < 0, -1, 1)  # Positive, however the cross-sections run
         totals = [density * sign * v + areal_density * a + linear_density * l for v, a, l in zip(volume, skin, line)]
@@ -720,11 +719,25 @@ class Fuselage(AeroSandboxObject):
         cross-section, of either sign, exactly; and the sum of the sections' volumes' absolute values. See
         `_superellipse.straight_loft_moments()`.
         """
-        return straight_loft_moments(*self._loft_axes(), include, self._blends())
+        blended = self._blended_loft()
+        if blended is None:
+            return straight_loft_moments(*self._loft_axes(), include)
+        return straight_loft_moments(*blended[:3], None, include, blended[3])
 
-    def _blends(self) -> tuple | None:
-        """The `_blend` of the stacked cross-sections (see `_stack_xsecs()`); None if all are superellipses."""
-        return self._stack_xsecs()._blend if any(xsec._blend is not None for xsec in self.xsecs) else None
+    def _blended_loft(self) -> tuple | None:
+        """
+        As `_loft_axes()`, for cross-sections some of which blend two superellipses (see `FuselageXSec._blend`): the
+        centers, the axes of the width and the height (of unit length), and the `blend` of
+        `_superellipse.straight_loft_moments()`, the two shapes of each and half the widths and heights of each;
+        None if all are superellipses.
+        """
+        if all(xsec._blend is None for xsec in self.xsecs):
+            return None
+        xsecs = self._stack_xsecs()
+        _, yg, zg = self._compute_frames()
+        shapes, widths, heights = xsecs._terms()
+        half = [[x / 2 for x in sizes] for sizes in (widths, heights)]
+        return xsecs.xyz_c - xsecs.xyz_c[0], yg, zg, (shapes[0], shapes[1], *half)
 
     def signed_distance(
         self, points: ArrayLike, *, split_ends: bool = False
@@ -805,16 +818,26 @@ class Fuselage(AeroSandboxObject):
                 shared=all(d is not None and d == 0 for d in differences),
                 has_up=xsecs.xyz_up is not None,
             )
+        shapes = xsecs.shape * np.ones(len(self.xsecs))
+        curves, exact = _Superellipses(shapes), None
+        if xsecs._blend is not None:  # Blends of two superellipses (see `FuselageXSec._blend`, `_BlendedSuperellipses`)
+            (shape_a, shape_b), widths, heights = xsecs._terms()
+            shares = [  # (Where a size is zero, any: its axis is zero)
+                share(widths[0], xsecs.width, 1.0), share(widths[1], xsecs.width, 0.0),
+                share(heights[0], xsecs.height, 1.0), share(heights[1], xsecs.height, 0.0),
+            ]
+            curves = _BlendedSuperellipses(shapes, (shape_a, shape_b, *shares))
+            halves = [x / 2 for x in (*widths, *heights)]
+            exact = (_BlendedSuperellipses(shapes, (shape_a, shape_b, *halves)), yg, zg)
         loft = _Loft(
             origins=xsecs.xyz_c,
             u_axes=yg * xsecs.width[:, None] / 2,
             v_axes=zg * xsecs.height[:, None] / 2,
             normals=normals,
-            curves=_Superellipses(xsecs.shape * np.ones(len(self.xsecs)))
-            if xsecs._blend is None
-            else _BlendedSuperellipses(xsecs.shape * np.ones(len(self.xsecs)), xsecs._blend),
+            curves=curves,
             has_length=has_length,
             curve=curve,
+            exact=exact,
         )
         return signed_distance_to_loft(points, loft, split_ends)
 
@@ -989,14 +1012,7 @@ class Fuselage(AeroSandboxObject):
             _, y_axis, z_axis = _without_jumps(*xsecs.compute_frame())
 
             def on_ring(i):
-                if xsecs._blend is None:
-                    exponent = 2 / xsecs.shape[i]
-                    y = xsecs.width[i] / 2 * np.sign(cosines) * np.abs(cosines) ** exponent
-                    z = xsecs.height[i] / 2 * np.sign(sines) * np.abs(sines) ** exponent
-                else:  # Blends of superellipses (see `FuselageXSec._blend`)
-                    shapes, shares_y, shares_z = xsecs._terms()
-                    y = xsecs.width[i] / 2 * sum(f[i] * _superellipse(cosines, s[i]) for s, f in zip(shapes, shares_y))
-                    z = xsecs.height[i] / 2 * sum(f[i] * _superellipse(sines, s[i]) for s, f in zip(shapes, shares_z))
+                y, z = _outline([[x[i] for x in terms] for terms in xsecs._terms()], cosines, sines)
                 return xsecs.xyz_c[i] + y[:, None] * y_axis[i] + z[:, None] * z_axis[i]
 
             return (1 - fraction) * on_ring(section) + fraction * on_ring(section + 1)
@@ -1167,11 +1183,6 @@ class Fuselage(AeroSandboxObject):
         curve = self._curve_of_loft()
         stacked.xyz_normal = normals
 
-        def quick_share(part, total, limit):  # `share()`, at once for numbers
-            if type(total) in (float, onp.float64):
-                return part / total if total != 0 else limit
-            return share(part, total, limit)
-
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             # Between different shapes, the outlines of the straight surface are blends of both
             plan = None if curve is not None and curve[1][i] else _blend_plan(xsec_a, xsec_b)
@@ -1189,16 +1200,9 @@ class Fuselage(AeroSandboxObject):
                 width = xsec_a.width * a_weight + xsec_b.width * b_weight
                 height = xsec_a.height * a_weight + xsec_b.height * b_weight
 
-                # The points of the surface vary linearly, not the shape. So, find the superellipse through its corners,
-                # which are at 2^(-1/shape) of the half width and height. Each end counts in proportion to its size.
-                b_share = (  # (Two sizes of zero: as if equal)
-                    share(xsec_b.width * b_weight, width, b_weight)
-                    + share(xsec_b.height * b_weight, height, b_weight)
-                ) / 2
-                corner_ratio = 2 ** (1 / xsec_a.shape - 1 / xsec_b.shape)
-                shape = 1 / (
-                    1 / xsec_a.shape
-                    - np.log(1 + b_share * (corner_ratio - 1)) / np.log(2)
+                # The points of the surface vary linearly, not the shape. So, the superellipse through its corners
+                shape = _corner_shape(
+                    xsec_a.shape, xsec_b.shape, xsec_a.width, xsec_b.width, xsec_a.height, xsec_b.height, b_weight
                 )
 
                 piece = (FuselageXSec if plan is None else _FuselageXSecOfLoft)(
@@ -1212,15 +1216,13 @@ class Fuselage(AeroSandboxObject):
                     else ups[i] * a_weight + ups[i + 1] * b_weight,
                     analysis_specific_options=xsec_a.analysis_specific_options,
                 )
-                if plan is not None:  # Each shape with its share of the width and height (of sizes of zero: as if equal)
-                    shape_a, shape_b, (y_a, z_a), (y_b, z_b) = plan
-                    in_width = xsec_a.width * a_weight * y_a + xsec_b.width * b_weight * y_b
-                    in_height = xsec_a.height * a_weight * z_a + xsec_b.height * b_weight * z_b
+                if plan is not None:  # The width and height of the second shape: linear in those of both ends
+                    shape_a, shape_b, (width_a, height_a), (width_b, height_b) = plan
                     piece._blend = (
                         shape_a,
                         shape_b,
-                        quick_share(in_width, width, a_weight * y_a + b_weight * y_b),
-                        quick_share(in_height, height, a_weight * z_a + b_weight * z_b),
+                        width_a * a_weight + width_b * b_weight,
+                        height_a * a_weight + height_b * b_weight,
                     )
                 new_xsecs.append(piece)
 
@@ -1435,21 +1437,116 @@ def _superellipse(c, shape):
     return np.abs(c) ** (2 / shape) * np.where(c > 0, 1, -1)
 
 
-def _mixed_factors(xsecs: "FuselageXSec") -> tuple:
+def _outline(terms: tuple, cosines, sines) -> tuple:
     """
-    For each section between the stacked cross-sections `xsecs` (of `Fuselage._stack_xsecs()`), the factors of the mixed
-    terms of its area vector (see `Fuselage.volume()`): of the width of the first and the height of the second, and of
-    the width of the second and the height of the first (see `_superellipse.blend_area_factor()`). For superellipses,
-    both are `mixed_area_factor()` of their shapes.
+    The coordinates y and z of an outline, along its width and its height, at these cosines and sines of the angle (see
+    `FuselageXSec.get_3D_coordinates()`), from its `FuselageXSec._terms()`: the sum of its superellipses' points.
     """
+    y = z = None
+    for shape, width, height in zip(*terms):
+        y_k, z_k = width / 2 * _superellipse(cosines, shape), height / 2 * _superellipse(sines, shape)
+        y, z = (y_k, z_k) if y is None else (y + y_k, z + z_k)
+    return y, z
+
+
+def _is_point(xsec: "FuselageXSec") -> bool:
+    """Whether a cross-section is known to be a point: of a width and a height that are numbers, and zero."""
+    return all(type(x) in (float, int) and x == 0 for x in (xsec.width, xsec.height))
+
+
+def _perimeter_fit(width, height, shape):
+    """The fit of the perimeter of a superellipse (see `FuselageXSec.xsec_perimeter()`), of numbers or arrays."""
+    size = np.maximum(width, height)
+    w, h = ((x + 1e-16) / (size + 1e-16) for x in (width, height))  # As `FuselageXSec._size_and_proportions()`
+    return size * (w + h) * _perimeter_shape_factor(w, h, shape)
+
+
+def _perimeter_shape_factor(width, height, shape):
+    """The ratio of the perimeter to `width + height`, of the proportions of `FuselageXSec._size_and_proportions()`."""
+    h = ((width - height) / (width + height)) ** 2
+    u = 1 / shape
+    # How much a section with equal width and height lacks of a square's
+    corners = (
+        u
+        * (1.11199 + u * (3.61966 - 2.3236 * u))
+        / (1 + u * (3.79503 - 0.68424 * u))
+    )
+    p = -0.63933 + u * (1.66563 + u * (-3.56338 + 2.94016 * u))
+    q = -0.88516 + u * (1.52374 + u * (-2.30958 + 2.30421 * u))
+    return 2 - corners * (1 - h) * (1 + h * p) / (1 + h * q)
+
+
+def _known_same(a, b) -> Any:
+    """
+    Whether two shapes are known to be one (elementwise, for arrays): numbers that are equal, or unknowns of an `Opti` of
+    one formula; not tensors of the same value, which have derivatives of their own.
+    """
+    if a is b:
+        return True
+    if type(a) is float and type(b) is float:
+        return a == b
+    if np.is_number(a) and np.is_number(b):
+        return onp.asarray(a) == onp.asarray(b)
+    if np.library_of(a) == "unsolved" or np.library_of(b) == "unsolved":
+        known = np.known_value(b - a)
+        return False if known is None else onp.asarray(known) == 0
+    return False
+
+
+def _corner_shape(shape_a, shape_b, width_a, width_b, height_a, height_b, s):
+    """
+    The shape of the superellipse through the corners of the straight surface's outline at the fraction `s` of the way
+    from a cross-section of `shape_a`, `width_a` and `height_a` to one of `shape_b` (see
+    `Fuselage.subdivide_sections()`): each corner is at 2^(-1/shape) of the half width and height, and each end counts
+    in proportion to its size.
+    """
+    width = width_a * (1 - s) + width_b * s
+    height = height_a * (1 - s) + height_b * s
+    b_share = (share(width_b * s, width, s) + share(height_b * s, height, s)) / 2  # (Two sizes of zero: as if equal)
+    corner_ratio = 2 ** (1 / shape_a - 1 / shape_b)
+    return 1 / (1 / shape_a - np.log(1 + b_share * (corner_ratio - 1)) / np.log(2))
+
+
+def _perimeters(xsecs: "FuselageXSec") -> tuple:
+    """
+    The perimeters of the stacked cross-sections `xsecs` (of `Fuselage._stack_xsecs()`), and for each section between
+    them, the perimeter of the straight surface's outline halfway, as `FuselageXSec.xsec_perimeter()` gives that of a piece there: the fit of the
+    superellipse through its corners (`_corner_shape()`), times the ratio of the lengths (`perimeter_ratio()`) where
+    the shapes are not known to be one.
+    """
+    widths, heights = xsecs.width, xsecs.height
+    shapes = xsecs.shape * np.ones(np.length(widths))
+    width, height = (widths[:-1] + widths[1:]) / 2, (heights[:-1] + heights[1:]) / 2
+    same = onp.zeros(np.length(widths) - 1, bool) | (xsecs._blend is None and _known_same(shapes[:-1], shapes[1:]))
+    if same.all():  # Superellipses of one shape: one fit for all
+        n = np.length(widths)
+        both = _perimeter_fit(*(np.concatenate([x, y]) for x, y in ((widths, width), (heights, height), (shapes, shapes[:-1]))))
+        return both[:n], both[n:]
+    corner = _corner_shape(shapes[:-1], shapes[1:], widths[:-1], widths[1:], heights[:-1], heights[1:], 0.5)
+    shape = np.where(same, shapes[:-1], corner)
+    fit = _perimeter_fit(width, height, shape)
+    terms = [[x[k] for x in t for k in (slice(None, -1), slice(1, None))] for t in xsecs._terms()]
+    ratio = perimeter_ratio(terms[0], [w / 2 for w in terms[1]], [h / 2 for h in terms[2]], shape, width, height)
+    return xsecs.xsec_perimeter(), fit * np.where(same, 1.0, ratio)
+
+
+def _mixed_areas(xsecs: "FuselageXSec") -> tuple:
+    """
+    For each section between the stacked cross-sections `xsecs` (of `Fuselage._stack_xsecs()`), the mixed terms of its
+    area vector (see `Fuselage.volume()`): of the width of the first and the height of the second, and of the width of
+    the second and the height of the first, each times their mixed factor: for superellipses, `mixed_area_factor()`
+    of their shapes, and of blends, the sum of such terms for each pair of their superellipses
+    (`_superellipse.blend_area()`).
+    """
+    widths, heights = xsecs.width, xsecs.height
     if xsecs._blend is None:
-        shapes = xsecs.shape * np.ones(np.length(xsecs.width))
+        shapes = xsecs.shape * np.ones(np.length(widths))
         factor = mixed_area_factor(shapes[:-1], shapes[1:])
-        return factor, factor
+        return factor * widths[:-1] * heights[1:], factor * widths[1:] * heights[:-1]
     shapes, y, z = xsecs._terms()
 
     def mixed(a: slice, b: slice):
-        return blend_area_factor([(s[a], f[a]) for s, f in zip(shapes, y)], [(s[b], f[b]) for s, f in zip(shapes, z)])
+        return blend_area([(s[a], w[a]) for s, w in zip(shapes, y)], [(s[b], h[b]) for s, h in zip(shapes, z)])
 
     return mixed(slice(None, -1), slice(1, None)), mixed(slice(1, None), slice(None, -1))
 
@@ -1457,37 +1554,29 @@ def _mixed_factors(xsecs: "FuselageXSec") -> tuple:
 def _blend_plan(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec") -> tuple | None:
     """
     For the cross-sections between `xsec_a` and `xsec_b` on the straight surface (see `Fuselage.subdivide_sections()`):
-    the two superellipses that it blends, and the share of the second in the width and in the height of each of the
-    two cross-sections, as (shape, shape, (y_a, z_a), (y_b, z_b)). None if it is one superellipse, of a shape that both
-    have; a `ValueError` if it would blend more than two.
+    the two superellipses that it blends, and the width and height of the second of them in each of the two
+    cross-sections, as (shape, shape, (width a, height a), (width b, height b)). None if it is one superellipse: of a
+    shape that both have, or of one of them where the other is a point (whose shape is no part of the surface); a
+    `ValueError` if it would blend more than two.
     """
 
-    def same(a, b) -> bool:  # Known to be one: not of tensors of the same value, which have derivatives of their own
-        if a is b:
-            return True
-        if type(a) is float and type(b) is float:
-            return a == b
-        if np.is_number(a) and np.is_number(b):
-            return bool(onp.all(onp.asarray(a) == onp.asarray(b)))
-        if np.library_of(a) == "unsolved" or np.library_of(b) == "unsolved":
-            known = np.known_value(b - a)
-            return known is not None and not onp.any(known)
-        return False
+    def same(a, b) -> bool:
+        return bool(onp.all(_known_same(a, b)))
 
     if xsec_a._blend is None and xsec_b._blend is None and same(xsec_a.shape, xsec_b.shape):
         return None
     shapes: list = []
-    shares = []  # Of each cross-section: its share of each shape, in the width and in the height
+    sizes = []  # Of each cross-section: the width and the height of each of its superellipses
     for xsec in (xsec_a, xsec_b):
         own = {}
-        for shape, share_y, share_z in zip(*xsec._terms()):
+        for shape, width, height in zip(*xsec._terms()) if not _is_point(xsec) else ():
             i = next((i for i, s in enumerate(shapes) if same(s, shape)), len(shapes))
             if i == len(shapes):
                 shapes.append(shape)
-            y, z = own.get(i, (0.0, 0.0))
-            own[i] = (y + share_y, z + share_z)
-        shares.append(own)
-    if len(shapes) == 1:
+            w, h = own.get(i, (0.0, 0.0))
+            own[i] = (w + width, h + height)
+        sizes.append(own)
+    if len(shapes) <= 1:
         return None
     if len(shapes) > 2:
         raise ValueError(
@@ -1496,7 +1585,7 @@ def _blend_plan(xsec_a: "FuselageXSec", xsec_b: "FuselageXSec") -> tuple | None:
             "other cross-sections. Set the `shape` of it, which makes it a superellipse, or subdivide the fuselage "
             "that it came from."
         )
-    return shapes[0], shapes[1], *(own.get(1, (0.0, 0.0)) for own in shares)
+    return shapes[0], shapes[1], *(own.get(1, (0.0, 0.0)) for own in sizes)
 
 
 def _compute_frame_from_normal(
@@ -1698,8 +1787,8 @@ class FuselageXSec(AeroSandboxObject):
     xyz_up = None  # Objects from old files don't have these
     crease = False
     # Of a cross-section that `Fuselage.subdivide_sections()` makes between two of different shapes, on the straight
-    # surface between them: (shape a, shape b, share y, share z), for the outline y = width/2 ((1 - share y) c_a + share y
-    # c_b), z = height/2 ((1 - share z) e_a + share z e_b), where c and e are the superellipse's cos^(2/shape) and
+    # surface between them: (shape a, shape b, width b, height b), for the outline y = ((width - width b) c_a + width b
+    # c_b) / 2, z = ((height - height b) e_a + height b e_b) / 2 (linear in the sizes), where c and e are the superellipse's cos^(2/shape) and
     # sin^(2/shape) of the angle (see `get_3D_coordinates()`). Its `shape` is then the superellipse through the corners
     # of that outline, which OpenVSP files get; setting `shape` makes it that superellipse (see `_FuselageXSecOfLoft`).
     # None for a superellipse.
@@ -1710,12 +1799,12 @@ class FuselageXSec(AeroSandboxObject):
         return f"FuselageXSec (xyz_c: {self.xyz_c}, width: {self.width}, height: {self.height}, shape: {shape})"
 
     def _terms(self) -> tuple[list, list, list]:
-        """The shapes of the superellipses that the outline blends (see `_blend`), and the share of each in its width and
-        in its height."""
+        """The superellipses whose points the outline sums (one, or two for a blend; see `_blend`): their shapes, widths
+        and heights."""
         if self._blend is None:
-            return [self.shape], [1.0], [1.0]
-        a, b, y, z = self._blend
-        return [a, b], [1 - y, y], [1 - z, z]
+            return [self.shape], [self.width], [self.height]
+        a, b, width, height = self._blend
+        return [a, b], [self.width - width, width], [self.height - height, height]
 
     def xsec_area(self):
         """
@@ -1735,6 +1824,9 @@ class FuselageXSec(AeroSandboxObject):
         Scalar
             The cross-sectional area of the FuselageXSec.
         """
+        if self._blend is not None:  # The sum of the mixed terms of its superellipses
+            shapes, widths, heights = self._terms()
+            return blend_area(list(zip(shapes, widths)), list(zip(shapes, heights)))
         return self.width * self.height * self._area_shape_factor()
 
     def _size_and_proportions(self):
@@ -1749,11 +1841,10 @@ class FuselageXSec(AeroSandboxObject):
     def _area_shape_factor(self):
         """
         Return the ratio of the cross-sectional area to `width * height`; see `xsec_area()`. Of a blend of superellipses
-        (see `_blend`), that of its outline, exactly (`_superellipse.blend_area_factor()`).
+        (see `_blend`), that of its outline, exactly (and of its `shape` where it has no area).
         """
         if self._blend is not None:
-            shapes, y, z = self._terms()
-            return blend_area_factor(list(zip(shapes, y)), list(zip(shapes, z)))
+            return share(self.xsec_area(), self.width * self.height, area_factor(self.shape))
         return area_factor(self.shape)
 
     def xsec_perimeter(self):
@@ -1772,33 +1863,28 @@ class FuselageXSec(AeroSandboxObject):
         is smooth in the width and the height, it is smooth also where they are equal, as a fit to the larger of the two
         divided by the smaller would not be. `AeroSandbox/studies/SuperellipseProperties/perimeter_smooth_fit.py` makes
         the fit. Of a cross-section that `Fuselage.subdivide_sections()` makes between two shapes, whose outline blends
-        their superellipses, the length of that outline, by quadrature (within 1e-8; see
-        `_superellipse.blend_perimeter()`).
+        their superellipses, this fit of its `shape` (the superellipse through the corners of the outline) times the
+        ratio of the two outlines' lengths, by quadrature (within 1e-8 each; see `_superellipse.perimeter_ratio()`): so
+        within the fit's error of the exact length, and the fit's value itself where the two shapes are equal, whether
+        they are known to be one (numbers) or not (two tensors, or unknowns of an `Opti`, whose pieces are blends).
 
         Returns
         -------
         Scalar
             The perimeter of the FuselageXSec.
         """
-        if self._blend is not None:
-            return blend_perimeter(self.width / 2, self.height / 2, *self._terms())
-        size, width, height = self._size_and_proportions()
-        return size * (width + height) * self._perimeter_shape_factor()
+        fit = self._perimeter_fit()
+        if self._blend is None:
+            return fit
+        return fit * perimeter_ratio(*self._terms(), self.shape, self.width, self.height)
+
+    def _perimeter_fit(self):
+        """The fit of the perimeter of the superellipse of its `shape`, width and height; see `xsec_perimeter()`."""
+        return _perimeter_fit(self.width, self.height, self.shape)
 
     def _perimeter_shape_factor(self):
         """Return the ratio of the perimeter to `width + height`; see `xsec_perimeter()`."""
-        _, width, height = self._size_and_proportions()
-        h = ((width - height) / (width + height)) ** 2
-        u = 1 / self.shape
-        # How much a section with equal width and height lacks of a square's
-        corners = (
-            u
-            * (1.11199 + u * (3.61966 - 2.3236 * u))
-            / (1 + u * (3.79503 - 0.68424 * u))
-        )
-        p = -0.63933 + u * (1.66563 + u * (-3.56338 + 2.94016 * u))
-        q = -0.88516 + u * (1.52374 + u * (-2.30958 + 2.30421 * u))
-        return 2 - corners * (1 - h) * (1 + h * p) / (1 + h * q)
+        return _perimeter_shape_factor(*self._size_and_proportions()[1:], self.shape)
 
     def _area_over_perimeter(self):
         """Return the ratio of the area to the perimeter, also for a point, where both are zero."""
@@ -1886,13 +1972,7 @@ class FuselageXSec(AeroSandboxObject):
         st = np.sin(np.mod(theta, 2 * np.pi))
         ct = np.cos(np.mod(theta, 2 * np.pi))
 
-        if self._blend is None:
-            y = (self.width / 2) * np.abs(ct) ** (2 / self.shape) * np.where(ct > 0, 1, -1)
-            z = (self.height / 2) * np.abs(st) ** (2 / self.shape) * np.where(st > 0, 1, -1)
-        else:  # The blend of superellipses (see `_blend`)
-            shapes, shares_y, shares_z = self._terms()
-            y = (self.width / 2) * sum(f * _superellipse(ct, s) for s, f in zip(shapes, shares_y))
-            z = (self.height / 2) * sum(f * _superellipse(st, s) for s, f in zip(shapes, shares_z))
+        y, z = _outline(self._terms(), ct, st)
 
         _, yg_local, zg_local = self.compute_frame() if _frame is None else _frame
 
@@ -1964,6 +2044,15 @@ class _FuselageXSecOfLoft(FuselageXSec):
     _private_data = ("_blend",)  # What files hold of these; see `AeroSandboxObject`
 
     def __setattr__(self, name: str, value: Any) -> None:
+        blend = self.__dict__.get("_blend")
+        if blend is not None and name in ("width", "height") and name in self.__dict__:  # An edit: each part keeps its share
+            k, other = (2, "height") if name == "width" else (3, "width")
+            old, size = getattr(self, name), blend[k]
+            # (Of a size of zero, no surface says how it divides: as the other size does, or in halves)
+            limit = share(blend[5 - k], getattr(self, other), 0.5)
+            blend = list(blend)
+            blend[k] = value * share(size, old, limit)
+            self.__dict__["_blend"] = tuple(blend)
         super().__setattr__(name, value)
         if name == "shape":  # A shape of its own: a superellipse
             self.__dict__.pop("_blend", None)

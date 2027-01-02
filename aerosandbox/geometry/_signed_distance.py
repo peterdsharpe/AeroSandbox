@@ -393,7 +393,9 @@ class _Superellipses:
         )
         data = np.transpose(np.stack([n, charts + 0 * n, signs + 0 * n]), (2, 1, 0))
         ### The parameter is u (or v) on the end with the larger shape: on the other one, its power is then smooth
-        reference = np.maximum(data[:-1, :, :1], data[1:, :, :1])
+        ### (At least 1: for shapes below 1 on both ends, as for a star, the chart of the larger one has an infinite
+        ### derivative at its tip, where the parameter moves the point at infinite speed, and Newton's method missed it)
+        reference = np.maximum(np.maximum(data[:-1, :, :1], data[1:, :, :1]), 1.0)
         return (
             np.concatenate([data[:-1], reference], axis=-1),
             np.concatenate([data[1:], reference], axis=-1),
@@ -439,65 +441,93 @@ class _Superellipses:
     def has_area(self, data):
         return True  # If its width and height are not zero
 
+    def corners(self, data_a, data_b):
+        """For patches of the data of both ends, the parameter of their tip (0), where it is a cusp or a corner at
+        either end (of a shape of 1 or below), else NaN (no tip to split at)."""
+        sharpest = onp.minimum(self._smallest(data_a), self._smallest(data_b))
+        return onp.where(sharpest <= 1, 0.0, onp.nan)
+
+    def _smallest(self, data):
+        return data[..., 0]
+
+    def _largest(self, data):
+        return data[..., 0]
+
+    def cusps(self, data_a, data_b, param, t):
+        """
+        Whether the points of patches at these parameters and t are at a cusp of their outline: at its tip, where
+        the outline there is of shapes below 1 only, whose two sides meet tangentially. (At the tip to 1e-9 of the
+        size, in the chart's coordinate there, which is flat at the tip for the smaller of two shapes.)
+        """
+        a, b = (self._largest(d) < 1 for d in (data_a, data_b))
+        near_a, near_b = (onp.abs(param) ** (d[..., 3] / self._largest(d)) <= 1e-9 for d in (data_a, data_b))
+        return (a & b & near_a & near_b) | (a & near_a & (t == 0)) | (b & near_b & (t == 1))
+
 
 class _BlendedSuperellipses(_Superellipses):
     """
     The cross-sections of a fuselage where some blend two superellipses (see `FuselageXSec._blend`), in the pieces of
-    `_Superellipses`: u = (1 - y) u_a + y u_b and v = (1 - z) v_a + z v_b, each superellipse's point at the same
-    parameter, that of the same angle. Data (..., [shape a, shape b, share y, share z, chart, sign, R]), with R the
-    largest of the shapes of both ends, as in `_Superellipses`. `shapes`: one for each cross-section, for the curve of
-    a smooth loft, which has no blends beside it.
+    `_Superellipses`: u = y_a u_a + y_b u_b and v = z_a v_a + z_b v_b, each superellipse's point at the same parameter,
+    that of the same angle. Data (..., [shape a, chart, sign, R, shape b, y_a, y_b, z_a, z_b]), the first four as in
+    `_Superellipses` (R the largest of the shapes of both ends), and of `xsec_data()`, the `blend`. `blend` (shapes a,
+    shapes b, y_a, y_b, z_a, z_b), each (cross-section,): for the search, in values, the shares of each superellipse
+    in the width and the height, with axes of half the width and height; for the last step (`_Loft.exact`), in the
+    library of the inputs, half their widths and heights, with axes of unit length, which are linear in the inputs as
+    shares are not where a width is zero. `shapes`: one for each cross-section, for the curve of a smooth loft, which
+    has no blends beside it.
     """
 
     def __init__(self, shapes, blend):
         super().__init__(shapes)
-        self.blend = blend  # (shapes a, shapes b, shares y, shares z), each (cross-section,)
+        self.blend = blend
 
     def xsec_data(self):
         return np.stack(self.blend, axis=-1)[:, None, :] * onp.ones((1, 4, 1))
 
     def ends(self):
-        data = self.xsec_data()  # (cross-section, piece, 4)
+        data = self.xsec_data()  # (cross-section, piece, 6)
         extra = onp.stack([onp.broadcast_to(x, (4,)) for x in (self._charts, self._signs)], axis=-1)
-        data = np.concatenate([data, extra + 0 * data[..., :2]], axis=-1)
         largest = np.maximum(data[..., :1], data[..., 1:2])
-        reference = np.maximum(largest[:-1], largest[1:])
-        return (
-            np.concatenate([data[:-1], reference], axis=-1),
-            np.concatenate([data[1:], reference], axis=-1),
-        )
+        reference = np.maximum(np.maximum(largest[:-1], largest[1:]), 1.0)  # (As in `_Superellipses.ends()`)
 
-    def ranges(self, first):
-        limit = 2 ** (-1 / first[..., 6])
-        return -limit, limit
+        def layout(d):
+            return np.concatenate([d[..., :1], extra + 0 * d[..., :2], reference, d[..., 1:]], axis=-1)
+
+        return layout(data[:-1]), layout(data[1:])
 
     def evaluate(self, data, other, end, x):
         a, b = (
             super(_BlendedSuperellipses, self).evaluate(
-                np.stack([data[..., k], data[..., 4], data[..., 5], data[..., 6]], axis=-1), other, end, x
+                np.concatenate([data[..., k : k + 1], data[..., 1:4]], axis=-1), other, end, x
             )
-            for k in (0, 1)
+            for k in (0, 4)
         )
-        y, z = data[..., 2], data[..., 3]
-        return tuple(p + f * (q - p) for p, q, f in zip(a, b, (y, y, y, z, z, z)))
+        y_a, y_b, z_a, z_b = (data[..., k] for k in range(5, 9))
+        return tuple(f * p + g * q for p, q, f, g in zip(a, b, (y_a,) * 3 + (z_a,) * 3, (y_b,) * 3 + (z_b,) * 3))
+
+    def _smallest(self, data):
+        return onp.minimum(data[..., 0], data[..., 4])
+
+    def _largest(self, data):
+        return onp.maximum(data[..., 0], data[..., 4])
 
     def is_inside(self, data, u, v):
-        shape_a, shape_b, y, z = (float(x) for x in data[0, :4])
+        shape_a, shape_b, y_a, y_b, z_a, z_b = (float(x) for x in data[0, :6])
         u, v = onp.abs(u), onp.abs(v)
         low, high = onp.zeros_like(u), onp.full_like(u, onp.pi / 2)  # The angle where the outline has this u
         for _ in range(60):
             middle = (low + high) / 2
             c = onp.cos(middle)
-            beyond = (1 - y) * c ** (2 / shape_a) + y * c ** (2 / shape_b) > u
+            beyond = y_a * c ** (2 / shape_a) + y_b * c ** (2 / shape_b) > u
             low, high = onp.where(beyond, middle, low), onp.where(beyond, high, middle)
         s = onp.sin((low + high) / 2)
-        return (u < 1) & (v < (1 - z) * s ** (2 / shape_a) + z * s ** (2 / shape_b))
+        return (u < y_a + y_b) & (v < z_a * s ** (2 / shape_a) + z_b * s ** (2 / shape_b))
 
 
 class _SuperellipsesOnCurve(_Superellipses):
     """
     The cross-sections of the straight pieces that `_curved_candidates()` searches, for a smooth fuselage whose shape
-    changes along the curve. Data (..., [n, chart, sign, R, on curve]): where the last is 1, in the chart of the curved
+    changes along the curve. Data (..., [n, chart, sign, R, ..., on curve]): where the last is 1, in the chart of the curved
     patches (`_superellipse_on_curve()`), u = x 2^(1/R - 1/n), so that each piece interpolates the curved surface
     linearly in t at each parameter; else as `_Superellipses`. In NumPy only.
     """
@@ -506,7 +536,7 @@ class _SuperellipsesOnCurve(_Superellipses):
         scale = 2 ** (1 / data[..., 3] - 1 / data[..., 0])
         on_curve = (scale * x, scale + 0 * x, 0 * x)
         return tuple(
-            onp.where(data[..., 4] > 0, a, b) for a, b in zip(on_curve, super()._coordinate(data, x))
+            onp.where(data[..., -1] > 0, a, b) for a, b in zip(on_curve, super()._coordinate(data, x))
         )
 
 
@@ -676,6 +706,26 @@ def _straight_candidates(
         (param + hi_c) / 2,
         onp.where(k == _SAMPLES - 1, (param + lo_c) / 2, param),
     )
+    ### Where the bracket holds a tip of the curve that is a cusp or a corner (`corners()`: of a superellipse of shape 1
+    ### or below, whose point runs back the way it came), the distance along the patch can have a maximum there, and
+    ### Newton's method, whose bracket follows the slope, the wrong side of it: so it runs on each side
+    tips = curves.corners(data_a, data_b) if hasattr(curves, "corners") else None
+    if tips is not None:
+        split = onp.flatnonzero((lo_c < tips) & (hi_c > tips))
+        ### (Each stops as far short of the tip as Newton's method converges, where the one-sided derivatives hold: at it,
+        ### the sign of zero gives none, and the step would stay)
+        margin = _CONVERGED * (hi_c[split] - lo_c[split])
+        tip = tips[split]
+        i_point, i_section, i_piece, k = (onp.concatenate([x, x[split]]) for x in (i_point, i_section, i_piece, k))
+        p, data_a, data_b = (onp.concatenate([x, x[split]]) for x in (p, data_a, data_b))
+        frames_a, frames_b = (tuple(onp.concatenate([x, x[split]]) for x in f) for f in (frames_a, frames_b))
+        low_side, high_side = (lo_c[split], tip - margin), (tip + margin, hi_c[split])
+        lo_c, hi_c = lo_c.copy(), hi_c.copy()
+        hi_c[split] = low_side[1]
+        lo_c, hi_c = onp.concatenate([lo_c, high_side[0]]), onp.concatenate([hi_c, high_side[1]])
+        start = param[split]
+        param[split] = onp.where(start < low_side[1], start, (low_side[0] + low_side[1]) / 2)
+        param = onp.concatenate([param, onp.where(start > high_side[0], start, (high_side[0] + high_side[1]) / 2)])
 
     def at(param):
         (a, da, dda), (b, db, ddb) = _patch_points(
@@ -946,8 +996,16 @@ def _search(
         + onp.max(onp.ptp(origins, axis=0))
         + onp.max(onp.linalg.norm(u_axes, axis=-1))
     )
-    best = onp.argmin(flat, axis=-1)
     rows = onp.arange(len(points))
+    ### Of patches as close, one whose normal faces the point: at a sheet of no volume (as between two cross-sections
+    ### of no width), its two sides are as close, and the side that faces the point is the one that moves toward it as
+    ### the sheet opens (so the derivatives are those of an opening sheet)
+    facing = (flat <= (flat.min(-1) + tie)[:, None]) & (
+        onp.sum((points[:, None] - closest.reshape(len(points), -1, 3)) * normal.reshape(len(points), -1, 3), -1) > 0
+    )
+    best = onp.where(
+        facing.any(-1), onp.argmin(onp.where(facing, flat, onp.inf), axis=-1), onp.argmin(flat, axis=-1)
+    )
     best_closest = closest.reshape(len(points), -1, 3)[rows, best]
     is_face = face_distances.min(-1, initial=onp.inf) < flat.min(-1)
     face = face_distances.argmin(-1) if faces else onp.zeros(len(points), int)
@@ -1018,6 +1076,25 @@ def _search(
         (t_best == 1) & ~has_area[section + 1]
     )
     sign = onp.where(at_point & ~is_face, 1.0, sign)
+    ### So is the tip of a cusp (`_Superellipses.cusps()`), where the normals of its two sides cancel
+    if hasattr(curves, "cusps"):
+        k = np.shape(first)[-1]
+        cusp = curves.cusps(
+            first.reshape(-1, k)[best], second.reshape(-1, k)[best], param.reshape(len(points), -1)[rows, best], t_best
+        )
+        sign = onp.where(cusp & ~is_face, 1.0, sign)
+    ### A section without volume (a sheet, as between two cross-sections of no width, or of no width and a point) has
+    ### no inside: its area vector is zero all along it, of its ends and of its mixed terms
+    no_volume = onp.array(
+        [
+            not (has_area[i] or has_area[i + 1])
+            and onp.linalg.norm(onp.cross(u_axes[i], v_axes[i + 1])) == 0
+            and onp.linalg.norm(onp.cross(u_axes[i + 1], v_axes[i])) == 0
+            for i in range(n_sections)
+        ],
+        bool,
+    )
+    sign = onp.where(no_volume[section] & ~is_face, 1.0, sign)
 
     ### The answer, as numbers
     lo_flat = onp.broadcast_to(lo, (n_sections, n_pieces)).reshape(-1)
@@ -1233,11 +1310,15 @@ def signed_distance_to_loft(points, loft, split_ends=False):
     n_patches = np.shape(first)[0] * np.shape(first)[1]
     width = _COLUMNS + n_patches + len(loft.origins)
     info = _with_values(search, (np.shape(flat)[0], width), inputs)
+    data = first if curve is None or curve.per_section else loft.curves.xsec_data()  # (Of the search, for the curve)
+    curves = loft.curves
+    if loft.exact is not None:  # The last step with its own axes and curves, of the same patches and parameters
+        curves, u_axes, v_axes = loft.exact
+        arrays = [loft.origins, u_axes, v_axes, loft.normals, *curves.ends()]
     if curve is None:
-        distance = _closest(loft.curves, flat, info, *arrays)
+        distance = _closest(curves, flat, info, *arrays)
     else:
-        data = first if curve.per_section else loft.curves.xsec_data()
-        distance = _closest(loft.curves, flat, info, *arrays, curve=curve, curve_arrays=(*curve_arrays, data))
+        distance = _closest(curves, flat, info, *arrays, curve=curve, curve_arrays=(*curve_arrays, data))
     if not split_ends:
         return np.reshape(distance, shape)
 
@@ -1451,10 +1532,13 @@ class _Loft:
     `origin + u * u_axis + v * v_axis`. `normals` (cross-section, 3): of the planes, along the loft. `curves`: an
     `_Airfoils` or `_Superellipses`. `has_length` (section,): False for a step. `is_open`: whether the loft goes on
     before its first cross-section, as a wing does in its mirror image. `curve`: for a smooth loft, a `_Curve`.
+    `exact`: None, or the curves and axes (`curves`, `u_axes`, `v_axes`) of the same patches at the same parameters, for
+    the last step of `_closest()` in the library of the inputs, where those of the search have the wrong derivatives
+    (see `_BlendedSuperellipses`).
     """
 
     def __init__(
-        self, origins, u_axes, v_axes, normals, curves, has_length, is_open=False, curve=None
+        self, origins, u_axes, v_axes, normals, curves, has_length, is_open=False, curve=None, exact=None
     ):
         self.origins, self.u_axes, self.v_axes, self.normals = (
             origins,
@@ -1467,7 +1551,7 @@ class _Loft:
             onp.asarray(has_length, bool),
             is_open,
         )
-        self.curve = curve
+        self.curve, self.exact = curve, exact
 
 
 def _patch_points(curves, frames_a, frames_b, data_a, data_b, param):

@@ -53,7 +53,8 @@ def _by_quadrature(fuselage: asb.Fuselage) -> onp.ndarray:
     U, V = yg * widths[:, None] / 2, zg * heights[:, None] / 2
     # The superellipses that each outline blends (one for a superellipse), and their shares in y and z
     n = len(fuselage.xsecs)
-    shapes, y_shares, z_shares = ([onp.ones(n) * x for x in xs] for xs in xsecs._terms())
+    shapes, y_sizes, z_sizes = ([onp.ones(n) * x for x in xs] for xs in xsecs._terms())
+    y_shares, z_shares = ([x / onp.where(t == 0, 1, t) for x in sizes] for sizes, t in ((y_sizes, widths), (z_sizes, heights)))
     powers = [2 / s for s in shapes]
     gauss, gauss_weights = onp.polynomial.legendre.leggauss(4)
     gauss, gauss_weights = (gauss + 1) / 2, gauss_weights / 2

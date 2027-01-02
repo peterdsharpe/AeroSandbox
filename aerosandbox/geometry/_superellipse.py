@@ -23,7 +23,7 @@ from typing import Any, Callable
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.geometry._common import square_root
+from aerosandbox.geometry._common import share, square_root
 
 ### The gamma function
 
@@ -140,44 +140,53 @@ def mixed_area_factor(shape_0: Any, shape_1: Any) -> Any:
 
 
 ### Blends of superellipses: the cross-sections that `Fuselage.subdivide_sections()` makes on the straight surface
-### between two of different shapes, y = a sum of a_j c_j(theta), z = a sum of b_j e_j(theta) (see `FuselageXSec._blend`)
+### between two of different shapes, y = a sum of w_j c_j(theta) / 2, z = a sum of h_j e_j(theta) / 2 (see
+### `FuselageXSec._blend`: the superellipses' widths w_j and heights h_j)
 
 
-def blend_area_factor(y_terms: list, z_terms: list) -> Any:
+def blend_area(y_terms: list, z_terms: list) -> Any:
     """
-    The area of the outline y = sum of a_j c_j, z = sum of b_k e_k over width times height (y and z in units of half
-    the width and the height), from `y_terms`, the pairs (shape, a_j), and `z_terms`, (shape, b_k): the sum of a_j b_k
-    times `mixed_area_factor()` of their shapes (the integral of c_j over the change of e_k over a turn is 4 times
-    that), which is `area_factor()` for one shape. Also the factor of the mixed terms of the area vector between two
-    outlines: the y terms of one, and the z terms of the other.
+    The area of the outline y = sum of w_j c_j / 2, z = sum of h_k e_k / 2, from `y_terms`, the pairs (shape, w_j), and
+    `z_terms`, (shape, h_k): the sum of w_j h_k times `mixed_area_factor()` of their shapes (the integral of c_j over
+    the change of e_k over a turn is 4 times that), which is width times height times `area_factor()` for one shape.
+    Also the mixed terms of the area vector between two outlines: the y terms of one, and the z terms of the other.
     """
-    return sum(a * b * mixed_area_factor(s, t) for s, a in y_terms for t, b in z_terms)
+    return sum(w * h * mixed_area_factor(s, t) for s, w in y_terms for t, h in z_terms)
 
 
-def blend_perimeter(half_width: Any, half_height: Any, shapes: list, y_shares: list, z_shares: list) -> Any:
+def perimeter_ratio(shapes: list, widths: list, heights: list, shape: Any, width: Any, height: Any) -> Any:
     """
-    The length of the outline y = half_width * (sum of a_j c_j), z = half_height * (sum of b_j e_j) of the superellipses
-    of `shapes`, a_j and b_j their `y_shares` and `z_shares`: by the tanh-sinh rule of the skin (`_skin_nodes()`), whose
-    error is below 1e-8 of it. Of numbers or arrays (a value for each outline) of every library, smooth in all.
+    The length of the outline y = sum of w_j c_j / 2, z = sum of h_j e_j / 2 of the superellipses of `shapes`, with
+    their `widths` w_j and `heights` h_j, over that of the superellipse of `shape`, `width` and `height`: both by the
+    tanh-sinh rule of the skin (`_skin_nodes()`), each within 1e-8. So the fit of that superellipse's perimeter times
+    this ratio is the fit's value where the outline is that superellipse, in every library (`FuselageXSec.xsec_perimeter()`).
+    Of numbers or arrays (a value for each outline) of every library, smooth in all: each node's length is the root of
+    its square plus (eps (width + height))^2, which keeps its derivatives finite where the square underflows (to third
+    order; without, the second derivative by a shape was infinite at the nodes near the axes), and adds below 1e-12
+    of the length. 1 where both lengths are zero.
     """
     eps = float(onp.finfo(float).eps)
-    powers = [2 / s + eps for s in shapes]  # A box as the sharpest shape in doubles, as in the skin
-    if any(np.is_symbolic(s) for s in shapes):
+    powers = [2 / s + eps for s in [*shapes, shape]]  # A box as the sharpest shape in doubles, as in the skin
+    if any(np.is_symbolic(s) for s in [*shapes, shape]):
         smallest = eps
     else:
         smallest = min(float(onp.min(onp.asarray(np.get_value(p), float))) for p in powers)
-    log_cos, log_sin, sign_cos, sign_sin, over_cos, over_sin = _skin_nodes(smallest)
+    log_cos, log_sin, _, _, over_cos, over_sin = _skin_nodes(smallest)
 
     def column(x):  # For outlines of arrays, a row for each
         return x if np.ndim(x) == 0 else np.reshape(x, (-1, 1))
 
-    dy = dz = 0.0  # The derivatives by the angle, times the weights
-    for p, a, b in zip(powers, y_shares, z_shares):
-        p = column(p)
-        dy = dy - column(a) * p * (sign_sin * sign_cos) * np.exp(p * log_cos) * sign_cos * over_cos
-        dz = dz + column(b) * p * (sign_cos * sign_sin) * np.exp(p * log_sin) * sign_sin * over_sin
-    speed = square_root((column(half_width) * dy) ** 2 + (column(half_height) * dz) ** 2)
-    return np.sum(speed, axis=-1)
+    floor = column(eps * (width + height)) ** 2
+
+    def length(terms: list) -> Any:  # (power, width, height) of each superellipse
+        dy = dz = 0.0  # The sizes of the derivatives of y and z by the angle, times the weights (of one sign each)
+        for p, w, h in terms:
+            p = column(p)
+            dy = dy + column(w / 2) * p * np.exp(p * log_cos) * over_cos
+            dz = dz + column(h / 2) * p * np.exp(p * log_sin) * over_sin
+        return np.sum(square_root(dy**2 + dz**2 + floor), axis=-1)
+
+    return share(length(list(zip(powers, widths, heights))), length([(powers[-1], width, height)]), 1.0)
 
 
 def _second_moment(u: Any, _: Any) -> Any:
@@ -310,9 +319,10 @@ def _integrals(keys: list, u0: Any, u1: Any) -> list:
 def _blend_structure() -> tuple:
     """
     How the integrals of `_structure(with_kind=True)` follow for outlines that blend two superellipses each (see
-    `blend_area_factor()`): each function of an end is the sum of its two superellipses' with their shares, so each
-    integral is a sum, over which of them each function takes, of shares' products times integrals of `_integrals()`.
-    As matrices: for each term, the powers of the 8 shares (`_blend_integrals()`), and the one integral; for each
+    `blend_area()`): each function of an end is the sum of its two superellipses' times their factors (half
+    their widths or heights, with the axes of unit length), so each integral is a sum, over which of them each function
+    takes, of the factors' products times integrals of `_integrals()`. As matrices: for each term, the powers of the 8
+    factors (`_blend_integrals()`), and the one integral; for each
     integral, the counts of the u's of the 4 superellipses (2 per end) in m and n, and which one the derivative has;
     and the factors of the terms in each key.
     """
@@ -352,7 +362,7 @@ def _blend_structure() -> tuple:
 def _blend_integrals(ends: list) -> Any:
     """
     The values of the integrals of `_structure(with_kind=True)` for outlines that blend two superellipses each, as an
-    array (section, integral): `ends` has, for each end of the sections, ((u, u') of its two superellipses, their shares
+    array (section, integral): `ends` has, for each end of the sections, ((u, u') of its two superellipses, their factors
     (a, a') in c, and (b, b') in e), each with a value for each section. See `_blend_structure()`.
     """
     m_counts, n_counts, slots, choose, of_integral, in_key = _blend_structure()
@@ -360,8 +370,8 @@ def _blend_integrals(ends: list) -> Any:
     m, n, u = us @ m_counts, us @ n_counts, us @ slots
     values = 4 * (u / m) * gamma_ratio(m, n)  # (section, integral); u / m is 1 where m is u alone
     weights = 1.0
-    for b, share in enumerate(share for end in ends for shares in end[1:] for share in shares):
-        powers = np.stack([share**p if p else 1 + 0 * share for p in range(5)], axis=1)  # (section, power)
+    for b, factor in enumerate(factor for end in ends for factors in end[1:] for factor in factors):
+        powers = np.stack([factor**p if p else 1 + 0 * factor for p in range(5)], axis=1)  # (section, power)
         weights = weights * (powers @ choose[b])
     return (weights * (values @ of_integral)) @ in_key
 
@@ -394,9 +404,9 @@ def straight_loft_moments(
     their derivatives (those of 3 or 5 are 0, as the outlines are symmetric about their centers) and polynomials in t,
     integrated exactly (see `_factor()`, `_t_integral()`).
 
-    With `blend` (shapes a, shapes b, shares y, shares z: arrays with a value for each outline, see
-    `FuselageXSec._blend`), the outlines are blends of two superellipses each, c_k = (1 - y) c_a + y c_b and e_k = (1 -
-    z) e_a + z e_b, and `shapes` are not used (see `_blend_integrals()`).
+    With `blend` (shapes a, shapes b, (half widths a, half widths b), (half heights a, half heights b): arrays with a
+    value for each outline, see `FuselageXSec._blend`), the outlines are sums of two superellipses each, Q_k = U_k (w_a
+    c_a + w_b c_b) + V_k (h_a e_a + h_b e_b), with `u_axes` U and `v_axes` V of unit length, and `shapes` are not used (see `_blend_integrals()`).
     """
     keys, table = _structure(blend is not None)
     c0, c1 = centers[:-1], centers[1:]
@@ -409,12 +419,12 @@ def straight_loft_moments(
 
     g = [triple(*t) for t in _TRIPLES]  # Each an array with a value for each section
     if blend is not None:
-        shapes_a, shapes_b, y, z = blend
+        shapes_a, shapes_b, y, z = blend  # (Half widths and heights)
         u_a, u_b = (
             onp.where(onp.isinf(s), 1e-300, 1 / onp.asarray(s, float)) if np.is_number(s) else 1 / s
             for s in (shapes_a, shapes_b)
         )
-        ends = [((u_a[k], u_b[k]), (1 - y[k], y[k]), (1 - z[k], z[k])) for k in (slice(None, -1), slice(1, None))]
+        ends = [((u_a[k], u_b[k]), (y[0][k], y[1][k]), (z[0][k], z[1][k])) for k in (slice(None, -1), slice(1, None))]
         values = _blend_integrals(ends)  # (section, integral)
         out = sum(g[i][:, None] * (values @ table[:, i, :]) for i in range(len(_TRIPLES)))
     elif np.is_number(shapes):
@@ -584,8 +594,8 @@ def straight_loft_skin_moments(
     variable of an `Opti` (see `_any_shape_nodes()`), than for different ones. Under `jax.jit`, no shapes are known to
     be one, so they take the nodes for different ones: as accurate, not as fast.
 
-    With `blend`, the outlines are blends of two superellipses each, as in `straight_loft_moments()`, with the nodes of
-    the sharper one.
+    With `blend`, the outlines are sums of two superellipses each, as in `straight_loft_moments()` (with axes of unit
+    length), with the nodes of the sharper one.
     """
     # A box (s = inf) as the sharpest shape that differs from it in doubles, whose nodes are finite (and smoothly so)
     eps = float(onp.finfo(float).eps)
@@ -624,10 +634,10 @@ def straight_loft_skin_moments(
         c1, e1, dc1, de1 = outline(p1)
     else:
 
-        def blended(k: slice) -> tuple:  # c = (1 - y) c_a + y c_b, e = (1 - z) e_a + z e_b, and their derivatives
+        def blended(k: slice) -> tuple:  # c = w_a c_a + w_b c_b, e = h_a e_a + h_b e_b (half sizes), and their derivatives
             a, b = (outline(np.reshape(2 / s[k] + eps, (-1, 1))) for s in blend[:2])
-            y, z = (np.reshape(f[k], (-1, 1)) for f in blend[2:])
-            return tuple(x + f * (x_b - x) for x, x_b, f in zip(a, b, (y, z, y, z)))
+            (y_a, y_b), (z_a, z_b) = ((np.reshape(f[k], (-1, 1)) for f in sizes) for sizes in blend[2:])
+            return tuple(f * x + g * x_b for x, x_b, f, g in zip(a, b, (y_a, z_a, y_a, z_a), (y_b, z_b, y_b, z_b)))
 
         (c0, e0, dc0, de0), (c1, e1, dc1, de1) = blended(slice(None, -1)), blended(slice(1, None))
     d = centers[1:] - centers[:-1]
