@@ -675,6 +675,10 @@ def test_pieces_between_shapes_have_derivatives(library, request):
     def value(x):
         return float(np.get_value(x))
 
+    ### (Not of the perimeter, whose line has a kink where it opens, nor of the distance of a point on the sheet)
+    opening = [*readers[:3], lambda f: np.sum(f.signed_distance(points[:2]) * onp.array([1.0, -2.0]))]
+    if library == "jax":  # Eager JAX compiles each operation (70 s for all): the volume and the distance only, as the
+        readers, opening = [readers[0], readers[-1]], [opening[0], opening[-1]]  # others run the same formulas in all libraries
     h, k = 1e-6, 1e-4
     for reader in readers:
         def f(r):
@@ -687,8 +691,6 @@ def test_pieces_between_shapes_have_derivatives(library, request):
         second = value(gradient_of(first, 0.1, like=like))
         assert second == pytest.approx((value(first(0.1 + k)) - value(first(0.1 - k))) / (2 * k), rel=1e-5, abs=1e-6)
 
-    ### (Not of the perimeter, whose line has a kink where it opens, nor of the distance of a point on the sheet)
-    opening = [*readers[:3], lambda f: np.sum(f.signed_distance(points[:2]) * onp.array([1.0, -2.0]))]
     ### By the second width, the volume and the distance (before, 1.02899 for the volume's 1.03310: the pieces toward the
     ### point took a shape from shares of 0 / 0). (Not the skin's moments: there, the skin of the whole opens from a line)
     for second, reader in [*((False, r) for r in opening), (True, opening[0]), (True, opening[-1])]:
