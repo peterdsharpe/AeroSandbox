@@ -143,7 +143,7 @@ batch = _pytree.tree_map(lambda *x: torch.tensor(np.stack(x)), *airplanes)
 print(torch.vmap(get_drag)(batch))
 ```
 
-The numbers and arrays of an airplane are the leaves of its tree. Integers are floats there, so `chord=1` has a derivative, too; the airplane itself keeps them as given. A part that the airplane uses twice, such as one airfoil in two cross-sections, appears twice in a gradient: its derivative is the sum of the two entries. What decides the model stays fixed, and so must be the same in all airplanes of a batch: names, flags such as `symmetric`, functions, options such as `spanwise_resolution`, and the exponents `N1` and `N2` of a `KulfanAirfoil`.
+The numbers and arrays of an airplane are the leaves of its tree. Integers are floats there, so `chord=1` has a derivative, too; the airplane itself keeps them as given. Under `jax.jit()`, `vmap()`, `grad()` and `torch.func` of the object itself, its integers are traced too, so a count that `range()` or a shape needs fails there: make the object inside the transformed function instead. A part that the airplane uses twice, such as one airfoil in two cross-sections, appears twice in a gradient: its derivative is the sum of the two entries. What decides the model stays fixed, and so must be the same in all airplanes of a batch: names, flags such as `symmetric`, functions, options such as `spanwise_resolution`, and the exponents `N1` and `N2` of a `KulfanAirfoil`.
 
 With JAX, `jax.grad()`, `jax.vmap()`, and `jax.jit()` work the same way, and take an airplane of plain numbers as it is. A function of an airplane that `jax.jit()` compiled runs again for another airplane of the same layout, without compiling again.
 

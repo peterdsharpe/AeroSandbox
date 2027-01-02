@@ -1312,9 +1312,13 @@ class AeroSandboxObject(ABC):
         return name
 
     def _check_renamed(self, name: str) -> None:
-        """Raise an `AttributeError` if this is the old name of an angle in degrees of this object (see `_get_renamed()`)."""
+        """
+        Raise an `AttributeError` if this is the old name of an angle in degrees of this object (see `_get_renamed()`), or
+        one of AeroSandbox's own objects stores its new name, as `Trim` stores `deflections_deg`. A user's own class may
+        store both names.
+        """
         new = _renamed.RENAMED[name]
-        if name in _get_renamed(type(self)):
+        if name in _get_renamed(type(self)) or (new in self.__dict__ and _is_own_module(type(self).__module__)):
             raise _renamed.with_guide(
                 AttributeError(_renamed.message(type(self).__name__, name, new, "attribute"), name=name, obj=self)
             )
@@ -1764,6 +1768,11 @@ class ExplicitAnalysis(AeroSandboxObject):
     ``default_analysis_specific_options``. The decorators with which AeroSandbox's own
     analyses take batches of operating points are private.
 
+    Its attributes are stored as given, integers too. Under ``jax.jit()``, ``vmap()``,
+    ``grad()`` and ``torch.func`` of the analysis itself, its integers are traced too,
+    so a count that ``range()`` or a shape needs fails there: make the analysis inside
+    the transformed function instead.
+
     This class provides the "analysis-specific options" feature, which allows
     geometry objects to be tagged with flags that change how different analyses
     act on them.
@@ -1875,7 +1884,10 @@ class ImplicitAnalysis(AeroSandboxObject):
        ``__init__()`` declares is solved for, from the equations that it adds there. These unknowns are states, as
        those of ``Trim``: ``explain()`` lets them follow their equations, and ``Opti.analyze()`` solves for them with
        the design held. So declare there only what its own equations determine, as many equations as unknowns.
-    5. **Derivatives** through it, by PyTorch and JAX, come from its equations, with nothing more to write.
+    5. **Derivatives** through it, by PyTorch and JAX, come from its equations, with nothing more to write. Under
+       ``jax.jit()``, ``vmap()``, ``grad()`` and ``torch.func`` of the analysis itself, its integers are traced too, so
+       a count that ``range()`` or a shape needs fails there: make the analysis inside the transformed function
+       instead.
     6. **Copies.** ``copy()`` and ``copy.copy()`` work always; ``copy.deepcopy()`` and ``pickle``, once it is solved
        alone. In a problem, its ``Opti`` can't be copied: ``copy()`` gives a copy in the same problem, and the others
        raise a ``TypeError`` that says so. A file: ``save(allow_pickle=True)`` writes one of your own class, once it

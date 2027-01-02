@@ -2209,6 +2209,7 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
     airfoil = asb.Airfoil("naca0012")
     op_point = asb.OperatingPoint(velocity=10, alpha_deg=5)
     xsec = asb.WingXSec(chord=1, twist_deg=2, airfoil=airfoil)
+    trim = _trim()
     for error, old, new, f in [
         (TypeError, "alpha", "alpha_deg", lambda: asb.OperatingPoint(alpha=5)),  # ty: ignore[unknown-argument]  # The 4.6 call, on purpose
         (TypeError, "twist_angle", "twist_deg", lambda: asb.WingXSec(twist_angle=5)),
@@ -2226,6 +2227,7 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
         ),
         (AttributeError, "alpha", "alpha_deg", lambda: op_point.alpha),
         (AttributeError, "twist", "twist_deg", lambda: setattr(xsec, "twist", 3)),
+        (AttributeError, "deflections", "deflections_deg", lambda: setattr(trim, "deflections", {})),  # Stored, no argument
         (AttributeError, "TE_angle", "TE_angle_deg", lambda: airfoil.TE_angle()),
         (KeyError, "alpha", "alpha_deg", lambda: op_point.state.get("alpha")),
         (
