@@ -606,10 +606,12 @@ DRAWN_WING = [
 
 def test_symmetric_wing_drawn_any_way():
     """
-    A symmetric wing has the same measures drawn on the right or the left, from its root or from its tip: its root is the
-    end nearer the plane of symmetry, and the distance to it counts outward. (Before, a wing drawn on the left from its
-    root took its tip for its root: a taper ratio of 2.4 for 0.42, and a span with the center of -0.52 m for 9.08 m.) A
-    vertical twin fin's root is its lower end, also where turning it to vertical left a rounding in y.
+    The root of a symmetric wing is its first cross-section, as in 4.6, AVL and OpenVSP, unless only its last one lies
+    on the plane of symmetry (Peter Sharpe's ruling, 2027-01-02). So it has the same measures drawn on the right or
+    the left, and drawn from its tip to a root on the plane; drawn from its tip with a gap at its root, its taper, sweep
+    and dihedral are those from the tip, as in 4.6, but the gap, a distance of the whole wing from the plane, is measured
+    at the end nearer the plane, so the references stay. (Before 5.0, a wing drawn on the left from its root took its tip
+    for its root: a taper ratio of 2.4 for 0.42, and a span with the center of -0.52 m for 9.08 m.)
     """
     points = np.array([[0.3, 0, 0], [0.3, 0.2, 0], [0.3, 2.5, 0.2], [0.2, -3, 0.3], [0.6, 4.6, 0.6]])
 
@@ -625,25 +627,38 @@ def test_symmetric_wing_drawn_any_way():
 
     right = measures(draw_symmetric_wing(DRAWN_WING))
     assert right[:3] == pytest.approx([9.0775, 8.0875, 0.4167], abs=1e-4)
+    assert measures(draw_symmetric_wing(DRAWN_WING, -1)) == pytest.approx(right, rel=1e-9, abs=1e-12)
+    for side in (1, -1):  # From the tip, with the gap at the root: the references as from the root
+        tip_first = draw_symmetric_wing(DRAWN_WING, side, -1)
+        airplane = asb.Airplane(wings=[tip_first])
+        assert [airplane.b_ref, airplane.s_ref] == pytest.approx(right[:2], rel=1e-12)
+        assert tip_first.taper_ratio() == pytest.approx(1 / right[2])
+        assert tip_first.mean_dihedral_angle_deg() == pytest.approx(right[7] - 180)  # Down from the tip, outward
+
+    # A root drawn on the plane adds nothing, though its twist and dihedral swing its quarter chord off the plane; drawn
+    # from the tip, the root is the last cross-section, the only one on the plane
+    on_plane = [([0.0, 0.0, 0.0], 1.2, 3.0, []), *DRAWN_WING[1:]]
+    right = measures(draw_symmetric_wing(on_plane))
     for side, order in [(-1, 1), (1, -1), (-1, -1)]:
-        assert measures(draw_symmetric_wing(DRAWN_WING, side, order)) == pytest.approx(right, rel=1e-9, abs=1e-12)
+        drawn = draw_symmetric_wing(on_plane, side, order)
+        assert drawn.span(include_centerline_distance=True) == drawn.span()
+        assert measures(drawn) == pytest.approx(right, rel=1e-9, abs=1e-12)
 
-    # A root drawn on the plane adds nothing, though its twist and dihedral swing its quarter chord off the plane
-    on_plane = draw_symmetric_wing([([0.0, 0.0, 0.0], 1.2, 3.0, []), *DRAWN_WING[1:]], side=-1, order=-1)
-    assert on_plane.span(include_centerline_distance=True) == on_plane.span()
-
-    for cant in (90.0, 90.0 + 1e-13):  # 1e-13 degrees moves the top by a rounding in y
+    # A twin fin's root is its first cross-section, in any cant, also where turning it to vertical left a rounding in y
+    for cant in (80.0, 90.0, 90.0 + 1e-13, 100.0):
         rows = [([3, 0.8, 0], 0.6, 0.0, []), ([3.2, 0.8 + 1.5 * np.cosd(cant), 1.5 * np.sind(cant)], 0.4, 0.0, [])]
         for side in (1, -1):
             for order in (1, -1):
                 fin = draw_symmetric_wing(rows, side, order)
-                assert fin.taper_ratio() == pytest.approx(0.4 / 0.6), (cant, side, order)
+                assert fin.taper_ratio() == pytest.approx((0.4 / 0.6) ** order), (cant, side, order)
+                assert fin.mean_dihedral_angle_deg() == pytest.approx(cant if order == 1 else cant - 180), (cant, side)
 
 
 def test_optimization_where_the_root_crosses_the_plane():
     """
-    Which end is the root comes from the initial guess, and holds: an optimizer moves the root through the plane of
-    symmetry smoothly. Where the initial guess changes so that the other end would be the root, the solve warns.
+    Which end is nearer the plane of symmetry, where the gap at the centerline is measured, comes from the initial guess,
+    and holds: an optimizer moves that end through the plane smoothly. Where the initial guess changes so that the other
+    end would be nearer, the solve warns.
     """
 
     def span(root_y):
@@ -659,6 +674,61 @@ def test_optimization_where_the_root_crosses_the_plane():
     opti.set_initial(root_y, 4.5)  # Farther than the tip
     with pytest.warns(UserWarning, match="which end of the wing"):
         opti.solve(verbose=False)
+
+
+def test_root_of_winglets_fins_and_one_sided_wings():
+    """
+    The root is the first cross-section in any lean (Peter Sharpe's ruling, 2027-01-02): a winglet on the tip of a wing
+    with dihedral, which leans toward the centerline with the wing's normal, keeps its taper, sweep and dihedral as its
+    lean passes vertical, in numbers and in an `Opti`. (Before, the end nearer the plane was the root, so 0.7 deg of lean
+    either side of vertical turned a taper of 0.5 into 2.0.) A wing with `symmetric=False` is measured from its first
+    cross-section too, and a left one has the dihedral of a right one (it had 170 deg for 10).
+    """
+
+    def winglet(lean_deg):
+        tip = [0.3, 0.8 * np.sind(lean_deg), 0.8 * np.cosd(lean_deg)]  # Leaning out (+) or in (-) from vertical
+        on_tip = asb.Frame(on=asb.On(1.0, 0.0))
+        return make_simple_wing(([0, 0, 0], 0.6), (tip, 0.3), name="Winglet", frame=on_tip)  # Mirrored with its wing
+
+    def placed(lean_deg):
+        wing = make_simple_wing(([0, 0, 0], 1), ([0.2, 5, 0.3], 0.6), symmetric=True, parts=[winglet(lean_deg)])
+        return asb.Airplane(wings=[wing]).wings[1]
+
+    for lean in (-5.0, -0.7, 0.0, 0.7, 5.0):
+        w = placed(lean)
+        assert w.taper_ratio() == pytest.approx(0.5), lean
+        assert w.mean_sweep_angle_deg() > 0 and 80 < w.mean_dihedral_angle_deg() < 100, lean
+    dihedrals = [float(placed(lean).mean_dihedral_angle_deg()) for lean in (-0.7, 0.0, 0.7)]
+    assert dihedrals[1] - dihedrals[0] == pytest.approx(dihedrals[2] - dihedrals[1], rel=1e-2)  # No jump at vertical
+
+    # In an optimization whose lean crosses vertical: the root and the side, held at the initial guess, hold there (which
+    # way the winglet runs along its span is held too, and turns its frames over there, as for any fin)
+    target = placed(3.0).mean_dihedral_angle_deg()
+    opti = asb.Opti()
+    lean = opti.variable(init_guess=-2.0)
+    w = placed(lean)
+    opti.minimize((w.mean_dihedral_angle_deg() - target) ** 2)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        sol = opti.solve(verbose=False)
+    held = " ".join(str(warning.message) for warning in record)
+    assert "its root" not in held and "which side" not in held, held
+    assert sol(lean) == pytest.approx(3, abs=1e-4) and sol(w.taper_ratio()) == pytest.approx(0.5)
+
+    # Wings with `symmetric=False`: a right wing, the same reversed, and a left wing
+    right = make_simple_wing(([0, 0, 0], 1), ([0.2, 5, 5 * np.tand(10)], 0.5))
+    reversed_ = make_simple_wing(([0.2, 5, 5 * np.tand(10)], 0.5), ([0, 0, 0], 1))
+    left = make_simple_wing(([0, 0, 0], 1), ([0.2, -5, 5 * np.tand(10)], 0.5))
+    assert [right.taper_ratio(), right.mean_dihedral_angle_deg()] == pytest.approx([0.5, 10])
+    assert [left.taper_ratio(), left.mean_dihedral_angle_deg()] == pytest.approx([0.5, 10])
+    assert [left.mean_sweep_angle_deg()] == pytest.approx([right.mean_sweep_angle_deg()])
+    assert [reversed_.taper_ratio(), reversed_.mean_dihedral_angle_deg()] == pytest.approx([2, -10])  # From its tip
+
+    # A box wing, both of whose ends lie on the plane of symmetry: from its first cross-section, whichever it is
+    box = [([0, 0, 0], 1.0), ([0.2, 2, 0], 0.8), ([0.2, 2, 1], 0.8), ([0.5, 0, 1], 0.6)]
+    for order, taper, dihedral in ((1, 0.6, 90), (-1, 1 / 0.6, -90)):
+        wing = make_simple_wing(*box[::order], symmetric=True)
+        assert [wing.taper_ratio(), wing.mean_dihedral_angle_deg()] == pytest.approx([taper, dihedral]), order
 
 
 def test_projected_spans_and_areas_are_positive():
@@ -1168,6 +1238,21 @@ def test_control_surface_area():
     assert wing.control_surface_area("aileron", type="xy") == pytest.approx(
         2 * 0.25 * 2 * 2
     )
+    # The planes by either name, as for a fuselage; a name that the wing lacks raises, as for the airplane (before, it
+    # gave 0 here, and `set_control_surface_deflections()` left all as they were)
+    assert wing.control_surface_area("aileron", type="XY") == wing.control_surface_area("aileron", type="top")
+    assert [wing.area(p) for p in ("XZ", "xz", "side")] == pytest.approx([2 * 2 * 2] * 3)
+    assert wing.span("YZ") == wing.span() and wing.span("XY") == wing.span("top")
+    for call in (lambda: wing.area("front"), lambda: wing.span("planform")):
+        with pytest.raises(ValueError, match=r"must be one of \(.*'XY'.*\), not"):
+            call()  # ty: ignore[invalid-argument-type]  # Not an option, on purpose
+    for call in (
+        lambda: wing.control_surface_area(by_name="ailerons"),
+        lambda: wing.set_control_surface_deflections(deflections_deg={"aileron": 5, "ailerons": 5}),
+    ):
+        with pytest.raises(ValueError, match="no control surface with the name 'ailerons'. It has: 'flap', 'aileron', 'slat'"):
+            call()
+    assert wing.xsecs[1].control_surfaces[0].deflection_deg == 0  # Nothing set
 
 
 def test_control_surface_names_are_unique():

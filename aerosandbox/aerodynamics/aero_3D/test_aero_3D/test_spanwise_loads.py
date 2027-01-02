@@ -645,3 +645,29 @@ def test_an_analysis_run_again_with_another_wing(Analysis):
         assert analysis.get_spanwise_loads(axis_x_over_c=0.25)[key] == pytest.approx(
             new.get_spanwise_loads(axis_x_over_c=0.25)[key], rel=1e-9
         ), key
+
+
+def test_loads_of_a_winglet_leaning_either_way():
+    """
+    A winglet's loads are summed from its root, its first cross-section, whichever way it leans (Peter Sharpe's ruling,
+    2027-01-02). (Before, a lean of 0.7 deg toward the centerline made its top the root: root_M_g [-23.8, 0.69, 5.97]
+    instead of [10.6, -0.35, -3.70]; now [10.2, -0.23, -3.62].)
+    """
+
+    def loads(dy):
+        tip = [0.5, 5 + dy, 0.8]
+        symmetric_airfoil = asb.Airfoil("naca0012")  # (A cambered one turns over where the cant passes vertical)
+        main = make_wing(([0, 0, 0], 1.0, 0), ([0.2, 5, 0], 0.6, 0), airfoil=symmetric_airfoil)
+        winglet = make_wing(([0.2, 5, 0], 0.6, 0), (tip, 0.3, 0), airfoil=symmetric_airfoil)
+        airplane = asb.Airplane(wings=[main, winglet], s_ref=10, c_ref=0.8, b_ref=10)
+        analysis = asb.VortexLatticeMethod(
+            airplane, asb.OperatingPoint(velocity=30, alpha_deg=5), spanwise_resolution=6, chordwise_resolution=4
+        )
+        return analysis.get_spanwise_loads(wing=1)
+
+    outward, inward = loads(0.01), loads(-0.01)
+    difference = np.asarray(inward["root_M_g"]) - np.asarray(outward["root_M_g"])
+    assert np.linalg.norm(difference) < 0.05 * np.linalg.norm(np.asarray(outward["root_M_g"]))
+    for values in (outward, inward):  # From the root, where the moment is largest, to the top, where it is none
+        moments = np.linalg.norm(np.asarray(values["internal_M_g"]), axis=-1)
+        assert moments[0] > 0.9 * np.linalg.norm(np.asarray(values["root_M_g"])) and moments[-1] < 0.02 * moments[0]

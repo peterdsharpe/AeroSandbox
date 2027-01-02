@@ -936,7 +936,12 @@ class SparBox(AeroSandboxObject):
             raise TypeError(
                 f"The volume '{name}' has the shape of a `SparBox`, so it must be a part of a Wing."
             )
-        first, last = (i % len(wing.xsecs) for i in self.xsec_indices)
+        first, last = sorted(i % len(wing.xsecs) for i in self.xsec_indices)  # In either order
+        if first == last:
+            raise ValueError(
+                f"The volume '{name}' is a `SparBox` from the cross-section {first} of the wing to the same one, so it "
+                f"has no volume: `xsec_indices` is {self.xsec_indices}. Give two different cross-sections."
+            )
         x = np.linspace(self.front_x_over_c, self.rear_x_over_c, self.n)
         rings = []
         for i in range(first, last + 1):

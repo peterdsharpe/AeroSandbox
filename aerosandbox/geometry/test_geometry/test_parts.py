@@ -303,6 +303,16 @@ def test_six_cases_place_every_part():
     assert tank.volume() == pytest.approx(by_hand, rel=2e-3)
     assert tank.mass_properties().mass == pytest.approx(800 * tank.volume())
 
+    # Its cross-sections in either order; from one to itself, an error that names `xsec_indices` (before, NumPy's "need
+    # at least one array to concatenate", also for the reversed order)
+    def tank_of(indices):
+        box = asb.Volume("tank", asb.SparBox(0.2, 0.6, xsec_indices=indices))
+        return asb.Airplane(wings=[W(xsecs=[X([0, y, 0], 1, airfoil=N4) for y in (0, 1, 2)], parts=[box])]).volumes[0]
+
+    assert tank_of((-1, 0)).volume() == pytest.approx(tank_of((0, -1)).volume()) and tank_of((0, -1)).volume() > 0
+    with pytest.raises(ValueError, match=r"`xsec_indices` is \(1, 1\)"):
+        tank_of((1, 1))
+
     # 6: the tail is turned rigidly about its hinge line
     tail = by_name(airplane.wings, "htail")[0]
     hinge = onp.array([8.9, 0, 0.3])

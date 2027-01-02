@@ -1207,8 +1207,8 @@ class _SpanwiseLoads:
         strip = self._describe_strips(strips, axis_x_over_c)
         middle, width, chord = strip.middle, strip.width, strip.chord
         # The edges of the faces toward the root and the tip. The root is the first cross-section, but the last one of a
-        # symmetric wing whose last one is nearer the plane of symmetry (`Wing._root_is_last()`), whose loads are summed
-        # the other way, and then put in order from the root.
+        # symmetric wing of which only that one lies on the plane of symmetry (`Wing._root_is_last()`), whose loads are
+        # summed the other way, and then put in order from the root.
         is_turned_over = wing in getattr(self, "_turned_over", ())
         from_last = bool(np.get_value(wings[wing]._root_is_last()) == 1)
         is_inner_left = (side == "right") ^ is_turned_over ^ from_last

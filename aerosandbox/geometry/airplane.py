@@ -111,10 +111,11 @@ class Airplane(AeroSandboxObject):
             Reference area. If undefined, it is the area of the main wing (see `main_wing`) with the gap at the
             centerline of a symmetric wing whose root is off y = 0, `area(include_centerline_distance=True)`, as
             `b_ref`; or without any wings, that of the first fuselage, seen from above. It follows the geometry: if
-            you change the wing, `airplane.s_ref` changes, too.
+            you change the wing, `airplane.s_ref` changes, too. (The gap is a rectangle of the mean geometric chord; the
+            default `c_ref` is that of the wing without the gap.)
         c_ref : Scalar | None
-            Reference chord. If undefined, it is the mean aerodynamic chord of the main wing without the gap,
-            `mean_aerodynamic_chord()`, and follows the geometry.
+            Reference chord. If undefined, it is the mean aerodynamic chord of the main wing without the gap at the
+            centerline, `mean_aerodynamic_chord()` (while `s_ref` and `b_ref` include it), and follows the geometry.
         b_ref : Scalar | None
             Reference span. If undefined, it is the span of the main wing from tip to tip, with the gap,
             `span(include_centerline_distance=True)`, and follows the geometry.
