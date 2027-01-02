@@ -1837,6 +1837,11 @@ class WingStructure(AeroSandboxObject):
         A name.
     symmetric : bool | None
         As for other parts: None (the default), as its wing.
+    cut_at_root : Sequence[str]
+        For `sections().deflections()` and `divergence_margin()`: the members not joined across the plane of
+        symmetry (or to what a wing that is not symmetric starts at), by the names of `margins()`, such as
+        `("trailing edge",)` or `("spar cap (lower)",)`, or without the side for both; their warping is free at the
+        root. By default, every member is joined there. Experimental, as the class.
 
     Examples
     --------
@@ -1845,6 +1850,7 @@ class WingStructure(AeroSandboxObject):
     """
 
     frame = None
+    cut_at_root: tuple = ()  # (Of structures saved before it)
     # Once placed (see `_placed()`): a frozen copy of its wing as given, where that sits in airplane axes, and whether
     # it is a mirror image
     _wing = None
@@ -1853,10 +1859,11 @@ class WingStructure(AeroSandboxObject):
     _mirror = False
     _private_data = ("_wing", "_xyz", "_axes", "_mirror")  # What files hold of these; see `AeroSandboxObject`
 
-    def __init__(self, items: Sequence, name: str = "structure", symmetric: bool | None = None):
+    def __init__(self, items: Sequence, name: str = "structure", symmetric: bool | None = None, *, cut_at_root: Sequence[str] = ()):
         self.items = list(items)
         self.name = name
         self.symmetric = symmetric
+        self.cut_at_root = tuple(cut_at_root)
 
     def __repr__(self) -> str:
         return f"WingStructure '{self.name}' ({len(self.items)} items)"
@@ -1898,7 +1905,8 @@ class WingStructure(AeroSandboxObject):
         takes its axis), `mass_per_length` [kg/m] along the line; `mass()` [kg], of both halves of a symmetric wing
         (without the ribs); and `margins(bending_moment=, shear=, torque=)`, the failure index of each mode of each
         member under loads along the line, whose `constraints()` go to `opti.subject_to()` and whose `sizing()` says,
-        of a solution, what sizes each member and where.
+        of a solution, what sizes each member and where; `deflections(loads)` and `divergence_margin(airplane, op_point)`,
+        by a model of the walls along the span (see there).
 
         `EI` is the stiffness in bending up and down of a section free to bend fore and aft, as a wing under lift is:
         EI_zz - EI_xz^2 / EI_xx about the level axes through its neutral axis (Feather's D-box: 1.7 N m^2, where about
@@ -1933,8 +1941,9 @@ class WingStructure(AeroSandboxObject):
         skins are off (its root's caps by 20%, the lower one in sign), and it twists less. Where such members make 10%
         of EI or more (the section without them), a warning names them, with the numbers. Below that, as on a wing of
         spruce caps and a web with balsa edges under film (6%), the margins near the root are off by up to that share,
-        within the spread of the wood's own stiffness. A model of the walls along the span has all of this. Where a
-        member with stiffness has no wall or web that carries its shear, no section stands for the wing's twist: a
+        within the spread of the wood's own stiffness. The model of the walls along the span has all of this:
+        `deflections(loads)` (the wing's deflection, twist and members' forces, and `.margins()`, the margins by the
+        walls' own strains and flows) and `divergence_margin(airplane, op_point)`. Where a member with stiffness has no wall or web that carries its shear, no section stands for the wing's twist: a
         warning says so, and `GJ`, `shear_center_x_over_c` and `margins()` raise a `ValueError` (a number would
         mislead), while EI and the mass stand.
 
@@ -1948,7 +1957,7 @@ class WingStructure(AeroSandboxObject):
         from aerosandbox.structures._built_up import _Sections
 
         ribs = [f for item in self.items if isinstance(item, Ribs) for f in item.stations]
-        return _Sections(wing, self._members(), self.name, ribs=ribs)
+        return _Sections(wing, self._members(), self.name, ribs=ribs, cut_at_root=self.cut_at_root)
 
     def _members(self) -> list:
         """Its items as the plain members of `aerosandbox.structures._built_up`, outermost cover first."""

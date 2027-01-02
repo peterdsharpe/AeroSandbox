@@ -141,7 +141,7 @@ print(f"Members along the span: {sections.mass() * 1000:.2f} g; the parts: "
       f"{sum(groups[g] for g in ('spar_cap', 'shear_web', 'skin', 'film', 'leading_edge', 'trailing_edge')) * 1000:.2f} g")
 ```
 
-The ribs and the aileron's spars are not in `mass()`. The shear center lies ahead of the web, inside the D-box: that is the wing's elastic axis, for `AeroelasticAnalysis(axis_x_over_c=)`. A stiff member on a soft wall, such as a carbon trailing-edge strip on film, pulls the shear center aft (to 0.38 of the chord on Feather), and near the root, which holds the section's warping, the wing then twists less and about another axis, which only a model of the walls along the span gives. For loads along the spar, at the stations (`sections.y` runs along it, and a lift per span is `sections.cos_sweep` times that per length along it), `sections.margins(bending_moment=, shear=, torque=)` gives each member's margins, by mode, with its source; in an optimization, `opti.subject_to(margins.constraints())` holds them, and `sizing()` says, of a solution, what sizes each member and where. The torque is about the structure's line, the caps' x/c, as the bending moment and the shear are along it. The `"torque"` and `"bending_moment"` of `get_spanwise_loads()` are about the span and the x-axis, which on a swept wing are not the line's (at 30° of sweep, its bending moment is 14% low): turn its `"internal_M_g"` to the line, as the example in its docstring does, and that of `sections.margins()`. Here, a pull-up at 5 g, its lift spread evenly along the span at the quarter chord, 0.05 of the chord ahead of the caps:
+The ribs and the aileron's spars are not in `mass()`. The shear center lies ahead of the web, inside the D-box: that is the wing's elastic axis, for `AeroelasticAnalysis(axis_x_over_c=)`. A stiff member on a soft wall, such as a carbon trailing-edge strip on film, pulls the shear center aft (to 0.38 of the chord on Feather), and near the root, which holds the section's warping, the wing then twists less and about another axis, which only a model of the walls along the span gives. For loads along the spar, at the stations (`sections.y` runs along it, and a lift per span is `sections.cos_sweep` times that per length along it), `sections.margins(bending_moment=, shear=, torque=)` gives each member's margins, by mode, with its source; in an optimization, `opti.subject_to(margins.constraints())` holds them, and `sizing()` says, of a solution, what sizes each member and where. The torque is about the structure's line, the caps' x/c, as the bending moment and the shear are along it. The `"torque"` and `"bending_moment"` of `get_spanwise_loads()` are about the span and the x-axis, which on a swept wing are not the line's (at 30° of sweep, its bending moment is 14% low): give `sections.margins(loads)` the dictionary itself, which turns its strips' forces to the line, as below. Here, a pull-up at 5 g, its lift spread evenly along the span at the quarter chord, 0.05 of the chord ahead of the caps:
 
 ```{python}
 y, c = sections.y, sections.chord * sections.cos_sweep  # Along the spar, and the chord of the section normal to it
@@ -159,6 +159,66 @@ print(margins.sizing())
 ```
 
 The D-box's top sheet would buckle at the root, between the ribs: with `mfg.Skin(thin, chord=(0, 0.31), thickness=t)` and `t` an unknown, these margins as constraints size it. `sizing()` is also a list of rows, one for each member, to read in code.
+
+### How the wing bends and twists {#sec-mfg-deflections}
+
+The sections are the wing far from its root. `sections.deflections(loads)` solves the wing as thin walls along the span: each point of the walls warps along the span on its own, the sections are rigid in the planes of the ribs, and the root, the plane of symmetry, holds the members that are joined there. So the wing twists about where its members and its root make it, and each member's force comes from its own strain. It takes the loads of an analysis as `get_spanwise_loads()` gives them, and `load_factor=` adds the structure's own weight, which counts on a light wing: here its members weigh a tenth of the glider. It counts its members only: the ribs and the aileron's spars weigh 8.6 g more, with which an 8 g landing bends the wing 15% further; give them as loads. At about 4 g, at twice the glide's speed and the same angle of attack:
+
+```{python}
+at_4_g = asb.OperatingPoint(velocity=14, alpha_deg=sol(alpha))
+loads = asb.LiftingLine(glider, at_4_g).get_spanwise_loads(glider.wings[0])
+print(f"Lift: {2 * np.sum(loads['lift_per_span'] * loads['width']) / (sol(mass) * 9.81):.2f} times the weight")
+d = sections.deflections(loads, load_factor=4)
+print(d)
+```
+
+`d.margins()` gives the same rows by the walls' own strains, right also near the root and on open walls: size with it. `sections.margins(loads)` takes the same loads with plane sections, the quick check:
+
+```{python}
+print(d.margins().sizing())
+print(sections.margins(loads).sizing())
+```
+
+The cambered airfoil's nose-down moment twists the tip nose down, and the lift, a little aft of the axis, adds to it. The twist is that of the streamwise chord, as `twist_deg` has it: the air sees it. `d.deflection`, `d.twist` and `d.forces["spar cap (upper)"]` are arrays at the stations, the load cases first; with a batch of operating points, each case has its own.
+
+```{python}
+#| label: fig-mfg-deflections
+#| fig-cap: "The glider's wing at 4 g: its deflection and its twist along the spar."
+#| code-fold: true
+import matplotlib.pyplot as plt
+
+fig, (up, turn) = plt.subplots(1, 2, figsize=(8, 2.8))
+up.plot(d.y, d.deflection * 1000)
+up.set_ylabel("Deflection [mm]")
+turn.plot(d.y, np.degrees(d.twist))
+turn.set_ylabel("Twist, nose up [deg]")
+for ax in (up, turn):
+    ax.set_xlabel("Along the spar [m]")
+plt.tight_layout()
+plt.show()
+```
+
+The same model gives the speed at which the wing diverges: `sections.divergence_margin(airplane, op_point)` is 1 - q / q_divergence, smooth, one row for `opti.subject_to(... >= 0)`, with the vortex lattice's air loads. Members not joined across the root, such as a trailing-edge strip that ends there, are `mfg.WingStructure(..., cut_at_root=("trailing edge",))`:
+
+```{python}
+margin = sections.divergence_margin(glider, at_4_g)
+print(f"Divergence margin at 14 m/s: {margin:.3f}")
+```
+
+Near 1: the air loads of a twist hardly feed it, since its axis lies ahead of the quarter chord, where they act. It would diverge only far above any speed it flies (0.997 at 14 m/s puts it above 200 m/s). A stiff strip at the trailing edge on film pulls the axis aft, and Feather's wing, built so, diverges near 10 m/s by this margin's vortex lattice.
+
+The walls' twist holds to 5% on metal boxes with flat ribs, whose ribs let the section distort a little, and to 1% on Feather's film-covered wing, against a shell model with real ribs. Far from the root, on a closed section whose skins are stiff in shear, `d.margins()` and `sections.margins(loads)` agree within 2%. Elsewhere they differ. Balsa skins are soft in shear, so under a lift spread along the span they lag behind plane sections: at three quarters of the span of a balsa box, `d.margins()` reads the skins' stress 22% higher and the caps' 21% lower, so `sections.margins(loads)` can read wood skins about 20% low. On open walls the two differ by up to a factor of 2, and no shell model has checked either. On a swept wing, the walls' sections, rigid in the ribs' planes at every station, read the skins' shear up to 25% high between the ribs at 30° of sweep; beside a rib, the true shear is up to 1.45 times that of plane sections, which neither reads.
+
+In an optimization, hold `d.margins().constraints()` for the members that it sizes, and `sections.divergence_margin()` at least 0 at the fastest speed. `sections.margins(loads).constraints()` cost a tenth as much, enough for a first sizing: on Feather's wing, an IPOPT iteration spent about 35 ms on the skins' rows of `sections.margins(loads)`, 0.29 s on those of `d.margins()` and 0.34 s on the divergence margin.
+
+What the walls leave out, for now:
+
+- The sections are rigid in the ribs' streamwise planes: on a swept wing, beside a rib, neither model reads the skins' shear.
+- The stresses of open walls are not checked against a shell model. On a wing whose ribs have no caps, the ribs' tails bend with the film, which the model leaves out: check such a wing's flutter.
+- The divergence margin has a kink where two eigenvalues meet, and a sizing by it may have several local optima: solve it from several starts.
+- `load_factor=` weighs the members only, not the ribs and the aileron's spars.
+- Flat ribs on a metal box let its section distort: its twist and divergence speed up to 5% off.
+- No bending fore and aft, as by drag or a launch's pull.
 
 ## Check that the parts fit {#sec-mfg-check}
 

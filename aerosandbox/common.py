@@ -26,6 +26,7 @@ from typing import Any, Callable, Generic, Iterable, Iterator, NamedTuple, Self,
 from os import PathLike
 from pathlib import Path
 import platform
+import re
 import sys
 import warnings
 import weakref
@@ -239,6 +240,15 @@ def _find_in(x, f: Callable):
     elif not isinstance(x, (list, tuple)):
         return f(x)
     return next((found for i in x if (found := _find_in(i, f)) is not None), None)
+
+
+def _get_single_precision(x):
+    """Return the type of the numbers in an array of PyTorch or JAX, if these are floats of less than double precision."""
+    if np.library_of(x) in ("torch", "jax") and re.search(
+        r"float(16|32)", str(x.dtype)
+    ):
+        return x.dtype
+    return None
 
 
 def _library_in(x) -> str | None:
