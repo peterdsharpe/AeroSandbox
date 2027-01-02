@@ -330,3 +330,33 @@ def test_cadquery_export_to_a_path(tmp_path) -> None:
     pytest.importorskip("cadquery")
     airplane = asb.Airplane(wings=[wings["straight"]])
     airplane.export_cadquery_geometry(tmp_path / "airplane.step")
+
+
+def test_cadquery_fuselage_pieces_between_shapes() -> None:
+    """
+    The pieces of a fuselage between two shapes blend both superellipses (see `FuselageXSec._blend`): their CAD runs
+    through points of that outline, so within 1.5e-5 m of the whole's surface along its edges (its splines between
+    points 2 degrees apart), where the superellipses through their corners, as before, were 7.6e-3 m off.
+    """
+    pytest.importorskip("cadquery")
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[0.5, 0, 0], width=0.8, height=0.5, shape=1.5),
+            asb.FuselageXSec(xyz_c=[2, 0, 0.1], width=1.2, height=0.9, shape=8),
+        ]
+    )
+    pieces = fuselage.subdivide_sections(4)
+    fitted = pieces.copy()
+    for xsec in fitted.xsecs:
+        xsec.shape = xsec.shape  # A superellipse
+    gaps = []
+    for part in (pieces, fitted):
+        (solid,) = asb.Airplane(fuselages=[part]).generate_cadquery_geometry().children
+        solid = shape_of(solid)
+        assert solid.isValid()
+        edge_points = np.array(
+            [edge.positionAt(t).toTuple() for edge in solid.Edges() for t in np.linspace(0, 1, 9)]
+        ) / 1000
+        gaps.append(np.abs(fuselage.signed_distance(edge_points)).max())
+    assert gaps[0] < 3e-5
+    assert gaps[1] == pytest.approx(7.6e-3, rel=0.1)

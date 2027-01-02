@@ -1,5 +1,6 @@
 import casadi as cas
 import pytest
+import numpy as onp
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -573,6 +574,39 @@ def test_projected_area_is_smooth_where_the_largest_end_switches(library, reques
         assert slope == pytest.approx(difference, rel=1e-5)
         slopes.append(slope)
     assert slopes[0] == pytest.approx(slopes[2], rel=1e-2)
+
+
+@pytest.mark.parametrize("library", ["opti", "torch", "jax"])
+def test_pieces_between_shapes_have_derivatives(library, request):
+    """
+    The volume, mass, wetted area and distance of the pieces between two shapes (which blend them), by their sizes and
+    shapes, equal central differences in each library.
+    """
+    from aerosandbox.numpy._dispatch import gradient_of
+
+    points = onp.array([[1.0, 0.3, 0.2], [1.6, -0.1, 0.5], [0.4, 0.0, -0.1]])
+
+    def readers(r):
+        xsecs = _body_of_three_shapes().xsecs
+        xsecs[0].width, xsecs[0].shape, xsecs[1].shape = 0.8 + r, 1.5 + r, 8 - 3 * r
+        pieces = asb.Fuselage(xsecs=xsecs).subdivide_sections(3)
+        mass = pieces.mass_properties(density=1.0, areal_density=0.3)
+        return (
+            pieces.volume() + mass.Iyy + mass.x_cg + pieces.area_wetted() + pieces.xsecs[1].xsec_perimeter()
+            + np.sum(pieces.signed_distance(points) * onp.array([1.0, -2.0, 0.5]))
+        )
+
+    like = None
+    if library == "torch":
+        torch = pytest.importorskip("torch")
+        like = torch.tensor(0.0, dtype=torch.float64)
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        request.getfixturevalue("jax_with_double_precision")
+        like = jax.numpy.asarray(0.0)
+    h = 1e-6
+    difference = (readers(0.1 + h) - readers(0.1 - h)) / (2 * h)
+    assert float(np.get_value(gradient_of(readers, 0.1, like=like))) == pytest.approx(difference, rel=1e-6)
 
 
 def test_projected_area_is_smooth_where_a_fuselage_turns_through_the_plane():

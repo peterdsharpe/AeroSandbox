@@ -989,9 +989,14 @@ class Fuselage(AeroSandboxObject):
             _, y_axis, z_axis = _without_jumps(*xsecs.compute_frame())
 
             def on_ring(i):
-                exponent = 2 / xsecs.shape[i]
-                y = xsecs.width[i] / 2 * np.sign(cosines) * np.abs(cosines) ** exponent
-                z = xsecs.height[i] / 2 * np.sign(sines) * np.abs(sines) ** exponent
+                if xsecs._blend is None:
+                    exponent = 2 / xsecs.shape[i]
+                    y = xsecs.width[i] / 2 * np.sign(cosines) * np.abs(cosines) ** exponent
+                    z = xsecs.height[i] / 2 * np.sign(sines) * np.abs(sines) ** exponent
+                else:  # Blends of superellipses (see `FuselageXSec._blend`)
+                    shapes, shares_y, shares_z = xsecs._terms()
+                    y = xsecs.width[i] / 2 * sum(f[i] * _superellipse(cosines, s[i]) for s, f in zip(shapes, shares_y))
+                    z = xsecs.height[i] / 2 * sum(f[i] * _superellipse(sines, s[i]) for s, f in zip(shapes, shares_z))
                 return xsecs.xyz_c[i] + y[:, None] * y_axis[i] + z[:, None] * z_axis[i]
 
             return (1 - fraction) * on_ring(section) + fraction * on_ring(section + 1)

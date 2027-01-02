@@ -502,10 +502,24 @@ def _report_thickening(wing: "Wing", airfoils: list, result: OuterSurface, measu
     result.volume_change_mm3 = 1e9 * (half(thick) - half(wing))
 
 
+def _on_blend(xsec, directions: onp.ndarray) -> onp.ndarray:
+    """
+    Points of the outline of a blend of superellipses (see `FuselageXSec._blend`), in units of half its width and
+    height: at the angles of `get_3D_coordinates()` where the sharper of the two has these directions (n, 2), in those
+    units. So the corners of both, at the axes and at the diagonals, are points, and so are those of a superellipse.
+    """
+    shapes, shares_y, shares_z = ([float(x) for x in terms] for terms in xsec._terms())
+    powers = onp.abs(directions) ** (max(shapes) / 2)  # Of the cosine and the sine of the angle
+    cosine, sine = (powers / onp.linalg.norm(powers, axis=1, keepdims=True)).T
+    y = sum(f * cosine ** (2 / s) for s, f in zip(shapes, shares_y))
+    z = sum(f * sine ** (2 / s) for s, f in zip(shapes, shares_z))
+    return onp.sign(directions) * onp.stack([y, z], axis=1)
+
+
 def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurface:
     """
-    The B-rep of a fuselage's outer surface, in mm: a ruled loft of splines through points of its superellipses, 2
-    degrees apart seen from the center, split at their corners (see `Airplane.generate_cadquery_geometry()`).
+    The B-rep of a fuselage's outer surface, in mm: a ruled loft of splines through points of its superellipses (or of
+    their blends, `_on_blend()`), 2 degrees apart seen from the center, split at their corners (see `Airplane.generate_cadquery_geometry()`).
     A pointed end (no width and no height) is a vertex, where the loft ends; other cross-sections whose width or height
     is below `fuselage_tol` [m] are enlarged to it.
     """
@@ -523,7 +537,7 @@ def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurfa
 
     # Where superellipses can have corners [deg]: a diamond (`shape=1`) on the axes, and a box on the diagonals.
     # A loft needs the same edges at all cross-sections.
-    shapes = [xsec.shape for xsec in fuse.xsecs]
+    shapes = [float(s) for xsec in fuse.xsecs for s in xsec._terms()[0]]  # Of both superellipses of a blend
     corners = []
     if min(shapes) < 2:
         corners += [0, 90, 180, 270]
@@ -549,8 +563,12 @@ def fuselage_surface(fuse: "Fuselage", fuselage_tol: float = 1e-4) -> OuterSurfa
             angles = np.linspace(a, b, (b - a) // 2 + 1)
             yz = np.stack([np.cosd(angles), np.sind(angles)], axis=1)
             yz = yz / np.max(np.abs(yz), axis=1, keepdims=True)
-            radius = np.sum(np.abs(yz) ** xsec.shape, axis=1) ** (-1 / xsec.shape)
-            yz = yz * radius[:, None] * np.array([xsec.width, xsec.height]) / 2
+            if xsec._blend is None:
+                radius = np.sum(np.abs(yz) ** xsec.shape, axis=1) ** (-1 / xsec.shape)
+                yz = yz * radius[:, None]
+            else:
+                yz = _on_blend(xsec, yz)
+            yz = yz * np.array([xsec.width, xsec.height]) / 2
             edges.append(spline(xsec.xyz_c + yz @ np.stack([yg, zg], axis=0)))
         xsec_wires.append(cq.Wire.assembleEdges(edges))
 
