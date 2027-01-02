@@ -255,11 +255,9 @@ def dumps(obj, metadata: dict[str, str]) -> str:
         if type(x) is tuple:
             return {"$tuple": [encode(v, f"{path}[{i}]") for i, v in enumerate(x)]}
 
-        if type(x) in (
-            dict,
-            _Results,
-            _ReadOnlyDict,
-        ):  # Results are saved as a dictionary
+        if type(x) in (dict, _ReadOnlyDict) or isinstance(
+            x, _Results
+        ):  # Results, also of their subclasses, are saved as a dictionary
             if all(type(k) is str and not k.startswith("$") for k in x):
                 return {k: encode_named(k, v, f"{path}[{k!r}]") for k, v in x.items()}
             return {

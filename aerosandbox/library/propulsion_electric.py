@@ -3,7 +3,9 @@ from aerosandbox._callers import _user_stacklevel
 
 import aerosandbox.numpy as np
 from typing import Any, Literal
-from aerosandbox.common import _find_in, _is_captured, _Results, _solve_at_reference, _solve_with_numbers
+from aerosandbox.common import (
+    _find_in, _inputs_left_out, _is_captured, _Results, _solve_at_reference, _solve_with_numbers,
+)  # fmt: skip
 from aerosandbox.numpy._dispatch import convert_like
 from aerosandbox.numpy.calculus import _find_root_near
 from aerosandbox.modeling.validity import declare_domain
@@ -630,14 +632,11 @@ class _PropulsionAnalysis(_Results):
         "(omega R)",
         "propeller_shaft_power_from_thrust": "left out, as it is a function: import it from "
         "`aerosandbox.library.propulsion_propeller`",
-    } | {
-        name: "left out, as it is an input: use the value that you gave"
-        for name in (
-            "total_thrust", "n_engines", "propeller_diameter", "op_point", "motor_kv", "motor_no_load_current",
-            "motor_resistance", "wire_resistance", "battery_voltage", "propeller_tip_mach", "gearbox_ratio",
-            "gearbox_efficiency", "esc_efficiency", "battery_discharge_efficiency",
-        )
-    }  # fmt: skip
+    } | _inputs_left_out(
+        "total_thrust", "n_engines", "propeller_diameter", "op_point", "motor_kv", "motor_no_load_current",
+        "motor_resistance", "wire_resistance", "battery_voltage", "propeller_tip_mach", "gearbox_ratio",
+        "gearbox_efficiency", "esc_efficiency", "battery_discharge_efficiency",
+    )  # fmt: skip
 
 
 def motor_resistance_from_no_load_current(no_load_current):
@@ -969,14 +968,21 @@ def mass_wires(
         Minimum thickness of the insulator [m]. This is essentially a gauge limit. The default
         value is 0.2 mm.
     return_dict : bool
-        If True, returns a dictionary of all local variables. If False, just returns the wire
-        mass as a float. Defaults to False.
+        If True, returns a dictionary of the parts of the calculation. If False, just returns the
+        wire mass as a float. Defaults to False.
 
     Returns
     -------
     float | dict
         If `return_dict` is False (default), returns the wire mass as a single number. If
-        `return_dict` is True, returns a dictionary of all local variables.
+        `return_dict` is True, returns a dictionary with the same keys whether insulated or not:
+        "mass_total", "mass_conductor" and "mass_insulator" [kg]; "density" [kg/m^3], "resistivity"
+        [ohm m] and "resistance" [ohm] of the conductor; "area_conductor" [m^2] and
+        "volume_conductor" [m^3] of its metal; "insulator_thickness", "radius_conductor" (of the
+        strands, gaps included) and "radius_insulator" [m]; "area_insulator" [m^2] and
+        "volume_insulator" [m^3]. Without insulation, these are 0 and "radius_insulator" is
+        "radius_conductor". Before version 5, the inputs were keys too: these raise a `KeyError`
+        that says so.
     """
     if (
         material == "sodium"
@@ -1032,42 +1038,45 @@ def mass_wires(
     volume_conductor = area_conductor * wire_length
     mass_conductor = volume_conductor * density
 
-    # Insulator mass
-    if insulated:
-        insulator_thickness = np.softmax(
+    # Insulator mass (none, if not insulated)
+    insulator_thickness = (
+        np.softmax(
             4.0 * max_voltage / insulator_dielectric_strength,
             insulator_min_thickness,
             softness=0.005 * u.inch,
         )
-        radius_conductor = (area_conductor / wire_packing_factor / np.pi) ** 0.5  # Of the strands, gaps included
-        radius_insulator = radius_conductor + insulator_thickness
-        area_insulator = np.pi * (radius_insulator**2 - radius_conductor**2)
-        volume_insulator = area_insulator * wire_length
-        mass_insulator = insulator_density * volume_insulator
-    else:
-        mass_insulator = 0
+        if insulated
+        else 0
+    )
+    radius_conductor = (area_conductor / wire_packing_factor / np.pi) ** 0.5  # Of the strands, gaps included
+    radius_insulator = radius_conductor + insulator_thickness
+    area_insulator = np.pi * (radius_insulator**2 - radius_conductor**2)
+    volume_insulator = area_insulator * wire_length
+    mass_insulator = insulator_density * volume_insulator
 
     # Total them up
     mass_total = mass_conductor + mass_insulator
 
     if return_dict:
-        # By name: after a graph break, `torch.compile()` of PyTorch 2.16 gives `locals()` without some of them
-        result = dict(
-            wire_length=wire_length, max_current=max_current, allowable_voltage_drop=allowable_voltage_drop,
-            material=material, insulated=insulated, max_voltage=max_voltage, wire_packing_factor=wire_packing_factor,
-            insulator_density=insulator_density, insulator_dielectric_strength=insulator_dielectric_strength,
-            insulator_min_thickness=insulator_min_thickness, return_dict=return_dict, density=density,
-            resistivity=resistivity, resistance=resistance, area_conductor=area_conductor,
-            volume_conductor=volume_conductor, mass_conductor=mass_conductor,
-        )
-        if insulated:
-            result |= dict(
-                insulator_thickness=insulator_thickness, radius_conductor=radius_conductor,
-                radius_insulator=radius_insulator, area_insulator=area_insulator, volume_insulator=volume_insulator,
-            )
-        return result | dict(mass_insulator=mass_insulator, mass_total=mass_total)
+        return _WireMasses(
+            density=density, resistivity=resistivity, resistance=resistance, area_conductor=area_conductor,
+            volume_conductor=volume_conductor, mass_conductor=mass_conductor, insulator_thickness=insulator_thickness,
+            radius_conductor=radius_conductor, radius_insulator=radius_insulator, area_insulator=area_insulator,
+            volume_insulator=volume_insulator, mass_insulator=mass_insulator, mass_total=mass_total,
+        )  # fmt: skip
     else:
         return mass_total
+
+
+class _WireMasses(_Results):
+    """The results of `mass_wires(return_dict=True)`, which before version 5 were all of its local variables."""
+
+    _guide = ""  # Its docstring lists the keys
+    _old_keys = _inputs_left_out(
+        "wire_length", "max_current", "allowable_voltage_drop", "material", "insulated", "max_voltage",
+        "wire_packing_factor", "insulator_density", "insulator_dielectric_strength", "insulator_min_thickness",
+        "return_dict",
+    )  # fmt: skip
 
 
 if __name__ == "__main__":

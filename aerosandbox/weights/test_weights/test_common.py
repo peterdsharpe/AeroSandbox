@@ -1377,7 +1377,9 @@ def test_save_results_in_airplane(tmp_path):
     airplane = _make_airplane()
     op_point = asb.OperatingPoint(velocity=12, alpha_deg=4)
     airplane.buildup = asb.AeroBuildup(airplane, op_point).run()
-    airplane.lifting_line = asb.LiftingLine(airplane, op_point).run()
+    lifting_line = asb.LiftingLine(airplane, op_point)
+    airplane.lifting_line = lifting_line.run()
+    airplane.loads = lifting_line.get_spanwise_loads()  # Of a subclass of the results, saved as a dictionary too
     airplane.save(tmp_path / "airplane.asb", verbose=False)
     loaded = asb.load(tmp_path / "airplane.asb", verbose=False)
     assert loaded == airplane

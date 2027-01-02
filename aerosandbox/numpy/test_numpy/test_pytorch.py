@@ -961,7 +961,7 @@ add_function(propulsion_electric.mass_wires, [3, 20, 0.5])
 add_function(propulsion_electric.mass_battery_pack, [500])
 add_function(propulsion_propeller.mass_gearbox, [1e4, 8000, 2000])
 add_function(propulsion_propeller.propeller_shaft_power_from_thrust, [100, 1, 15, 1.2])
-add_function(propulsion_small_solid_rocket.expansion_ratio_from_pressure, [5e6, 1e5, 1.2, 0.1])  # fmt: skip
+add_function(propulsion_small_solid_rocket.expansion_ratio_from_pressure, [5e6, 1e5, 1.2])  # fmt: skip
 add_function(propulsion_small_solid_rocket.thrust_coefficient, [5e6, 1e5, 1.2])
 add_function(costs.jet_transport_direct_operating_cost_analysis, [7e4, 6e4, 4e4, 8e7], 2, 1e5, 1e7, 150, 7200, 5000, 1500)  # fmt: skip
 add_function(far_part_23.gust_load_factors, [1000, 15, 1.5, 5, 60, 15])

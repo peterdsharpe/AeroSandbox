@@ -91,6 +91,14 @@ class _Results(dict):
         raise KeyError(key)
 
 
+def _inputs_left_out(*inputs: str) -> dict[str, str]:
+    """
+    For the `_old_keys` of the results of a function that returned all of its local variables before version 5: its
+    inputs, which raise a `KeyError` that says to use the value given.
+    """
+    return dict.fromkeys(inputs, "left out, as it is an input: use the value that you gave")
+
+
 def _map_tensors(f: Callable, x):
     """Return a copy of a data structure where `f` was applied to the arrays of PyTorch and JAX."""
     return _map_arrays(f, x, ("torch", "jax"))

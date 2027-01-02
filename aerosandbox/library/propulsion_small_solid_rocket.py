@@ -1,5 +1,11 @@
+import warnings
+
+import numpy as onp
+
 import aerosandbox.numpy as np
-from aerosandbox._renamed import module_getattr
+from aerosandbox._callers import _user_stacklevel
+from aerosandbox._renamed import guide_once, module_getattr
+from aerosandbox.numpy._dispatch import _module, check_at_solution
 from aerosandbox.modeling.validity import declare_domain
 
 # import firefly_propulsion.propellant.oxamide_model as oxm
@@ -158,43 +164,58 @@ def _choked_pressure_ratio(model: str, chamber_pressure, exit_pressure, gamma):
     Return exit_pressure / chamber_pressure, for the formulas of `model`, which take the nozzle as choked, with a sonic
     throat and a supersonic exit. Check that it is: that the chamber pressure is at least
     ((gamma + 1) / 2) ** (gamma / (gamma - 1)) times the exit pressure (1.79 for gamma = 1.238). Numbers outside raise a
-    `ValueError`; for unknowns, `OptiSol.validity_report()` tells.
+    `ValueError`. For unknowns of an `Opti`, a solution outside warns (`np._dispatch.check_at_solution()`), and
+    `OptiSol.validity_report()` says how far. While PyTorch compiles, and where JAX traces, this checks nothing.
     """
     critical_ratio = ((gamma + 1) / 2) ** (gamma / (gamma - 1))  # Of the pressures, where the exit is sonic
     # The exit pressure over the chamber pressure, in units of its critical value: at most 1 where the nozzle is choked
     critical_fraction = exit_pressure / chamber_pressure * critical_ratio
-    if not np.is_symbolic(critical_fraction) and np.any(
-        np.get_value(critical_fraction) > 1
-    ):
-        raise ValueError(
-            f"`{model}()` is for a choked nozzle, with a sonic throat, where the chamber pressure is at least "
-            "((gamma + 1) / 2) ** (gamma / (gamma - 1)) times the exit pressure (1.79 for gamma = 1.238), but it is less "
-            "(at least at one point)."
-        )
-    declare_domain(
-        model,
-        {
-            "exit_pressure / chamber_pressure * ((gamma + 1) / 2) ** (gamma / (gamma - 1))": (
-                critical_fraction,
-                0,
-                1,
-            )
-        },
-        source="A choked nozzle, with a sonic throat (Rocket Propulsion Elements, 8th Edition, Chapter 3)",
+    message = (
+        f"`{model}()` is for a choked nozzle, with a sonic throat, where the chamber pressure is at least "
+        "((gamma + 1) / 2) ** (gamma / (gamma - 1)) times the exit pressure (1.79 for gamma = 1.238), but it is less "
+        "(at least at one point)."
     )
+    library = np.library_of(critical_fraction)
+    if library == "unsolved":
+        check_at_solution(
+            lambda fraction: (
+                message + " The solution is there, where the formula continues as that of subsonic flow (whose expansion "
+                "ratio rises again toward the exit pressure). Start with a higher chamber pressure, or bound it."
+                if onp.any(fraction > 1)
+                else None
+            ),
+            critical_fraction,
+        )
+        declare_domain(
+            model,
+            {
+                "exit_pressure / chamber_pressure * ((gamma + 1) / 2) ** (gamma / (gamma - 1))": (
+                    critical_fraction,
+                    0,
+                    1,
+                )
+            },
+            source="A choked nozzle, with a sonic throat (Rocket Propulsion Elements, 8th Edition, Chapter 3)",
+        )
+    elif not (library == "torch" and _module(library)._compiling()) and not np.is_symbolic(critical_fraction):
+        if onp.any(np.get_value(critical_fraction) > 1):
+            raise ValueError(message)
     return critical_fraction / critical_ratio  # Through the declared fraction, so that the report finds it
 
 
 def expansion_ratio_from_pressure(
-    chamber_pressure, exit_pressure, gamma, oxamide_fraction
+    chamber_pressure, exit_pressure, gamma, oxamide_fraction=None
 ):
     r"""
     Find the nozzle expansion ratio from the chamber and exit pressures.
 
     The expansion ratio is the area of the nozzle's exit divided by that of its throat. This is for a choked nozzle,
     with a sonic throat, where the chamber pressure is at least ((gamma + 1) / 2) ** (gamma / (gamma - 1)) times the
-    exit pressure (1.79 for gamma = 1.238). Numbers below raise a `ValueError`; in an optimization,
-    `OptiSol.validity_report()` lists them, and the formula continues smoothly down to the exit pressure.
+    exit pressure (1.79 for gamma = 1.238). Numbers below raise a `ValueError`. In an optimization, the formula
+    continues smoothly below, down to the exit pressure, as that of subsonic flow, whose expansion ratio rises again
+    there: a solve can end on it, and then warns (`OptiSol.validity_report()` says how far). Start an optimization with
+    the chamber pressure above 1.79 times the exit pressure, or bound it so: at or below the exit pressure, the formula
+    is NaN, and the solve fails at its first step.
 
     Reference: Rocket Propulsion Elements, 8th Edition, Equation 3-25
 
@@ -206,16 +227,23 @@ def expansion_ratio_from_pressure(
         Nozzle exit static pressure [units: pascal].
     gamma : scalar
         Exhaust gas ratio of specific heats [units: dimensionless].
-    oxamide_fraction : scalar
-        Oxamide mass fraction of the propellant. Unused since version 5.0: the expansion ratio does not depend on
-        it. Before, a chamber pressure below the lowest at which the propellant burns steadily, by a model of
-        doubtful accuracy, counted as that pressure, without notice.
+    oxamide_fraction : scalar, optional
+        Deprecated, and without effect since version 5.0: the expansion ratio does not depend on the propellant. A
+        value given warns with a `DeprecationWarning`; leave it out. Before, a chamber pressure below the lowest at
+        which the propellant burns steadily, by a model of doubtful accuracy, counted as that pressure, without notice.
 
     Returns
     -------
     scalar
         Expansion ratio, A_e / A_t [units: dimensionless].
     """
+    if oxamide_fraction is not None:
+        warnings.warn(
+            "`expansion_ratio_from_pressure()`: `oxamide_fraction` has no effect since version 5.0, and is deprecated: "
+            "leave it out. It is accepted until version 6." + guide_once(),
+            DeprecationWarning,
+            stacklevel=_user_stacklevel(),
+        )
     pressure_ratio = _choked_pressure_ratio(
         "expansion_ratio_from_pressure", chamber_pressure, exit_pressure, gamma
     )
@@ -316,7 +344,7 @@ if __name__ == "__main__":
             exit_pressures.append(exit_pressure)
             ers.append(
                 expansion_ratio_from_pressure(
-                    chamber_pressure, exit_pressure, gamma(ox_for_test), ox_for_test
+                    chamber_pressure, exit_pressure, gamma(ox_for_test)
                 )
             )
     data = pd.DataFrame(

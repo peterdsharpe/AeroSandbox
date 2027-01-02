@@ -482,6 +482,13 @@ def test_mass_wires():
     insulation = np.pi * 4.82e-3 * 0.2e-3 * 10 * 1700
     insulated = mass_wires(**kwargs, material="copper", return_dict=True)
     assert insulated["mass_total"] == pytest.approx(bare + insulation, rel=0.02)
+    # The same keys without insulation, with none of it; the inputs, keys before version 5, say what to use
+    parts = mass_wires(**kwargs, material="copper", insulated=False, return_dict=True)
+    assert list(parts) == list(insulated) and "material" not in dict(parts)
+    assert (parts["mass_total"], parts["mass_insulator"], parts["area_insulator"]) == (bare, 0, 0)
+    assert parts["radius_insulator"] == parts["radius_conductor"] == insulated["radius_conductor"]
+    with pytest.raises(KeyError, match="input"):
+        parts["material"]
 
     # At 6 kV, it has to be 2 mm thick, for a safety factor of 4 on the dielectric strength.
     insulated = mass_wires(

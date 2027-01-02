@@ -308,7 +308,7 @@ cases = {
     "solid rocket": (
         lambda p_c, p_e, w: [
             propulsion_small_solid_rocket.expansion_ratio_from_pressure(
-                p_c, p_e, propulsion_small_solid_rocket.gamma(w), w
+                p_c, p_e, propulsion_small_solid_rocket.gamma(w)
             ),
             propulsion_small_solid_rocket.thrust_coefficient(
                 p_c, p_e, propulsion_small_solid_rocket.gamma(w), p_a=9e4, er=4

@@ -124,6 +124,10 @@ def test_mass_wing_by_hand():
     assert mass_wing_basic_structure(
         *inputs, k_e=1, strut_y_location=0.4 * b / 2
     ) == pytest.approx(0.84**0.55 * basic, rel=2e-3)
+    parts = mass_wing_basic_structure(*inputs, k_e=1, return_dict=True)
+    assert (parts["mass_wing_basic"], parts["span_structural"]) == (pytest.approx(basic, rel=2e-3), pytest.approx(b_s))
+    with pytest.raises(KeyError, match="cos_sweep_half_chord"):  # In degrees, without `_deg`: gone in version 5
+        parts["sweep_half_chord"]
 
     S_f = wing.control_surface_area()
     assert S_f == pytest.approx(0.22 * S, rel=1e-3)
@@ -155,6 +159,8 @@ def test_mass_wing_by_hand():
         basic + 1.2 * (flaps + 0.015 * basic), rel=2e-3
     )
     assert parts["mass_basic_wing"] == pytest.approx(basic, rel=2e-3)
+    with pytest.raises(KeyError, match="input"):  # A key before version 5
+        parts["wing"]
     assert mass_wing(
         *inputs,
         k_e=1,

@@ -354,7 +354,7 @@ ROWS: list[Row] = [
     *[row(f"library.propulsion_small_solid_rocket.{f}", oxamide_fraction=0.1) for f in (
         "burn_rate_coefficient", "c_star", "gamma")],
     row("library.propulsion_small_solid_rocket.expansion_ratio_from_pressure", chamber_pressure=2e6, exit_pressure=1e5,
-        gamma=1.2, oxamide_fraction=0.1),
+        gamma=1.2),
     row("library.propulsion_small_solid_rocket.thrust_coefficient", chamber_pressure=2e6, exit_pressure=1e5, gamma=1.2),
     row("library.aeroacoustics.airfoil_self_noise", lambda frequency, velocity: get_object(
         "library.aeroacoustics.airfoil_self_noise")(frequency, velocity, 0.2, 1.0, alpha_deg=3.0,
