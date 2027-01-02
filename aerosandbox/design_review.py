@@ -150,6 +150,15 @@ def review(
     states. Then the review shows each quantity's worst state, named by its numbers, and its range over the states.
     Tensors of PyTorch and arrays of JAX are read as their numbers.
 
+    The modes are those of `trim.linearize().modes()`, by the same equations, of each state as given: with the added
+    mass of the air, the forces by the first analysis as they change with the speed, the angles and the rates, the
+    flight path angle of the `Trim` whose `op_point` it is (else level flight), and the bank of a steady turn at the
+    op_point's rates. So for a trimmed state, `asb.review(trim.airplane, trim.op_point, mass_props)` gives the modes
+    of `trim.linearize()`. Where the forces don't balance ("Not trimmed"), what is missing is held fixed in body axes,
+    as the thrust is there. The thrust, along the flight path, stays the same when the speed changes: where the
+    phugoid grows so, but dies out at constant power (a propeller's thrust falls as the speed grows), the line says
+    both. An analysis without exact derivatives (`asb.AVL`) gives the modes of `get_modes()` instead, of level flight.
+
     What it finds (`Finding.check`), each without a chosen threshold but the factor of 2 of "references": an event of
     sign, one of the design's numbers against another, or a rank among the 2,174 airfoils of the database:
 
@@ -197,6 +206,8 @@ def review(
     once for the same numbers), so a loop of 1000 reviews takes about 5 s. With `op_point`, the second opinion takes
     0.2 s and 0.7 s there, most of it the lattice (2.7 s a state on a glider of 15 cross-sections and Kulfan airfoils of
     its own). Ask for less with `analyses=(asb.AeroBuildup,)`: no second opinion, about 0.04 s on top of the geometry.
+    With `mass_props`, the modes add about one more run of the first analysis: 0.07 s for four speeds of a glider of 2
+    cross-sections a wing, 0.3 s for one state of the glider of 15 (9% and 13% of the review with its second opinion).
 
     Parameters
     ----------
@@ -211,7 +222,7 @@ def review(
         `functools.partial(asb.AeroBuildup, model_size="medium")` to set their options, as `asb.Trim` takes them. Each
         is called as `analysis(airplane=..., op_point=...)`, with `airplane.xyz_ref` at the centers of gravity, and its
         `run_with_stability_derivatives()` gives "CL", "CLa", "x_np", "Cnb", "Clb" and others. The modes come from the
-        first, which then also gives the derivatives by rates. Names are shown from the class; two of one class with the
+        first, whose `run()` they differentiate. Names are shown from the class; two of one class with the
         options in which they differ. The lattice has the lifting line's strips: 4 per section, 10 chordwise.
 
     Returns
@@ -242,7 +253,8 @@ def review(
           `mass_props`.
         * "least_confidence": NeuralFoil's least "value", and where: "wing", "path", "xsecs" and "states" as in
           `Finding.data`; {} where no analysis gives it.
-        * "modes": as `get_modes()` gives them, by the first analysis; {} without `mass_props`.
+        * "modes": as `trim.linearize().modes()` gives them (the names and keys of `get_modes()`), by the first
+          analysis; {} without `mass_props`.
         * "throw": by the name of each control surface with `deflection_limits_deg`, its "deflection_deg" in each state,
           its "deflection_limits_deg" (least, greatest), and "left_deg", how far its hinge can still move to the nearer
           one, the least of its sides (the mirrored side of one that is not symmetric deflects the other way), negative
@@ -987,8 +999,8 @@ class _Reviewer:
         for i, (analysis, name) in enumerate(zip(self.analyses, names)):
             start = time.perf_counter()
             try:
-                if i == 0:  # With the derivatives by rates where the modes follow
-                    run = self._run(analysis, about(onp.arange(n)), op_n, rates=mass_n is not None)
+                if i == 0:  # (The modes differentiate it themselves)
+                    run = self._run(analysis, about(onp.arange(n)), op_n, rates=False)
                     alpha = onp.broadcast_to(onp.asarray(op_n.alpha_deg, dtype=float), (n,))
                     self._components = run.get("wing_aero_components")
                     r = _arrays(run, n)
@@ -1339,17 +1351,73 @@ class _Reviewer:
                  "deflection_deg": float(throw["deflection"][w]), "limit_deg": float(limit)}))  # fmt: skip
         return section
 
+    def _get_modes(self) -> tuple[dict, dict | None, str]:
+        """
+        The modes by the first analysis, by the equations of `Trim.linearize()`, at each state as given: its flight path
+        angle that of its `Trim` (level where the op_point has none), its bank that of a steady turn at its rates, and
+        what no force balances held fixed in body axes, as the thrust is there. Also the phugoid at constant power
+        (where the thrust that the flight path needs is positive), and the words of the title. An analysis without
+        exact derivatives gives the modes of `get_modes()`, of level flight, from its stability derivatives.
+        """
+        from aerosandbox.aerodynamics import AVL
+        from aerosandbox.dynamics.flight_dynamics.airplane import get_modes
+        from aerosandbox.dynamics.flight_dynamics.linearized_flight import _modes_of
+        from aerosandbox.dynamics.flight_dynamics.trim import _linearize, _state_of
+        from aerosandbox.numpy._unsolved import NoValueYet
+
+        states, first, g = self.states, self._first, 9.81
+        assert states is not None and states.op_point is not None and states.mass_props is not None and first is not None
+        n, op, mass = states.n, states.op_point, states.mass_props
+        analysis, about = self.analyses[0], self._airplane_at(onp.arange(n))
+        example = analysis(airplane=about, op_point=op)
+        if getattr(example, "_has_exact_derivatives", lambda: not isinstance(example, AVL))():
+            assert self.op_point is not None
+            angle = self.op_point._get_flight_path_angle_deg()  # That of its `Trim`, if any
+            gamma = onp.reshape(onp.broadcast_to(onp.asarray(0.0 if angle is None else angle, dtype=float), states.shape), n)
+            # The bank of a steady turn at these rates: they are the turn rate g tan(bank) / V about the vertical
+            turn = op.convert_axes(op.p, op.q, op.r, from_axes="body", to_axes="wind")
+            speed = onp.asarray(op.velocity, dtype=float)
+            bank = onp.degrees(onp.arcsin(onp.clip(speed * turn[2] / (g * np.cosd(gamma)), -1, 1)))
+            down = (-np.sind(gamma), np.cosd(gamma) * np.sind(bank), np.cosd(gamma) * np.cosd(bank))
+            try:
+                A, B = _linearize(about, op, mass, lambda changes, flow: analysis(airplane=about, op_point=flow).run(),
+                                  down=down, shape=(n,), g=g)  # fmt: skip
+            except NoValueYet:
+                pass
+            else:
+                modes = _modes_of(A, g, op.velocity, first["CD"], first["CL"])
+                # At constant power, T = P / V, the thrust along the flight path falls as the speed grows
+                thrust = onp.maximum(first["D"] + onp.asarray(mass.mass, dtype=float) * g * np.sind(gamma), 0)
+                direction = onp.stack(_state_of(op, down)[:3], axis=-1) / speed[:, None]  # dV / d(u, v, w)
+                by_state = onp.concatenate([-(thrust / speed)[:, None] * direction, onp.zeros((n, 5))], axis=-1)
+                power = _modes_of(A + B[..., -1:] * by_state[:, None, :], g, op.velocity, first["CD"], first["CL"])
+
+                def angles(values: onp.ndarray) -> str:
+                    lo, hi = onp.min(values), onp.max(values)
+                    return f"{lo:.3g}" if lo == hi else f"{lo:.3g} to {hi:.3g}"
+
+                level = onp.all(gamma == 0)
+                path = ("level" if level else f"climbing at {angles(gamma)} deg" if onp.all(gamma >= 0) else
+                        f"descending at {angles(-gamma)} deg" if onp.all(gamma <= 0) else
+                        f"at a flight path angle of {angles(gamma)} deg")  # fmt: skip
+                path += " (for a climb, review the op_point of its Trim)" if level else " (from its Trim)"
+                turning = f"turning at a bank of {angles(bank)} deg" if onp.any(onp.abs(bank) >= 0.05) else "straight"
+                return modes, power["phugoid"], f"{turning} and {path}, with the air's added mass"
+        # Numbers only: the modes of level flight from the stability derivatives, with those by rates
+        aero = _arrays(self._run(analysis, about, op, rates=True), n)
+        modes = get_modes(about, op, mass, aero, g=g)
+        return modes, None, ("as in straight, level flight (in a climb or a turn the spiral can differ, even in sign), "
+                             "from its stability derivatives, since it gives no exact derivatives")  # fmt: skip
+
     def _modes(self) -> _Printed | None:
         if self.op_point is None or self.mass_props is None or self._first is None:
             return None
-        from aerosandbox.dynamics.flight_dynamics.airplane import get_modes
-
         states = self.states
         assert states is not None and states.op_point is not None and states.mass_props is not None
         n = states.n
-        modes = get_modes(self._airplane_at(onp.arange(n)), states.op_point, states.mass_props, self._first)
-        section = _Printed(f"Modes by {self.names[0]}, as in straight, level flight (in a climb or a turn the spiral can "
-                          f"differ, even in sign)")  # fmt: skip
+        states.mass_props._check_that_it_has_inertia()
+        modes, power, title = self._get_modes()
+        section = _Printed(f"Modes by {self.names[0]}, {title}")
         if self._untrimmed is not None and self._untrimmed[0].any():
             untrimmed, cm, spread = self._untrimmed
             w = int(onp.nanargmax(onp.where(untrimmed, onp.abs(cm), onp.nan)))
@@ -1371,10 +1439,17 @@ class _Reviewer:
             label = name.replace("_", " ")
             gone = ~onp.isfinite(wn) | (zeta <= -1)  # A real root > 0
             slow = onp.isfinite(wn) & (zeta >= 1)  # Two real roots < 0: no oscillation
+            # A phugoid that grows with the thrust held, but not at constant power: the propulsion decides
+            decides = (onp.zeros(n, dtype=bool) if name != "phugoid" or power is None else
+                       (arr(modes[name]["eigenvalue_real"]) > 0) & (arr(power["eigenvalue_real"]) < 0))  # fmt: skip
             if n == 1:
                 parts.append(f"{label} diverges (a real root > 0)" if gone[0] else
                              f"{label} doesn't oscillate (damping {zeta[0]:.2f}): time constants {constants(wn[0], zeta[0])}"
                              if slow[0] else f"{label} {wn[0] / (2 * onp.pi):.3g} Hz, damping {zeta[0]:.2f}")  # fmt: skip
+                if decides[0]:
+                    assert power is not None
+                    parts[-1] += (f" with the thrust held, dies out at constant power (damping "
+                                  f"{arr(power['damping_ratio'])[0]:.2f}): it depends on the propulsion")  # fmt: skip
                 continue
             if gone.all():
                 parts.append(f"{label} diverges in all states")
@@ -1389,7 +1464,11 @@ class _Reviewer:
                 root = onp.sqrt(zeta[slow] ** 2 - 1)
                 taus = f"time constants {onp.min(1 / (wn[slow] * (zeta[slow] + root))):.3g} to {onp.max(1 / (wn[slow] * (zeta[slow] - root))):.3g} s"
                 text += f"; doesn't oscillate in {slow.sum()} states: {taus}" if swings.any() else f"; doesn't oscillate: {taus}"
-            parts.append(text + (f"; diverges in {gone.sum()} states" if gone.any() else ""))
+            text += f"; diverges in {gone.sum()} states" if gone.any() else ""
+            if decides.any():
+                text += (f"; grows with the thrust held but dies out at constant power in {decides.sum()} states: it "
+                         "depends on the propulsion")  # fmt: skip
+            parts.append(text)
         section.lines += ["  " + "; ".join(parts)] if n == 1 else [f"  {p}" for p in parts]
         tau = -1 / arr(modes["roll_subsidence"]["eigenvalue_real"])
         spiral = arr(modes["spiral"]["eigenvalue_real"])

@@ -818,6 +818,58 @@ def test_review_of_a_trimmed_batch_takes_the_deflections_of_each_state():
             alone["modes"]["short_period"]["damping_ratio"], rel=1e-6)
 
 
+@pytest.mark.filterwarnings("error:.*design review")
+def test_review_modes_are_those_of_linearize():
+    """
+    The review's modes are those of `trim.linearize().modes()` at a trim, to rounding, where `get_modes()` (level flight,
+    coefficients that don't change with the speed) gets a sign wrong: the phugoid of a glider at a low Reynolds number,
+    and the spiral of a batch of steep climbs.
+    """
+
+    def same_modes(review, trim):
+        for mode, values in trim.linearize().modes().items():
+            for key, value in values.items():
+                assert np.asarray(review["modes"][mode][key]) == pytest.approx(np.asarray(value), rel=1e-6, abs=1e-9, nan_ok=True)
+
+    # The glider of design-studies.qmd at 14 m/s (Re 240,000): the SD7037's moment changes with the speed, Cmu -0.019
+    foil, tail_foil = asb.KulfanAirfoil("sd7037"), asb.KulfanAirfoil("naca0008")
+    span, chord, mass, x_cg = 2.0, 0.322, 0.71, 0.095  # Its design for 8 h of building
+    glider = Airplane(wings=[
+        Wing(name="Wing", symmetric=True, xsecs=[WingXSec([0, 0, 0], chord, twist_deg=2, airfoil=foil),
+                                                 WingXSec([0.1 * chord, span / 2, 0.05 * span], 0.5 * chord, airfoil=foil)]),
+        Wing(name="Tail", symmetric=True, xsecs=[
+            WingXSec([0.9, 0, 0], 0.11, airfoil=tail_foil, control_surfaces=[asb.ControlSurface("Elevator")]),
+            WingXSec([0.93, 0.25, 0], 0.07, airfoil=tail_foil)]),
+        Wing(name="Fin", xsecs=[WingXSec([0.86, 0, 0], 0.12, airfoil=tail_foil), WingXSec([0.92, 0, 0.16], 0.07, airfoil=tail_foil)]),
+    ])  # fmt: skip
+    mass_props = asb.MassProperties(mass=mass, x_cg=x_cg, Ixx=mass * (0.2 * span) ** 2, Iyy=0.05, Izz=mass * (0.25 * span) ** 2)
+    glide = asb.Trim(glider, asb.OperatingPoint(velocity=14.0), mass_props, ["Elevator"], thrust=0)
+    review = asb.review(glide.airplane, glide.op_point, mass_props, analyses=(asb.AeroBuildup,))
+    same_modes(review, glide)
+    assert review["modes"]["phugoid"]["eigenvalue_real"] > 0.1  # It grows (+0.18 1/s in a flight in time)
+    aero = asb.AeroBuildup(glide.airplane, glide.op_point).run_with_stability_derivatives()
+    with warnings.catch_warnings():  # (Of the equations of level flight in a descent, where it sees a sign change)
+        warnings.simplefilter("ignore")
+        assert asb.get_modes(glide.airplane, glide.op_point, mass_props, aero)["phugoid"]["eigenvalue_real"] < 0
+    assert "Modes by AeroBuildup, straight and descending at " in str(review)
+
+    # Steep climbs, (2,) speeds by (2, 1) loadings: the spiral grows, where the equations of level flight say that it
+    # dies out in 3 of the 4 states
+    airplane = make_reviewed_airplane()
+    for xsec in airplane.parts[1].xsecs[:2]:
+        xsec.control_surfaces = [asb.ControlSurface(name="Elevator", hinge_point=0.7)]
+    loadings = asb.MassProperties(mass=np.array([[1.0], [1.4]]), x_cg=np.array([[0.05], [0.07]]), Ixx=0.1, Iyy=0.1, Izz=0.2)
+    climb = asb.Trim(airplane, asb.OperatingPoint(velocity=np.array([10.0, 14.0])), loadings, ["Elevator"], flight_path_angle_deg=20.0)
+    review = asb.review(climb.airplane, climb.op_point, loadings, analyses=(asb.AeroBuildup,))
+    same_modes(review, climb)
+    assert np.shape(review["modes"]["spiral"]["eigenvalue_real"]) == (2, 2)
+    assert np.all(review["modes"]["spiral"]["eigenvalue_real"] > 0) and "climbing at 20 deg (from its Trim)" in str(review)
+    aero = asb.AeroBuildup(climb.airplane, climb.op_point, xyz_ref=loadings.xyz_cg).run_with_stability_derivatives()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert np.sum(asb.get_modes(climb.airplane, climb.op_point, loadings, aero)["spiral"]["eigenvalue_real"] < 0) == 3
+
+
 def test_review_says_what_a_failed_analysis_leaves_out():
     def broken(airplane, op_point):
         raise ValueError("no such wing")
