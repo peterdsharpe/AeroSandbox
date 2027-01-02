@@ -836,8 +836,9 @@ def test_review_shows_the_margin_over_two_degrees_where_it_decides_otherwise():
         Wing(xsecs=[WingXSec([4.04, 0, -0.30], 1.12, airfoil=naca0012), WingXSec([4.24, 0, 0.91], 0.81, airfoil=naca0012)]),
     ], fuselages=[asb.Fuselage(xsecs=[asb.FuselageXSec(xyz_c=[x, 0, z], radius=radius, shape=3) for x, z, radius in [
         (-1.52, -1.22, 0), (-1.50, -1.22, 0.46), (-0.61, -1.17, 0.52), (0, -0.91, 0.82), (1.63, -0.82, 0.70), (5.16, -0.67, 0.09)]])])
-    loadings = asb.mass_properties_from_radius_of_gyration(mass=np.array([[560], [757]]), x_cg=0.5718 + np.array([[-0.16], [0]]), z_cg=-0.6,
-                                                           radius_of_gyration_x=1.3, radius_of_gyration_y=1.4, radius_of_gyration_z=1.7)
+    mass = np.array([[560], [757]])  # The trim guide's loadings: with the pilot alone, and full
+    loadings = asb.MassProperties(mass=mass, x_cg=0.5718 + np.array([[-0.16], [0]]), z_cg=-0.6, Ixx=mass * 1.3**2, Iyy=mass * 1.4**2,
+                                  Izz=mass * 1.7**2)  # fmt: skip
     trims = asb.Trim(airplane, asb.OperatingPoint(velocity=np.array([30, 40, 50])), loadings, controls=["Elevator"])
     review = asb.review(trims.airplane, trims.op_point, loadings, analyses=(asb.AeroBuildup,))
     local, secant = (review["analyses"]["AeroBuildup"][key][1, 2] for key in ("static_margin", "static_margin_secant"))
