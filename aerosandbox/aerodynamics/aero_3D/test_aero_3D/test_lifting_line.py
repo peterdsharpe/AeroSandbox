@@ -1139,12 +1139,16 @@ def test_offset_between_the_lifting_lines_of_an_h_tail():
     assert get_Cm(0.1, tail_semispan=1.201) == pytest.approx(get_Cm(0.1), rel=0.01)
 
 
-def test_strut_to_the_tip_of_a_wing():
-    """At a small angle, the lifting lines must keep their distance, also if the wings meet end to end."""
+@pytest.mark.parametrize("Analysis", [asb.LiftingLine, asb.VortexLatticeMethod])
+def test_strut_to_the_tip_of_a_wing(Analysis):
+    """
+    At a small angle, the lifting lines must keep their distance, also if the wings meet end to end. There, the tip vortices
+    of the two are resolved: the core of the wake of one where it reaches another wing does not blur them.
+    """
 
     def get_CL(distance_from_tip, spanwise_resolution=4):
         y = 4 - distance_from_tip
-        return asb.LiftingLine(
+        return Analysis(
             airplane=asb.Airplane(
                 wings=[
                     asb.Wing(
