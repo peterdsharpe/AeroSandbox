@@ -281,6 +281,8 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `` `lower_weights` must be one vector of weights `` | The weights of one `KulfanAirfoil` are one vector. An array (8, n) for n airfoils would be read as n weights of 8 airfoils, by the rule of the batch first. | `torch.vmap()` or `jax.vmap()` of a function of one airfoil, or a loop |
 | `An airfoil is one shape` | An array of `TE_thickness` or `leading_edge_weight` of a `KulfanAirfoil`, or of the deflection of `add_control_surface()`, would be a batch of airfoils. | `torch.vmap()` or `jax.vmap()` of a function of one airfoil, or a loop; for a wing, `AeroBuildup` takes arrays of deflections |
 
+| ``The operating point has `beta_deg` = 5 deg, but with 3 `controls` ... the trim finds the sideslip angle itself``, or the same for `p`, `q` or `r`, from `asb.Trim` | With two or three controls and a bank angle, a trim finds the sideslip angle, and it sets the angular rates itself: version 4 dropped the given ones without a word. | `bank_angle_deg=None, turning=False` with three controls, to trim at that sideslip; else `beta_deg=0` |
+
 These arguments, methods and keys have other names:
 
 | Version 4 | Version 5 |

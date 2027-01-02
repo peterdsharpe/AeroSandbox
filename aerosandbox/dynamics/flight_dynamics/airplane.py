@@ -118,7 +118,8 @@ def _linearized_dynamics(
     # The op_point of a `Trim` knows its flight path angle: there, warn where the terms of its climb, theta_0 in stability
     # axes (Etkin and Reid, "Dynamics of Flight", 3rd ed., 1996, eqs. 4.9,18 and 4.9,19), give the spiral or a longitudinal
     # mode another sign
-    kept = getattr(op_point, "_flight_path", (0.0,))[0]  # (Of a level trim, 0: nothing to check, at no cost)
+    of_trim = op_point._of_trim()
+    kept = 0.0 if of_trim is None else of_trim.flight_path_angle_deg  # (Of a level trim, 0: nothing to check, at no cost)
     angle = op_point._get_flight_path_angle_deg() if np.library_of(kept) is not None or onp.any(kept) else None
     if angle is not None:
         cos, sin = np.cosd(angle), np.sind(angle)

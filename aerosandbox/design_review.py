@@ -1475,6 +1475,10 @@ class _Reviewer:
             w = int(onp.nanargmax(onp.where(untrimmed, onp.abs(off), onp.nan)))
             where = "" if n == 1 else f" in {untrimmed.sum()} of {n} states, the most at {states.short[w]}"
             thrust = " with its Trim's thrust" if onp.any(self._thrust_moments()[:, w] != 0) else ""
+            kept = self.op_point._of_trim()
+            if not thrust and kept is not None and kept.thrust_moment is not None:  # Kept, but no longer of these states
+                changed = "the op_point" if self.op_point._get_flight_path_angle_deg() is None else "the propulsors or the mass"
+                thrust = f" without its Trim's thrust: {changed} changed since"
             turns = onp.any(self._rotation_moments()[:, w] != 0)
             need = thrust + ("," if thrust and turns else "") + (" beyond what its rotation needs" if turns else "")
             differ = f", more than the analyses differ ({spread[w]:.3f})" if len(self._first_names) > 1 else ""

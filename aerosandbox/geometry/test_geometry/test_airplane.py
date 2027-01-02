@@ -951,6 +951,7 @@ def test_review_counts_the_moment_of_a_trims_thrust(tmp_path):
         faster = trim.op_point.copy()
         faster.velocity = 15.0
         assert faster._get_thrust_moment(trim.airplane, one) is None
+        assert "about the CG without its Trim's thrust: the op_point changed since" in str(review_of(moved, faster))
         for mass_props in (asb.MassProperties(mass=1.1, x_cg=0.05), asb.MassProperties(mass=1.0, x_cg=0.06)):
             assert trim.op_point._get_thrust_moment(trim.airplane, mass_props) is None
         other = trim.airplane.copy()
