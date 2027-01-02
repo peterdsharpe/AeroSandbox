@@ -359,6 +359,29 @@ def test_chart(airfoil):
         assert (areas[2] - areas[3]) / 3 == pytest.approx(areas[0] - areas[1], rel=1e-7, abs=1e-15)
 
 
+@pytest.mark.parametrize("n", [17, 33])
+def test_chart_of_a_cambered_nose(n):
+    """
+    The nose of a cambered airfoil is between two of its points: the chart's leading edge is at the least x of the
+    parabola through the point of the least x and its neighbors, so the curve of a NACA 4412 of n cosine-spaced points
+    a side stays within 1e-4 of the chord of the true one (the least sampled x as the nose: 1.1e-3 and 1.0e-3 for 17 and
+    33 points; 4.6.2's spline by length: 7.6e-4 and 3.2e-4).
+    """
+    import numpy as onp
+
+    from aerosandbox.geometry import _chart
+    from aerosandbox.geometry.airfoil.airfoil_families import get_NACA_coordinates
+
+    chart = _chart.chart_of(Airfoil("coarse", coordinates=get_NACA_coordinates("naca4412", n_points_per_side=n)))
+    a = onp.linspace(0, onp.pi, 501)
+    curve = onp.concatenate([onp.stack(chart.evaluate(side, a)[:2], axis=1) for side in (0, 1)])
+    fine = onp.asarray(get_NACA_coordinates("naca4412", n_points_per_side=2001), float)
+    start, step = fine[:-1], onp.diff(fine, axis=0)
+    t = onp.clip(onp.sum((curve[:, None] - start) * step, axis=2) / onp.sum(step**2, axis=1), 0, 1)
+    distances = onp.min(onp.linalg.norm(curve[:, None] - (start + t[..., None] * step), axis=2), axis=1)
+    assert onp.max(distances) < 1e-4
+
+
 def test_chart_of_points_in_other_orders():
     """
     Points that start at the nose and run round the loop (as 4.6 read them) give the same curve as those from the upper

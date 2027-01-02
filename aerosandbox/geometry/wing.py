@@ -2517,7 +2517,15 @@ class Wing(AeroSandboxObject):
                 x, z, dz = (
                     sum(np.reshape(s, (-1, 1)) * o[None, c] for s, o in zip(shares, outlines)) for c in (0, 1, 3)
                 )
-                m = [np.sum(sample_weights * x ** (p + 1) * z**q * dz, axis=-1) / (p + 1) for p, q in POWERS]
+                if np.is_number(x) and np.is_number(z) and np.is_number(dz):  # All products of powers at once
+                    xs, zs = [x * sample_weights * dz], [onp.ones_like(z)]
+                    for _ in range(3):
+                        xs.append(xs[-1] * x)
+                        zs.append(zs[-1] * z)
+                    products = onp.einsum("ptn,qtn->tpq", onp.stack(xs), onp.stack(zs))
+                    m = [products[:, p, q] / (p + 1) for p, q in POWERS]
+                else:
+                    m = [np.sum(sample_weights * x ** (p + 1) * z**q * dz, axis=-1) / (p + 1) for p, q in POWERS]
 
             return section_integrals((p, p1), (u, u1), (v, v1), m, (stop - start) * node_weights)
 
@@ -2966,16 +2974,26 @@ class Wing(AeroSandboxObject):
         if self.loft == "smooth" or self._curve is not None:
             from aerosandbox.geometry._loft import PIECES
 
-            if self._curve is None:
-                return self.subdivide_sections(PIECES)._check_folds_of_pieces(what, error, self.name, PIECES)
-            return self._check_folds_of_pieces(what, error, self.name, PIECES, frames, coordinates, span_directions)
-        return self._check_folds_of_pieces(what, error, self.name, 1, frames, coordinates, span_directions, kept, dets)
+            if self._curve is None:  # (Of numbers, kept where it doesn't fold, as the pieces take long to make)
+                key = _numbers_key(self)
+                if key is not None and _kept(("no folds", key)):
+                    return None
+                if not self.subdivide_sections(PIECES)._check_folds_of_pieces(what, error, self.name, PIECES) and key:
+                    _keep(("no folds", key), True)
+                return None
+            self._check_folds_of_pieces(what, error, self.name, PIECES, frames, coordinates, span_directions)
+            return None
+        self._check_folds_of_pieces(what, error, self.name, 1, frames, coordinates, span_directions, kept, dets)
+        return None
 
     def _check_folds_of_pieces(
         self, what: str, error: bool, name: str, per_section: int, frames=None, coordinates=None, span_directions=None,
         kept=None, dets=None,
-    ) -> None:
-        """Do what `_check_folds()` does, on this straight loft, whose sections are `per_section` of those named."""
+    ) -> bool:
+        """
+        Do what `_check_folds()` does, on this straight loft, whose sections are `per_section` of those named; whether
+        it folds.
+        """
         directions, has_span = self._get_span_directions() if span_directions is None else span_directions
         frames = self._skin_frames(span_directions=(directions, has_span)) if frames is None else frames
         coordinates = self._outline_coordinates() if coordinates is None else coordinates
@@ -2986,7 +3004,7 @@ class Wing(AeroSandboxObject):
         numbers = all(np.library_of(a) is None for a in arrays)
         values = [onp.asarray(a if numbers else np.get_value(a), dtype=float) for a in arrays[:5]] + [coordinates]
         if not numbers and any(onp.isnan(onp.sum(v)) for v in values[:5] + coordinates[:1]):  # Traced by JAX
-            return
+            return False
 
         def decide(*values):  # The section that folds most, or -1
             points = values[5] if len(values) > 5 else coordinates
@@ -3009,7 +3027,7 @@ class Wing(AeroSandboxObject):
         else:
             folded = hold(decide, *arrays, message=f"whether the skin of the wing '{name}' folds over")
         if folded < 0:
-            return
+            return False
         margin = _fold_margins(has_span, *values)[folded]
         length = onp.sum((values[0][folded + 1] - values[0][folded]) * values[3][folded])
         i = folded // per_section
@@ -3029,6 +3047,7 @@ class Wing(AeroSandboxObject):
         import warnings
 
         warnings.warn(message, stacklevel=_user_stacklevel())
+        return True
 
     def _charts(self) -> list:
         """

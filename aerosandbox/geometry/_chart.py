@@ -139,7 +139,9 @@ class _PointsChart(_Chart):
         self.turns_back = next(
             (name for name, s in zip(("upper", "lower"), sides) if onp.any(onp.diff(values[s, 0]) <= 0)), None
         )
-        self.linear = self._polygons(values, sides) if self.turns_back is None else [False, False]
+        self.linear = [False, False]
+        if self.turns_back is None:  # Sides that are polygons
+            self.linear = [is_polygon(values[s], upper=k == 0) for k, s in enumerate(sides)]
         if (not self.nose and self.turns_back is None and not any(self.linear)
                 and values[first - 1, 1] > values[first, 1] > values[first + 1, 1]):
             self._through_the_nose(values, x, z, first, numbers)
@@ -277,36 +279,6 @@ class _PointsChart(_Chart):
         self._corners = [onp.union1d(onp.abs(theta_values[[k for k in breaks if side_of[k] == s]]), [0.0, onp.pi])
                          for s in (0, 1)]
 
-    def _polygons(self, values: onp.ndarray, sides: list) -> list[bool]:
-        """
-        Whether each side is a polygon, by the rule of `Airfoil.repanel()`: where the cubic spline through its points by
-        their length along the side (with a vertical tangent at the leading edge, and no curvature at the trailing
-        edge) leaves the straight lines between them by more than 1% of the side's length, at 100 points spaced as
-        np.cosspace along it. The airfoils of the database stay below 0.6%; a plate or a diamond is above 6%. In NumPy.
-        """
-        result = []
-        for s in sides:
-            points = values[s]  # From the leading edge
-            lengths = onp.concatenate([[0.0], onp.cumsum(onp.hypot(*onp.diff(points, axis=0).T))])
-            total = lengths[-1]
-            if not total > 0:
-                result.append(True)
-                continue
-            at = total * (1 - onp.cos(onp.linspace(0, onp.pi, 100))) / 2
-            k = _bisect(lengths, at)
-            h = onp.diff(lengths)
-            u = ((at - lengths[k]) / h[k])[:, None]
-            slopes = onp.stack(
-                [onp.asarray(_spline_slopes_of_library(list(lengths), list(points[:, c]), "clamped", v, "natural"), dtype=float)
-                 for c, v in ((0, 0.0), (1, -1.0 if s[-1] > s[0] else 1.0))],
-                axis=1,
-            )  # At the nose, the tangent (0, 1) of the upper side, (0, -1) of the lower one
-            h00, h10, h01, h11 = 2 * u**3 - 3 * u**2 + 1, u**3 - 2 * u**2 + u, 3 * u**2 - 2 * u**3, u**3 - u**2
-            spline = h00 * points[k] + h10 * h[k, None] * slopes[k] + h01 * points[k + 1] + h11 * h[k, None] * slopes[k + 1]
-            lines = points[k] + u * (points[k + 1] - points[k])
-            result.append(bool(onp.max(onp.hypot(*(spline - lines).T)) > 0.01 * total))
-        return result
-
     def knots(self, side: int) -> onp.ndarray:
         return self._knots[side]
 
@@ -341,6 +313,34 @@ class _PointsChart(_Chart):
         z = h00 * z0 + h10 * h * m0 + h01 * z1 + h11 * h * m1
         dz = (d00 * z0 + d01 * z1) / h + d10 * m0 + d11 * m1
         return x, z, dx, dz
+
+
+def is_polygon(points: onp.ndarray, upper: bool) -> bool:
+    """
+    Whether a side of an airfoil (points (point, 2) from its leading edge, numbers) is a polygon, such as a flat plate's
+    or a diamond's: the rule of `Airfoil.repanel()` and of the charts. Where the cubic spline through its points by
+    their length along the side (with the vertical tangent (0, 1) at the leading edge of the upper side, (0, -1) of the
+    lower one, and no curvature at the trailing edge) leaves the straight lines between them by more than 1% of the
+    side's length, at 100 points spaced as np.cosspace along it. The airfoils of the database stay below 0.6%; a plate
+    or a diamond is above 6%.
+    """
+    lengths = onp.concatenate([[0.0], onp.cumsum(onp.hypot(*onp.diff(points, axis=0).T))])
+    total = lengths[-1]
+    if not total > 0:
+        return True
+    at = total * (1 - onp.cos(onp.linspace(0, onp.pi, 100))) / 2
+    k = _bisect(lengths, at)
+    h = onp.diff(lengths)
+    u = ((at - lengths[k]) / h[k])[:, None]
+    slopes = onp.stack(
+        [onp.asarray(_spline_slopes_of_library(list(lengths), list(points[:, c]), "clamped", v, "natural"), dtype=float)
+         for c, v in ((0, 0.0), (1, 1.0 if upper else -1.0))],
+        axis=1,
+    )
+    h00, h10, h01, h11 = 2 * u**3 - 3 * u**2 + 1, u**3 - 2 * u**2 + u, 3 * u**2 - 2 * u**3, u**3 - u**2
+    spline = h00 * points[k] + h10 * h[k, None] * slopes[k] + h01 * points[k + 1] + h11 * h[k, None] * slopes[k + 1]
+    lines = points[k] + u * (points[k + 1] - points[k])
+    return bool(onp.max(onp.hypot(*(spline - lines).T)) > 0.01 * total)
 
 
 def _corners_of(points: onp.ndarray, angles: onp.ndarray, smooth: Sequence[int] = (),

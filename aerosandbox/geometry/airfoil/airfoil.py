@@ -1520,7 +1520,7 @@ class Airfoil(Polygon):
                 "re-running Airfoil.repanel()."
             )
 
-        def resample(coordinates, distances, bc_type):
+        def resample(coordinates, distances, bc_type, upper):
             new_distances = spacing_function_per_side(
                 0, distances[-1], n_points_per_side
             )
@@ -1534,28 +1534,31 @@ class Airfoil(Polygon):
                 ],
                 axis=1,
             )
-            # At corners between few points, splines overshoot far. This limit has a wide margin: the
-            # airfoils in the database stay below 0.6%, and a plate or a diamond airfoil is above 6%.
-            overshoot = np.max(np.linalg.norm(on_spline - on_lines, axis=1))
-            is_polygon = bool(
-                hold(
-                    lambda overshoot, length: overshoot > 0.01 * length,
-                    overshoot,
-                    distances[-1],
-                    message=f"whether the points of the airfoil '{self.name}' are the corners of a polygon",
-                )
+            # At corners between few points, splines overshoot far: the rule of the charts, `_chart.is_polygon()`
+            import numpy as onp
+
+            from aerosandbox.geometry._chart import is_polygon
+
+            def decide(points):
+                points = onp.asarray(points, dtype=float)
+                return is_polygon(points[::-1] if upper else points, upper)
+
+            polygon = bool(
+                hold(decide, coordinates, message=f"whether the points of the airfoil '{self.name}' are the corners of a polygon")
             )
-            return (on_lines if is_polygon else on_spline), is_polygon
+            return (on_lines if polygon else on_spline), polygon
 
         new_upper = resample(
             old_upper_coordinates,
             upper_distances_from_TE,
             bc_type=((2, (0, 0)), (1, (0, -1))),
+            upper=True,
         )
         new_lower = resample(
             old_lower_coordinates,
             lower_distances_from_LE,
             bc_type=((1, (0, -1)), (2, (0, 0))),
+            upper=False,
         )
 
         return [new_upper, new_lower]
