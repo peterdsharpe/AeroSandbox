@@ -26,6 +26,7 @@ def test_numbers(x):
     assert np.library_of(x) is None
     assert not np.is_symbolic(x)
     assert np.get_value(x) is x
+    assert not np.needs_derivatives(x)  # It raised a `ModuleNotFoundError`
 
 
 def test_unknowns():
@@ -35,6 +36,7 @@ def test_unknowns():
     for y in (x, [1, x], (x, x), pair(1, x), {"a": [[1], [x[0]]]}, cas.MX(3), [1.0, cas.MX(3)]):
         assert np.library_of(y) == "unsolved"
         assert np.is_symbolic(y)
+    assert np.needs_derivatives(x)
     assert np.get_value(2 * x) == pytest.approx([2, 4, 6])
 
 
@@ -45,6 +47,10 @@ def test_pytorch():
         assert np.library_of(y) == "torch"
         assert not np.is_symbolic(y)
     assert np.get_value(x) == pytest.approx([1, 2])
+    assert np.needs_derivatives(x) and not np.needs_derivatives(x.detach())
+    # Its types as NumPy takes them, too: PyTorch read a string as a device
+    for dtype in ("float32", onp.float32, torch.float32):
+        assert np.change_precision(x, dtype).dtype == torch.float32
 
     @torch.vmap
     def f(x):
