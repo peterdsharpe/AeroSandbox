@@ -308,6 +308,8 @@ def mass_fuselage(
     ----------
     fuselage : asb.Fuselage
         The fuselage object.
+        A fuselage with `symmetric=True` has the wetted area and volume of itself and its mirror image (see
+        `Fuselage`): for one body, pass one of `airplane.fuselages`.
     design_mass_TOGW : float
         The design take-off gross weight of the entire airplane [kg].
     ultimate_load_factor : float
@@ -887,6 +889,8 @@ def mass_furnishings(
         The mass of the cargo [kg].
     fuselage : asb.Fuselage
         The fuselage of the airplane.
+        A fuselage with `symmetric=True` has the wetted area and volume of itself and its mirror image (see
+        `Fuselage`): for one body, pass one of `airplane.fuselages`.
 
     Returns
     -------

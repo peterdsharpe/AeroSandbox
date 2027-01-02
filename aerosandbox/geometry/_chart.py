@@ -159,8 +159,8 @@ class _PointsChart(_Chart):
         else:
             fractions, fraction_values = [], []
             for s in sides:
-                steps = [np.linalg.norm(coordinates[s[k + 1]] - coordinates[s[k]]) for k in range(len(s) - 1)]
-                lengths = np.concatenate([np.zeros(1), np.cumsum(np.stack(steps))])
+                steps = np.linalg.norm(np.diff(coordinates[s], axis=0), axis=1)
+                lengths = np.concatenate([np.zeros(1), np.cumsum(steps)])
                 fractions.append(lengths / lengths[-1])
                 v = onp.concatenate([[0.0], onp.cumsum(onp.linalg.norm(onp.diff(values[s], axis=0), axis=1))])
                 fraction_values.append(v / v[-1])

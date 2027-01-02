@@ -91,8 +91,8 @@ class Polygon(AeroSandboxObject):
         Polygon
             The scaled Polygon.
         """
-        x = self.x() * scale_x
-        y = self.y() * scale_y
+        x = self.x() * np.adopt(scale_x)
+        y = self.y() * np.adopt(scale_y)
 
         return Polygon(coordinates=np.stack((x, y), axis=1))
 
@@ -116,8 +116,8 @@ class Polygon(AeroSandboxObject):
         Polygon
             The translated Polygon.
         """
-        x = self.x() + translate_x
-        y = self.y() + translate_y
+        x = self.x() + np.adopt(translate_x)
+        y = self.y() + np.adopt(translate_y)
 
         return Polygon(coordinates=np.stack((x, y), axis=1))
 

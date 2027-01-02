@@ -1415,14 +1415,11 @@ def Cl_max_airfoil(
     Re, mach = (np.reshape(np.asarray(x) * onp.ones(shape), -1) if shape else np.asarray(x) for x in (Re, mach))
     alphas = _ALPHAS_FOR_CL_MAX
     k = len(alphas)
-    # In Kulfan parameters once, as `Airfoil.get_aero_from_neuralfoil()` does it, and not for each of its runs here
-    from aerosandbox.geometry.airfoil.kulfan_airfoil import KulfanAirfoil
-
-    kulfan_airfoil, delta_alpha, scale = airfoil, 0.0, 1.0
-    if not isinstance(airfoil, KulfanAirfoil):
-        normalized = airfoil._normalize_to_kulfan_airfoil()
-        kulfan_airfoil = normalized["airfoil"]
-        delta_alpha, scale = normalized["rotation_angle_deg"], normalized["scale_factor"]
+    # In Kulfan parameters once, as `Airfoil.get_aero_from_neuralfoil()` does it, and not for each of its runs here (a
+    # `KulfanAirfoil` is its own; a blend by a variable fraction is turned, as its airfoils are)
+    normalized = airfoil._normalize_to_kulfan_airfoil()
+    kulfan_airfoil = normalized["airfoil"]
+    delta_alpha, scale = normalized["rotation_angle_deg"], normalized["scale_factor"]
     # Only the lift is needed: NeuralFoil leaves out the pressures where the Mach number is known to be low
     kulfan_airfoil = copy.copy(kulfan_airfoil)
     kulfan_airfoil._only_forces = True
