@@ -16,6 +16,7 @@ unknowns of an `Opti`, smooth in the shape for every s > 0.
 """
 
 import functools
+import itertools
 import math
 from typing import Any, Callable
 
@@ -199,7 +200,7 @@ def outline_moments(shape: Any) -> list:
 ### The solid between two superellipses
 
 
-def _factor(plain: tuple, derivative: int) -> tuple | None:
+def _factor(plain: tuple, derivative: int, with_kind: bool = False) -> tuple | None:
     """
     The integral over a turn of the product of the functions `plain` and the derivative of the function `derivative`
     of the outlines' basis (0: c of the first outline, 1: e of the first, 2: c of the second, 3: e of the second), as
@@ -220,7 +221,8 @@ def _factor(plain: tuple, derivative: int) -> tuple | None:
     m[derivative // 2] += 1
     for a in plain:
         (m if a % 2 == kind else n)[a // 2] += 1
-    return (-1.0 if kind == 0 else 1.0), (derivative // 2, *m, *n)
+    key = (derivative // 2, *m, *n)
+    return (-1.0 if kind == 0 else 1.0), ((kind, *key) if with_kind else key)
 
 
 def _t_integral(ends: list) -> float:
@@ -252,18 +254,19 @@ _N_OUT = 1 + 6 + 36  # The mass, the first moments of the 6 vectors, and the sec
 
 
 @functools.cache
-def _structure() -> tuple[list, onp.ndarray]:
+def _structure(with_kind: bool = False) -> tuple[list, onp.ndarray]:
     """
     The integrals that the moments of a straight loft need, as keys of `_factor()`, and how the moments' coefficients
     follow from them: an array (integral, triple product, output), the factors of the product of the integral and the
-    triple product in each output (see `straight_loft_moments()`).
+    triple product in each output (see `straight_loft_moments()`). `with_kind`: keys that also tell whether the
+    derivative is of c or of e, for blends (see `_blend_integrals()`).
     """
     keys: list = []
     table: dict = {}
 
     def add(output: int, triple: tuple, plain: tuple, derivative: int, weighted: list, factor: float):
         geometry = _geometry_index(triple)
-        integral = _factor(plain, derivative)
+        integral = _factor(plain, derivative, with_kind)
         if geometry is None or integral is None:
             return
         if integral[1] not in table:
@@ -303,6 +306,51 @@ def _integrals(keys: list, u0: Any, u1: Any) -> list:
     return values
 
 
+def _blend_integrals(keys: list, ends: list) -> list:
+    """
+    `_integrals()` of outlines that blend two superellipses each (see `blend_area_factor()`), for the `keys` of
+    `_structure(with_kind=True)`: `ends` has, for each end of the sections, ((u, u') of its two superellipses, their
+    shares (a, a') in c, and (b, b') in e). As each function of an end is the sum of its two superellipses' with these
+    shares, an integral is the sum, over which of them each function takes, of the integrals of `_integrals()`.
+    """
+    known: dict = {}
+
+    def power(x: Any, k: int) -> Any:
+        return 1.0 if k == 0 else x if k == 1 else x**k
+
+    def integral(slot: int, m_counts: tuple, n_counts: tuple) -> Any:  # Slot 2 end + j: the superellipse j of an end
+        key = (slot, m_counts, n_counts)
+        if key not in known:
+            us = [ends[s // 2][0][s % 2] for s in range(4)]
+            m = sum(c * u for c, u in zip(m_counts, us) if c)
+            n = sum((c * u for c, u in zip(n_counts, us) if c), 0.0)
+            ratio = 1.0 if sum(m_counts) == 1 else us[slot] / m  # (m = u of the derivative: 1)
+            known[key] = 4 * ratio * gamma_ratio(m, n)
+        return known[key]
+
+    values = []
+    for kind, end, m0, m1, n0, n1 in keys:
+        # The plain functions: (end, kind, how many), of the derivative's kind and of the other
+        groups = [(0, kind, m0 - (end == 0)), (1, kind, m1 - (end == 1)), (0, 1 - kind, n0), (1, 1 - kind, n1)]
+        value: Any = 0.0
+        for j in range(2):  # The superellipse of the derivative
+            for picks in itertools.product(*(range(c + 1) for _, _, c in groups)):  # How many take the second
+                weight = ends[end][1 + kind][j]
+                m_counts, n_counts = [0] * 4, [0] * 4
+                m_counts[2 * end + j] += 1
+                for (e, k, c), i in zip(groups, picks):
+                    if c == 0:
+                        continue
+                    shares = ends[e][1 + k]
+                    weight = weight * (math.comb(c, i) * power(shares[0], c - i) * power(shares[1], i))
+                    counts = m_counts if k == kind else n_counts
+                    counts[2 * e] += c - i
+                    counts[2 * e + 1] += i
+                value = value + weight * integral(2 * end + j, tuple(m_counts), tuple(n_counts))
+        values.append(value)
+    return values
+
+
 def _coefficients_of_numbers(shape_0: float, shape_1: float) -> onp.ndarray:
     """The array (triple product, output) of `straight_loft_moments()` for two shapes that are numbers, kept."""
 
@@ -315,7 +363,7 @@ def _coefficients_of_numbers(shape_0: float, shape_1: float) -> onp.ndarray:
 
 
 def straight_loft_moments(
-    centers: Any, u_axes: Any, v_axes: Any, shapes: Any, include: Any = None
+    centers: Any, u_axes: Any, v_axes: Any, shapes: Any, include: Any = None, blend: tuple | None = None
 ) -> tuple[list, Any]:
     """
     The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the solid between consecutive superellipses, summed over
@@ -330,8 +378,12 @@ def straight_loft_moments(
     moment is a sum of triple products of D, U and V times integrals over theta of products of 2 or 4 of c, e and
     their derivatives (those of 3 or 5 are 0, as the outlines are symmetric about their centers) and polynomials in t,
     integrated exactly (see `_factor()`, `_t_integral()`).
+
+    With `blend` (shapes a, shapes b, shares y, shares z: arrays with a value for each outline, see
+    `FuselageXSec._blend`), the outlines are blends of two superellipses each, c_k = (1 - y) c_a + y c_b and e_k = (1 -
+    z) e_a + z e_b, and `shapes` are not used (see `_blend_integrals()`).
     """
-    keys, table = _structure()
+    keys, table = _structure(blend is not None)
     c0, c1 = centers[:-1], centers[1:]
     basis = [u_axes[:-1], v_axes[:-1], u_axes[1:], v_axes[1:]]
     d = c1 - c0
@@ -341,7 +393,16 @@ def straight_loft_moments(
         return np.sum(vectors[a] * np.cross(vectors[b], vectors[c]), axis=1)
 
     g = [triple(*t) for t in _TRIPLES]  # Each an array with a value for each section
-    if np.is_number(shapes):
+    if blend is not None:
+        shapes_a, shapes_b, y, z = blend
+        u_a, u_b = (
+            onp.where(onp.isinf(s), 1e-300, 1 / onp.asarray(s, float)) if np.is_number(s) else 1 / s
+            for s in (shapes_a, shapes_b)
+        )
+        ends = [((u_a[k], u_b[k]), (1 - y[k], y[k]), (1 - z[k], z[k])) for k in (slice(None, -1), slice(1, None))]
+        values = np.stack(_blend_integrals(keys, ends), axis=1)  # (section, integral)
+        out = sum(g[i][:, None] * (values @ table[:, i, :]) for i in range(len(_TRIPLES)))
+    elif np.is_number(shapes):
         coefficients = onp.stack(
             [_coefficients_of_numbers(float(a), float(b)) for a, b in zip(shapes[:-1], shapes[1:])]
         )  # (section, triple product, output)
@@ -493,7 +554,7 @@ def _any_shape_nodes(q: Any) -> tuple:
 
 
 def straight_loft_skin_moments(
-    centers: Any, u_axes: Any, v_axes: Any, shapes: Any, _for_every_shape: bool = False
+    centers: Any, u_axes: Any, v_axes: Any, shapes: Any, _for_every_shape: bool = False, blend: tuple | None = None
 ) -> list:
     """
     The integrals of 1, x, y, z, x^2, y^2, z^2, xy, yz, xz over the skin of the straight loft between consecutive
@@ -507,9 +568,14 @@ def straight_loft_skin_moments(
     Where the shapes are unknowns, the nodes serve every shape: fewer for one shape for all cross-sections, such as one
     variable of an `Opti` (see `_any_shape_nodes()`), than for different ones. Under `jax.jit`, no shapes are known to
     be one, so they take the nodes for different ones: as accurate, not as fast.
+
+    With `blend`, the outlines are blends of two superellipses each, as in `straight_loft_moments()`, with the nodes of
+    the sharper one.
     """
     # A box (s = inf) as the sharpest shape that differs from it in doubles, whose nodes are finite (and smoothly so)
     eps = float(onp.finfo(float).eps)
+    if blend is not None:  # The nodes of both shapes of each outline; one formula for all: of it, for any shape
+        shapes = np.concatenate([blend[0], blend[1]])
     if np.is_number(shapes):
         powers = 2 / onp.asarray(shapes, dtype=float) + eps
         smallest = float(onp.min(powers))
@@ -538,8 +604,17 @@ def straight_loft_skin_moments(
         e = sign_sin * np.exp(p * log_sin)
         return c, e, -p * (sign_sin * sign_cos) * c * over_cos, p * (sign_cos * sign_sin) * e * over_sin
 
-    c0, e0, dc0, de0 = outline(p0)
-    c1, e1, dc1, de1 = outline(p1)
+    if blend is None:
+        c0, e0, dc0, de0 = outline(p0)
+        c1, e1, dc1, de1 = outline(p1)
+    else:
+
+        def blended(k: slice) -> tuple:  # c = (1 - y) c_a + y c_b, e = (1 - z) e_a + z e_b, and their derivatives
+            a, b = (outline(np.reshape(2 / s[k] + eps, (-1, 1))) for s in blend[:2])
+            y, z = (np.reshape(f[k], (-1, 1)) for f in blend[2:])
+            return tuple(x + f * (x_b - x) for x, x_b, f in zip(a, b, (y, z, y, z)))
+
+        (c0, e0, dc0, de0), (c1, e1, dc1, de1) = blended(slice(None, -1)), blended(slice(1, None))
     d = centers[1:] - centers[:-1]
     u0, v0, u1, v1 = u_axes[:-1], v_axes[:-1], u_axes[1:], v_axes[1:]
     terms_a = [  # X_t x Q_k' = (D + U1 c1 + V1 e1 - U0 c0 - V0 e0) x (U0 c0' + V0 e0')

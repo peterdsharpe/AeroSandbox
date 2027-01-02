@@ -684,7 +684,7 @@ class Fuselage(AeroSandboxObject):
         volume, volume_scale = self._moments_of_straight_sections() if has_inside else (zero, 0.0)
         centers = self._stack_xsecs().xyz_c
         centers = centers - centers[0]
-        skin = straight_loft_skin_moments(*self._loft_axes()) if has_area else zero
+        skin = straight_loft_skin_moments(*self._loft_axes(), blend=self._blends()) if has_area else zero
         line = _moments_of_polyline(centers) if has_line else zero
         sign = np.where(volume[0] < 0, -1, 1)  # Positive, however the cross-sections run
         totals = [density * sign * v + areal_density * a + linear_density * l for v, a, l in zip(volume, skin, line)]
@@ -720,7 +720,11 @@ class Fuselage(AeroSandboxObject):
         cross-section, of either sign, exactly; and the sum of the sections' volumes' absolute values. See
         `_superellipse.straight_loft_moments()`.
         """
-        return straight_loft_moments(*self._loft_axes(), include)
+        return straight_loft_moments(*self._loft_axes(), include, self._blends())
+
+    def _blends(self) -> tuple | None:
+        """The `_blend` of the stacked cross-sections (see `_stack_xsecs()`); None if all are superellipses."""
+        return self._stack_xsecs()._blend if any(xsec._blend is not None for xsec in self.xsecs) else None
 
     def signed_distance(
         self, points: ArrayLike, *, split_ends: bool = False

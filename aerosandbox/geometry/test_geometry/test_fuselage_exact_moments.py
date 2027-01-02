@@ -51,7 +51,10 @@ def _by_quadrature(fuselage: asb.Fuselage) -> onp.ndarray:
     widths: Any = xsecs.width
     heights: Any = xsecs.height
     U, V = yg * widths[:, None] / 2, zg * heights[:, None] / 2
-    p = 2 / (xsecs.shape * onp.ones(len(fuselage.xsecs)))
+    # The superellipses that each outline blends (one for a superellipse), and their shares in y and z
+    n = len(fuselage.xsecs)
+    shapes, y_shares, z_shares = ([onp.ones(n) * x for x in xs] for xs in xsecs._terms())
+    powers = [2 / s for s in shapes]
     gauss, gauss_weights = onp.polynomial.legendre.leggauss(4)
     gauss, gauss_weights = (gauss + 1) / 2, gauss_weights / 2
     tau = onp.linspace(-4, 4, 513)
@@ -60,7 +63,7 @@ def _by_quadrature(fuselage: asb.Fuselage) -> onp.ndarray:
     log_v_weights = onp.log((tau[1] - tau[0]) * onp.pi * onp.cosh(tau)) + log_v - onp.logaddexp(0, onp.pi * onp.sinh(tau))
     total = onp.zeros(10)
     for i in range(len(fuselage.xsecs) - 1):
-        k = max(1.0, 1 / min(p[i], p[i + 1]))
+        k = max(1.0, 1 / min(min(p[i], p[i + 1]) for p in powers))
         log_delta = onp.log(onp.pi / 4) + k * log_v
         delta = onp.exp(log_delta)
         log_weights = log_v_weights + onp.log(onp.pi / 4 * k) + (k - 1) * log_v  # Of the derivatives, as logarithms
@@ -75,9 +78,12 @@ def _by_quadrature(fuselage: asb.Fuselage) -> onp.ndarray:
                     c, s = (-s[0], s[1]), c
 
                 def outline(j):
-                    cc, ss = onp.sign(c[0]) * onp.exp(p[j] * c[1]), onp.sign(s[0]) * onp.exp(p[j] * s[1])
-                    dc = -p[j] * onp.exp((p[j] - 1) * c[1] + log_weights) * s[0]  # Times the weights
-                    ds = p[j] * onp.exp((p[j] - 1) * s[1] + log_weights) * c[0]
+                    cc = sum(a[j] * onp.sign(c[0]) * onp.exp(p[j] * c[1]) for p, a in zip(powers, y_shares))
+                    ss = sum(b[j] * onp.sign(s[0]) * onp.exp(p[j] * s[1]) for p, b in zip(powers, z_shares))
+                    dc = sum(  # Times the weights
+                        -a[j] * p[j] * onp.exp((p[j] - 1) * c[1] + log_weights) * s[0] for p, a in zip(powers, y_shares)
+                    )
+                    ds = sum(b[j] * p[j] * onp.exp((p[j] - 1) * s[1] + log_weights) * c[0] for p, b in zip(powers, z_shares))
                     return onp.outer(cc, U[j]) + onp.outer(ss, V[j]), onp.outer(dc, U[j]) + onp.outer(ds, V[j])
 
                 (q0, d0), (q1, d1) = outline(i), outline(i + 1)
@@ -108,6 +114,30 @@ def test_straight_loft_is_exact(shapes):
     assert fuselage.volume() == pytest.approx(abs(reference[0]), rel=2e-15 * len(shapes))
     mass = fuselage.mass_properties(density=1.0)
     assert mass.mass == pytest.approx(fuselage.volume(), rel=1e-14)
+
+
+def test_pieces_between_shapes_are_exact():
+    """
+    The pieces of `subdivide_sections()` between different shapes blend both superellipses (see `FuselageXSec._blend`):
+    their moments match a quadrature of their surface to rounding, also tilted, and untilted (where they lie on the
+    straight surface), those of the whole, in the inside to rounding and in the skin within its accuracy (each is within 5e-8 of the
+    exact one between very different shapes; here up to 2.4e-7 apart).
+    """
+    tilted = _fuselage([1.5, 8, 3]).subdivide_sections(3)
+    exact = onp.array([float(m) for m in tilted._moments_of_straight_sections()[0]])
+    reference = _by_quadrature(tilted)
+    assert onp.abs(exact - reference).max() < 2e-14 * onp.abs(reference).max()
+
+    whole = _fuselage([0.7, 10, 2], tilt=False)
+    for pieces in (whole.subdivide_sections(4), whole.subdivide_sections(2).subdivide_sections(3)):
+        assert pieces.xsecs[1]._blend is not None
+        for kind, rel in ((dict(density=1.0), 1e-13), (dict(areal_density=1.0), 5e-7)):
+            m_whole, m_pieces = whole.mass_properties(**kind), pieces.mass_properties(**kind)
+            assert m_pieces.mass == pytest.approx(m_whole.mass, rel=rel)
+            assert onp.asarray(m_pieces.xyz_cg) == pytest.approx(onp.asarray(m_whole.xyz_cg), rel=rel, abs=rel)
+            assert onp.asarray(m_pieces.inertia_tensor) == pytest.approx(
+                onp.asarray(m_whole.inertia_tensor), rel=rel, abs=rel * onp.abs(m_whole.inertia_tensor).max()
+            )
 
 
 @pytest.mark.parametrize(
