@@ -2285,6 +2285,8 @@ def test_pieces_approach_the_smooth_wing(mix):
     dihedral, whose cut fades along the first piece of the curve: their cross-sections there move by as much of it.
     (They ended 1.2e-3 of the volume off, however many pieces, where the airfoils differ.)
     """
+    import numpy as onp
+
     first, second = {
         "coordinates": (Airfoil("naca0012"), Airfoil("naca4412")),
         "kulfan and coordinates": (asb.KulfanAirfoil("mh60"), Airfoil("naca4412")),
@@ -2298,6 +2300,21 @@ def test_pieces_approach_the_smooth_wing(mix):
         errors = [abs(wing.subdivide_sections(n).volume() / volume - 1) for n in (8, 16)]
         assert errors[1] < 0.3 * errors[0]  # As 1 / n^2
         assert errors[1] < 3e-4
+
+    ### A straight wing with kinks of 20 degrees at its root and between: its pieces' skin lies in the planes that cut the
+    ### whole's there, between the ends' planes (which bisect the kinks), so that they are its surface, to rounding for
+    ### one airfoil. Between two, the whole's cut lies in no plane: 1.5e-4 to 7e-4 of the volume (it was 1.8e-3 to 7e-3).
+    kinked = [WingXSec([0, 0, 0], 0.71, twist_deg=3.7, airfoil=first), WingXSec([0.1, 0.5, 0.09], 0.6, twist_deg=1, airfoil=second),
+              WingXSec([0.2, 0.9, 0.32], 0.5, twist_deg=-2, airfoil=first)]  # fmt: skip
+    rounding = mix == "one airfoil"
+    points = onp.random.default_rng(0).uniform([-0.1, -0.95, -0.1], [0.8, 0.95, 0.4], (40, 3))
+    for wing in (Wing(symmetric=True, xsecs=kinked), Wing(xsecs=kinked[::-1])):
+        volume, center, distances = wing.volume(), wing.mass_properties(density=1).xyz_cg, wing.signed_distance(points)
+        for n in (2, 8):
+            pieces = wing.subdivide_sections(n)
+            assert pieces.volume() == pytest.approx(volume, rel=1e-13 if rounding else 1e-3)
+            assert pieces.mass_properties(density=1).xyz_cg == pytest.approx(center, abs=1e-13 if rounding else 4e-4)
+        assert pieces.signed_distance(points) == pytest.approx(distances, abs=1e-13 if rounding else 1.2e-3)
 
 
 def test_smooth_wing_never_leaves_its_airfoils():
