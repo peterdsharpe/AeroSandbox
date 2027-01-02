@@ -531,7 +531,7 @@ def test_derivatives_through_a_solver_keep_nothing(name):
     """
     f, x0, _ = SOLVERS[name]
     if name.startswith("motor_propeller_battery_performance"):
-        pytest.xfail("A solve inside the residual of `np.differentiate_root()` keeps its analyses alive")
+        pytest.xfail("A solve inside the residual of `np.differentiate_root()`: the analyses of the last gradients stay alive")
     np.gradient_of(f, x0)  # (Whatever is made once, such as NeuralFoil's models)
     _analyses_alive()
     alive = _analyses_alive()  # (After two collections: a step goes one later than its formula)
