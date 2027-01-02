@@ -51,7 +51,7 @@ def test_vmap_is_a_loop(name):
     assert torch.all(jacobian != 0)
 
 
-INDICES = torch.tensor([[0, 1], [1, 0], [0, 1]])  # No position twice in a row, and at most 1 for the first axis
+INDICES = torch.tensor([[0, 1], [1, 0], [1, 1]])  # At most 1 for the first axis; the last row has a position twice
 X = onp.arange(24.0).reshape(2, 3, 4)
 _ = slice(None)
 INDEXES = {  # Of `X`, with the indices `i` of a row
@@ -98,10 +98,10 @@ def test_indices(f):
 
 
 @pytest.mark.parametrize("index", INDEXES.values(), ids=INDEXES.keys())
-def test_setitem(index):
+def test_setitem(index, as_captured):
     """
-    As NumPy, without a position twice: there, any one of the new values stays under `torch.vmap()`, and each of them
-    gets a derivative, where NumPy keeps the last one.
+    As NumPy, also where nobody can read the indices, as in `torch.vmap()` and while a CUDA graph is captured: of several
+    new values for one position, the last stays, and only that one has a derivative. (PyTorch alone keeps any of them.)
     """
     weights = torch.tensor(X) + 1
 
@@ -114,12 +114,41 @@ def test_setitem(index):
 
     shape = X[index(INDICES[0].numpy())].shape
     new = 100 + torch.arange(float(onp.prod(shape)), dtype=torch.float64).reshape(shape)
-    for got in [torch.vmap(f, (0, None))(INDICES, new), torch.stack([f(i, new) for i in INDICES])]:
+
+    def in_each_way(f):
+        captured = [as_captured(f, i, new) for i in INDICES]
+        return torch.vmap(f, (0, None))(INDICES, new), torch.stack([f(i, new) for i in INDICES]), torch.stack(captured)
+
+    def is_last(i):
+        positions = onp.arange(X.size).reshape(X.shape)[index(i)]
+        later = positions.ravel()[:, None] == positions.ravel()
+        return ~onp.triu(later, 1).any(axis=1).reshape(positions.shape)
+
+    for got in in_each_way(f):
         assert onp.array_equal(got.numpy(), [(put(X.copy(), i, new.numpy()) * (X + 1)).sum() for i in INDICES.numpy()])
-    gradient = torch.func.grad(f, argnums=1)
-    want = onp.stack([(X + 1)[index(i)] for i in INDICES.numpy()])
-    assert onp.array_equal(torch.vmap(gradient, (0, None))(INDICES, new).numpy(), want)
-    assert onp.array_equal(torch.stack([gradient(i, new) for i in INDICES]).numpy(), want)
+    want = onp.stack([(X + 1)[index(i)] * is_last(i) for i in INDICES.numpy()])
+    for got in in_each_way(torch.func.grad(f, argnums=1)):
+        assert onp.array_equal(got.numpy(), want)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No GPU")
+def test_setitem_in_a_cuda_graph():
+    i, graph = torch.tensor([0, 1, 2], device="cuda"), torch.cuda.CUDAGraph()
+
+    def put(i):
+        x = np.adopt(torch.zeros(4, device="cuda"))
+        x[i] = 1.0 + torch.arange(3.0, device="cuda")
+        return x
+
+    put(i)
+    with torch.cuda.graph(graph):
+        x = put(i)
+    for index in ([2, 0, 3], [1, 1, 0], [3, 3, 3]):
+        i.copy_(torch.tensor(index))
+        graph.replay()
+        want = onp.zeros(4)
+        want[index] = [1, 2, 3]
+        assert onp.array_equal(x.cpu().numpy(), want)
 
 
 def test_indices_under_torch_compile():
