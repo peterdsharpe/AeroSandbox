@@ -451,6 +451,10 @@ def test_records_keep_their_reports(tmp_path):
         opti.subject_to(w * h >= 4, name="area", source="physics")
         opti.subject_to(w <= width_max, name="widest sheet", scale=0.1, why="sold up to it", source="stock")
         opti.subject_to(h <= 10 * w, name="height")  # Loose
+        # Log-transformed, with a bound on one side and on two (loose)
+        thickness = opti.variable(init_guess=1, upper=5, log_transform=True, name="thickness")
+        depth = opti.variable(init_guess=1, lower=0.2, upper=50, log_transform=True, name="depth")
+        opti.subject_to([thickness == w, depth == h])
         sols.append((opti.solve(verbose=False), w))
         sols[-1][0].save(tmp_path / f"{width_max}.npz", reports=width_max == 1.5)
 
@@ -461,10 +465,18 @@ def test_records_keep_their_reports(tmp_path):
     assert sheet["sensitivity_per_step"] == pytest.approx((4 / 1.5**2 - 1) * 0.1, rel=1e-6) and sheet["step"] == pytest.approx(0.1)
     # Each limit's bounds as written, in numbers (none where both sides have variables), and its scale as given
     limits = {limit["name"]: limit for limit in record["limits"]}
-    assert [sheet[key] for key in ("lower", "upper", "scale")] == [None, pytest.approx(1.5), pytest.approx(0.1)]
-    assert [limits["area"][key] for key in ("lower", "upper", "scale")] == [pytest.approx(4), None, None]
+    assert [sheet[key] for key in ("lower", "upper", "scale")] == [None, 1.5, 0.1]  # Exactly, not 1.5 / 0.1 * 0.1
+    assert [limits["area"][key] for key in ("lower", "upper", "scale")] == [4, None, None]
     assert [limits["height"][key] for key in ("lower", "upper")] == [None, None]  # `h <= 10 * w`
-    assert next(limit for name, limit in limits.items() if name.startswith("width (lower bound)"))["lower"] == pytest.approx(0.1)
+
+    def bounds(name):
+        limit = next(limit for key, limit in limits.items() if key.startswith(name))
+        return [limit["lower"], limit["upper"]]
+
+    assert bounds("width (lower bound)") == [0.1, None]
+    # As written, not exp(log(5)), and none on the other side, where the solver's is exp(-inf) = 0
+    assert bounds("thickness (upper bound)") == [None, 5]
+    assert [bounds("depth (lower bound)"), bounds("depth (upper bound)")] == [[0.2, None], [None, 50]]
     assert record["terms"] == pytest.approx({"width": 1.5, "height": 8 / 3})
 
     table = asb.load_records(str(tmp_path / "*.npz"))
