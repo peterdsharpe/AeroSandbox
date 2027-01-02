@@ -128,15 +128,15 @@ def _get_factor_formula(distance_squared: Vectorizable, *scales: Vectorizable) -
 
 # The form of an argument q of a smooth step of a factor of `_get_jets()`: q = x_a * x_b + x_c, of the inputs x, for
 # (a, b, c); b None for x_a alone, c None for nothing added.
-Form = tuple[int, int | None, int | None]
+_Form = tuple[int, int | None, int | None]
 
 
-def _of_radii(n_radii: int) -> tuple[tuple[Form, ...], ...]:
+def _of_radii(n_radii: int) -> tuple[tuple[_Form, ...], ...]:
     """The groups of `_get_jets()` for `_get_solid_core_factor()`: q_i = distance_squared * c_i, of the scales c_i."""
     return (tuple((0, i + 1, None) for i in range(n_radii)),)
 
 
-def _get_groups_formula(groups: tuple[tuple[Form, ...], ...], *inputs: Vectorizable) -> Vectorizable:
+def _get_groups_formula(groups: tuple[tuple[_Form, ...], ...], *inputs: Vectorizable) -> Vectorizable:
     """The factor of `_get_jets()` as a formula. For `_of_radii()`, that of `_get_factor_formula()`."""
     result = None
     for group in groups:
@@ -153,7 +153,7 @@ def _get_factor_of_unknowns(distance_squared: Vectorizable, scales: list[Vectori
     return _get_cores_of_unknowns(_of_radii(len(scales)), [distance_squared, *scales])
 
 
-def _get_cores_of_unknowns(groups: tuple[tuple[Form, ...], ...], inputs: list[Vectorizable]) -> Vectorizable:
+def _get_cores_of_unknowns(groups: tuple[tuple[_Form, ...], ...], inputs: list[Vectorizable]) -> Vectorizable:
     """
     The factor of `_get_jets()` for unknowns: one step for all entries. For a matrix, as of the points and the vortices of a
     vortex method, each input keeps the entries of its own shape (see `_block.apply_on_grid()`), so that a radius for each
@@ -177,11 +177,11 @@ def _get_cores_of_unknowns(groups: tuple[tuple[Form, ...], ...], inputs: list[Ve
 
 
 def _get_jets(
-    inputs: list[onp.ndarray], shape: tuple[int, ...], groups: tuple[tuple[Form, ...], ...], active: tuple, order: int
+    inputs: list[onp.ndarray], shape: tuple[int, ...], groups: tuple[tuple[_Form, ...], ...], active: tuple, order: int
 ) -> tuple:
     """
     Return factors [point, 1] at the points of `shape`, in NumPy's order, for inputs that broadcast to it (each with as many
-    dimensions): the product over the `groups` of 1 - prod(1 - S(q)), over the forms of the group (see `Form`), with the
+    dimensions): the product over the `groups` of 1 - prod(1 - S(q)), over the forms of the group (see `_Form`), with the
     smooth step S of `_smooth_step()`. Also their derivatives along the `active` inputs up to `order` (each [row, active
     input, ..., active input, 1]), and the points (rows) that these are for. At all others, they are 0.
     `_get_solid_core_factor()` is a single group, with the inputs distance_squared and the scales 1 / radius^2 of the radii
@@ -298,7 +298,7 @@ def _get_jets(
 
 
 def _get_slopes(
-    groups: tuple[tuple[Form, ...], ...],
+    groups: tuple[tuple[_Form, ...], ...],
     h: onp.ndarray,
     t1: onp.ndarray,
     t2: onp.ndarray,
@@ -407,7 +407,7 @@ class _SolidCore(NamedTuple):
     `_get_jets()`).
     """
 
-    groups: tuple[tuple[Form, ...], ...]
+    groups: tuple[tuple[_Form, ...], ...]
     name = "solid_core_factor"
     n_outputs = 1
     max_points = None  # (A point has a few numbers only.)
@@ -440,7 +440,7 @@ class _SolidCore(NamedTuple):
         return cas.MX(_get_groups_formula(self.groups, *map(np.adopt, columns)))
 
 
-def _compute_factor(groups: tuple[tuple[Form, ...], ...], *inputs: Vectorizable) -> onp.ndarray:
+def _compute_factor(groups: tuple[tuple[_Form, ...], ...], *inputs: Vectorizable) -> onp.ndarray:
     """The factors for numbers, of inputs that broadcast to one shape (see `_get_cores_of_unknowns()`)."""
     shape = onp.broadcast_shapes(*map(onp.shape, inputs))
     grid = shape or (1,)
@@ -449,7 +449,7 @@ def _compute_factor(groups: tuple[tuple[Form, ...], ...], *inputs: Vectorizable)
 
 
 def _to_casadi(
-    groups: tuple[tuple[Form, ...], ...], on_grid: bool, *inputs: "cas.MX | cas.DM | onp.ndarray | float"
+    groups: tuple[tuple[_Form, ...], ...], on_grid: bool, *inputs: "cas.MX | cas.DM | onp.ndarray | float"
 ) -> "cas.MX":
     """
     The factors as one block, in an optimization: on a grid, of the inputs' own entries (see `_block.apply_on_grid()`).
@@ -469,7 +469,7 @@ def _to_casadi(
 
 
 @functools.cache
-def _get_operation(groups: tuple[tuple[Form, ...], ...], on_grid: bool) -> Operation:
+def _get_operation(groups: tuple[tuple[_Form, ...], ...], on_grid: bool) -> Operation:
     """The step of the factors of `_get_jets()` for these groups, on a grid or for each entry (see `_to_casadi()`)."""
     return Operation(
         "solid_core_factor",
