@@ -160,16 +160,15 @@ if static_margin > 0 and modes["phugoid"]["eigenvalue_imag"] > 0:
 elif static_margin <= 0:
     print("\nUNSTABLE in pitch: move the center of gravity forward.")
 
-### In a climb under full power, the same airplane has other modes: the thrust and the
-### path's angle change how a bank or a change of speed grows. Level flight's modes don't
-### tell this.
+### In a climb of 8 degrees, the same airplane has other modes: the thrust and the path's
+### angle change how a bank grows. Level flight's modes don't tell this. (The phugoid is left
+### out: here the thrust stays the same as the speed changes, which can make it grow.)
 climb = asb.Trim(
     airplane, asb.OperatingPoint(asb.Atmosphere(altitude=altitude), velocity=40), mass_props,
     controls=["Elevator"], flight_path_angle_deg=8,
 )
 climbing = climb.linearize().modes()
 print(f"\nIn a climb of 8 deg at 40 m/s (thrust {climb.thrust:.0f} N)")
-for name in ["phugoid", "spiral"]:
-    decay = -float(climbing[name]["eigenvalue_real"])  # 1/s
-    verdict = "settles, halved after" if decay > 0 else "GROWS, doubled after"
-    print(f"  {name.capitalize():9}{verdict} {duration(np.log(2) / abs(decay))}")
+decay = -float(climbing["spiral"]["eigenvalue_real"])  # 1/s
+verdict = "settles, halved after" if decay > 0 else "GROWS, doubled after"
+print(f"  Spiral {verdict} {duration(np.log(2) / abs(decay))}")
