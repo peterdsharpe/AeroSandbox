@@ -360,7 +360,7 @@ def _change_dynamo() -> None:
         (BuiltinVariable, "_handle_insert_op_in_graph", lambda f: operators(f) and "dispatch_torch_function" in
          _names_in(f), in_place_of_numpy, "an error for `y += x` of an array `y` of NumPy and an array of AeroSandbox"),
         # `a @ x` and `a[x]` of an array `a` of NumPy and a tensor `x` become `x @ a` and `x[a]`: PyTorch swaps the
-        # operands of the operators that have no reflected method of tensors (see drafts/pytorch-ndarray-first.md)
+        # operands of the operators that have no reflected method of tensors
         (BuiltinVariable, "_handle_insert_op_in_graph", lambda f: operators(f) and "BUILTIN_TO_TENSOR_RFN_MAP" in
          _names_in(f), numpy_first, "`a @ x` and `a[x]` of an array `a` of NumPy and an array `x` of AeroSandbox"),
         # A function of NumPy of an `Array`, as `numpy.expand_dims(x, 0)` in `np.linspace()`, by NumPy's rules, as
@@ -375,7 +375,8 @@ def _change_dynamo() -> None:
         (BuiltinVariable, "_handle_insert_op_in_graph", lambda f: operators(f) and "numpy_operator_wrapper" in _names_in(f)
          and _has_neg_step(tnp.ndarray.__getitem__), negative_steps, "negative steps in the index of an array of NumPy"),
         # A read-only array of NumPy becomes writable for good, or raises an error where it can't (of `np.frombuffer()`, or
-        # a view of a read-only array): AeroSandbox's own are read-only, so that nobody changes what others share
+        # a view of a read-only array; https://github.com/pytorch/pytorch/issues/211367): AeroSandbox's own are read-only, so
+        # that nobody changes what others share
         (VariableBuilder, "wrap_numpy_ndarray", lambda f: {"writeable", "nditer"} <= _names_in(f), read_only,
          "read-only arrays of NumPy"),
         # `type(x)` of a part of a constant (the result of a function marked so, as NeuralFoil's models) raises
@@ -410,6 +411,14 @@ def _in_aerosandbox(tx) -> bool:
         if tx.f_globals.get("__name__", "").partition(".")[0] == "aerosandbox":
             return True
         tx = tx.parent
+    # Else the functions that called it, as AeroSandbox calls SciPy's splines after a graph break
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_globals.get("__name__") != "torch._dynamo.convert_frame":
+        frame = frame.f_back
+    while frame is not None:
+        if frame.f_globals.get("__name__", "").partition(".")[0] == "aerosandbox":
+            return True
+        frame = frame.f_back
     return False
 
 
