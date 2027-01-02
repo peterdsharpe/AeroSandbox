@@ -18,7 +18,7 @@ _COUNT = re.compile(r" #\d+$")  # Of a label made again, as by a helper or a loo
 
 
 @dataclasses.dataclass
-class PendingStart:
+class _PendingStart:
     """
     A whole start given to an `Opti` before the variables that it has values for are made (see `Opti.set_initial()`):
     each such variable takes its guess from it when it is made, and the next solve sets the rest.

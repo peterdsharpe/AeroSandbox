@@ -67,7 +67,7 @@ from aerosandbox.optimization._engine import (
 )
 from aerosandbox.optimization._requirements import RequirementsReport, point_at, point_inputs, points_count
 from aerosandbox.optimization._starts import (
-    PendingStart,
+    _PendingStart,
     format_scope,
     has_location,
     parse_label,
@@ -1383,7 +1383,7 @@ class Opti:
 
         # Should the solver start from the initial values of the dual variables?
         self._warm_start_duals = False
-        self._start: PendingStart | None = None  # A start for variables still to come, see `set_initial()`
+        self._start: _PendingStart | None = None  # A start for variables still to come, see `set_initial()`
 
         self._problem_so_far = (
             None  # The `Problem`, until the user adds something to it
@@ -6334,7 +6334,7 @@ class Opti:
 
     def _start_of_new(
         self,
-        start: PendingStart,
+        start: _PendingStart,
         name: str | None,
         scope: str,
         declaration: tuple,
@@ -6374,7 +6374,7 @@ class Opti:
 
     def _note_start(
         self,
-        start: PendingStart,
+        start: _PendingStart,
         variable: _Input,
         fit: "tuple[_onp.ndarray, _onp.ndarray, _onp.ndarray | None, str | None] | None",
         init_guess: ArrayLike,
@@ -6404,7 +6404,7 @@ class Opti:
         variables made so far take theirs from it in the same way (but never by a count, as after the build), or, with
         `left_out` (its labels that fit none of them), have theirs already, and so do the constraints.
         """
-        start = PendingStart(where, saved, initialize_primals, initialize_duals, verbose, len(self._constraints))
+        start = _PendingStart(where, saved, initialize_primals, initialize_duals, verbose, len(self._constraints))
         fits = []
         for v in self._variables:
             if left_out is None:
