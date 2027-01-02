@@ -1007,6 +1007,87 @@ def test_held_choices_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     assert f"at the solutions from {len(starts)} of the 20 starts ({', '.join(starts)}; optimum 0 of the result)" in message
 
 
+def test_a_start_before_the_build_makes_the_held_choices_there():
+    """
+    The advice of the warning of held choices: build again, with `opti.set_initial(sol, initialize_duals=True)` as the
+    first line. An unknown that an analysis makes in the build, at its own guess, then starts at the solution, so its
+    choice is made there, and the solve warns of nothing. That call raised an error; after the build, it warns again.
+    """
+    from aerosandbox.numpy._dispatch import hold
+
+    def build(start=None):
+        opti = asb.Opti()
+        if start is not None:
+            opti.set_initial(start, initialize_duals=True)
+        x = opti.variable(init_guess=0.0)  # The design, without a name: by its code and line
+        opti.subject_to(x == 3)
+        y = opti.variable(init_guess=0.0)  # As an analysis's unknown, at its own guess
+        opti.subject_to(y == x)
+        k = 2 if hold(lambda v: bool(v > 1), y, message="whether y is beyond 1") else 1
+        opti.minimize((k * y) ** 2)
+        return opti, y
+
+    opti, y = build()
+    with pytest.warns(UserWarning, match=r"as the first line after `opti = asb.Opti\(\)`"):
+        sol = opti.solve(verbose=False)
+    again, y_again = build(sol)
+    assert again.initial()(y_again) == sol(y)  # Where the choice is made
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sol_again = again.solve(verbose=False)
+    assert sol_again(y_again) == pytest.approx(3)
+    assert onp.array_equal(again.initial()(again.lam_g), sol(opti.lam_g))
+    late, _ = build()
+    late.set_initial(sol, initialize_duals=True)
+    with pytest.warns(UserWarning) as caught:  # And that of the solution
+        late.solve(verbose=False)
+    assert any("changed after the model made these choices" in str(w.message) for w in caught)
+
+
+def test_the_advice_of_held_choices_settles_a_script_in_one_more_run(tmp_path, monkeypatch):
+    """
+    The guide's FAR 23 example as a script that saves its solution, into which the user puts the advised line: its
+    variable without a name moves down a line, and is found by its code and file, so the second run makes its choice
+    at the first one's solution, and gives the lighter design without a warning. So also as a cell of a notebook, whose
+    file is another one each time that it runs. (Found by its line alone, it kept its guess and warned three times.)
+    """
+    import linecache
+    import runpy
+
+    script = textwrap.dedent(
+        """
+        import aerosandbox as asb
+        from aerosandbox.library.regulations.far_part_23 import limit_load_factors
+        import aerosandbox.tools.units as u
+
+        opti = asb.Opti()
+        {start}weight = opti.variable(init_guess=2000, lower=1000)  # lb, gross weight
+        load_factor, _ = limit_load_factors(weight * u.lbm)
+        opti.subject_to(weight >= 4000 + 0.05 * load_factor * weight)
+        opti.minimize(weight)
+        sol = opti.solve(verbose=False)
+        sol.save("run.npz")
+        """
+    )
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ipykernel_42").mkdir()  # Where IPython puts the cells of a notebook
+    for first, second in [("design.py", "design.py"), ("ipykernel_42/1234.py", "ipykernel_42/5678.py")]:
+        (tmp_path / first).write_text(script.format(start=""))
+        with pytest.warns(UserWarning, match=r"as the first line after `opti = asb.Opti\(\)`"):
+            heavy = runpy.run_path(str(tmp_path / first))
+        (tmp_path / second).write_text(script.format(start='opti.set_initial("run.npz", initialize_duals=True)\n'))
+        linecache.checkcache()  # As in a new process
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            light = runpy.run_path(str(tmp_path / second))
+        assert heavy["sol"](heavy["weight"]) - light["sol"](light["weight"]) == pytest.approx(27, abs=1)
+
+    ### A file named like a cell, but outside of such a folder, is a file of its own: this start fits nothing there
+    (tmp_path / "2025.py").write_text(script.format(start='opti.set_initial("run.npz", initialize_duals=True)\n'))
+    with pytest.raises(ValueError, match="does not fit"):
+        runpy.run_path(str(tmp_path / "2025.py"))
+
+
 def test_checks_warn_once_for_all_runs_of_a_sweep_or_a_multistart():
     """
     A check of the results (`np._dispatch.check_at_solution()`) warned once for each run of a sweep where it found
@@ -1931,8 +2012,11 @@ def test_checkpoints(tmp_path):
     third.variable(init_guess=[1.0, 2.0, 3.0])
     with pytest.raises(ValueError, match=r"does not fit.*\(3,\)"):
         third.set_initial(path)
-    with pytest.raises(ValueError, match="does not fit"):
-        asb.Opti().set_initial(path)
+    empty = asb.Opti()
+    empty.set_initial(path)  # For the variables still to come: so it raises when the solve begins
+    empty.minimize(np.sum(empty.variable(init_guess=[1.0, 2.0, 3.0]) ** 2))
+    with pytest.raises(ValueError, match=r"does not fit.*\(3,\)"):
+        empty.solve(verbose=False)
     with pytest.warns(UserWarning, match=r"Some constraints .* `x\[0\] \* x\[1\] >= y \(test_opti.py:\d+\)` as `product`"):
         edited.set_initial(path, initialize_primals=False, initialize_duals=True)
     assert onp.array_equal(edited.initial()(edited.lam_g), onp.load(path)["duals [solver]"])
