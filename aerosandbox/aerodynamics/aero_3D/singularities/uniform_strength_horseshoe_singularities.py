@@ -1,4 +1,5 @@
 import functools
+from collections.abc import Callable
 from typing import TYPE_CHECKING, NamedTuple
 
 import aerosandbox.numpy as np
@@ -303,12 +304,14 @@ def _times_solid_core_factor(
     values: Vectorizable,
     distance_squared: Vectorizable,
     radius: Vectorizable | tuple[Vectorizable, ...],
+    weight: Callable[[], Vectorizable] | None = None,
 ) -> Vectorizable:
     """`values * _get_solid_core_factor(distance_squared, radius)`, without the multiplication where no point is in a core.
-    The shape of `values` must be that of the result."""
+    With a `weight`, a function that gives it, the factor is 1 - weight (1 - factor). The shape of `values` must be that of
+    the result."""
     factor = _get_solid_core_factor(distance_squared, radius)
     if factor is not _NO_CORE:
-        return values * factor
+        return values * (factor if weight is None else 1 - weight() * (1 - factor))
     # The values as they are, in the precision of the product with the formula's factor (as its last step has the
     # integers of `_smooth_step()`, float32 inputs give float64, as everywhere else)
     radii = radius if isinstance(radius, tuple) else (radius,)
@@ -336,6 +339,33 @@ def _add(p: Vectorizable, q: Vectorizable, sign: int = 1) -> Vectorizable:
     if _is_zero(p):
         return q if sign > 0 else -q
     return p + q if sign > 0 else p - q
+
+
+class _SheetCore(NamedTuple):
+    """
+    A solid core (`_get_solid_core_factor()`) of the trailing legs, for the vortex methods, where the wake of a wing
+    reaches another surface downstream (see `_SpanwiseLoads._get_vortex_cores()`). It multiplies the factor of
+    `solid_core_radius`, so that the core ends at the larger of the two. It counts by `weight` (0: not at all), times a
+    smooth step along the leg, from 0 at its vertex to 1 at `length` behind it.
+    """
+
+    left_radius: Vectorizable  # Of the legs at the left vertices
+    right_radius: Vectorizable  # And at the right ones
+    weight: Vectorizable
+    length: Vectorizable
+
+
+def _inverse_or_zero(x: Vectorizable) -> Vectorizable:
+    """
+    1 / x, and 0 where x is 0, for the legs of a vortex without a core: on the line of a leg, at its vertex, or on the
+    bound leg itself, the velocity has no limit, and by symmetry it is 0 there, as it is with a core of any radius.
+    """
+    if np.is_number(x):
+        x = onp.asarray(x)
+        inverse = onp.divide(1, x, out=onp.zeros(x.shape, onp.result_type(x, 1.0)), where=x != 0)
+        return inverse[()]
+    is_zero = x == 0
+    return np.where(is_zero, 0, 1 / np.where(is_zero, 1, x))
 
 
 def _dot_and_cross(
@@ -438,9 +468,9 @@ def calculate_induced_velocity_horseshoe(
         question.
     trailing_vortex_core_radius : Vectorizable | None
         The same, for the trailing legs only. Defaults to `vortex_core_radius`. To set it
-        separately for each field point and vortex, pass an array with the shape of the outputs.
-        The core of a trailing leg widens downstream: at a distance x from the vertex, its
-        effective radius is about sqrt(2 * x * trailing_vortex_core_radius).
+        separately for each field point and vortex, pass an array with the shape of the outputs. The
+        core is as wide all along a leg: within it, at a distance d from the line that the leg
+        lies on, the velocity falls by the factor d^2 / (d^2 + radius^2), as in a Scully vortex.
         Experimental: may change in any 5.x release.
     solid_core_radius : Vectorizable | tuple[Vectorizable, ...] | None
         The radius of a second core of the trailing legs, which takes the place of one that rotates like a
@@ -458,6 +488,34 @@ def calculate_induced_velocity_horseshoe(
     -------
     u, v, w : tuple[Vectorizable, Vectorizable, Vectorizable]
         The x-, y-, and z-direction induced velocities.
+    """
+    return _calculate_induced_velocity_horseshoe(
+        x_field, y_field, z_field, x_left, y_left, z_left, x_right, y_right, z_right, gamma, trailing_vortex_direction,
+        vortex_core_radius, trailing_vortex_core_radius, solid_core_radius, bound_solid_core_radius,
+    )  # fmt: skip
+
+
+def _calculate_induced_velocity_horseshoe(
+    x_field: Vectorizable,
+    y_field: Vectorizable,
+    z_field: Vectorizable,
+    x_left: Vectorizable,
+    y_left: Vectorizable,
+    z_left: Vectorizable,
+    x_right: Vectorizable,
+    y_right: Vectorizable,
+    z_right: Vectorizable,
+    gamma: Vectorizable = 1,
+    trailing_vortex_direction: Vector | None = None,
+    vortex_core_radius: float = 0,
+    trailing_vortex_core_radius: Vectorizable | None = None,
+    solid_core_radius: Vectorizable | tuple[Vectorizable, ...] | None = None,
+    bound_solid_core_radius: Vectorizable | tuple[Vectorizable, ...] | None = None,
+    sheet_core: _SheetCore | None = None,
+) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
+    """
+    `calculate_induced_velocity_horseshoe()`, with a third core of the trailing legs for the vortex methods, `sheet_core`
+    (see `_SheetCore`).
     """
     if trailing_vortex_direction is None:
         trailing_vortex_direction = np.array([1, 0, 0])
@@ -513,7 +571,7 @@ def calculate_induced_velocity_horseshoe(
         if not np.is_number(radius) or np.any(radius != 0):
             return x / ((x**2 if x_squared is None else x_squared) + radius**2)
         else:
-            return 1 / x
+            return _inverse_or_zero(x)
 
     ### Do some useful arithmetic
 
@@ -576,7 +634,7 @@ def calculate_induced_velocity_horseshoe(
         )
     core = vortex_core_radius**2
     if np.is_number(core) and np.all(core == 0):
-        bound_inv = 1 / bound
+        bound_inv = _inverse_or_zero(bound)
     elif real and _precision(bound) > onp.finfo(float).eps:
         # smoothed_inv(bound, core), in two forms of the same function, so that in single precision, no step overflows
         # or underflows, nor do its first and second derivatives, the core being tiny: near the leg, in t = bound / core;
@@ -594,28 +652,39 @@ def calculate_induced_velocity_horseshoe(
         bound_inv = bound / (bound**2 + core**2)
     term1 = (norm_a_inv + norm_b_inv) * bound_inv
 
-    def get_gap(norm, dot, squares):
+    def get_difference(norm, dot, squares, upstream=False):
         """
-        |a| - a.u. Downstream of the vertex, close to the leg's line, its terms cancel: 1e6 semispans behind a horseshoe,
-        to 4 of their 16 digits, and in single precision to none. There (a.u > 0), it is the same function
-        |a x u|^2 / (|a| + a.u), whose terms don't cancel. (Elsewhere, its denominator is 1, so that the quotient is
-        finite on both sides, with its derivatives, also at the vertex, where the numbers are 0.)
+        |a| - a.u, or with `upstream`, |a| + a.u. Close to the leg's line, the first cancels downstream of the vertex
+        (1e6 semispans behind a horseshoe, to 4 of its 16 digits, and in single precision to none), and the second
+        upstream. There, it is the same function |a x u|^2 / (|a| + a.u), or |a x u|^2 / (|a| - a.u), whose terms don't
+        cancel. (Elsewhere, its denominator is 1, so that the quotient is finite on both sides, with its derivatives, also
+        at the vertex, where the numbers are 0.)
         """
+        difference, other = (norm + dot, norm - dot) if upstream else (norm - dot, norm + dot)
         if not real:
-            return norm - dot
+            return difference
+        cancels = dot < 0 if upstream else dot > 0
         if numbers:  # The quotient only where it is taken, in place
-            gap = onp.asarray(norm - dot)
-            gap = gap if gap.flags.writeable else gap.copy()  # (Not so of pandas)
-            onp.divide(squares, norm + dot, out=gap, where=dot > 0)
-            return gap
-        is_behind = dot > 0
-        return np.where(is_behind, squares / np.where(is_behind, norm + dot, 1), norm - dot)
+            difference = onp.asarray(difference)
+            difference = difference if difference.flags.writeable else difference.copy()  # (Not so of pandas)
+            onp.divide(squares, other, out=difference, where=cancels)
+            return difference
+        return np.where(cancels, squares / np.where(cancels, other, 1), difference)
 
     numbers = np.is_number([norm_a, norm_b, a_dot_u, b_dot_u, squares_a, squares_b])
-    gap_a = get_gap(norm_a, a_dot_u, squares_a)
-    gap_b = get_gap(norm_b, b_dot_u, squares_b)
-    term2 = norm_a_inv * smoothed_inv(gap_a, trailing_vortex_core_radius)
-    term3 = norm_b_inv * smoothed_inv(gap_b, trailing_vortex_core_radius)
+
+    def get_trailing_term(norm, dot, squares, radius):
+        """The factor of the velocity of a trailing leg, times its a x u (or b x u), with a core of `radius`."""
+        if np.is_number(radius) and np.all(radius == 0):
+            return _inverse_or_zero(get_difference(norm, dot, squares))
+        # A trailing leg's 1 / (|a| - a.u) is (|a| + a.u) / d^2, with d^2 = |a x u|^2 the squared distance from its line.
+        # Its core is on d^2: d^2 + radius^2, so that it is as wide all along the leg. (It was on |a| - a.u, which is
+        # about d^2 / (2 x) at x behind the vertex, so that the core widened to sqrt(2 x radius): 7e-5 m one chord of
+        # 0.25 m behind a wing, for 1e-8 m, wider than fine strips at a tip, whose loads then came out wrong.)
+        return get_difference(norm, dot, squares, upstream=True) / (squares + radius**2)
+
+    term2 = norm_a_inv * get_trailing_term(norm_a, a_dot_u, squares_a, trailing_vortex_core_radius)
+    term3 = norm_b_inv * get_trailing_term(norm_b, b_dot_u, squares_b, trailing_vortex_core_radius)
     if bound_solid_core_radius is not None:
         # Find the distance to the closest point of the bound leg. This is a fraction t of the leg away from its left
         # end.
@@ -636,6 +705,10 @@ def calculate_induced_velocity_horseshoe(
     if solid_core_radius is not None:
         term2 = _times_solid_core_factor(term2, squares_a, solid_core_radius)
         term3 = _times_solid_core_factor(term3, squares_b, solid_core_radius)
+    if sheet_core is not None:
+        sheet_left, sheet_right, weight, length = sheet_core
+        term2 = _times_solid_core_factor(term2, squares_a, sheet_left, lambda: weight * _smooth_step(a_dot_u / length))
+        term3 = _times_solid_core_factor(term3, squares_b, sheet_right, lambda: weight * _smooth_step(b_dot_u / length))
 
     constant = gamma / (4 * np.pi)
 
