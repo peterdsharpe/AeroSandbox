@@ -1164,3 +1164,29 @@ def test_normalize_has_finite_derivatives_at_the_trailing_edge():
     assert torch.isfinite(coordinates.grad).all()
     expected: Any = asb.Airfoil(coordinates=numbers).normalize()
     assert normalized.coordinates.detach().numpy() == pytest.approx(expected.coordinates, rel=1e-14, abs=1e-15)
+
+
+def test_corners_of_points_that_an_optimizer_moves_are_held():
+    """
+    Where the curve breaks (a flap's hinge drawn into the points) is a choice by the points' values: held in an
+    `Opti` at its initial guess, with a warning where the solution would choose otherwise (a step of 4.8e-4 c^2 in
+    the area of e423 at 36.75 degrees).
+    """
+    import numpy as onp
+
+    flapped = Airfoil("e423").add_control_surface(deflection_deg=40, hinge_point_x=0.7, modify_polars=False)
+    points = onp.asarray(flapped.coordinates, float)
+    plain = onp.asarray(Airfoil("e423").coordinates, float)
+    nose = int(onp.argmin(plain[:, 0]))
+    smooth = points[:, 1].copy()  # The undeflected sides at the same x: no corner
+    n = int(onp.argmin(points[:, 0]))
+    smooth[: n + 1] = onp.interp(points[: n + 1, 0], plain[nose::-1, 0], plain[nose::-1, 1])
+    smooth[n:] = onp.interp(points[n:, 0], plain[nose:, 0], plain[nose:, 1])
+    opti = asb.Opti()
+    z = opti.variable(init_guess=points[:, 1])
+    wing = asb.Wing(xsecs=[asb.WingXSec([0, y, 0], 1.0, airfoil=Airfoil("var", coordinates=np.stack([points[:, 0], z], axis=1)))
+                           for y in (0, 1)])  # fmt: skip
+    opti.subject_to(wing.volume() >= 0)
+    opti.minimize(np.sum((z - smooth) ** 2))
+    with pytest.warns(UserWarning, match="where the curve of the airfoil 'var' has its nose, corners and straight sides"):
+        opti.solve(verbose=False)

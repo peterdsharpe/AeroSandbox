@@ -15,8 +15,10 @@ where its slope by x is infinite. Points of two airfoils at the same a lie at th
   the least x of the parabola through the point of the least x and its two neighbors (`_PointsChart._through_the_nose()`):
   the nose of a cambered airfoil is between two points, where the spline passes a = 0 smoothly. The spline is C2 and,
   for the points' x, linear in their z (Peter, 2027-01-02: no limiter of its slopes, which had kinks in the points),
-  but at corners that it would round off beyond the points, as a flap's hinge drawn into them (`_corners_of()`, held
-  choices), where it is broken, with no curvature on either side. Over the
+  but at corners that it would round off beyond the points, as a flap's hinge drawn into them (`_corners_of()`), where it is broken, with no curvature on either side. These choices, with the nose and
+  the polygons, are made by the points' values: for unknowns of an `Opti`, at its initial guess, held, with a warning
+  where the solution would choose otherwise (a flap drawn across the rule's threshold steps its area, 4.8e-4 c^2
+  for e423 at 36.75 degrees). Over the
   2,174 airfoils of the database, it goes at most 5.0e-4 of the chord beyond two points where the 4 around run
   monotonically (4.6.2's spline by length: 5.6e-4), and 15 of them have a corner. A side that `Airfoil.repanel()`'s
   rule finds a polygon (a flat plate, a diamond) has z linear in x between its points, from the point of the least x.
@@ -135,6 +137,8 @@ class _PointsChart(_Chart):
         x, z = coordinates[:, 0], coordinates[:, 1]
         sides = [onp.arange(first, -1, -1), onp.arange(last, len(values))]  # Each from its own leading edge
         self.nose = last > first  # Whether its sides start at two points, joined by a straight line
+        self._order = (first, last)  # With the sides that are polygons and the corners: its choices (`_choices()`)
+        self._corner_points: list = []
         self.x_le = x[first]
         self.x_te = [x[s[-1]] for s in sides]
         self.turns_back = next(
@@ -177,6 +181,7 @@ class _PointsChart(_Chart):
             angles = np.concatenate([-np.flip(self.angles[0], axis=0), self.angles[1][1:]])
             knots = onp.concatenate([-self._knots[0][::-1], self._knots[1][1:]])
             corners = _corners_of(values, knots, [first - 1, first, first + 1])
+            self._corner_points.append(tuple(corners))
             zs = np.concatenate([np.flip(self.z[0], axis=0), self.z[1][1:]])
             after, before = _spline_slopes(angles, zs, False, corners)
             self.slopes = [-np.flip(before[:n], axis=0), after[n - 1 :]]
@@ -186,11 +191,16 @@ class _PointsChart(_Chart):
             self.slopes, self.slopes_before, self._corners = [], [], []
             for s, a, zs, k in zip(sides, self.angles, self.z, self._knots):
                 corners = _corners_of(values[s], k, [0, 1], natural_start=True)
+                self._corner_points.append(tuple(corners))
                 after, before = _spline_slopes(a, zs, True, corners)
                 self.slopes.append(after)
                 self.slopes_before.append(before)
                 self._corners.append(_corner_knots(corners, [k, k], 0)[1])
         self._key = ("points", values.shape, values.tobytes()) if numbers else None
+
+    def _choices(self) -> tuple:
+        """What its points' values decide: the points of the least x, the sides that are polygons, and the corners."""
+        return self._order, tuple(self.linear), tuple(self._corner_points)
 
     def _through_the_nose(self, values: onp.ndarray, x, z, first: int, numbers: bool) -> None:
         """
@@ -243,6 +253,7 @@ class _PointsChart(_Chart):
                     parts.append((2.0 * side_of[i] - 1) * 2 * np.arcsin(((x[i] - x0) / spans[side_of[i]]) ** 0.5))
             theta = np.stack(parts)
         corners = _corners_of(values, theta_values, near)
+        self._corner_points.append(tuple(corners))
         after, before = _spline_slopes(theta, z, False, corners)
         ### Each side from its nose (at the vertex, the point of the least x; else the spline at a = 0, inserted), with
         ### the knots, x, z and dz/da after and before each (of the upper side, by a = -theta)
@@ -751,7 +762,16 @@ def chart_of(airfoil) -> _Chart:
     if isinstance(airfoil, KulfanAirfoil):
         chart: _Chart = _KulfanChart(airfoil)
     else:
-        chart = _PointsChart(airfoil, airfoil._known_coordinates())  # (Its error, which says why, if it has none)
+        coordinates = airfoil._known_coordinates()  # (Its error, which says why, if it has none)
+        from aerosandbox.numpy._dispatch import hold
+
+        chart = _PointsChart(airfoil, coordinates)
+        if np.library_of(coordinates) == "unsolved":  # Its choices held while an optimizer moves the points: it warns
+            hold(  # if they change (as a corner that the curve breaks at, a step of 4.8e-4 c^2 in a flap's area)
+                lambda values: _PointsChart(airfoil, onp.asarray(values, dtype=float))._choices(),
+                coordinates,
+                message=f"where the curve of the airfoil '{airfoil.name}' has its nose, corners and straight sides",
+            )
     if key is not None:
         _CHARTS[key] = chart
         while len(_CHARTS) > 256:
