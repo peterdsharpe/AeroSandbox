@@ -21,6 +21,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _refuse_held_tensors,
     _get_airfoils_of_strips,
     _stack_control_surfaces,
+    _stack_control_surfaces_of_points,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
@@ -177,6 +178,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
 
     # Whether the `section_model` is known to hold no arrays, as in the guess of `NonlinearLiftingLine`
     _section_model_gives_numbers = False
+
+    # Deflections move no vortex, only the sections' lift: a vector of them goes to the sections, one for each point
+    _takes_batches_of_deflections = True
 
     def __init__(
         self,
@@ -728,9 +732,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitA
             airfoil_stack = airfoil_stack.take(
                 np.tile(np.arange(len(airfoils)), n_points)
             )
-            stacked_control_surfaces = _stack_control_surfaces(
-                control_surfaces * n_points
-            )
+            # A deflection can be a vector of the batch, too (`_takes_batches_of_deflections`)
+            stacked_control_surfaces = _stack_control_surfaces_of_points(control_surfaces, n_points)
             section_cos_sweeps = np.reshape(np.ones((n_points, 1)) * cos_sweeps, -1)
 
         def flat(x):

@@ -430,6 +430,36 @@ def _vector_components(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = 
     return list(xyz) if isinstance(xyz, (list, tuple)) else [xyz[..., i] for i in range(3)]
 
 
+def _made_about_reference(analysis: Callable[..., Any], airplane: Any, op_point: Any) -> Any:
+    """
+    Make `analysis(airplane=airplane, op_point=op_point)` with its moments and its rotation about `airplane.xyz_ref`, the
+    center of gravity of a `Trim` or a review: where it has an `xyz_ref` of its own, such as one that
+    `functools.partial(asb.AeroBuildup, xyz_ref=...)` gives, it is made again with `xyz_ref=airplane.xyz_ref`, which beats
+    the partial's. Nothing more where they are the same, or where it has none (a user's, taken about the airplane's).
+    A partial's own is read from it, so that the analysis is made once.
+    """
+    reference = airplane.xyz_ref
+    own = analysis.keywords.get("xyz_ref") if isinstance(analysis, functools.partial) else None
+    made = None if own is not None else analysis(airplane=airplane, op_point=op_point)
+    if made is not None:
+        own = getattr(made, "xyz_ref", None)
+    if own is None or own is reference or all(
+        _are_known_to_be_equal(a, b) for a, b in zip(_vector_components(own), _vector_components(reference))
+    ):
+        return analysis(airplane=airplane, op_point=op_point) if made is None else made
+    try:
+        parameters = inspect.signature(analysis).parameters.values()
+    except (TypeError, ValueError):  # No signature to read: it is tried
+        parameters = None
+    if parameters is not None and not any(p.name == "xyz_ref" or p.kind is p.VAR_KEYWORD for p in parameters):
+        raise ValueError(
+            f"{type(made).__name__} takes its moments about an `xyz_ref` of its own, but here they are needed about the "
+            "center of gravity, which it gets as `airplane.xyz_ref`, and it takes no `xyz_ref=` to move them there. "
+            "Leave `xyz_ref` out of the analysis, such as out of its `functools.partial`."
+        )
+    return analysis(airplane=airplane, op_point=op_point, xyz_ref=reference)
+
+
 def _as_vector_array(xyz, name: str = "xyz_ref", *, rows_in_version_4: bool = True):
     """Vectors (see `_check_vectors()`) as an array of shape (..., 3)."""
     xyz = _without_pandas(xyz)
@@ -469,6 +499,17 @@ def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
                 "vectors, such as `np.ravel()` of `np.broadcast_arrays(alpha, hinge_point)`, and reshape the results, or "
                 "make a loop over the airplanes."
             )
+
+
+def _takes_deflections(analysis) -> bool:
+    """
+    Whether an analysis takes the deflections of control surfaces that are arrays as one vector of the flat batch, with
+    the operating points (`_takes_batches_of_deflections`), as one that takes arrays of all its geometry does
+    (`_takes_batches_of_geometry`, as `AeroBuildup`). The others get one vector for each setting (see `_Batch.groups()`).
+    """
+    return getattr(analysis, "_takes_batches_of_deflections", False) or getattr(
+        analysis, "_takes_batches_of_geometry", False
+    )
 
 
 class _Batch:
@@ -518,7 +559,12 @@ class _Batch:
             self.shape == self.shape_of_op_point
             and len(self.shape) <= batch_axes
             and not self.of_pandas
-            and (not self.deflections or getattr(self.analysis, "_takes_batches_of_geometry", False))
+            # (Of an analysis that takes only deflections, a batch of one runs at its point: see `run_at_its_point()`)
+            and (
+                not self.deflections
+                or getattr(self.analysis, "_takes_batches_of_geometry", False)
+                or (self.n > 1 and _takes_deflections(self.analysis))
+            )
         )
 
     @functools.cached_property
@@ -622,7 +668,8 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
     The method itself takes a vector of operating points, with one reference point, or one for each (then `xyz_ref` is a
     list of vectors x, y and z), or with `one_at_a_time=True`, a single one, and a loop does the rest. `one_at_a_time`
     can also be a function of the analysis, for options with which the method can't take a vector. Deflections that are
-    arrays go as a vector to an analysis with `_takes_batches_of_geometry`; to the others, as one vector for each setting.
+    arrays go as a vector to an analysis that takes them (see `_takes_deflections()`); to the others, as one vector for
+    each setting.
     Its results for the whole batch go only into what it returns, not into the attributes of the analysis. But those of
     such a batch of one go there, too, as for `get_spanwise_loads()` (see `_Batch.run_at_its_point()`).
     """
@@ -648,7 +695,7 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
                 results = _stack([batch.run_at_its_point(run)])
             elif batch_axes(self) == 0:
                 results = _stack([run(batch.part(i)) for i in range(n)])
-            elif not batch.deflections or getattr(self, "_takes_batches_of_geometry", False):
+            elif not batch.deflections or _takes_deflections(self):
                 results = run(batch.part(slice(None)))
             else:
                 groups = batch.groups()

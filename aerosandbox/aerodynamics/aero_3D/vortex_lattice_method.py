@@ -69,6 +69,18 @@ def _as_row(array):
     return np.reshape(array, (1, -1))
 
 
+def _join_panels(values: list) -> np.ndarray:
+    """
+    Join quantities of panels, such as their deflections: vectors, or for a vector of K points of the batch, K x N
+    arrays. If any is one of these, all are, with the vectors the same for each point.
+    """
+    rows = [x for x in values if np.ndim(x) == 2]
+    if rows:
+        ones = np.ones((np.shape(rows[0])[0], 1))
+        values = [x if np.ndim(x) == 2 else ones * x for x in values]
+    return np.concatenate(values, axis=-1)
+
+
 class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitAnalysis):
     """
     A vortex lattice method, which gives the lift distribution and the induced drag of wings.
@@ -120,6 +132,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("chordwise_resolution", "is_trailing_edge")
     # What `run()` and `calculate_streamlines()` keep for later queries, such as `draw()`: not part of the model
+    # Deflections only turn the normals of the panels: a vector of them gives a set of normals for each point
+    _takes_batches_of_deflections = True
+
     _results = (
         "_halves", "_joints", "_left_wake_vertices", "_panels_per_strip", "_right_wake_vertices", "_strip_centers",
         "_strip_nodes", "_strips", "_turned_over", "_wing_indices", "areas", "back_left_vertices", "back_right_vertices",
@@ -343,7 +358,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             + "\n)"
         )
 
-    @_runs_on_batches()
+    @_runs_on_batches(one_at_a_time=lambda self: self.align_trailing_vortices_with_wind)  # Its wake follows each point
     @_prepares_airplane
     def run(self) -> dict[str, Any]:
         """
@@ -381,7 +396,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
             If the operating point is vectorized (e.g., `alpha_deg=np.linspace(-5, 10, 50)`), each
             quantity is an array, with one value for each operating point. This is much faster than a
-            loop, since operating points with the same Mach number share one influence matrix.
+            loop, since operating points with the same Mach number share one influence matrix. With
+            `align_trailing_vortices_with_wind=True`, whose wake follows each point, it runs once for each point.
         """
         _check_sections(self.airplane.wings, self.op_point)
         self._make_lattice()
@@ -493,7 +509,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         middle_left_vertices = np.concatenate(middle_left_vertices)
         middle_right_vertices = np.concatenate(middle_right_vertices)
         is_trailing_edge = np.concatenate(is_trailing_edge)
-        control_surface_deflections = np.concatenate(control_surface_deflections)
+        control_surface_deflections = _join_panels(control_surface_deflections)
 
         ### Compute panel statistics
         diag1 = front_right_vertices - back_left_vertices
@@ -558,9 +574,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         # line. Positive deflections move the trailing edge down.
         aft_directions = np.cross(spanwise_directions, normal_directions)
         aft_directions = aft_directions / _as_column(np.linalg.norm(aft_directions, axis=1))
-        normal_directions = normal_directions * _as_column(
-            np.cos(control_surface_deflections)
-        ) + aft_directions * _as_column(np.sin(control_surface_deflections))
+        # (For a vector of deflections, K x N, one set of normals for each point: K x N x 3)
+        normal_directions = normal_directions * np.expand_dims(
+            np.cos(control_surface_deflections), -1
+        ) + aft_directions * np.expand_dims(np.sin(control_surface_deflections), -1)
 
         ### Save things to the instance for later access
         self.front_left_vertices = front_left_vertices
@@ -698,7 +715,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         if self.verbose:
             print("Calculating the freestream influence...")
 
-        normals = _components(self.normal_directions)
+        # Of a vector of K deflections of the batch, a set of normals for each point: each component N x K
+        is_turned = np.ndim(self.normal_directions) == 3
+        normals = (
+            [np.transpose(self.normal_directions[..., i]) for i in range(3)]
+            if is_turned
+            else _components(self.normal_directions)
+        )
 
         # The values of `added_velocity` at the collocation points and at the vortex centers, once for all uses
         added_at_collocation_points, added_at_vortex_centers = (
@@ -753,17 +776,35 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         for mach, columns in groups:
             if self.verbose:
                 print("Calculating the collocation influence matrix...")
-            AIC = sum(
-                influence * normal
-                for influence, normal in zip(
-                    self._compute_influences_on_panels(self.collocation_points, mach),
-                    normals,
+            influences_on_panels = self._compute_influences_on_panels(self.collocation_points, mach)
+            # The deflections turn the normals: one matrix of these influences for each of their settings, which the
+            # points of a setting share (each point its own, where the deflections aren't numbers)
+            which = onp.zeros(len(columns), dtype=int)
+            if is_turned:
+                points = columns % n_points
+                deflections = self.control_surface_deflections[points]
+                which = (
+                    onp.reshape(onp.unique(deflections, axis=0, return_inverse=True)[1], -1)
+                    if np.is_number(deflections)
+                    else onp.arange(len(columns))
                 )
-            )
+            parts, order = [], []
+            for setting in range(int(onp.max(which)) + 1):
+                these = onp.flatnonzero(which == setting)
+                if is_turned:
+                    k = points[these[0]]
+                    setting_normals = [normal[:, k : k + 1] for normal in normals]
+                else:
+                    setting_normals = normals
+                AIC = sum(influence * normal for influence, normal in zip(influences_on_panels, setting_normals))
 
-            if self.verbose:
-                print("Calculating vortex strengths...")
-            strengths = np.linalg.solve(AIC, -freestream_influences[:, columns])
+                if self.verbose:
+                    print("Calculating vortex strengths...")
+                parts.append(np.linalg.solve(AIC, -freestream_influences[:, columns[these]]))
+                order.append(these)
+            strengths = (
+                parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)[:, onp.argsort(onp.concatenate(order))]
+            )
 
             # Calculate the induced velocity at the center of each bound leg, and the part of it that
             # the same wing (or one that is joined to it) induces
@@ -1376,7 +1417,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         -------
         np.ndarray
             The deflection of each panel [radians], in the face order of
-            `Wing.mesh_thin_surface()`.
+            `Wing.mesh_thin_surface()`. For deflections that are a vector of K points of the batch, K x N.
         """
         deflections = []
         for side in [1, -1] if wing.symmetric else [1]:  # Right side, then left side
@@ -1386,12 +1427,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                     wing.xsecs[i].control_surfaces, fractions
                 ):
                     sign = 1 if surf.symmetric else side
+                    angle = np.radians(surf.deflection_deg)
+                    if np.ndim(angle) > 0:  # A vector of the batch: a row for each point
+                        angle = _as_column(angle)
                     strip_deflections = strip_deflections + (
-                        sign * np.radians(surf.deflection_deg) * fraction_on_surface
+                        sign * angle * fraction_on_surface
                     )
                 deflections.append(strip_deflections)
 
-        return np.concatenate(deflections)
+        return _join_panels(deflections)
 
     def get_induced_velocity_at_points(
         self,

@@ -86,6 +86,70 @@ def point_at(points: Any, i: int, n: int) -> Any:
     return points[i : i + 1]
 
 
+def inputs_of_each(points: Any, name: str) -> list[dict[str, _onp.ndarray]]:
+    """The inputs of each point (see `point_inputs()`), as flat arrays of numbers; one dictionary for one point."""
+    n = points_count(points)
+    each = [points] if n is None else [point_at(points, i, n) for i in range(n)]
+    return [{k: _onp.ravel(_onp.asarray(v, dtype=float)) for k, v in point_inputs(p, name).items()} for p in each]
+
+
+def is_among_points(inputs: dict[str, _onp.ndarray], others: list[dict[str, _onp.ndarray]]) -> bool:
+    """Whether a point, by its inputs (see `inputs_of_each()`), is one of `others`."""
+    return any(
+        inputs.keys() == other.keys() and all(_onp.array_equal(inputs[k], other[k]) for k in inputs) for other in others
+    )
+
+
+def join_points(first: Any, second: Any) -> Any:
+    """
+    Return the points of `first` and then those of `second`, of the same kind, as one batch along the first axis, so that
+    a function runs once at both: arrays, dictionaries of arrays, or objects with `_inputs()`, as an `OperatingPoint`.
+    An input that is one value for all points of both stays one. None where they don't join, as of other kinds, or
+    with an input that is not a vector of its points.
+    """
+    n, m = points_count(first), points_count(second)
+    if n is None or m is None or type(first) is not type(second):
+        return None
+
+    def join(x: Any, y: Any) -> Any:
+        if not (_is_batch(x) or _is_batch(y)):
+            try:
+                if x is y or bool(_onp.all(x == y)):
+                    return x
+            except (TypeError, ValueError):
+                pass
+        try:
+            x, y = _onp.asarray(x, dtype=float), _onp.asarray(y, dtype=float)
+        except (TypeError, ValueError):
+            raise _DoNotJoin from None
+        x, y = (v if v.ndim else _onp.full(k, float(v)) for v, k in ((x, n), (y, m)))
+        if x.shape[1:] != y.shape[1:] or len(x) != n or len(y) != m:
+            raise _DoNotJoin
+        return _onp.concatenate([x, y])
+
+    try:
+        if isinstance(first, dict):
+            if first.keys() != second.keys():
+                return None
+            return {k: join(first[k], second[k]) for k in first}
+        if isinstance(first, _onp.ndarray):
+            return join(first, second)
+        if hasattr(first, "_inputs") and hasattr(first, "_map_inputs"):
+            if [name for _, name in first._inputs()] != [name for _, name in second._inputs()]:
+                return None
+            joined = first._map_inputs(lambda x: x, scalars=True)  # A copy, with its own atmosphere
+            for (a, name), (b, _), (new, _) in zip(first._inputs(), second._inputs(), joined._inputs()):
+                setattr(new, name, join(getattr(a, name), getattr(b, name)))
+            return joined
+    except _DoNotJoin:
+        return None
+    return None
+
+
+class _DoNotJoin(Exception):
+    """An input of two batches of points that `join_points()` can't join."""
+
+
 def _text(x: Any) -> str:
     """A number, or the largest of an array of them and its index, in a few characters."""
     if x is None:
@@ -122,7 +186,9 @@ class RequirementsReport:
       solve's values at `at`, at a point whose equations don't hold; and, where the solve's values are built on
       choices that the model held from the initial guess and that differ at this point, which, and what to do (it
       begins "checked with the choices made here", or "not known" where the check can't tell them from something
-      else that changed: then "known" is False). Otherwise None.
+      else that changed: then "known" is False). Also "not known" where the function fails with the numbers at a
+      point of `at`, where the solve holds it: then "known" is False, unless it is missed at a point where the
+      function gives a value. Otherwise None.
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
       where it isn't binding. For a requirement, d(objective) / d(lower) and -d(objective) / d(upper), which are

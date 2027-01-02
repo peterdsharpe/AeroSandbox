@@ -14,7 +14,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _get_airfoils_of_strips,
     _has_own_aerodynamics,
-    _stack_control_surfaces,
+    _stack_control_surfaces_of_points,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _add_velocity_field,
@@ -1442,9 +1442,7 @@ class _SpanwiseLoads:
         ).take(
             np.tile(np.arange(n), n_cases)
         )
-        stacked_control_surfaces = _stack_control_surfaces(
-            control_surfaces[strips.start : strips.stop] * n_cases
-        )
+        stacked_control_surfaces = _stack_control_surfaces_of_points(control_surfaces[strips.start : strips.stop], n_cases)
         for (
             surf
         ) in stacked_control_surfaces:  # Along the chord, a deflection is smaller

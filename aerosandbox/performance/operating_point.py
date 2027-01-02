@@ -2,7 +2,7 @@ from aerosandbox import _renamed
 from aerosandbox.common import _Batched, _Results
 from aerosandbox import Atmosphere
 import aerosandbox.numpy as np
-from typing import Literal, Sequence
+from typing import Any, Literal, NamedTuple, Sequence
 from aerosandbox.tools.string_formatting import trim_string
 import inspect
 import numpy as _onp
@@ -24,6 +24,20 @@ def _is_same(x, snapshot) -> bool:
     if not isinstance(snapshot, (_onp.ndarray, _onp.generic, float)):  # A tensor's, as numbers: see `_get_numbers()`
         return x is snapshot
     return np.library_of(x) is None and _onp.array_equal(_onp.asarray(x, dtype=float), snapshot, equal_nan=True)
+
+
+class _OfTrim(NamedTuple):
+    """
+    What an operating point keeps of the `Trim` whose results it holds (`OperatingPoint._flight_path`, as a tuple, which
+    files hold; `_of_trim()` reads it): its flight path angle [deg], and the moment of the thrust of its `propulsors`
+    about the center of gravity [N m] in body axes (x, y, z), or None, each with snapshots of what it holds for (see
+    `_snapshot()`).
+    """
+
+    flight_path_angle_deg: Any
+    inputs: list  # Of the operating point, as `_inputs()`
+    thrust_moment: list | None = None
+    thrust_inputs: Sequence = ()  # As `_thrust_inputs()`
 
 
 def _thrust_inputs(airplane, mass_props) -> list:
@@ -153,21 +167,25 @@ class OperatingPoint(_Batched):
         """
         of = [] if thrust_moment is None else [_snapshot(x) for x in _thrust_inputs(airplane, mass_props)]
         inputs = [_snapshot(getattr(obj, name)) for obj, name in self._inputs()]
-        self._flight_path = (angle_deg, inputs, thrust_moment, of)
+        self._flight_path = tuple(_OfTrim(angle_deg, inputs, thrust_moment, of))  # A tuple, which files hold
+
+    def _of_trim(self) -> _OfTrim | None:
+        """What `_set_flight_path_angle_deg()` kept, if anything, by name."""
+        kept = getattr(self, "_flight_path", None)
+        return None if kept is None else _OfTrim(*kept)
 
     def _get_flight_path_angle_deg(self) -> Vectorizable | None:
         """
         The flight path angle [deg] that `_set_flight_path_angle_deg()` kept, if each input is still the same: the same
         values of numbers and NumPy arrays, or the same variable of an `Opti` or tensor. Else, and if none was kept, None.
         """
-        kept = getattr(self, "_flight_path", None)
+        kept = self._of_trim()
         if kept is None:
             return None
-        angle_deg, snapshots = kept[:2]
         inputs = [getattr(obj, name) for obj, name in self._inputs()]
-        if len(inputs) != len(snapshots) or not all(map(_is_same, inputs, snapshots)):
+        if len(inputs) != len(kept.inputs) or not all(map(_is_same, inputs, kept.inputs)):
             return None
-        return angle_deg
+        return kept.flight_path_angle_deg
 
     def _get_thrust_moment(self, airplane, mass_props) -> list | None:
         """
@@ -175,13 +193,13 @@ class OperatingPoint(_Batched):
         `_set_flight_path_angle_deg()` kept, if this operating point, the propulsors of `airplane`, and the mass and the
         center of gravity of `mass_props` are still those of the trim. Else, and if none was kept, None.
         """
-        kept = getattr(self, "_flight_path", ())
-        if len(kept) < 4 or kept[2] is None or self._get_flight_path_angle_deg() is None:
+        kept = self._of_trim()
+        if kept is None or kept.thrust_moment is None or self._get_flight_path_angle_deg() is None:
             return None
         inputs = _thrust_inputs(airplane, mass_props)
-        if len(inputs) != len(kept[3]) or not all(map(_is_same, inputs, kept[3])):
+        if len(inputs) != len(kept.thrust_inputs) or not all(map(_is_same, inputs, kept.thrust_inputs)):
             return None
-        return kept[2]
+        return kept.thrust_moment
 
     def get_new_instance_with_state(
         self,
@@ -217,6 +235,8 @@ class OperatingPoint(_Batched):
 
         ### Overwrite the state variables in the new instance with those from the input
         new_op_point._set_state(new_state=new_state)
+        if getattr(self, "_flight_path", None) is not None:  # That it is a `Trim`'s (see `_get_flight_path_angle_deg()`)
+            new_op_point._flight_path = self._flight_path
 
         ### Return the new instance
         return new_op_point
