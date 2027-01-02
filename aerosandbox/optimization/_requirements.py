@@ -173,7 +173,8 @@ class RequirementsReport:
       choices that the model held from the initial guess and that differ at this point, which, and what to do (it
       begins "checked with the choices made here", or "not known" where the check can't tell them from something
       else that changed: then "known" is False). Also "not known" where the function fails with the numbers at a
-      point of `at`, where the solve holds it. Otherwise None.
+      point of `at`, where the solve holds it: then "known" is False, unless it is missed at a point where the
+      function gives a value. Otherwise None.
     * "multiplier": what tightening the limit by one of its units costs the objective, at the solution, for each
       point where it is enforced (an array for several): the dual variable, without `scale` and `auto_scale`. Zero
       where it isn't binding. For a requirement, d(objective) / d(lower) and -d(objective) / d(upper), which are

@@ -734,6 +734,26 @@ def test_requirements_trim_with_numbers_at_the_points_checked():
     assert not row["known"] and not row["met"] and "NOT KNOWN" in repr(sol.requirements())
     assert row["reason"].startswith("not known: at `at`, where the solve holds it, its function fails with the solution's "
                                     "numbers (at point 0: TrimError: Found no trim")  # fmt: skip
+    # Missed at a point where it gives a value, 25 m/s: MISSED there, with why it is not known at 8 m/s. After the run
+    # at `at` and `check_over` together fails, the points of `check_over` run one by one, not all at once first
+    opti, x_cg, airplane, mass_props = make_trimmed_glider(None)
+    runs = []
+    record = runs.append  # (The check runs copies of what the function refers to, but a builtin as it is)
+
+    def missed_at_25(op):
+        if np.is_number(x_cg):
+            record(tuple(onp.atleast_1d(op.velocity)))
+        return fails_with_numbers(op) - onp.where(op.velocity > 20, 1.0, 0.0)
+
+    opti.require("numbers", missed_at_25, lower=0.05, at=asb.OperatingPoint(velocity=onp.array([8.0, 14.0])),
+                 check_over=asb.OperatingPoint(velocity=onp.array([8.0, 14.0, 25.0])))  # fmt: skip
+    with pytest.warns(UserWarning, match=r"'numbers' \(worst at velocity=25, by [\d.]+\) is missed at points of `check_over`"
+                      r".*Elsewhere, 'numbers' is not known: at `at`, where the solve holds it"):  # fmt: skip
+        sol = opti.solve(verbose=False)
+    row = sol.requirements().rows[1]
+    assert row["known"] and not row["met"] and row["worst_point"] == {"velocity": 25.0}
+    assert "MISSED" in repr(sol.requirements()) and row["reason"].startswith("not known: at `at`")
+    assert (8.0, 14.0, 25.0) not in runs and (25.0,) in runs
 
 
 def test_analyze_holds_the_design_and_solves_its_trims():

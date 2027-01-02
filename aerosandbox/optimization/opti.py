@@ -2256,7 +2256,8 @@ class Opti:
             error if not, unless choices that the model held from the initial guess differ at the solution and
             explain it: then it checks with the choices made there, and says which (see `OptiSol.requirements()`).
             Where `f` fails with the numbers at points of `at`, as a trim that the solve found beyond the stall where
-            the numbers find none, it can't compare there: the requirement is NOT KNOWN, with the reason.
+            the numbers find none, it can't compare there: the requirement is MISSED where it misses at a point where
+            `f` gives a value, else NOT KNOWN, with the reason in both cases.
 
             `f` gets the numbers through its closure, its defaults, its globals, and the objects, lists,
             dictionaries and `functools.partial` arguments in these, such as an airplane or
@@ -3669,24 +3670,22 @@ class Opti:
             )
         for name, found in unknown.items():
             where = "" if len(runs) == 1 else f" ({len(found)} of {len(runs)} {what or 'runs'})"
-            reason = found[0][1]["reason"] or ""
-            if not reason.startswith(f"{_NOT_KNOWN}: the solve held it"):  # As where its function fails at `at`
-                text = reason.removeprefix(f"{_NOT_KNOWN}: ")
-                warnings.warn(
-                    f"The requirement {name!r} can't be judged at the solution{where}: {text}. "
-                    "There, the solve may have found another solution of the equations than the numbers do, such as a "
-                    "trim beyond the stall (limit `trim.op_point.alpha_deg` there): look at that point. "
-                    "`print(sol.requirements())` shows each requirement.",
-                    stacklevel=_user_stacklevel(),
+            reason = (found[0][1]["reason"] or "").removeprefix(f"{_NOT_KNOWN}: ")
+            if reason.startswith("the solve held it"):
+                text = (
+                    "the solve held it with choices made at the initial guess, which differ there, and its check can't "
+                    "tell these from something that its function reads and that changed since `require()`. Solve again "
+                    "from the solution: build the problem again, with `opti.set_initial(sol, initialize_duals=True)` as "
+                    "the first line after `opti = asb.Opti()`. `print(sol.requirements())` names the choices."
                 )
-                continue
+            else:  # Where its function fails at `at`
+                text = (
+                    f"{reason}. There, the solve may have found another solution of the equations than the "
+                    "numbers do, such as a trim beyond the stall (limit `trim.op_point.alpha_deg` there): look at that "
+                    "point. `print(sol.requirements())` shows each requirement."
+                )
             warnings.warn(
-                f"The requirement {name!r} can't be judged at the solution{where}: the solve held it with choices made at "
-                "the initial guess, which differ there, and its check can't tell these from something that its function "
-                "reads and that changed since `require()`. Solve again from the solution: build the problem again, with "
-                "`opti.set_initial(sol, initialize_duals=True)` as the first line after `opti = asb.Opti()`. "
-                "`print(sol.requirements())` names the choices.",
-                stacklevel=_user_stacklevel(),
+                f"The requirement {name!r} can't be judged at the solution{where}: {text}", stacklevel=_user_stacklevel()
             )
         if not missed:
             return
@@ -3716,11 +3715,16 @@ class Opti:
             return
         names = [f"{name!r} ({worst(found)})" for name, found in missed.items()]
         one = len(names) == 1
+        elsewhere = [  # Where its function fails with the numbers at `at`: not known there
+            f" Elsewhere, {name!r} is {reason}."
+            for name, found in missed.items()
+            if (reason := found[0][1]["reason"] or "").startswith(_NOT_KNOWN)
+        ]
         warnings.warn(
             f"The requirement{'' if one else 's'} {' and '.join(names)} {'is' if one else 'are'} missed at points of "
             f"`check_over`, between those where the solve holds {'it' if one else 'them'}. Hold "
             f"{'it' if one else 'each'} there too: add such points to `at`, or hold {'it' if one else 'each'} at every "
-            "point checked (`at=check_over`). `print(sol.requirements())` shows each requirement.",
+            "point checked (`at=check_over`)." + "".join(elsewhere) + " `print(sol.requirements())` shows each requirement.",
             stacklevel=_user_stacklevel(),
         )
 
@@ -8401,6 +8405,11 @@ class OptiSol:
                         f"its quantity at the points checked, of the shape {shape}."
                     ) from None
             scaled[_onp.isnan(scaled)] = -_onp.inf  # A NaN is the worst
+            judged = _onp.broadcast_to(known, shape).ravel()  # Where the check can tell
+            if _onp.any(judged) and not _onp.all(judged):  # Missed where it can tell, or else not known
+                scaled[~judged] = _onp.inf
+                known = bool(scaled[_onp.argmin(scaled)] < -tolerance)
+            known = bool(_onp.all(known))
             worst = int(_onp.argmin(scaled))
             index = _onp.unravel_index(worst, shape)
             # The inputs that have one value per point, by the shape of the margin. Others, such as the coordinates of
@@ -8513,11 +8522,13 @@ class OptiSol:
         except Exception:
             return None, False
 
-    def _run_with_numbers(self, requirement: _Requirement, points: Any) -> tuple[Any, str | None, bool]:
+    def _run_with_numbers(self, requirement: _Requirement, points: Any) -> tuple[Any, str | None, bool | _onp.ndarray]:
         """
         Return a requirement's quantity at some points, and why it is missing where it is (NaN there): its function run
         with the numbers of this point. If it fails, it runs at each point alone, so that the points where it fails,
-        such as those without a trim, are missed, with the first reason, and the others are checked.
+        such as those without a trim, are missed, with the first reason, and the others are checked. Also
+        where the check can tell whether it is met: everywhere, nowhere, or, where `f` fails at `at` with the numbers, at
+        the points where it gives values.
         """
         if requirement.check_over is None and not self._other_choices(requirement):
             return self._get_numbers(requirement.quantity), None, True  # Its values are not built on them
@@ -8531,6 +8542,10 @@ class OptiSol:
             # where the problem's equations do, such as those of its own `Trim`s, also where inequalities don't, as at a
             # design that `analyze()` holds: not at a failed solve's point.
             note, known = None, True  # Known: whether the check can tell if it is met
+
+            def known_where(values: Any) -> bool | _onp.ndarray:
+                """Where the check can tell: where `f` fails at `at`, at the points where it gives values."""
+                return known if failed is None or not known else ~_onp.isnan(_onp.asarray(values, dtype=float))
 
             def join_notes(*notes: str | None) -> str | None:
                 if failed is not None:  # First: it is why "known" is False
@@ -8549,17 +8564,20 @@ class OptiSol:
                 note = "not cross-checked: the solve's values at `at` don't satisfy its equations, so the numbers can't be"
                 note += " compared with them"
 
-            def run_at(points: Any) -> tuple[Any, str | None]:
-                """`f` at some points, and why it fails where it does: if it fails, at each point alone (NaN there)."""
-                try:
-                    return point(f(points)), None
-                except (_AddsToProblem, _unsolved.NoValueYet):
-                    raise
-                except Exception as error:
-                    reason = f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
-                    n = points_count(points)
-                    if n is None or n < 2:
-                        return _onp.nan, reason
+            def run_at(points: Any, whole: bool = True) -> tuple[Any, str | None]:
+                """
+                `f` at some points, and why it fails where it does: if it fails (or not `whole`), at each point alone (NaN
+                where it fails).
+                """
+                n = points_count(points)
+                if whole or n is None or n < 2:
+                    try:
+                        return point(f(points)), None
+                    except (_AddsToProblem, _unsolved.NoValueYet):
+                        raise
+                    except Exception as error:
+                        if n is None or n < 2:
+                            return _onp.nan, f"{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ''}"
                 values: list = []
                 reason = None
                 for i in range(n):  # Each as a batch of one
@@ -8582,6 +8600,7 @@ class OptiSol:
                 isinstance(at, _onp.ndarray) and isinstance(over, _onp.ndarray) and _onp.array_equal(at, over)
             )  # Held at every point checked (`at=check_over`): nothing to run again
             together = None  # Its values at `at` and at `check_over`, from one run at both, where they join
+            whole = True  # Whether `check_over` runs at once first: not where the run at both failed
 
             failed = None  # Why it fails at points of `at`, where the solve holds it
             if at is not None and is_feasible:
@@ -8593,7 +8612,7 @@ class OptiSol:
                     except (_AddsToProblem, _unsolved.NoValueYet):
                         raise
                     except Exception:  # Then at each apart, whose errors say where
-                        both = None
+                        both, whole = None, False
                     n, m = points_count(point(at)), points_count(points)
                     if both is not None and n and m and solved.shape[-1] == n:
                         if both.shape == solved.shape[:-1] + (n + m,):
@@ -8613,7 +8632,6 @@ class OptiSol:
 
                 compared = again
                 if failed is not None:  # There, the check can't compare: it is not known, and the others are compared
-                    known = False
                     compared = _onp.where(_onp.isnan(again) & ~_onp.isnan(solved), solved, again)
                 if not agrees(compared):
                     # Built on choices made at the initial guess that differ here, or it reads something that changed: with
@@ -8659,9 +8677,9 @@ class OptiSol:
                             "guesses taken from it, and `opti.set_initial(sol, initialize_duals=True)`."
                         )
                 if is_all:
-                    return again, join_notes(note), known
-            values, reason = (together[1], None) if together is not None else run_at(points)
-            return values, join_notes(reason, note), known
+                    return again, join_notes(note), known_where(again)
+            values, reason = (together[1], None) if together is not None else run_at(points, whole)
+            return values, join_notes(reason, note), known_where(values)
         finally:
             opti._adding_refused_by = None
 
