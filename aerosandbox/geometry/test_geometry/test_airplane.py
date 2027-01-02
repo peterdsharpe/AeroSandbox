@@ -96,6 +96,10 @@ def test_reference_values_follow_the_main_wing(tmp_path):
     for name in ("Fin", "Wing"):
         with pytest.raises(ValueError, match=r"one wing.*\['Tail', 'Wing', 'Wing'\]"):
             Airplane(wings=[tail, wing, wing], main_wing=name)
+    # The wing itself, of which the airplane keeps the name
+    assert Airplane(wings=[tail, wing], main_wing=wing).main_wing == "Wing"
+    with pytest.raises(ValueError, match=r"one wing.*\['Tail'\]"):
+        Airplane(wings=[tail], main_wing=wing)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -388,6 +392,10 @@ def test_XFLR5_export_chooses_the_roles_of_wings(tmp_path):
     )
     with pytest.warns(DeprecationWarning, match="`mainwing` is now `main_wing`"):  # The name of version 4
         assert export(wings[:3], mainwing=c, elevator=a, fin=b) == dict(MAINWING="C", ELEVATOR="A", FIN="B")
+    # A wing by its name, as everywhere
+    assert export(wings[:3], main_wing="C", elevator=a, fin="B") == dict(MAINWING="C", ELEVATOR="A", FIN="B")
+    with pytest.raises(ValueError, match=r"`fin` must be one wing.*named 'D'.*\['A', 'B', 'C'\]"):
+        export(wings[:3], main_wing="C", elevator=a, fin="D")
     with pytest.raises(ValueError, match="all wings must be specified"):
         export(wings[:3], main_wing=a)
     with (

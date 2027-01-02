@@ -138,6 +138,8 @@ def test_cargo_transport_mass_hydraulics():
     # W_hydraulics = 0.2673 * 2 * (129.5 + 112.6)^0.937
     #              = 91.59 lb = 41.54 kg
     assert mass == pytest.approx(91.587 * u.lbm, rel=1e-3)
+    # The main wing by its name, as everywhere
+    assert raymer_ct.mass_hydraulics(airplane, fuselage, main_wing=main_wing.name) == pytest.approx(mass, rel=1e-12)
 
 
 def test_general_aviation_mass_main_landing_gear():
@@ -556,6 +558,9 @@ def test_general_aviation_systems():
     ) / lb == pytest.approx(
         0.053 * 129.5**1.536 * (174 * 7) ** (0.371 / 2) * 1.425**0.80, rel=1e-3
     )
+    assert raymer_ga.mass_flight_controls(
+        airplane, 2500 * lb, ultimate_load_factor=5.7, main_wing=wing.name
+    ) == pytest.approx(raymer_ga.mass_flight_controls(airplane, 2500 * lb, ultimate_load_factor=5.7), rel=1e-12)
     assert raymer_ga.mass_avionics(40 * lb) / lb == pytest.approx(2.117 * 40**0.933)
     assert raymer_ga.mass_electrical(40 * lb, 60 * lb) / lb == pytest.approx(
         12.57 * 100**0.51

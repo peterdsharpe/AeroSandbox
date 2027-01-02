@@ -25,6 +25,7 @@ from aerosandbox.common import (
     _Results,
 )
 from aerosandbox.geometry import Airplane, Wing
+from aerosandbox.geometry.airplane import _index_of_wing
 from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.numpy.typing import ArrayLike, PointLike, Scalar
 from aerosandbox.optimization.opti import Opti
@@ -236,7 +237,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         pitch_inertia_per_length: ArrayLike | None = None,
         point_masses: Sequence[MassProperties] = (),
         load_factor: Scalar = 1.0,
-        wing: int = 0,
+        wing: Wing | str | int = 0,
         xyz_ref: PointLike | Sequence[Any] | None = None,
         min_strips_per_wing: int = 16,
         chordwise_resolution: int = 8,
@@ -292,8 +293,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         load_factor : Scalar
             The load factor: 1 in level flight. It multiplies the weight of the masses. The lift
             follows from `op_point`, so choose the angle of attack to match, or use an `opti`. [-]
-        wing : int
-            Which of `airplane.wings` is flexible: its index. The other wings are rigid.
+        wing : Wing | str | int
+            Which wing of the airplane is flexible: the wing, its name, or its index in `airplane.wings`. The other
+            wings are rigid. It is kept as `analysis.wing`, the index.
         xyz_ref : PointLike | Sequence[Any] | None
             The moment reference point, in geometry axes [m]. Defaults to `airplane.xyz_ref`.
         min_strips_per_wing : int
@@ -339,6 +341,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.pitch_inertia_per_length = pitch_inertia_per_length
         self.point_masses = point_masses
         self.load_factor = load_factor
+        if isinstance(wing, (Wing, str)):
+            wing = _index_of_wing(airplane.wings, wing)
         self.wing = range(len(airplane.wings))[wing]  # Checks the range
         self.xyz_ref = xyz_ref
         self.min_strips_per_wing = min_strips_per_wing
