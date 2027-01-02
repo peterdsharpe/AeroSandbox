@@ -215,14 +215,15 @@ def _precision(*arrays):
         dtype = getattr(x, "dtype", None)
         if dtype is None:
             continue  # A number, or a variable of an `Opti`, which is float64
-        try:
-            eps = max(eps, float(_numpy.finfo(_numpy.dtype(dtype)).eps))
-        except TypeError:  # Of PyTorch
+        if type(dtype).__module__ == "torch":  # (Not by the error of NumPy below, which `torch.compile()` can't trace)
             import torch
 
-            if isinstance(dtype, torch.dtype) and dtype.is_floating_point:
+            if dtype.is_floating_point:
                 eps = max(eps, float(torch.finfo(dtype).eps))
-        except ValueError:  # Integers, which count as float64
+            continue
+        try:
+            eps = max(eps, float(_numpy.finfo(_numpy.dtype(dtype)).eps))
+        except (TypeError, ValueError):  # Integers, which count as float64
             pass
     return eps
 

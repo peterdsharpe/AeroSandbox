@@ -308,7 +308,15 @@ def mass_wing_basic_structure(
     )
 
     if return_dict:
-        return locals()
+        # By name, as `locals()` would: `torch.compile()` of PyTorch 2.16 gives that after a graph break without some of them
+        return dict(
+            wing=wing, design_mass_TOGW=design_mass_TOGW, ultimate_load_factor=ultimate_load_factor,
+            suspended_mass=suspended_mass, never_exceed_airspeed=never_exceed_airspeed,
+            main_gear_mounted_to_wing=main_gear_mounted_to_wing, strut_y_location=strut_y_location, k_e=k_e,
+            return_dict=return_dict, span=span, sweep_half_chord=sweep_half_chord,
+            cos_sweep_half_chord=cos_sweep_half_chord, span_structural=span_structural, root_t_over_c=root_t_over_c,
+            k_no=k_no, k_lambda=k_lambda, k_uc=k_uc, k_st=k_st, k_b=k_b, mass_wing_basic=mass_wing_basic,
+        )
     else:
         return mass_wing_basic
 
@@ -481,7 +489,16 @@ def mass_wing(
     )
 
     if return_dict:
-        return locals()
+        # By name, as `locals()` would: `torch.compile()` of PyTorch 2.16 gives that after a graph break without some of them
+        return dict(
+            wing=wing, design_mass_TOGW=design_mass_TOGW, ultimate_load_factor=ultimate_load_factor,
+            suspended_mass=suspended_mass, never_exceed_airspeed=never_exceed_airspeed,
+            max_airspeed_for_flaps=max_airspeed_for_flaps, main_gear_mounted_to_wing=main_gear_mounted_to_wing,
+            flap_deflection_angle_deg=flap_deflection_angle_deg, strut_y_location=strut_y_location,
+            return_dict=return_dict, k_e=k_e, mass_high_lift_devices=mass_high_lift_devices,
+            mass_basic_wing=mass_basic_wing, mass_spoilers_speedbrakes=mass_spoilers_speedbrakes,
+            mass_wing_total=mass_wing_total,
+        )
     else:
         return mass_wing_total
 

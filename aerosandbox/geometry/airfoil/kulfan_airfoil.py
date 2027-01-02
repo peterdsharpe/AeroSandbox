@@ -336,9 +336,7 @@ def _kulfan_mode_shapes(x: np.ndarray) -> np.ndarray:
     Return the height at each x/c (rows) due to a unit value of each Kulfan parameter: the 8 weights
     of a side, and the leading-edge weight (columns).
     """
-    from scipy.special import comb
-
-    modes = [comb(7, i) * x ** (i + 0.5) * (1 - x) ** (8 - i) for i in range(8)]
+    modes = [math.comb(7, i) * x ** (i + 0.5) * (1 - x) ** (8 - i) for i in range(8)]
     modes.append(x * (1 - x) ** 8.5)
     return np.stack(modes, axis=1)
 
@@ -486,7 +484,7 @@ def _buffet_mach_without_suction(n: int) -> _Taylor2:
     zeros = [onp.zeros(n) for _ in range(4)]
     result = _buffet_mach(_Taylor2(*zeros), _Taylor2(*zeros))
     for x in (result.value, result.d1, result.d2, result.d3):
-        cast(onp.ndarray, x).setflags(write=False)
+        cast(onp.ndarray, x).flags.writeable = False
     return result
 
 
@@ -600,7 +598,7 @@ def _side_shapes(n: int, N1: float, N2: float) -> tuple[onp.ndarray, onp.ndarray
     bernstein = onp.array([math.comb(n - 1, k) for k in range(n)])[:, None] * x**i * (1 - x) ** (n - 1 - i)
     shapes = onp.concatenate([x**N1 * (1 - x) ** N2 * bernstein, [x * (1 - x) ** (n + 0.5)]])
     for array in (x, shapes):
-        array.setflags(write=False)
+        array.flags.writeable = False  # (Not `setflags()`, which `torch.compile()` can't trace)
     return x, shapes
 
 

@@ -351,6 +351,8 @@ def _apply(function, args, kwargs=None):
     if type(result) is torch.Tensor and not compiling and id(result) not in map(id, args):
         # This is new, so nobody else has it. `as_subclass()` would be one more step to differentiate.
         result.__class__ = Array
+    if compiling and type(result) is torch.Tensor and any([result is x for x in args]):
+        result = result.view_as(result)  # As in `_adopt()`, for `x = np.asarray(x)` of a tensor that it was given
     return _wrap(result, args)
 
 
@@ -841,7 +843,9 @@ def _adopt(x) -> Array:
     # They are in PyTorch 2.16.
     level = torch._C._functorch.maybe_current_level()
     if level is None or torch._C._functorch.maybe_get_level(x) >= level:
-        return x.as_subclass(Array)
+        # While `torch.compile()` traces, of a view, which shares the memory as well: else `x = np.adopt(x)` of a tensor
+        # that it was given, with a graph break after it, raises an error of PyTorch 2.16 ("KeyError: 'x'")
+        return (x.view_as(x) if _compiling() else x).as_subclass(Array)
     # A tensor from outside of a transform, such as one that `torch.func.grad()` gives back in an object, as it ends. The
     # transform would make the new tensor one of its own, which is no longer valid once it ends, so this leaves it out.
     with torch._functorch.pyfunctorch.temporarily_pop_interpreter_stack():

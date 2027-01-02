@@ -146,7 +146,7 @@ def get_NACA_coordinates(
     y_L = y_c - y_t * np.cos(theta)
 
     # Flip upper surface so it's back to front
-    x_U, y_U = x_U[..., ::-1], y_U[..., ::-1]
+    x_U, y_U = np.flip(x_U, axis=-1), np.flip(y_U, axis=-1)
 
     # Trim 1 point from lower surface so there's no overlap
     x_L, y_L = x_L[..., 1:], y_L[..., 1:]
@@ -310,7 +310,7 @@ def get_kulfan_coordinates(
 
     batch = np.broadcast_shapes(np.shape(y_upper)[:-1], np.shape(y_lower)[:-1])  # Of the weights of either side
     y_upper, y_lower = (y if np.shape(y)[:-1] == batch else y * np.ones(batch + np.shape(y)[-1:]) for y in (y_upper, y_lower))
-    y = np.concatenate((y_upper[..., ::-1], y_lower[..., 1:]), axis=-1)
+    y = np.concatenate((np.flip(y_upper, axis=-1), y_lower[..., 1:]), axis=-1)
     x = np.concatenate((x[::-1], x[1:]))
     if np.ndim(y) > 1:  # The same x for each airfoil of a batch
         x = x * np.ones(np.shape(y))
