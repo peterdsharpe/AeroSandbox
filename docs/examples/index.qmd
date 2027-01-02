@@ -26,6 +26,7 @@ Each of these pages answers one question that comes up when you design an airpla
 <a href="range-and-fuel.html"><img src="range-and-fuel_files/figure-html/card-output-1.png" alt="" loading="lazy"><b>Range with fuel or a battery</b><span>How far does my airplane fly, and how much fuel or battery does that take?</span></a>
 <a href="hand-launched-glider.html"><img src="hand-launched-glider_files/figure-html/card-output-1.png" alt="" loading="lazy"><b>Best wing for a hand-launched glider</b><span>Which wing gives a small glider the lowest sink rate?</span></a>
 <a href="glide-into-headwind.html"><img src="glide-into-headwind_files/figure-html/card-output-1.png" alt="" loading="lazy"><b>Best glide speed in a headwind</b><span>How far can I glide into a headwind, and how fast should I fly?</span></a>
+<a href="requirements-and-review.html"><img src="requirements-and-review_files/figure-html/card-output-1.png" alt="" loading="lazy"><b>Requirements at every speed, and a review</b><span>How do I hold requirements at every speed and loading, and check a design before I show it?</span></a>
 </div>
 ```
 

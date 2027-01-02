@@ -116,10 +116,11 @@ opti.subject_to(
         q * wing_area * CL == weight,
         total_mass == sum(mass.values()),
         battery_mass == battery_energy / battery_specific_energy,
-        stall_speed <= stall_speed_limit,
-        speed >= cruise_to_stall_speed * stall_speed,
     ]
 )
+opti.subject_to(stall_speed <= stall_speed_limit, name="stall speed", why="a launch by hand or bungee", source="wish")
+opti.subject_to(speed >= cruise_to_stall_speed * stall_speed, name="cruise speed", why="a margin for gusts",
+                source="judged")
 opti.minimize(total_mass)
 # If this stops with "Infeasible_Problem_Detected", sometimes only after a minute, then
 # no such airplane exists: a longer flight needs more battery, whose weight needs more

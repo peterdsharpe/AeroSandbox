@@ -13,7 +13,8 @@ _MfgCheck = Literal["valid geometry", "tolerance", "inside the skin", "interfere
                     "too thin", "structure's wing", "film bridges"]  # fmt: skip
 # What `asb.review()` finds (see there)
 _ReviewCheck = Literal["sides cross", "almost no chord", "chord beyond the span", "chord grows outboard", "hinge bends",
-                       "sharp nose", "wavy side", "outside the skin", "references", "unstable", "analyses disagree"]  # fmt: skip
+                       "sharp nose", "wavy side", "outside the skin", "references", "unstable", "analyses disagree",
+                       "needs more throw than it has"]  # fmt: skip
 
 
 @dataclass(frozen=True)

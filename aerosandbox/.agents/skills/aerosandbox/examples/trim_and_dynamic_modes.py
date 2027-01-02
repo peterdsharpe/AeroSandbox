@@ -2,8 +2,9 @@
 Which elevator deflection trims my airplane at each speed, and does it settle by itself?
 
 `asb.Trim` finds the angle of attack and the elevator deflection for level flight at
-several speeds. At one of them, `asb.get_modes` gives the five natural motions of the
-airplane after a small disturbance, such as a gust, with the controls held still.
+several speeds. At one of them, `trim.linearize().modes()` gives the five natural
+motions of the airplane after a small disturbance, such as a gust, with the controls
+held still, in level flight and in a climb, where they differ.
 `asb.AeroBuildup` computes the forces, and `mass_properties()` the center of gravity and
 the inertia from the weights of the parts. Propeller effects and the drag of a landing
 gear are left out. With a fuselage, AeroBuildup finds too little yaw stability: the real
@@ -93,12 +94,12 @@ def trim_at(speed):
     )
 
 
-### Natural motions, from the derivatives of the forces in level flight. If this speed
-### is too low, or the elevator too small, asb.Trim stops and says so.
+### Natural motions, from the derivatives of the equations of motion in the trim. If this
+### speed is too low, or the elevator too small, asb.Trim stops and says so.
 trim = trim_at(speed_modes)
+modes = trim.linearize().modes()  # Experimental; also for climbs and turns
+static_margin = trim.static_margin  # Of the mean chord, about the center of gravity
 aero = asb.AeroBuildup(trim.airplane, trim.op_point).run_with_stability_derivatives()
-modes = asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)
-static_margin = (aero["x_np"] - mass_props.x_cg) / airplane.c_ref
 
 inertia = [f"{x:.4g}" for x in (mass_props.Ixx, mass_props.Iyy, mass_props.Izz)]
 print(f"Mass                        {mass_props.mass:.2f} kg")
@@ -153,8 +154,21 @@ if static_margin > 0 and modes["phugoid"]["eigenvalue_imag"] > 0:
     period_by_hand = np.pi * 2**0.5 * speed_modes / 9.81 * slower
     period = 2 * np.pi / modes["phugoid"]["eigenvalue_imag"]
     print("\nCheck of the period of the phugoid")
-    print(f"  asb.get_modes      {period:5.1f} s")
-    print(f"  formula by hand    {period_by_hand:5.1f} s")
-    print(f"  difference         {period_by_hand / period - 1:5.1%}")
+    print(f"  linearize().modes() {period:5.1f} s")
+    print(f"  formula by hand     {period_by_hand:5.1f} s")
+    print(f"  difference          {period_by_hand / period - 1:5.1%}")
 elif static_margin <= 0:
     print("\nUNSTABLE in pitch: move the center of gravity forward.")
+
+### In a climb of 8 degrees, the same airplane has other modes: the thrust and the path's
+### angle change how a bank grows. Level flight's modes don't tell this. (The phugoid is left
+### out: here the thrust stays the same as the speed changes, which can make it grow.)
+climb = asb.Trim(
+    airplane, asb.OperatingPoint(asb.Atmosphere(altitude=altitude), velocity=40), mass_props,
+    controls=["Elevator"], flight_path_angle_deg=8,
+)
+climbing = climb.linearize().modes()
+print(f"\nIn a climb of 8 deg at 40 m/s (thrust {climb.thrust:.0f} N)")
+decay = -float(climbing["spiral"]["eigenvalue_real"])  # 1/s
+verdict = "settles, halved after" if decay > 0 else "GROWS, doubled after"
+print(f"  Spiral {verdict} {duration(np.log(2) / abs(decay))}")
