@@ -1905,7 +1905,8 @@ class WingStructure(AeroSandboxObject):
         takes its axis), `mass_per_length` [kg/m] along the line; `mass()` [kg], of both halves of a symmetric wing
         (without the ribs); and `margins(bending_moment=, shear=, torque=)`, the failure index of each mode of each
         member under loads along the line, whose `constraints()` go to `opti.subject_to()` and whose `sizing()` says,
-        of a solution, what sizes each member and where.
+        of a solution, what sizes each member and where; `deflections(loads)` and `divergence_margin(airplane, op_point)`,
+        by a model of the walls along the span (see there).
 
         `EI` is the stiffness in bending up and down of a section free to bend fore and aft, as a wing under lift is:
         EI_zz - EI_xz^2 / EI_xx about the level axes through its neutral axis (Feather's D-box: 1.7 N m^2, where about
@@ -1929,8 +1930,9 @@ class WingStructure(AeroSandboxObject):
         strip, passes its force to the rest only over a length along the span: near the root and where members end, the
         wing is softer than `EI` (Feather's tip bends 3.7 mm, where a beam of `EI` bends 2.5), the forces of its caps and
         skins are off (its root's caps by 20%, the lower one in sign), and it twists less. Where such members make 5% of
-        EI or more (the section without them), a warning names them, with the numbers. A model of the walls along the
-        span has all of this. Where a member with stiffness has no wall or web
+        EI or more (the section without them), a warning names them, with the numbers. The model of the walls along the
+        span has all of this: `deflections(loads)` (the wing's deflection, twist and members' forces) and
+        `divergence_margin(airplane, op_point)`. Where a member with stiffness has no wall or web
         that carries its shear, no section stands for the wing's twist: a warning says so, and `GJ`,
         `shear_center_x_over_c` and `margins()` raise a `ValueError` (a number would mislead), while EI and the mass
         stand.

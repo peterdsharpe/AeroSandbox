@@ -211,8 +211,9 @@ class _Walls:
                 reach = onp.reshape(onp.array(reach, dtype=int), onp.shape(_values(half)))
                 left = half
                 for q, last in zip(els, range(len(els))):
-                    o = np.where(reach > last, elements[q][2], np.where(reach == last, left, 0 * left))
-                    left = left - np.where(reach > last, elements[q][2], 0 * left)
+                    whole, part = (reach > last).astype(float), (reach == last).astype(float)  # Covered wholly, or in part
+                    o = whole * elements[q][2] + part * left
+                    left = left - whole * elements[q][2]
                     Gt = elements[q][4]
                     Gt_of[q] = elements[q][2] / ((elements[q][2] - o) / Gt + o / (Gt + Gc))
         self.elements = [(e[0], e[1]) for e in elements]
@@ -391,7 +392,7 @@ class _Walls:
     def _solve_dense(self, Ff):
         """For PyTorch and JAX: the dense stiffness from each element's own (2 (n + 3))^2 block, by `np.linalg.solve()`."""
         nd, P = self.nd, self.P
-        Ke = 0.0
+        Ke: Any = 0.0
         for cols, c, w in self.groups:
             M, k = cols.shape
             one_hot = onp.zeros((M, k, 2 * nd))
