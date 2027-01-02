@@ -43,6 +43,14 @@ def test_indicial_gust_response(angle_of_attack, chord):
     )
     with pytest.raises(TypeError, match="`angle_of_attack` is now `alpha_deg`"):  # The name of version 4
         indicial_gust_response(reduced_time, gust_velocity=1.0, plate_velocity=10.0, angle_of_attack=5)  # ty: ignore[unknown-argument]  # On purpose
+    with pytest.warns(DeprecationWarning, match="`angle_of_attack_deg` is now `alpha_deg`"):  # The name of 4.6
+        assert indicial_gust_response(
+            reduced_time, gust_velocity=1.0, plate_velocity=10.0, angle_of_attack_deg=angle_of_attack, chord=chord  # ty: ignore[unknown-argument]  # On purpose
+        ) == pytest.approx(cl)
+    with pytest.warns(DeprecationWarning, match="`angle_of_attack_deg` is now `alpha_deg`"):
+        assert indicial_pitch_response(reduced_time, angle_of_attack_deg=5) == pytest.approx(  # ty: ignore[missing-argument, unknown-argument]  # On purpose
+            indicial_pitch_response(reduced_time, alpha_deg=5)
+        )
 
 
 def test_transverse_gust_lift_is_chord_invariant():

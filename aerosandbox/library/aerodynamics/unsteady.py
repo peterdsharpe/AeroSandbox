@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from aerosandbox._renamed import module_getattr, renamed_arguments
+from aerosandbox._renamed import module_getattr, old_keywords, renamed_arguments
 from aerosandbox.numpy._dispatch import scan
 from aerosandbox.numpy.typing import Scalar, Vectorizable
 from typing import Callable
@@ -102,6 +102,7 @@ def kussners_function(reduced_time: Vectorizable):
     return kussner
 
 
+@old_keywords(angle_of_attack_deg="alpha_deg")
 @renamed_arguments
 def indicial_pitch_response(
     reduced_time: Vectorizable,
@@ -131,6 +132,7 @@ def indicial_pitch_response(
     return 2 * np.pi * np.deg2rad(alpha_deg) * wagners_function(reduced_time)
 
 
+@old_keywords(angle_of_attack_deg="alpha_deg")
 @renamed_arguments
 def indicial_gust_response(
     reduced_time: Vectorizable,
@@ -202,6 +204,7 @@ def _duhamel_integral(integrand: Callable[[float, float], float], s: float) -> f
     )[0]
 
 
+@old_keywords(angle_of_attack_deg="alpha_deg")
 @renamed_arguments
 def calculate_lift_due_to_transverse_gust(
     reduced_time: np.ndarray,
@@ -275,6 +278,7 @@ def calculate_lift_due_to_transverse_gust(
     return np.stack(lift_coefficient, axis=-1)
 
 
+@old_keywords(angle_of_attack_deg="alpha_deg")
 @renamed_arguments
 def calculate_lift_due_to_pitching_profile(
     reduced_time: np.ndarray,
@@ -349,6 +353,7 @@ def calculate_lift_due_to_pitching_profile(
     return np.array(lift_coefficient)
 
 
+@old_keywords(angle_of_attack_deg="alpha_deg")
 @renamed_arguments
 def added_mass_due_to_pitching(
     reduced_time: np.ndarray,
@@ -384,6 +389,7 @@ def added_mass_due_to_pitching(
     return np.pi * np.cos(AoA) ** 2 * da_ds
 
 
+@old_keywords(angle_of_attack_deg="alpha_deg")
 @renamed_arguments
 def pitching_through_transverse_gust(
     reduced_time: np.ndarray,
