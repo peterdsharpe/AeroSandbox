@@ -265,8 +265,9 @@ class _StabilityDerivatives:
 
         Examples
         --------
-        >>> aero = asb.AeroBuildup(airplane, op_point, xyz_ref=xyz_cg).run_with_stability_derivatives(alpha_step_deg=2)
-        >>> static_margin = (aero["x_np"] - xyz_cg[0]) / airplane.c_ref  # Over +-2 degrees of angle of attack
+        >>> analysis = asb.AeroBuildup(airplane, op_point, xyz_ref=mass_props.xyz_cg)
+        >>> aero = analysis.run_with_stability_derivatives(alpha_step_deg=2)
+        >>> static_margin = (aero["x_np"] - mass_props.x_cg) / airplane.c_ref  # Over +-2 degrees of angle of attack
         """
         is_exact = self._has_exact_derivatives()
         dtype = None if is_exact else _find_in(self, _get_single_precision)
