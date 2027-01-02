@@ -2239,6 +2239,21 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
             f()
     assert "twist" not in vars(xsec)
 
+    # Only where AeroSandbox's classes had them: a user's own class may use the old names for anything
+    class Condition(asb.ImplicitAnalysis):
+        @asb.ImplicitAnalysis.initialize
+        def __init__(self, alpha_deg: float):
+            self.alpha_deg = alpha_deg
+            self.alpha = np.radians(alpha_deg)  # After `alpha_deg`, which raised
+
+    assert Condition(5.0).alpha == pytest.approx(np.radians(5.0))
+
+    class MyPoint(asb.OperatingPoint):
+        pass
+
+    with pytest.raises(AttributeError, match="`alpha` is now `alpha_deg`"):
+        MyPoint(velocity=10).alpha
+
     # Angles in degrees, and the arguments after them, are given by name only
     with pytest.raises(TypeError, match="give `alpha_deg`, `beta_deg`, `p`, `q`, `r` by name"):
         asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5)  # ty: ignore[too-many-positional-arguments]  # The 4.6 call, on purpose

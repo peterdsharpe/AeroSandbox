@@ -643,12 +643,19 @@ def _get_argument_names(cls: type) -> tuple[list[str], bool]:
 @functools.cache
 def _get_renamed(cls: type) -> dict[str, str]:
     """
-    Return the old names of the attributes of a class, with the names that they are stored by: those of its angles in
-    degrees, among its arguments, methods, and properties, and those of its table `_old_names` (see `aerosandbox._renamed`).
+    Return the old names of the attributes of a class, with the names that they are stored by: those of the angles in
+    degrees of AeroSandbox's own classes among it and its bases (their arguments, methods, properties, and results), which
+    had the old names in AeroSandbox 4, and those of its table `_old_names` (see `aerosandbox._renamed`). A user's own
+    class may use an old name for anything, such as `alpha` in radians besides its own `alpha_deg`.
     """
-    names = set(inspect.signature(cls.__init__).parameters)
+    names = set()
+    for c in cls.__mro__:
+        if _is_own_module(c.__module__):
+            names.update(vars(c), vars(c).get("_results", ()))
+            if "__init__" in vars(c):
+                names.update(inspect.signature(vars(c)["__init__"]).parameters)
     table = {old: new if isinstance(new, str) else new[0] for old, new in _renamed.old_names(cls).items()}
-    return {**_renamed.renamed_in(names.union(*map(vars, cls.__mro__))), **table}
+    return {**_renamed.renamed_in(names), **table}
 
 
 def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeError:
@@ -1287,9 +1294,9 @@ class AeroSandboxObject(ABC):
         return name
 
     def _check_renamed(self, name: str) -> None:
-        """Raise an `AttributeError` if this is the old name of an angle in degrees of this object."""
+        """Raise an `AttributeError` if this is the old name of an angle in degrees of this object (see `_get_renamed()`)."""
         new = _renamed.RENAMED[name]
-        if new in self.__dict__ or name in _get_renamed(type(self)):
+        if name in _get_renamed(type(self)):
             raise _renamed.with_guide(
                 AttributeError(_renamed.message(type(self).__name__, name, new, "attribute"), name=name, obj=self)
             )
