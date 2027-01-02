@@ -27,8 +27,10 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _wide,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _SheetCore,
+    _calculate_induced_velocity_horseshoe,
+    _get_reaches,
     _smooth_step,
-    calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _combine,
@@ -60,11 +62,11 @@ if TYPE_CHECKING:
 
 
 class _VortexCores(TypedDict, total=False):
-    """The vortex cores of `calculate_induced_velocity_horseshoe()`, see `_SpanwiseLoads._get_vortex_cores()`."""
+    """The vortex cores of `_calculate_induced_velocity_horseshoe()`, see `_SpanwiseLoads._get_vortex_cores()`."""
 
     vortex_core_radius: float
-    trailing_vortex_core_radius: np.ndarray
     solid_core_radius: tuple[np.ndarray, ...]
+    sheet_core: _SheetCore
 
 
 class _BoundVortexCores(_VortexCores, total=False):
@@ -93,7 +95,8 @@ def _take(x: Any, rows: onp.ndarray | slice, columns: onp.ndarray | slice) -> An
     one of these (one broadcasts). Tuples of these are taken one by one, and anything else is taken as it is.
     """
     if isinstance(x, tuple):
-        return tuple(_take(y, rows, columns) for y in x)
+        taken = [_take(y, rows, columns) for y in x]
+        return type(x)(*taken) if hasattr(x, "_fields") else tuple(taken)  # (A named tuple stays one)
     if len(np.shape(x)) != 2:
         return x
     if rows is not _EVERY and np.shape(x)[0] > 1:
@@ -807,7 +810,7 @@ class _SpanwiseLoads:
     ) -> _VortexCores:
         """
         Get the vortex cores for the influence of all vortices on all control points, as arguments of
-        `calculate_induced_velocity_horseshoe()`.
+        `_calculate_induced_velocity_horseshoe()`.
 
         Parameters
         ----------
@@ -816,18 +819,75 @@ class _SpanwiseLoads:
         spans : np.ndarray
             The vectors along their bound vortices [m]. Nx3.
         """
-        # The lift would still change in small steps while a trailing vortex moves across the strips of another wing,
-        # which misleads an optimizer. So let the vortex widen downstream, too, by 1% of the length of the bound vortex
-        # that it acts on. This radius is the same for all vortices of a wing, so that the adjacent trailing legs of
-        # neighbors still cancel. But where two wings are joined, their strong vortices only cancel without it.
+        # The wake of a wing is a smooth sheet of vorticity, which the lattice cuts into trailing legs one strip apart.
+        # Where another wing meets it, as a tail does, its loads would still change in steps while a leg moves across
+        # its strips, which misleads an optimizer. So there, each leg has a solid core of half the spacing of the legs
+        # at its place, which meets those of its neighbors: then their sum is about a sheet again. Outside of it,
+        # nothing changes, as the field of a sheet is that of its legs there; and it vanishes with the mesh. It sets in
+        # behind the trailing edge, where the wake has left the wing, over a chord: where two lifting lines come near each
+        # other, as a strut that meets a wing, the legs are resolved and must cancel. So must the strong vortices of two
+        # wings that are joined.
         joints = self._get_joints()[wing_indices, :][:, wing_indices]
-        lengths = np.reshape(np.linalg.norm(spans, axis=1), (-1, 1))
-        return _VortexCores(
+        cores = _VortexCores(
             vortex_core_radius=self.vortex_core_radius,
-            trailing_vortex_core_radius=(
-                self.vortex_core_radius + (1 - joints) * (0.01 * lengths)
-            ),
             solid_core_radius=self._get_solid_core_radii(spans),
+        )
+        if np.is_number(joints) and np.all(joints == 1):  # A single wing, or all joined: no sheet core at all
+            return cores
+        return _VortexCores(
+            **cores,
+            sheet_core=_SheetCore(
+                # Half the spacing of the legs, as seen along the wake: the mean width of the strips on both sides
+                *(np.reshape(spacing / 2, (1, -1)) for spacing in self._at_legs(
+                    (np.sum(spans**2, axis=1) - (spans @ self._wake_direction) ** 2) ** 0.5
+                )),  # fmt: skip
+                weight=1 - joints,
+                **self._get_wake_starts(),
+            ),
+        )
+
+    def _get_wake_starts(self) -> dict[str, Any]:
+        """
+        Get where the wake of the strip of each panel leaves the wing, at its left and at its right edge: the trailing edge
+        there, (x, y, z) [m], each a 1xN array, and a length over which a sheet core sets in behind it, the chord of the
+        strip [m], 1xN (at the legs' places, see `_at_legs()`).
+        """
+        n = self._panels_per_strip
+        first = onp.repeat(onp.arange(0, np.length(self.front_left_vertices), n), n)  # Of the strip of each panel
+        last = first + n - 1
+        fronts = (self.front_left_vertices[first, :] + self.front_right_vertices[first, :]) / 2
+        backs = (self.back_left_vertices[last, :] + self.back_right_vertices[last, :]) / 2
+        left_length, right_length = self._at_legs(np.linalg.norm(backs - fronts, axis=1))
+        return dict(
+            left_start=tuple(np.reshape(self.back_left_vertices[last, i], (1, -1)) for i in range(3)),
+            right_start=tuple(np.reshape(self.back_right_vertices[last, i], (1, -1)) for i in range(3)),
+            left_length=np.reshape(left_length, (1, -1)),
+            right_length=np.reshape(right_length, (1, -1)),
+        )
+
+    def _at_legs(self, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Get a value of the strip of each panel at the places of its left and its right trailing legs: the mean of those of
+        the two strips that the leg separates, or at an end of a wing, that of its own strip (at the root of a symmetric
+        wing, of both). So the two horseshoes whose legs lie at the same place get the same.
+
+        Parameters
+        ----------
+        values : np.ndarray
+            The value of the strip of each of the N panels.
+        """
+        n = self._panels_per_strip
+        inner, outer = onp.arange(np.length(values)), onp.arange(np.length(values))  # The neighbors' panels
+        is_left_inner = onp.ones(np.length(values), bool)  # Whether the left edge is toward the first cross-section
+        turned_over = getattr(self, "_turned_over", ())
+        for (wing, side), (start, stop) in self._strips.items():
+            panels = onp.arange(start * n, stop * n)
+            inner[panels[n:]], outer[panels[:-n]] = panels[:-n], panels[n:]
+            is_left_inner[panels] = (side == "right") != (wing in turned_over)
+        toward_first, toward_last = (values + values[inner]) / 2, (values + values[outer]) / 2
+        return (
+            np.where(is_left_inner, toward_first, toward_last),
+            np.where(is_left_inner, toward_last, toward_first),
         )
 
     def _get_mirror_images(self) -> tuple[onp.ndarray, onp.ndarray] | None:
@@ -947,14 +1007,20 @@ class _SpanwiseLoads:
             )
         )
 
-        cores = {
+        cores: _BoundVortexCores = {
             **self._get_vortex_cores(wing_indices, spans),
             "bound_solid_core_radius": bound_core_radii,
         }
+        if "sheet_core" in cores:
+            field = tuple(np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3))
+            cores["sheet_core"] = _get_reaches(
+                cores["sheet_core"], field, tuple(left_vertices), tuple(right_vertices), self._wake_direction,
+                wing_indices,
+            )
 
         def compute(rows, columns):
             return list(
-                calculate_induced_velocity_horseshoe(
+                _calculate_induced_velocity_horseshoe(
                     *[np.reshape(vortex_centers[rows, i], (-1, 1)) for i in range(3)],
                     *_take(tuple(left_vertices), rows, columns),
                     *_take(tuple(right_vertices), rows, columns),
