@@ -668,13 +668,16 @@ def _straight_candidates(
     ### points, such as an airfoil's side near its leading edge), if it can be closer than the closest sample
     ### (Not across a tip of the curve that is a cusp or a corner, `corners()`: there, the distance along the patch has a
     ### kink, and the closest point on its far side can be beyond the sample next to it)
-    across = onp.zeros(samples.shape[:2] + (_SAMPLES - 1,), bool)
+    local = onp.ones(d2.shape, bool)
+    local[..., 1:] &= d2[..., 1:] <= d2[..., :-1]
+    local[..., :-1] &= d2[..., :-1] <= d2[..., 1:]
     if hasattr(curves, "corners"):
         tip = curves.corners(first, second)[..., None]
         across = (samples[..., :-1] < tip) & (samples[..., 1:] > tip)
-    local = onp.ones(d2.shape, bool)
-    local[..., 1:] &= (d2[..., 1:] <= d2[..., :-1]) | across
-    local[..., :-1] &= (d2[..., :-1] <= d2[..., 1:]) | across
+        if onp.any(across):  # Of the samples next to a tip, only the comparison on their own side counts
+            far = onp.full_like(d2[..., :1], onp.inf)
+            local[..., 1:] |= across & (d2[..., 1:] <= onp.concatenate([d2[..., 2:], far], -1))
+            local[..., :-1] |= across & (d2[..., :-1] <= onp.concatenate([far, d2[..., :-2]], -1))
     if slack is None:
         candidates = (
             local
@@ -989,12 +992,25 @@ class _StraightOutlines:
         within = x**least + y**least < 1
         open_ = onp.flatnonzero(~within & (x**largest + y**largest < 1))
         x, y, shapes, y_shares, z_shares = (a[open_] for a in (x, y, shapes, y_shares, z_shares))
-        low, high = onp.zeros_like(x), onp.full_like(x, onp.pi / 2)
-        for _ in range(52):
-            middle = (low + high) / 2
-            beyond = onp.sum(y_shares * onp.cos(middle)[:, None] ** (2 / shapes), -1) > x
-            low, high = onp.where(beyond, middle, low), onp.where(beyond, high, middle)
-        s = onp.sin((low + high) / 2)[:, None]
+        least, largest = least[open_], largest[open_]
+
+        def g(angle):  # The outline's x there, less the point's
+            return onp.sum(y_shares * onp.cos(angle)[:, None] ** (2 / shapes), -1) - x
+
+        ### (Between the angles where the least and the largest shape's superellipses have the point's x, by false
+        ### position, of the Illinois kind)
+        low, high = (onp.arccos(onp.clip(x, 0, 1) ** (n / 2)) for n in (least, largest))
+        g_low, g_high, side = g(low), g(high), onp.zeros(len(x))
+        angle = low
+        for _ in range(24):
+            angle = onp.where(g_low != g_high, (low * g_high - high * g_low) / nonzero(g_high - g_low), low)
+            angle = onp.clip(angle, low, high)
+            g_angle = g(angle)
+            up = g_angle > 0  # The angle is short of the root
+            g_low = onp.where(up, g_angle, onp.where(side < 0, g_low / 2, g_low))
+            g_high = onp.where(up, onp.where(side > 0, g_high / 2, g_high), g_angle)
+            low, high, side = onp.where(up, angle, low), onp.where(up, high, angle), onp.where(up, 1, -1)
+        s = onp.sin(angle)[:, None]
         within[open_] = (x < 1) & (y < onp.sum(z_shares * s ** (2 / shapes), -1))
         return within
 

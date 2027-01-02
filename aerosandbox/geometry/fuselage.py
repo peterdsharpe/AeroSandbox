@@ -1495,7 +1495,7 @@ def _known_same(a, b) -> Any:
     """
     if a is b:
         return True
-    if type(a) is float and type(b) is float:
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):  # (Of NumPy's too)
         return a == b
     if np.is_number(a) and np.is_number(b):
         return onp.asarray(a) == onp.asarray(b)
