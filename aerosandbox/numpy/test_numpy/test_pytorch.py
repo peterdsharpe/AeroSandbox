@@ -1314,10 +1314,11 @@ def test_constants_on_a_gpu():
 def test_first_cuda_graph_of_a_process():
     """cuSOLVER can't start while a graph is captured, so the call before starts it, also one that solves with numbers."""
     code = """
-import torch, aerosandbox as asb
+import torch, aerosandbox as asb, aerosandbox.numpy as np
 wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, y, 0], 0.2, airfoil=asb.Airfoil("naca2412")) for y in (0, 1)])
 def get_lift(alpha):
     return asb.LiftingLine(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=15, alpha_deg=alpha)).run()["CL"]
+get_lift = np.hold_at(get_lift, torch.tensor(3.0, device="cuda"))  # Its solver starts from the solution there
 alpha, graph = torch.tensor(3.0, device="cuda"), torch.cuda.CUDAGraph()
 get_lift(alpha)
 with torch.cuda.graph(graph):
