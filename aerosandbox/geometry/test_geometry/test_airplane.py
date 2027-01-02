@@ -822,6 +822,38 @@ def test_review_judges_stability_about_the_center_of_gravity_only():
     assert "static margin" in pitch.what and "rolls toward the wind in a sideslip" in roll.what and "Cl_beta +" in roll.what
 
 
+@pytest.mark.filterwarnings("error:.*design review")
+def test_review_shows_the_throw_left_and_a_deflection_beyond_it():
+    """
+    A trimmed airplane's deflections, by state, against their `deflection_limits_deg`: how far each surface can still
+    move, and "needs more throw than it has" beyond a limit, on either side of one that is not symmetric.
+    """
+    airplane = make_reviewed_airplane()
+    for wing, surface in ((airplane.parts[1], asb.ControlSurface("Elevator", deflection_limits_deg=(-5, 10))),
+                          (airplane.parts[0], asb.ControlSurface("Aileron", False, deflection_limits_deg=(-3, 20)))):
+        wing.xsecs[1].control_surfaces = [surface]  # fmt: skip
+    trimmed = airplane.with_control_deflections(deflections_deg={"Elevator": np.array([-6.0, -2.0, 1.0]), "Aileron": 4.0})
+    review = asb.review(trimmed, asb.OperatingPoint(velocity=np.array([8.0, 12.0, 16.0]), alpha_deg=3.0),
+                        analyses=(asb.AeroBuildup,))  # fmt: skip
+    elevator, aileron = review["throw"]["Elevator"], review["throw"]["Aileron"]
+    assert elevator["deflection_limits_deg"] == (-5.0, 10.0) and np.allclose(elevator["left_deg"], [-1, 3, 6])
+    assert np.allclose(aileron["deflection_deg"], 4.0) and np.allclose(aileron["left_deg"], -1)  # Its mirrored side: -4
+    found = {f.data["surface"]: f for f in review["findings"] if f.check == "needs more throw than it has"}
+    assert found["Elevator"].part == "Tail" and found["Elevator"].data["states"] == [(0,)] and found["Elevator"].amount == 1
+    assert found["Aileron"].data["xsecs"] == [1] and found["Aileron"].data["states"] == [(0,), (1,), (2,)]
+    text = str(review)
+    assert ("Tail: Elevator needs more throw than it has: -6.0 deg, beyond its least deflection of -5.0 "
+            "(deflection_limits_deg), in 1 of 3 states, the farthest at 8 m/s") in text  # fmt: skip
+    assert "Wing: Aileron needs more throw than it has: -4.0 deg on its mirrored side, beyond its least" in text
+    assert "  Elevator: -6.0 to 1.0, within -5.0 to 10.0: -1.0 left at 8 m/s" in text
+    # Within the limits: no finding; without any, no throw
+    review = asb.review(airplane.with_control_deflections(deflections_deg={"Elevator": -2.0, "Aileron": 2.5}))
+    assert review["findings"] == [] and review["throw"]["Elevator"]["left_deg"] == 3.0
+    assert "  Elevator: -2.0, within -5.0 to 10.0: 3.0 left" in str(review)
+    assert "  Aileron: 2.5, within -3.0 to 20.0: 0.5 left on its mirrored side" in str(review)
+    assert asb.review(make_reviewed_airplane())["throw"] == {}
+
+
 def test_an_airplane_without_a_reference_point():
     """`xyz_ref=[]` is none, as in version 4: an analysis takes its own, and raises an error without one."""
     op_point = asb.OperatingPoint(velocity=10.0, alpha_deg=3.0)

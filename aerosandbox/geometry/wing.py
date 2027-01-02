@@ -4332,8 +4332,9 @@ class ControlSurface(AeroSandboxObject):
             `deflection_deg`, such as (-20, 25). For a surface that is not symmetric, each side of the pair on its own:
             the mirrored side deflects by -`deflection_deg`, and its deflection, too, lies within them. None (the
             default): not known, and nothing checks them. Nothing raises for a `deflection_deg` outside them;
-            `mfg.check()` turns the surface to both and finds where it hits the parts beside it. They may be unknowns
-            of an `Opti`.
+            `mfg.check()` turns the surface to both and finds where it hits the parts beside it, `asb.Trim` warns
+            where a trim needs a deflection beyond them, and `asb.review()` shows how far the surface can still move.
+            They may be unknowns of an `Opti`.
         """
         ### Set defaults
         if analysis_specific_options is None:
