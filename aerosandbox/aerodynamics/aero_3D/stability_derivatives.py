@@ -471,7 +471,8 @@ class _StabilityDerivatives:
                 results = analysis.run()
                 return np.stack([results[key] for key in coefficients])
 
-            y, (results, attributes) = get_coefficients(np.zeros(k))
+            # No changes, in the tensor's precision: those of NumPy would make a speed of 40, and so all results, float64
+            y, (results, attributes) = get_coefficients(convert_like(np.zeros(k), tensor))
             jacobian = np.moveaxis(jacobian_of(get_batch, np.zeros(()), like=tensor), 1, -1)
             self.__dict__.update(attributes)
             return results, {
