@@ -155,12 +155,13 @@ class LinearizedFlight(AeroSandboxObject):
         count, also where they grow; FAA AC 25.341-1 (7.7.1) leaves them out of gust loads too, as "very low frequency
         modes that do not affect load responses". What moves are u, w and q, as in the short period and, more slowly,
         the speed with the pitch held, and v, p and r, as in the Dutch roll and the roll mode. The speed is free, so that
-        a light airplane's follows the gusts along the flight path as its drag lets it: held, too, it made the swings of
-        a glider of 67 g up to 4 times too large. The gusts act on it through the analysis's exact derivatives by the
-        velocity and the rates of the air: all of `lin.A`'s columns of u, v, w, p, q and r but those of the rigid body
-        and its added mass (as in `trim.linearize()`), so a thrust that changes with the speed, as in the example of
-        `Trim.linearize()`, sees the air's speed, too. The RMS values come from the Lyapunov equation of the airplane and
-        the gusts' filters, exactly for this linear model, with exact derivatives in the library of the trim.
+        the airplane follows slow gusts along the flight path as far as its drag and weight let it, as a light glider
+        does within seconds: with its speed held too, the swings of a glider of 67 g came out up to 4 times too large.
+        The gusts act on it through the analysis's exact derivatives by the velocity and the rates of the air: all of
+        `lin.A`'s columns of u, v, w, p, q and r but those of the rigid body and its added mass (as in
+        `trim.linearize()`), so a thrust that changes with the speed, as in the example of `Trim.linearize()`, sees the
+        air's speed, too. The RMS values come from the Lyapunov equation of the airplane and the gusts' filters, exactly
+        for this linear model, with exact derivatives in the library of the trim.
 
         **Hands off**, as a model glider flies, nobody holds the phugoid and the spiral. Where they die out within
         seconds (see their "eigenvalue_real" in `lin.modes()`), as on that glider, they swing it too: its swings in
@@ -183,7 +184,7 @@ class LinearizedFlight(AeroSandboxObject):
         where the margin to the stall's onset was 6 RMS values or more, and load_factor within 10% below and 13% above;
         only the glider with the faster pilot, whose loop then meets its phugoid, swung up to 1.4 times as far. At a
         margin of 7 RMS values or more, none of 3200 flights touched the stall's onset; at 5.5 to 7, at most 6 of 100
-        did, and none departed; at 4 to 5, up to all did, and up to 3 of 100 departed.
+        did, and none departed; at 4 to 5.5, 4 to 100 of 100 did, and up to 3 of 100 departed.
 
         **Where the airplane is unstable** with its pitch and bank held, in pitch (with its center of gravity too far
         aft), in its Dutch roll, or in speed (beyond the back side of its drag curve), gusts take it ever further, with
